@@ -155,7 +155,9 @@ describe('markdown code highlighting: attachment', () => {
     await settle()
 
     expect(code?.innerHTML).toBe(before)
-    expect(code?.getAttribute('data-rt-code-state')).toBe('pending')
+    // Teardown clears the in-flight `pending` mark so a fresh attachment (e.g. a
+    // scheme-switch remount) can retry the block instead of skipping it forever.
+    expect(code?.getAttribute('data-rt-code-state')).toBeNull()
   })
 
   it('does not write to a node the framework already replaced', async () => {
@@ -196,6 +198,41 @@ describe('markdown code highlighting: attachment', () => {
       teardown()
     }
     expect(seen).toEqual(['light', 'dark'])
+  })
+
+  it('re-highlights done blocks when reattached on the same host with a different scheme', async () => {
+    const host = container(FENCE)
+    const seen: string[] = []
+    const highlight = async (
+      _code: string,
+      _info: string | null | undefined,
+      scheme: 'light' | 'dark'
+    ) => {
+      seen.push(scheme)
+      return {
+        kind: 'highlighted' as const,
+        html: `<span data-theme="${scheme}">const a = 1</span>`
+      }
+    }
+
+    const teardownLight = attachCodeHighlighting(host, { colorScheme: 'light', highlight })
+    await settle()
+
+    const code = host.querySelector('code')
+    expect(code?.getAttribute('data-rt-code-state')).toBe('done')
+    expect(code?.innerHTML).toContain('data-theme="light"')
+
+    teardownLight()
+
+    const teardownDark = attachCodeHighlighting(host, { colorScheme: 'dark', highlight })
+    await settle()
+
+    expect(seen).toEqual(['light', 'dark'])
+    expect(code?.getAttribute('data-rt-code-state')).toBe('done')
+    expect(code?.innerHTML).toContain('data-theme="dark"')
+    expect(code?.innerHTML).not.toContain('data-theme="light"')
+
+    teardownDark()
   })
 
   it('recovers the fence info from the class micromark emitted', async () => {

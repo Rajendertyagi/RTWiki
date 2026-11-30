@@ -13,6 +13,7 @@
  * defined once here so no route has to restate either rule.
  */
 import { APP_VERSION } from '@rtwiki/shared/constants'
+import { NOTE_COLORS, NOTE_ICONS } from '@rtwiki/shared/schemas/note-identity'
 import type { Context, MiddlewareHandler } from 'hono'
 import type { DescribeRouteOptions } from 'hono-openapi'
 import { readJson } from '../utils/read-json.js'
@@ -78,6 +79,16 @@ export const MULTIPART_IMPORT_REQUEST_BODY: DescribeRouteOptions['requestBody'] 
           source: {
             type: 'string',
             description: 'Optional import source label.'
+          },
+          icon: {
+            type: ['string', 'null'],
+            enum: [...NOTE_ICONS],
+            description: 'Optional per-page icon for a converted page.'
+          },
+          color: {
+            type: ['string', 'null'],
+            enum: [...NOTE_COLORS],
+            description: 'Optional per-page Mantine colour token for a converted page.'
           }
         },
         required: ['file']

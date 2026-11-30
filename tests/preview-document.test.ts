@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'bun:test'
+import { RENDER_CHANNEL_BYTES } from '../src/shared/constants/index.js'
 import {
   buildPreviewCsp,
   buildPreviewDocument,
@@ -156,6 +157,7 @@ describe('preview document construction', () => {
     expect(ids.size).toBe(50)
     for (const id of ids) {
       expect(id).toMatch(/^[0-9a-f]{32}$/)
+      expect(id.length).toBe(RENDER_CHANNEL_BYTES * 2)
     }
   })
 

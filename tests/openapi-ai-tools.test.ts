@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { type AppDependencies, createApp } from '../src/server/app.js'
 import { closeDatabase, initDatabase } from '../src/server/database/index.js'
 import { runMigrations } from '../src/server/database/migrations.js'
+import { writeAiToolsSettings } from '../src/server/settings/index.js'
 import { ShutdownCoordinator } from '../src/server/shutdown-coordinator.js'
 
 interface Operation {
@@ -72,6 +73,10 @@ describe('OpenAPI document and derived AI tool manifest', () => {
     tempDir = makeTempDir()
     const db = initDatabase(tempDir)
     await runMigrations(db)
+    writeAiToolsSettings(() => db, {
+      enabled: true,
+      groups: { pages: true, attachments: true, schedule: true, settings: true, import: true }
+    })
     app = createApp(makeDeps(tempDir, db))
     // An untagged route added after construction must never reach the manifest.
     app.get('/api/untagged-probe', (c) => c.json({ ok: true }))

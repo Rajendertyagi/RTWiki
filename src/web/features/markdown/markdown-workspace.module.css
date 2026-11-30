@@ -55,7 +55,11 @@
   flex: 1;
   min-height: 0;
   overflow: auto;
-  padding: var(--mantine-spacing-md);
+  /* Block padding stays here; inline padding is owned by markdown-content.css via
+   * --rtwiki-document-inset so the Markdown preview and the Rich Note share one
+   * measure. Setting `padding` shorthand here would override that rule at equal
+   * specificity. */
+  padding-block: var(--mantine-spacing-md);
   /* Rendered Markdown is the document, exactly like the Rich Note: it takes the
    * canvas tone and carries no frame. It was previously bordered, rounded and
    * painted with the panel tone, so in dark mode the rendered page was darker

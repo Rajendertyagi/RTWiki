@@ -111,13 +111,22 @@ interface PreviewResponse {
     originalName: string
     mimeType: string
     warnings: Array<{ code: string; message: string }>
+    intent?: string
+    targetType?: string | null
+    detectedFormat?: string
   }>
   error?: string
   code?: string
 }
 
 interface ConfirmResponse {
-  pages?: Array<{ id: string; title: string; parentId: string | null }>
+  pages?: Array<{
+    id: string
+    title: string
+    parentId: string | null
+    icon?: string | null
+    color?: string | null
+  }>
   warnings?: Array<{ code: string; message: string }>
   error?: string
   code?: string
@@ -450,6 +459,78 @@ describe('POST /api/import/preview and /api/import/confirm', () => {
     expect(body.code).toBe('invalid_field')
     expect(body.error).toContain(String(IMPORT_PREVIEW_MAX_FILES_PER_PREVIEW))
     expect(counts(db)).toEqual(before)
+  })
+
+  it('preview forwards icon and color to the committed page', async () => {
+    const previewRes = await app.request(`${BASE}/api/import/preview`, {
+      method: 'POST',
+      body: previewForm([mdFile('# Styled', 'styled.md')], { icon: 'star', color: 'blue' })
+    })
+    expect(previewRes.status).toBe(200)
+    const preview = (await previewRes.json()) as PreviewResponse
+
+    const confirmRes = await app.request(`${BASE}/api/import/confirm`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: confirmBody(previewIdOf(preview))
+    })
+    expect(confirmRes.status).toBe(201)
+    const confirmed = (await confirmRes.json()) as ConfirmResponse
+    expect(confirmed.pages?.[0]?.icon).toBe('star')
+    expect(confirmed.pages?.[0]?.color).toBe('blue')
+  })
+
+  it('re-preview with different items returns a new previewId, echoes the new intent/target/title, and the discarded old preview cannot be confirmed', async () => {
+    const before = counts(db)
+
+    // First preview: default routing for a markdown file (convert -> markdown).
+    const firstRes = await app.request(`${BASE}/api/import/preview`, {
+      method: 'POST',
+      body: previewForm([mdFile('# Original', 'original.md')])
+    })
+    expect(firstRes.status).toBe(200)
+    const first = (await firstRes.json()) as PreviewResponse
+    const firstId = previewIdOf(first)
+    expect(first.pages?.[0]?.intent).toBe('convert')
+    expect(first.pages?.[0]?.targetType).toBe('markdown')
+
+    // Second preview: same file, but the user changed intent/target and typed a
+    // rename. This is the service-level contract App.handleRepreviewImport relies
+    // on: preview again with items, get a fresh previewId that reflects the new
+    // choices, and discard the old preview so it cannot be committed.
+    const secondRes = await app.request(`${BASE}/api/import/preview`, {
+      method: 'POST',
+      body: previewForm([mdFile('# Original', 'original.md')], {
+        items: JSON.stringify([{ intent: 'file-note', targetType: 'file', title: 'Renamed Note' }])
+      })
+    })
+    expect(secondRes.status).toBe(200)
+    const second = (await secondRes.json()) as PreviewResponse
+    const secondId = previewIdOf(second)
+
+    expect(secondId).not.toBe(firstId)
+    expect(second.pages?.[0]?.intent).toBe('file-note')
+    expect(second.pages?.[0]?.targetType).toBe('file')
+    expect(second.pages?.[0]?.title).toBe('Renamed Note')
+
+    // Discard the old preview explicitly (the App does this after receiving the
+    // new preview). Confirming the discarded id must fail and write nothing.
+    const discardRes = await app.request(`${BASE}/api/import/preview/${firstId}`, {
+      method: 'DELETE'
+    })
+    expect(discardRes.status).toBe(200)
+
+    const confirmOld = await app.request(`${BASE}/api/import/confirm`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: confirmBody(firstId)
+    })
+    expect(confirmOld.status).toBe(400)
+    expect(((await confirmOld.json()) as ConfirmResponse).code).toBe('invalid_field')
+    expect(counts(db)).toEqual(before)
+
+    // Cleanup: discard the second preview so it does not leak into later tests.
+    await app.request(`${BASE}/api/import/preview/${secondId}`, { method: 'DELETE' })
   })
 })
 

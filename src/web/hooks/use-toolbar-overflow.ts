@@ -19,7 +19,8 @@ import { type ReactNode, type RefObject, useCallback, useEffect, useRef, useStat
  *                   new identity each render and re-run the observer every pass.
  * @param options    `isDivider` identifies separator nodes so the split never
  *                   strands one at the end; `moreButtonWidth` is the room
- *                   reserved for the trailing button.
+ *                   reserved for the trailing button; `reservedWidth` is the
+ *                   room taken by controls rendered after the measured run.
  * @returns `split` is the number of leading items that fit, or `null` when they
  *          all do. `barRef` goes on the row; `slotProps(index)` goes on the
  *          wrapper around item `index` so its width can be measured.
@@ -27,6 +28,13 @@ import { type ReactNode, type RefObject, useCallback, useEffect, useRef, useStat
 export interface ToolbarOverflowOptions {
   isDivider?: (node: ReactNode) => boolean
   moreButtonWidth?: number
+  /**
+   * Width already spoken for by controls rendered *after* the measured run —
+   * the shell's trailing view controls. They are flex siblings of the measured
+   * items, so the split cannot see them unless their width is reserved here.
+   * Without it they paint past the bar's right edge at narrow widths.
+   */
+  reservedWidth?: number
 }
 
 export interface ToolbarOverflow {
@@ -41,7 +49,7 @@ export function useToolbarOverflow(
   items: ReactNode[],
   options: ToolbarOverflowOptions = {}
 ): ToolbarOverflow {
-  const { isDivider, moreButtonWidth = DEFAULT_MORE_BUTTON_WIDTH } = options
+  const { isDivider, moreButtonWidth = DEFAULT_MORE_BUTTON_WIDTH, reservedWidth = 0 } = options
 
   const barRef = useRef<HTMLDivElement | null>(null)
   const slots = useRef<Map<number, HTMLSpanElement>>(new Map())
@@ -102,7 +110,16 @@ export function useToolbarOverflow(
     const gap = Number.parseFloat(cs.columnGap || cs.gap || '0') || 0
     const padding =
       (Number.parseFloat(cs.paddingLeft) || 0) + (Number.parseFloat(cs.paddingRight) || 0)
-    const available = bar.clientWidth - padding
+    /*
+     * The trailing group is a flex sibling of the measured run, not one of its
+     * items, so the split cannot see it. Reserve its width and the gap that
+     * separates it from the overflow button before deciding what fits. Without
+     * this the trailing controls are clipped by the bar's `overflow: hidden`
+     * at narrow widths — the Edit/Preview switch and the HTML page's back
+     * arrow, JS gate and badge were all measured off-screen.
+     */
+    const trailingReserve = reservedWidth > 0 ? reservedWidth + gap : 0
+    const available = bar.clientWidth - padding - trailingReserve
     // Not laid out yet. Measuring against zero would move everything out.
     if (available <= 0) return
 
@@ -128,7 +145,7 @@ export function useToolbarOverflow(
       while (fit > 0 && isDivider(itemsRef.current[fit - 1])) fit -= 1
     }
     applySplit(fit >= list.length ? null : Math.max(fit, 0))
-  }, [applySplit, isDivider, moreButtonWidth])
+  }, [applySplit, isDivider, moreButtonWidth, reservedWidth])
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: `split` is a trigger, not a dependency — the observer must re-attach after a split so it can measure the controls that just moved out of the bar. Reading it here would be exactly the loop the width cache exists to prevent.
   useEffect(() => {

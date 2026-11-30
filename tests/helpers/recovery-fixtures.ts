@@ -41,7 +41,7 @@ export interface AttachmentOptions {
   id?: string
   mimeType?: string
   byteSize?: number
-  kind?: 'image' | 'document'
+  kind?: 'image' | 'document' | 'media'
   extractedText?: string | null
   originalName?: string | null
   createdAt?: string

@@ -55,6 +55,7 @@ export type Capability =
   | 'insert.formula'
   | 'insert.diagram'
   | 'insert.linkedPage'
+  | 'insert.include'
   | 'insert.image'
   | 'insert.document'
   | 'insert.table'

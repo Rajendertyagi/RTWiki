@@ -19,7 +19,7 @@ import { UI_TEXT } from '../../../config/index.js'
  */
 export async function uploadDocument(file: File): Promise<string> {
   try {
-    return await postDocument(file)
+    return (await postDocumentRecord(file)).url
   } catch (err) {
     const message = err instanceof Error ? err.message : UI_TEXT.documentUploadFailed
     notifications.show({
@@ -32,7 +32,38 @@ export async function uploadDocument(file: File): Promise<string> {
   }
 }
 
-async function postDocument(file: File): Promise<string> {
+/** The stored attachment's identity, as returned by the one upload endpoint. */
+export interface UploadedAttachmentRecord {
+  /** Canonical `/api/attachments/<id>` reference. */
+  readonly url: string
+  /** Byte-detected MIME type decided by the server, never the browser's guess. */
+  readonly mimeType: string
+  /** Safe original name kept for display. */
+  readonly originalName: string
+}
+
+/**
+ * Uploads one file through the SAME endpoint and request shape as
+ * {@link uploadDocument}, returning the full stored record. File Notes need the
+ * server-detected MIME type for `detectedFormat`; this is not a second pipeline
+ * — it is the one ingest path with a richer read of its response.
+ */
+export async function uploadDocumentRecord(file: File): Promise<UploadedAttachmentRecord> {
+  try {
+    return await postDocumentRecord(file)
+  } catch (err) {
+    const message = err instanceof Error ? err.message : UI_TEXT.documentUploadFailed
+    notifications.show({
+      title: UI_TEXT.documentUploadFailedTitle,
+      message,
+      color: 'red',
+      autoClose: 8000
+    })
+    throw err instanceof Error ? err : new Error(message)
+  }
+}
+
+async function postDocumentRecord(file: File): Promise<UploadedAttachmentRecord> {
   if (file.size > PROVISIONAL_MAX_ATTACHMENT_SIZE_BYTES) {
     throw new Error(UI_TEXT.documentTooLarge)
   }
@@ -70,7 +101,33 @@ async function postDocument(file: File): Promise<string> {
       autoClose: 8000
     })
   }
-  return url
+  return {
+    url,
+    mimeType: readAttachmentMimeType(payload) ?? '',
+    originalName: readAttachmentOriginalName(payload) ?? file.name
+  }
+}
+
+/** Reads the byte-detected MIME type from the upload response, if present. */
+function readAttachmentMimeType(payload: unknown): string | null {
+  const attachment = readAttachment(payload)
+  const mimeType = attachment?.mimeType
+  return typeof mimeType === 'string' && mimeType.length > 0 ? mimeType : null
+}
+
+/** Reads the safe original name from the upload response, if present. */
+function readAttachmentOriginalName(payload: unknown): string | null {
+  const attachment = readAttachment(payload)
+  const originalName = attachment?.originalName
+  return typeof originalName === 'string' && originalName.length > 0 ? originalName : null
+}
+
+function readAttachment(payload: unknown): { mimeType?: unknown; originalName?: unknown } | null {
+  if (typeof payload !== 'object' || payload === null) return null
+  const attachment = (payload as { attachment?: unknown }).attachment
+  return typeof attachment === 'object' && attachment !== null
+    ? (attachment as { mimeType?: unknown; originalName?: unknown })
+    : null
 }
 
 /** The advisory message from a successful upload, if the server sent one. */
@@ -114,9 +171,8 @@ async function readErrorCode(response: Response): Promise<string | null> {
 
 /** Pulls the stored URL out of the upload response, or null if it is not there. */
 function readAttachmentUrl(payload: unknown): string | null {
-  if (typeof payload !== 'object' || payload === null) return null
-  const attachment = (payload as { attachment?: unknown }).attachment
-  if (typeof attachment !== 'object' || attachment === null) return null
+  const attachment = readAttachment(payload)
+  if (attachment === null) return null
   const url = (attachment as { url?: unknown }).url
   return typeof url === 'string' && url.length > 0 ? url : null
 }

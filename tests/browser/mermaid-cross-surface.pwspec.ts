@@ -99,7 +99,12 @@ test.describe('one Mermaid rendering system across surfaces', () => {
     await seed(request, richTitle, 'rich')
 
     await page.goto('/')
-    await page.waitForTimeout(2000)
+    // Bounded wait on the condition the click actually needs: the dashboard
+    // renders the seeded page asynchronously. A fixed sleep measured the
+    // machine instead of the app and could still be too short on a cold load.
+    await expect(page.getByText(diagramTitle, { exact: false }).first()).toBeVisible({
+      timeout: 20_000
+    })
     await page.getByText(diagramTitle, { exact: false }).first().click()
     await expect(page.getByTestId('diagram-workspace')).toBeVisible({ timeout: 20_000 })
     await expect(page.locator('[data-testid="diagram-block-0-svg"] svg')).toBeVisible({
@@ -108,7 +113,10 @@ test.describe('one Mermaid rendering system across surfaces', () => {
     const onDiagram = await readDiagram(page, '[data-testid="diagram-block-0-svg"] svg')
 
     await page.goto('/')
-    await page.waitForTimeout(2000)
+    // Same deterministic wait as above, for the second seeded page.
+    await expect(page.getByText(richTitle, { exact: false }).first()).toBeVisible({
+      timeout: 20_000
+    })
     await page.getByText(richTitle, { exact: false }).first().click()
     await expect(page.locator('[data-testid="rich-editor"]')).toBeVisible({ timeout: 20_000 })
     // Scoped away from the editor's own chrome: a bare `svg` inside the editor matches

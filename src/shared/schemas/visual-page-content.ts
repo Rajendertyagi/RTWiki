@@ -96,12 +96,6 @@ const VisualPageContentV1Schema = z.object({
   source: z.string().max(MAX_VISUAL_SOURCE_LENGTH)
 })
 
-/** @deprecated Use {@link VisualPageContentV2Schema}; kept only for reading v1 pages. */
-export const VisualPageContentSchema = VisualPageContentV1Schema
-
-/** @deprecated Use {@link VisualPageBlock}; kept only for reading v1 pages. */
-export type VisualPageContent = z.infer<typeof VisualPageContentV1Schema>
-
 /**
  * The id given to the single block a v1 page reads as.
  *
@@ -109,10 +103,6 @@ export type VisualPageContent = z.infer<typeof VisualPageContentV1Schema>
  * no block ids to persist), and the first save replaces it with a real id.
  */
 const LEGACY_SINGLE_BLOCK_ID = 'main'
-
-export function serializeVisualPageContent(content: VisualPageContent): string {
-  return JSON.stringify(content)
-}
 
 /** The normalised shape every caller works with, whichever version was stored. */
 export interface NormalisedVisualPage {

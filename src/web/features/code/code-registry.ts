@@ -38,14 +38,6 @@
 import type { LanguageInput } from 'shiki/core'
 
 /**
- * A canonical language: the name Shiki knows it by.
- *
- * The union is derived from {@link CODE_LANGUAGES} rather than written by hand,
- * so adding a language to the registry cannot leave this type stale.
- */
-export type CanonicalCodeLanguage = (typeof CODE_LANGUAGES)[number]['id']
-
-/**
  * Shiki's own grammar-registration shape.
  *
  * A **type-only** import, so this file stays free of runtime imports — that is what

@@ -3,6 +3,7 @@ import { createReactInlineMathSpec, createReactMathBlockSpec } from '@blocknote/
 import { createReactCalloutSpec } from './blocks/callout.js'
 import { createReactDiagramSpec, createReactMindMapSpec } from './blocks/diagram.js'
 import { createReactDocumentSpec } from './blocks/document-block.js'
+import { createReactIncludeSpec } from './blocks/include-block.js'
 import { createReactLinkedPageSpec } from './blocks/linked-page-block.js'
 
 /**
@@ -25,7 +26,10 @@ import { createReactLinkedPageSpec } from './blocks/linked-page-block.js'
  *   the Mind Map block was retired still load as live diagrams. Both come from
  *   the single implementation in blocks/diagram.tsx.
  *
- * Linked-page blocks join this schema in their own commit.
+ * - `linkedPage`: a navigation card storing only a target page ID.
+ * - `include`: a distinct read-only embedding of a referenced page, resolved
+ *   through the shared plain-text reductions. It stores only the target ID and
+ *   never mounts a second editor or autosave lifecycle.
  */
 export const rtwikiBlockSchema = BlockNoteSchema.create().extend({
   blockSpecs: {
@@ -35,6 +39,7 @@ export const rtwikiBlockSchema = BlockNoteSchema.create().extend({
     // Read alias only. Nothing inserts or offers this type; see blocks/diagram.tsx.
     mindMap: createReactMindMapSpec(),
     linkedPage: createReactLinkedPageSpec(),
+    include: createReactIncludeSpec(),
     documentBlock: createReactDocumentSpec()
   },
   inlineContentSpecs: {

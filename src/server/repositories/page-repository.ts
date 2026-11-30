@@ -1,6 +1,9 @@
 import type { Database, SQLQueryBindings } from 'bun:sqlite'
 import { RECOVERY_RETENTION_DAYS } from '@rtwiki/shared/constants'
 import type { Page, PageType } from '@rtwiki/shared/contracts/pages'
+import type { NoteColor, NoteIcon } from '@rtwiki/shared/schemas/note-identity'
+import { isNoteColor, isNoteIcon } from '@rtwiki/shared/schemas/note-identity'
+import { isPageType } from '@rtwiki/shared/schemas/pages'
 import type {
   OperationKind,
   OperationStatus,
@@ -38,6 +41,9 @@ export interface RevisionSnapshot {
   actor: RecoveryActor
   capturedAt: string
   createdAt: string
+  /** Per-page identity captured alongside title/content; NULL means unset. */
+  icon: NoteIcon | null
+  color: NoteColor | null
 }
 
 /** A committed recovery operation, stored in `operation_log`. */
@@ -91,6 +97,31 @@ export class HierarchyError extends Error {
  * better than a silent overwrite, and two divergent documents cannot be
  * reconciled safely here.
  */
+/**
+ * Raised when a caller supplies a page type outside the shared union. The
+ * conversion path is the only writer of `page_type`; a value no reader knows
+ * would make the row unopenable, so it is refused before any SQL runs.
+ */
+export class UnknownPageTypeError extends Error {
+  constructor(readonly value: unknown) {
+    super('Unknown page type')
+    this.name = 'UnknownPageTypeError'
+  }
+}
+
+/**
+ * Raised when a caller supplies an icon or colour outside the shared allowlist.
+ * The API validates with the same Zod enums, but the repository is also reached
+ * by internal writers (ingest, conversion), so it guards the boundary too: a
+ * value no reader recognises must never reach a stored row.
+ */
+export class UnknownNoteIdentityError extends Error {
+  constructor(readonly value: unknown) {
+    super('Unknown note icon or colour')
+    this.name = 'UnknownNoteIdentityError'
+  }
+}
+
 export class PageVersionConflictError extends Error {
   constructor(
     readonly expectedVersion: number,
@@ -103,6 +134,24 @@ export class PageVersionConflictError extends Error {
   }
 }
 
+/**
+ * Validates identity values at the persistence boundary. `undefined` and `null`
+ * both mean "unset"; anything else must be in the shared allowlist. Keeping this
+ * here means an internal writer cannot bypass the API's Zod validation.
+ */
+function normalizeNoteIdentity(
+  icon: NoteIcon | null | undefined,
+  color: NoteColor | null | undefined
+): { icon: NoteIcon | null; color: NoteColor | null } {
+  if (icon !== undefined && icon !== null && !isNoteIcon(icon)) {
+    throw new UnknownNoteIdentityError(icon)
+  }
+  if (color !== undefined && color !== null && !isNoteColor(color)) {
+    throw new UnknownNoteIdentityError(color)
+  }
+  return { icon: icon ?? null, color: color ?? null }
+}
+
 // ---------- Recovery data primitives ----------
 // These are `Core` functions: they assume the caller already holds a
 // BEGIN IMMEDIATE write lock and never open one themselves. The service layer
@@ -113,8 +162,9 @@ export function insertRevisionCore(db: Database, revision: RevisionSnapshot): vo
   db.run(
     `INSERT INTO page_revisions
        (id, page_id, version, title, content, page_type, parent_id, position,
-        search_content, children_snapshot, links_snapshot, capture_kind, actor, captured_at, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        search_content, children_snapshot, links_snapshot, capture_kind, actor, captured_at, created_at,
+        icon, color)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       revision.id,
       revision.pageId,
@@ -130,7 +180,9 @@ export function insertRevisionCore(db: Database, revision: RevisionSnapshot): vo
       revision.captureKind,
       revision.actor,
       revision.capturedAt,
-      revision.createdAt
+      revision.createdAt,
+      revision.icon,
+      revision.color
     ]
   )
 }
@@ -171,7 +223,9 @@ function revisionRowToSnapshot(row: Record<string, unknown>): RevisionSnapshot {
     captureKind: row.capture_kind as RevisionCaptureKind,
     actor: row.actor as RecoveryActor,
     capturedAt: row.captured_at as string,
-    createdAt: row.created_at as string
+    createdAt: row.created_at as string,
+    icon: (row.icon as NoteIcon) ?? null,
+    color: (row.color as NoteColor) ?? null
   }
 }
 
@@ -330,12 +384,16 @@ export function createPage(
   pageType: PageType,
   content: string,
   searchContent: string,
-  hierarchy: { parentId: string | null; position: number } = { parentId: null, position: 0 }
+  hierarchy: { parentId: string | null; position: number } = { parentId: null, position: 0 },
+  identity: { icon?: NoteIcon | null; color?: NoteColor | null } = {}
 ): Page {
   const now = new Date().toISOString()
+  const { icon, color } = normalizeNoteIdentity(identity.icon, identity.color)
   db.run(
-    'INSERT INTO pages (id, title, content, page_type, parent_id, position, created_at, updated_at, version) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)',
-    [id, title, content, pageType, hierarchy.parentId, hierarchy.position, now, now]
+    `INSERT INTO pages
+       (id, title, content, page_type, parent_id, position, created_at, updated_at, version, icon, color)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
+    [id, title, content, pageType, hierarchy.parentId, hierarchy.position, now, now, icon, color]
   )
   db.run('INSERT INTO search_index (page_id, title, content) VALUES (?, ?, ?)', [
     id,
@@ -358,7 +416,7 @@ export function nextChildPosition(db: Database, parentId: string | null): number
 export function getPage(db: Database, id: string): Page | null {
   const row = db
     .query(
-      'SELECT id, title, content, page_type, parent_id, position, created_at, updated_at, deleted_at, version FROM pages WHERE id = ? AND deleted_at IS NULL'
+      'SELECT id, title, content, page_type, parent_id, position, created_at, updated_at, deleted_at, version, icon, color FROM pages WHERE id = ? AND deleted_at IS NULL'
     )
     .get(id) as Record<string, unknown> | undefined
   if (!row) return null
@@ -394,6 +452,10 @@ export function updatePageCore(
     content?: string
     pageType?: PageType
     searchContent?: string
+    /** Per-page icon; NULL clears it. Omitted leaves it untouched. */
+    icon?: NoteIcon | null
+    /** Per-page colour; NULL clears it. Omitted leaves it untouched. */
+    color?: NoteColor | null
     /** The version this writer read. Required: there is no unguarded write. */
     version: number
   }
@@ -413,8 +475,24 @@ export function updatePageCore(
     values.push(fields.content)
   }
   if (fields.pageType !== undefined) {
+    // The only writer of this field is the version-checked conversion path.
+    // Guard it against an unknown type so a bad caller cannot store a value no
+    // reader recognises; the shared tuple already includes the three new types.
+    if (!isPageType(fields.pageType)) {
+      throw new UnknownPageTypeError(fields.pageType)
+    }
     sets.push('page_type = ?')
     values.push(fields.pageType)
+  }
+  if (fields.icon !== undefined) {
+    const { icon } = normalizeNoteIdentity(fields.icon, undefined)
+    sets.push('icon = ?')
+    values.push(icon)
+  }
+  if (fields.color !== undefined) {
+    const { color } = normalizeNoteIdentity(undefined, fields.color)
+    sets.push('color = ?')
+    values.push(color)
   }
 
   if (sets.length === 0) return existing
@@ -453,6 +531,8 @@ export function updatePage(
     content?: string
     pageType?: PageType
     searchContent?: string
+    icon?: NoteIcon | null
+    color?: NoteColor | null
     version: number
   }
 ): Page | null {
@@ -509,7 +589,9 @@ export function duplicatePage(db: Database, id: string, searchContent?: string):
       [source.parentId, source.position]
     )
     db.run(
-      'INSERT INTO pages (id, title, content, page_type, parent_id, position, created_at, updated_at, version) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      `INSERT INTO pages
+         (id, title, content, page_type, parent_id, position, created_at, updated_at, version, icon, color)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         newId,
         `${source.title} - Copy`,
@@ -519,7 +601,9 @@ export function duplicatePage(db: Database, id: string, searchContent?: string):
         source.position + 1,
         now,
         now,
-        source.version
+        source.version,
+        source.icon,
+        source.color
       ]
     )
     db.run('INSERT INTO search_index (page_id, title, content) VALUES (?, ?, ?)', [
@@ -590,7 +674,9 @@ export function softDeletePageCore(
     captureKind: 'before_soft_delete',
     actor,
     capturedAt: now,
-    createdAt: existing.createdAt
+    createdAt: existing.createdAt,
+    icon: existing.icon,
+    color: existing.color
   })
 
   // The deleted page is still living at this point, so exclude it explicitly
@@ -637,7 +723,7 @@ export function softDeletePage(
 export function listTrashedPages(db: Database): { pages: Page[]; total: number } {
   const pages = db
     .query(
-      'SELECT id, title, content, page_type, parent_id, position, created_at, updated_at, deleted_at, version FROM pages WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC'
+      'SELECT id, title, content, page_type, parent_id, position, created_at, updated_at, deleted_at, version, icon, color FROM pages WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC'
     )
     .all()
     .map((r) => rowToPage(r as Record<string, unknown>))
@@ -660,6 +746,12 @@ export interface RestorePageOptions {
    * no recomputed value, which fall back to the snapshot text.
    */
   searchContent?: string
+  /**
+   * When true, overwrite the row's icon/color with the revision's values.
+   * Only an explicit "undo to this revision" sets this. A normal trash restore
+   * leaves the values the row had when it was trashed (owner decision 5).
+   */
+  restoreIdentity?: boolean
   actor: RecoveryActor
 }
 
@@ -684,7 +776,7 @@ export function restorePageCore(
 ): Page | null {
   const existing = db
     .query(
-      'SELECT id, title, content, page_type, parent_id, position, created_at, updated_at, deleted_at, version FROM pages WHERE id = ?'
+      'SELECT id, title, content, page_type, parent_id, position, created_at, updated_at, deleted_at, version, icon, color FROM pages WHERE id = ?'
     )
     .get(id) as Record<string, unknown> | undefined
 
@@ -766,6 +858,18 @@ export function restorePageCore(
       [id, revision.title, options.searchContent ?? revision.searchContent ?? '']
     )
     replaceOutgoingLinksCore(db, id, options.links ?? [])
+
+    // Identity is the one field group that does NOT follow the revision on a
+    // normal trash restore: soft delete left the row's icon/color untouched, so
+    // "put it back as it was" keeps those values. Only an explicit undo asks for
+    // the revision's values, including NULL = unset (owner decision 5).
+    if (options.restoreIdentity === true) {
+      db.run('UPDATE pages SET icon = ?, color = ? WHERE id = ?', [
+        revision.icon,
+        revision.color,
+        id
+      ])
+    }
 
     // Insert eligible children under the restored page in recorded order.
     const restoredChildren = listChildRefs(db, id).map((sibling) => sibling.id)
@@ -884,8 +988,20 @@ export function restoreLivingPageCore(
   // and bumps version. deleted_at is deliberately untouched — the page never
   // left the tree — and children are never re-parented or invented.
   db.run(
-    `UPDATE pages SET title = ?, content = ?, page_type = ?, created_at = ?, updated_at = ?, version = version + 1 WHERE id = ?`,
-    [revision.title, revision.content, revision.pageType, revision.createdAt, now, id]
+    `UPDATE pages
+     SET title = ?, content = ?, page_type = ?, icon = ?, color = ?,
+         created_at = ?, updated_at = ?, version = version + 1
+     WHERE id = ?`,
+    [
+      revision.title,
+      revision.content,
+      revision.pageType,
+      revision.icon,
+      revision.color,
+      revision.createdAt,
+      now,
+      id
+    ]
   )
 
   db.run(
@@ -942,6 +1058,10 @@ export function permanentlyDeletePage(db: Database, id: string, actor: RecoveryA
   }
 }
 
+function escapeLikeTerm(term: string): string {
+  return term.replace(/[\\%_]/g, (ch) => `\\${ch}`)
+}
+
 export function listPages(
   db: Database,
   options: { search?: string; limit?: number; offset?: number } = {}
@@ -950,6 +1070,7 @@ export function listPages(
 
   if (search && search.trim().length > 0) {
     const term = search.trim()
+    const likeTerm = `%${escapeLikeTerm(term)}%`
     // The `rowid` in this ORDER BY is a tie-break on `updated_at`, and it is not
     // stable across a backup: SQLite documents that a VACUUM "may change the
     // ROWIDs of entries in any tables that do not have an explicit INTEGER
@@ -961,20 +1082,20 @@ export function listPages(
     // tie-break is not the stable thing to build on. See docs/BACKUP_PLAN.md 3.3.
     const pages = db
       .query(
-        `SELECT p.id, p.title, p.content, p.page_type, p.parent_id, p.position, p.created_at, p.updated_at, p.deleted_at, p.version
+        `SELECT p.id, p.title, p.content, p.page_type, p.parent_id, p.position, p.created_at, p.updated_at, p.deleted_at, p.version, p.icon, p.color
          FROM pages p INNER JOIN search_index si ON si.page_id = p.id
-         WHERE p.deleted_at IS NULL AND (si.title LIKE ? OR si.content LIKE ?)
+         WHERE p.deleted_at IS NULL AND (si.title LIKE ? ESCAPE '\\' OR si.content LIKE ? ESCAPE '\\')
          ORDER BY p.updated_at DESC, p.rowid DESC LIMIT ? OFFSET ?`
       )
-      .all(`%${term}%`, `%${term}%`, limit, offset)
+      .all(likeTerm, likeTerm, limit, offset)
       .map((r) => rowToPage(r as Record<string, unknown>))
 
     const countRow = db
       .query(
         `SELECT COUNT(*) as count FROM pages p INNER JOIN search_index si ON si.page_id = p.id
-         WHERE p.deleted_at IS NULL AND (si.title LIKE ? OR si.content LIKE ?)`
+         WHERE p.deleted_at IS NULL AND (si.title LIKE ? ESCAPE '\\' OR si.content LIKE ? ESCAPE '\\')`
       )
-      .get(`%${term}%`, `%${term}%`) as { count: number }
+      .get(likeTerm, likeTerm) as { count: number }
 
     return { pages, total: countRow.count }
   }
@@ -985,7 +1106,7 @@ export function listPages(
   // from a backup. Content is unaffected. See docs/BACKUP_PLAN.md 3.3.
   const pages = db
     .query(
-      'SELECT id, title, content, page_type, parent_id, position, created_at, updated_at, deleted_at, version FROM pages WHERE deleted_at IS NULL ORDER BY updated_at DESC, rowid DESC LIMIT ? OFFSET ?'
+      'SELECT id, title, content, page_type, parent_id, position, created_at, updated_at, deleted_at, version, icon, color FROM pages WHERE deleted_at IS NULL ORDER BY updated_at DESC, rowid DESC LIMIT ? OFFSET ?'
     )
     .all(limit, offset)
     .map((r) => rowToPage(r as Record<string, unknown>))
@@ -1008,7 +1129,9 @@ function rowToPage(row: Record<string, unknown>): Page {
     createdAt: row.created_at as string,
     updatedAt: row.updated_at as string,
     deletedAt: (row.deleted_at as string) || null,
-    version: row.version as number
+    version: row.version as number,
+    icon: (row.icon as NoteIcon) ?? null,
+    color: (row.color as NoteColor) ?? null
   }
 }
 
@@ -1229,12 +1352,6 @@ export function movePage(
 
 // ---------- Internal page links (backlink index) ----------
 
-export interface PageLinkRef {
-  sourceId: string
-  sourceTitle: string
-  snippet: string | null
-}
-
 /**
  * Replaces a page's outgoing internal-link set atomically. Called on every
  * successful Rich Note content save; targets may reference deleted pages
@@ -1252,23 +1369,6 @@ export function replaceOutgoingLinksCore(
       targetId
     ])
   }
-}
-
-/** Transactional wrapper for callers that do not already hold a write lock. */
-export function replaceOutgoingLinks(db: Database, sourceId: string, targetIds: string[]): void {
-  db.run('BEGIN IMMEDIATE')
-  try {
-    replaceOutgoingLinksCore(db, sourceId, targetIds)
-    db.run('COMMIT')
-  } catch (err) {
-    db.run('ROLLBACK')
-    throw err
-  }
-}
-
-/** Removes a page's outgoing links. Incoming links are kept (broken links). */
-export function deleteOutgoingLinks(db: Database, id: string): void {
-  db.run('DELETE FROM page_links WHERE source_id = ?', [id])
 }
 
 /** Copies outgoing links to a duplicated page (duplicate fidelity). */

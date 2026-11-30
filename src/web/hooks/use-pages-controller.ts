@@ -1,4 +1,5 @@
 import type { Page, PageType } from '@rtwiki/shared/contracts/pages'
+import type { NoteColor, NoteIcon } from '@rtwiki/shared/schemas/note-identity'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { UI_TEXT } from '../config/index.js'
 import { debugLog } from '../diagnostics/debug-log.js'
@@ -63,6 +64,13 @@ export interface PagesController {
   error: string | null
   searchQuery: string
   setSearchQuery: (query: string) => void
+  /**
+   * Local, client-only sidebar tree filter. It is deliberately separate from
+   * `searchQuery`: changing it never triggers the server-backed `q` request and
+   * never replaces the unfiltered `pages` collection.
+   */
+  sidebarFilter: string
+  setSidebarFilter: (value: string) => void
   selectPage: (id: string | null) => void
   createPage: (title: string, pageType: PageType, content?: string) => Promise<Page | null>
   moveTo: (id: string, newParentId: string | null) => void
@@ -73,6 +81,21 @@ export interface PagesController {
   createSiblingAfter: (pageId: string, pageType: PageType) => Promise<void>
   /** Persists editor content and merges the server-returned page into local state. */
   savePageContent: (id: string, content: string) => Promise<boolean>
+  /**
+   * Persists a page's icon/colour through the same versioned `updatePage` path
+   * content and title use. No second write path: the server captures a revision
+   * and enforces the version guard identically for every field.
+   */
+  savePageIdentity: (id: string, icon: NoteIcon | null, color: NoteColor | null) => Promise<boolean>
+  /** Merges a page the server already saved through a dedicated atomic endpoint. */
+  applyServerPage: (page: Page) => void
+  /**
+   * Inserts pages the server already committed (e.g. a confirmed import) into
+   * the local list without a round trip. Inserted locally before any async
+   * refetch so the selection-sync effect never clears a selection that points at
+   * one of these pages mid-flight.
+   */
+  insertPages: (pages: Page[]) => void
   renamePage: (id: string, title: string) => Promise<boolean>
   duplicatePage: (id: string) => Promise<Page | null>
   deletePage: (id: string) => Promise<boolean>
@@ -89,12 +112,17 @@ export function usePagesController(): PagesController {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [searchQuery, setSearchQuery] = useState('')
+  const [sidebarFilter, setSidebarFilter] = useState('')
   const [mutationStatus, setMutationStatus] = useState<MutationStatus>('idle')
   const [mutationError, setMutationError] = useState<string | null>(null)
 
   const searchSeqRef = useRef(0)
   const searchAbortRef = useRef<AbortController | null>(null)
   const mutationTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  // Synchronous mirror of `pages` so callbacks (selectPage, insertPages) can
+  // resolve ids immediately after a local insert, before React re-renders.
+  const pagesRef = useRef<Page[]>([])
+  pagesRef.current = pages
 
   const loadPages = useCallback((query: string | undefined, signal?: AbortSignal) => {
     // Sequence token: a newer load (e.g. the refresh after createPage) must
@@ -180,33 +208,31 @@ export function usePagesController(): PagesController {
     }
   }, [pages, selectedPage])
 
-  const selectPage = useCallback(
-    (id: string | null) => {
-      if (id === null) {
-        setSelectedPage(null)
-        return
-      }
-      // Resolved through an updater rather than looked up and assigned as a
-      // plain value, because a plain value clobbers any selection still queued
-      // ahead of it.
-      //
-      // Creating a page queues `setSelectedPage(newPage)` and then immediately
-      // re-selects the same id, because navigation also has to run. The lookup
-      // below is against a `pages` snapshot taken *before* the insert was
-      // committed, so it missed the page and produced `null` - silently undoing
-      // the selection that had just been made. The result was that creating a
-      // page appeared to do nothing at all: no tab, no editor, no tree row.
-      //
-      // An updater sees the pending state, so the already-correct selection is
-      // kept. A genuinely different id still resolves from the list, and an id
-      // that exists in neither still clears as before.
-      setSelectedPage((prev) => {
-        if (prev !== null && prev.id === id) return prev
-        return pages.find((p) => p.id === id) ?? null
-      })
-    },
-    [pages]
-  )
+  const selectPage = useCallback((id: string | null) => {
+    if (id === null) {
+      setSelectedPage(null)
+      return
+    }
+    // Resolved through an updater rather than looked up and assigned as a
+    // plain value, because a plain value clobbers any selection still queued
+    // ahead of it.
+    //
+    // Creating a page queues `setSelectedPage(newPage)` and then immediately
+    // re-selects the same id, because navigation also has to run. The lookup
+    // below is against a `pages` snapshot taken *before* the insert was
+    // committed, so it missed the page and produced `null` - silently undoing
+    // the selection that had just been made. The result was that creating a
+    // page appeared to do nothing at all: no tab, no editor, no tree row.
+    //
+    // An updater sees the pending state, so the already-correct selection is
+    // kept. A genuinely different id still resolves from the list, and an id
+    // that exists in neither still clears as before. The ref mirror lets a
+    // caller select a page inserted synchronously in the same tick.
+    setSelectedPage((prev) => {
+      if (prev !== null && prev.id === id) return prev
+      return pagesRef.current.find((p) => p.id === id) ?? null
+    })
+  }, [])
 
   const refreshPages = useCallback(() => {
     const controller = new AbortController()
@@ -398,19 +424,70 @@ export function usePagesController(): PagesController {
     [scheduleReset]
   )
 
-  const savePageContent = useCallback(async (id: string, content: string): Promise<boolean> => {
-    try {
-      const updated = await api.updatePage(id, { content })
-      // Merge the server-returned page so a later reopen (without a full
-      // reload) reads the persisted content, not a stale list snapshot.
-      setPages((prev) => prev.map((p) => (p.id === updated.id ? updated : p)))
-      setSelectedPage((prev) => (prev && prev.id === updated.id ? updated : prev))
-      return true
-    } catch {
-      debugLog('error', 'error_api_failure', { pageId: id, code: 'update_page_content' })
-      return false
-    }
+  /**
+   * Merges a page the server already committed through a dedicated endpoint
+   * (a File Note revision, for example). No write is issued here — the caller
+   * owns the single transaction — but local state must still learn the new
+   * content and version so a later reopen does not show a stale snapshot.
+   */
+  const applyServerPage = useCallback((page: Page): void => {
+    setPages((prev) => prev.map((p) => (p.id === page.id ? page : p)))
+    setSelectedPage((prev) => (prev && prev.id === page.id ? page : prev))
   }, [])
+
+  const insertPages = useCallback((incoming: Page[]): void => {
+    if (incoming.length === 0) return
+    const incomingIds = new Set(incoming.map((p) => p.id))
+    const next = [...incoming, ...pagesRef.current.filter((p) => !incomingIds.has(p.id))]
+    // Update the ref synchronously so a same-tick selectPage(id) can resolve the
+    // imported page before React commits the state update.
+    pagesRef.current = next
+    setPages(next)
+  }, [])
+
+  const savePageContent = useCallback(
+    async (id: string, content: string): Promise<boolean> => {
+      try {
+        const updated = await api.updatePage(id, { content })
+        // Merge the server-returned page so a later reopen (without a full
+        // reload) reads the persisted content, not a stale list snapshot.
+        applyServerPage(updated)
+        return true
+      } catch {
+        debugLog('error', 'error_api_failure', { pageId: id, code: 'update_page_content' })
+        return false
+      }
+    },
+    [applyServerPage]
+  )
+
+  /**
+   * Writes per-page identity through the one versioned update path. The picker
+   * is controlled by `selectedPage`, so merging the server-returned page here
+   * re-baselines it from the authoritative values (including the new version).
+   * A 409 arrives as `PageVersionConflictError`; its server wording is surfaced
+   * through `mutationError` (the global error alert) and no local identity
+   * state is changed, so the rejected choice is never shown as saved.
+   */
+  const savePageIdentity = useCallback(
+    async (id: string, icon: NoteIcon | null, color: NoteColor | null): Promise<boolean> => {
+      setMutationStatus('saving')
+      setMutationError(null)
+      try {
+        const updated = await api.updatePage(id, { icon, color })
+        applyServerPage(updated)
+        setMutationStatus('saved')
+        scheduleReset()
+        return true
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'Failed to update page identity'
+        setMutationStatus('error')
+        setMutationError(message)
+        return false
+      }
+    },
+    [applyServerPage, scheduleReset]
+  )
 
   const renamePage = useCallback(
     async (id: string, title: string): Promise<boolean> => {
@@ -513,9 +590,14 @@ export function usePagesController(): PagesController {
     error,
     searchQuery,
     setSearchQuery,
+    sidebarFilter,
+    setSidebarFilter,
     selectPage,
     createPage,
     savePageContent,
+    savePageIdentity,
+    applyServerPage,
+    insertPages,
     moveTo,
     moveRelative,
     moveToPosition,

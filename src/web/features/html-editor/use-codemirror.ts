@@ -20,12 +20,13 @@ import {
   highlightActiveLine,
   highlightActiveLineGutter,
   keymap,
-  lineNumbers
+  lineNumbers,
+  placeholder
 } from '@codemirror/view'
 import { useEffect, useRef } from 'react'
 import { htmlEditorHighlighting, htmlEditorTheme } from './editor-theme.js'
 
-export type CodeEditorLanguage = 'html' | 'css' | 'javascript' | 'markdown'
+export type CodeEditorLanguage = 'html' | 'css' | 'javascript' | 'markdown' | 'plaintext'
 
 export interface EditorStats {
   line: number
@@ -66,10 +67,19 @@ function languageExtension(language: CodeEditorLanguage): Extension {
       return javascript()
     case 'markdown':
       return markdown()
+    case 'plaintext':
+      // No grammar: the document is still fully editable (line numbers,
+      // history, search, folding and indentation all remain), it simply has no
+      // syntax highlighting. This is the Code Note fallback for languages the
+      // four bundled CodeMirror grammars do not cover.
+      return []
   }
 }
 
 const BASE_FONT_SIZE = 14
+
+/** Default indent unit, kept here so the editor and its callers share one value. */
+export const DEFAULT_INDENT_UNIT = '  '
 
 export interface UseCodeMirrorOptions {
   /** Controlled document value. */
@@ -82,27 +92,34 @@ export interface UseCodeMirrorOptions {
   wordWrap: boolean
   /** Font size in px (toolbar-controlled). */
   fontSize: number
+  /** Indent unit inserted by indentation commands. Defaults to two spaces. */
+  indentUnit?: string
   /** Selection/caret statistics for the status row. */
   onStatsChange?: (stats: EditorStats) => void
   /** Extra key bindings; return true to mark a keystroke handled. */
   extraKeys?: Array<{ key: string; run: () => boolean }>
+  /**
+   * Ghost text shown only while the document is empty. It is a CodeMirror
+   * decoration, never part of the document, so it cannot be saved or executed.
+   */
+  placeholder?: string
 }
 
 export interface UseCodeMirrorResult {
   /** Ref callback attaching the editor to a host element. */
   attach: (element: HTMLDivElement | null) => void
-  /** Imperative view access for toolbar commands (undo/find/formatÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â¦). */
+  /** Imperative view access for toolbar commands (undo/find/format...). */
   getView: () => EditorView | null
 }
 
 /**
- * Thin lifecycle wrapper around CodeMirror 6 ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â deliberately no third-party
+ * Thin lifecycle wrapper around CodeMirror 6 -- deliberately no third-party
  * React binding.
  *
  * The view is created ONCE per pane lifetime and survives source-field
  * switches: the document, language and history are swapped through
  * compartments instead of remounting. Remounting per field was the defect-1
- * amplifier ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â a fresh view seeded mid-flush could resurrect stale text and
+ * amplifier -- a fresh view seeded mid-flush could resurrect stale text and
  * destroyed typing continuity. History is reset together with the language
  * so an undo after a switch can never drag a previous field's document into
  * the current one.
@@ -115,9 +132,9 @@ export interface UseCodeMirrorResult {
 export function useCodeMirror(options: UseCodeMirrorOptions): UseCodeMirrorResult {
   const hostRef = useRef<HTMLDivElement | null>(null)
   const viewRef = useRef<EditorView | null>(null)
-  // Last document string this hook emitted or received ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â the loop guard.
+  // Last document string this hook emitted or received -- the loop guard.
   const lastValueRef = useRef(options.value)
-  // Last language configured into the view ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â drives compartment swaps.
+  // Last language configured into the view -- drives compartment swaps.
   const lastLanguageRef = useRef(options.language)
   const onChangeRef = useRef(options.onChange)
   onChangeRef.current = options.onChange
@@ -129,6 +146,7 @@ export function useCodeMirror(options: UseCodeMirrorOptions): UseCodeMirrorResul
   const historyCompartmentRef = useRef(new Compartment())
   const wrapCompartmentRef = useRef(new Compartment())
   const fontCompartmentRef = useRef(new Compartment())
+  const indentCompartmentRef = useRef(new Compartment())
 
   const emitStats = (view: EditorView): void => {
     const head = view.state.selection.main.head
@@ -154,6 +172,9 @@ export function useCodeMirror(options: UseCodeMirrorOptions): UseCodeMirrorResul
         doc: options.value,
         extensions: [
           lineNumbers(),
+          // Ghost hint for an empty document (F17). Static for the view's
+          // lifetime; an empty string is a no-op for every other editor.
+          placeholder(options.placeholder ?? ''),
           highlightActiveLineGutter(),
           historyCompartmentRef.current.of(history()),
           languageCompartmentRef.current.of(languageExtension(options.language)),
@@ -183,7 +204,7 @@ export function useCodeMirror(options: UseCodeMirrorOptions): UseCodeMirrorResul
             ...defaultKeymap,
             ...historyKeymap
           ]),
-          indentUnit.of('  '),
+          indentCompartmentRef.current.of(indentUnit.of(options.indentUnit ?? DEFAULT_INDENT_UNIT)),
           EditorView.contentAttributes.of({ 'aria-label': options.ariaLabel }),
           EditorView.updateListener.of((update) => {
             if (update.docChanged) {
@@ -235,7 +256,7 @@ export function useCodeMirror(options: UseCodeMirrorOptions): UseCodeMirrorResul
     })
   }, [options.value])
 
-  // Word-wrap toggle reconfigures in place ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â never a remount, never a draft
+  // Word-wrap toggle reconfigures in place -- never a remount, never a draft
   // reset.
   useEffect(() => {
     const view = viewRef.current
@@ -257,6 +278,18 @@ export function useCodeMirror(options: UseCodeMirrorOptions): UseCodeMirrorResul
       )
     })
   }, [options.fontSize])
+
+  // Indent-unit changes reconfigure in place, so a Code Note's indent setting
+  // takes effect on the next indentation command without remounting the view.
+  useEffect(() => {
+    const view = viewRef.current
+    if (!view) return
+    view.dispatch({
+      effects: indentCompartmentRef.current.reconfigure(
+        indentUnit.of(options.indentUnit ?? DEFAULT_INDENT_UNIT)
+      )
+    })
+  }, [options.indentUnit])
 
   return {
     attach: (element: HTMLDivElement | null) => {

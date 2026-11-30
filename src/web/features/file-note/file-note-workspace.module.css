@@ -1,0 +1,90 @@
+.root {
+  display: flex;
+  flex-direction: column;
+  gap: var(--mantine-spacing-xs);
+  width: 100%;
+  min-height: 0;
+  flex: 1;
+}
+
+/* Action row: upload/revision, download and open externally. These are file
+   operations, not editor formatting commands, so they stay local to this
+   surface rather than entering the capability-driven toolbar. */
+.actions {
+  flex: 0 0 auto;
+}
+
+.hiddenInput {
+  display: none;
+}
+
+.preview {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid var(--rtwiki-border, var(--mantine-color-default-border));
+  border-radius: var(--mantine-radius-md);
+  background: var(--rtwiki-pane, var(--mantine-color-body));
+}
+
+.document {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: var(--rtwiki-document-inset, var(--mantine-spacing-md));
+  background: var(--rtwiki-pane, var(--mantine-color-body));
+}
+
+.document pre {
+  margin: 0;
+  font-family: var(--mantine-font-family-monospace);
+  font-size: var(--mantine-font-size-sm);
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* The viewer injects its own themed tokens; the host only supplies the box. */
+:global(.rtwiki-file-note-viewer) {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  width: 100%;
+}
+
+.imagePane {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: auto;
+  padding: var(--mantine-spacing-md);
+}
+
+.imagePane img,
+.imagePane video {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+}
+
+.htmlFrame {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  overflow: hidden;
+}
+
+.raw {
+  margin: 0;
+  padding: var(--mantine-spacing-sm);
+  font-family: var(--mantine-font-family-monospace);
+  font-size: var(--mantine-font-size-sm);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: var(--mantine-color-default);
+  border-radius: var(--mantine-radius-sm);
+}

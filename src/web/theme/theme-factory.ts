@@ -1,5 +1,7 @@
 import {
+  Badge,
   Card,
+  CloseButton,
   Combobox,
   createTheme,
   Input,
@@ -81,6 +83,14 @@ export function toAppTheme(json: unknown): AppTheme {
       variantColorResolver: createVariantColorResolver(),
       components: {
         /*
+         * Mantine uppercases Badge labels by default. RTWiki badges carry
+         * sentence-case state text ("Rendering off", "JavaScript off"), so the
+         * shouty transform was wrong on every surface (F18). One theme default
+         * fixes all badges at once; an explicit `tt` at a call site (e.g. the
+         * trash type badges' `tt="capitalize"`) still wins over the default.
+         */
+        Badge: Badge.extend({ defaultProps: { tt: 'none' } }),
+        /*
          * Hardcoded-surface class (see HARDCODED_SURFACE_SLOTS above). Each
          * slot gets an inline background-color that is a var(--...) reference
          * to an existing RTWiki token — never a literal colour.
@@ -152,6 +162,25 @@ export function toAppTheme(json: unknown): AppTheme {
            * floating background recipe.
            */
           vars: () => ({ tooltip: { '--tooltip-color': 'var(--rtwiki-text)' } })
+        }),
+        /*
+         * Every icon-only close button in the app — Modal's and Drawer's
+         * included, because both render Mantine's `CloseButton` internally —
+         * gets an accessible name from one place. Without it the close control
+         * on every dialog and drawer was an unlabelled icon to a screen reader
+         * (F15). A theme default rather than a prop at each call site means a
+         * new dialog cannot forget it.
+         */
+        CloseButton: CloseButton.extend({
+          /*
+           * Mantine's polymorphic factory types `defaultProps` with its own
+           * props only, so ARIA attributes are omitted from the type even
+           * though the rendered <button> accepts them. The cast is narrow and
+           * the value is a plain string attribute, not a structural change.
+           */
+          defaultProps: { 'aria-label': 'Close' } as unknown as NonNullable<
+            Parameters<typeof CloseButton.extend>[0]['defaultProps']
+          >
         }),
         /*
          * Scrollbar thickness for every `ScrollArea` in the application.

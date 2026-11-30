@@ -10,7 +10,6 @@ interface DashboardProps {
   pages: Page[]
   loading: boolean
   error: string | null
-  searchQuery: string
   onOpen: (id: string) => void
   onDuplicate: (id: string) => void
   onDelete: (id: string) => void
@@ -35,7 +34,6 @@ function DashboardContent({
   pages,
   loading,
   error,
-  searchQuery,
   onOpen,
   onDuplicate,
   onDelete,
@@ -61,18 +59,8 @@ function DashboardContent({
     )
   }
 
-  if (pages.length === 0 && !searchQuery.trim()) {
+  if (pages.length === 0) {
     return <EmptyState onCreateRich={onCreateRich} onCreateHtml={onCreateHtml} />
-  }
-
-  if (pages.length === 0 && searchQuery.trim()) {
-    return (
-      <Stack align="center" gap="sm" py="xl">
-        <Text c="dimmed" ta="center">
-          {UI_TEXT.noResults}
-        </Text>
-      </Stack>
-    )
   }
 
   return (

@@ -105,12 +105,6 @@ export function setWordWrap(value: boolean): void {
   for (const listener of listeners) listener()
 }
 
-export function setSpellCheck(value: boolean): void {
-  current = { ...current, spellCheck: value }
-  persist()
-  for (const listener of listeners) listener()
-}
-
 /**
  * Adds a word to the personal dictionary.
  *
@@ -119,33 +113,6 @@ export function setSpellCheck(value: boolean): void {
  * Returns false when the list is full or the word is unusable, so a caller can
  * tell the user rather than silently dropping it.
  */
-export function addPersonalWord(raw: string): boolean {
-  const word = normaliseWord(raw)
-  if (word === null) return false
-  if (current.personalWords.length >= MAX_PERSONAL_WORDS) return false
-  const exists = current.personalWords.some(
-    (existing) => existing.toLowerCase() === word.toLowerCase()
-  )
-  if (exists) return true
-  current = { ...current, personalWords: [...current.personalWords, word] }
-  persist()
-  for (const listener of listeners) listener()
-  return true
-}
-
-export function removePersonalWord(raw: string): boolean {
-  const word = normaliseWord(raw)
-  if (word === null) return false
-  const next = current.personalWords.filter(
-    (existing) => existing.toLowerCase() !== word.toLowerCase()
-  )
-  if (next.length === current.personalWords.length) return false
-  current = { ...current, personalWords: next }
-  persist()
-  for (const listener of listeners) listener()
-  return true
-}
-
 export function subscribeEditorPreferences(listener: () => void): () => void {
   listeners.add(listener)
   return () => {

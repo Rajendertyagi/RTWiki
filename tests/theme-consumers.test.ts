@@ -474,7 +474,11 @@ const THIRD_PARTY_SURFACES: readonly ThirdPartySurface[] = [
     name: 'Mermaid renderer',
     file: 'features/rich-editor/blocks/mermaid-render.ts',
     disposition: 'scheme-matched',
-    pattern: ["type MermaidTheme = 'default' | 'dark'", '...MERMAID_CONFIG, theme }'],
+    pattern: [
+      "type MermaidTheme = 'default' | 'dark'",
+      '...MERMAID_CONFIG,',
+      'deterministicIDSeed:'
+    ],
     forbidden: ['var(--'],
     note: 'scheme-matched default/dark; theme-following DEFERRED (Decision 2)'
   },
@@ -509,7 +513,8 @@ describe('C8 — third-party surface classification', () => {
   it('Mermaid stays scheme-matched and does not follow RTWiki themes (Decision 2)', () => {
     const source = readWeb('features/rich-editor/blocks/mermaid-render.ts')
     expect(source).toContain("type MermaidTheme = 'default' | 'dark'")
-    expect(source).toContain('...MERMAID_CONFIG, theme }')
+    expect(source).toContain('...MERMAID_CONFIG,')
+    expect(source).toContain('deterministicIDSeed:')
     expect(source).not.toContain('var(--')
   })
 })

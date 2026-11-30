@@ -2,6 +2,7 @@ import { MAX_PAGE_JSON_BODY_BYTES } from '@rtwiki/shared/constants'
 import { PageMoveSchema } from '@rtwiki/shared/schemas/page-move'
 import {
   BatchCreatePagesSchema,
+  ConvertPageSchema,
   CreatePageSchema,
   UpdatePageSchema
 } from '@rtwiki/shared/schemas/pages'
@@ -349,6 +350,56 @@ export function createPageRoutes(getDbFn: () => ReturnType<typeof getDb>): Hono 
           return c.json({ error: 'Page not found' }, 404)
         }
         return c.json({ page })
+      } catch (err) {
+        if (err instanceof PageVersionConflictError) {
+          return c.json({ error: PAGE_VERSION_CONFLICT_MESSAGE }, 409)
+        }
+        if (err instanceof service.PageValidationError) {
+          return c.json({ error: err.message }, 400)
+        }
+        const message = err instanceof Error ? err.message : String(err)
+        return c.json({ error: message }, 500)
+      }
+    }
+  )
+
+  // Explicit, version-checked type conversion. Deliberately NOT a field on
+  // PATCH: a stale writer must never silently retype a page. Only the pairs in
+  // the service's closed list are accepted; every other request answers 400.
+  routes.post(
+    '/:id/convert',
+    describeRoute({
+      tags: [AI_SAFE_TAG],
+      summary: 'Convert a page to another type',
+      description:
+        'Version-checked conversion. The expectedVersion field is the optimistic-lock token. Only explicitly implemented pairs are accepted; a lossy conversion returns a warning and keeps the original in revision history.',
+      requestBody: {
+        required: true,
+        content: { 'application/json': { schema: resolver(ConvertPageSchema) } }
+      },
+      responses: {
+        200: { description: 'Converted page, with an optional warning for lossy pairs' },
+        400: { description: 'Invalid input or unavailable pair' },
+        404: { description: 'Not found' },
+        409: { description: 'Version conflict' }
+      }
+    }),
+    async (c) => {
+      const bodyResult = await readJsonBody(c)
+      if (!bodyResult.ok) {
+        return bodyResult.response
+      }
+      try {
+        const parsed = ConvertPageSchema.safeParse(bodyResult.body)
+        if (!parsed.success) {
+          return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid input' }, 400)
+        }
+        const db = getDbFn()
+        const result = service.convertPage(db, c.req.param('id'), parsed.data)
+        if (!result) {
+          return c.json({ error: 'Page not found' }, 404)
+        }
+        return c.json(result)
       } catch (err) {
         if (err instanceof PageVersionConflictError) {
           return c.json({ error: PAGE_VERSION_CONFLICT_MESSAGE }, 409)

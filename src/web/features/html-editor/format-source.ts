@@ -28,6 +28,9 @@ async function loadPlugins(language: CodeEditorLanguage): Promise<Plugin[]> {
       // Markdown has no standalone formatter wired into the source toolbar;
       // callers only format html/css/javascript, so this stays empty.
       return []
+    case 'plaintext':
+      // A Code Note falling back to plain text has no formatter plugin.
+      return []
   }
 }
 

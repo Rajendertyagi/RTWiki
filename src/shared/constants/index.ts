@@ -110,11 +110,52 @@ export const IMPORT_PREVIEW_MAX_FILES_PER_PREVIEW = 50
  * 50 MB file to `FileReader` for a check that was always going to fail.
  */
 export const MARKDOWN_IMPORT_MAX_FILE_BYTES = 1024 * 1024
+
+/**
+ * Largest number of data rows rendered into a Markdown table when a `.csv` is
+ * converted to a native note (Phase 2 import routing). Beyond this the table is
+ * bounded and a `csv/truncated` warning is emitted — never a silent truncation.
+ * The original bytes are always stored as an attachment, so nothing is lost.
+ */
+export const CSV_TABLE_MAX_ROWS = 1000
 // Live-preview rebuild delay for editable HTML pages: applied after the last
 // keystroke so typing never rebuilds the sandboxed document per keystroke.
 export const PREVIEW_REBUILD_DEBOUNCE_MS = 800 as const
 export const PROVISIONAL_AUTOSAVE_DEBOUNCE_MS = 2000 as const
 export const PROVISIONAL_MAX_ATTACHMENT_SIZE_BYTES = 100 * 1024 * 1024
+
+/**
+ * Render Note isolated-runtime contract (Phase 10). These are defined once here
+ * so the host bridge, the frame runtime and the tests cannot drift apart. None
+ * of them is a new global request ceiling — they bound only the render bridge.
+ */
+/** Version stamped on every bridge message; a mismatch is rejected. */
+export const RENDER_BRIDGE_VERSION = 1 as const
+/** Per-instance channel: 16 cryptographically random bytes, hex-encoded. */
+export const RENDER_CHANNEL_BYTES = 16 as const
+/** Largest compiled script injected into the isolated frame. */
+export const RENDER_MAX_CODE_BYTES = 1024 * 1024
+
+/** Debounce between a JSX edit and its automatic recompile (R-B). */
+export const RENDER_COMPILE_DEBOUNCE_MS = 250 as const
+/** Largest single bridge payload (requests and responses). */
+export const RENDER_MAX_PAYLOAD_BYTES = 8 * 1024
+/** Deadline for a frame request to receive its response. */
+export const RENDER_REQUEST_TIMEOUT_MS = 5000 as const
+/** Deadline for the frame to report ready after a rebuild. */
+export const RENDER_READY_TIMEOUT_MS = 10000 as const
+/** Frame heartbeat cadence; the host treats a missed heartbeat as runaway code. */
+export const RENDER_HEARTBEAT_INTERVAL_MS = 1000 as const
+/** Host watchdog window: no heartbeat for this long destroys the frame. */
+export const RENDER_HEARTBEAT_TIMEOUT_MS = 4000 as const
+/** Maximum bridge requests accepted per sliding window. */
+export const RENDER_RATE_LIMIT_MAX = 20 as const
+/** Sliding window for the bridge request rate limit. */
+export const RENDER_RATE_WINDOW_MS = 1000 as const
+/** Local, same-origin path of the standalone frame runtime bundle. */
+export const RENDER_FRAME_RUNTIME_PATH = '/render-frame-runtime.js' as const
+/** Local, same-origin path of the dedicated Render Note compiler worker. */
+export const RENDER_COMPILER_WORKER_PATH = '/render-compiler-worker.js' as const
 
 /**
  * Size above which an accepted document is flagged with a warning.
@@ -258,8 +299,6 @@ export const SCHEDULE_COLORS = [
   'pink'
 ] as const
 
-export type ScheduleColor = (typeof SCHEDULE_COLORS)[number]
-
 export const DEFAULT_PERIOD_NOTIFICATIONS = {
   enabled: true,
   start: true,
@@ -304,12 +343,6 @@ export const SHUTDOWN_DRAIN_TIMEOUT_MS = 2_000 as const
 // database is still closed: the folder is normally safe to copy after a clean close.
 export const SHUTDOWN_FULL_SAVE_TIMEOUT_MS = 3_000 as const
 
-// Bounds for the shell's own log file (S3): a portable app must not slowly fill
-// the drive. The shell keeps this many recent rotated files, each capped in size.
-export const SHELL_LOG_FILENAME = 'rtwiki-shell.log' as const
-export const SHELL_LOG_MAX_BYTES = 512 * 1024
-export const SHELL_LOG_MAX_ROTATED_FILES = 3
-
 // Window close behaviors for the desktop shell (ADR-011). Single source of
 // truth shared by the server validator, the Settings UI, and documentation.
 export const CLOSE_BEHAVIORS = ['ask', 'minimize', 'quit'] as const
@@ -326,11 +359,16 @@ export const SETTINGS_KEY_SERVER_PORT = 'server.port' as const
 export const SETTINGS_KEY_CLOSE_BEHAVIOR = 'desktop.closeBehavior' as const
 export const SETTINGS_KEY_REMEMBER_CLOSE_CHOICE = 'desktop.rememberCloseChoice' as const
 export const SETTINGS_KEY_BACKUP_SLOTS = 'backup.slots' as const
-export const SETTINGS_KEY_WINDOW_GEOMETRY = 'window.geometry' as const
 export const SETTINGS_KEY_THEME_ID = 'appearance.themeId' as const
 export const SETTINGS_KEY_COLOR_SCHEME = 'appearance.colorScheme' as const
 export const SETTINGS_KEY_CONTRAST = 'appearance.contrast' as const
 export const SETTINGS_KEY_GLASS_OPACITY = 'appearance.glassOpacity' as const
+export const SETTINGS_KEY_AI_TOOLS = 'ai.tools' as const
+
+/** Groups that can be exposed through the derived AI tool manifest. */
+export const AI_TOOL_GROUPS = ['pages', 'attachments', 'schedule', 'settings', 'import'] as const
+
+export type AiToolGroup = (typeof AI_TOOL_GROUPS)[number]
 
 /** Valid color-scheme choices. `auto` follows the operating system. */
 export const COLOR_SCHEMES = ['auto', 'light', 'dark'] as const

@@ -800,6 +800,14 @@ const CLASS_BASELINE: readonly ClassBaselineEntry[] = [
   },
   {
     class: 'size',
+    file: 'src/web/features/render-note/render-note.module.css',
+    value: '240px',
+    count: 1,
+    disposition: 'tracked-debt',
+    note: 'size literal with no shared token; accepted in the reviewed baseline'
+  },
+  {
+    class: 'size',
     file: 'src/web/features/settings/debug-log-viewer.module.css',
     value: '220px',
     count: 2,

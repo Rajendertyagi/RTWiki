@@ -44,6 +44,24 @@ export const SEARCH_INDEX_MAX_CHARS = 200_000 as const
 /** Separator between sources, chosen so a term cannot span the boundary and match falsely. */
 const SOURCE_SEPARATOR = '\n\n'
 
+/**
+ * Reads one string field from a stored JSON object, or '' for malformed/legacy
+ * content. Used by the newer page types whose canonical shape is a small object
+ * with a single readable field; the caller applies the shared character cap.
+ */
+function readStringField(storedContent: string, key: string): string {
+  try {
+    const parsed: unknown = JSON.parse(storedContent)
+    if (parsed !== null && typeof parsed === 'object' && key in parsed) {
+      const value = (parsed as Record<string, unknown>)[key]
+      if (typeof value === 'string') return value
+    }
+  } catch {
+    // Malformed/legacy content falls through to the empty-string contract.
+  }
+  return ''
+}
+
 /** Elements whose entire subtree is invisible machinery, never readable text. */
 const EXCLUDED_ELEMENTS = new Set(['script', 'style', 'template'])
 
@@ -389,6 +407,27 @@ export function extractSearchableContent(pageType: PageType, storedContent: stri
       // Malformed/legacy content falls through to the empty-string contract.
     }
     return ''
+  }
+  // Code Notes: the authored source is readable text. `language` is metadata,
+  // never an execution instruction, and is deliberately not indexed as prose.
+  if (pageType === 'code') {
+    return readStringField(storedContent, 'source').slice(0, SEARCH_EXTRACTION_MAX_CHARS)
+  }
+  // File Notes: the display name and detected format describe the referenced
+  // attachment; the opaque URL is not readable prose and is not indexed.
+  if (pageType === 'file') {
+    return [
+      readStringField(storedContent, 'displayName'),
+      readStringField(storedContent, 'detectedFormat')
+    ]
+      .filter((part) => part.length > 0)
+      .join(' ')
+      .slice(0, SEARCH_EXTRACTION_MAX_CHARS)
+  }
+  // Render Notes: the authored JSX source is readable text (R-B stores it on
+  // the page itself). It is indexed as plain text, never executed.
+  if (pageType === 'render') {
+    return readStringField(storedContent, 'source').slice(0, SEARCH_EXTRACTION_MAX_CHARS)
   }
   // Rich pages: parse BlockNote JSON into readable text (never raw JSON).
   return extractSearchableRich(storedContent)

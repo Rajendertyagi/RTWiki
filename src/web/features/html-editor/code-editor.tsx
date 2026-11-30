@@ -17,12 +17,16 @@ export interface CodeEditorProps {
   wordWrap?: boolean
   /** Editor font size in px (toolbar-controlled). */
   fontSize?: number
+  /** Indent unit inserted by indentation commands. Defaults to two spaces. */
+  indentUnit?: string
   /** Receives caret/selection statistics for the status row. */
   onStatsChange?: (stats: EditorStats) => void
   /** Receives the imperative view accessor for toolbar commands. */
   onViewAccessor?: (accessor: UseCodeMirrorResult['getView']) => void
   /** Extra key bindings; return true to mark a keystroke handled. */
   extraKeys?: Array<{ key: string; run: () => boolean }>
+  /** Ghost text shown only while the document is empty (never stored). */
+  placeholder?: string
 }
 
 /**
@@ -37,8 +41,10 @@ export function CodeEditor(props: CodeEditorProps): JSX.Element {
     ariaLabel: props.label,
     wordWrap: props.wordWrap ?? true,
     fontSize: props.fontSize ?? 14,
+    indentUnit: props.indentUnit,
     onStatsChange: props.onStatsChange,
-    extraKeys: props.extraKeys
+    extraKeys: props.extraKeys,
+    placeholder: props.placeholder
   })
 
   // Hand the imperative accessor up once; the parent keeps it in a ref so

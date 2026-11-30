@@ -77,7 +77,14 @@ export function PreviewFrame({
   // channel ID so stale messages from a previous preview can never be
   // accepted by the listener; failures are reported and rendered as a
   // recoverable error instead of crashing the workspace.
-  const buildPreview = useCallback((): BuildResult => {
+  //
+  // Pure with respect to refs: callers commit the returned channel/generation
+  // so React StrictMode double-invocation cannot leave refs out of sync with
+  // the rendered srcdoc.
+  const buildPreview = useCallback((): BuildResult & {
+    channelId?: string
+    generation?: number
+  } => {
     try {
       if (!nonce) {
         // Fail closed AND report: a served document without its nonce means
@@ -88,15 +95,17 @@ export function PreviewFrame({
         })
         return { error: UI_TEXT.htmlPreviewNonceMissing }
       }
-      channelIdRef.current = generateChannelId()
+      const channelId = generateChannelId()
       const normalized = normalizePreviewHtml(content.html)
-      generationRef.current += 1
+      const generation = generationRef.current + 1
       debugLog('preview', 'preview_render_built', {
-        gen: generationRef.current,
+        gen: generation,
         len: content.html.length + content.css.length + content.javascript.length,
         hash: safeHash(content.html + content.css + content.javascript)
       })
       return {
+        channelId,
+        generation,
         srcdoc: buildPreviewDocument({
           normalizedHead: normalized.head,
           normalizedBody: normalized.body,
@@ -104,7 +113,7 @@ export function PreviewFrame({
           javascript: content.javascript,
           jsEnabled: content.jsEnabled,
           nonce,
-          channelId: channelIdRef.current,
+          channelId,
           documentBackground: canvasColor,
           documentColor: textColor
         })
@@ -119,17 +128,47 @@ export function PreviewFrame({
     }
   }, [content, nonce, canvasColor, textColor])
 
-  const [result, setResult] = useState<BuildResult>(() => buildPreview())
+  const commitPreview = useCallback(
+    (built: BuildResult & { channelId?: string; generation?: number }): BuildResult => {
+      if (built.channelId) {
+        channelIdRef.current = built.channelId
+      }
+      if (typeof built.generation === 'number') {
+        generationRef.current = built.generation
+      }
+      return { srcdoc: built.srcdoc, error: built.error }
+    },
+    []
+  )
 
-  // Rebuild whenever the page content or the serving nonce changes.
+  const initialBuildRef = useRef<BuildResult | null>(null)
+  const [result, setResult] = useState<BuildResult>(() => {
+    if (initialBuildRef.current) {
+      return initialBuildRef.current
+    }
+    const built = buildPreview()
+    const committed = commitPreview(built)
+    initialBuildRef.current = committed
+    return committed
+  })
+
+  // Rebuild whenever the page content or the serving nonce changes. Skip the
+  // mount run: the initial state already built the document, and rebuilding here
+  // would regenerate the channel ID while the live iframe still holds the
+  // previous srcdoc, causing the parent to reject the ready message.
+  const hasMountedRef = useRef(false)
   useEffect(() => {
-    setResult(buildPreview())
-  }, [buildPreview])
+    if (!hasMountedRef.current) {
+      hasMountedRef.current = true
+      return
+    }
+    setResult(commitPreview(buildPreview()))
+  }, [buildPreview, commitPreview])
 
   const retry = useCallback((): void => {
     setStatus({ kind: 'idle' })
-    setResult(buildPreview())
-  }, [buildPreview])
+    setResult(commitPreview(buildPreview()))
+  }, [buildPreview, commitPreview])
 
   const handleMessage = useCallback(
     (event: MessageEvent): void => {

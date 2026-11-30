@@ -8,14 +8,16 @@ import { useState } from 'react'
 import { SearchInput } from '../components/search-input.js'
 import { UI_TEXT } from '../config/index.js'
 import { PageTree } from '../features/sidebar/page-tree.js'
+import { filterAncestorIds, visiblePagesForTree } from '../hooks/pages-controller-utils.js'
 import classes from './sidebar.module.css'
 
 interface SidebarProps {
   pages: Page[]
   loading: boolean
   error: string | null
-  searchQuery: string
-  onSearchChange: (value: string) => void
+  /** Local, client-only tree filter. Never sent to the server as `q`. */
+  filter: string
+  onFilterChange: (value: string) => void
   selectedId: string | null
   onSelect: (id: string | null) => void
   searchInputRef?: React.RefObject<HTMLInputElement | null>
@@ -35,8 +37,7 @@ interface SidebarProps {
   onDropMove: (id: string, newParentId: string | null, newPosition: number) => void
   /** Creates a new ROOT page from the tree's empty-space context menu. */
   onCreateRoot?: (pageType: PageType) => void
-  /** Opens an HTML page's virtual source subfile in the central workspace. */
-  onOpenHtmlSource: (pageId: string, field: 'html' | 'css' | 'javascript') => void
+
   /** Session-restoration seed for tree expansion (see usePageTree). */
   seedExpandedIds?: ReadonlySet<string>
   /** Expansion observation for session persistence. */
@@ -57,8 +58,8 @@ export function Sidebar({
   pages,
   loading,
   error,
-  searchQuery,
-  onSearchChange,
+  filter,
+  onFilterChange,
   selectedId,
   onSelect,
   searchInputRef,
@@ -73,13 +74,18 @@ export function Sidebar({
   onMoveRelative,
   onDropMove,
   onCreateRoot,
-  onOpenHtmlSource,
   seedExpandedIds,
   onExpandedChange,
   onImportFile,
   onExportPage
 }: SidebarProps): JSX.Element {
   const [importError, setImportError] = useState<string | null>(null)
+
+  // Filter only the rendered tree rows. `pages` stays the complete, unfiltered
+  // collection for hierarchy, drag-and-drop index math and every other consumer;
+  // this is a pure view over it, never a mutation or a server query.
+  const visiblePages = visiblePagesForTree(pages, filter)
+  const filterExpandedIds = filter.trim() ? filterAncestorIds(pages, filter) : undefined
 
   // Mantine owns the hidden file input and its lifecycle. The hook lives here in
   // the Sidebar (not inside the context Menu), so the menu closing cannot unmount
@@ -114,7 +120,7 @@ export function Sidebar({
   return (
     <div className={classes.sidebarRoot}>
       <div className={classes.searchSection}>
-        <SearchInput ref={searchInputRef} value={searchQuery} onChange={onSearchChange} />
+        <SearchInput ref={searchInputRef} value={filter} onChange={onFilterChange} />
       </div>
 
       {/*
@@ -155,35 +161,34 @@ export function Sidebar({
               <span className={classes.navLabel}>{UI_TEXT.rootEntryLabel}</span>
             </button>
 
-            {loading ? null : pages.length === 0 && !loading ? (
+            {visiblePages.length === 0 ? (
               <Text size="sm" c="dimmed" ta="center" className={classes.listEmpty}>
-                {searchQuery.trim() ? UI_TEXT.noResults : UI_TEXT.emptyDescription}
+                {filter.trim() ? UI_TEXT.noResults : UI_TEXT.emptyDescription}
               </Text>
-            ) : (
-              <PageTree
-                pages={pages}
-                activePageId={selectedId}
-                onOpen={(id) => onSelect(id)}
-                hooks={{
-                  onRename,
-                  onDuplicate,
-                  onDelete,
-                  onCreateChild,
-                  onCreateChildHtml,
-                  onCreateChildOfType,
-                  onCreateAfterOfType,
-                  onMoveTo,
-                  onMoveRelative,
-                  onDropMove,
-                  onRequestImport: requestImport,
-                  onExportPage
-                }}
-                onCreateRoot={onCreateRoot}
-                onOpenHtmlSource={onOpenHtmlSource}
-                seedExpandedIds={seedExpandedIds}
-                onExpandedChange={onExpandedChange}
-              />
-            )}
+            ) : null}
+            <PageTree
+              pages={visiblePages}
+              activePageId={selectedId}
+              onOpen={(id) => onSelect(id)}
+              hooks={{
+                onRename,
+                onDuplicate,
+                onDelete,
+                onCreateChild,
+                onCreateChildHtml,
+                onCreateChildOfType,
+                onCreateAfterOfType,
+                onMoveTo,
+                onMoveRelative,
+                onDropMove,
+                onRequestImport: requestImport,
+                onExportPage
+              }}
+              onCreateRoot={onCreateRoot}
+              seedExpandedIds={seedExpandedIds}
+              onExpandedChange={onExpandedChange}
+              filterExpandedIds={filterExpandedIds}
+            />
           </Stack>
         )}
       </div>

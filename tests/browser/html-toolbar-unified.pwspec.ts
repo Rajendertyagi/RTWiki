@@ -69,19 +69,7 @@ async function openSourcePage(page: Page): Promise<string> {
   await dialog.getByRole('button', { name: /create/i }).click()
   await expect(page.getByTestId('html-preview-view')).toBeVisible({ timeout: 25_000 })
 
-  // Expand the page's virtual source subfiles through the tree, then open HTML.
-  const row = page.locator('[role="treeitem"]', { hasText: title }).first()
-  await row.hover()
-  await row
-    .getByLabel(/expand/i)
-    .click()
-    .catch(async () => {
-      await row.getByRole('button').first().click()
-    })
-
-  const sub = page.locator('[data-subfile-id$="::html"]').first()
-  await sub.waitFor({ state: 'visible', timeout: 10_000 })
-  await sub.click()
+  await page.getByTestId('html-field-html').click()
   await expect(page.getByTestId('html-source-view')).toBeVisible({ timeout: 25_000 })
 
   await expect(page.getByTestId('source-toolbar')).toBeVisible({ timeout: 25_000 })
@@ -408,30 +396,22 @@ test.describe("keyboard model is the shell's", () => {
 })
 
 /**
- * The rendered preview carries the **same** bar as the subfile editors.
+ * The rendered preview uses the same toolbar SHELL as the subfile editors, but
+ * only declares the controls that can act on it (F7). The full IDE set stays on
+ * the source views.
  */
-test.describe('the preview shows the same toolbar as the editors', () => {
-  test('every control is on the bar, not just the five that work', async ({ page }) => {
+test.describe('the preview shows only actionable controls in the shared shell', () => {
+  test('only the field switch and Refresh are on the preview bar', async ({ page }) => {
     await page.setViewportSize(WIDE)
     await openPreviewPage(page)
 
     /*
-     * The point of this test.
-     *
-     * The preview used to render a strip holding one button, so switching from
-     * Preview to CSS changed the bar's whole shape — which is the opposite of
-     * "unified". The editor-only controls are now declared and reported
-     * unavailable, which renders them greyed with a reason: present on every
-     * view, in the same order, and never a live-looking dead button.
+     * F7: the preview used to declare all 21 controls and grey out the 16 that
+     * need a CodeMirror view. A control with no command and no stated reason is
+     * dropped by the shared shell, so the preview now carries only the four
+     * field buttons and Refresh — no dead buttons, no dense icon row.
      */
     for (const id of [
-      'ide-find',
-      'ide-comment',
-      'ide-format',
-      'ide-indent',
-      'ide-word-wrap',
-      'ide-save-now',
-      'ide-fullscreen',
       'html-field-preview',
       'html-field-html',
       'html-field-css',
@@ -440,63 +420,52 @@ test.describe('the preview shows the same toolbar as the editors', () => {
     ]) {
       await expect(page.getByTestId(id), `${id} must be on the preview bar`).toBeVisible()
     }
+    for (const id of ['ide-find', 'ide-comment', 'ide-fullscreen', 'ide-indent']) {
+      await expect(page.getByTestId(id), `${id} must not be on the preview`).toHaveCount(0)
+    }
 
-    // Nothing spills into the overflow at a normal window width, which is the
-    // failure mode a previous attempt at this had: so many greyed controls that
-    // every real one was pushed behind "More".
+    // Nothing spills into the overflow: the actionable set fits at every width.
     await expect(page.getByTestId('toolbar-more')).toHaveCount(0)
   })
 
-  test('the controls that need an editor are greyed and say why', async ({ page }) => {
+  test('the actionable controls are live and labelled', async ({ page }) => {
     await page.setViewportSize(WIDE)
     await openPreviewPage(page)
 
-    for (const id of ['ide-find', 'ide-comment', 'ide-fullscreen']) {
+    for (const id of ['html-field-css', 'refresh-preview']) {
       const control = page.getByTestId(id)
-      await expect(control, `${id} must be disabled on the preview`).toHaveAttribute(
+      await expect(control, `${id} must be live on the preview`).not.toHaveAttribute(
         'data-disabled',
         'true'
       )
-      const reason = await control.getAttribute('data-unavailable-reason')
-      expect(reason).toContain('open HTML, CSS or JavaScript')
+      // Every icon-only control keeps its accessible name (tooltip source).
+      expect(await control.getAttribute('aria-label')).toBeTruthy()
     }
-
-    // The two that do work here are live.
-    await expect(page.getByTestId('html-field-css')).not.toHaveAttribute('data-disabled', 'true')
-    await expect(page.getByTestId('refresh-preview')).not.toHaveAttribute('data-disabled', 'true')
   })
 
-  test('the bar is the same shape on the preview as on a subfile', async ({ page }) => {
+  test('the shell is the same height on the preview and on a subfile', async ({ page }) => {
     await page.setViewportSize(WIDE)
     await openPreviewPage(page)
 
-    const idsOn = async (): Promise<string[]> =>
-      page.evaluate(() =>
-        Array.from(document.querySelectorAll('[role="toolbar"] [data-toolbar-item]'))
-          .map((e) => (e as HTMLElement).getAttribute('data-testid'))
-          .filter((id): id is string => id !== null)
-      )
+    const barHeight = async (): Promise<number> =>
+      page.evaluate(() => {
+        const bar = document.querySelector('[role="toolbar"]')
+        return bar instanceof HTMLElement ? bar.getBoundingClientRect().height : -1
+      })
 
-    const onPreview = await idsOn()
+    const previewHeight = await barHeight()
     await page.getByTestId('html-field-css').click()
     await expect(page.getByTestId('html-source-view')).toBeVisible({ timeout: 25_000 })
     await page.waitForTimeout(600)
-    const onCss = await idsOn()
+    const cssHeight = await barHeight()
 
-    /*
-     * The shared controls are the same, in the same order.
-     *
-     * Each view owns exactly one control the other cannot have: the preview owns
-     * Refresh, because on a subfile you are not looking at the preview and
-     * switching to it rebuilds; a subfile owns the back-arrow, because the
-     * preview is not behind anything. Refresh is a model control and so appears
-     * in the list read above; the back-arrow lives in the row's trailing slot
-     * rather than in the model, which is why it is asserted by its own id.
-     */
-    expect(onPreview.filter((id) => id !== 'refresh-preview')).toEqual(
-      onCss.filter((id) => id !== 'return-to-preview')
-    )
-    expect(onPreview).toContain('refresh-preview')
+    // One shell, one fixed height; the control SET differs by view (F7/R-A).
+    expect(previewHeight).toBe(cssHeight)
+    expect(previewHeight).toBe(40)
+
+    // The source view keeps the full IDE command set.
+    await expect(page.getByTestId('ide-find')).toBeVisible()
+    await expect(page.getByTestId('ide-fullscreen')).toBeVisible()
     await expect(page.getByTestId('return-to-preview')).toBeVisible()
   })
 
@@ -514,16 +483,12 @@ test.describe('the preview shows the same toolbar as the editors', () => {
 
   test('the editor has no frame and no duplicate status row', async ({ page }) => {
     await page.setViewportSize(WIDE)
-    const title = await openPreviewPage(page)
+    await openPreviewPage(page)
 
-    const row = page.locator('[role="treeitem"]', { hasText: title }).first()
-    await row.hover()
-    await row
-      .getByLabel(/expand/i)
-      .click()
-      .catch(async () => {
-        await row.getByRole('button').first().click()
-      })
+    // Subfiles are opened from the toolbar, not from virtual tree rows. The old
+    // expand-then-click dance waited on an "Expand" control that no longer exists
+    // on an HTML page's row, so the click hung until the test timeout and its
+    // `.catch()` fallback ran against an already-closed page.
     await page.getByTestId('html-field-css').click()
     await expect(page.getByTestId('code-editor-css')).toBeVisible({ timeout: 25_000 })
 

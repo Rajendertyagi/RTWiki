@@ -1,4 +1,6 @@
+import type { PageType } from '@rtwiki/shared/contracts/pages'
 import type { RecoveryActor, RevisionCaptureKind } from '@rtwiki/shared/schemas/recovery'
+import { PAGE_TYPE_REGISTRY } from '../pages/page-type-registry.js'
 
 /**
  * One revision as returned by `GET /api/pages/:id/revisions`.
@@ -33,6 +35,10 @@ export type FetchRevisionsResult =
 export type RestoreRevisionResult =
   | { ok: true }
   | { ok: false; status: number; code: string | null }
+
+export function knownPageType(value: string): PageType | null {
+  return value in PAGE_TYPE_REGISTRY ? (value as PageType) : null
+}
 
 /**
  * Reads the machine-readable code beside the human message. A malformed or

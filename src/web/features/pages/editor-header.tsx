@@ -1,9 +1,10 @@
 import { ActionIcon, Menu, TextInput, Tooltip } from '@mantine/core'
 import { getHotkeyHandler } from '@mantine/hooks'
 import type { Page } from '@rtwiki/shared/contracts/pages'
+import type { NoteColor, NoteIcon } from '@rtwiki/shared/schemas/note-identity'
 import { IconArrowLeft, IconCopy, IconDots, IconHistory, IconTrash } from '@tabler/icons-react'
 import { useEffect, useRef, useState } from 'react'
-import { PageTypeIcon } from '../../components/page-type-icon.js'
+import { PageIdentityPicker } from '../../components/page-identity-picker.js'
 import { UI_TEXT } from '../../config/index.js'
 import { PageHistoryPanel } from '../page-history/page-history-panel.js'
 import classes from './editor-header.module.css'
@@ -12,8 +13,12 @@ interface EditorHeaderProps {
   page: Page
   onBack: () => void
   onRename: (title: string) => Promise<boolean>
+  /** Persists icon/colour through the versioned page-save path. */
+  onIdentityChange: (icon: NoteIcon | null, color: NoteColor | null) => Promise<boolean>
   onDuplicate: () => void
   onDelete: () => void
+  /** Called after a history restore so the workspace can refresh the page. */
+  onHistoryRestored?: () => void
 }
 
 /**
@@ -25,8 +30,10 @@ export function EditorHeader({
   page,
   onBack,
   onRename,
+  onIdentityChange,
   onDuplicate,
-  onDelete
+  onDelete,
+  onHistoryRestored
 }: EditorHeaderProps): JSX.Element {
   const [title, setTitle] = useState(page.title)
   const [editing, setEditing] = useState(false)
@@ -106,9 +113,12 @@ export function EditorHeader({
             </button>
           )}
 
-          <span className={classes.typeIcon} aria-hidden="true">
-            <PageTypeIcon pageType={page.pageType} size={16} />
-          </span>
+          <PageIdentityPicker
+            pageType={page.pageType}
+            icon={page.icon}
+            color={page.color}
+            onChange={onIdentityChange}
+          />
 
           <Tooltip label={UI_TEXT.historyOpenLabel}>
             <ActionIcon
@@ -156,6 +166,7 @@ export function EditorHeader({
         pageId={page.id}
         opened={historyOpened}
         onClose={() => setHistoryOpened(false)}
+        onRestored={onHistoryRestored}
       />
     </>
   )

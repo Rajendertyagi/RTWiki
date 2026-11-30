@@ -70,6 +70,20 @@ test.afterAll(async ({ request }) => {
   }
 })
 
+/**
+ * The colour-scheme choice lives in the shared SQLite settings table, not in
+ * this test's browser context. An earlier spec (audit-systems.pwspec.ts T01)
+ * toggles the appearance control to Dark and never resets it, so "no stored
+ * choice" is not a premise this file can assume. Reset to `auto` before every
+ * test so the OS emulation below is the only thing deciding the scheme.
+ */
+test.beforeEach(async ({ request }) => {
+  const res = await request.put('/api/settings/appearance', {
+    data: { colorScheme: 'auto' }
+  })
+  expect(res.status(), 'reset appearance to auto').toBe(200)
+})
+
 async function openApp(page: Page): Promise<void> {
   await page.setViewportSize({ width: 1280, height: 800 })
   await page.goto('/')

@@ -17,6 +17,7 @@ import {
   IconDeviceFloppy,
   IconDots,
   IconEye,
+  IconFileImport,
   IconFileText,
   IconFoldDown,
   IconFoldUp,
@@ -205,6 +206,7 @@ export const TOOLBAR_GROUPS: readonly ToolbarGroup[] = [
       control('insert.formula', UI_TEXT.formulaLabel, IconLetterA, 'insert-formula'),
       control('insert.diagram', UI_TEXT.diagramLabel, IconSitemap, 'insert-diagram'),
       control('insert.linkedPage', UI_TEXT.linkedPageLabel, IconLink, 'wiki-link-button'),
+      control('insert.include', UI_TEXT.includeNoteLabel, IconFileImport, 'insert-include'),
       control('insert.image', UI_TEXT.imageLabel, IconPhoto, 'insert-image'),
       control('insert.document', UI_TEXT.documentLabel, IconFileText, 'insert-document')
     ]

@@ -1,7 +1,10 @@
 import {
   DEFAULT_IMPORTED_PAGE_TITLE,
+  LOG_FILENAME,
+  LOGS_DIR,
   PROVISIONAL_MAX_ATTACHMENT_SIZE_BYTES
 } from '@rtwiki/shared/constants'
+import type { NoteColor, NoteIcon } from '@rtwiki/shared/schemas/note-identity'
 
 /**
  * Shell layout dimensions. Single source of truth so the AppShell navbar
@@ -140,6 +143,13 @@ export const LAYOUT = {
    * `--rtwiki-panel-max-height` for stylesheets and `mah` for the components.
    */
   panelMaxHeight: 320,
+  /**
+   * The widest a wrapping floating panel may grow before it wraps its controls
+   * onto another row. The toolbar overflow used to have no bound, so twenty-odd
+   * icon buttons painted as one wide strip over the page header and the right
+   * sidebar (F13). Published as `--rtwiki-panel-max-width` for stylesheets.
+   */
+  panelMaxWidth: 360,
   /** Visual-block container size clamps (px). */
   blockMinWidth: 240,
   blockMaxWidth: 1600,
@@ -193,14 +203,6 @@ export const LAYOUT = {
    */
   visualPageBlockMinHeight: 140 + VISUAL_PAGE_BLOCK_CHROME_HEIGHT
 } as const
-
-/**
- * Data attribute marking a toolbar control that owns its own floating overlay
- * (a popover-backed picker). The overflow menu must not unmount such a control
- * when it is opened, or the overlay it just opened is torn down with it.
- * Defined once so the attribute and the selector that reads it cannot drift.
- */
-export const OVERLAY_OWNER_ATTR = 'data-keep-menu-open'
 
 /**
  * Motion durations (ms). Authoritative home for shared application motion.
@@ -261,6 +263,74 @@ export const UI_TEXT = {
   markdownNote: 'Markdown Note',
   markdownPage: 'Markdown Page',
   htmlPage: 'HTML Page',
+  codeNote: 'Code Note',
+  // Code Note editor. All user-facing strings live here, never in the feature.
+  codeEditorLabel: 'Code source',
+  codeLanguageLabel: 'Language',
+  codePlainTextOption: 'Plain text',
+  codeGrammarFallbackHint:
+    'No editing grammar for this language — editing as plain text. The preview may still highlight it.',
+  codeEditLabel: 'Edit',
+  codePreviewLabel: 'Preview',
+  codeIndentLabel: 'Indent',
+  codeIndentTwoSpaces: '2 spaces',
+  codeIndentFourSpaces: '4 spaces',
+  codeIndentTab: 'Tab',
+  codePreviewReadOnly: 'Read-only highlighted preview',
+  codePreviewPlainHint: 'No highlighting is available for this language.',
+  codeParseError:
+    'This Code Note could not be read. The original text is shown below and has not been changed.',
+  fileNote: 'File Note',
+  // File Note workspace. All user-facing strings live here, never in the feature.
+  fileNoteNoAttachment: 'This File Note has no file yet. Upload one to preview it here.',
+  fileNoteUpload: 'Upload file',
+  fileNoteReplace: 'Upload new revision',
+  fileNoteDownload: 'Download',
+  fileNoteOpenExternally: 'Open externally',
+  fileNoteUnsupported:
+    'This file type cannot be previewed here. Download it to open it in another application.',
+  fileNoteLegacyOffice:
+    'Old .doc and .ppt files cannot be previewed. Save them as .docx or .pptx and upload a new revision.',
+  fileNoteParseError:
+    'This File Note could not be read. The original content is shown below and has not been changed.',
+  fileNoteLoading: 'Loading preview…',
+  fileNotePreviewError: 'The preview could not be displayed. You can still download the file.',
+  fileNoteMediaUnsupported:
+    'This browser cannot play this media. Download it or open it externally.',
+  fileNoteMetadata: 'File information',
+  fileNoteFormatLabel: 'Format',
+  fileNoteSizeLabel: 'Size',
+  fileNoteRevisionFailed:
+    'The new file was stored, but the note could not be updated. Reload and try again.',
+  fileNoteRevisionConflict:
+    'This File Note changed elsewhere, so the new file was not saved. Reload and try again.',
+  fileNoteUploadFailed: 'The file could not be uploaded.',
+  fileNoteReadOnly: 'Read-only file preview',
+  fileNoteViewerWarning: 'Preview warning',
+  renderNote: 'Render Note',
+  // JSX Note (Render Note) workspace. All user-facing strings live here, never in the feature.
+  renderNoteSourceLabel: 'JSX source',
+  // Ghost hint in the empty editor (F17). It is a CodeMirror placeholder, not
+  // seeded source: nothing is stored and nothing runs until rendering is enabled.
+  renderNoteSourcePlaceholder: 'Write JSX here, e.g. export default () => <h1>Hello</h1>',
+  renderNoteEnableRendering: 'Enable rendering',
+  renderNoteCompileErrorTitle: 'The JSX could not be compiled',
+  renderNoteParseError:
+    'This Render Note could not be read. The original content is shown below and has not been changed.',
+  renderNoteActiveOn: 'Rendering on',
+  renderNoteActiveOff: 'Rendering off',
+  renderNoteCreateConfirm:
+    'A Render Note has asked to create a new page. Allow this? The new page will be created in your notebook.',
+  renderFrameIframeTitle: 'Sandboxed Render Note frame',
+  renderFrameDisabled:
+    'Rendering is off. Turn on “Enable rendering” to run this JSX in the isolated frame.',
+  renderFrameErrorTitle: 'The Render Note reported a problem',
+  renderFrameRuntimeError:
+    'Code inside the isolated frame stopped unexpectedly. The rest of RTWiki is unaffected.',
+  renderFrameTimeout: 'The Render Note did not start in time and was stopped.',
+  renderFrameRunaway: 'The Render Note stopped responding and was stopped.',
+  pageTypeEditorPending:
+    'This page type is not editable yet. Its editor will be available in a future update.',
   searchPlaceholder: 'Search pages...',
   searchLabel: 'Search pages',
   newPageTitle: 'New page',
@@ -277,6 +347,15 @@ export const UI_TEXT = {
   linkedPageMissingLabel: 'Linked page not found',
   linkedPageRemoveLabel: 'Remove card',
   linkedPageChangeLabel: 'Change linked page',
+  includeNoteLabel: 'Include Note',
+  includePickLabel: 'Choose a page to include',
+  includeReadOnlyBadge: 'Read-only',
+  includeMissingLabel: 'Included page not found',
+  includeCycleLabel: 'Circular include — not shown',
+  includeTooDeepLabel: 'Include nesting is too deep — not shown',
+  includeExcludedLabel: 'Render Notes cannot be included',
+  convertToHtmlLabel: 'Convert to HTML page',
+  convertFailedLabel: 'The page could not be converted.',
   openLabel: 'Open',
   titleTooLong: 'Title must be 200 characters or fewer',
   typeLabel: 'Page type',
@@ -306,8 +385,16 @@ export const UI_TEXT = {
   noResults: 'No pages match your search.',
   loadingPages: 'Loading pages...',
   editorPlaceholderTitle: 'Page title',
-  editorPlaceholderContent: 'Editor coming in Phase 3 — title and page actions are active now.',
+  // Shown only when a page has no extractable content. It is a neutral empty
+  // state, never a stand-in for the real preview (F5).
+  emptyPagePreview: 'No content yet',
   renameHint: 'Double-click to rename',
+  // Per-page identity picker (icon + colour) in the editor header. The picker
+  // is controlled by the server page, so these are the only strings it owns.
+  pageIdentityPickerLabel: 'Change page icon and colour',
+  pageIdentityIconSection: 'Icon',
+  pageIdentityColorSection: 'Colour',
+  pageIdentityClear: 'Clear icon and colour',
   backToDashboard: 'Back to pages',
   stopRtwiki: 'Stop RTWiki',
   stopConfirmTitle: 'Stop RTWiki',
@@ -318,7 +405,6 @@ export const UI_TEXT = {
   utilityRailHome: 'Home',
   utilityRailSearch: 'Search',
   utilityRailNewPage: 'New page',
-  utilityRailFavorites: 'Favorites',
   utilityRailTrash: 'Trash',
   utilityRailShortcuts: 'Keyboard shortcuts',
   utilityRailTheme: 'Theme',
@@ -363,7 +449,6 @@ export const UI_TEXT = {
    * for the same single reason: there is no code editor open on this view. It
    * names the way out rather than only reporting the fact.
    */
-  ideNeedsSourceFileReason: 'open HTML, CSS or JavaScript to use this',
   jsEnabledToggleLabel: 'Enable JavaScript in preview',
   htmlEditorLoadError:
     'This HTML page could not be loaded. The stored content appears to be corrupted.',
@@ -392,7 +477,7 @@ export const UI_TEXT = {
   richEditorResetConfirmWarning:
     'This replaces the stored content of this page with an empty document. The original content cannot be recovered: RTWiki keeps no backup copy of it.',
   richEditorResetConfirmButton: 'Confirm reset',
-  richEditorLogLocation: 'Technical details are written to logs\\rtwiki.log',
+  richEditorLogLocation: `Technical details are written to ${LOGS_DIR}\\${LOG_FILENAME}`,
   richEditorReferenceLabel: 'Diagnostic reference',
   appCrashTitle: 'Something went wrong',
   appCrashMessage: 'The application hit an unexpected problem. Reload to continue.',
@@ -400,10 +485,16 @@ export const UI_TEXT = {
   newChildRichPage: 'New child Rich Note',
   newChildHtmlPage: 'New child HTML Page',
   newChildMarkdownPage: 'New child Markdown Page',
+  newChildCodePage: 'New child Code Note',
+  newChildFilePage: 'New child File Note',
+  newChildRenderPage: 'New child Render Note',
   newAfterRichPage: 'New Rich Note after',
   newAfterHtmlPage: 'New HTML Page after',
   newAfterMarkdownPage: 'New Markdown Page after',
   newAfterDiagramPage: 'New Diagram Page after',
+  newAfterCodePage: 'New Code Note after',
+  newAfterFilePage: 'New File Note after',
+  newAfterRenderPage: 'New Render Note after',
   newAfterMindMapPage: 'New Mind Map Page after',
   newRichPage: 'New Rich Note',
   newMarkdownPage: 'New Markdown Page',
@@ -429,6 +520,19 @@ export const UI_TEXT = {
   importPreviewConfirm: 'Confirm import',
   importPreviewConfirming: 'Importing…',
   importPreviewConfirmFailed: 'The import could not be completed. Nothing was created.',
+  importPreviewErrorRecovery: 'You can fix the selection and try again, or cancel the import.',
+  // Phase 2 import: per-item rename, routing decision and warning labels.
+  importPreviewRenameLabel: 'Page title',
+  importPreviewRenamePlaceholder: 'Keep the file name',
+  importPreviewRenameInvalid: 'A page title must be between 1 and 200 characters.',
+  importPreviewIntentConvert: 'Convert to note',
+  importPreviewIntentAttach: 'Attachment only',
+  importPreviewIntentFileNote: 'File Note',
+  importPreviewIntentLabel: 'Import as',
+  importPreviewTargetLabel: 'Target type',
+  importPreviewRepreviewing: 'Updating preview…',
+  importPreviewAttachHint: 'Stored as an attachment. No page is created.',
+  importPreviewFileNoteHint: 'A page that links to the stored original file.',
   exportUnavailable: 'No export available for this page type.',
   backLabel: '‹ Back',
   htmlSourceBackToPreview: 'Return to preview',
@@ -737,6 +841,7 @@ export const UI_TEXT = {
   settingsLayout: 'Layout',
   settingsEditor: 'Editor',
   settingsDebugLogs: 'Debug Logs',
+  settingsAiTools: 'External AI',
   appearanceThemeLabel: 'Color scheme',
   appearanceThemeNameLabel: 'Theme',
   appearanceThemePlaceholder: 'Select a theme',
@@ -783,6 +888,15 @@ export const UI_TEXT = {
   previewRefreshingLabel: 'Refreshing preview…',
   jsSandboxHint:
     'Scripts run only inside an isolated sandboxed frame. They cannot access RTWiki data or the network.',
+  // Active-content badge: a status/control surface shared by HTML pages now and
+  // Render Notes later. It reports and toggles the SAME state the owning editor
+  // already holds; the iframe sandbox and CSP remain the real boundary.
+  activeContentBadgeLabel: 'Active content',
+  activeContentJsItem: 'JavaScript',
+  activeContentJsOn: 'JavaScript on',
+  activeContentJsOff: 'JavaScript off',
+  activeContentOn: 'On',
+  activeContentOff: 'Off',
   // Study timetable / calendar
   scheduleOpen: 'Calendar',
   scheduleClose: 'Close calendar',
@@ -897,6 +1011,15 @@ export const UI_TEXT = {
   // string for the feature lives here; the panel and the confirm modal hold no
   // literals of their own.
   settingsBackup: 'Backup',
+  aiToolsHint:
+    'Control which RTWiki tools are advertised to external AI clients through the local AI tool manifest.',
+  aiToolsEnabledLabel: 'Enable external AI tools',
+  aiToolsEnabledHint:
+    'Off by default. Turn this on only when you want local AI tools to discover RTWiki capabilities.',
+  aiToolsGroupsLabel: 'Allowed tool groups',
+  aiToolsDisclosure:
+    'This controls the advertised tool surface only. It is not full isolation, not authentication, and not a network security boundary. External AI access remains localhost-only and out of scope for auth in this phase.',
+  aiToolsSaveError: 'Could not save AI tool settings',
   backupIntro:
     'RTWiki keeps up to three backups in its data folder, one for each period. Each is replaced when the next one is taken.',
   backupPeriodDaily: 'Daily',
@@ -943,6 +1066,12 @@ export const UI_TEXT = {
   // the soft-deleted attachment list and its purge confirmation lives here.
   trashTabPages: 'Pages',
   trashTabAttachments: 'Attachments',
+  // Header badge nouns, keyed by the active tab (F16). Kept here so the count
+  // label cannot drift into a second hard-coded copy in the trash view.
+  trashCountPage: 'page',
+  trashCountPages: 'pages',
+  trashCountAttachment: 'attachment',
+  trashCountAttachments: 'attachments',
   trashColumnTitle: 'Title',
   trashColumnName: 'Name',
   trashColumnType: 'Type',
@@ -985,6 +1114,7 @@ export const UI_TEXT = {
   historyRestoreConfirmButton: 'Restore',
   historyRestoreSuccess: 'Revision restored. Reload the page to see the restored content.',
   historyReloadButton: 'Reload page',
+  historyRestoreRefreshed: 'The page content has been refreshed.',
   historyRecoveryExpired: 'This change is too old to undo.',
   historyRestoreUnavailable: 'This revision can only be restored while the page is in Trash.',
   historyRestoreFailed: 'This revision could not be restored.',
@@ -996,10 +1126,50 @@ export const UI_TEXT = {
   historyActorAi: 'AI'
 } as const
 
-export const STATUS_TEXT = {
-  description: UI_TEXT.description,
-  ready: UI_TEXT.ready,
-  readyHint: UI_TEXT.readyHint,
-  connectionFailed: UI_TEXT.connectionFailed,
-  retry: UI_TEXT.retry
+export const AI_TOOLS_GROUP_LABELS = {
+  pages: 'Pages',
+  attachments: 'Attachments',
+  schedule: 'Schedule',
+  settings: 'Settings',
+  import: 'Import'
 } as const
+
+/**
+ * Friendly labels for the per-page identity allowlists. Keyed by the shared
+ * {@link NoteIcon}/{@link NoteColor} unions so a new allowlist value cannot be
+ * added without a label, and consumed by the picker for accessible names instead
+ * of the raw storage keys.
+ */
+export const NOTE_ICON_LABELS: Record<NoteIcon, string> = {
+  note: 'Note',
+  book: 'Book',
+  star: 'Star',
+  heart: 'Heart',
+  idea: 'Idea',
+  question: 'Question',
+  warning: 'Warning',
+  check: 'Check',
+  code: 'Code',
+  file: 'File',
+  folder: 'Folder',
+  calendar: 'Calendar',
+  link: 'Link',
+  photo: 'Photo',
+  music: 'Music',
+  rocket: 'Rocket'
+}
+
+export const NOTE_COLOR_LABELS: Record<NoteColor, string> = {
+  gray: 'Gray',
+  red: 'Red',
+  pink: 'Pink',
+  grape: 'Grape',
+  violet: 'Violet',
+  blue: 'Blue',
+  cyan: 'Cyan',
+  teal: 'Teal',
+  green: 'Green',
+  lime: 'Lime',
+  yellow: 'Yellow',
+  orange: 'Orange'
+}

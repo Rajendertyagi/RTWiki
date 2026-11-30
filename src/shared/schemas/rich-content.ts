@@ -1,5 +1,3 @@
-import { UNSUPPORTED_BLOCK_MARKER } from '@rtwiki/shared/constants'
-
 /**
  * Structural validation for canonical Rich Note content (BlockNote JSON).
  *
@@ -36,11 +34,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function fail(error: string): RichContentValidationResult {
   return { ok: false, error }
-}
-
-/** True when a code block's text is a preserved unknown-block payload. */
-export function isPreservedUnknownBlockContent(content: string): boolean {
-  return content.startsWith(UNSUPPORTED_BLOCK_MARKER)
 }
 
 interface WalkState {
@@ -210,8 +203,7 @@ function validateBlock(
       if (typeof content === 'string') {
         // Plain content sugar (diagram/math source) and preserved unknown
         // blocks (text starting with UNSUPPORTED_BLOCK_MARKER) are both opaque
-        // strings. Accepting them is what keeps forward compatibility intact;
-        // `isPreservedUnknownBlockContent` lets callers tell them apart.
+        // strings. Accepting them is what keeps forward compatibility intact.
       } else if (Array.isArray(content)) {
         for (let index = 0; index < content.length; index += 1) {
           const result = validateInlineContent(

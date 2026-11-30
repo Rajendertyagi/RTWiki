@@ -1,4 +1,6 @@
 import { Tooltip } from '@mantine/core'
+import type { PageType } from '@rtwiki/shared/contracts/pages'
+import type { NoteColor, NoteIcon } from '@rtwiki/shared/schemas/note-identity'
 import { IconLayoutSidebar } from '@tabler/icons-react'
 import { useCallback, useEffect, useState } from 'react'
 import { LAYOUT, UI_TEXT } from '../../config/index.js'
@@ -28,6 +30,10 @@ export interface RightSidebarRegionProps {
   /** Heading outline, or omitted for a page type that has no headings. */
   outline?: DocumentOutlineEntry[]
   pageTypeLabel: string
+  /** Identity of the open page; optional so legacy callers keep working. */
+  pageType?: PageType
+  icon?: NoteIcon | null
+  color?: NoteColor | null
   createdDate: string
   updatedDate: string
   onNavigateToHeading?: (blockId: string) => void
@@ -43,7 +49,7 @@ const TEMP_COLLAPSE_MAX_WIDTH_PX =
   LAYOUT.treePaneMinWidth + LAYOUT.workspaceMinWidth + LAYOUT.rightSidebarMinWidth - 1
 
 export function RightSidebarRegion(props: RightSidebarRegionProps): JSX.Element {
-  const { pageId, outline, pageTypeLabel, createdDate, updatedDate } = props
+  const { pageId, outline, pageTypeLabel, pageType, icon, color, createdDate, updatedDate } = props
 
   const [width, setWidth] = useState(() => loadLayoutPreferences().rightSidebarWidth)
   const [explicitCollapsed, setExplicitCollapsed] = useState(
@@ -130,6 +136,9 @@ export function RightSidebarRegion(props: RightSidebarRegionProps): JSX.Element 
             width={width}
             outline={outline}
             pageTypeLabel={pageTypeLabel}
+            pageType={pageType}
+            icon={icon}
+            color={color}
             createdDate={createdDate}
             updatedDate={updatedDate}
             pageId={pageId}

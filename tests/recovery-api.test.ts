@@ -106,15 +106,15 @@ describe('POST /api/import post-commit readback', () => {
 })
 
 describe('backup validation refuses pre-recovery backups', () => {
-  it('rejects a backup missing migration 014 or 015 with schema-missing-migration', async () => {
+  it('rejects a backup missing migration 014, 015 or 016 with schema-missing-migration', async () => {
     const backup = await createBackup(f.tempDir, f.db, 'daily')
     expect(backup.ok).toBe(true)
     if (!backup.ok) return
     expect(validateBackupFile(backup.path).ok).toBe(true)
 
     // Derived from the migration calls, not a second hand-maintained list.
-    const recoveryMigrations = requiredMigrationNames().filter((name) => /^01[45]_/.test(name))
-    expect(recoveryMigrations).toHaveLength(2)
+    const recoveryMigrations = requiredMigrationNames().filter((name) => /^01[456]_/.test(name))
+    expect(recoveryMigrations).toHaveLength(3)
     for (const name of recoveryMigrations) {
       const path = join(f.tempDir, `missing-${name}.sqlite`)
       copyFileSync(backup.path, path)

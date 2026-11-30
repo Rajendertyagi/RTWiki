@@ -1,5 +1,14 @@
-import { ActionIcon, Popover, ScrollArea, Tooltip } from '@mantine/core'
-import { Children, isValidElement, type ReactNode, useCallback, useMemo, useState } from 'react'
+import { ActionIcon, Button, Popover, ScrollArea, Tooltip } from '@mantine/core'
+import {
+  Children,
+  isValidElement,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState
+} from 'react'
 
 import { LAYOUT } from '../../config/index.js'
 import { useToolbarOverflow } from '../../hooks/use-toolbar-overflow.js'
@@ -30,7 +39,7 @@ import { useRovingFocus } from './use-roving-focus.js'
  * It does not know that Markdown exists, that CodeMirror has a `view`, or that
  * BlockNote has `toggleStyles`. It is handed an {@link EditorCapabilities} and
  * renders `TOOLBAR_CONTROLS` filtered to what that record implements. Every
- * editor-specific decision belongs in an adapter, not here ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â that is the whole
+ * editor-specific decision belongs in an adapter, not here -- that is the whole
  * reason the model in `toolbar-model.ts` is data.
  */
 export interface DocumentToolbarProps {
@@ -38,10 +47,17 @@ export interface DocumentToolbarProps {
   capabilities: EditorCapabilities
   /**
    * Rendered at the end of the bar, after the overflow control. For a surface
-   * that owns actions which are not formatting commands ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â the Diagram page's
+   * that owns actions which are not formatting commands -- the Diagram page's
    * "add diagram" buttons, the HTML page's pane switch.
    */
   trailing?: ReactNode
+  /**
+   * Let the trailing slot fill the bar instead of shrink-wrapping its content.
+   * Surfaces whose entire bar is surface-owned controls (the Diagram page's
+   * creation actions) need this so a nested measured bar can read a real
+   * `clientWidth` and split its own overflow. Formatting surfaces leave it off.
+   */
+  trailingFill?: boolean
   /**
    * `data-testid` for the bar itself.
    *
@@ -50,7 +66,7 @@ export interface DocumentToolbarProps {
    * `source-toolbar`, which is what that row was called before it joined this shell.
    *
    * It is a prop rather than a value the shell derives, because the shell cannot know
-   * what a surface's row was called ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â and guessing from the page type would put an
+   * what a surface's row was called -- and guessing from the page type would put an
    * HTML-specific name in shared code. Optional, and unset on every other surface.
    */
   testId?: string
@@ -62,7 +78,7 @@ export interface DocumentToolbarProps {
  *
  * The flag travels beside the node because the box that must carry
  * `margin-left: auto` is the slot wrapper the bar renders around the node, not
- * the node itself ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â the slot is the flex child, and an `auto` margin on
+ * the node itself -- the slot is the flex child, and an `auto` margin on
  * something inside a shrink-wrapped flex item has no free space to consume.
  */
 interface BarEntry {
@@ -77,7 +93,7 @@ interface ResolvedControl {
    * The accessible name for this moment.
    *
    * The model's label, unless the surface supplied a different one for the current
-   * state ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â which only a control whose action depends on where it is needs, today
+   * state -- which only a control whose action depends on where it is needs, today
    * that is fullscreen. Resolved once here so both button variants read the same
    * value rather than each consulting `state` separately.
    */
@@ -108,9 +124,35 @@ function withoutDividers(nodes: ReactNode[]): ReactNode[] {
 export function DocumentToolbar({
   capabilities,
   trailing,
+  trailingFill = false,
   testId
 }: DocumentToolbarProps): React.ReactElement {
   const [moreOpen, setMoreOpen] = useState(false)
+
+  /*
+   * The trailing view controls are flex siblings of the measured run, so the
+   * overflow hook cannot see them. Measure their box and reserve its width
+   * before the split is computed; otherwise they paint past the bar's right
+   * edge at narrow widths (F2/F3). A ResizeObserver keeps the reservation
+   * honest when a surface swaps its trailing controls — the HTML page's JS
+   * gate, for instance, exists only on the JavaScript subfile.
+   */
+  const trailingRef = useRef<HTMLSpanElement | null>(null)
+  const [trailingWidth, setTrailingWidth] = useState(0)
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `trailing` is a trigger, not a value read in the body — the effect must re-measure when a surface swaps its trailing controls (the HTML page's JS gate exists only on the JavaScript subfile).
+  useEffect(() => {
+    const node = trailingRef.current
+    if (!node) {
+      setTrailingWidth(0)
+      return
+    }
+    const update = (): void => setTrailingWidth(node.offsetWidth)
+    update()
+    const observer = new ResizeObserver(update)
+    observer.observe(node)
+    return () => observer.disconnect()
+  }, [trailing])
+
   /**
    * Which control's own menu is open, by capability.
    *
@@ -126,13 +168,13 @@ export function DocumentToolbar({
    *
    * This was memoised on `[capabilities]` and it was wrong, in a way only a
    * cross-surface test could find. `capabilities.state()` is a *reader*, not a
-   * value: a surface implements it over its own reactive primitive ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â BlockNote's
+   * value: a surface implements it over its own reactive primitive -- BlockNote's
    * `useEditorState`, or a CodeMirror view. Memoising the result froze it at the
    * first read, and because a capabilities object is built once per surface, the
    * memo never recomputed.
    *
-   * The failure was quiet and total. On a Rich Note every command worked ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â bold
-   * painted a `<strong>`, undo removed it ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â while every pressed indicator stayed
+   * The failure was quiet and total. On a Rich Note every command worked -- bold
+   * painted a `<strong>`, undo removed it -- while every pressed indicator stayed
    * `false` forever. Nothing threw. The Markdown tests passed, because that
    * adapter is a plain function over a live view and its surface re-renders for
    * other reasons.
@@ -156,8 +198,8 @@ export function DocumentToolbar({
    * greyed with the reason the surface gave for it.
    *
    * Dropping it was tried first and measured: on a Markdown page it produced a bar
-   * with **zero** disabled controls, because the very capabilities Markdown lacks ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â
-   * align, colour, diagram, image ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â are exactly the ones with no command. The bar
+   * with **zero** disabled controls, because the very capabilities Markdown lacks --
+   * align, colour, diagram, image -- are exactly the ones with no command. The bar
    * then silently omitted them, so the row was shorter on Markdown than on a Rich
    * Note and a reader could not tell the difference between "not applicable here"
    * and "not built yet". A greyed control with a reason is the honest rendering,
@@ -165,7 +207,7 @@ export function DocumentToolbar({
    *
    * A control with neither a command nor a stated reason would render as an enabled
    * button that does nothing, which is the dead-button defect this whole model
-   * exists to prevent ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â so that case is rejected rather than rendered.
+   * exists to prevent -- so that case is rejected rather than rendered.
    */
   const resolved = useMemo<ResolvedControl[]>(() => {
     const out: ResolvedControl[] = []
@@ -178,8 +220,8 @@ export function DocumentToolbar({
       // control. It is dropped, and the omission is deliberate rather than
       // silent-by-accident.
       //
-      // `menu` counts as being able to act. Without it, a menu-only capability ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â
-      // text colour, which does nothing until a colour is chosen ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â matched this
+      // `menu` counts as being able to act. Without it, a menu-only capability --
+      // text colour, which does nothing until a colour is chosen -- matched this
       // rule and was dropped, which is why the earlier seam could not express
       // the controls that most needed migrating.
       if (!run && !menu && !stated) continue
@@ -202,13 +244,13 @@ export function DocumentToolbar({
   }, [capabilities, state])
 
   const renderOne = useCallback(
-    (item: ResolvedControl, close?: () => void): ReactNode => {
+    (item: ResolvedControl, close?: () => void, labelled = false): ReactNode => {
       const { control, label, availability, active, menu, run } = item
 
       // Narrowed once, at the top, so the reason is reachable below without
-      // re-testing the discriminant. `availability` is never undefined ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â the
-      // resolver substitutes AVAILABLE ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â so this is a real narrowing and not a
-      // `?.` that could silently produce "ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â " with no reason after it.
+      // re-testing the discriminant. `availability` is never undefined -- the
+      // resolver substitutes AVAILABLE -- so this is a real narrowing and not a
+      // `?.` that could silently produce "-- " with no reason after it.
       const isAvailable = availability.available
       const reason = availability.available ? null : availability.reason
       const isOpen = menuCapability === control.key
@@ -235,7 +277,7 @@ export function DocumentToolbar({
        * whose trigger is inside it.
        *
        * A panel-backed control does not run a command, so it does not take this
-       * path ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â it opens its own panel, and the shell's `onChange` handles the rest.
+       * path -- it opens its own panel, and the shell's `onChange` handles the rest.
        */
       const onClick =
         !isAvailable || menu
@@ -251,8 +293,8 @@ export function DocumentToolbar({
        * The button, for a control that opens a panel.
        *
        * A second element rather than a branch inside the one below, because a
-       * controlled `Popover` attaches no click handler of its own ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â see the note at
-       * `Popover.Target` ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â so a panel-backed control must supply the toggle itself.
+       * controlled `Popover` attaches no click handler of its own -- see the note at
+       * `Popover.Target` -- so a panel-backed control must supply the toggle itself.
        * Built from the same parts as `button` so the two cannot drift: the same
        * label, the same availability treatment, the same icon, the same size.
        */
@@ -276,7 +318,7 @@ export function DocumentToolbar({
       )
 
       // The button. One element, built once, in every state apart from the
-      // variant ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â the defect that made the previous attempt's dead buttons
+      // variant -- the defect that made the previous attempt's dead buttons
       // possible was three near-copies of this markup drifting apart.
       const button = (
         <ActionIcon
@@ -289,8 +331,8 @@ export function DocumentToolbar({
            *
            * An earlier version appended `" (unavailable)"` on a greyed control. That
            * was wrong twice over: it renamed the control, so anything matching on
-           * its accessible name stopped finding it ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â measured, the existing suite's
-           * `Outdent` locator timed out against a working toolbar ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â and it said
+           * its accessible name stopped finding it -- measured, the existing suite's
+           * `Outdent` locator timed out against a working toolbar -- and it said
            * something the `disabled` attribute already says, in the part of the
            * interface that is meant to be the name.
            *
@@ -313,15 +355,15 @@ export function DocumentToolbar({
            * Applied here rather than in each adapter so the shell is the only place
            * a control's identity is attached, and so a control the existing suite
            * addresses by id keeps working when it moves between surfaces. The ids
-           * predate this model ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â `clear-formatting`, `wiki-link-button`,
-           * `toolbar-more` ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â and are part of the project's test surface, so they are
+           * predate this model -- `clear-formatting`, `wiki-link-button`,
+           * `toolbar-more` -- and are part of the project's test surface, so they are
            * declared on the control rather than derived from its capability name,
            * which would have silently renamed all of them.
            */
           data-testid={control.testId}
           // `data-disabled` and not `disabled`: a natively disabled button does
           // not fire `onMouseLeave` in every engine, and that is what kills the
-          // tooltip ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â so a greyed control could not say why it was greyed. Mantine
+          // tooltip -- so a greyed control could not say why it was greyed. Mantine
           // matches `[data-disabled]` in its own stylesheet and paints a filled box
           // for it, which the module resets; both halves were measured, see there.
           data-disabled={isAvailable ? undefined : true}
@@ -338,7 +380,7 @@ export function DocumentToolbar({
            *   read, and the existing suite asserts it. A `data-` attribute is not
            *   exposed to either.
            * - `data-disabled` is what keeps a Mantine `Tooltip` open, because a
-           *   natively disabled button does not fire `onMouseLeave` ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â measured, the
+           *   natively disabled button does not fire `onMouseLeave` -- measured, the
            *   tooltip opened on a `data-disabled` control and did not on a natively
            *   disabled one.
            * - `title` is the browser's own tooltip, and it *does* appear on a
@@ -349,9 +391,7 @@ export function DocumentToolbar({
            * hovering without any of it depending on JavaScript events firing.
            */
           disabled={isAvailable ? undefined : true}
-          title={
-            reason ? `${control.label} ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ${reason}` : undefined
-          }
+          title={reason ? `${control.label} -- ${reason}` : undefined}
           onClick={onClick}
           // The tooltip still needs mouseenter not to be cancelled, hence
           // preventDefault rather than stopPropagation.
@@ -361,16 +401,46 @@ export function DocumentToolbar({
         </ActionIcon>
       )
 
+      /*
+       * The same control in the overflow panel. The bar is icon-only by design;
+       * the panel is not. Twenty-odd bare icons in a floating strip were
+       * unreadable and painted over the page header (F13), so a moved control
+       * gains its label here. It is the *same* control — same name, command,
+       * availability, test id and dismissal — just a wider rendering of it.
+       */
+      const labelledButton = (
+        <Button
+          variant={active ? 'light' : 'subtle'}
+          color={active ? 'blue' : undefined}
+          size="compact-xs"
+          justify="flex-start"
+          leftSection={<control.Icon size={ICON_SIZE} />}
+          aria-label={label}
+          aria-pressed={active}
+          aria-haspopup={menu ? 'menu' : undefined}
+          aria-expanded={menu ? isOpen : undefined}
+          data-toolbar-item=""
+          data-testid={control.testId}
+          data-disabled={isAvailable ? undefined : true}
+          data-unavailable-reason={reason ?? undefined}
+          disabled={isAvailable ? undefined : true}
+          title={reason ? `${control.label} -- ${reason}` : undefined}
+          onClick={menu ? () => setMenuCapability(isOpen ? null : control.key) : onClick}
+        >
+          {label}
+        </Button>
+      )
+
       if (!isAvailable && reason) {
         return (
           <Tooltip
             key={control.key}
             // One phrasing for every surface, so a reason cannot disagree with
             // the label it is attached to.
-            label={`${control.label} ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ${reason}`}
+            label={`${control.label} -- ${reason}`}
             position="bottom"
           >
-            {button}
+            {labelled ? labelledButton : button}
           </Tooltip>
         )
       }
@@ -380,7 +450,7 @@ export function DocumentToolbar({
        *
        * The shell owns the trigger, the tooltip, the availability, the roving
        * order and the panel's open state; the surface supplies only the panel's
-       * contents. That split is what stops a surface becoming a second toolbar ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â
+       * contents. That split is what stops a surface becoming a second toolbar --
        * it cannot render a trigger, so it cannot add a control of its own.
        *
        * Controlled rather than left to Mantine, because a Popover does not close
@@ -406,7 +476,7 @@ export function DocumentToolbar({
                *
                * `PopoverTarget` builds its own accessibility props and spreads them
                * over the child, so whatever `aria-haspopup` the button declares is
-               * replaced by the popover's `popupType` ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â which defaults to `dialog`.
+               * replaced by the popover's `popupType` -- which defaults to `dialog`.
                * Measured: the colour trigger reported `aria-haspopup="dialog"` while
                * the button underneath declared `"menu"`, so the shell's own markup
                * was silently discarded.
@@ -417,7 +487,7 @@ export function DocumentToolbar({
                * would promise a structure the panel does not have.
                *
                * The overflow panel is the opposite case and keeps the default, because
-               * it holds ordinary buttons rather than menu items ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â and the existing
+               * it holds ordinary buttons rather than menu items -- and the existing
                * suite asserts `role="dialog"` there.
                */
             >
@@ -429,8 +499,8 @@ export function DocumentToolbar({
                *
                * 1. **A controlled `Popover` attaches no click handler.**
                *    `PopoverTarget` composes `onClick` only when the popover is
-               *    *uncontrolled* ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â its source reads
-               *    `...!ctx.controlled ? { onClick: ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â¦ } : null`. Every popover here is
+               *    *uncontrolled* -- its source reads
+               *    `...!ctx.controlled ? { onClick: ... } : null`. Every popover here is
                *    controlled, because the shell owns which panel is open so only
                *    one can be. So the trigger needs its own handler, or it is simply
                *    inert.
@@ -449,7 +519,7 @@ export function DocumentToolbar({
                * which is what a screen reader reads and what the tests address it
                * by.
                */}
-              {menuButton}
+              {labelled ? labelledButton : menuButton}
             </Popover.Target>
             <Popover.Dropdown>{menu.content(() => setMenuCapability(null))}</Popover.Dropdown>
           </Popover>
@@ -458,7 +528,7 @@ export function DocumentToolbar({
 
       return (
         <Tooltip key={control.key} label={label} position="bottom">
-          {button}
+          {labelled ? labelledButton : button}
         </Tooltip>
       )
     },
@@ -478,7 +548,7 @@ export function DocumentToolbar({
      *
      * `menuCapability` is in the list because the nodes it produces read it: the
      * Popover's `opened` and the trigger's `aria-expanded` are both derived from it.
-     * Leaving it out was not a performance decision, it was a **broken panel** ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â
+     * Leaving it out was not a performance decision, it was a **broken panel** --
      * `onChange` fired and set the state, but the node that carried `opened` was
      * the one built before any panel had ever opened, so `opened` stayed `false`
      * and nothing ever appeared. Measured: the overflow trigger and the colour
@@ -486,7 +556,7 @@ export function DocumentToolbar({
      * and no panel in the DOM.
      *
      * The `item` argument cannot be a dependency, because it is a fresh object
-     * each render ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â that would make the cache miss on every pass, which is
+     * each render -- that would make the cache miss on every pass, which is
      * equivalent to not memoising. So the memo is kept for the one value it must
      * track, and the cost of rebuilding the rest is accepted deliberately.
      */
@@ -503,11 +573,11 @@ export function DocumentToolbar({
    * `close` is threaded through so the *same* `renderOne` can produce both the
    * on-bar control and its overflow twin, the only difference being that the twin
    * dismisses the panel when used. Building the panel's controls from the same
-   * function is what keeps them identical ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â a second construction would be a
+   * function is what keeps them identical -- a second construction would be a
    * second implementation, which is the whole fault this migration exists to fix.
    */
   const buildItems = useCallback(
-    (close?: () => void): BarEntry[] => {
+    (close?: () => void, labelled = false): BarEntry[] => {
       const entries: BarEntry[] = []
       // `push` returns a number, so this must not be an arrow returning the push
       // result: biome's `useIterableCallbackReturn` catches exactly that.
@@ -540,11 +610,11 @@ export function DocumentToolbar({
            *
            * It is deliberately the flex primitive rather than an extra spacer
            * element: a spacer between the groups would have to be a child of the row,
-           * and the overflow hook measures children to decide the split ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â a
+           * and the overflow hook measures children to decide the split -- a
            * zero-width spacer would measure as a unit and a real one would swallow
            * the whole bar.
            */
-          push(renderOne(item, close), group.align === 'end' && index === 0)
+          push(renderOne(item, close, labelled), group.align === 'end' && index === 0)
         }
       })
       return entries
@@ -560,7 +630,8 @@ export function DocumentToolbar({
   const keyed = Children.toArray(items)
   const { split, barRef, slotProps } = useToolbarOverflow(keyed, {
     isDivider,
-    moreButtonWidth: OVERFLOW_CONTROL_WIDTH
+    moreButtonWidth: OVERFLOW_CONTROL_WIDTH,
+    reservedWidth: trailingWidth
   })
 
   const visible = split === null ? keyed : keyed.slice(0, split)
@@ -570,7 +641,7 @@ export function DocumentToolbar({
    * panel when it is used.
    *
    * The tail is rebuilt from `buildItems` rather than sliced from `keyed`, because
-   * a control's dismissal is baked into the element it is ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â and slicing would give
+   * a control's dismissal is baked into the element it is -- and slicing would give
    * the panel the *on-bar* version, which has nothing to dismiss. The split index
    * is measured against `keyed` and both lists are built by the same function in the
    * same order, so the index refers to the same control in each.
@@ -592,7 +663,7 @@ export function DocumentToolbar({
     const close = (): void => setMoreOpen(false)
     // Rebuilt with the same function, then sliced at the same measured index.
     return withoutDividers(
-      Children.toArray(buildItems(close).map((entry) => entry.node)).slice(split)
+      Children.toArray(buildItems(close, true).map((entry) => entry.node)).slice(split)
     )
   }, [buildItems, split])
 
@@ -631,13 +702,14 @@ export function DocumentToolbar({
           opened={moreOpen}
           onChange={setMoreOpen}
           withinPortal
+          position="bottom-start"
           zIndex={LAYOUT.overlayZIndex}
           /*
            * `trapFocus`, because the panel is portalled and Mantine leaves trapping
            * off by default.
            *
            * Without it the trigger keeps focus after the panel opens, so Tab moves
-           * on down the page rather than into the panel ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â and the controls the user
+           * on down the page rather than into the panel -- and the controls the user
            * opened it to reach are unreachable by keyboard. Trapping also gives
            * Escape and Tab-outside a place to go, so the panel closes the way a
            * dialog is expected to.
@@ -659,7 +731,7 @@ export function DocumentToolbar({
                * `aria-expanded` because this is a controlled trigger, exactly as on
                * a control that opens its own panel. Without it a screen reader
                * announces a button that reveals something with no way to tell
-               * whether the panel is currently open ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â and the existing suite asserts
+               * whether the panel is currently open -- and the existing suite asserts
                * this attribute, which is how its absence was found.
                */
               aria-expanded={moreOpen}
@@ -669,7 +741,7 @@ export function DocumentToolbar({
                * The overflow used to be a Mantine `Menu` and was changed to a
                * `Popover` because a `Menu` moves focus by querying
                * `[data-menu-item]`, which the bare `ActionIcon`s it held did not
-               * carry ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â so a keyboard user could not get into it at all. The panel
+               * carry -- so a keyboard user could not get into it at all. The panel
                * now renders `role="dialog"`, and this says so. Claiming `menu`
                * would promise arrow-key navigation between menu items that do not
                * exist as menu items.
@@ -721,6 +793,7 @@ export function DocumentToolbar({
               type="always"
               scrollbars="y"
               className={classes.moreScroll}
+              classNames={{ viewport: classes.moreViewport }}
             >
               {overflowed.map((item) => (
                 <span className={classes.moreItem} key={keyFor(item)}>
@@ -731,7 +804,16 @@ export function DocumentToolbar({
           </Popover.Dropdown>
         </Popover>
       ) : null}
-      {trailing}
+      {trailing ? (
+        <span
+          ref={trailingRef}
+          className={
+            trailingFill ? `${classes.trailing} ${classes.trailingFill}` : classes.trailing
+          }
+        >
+          {trailing}
+        </span>
+      ) : null}
     </div>
   )
 }

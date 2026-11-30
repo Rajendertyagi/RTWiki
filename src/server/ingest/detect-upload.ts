@@ -8,6 +8,10 @@ import {
   type AcceptedImageFormat,
   acceptedImageFormatFor
 } from '../../shared/attachments/image-formats.js'
+import {
+  type AcceptedMediaFormat,
+  acceptedMediaFormatFor
+} from '../../shared/attachments/media-formats.js'
 import { PROVISIONAL_MAX_IMAGE_PIXELS } from '../../shared/constants/index.js'
 import {
   classifyCfbContainer,
@@ -77,6 +81,10 @@ export type DetectedUpload =
       width: number | null
       height: number | null
     }
+  | {
+      kind: 'media'
+      format: AcceptedMediaFormat
+    }
 
 /** Why detection refused an upload. */
 export type DetectRejectionReason =
@@ -114,6 +122,11 @@ export type DocumentDetectResult =
 export type ImageDetectResult =
   | { ok: true; format: AcceptedImageFormat; width: number | null; height: number | null }
   | { ok: false; reason: ImageRejectionReason }
+
+/** Media-only detection, used by the ingest pipeline. */
+export type MediaDetectResult =
+  | { ok: true; format: AcceptedMediaFormat }
+  | { ok: false; reason: 'unsupported_type' }
 
 export interface DetectOptions {
   /** Document parse ceilings. Defaults to the production limits. */
@@ -212,6 +225,19 @@ export async function detectImageUpload(bytes: Uint8Array): Promise<ImageDetectR
 }
 
 /**
+ * Identifies an audio or video upload by magic bytes. Only formats on the
+ * shared media allowlist are accepted; everything else falls through as
+ * unsupported so the caller can report a clear refusal.
+ */
+export async function detectMediaUpload(bytes: Uint8Array): Promise<MediaDetectResult> {
+  const detected = await detectImageFormat(bytes)
+  if (!detected) return { ok: false, reason: 'unsupported_type' }
+  const format = acceptedMediaFormatFor(detected.mime)
+  if (!format) return { ok: false, reason: 'unsupported_type' }
+  return { ok: true, format }
+}
+
+/**
  * The full detection pipeline used by the ingest core.
  *
  * Document detection runs first so bytes outrank the reported type. A document
@@ -247,17 +273,30 @@ export async function detectUpload(
   }
 
   const image = await detectImageUpload(bytes)
-  if (!image.ok) return { ok: false, reason: image.reason }
+  if (image.ok) {
+    const pixels = pixelCount(image.width, image.height)
+    if (pixels !== null && pixels > (options.maxImagePixels ?? PROVISIONAL_MAX_IMAGE_PIXELS))
+      return { ok: false, reason: 'too_many_pixels' }
 
-  const pixels = pixelCount(image.width, image.height)
-  if (pixels !== null && pixels > (options.maxImagePixels ?? PROVISIONAL_MAX_IMAGE_PIXELS))
-    return { ok: false, reason: 'too_many_pixels' }
+    return {
+      ok: true,
+      kind: 'image',
+      format: image.format,
+      width: image.width,
+      height: image.height
+    }
+  }
+
+  // SVG and oversized-image refusals are final answers. Only a file that is
+  // demonstrably not an accepted image falls through to media detection.
+  if (image.reason !== 'unsupported_type') return { ok: false, reason: image.reason }
+
+  const media = await detectMediaUpload(bytes)
+  if (!media.ok) return { ok: false, reason: media.reason }
 
   return {
     ok: true,
-    kind: 'image',
-    format: image.format,
-    width: image.width,
-    height: image.height
+    kind: 'media',
+    format: media.format
   }
 }

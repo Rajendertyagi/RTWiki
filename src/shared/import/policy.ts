@@ -3,7 +3,7 @@ import {
   type AcceptedDocumentFormat,
   normaliseMimeType
 } from '@rtwiki/shared/attachments/document-formats'
-import { MARKDOWN_IMPORT_MAX_FILE_BYTES, MAX_MARKDOWN_SOURCE_CHARS } from '@rtwiki/shared/constants'
+import { MARKDOWN_IMPORT_MAX_FILE_BYTES } from '@rtwiki/shared/constants'
 import { markdownSourceExceedsLimit } from '@rtwiki/shared/schemas/markdown-content'
 
 /**
@@ -150,10 +150,17 @@ export function markdownNoteTitle(fileName: string): string {
 }
 
 /**
- * The Markdown page import limit, in characters — the same number the stored-content
- * schema enforces, and therefore the same number the server will enforce.
+ * Title derived from an imported file name for any note type.
+ *
+ * Strips the final extension so imported notes get a clean title regardless of
+ * format (.md, .txt, .html, .csv, .pdf, ...). Returns '' when nothing usable
+ * remains; callers apply their own fallback.
  */
-export const MARKDOWN_IMPORT_MAX_CHARS = MAX_MARKDOWN_SOURCE_CHARS
+export function importedNoteTitle(fileName: string): string {
+  const trimmed = fileName.trim()
+  const withoutExt = trimmed.replace(/\.[^.]+$/, '').trim()
+  return withoutExt.length > 0 ? withoutExt : trimmed
+}
 
 /** The largest file that will be read into memory before the content is measured. */
 export const MARKDOWN_IMPORT_READ_CEILING_BYTES = MARKDOWN_IMPORT_MAX_FILE_BYTES

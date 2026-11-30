@@ -1,0 +1,10 @@
+/*
+ * The icon-only form of the shared page identity badge. The colour is supplied
+ * as a custom property by the component (a runtime Mantine token), so the
+ * visual rule stays here and the inline style remains custom-property-only.
+ */
+.identityIcon {
+  display: inline-flex;
+  align-items: center;
+  color: var(--rtwiki-identity-color, inherit);
+}

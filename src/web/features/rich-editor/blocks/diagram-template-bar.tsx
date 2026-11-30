@@ -64,7 +64,19 @@ export function TemplateFamilyIcon({
   )
 }
 
-export function DiagramTemplateBar({ onPick }: { onPick: (source: string) => void }): JSX.Element {
+export function DiagramTemplateBar({
+  onPick,
+  embedded = false
+}: {
+  onPick: (source: string) => void
+  /**
+   * Render inside the shared document toolbar instead of as a standalone bar.
+   * The shell owns `role="toolbar"` and its accessible name, so an embedded bar
+   * drops its own — two nested toolbars on one page is the defect R-A removes.
+   * Every control, tooltip, family colour, test id and its own overflow stays.
+   */
+  embedded?: boolean
+}): JSX.Element {
   const [moreOpen, setMoreOpen] = useState(false)
 
   const pickDefault = (id: string): void => onPick(diagramTemplateFor(id).source)
@@ -225,9 +237,8 @@ export function DiagramTemplateBar({ onPick }: { onPick: (source: string) => voi
     <div
       className={classes.templateBar}
       ref={barRef}
-      role="toolbar"
+      {...(embedded ? {} : { role: 'toolbar', 'aria-label': UI_TEXT.diagramTemplateLabel })}
       data-testid="template-bar"
-      aria-label={UI_TEXT.diagramTemplateLabel}
     >
       {visible.map((item, index) => (
         <span className={classes.templateSlot} key={keyFor(item)} {...slotProps(index)}>

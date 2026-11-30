@@ -396,7 +396,9 @@ describe('legacy and undo paths', () => {
       captureKind: RevisionCaptureKind[0],
       actor: RecoveryActor[0],
       capturedAt: old,
-      createdAt: old
+      createdAt: old,
+      icon: null,
+      color: null
     })
     insertRevisionCore(f.db, {
       id: newestId,
@@ -413,7 +415,9 @@ describe('legacy and undo paths', () => {
       captureKind: RevisionCaptureKind[0],
       actor: RecoveryActor[0],
       capturedAt: now,
-      createdAt: now
+      createdAt: now,
+      icon: null,
+      color: null
     })
     // The expired operation points at the shared revision as its `before`; a
     // retained operation points at the SAME revision as its `after`. Deleting

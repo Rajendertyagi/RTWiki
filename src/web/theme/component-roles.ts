@@ -226,8 +226,6 @@ export const INTERACTION_ROLES = {
   }
 } as const satisfies Record<string, VariantRole>
 
-export type InteractionName = keyof typeof INTERACTION_ROLES
-
 /**
  * Every Mantine component family used in `src/web`, with the variants it
  * actually resolves. Families with an empty list are surfaces or structural
@@ -273,6 +271,7 @@ export const COMPONENT_ROLES = {
   // Structural controls — no colour role of their own.
   Box: [],
   Burger: [],
+  CloseButton: [],
   Divider: [],
   Group: [],
   SimpleGrid: [],
@@ -287,8 +286,6 @@ export const COMPONENT_ROLES = {
   // colour role of its own but is listed so the source-usage gate is complete.
   MantineProvider: []
 } as const satisfies Record<string, readonly VariantName[]>
-
-export type ComponentFamily = keyof typeof COMPONENT_ROLES
 
 /** Status colours are never the theme accent, so the guard below excludes them. */
 export const FIXED_STATUS_COLORS = ['red', 'teal', 'orange', 'green', 'yellow', 'amber'] as const

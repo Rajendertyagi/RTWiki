@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test'
-import { markdownNoteTitle } from '../src/shared/import/policy.js'
+import { importedNoteTitle, markdownNoteTitle } from '../src/shared/import/policy.js'
 import { sanitizeFileName } from '../src/web/util/file-download.js'
 
 /**
@@ -47,6 +47,16 @@ describe('title derivation is unchanged from the regex it replaced', () => {
     // `notes.txt` is accepted by the picker (it is text), and the old regex left the
     // extension in place. Preserved deliberately: changing it would rename existing notes.
     expect(markdownNoteTitle('notes.txt')).toBe('notes.txt')
+  })
+
+  it('strips the extension for all imported note types', () => {
+    expect(importedNoteTitle('report.pdf')).toBe('report')
+    expect(importedNoteTitle('notes.txt')).toBe('notes')
+    expect(importedNoteTitle('page.html')).toBe('page')
+    expect(importedNoteTitle('data.csv')).toBe('data')
+    expect(importedNoteTitle('notes.md')).toBe('notes')
+    expect(importedNoteTitle('archive.tar.gz')).toBe('archive.tar')
+    expect(importedNoteTitle('noext')).toBe('noext')
   })
 
   it.each([

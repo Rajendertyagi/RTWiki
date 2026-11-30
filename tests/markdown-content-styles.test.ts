@@ -84,6 +84,14 @@ describe('the stylesheet covers every element the renderer emits', () => {
     ['headings h3', '[data-rt-markdown-preview] h3 {'],
     ['headings h4', '[data-rt-markdown-preview] h4 {'],
     ['headings h5/h6', '[data-rt-markdown-preview] h5,'],
+    [
+      'heading anchor affordance',
+      '[data-rt-markdown-preview] :is(h1, h2, h3, h4, h5, h6)::after {'
+    ],
+    [
+      'heading anchor reveal on hover/focus',
+      '[data-rt-markdown-preview] :is(h1, h2, h3, h4, h5, h6):hover::after,'
+    ],
     ['paragraphs', '[data-rt-markdown-preview] p {'],
     ['links', '[data-rt-markdown-preview] a {'],
     ['inline code', '[data-rt-markdown-preview] :not(pre) > code {'],
@@ -124,13 +132,14 @@ describe('the stylesheet covers every element the renderer emits', () => {
   /*
    * The mutation check.
    *
-   * Every fragment above includes its opening brace, which is what makes it a
-   * selector rather than a mention. A substring check without it is satisfied by any
-   * mention at all — and each callout variant name occurs **twice** in the
-   * stylesheet (the box rule and its `__title` rule), so deleting the box rule
-   * entirely still left the name present and the test passed. Measured: 42 pass with
-   * `.rt-callout--danger`'s box rule deleted. These fragments now name the whole
-   * selector plus `{`, so a deleted rule fails.
+   * Every fragment above is a full selector fragment (ending in `{` or a
+   * selector-list comma), which is what makes it a selector rather than a mention.
+   * A substring check without it is satisfied by any mention at all — and each
+   * callout variant name occurs **twice** in the stylesheet (the box rule and its
+   * `__title` rule), so deleting the box rule entirely still left the name present
+   * and the test passed. Measured: 42 pass with `.rt-callout--danger`'s box rule
+   * deleted. These fragments now name the whole selector fragment, so a deleted
+   * rule fails.
    */
   it('does not pass on a mention where a selector is required', () => {
     expect(hasRuleFor('.rt-callout--danger')).toBe(true)

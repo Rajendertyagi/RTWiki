@@ -170,7 +170,8 @@ test.describe('Rich Note toolbar controls', () => {
       'insert-quote',
       'insert-code-block',
       'insert-image',
-      'insert-document'
+      'insert-document',
+      'insert-include'
     ]
     // Every control must exist and be usable - on the bar, or in the more menu
     // when the row has run out of width. Asserting "on the bar" is what these

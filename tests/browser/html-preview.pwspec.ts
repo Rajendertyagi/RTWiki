@@ -444,7 +444,21 @@ test.describe('HTML preview security (real Chromium)', () => {
       )
     }, channel)
 
-    await page.waitForTimeout(500)
+    // Both probes are delivered asynchronously via postMessage. Wait until the
+    // recorder has actually seen them before asserting the app ignored them;
+    // a fixed sleep could pass before either message was dispatched.
+    await expect
+      .poll(
+        async () => {
+          const seen = await readMessages(page)
+          return (
+            seen.some((m) => m.includes('|wrong-channel|')) &&
+            seen.some((m) => m.includes('|source-spoof|'))
+          )
+        },
+        { timeout: 10_000, message: 'both rejection probes must reach the application window' }
+      )
+      .toBe(true)
     await expect(page.locator(PREVIEW_ROOT)).toHaveAttribute('data-preview-status', 'ready')
     await expect(page.getByText(RUNTIME_ISSUE_TEXT)).toHaveCount(0)
   })

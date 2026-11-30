@@ -6,6 +6,7 @@ import type { AutosaveStatus } from './autosave-controller.js'
 import '@blocknote/core/fonts/inter.css'
 import '@blocknote/mantine/style.css'
 import { Alert, Button, Stack, Text } from '@mantine/core'
+import type { NoteColor, NoteIcon } from '@rtwiki/shared/schemas/note-identity'
 import { parseInternalLinkHref } from '@rtwiki/shared/schemas/page-links'
 import { IconAlertCircle } from '@tabler/icons-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
@@ -19,6 +20,7 @@ import { useEditorPreferences } from '../workspace/editor-preferences.js'
 import { RightSidebarRegion } from '../workspace/right-sidebar-region.js'
 import type { StatusSaveState } from '../workspace/save-state.js'
 import { mapAutosaveStatus } from '../workspace/save-state.js'
+import { IncludeContext, type IncludeContextValue } from './blocks/include-block.js'
 import { LinkedPageContext, type LinkedPageContextValue } from './blocks/linked-page-block.js'
 import { uploadAttachment } from './blocks/upload-attachment.js'
 import {
@@ -95,6 +97,9 @@ interface RichEditorProps {
   pageTitle: string
   createdDate?: string
   updatedDate?: string
+  /** Per-page identity for the shared badge in the right sidebar. */
+  icon?: NoteIcon | null
+  color?: NoteColor | null
   /** Persists content; when provided it also syncs the pages list. */
   onSaveContent?: (id: string, content: string) => Promise<boolean>
   /** Returns to the pages dashboard from recovery UIs. */
@@ -120,6 +125,8 @@ export function RichEditor({
   storedContent,
   createdDate,
   updatedDate,
+  icon,
+  color,
   onSaveContent,
   onBack,
   onFlushRef,
@@ -281,6 +288,8 @@ export function RichEditor({
           retry={retry}
           createdDate={createdDate}
           updatedDate={updatedDate}
+          icon={icon}
+          color={color}
           onEditorReady={onEditorReady}
           toolbarExternal={toolbarExternal}
           linkablePages={linkablePages}
@@ -300,6 +309,8 @@ interface InnerProps {
   retry: () => Promise<boolean>
   createdDate?: string
   updatedDate?: string
+  icon?: NoteIcon | null
+  color?: NoteColor | null
   /** Hands the live editor instance to the parent once initialized. */
   onEditorReady?: (editor: AnyRichEditor | null) => void
   /** Renders without the built-in toolbar; the parent hosts it externally. */
@@ -317,6 +328,8 @@ function RichEditorInner(props: InnerProps): JSX.Element {
     error,
     createdDate,
     updatedDate,
+    icon,
+    color,
     onEditorReady,
     toolbarExternal,
     linkablePages = [],
@@ -493,9 +506,30 @@ function RichEditorInner(props: InnerProps): JSX.Element {
       const anchors = wrapper.querySelectorAll(
         'a[href^="#/page/"]'
       ) as NodeListOf<HTMLAnchorElement>
-      for (const anchor of anchors) {
-        const id = parseInternalLinkHref(anchor.getAttribute('href') ?? '')
-        anchor.classList.toggle('rtwiki-broken-link', id === null || !known.has(id))
+      // Stop ProseMirror's DOM observer while toggling classes so our attribute
+      // changes don't trigger a reconciliation that replaces the nodes and
+      // strips the class we just added. Only touch the observer when a change is
+      // needed to keep the stop/start window as small as possible.
+      const domObserver = (
+        editor as unknown as {
+          prosemirrorView?: { domObserver?: { stop: () => void; start: () => void } }
+        }
+      ).prosemirrorView?.domObserver
+      let stopped = false
+      try {
+        for (const anchor of anchors) {
+          const id = parseInternalLinkHref(anchor.getAttribute('href') ?? '')
+          const broken = id === null || !known.has(id)
+          if (anchor.classList.contains('rtwiki-broken-link') !== broken) {
+            if (!stopped) {
+              domObserver?.stop()
+              stopped = true
+            }
+            anchor.classList.toggle('rtwiki-broken-link', broken)
+          }
+        }
+      } finally {
+        if (stopped) domObserver?.start()
       }
     }
     scan()
@@ -510,8 +544,22 @@ function RichEditorInner(props: InnerProps): JSX.Element {
       }, 1000)
     }
     const unsub = editor.onChange(schedule)
+    // BlockNote renders anchors asynchronously after mount; editor.onChange does
+    // not fire for those DOM-only renders, so observe childList/subtree changes
+    // and schedule the same debounced scan. Attributes are intentionally not
+    // observed: scan() only toggles classes, and classList.toggle with a force
+    // argument is a no-op when state already matches, so this cannot loop.
+    const wrapper = wrapperRef.current
+    const observer =
+      wrapper && typeof MutationObserver !== 'undefined'
+        ? new MutationObserver(() => {
+            schedule()
+          })
+        : null
+    observer?.observe(wrapper as Node, { childList: true, subtree: true })
     return () => {
       unsub()
+      observer?.disconnect()
       if (timer !== null) window.clearTimeout(timer)
     }
   }, [editor, knownPageIds])
@@ -569,6 +617,23 @@ function RichEditorInner(props: InnerProps): JSX.Element {
     [linkablePages, onOpenPage]
   )
 
+  // Read-only include context. Built from the same living page list the link
+  // picker uses; no editor instance and no autosave hook is created here.
+  const includeContextValue = useMemo<IncludeContextValue>(
+    () => ({
+      pages: linkablePages.map((page) => ({
+        id: page.id,
+        title: page.title,
+        pageType: page.pageType ?? 'rich',
+        content: page.content ?? '',
+        deletedAt: page.deletedAt ?? null
+      })),
+      hostPageId: pageId,
+      openPage: (id) => onOpenPage?.(id)
+    }),
+    [linkablePages, pageId, onOpenPage]
+  )
+
   return (
     <div className={classes.richColumn}>
       {status === 'error' ? (
@@ -594,21 +659,24 @@ function RichEditorInner(props: InnerProps): JSX.Element {
            */}
           <div className={`${classes.blockNoteWrapper} ${RTWIKI_SCROLL}`} ref={wrapperRef}>
             <LinkedPageContext.Provider value={linkedPageContextValue}>
-              <BlockNoteView
-                editor={editor}
-                theme={blocknoteTheme}
-                formattingToolbar={false}
-                sideMenu={false}
-              >
-                {/* Custom side menu replaces the built-in controller (disabled
-                    above) so exactly ONE drag-handle menu exists, carrying the
-                    Move up / Move down actions. */}
-                <RTSideMenu editor={editor} />
-                <RTSuggestionMenu editor={editor} />
-                {linkablePages.length > 0 ? (
-                  <RTWikiLinkMenu editor={editor} pages={linkablePages} />
-                ) : null}
-              </BlockNoteView>
+              <IncludeContext.Provider value={includeContextValue}>
+                <BlockNoteView
+                  editor={editor}
+                  theme={blocknoteTheme}
+                  formattingToolbar={false}
+                  slashMenu={false}
+                  sideMenu={false}
+                >
+                  {/* Custom side menu replaces the built-in controller (disabled
+                      above) so exactly ONE drag-handle menu exists, carrying the
+                      Move up / Move down actions. */}
+                  <RTSideMenu editor={editor} />
+                  <RTSuggestionMenu editor={editor} />
+                  {linkablePages.length > 0 ? (
+                    <RTWikiLinkMenu editor={editor} pages={linkablePages} />
+                  ) : null}
+                </BlockNoteView>
+              </IncludeContext.Provider>
             </LinkedPageContext.Provider>
           </div>
         </Stack>
@@ -617,6 +685,9 @@ function RichEditorInner(props: InnerProps): JSX.Element {
           pageId={pageId}
           outline={outline}
           pageTypeLabel={UI_TEXT.richNote}
+          pageType="rich"
+          icon={icon}
+          color={color}
           createdDate={createdDate ?? ''}
           updatedDate={updatedDate ?? ''}
           onNavigateToHeading={navigateToHeading}

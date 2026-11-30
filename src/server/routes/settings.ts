@@ -1,5 +1,6 @@
 import { readdirSync } from 'node:fs'
 import {
+  AI_TOOL_GROUPS,
   CONTRAST_MAX,
   CONTRAST_MIN,
   DEFAULT_PORT,
@@ -16,9 +17,11 @@ import {
   isValidColorScheme,
   isValidThemeId,
   isValidUserPort,
+  readAiToolsSettings,
   readAppearanceSettings,
   readDesktopSettings,
   readServerPort,
+  writeAiToolsSettings,
   writeAppearanceSettings,
   writeDesktopSettings,
   writeServerPort
@@ -246,6 +249,63 @@ export function createSettingsRoutes(opts: SettingsRouteOptions): Hono {
           glassOpacity: (input.glassOpacity as number | undefined) ?? current.glassOpacity
         })
       )
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err)
+      return c.json({ error: message }, 500)
+    }
+  })
+
+  routes.get(
+    '/ai-tools',
+    describeRoute({
+      tags: [AI_SAFE_TAG],
+      summary: 'Read AI tool exposure settings',
+      responses: { 200: { description: 'AI tool exposure settings' } }
+    }),
+    (c) => {
+      try {
+        return c.json(readAiToolsSettings(opts.getDb))
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err)
+        return c.json({ error: message }, 500)
+      }
+    }
+  )
+
+  routes.put('/ai-tools', async (c) => {
+    if (!isSameOrigin(c.req.raw)) return c.json({ error: 'Forbidden' }, 403)
+    const body = (await readBody(c)) as
+      | Record<string, unknown>
+      | { tooLarge: boolean }
+      | { invalid: boolean }
+    if ('tooLarge' in body) return c.json({ error: 'Request body too large' }, 413)
+    if ('invalid' in body || typeof body !== 'object' || body === null) {
+      return c.json({ error: 'Invalid JSON' }, 400)
+    }
+    const input = body as Record<string, unknown>
+    const current = readAiToolsSettings(opts.getDb)
+    const enabled = input.enabled ?? current.enabled
+    if (typeof enabled !== 'boolean') {
+      return c.json({ error: 'enabled must be a boolean' }, 400)
+    }
+    const rawGroups = input.groups
+    if (rawGroups !== undefined && (typeof rawGroups !== 'object' || rawGroups === null)) {
+      return c.json({ error: 'groups must be an object' }, 400)
+    }
+    const groups = { ...current.groups }
+    if (rawGroups !== undefined) {
+      for (const [key, value] of Object.entries(rawGroups as Record<string, unknown>)) {
+        if (!(AI_TOOL_GROUPS as readonly string[]).includes(key)) {
+          return c.json({ error: `Unknown AI tool group: ${key}` }, 400)
+        }
+        if (typeof value !== 'boolean') {
+          return c.json({ error: `AI tool group ${key} must be a boolean` }, 400)
+        }
+        groups[key as (typeof AI_TOOL_GROUPS)[number]] = value
+      }
+    }
+    try {
+      return c.json(writeAiToolsSettings(opts.getDb, { enabled, groups }))
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err)
       return c.json({ error: message }, 500)

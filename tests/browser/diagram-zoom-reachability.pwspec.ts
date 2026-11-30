@@ -222,14 +222,121 @@ async function openSurface(page: Page, title: string, surface: Surface): Promise
   await page.goto('/')
   await openPageViaFinder(page, title)
   await expect(page.locator(`${surface.container} svg`).first()).toBeVisible({ timeout: 25_000 })
-  await page.waitForTimeout(900)
+  await waitForSvgStable(page, surface)
+}
+
+/**
+ * Bounded waits replace fixed sleeps. Each observes the value the next
+ * assertion depends on, so a slow renderer delays the test instead of handing
+ * it a stale measurement. Every wait is capped, so a broken control fails on
+ * the assertion rather than hanging.
+ */
+async function waitForControls(page: Page, surface: Surface): Promise<void> {
+  await expect(
+    page.locator(`${surface.container} [class*="_host_"] > [class*="_controls_"]`).first()
+  ).toHaveCSS('opacity', '1')
+}
+
+async function waitForSvgStable(page: Page, surface: Surface): Promise<void> {
+  let previous = -1
+  await expect
+    .poll(
+      async () => {
+        const width = await page
+          .locator(surface.svg)
+          .first()
+          .evaluate((el) => (el as SVGElement).clientWidth)
+        const stable = width > 0 && width === previous
+        previous = width
+        return stable
+      },
+      { timeout: 15_000 }
+    )
+    .toBe(true)
+}
+
+async function waitForBoxStable(page: Page, surface: Surface): Promise<void> {
+  let previous = ''
+  await expect
+    .poll(
+      async () => {
+        const box = await page.locator(surface.container).evaluate((el) => {
+          const r = el.getBoundingClientRect()
+          return `${String(Math.round(r.width))}x${String(Math.round(r.height))}`
+        })
+        const stable = box !== '0x0' && box === previous
+        previous = box
+        return stable
+      },
+      { timeout: 10_000 }
+    )
+    .toBe(true)
+}
+
+async function waitForScale(page: Page, surface: Surface, expected: number): Promise<void> {
+  await expect
+    .poll(
+      async () => {
+        const value = await page
+          .locator(`${surface.container} [class*="_layer_"]`)
+          .first()
+          .evaluate(
+            (el) => Number.parseFloat(getComputedStyle(el).getPropertyValue('--view-scale')) || 1
+          )
+        return Math.abs(value - expected) < 0.001
+      },
+      { timeout: 10_000 }
+    )
+    .toBe(true)
+}
+
+async function waitForFullScreenReady(page: Page, surface: Surface): Promise<void> {
+  await expect(page.locator(`${surface.overlay} [class*="_layer_"]`)).toHaveCount(1)
+  let previous = ''
+  await expect
+    .poll(
+      async () => {
+        const state = await page.locator(`${surface.overlay} [class*="_layer_"]`).evaluate((el) => {
+          const cs = getComputedStyle(el)
+          const fit = cs.getPropertyValue('--view-fit').trim()
+          const offset = cs.getPropertyValue('--view-fit-offset').trim()
+          const width = el.querySelector('svg')?.getBoundingClientRect().width ?? 0
+          return `${fit}|${offset}|${String(width)}`
+        })
+        const stable = state !== '' && !state.startsWith('|') && state === previous
+        previous = state
+        return stable
+      },
+      { timeout: 10_000 }
+    )
+    .toBe(true)
+}
+
+async function waitForLayerRestored(page: Page, surface: Surface): Promise<void> {
+  await expect(page.locator(surface.overlay)).toHaveCount(0)
+  await expect
+    .poll(
+      async () =>
+        await page.locator(surface.container).evaluate((el) => {
+          const layer = el.querySelector<HTMLElement>('[class*="_layer_"]')
+          const stage = el.querySelector<HTMLElement>('[class*="_stage_"]')
+          return (
+            layer !== null &&
+            stage !== null &&
+            layer.parentElement === stage &&
+            layer.style.getPropertyValue('--view-fit').trim() === ''
+          )
+        }),
+      { timeout: 10_000 }
+    )
+    .toBe(true)
 }
 
 /** The cluster is revealed on hover, so it must be hovered before every press. */
 async function hoverHost(page: Page, surface: Surface): Promise<void> {
   const box = await page.locator(`${surface.container} [class*="_host_"]`).first().boundingBox()
   if (box) await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
-  await page.waitForTimeout(260)
+  await waitForControls(page, surface)
 }
 
 const storedSize = async (page: Page, surface: Surface) => ({
@@ -262,7 +369,7 @@ test.describe('zoomed diagram reachability', () => {
         // only as tall as its drawing, which cannot exercise the vertical axis.
         await page.locator(surface.hover).hover()
         await page.getByTestId(surface.presetMedium).click({ force: true })
-        await page.waitForTimeout(800)
+        await waitForBoxStable(page, surface)
 
         const storedBefore = await storedSize(page, surface)
         const boxBefore = await page
@@ -277,7 +384,7 @@ test.describe('zoomed diagram reachability', () => {
           if (press > 0) {
             await hoverHost(page, surface)
             await page.getByTestId(surface.zoomIn).click()
-            await page.waitForTimeout(280)
+            await waitForScale(page, surface, 1.25 ** press)
           }
           const r = await measureReachability(page, surface.stage, surface.svg)
           levels.push(Number.parseFloat(r.scale))
@@ -335,7 +442,7 @@ test.describe('zoomed diagram reachability', () => {
         const container = page.locator(surface.container)
         await page.locator(surface.hover).hover()
         await page.getByTestId(surface.presetMedium).click({ force: true })
-        await page.waitForTimeout(800)
+        await waitForBoxStable(page, surface)
 
         const storedBefore = await storedSize(page, surface)
         const boxBefore = await container.evaluate((el) => [
@@ -345,12 +452,12 @@ test.describe('zoomed diagram reachability', () => {
 
         await hoverHost(page, surface)
         await page.getByTestId(surface.zoomIn).click()
-        await page.waitForTimeout(280)
+        await waitForScale(page, surface, 1.25)
 
         await hoverHost(page, surface)
         await page.getByTestId(surface.zoomIn.replace('zoom-in', 'full-screen')).click()
         await expect(page.locator(surface.overlay)).toBeVisible({ timeout: 10_000 })
-        await page.waitForTimeout(1200)
+        await waitForFullScreenReady(page, surface)
 
         const overlay = await measureReachability(page, surface.overlay, surface.svg)
         expect(
@@ -370,7 +477,7 @@ test.describe('zoomed diagram reachability', () => {
 
         await page.keyboard.press('Escape')
         await expect(page.locator(surface.overlay)).toHaveCount(0)
-        await page.waitForTimeout(800)
+        await waitForLayerRestored(page, surface)
 
         expect(
           await storedSize(page, surface),
@@ -415,7 +522,7 @@ test.describe('zoomed diagram reachability', () => {
     await openSurface(page, title, RICH)
     await page.locator(RICH.hover).hover()
     await page.getByTestId(RICH.presetMedium).click({ force: true })
-    await page.waitForTimeout(800)
+    await waitForBoxStable(page, RICH)
 
     const storedBefore = await storedSize(page, RICH)
     const leftOf = async (): Promise<number> =>
@@ -429,7 +536,7 @@ test.describe('zoomed diagram reachability', () => {
         await hoverHost(page, RICH)
         await page.getByTestId('note-view-zoom-in').click()
       }
-      await page.waitForTimeout(240)
+      await waitForScale(page, RICH, 1.25 ** step)
       const scale = await page
         .locator(`${RICH.container} [class*="_layer_"]`)
         .evaluate((el) => getComputedStyle(el).getPropertyValue('--view-scale').trim())
@@ -437,7 +544,7 @@ test.describe('zoomed diagram reachability', () => {
       const start = await leftOf()
       await hoverHost(page, RICH)
       await page.getByTestId('note-view-pan-right').click()
-      await page.waitForTimeout(220)
+      await expect.poll(async () => await leftOf(), { timeout: 10_000 }).toBeGreaterThan(start)
       const moved = await leftOf()
       expect(moved, `pan right must move the drawing right at scale ${scale}`).toBeGreaterThan(
         start
@@ -445,7 +552,7 @@ test.describe('zoomed diagram reachability', () => {
 
       await hoverHost(page, RICH)
       await page.getByTestId('note-view-pan-left').click()
-      await page.waitForTimeout(220)
+      await expect.poll(async () => await leftOf(), { timeout: 10_000 }).toBe(start)
       expect(await leftOf(), `pan left must undo it at scale ${scale}`).toBe(start)
       expect(await storedSize(page, RICH), `pan must not write a size at scale ${scale}`).toEqual(
         storedBefore
@@ -484,8 +591,8 @@ test.describe('zoomed diagram reachability', () => {
     for (let i = 0; i < 3; i++) {
       await hoverHost(page, DIAGRAM_PAGE)
       await page.getByTestId('diagram-block-0-zoom-in').click()
+      await waitForScale(page, DIAGRAM_PAGE, 1.25 ** (i + 1))
     }
-    await page.waitForTimeout(400)
     const zoomed = await scale()
     expect(zoomed, 'three presses must zoom in').not.toBe(before)
 
@@ -515,7 +622,7 @@ test.describe('zoomed diagram reachability', () => {
 
     await hoverHost(page, DIAGRAM_PAGE)
     await page.getByTestId('diagram-block-0-zoom-out').click()
-    await page.waitForTimeout(350)
+    await waitForScale(page, DIAGRAM_PAGE, 1.25 ** 2)
     expect(await scale(), 'zoom out must still work at this size').not.toBe(zoomed)
   })
 })

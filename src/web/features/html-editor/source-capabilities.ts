@@ -99,14 +99,13 @@ export interface SourceEditingActions extends SourceNavigationActions {
 }
 
 /**
- * The rendered preview: the same controls as a subfile, with nothing to act on.
+ * The rendered preview: navigation and refresh only.
  *
- * It declares the **whole** set rather than a reduced one. The toolbar is one
- * toolbar: if the preview carried five controls and a subfile carried twenty, the
- * bar would change shape when you switched view, and that shape-change is what
- * "unified" is supposed to mean against. So the editor-only commands are
- * declared and reported unavailable, which renders them greyed with a reason —
- * present on every view, in the same place, never a live-looking dead button.
+ * The preview has no CodeMirror view, so the editor-only commands are not
+ * declared at all. The shared shell drops a capability with no command and no
+ * stated reason, so the preview bar carries only controls that can act — the
+ * field switch and Refresh — instead of a dense row of greyed IDE buttons (F7).
+ * The full command set stays on the source views; the shell itself is unchanged.
  */
 export interface SourcePreviewActions extends SourceNavigationActions {
   hasEditor: false
@@ -120,16 +119,6 @@ const FONT_MAX = 24
 const FONT_STEP = 1
 /** The size "reset font size" returns to. */
 const FONT_DEFAULT = 14
-
-/**
- * A declared command with nothing to run.
- *
- * Pairs with an `unavailable` state entry, which is what the shell renders as a
- * greyed control with a reason — and the shell gives an unavailable control no
- * click handler, so this is never reached by a press. It exists so the command
- * key can be present in the record without the control being dropped.
- */
-const noEditor = (): void => {}
 
 /**
  * Builds the capability record for one view of the HTML page.
@@ -179,100 +168,49 @@ export function createSourceCapabilities(actions: SourceToolbarActions): EditorC
   }
 
   /*
-   * The full command set, declared on every view.
-   *
-   * `withView` is a no-op with no view, so on the preview these commands exist
-   * but do nothing. That is deliberate only because `state()` below refuses them:
-   * a control is greyed and says why, and the shell strips a control with no
-   * click handler, so it cannot be pressed into doing nothing quietly.
+   * The command set. Navigation is declared on every view; the editor commands
+   * are declared only where a CodeMirror view exists. The shared shell drops a
+   * capability with neither a command nor a stated reason, so the preview bar
+   * carries only controls that can act (F7) while the source views keep the
+   * full IDE set. The shell itself is unchanged.
    */
-  const commands: Partial<Record<Capability, () => void>> = {
-    ...navigation,
+  const commands: Partial<Record<Capability, () => void>> = { ...navigation }
 
-    // Reused from the shared model: undo and redo are undo and redo everywhere.
-    'history.undo': withView((view) => undo(view)),
-    'history.redo': withView((view) => redo(view)),
-
-    'ide.find': actions.hasEditor ? actions.onOpenFind : noEditor,
-    'ide.replace': actions.hasEditor ? actions.onOpenReplace : noEditor,
-    'ide.comment': withView((view) => toggleComment(view)),
-    'ide.indent': withView((view) => indentMore(view)),
-    'ide.outdent': withView((view) => indentLess(view)),
-    'ide.format': actions.hasEditor ? actions.onFormat : noEditor,
-    'ide.wordWrap': actions.hasEditor ? actions.onToggleWordWrap : noEditor,
-    'ide.foldAll': withView((view) => foldAll(view)),
-    'ide.unfoldAll': withView((view) => unfoldAll(view)),
-    'ide.fontSmaller': actions.hasEditor
-      ? (): void => actions.onFontSizeChange(Math.max(FONT_MIN, actions.fontSize - FONT_STEP))
-      : noEditor,
-    'ide.fontReset': actions.hasEditor
-      ? (): void => actions.onFontSizeChange(FONT_DEFAULT)
-      : noEditor,
-    'ide.fontLarger': actions.hasEditor
-      ? (): void => actions.onFontSizeChange(Math.min(FONT_MAX, actions.fontSize + FONT_STEP))
-      : noEditor,
-    'ide.saveNow': actions.hasEditor ? actions.onSaveNow : noEditor,
-    'ide.fullscreen': actions.hasEditor ? actions.onToggleFullscreen : noEditor,
-
-    /*
-     * Refresh belongs to the preview alone.
-     *
-     * On a subfile you are not looking at the preview, and switching to it
-     * rebuilds, so a refresh control there would be a second way of doing the
-     * same thing. Declared only where it is the only way.
-     */
-    ...(actions.hasEditor ? {} : { 'html.refreshPreview': actions.onRefreshPreview })
+  if (actions.hasEditor) {
+    Object.assign(commands, {
+      // Reused from the shared model: undo and redo are undo and redo everywhere.
+      'history.undo': withView((view) => undo(view)),
+      'history.redo': withView((view) => redo(view)),
+      'ide.find': actions.onOpenFind,
+      'ide.replace': actions.onOpenReplace,
+      'ide.comment': withView((view) => toggleComment(view)),
+      'ide.indent': withView((view) => indentMore(view)),
+      'ide.outdent': withView((view) => indentLess(view)),
+      'ide.format': actions.onFormat,
+      'ide.wordWrap': actions.onToggleWordWrap,
+      'ide.foldAll': withView((view) => foldAll(view)),
+      'ide.unfoldAll': withView((view) => unfoldAll(view)),
+      'ide.fontSmaller': (): void =>
+        actions.onFontSizeChange(Math.max(FONT_MIN, actions.fontSize - FONT_STEP)),
+      'ide.fontReset': (): void => actions.onFontSizeChange(FONT_DEFAULT),
+      'ide.fontLarger': (): void =>
+        actions.onFontSizeChange(Math.min(FONT_MAX, actions.fontSize + FONT_STEP)),
+      'ide.saveNow': actions.onSaveNow,
+      'ide.fullscreen': actions.onToggleFullscreen
+    })
+  } else {
+    // Refresh belongs to the preview alone: on a subfile, switching back to the
+    // preview already rebuilds it, so a second refresh there would be redundant.
+    commands['html.refreshPreview'] = actions.onRefreshPreview
   }
 
-  /*
-   * Every control that needs a mounted editor, for the preview's greyed report.
-   *
-   * Listed rather than derived, because "deriving" it means reading the command
-   * set back and guessing which entries were the no-op placeholders — which is
-   * exactly the kind of inference that silently rots when a control is added.
-   * Adding a control here is the price of it being honest on the preview, and
-   * the model-invariant test cannot catch it, so the reason is stated once.
-   */
-  const EDITOR_ONLY: readonly Capability[] = [
-    'history.undo',
-    'history.redo',
-    'ide.find',
-    'ide.replace',
-    'ide.comment',
-    'ide.indent',
-    'ide.outdent',
-    'ide.format',
-    'ide.wordWrap',
-    'ide.foldAll',
-    'ide.unfoldAll',
-    'ide.fontSmaller',
-    'ide.fontReset',
-    'ide.fontLarger',
-    'ide.saveNow',
-    'ide.fullscreen'
-  ]
-
   /**
-   * Live state.
-   *
-   * On the preview every editor control reports one reason and no more — it has
-   * nothing to act on, and saying which file to open is the whole answer.
-   *
-   * On a subfile three things are genuinely dynamic: the history depth, the
-   * font-size bounds, and the two toggles' pressed state. Everything else is
-   * available by construction — there is no caret position to check, because a
-   * source editor's commands all act on whatever is selected and say so if
-   * nothing is.
+   * Live state. The preview needs only its navigation state; the dynamic editor
+   * states below are declared on source views, where the commands exist.
    */
   const state = (): Partial<Record<Capability, CapabilityState>> => {
     const live: Partial<Record<Capability, CapabilityState>> = navigationState()
-
-    if (!actions.hasEditor) {
-      for (const capability of EDITOR_ONLY) {
-        live[capability] = { available: unavailable(UI_TEXT.ideNeedsSourceFileReason) }
-      }
-      return live
-    }
+    if (!actions.hasEditor) return live
 
     const view = actions.getView()
 

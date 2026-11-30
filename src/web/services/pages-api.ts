@@ -52,6 +52,16 @@ function observePage(page: Page): void {
   observedVersions.set(page.id, page.version)
 }
 
+/**
+ * Re-baselines the client's observed version from a page the server returned
+ * on a write that did NOT go through `updatePage` (a File Note revision, for
+ * example). Without this, the next rename/autosave would offer the pre-write
+ * version and be refused as stale even though this client made the change.
+ */
+export function observeServerPage(page: Page): void {
+  observePage(page)
+}
+
 /** Server error text, or `fallback` when the body is missing or not JSON. */
 async function readErrorMessage(res: Response, fallback: string): Promise<string> {
   try {
@@ -253,6 +263,44 @@ export async function updatePage(
   const data = (await res.json()) as { page: Page }
   observePage(data.page)
   return data.page
+}
+
+/** Result of a successful type conversion, including a lossy-conversion warning. */
+export interface ConvertPageResult {
+  page: Page
+  warning?: string
+  conversion: { from: string; to: string; lossy: boolean }
+}
+
+/**
+ * Converts a page through the explicit, version-checked endpoint. The caller
+ * supplies the version it last read; a stale writer is refused with 409 and no
+ * mutation happens.
+ */
+export async function convertPage(
+  id: string,
+  targetType: string,
+  expectedVersion: number,
+  signal?: AbortSignal
+): Promise<ConvertPageResult> {
+  const res = await fetch(`${API_BASE}/pages/${encodeURIComponent(id)}/convert`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ targetType, expectedVersion }),
+    signal
+  })
+  if (res.status === 409) {
+    const body = (await res.json()) as ApiError
+    conflictedPages.set(id, expectedVersion)
+    throw new PageVersionConflictError(id, expectedVersion, body.error || CONFLICT_FALLBACK_MESSAGE)
+  }
+  if (!res.ok) {
+    const body = (await res.json()) as ApiError
+    throw new Error(body.error || `Failed to convert page (${res.status})`)
+  }
+  const data = (await res.json()) as ConvertPageResult
+  observePage(data.page)
+  return data
 }
 
 export async function duplicatePage(id: string, signal?: AbortSignal): Promise<Page> {

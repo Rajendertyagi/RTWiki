@@ -10,6 +10,7 @@ import {
   DEBUG_LOG_FILENAME,
   DEBUG_LOG_MAX_BYTES,
   DEBUG_LOG_MAX_ROTATED_FILES,
+  DEFAULT_HOST,
   DEFAULT_PORT,
   SETTINGS_KEY_SERVER_PORT,
   SHUTDOWN_DRAIN_TIMEOUT_MS,
@@ -70,11 +71,6 @@ export interface Runtime {
   backupSchedule: BackupSchedule | null
   /** Shorthand for coordinator.requestShutdown(). */
   shutdown: () => Promise<void>
-}
-
-export interface ExistingInstanceResult {
-  detected: true
-  url: string
 }
 
 /**
@@ -147,7 +143,7 @@ interface ExistingInstanceProbe {
  * in `probePort()`, which is required to find a copy on a changed port.
  */
 async function probeExistingInstance(port: number): Promise<ExistingInstanceProbe> {
-  const url = `http://127.0.0.1:${port}/health`
+  const url = `http://${DEFAULT_HOST}:${port}/health`
   try {
     const controller = new AbortController()
     const timeoutId = setTimeout(() => controller.abort(), 2000)
@@ -157,7 +153,7 @@ async function probeExistingInstance(port: number): Promise<ExistingInstanceProb
     if (res.ok) {
       const body = (await res.json()) as Record<string, unknown>
       if (body.app === 'RTWiki') {
-        return { detected: true, url: `http://127.0.0.1:${port}/`, occupiedByOther: false }
+        return { detected: true, url: `http://${DEFAULT_HOST}:${port}/`, occupiedByOther: false }
       }
     }
 
@@ -594,7 +590,7 @@ export async function bootstrap(options: BootstrapOptions = {}): Promise<Runtime
   // binding (ADR-001) means changing this ONE line to the configured host, and
   // nothing else: the Host allowlist in `request-host.ts` already accepts
   // whatever this is.
-  const bindHost = '127.0.0.1'
+  const bindHost = DEFAULT_HOST
 
   // Create a fresh Hono app with the coordinator injected.
   const app = createApp({

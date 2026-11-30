@@ -156,8 +156,6 @@ export const DebugEventSchema = z
     message: 'Event name does not belong to the declared category'
   })
 
-export type DebugEvent = z.infer<typeof DebugEventSchema>
-
 /**
  * Ingest envelope: one batch of events sharing a debug session ID. Keeping
  * the session ID at envelope level means every persisted line still carries
@@ -169,5 +167,3 @@ export const DebugEventBatchSchema = z
     events: z.array(DebugEventSchema).min(1).max(CLIENT_DEBUG_MAX_EVENTS_PER_BATCH)
   })
   .refine((batch) => batch.events.length > 0, { message: 'Empty batch' })
-
-export type DebugEventBatch = z.infer<typeof DebugEventBatchSchema>

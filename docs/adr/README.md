@@ -32,6 +32,11 @@ Architecture Decision Records (ADRs) capture significant design decisions made d
 | [ADR-024](ADR-024-one-ingest-pipeline-and-structured-import.md) | One Ingest Pipeline and Structured Import | **Accepted** (foundation only; full ADR-006 pipeline still unbuilt) |
 | [ADR-025](ADR-025-openapi-library-selection.md) | OpenAPI Library Selection for the External-AI Capability Surface | **Accepted** (Phase 0 library selection only; does not authorise Phase 2 integration) |
 | [ADR-026](ADR-026-import-preview-and-confirm.md) | Import Preview and Confirm | **Accepted** (supersedes ADR-024:200 "No preview step" only; `.rtwiki.zip` still deferred) |
+| [ADR-027](ADR-027-file-note-and-document-viewer.md) | File Note and the Document Viewer | **Accepted** (supersedes only the affected embedded-viewer rejection in ADR-016) |
+| [ADR-028](ADR-028-render-note-isolated-runtime.md) | Render Note — Isolated Runtime, Compiler and Bridge | **Accepted** (supersedes only the changed Render Note scope of ADR-007) |
+| [ADR-029](ADR-029-include-note.md) | Include Note — Read-Only Embedded Preview | **Accepted** (owner-authorised via the Include Note audit-fix task) |
+| [ADR-030](ADR-030-note-identity.md) | Per-Page Note Identity (Icons and Colours) | **Accepted** (decisions applied in implementation; formal owner sign-off still pending) |
+| [ADR-031](ADR-031-jsx-note-direct-source.md) | JSX Note — Source Stored Directly on the Page | **Accepted** (supersedes only the linked-source workflow of ADR-028) |
 
 ## How to Read an ADR
 

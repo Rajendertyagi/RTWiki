@@ -53,22 +53,15 @@ async function openPreview(page: Page, title: string): Promise<void> {
   await expect(page.locator(PREVIEW_VIEW)).toBeVisible()
 }
 
-/** Expands the page's tree row and opens one virtual source subfile. */
+/** Opens one HTML source field through the in-editor source switcher. */
 async function openSource(
   page: Page,
   title: string,
   field: 'html' | 'css' | 'javascript'
 ): Promise<void> {
   await openPreview(page, title)
-  const row = page.locator('[role="treeitem"]').filter({ hasText: title })
-  const expand = row.locator('[aria-label="Expand"]')
-  if ((await expand.count()) > 0) {
-    await expand.click()
-  }
-  await page
-    .locator(`[role="treeitem"][data-subfile-id$="::${field}"]`)
-    .waitFor({ state: 'visible' })
-  await page.locator(`[role="treeitem"][data-subfile-id$="::${field}"]`).click()
+  const fieldTestId = field === 'javascript' ? 'html-field-js' : `html-field-${field}`
+  await page.getByTestId(fieldTestId).click()
   await expect(page.locator(SOURCE_VIEW)).toBeVisible()
   await expect(page.locator('[data-testid^="code-editor-"]').first()).toBeVisible()
 }
@@ -376,7 +369,11 @@ test.describe('HTML editor workspace (real Chromium)', () => {
     // Enable the gate inside the JavaScript subfile, then return to preview.
     await openSource(page, title, 'javascript')
     const save = nextSave(page)
-    await page.locator(JS_TOGGLE).click()
+    // The Switch's input is visually hidden (opacity:0, absolute) and its track
+    // paints over it, so clicking the input directly is intercepted by the
+    // track's label span. Click the wrapping <label> — the visible control a
+    // user actually presses — which toggles the same input.
+    await page.getByTestId('js-enabled-toggle').locator('..').click()
     const result = await save.done
     expect(result.ok, `PATCH failed: ${result.status}`).toBe(true)
     expect(result.payload).toContain('"jsEnabled":true')
@@ -399,7 +396,9 @@ test.describe('HTML editor workspace (real Chromium)', () => {
 
     await openSource(page, title, 'javascript')
     const save = nextSave(page)
-    await page.locator(JS_TOGGLE).click()
+    // Click the visible wrapping <label>, not the visually-hidden input — see
+    // the note in the "enabling JavaScript" test above.
+    await page.getByTestId('js-enabled-toggle').locator('..').click()
     const result = await save.done
     expect(result.ok, `PATCH failed: ${result.status}`).toBe(true)
     expect(result.payload).toContain('"jsEnabled":true')

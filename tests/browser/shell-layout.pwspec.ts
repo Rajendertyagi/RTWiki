@@ -213,7 +213,7 @@ test.describe('Shell layout regions', () => {
     await expect(toggle).toHaveAttribute('aria-expanded', 'false')
 
     // Tree pane gone on desktop; rail still visible; workspace wider.
-    const tree = page.locator('[role="tree"]')
+    const tree = page.locator('[data-testid="page-tree"]')
     await expect(tree).toBeHidden()
     const rail = await box(page, 'nav[aria-label="RTWiki"]')
     expect(rail.width).toBeLessThanOrEqual(70)
@@ -241,12 +241,12 @@ test.describe('Shell layout regions', () => {
 
     // Collapse on desktop first.
     await page.getByTestId('tree-toggle').click()
-    await expect(page.locator('[role="tree"]')).toBeHidden()
+    await expect(page.locator('[data-testid="page-tree"]')).toBeHidden()
 
     // Shrink to mobile: the drawer must show BOTH rail and tree.
     await page.setViewportSize({ width: 390, height: 844 })
     await page.getByRole('button', { name: 'Toggle navigation' }).click()
-    await expect(page.locator('[role="tree"]')).toBeVisible()
+    await expect(page.locator('[data-testid="page-tree"]')).toBeVisible()
     await expect(page.locator('nav[aria-label="RTWiki"]')).toBeVisible()
   })
 

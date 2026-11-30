@@ -15,6 +15,7 @@ import { useEffect, useState } from 'react'
 import { UI_TEXT } from '../../config/index.js'
 import { useMediaQueryBelow } from '../../hooks/use-media-query.js'
 import { RICH_TEMPLATES, type RichTemplateKey } from '../rich-editor/rich-templates.js'
+import { PAGE_TYPE_REGISTRY } from './page-type-registry.js'
 
 /**
  * Viewport width at or below which the dialog switches to full-screen.
@@ -145,18 +146,16 @@ export function NewPageDialog({
           onChange={(v) => setPageType(v as PageType)}
         >
           <SimpleGrid cols={2} spacing="sm" mt="xs">
-            <Radio value="rich" label={UI_TEXT.richNote} />
-            <Radio value="html" label={UI_TEXT.htmlPage} />
-            <Radio
-              value="diagram"
-              label={UI_TEXT.diagramPage}
-              data-testid="new-page-type-diagram"
-            />
-            <Radio
-              value="markdown"
-              label={UI_TEXT.markdownPage}
-              data-testid="new-page-type-markdown"
-            />
+            {Object.values(PAGE_TYPE_REGISTRY)
+              .filter((meta) => meta.editor !== null)
+              .map((meta) => (
+                <Radio
+                  key={meta.id}
+                  value={meta.id}
+                  label={UI_TEXT[meta.labelKey]}
+                  data-testid={`new-page-type-${meta.id}`}
+                />
+              ))}
           </SimpleGrid>
         </Radio.Group>
 

@@ -45,6 +45,9 @@
   min-height: 0;
   display: flex;
   flex-direction: column;
+  /* Same content measure as BlockNote and the Markdown preview: one token,
+     so an HTML page's authored content lines up with every other document. */
+  padding-inline: var(--rtwiki-document-inset);
 }
 
 /* In-app full-screen editor overlay above every shell layer. */
@@ -66,6 +69,25 @@
   flex-shrink: 0;
   border-top-left-radius: var(--mantine-radius-md);
   border-top-right-radius: var(--mantine-radius-md);
+}
+
+/* The title/status strip above the toolbar in fullscreen. Same chrome tokens
+ * as the normal rows, so the overlay reads as the same application shell. */
+.fullscreenShell {
+  flex-shrink: 0;
+  background: var(--rtwiki-chrome-surface, var(--mantine-color-body));
+}
+
+.fullscreenHeader {
+  height: var(--rtwiki-toolbar-height);
+  padding-inline: var(--rtwiki-chrome-pad-x);
+}
+
+.fullscreenTitle {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /*

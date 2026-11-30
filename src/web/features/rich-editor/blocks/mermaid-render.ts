@@ -167,12 +167,24 @@ function enqueue<T>(task: () => Promise<T>): Promise<T> {
  * our settings persist is exactly the assumption that cannot be trusted.
  * `initialize` is a deep copy of a small object; the cost of being certain is
  * negligible next to a diagram rendered under a config we did not choose.
+ *
+ * The deterministic id seed is made unique per block so that Mermaid's
+ * removeExistingElements() cleanup (which removes elements with deterministic
+ * ids from the document) cannot strip SVG internals from other blocks that
+ * share the same seed. The base seed in MERMAID_CONFIG stays 'rtwiki' for the
+ * security/config tests; the per-render override keeps ids deterministic and
+ * stable for a given block.
  */
 function applyConfig(
   mermaid: { initialize: (config: Record<string, unknown>) => void },
-  theme: MermaidTheme
+  theme: MermaidTheme,
+  blockId: string
 ): void {
-  mermaid.initialize({ ...MERMAID_CONFIG, theme })
+  mermaid.initialize({
+    ...MERMAID_CONFIG,
+    deterministicIDSeed: `${MERMAID_CONFIG.deterministicIDSeed}-${safeHash(blockId)}`,
+    theme
+  })
 }
 
 /**
@@ -285,7 +297,7 @@ export async function renderMermaidSvg(
         throw new Error('mermaid module unavailable')
       }
       stage = 'init'
-      applyConfig(mermaid, options.theme)
+      applyConfig(mermaid, options.theme, options.blockId)
       // Warm the lazy diagram registry before the first parse, so a first
       // diagram does not pay to resolve chunks for types the user never opens.
       // Correctness does not depend on it: `parse`/`render` load on demand.

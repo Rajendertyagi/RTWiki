@@ -1,5 +1,6 @@
 import { Button, Group, Text, useComputedColorScheme } from '@mantine/core'
 import { parseMarkdownPageContent } from '@rtwiki/shared/schemas/markdown-content'
+import type { NoteColor, NoteIcon } from '@rtwiki/shared/schemas/note-identity'
 import { IconEye, IconPencil } from '@tabler/icons-react'
 // KaTeX's stylesheet, imported here so maths are styled on a **Markdown** page.
 //
@@ -93,6 +94,9 @@ export interface MarkdownPageWorkspaceProps {
   storedContent: string
   createdDate?: string
   updatedDate?: string
+  /** Per-page identity for the shared badge in the right sidebar. */
+  icon?: NoteIcon | null
+  color?: NoteColor | null
   onSaveContent?: (id: string, content: string) => Promise<boolean>
   onFlushRef?: (fn: (() => Promise<boolean>) | null) => void
   onSaveStateChange?: (state: {
@@ -147,6 +151,8 @@ export default function MarkdownPageWorkspace({
   storedContent,
   createdDate,
   updatedDate,
+  icon,
+  color,
   onSaveContent,
   onFlushRef,
   onSaveStateChange,
@@ -499,6 +505,9 @@ export default function MarkdownPageWorkspace({
           pageId={pageId}
           outline={outline}
           pageTypeLabel={UI_TEXT.markdownPage}
+          pageType="markdown"
+          icon={icon}
+          color={color}
           createdDate={createdDate ?? ''}
           updatedDate={updatedDate ?? ''}
           onNavigateToHeading={navigateToHeading}

@@ -18,7 +18,7 @@ import { CSS } from '@dnd-kit/utilities'
 import { ActionIcon } from '@mantine/core'
 import { IconChevronLeft, IconChevronRight, IconX } from '@tabler/icons-react'
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
-import { PageTypeIcon } from '../../components/page-type-icon.js'
+import { PageIdentityBadge } from '../../components/page-identity-badge.js'
 import { UI_TEXT } from '../../config/index.js'
 import { isNativeMode } from '../../services/native-bridge.js'
 import classes from './tab-strip.module.css'
@@ -191,7 +191,13 @@ function TabItem({ tab, active, onSelect, onClose, onKeyDown }: TabItemProps): J
         {...listeners}
       />
       <span className={classes.tabTypeIcon}>
-        <PageTypeIcon pageType={tab.pageType} size={14} />
+        <PageIdentityBadge
+          pageType={tab.pageType}
+          icon={tab.icon}
+          color={tab.color}
+          size={14}
+          testId={`tab-identity-${tab.pageId}`}
+        />
       </span>
       <span className={classes.tabTitle}>{tab.title}</span>
       <ActionIcon

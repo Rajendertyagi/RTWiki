@@ -75,15 +75,3 @@ export function saveSchedulerPreferences(prefs: SchedulerPreferences): void {
     // Privacy modes can throw on access; preferences stay session-only.
   }
 }
-
-export function resetSchedulerPreferences(): SchedulerPreferences {
-  const defaults = defaultSchedulerPreferences()
-  try {
-    if (typeof window !== 'undefined' && window.localStorage) {
-      window.localStorage.removeItem(SCHEDULER_PREFS_KEY)
-    }
-  } catch {
-    // Privacy modes can throw on access; the in-memory reset still applies.
-  }
-  return defaults
-}

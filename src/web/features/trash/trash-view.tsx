@@ -25,7 +25,23 @@ import {
 } from '@tabler/icons-react'
 import { useCallback, useEffect, useState } from 'react'
 import { UI_TEXT } from '../../config/index.js'
+import { PAGE_TYPE_REGISTRY, type PageTypeIconKey } from '../pages/page-type-registry.js'
 import classes from './trash-view.module.css'
+
+/**
+ * This surface's icon choices, keyed by the registry's semantic icon key.
+ * The tree uses different glyphs for the same types; keeping the component map
+ * local preserves that while the type → icon-class decision stays in one place.
+ */
+const TRASH_TYPE_ICONS: Record<PageTypeIconKey, typeof IconFileText> = {
+  document: IconFileText,
+  html: IconCode,
+  markdown: IconFileText,
+  diagram: IconHierarchy,
+  code: IconCode,
+  file: IconFileText,
+  render: IconCode
+}
 
 interface TrashViewProps {
   onRestorePage?: (pageId: string) => void
@@ -48,11 +64,16 @@ interface TrashedAttachment {
   deletedAt: string | null
 }
 
+type TrashTab = 'pages' | 'attachments'
+
 export function TrashView({ onRestorePage }: TrashViewProps): JSX.Element {
   const [trashedPages, setTrashedPages] = useState<Page[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null)
+  // The header badge reports the collection the reader is actually looking at,
+  // so the tab has to be controlled rather than left to Mantine's internal state.
+  const [activeTab, setActiveTab] = useState<TrashTab>('pages')
 
   const [trashedAttachments, setTrashedAttachments] = useState<TrashedAttachment[]>([])
   const [attachmentsLoading, setAttachmentsLoading] = useState(true)
@@ -158,16 +179,20 @@ export function TrashView({ onRestorePage }: TrashViewProps): JSX.Element {
     }
   }
 
-  const renderTypeIcon = (type: Page['pageType']) => {
-    switch (type) {
-      case 'html':
-        return <IconCode size={16} />
-      case 'diagram':
-        return <IconHierarchy size={16} />
-      default:
-        return <IconFileText size={16} />
-    }
+  const renderTypeIcon = (type: Page['pageType']): JSX.Element => {
+    const Icon = TRASH_TYPE_ICONS[PAGE_TYPE_REGISTRY[type].iconKey]
+    return <Icon size={16} />
   }
+
+  const activeCount = activeTab === 'pages' ? trashedPages.length : trashedAttachments.length
+  const countNoun =
+    activeTab === 'pages'
+      ? activeCount === 1
+        ? UI_TEXT.trashCountPage
+        : UI_TEXT.trashCountPages
+      : activeCount === 1
+        ? UI_TEXT.trashCountAttachment
+        : UI_TEXT.trashCountAttachments
 
   return (
     <Container size="lg" py="md">
@@ -178,11 +203,17 @@ export function TrashView({ onRestorePage }: TrashViewProps): JSX.Element {
             <Title order={2}>{UI_TEXT.trashTitle}</Title>
           </Group>
           <Badge variant="light" color="gray" data-testid="trash-count-badge">
-            {trashedPages.length} {trashedPages.length === 1 ? 'page' : 'pages'}
+            {activeCount} {countNoun}
           </Badge>
         </Group>
 
-        <Tabs defaultValue="pages" variant="outline">
+        <Tabs
+          value={activeTab}
+          onChange={(value) => {
+            if (value === 'pages' || value === 'attachments') setActiveTab(value)
+          }}
+          variant="outline"
+        >
           <Tabs.List>
             <Tabs.Tab value="pages" leftSection={<IconFileText size={16} />}>
               {UI_TEXT.trashTabPages}

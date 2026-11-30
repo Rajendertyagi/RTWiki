@@ -123,11 +123,19 @@ async function expandRow(page: Page, id: string): Promise<void> {
   }
 }
 
-/** Opens a virtual subfile editor by its suffix field. */
+/** Opens an HTML source field through the in-editor source switcher. */
 async function openSubfile(page: Page, id: string, field: 'html' | 'css' | 'javascript') {
-  await expandRow(page, id)
-  const sub = page.locator(`[role="treeitem"][data-subfile-id$="::${field}"]`)
-  await sub.click()
+  // The page is already open — openPageByRow uses the finder precisely because the
+  // tree is virtualised and a seeded page's row may never be in the DOM. Clicking
+  // that row here reintroduced the problem the finder was adopted to avoid: after
+  // an autosave re-render the row scrolled out of the rendered window and
+  // waitForRow could not find it. Switch fields through the toolbar instead, after
+  // confirming the intended page is the active tab.
+  await expect(
+    page.locator(`[role="tab"][data-page-id="${id}"][aria-selected="true"]`)
+  ).toBeVisible()
+  const fieldTestId = field === 'javascript' ? 'html-field-js' : `html-field-${field}`
+  await page.getByTestId(fieldTestId).click()
   await expect(page.locator(`[data-testid="code-editor-${field}"]`)).toBeVisible()
 }
 
@@ -399,8 +407,11 @@ test.describe('stability regressions', () => {
       expect(list.pages.some((p) => p.title === 'This must never persist')).toBe(false)
     })
 
-    test('virtual subfiles cannot be renamed', async ({ page, request }) => {
-      const title = uniqueTitle('Ren Subfile')
+    test('HTML page has no virtual subfile rows and its row opens the page menu', async ({
+      page,
+      request
+    }) => {
+      const title = uniqueTitle('NoSubfiles')
       const p = await seedPage(request, title, 'html', {
         html: '',
         css: '',
@@ -408,19 +419,11 @@ test.describe('stability regressions', () => {
         jsEnabled: false
       })
       await page.goto('/')
+      await openPageByRow(page, title)
       await waitForRow(page, p.id)
-      // Refetch-remount resilience: retry expand until the subfile row stays.
-      await expect(async () => {
-        await expandRow(page, p.id)
-        await page
-          .locator('[role="treeitem"][data-subfile-id$="::css"]')
-          .waitFor({ state: 'visible', timeout: 3_000 })
-      }).toPass({ timeout: 20_000 })
-      const sub = page.locator('[role="treeitem"][data-subfile-id$="::css"]')
-      await sub.click({ button: 'right' })
-      // Native menu is suppressed and no app context menu opens.
-      await expect(page.getByTestId('tree-context-menu')).toHaveCount(0)
-      await expect(page.getByTestId('page-rename-input')).toHaveCount(0)
+      await expect(page.locator('[role="treeitem"][data-subfile-id]')).toHaveCount(0)
+      await rowLocator(page, p.id).click({ button: 'right' })
+      await expect(page.getByTestId('tree-context-menu')).toBeVisible()
     })
   })
 
@@ -462,14 +465,17 @@ test.describe('stability regressions', () => {
       await openSubfile(page, p.id, 'javascript')
       expect(await readEditor(page, 'javascript')).toContain(markerJs)
 
-      // After everything saves, the server holds all three fields.
-      await page.waitForTimeout(2600)
-      const res = await request.get('/api/pages')
-      const list = (await res.json()) as { pages: Array<{ id: string; content: string }> }
-      const stored = list.pages.find((x) => x.id === p.id)?.content ?? ''
-      expect(stored).toContain(markerHtml)
-      expect(stored).toContain(markerCss)
-      expect(stored).toContain(markerJs)
+      // After everything saves, the server holds all three fields. Poll the API
+      // instead of sleeping a fixed 2.6s: the debounce plus three PATCHes can take
+      // longer on a loaded runner, and a fixed sleep samples an arbitrary point.
+      const storedContent = async (): Promise<string> => {
+        const res = await request.get('/api/pages')
+        const list = (await res.json()) as { pages: Array<{ id: string; content: string }> }
+        return list.pages.find((x) => x.id === p.id)?.content ?? ''
+      }
+      await expect.poll(storedContent, { timeout: 15_000 }).toContain(markerHtml)
+      await expect.poll(storedContent, { timeout: 15_000 }).toContain(markerCss)
+      await expect.poll(storedContent, { timeout: 15_000 }).toContain(markerJs)
     })
 
     test('switching to another Rich Note and back keeps the draft', async ({ page, request }) => {

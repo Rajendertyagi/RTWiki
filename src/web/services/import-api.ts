@@ -1,5 +1,9 @@
-import type { Page } from '@rtwiki/shared/contracts/pages'
-import type { ImportPreview } from '@rtwiki/shared/schemas/import.js'
+import type { Page, PageType } from '@rtwiki/shared/contracts/pages'
+import type {
+  ImportIntent,
+  ImportItemFields,
+  ImportPreview
+} from '@rtwiki/shared/schemas/import.js'
 
 const API_BASE = '/api'
 
@@ -13,7 +17,7 @@ export interface ImportedAttachment {
   id: string
   mimeType: string
   byteSize: number
-  kind: 'image' | 'document'
+  kind: 'image' | 'document' | 'media'
   extractedText: string | null
   originalName: string | null
   checksum: string | null
@@ -39,10 +43,21 @@ export interface ImportWarning {
 }
 
 export interface ImportResult {
-  page: Page
+  /** `null` for an attachment-only (`attach`) import. */
+  page: Page | null
   attachment: ImportedAttachment
-  provenance: ImportProvenance
+  /** `null` for an attachment-only (`attach`) import. */
+  provenance: ImportProvenance | null
   warnings: ImportWarning[]
+}
+
+/** Options shared by the single-file and preview requests (Phase 2). */
+export interface ImportRequestOptions {
+  readonly title?: string
+  readonly parentId?: string
+  readonly intent?: ImportIntent
+  readonly targetType?: PageType
+  readonly items?: readonly ImportItemFields[]
 }
 
 // `ImportPreview` / `ImportPreviewPage` come from the shared Zod schema, so the
@@ -64,14 +79,14 @@ export interface ImportConfirmResult {
  * was imported. A refusal is surfaced as an `Error` carrying the server's own
  * message, which the picker shows next to the control the user pressed.
  */
-export async function importFile(
-  file: File,
-  opts?: { title?: string; parentId?: string }
-): Promise<ImportResult> {
+export async function importFile(file: File, opts?: ImportRequestOptions): Promise<ImportResult> {
   const form = new FormData()
   form.append('file', file)
   if (opts?.title !== undefined) form.append('title', opts.title)
   if (opts?.parentId !== undefined) form.append('parentId', opts.parentId)
+  if (opts?.intent !== undefined) form.append('intent', opts.intent)
+  if (opts?.targetType !== undefined) form.append('targetType', opts.targetType)
+  if (opts?.items !== undefined) form.append('items', JSON.stringify(opts.items))
   form.append('source', JSON.stringify({ kind: 'file' }))
 
   const res = await fetch(`${API_BASE}/import`, { method: 'POST', body: form })
@@ -89,12 +104,15 @@ export async function importFile(
  */
 export async function previewImport(
   files: File | File[],
-  opts?: { title?: string; parentId?: string }
+  opts?: ImportRequestOptions
 ): Promise<ImportPreview> {
   const form = new FormData()
   for (const file of Array.isArray(files) ? files : [files]) form.append('file', file)
   if (opts?.title !== undefined) form.append('title', opts.title)
   if (opts?.parentId !== undefined) form.append('parentId', opts.parentId)
+  if (opts?.intent !== undefined) form.append('intent', opts.intent)
+  if (opts?.targetType !== undefined) form.append('targetType', opts.targetType)
+  if (opts?.items !== undefined) form.append('items', JSON.stringify(opts.items))
   form.append('source', JSON.stringify({ kind: 'file' }))
 
   const res = await fetch(`${API_BASE}/import/preview`, { method: 'POST', body: form })
@@ -127,14 +145,15 @@ export function discardImportPreview(previewId: string): void {
  */
 export async function confirmImport(
   previewId: string,
-  opts?: { parentId?: string | null }
+  opts?: { parentId?: string | null; items?: readonly ImportItemFields[] }
 ): Promise<ImportConfirmResult> {
   const res = await fetch(`${API_BASE}/import/confirm`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({
       previewId,
-      ...(opts?.parentId !== undefined ? { parentId: opts.parentId } : {})
+      ...(opts?.parentId !== undefined ? { parentId: opts.parentId } : {}),
+      ...(opts?.items !== undefined ? { items: opts.items } : {})
     })
   })
   if (!res.ok) {

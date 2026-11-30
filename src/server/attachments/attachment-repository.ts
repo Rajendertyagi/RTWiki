@@ -1,7 +1,7 @@
 import type { Database } from 'bun:sqlite'
 
 /** What an attachment holds. Derived from the stored type, and stored too. */
-export type AttachmentKind = 'image' | 'document'
+export type AttachmentKind = 'image' | 'document' | 'media'
 
 /**
  * Catalogue of uploaded files and their bytes (ADR-014, ADR-015).
@@ -71,11 +71,13 @@ const VISIBILITY_WHERE: Record<AttachmentVisibility, string> = {
 }
 
 function toRecord(row: AttachmentRow): AttachmentRecord {
+  const kind: AttachmentKind =
+    row.kind === 'document' ? 'document' : row.kind === 'media' ? 'media' : 'image'
   return {
     id: row.id,
     mimeType: row.mime_type,
     byteSize: row.byte_size,
-    kind: row.kind === 'document' ? 'document' : 'image',
+    kind,
     extractedText: row.extracted_text,
     originalName: row.original_name,
     checksum: row.checksum,

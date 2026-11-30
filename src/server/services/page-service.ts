@@ -2,16 +2,29 @@ import type { Database } from 'bun:sqlite'
 import { MAX_PAGE_REVISIONS_PER_PAGE, RECOVERY_RETENTION_DAYS } from '@rtwiki/shared/constants'
 import type { Page, PageType } from '@rtwiki/shared/contracts/pages'
 import {
+  CODE_CONTENT_VERSION_LATEST,
+  createEmptyCodeContent,
+  parseCodeContent,
+  serializeCodeContent
+} from '@rtwiki/shared/schemas/code-content'
+import { attachmentIdFromUrl, parseFileContent } from '@rtwiki/shared/schemas/file-content'
+import {
   createEmptyHtmlContent,
   parseHtmlContent,
   serializeHtmlContent
 } from '@rtwiki/shared/schemas/html-content'
 import {
   createStarterMarkdownContent,
-  parseMarkdownPageContent
+  parseMarkdownPageContent,
+  serializeMarkdownContent
 } from '@rtwiki/shared/schemas/markdown-content'
+import type { NoteColor, NoteIcon } from '@rtwiki/shared/schemas/note-identity'
 import { extractPageLinks, findLinkContext } from '@rtwiki/shared/schemas/page-links'
-import type { CreatePageInput, UpdatePageInput } from '@rtwiki/shared/schemas/pages'
+import type {
+  ConvertPageInput,
+  CreatePageInput,
+  UpdatePageInput
+} from '@rtwiki/shared/schemas/pages'
 import {
   type OperationKind,
   OperationKindSchema,
@@ -20,6 +33,11 @@ import {
   type RevisionCaptureKind,
   RevisionCaptureKindSchema
 } from '@rtwiki/shared/schemas/recovery'
+import {
+  createEmptyRenderContent,
+  parseRenderContent,
+  serializeRenderContent
+} from '@rtwiki/shared/schemas/render-content'
 import { parseRichContent } from '@rtwiki/shared/schemas/rich-content'
 import {
   createStarterVisualContent,
@@ -31,6 +49,7 @@ import {
   attachmentTextForContent,
   pageIdsReferencingAttachment
 } from '../attachments/attachment-references.js'
+import { getAttachment } from '../attachments/attachment-repository.js'
 import * as repo from '../repositories/page-repository.js'
 import { HierarchyError } from '../repositories/page-repository.js'
 import { composeSearchableContent, extractSearchableContent } from './search-extraction.js'
@@ -76,7 +95,7 @@ function isExpired(capturedAt: string): boolean {
  * searchable text is always recomputed through the one shared extractor, never
  * copied from raw page JSON.
  */
-function captureRevisionCore(
+export function captureRevisionCore(
   db: Database,
   page: Page,
   searchContent: string,
@@ -102,7 +121,9 @@ function captureRevisionCore(
     captureKind: parsedKind.data,
     actor,
     capturedAt: new Date().toISOString(),
-    createdAt: page.createdAt
+    createdAt: page.createdAt,
+    icon: page.icon,
+    color: page.color
   })
   return id
 }
@@ -113,7 +134,7 @@ function captureRevisionCore(
  * `before_revision_id` as its `after_revision_id`, so one revision can be
  * referenced by two operations and the retention prune must check both.
  */
-function logOperationCore(
+export function logOperationCore(
   db: Database,
   kind: OperationKind,
   targetPageId: string | null,
@@ -205,6 +226,38 @@ function resolveCreatedContent(pageType: PageType, content: string): string {
     }
     return content
   }
+  if (pageType === 'file') {
+    // Empty means "not uploaded yet" — the workspace shows its upload prompt.
+    // Any non-empty value must be the canonical, versioned reference so a
+    // malformed document can never masquerade as a File Note.
+    if (content === '') return content
+    const parsed = parseFileContent(content)
+    if (!parsed.ok) throw new PageValidationError(parsed.error)
+    return content
+  }
+  if (pageType === 'code') {
+    // Empty means "give me a starter document" on create, mirroring html/markdown.
+    // The create dialog sends no body; without this, Code Note creation would fail.
+    if (content === '') {
+      return serializeCodeContent(createEmptyCodeContent())
+    }
+    const parsed = parseCodeContent(content)
+    if (!parsed.ok) {
+      throw new PageValidationError(parsed.error)
+    }
+    return content
+  }
+  if (pageType === 'render') {
+    // Empty means "give me a starter document" on create, mirroring html/markdown/code.
+    if (content === '') {
+      return serializeRenderContent(createEmptyRenderContent())
+    }
+    const parsed = parseRenderContent(content)
+    if (!parsed.ok) {
+      throw new PageValidationError(parsed.error)
+    }
+    return content
+  }
   return content
 }
 
@@ -257,6 +310,28 @@ function validateReplacementContent(pageType: PageType, content: string): void {
       throw new PageValidationError(parsed.error)
     }
   }
+  if (pageType === 'file') {
+    // The revision path writes a canonical reference, never raw bytes. An empty
+    // update is still refused by the caller's no-op check; here a non-empty
+    // value must parse as the versioned File Note document.
+    const parsed = parseFileContent(content)
+    if (!parsed.ok) throw new PageValidationError(parsed.error)
+    return
+  }
+  if (pageType === 'code') {
+    const parsed = parseCodeContent(content)
+    if (!parsed.ok) {
+      throw new PageValidationError(parsed.error)
+    }
+    return
+  }
+  if (pageType === 'render') {
+    const parsed = parseRenderContent(content)
+    if (!parsed.ok) {
+      throw new PageValidationError(parsed.error)
+    }
+    return
+  }
 }
 
 /** True when the page type owns a dedicated Mermaid workspace. */
@@ -276,7 +351,11 @@ export function isVisualPageType(pageType: PageType): pageType is VisualPageType
  * attachment itself — is handled explicitly in the attachment route, which recomputes the
  * pages that referenced it.
  */
-function searchContentForPage(db: Database, pageType: PageType, storedContent: string): string {
+export function searchContentForPage(
+  db: Database,
+  pageType: PageType,
+  storedContent: string
+): string {
   const own = extractSearchableContent(pageType, storedContent)
   return composeSearchableContent(own, attachmentTextForContent(db, storedContent))
 }
@@ -307,7 +386,11 @@ export function reindexPagesReferencingAttachment(db: Database, attachmentId: st
  * caller so provenance can be written against it in the same transaction.
  */
 export function createPageCore(db: Database, id: string, input: CreatePageInput): Page {
-  const content = resolveCreatedContent(input.pageType, input.content)
+  let content = resolveCreatedContent(input.pageType, input.content)
+
+  // A Render Note is one page: its JSX lives in `content.source`. R-B removed
+  // the companion Code Note, so creating one never writes a second tree row.
+
   const searchContent = searchContentForPage(db, input.pageType, content)
 
   if (input.parentId != null) {
@@ -317,10 +400,19 @@ export function createPageCore(db: Database, id: string, input: CreatePageInput)
     }
   }
   const position = repo.nextChildPosition(db, input.parentId ?? null)
-  const page = repo.createPage(db, id, input.title, input.pageType, content, searchContent, {
-    parentId: input.parentId ?? null,
-    position
-  })
+  const page = repo.createPage(
+    db,
+    id,
+    input.title,
+    input.pageType,
+    content,
+    searchContent,
+    {
+      parentId: input.parentId ?? null,
+      position
+    },
+    { icon: input.icon, color: input.color }
+  )
   // Maintain the internal-link index for the new page (rich pages only). The
   // core variant avoids a nested BEGIN IMMEDIATE when the caller owns the lock.
   if (input.pageType === 'rich') {
@@ -411,8 +503,14 @@ export function updatePage(
       return null
     }
     // A no-field write is a no-op in the repository; it is not an operation
-    // and must not produce a revision or a log row.
-    if (input.title === undefined && input.content === undefined) {
+    // and must not produce a revision or a log row. Icon/colour count as fields
+    // here: setting or clearing either is a real, revision-captured change.
+    if (
+      input.title === undefined &&
+      input.content === undefined &&
+      input.icon === undefined &&
+      input.color === undefined
+    ) {
       db.run('COMMIT')
       return existing
     }
@@ -450,6 +548,239 @@ export function updatePage(
     logOperationCore(db, 'page.update', id, beforeRevisionId, resolvedActor)
     db.run('COMMIT')
     return updated
+  } catch (err) {
+    db.run('ROLLBACK')
+    throw err
+  }
+}
+
+/**
+ * The explicit, implemented conversion pairs, keyed `from->to`.
+ *
+ * This is deliberately a closed list, not a matrix: a new pair is one entry
+ * plus its branch in {@link buildConvertedContent}. No generic "convert any
+ * type to any type" path exists, so a caller can never ask for a conversion
+ * nobody designed. The four pairs here are the ones with a defined, testable
+ * content mapping that needs no new package:
+ *
+ * - `file->html`: "Convert to HTML page" for a File Note. The original
+ *   attachment is kept and referenced from the new page; the File Note's
+ *   structure is not carried over, so this is lossy.
+ * - `html->code`: the authored HTML becomes inert Code Note source. CSS and
+ *   JavaScript are not carried into the Code Note, so this is lossy.
+ * - `code->markdown`: the verbatim source becomes Markdown. Lossless only
+ *   when the Code Note's language is already `markdown`.
+ */
+const CONVERSION_PAIRS: ReadonlySet<string> = new Set([
+  'file->html',
+  'html->code',
+  'code->markdown',
+  'code->render'
+])
+
+/** True when an explicit, implemented conversion pair exists. */
+export function canConvertPage(from: PageType, to: PageType): boolean {
+  return CONVERSION_PAIRS.has(`${from}->${to}`)
+}
+
+/**
+ * The single warning text for a lossy conversion. Kept here so the service and
+ * every client that surfaces it show the same promise: the original is in the
+ * page's revision history and can be restored.
+ */
+export const CONVERSION_LOSSY_WARNING =
+  'This conversion keeps the original as a revision you can restore. Some formatting or file data is not carried into the new type.'
+
+/** Escapes text that is placed into the generated HTML page's markup. */
+function escapeHtmlText(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
+}
+
+interface BuiltConversion {
+  content: string
+  lossy: boolean
+}
+
+/**
+ * Builds the target content for one explicit pair. Every branch parses the
+ * source with its own canonical parser first, so malformed or foreign stored
+ * content is refused before any write. The target is validated separately by
+ * {@link validateConvertedContent} before the transaction commits.
+ */
+function buildConvertedContent(
+  from: PageType,
+  to: PageType,
+  storedContent: string,
+  db: Database
+): BuiltConversion {
+  if (from === 'file' && to === 'html') {
+    const parsed = parseFileContent(storedContent)
+    if (!parsed.ok) throw new PageValidationError(`Source File Note is invalid: ${parsed.error}`)
+    const attachmentId = attachmentIdFromUrl(parsed.content.attachmentUrl)
+    if (attachmentId === null) {
+      throw new PageValidationError('This File Note does not reference a valid attachment.')
+    }
+    // The safety condition for "Convert to HTML page": the referenced file must
+    // still exist as a living attachment. We never delete or rewrite it, so the
+    // original bytes stay available through the new page's link.
+    const attachment = getAttachment(db, attachmentId)
+    if (attachment === null) {
+      throw new PageValidationError('The file for this File Note is no longer available.')
+    }
+    const label = escapeHtmlText(
+      parsed.content.displayName ?? attachment.originalName ?? 'Attached file'
+    )
+    const href = escapeHtmlText(`${parsed.content.attachmentUrl}/view`)
+    const html = `<p>Converted from the File Note <strong>${label}</strong>. <a href="${href}">Open the original file</a>.</p>`
+    return {
+      content: serializeHtmlContent({ ...createEmptyHtmlContent(), html }),
+      lossy: true
+    }
+  }
+
+  if (from === 'html' && to === 'code') {
+    const parsed = parseHtmlContent(storedContent)
+    if (!parsed.ok) throw new PageValidationError(`Source HTML page is invalid: ${parsed.error}`)
+    return {
+      content: serializeCodeContent({
+        version: CODE_CONTENT_VERSION_LATEST,
+        language: 'html',
+        source: parsed.content.html
+      }),
+      lossy: true
+    }
+  }
+
+  if (from === 'code' && to === 'markdown') {
+    const parsed = parseCodeContent(storedContent)
+    if (!parsed.ok) throw new PageValidationError(`Source Code Note is invalid: ${parsed.error}`)
+    return {
+      content: serializeMarkdownContent({ version: 1, markdown: parsed.content.source }),
+      lossy: parsed.content.language !== 'markdown'
+    }
+  }
+
+  if (from === 'code' && to === 'render') {
+    const parsed = parseCodeContent(storedContent)
+    if (!parsed.ok) throw new PageValidationError(`Source Code Note is invalid: ${parsed.error}`)
+    // R-B: the source text moves into the Render Note itself. No companion page
+    // is created, so the conversion yields exactly one new tree row.
+    return {
+      content: serializeRenderContent({
+        ...createEmptyRenderContent(),
+        source: parsed.content.source,
+        mode: 'component',
+        enabled: false
+      }),
+      lossy: false
+    }
+  }
+
+  // Defensive: canConvertPage is checked by the caller, but a future edit that
+  // adds a pair to the set without a branch must fail loudly, never fall through
+  // to a silent no-op.
+  throw new PageValidationError(`Conversion from ${from} to ${to} is not available.`)
+}
+
+/** Validates freshly built target content against the target type's own schema. */
+function validateConvertedContent(to: PageType, content: string): void {
+  if (to === 'html') {
+    const parsed = parseHtmlContent(content)
+    if (!parsed.ok) throw new PageValidationError(`Converted HTML page is invalid: ${parsed.error}`)
+    return
+  }
+  if (to === 'code') {
+    const parsed = parseCodeContent(content)
+    if (!parsed.ok) throw new PageValidationError(`Converted Code Note is invalid: ${parsed.error}`)
+    return
+  }
+  if (to === 'markdown') {
+    const parsed = parseMarkdownPageContent(content)
+    if (!parsed.ok)
+      throw new PageValidationError(`Converted Markdown note is invalid: ${parsed.error}`)
+    return
+  }
+  if (to === 'render') {
+    const parsed = parseRenderContent(content)
+    if (!parsed.ok)
+      throw new PageValidationError(`Converted Render Note is invalid: ${parsed.error}`)
+    return
+  }
+  throw new PageValidationError(`Conversion to ${to} is not available.`)
+}
+
+/** Result of a committed conversion. `warning` is present only when lossy. */
+export interface ConvertPageResult {
+  page: Page
+  warning?: string
+  conversion: { from: PageType; to: PageType; lossy: boolean }
+}
+
+/**
+ * Version-checked, single-transaction type conversion.
+ *
+ * The read, expected-version check, source parse, target build, target
+ * validation, before-revision capture, guarded write, search re-index and
+ * operation log all share one `BEGIN IMMEDIATE`. A stale writer cannot retype a
+ * page, and any validation failure rolls the whole unit back so the original
+ * stays byte-identical. The before-revision is the preservation mechanism for
+ * lossy pairs: the original type and content are restorable through the
+ * existing revision path.
+ */
+export function convertPage(
+  db: Database,
+  id: string,
+  input: ConvertPageInput
+): ConvertPageResult | null {
+  db.run('BEGIN IMMEDIATE')
+  try {
+    const existing = repo.getPage(db, id)
+    if (!existing) {
+      db.run('COMMIT')
+      return null
+    }
+    if (existing.version !== input.expectedVersion) {
+      throw new repo.PageVersionConflictError(input.expectedVersion, existing.version)
+    }
+    if (!canConvertPage(existing.pageType, input.targetType)) {
+      throw new PageValidationError(
+        `Conversion from ${existing.pageType} to ${input.targetType} is not available.`
+      )
+    }
+
+    const built = buildConvertedContent(existing.pageType, input.targetType, existing.content, db)
+    validateConvertedContent(input.targetType, built.content)
+
+    const searchContent = searchContentForPage(db, input.targetType, built.content)
+    const beforeRevisionId = captureRevisionCore(
+      db,
+      existing,
+      searchContentForPage(db, existing.pageType, existing.content),
+      'before_update',
+      'local-client'
+    )
+    const updated = repo.updatePageCore(db, id, {
+      pageType: input.targetType,
+      content: built.content,
+      searchContent,
+      version: input.expectedVersion
+    })
+    if (updated === null) {
+      db.run('COMMIT')
+      return null
+    }
+    logOperationCore(db, 'page.update', id, beforeRevisionId, 'local-client')
+    db.run('COMMIT')
+    return {
+      page: updated,
+      ...(built.lossy ? { warning: CONVERSION_LOSSY_WARNING } : {}),
+      conversion: { from: existing.pageType, to: input.targetType, lossy: built.lossy }
+    }
   } catch (err) {
     db.run('ROLLBACK')
     throw err
@@ -549,7 +880,7 @@ export function restorePage(db: Database, id: string, input: RestorePageInput = 
   try {
     const existing = db
       .query(
-        'SELECT id, title, content, page_type, parent_id, position, created_at, updated_at, deleted_at, version FROM pages WHERE id = ?'
+        'SELECT id, title, content, page_type, parent_id, position, created_at, updated_at, deleted_at, version, icon, color FROM pages WHERE id = ?'
       )
       .get(id) as Record<string, unknown> | undefined
     if (!existing) {
@@ -594,7 +925,9 @@ export function restorePage(db: Database, id: string, input: RestorePageInput = 
           createdAt: String(existing.created_at),
           updatedAt: String(existing.updated_at),
           deletedAt: null,
-          version: Number(existing.version ?? 0)
+          version: Number(existing.version ?? 0),
+          icon: (existing.icon as NoteIcon) ?? null,
+          color: (existing.color as NoteColor) ?? null
         },
         searchContentForPage(db, pageType, currentContent),
         'before_restore',
@@ -677,7 +1010,9 @@ export function restorePage(db: Database, id: string, input: RestorePageInput = 
         createdAt: String(existing.created_at),
         updatedAt: String(existing.updated_at),
         deletedAt: String(existing.deleted_at),
-        version: Number(existing.version ?? 0)
+        version: Number(existing.version ?? 0),
+        icon: (existing.icon as NoteIcon) ?? null,
+        color: (existing.color as NoteColor) ?? null
       },
       searchContentForPage(db, pageType, currentContent),
       'before_restore',
@@ -689,6 +1024,10 @@ export function restorePage(db: Database, id: string, input: RestorePageInput = 
       children,
       links,
       searchContent,
+      // A normal trash restore (requireTrashed) keeps the row's identity; an
+      // explicit undo to a named revision overwrites it with the snapshot's
+      // values, NULL included (owner decisions 4 and 5).
+      restoreIdentity: input.requireTrashed !== true,
       actor: resolvedActor
     })
     if (page === null) {

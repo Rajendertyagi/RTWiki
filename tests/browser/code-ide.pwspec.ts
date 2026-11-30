@@ -15,13 +15,13 @@ function uniqueTitle(base: string): string {
 }
 
 async function openSource(page: Page, field: 'HTML' | 'CSS' | 'JavaScript'): Promise<void> {
-  // Subfile rows may be outside the virtualized viewport; wait for them to
-  // materialise (the helper scrolls the tree if needed) before clicking.
-  const fieldKey = field === 'JavaScript' ? 'javascript' : field.toLowerCase()
-  const sub = page.locator(`[data-subfile-id$="::${fieldKey}"]`).first()
-  await sub.waitFor({ state: 'visible', timeout: 10_000 })
-  await sub.click()
+  const fieldKey = field === 'JavaScript' ? 'js' : field.toLowerCase()
+  await page.getByTestId(`html-field-${fieldKey}`).click()
   await expect(page.getByTestId('html-source-view')).toBeVisible()
+  // The CodeMirror view mounts in an effect after the source view appears.
+  // Wait for it before callers type or drive editor commands, so the editor
+  // accessor is wired rather than racing the mount.
+  await expect(page.locator('.cm-editor')).toBeVisible({ timeout: 10_000 })
 }
 
 test.describe('source-file IDE', () => {
@@ -58,16 +58,10 @@ test.describe('source-file IDE', () => {
   test('toolbar controls exist for every language; JS toggle only in JavaScript', async ({
     page
   }) => {
-    const title = await newHtmlPage(page)
-    // Expand the HTML page's virtual source subfiles via the tree chevron.
-    const row = page.locator('[role="treeitem"]', { hasText: title }).first()
-    await row.hover()
-    await row
-      .getByLabel(/expand/i)
-      .click()
-      .catch(async () => {
-        await row.getByRole('button').first().click()
-      })
+    await newHtmlPage(page)
+    // HTML pages no longer expose virtual HTML/CSS/JavaScript subfile rows in
+    // the page tree, so there is no chevron to expand. `openSource` navigates
+    // through the toolbar's field buttons instead.
     await openSource(page, 'HTML')
     for (const id of [
       'ide-find',
@@ -92,15 +86,10 @@ test.describe('source-file IDE', () => {
   })
 
   test('undo/redo through the toolbar edits the document', async ({ page }) => {
-    const title = await newHtmlPage(page)
-    const row = page.locator('[role="treeitem"]', { hasText: title }).first()
-    await row.hover()
-    await row
-      .getByLabel(/expand/i)
-      .click()
-      .catch(async () => {
-        await row.getByRole('button').first().click()
-      })
+    await newHtmlPage(page)
+    // HTML pages no longer expose virtual HTML/CSS/JavaScript subfile rows in
+    // the page tree, so there is no chevron to expand. `openSource` navigates
+    // through the toolbar's field buttons instead.
     await openSource(page, 'CSS')
     const editor = page.getByTestId('code-editor-css')
     await editor.click()
@@ -113,15 +102,10 @@ test.describe('source-file IDE', () => {
   })
 
   test('find panel opens from the toolbar and Ctrl+F inside the editor', async ({ page }) => {
-    const title = await newHtmlPage(page)
-    const row = page.locator('[role="treeitem"]', { hasText: title }).first()
-    await row.hover()
-    await row
-      .getByLabel(/expand/i)
-      .click()
-      .catch(async () => {
-        await row.getByRole('button').first().click()
-      })
+    await newHtmlPage(page)
+    // HTML pages no longer expose virtual HTML/CSS/JavaScript subfile rows in
+    // the page tree, so there is no chevron to expand. `openSource` navigates
+    // through the toolbar's field buttons instead.
     await openSource(page, 'HTML')
     // Wait until the CodeMirror view is actually mounted before driving
     // toolbar commands (the imperative accessor is wired post-mount).
@@ -147,14 +131,9 @@ test.describe('source-file IDE', () => {
     await dialog.getByRole('button', { name: /create/i }).click()
     await expect(page.getByTestId('html-preview-view')).toBeVisible()
 
-    const row = page.locator('[role="treeitem"]', { hasText: title }).first()
-    await row.hover()
-    await row
-      .getByLabel(/expand/i)
-      .click()
-      .catch(async () => {
-        await row.getByRole('button').first().click()
-      })
+    // HTML pages no longer expose virtual HTML/CSS/JavaScript subfile rows in
+    // the page tree, so there is no chevron to expand. `openSource` navigates
+    // through the toolbar's field buttons instead.
     await openSource(page, 'CSS')
     const editor = page.getByTestId('code-editor-css')
     await editor.click()
@@ -168,15 +147,10 @@ test.describe('source-file IDE', () => {
   })
 
   test('font size and word wrap toggles work', async ({ page }) => {
-    const title = await newHtmlPage(page)
-    const row = page.locator('[role="treeitem"]', { hasText: title }).first()
-    await row.hover()
-    await row
-      .getByLabel(/expand/i)
-      .click()
-      .catch(async () => {
-        await row.getByRole('button').first().click()
-      })
+    await newHtmlPage(page)
+    // HTML pages no longer expose virtual HTML/CSS/JavaScript subfile rows in
+    // the page tree, so there is no chevron to expand. `openSource` navigates
+    // through the toolbar's field buttons instead.
     await openSource(page, 'HTML')
     await page.getByTestId('ide-font-increase').click()
     await expect(page.getByTestId('code-editor-html')).toBeVisible()
@@ -192,14 +166,9 @@ test.describe('source-file IDE', () => {
     request
   }) => {
     const title = await newHtmlPage(page)
-    const row = page.locator('[role="treeitem"]', { hasText: title }).first()
-    await row.hover()
-    await row
-      .getByLabel(/expand/i)
-      .click()
-      .catch(async () => {
-        await row.getByRole('button').first().click()
-      })
+    // HTML pages no longer expose virtual HTML/CSS/JavaScript subfile rows in
+    // the page tree, so there is no chevron to expand. `openSource` navigates
+    // through the toolbar's field buttons instead.
     await openSource(page, 'CSS')
     const cssEditor = page.getByTestId('code-editor-css')
     await cssEditor.click()
@@ -226,14 +195,9 @@ test.describe('source-file IDE', () => {
 
   test('the info bar carries the caret position and the open subfile', async ({ page }) => {
     const title = await newHtmlPage(page)
-    const row = page.locator('[role="treeitem"]', { hasText: title }).first()
-    await row.hover()
-    await row
-      .getByLabel(/expand/i)
-      .click()
-      .catch(async () => {
-        await row.getByRole('button').first().click()
-      })
+    // HTML pages no longer expose virtual HTML/CSS/JavaScript subfile rows in
+    // the page tree, so there is no chevron to expand. `openSource` navigates
+    // through the toolbar's field buttons instead.
     await openSource(page, 'CSS')
     const editor = page.getByTestId('code-editor-css')
     await editor.click()
@@ -262,15 +226,10 @@ test.describe('source-file IDE', () => {
 
   test('no unexpected console errors while using the IDE', async ({ page }) => {
     void consoleErrors
-    const title = await newHtmlPage(page)
-    const row = page.locator('[role="treeitem"]', { hasText: title }).first()
-    await row.hover()
-    await row
-      .getByLabel(/expand/i)
-      .click()
-      .catch(async () => {
-        await row.getByRole('button').first().click()
-      })
+    await newHtmlPage(page)
+    // HTML pages no longer expose virtual HTML/CSS/JavaScript subfile rows in
+    // the page tree, so there is no chevron to expand. `openSource` navigates
+    // through the toolbar's field buttons instead.
     await openSource(page, 'HTML')
     await page.getByTestId('return-to-preview').click()
     await expect(page.getByTestId('html-preview-view')).toBeVisible()

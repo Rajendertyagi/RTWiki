@@ -1,5 +1,4 @@
 import { z } from 'zod'
-import type { PageType } from '../contracts/pages'
 
 /**
  * Payload for `POST /api/pages/:id/move`.
@@ -13,21 +12,3 @@ export const PageMoveSchema = z.object({
   newParentId: z.string().uuid().nullable(),
   newPosition: z.number().int().min(0)
 })
-
-export type PageMoveInput = z.infer<typeof PageMoveSchema>
-
-export interface MoveReconciliationResponse {
-  page: {
-    id: string
-    title: string
-    pageType: PageType
-    parentId: string | null
-    position: number
-    updatedAt: string
-    version: number
-  }
-  originParentId: string | null
-  originSiblings: Array<{ id: string; position: number }>
-  destinationParentId: string | null
-  destinationSiblings: Array<{ id: string; position: number }>
-}

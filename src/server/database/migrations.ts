@@ -476,6 +476,25 @@ export async function runMigrations(
     // changes, never on ordinary content edits. Existing rows start at 0.
     db.run('ALTER TABLE pages ADD COLUMN structure_version INTEGER NOT NULL DEFAULT 0')
   })
+
+  await applyMigration(db, '016_note_identity', (db) => {
+    // Per-page identity (note icons and colours). Both columns are nullable:
+    // NULL means "unset" and falls back to the page-type default in the UI, so
+    // every existing page keeps its current appearance with no backfill.
+    //
+    // `page_revisions` carries the same two columns so an icon/colour change is
+    // captured and can be undone. Without them, capture would be write-only and
+    // an undo could not restore the values it was given.
+    //
+    // No CHECK constraint: the allowed values live once in
+    // `src/shared/schemas/note-identity.ts` and are validated at the API and
+    // service boundaries. A CHECK here would be a second source of truth that
+    // could drift from the shared tuple, and SQLite cannot alter one in place.
+    db.run('ALTER TABLE pages ADD COLUMN icon TEXT')
+    db.run('ALTER TABLE pages ADD COLUMN color TEXT')
+    db.run('ALTER TABLE page_revisions ADD COLUMN icon TEXT')
+    db.run('ALTER TABLE page_revisions ADD COLUMN color TEXT')
+  })
 }
 
 /**

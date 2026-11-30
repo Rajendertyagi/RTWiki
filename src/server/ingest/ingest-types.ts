@@ -1,4 +1,6 @@
-import type { ImportSourceKind } from '../../shared/schemas/import.js'
+import type { PageType } from '../../shared/contracts/pages.js'
+import type { ImportIntent, ImportSourceKind } from '../../shared/schemas/import.js'
+import type { NoteColor, NoteIcon } from '../../shared/schemas/note-identity.js'
 import type { DocumentResourceLimits } from '../attachments/document-detect.js'
 import type { Logger } from '../logging/index.js'
 
@@ -24,6 +26,39 @@ export interface IngestFileInput {
   readonly parentId?: string | null
   /** False for attachment-only ingest; true also creates a page and provenance. */
   readonly createPage: boolean
+  /**
+   * Typed intent from the HTTP layer (Phase 2). When absent, the core derives
+   * `convert`/`attach` from `createPage` so old direct callers are unchanged.
+   */
+  readonly intent?: ImportIntent
+  /** Explicit page-type override for `convert`; the routing registry supplies the default. */
+  readonly targetType?: PageType
+  /** Optional per-page identity carried onto a converted page. */
+  readonly icon?: NoteIcon | null
+  /** Optional per-page identity colour carried onto a converted page. */
+  readonly color?: NoteColor | null
+  /**
+   * Pre-converted canonical page content supplied by the client. Used for
+   * targets that require browser-side conversion (e.g. Markdown → BlockNote JSON
+   * for a `rich` target). When present, the server validates it against the
+   * target type's parser instead of generating content itself.
+   */
+  readonly content?: string
+  /**
+   * When present, an `attach` ingest also adds the stored attachment's reference
+   * to this existing page through the versioned (compare-and-swap) save path.
+   * No provenance row is written for this action.
+   */
+  readonly attachToPage?: {
+    readonly pageId: string
+    readonly expectedVersion: number
+  }
+  /**
+   * Set by the HTTP import routes so routing defaults (notably image → attach)
+   * apply even when the caller omitted `intent`. Direct core callers keep the
+   * historical `createPage` semantics.
+   */
+  readonly applyRoutingDefaults?: boolean
 }
 
 /** Things the user should know that did not stop the import. */
@@ -33,6 +68,11 @@ export interface IngestWarning {
     | 'document_size_warning'
     | 'empty_extraction'
     | 'parts_not_read'
+    | 'html_scripts_disabled'
+    | 'lossy_conversion'
+    | 'extension_mismatch'
+    | 'csv/truncated'
+    | 'csv/parse_fallback'
   readonly message: string
 }
 
@@ -51,6 +91,7 @@ export type IngestRejectionReason =
   | 'text_too_long'
   | 'conversion_failed'
   | 'parent_not_found'
+  | 'version_conflict'
 
 /** The outcome of an ingest. Failure is a value, never a thrown error. */
 export type IngestResult =
@@ -68,7 +109,7 @@ export type IngestResult =
 export interface IngestFailure {
   readonly ok: false
   readonly reason: IngestRejectionReason
-  readonly status: 400 | 404 | 413 | 415 | 422
+  readonly status: 400 | 404 | 409 | 413 | 415 | 422
   readonly message: string
 }
 
@@ -88,7 +129,7 @@ export interface PreparedImport {
     readonly id: string
     readonly mimeType: string
     readonly byteSize: number
-    readonly kind: 'image' | 'document'
+    readonly kind: 'image' | 'document' | 'media'
     readonly extractedText: string | null
     readonly originalName: string
     readonly checksum: string
@@ -98,10 +139,27 @@ export interface PreparedImport {
   readonly page: {
     readonly id: string
     readonly title: string
-    readonly pageType: 'markdown'
+    readonly pageType: PageType
     readonly content: string
     readonly parentId: string | null
+    readonly icon: NoteIcon | null
+    readonly color: NoteColor | null
   } | null
+  /** Existing page to attach to via the versioned save path, when requested. */
+  readonly attachToPage?: {
+    readonly pageId: string
+    readonly expectedVersion: number
+  }
+  /** Detected format MIME, surfaced in the preview so the UI can explain the route. */
+  readonly detectedFormat?: string
+  /** Effective intent, echoed in the preview and revalidated at confirm. */
+  readonly intent?: ImportIntent
+  /**
+   * The Markdown representation produced during conversion, when available.
+   * Exposed in previews so the browser can convert it to BlockNote JSON for a
+   * `rich` target before confirm. Not persisted.
+   */
+  readonly markdown?: string | null
   /** Images extracted from a document, stored under the ids the Markdown uses. */
   readonly images: readonly {
     readonly id: string

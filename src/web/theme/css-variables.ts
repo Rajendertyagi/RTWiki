@@ -161,6 +161,7 @@ export function buildThemeCssVariables(
       '--rtwiki-status-bar-height': `${LAYOUT.statusBarHeight}px`,
       '--rtwiki-scrollbar-size': `${LAYOUT.scrollbar.size}px`,
       '--rtwiki-panel-max-height': `${LAYOUT.panelMaxHeight}px`,
+      '--rtwiki-panel-max-width': `${LAYOUT.panelMaxWidth}px`,
       '--rtwiki-workspace-min-width': `${LAYOUT.workspaceMinWidth}px`,
       '--rtwiki-settings-nav-width': `${LAYOUT.settingsNavWidth}px`,
       '--rtwiki-block-controls-min-height': `${LAYOUT.blockControlsMinHeight}px`,

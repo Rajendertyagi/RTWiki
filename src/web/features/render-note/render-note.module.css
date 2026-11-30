@@ -1,0 +1,35 @@
+.root {
+  display: flex;
+  flex-direction: column;
+  gap: var(--mantine-spacing-xs);
+  min-height: 0;
+  flex: 1;
+}
+
+.frame {
+  width: 100%;
+  flex: 1;
+  border: 0;
+  background: transparent;
+}
+
+.settings {
+  flex-wrap: wrap;
+}
+
+.raw {
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: var(--mantine-font-size-xs);
+}
+
+.editorPane {
+  flex: 1;
+  min-height: 240px;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--rtwiki-border, var(--mantine-color-default-border));
+  border-radius: var(--mantine-radius-md);
+  overflow: hidden;
+  background: var(--rtwiki-pane, var(--mantine-color-body));
+}

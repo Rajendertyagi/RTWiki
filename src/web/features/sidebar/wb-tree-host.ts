@@ -27,39 +27,26 @@
  */
 
 import type { Page, PageType } from '@rtwiki/shared/contracts/pages'
+import type { NoteColor, NoteIcon } from '@rtwiki/shared/schemas/note-identity'
+import { isNoteColor, isNoteIcon } from '@rtwiki/shared/schemas/note-identity'
+import { isPageType } from '@rtwiki/shared/schemas/pages'
+import {
+  noteIdentityColorVar,
+  pageIdentityIconElement
+} from '../../components/page-identity-badge.js'
 import { pageTypeLabel } from '../../components/page-type-badge.js'
 // The library stylesheet ships the row/viewport geometry (absolute-positioned
 // rows inside a relative list container); without it rows never lay out.
 import 'wunderbaum/dist/wunderbaum.css'
-import {
-  IconBraces,
-  IconFileCode,
-  IconFileText,
-  IconLetterM,
-  IconNetwork,
-  IconPalette,
-  IconWorld
-} from '@tabler/icons-react'
-import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { Wunderbaum } from 'wunderbaum'
-import {
-  buildForest,
-  type DropMove,
-  forestToNodeData,
-  parseSubfileKey,
-  resolveDropMove,
-  type SubfileField
-} from './wb-adapter.js'
+import { buildForest, type DropMove, forestToNodeData, resolveDropMove } from './wb-adapter.js'
 
-export type { DropMove, SubfileField } from './wb-adapter.js'
-export { parseSubfileKey, subfileKey } from './wb-adapter.js'
+export type { DropMove } from './wb-adapter.js'
 
 export interface PageTreeHostCallbacks {
   /** Opens a persisted page through RTWiki's controller/tab flow. */
   onOpenPage: (pageId: string) => void
-  /** Opens a virtual HTML/CSS/JS source workspace. */
-  onOpenSubfile: (pageId: string, field: SubfileField) => void
   /** Commits a positional move resolved by the pure adapter. */
   onDropMove: (move: DropMove) => void
   /** Requests RTWiki's portalled context menu at pointer coordinates. */
@@ -81,6 +68,13 @@ export interface PageTreeHostOptions {
   callbacks: PageTreeHostCallbacks
   /** Self-or-descendant check from the controller's parent map. */
   isSelfOrDescendant: (ancestorId: string, candidateId: string) => boolean
+  /**
+   * Ancestor IDs to force-expand while a local sidebar filter is active. When
+   * present, the host snapshots the pre-filter expansion once, unions these IDs
+   * into every reload, and restores the snapshot when the filter clears
+   * (undefined). `undefined` means no active filter.
+   */
+  filterExpandedIds?: ReadonlySet<string>
 }
 
 /**
@@ -95,31 +89,14 @@ export interface PageTreeHostOptions {
  */
 const ROW_HEIGHT_PX = 32
 
-/**
- * RTWiki page-type → Tabler icon. Real pages share a 16px visual weight; the
- * mapping is the single source of truth for the tree's type signal (no emoji
- * or faint generic glyphs).
- */
-const PAGE_TYPE_ICONS: Record<string, typeof IconFileText> = {
-  rich: IconFileText,
-  html: IconWorld,
-  markdown: IconLetterM,
-  diagram: IconNetwork
-}
-
-/** Virtual HTML/CSS/JS source handles use 14px icons. */
-const SUBFILE_ICONS: Record<string, typeof IconFileText> = {
-  html: IconFileCode,
-  css: IconPalette,
-  javascript: IconBraces
-}
-
 /** Minimal structural shape of a Wunderbaum node used by the host. */
 interface WbNodeData {
-  kind: 'page' | 'subfile'
+  kind: 'page'
   pageId: string
   pageType: PageType | null
-  field: string | null
+  field: null
+  icon: NoteIcon | null
+  color: NoteColor | null
 }
 interface WbNodeLike {
   key: string
@@ -143,13 +120,25 @@ interface WbNodeLike {
 
 /**
  * Our page type for a node, or null when unknown. Never trust a bare
- * `node.data?.pageType` read — see WbNodeLike.data.
+ * `node.data?.pageType` read — see WbNodeLike.data. Validation goes through the
+ * shared `isPageType` guard so every canonical type (including code/file/render)
+ * resolves to itself instead of silently falling back to 'rich' at the callers.
  */
-function nodePageType(node: WbNodeLike): PageType | null {
+export function nodePageType(node: WbNodeLike): PageType | null {
   const value: unknown = node.data?.data?.pageType
-  return value === 'rich' || value === 'html' || value === 'markdown' || value === 'diagram'
-    ? value
-    : null
+  return isPageType(value) ? value : null
+}
+
+/** The page's own icon, or null when it uses the page-type default. */
+export function nodeNoteIcon(node: WbNodeLike): NoteIcon | null {
+  const value: unknown = node.data?.data?.icon
+  return isNoteIcon(value) ? value : null
+}
+
+/** The page's own Mantine colour token, or null when it has no override. */
+export function nodeNoteColor(node: WbNodeLike): NoteColor | null {
+  const value: unknown = node.data?.data?.color
+  return isNoteColor(value) ? value : null
 }
 
 export class PageTreeHost {
@@ -167,6 +156,12 @@ export class PageTreeHost {
   private suppressNextContextMenuUntil = 0
   /** Latest pages list, mirrored for drop resolution at event time. */
   private pagesRef: Page[] = []
+  /**
+   * Expansion snapshot taken when a local sidebar filter becomes active. While
+   * filtering, ancestor IDs of matches are force-expanded; clearing the filter
+   * restores this snapshot so the user's pre-filter tree shape returns.
+   */
+  private preFilterExpanded: ReadonlySet<string> | null = null
 
   /** Creates and mounts the instance (exactly one per element lifetime). */
   mount(element: HTMLElement, options: PageTreeHostOptions): void {
@@ -185,6 +180,7 @@ export class PageTreeHost {
     this.element = null
     this.options = null
     this.lastExpandedKey = null
+    this.preFilterExpanded = null
   }
 
   getInstance(): Wunderbaum | null {
@@ -200,16 +196,29 @@ export class PageTreeHost {
     if (!tree) return
     this.options = options
 
+    const filterActive = options.filterExpandedIds !== undefined
+    const filterCleared = !filterActive && this.preFilterExpanded !== null
+
     // Deduplication check: if the pages array is identical to what was already
     // loaded (e.g. initial mount or redundant renders), skip the expensive
     // and destructive tree.load() pass and only update active node selection.
-    if (this.pagesRef === options.pages) {
+    // A filter-clear transition must still reload so the pre-filter expansion
+    // snapshot is restored even when the page list reference is unchanged.
+    //
+    // Defensive: the production Sidebar path always passes a fresh array from
+    // visiblePagesForTree, so this branch is currently unreachable there (F5).
+    // Kept to avoid a scroll-resetting full reload for any caller that does pass
+    // a stable reference while only filter expansion or active selection changes.
+    if (this.pagesRef === options.pages && !filterCleared) {
+      if (filterActive) {
+        this.applyFilterExpansion(options.filterExpandedIds as ReadonlySet<string>)
+      }
       this.applyActive(options.activePageId)
       return
     }
 
     this.pagesRef = options.pages
-    const expanded = this.collectExpanded()
+    const expanded = this.resolveExpandedForReload(options)
     tree.load({
       children: forestToNodeData(
         buildForest(options.pages),
@@ -339,8 +348,7 @@ export class PageTreeHost {
       container.removeAttribute('aria-activedescendant')
       return
     }
-    const subfile = parseSubfileKey(key)
-    const id = subfile ? `wb-row-${subfile.pageId}-${subfile.field}` : `wb-row-${key}`
+    const id = `wb-row-${key}`
     const row = container.querySelector(`#${CSS.escape(id)}`)
     if (row) container.setAttribute('aria-activedescendant', id)
   }
@@ -367,7 +375,7 @@ export class PageTreeHost {
     const tree = this.tree
     if (!tree) return set
     for (const node of tree) {
-      if (node.isExpanded() && parseSubfileKey(node.key) === null) set.add(node.key)
+      if (node.isExpanded()) set.add(node.key)
     }
     return set
   }
@@ -377,7 +385,65 @@ export class PageTreeHost {
     const key = [...ids].sort().join('|')
     if (!force && key === this.lastExpandedKey) return
     this.lastExpandedKey = key
+    // While a local filter is active, expansion is forced to reveal matches.
+    // Persisting it would overwrite the user's pre-filter tree shape (F1).
+    if (this.preFilterExpanded !== null) return
     this.options?.callbacks.onExpandedChange?.(ids)
+  }
+
+  /**
+   * Computes the expansion set for a reload, accounting for an active local
+   * sidebar filter. On filter entry, snapshots the current expansion so it can
+   * be restored on clear. While active, unions forced ancestor IDs into the
+   * snapshot (not the current tree, which may already contain IDs forced by an
+   * earlier filter) so forced expansions do not accumulate across filter-text
+   * changes. On clear, restores the snapshot.
+   */
+  private resolveExpandedForReload(options: PageTreeHostOptions): ReadonlySet<string> {
+    const filterExpandedIds = options.filterExpandedIds
+    if (filterExpandedIds !== undefined) {
+      if (this.preFilterExpanded === null) {
+        this.preFilterExpanded = this.collectExpanded()
+      }
+      const expanded = new Set(this.preFilterExpanded)
+      for (const id of filterExpandedIds) expanded.add(id)
+      return expanded
+    }
+
+    if (this.preFilterExpanded !== null) {
+      const restored = this.preFilterExpanded
+      this.preFilterExpanded = null
+      return restored
+    }
+
+    return this.collectExpanded()
+  }
+
+  /**
+   * Ensures filter ancestor IDs are expanded without a full data reload. Used
+   * when the filter state changes but the page list reference does not.
+   *
+   * Reconciles against the pre-filter snapshot so forced expansions from an
+   * earlier filter text do not accumulate (F3): nodes outside the snapshot and
+   * outside the current filter ancestor set are collapsed.
+   */
+  private applyFilterExpansion(filterExpandedIds: ReadonlySet<string>): void {
+    if (this.preFilterExpanded === null) {
+      this.preFilterExpanded = this.collectExpanded()
+    }
+    const desired = new Set(this.preFilterExpanded)
+    for (const id of filterExpandedIds) desired.add(id)
+    const tree = this.tree
+    if (!tree) return
+    tree.runWithDeferredUpdate(() => {
+      for (const node of tree) {
+        const shouldExpand = desired.has(node.key)
+        if (node.isExpanded() !== shouldExpand) {
+          node.setExpanded(shouldExpand, { noEvents: true })
+        }
+      }
+    })
+    this.observeExpansion(true)
   }
 
   private asNode(value: unknown): WbNodeLike | null {
@@ -443,8 +509,7 @@ export class PageTreeHost {
       types: {
         rich: { classes: 'rtw-type-rich' },
         html: { classes: 'rtw-type-html' },
-        diagram: { classes: 'rtw-type-diagram' },
-        subfile: { classes: 'rtw-type-subfile' }
+        diagram: { classes: 'rtw-type-diagram' }
       },
       edit: {
         trigger: ['F2'],
@@ -452,10 +517,8 @@ export class PageTreeHost {
         maxlength: 200,
         trim: true,
         select: true,
-        beforeEdit: (e) => parseSubfileKey(e.node.key) === null,
+        beforeEdit: () => true,
         apply: (e) => {
-          const subfile = parseSubfileKey(e.node.key)
-          if (subfile) return false
           const title = String(e.inputElem?.value ?? '').trim()
           if (title.length > 0 && title !== e.node.title) {
             this.options?.callbacks.onRenameCommit(e.node.key, title)
@@ -470,38 +533,22 @@ export class PageTreeHost {
         preventRecursion: true,
         preventVoidMoves: true,
         scroll: true,
-        dragStart: (e) => parseSubfileKey(e.node.key) === null,
+        dragStart: () => true,
         dragEnter: (e) => {
-          // Virtual rows offer NO destinations; neither does a descendant.
-          // Guard the source identity first: foreign drags may arrive without
-          // a Wunderbaum source node, and must never throw or offer a target.
           const sourceKey = (e as unknown as { sourceNode?: { key?: unknown } }).sourceNode?.key
           if (typeof sourceKey !== 'string' || sourceKey.length === 0) return false
-          if (parseSubfileKey(sourceKey) !== null) return false
-          if (parseSubfileKey(e.node.key) !== null) return false
           if (this.options?.isSelfOrDescendant(sourceKey, e.node.key)) {
             return false
           }
           return ['before', 'after', 'over']
         },
         drop: (e) => {
-          // Strict region contract: only the three documented regions map to
-          // a move. Wunderbaum's runtime may emit false/undefined/null when
-          // the dragover geometry was skipped — those drop silently with no
-          // API request, no optimistic mutation, and no navigation change.
           const region = (e as unknown as { region?: unknown }).region
           if (region !== 'before' && region !== 'after' && region !== 'over') return
-          // Validate the drag source before touching its key: it must be a
-          // persisted RTWiki page (present in the latest page snapshot).
-          // Virtual subfile sources and unknown IDs are rejected silently.
           const sourceKey = (e as unknown as { sourceNode?: { key?: unknown } }).sourceNode?.key
           if (typeof sourceKey !== 'string' || sourceKey.length === 0) return
-          if (parseSubfileKey(sourceKey) !== null) return
           if (!this.pagesRef.some((page) => page.id === sourceKey)) return
           const targetKey = e.node.key
-          // Virtual subfile rows are never drop targets (not even root
-          // append): reject with no side effects.
-          if (parseSubfileKey(targetKey) !== null) return
           const move = resolveDropMove({
             sourcePageId: sourceKey,
             targetPageId: targetKey,
@@ -516,16 +563,8 @@ export class PageTreeHost {
         const node = this.asNode(e.node)
         if (!node) return undefined
         this.syncActiveDescendant(node)
-        // The disclosure control toggles expansion through Wunderbaum's
-        // default handler — never open the page from the expander region.
         if ((e.info as { region?: string }).region === 'expander') return undefined
-        const subfile = parseSubfileKey(node.key)
-        if (subfile) {
-          this.options?.callbacks.onOpenSubfile(subfile.pageId, subfile.field)
-        } else {
-          this.options?.callbacks.onOpenPage(node.key)
-        }
-        // RTWiki owns navigation; suppress Wunderbaum's activate default.
+        this.options?.callbacks.onOpenPage(node.key)
         return false
       },
       keydown: (e) => {
@@ -552,7 +591,7 @@ export class PageTreeHost {
           keyEvent?.key === 'ContextMenu' ||
           (keyEvent?.shiftKey === true && keyEvent?.key === 'F10')
         ) {
-          const focused = node && parseSubfileKey(node.key) === null ? node : null
+          const focused = node ?? null
           if (!focused) return undefined
           keyEvent?.preventDefault()
           const rect = this.rowElement(focused.key)?.getBoundingClientRect()
@@ -563,17 +602,6 @@ export class PageTreeHost {
             x: rect ? rect.left + 48 : 0,
             y: rect ? rect.bottom + 2 : 0
           }
-          // Opened on the next task, not synchronously.
-          //
-          // The ContextMenu key and Shift+F10 both fire a native `contextmenu`
-          // event immediately after this keydown. `preventDefault()` stops the
-          // *browser's* menu, but Mantine's Menu dismisses itself from its own
-          // document-level listeners, which `preventDefault()` cannot reach.
-          // Opening synchronously therefore mounted the menu and closed it again
-          // within a few milliseconds - measured, not inferred: the menu appeared
-          // and was gone before the next assertion, and Mantine's onChange fired
-          // with opened=false. Deferring past the native event means there is
-          // nothing for it to dismiss.
           setTimeout(() => {
             this.options?.callbacks.onContextMenu(payload)
           }, 0)
@@ -581,12 +609,7 @@ export class PageTreeHost {
         }
         if (keyEvent?.key === 'Enter' && node) {
           keyEvent.preventDefault()
-          const subfile = parseSubfileKey(node.key)
-          if (subfile) {
-            this.options?.callbacks.onOpenSubfile(subfile.pageId, subfile.field)
-          } else {
-            this.options?.callbacks.onOpenPage(node.key)
-          }
+          this.options?.callbacks.onOpenPage(node.key)
           return false
         }
         return undefined
@@ -605,92 +628,53 @@ export class PageTreeHost {
         const nodeElem = e.nodeElem
         const row = nodeElem.closest('div.wb-row') as HTMLElement | null
         if (!node || !row) return
-        const subfile = parseSubfileKey(node.key)
-        const expandable =
-          node.children !== null && node.children.length > 0 && parseSubfileKey(node.key) === null
-        if (subfile) {
-          row.setAttribute('role', 'treeitem')
-          // Subfile rows are addressed only by data-subfile-id; they must NOT
-          // carry data-page-id, or `[data-page-id="<pageId>"]` locators match
-          // the parent and all three subfiles at once (strict-mode violation).
-          row.setAttribute('data-subfile-id', `${subfile.pageId}::${subfile.field}`)
-          row.setAttribute('id', `wb-row-${subfile.pageId}-${subfile.field}`)
-          row.setAttribute('aria-level', String(node.getLevel()))
-          row.setAttribute('aria-selected', 'false')
-          row.removeAttribute('aria-expanded')
-          // Give the row its own name so the expander's aria-label ("Expand")
-          // does not prefix it; subfile rows are named by their field label.
-          row.setAttribute('aria-label', node.title)
-          row.setAttribute('title', node.title)
+        const expandable = node.children !== null && node.children.length > 0
+        row.setAttribute('role', 'treeitem')
+        row.setAttribute('data-page-id', node.key)
+        row.setAttribute('id', `wb-row-${node.key}`)
+        row.setAttribute('aria-level', String(node.getLevel()))
+        row.setAttribute('aria-selected', String(node.isActive()))
+        if (expandable) {
+          row.setAttribute('aria-expanded', String(node.isExpanded()))
         } else {
-          row.setAttribute('role', 'treeitem')
-          row.setAttribute('data-page-id', node.key)
-          // Stable DOM id so the tree container can point at the row the
-          // keyboard is on via aria-activedescendant. The container takes DOM
-          // focus and every row is tabindex=-1, so without this neither ARIA
-          // tree pattern is complete and a screen reader has no way to know
-          // where the arrow keys are.
-          row.setAttribute('id', `wb-row-${node.key}`)
-          row.setAttribute('aria-level', String(node.getLevel()))
-          row.setAttribute('aria-selected', String(node.isActive()))
-          if (expandable) {
-            row.setAttribute('aria-expanded', String(node.isExpanded()))
-          } else {
-            row.removeAttribute('aria-expanded')
-          }
-          // The row's own aria-label makes its accessible name exactly
-          // "<title> <type>" — without it, the expander's "Expand" label
-          // prefixes the name and breaks "<title> ..."-anchored matchers.
-          // The title attribute keeps the full title on hover for truncated
-          // rows; the library sets none itself.
-          const label = pageTypeLabel(nodePageType(node) ?? 'rich')
-          row.setAttribute('aria-label', `${node.title} ${label}`)
-          row.setAttribute('title', node.title)
+          row.removeAttribute('aria-expanded')
         }
+        const label = pageTypeLabel(nodePageType(node) ?? 'rich')
+        row.setAttribute('aria-label', `${node.title} ${label}`)
+        row.setAttribute('title', node.title)
         const titleSpan = nodeElem.querySelector('span.wb-title')
-        // The visible title is the title alone. The page type is already shown
-        // as an icon on the row, and it is still carried in the row's
-        // accessible name below, so painting the words out as well duplicated
-        // the same information and consumed ~60px of every row - which is most
-        // of the reason long titles truncated. Subfile rows keep their bare
-        // field label (HTML / CSS / JavaScript). Set on every render because
-        // Wunderbaum may reset the title element on re-render.
-        if (titleSpan && subfile === null) {
+        if (titleSpan) {
           titleSpan.textContent = node.title
         }
         if (e.isNew) {
           const icon = document.createElement('i')
           icon.className = 'rtw-page-icon'
           icon.setAttribute('aria-hidden', 'true')
+          const iconSize = 16
           const pageType = nodePageType(node) ?? 'rich'
-          const IconComp =
-            subfile !== null
-              ? SUBFILE_ICONS[subfile.field]
-              : (PAGE_TYPE_ICONS[pageType] ?? IconFileText)
-          const iconSize = subfile !== null ? 14 : 16
           icon.innerHTML = renderToStaticMarkup(
-            createElement(IconComp, { size: iconSize, stroke: 1.75 })
+            pageIdentityIconElement(pageType, nodeNoteIcon(node), iconSize)
           )
+          const cssColor = noteIdentityColorVar(nodeNoteColor(node))
+          if (cssColor !== undefined) icon.style.color = cssColor
           if (titleSpan) nodeElem.insertBefore(icon, titleSpan)
-          if (subfile === null) {
-            const action = document.createElement('button')
-            action.type = 'button'
-            action.className = 'rtw-row-action'
-            action.setAttribute('aria-label', `Actions for ${node.key}`)
-            action.setAttribute('data-testid', 'tree-row-action')
-            action.addEventListener('click', (ev) => {
-              ev.stopPropagation()
-              ev.preventDefault()
-              const rect = action.getBoundingClientRect()
-              this.options?.callbacks.onContextMenu({
-                kind: 'page',
-                pageId: node.key,
-                x: rect.left,
-                y: rect.bottom + 2
-              })
+          const action = document.createElement('button')
+          action.type = 'button'
+          action.className = 'rtw-row-action'
+          action.setAttribute('aria-label', `Actions for ${node.key}`)
+          action.setAttribute('data-testid', 'tree-row-action')
+          action.addEventListener('click', (ev) => {
+            ev.stopPropagation()
+            ev.preventDefault()
+            const rect = action.getBoundingClientRect()
+            this.options?.callbacks.onContextMenu({
+              kind: 'page',
+              pageId: node.key,
+              x: rect.left,
+              y: rect.bottom + 2
             })
-            nodeElem.appendChild(action)
-          }
+          })
+          nodeElem.appendChild(action)
         }
         // The disclosure control must be reachable the way every consumer of
         // the tree expects it: a labelled button-like element. Wunderbaum
@@ -718,13 +702,11 @@ export class PageTreeHost {
       const row = (ev.target as HTMLElement | null)?.closest?.('div.wb-row') as HTMLElement | null
       const backRef = (row as (HTMLElement & { _wb_node?: { key: string } }) | null)?._wb_node
       const key = backRef?.key ?? null
-      // Blank space opens the root/new-page menu; subfile rows carry no context
-      // menu (they are virtual source handles, not pages).
+      // Blank space opens the root/new-page menu.
       if (key === null) {
         options.callbacks.onContextMenu({ kind: 'root', x: ev.clientX, y: ev.clientY })
         return
       }
-      if (parseSubfileKey(key) !== null) return
       options.callbacks.onContextMenu({
         kind: 'page',
         pageId: key,

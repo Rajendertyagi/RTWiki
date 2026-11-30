@@ -155,7 +155,9 @@ export function resolveRestorableWorkspace(
     tabs.push({
       pageId: page.id,
       title: page.title || UI_TEXT.untitledPage,
-      pageType: page.pageType
+      pageType: page.pageType,
+      icon: page.icon,
+      color: page.color
     })
   }
   const expandedTreeIds = session.expandedTreeIds.filter((id) => byId.has(id))

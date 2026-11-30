@@ -56,7 +56,6 @@ export const themeDefinitionSchema = z.object({
   })
 })
 
-export type ThemeDefinition = z.infer<typeof themeDefinitionSchema>
 type Token = z.infer<typeof tokenSchema>
 type ColorValue = z.infer<typeof colorValueSchema>
 

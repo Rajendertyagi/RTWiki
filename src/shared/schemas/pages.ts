@@ -1,16 +1,24 @@
 import { z } from 'zod'
 import { MAX_BATCH_PAGES } from '../constants/index.js'
+import type { PageType } from '../contracts/pages.js'
+import { NoteColorSchema, NoteIconSchema } from './note-identity.js'
 
 /**
- * The four canonical page types, defined once. `CreatePageSchema` and the import
- * preview descriptor both derive from this tuple, so a new type cannot be added
- * to one without the other (AGENTS.md §5 — one source of truth).
+ * The canonical page types, defined once. `CreatePageSchema`, the import preview
+ * descriptor and the conversion endpoint all derive from this tuple, so a new
+ * type cannot be added to one without the others (AGENTS.md §5 — one source of
+ * truth).
  *
  * `mindmap` is deliberately absent: migration 010 rewrites any surviving row to
  * `diagram`, so a row that still holds it is a corrupted database and is
  * rejected rather than silently coerced.
  */
-export const PAGE_TYPES = ['rich', 'html', 'diagram', 'markdown'] as const
+export const PAGE_TYPES = ['rich', 'html', 'diagram', 'markdown', 'code', 'file', 'render'] as const
+
+/** Runtime guard for the shared page-type union, derived from {@link PAGE_TYPES}. */
+export function isPageType(value: unknown): value is PageType {
+  return typeof value === 'string' && (PAGE_TYPES as readonly string[]).includes(value)
+}
 
 export const CreatePageSchema = z.object({
   title: z.string().min(1).max(200),
@@ -18,7 +26,11 @@ export const CreatePageSchema = z.object({
   content: z.string().default(''),
   // Optional parent: omitted/NULL creates a root page. Validated against a
   // living parent inside the creation transaction.
-  parentId: z.string().uuid().nullable().optional()
+  parentId: z.string().uuid().nullable().optional(),
+  // Per-page identity. Omitted or NULL leaves the value unset; the allowed
+  // values come from the one shared allowlist, never a local literal list.
+  icon: NoteIconSchema.nullable().optional(),
+  color: NoteColorSchema.nullable().optional()
 })
 
 /**
@@ -43,8 +55,31 @@ export const UpdatePageSchema = z.object({
   version: z
     .number({ error: 'A page version is required: reload the page and try again' })
     .int()
-    .min(1)
+    .min(1),
+  // NULL clears the value back to "unset"; omitted leaves it untouched. Both
+  // are captured in a revision exactly like a title/content change.
+  icon: NoteIconSchema.nullable().optional(),
+  color: NoteColorSchema.nullable().optional()
 })
+
+/**
+ * Body of `POST /api/pages/:id/convert`.
+ *
+ * Conversion is deliberately NOT a field on `UpdatePageSchema`: it is a separate,
+ * version-checked operation so a stale writer can never silently retype a page.
+ * `expectedVersion` is the version the caller last read; the service applies the
+ * change only while the stored version still matches, exactly like a PATCH.
+ *
+ * The allowed source/target pairs are owned by the service, not by this schema —
+ * the schema only bounds the shape. No pairs are implemented in Phase 1; the
+ * endpoint exists so later phases add a pair without a new route or contract.
+ */
+export const ConvertPageSchema = z.object({
+  targetType: z.enum(PAGE_TYPES),
+  expectedVersion: z.number().int().min(1)
+})
+
+export type ConvertPageInput = z.infer<typeof ConvertPageSchema>
 
 /**
  * Payload for `POST /api/pages/batch`. Each item is validated with the very
@@ -57,6 +92,5 @@ export const BatchCreatePagesSchema = z.object({
   pages: z.array(CreatePageSchema).min(1).max(MAX_BATCH_PAGES)
 })
 
-export type BatchCreatePagesInput = z.infer<typeof BatchCreatePagesSchema>
 export type CreatePageInput = z.infer<typeof CreatePageSchema>
 export type UpdatePageInput = z.infer<typeof UpdatePageSchema>

@@ -127,6 +127,14 @@ beforeAll(async () => {
         themeId: 'default',
         colorScheme: 'auto',
         themes: [{ id: 'default', name: 'Default' }]
+      }),
+    getAiToolsSettings: (): Promise<{
+      enabled: boolean
+      groups: Record<string, boolean>
+    }> =>
+      Promise.resolve({
+        enabled: false,
+        groups: { pages: true, attachments: true, schedule: true, settings: true, import: true }
       })
   }))
 

@@ -118,7 +118,7 @@ test.describe('connect and find', () => {
       }
     ])
 
-    // Rename the target via the API â€” the stored href keeps working.
+    // Rename the target via the API — the stored href keeps working.
     await request.patch(`/api/pages/${targetPage.id}`, {
       data: { title: 'Renamed Target', version: targetPage.version }
     })
@@ -159,7 +159,7 @@ test.describe('connect and find', () => {
     ])
     await openNote(page, source)
     // Type WITHOUT pressing Enter into a second paragraph, then navigate
-    // immediately â€” handleSelectPage flushes pending autosave first.
+    // immediately — handleSelectPage flushes pending autosave first.
     await page.locator('.bn-editor').click()
     await page.keyboard.press('Control+End')
     await page.keyboard.type('unsaved tail text')
@@ -197,7 +197,7 @@ test.describe('connect and find', () => {
     await expect(page.getByTestId('backlinks-list')).toBeVisible({ timeout: 15_000 })
     await expect(page.getByTestId('backlink-entry').first()).toContainText(source)
 
-    // Remove the link in the source â†’ server index empties â†’ revisiting the
+    // Remove the link in the source → server index empties → revisiting the
     // target shows the explicit empty state.
     const removeRes = await request.patch(`/api/pages/${sourcePage.id}`, {
       data: {

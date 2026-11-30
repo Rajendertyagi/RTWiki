@@ -369,6 +369,7 @@ export function useRichCapabilities(options: RichCapabilitiesOptions): EditorCap
        */
       'insert.image': insertCommand(entriesByKey, runInsertEntry, 'insert-image'),
       'insert.document': insertCommand(entriesByKey, runInsertEntry, 'insert-document'),
+      'insert.include': insertCommand(entriesByKey, runInsertEntry, 'insert-include'),
       'insert.table': insertCommand(entriesByKey, runInsertEntry, 'insert-table'),
       'insert.codeBlock': insertCommand(entriesByKey, runInsertEntry, 'insert-code-block'),
       'insert.quote': insertCommand(entriesByKey, runInsertEntry, 'insert-quote'),

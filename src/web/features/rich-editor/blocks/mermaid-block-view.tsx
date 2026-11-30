@@ -94,6 +94,13 @@ export function MermaidBlockView({
   const [liveError, setLiveError] = useState<RenderErrorCode | null>(null)
   const [debouncedDraft] = useDebouncedValue(draft, PREVIEW_REBUILD_DEBOUNCE_MS)
   const [fit, setFit] = useState(true)
+  // Bumped on every committed render so React remounts the SVG host and
+  // re-applies dangerouslySetInnerHTML. Mermaid's render() removes the
+  // previously injected <svg> element with the same deterministic id from the
+  // document; when the new SVG string is identical React would otherwise skip
+  // the DOM update, leaving the host empty while data-rendered stays true.
+  const [committedRenderKey, setCommittedRenderKey] = useState(0)
+  const [liveRenderKey, setLiveRenderKey] = useState(0)
 
   // Generation tokens: an older async render can never overwrite a newer
   // preview. Each render increments its own token; on resolution we apply the
@@ -102,6 +109,7 @@ export function MermaidBlockView({
   const liveGenRef = useRef(0)
   const latestSourceRef = useRef(source)
   latestSourceRef.current = source
+  const wasEditingRef = useRef(false)
 
   // Committed preview (normal view) — re-renders on source/theme/retry.
   // biome-ignore lint/correctness/useExhaustiveDependencies: renderSeq is the manual Retry trigger and is intentionally not read inside the effect
@@ -118,6 +126,7 @@ export function MermaidBlockView({
       if (gen !== committedGenRef.current) return
       if (result.ok) {
         setCommittedSvg(result.svg)
+        setCommittedRenderKey((key) => key + 1)
       } else {
         // A cancelled render was superseded or unmounted: it is not a failure
         // and must not blank the diagram or raise an error.
@@ -130,8 +139,13 @@ export function MermaidBlockView({
   }, [source, colorScheme, renderSeq, blockId, blockType, render])
 
   // Live preview (edit view) — re-renders on debounced draft/theme/retry.
+  // Only runs while editing: the live render uses the same deterministic
+  // Mermaid id as the committed render, and Mermaid's render() removes the
+  // previous SVG with that id from the document. Running it while the committed
+  // preview is visible would strip the committed SVG out of the DOM.
   // biome-ignore lint/correctness/useExhaustiveDependencies: renderSeq is the manual Retry trigger and is intentionally not read inside the effect
   useEffect(() => {
+    if (!editing) return
     const gen = ++liveGenRef.current
     const ac = new AbortController()
     setLiveError(null)
@@ -144,6 +158,7 @@ export function MermaidBlockView({
       if (gen !== liveGenRef.current) return
       if (result.ok) {
         setLiveSvg(result.svg)
+        setLiveRenderKey((key) => key + 1)
       } else {
         // Superseded or unmounted: not a failure, so keep whatever is shown.
         if (result.code === 'cancelled' || result.code === 'empty_source') return
@@ -152,7 +167,17 @@ export function MermaidBlockView({
       }
     })
     return () => ac.abort()
-  }, [debouncedDraft, colorScheme, renderSeq, blockId, blockType])
+  }, [editing, debouncedDraft, colorScheme, renderSeq, blockId, blockType])
+
+  // Leaving edit mode: a live render may have removed the committed SVG from
+  // the DOM (same deterministic Mermaid id). Force the committed host to
+  // remount so its SVG is re-inserted.
+  useEffect(() => {
+    if (wasEditingRef.current && !editing) {
+      setCommittedRenderKey((key) => key + 1)
+    }
+    wasEditingRef.current = editing
+  }, [editing])
 
   const startEditing = (): void => {
     setDraft(source)
@@ -194,8 +219,9 @@ export function MermaidBlockView({
   // The ProseMirror text host must exist in every state; visually hidden.
   const sourceHost = <div ref={contentRef} className={classes.hiddenSource} aria-hidden="true" />
 
-  const renderSvg = (svg: string): JSX.Element => (
+  const renderSvg = (svg: string, renderKey: number): JSX.Element => (
     <div
+      key={renderKey}
       // No `--zoom-level` and no `.zoomHost`. Those belonged to a second, older zoom
       // that sized the diagram by changing a layout width; the diagram's zoom is now
       // `DiagramView`'s transform, which is the only view both surfaces use and the
@@ -272,7 +298,7 @@ export function MermaidBlockView({
               </Text>
             ) : liveSvg !== null ? (
               <div className={`${classes.previewScroll} ${RTWIKI_SCROLL}`}>
-                {renderSvg(liveSvg)}
+                {renderSvg(liveSvg, liveRenderKey)}
               </div>
             ) : (
               <Text size="xs" c="dimmed" role="status">
@@ -365,7 +391,9 @@ export function MermaidBlockView({
              * to matter more than that: a retired `mindMap` block carried a second,
              * toolbar zoom addressed as `mindMap-zoom-in`, and the two sets landed on
              * one id. That second zoom is gone — `DiagramView` is the only view. */}
-            <DiagramView testIdPrefix="note-view">{renderSvg(committedSvg)}</DiagramView>
+            <DiagramView testIdPrefix="note-view">
+              {renderSvg(committedSvg, committedRenderKey)}
+            </DiagramView>
           </div>
         </ResizableBlockContainer>
       ) : (

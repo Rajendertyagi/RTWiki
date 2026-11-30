@@ -16,14 +16,23 @@ import {
 import type { RecoveryActor, RevisionCaptureKind } from '@rtwiki/shared/schemas/recovery'
 import { IconEye, IconHistory, IconRotateClockwise } from '@tabler/icons-react'
 import { useCallback, useEffect, useState } from 'react'
+import { pageTypeLabel } from '../../components/page-type-badge.js'
+import { PageTypeIcon } from '../../components/page-type-icon.js'
 import { UI_TEXT } from '../../config/index.js'
-import { fetchPageRevisions, type PageRevision, restorePageRevision } from './page-history-api.js'
+import {
+  fetchPageRevisions,
+  knownPageType,
+  type PageRevision,
+  restorePageRevision
+} from './page-history-api.js'
 import classes from './page-history-panel.module.css'
 
 interface PageHistoryPanelProps {
   pageId: string
   opened: boolean
   onClose: () => void
+  /** Called after a successful restore so the workspace can refresh content. */
+  onRestored?: () => void
 }
 
 /** Absolute timestamp with a safe fallback for a malformed stored value. */
@@ -67,7 +76,12 @@ function actorLabel(actor: RecoveryActor): string {
  * trigger and the panel stay in one authorised change. The drawer portals out
  * of the header, so its placement in the DOM does not affect layout.
  */
-export function PageHistoryPanel({ pageId, opened, onClose }: PageHistoryPanelProps): JSX.Element {
+export function PageHistoryPanel({
+  pageId,
+  opened,
+  onClose,
+  onRestored
+}: PageHistoryPanelProps): JSX.Element {
   const [revisions, setRevisions] = useState<PageRevision[]>([])
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -106,6 +120,7 @@ export function PageHistoryPanel({ pageId, opened, onClose }: PageHistoryPanelPr
       setPreviewRevision(null)
       setSuccess(true)
       await load()
+      onRestored?.()
       return
     }
 
@@ -139,14 +154,7 @@ export function PageHistoryPanel({ pageId, opened, onClose }: PageHistoryPanelPr
 
           {success ? (
             <Alert color="green" title={UI_TEXT.historyRestoreSuccess}>
-              <Button
-                variant="light"
-                color="green"
-                size="xs"
-                onClick={() => window.location.reload()}
-              >
-                {UI_TEXT.historyReloadButton}
-              </Button>
+              <Text size="sm">{UI_TEXT.historyRestoreRefreshed}</Text>
             </Alert>
           ) : null}
 
@@ -165,6 +173,7 @@ export function PageHistoryPanel({ pageId, opened, onClose }: PageHistoryPanelPr
               <Table.Thead>
                 <Table.Tr>
                   <Table.Th>{UI_TEXT.historyColumnCapturedAt}</Table.Th>
+                  <Table.Th>{UI_TEXT.pageInfoType}</Table.Th>
                   <Table.Th>{UI_TEXT.historyColumnKind}</Table.Th>
                   <Table.Th>{UI_TEXT.historyColumnActor}</Table.Th>
                   <Table.Th>{UI_TEXT.historyColumnVersion}</Table.Th>
@@ -178,6 +187,18 @@ export function PageHistoryPanel({ pageId, opened, onClose }: PageHistoryPanelPr
                   <Table.Tr key={revision.id}>
                     <Table.Td>
                       <Text size="xs">{formatTimestamp(revision.capturedAt)}</Text>
+                    </Table.Td>
+                    <Table.Td>
+                      {(() => {
+                        const pageType = knownPageType(revision.pageType)
+                        if (pageType === null) return <Text size="xs">{revision.pageType}</Text>
+                        return (
+                          <Group gap={4} wrap="nowrap">
+                            <PageTypeIcon pageType={pageType} size={14} />
+                            <Text size="xs">{pageTypeLabel(pageType)}</Text>
+                          </Group>
+                        )
+                      })()}
                     </Table.Td>
                     <Table.Td>
                       <Badge variant="subtle" size="sm">
@@ -239,6 +260,19 @@ export function PageHistoryPanel({ pageId, opened, onClose }: PageHistoryPanelPr
           <Stack gap="sm">
             <Text fw={600}>{previewRevision.title || UI_TEXT.untitledPage}</Text>
             <Group gap="xs">
+              {(() => {
+                const pageType = knownPageType(previewRevision.pageType)
+                if (pageType === null) return null
+                return (
+                  <Badge
+                    variant="subtle"
+                    size="sm"
+                    leftSection={<PageTypeIcon pageType={pageType} size={12} />}
+                  >
+                    {pageTypeLabel(pageType)}
+                  </Badge>
+                )
+              })()}
               <Badge variant="subtle" size="sm">
                 {captureKindLabel(previewRevision.captureKind)}
               </Badge>

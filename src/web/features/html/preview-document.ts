@@ -1,3 +1,4 @@
+import { RENDER_CHANNEL_BYTES } from '@rtwiki/shared/constants'
 import { LAYOUT } from '../../config/index.js'
 import { CHANNEL_ID_PATTERN } from './preview-messages.js'
 
@@ -164,7 +165,7 @@ export class PreviewBuildError extends Error {}
  * import the React component graph.
  */
 export function generateChannelId(): string {
-  const bytes = new Uint8Array(16)
+  const bytes = new Uint8Array(RENDER_CHANNEL_BYTES)
   crypto.getRandomValues(bytes)
   let id = ''
   for (const byte of bytes) {

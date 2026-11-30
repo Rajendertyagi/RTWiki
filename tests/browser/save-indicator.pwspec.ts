@@ -45,21 +45,9 @@ async function openEditable(
     }
   }
   // An HTML page opens on its rendered preview. The editable source lives behind
-  // the source view, reached through the subfile row in the tree.
+  // the in-editor source switcher.
   await expect(page.getByTestId('html-preview-view')).toBeVisible()
-  const tree = page.getByTestId('page-tree')
-  const row = page.locator(`[role="treeitem"][data-subfile-id$="::html"]`)
-  if ((await row.count()) === 0) {
-    const parent = page.locator('[role="treeitem"]').filter({ hasText: title }).first()
-    const expand = parent.locator('[aria-label="Expand"]')
-    if ((await expand.count()) > 0) await expand.click()
-    await page.waitForTimeout(400)
-  }
-  await tree.evaluate((el) => {
-    el.scrollTop = el.scrollHeight
-  })
-  await page.waitForTimeout(300)
-  await page.locator(`[role="treeitem"][data-subfile-id$="::html"]`).click()
+  await page.getByTestId('html-field-html').click()
   await expect(page.getByTestId('html-source-view')).toBeVisible()
   await expect(page.locator('[data-testid="code-editor-html"] .cm-content')).toBeVisible()
   return { page, target: '[data-testid="code-editor-html"] .cm-content', typeText: 'truth probe' }

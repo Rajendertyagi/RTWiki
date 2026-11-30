@@ -36,6 +36,27 @@
   flex-shrink: 0;
 }
 
+/* The minimal shell kept inside fullscreen: title, status and the one shared
+ * toolbar. It uses the same chrome tokens as the normal rows so fullscreen is
+ * the same application, not a different screen with different-looking chrome. */
+.fullscreenShell {
+  flex-shrink: 0;
+  background: var(--rtwiki-chrome-surface, var(--mantine-color-body));
+  border-bottom: 1px solid var(--rtwiki-chrome-border);
+}
+
+.fullscreenHeader {
+  height: var(--rtwiki-toolbar-height);
+  padding-inline: var(--rtwiki-chrome-pad-x);
+}
+
+.fullscreenTitle {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* The canvas (or the edit split) and the right-hand panel sit side by side, with
  * the control bars above both. Mirrors the Rich editor's row so the panel lands
  * in the same place on every page type and the reader's saved pane width carries

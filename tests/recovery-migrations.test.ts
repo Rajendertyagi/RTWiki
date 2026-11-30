@@ -20,6 +20,7 @@ import {
 
 const MIGRATION_014 = '014_soft_delete_attachments'
 const MIGRATION_015 = '015_recovery_data'
+const MIGRATION_016 = '016_note_identity'
 
 let tempDir: string
 let db: ReturnType<typeof getDb>
@@ -78,7 +79,16 @@ function rollBackRecoveryMigrations(): void {
   db.run('DROP INDEX IF EXISTS idx_operation_log_created_at')
   db.run('DROP TABLE IF EXISTS operation_log')
   db.run('ALTER TABLE pages DROP COLUMN structure_version')
-  db.run('DELETE FROM _migrations WHERE name IN (?, ?)', [MIGRATION_014, MIGRATION_015])
+  // 016 added identity columns to `pages` and `page_revisions`. Dropping the
+  // revisions table above removes its copies; the pages copies must go too so
+  // the re-run applies 016 from a clean 015-era shape.
+  db.run('ALTER TABLE pages DROP COLUMN icon')
+  db.run('ALTER TABLE pages DROP COLUMN color')
+  db.run('DELETE FROM _migrations WHERE name IN (?, ?, ?)', [
+    MIGRATION_014,
+    MIGRATION_015,
+    MIGRATION_016
+  ])
 }
 
 beforeEach(async () => {
@@ -98,8 +108,10 @@ describe('migrations 014 and 015: recovery foundation', () => {
     const names = migrationNames()
     expect(names).toContain(MIGRATION_014)
     expect(names).toContain(MIGRATION_015)
+    expect(names).toContain(MIGRATION_016)
     expect(requiredMigrationNames()).toContain(MIGRATION_014)
     expect(requiredMigrationNames()).toContain(MIGRATION_015)
+    expect(requiredMigrationNames()).toContain(MIGRATION_016)
   })
 
   it('derive the required set from the migration calls, not a second list', () => {
@@ -128,7 +140,9 @@ describe('migrations 014 and 015: recovery foundation', () => {
       capture_kind: 'TEXT',
       actor: 'TEXT',
       captured_at: 'TEXT',
-      created_at: 'TEXT'
+      created_at: 'TEXT',
+      icon: 'TEXT',
+      color: 'TEXT'
     })
     expect(columnTypes('operation_log')).toEqual({
       id: 'TEXT',
@@ -161,6 +175,19 @@ describe('migrations 014 and 015: recovery foundation', () => {
       }>
     ).find((column) => column.name === 'structure_version')
     expect(structureVersion).toMatchObject({ type: 'INTEGER', notnull: 1, dflt_value: '0' })
+
+    // Identity columns are nullable on both tables: NULL means "unset" and
+    // needs no backfill, so every existing page keeps its current appearance.
+    expect(columnTypes('pages').icon).toBe('TEXT')
+    expect(columnTypes('pages').color).toBe('TEXT')
+    const identityColumns = (
+      db.query('PRAGMA table_info(pages)').all() as Array<{
+        name: string
+        notnull: number
+      }>
+    ).filter((column) => column.name === 'icon' || column.name === 'color')
+    expect(identityColumns).toHaveLength(2)
+    expect(identityColumns.every((column) => column.notnull === 0)).toBe(true)
   })
 
   it('apply over existing pages and attachments without losing data', async () => {
@@ -194,15 +221,23 @@ describe('migrations 014 and 015: recovery foundation', () => {
 
     expect(migrationNames()).toContain(MIGRATION_014)
     expect(migrationNames()).toContain(MIGRATION_015)
+    expect(migrationNames()).toContain(MIGRATION_016)
+
+    const identity = db.query('SELECT icon, color FROM pages WHERE id = ?').get('p-existing') as {
+      icon: string | null
+      color: string | null
+    }
+    expect(identity.icon).toBeNull()
+    expect(identity.color).toBeNull()
   })
 
-  it('backup validation refuses a backup missing either new migration', async () => {
+  it('backup validation refuses a backup missing any new migration', async () => {
     const result = await createBackup(tempDir, db, 'daily')
     expect(result.ok).toBe(true)
     if (!result.ok) return
     expect(validateBackupFile(result.path).ok).toBe(true)
 
-    for (const name of [MIGRATION_014, MIGRATION_015]) {
+    for (const name of [MIGRATION_014, MIGRATION_015, MIGRATION_016]) {
       const path = join(tempDir, `missing-${name}.sqlite`)
       copyFileSync(result.path, path)
       const target = new Database(path)

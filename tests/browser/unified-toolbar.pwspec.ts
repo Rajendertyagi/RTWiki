@@ -61,7 +61,17 @@ async function docText(page: Page): Promise<string> {
 
 /** Presses a toolbar control by its accessible name. */
 async function press(page: Page, name: string): Promise<void> {
-  await page.getByRole('toolbar').getByRole('button', { name, exact: false }).first().click()
+  const bar = page.getByRole('toolbar')
+  let button = bar.getByRole('button', { name, exact: false }).first()
+  // Controls that do not fit at the current width are moved into the overflow
+  // panel, which is portalled out of the toolbar into a role="dialog". They are
+  // still the same controls — reach them there rather than assuming every
+  // command is painted on the bar.
+  if ((await button.count()) === 0) {
+    await bar.getByRole('button', { name: /More formatting/i }).click()
+    button = page.getByRole('dialog').getByRole('button', { name, exact: false }).first()
+  }
+  await button.click()
   await page.waitForTimeout(200)
 }
 
@@ -117,11 +127,19 @@ test.describe('unified toolbar is one bar, on every surface', () => {
     await page.setViewportSize(WIDE)
     await openMarkdownNote(page, request, 'text')
 
-    // The same 35 commands plus the overflow button. Asserted as a floor rather
-    // than an exact count so adding a control later does not fail this test; the
-    // exact figure is asserted in the model unit test.
-    const count = await page.getByRole('toolbar').getByRole('button').count()
-    expect(count).toBeGreaterThanOrEqual(36)
+    // The full command set is split between the bar and the overflow panel:
+    // controls that do not fit at this width move into the panel rather than
+    // being dropped. Count both so this still guards against a reduced control
+    // set — the intent of the test — instead of asserting a stale on-bar count.
+    // Asserted as a floor so adding a control later does not fail it; the exact
+    // figure is asserted in the model unit test.
+    const bar = page.getByRole('toolbar')
+    const onBar = await bar.getByRole('button').count()
+    await bar.getByRole('button', { name: /More formatting/i }).click()
+    const inOverflow = await page.getByRole('dialog').getByRole('button').count()
+    // 36 commands + the overflow trigger (the two trailing view controls are
+    // not formatting commands, but leave the floor loose enough to include them).
+    expect(onBar + inOverflow).toBeGreaterThanOrEqual(37)
   })
 })
 

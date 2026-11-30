@@ -1,8 +1,11 @@
+import { BlockNoteEditor, markdownToBlocks } from '@blocknote/core'
 import { Alert, Stack, Text } from '@mantine/core'
 import { notifications } from '@mantine/notifications'
 import type { PageType } from '@rtwiki/shared/contracts/pages'
 import { markdownNoteTitle } from '@rtwiki/shared/import/policy'
+import type { ImportItemFields } from '@rtwiki/shared/schemas/import.js'
 import { parseMarkdownPageContent } from '@rtwiki/shared/schemas/markdown-content.js'
+import type { NoteColor, NoteIcon } from '@rtwiki/shared/schemas/note-identity.js'
 import { IconAlertCircle, IconCheck } from '@tabler/icons-react'
 import { invoke } from '@tauri-apps/api/core'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -28,6 +31,7 @@ import {
   buildTemplateContent,
   type RichTemplateKey
 } from './features/rich-editor/rich-templates.js'
+import { rtwikiBlockSchema } from './features/rich-editor/schema.js'
 import { SettingsWorkspace } from './features/settings/settings-workspace.js'
 import { ShortcutHelpModal } from './features/shortcuts/shortcut-help.js'
 import { fetchShutdownToken, requestShutdown } from './features/shutdown/shutdown-client.js'
@@ -95,7 +99,7 @@ function createSessionStorage(): WorkspaceStorage | null {
 }
 
 /** Builds a clean URL keeping only the host (ip:port) plus an optional
- * ?page=<id> deep-link param ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â never a path segment. */
+ * ?page=<id> deep-link param — never a path segment. */
 function buildPageUrl(id: string | null): string {
   const params = new URLSearchParams(window.location.search)
   if (id) params.set('page', id)
@@ -139,7 +143,7 @@ export function App(): JSX.Element {
   const [openTabs, setOpenTabs] = useState<OpenTab[]>([])
   // Pane geometry preferences (Slice 2): explicit user widths and collapse
   // flags, persisted to a versioned localStorage store. Never tabs, page
-  // IDs, or content ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â document/session restoration stays in workspace-session.
+  // IDs, or content — document/session restoration stays in workspace-session.
   const [layoutPrefs, setLayoutPrefs] = useState<LayoutPreferences>(loadLayoutPreferences)
   const [treeWidth, setTreeWidth] = useState(layoutPrefs.treeWidth)
   const [treeOpen, setTreeOpen] = useState(!layoutPrefs.treeCollapsed)
@@ -229,7 +233,9 @@ export function App(): JSX.Element {
         {
           pageId: deepLinkPage.id,
           title: deepLinkPage.title || UI_TEXT.untitledPage,
-          pageType: deepLinkPage.pageType
+          pageType: deepLinkPage.pageType,
+          icon: deepLinkPage.icon,
+          color: deepLinkPage.color
         }
       ]
     }
@@ -293,16 +299,41 @@ export function App(): JSX.Element {
   // PageWorkspace takes the plain title list derived below.
   const breadcrumbTrail = useMemo(() => {
     const byId = new Map(controller.pages.map((p) => [p.id, p]))
-    const chain: Array<{ id: string; title: string }> = []
+    const chain: Array<{
+      id: string
+      title: string
+      pageType?: PageType
+      icon?: NoteIcon | null
+      color?: NoteColor | null
+    }> = []
     let cursor = controller.selectedPage?.parentId ?? null
     while (cursor !== null) {
       const parent = byId.get(cursor)
       if (!parent) break
-      chain.unshift({ id: parent.id, title: parent.title || UI_TEXT.untitledPage })
+      chain.unshift({
+        id: parent.id,
+        title: parent.title || UI_TEXT.untitledPage,
+        pageType: parent.pageType,
+        icon: parent.icon,
+        color: parent.color
+      })
       cursor = parent.parentId ?? null
     }
     return chain
   }, [controller.pages, controller.selectedPage])
+
+  const linkablePages = useMemo(
+    () =>
+      controller.pages.map((p) => ({
+        id: p.id,
+        title: p.title,
+        pageType: p.pageType,
+        preview: pagePreviewText(p),
+        content: p.content,
+        deletedAt: p.deletedAt
+      })),
+    [controller.pages]
+  )
   /*
    * `breadcrumbTrail` is the info bar's path, built further down with the open
    * subfile appended. There is no second, title-only copy of it for the page
@@ -318,8 +349,6 @@ export function App(): JSX.Element {
   const [calendarOpen, setCalendarOpen] = useState(false)
   // Trash workspace view (replaces the page/dashboard in the main area).
   const [trashOpen, setTrashOpen] = useState(false)
-  // Favorites workspace view (replaces the page/dashboard in the main area).
-  const [favoritesOpen, setFavoritesOpen] = useState(false)
   // Keyboard shortcut help modal state.
   const [shortcutsOpen, setShortcutsOpen] = useState(false)
 
@@ -334,23 +363,6 @@ export function App(): JSX.Element {
       setPendingFlushError(null)
     }
     setTrashOpen(true)
-    setFavoritesOpen(false)
-    setSettingsOpen(false)
-    setCalendarOpen(false)
-  }
-
-  // Opens the Favorites view, flushing pending edits first.
-  const handleOpenFavorites = async (): Promise<void> => {
-    if (flushRef.current) {
-      const ok = await flushRef.current()
-      if (!ok) {
-        setPendingFlushError(UI_TEXT.unsavedChangesWarning)
-        return
-      }
-      setPendingFlushError(null)
-    }
-    setFavoritesOpen(true)
-    setTrashOpen(false)
     setSettingsOpen(false)
     setCalendarOpen(false)
   }
@@ -368,7 +380,6 @@ export function App(): JSX.Element {
     }
     setSettingsOpen(true)
     setTrashOpen(false)
-    setFavoritesOpen(false)
     setCalendarOpen(false)
   }
 
@@ -390,7 +401,6 @@ export function App(): JSX.Element {
     setCalendarOpen(true)
     setSettingsOpen(false)
     setTrashOpen(false)
-    setFavoritesOpen(false)
   }
 
   const handleCloseCalendar = (): void => {
@@ -402,6 +412,9 @@ export function App(): JSX.Element {
   // ever written on the server.
   const [importPreview, setImportPreview] = useState<ImportPreview | null>(null)
   const [importConfirming, setImportConfirming] = useState(false)
+  const [importRepreviewing, setImportRepreviewing] = useState(false)
+  const [importConfirmError, setImportConfirmError] = useState<string | null>(null)
+  const importFilesRef = useRef<File[]>([])
   const [stopDialogOpen, setStopDialogOpen] = useState(false)
   const [shutdownToken, setShutdownToken] = useState<string | null>(null)
   const [shutdownStatus, setShutdownStatus] = useState<'idle' | 'stopping' | 'stopped' | 'error'>(
@@ -436,8 +449,8 @@ export function App(): JSX.Element {
    *    are version-checked: a stale `version` is refused with 409. Every existing
    *    flush is user-initiated and awaited, so a conflict surfaces to whoever
    *    caused it. A flush fired by the browser on teardown is neither, and it
-   *    lands between a read and a write belonging to someone else ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â a second tab,
-   *    or the user themselves ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â turning their edit into a conflict they did not
+   *    lands between a read and a write belonging to someone else — a second tab,
+   *    or the user themselves — turning their edit into a conflict they did not
    *    cause and cannot explain.
    *
    * Measured: adding the listeners took the browser suite from 5 failures to 12,
@@ -447,7 +460,7 @@ export function App(): JSX.Element {
    *
    * The loss this would have prevented is real and is still real. Its fix belongs
    * with the draft-in-`IndexedDB` option that entry weighs and rejects on privacy
-   * grounds ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â the owner's decision, because it means a second copy of private note
+   * grounds — the owner's decision, because it means a second copy of private note
    * content in the browser profile. What must not happen is shipping a "fix" that
    * breaks version-checked writes to close a two-second window.
    */
@@ -523,7 +536,6 @@ export function App(): JSX.Element {
       setSettingsOpen(false)
       setCalendarOpen(false)
       setTrashOpen(false)
-      setFavoritesOpen(false)
       syncHistory(id, isPopstateRef.current)
     },
     [controller]
@@ -544,6 +556,7 @@ export function App(): JSX.Element {
    */
   const handleImportFile = useCallback(async (files: File[]): Promise<boolean> => {
     const preview = await previewImport(files)
+    importFilesRef.current = files
     setImportPreview(preview)
     return true
   }, [])
@@ -554,40 +567,103 @@ export function App(): JSX.Element {
    */
   const handleCancelImport = useCallback((): void => {
     if (importPreview) discardImportPreview(importPreview.previewId)
+    importFilesRef.current = []
     setImportPreview(null)
+    setImportConfirmError(null)
   }, [importPreview])
 
-  /** Confirm commits every prepared page in one server-side transaction. */
-  const handleConfirmImport = useCallback(async (): Promise<void> => {
-    if (importPreview === null) return
-    setImportConfirming(true)
-    try {
-      const result = await confirmImport(importPreview.previewId)
-      setImportPreview(null)
-      // Surface every advisory warning: a skipped image or a lossy conversion
-      // must never be silently dropped (AGENTS.md §4).
-      for (const warning of result.warnings) {
+  /** Re-runs preview with the user's intent/target choices before confirm. */
+  const handleRepreviewImport = useCallback(
+    async (items: ImportItemFields[]): Promise<void> => {
+      if (importPreview === null) return
+      const files = importFilesRef.current
+      if (files.length === 0) return
+      setImportRepreviewing(true)
+      setImportConfirmError(null)
+      try {
+        const next = await previewImport(files, { items })
+        discardImportPreview(importPreview.previewId)
+        setImportPreview(next)
+      } catch (err) {
         notifications.show({
-          title: UI_TEXT.importWarningTitle,
-          message: warning.message,
-          color: 'yellow',
+          title: UI_TEXT.importErrorTitle,
+          message: err instanceof Error ? err.message : UI_TEXT.importPreviewConfirmFailed,
+          color: 'red',
           autoClose: 8000
         })
+      } finally {
+        setImportRepreviewing(false)
       }
-      if (flushRef.current) await flushRef.current()
-      const first = result.pages[0]
-      if (first) void handleSelectPage(first.id)
-    } catch (err) {
-      notifications.show({
-        title: UI_TEXT.importErrorTitle,
-        message: err instanceof Error ? err.message : UI_TEXT.importPreviewConfirmFailed,
-        color: 'red',
-        autoClose: 8000
-      })
-    } finally {
-      setImportConfirming(false)
-    }
-  }, [importPreview, handleSelectPage])
+    },
+    [importPreview]
+  )
+
+  /** Confirm commits every prepared page in one server-side transaction. */
+  const handleConfirmImport = useCallback(
+    async (items?: readonly ImportItemFields[]): Promise<void> => {
+      if (importPreview === null) return
+      setImportConfirming(true)
+      setImportConfirmError(null)
+      try {
+        const baseItems: ImportItemFields[] =
+          items !== undefined
+            ? items.map((item) => ({ ...item }))
+            : importPreview.pages.map((page) => ({
+                intent: page.intent ?? (page.targetType === null ? 'attach' : 'convert'),
+                ...(page.targetType !== null ? { targetType: page.targetType } : {})
+              }))
+
+        const needsRichConversion = baseItems.some((item, index) => {
+          const target = item.targetType ?? importPreview.pages[index]?.targetType ?? null
+          return target === 'rich' && item.content === undefined
+        })
+
+        let confirmItems: ImportItemFields[] = baseItems
+        if (needsRichConversion) {
+          const editor = BlockNoteEditor.create({ schema: rtwikiBlockSchema })
+          try {
+            confirmItems = baseItems.map((item, index) => {
+              const target = item.targetType ?? importPreview.pages[index]?.targetType ?? null
+              if (target !== 'rich' || item.content !== undefined) return item
+              const markdown = importPreview.pages[index]?.markdown ?? ''
+              const blocks = markdownToBlocks(markdown, editor.pmSchema)
+              return { ...item, content: JSON.stringify(blocks) }
+            })
+          } finally {
+            editor._tiptapEditor.destroy()
+          }
+        }
+
+        const result = await confirmImport(importPreview.previewId, { items: confirmItems })
+        setImportPreview(null)
+        importFilesRef.current = []
+        setImportConfirmError(null)
+        // Surface every advisory warning: a skipped image or a lossy conversion
+        // must never be silently dropped (AGENTS.md §4).
+        for (const warning of result.warnings) {
+          notifications.show({
+            title: UI_TEXT.importWarningTitle,
+            message: warning.message,
+            color: 'yellow',
+            autoClose: 8000
+          })
+        }
+        // Insert committed pages locally before any async refetch so the
+        // selection-sync effect never clears a selection that points at one of
+        // these pages mid-flight, then select the first imported page.
+        controller.insertPages(result.pages)
+        const first = result.pages[0]
+        if (first) void handleSelectPage(first.id)
+      } catch (err) {
+        setImportConfirmError(
+          err instanceof Error ? err.message : UI_TEXT.importPreviewConfirmFailed
+        )
+      } finally {
+        setImportConfirming(false)
+      }
+    },
+    [importPreview, handleSelectPage, controller]
+  )
 
   const handleExportPage = useCallback(
     (pageId: string): void => {
@@ -597,7 +673,7 @@ export function App(): JSX.Element {
       const markdown = parsed.ok ? parsed.value.markdown : ''
       /*
        * The same name derivation the import boundary uses, called directly. An export is
-       * not an import ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â there is no source to convert ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â so routing it through the converter
+       * not an import — there is no source to convert — so routing it through the converter
        * would be a fiction. What is genuinely shared is the answer to "what is this note
        * called", which is why that is a named function rather than a copy of a regex.
        */
@@ -628,7 +704,6 @@ export function App(): JSX.Element {
     setSettingsOpen(false)
     setCalendarOpen(false)
     setTrashOpen(false)
-    setFavoritesOpen(false)
     controller.selectPage(null)
     // The URL must follow the selection. Going Home without this left
     // `?page=<id>` in the address bar, and since a deep link is honoured on
@@ -860,7 +935,7 @@ export function App(): JSX.Element {
    * the page header bind into it (the header binds page.id at its call
    * site). The previous one-argument header handler was arity-compatible
    * with the tree's (id, title) contract, so a tree rename passed the row's
-   * UUID in the title slot and renamed whichever page was open ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â the
+   * UUID in the title slot and renamed whichever page was open — the
    * reported ID-like title corruption. One shared signature makes that
    * mismatch unrepresentable.
    */
@@ -903,7 +978,7 @@ export function App(): JSX.Element {
    * appended here from the same `htmlSource` state the toolbar reads, so the
    * path cannot claim a file is open when the toolbar says otherwise. It is a
    * crumb of the page itself, so clicking it returns to the page, which is the
-   * sensible thing for it to do ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â and it is the reason this belongs here rather
+   * sensible thing for it to do — and it is the reason this belongs here rather
    * than in a row of its own above the editor.
    */
   const statusPage = controller.selectedPage
@@ -911,16 +986,21 @@ export function App(): JSX.Element {
     statusPage?.pageType === 'html' && htmlSource?.pageId === statusPage.id
       ? htmlSource.field
       : null
-  const statusBreadcrumb =
-    statusPage && activeHtmlField
-      ? [...breadcrumbTrail, { id: statusPage.id, title: UI_TEXT[EDITOR_TABS[activeHtmlField]] }]
-      : breadcrumbTrail
+  /*
+   * The active field is a *child* of the page in the path, not a parent. It used
+   * to be appended to the ancestor trail, which made the bar read
+   * `HTML › Doc HTML` — the field before the page it belongs to. It is now a
+   * trailing crumb rendered after the page title: `Doc HTML › HTML`.
+   */
+  const statusTrailingCrumb =
+    statusPage && activeHtmlField ? UI_TEXT[EDITOR_TABS[activeHtmlField]] : null
 
   const globalStatusBar = controller.selectedPage ? (
     <StatusBar
       pageTypeLabel={pageTypeLabel(controller.selectedPage.pageType)}
       page={controller.selectedPage}
-      breadcrumb={statusBreadcrumb}
+      breadcrumb={breadcrumbTrail}
+      trailingCrumb={statusTrailingCrumb}
       onHome={() => void handleSelectPage(null)}
       onOpenPage={(id) => void handleSelectPage(id)}
       saveState={pageSaveState}
@@ -989,11 +1069,7 @@ export function App(): JSX.Element {
         utilityRail={
           <UtilityRail
             activeHome={
-              controller.selectedPage === null &&
-              !settingsOpen &&
-              !calendarOpen &&
-              !trashOpen &&
-              !favoritesOpen
+              controller.selectedPage === null && !settingsOpen && !calendarOpen && !trashOpen
             }
             onHome={handleHome}
             onSearchFocus={handleSearchFocus}
@@ -1003,8 +1079,6 @@ export function App(): JSX.Element {
             settingsOpen={settingsOpen}
             onOpenCalendar={() => void handleOpenCalendar()}
             calendarOpen={calendarOpen}
-            onOpenFavorites={() => void handleOpenFavorites()}
-            favoritesOpen={favoritesOpen}
             onOpenTrash={() => void handleOpenTrash()}
             trashOpen={trashOpen}
             onOpenShortcuts={() => setShortcutsOpen(true)}
@@ -1017,8 +1091,8 @@ export function App(): JSX.Element {
             pages={controller.pages}
             loading={controller.loading}
             error={controller.error}
-            searchQuery={controller.searchQuery}
-            onSearchChange={controller.setSearchQuery}
+            filter={controller.sidebarFilter}
+            onFilterChange={controller.setSidebarFilter}
             selectedId={controller.selectedPage?.id ?? null}
             onSelect={handleSelectPage}
             searchInputRef={searchInputRef}
@@ -1041,7 +1115,6 @@ export function App(): JSX.Element {
                 // Reported by the shell's error banner; nothing to do here.
               })
             }}
-            onOpenHtmlSource={(pageId, field) => void handleOpenHtmlSource(pageId, field)}
             seedExpandedIds={seedExpandedIds}
             onExpandedChange={handleExpandedChange}
             onImportFile={handleImportFile}
@@ -1051,7 +1124,7 @@ export function App(): JSX.Element {
       >
         {/* Layout pass-through only: fills .mainContent so the dashboard scroll
           region and page workspaces bind to a definite height. Never a
-          scroll container ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â scrolling belongs to the dashboard region and
+          scroll container — scrolling belongs to the dashboard region and
           the per-page-type editor surfaces. */}
         <Stack gap={0} flex={1} mih={0} miw={0}>
           {controller.mutationError ? (
@@ -1110,12 +1183,7 @@ export function App(): JSX.Element {
           ) : controller.selectedPage ? (
             <PageWorkspace
               page={controller.selectedPage}
-              linkablePages={controller.pages.map((p) => ({
-                id: p.id,
-                title: p.title,
-                pageType: p.pageType,
-                preview: pagePreviewText(p)
-              }))}
+              linkablePages={linkablePages}
               onOpenPageLink={(id) => void handleSelectPage(id)}
               htmlSourceField={
                 htmlSource && htmlSource.pageId === controller.selectedPage.id
@@ -1125,8 +1193,15 @@ export function App(): JSX.Element {
               onSourceFieldChange={handleSourceFieldChange}
               onExitHtmlSource={() => void handleExitHtmlSource()}
               onSaveContent={controller.savePageContent}
+              onPageReplaced={controller.applyServerPage}
+              onHistoryRestored={() => {
+                const id = controller.selectedPage?.id
+                if (id) controller.selectPage(id)
+                controller.refreshPages()
+              }}
               onBack={handleWorkspaceClose}
               onRenamePage={handleRenamePage}
+              onSaveIdentity={controller.savePageIdentity}
               onDuplicate={handleWorkspaceDuplicate}
               onDelete={handleWorkspaceDelete}
               onFlushRef={(fn) => {
@@ -1137,13 +1212,16 @@ export function App(): JSX.Element {
                 setPageSaveError(state.error ?? null)
               }}
               onEditorStatusChange={setEditorStatus}
+              onCreatePage={async (title) => {
+                const created = await controller.createPage(title, 'rich')
+                return created ? { id: created.id } : null
+              }}
             />
           ) : (
             <Dashboard
               pages={controller.pages}
               loading={controller.loading}
               error={controller.error}
-              searchQuery={controller.searchQuery}
               onOpen={handleSelectPage}
               onDuplicate={handleDuplicate}
               onDelete={handleDeleteRequest}
@@ -1172,8 +1250,14 @@ export function App(): JSX.Element {
         opened={importPreview !== null}
         preview={importPreview}
         confirming={importConfirming}
-        onConfirm={() => void handleConfirmImport()}
+        repreviewing={importRepreviewing}
+        error={importConfirmError}
+        onConfirm={(items) => void handleConfirmImport(items)}
         onCancel={handleCancelImport}
+        onRepreview={(items) => {
+          void handleRepreviewImport(items)
+        }}
+        onDismissError={() => setImportConfirmError(null)}
       />
 
       <StopConfirmModal

@@ -44,7 +44,9 @@ describe('pages-controller-utils', () => {
     createdAt: now,
     updatedAt: now,
     deletedAt: null,
-    version: 1
+    version: 1,
+    icon: null,
+    color: null
   }
 
   describe('findSelectionAfterDeletion', () => {

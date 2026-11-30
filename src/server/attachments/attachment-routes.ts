@@ -43,10 +43,6 @@ export interface AttachmentRouteOptions {
   documentSizeWarningBytes?: number
 }
 
-/** The user-facing warning for a large-but-accepted document. */
-export const DOCUMENT_SIZE_WARNING_MESSAGE =
-  'This document is large. It was added, but it may be slow to open and search.'
-
 /** Why an upload was refused. */
 type RejectionReason =
   | 'empty'

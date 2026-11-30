@@ -203,7 +203,7 @@ export async function documentToMarkdown(
 
   // An image has no text to convert. It is still stored as an attachment by the
   // ingest core, but it cannot become an editable page on its own.
-  if (detected.kind === 'image') return failed()
+  if (detected.kind === 'image' || detected.kind === 'media') return failed()
 
   const config: Record<string, unknown> = {
     // GFM/CommonMark renderers show `{#slug}` heading anchors as literal text.

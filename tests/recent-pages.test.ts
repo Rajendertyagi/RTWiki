@@ -19,7 +19,9 @@ function makePage(id: string): Page {
     createdAt: now,
     updatedAt: now,
     deletedAt: null,
-    version: 1
+    version: 1,
+    icon: null,
+    color: null
   }
 }
 

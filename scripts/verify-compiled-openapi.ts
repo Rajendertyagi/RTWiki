@@ -163,11 +163,27 @@ async function main(): Promise<void> {
     )
 
     console.log('\n=== derived AI tool manifest ===')
+    const enableRes = await fetch(`${BASE}/api/settings/ai-tools`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json', origin: ORIGIN },
+      body: JSON.stringify({
+        enabled: true,
+        groups: { pages: true, attachments: true, schedule: true, settings: true, import: true }
+      })
+    })
+    check(
+      'PUT /api/settings/ai-tools enables AI tools',
+      enableRes.status === 200,
+      `status ${enableRes.status}`
+    )
+
     const toolsRes = await fetch(`${BASE}/api/ai/tools`)
     const toolsBody = (await toolsRes.json()) as {
       tools?: Array<{ name: string; method: string; path: string; description: string }>
+      enabled?: boolean
     }
     check('GET /api/ai/tools is 200', toolsRes.status === 200, `status ${toolsRes.status}`)
+    check('AI tools manifest reports enabled', toolsBody.enabled === true)
     const tools = toolsBody.tools ?? []
     check('the manifest is non-empty', tools.length > 0, `${tools.length} tools`)
     check(

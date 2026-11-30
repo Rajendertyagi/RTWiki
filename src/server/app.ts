@@ -4,7 +4,9 @@ import {
   APP_VERSION,
   DEFAULT_HOST,
   DEFAULT_PORT,
-  HEALTH_PATH
+  HEALTH_PATH,
+  RENDER_COMPILER_WORKER_PATH,
+  RENDER_FRAME_RUNTIME_PATH
 } from '@rtwiki/shared/constants'
 import { Hono } from 'hono'
 import { NONCE, type SecureHeadersVariables, secureHeaders } from 'hono/secure-headers'
@@ -23,7 +25,7 @@ import { createScheduleRoutes } from './routes/schedule.js'
 import { createSchedulePresetRoutes } from './routes/schedule-presets.js'
 import { createSettingsRoutes } from './routes/settings.js'
 import { createShutdownRoutes } from './routes/shutdown.js'
-import { readAppearanceSettings } from './settings/index.js'
+import { readAiToolsSettings, readAppearanceSettings } from './settings/index.js'
 import type { ShutdownCoordinator } from './shutdown-coordinator.js'
 import { serveStatic } from './static.js'
 import { isAllowedHost, isUnsafeMethod } from './utils/request-host.js'
@@ -77,6 +79,21 @@ export const APP_CONTENT_SECURITY_POLICY = {
   baseUri: ["'self'"],
   frameAncestors: ["'none'"]
 }
+
+/**
+ * Narrow CSP for the dedicated Render Note compiler worker.
+ *
+ * The worker runs oxbox (WASM) to compile JSX off the main thread. WASM
+ * compilation requires `wasm-unsafe-eval` in CSP3; granting it here, on this
+ * one same-origin worker response only, keeps the app-wide CSP unchanged.
+ * The worker has no DOM, no network, and no access to app state.
+ */
+export const RENDER_COMPILER_WORKER_CSP = [
+  "default-src 'none'",
+  "script-src 'self' 'wasm-unsafe-eval'",
+  "connect-src 'none'",
+  "worker-src 'none'"
+].join('; ')
 
 /** Security headers via Hono's official secureHeaders middleware. */
 const securityHeaders = secureHeaders({
@@ -145,6 +162,17 @@ export function createApp(deps: AppDependencies): Hono<{ Variables: AppVariables
     await next()
     const override = c.get(DOCUMENT_CSP_KEY)
     if (typeof override === 'string') c.header('Content-Security-Policy', override)
+  })
+
+  // The Render Note frame runtime is loaded by an opaque-origin sandboxed iframe
+  // (sandbox without allow-same-origin). From that origin, a same-origin script
+  // fetch is cross-origin and would be blocked without CORS. The runtime is a
+  // public, inert JS asset; allowing any origin is safe. Registered before
+  // securityHeaders so its post-next header wins over secureHeaders' CORP default.
+  app.use(RENDER_FRAME_RUNTIME_PATH, async (c, next) => {
+    await next()
+    c.header('Access-Control-Allow-Origin', '*')
+    c.header('Cross-Origin-Resource-Policy', 'cross-origin')
   })
 
   // Registered before all routes so the nonce exists in context by the time
@@ -343,7 +371,31 @@ export function createApp(deps: AppDependencies): Hono<{ Variables: AppVariables
 
   app.get('/api/ai/tools', async (c) => {
     const spec = JSON.parse(await getSpecJson()) as OpenApiSpec
-    return c.json({ tools: deriveAiTools(spec) })
+    const allTools = deriveAiTools(spec)
+    let aiToolsSettings: { enabled: boolean; groups: Record<string, boolean> }
+    try {
+      aiToolsSettings = readAiToolsSettings(deps.getDb)
+    } catch {
+      aiToolsSettings = { enabled: false, groups: {} }
+    }
+    if (!aiToolsSettings.enabled) {
+      return c.json({ tools: [], enabled: false, groups: aiToolsSettings.groups })
+    }
+    const tools = allTools.filter((tool) => {
+      const match = /^\/api\/([^/]+)/.exec(tool.path)
+      const group = match?.[1] ?? ''
+      return aiToolsSettings.groups[group] === true
+    })
+    return c.json({ tools, enabled: true, groups: aiToolsSettings.groups })
+  })
+
+  // The Render Note compiler worker needs `wasm-unsafe-eval` for oxbox WASM
+  // compilation. Serve it with a narrow CSP on this response only; the
+  // app-wide CSP remains unchanged. The DOCUMENT_CSP_KEY post-middleware above
+  // applies this override after secureHeaders.
+  app.use(RENDER_COMPILER_WORKER_PATH, async (c, next) => {
+    c.set(DOCUMENT_CSP_KEY, RENDER_COMPILER_WORKER_CSP)
+    await next()
   })
 
   app.use(
