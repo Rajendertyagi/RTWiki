@@ -80,7 +80,10 @@ export function PageIdentityPicker({
           <PageIdentityBadge pageType={pageType} icon={icon} color={color} size={16} />
         </ActionIcon>
       </Popover.Target>
-      <Popover.Dropdown data-testid="page-identity-picker-dropdown">
+      <Popover.Dropdown
+        data-testid="page-identity-picker-dropdown"
+        styles={{ dropdown: { maxWidth: 'calc(100vw - 16px)' } }}
+      >
         <Stack gap="xs">
           <Text size="xs" fw={600} c="dimmed">
             {UI_TEXT.pageIdentityIconSection}
