@@ -60,6 +60,7 @@ Root causes:
 - `viewMode` state defaulting to `preview`; single trailing Edit/Preview button beside the existing Enable-rendering badge (keep the `onToolbarTrailingReady` + `DocumentToolbar` seam — do not refactor JSX onto `SourceToolbarBridge`).
 - Editor hidden by CSS class only (mounted; undo/caret preserved); compile-error and runtime-error surfaces stay visible in preview-only; disabled state becomes an explicit **Enable rendering** call-to-action in the preview pane (persisted via the existing toggle path) instead of a dead placeholder; empty-source enabled state gets an intentional empty message.
 - No schema (`enabled` default stays `false`), sandbox, bridge, or compiler changes. New ADR-033 superseding only ADR-031’s workspace-surface description.
+- **Scope note after the 2026-12-07 HTML preview decision:** that decision (HTTPS resources/API, in-memory storage) applies to the HTML preview only. Render Note keeps its strict runtime ([ADR-028](adr/ADR-028-render-note-isolated-runtime.md)): `connect-src 'none'`, no host storage. One open question for ADR-033: the Render Note frame is also opaque-origin, so authored JSX that touches `localStorage` crashes exactly as the HTML note did; whether to add the same frame-local in-memory storage layer there is a separate decision, not an automatic extension of this phase.
 - **Verify:** J07/D03 specs adapted (click Edit first), runaway spec re-run, disabled/enabled/compile-error browser checks.
 
 ### Phase 5 — Authored-content bridge for HTML Notes (ADR-034)
