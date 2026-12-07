@@ -12,7 +12,7 @@ This table states a mitigation per threat. **Where the mitigation is not impleme
 |--------|--------|------------|--------|
 | Malicious HTML in pasted content | User pastes from a compromised website or AI response | DOMPurify sanitization before conversion to blocks | **Partly — there is no paste handler.** 0 matches for `handlePaste` / `transformPasted` / `clipboard` in `src/`, and the full import pipeline is unbuilt (a narrower ingest foundation exists — §2.3). Recorded as unbuilt work in §2.3 |
 | Malicious JavaScript in Markdown | User renders a Markdown note containing `<script>` tags | The parser escapes raw HTML, then DOMPurify sanitizes; a parser bug is not the only barrier | **Built** — `src/web/features/markdown/markdown-render.ts:1,136` |
-| Malicious script in the raw-HTML page | User authors a page with a `<script>` or an inline `on*` handler | Sandboxed `<iframe>` (`allow-scripts`, opaque origin) + its own CSP meta + HTML normalization that removes `script`, `iframe`, `object`, `embed`, `base`, external stylesheets, `meta[http-equiv]` and inline `on*` | **Built** — `src/web/features/html/preview-document.ts:236`, §2.4 and §5.2 |
+| Malicious script in the raw-HTML page | User authors a page with a `<script>` or an inline `on*` handler | Sandboxed `<iframe>` (`allow-scripts`, opaque origin) in both modes. Inert previews (the default) normalize scripts/handlers out and deliver under a nonce-only CSP meta; enabled previews serve the authored document from a transient route under a preview-only CSP (ADR-032) — never in the app document | **Built** — `src/web/features/html/preview-document.ts`, `src/server/routes/html-preview.ts`, §2.4 and §5.2 |
 | Malicious Mermaid / diagram SVG | Diagram text carries HTML tags, click callbacks or a `foreignObject` | `securityLevel: 'strict'`, `htmlLabels: false`, `svg-sanitize.ts`, CSP | **Built** — `src/web/features/rich-editor/blocks/mermaid-render.ts:80,90`, [ADR-012](adr/ADR-012-diagram-rendering-and-sanitisation.md) |
 | Path traversal via attachment upload | User uploads a file with a crafted filename | Id-addressed serving: the request names an opaque `id`, the server serves the `stored_name` it generated | **Built** — `src/server/attachments/attachment-routes.ts`, §3 |
 | Database corruption | Power loss, crash, concurrent writes | SQLite WAL + `foreign_keys = ON` + transactions + startup `integrity_check` | **Partly** — WAL, foreign keys and transactions are **Built** (`src/server/database/index.ts:97,98`); the startup check **throws instead of reporting failure on severe corruption** as of `476de71`, so its rejection path is unreachable for that class. §7 |
@@ -30,7 +30,7 @@ All HTML input must be sanitized before any part of it reaches the editor or the
 | Path | Control | Enforced by |
 |------|---------|-------------|
 | **Markdown render** | micromark escapes raw HTML at the parser, then DOMPurify sanitizes the output string | `src/web/features/markdown/markdown-render.ts:1,136` |
-| **Raw-HTML page** | Sandboxed `<iframe>` with an opaque origin, its own stricter CSP meta, and HTML normalization that strips `script`, `iframe`, `object`, `embed`, `base`, external stylesheets, `meta[http-equiv]` and inline `on*` attributes | `src/web/features/html/preview-document.ts:236`; §2.4, §5.2 |
+| **Raw-HTML page** | Sandboxed `<iframe>` with an opaque origin. Inert mode: stricter CSP meta + normalization stripping `script`, `iframe`, `object`, `embed`, `base`, external stylesheets, `meta[http-equiv]` and inline `on*`. Enabled mode: authored document served by the transient preview route under its own preview-only CSP (ADR-032) | `src/web/features/html/preview-document.ts`, `src/server/routes/html-preview.ts`; §2.4, §5.2 |
 | **Diagram output** | `securityLevel: 'strict'` + `htmlLabels: false`, then `svg-sanitize.ts` strips `foreignObject` and event attributes; Mermaid's internal sanitiser also runs | `src/web/features/rich-editor/blocks/mermaid-render.ts:80,90`; [ADR-012](adr/ADR-012-diagram-rendering-and-sanitisation.md) |
 | **Pasted HTML** | *No control — the path does not exist* | §2.3 |
 | **Imported HTML** | *Not DOMPurify-sanitized.* Imported HTML is converted to Markdown and its original bytes are served only as forced downloads under a per-response `default-src 'none'; sandbox` CSP | §2.3, [ADR-023](adr/ADR-023-signatureless-bytes-and-forced-download.md) |
@@ -39,7 +39,7 @@ All HTML input must be sanitized before any part of it reaches the editor or the
 
 **The Markdown sanitiser profile is `{ html: true }`.** Tags and attributes outside that profile are dropped. Script elements, event-handler attributes and `<style>` are refused, and the profile was deliberately widened to `{ html, mathMl, svg, svgFilters }` so that KaTeX's MathML and its SVG overlay survive — `MARKDOWN_SANITIZE_OPTIONS` in the same file, with a test asserting both that MathML/SVG are kept and that `script` and `on*` are still removed. **`SAFE_FOR_XML` is never disabled**: DOMPurify strips any attribute whose value contains `-->`, `]>`, or `</script`, so untrusted source text is carried as element text content, never in an attribute.
 
-**Script content is always stripped from imported and authored HTML.** No `<script>`, `<object>`, or `<embed>` tag is permitted in stored content. Author-supplied custom HTML/CSS/JS is permitted only inside the isolated sandbox described in §2.4, never in the main application document.
+**Stored authored HTML may contain `<script>` and inline `on*` markup.** It never executes in the main application document: inert previews strip it during normalization, and enabled previews execute it only inside the isolated sandbox described in §2.4 (ADR-032). Author-supplied custom HTML/CSS/JS is permitted only inside that sandbox, never in the main application document.
 
 ### 2.2 Mermaid Security Mode
 
@@ -244,12 +244,14 @@ Three properties of it are load-bearing, and each was got wrong on the first att
 
 ### 5.1 Per-Response CSP Nonce (Phase 4A)
 
-Sandboxed HTML previews are delivered as `srcdoc` documents, and **srcdoc
+Inert HTML previews are delivered as `srcdoc` documents, and **srcdoc
 frames inherit the parent document's CSP** (HTML Standard policy-container
 model; see [webappsec-csp#700](https://github.com/w3c/webappsec-csp/issues/700)
-— a child policy can never relax the parent's). Preview bootstrap and
-user-JavaScript scripts must therefore carry exactly the nonce that appears in
-the serving response's CSP header:
+— a child policy can never relax the parent's). The inert preview bootstrap
+must therefore carry exactly the nonce that appears in
+the serving response's CSP header. Enabled previews do not use srcdoc: the
+authored document is served by the transient `/api/html-preview` route under
+its own response CSP, so no parent nonce is involved (ADR-032).
 
 - The nonce is generated by Hono's official `NONCE` handler: 16 random bytes
   from `crypto.getRandomValues()`, base64-encoded, fresh per request.
@@ -266,7 +268,7 @@ the serving response's CSP header:
 
 The preview iframe uses `sandbox="allow-scripts"` — never `allow-same-origin`,
 `allow-top-navigation`, `allow-popups`, or `allow-forms — giving it an opaque
-origin. Its own stricter meta CSP is applied *in addition to* the inherited
+origin. In inert mode, its own stricter meta CSP is applied *in addition to* the inherited
 parent policy (policies intersect):
 
 ```text
@@ -276,15 +278,18 @@ media-src 'none'; object-src 'none'; frame-src 'none'; worker-src 'none';
 base-uri 'none'; form-action 'none'
 ```
 
-The JavaScript pane is the only executable user-script source and runs **only
-when the page's `jsEnabled` flag is on** (canonical content v2; legacy v1
-documents normalize to disabled). When enabled it is emitted as a nonce'd
-script element; when disabled the element is omitted entirely — the bootstrap
-(our own code, required for navigation defense and status reporting) always
-runs. Authored HTML is normalized in a browser-parsed copy (`script`,
-`iframe`, `object`, `embed`, `base`, external stylesheets, `meta[http-equiv]`,
-and inline `on*` attributes removed) before it enters the preview document,
-while the stored source remains untouched. Because the iframe's origin is
+Authored document scripts and inline handlers execute **only when the
+page's `jsEnabled` flag is on** (canonical content v3, ADR-032), and only in
+the enabled preview described in §5.1: the authored document is served by
+the transient route under a preview-only CSP
+(`script-src`/`script-src-attr 'unsafe-inline'`, `connect-src 'none'`,
+`sandbox allow-scripts`), still inside the opaque-origin iframe. The
+bootstrap (our own code, required for navigation defense and status
+reporting) always runs. When disabled, authored HTML is normalized in a
+browser-parsed copy (`script`, `iframe`, `object`, `embed`, `base`, external
+stylesheets, `meta[http-equiv]`, and inline `on*` attributes removed) before
+it enters the preview document, while the stored source remains untouched.
+File Note HTML always uses the inert path. Because the iframe's origin is
 opaque, `postMessage` uses `targetOrigin="*"`, so the parent validates every
 message against three independent checks — `event.source ===
 iframe.contentWindow`, a strict message schema, and an exact per-preview
@@ -305,9 +310,8 @@ below is a *per-route* or *per-field* cap. Nothing bounds a request to a route t
 | Maximum page JSON body (create/update) | 4 MB | `MAX_PAGE_JSON_BODY_BYTES`, `src/shared/constants/index.ts:19`; enforced at `src/server/routes/pages.ts:46,55` | Built |
 | Maximum schedule JSON body (entries, reminders, timetable presets) | 1 MiB | `MAX_SCHEDULE_JSON_BODY_BYTES`, `src/shared/constants/index.ts:28`; one shared reader at `src/server/routes/schedule.ts:30,35`, imported by `schedule-presets.ts` | Built — added in `138aa62` |
 | Maximum settings JSON body | 4 KiB | A private `MAX_SETTINGS_BODY_BYTES` at `src/server/routes/settings.ts:17,45` — a module-local constant, deliberately not promoted to shared config | Built |
-| Maximum HTML pane per page | 2 MiB UTF-8 | `MAX_HTML_BYTES`, `src/shared/schemas/html-content.ts:29,46` | Built |
-| Maximum CSS pane per page | 512 KiB UTF-8 | `MAX_CSS_BYTES`, `src/shared/schemas/html-content.ts:30,47` | Built |
-| Maximum JavaScript pane per page | 512 KiB UTF-8 | `MAX_JAVASCRIPT_BYTES`, `src/shared/schemas/html-content.ts:31,48` | Built |
+| Maximum HTML document per page | 2 MiB UTF-8 | `MAX_HTML_BYTES`, `src/shared/schemas/html-content.ts` | Built |
+| Maximum stored authored preview document | 2 MiB + 64 KiB overhead | `MAX_STORED_HTML_PREVIEW_BYTES`, `src/server/routes/html-preview.ts` (in-memory only, 60 s TTL, 16 entries) | Built |
 | Client-error report size | 8 KB | `Content-Length` and raw byte length, before JSON parsing — `src/server/routes/client-errors.ts:90,95`, §10 | Built |
 | Client-error rate limit | 20 per minute → `429` | §10 | Built |
 | Client debug-event batch size | 32 KiB | `Content-Length` and raw byte length, before JSON parsing — `src/server/routes/client-debug-events.ts:89,94` | Built |

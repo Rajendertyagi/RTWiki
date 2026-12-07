@@ -52,35 +52,14 @@ import {
  * bounds the way the old bar did, with native `disabled` plus a reason.
  */
 
-/** What every view of the page can do, editor or not. */
+/** What the HTML workspace can do. Editor and preview are always both present. */
 interface SourceNavigationActions {
-  /**
-   * The field currently shown, and how to change it.
-   *
-   * These four were a `SegmentedControl` rendered as a **sibling** of the toolbar,
-   * published upward inside a `Group`. They are capabilities now, so they sit inside the
-   * application's `role="toolbar"`, share its roving focus and its overflow, and are
-   * pinned to the row's right edge by the model's `align: 'end'` rather than by a
-   * `justify="space-between"` arrangement that left 900px of unexplained gap.
-   */
-  field: 'preview' | 'html' | 'css' | 'javascript'
-  onFieldChange: (field: 'preview' | 'html' | 'css' | 'javascript') => void
-  /** Rebuilds the rendered preview from the stored HTML, CSS and JS. */
+  /** Rebuilds the rendered preview from the current draft. */
   onRefreshPreview: () => void
 }
 
-/**
- * What an open subfile editor can do.
- *
- * A discriminated union with {@link SourcePreviewActions} rather than one
- * interface with optional members, because "there is no editor on this view" is
- * a permanent fact about the preview, not a value that happens to be missing
- * this render. With optionals the preview call site would compile while
- * forgetting every editor action, and the honest answer would have nowhere to
- * be written down.
- */
+/** What the single-document HTML workspace can do. */
 export interface SourceEditingActions extends SourceNavigationActions {
-  hasEditor: true
   /** The live CodeMirror view, or null before the editor mounts. */
   getView: () => EditorView | null
   /** Runs the lazily loaded Prettier build over the document. */
@@ -98,21 +77,6 @@ export interface SourceEditingActions extends SourceNavigationActions {
   onOpenReplace: () => void
 }
 
-/**
- * The rendered preview: navigation and refresh only.
- *
- * The preview has no CodeMirror view, so the editor-only commands are not
- * declared at all. The shared shell drops a capability with no command and no
- * stated reason, so the preview bar carries only controls that can act — the
- * field switch and Refresh — instead of a dense row of greyed IDE buttons (F7).
- * The full command set stays on the source views; the shell itself is unchanged.
- */
-export interface SourcePreviewActions extends SourceNavigationActions {
-  hasEditor: false
-}
-
-export type SourceToolbarActions = SourceEditingActions | SourcePreviewActions
-
 /** The font-size bounds and step, the old bar's own figures. */
 const FONT_MIN = 10
 const FONT_MAX = 24
@@ -128,89 +92,50 @@ const FONT_DEFAULT = 14
  * by the owner as React state, and the toolbar re-renders because the owner does.
  * Inventing a subscription here would be a second source of truth.
  */
-export function createSourceCapabilities(actions: SourceToolbarActions): EditorCapabilities {
-  /*
-   * The field switch, one capability per destination.
-   *
-   * Declared as four rather than one control with a panel because exactly one is
-   * active at a time and each is a place to go — the toolbar's pressed state is
-   * exactly that, and a panel would hide four choices behind a fifth control.
-   *
-   * On every view, preview included. These are how you leave the preview and get
-   * to the code, so a preview that does not carry them is a dead end: the only
-   * route to the HTML, CSS and JavaScript would be the page tree.
-   */
-  const navigation: Partial<Record<Capability, () => void>> = {
-    'html.fieldPreview': (): void => actions.onFieldChange('preview'),
-    'html.fieldHtml': (): void => actions.onFieldChange('html'),
-    'html.fieldCss': (): void => actions.onFieldChange('css'),
-    'html.fieldJs': (): void => actions.onFieldChange('javascript')
-  }
-
-  /*
-   * "Where you are", on every view.
-   *
-   * A radio group expressed as four togges: the toolbar's `aria-pressed` carries the
-   * same "you are here" that the old `SegmentedControl` carried with its filled
-   * segment, and it reads correctly whether or not the two can be seen at once.
-   */
-  const navigationState = (): Partial<Record<Capability, CapabilityState>> => ({
-    'html.fieldPreview': { active: actions.field === 'preview' },
-    'html.fieldHtml': { active: actions.field === 'html' },
-    'html.fieldCss': { active: actions.field === 'css' },
-    'html.fieldJs': { active: actions.field === 'javascript' }
-  })
-
+export function createSourceCapabilities(actions: SourceEditingActions): EditorCapabilities {
   /** Runs a CodeMirror command against the live view, if there is one. */
   const withView = (action: (view: EditorView) => void) => (): void => {
-    const view = actions.hasEditor ? actions.getView() : null
+    const view = actions.getView()
     if (view) action(view)
   }
 
   /*
-   * The command set. Navigation is declared on every view; the editor commands
-   * are declared only where a CodeMirror view exists. The shared shell drops a
-   * capability with neither a command nor a stated reason, so the preview bar
-   * carries only controls that can act (F7) while the source views keep the
-   * full IDE set. The shell itself is unchanged.
+   * The command set. Refresh is declared on the one workspace; the editor
+   * commands are declared alongside it because the CodeMirror pane is always
+   * present. The shell drops a capability with neither a command nor a stated
+   * reason, so nothing here needs a preview-only variant.
    */
-  const commands: Partial<Record<Capability, () => void>> = { ...navigation }
-
-  if (actions.hasEditor) {
-    Object.assign(commands, {
-      // Reused from the shared model: undo and redo are undo and redo everywhere.
-      'history.undo': withView((view) => undo(view)),
-      'history.redo': withView((view) => redo(view)),
-      'ide.find': actions.onOpenFind,
-      'ide.replace': actions.onOpenReplace,
-      'ide.comment': withView((view) => toggleComment(view)),
-      'ide.indent': withView((view) => indentMore(view)),
-      'ide.outdent': withView((view) => indentLess(view)),
-      'ide.format': actions.onFormat,
-      'ide.wordWrap': actions.onToggleWordWrap,
-      'ide.foldAll': withView((view) => foldAll(view)),
-      'ide.unfoldAll': withView((view) => unfoldAll(view)),
-      'ide.fontSmaller': (): void =>
-        actions.onFontSizeChange(Math.max(FONT_MIN, actions.fontSize - FONT_STEP)),
-      'ide.fontReset': (): void => actions.onFontSizeChange(FONT_DEFAULT),
-      'ide.fontLarger': (): void =>
-        actions.onFontSizeChange(Math.min(FONT_MAX, actions.fontSize + FONT_STEP)),
-      'ide.saveNow': actions.onSaveNow,
-      'ide.fullscreen': actions.onToggleFullscreen
-    })
-  } else {
-    // Refresh belongs to the preview alone: on a subfile, switching back to the
-    // preview already rebuilds it, so a second refresh there would be redundant.
-    commands['html.refreshPreview'] = actions.onRefreshPreview
+  const commands: Partial<Record<Capability, () => void>> = {
+    'html.refreshPreview': actions.onRefreshPreview
   }
 
+  Object.assign(commands, {
+    // Reused from the shared model: undo and redo are undo and redo everywhere.
+    'history.undo': withView((view) => undo(view)),
+    'history.redo': withView((view) => redo(view)),
+    'ide.find': actions.onOpenFind,
+    'ide.replace': actions.onOpenReplace,
+    'ide.comment': withView((view) => toggleComment(view)),
+    'ide.indent': withView((view) => indentMore(view)),
+    'ide.outdent': withView((view) => indentLess(view)),
+    'ide.format': actions.onFormat,
+    'ide.wordWrap': actions.onToggleWordWrap,
+    'ide.foldAll': withView((view) => foldAll(view)),
+    'ide.unfoldAll': withView((view) => unfoldAll(view)),
+    'ide.fontSmaller': (): void =>
+      actions.onFontSizeChange(Math.max(FONT_MIN, actions.fontSize - FONT_STEP)),
+    'ide.fontReset': (): void => actions.onFontSizeChange(FONT_DEFAULT),
+    'ide.fontLarger': (): void =>
+      actions.onFontSizeChange(Math.min(FONT_MAX, actions.fontSize + FONT_STEP)),
+    'ide.saveNow': actions.onSaveNow,
+    'ide.fullscreen': actions.onToggleFullscreen
+  })
+
   /**
-   * Live state. The preview needs only its navigation state; the dynamic editor
-   * states below are declared on source views, where the commands exist.
+   * Live state: the dynamic editor states, declared where the commands exist.
    */
   const state = (): Partial<Record<Capability, CapabilityState>> => {
-    const live: Partial<Record<Capability, CapabilityState>> = navigationState()
-    if (!actions.hasEditor) return live
+    const live: Partial<Record<Capability, CapabilityState>> = {}
 
     const view = actions.getView()
 

@@ -172,7 +172,10 @@ test.describe('Runtime audit — import', () => {
     ).toBeVisible()
     await confirm(page)
     await openViaFinder(page, 'audit-page')
-    await expect(page.getByTestId('html-preview-view'), 'I07: HTML page workspace').toBeVisible()
+    await expect(
+      page.getByTestId('html-editor-workspace'),
+      'I07: HTML page workspace'
+    ).toBeVisible()
     const frame = page.frameLocator('[data-testid="preview-iframe"]')
     await expect(frame.locator('h1'), 'I07: imported HTML must render').toContainText(
       'Imported HTML',
@@ -297,7 +300,7 @@ test.describe('Runtime audit — import', () => {
     expect(await pageCount(request), 'I15: refused file must create no page').toBe(before)
   })
 
-  test('I16 imported HTML shows one tree row and CSS/JS are reachable in editor', async ({
+  test('I16 imported HTML shows one tree row with editor and preview together', async ({
     page
   }) => {
     await importViaInput(page, [
@@ -309,21 +312,16 @@ test.describe('Runtime audit — import', () => {
     const subfiles = page.locator('[role="treeitem"][data-subfile-id]')
     await expect(subfiles, 'I16: HTML import must not create virtual subfile rows').toHaveCount(0)
     await expect(
-      page.getByTestId('html-preview-view'),
-      'I16: HTML preview must be visible'
+      page.getByTestId('html-editor-workspace'),
+      'I16: HTML workspace must be visible'
     ).toBeVisible({
       timeout: 15_000
     })
-    await page.getByTestId('html-field-css').click()
-    await expect(
-      page.getByTestId('html-source-view'),
-      'I16: CSS source must be reachable'
-    ).toBeVisible()
-    await page.getByTestId('html-field-js').click()
-    await expect(
-      page.getByTestId('html-source-view'),
-      'I16: JS source must be reachable'
-    ).toBeVisible()
+    // Style and script are part of the one document in the one editor.
+    await expect(page.locator('[data-testid="code-editor-html"] .cm-content')).toContainText(
+      'color:red'
+    )
+    await expect(page.locator('[data-testid^="html-field-"]')).toHaveCount(0)
   })
 
   test('I17 extension mismatch warning is surfaced', async ({ page }) => {

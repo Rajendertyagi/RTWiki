@@ -85,15 +85,20 @@ test.describe('Runtime audit — seven page types', () => {
     const title = uniqueTitle('Audit HTML')
     await createPageViaDialog(page, title, 'html')
     await openViaFinder(page, title)
-    await expect(page.getByTestId('html-preview-view'), 'J02 step 1: preview view').toBeVisible()
+    await expect(
+      page.getByTestId('html-editor-workspace'),
+      'J02 step 1: editor and preview together'
+    ).toBeVisible()
 
-    await page.getByTestId('html-field-html').click()
-    await expect(page.getByTestId('html-source-view'), 'J02 step 2: source view').toBeVisible()
+    await page.getByTestId('html-view-toggle').click()
     await typeInCodeMirror(page, '<h1>Audit HTML heading</h1>')
     await expectSaved(page, 'J02 step 3')
 
     await page.locator(`[role="treeitem"][data-page-id]`).filter({ hasText: title }).first().click()
-    await expect(page.getByTestId('html-preview-view'), 'J02 step 5: back to preview').toBeVisible()
+    await expect(
+      page.getByTestId('html-editor-workspace'),
+      'J02 step 5: workspace after reopening'
+    ).toBeVisible()
     const frame = page.frameLocator('[data-testid="preview-iframe"]')
     await expect(
       frame.locator('h1').filter({ hasText: 'Audit HTML heading' }),
@@ -102,7 +107,7 @@ test.describe('Runtime audit — seven page types', () => {
 
     await page.reload()
     await expect(
-      page.getByTestId('html-preview-view'),
+      page.getByTestId('html-editor-workspace'),
       'J02 step 7: preview after reload'
     ).toBeVisible()
     await expect(

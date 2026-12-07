@@ -53,18 +53,6 @@ import {
 } from './features/workspace/layout-preferences.js'
 import { StatusBar, type StatusSaveState } from './features/workspace/status-bar.js'
 
-/**
- * Subfile name for the info bar's path, keyed by the field the toolbar uses.
- *
- * The same four destinations and the same four names as the toolbar's controls,
- * so the path and the pressed button cannot disagree about what "CSS" is.
- */
-const EDITOR_TABS = {
-  html: 'editorTabHtml',
-  css: 'editorTabCss',
-  javascript: 'editorTabJs'
-} as const satisfies Record<'html' | 'css' | 'javascript', keyof typeof UI_TEXT>
-
 import {
   loadWorkspaceSession,
   resolveRestorableWorkspace,
@@ -206,7 +194,6 @@ export function App(): JSX.Element {
 
     let activePageId: string | null = null
     let tabs: OpenTab[] = []
-    let restoredField: 'preview' | 'html' | 'css' | 'javascript' = 'preview'
     let restoredExpansion = 0
     if (session) {
       const resolved = resolveRestorableWorkspace(session, controller.pages)
@@ -214,10 +201,6 @@ export function App(): JSX.Element {
         tabs = resolved.tabs
         activePageId = resolved.activePageId
         restoredExpansion = resolved.expandedTreeIds.length
-        if (resolved.htmlSource) {
-          restoredField = resolved.htmlSource.field
-          setHtmlSource(resolved.htmlSource)
-        }
         if (resolved.expandedTreeIds.length > 0) {
           const seed = new Set(resolved.expandedTreeIds)
           expandedIdsRef.current = seed
@@ -262,7 +245,6 @@ export function App(): JSX.Element {
         version: 1,
         openPageIds: [],
         activePageId: null,
-        sourceField: 'preview',
         expandedTreeIds: []
       })
       return
@@ -270,13 +252,12 @@ export function App(): JSX.Element {
     setOpenTabs(tabs)
     controller.selectPage(activePageId)
     debugLog('navigation', 'nav_session_restored', {
-      pageId: activePageId ?? undefined,
-      field: restoredField
+      pageId: activePageId ?? undefined
     })
   }, [controller.loading, controller.pages])
 
   // Persist workspace metadata after every meaningful navigation change.
-  // Defined after the htmlSource state; mirrors for expansion writes live
+  // Defined after the comment above; mirrors for expansion writes live
   // with that state's declarations.
   const selectedId = controller.selectedPage?.id ?? null
 
@@ -526,13 +507,10 @@ export function App(): JSX.Element {
       }
       controller.selectPage(id)
       if (id !== null) {
-        // Genuinely-opened tracking for the Ctrl+K finder (parent pages only:
-        // virtual HTML subfiles resolve before this point).
+        // Genuinely-opened tracking for the Ctrl+K finder.
         recordRecentPage(id)
       }
       debugLog('navigation', 'nav_active_page_changed', { pageId: id ?? undefined })
-      // Any normal navigation lands on the rendered parent view.
-      setHtmlSource(null)
       setSettingsOpen(false)
       setCalendarOpen(false)
       setTrashOpen(false)
@@ -719,12 +697,6 @@ export function App(): JSX.Element {
     setTreeOpen(!defaults.treeCollapsed)
   }
 
-  // HTML source-subfile view: which field of which page is being edited.
-  const [htmlSource, setHtmlSource] = useState<{
-    pageId: string
-    field: 'html' | 'css' | 'javascript'
-  } | null>(null)
-
   // Lifted editor status for the global application status bar.
   const [pageSaveState, setPageSaveState] = useState<StatusSaveState>('saved')
   const [pageSaveError, setPageSaveError] = useState<string | null>(null)
@@ -760,8 +732,6 @@ export function App(): JSX.Element {
   openTabsRef.current = openTabs
   const activeIdRef = useRef(selectedId)
   activeIdRef.current = selectedId
-  const htmlSourceRef = useRef(htmlSource)
-  htmlSourceRef.current = htmlSource
 
   /** Expansion writes persist immediately so a refresh after collapse/expand alone still restores. */
   const handleExpandedChange = useCallback((ids: ReadonlySet<string>): void => {
@@ -772,7 +742,6 @@ export function App(): JSX.Element {
       version: 1,
       openPageIds: openTabsRef.current.map((tab) => tab.pageId),
       activePageId: activeIdRef.current,
-      sourceField: htmlSourceRef.current?.field ?? 'preview',
       expandedTreeIds: [...ids]
     })
   }, [])
@@ -786,11 +755,10 @@ export function App(): JSX.Element {
       version: 1,
       openPageIds: openTabs.map((tab) => tab.pageId),
       activePageId: selectedId,
-      sourceField: htmlSource?.field ?? 'preview',
       expandedTreeIds: [...expandedIdsRef.current]
     })
     debugLog('navigation', 'nav_session_state_stored', { pageId: selectedId ?? undefined })
-  }, [openTabs, selectedId, htmlSource, controller.loading])
+  }, [openTabs, selectedId, controller.loading])
 
   /** Flushes pending edits before switching the visible source/preview. */
   const flushQuietly = async (): Promise<boolean> => {
@@ -798,43 +766,6 @@ export function App(): JSX.Element {
     const ok = await flushRef.current()
     if (!ok) setPendingFlushError(UI_TEXT.unsavedChangesWarning)
     return ok
-  }
-
-  const handleOpenHtmlSource = async (
-    pageId: string,
-    field: 'html' | 'css' | 'javascript'
-  ): Promise<void> => {
-    debugLog('navigation', 'nav_source_view_changed', { pageId, field })
-    if (controller.selectedPage?.id !== pageId) {
-      const ok = await flushQuietly()
-      if (!ok) return
-      controller.selectPage(pageId)
-      syncHistory(pageId, isPopstateRef.current)
-    } else if (!(await flushQuietly())) {
-      return
-    }
-    setHtmlSource({ pageId, field })
-  }
-
-  const handleExitHtmlSource = async (): Promise<void> => {
-    if (!(await flushQuietly())) return
-    debugLog('navigation', 'nav_source_view_changed', {
-      pageId: controller.selectedPage?.id,
-      field: 'preview'
-    })
-    setHtmlSource(null)
-  }
-
-  // Drives the Preview/HTML/CSS/JavaScript switcher in the shared toolbar row.
-  // 'preview' returns to the rendered view; a field opens that source subfile.
-  const handleSourceFieldChange = (field: 'preview' | 'html' | 'css' | 'javascript'): void => {
-    const pageId = controller.selectedPage?.id
-    if (!pageId) return
-    if (field === 'preview') {
-      void handleExitHtmlSource()
-    } else {
-      void handleOpenHtmlSource(pageId, field)
-    }
   }
 
   const handleCreatePage = async (
@@ -970,37 +901,12 @@ export function App(): JSX.Element {
   // Global application status bar, always visible at the viewport bottom. Shows
   // page type + save state on any open page, and caret/selection/format status
   // while editing code; on the dashboard it shows the app is ready.
-  /*
-   * The info bar's path, including which subfile of an HTML page is open.
-   *
-   * A subfile is a virtual child of the page rather than a page of its own, so
-   * it has no entry in the page list and the trail stops at the page. It is
-   * appended here from the same `htmlSource` state the toolbar reads, so the
-   * path cannot claim a file is open when the toolbar says otherwise. It is a
-   * crumb of the page itself, so clicking it returns to the page, which is the
-   * sensible thing for it to do — and it is the reason this belongs here rather
-   * than in a row of its own above the editor.
-   */
-  const statusPage = controller.selectedPage
-  const activeHtmlField =
-    statusPage?.pageType === 'html' && htmlSource?.pageId === statusPage.id
-      ? htmlSource.field
-      : null
-  /*
-   * The active field is a *child* of the page in the path, not a parent. It used
-   * to be appended to the ancestor trail, which made the bar read
-   * `HTML › Doc HTML` — the field before the page it belongs to. It is now a
-   * trailing crumb rendered after the page title: `Doc HTML › HTML`.
-   */
-  const statusTrailingCrumb =
-    statusPage && activeHtmlField ? UI_TEXT[EDITOR_TABS[activeHtmlField]] : null
 
   const globalStatusBar = controller.selectedPage ? (
     <StatusBar
       pageTypeLabel={pageTypeLabel(controller.selectedPage.pageType)}
       page={controller.selectedPage}
       breadcrumb={breadcrumbTrail}
-      trailingCrumb={statusTrailingCrumb}
       onHome={() => void handleSelectPage(null)}
       onOpenPage={(id) => void handleSelectPage(id)}
       saveState={pageSaveState}
@@ -1185,13 +1091,6 @@ export function App(): JSX.Element {
               page={controller.selectedPage}
               linkablePages={linkablePages}
               onOpenPageLink={(id) => void handleSelectPage(id)}
-              htmlSourceField={
-                htmlSource && htmlSource.pageId === controller.selectedPage.id
-                  ? htmlSource.field
-                  : null
-              }
-              onSourceFieldChange={handleSourceFieldChange}
-              onExitHtmlSource={() => void handleExitHtmlSource()}
               onSaveContent={controller.savePageContent}
               onPageReplaced={controller.applyServerPage}
               onHistoryRestored={() => {

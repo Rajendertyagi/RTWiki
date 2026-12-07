@@ -97,10 +97,9 @@ describe('searchable-content resolution per page type', () => {
 
   it('extracts readable text from canonical html-page content', () => {
     const canonical = JSON.stringify({
-      version: 1,
-      html: '<p>quantum entanglement</p><style>.x{}</style>',
-      css: 'p { color: blue; }',
-      javascript: 'console.log("jsOnly")'
+      version: 3,
+      html: '<p>quantum entanglement</p><style>.x{}</style><script>console.log("jsOnly")</script>',
+      jsEnabled: false
     })
     const text = extractSearchableContent('html', canonical)
     expect(text).toBe('quantum entanglement')

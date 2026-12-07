@@ -17,7 +17,7 @@ import { purgeUntitledPages } from './utils/cleanup.js'
  * defect. It is out of scope for this contract.
  */
 
-const HTML_PREVIEW = '[data-testid="live-preview"]'
+const HTML_PREVIEW = '[data-testid="html-preview-pane"]'
 const HTML_IFRAME = '[data-testid="preview-iframe"]'
 const MARKDOWN_RENDERED = '[data-testid="markdown-rendered"]'
 
@@ -27,10 +27,8 @@ const MARKDOWN_RENDERED = '[data-testid="markdown-rendered"]'
  */
 function htmlContent(marker: string): string {
   return JSON.stringify({
-    version: 2,
+    version: 3,
     html: `<h1>${marker}</h1><p>Rendered body text.</p>`,
-    css: '',
-    javascript: '',
     jsEnabled: false
   })
 }
@@ -55,8 +53,8 @@ async function seedPage(
    * - **Markdown** — a `{ version, markdown }` envelope. An empty string is *not*
    *   a valid envelope, which is why the original test could seed `''` and get a
    *   starter document.
-   * - **HTML** — a `strictObject` requiring `version`, `html`, `css`, `javascript`
-   *   and `jsEnabled`. Strict, so a partial envelope is rejected, and the field is
+   * - **HTML** — a `strictObject` requiring `version`, `html` and
+   *   `jsEnabled`. Strict, so a partial envelope is rejected, and the field is
    *   `jsEnabled` rather than `javascriptEnabled` — guessed wrong once here and
    *   caught by the 400 rather than by a confusing render failure.
    *
@@ -68,7 +66,7 @@ async function seedPage(
   const envelope =
     pageType === 'markdown'
       ? { version: 1, markdown: content }
-      : { version: 2, html: content, css: '', javascript: '', jsEnabled: false }
+      : { version: 3, html: content, jsEnabled: false }
   const res = await request.post('/api/pages', {
     data: { title, pageType, content: JSON.stringify(envelope) }
   })

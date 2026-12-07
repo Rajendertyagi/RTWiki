@@ -434,14 +434,9 @@ export const UI_TEXT = {
   htmlPreviewRuntimeTitle: 'The preview reported a problem',
   htmlPreviewRuntimeMessage:
     'Code inside the sandboxed preview stopped unexpectedly. The rest of RTWiki is unaffected.',
-  editorTabsLabel: 'HTML page editors',
-  editorTabHtml: 'HTML',
-  editorTabCss: 'CSS',
-  editorTabJs: 'JavaScript',
-  editorTabPreview: 'Preview',
   editorPaneLabelHtml: 'HTML source editor',
-  editorPaneLabelCss: 'CSS source editor',
-  editorPaneLabelJs: 'JavaScript source editor',
+  htmlEditLabel: 'Edit',
+  htmlViewPreviewLabel: 'Preview',
   /**
    * Why an editor control is greyed on the rendered preview.
    *
@@ -535,9 +530,6 @@ export const UI_TEXT = {
   importPreviewFileNoteHint: 'A page that links to the stored original file.',
   exportUnavailable: 'No export available for this page type.',
   backLabel: '‹ Back',
-  htmlSourceBackToPreview: 'Return to preview',
-  htmlPreviewEmpty:
-    'This page has no content yet. Open HTML, CSS or JavaScript from the tree to start writing.',
   openAction: 'Open',
   moveToLabel: 'Move',
   moveUpLabel: 'Move up',

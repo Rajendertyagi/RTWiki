@@ -147,15 +147,13 @@ describe('conversion service', () => {
     expect(service.listPageRevisions(db, source.id).length).toBe(0)
   })
 
-  it('converts an HTML page to inert Code Note source and preserves CSS/JS in a revision', () => {
+  it('converts an HTML page to inert Code Note source and preserves the document in a revision', () => {
     const source = service.createPage(db, {
       title: 'Page',
       pageType: 'html',
       content: JSON.stringify({
-        version: 2,
-        html: '<h1>Hello</h1>',
-        css: 'h1{color:red}',
-        javascript: 'alert(1)',
+        version: 3,
+        html: '<h1>Hello</h1><style>h1{color:red}</style>',
         jsEnabled: true
       })
     })
@@ -171,12 +169,11 @@ describe('conversion service', () => {
     expect(parsed.ok).toBe(true)
     if (!parsed.ok) return
     expect(parsed.content.language).toBe('html')
-    expect(parsed.content.source).toBe('<h1>Hello</h1>')
-    expect(parsed.content.source).not.toContain('alert(1)')
+    expect(parsed.content.source).toBe('<h1>Hello</h1><style>h1{color:red}</style>')
 
     const before = service.listPageRevisions(db, source.id)[0]
     expect(before?.pageType).toBe('html')
-    expect(before?.content).toContain('alert(1)')
+    expect(before?.content).toContain('h1{color:red}')
   })
 
   it('converts a markdown-language Code Note to Markdown without a warning', () => {

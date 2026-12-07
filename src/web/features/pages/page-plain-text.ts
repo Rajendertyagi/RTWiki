@@ -213,7 +213,7 @@ export function richPlainText(content: string): string {
 export function htmlPlainText(content: string): string {
   const parsed = parseObject(content)
   const html = parsed?.html
-  return typeof html === 'string' ? normalise(stripTags(html)) : ''
+  return parsed?.version === 3 && typeof html === 'string' ? normalise(stripTags(html)) : ''
 }
 
 /** Markdown page extractor: canonical page JSON → readable prose. */

@@ -186,10 +186,8 @@ test.beforeAll(async ({ request }) => {
       title: uniqueTitle('ThemeHtml'),
       pageType: 'html',
       content: JSON.stringify({
-        version: 2,
+        version: 3,
         html: '<h1>Theme probe</h1><p>Rendered body text.</p>',
-        css: '',
-        javascript: '',
         jsEnabled: false
       })
     }

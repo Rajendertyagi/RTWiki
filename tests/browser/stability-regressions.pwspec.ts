@@ -90,7 +90,7 @@ async function seedPage(
   const payload: Record<string, unknown> = {
     title,
     pageType,
-    content: typeof content === 'string' ? content : JSON.stringify({ version: 2, ...content })
+    content: typeof content === 'string' ? content : JSON.stringify({ version: 3, ...content })
   }
   if (parentId) payload.parentId = parentId
   const res = await request.post('/api/pages', { data: payload })
@@ -123,36 +123,33 @@ async function expandRow(page: Page, id: string): Promise<void> {
   }
 }
 
-/** Opens an HTML source field through the in-editor source switcher. */
-async function openSubfile(page: Page, id: string, field: 'html' | 'css' | 'javascript') {
-  // The page is already open — openPageByRow uses the finder precisely because the
-  // tree is virtualised and a seeded page's row may never be in the DOM. Clicking
-  // that row here reintroduced the problem the finder was adopted to avoid: after
-  // an autosave re-render the row scrolled out of the rendered window and
-  // waitForRow could not find it. Switch fields through the toolbar instead, after
-  // confirming the intended page is the active tab.
+/** The single-document workspace is always open; there is no field to switch to. */
+async function openSubfile(page: Page, id: string) {
   await expect(
     page.locator(`[role="tab"][data-page-id="${id}"][aria-selected="true"]`)
   ).toBeVisible()
-  const fieldTestId = field === 'javascript' ? 'html-field-js' : `html-field-${field}`
-  await page.getByTestId(fieldTestId).click()
-  await expect(page.locator(`[data-testid="code-editor-${field}"]`)).toBeVisible()
+  await expect(page.locator('[data-testid="html-editor-workspace"]')).toBeVisible()
+  const toggleText = await page.getByTestId('html-view-toggle').textContent()
+  if (toggleText?.includes('Edit')) {
+    await page.getByTestId('html-view-toggle').click()
+  }
+  await expect(page.locator('[data-testid="code-editor-html"]')).toBeVisible()
 }
 
-async function typeIntoEditor(page: Page, field: string, text: string): Promise<void> {
+async function typeIntoEditor(page: Page, text: string): Promise<void> {
   // The host div becomes visible before CodeMirror's view mounts; waiting
   // for the actual content element guarantees keystrokes land in the editor.
-  const content = page.locator(`[data-testid="code-editor-${field}"] .cm-content`)
+  const content = page.locator('[data-testid="code-editor-html"] .cm-content')
   await content.waitFor({ state: 'visible' })
   await content.click()
   await page.keyboard.type(text)
 }
 
-async function readEditor(page: Page, field: string): Promise<string> {
-  return page.evaluate((f) => {
-    const cm = document.querySelector(`[data-testid="code-editor-${f}"] .cm-content`)
+async function readEditor(page: Page): Promise<string> {
+  return page.evaluate(() => {
+    const cm = document.querySelector('[data-testid="code-editor-html"] .cm-content')
     return cm?.textContent ?? ''
-  }, field)
+  })
 }
 
 /**
@@ -217,7 +214,7 @@ test.describe('stability regressions', () => {
   // Tests that specifically exercise workspace restoration keep sessionStorage;
   // every other test opts out so goto('/') lands on the dashboard.
   const RESTORATION_TESTS = new Set([
-    'restores tabs, active page and the active source subfile',
+    'restores tabs, active page and the HTML workspace',
     'falls back to Home when the stored workspace references nothing valid'
   ])
   // Rename via tree-context menu triggers a tree reload that hits a
@@ -360,15 +357,13 @@ test.describe('stability regressions', () => {
       const childRenamed = `Renamed HtmlChild ${Date.now()}`
       const root = await seedPage(request, rootTitle, 'html', {
         html: '',
-        css: '',
-        javascript: '',
         jsEnabled: false
       })
       const child = await seedPage(
         request,
         childOriginal,
         'html',
-        { html: '', css: '', javascript: '', jsEnabled: false },
+        { html: '', jsEnabled: false },
         root.id
       )
       await page.goto('/')
@@ -414,8 +409,6 @@ test.describe('stability regressions', () => {
       const title = uniqueTitle('NoSubfiles')
       const p = await seedPage(request, title, 'html', {
         html: '',
-        css: '',
-        javascript: '',
         jsEnabled: false
       })
       await page.goto('/')
@@ -428,44 +421,39 @@ test.describe('stability regressions', () => {
   })
 
   // ---------- defects 1+2: rapid source switching ----------
-  test.describe('rapid source-field switching preserves every character', () => {
-    test('type HTML → CSS → JavaScript → back to HTML before autosave lands', async ({
-      page,
-      request
-    }) => {
+  test.describe('rapid typing in the single document preserves every character', () => {
+    test('type HTML, style and script text before autosave lands', async ({ page, request }) => {
       const title = uniqueTitle('Switch Fast')
       const p = await seedPage(request, title, 'html', {
         html: '',
-        css: '',
-        javascript: '',
         jsEnabled: false
       })
       await page.goto('/')
       await openPageByRow(page, title)
-      await openSubfile(page, p.id, 'html')
+      await openSubfile(page, p.id)
 
       // Markers without tag syntax: CodeMirror's HTML auto-closing may add a
       // closing tag when `<p ...>` is typed, so full-markup equality is not
       // the contract — every typed character of CONTENT must survive.
       const markerHtml = `HTML-${titleSeq}`
-      await typeIntoEditor(page, 'html', markerHtml)
-      // Switch IMMEDIATELY — the autosave debounce has not fired yet.
-      await openSubfile(page, p.id, 'css')
+      await typeIntoEditor(page, markerHtml)
+      // Keep typing IMMEDIATELY — the autosave debounce has not fired yet.
+      await openSubfile(page, p.id)
       const markerCss = `CSS-${titleSeq}`
-      await typeIntoEditor(page, 'css', markerCss)
-      await openSubfile(page, p.id, 'javascript')
+      await typeIntoEditor(page, markerCss)
+      await openSubfile(page, p.id)
       const markerJs = `JS-${titleSeq}`
-      await typeIntoEditor(page, 'javascript', markerJs)
+      await typeIntoEditor(page, markerJs)
 
-      // Return to each previously edited field: the newest text must survive.
-      await openSubfile(page, p.id, 'html')
-      expect(await readEditor(page, 'html')).toContain(markerHtml)
-      await openSubfile(page, p.id, 'css')
-      expect(await readEditor(page, 'css')).toContain(markerCss)
-      await openSubfile(page, p.id, 'javascript')
-      expect(await readEditor(page, 'javascript')).toContain(markerJs)
+      // Every typed character is still in the one document.
+      await openSubfile(page, p.id)
+      expect(await readEditor(page)).toContain(markerHtml)
+      await openSubfile(page, p.id)
+      expect(await readEditor(page)).toContain(markerCss)
+      await openSubfile(page, p.id)
+      expect(await readEditor(page)).toContain(markerJs)
 
-      // After everything saves, the server holds all three fields. Poll the API
+      // After everything saves, the server holds the whole document. Poll the API
       // instead of sleeping a fixed 2.6s: the debounce plus three PATCHes can take
       // longer on a loaded runner, and a fixed sleep samples an arbitrary point.
       const storedContent = async (): Promise<string> => {
@@ -483,42 +471,38 @@ test.describe('stability regressions', () => {
       const richTitle = uniqueTitle('Switch Other')
       const p = await seedPage(request, htmlTitle, 'html', {
         html: '',
-        css: '',
-        javascript: '',
         jsEnabled: false
       })
       await seedPage(request, richTitle, 'rich', '')
       await page.goto('/')
       await openPageByRow(page, htmlTitle)
-      await openSubfile(page, p.id, 'css')
+      await openSubfile(page, p.id)
 
       const marker = `body{color:#123456}`
-      await typeIntoEditor(page, 'css', marker)
+      await typeIntoEditor(page, marker)
       await openPageByRow(page, richTitle)
       await expect(page.locator('[data-testid="rich-editor"]')).toBeVisible()
       await openPageByRow(page, htmlTitle)
-      await openSubfile(page, p.id, 'css')
-      expect(await readEditor(page, 'css')).toContain(marker)
+      await openSubfile(page, p.id)
+      expect(await readEditor(page)).toContain(marker)
     })
 
     test('text survives after Saved and after a full reload', async ({ page, request }) => {
       const title = uniqueTitle('Switch Saved')
       const p = await seedPage(request, title, 'html', {
         html: '',
-        css: '',
-        javascript: '',
         jsEnabled: false
       })
       await page.goto('/')
       await openPageByRow(page, title)
-      await openSubfile(page, p.id, 'javascript')
+      await openSubfile(page, p.id)
 
       const marker = `// saved-${titleSeq}`
       // Network truth: the autosave PATCH must carry the typed marker before
       // we reload. (The header's "Saved" label alone is vacuous — it also
       // reads Saved while clean.)
       const save = nextSave(page)
-      await typeIntoEditor(page, 'javascript', marker)
+      await typeIntoEditor(page, marker)
       const result = await save.done
       expect(result.ok, `PATCH failed: ${result.status}`).toBe(true)
       expect(result.payload).toContain(marker)
@@ -533,33 +517,27 @@ test.describe('stability regressions', () => {
       await railHome(page).click()
       await expect(page.getByText('Pages', { exact: true }).first()).toBeVisible()
       await openPageByRow(page, title)
-      await expect(page.locator('[data-testid="html-preview-view"]')).toBeVisible()
-      await openSubfile(page, p.id, 'javascript')
+      await expect(page.locator('[data-testid="html-editor-workspace"]')).toBeVisible()
+      await openSubfile(page, p.id)
       // Poll: the CodeMirror view mounts one frame after the lazy chunk loads.
-      await expect
-        .poll(async () => readEditor(page, 'javascript'), { timeout: 10_000 })
-        .toContain(marker)
+      await expect.poll(async () => readEditor(page), { timeout: 10_000 }).toContain(marker)
     })
   })
 
   // ---------- defects 3+5: parent preview + Refresh ----------
-  test.describe('parent preview renders the newest draft', () => {
-    test('returning from a subfile shows typed content immediately', async ({ page, request }) => {
+  test.describe('live preview renders the newest draft', () => {
+    test('typed content appears in the preview beside the editor', async ({ page, request }) => {
       const title = uniqueTitle('Return Preview')
       const p = await seedPage(request, title, 'html', {
         html: '',
-        css: '',
-        javascript: '',
         jsEnabled: false
       })
       await page.goto('/')
       await openPageByRow(page, title)
-      await openSubfile(page, p.id, 'html')
+      await openSubfile(page, p.id)
 
       const markerId = `ret-${titleSeq}`
-      await typeIntoEditor(page, 'html', `<p id="${markerId}">fresh</p>`)
-      await page.getByTestId('return-to-preview').click()
-      await expect(page.locator('[data-testid="html-preview-view"]')).toBeVisible()
+      await typeIntoEditor(page, `<p id="${markerId}">fresh</p>`)
       const frame = page.frameLocator('[data-testid="preview-iframe"]')
       await expect(frame.locator(`#${markerId}`)).toHaveText('fresh')
     })
@@ -571,13 +549,11 @@ test.describe('stability regressions', () => {
       const title = uniqueTitle('Refresh Action')
       await seedPage(request, title, 'html', {
         html: '<p id="rf">refreshable</p>',
-        css: '',
-        javascript: '',
         jsEnabled: false
       })
       await page.goto('/')
       await openPageByRow(page, title)
-      await expect(page.locator('[data-testid="live-preview"] iframe')).toBeVisible()
+      await expect(page.locator('[data-testid="html-preview-pane"] iframe')).toBeVisible()
 
       await page.getByTestId('refresh-preview').click()
       // The frame is rebuilt and renders again; the same page stays selected.
@@ -593,27 +569,29 @@ test.describe('stability regressions', () => {
 
   // ---------- defect 6: reload restoration ----------
   test.describe('browser refresh restores the workspace', () => {
-    test('restores tabs, active page and the active source subfile', async ({ page, request }) => {
+    test('restores tabs, active page and the HTML workspace', async ({ page, request }) => {
       const htmlTitle = uniqueTitle('Restore Html')
       const richTitle = uniqueTitle('Restore Rich')
       const p = await seedPage(request, htmlTitle, 'html', {
         html: '<p>restore</p>',
-        css: '',
-        javascript: '',
         jsEnabled: false
       })
       await seedPage(request, richTitle, 'rich', '')
       await page.goto('/')
       await openPageByRow(page, richTitle)
       await openPageByRow(page, htmlTitle)
-      await openSubfile(page, p.id, 'css')
+      await openSubfile(page, p.id)
 
       await page.reload()
-      // Both tabs are recreated, the HTML page is active again, and the CSS
-      // subfile view is reopened — no manual navigation.
+      // Both tabs are recreated and the HTML workspace is active again — no
+      // manual navigation.
       await expect(page.locator('[aria-label="Open pages"]').getByText(htmlTitle)).toBeVisible()
       await expect(page.locator('[aria-label="Open pages"]').getByText(richTitle)).toBeVisible()
-      await expect(page.locator('[data-testid="code-editor-css"]')).toBeVisible()
+      await expect(page.locator('[data-testid="html-editor-workspace"]')).toBeVisible()
+      // Reopens in the default preview-only view; Edit reveals the editor.
+      await expect(page.locator('[data-testid="code-editor-html"]')).toBeHidden()
+      await page.getByTestId('html-view-toggle').click()
+      await expect(page.locator('[data-testid="code-editor-html"]')).toBeVisible()
       await expect(pageRow(page, htmlTitle)).toHaveAttribute('aria-selected', 'true')
     })
 
@@ -627,7 +605,6 @@ test.describe('stability regressions', () => {
             version: 1,
             openPageIds: ['aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'],
             activePageId: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee',
-            sourceField: 'preview',
             expandedTreeIds: []
           })
         )
@@ -640,45 +617,19 @@ test.describe('stability regressions', () => {
   })
 
   // ---------- defects 10+11: control placement ----------
-  test.describe('JavaScript gate lives only in the JavaScript subfile', () => {
-    test('parent preview shows Refresh but no JS toggle or sandbox paragraph', async ({
+  test.describe('JavaScript gate lives in the shared toolbar', () => {
+    test('the workspace shows Refresh and the JS toggle, with compact sandbox help', async ({
       page,
       request
     }) => {
-      const title = uniqueTitle('Placement Parent')
+      const title = uniqueTitle('Placement Gate')
       await seedPage(request, title, 'html', {
         html: '<p>x</p>',
-        css: '',
-        javascript: '',
         jsEnabled: false
       })
       await page.goto('/')
       await openPageByRow(page, title)
       await expect(page.getByTestId('refresh-preview')).toBeVisible()
-      await expect(page.getByTestId('js-enabled-toggle')).toHaveCount(0)
-      await expect(page.getByText(/Sandboxed preview\. Scripts run/i)).toHaveCount(0)
-    })
-
-    test('HTML and CSS subfiles show no JS toggle; JavaScript subfile hosts it', async ({
-      page,
-      request
-    }) => {
-      const title = uniqueTitle('Placement Subs')
-      const p = await seedPage(request, title, 'html', {
-        html: '',
-        css: '',
-        javascript: '',
-        jsEnabled: false
-      })
-      await page.goto('/')
-      await openPageByRow(page, title)
-
-      await openSubfile(page, p.id, 'html')
-      await expect(page.getByTestId('js-enabled-toggle')).toHaveCount(0)
-      await openSubfile(page, p.id, 'css')
-      await expect(page.getByTestId('js-enabled-toggle')).toHaveCount(0)
-
-      await openSubfile(page, p.id, 'javascript')
       await expect(page.getByTestId('js-enabled-toggle')).toBeVisible()
       // Compact help instead of a permanent technical paragraph: the info
       // icon carries the sandbox explanation as its accessible name (the
@@ -737,14 +688,10 @@ test.describe('stability regressions', () => {
   test('dashboard card previews never show raw svg markup', async ({ page, request }) => {
     await seedPage(request, uniqueTitle('Svg Encoded'), 'html', {
       html: '&lt;svg&gt;<p>encoded ok</p>',
-      css: '',
-      javascript: '',
       jsEnabled: false
     })
     await seedPage(request, uniqueTitle('Svg Unclosed'), 'html', {
       html: '<svg <p>unclosed ok</p>',
-      css: '',
-      javascript: '',
       jsEnabled: false
     })
     await page.goto('/')

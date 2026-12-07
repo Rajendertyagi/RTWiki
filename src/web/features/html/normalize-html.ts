@@ -68,3 +68,52 @@ export function normalizePreviewHtml(sourceHtml: string): NormalizedHtml {
     body: parsed.body?.innerHTML ?? ''
   }
 }
+
+export interface AuthoredPreviewBuildInput {
+  /** The authored single HTML document, verbatim from the draft. */
+  sourceHtml: string
+  /** RTWiki's own bootstrap script with its channel ID substituted. */
+  bootstrapScript: string
+  /** Theme canvas + scrollbar CSS, emitted before authored styles. */
+  themeStyleText: string
+}
+
+/**
+ * Builds the complete document served for an authored (scripts-enabled)
+ * preview.
+ *
+ * Unlike {@link normalizePreviewHtml}, this PRESERVES authored `<script>`
+ * elements and inline `on*` attributes: executing them literally is the
+ * feature being bought, and the serving route's CSP + opaque sandbox are the
+ * boundary. What still goes: embedding elements (`iframe/object/embed/base`),
+ * external stylesheet links, and `meta[http-equiv]` (CSP/refresh overrides
+ * must never survive into a preview document).
+ *
+ * The bootstrap script is prepended to `<head>` so its error/navigation
+ * defenses install before any authored head script runs, and the theme style
+ * comes next so authored CSS wins over it. The result is serialized text;
+ * scripts in it are inert in this DOMParser copy and execute when the served
+ * document is parsed for real.
+ */
+export function buildAuthoredPreviewDocument(input: AuthoredPreviewBuildInput): string {
+  const parsed = new DOMParser().parseFromString(input.sourceHtml, 'text/html')
+
+  for (const selector of REMOVED_SELECTORS) {
+    if (selector === 'script') continue
+    for (const element of [...parsed.querySelectorAll(selector)]) {
+      element.remove()
+    }
+  }
+
+  const head = parsed.head
+  if (head) {
+    const themeStyle = parsed.createElement('style')
+    themeStyle.textContent = input.themeStyleText
+    head.prepend(themeStyle)
+    const bootstrap = parsed.createElement('script')
+    bootstrap.textContent = input.bootstrapScript
+    head.prepend(bootstrap)
+  }
+
+  return `<!DOCTYPE html>\n${parsed.documentElement.outerHTML}`
+}

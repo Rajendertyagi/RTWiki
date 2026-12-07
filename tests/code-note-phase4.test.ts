@@ -151,7 +151,12 @@ describe('Code Note search extraction', () => {
 
   it('leaves the four original page types unchanged', () => {
     expect(extractSearchableContent('diagram', 'anything')).toBe('')
-    expect(extractSearchableContent('html', JSON.stringify({ html: '<p>Hi</p>' }))).toBe('Hi')
+    expect(
+      extractSearchableContent(
+        'html',
+        JSON.stringify({ version: 3, html: '<p>Hi</p>', jsEnabled: false })
+      )
+    ).toBe('Hi')
     expect(extractSearchableContent('markdown', JSON.stringify({ markdown: '# T' }))).toBe('# T')
     expect(
       extractSearchableContent(

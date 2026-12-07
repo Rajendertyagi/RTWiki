@@ -59,7 +59,7 @@ describe('page CRUD', () => {
   })
 
   it('creates a page with type html', () => {
-    const canonical = '{"version":1,"html":"<div>hi</div>","css":"","javascript":""}'
+    const canonical = '{"version":3,"html":"<div>hi</div>","jsEnabled":false}'
     const page = service.createPage(db, {
       title: 'HTML Page',
       pageType: 'html',
@@ -312,12 +312,17 @@ describe('HTML-page canonical content lifecycle', () => {
   it('lenient create: omitted content becomes the canonical empty document', () => {
     const page = service.createPage(db, { title: 'Empty HTML', pageType: 'html', content: '' })
     expect(page.pageType).toBe('html')
-    expect(page.content).toBe('{"version":2,"html":"","css":"","javascript":"","jsEnabled":false}')
+    const parsed = JSON.parse(page.content) as { version: number; html: string; jsEnabled: boolean }
+    expect(parsed.version).toBe(3)
+    expect(parsed.jsEnabled).toBe(false)
+    expect(parsed.html).toContain('<!DOCTYPE html>')
+    expect(parsed.html).toContain('</html>')
   })
 
   it('stores and retrieves populated canonical content verbatim', () => {
     // Key order and formatting are preserved exactly as submitted.
-    const canonical = '{"version":1,"html":"<h1>Title</h1>","css":"h1{color:red}","javascript":""}'
+    const canonical =
+      '{"version":3,"html":"<h1>Title</h1><style>h1{color:red}</style>","jsEnabled":false}'
     const page = service.createPage(db, {
       title: 'HTML Test',
       pageType: 'html',
@@ -343,15 +348,14 @@ describe('HTML-page canonical content lifecycle', () => {
       service.createPage(db, {
         title: 'Wrong Version',
         pageType: 'html',
-        content: '{"version":2,"html":"","css":"","javascript":""}'
+        content: '{"version":2,"html":"","jsEnabled":false}'
       })
     ).toThrow(service.PageValidationError)
     expect(() =>
       service.createPage(db, {
         title: 'Unknown Keys',
         pageType: 'html',
-        content:
-          '{"version":1,"html":"","css":"","javascript":"","jsEnabled":false,"schemaVersion":1}'
+        content: '{"version":3,"html":"","jsEnabled":false,"schemaVersion":1}'
       })
     ).toThrow(service.PageValidationError)
   })
@@ -360,12 +364,12 @@ describe('HTML-page canonical content lifecycle', () => {
     const page = service.createPage(db, { title: 'Update HTML', pageType: 'html', content: '' })
     expect(() =>
       service.updatePage(db, page.id, {
-        content: '{"version":9,"html":"","css":"","javascript":""}',
+        content: '{"version":9,"html":"","jsEnabled":false}',
         version: page.version
       })
     ).toThrow(service.PageValidationError)
 
-    const next = '{"version":1,"html":"<p>v2</p>","css":"","javascript":"console.log(2)"}'
+    const next = '{"version":3,"html":"<p>v2</p><script>console.log(2)</script>","jsEnabled":true}'
     const updated = service.updatePage(db, page.id, { content: next, version: page.version })
     expect(updated?.content).toBe(next)
   })
@@ -514,7 +518,7 @@ describe('HTML-page canonical content lifecycle', () => {
   })
 
   it('duplicates and deletes html pages unchanged', () => {
-    const canonical = '{"version":1,"html":"<b>x</b>","css":"","javascript":""}'
+    const canonical = '{"version":3,"html":"<b>x</b>","jsEnabled":false}'
     const page = service.createPage(db, {
       title: 'Dup Delete',
       pageType: 'html',
@@ -545,10 +549,9 @@ describe('HTML-page search indexing', () => {
 
   it('indexes readable HTML text, not markup, CSS or JavaScript', () => {
     const canonical = JSON.stringify({
-      version: 1,
-      html: '<h1>Photosynthesis Overview</h1><p>Chloroplasts convert light energy.</p>',
-      css: '.cssOnlyMarker { color: red; }',
-      javascript: 'var jsOnlyMarker = 1;'
+      version: 3,
+      html: '<h1>Photosynthesis Overview</h1><p>Chloroplasts convert light energy.</p><style>.cssOnlyMarker { color: red; }</style><script>var jsOnlyMarker = 1;</script>',
+      jsEnabled: false
     })
     const page = service.createPage(db, {
       title: 'Biology Notes',
@@ -567,19 +570,17 @@ describe('HTML-page search indexing', () => {
 
   it('refreshes the index when html content is updated', () => {
     const v1 = JSON.stringify({
-      version: 1,
+      version: 3,
       html: '<p>OriginalSearchTerm lives here</p>',
-      css: '',
-      javascript: ''
+      jsEnabled: false
     })
     const page = service.createPage(db, { title: 'Refresh Test', pageType: 'html', content: v1 })
     expect(service.listPages(db, { search: 'OriginalSearchTerm' }).pages).toHaveLength(1)
 
     const v2 = JSON.stringify({
-      version: 1,
+      version: 3,
       html: '<p>ReplacementSearchTerm lives here</p>',
-      css: '',
-      javascript: ''
+      jsEnabled: false
     })
     service.updatePage(db, page.id, { content: v2, version: page.version })
 
@@ -589,10 +590,9 @@ describe('HTML-page search indexing', () => {
 
   it('removes the search entry on deletion', () => {
     const canonical = JSON.stringify({
-      version: 1,
+      version: 3,
       html: '<p>DeleteableSearchTerm</p>',
-      css: '',
-      javascript: ''
+      jsEnabled: false
     })
     const page = service.createPage(db, {
       title: 'Delete Search',
@@ -622,10 +622,9 @@ describe('HTML-page search indexing', () => {
 
   it('duplicates refresh the index for html copies', () => {
     const canonical = JSON.stringify({
-      version: 1,
+      version: 3,
       html: '<p>DuplicateIndexTerm</p>',
-      css: '',
-      javascript: ''
+      jsEnabled: false
     })
     const page = service.createPage(db, {
       title: 'Dup Search',

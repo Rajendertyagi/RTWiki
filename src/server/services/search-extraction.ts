@@ -378,6 +378,7 @@ export function extractSearchableContent(pageType: PageType, storedContent: stri
       if (
         parsed !== null &&
         typeof parsed === 'object' &&
+        (parsed as { version?: unknown }).version === 3 &&
         'html' in parsed &&
         typeof (parsed as { html: unknown }).html === 'string'
       ) {

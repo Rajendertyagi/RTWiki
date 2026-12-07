@@ -89,7 +89,7 @@ describe('page creation and atomic batch creation through the API', () => {
       {
         title: 'HTML',
         pageType: 'html',
-        content: '{"version":1,"html":"<div>hi</div>","css":"","javascript":""}'
+        content: '{"version":3,"html":"<div>hi</div>","jsEnabled":false}'
       },
       { title: 'Diagram', pageType: 'diagram', content: '' },
       { title: 'Markdown', pageType: 'markdown', content: '' }

@@ -3,7 +3,7 @@ import type { Page } from '@rtwiki/shared/contracts/pages'
 import { type FilePageContent, parseFileContent } from '@rtwiki/shared/schemas/file-content'
 import {
   HTML_CONTENT_VERSION_LATEST,
-  type HtmlPageContentV2
+  type HtmlPageContentV3
 } from '@rtwiki/shared/schemas/html-content'
 import {
   IconAlertCircle,
@@ -289,13 +289,11 @@ export default function FileNoteWorkspace({
   const attachmentUrl = content?.attachmentUrl ?? ''
   const viewUrl = strategy === null ? '' : fileNoteOpenUrl(attachmentUrl, strategy)
 
-  const htmlContent = useMemo<HtmlPageContentV2 | null>(() => {
+  const htmlContent = useMemo<HtmlPageContentV3 | null>(() => {
     if (strategy?.kind !== 'html' || text === null) return null
     return {
       version: HTML_CONTENT_VERSION_LATEST,
       html: text,
-      css: '',
-      javascript: '',
       jsEnabled: false
     }
   }, [strategy, text])
@@ -454,7 +452,7 @@ export default function FileNoteWorkspace({
       case 'html':
         return htmlContent === null ? null : (
           <div className={classes.htmlFrame} data-testid="file-note-html">
-            <PreviewFrame content={htmlContent} />
+            <PreviewFrame content={htmlContent} execution="inert" />
           </div>
         )
       case 'image':

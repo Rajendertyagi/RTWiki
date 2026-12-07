@@ -36,10 +36,8 @@ describe('include resolution', () => {
         id: 'html',
         pageType: 'html',
         content: JSON.stringify({
-          version: 2,
+          version: 3,
           html: '<h1>Heading</h1><script>alert(1)</script>',
-          css: '',
-          javascript: 'alert(1)',
           jsEnabled: true
         })
       }),

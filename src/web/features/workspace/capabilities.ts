@@ -89,25 +89,6 @@ export type Capability =
   | 'ide.saveNow'
   | 'ide.fullscreen'
   /*
-   * The HTML page's Preview / HTML / CSS / JS switch.
-   *
-   * These were a `SegmentedControl` rendered as a **sibling** of the toolbar, inside a
-   * `Group` the page published upward. That is the whole defect: they sat beside the
-   * application toolbar rather than inside it, so they were outside its
-   * `role="toolbar"`, outside its roving focus and its overflow, and their presence in a
-   * `justify="space-between"` group is why the bar itself measured 683px in a 1600px
-   * row. As capabilities they become ordinary toolbar controls and the layout problem
-   * disappears on its own.
-   *
-   * Four toggles rather than one control with a panel, because exactly one is active at
-   * a time and each is a destination — the toolbar already has the pressed/active model
-   * for that, and a panel would put four choices behind a fifth control for no gain.
-   */
-  | 'html.fieldPreview'
-  | 'html.fieldHtml'
-  | 'html.fieldCss'
-  | 'html.fieldJs'
-  /*
    * Rebuilding the rendered preview.
    *
    * Declared as a capability rather than kept as a hand-built button beside the

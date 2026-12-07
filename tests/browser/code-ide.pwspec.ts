@@ -1,10 +1,9 @@
 import { expect, type Page, test } from '@playwright/test'
 import { purgeUntitledPages } from './utils/cleanup.js'
-import { waitForRow } from './utils/row-visibility.js'
 
 /**
- * HTML/CSS/JavaScript source IDE: toolbar, status row, formatting, shortcuts,
- * draft reliability across rapid subfile switching and browser refresh.
+ * HTML source IDE: toolbar, formatting, shortcuts, draft reliability across
+ * reload. There is one CodeMirror pane for the whole document (ADR-032).
  */
 
 let titleSeq = 0
@@ -14,11 +13,14 @@ function uniqueTitle(base: string): string {
   return `${base} ${Date.now()}-${titleSeq}`
 }
 
-async function openSource(page: Page, field: 'HTML' | 'CSS' | 'JavaScript'): Promise<void> {
-  const fieldKey = field === 'JavaScript' ? 'js' : field.toLowerCase()
-  await page.getByTestId(`html-field-${fieldKey}`).click()
-  await expect(page.getByTestId('html-source-view')).toBeVisible()
-  // The CodeMirror view mounts in an effect after the source view appears.
+async function openSource(page: Page): Promise<void> {
+  await expect(page.getByTestId('html-editor-workspace')).toBeVisible()
+  const toggleText = await page.getByTestId('html-view-toggle').textContent()
+  if (toggleText?.includes('Edit')) {
+    await page.getByTestId('html-view-toggle').click()
+  }
+  await expect(page.getByTestId('code-editor-html')).toBeVisible()
+  // The CodeMirror view mounts in an effect after the workspace appears.
   // Wait for it before callers type or drive editor commands, so the editor
   // accessor is wired rather than racing the mount.
   await expect(page.locator('.cm-editor')).toBeVisible({ timeout: 10_000 })
@@ -51,18 +53,13 @@ test.describe('source-file IDE', () => {
     await dialog.getByLabel('Title').fill(title)
     await dialog.locator('input[type="radio"]').nth(1).check()
     await dialog.getByRole('button', { name: /create/i }).click()
-    await expect(page.getByTestId('html-preview-view')).toBeVisible()
+    await expect(page.getByTestId('html-editor-workspace')).toBeVisible()
     return title
   }
 
-  test('toolbar controls exist for every language; JS toggle only in JavaScript', async ({
-    page
-  }) => {
+  test('toolbar controls exist and the JS gate is in the toolbar', async ({ page }) => {
     await newHtmlPage(page)
-    // HTML pages no longer expose virtual HTML/CSS/JavaScript subfile rows in
-    // the page tree, so there is no chevron to expand. `openSource` navigates
-    // through the toolbar's field buttons instead.
-    await openSource(page, 'HTML')
+    await openSource(page)
     for (const id of [
       'ide-find',
       'ide-replace',
@@ -74,24 +71,18 @@ test.describe('source-file IDE', () => {
       'ide-font-reset',
       'ide-font-increase',
       'ide-save-now',
-      'ide-fullscreen',
-      'return-to-preview'
+      'ide-fullscreen'
     ]) {
       await expect(page.getByTestId(id)).toBeVisible()
     }
-    await expect(page.getByTestId('js-enabled-toggle')).toHaveCount(0)
-
-    await openSource(page, 'JavaScript')
     await expect(page.getByTestId('js-enabled-toggle')).toBeVisible()
+    await expect(page.getByTestId('return-to-preview')).toHaveCount(0)
   })
 
   test('undo/redo through the toolbar edits the document', async ({ page }) => {
     await newHtmlPage(page)
-    // HTML pages no longer expose virtual HTML/CSS/JavaScript subfile rows in
-    // the page tree, so there is no chevron to expand. `openSource` navigates
-    // through the toolbar's field buttons instead.
-    await openSource(page, 'CSS')
-    const editor = page.getByTestId('code-editor-css')
+    await openSource(page)
+    const editor = page.getByTestId('code-editor-html')
     await editor.click()
     await page.keyboard.type('.a { color: blue; }')
     await expect(editor).toContainText('.a')
@@ -103,10 +94,7 @@ test.describe('source-file IDE', () => {
 
   test('find panel opens from the toolbar and Ctrl+F inside the editor', async ({ page }) => {
     await newHtmlPage(page)
-    // HTML pages no longer expose virtual HTML/CSS/JavaScript subfile rows in
-    // the page tree, so there is no chevron to expand. `openSource` navigates
-    // through the toolbar's field buttons instead.
-    await openSource(page, 'HTML')
+    await openSource(page)
     // Wait until the CodeMirror view is actually mounted before driving
     // toolbar commands (the imperative accessor is wired post-mount).
     await expect(page.locator('.cm-editor')).toBeVisible({ timeout: 10_000 })
@@ -121,7 +109,7 @@ test.describe('source-file IDE', () => {
     await expect(page.getByTestId('find-dialog')).toHaveCount(0)
   })
 
-  test('format document pretty-prints CSS and participates in autosave', async ({ page }) => {
+  test('format document pretty-prints HTML and participates in autosave', async ({ page }) => {
     const title = uniqueTitle('IDE Format')
     await page.goto('/')
     await page.locator('[aria-label="New page"]').first().click()
@@ -129,77 +117,59 @@ test.describe('source-file IDE', () => {
     await dialog.getByLabel('Title').fill(title)
     await dialog.locator('input[type="radio"]').nth(1).check()
     await dialog.getByRole('button', { name: /create/i }).click()
-    await expect(page.getByTestId('html-preview-view')).toBeVisible()
+    await expect(page.getByTestId('html-editor-workspace')).toBeVisible()
 
-    // HTML pages no longer expose virtual HTML/CSS/JavaScript subfile rows in
-    // the page tree, so there is no chevron to expand. `openSource` navigates
-    // through the toolbar's field buttons instead.
-    await openSource(page, 'CSS')
-    const editor = page.getByTestId('code-editor-css')
+    await openSource(page)
+    const editor = page.getByTestId('code-editor-html')
     await editor.click()
     await page.keyboard.press('Control+a')
-    await page.keyboard.type('body{margin:0;padding:0;color:#333}')
+    await page.keyboard.type('<p  id="x"   class="y">hi</p>')
     await page.getByTestId('ide-format').click()
-    // Prettier expands the one-liner into multi-line CSS.
-    await expect(editor).toContainText('margin: 0;', { timeout: 20_000 })
+    // Prettier's HTML formatter normalizes the attribute spacing.
+    await expect(editor).toContainText('<p id="x" class="y">', { timeout: 20_000 })
     // No contained format error is shown.
     await expect(page.getByTestId('status-format-error')).toHaveCount(0)
   })
 
   test('font size and word wrap toggles work', async ({ page }) => {
     await newHtmlPage(page)
-    // HTML pages no longer expose virtual HTML/CSS/JavaScript subfile rows in
-    // the page tree, so there is no chevron to expand. `openSource` navigates
-    // through the toolbar's field buttons instead.
-    await openSource(page, 'HTML')
+    await openSource(page)
     await page.getByTestId('ide-font-increase').click()
     await expect(page.getByTestId('code-editor-html')).toBeVisible()
     await page.getByTestId('ide-word-wrap').click()
     await expect(page.getByTestId('ide-word-wrap')).toHaveAttribute('aria-pressed', 'false')
     await page.getByTestId('ide-fullscreen').click()
-    await expect(page.getByTestId('html-source-view')).toHaveAttribute('data-fullscreen', 'true')
+    await expect(page.getByTestId('html-editor-workspace')).toHaveAttribute(
+      'data-fullscreen',
+      'true'
+    )
     await page.getByTestId('ide-fullscreen').click()
   })
 
-  test('rapid HTML/CSS/JS switching preserves typed text; return to preview uses latest draft', async ({
-    page,
-    request
-  }) => {
-    const title = await newHtmlPage(page)
-    // HTML pages no longer expose virtual HTML/CSS/JavaScript subfile rows in
-    // the page tree, so there is no chevron to expand. `openSource` navigates
-    // through the toolbar's field buttons instead.
-    await openSource(page, 'CSS')
-    const cssEditor = page.getByTestId('code-editor-css')
-    await cssEditor.click()
-    await page.keyboard.type('.switch-probe { color: green; }')
+  test('typed text survives reload and renders in the live preview', async ({ page, request }) => {
+    void request
+    await newHtmlPage(page)
+    await openSource(page)
+    const editor = page.getByTestId('code-editor-html')
+    await editor.click()
+    await page.keyboard.type('<p class="switch-probe">switched</p>')
 
-    // Switch away to JavaScript and back — the CSS text must survive.
-    // The parent page row may have scrolled out of the virtualized viewport
-    // after opening CSS; re-open the page from the dashboard to bring it
-    // into view before switching subfiles.
-    const res = await request.get('/api/pages')
-    const body = (await res.json()) as { pages: Array<{ id: string; title: string }> }
-    const idePage = body.pages.find((p) => p.title.startsWith(title))
-    if (idePage) {
-      await waitForRow(page, idePage.id)
-    }
-    await openSource(page, 'JavaScript')
-    await openSource(page, 'CSS')
-    await expect(cssEditor).toContainText('.switch-probe')
+    // The preview beside the editor renders the latest draft.
+    const frame = page.frameLocator('[data-testid="preview-iframe"]')
+    await expect(frame.locator('.switch-probe')).toHaveText('switched', { timeout: 15_000 })
+    await expect(page.getByTestId('workspace-status-bar')).toContainText('Saved', {
+      timeout: 15_000
+    })
 
-    // Return to preview renders the latest draft.
-    await page.getByTestId('return-to-preview').click()
-    await expect(page.getByTestId('live-preview')).toBeVisible()
+    await page.reload()
+    await expect(page.getByTestId('html-editor-workspace')).toBeVisible({ timeout: 15_000 })
+    await expect(page.getByTestId('code-editor-html')).toContainText('switch-probe')
   })
 
-  test('the info bar carries the caret position and the open subfile', async ({ page }) => {
+  test('the info bar carries the caret position and the page title', async ({ page }) => {
     const title = await newHtmlPage(page)
-    // HTML pages no longer expose virtual HTML/CSS/JavaScript subfile rows in
-    // the page tree, so there is no chevron to expand. `openSource` navigates
-    // through the toolbar's field buttons instead.
-    await openSource(page, 'CSS')
-    const editor = page.getByTestId('code-editor-css')
+    await openSource(page)
+    const editor = page.getByTestId('code-editor-html')
     await editor.click()
     await page.keyboard.type('abcd')
 
@@ -214,24 +184,18 @@ test.describe('source-file IDE', () => {
     await expect(page.getByTestId('status-caret-position')).toContainText('Ln 1')
 
     /*
-     * And the path now names the open subfile too, which is what the deleted
-     * row's language label used to say. A subfile is a virtual child with no
-     * page of its own, so it cannot come from the page list — it comes from the
-     * same `htmlSource` state the toolbar reads.
+     * And the path names the page itself. There is no subfile crumb any more:
+     * the single-document workspace has one surface, so the status bar path
+     * ends at the page title.
      */
     const statusBar = page.getByTestId('workspace-status-bar')
-    await expect(statusBar).toContainText('CSS')
     await expect(statusBar).toContainText(title)
   })
 
   test('no unexpected console errors while using the IDE', async ({ page }) => {
     void consoleErrors
     await newHtmlPage(page)
-    // HTML pages no longer expose virtual HTML/CSS/JavaScript subfile rows in
-    // the page tree, so there is no chevron to expand. `openSource` navigates
-    // through the toolbar's field buttons instead.
-    await openSource(page, 'HTML')
-    await page.getByTestId('return-to-preview').click()
-    await expect(page.getByTestId('html-preview-view')).toBeVisible()
+    await openSource(page)
+    await expect(page.getByTestId('html-editor-workspace')).toBeVisible()
   })
 })

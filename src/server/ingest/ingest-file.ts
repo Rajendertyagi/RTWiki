@@ -19,7 +19,10 @@ import {
   FILE_CONTENT_VERSION_LATEST,
   serializeFileContent
 } from '../../shared/schemas/file-content.js'
-import { serializeHtmlContent } from '../../shared/schemas/html-content.js'
+import {
+  HTML_CONTENT_VERSION_LATEST,
+  serializeHtmlContent
+} from '../../shared/schemas/html-content.js'
 import { serializeMarkdownContent } from '../../shared/schemas/markdown-content.js'
 import { parseRichContent } from '../../shared/schemas/rich-content.js'
 import {
@@ -390,10 +393,8 @@ export async function prepareImport(
       // is stored verbatim; the editor's sandbox is the actual boundary.
       const source = detected.kind === 'text' ? detected.rawText : (markdown ?? '')
       content = serializeHtmlContent({
-        version: 2,
+        version: HTML_CONTENT_VERSION_LATEST,
         html: source,
-        css: '',
-        javascript: '',
         jsEnabled: false
       })
     } else if (targetType === 'code') {

@@ -18,6 +18,7 @@ import { deriveAiTools, OPENAPI_DOCUMENTATION, type OpenApiSpec } from './openap
 import { createBackupRoutes } from './routes/backup.js'
 import { createClientDebugEventRoutes, type DebugEventSink } from './routes/client-debug-events.js'
 import { createClientErrorRoutes } from './routes/client-errors.js'
+import { createHtmlPreviewRoutes } from './routes/html-preview.js'
 import { createImportRoutes } from './routes/import.js'
 import { createPageRoutes } from './routes/pages.js'
 import { createRecoveryRoutes } from './routes/recovery.js'
@@ -288,6 +289,9 @@ export function createApp(deps: AppDependencies): Hono<{ Variables: AppVariables
   })
 
   app.route('/api/pages', createPageRoutes(deps.getDb))
+  // Transient authored-preview documents (Phase 2): served under their own
+  // CSP via the DOCUMENT_CSP_KEY override, never the app-wide policy.
+  app.route('/api/html-preview', createHtmlPreviewRoutes())
   app.route('/api/recovery', createRecoveryRoutes(deps.getDb))
   // Full ingest: page + attachment + provenance in one transaction (ADR-024).
   // The attachment route below is the other consumer of the same ingest core.

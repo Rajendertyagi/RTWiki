@@ -1,14 +1,13 @@
-import { Box, Group, Stack, Switch, Text, Tooltip } from '@mantine/core'
+import { Box, Button, Group, Stack, Switch, Text, Tooltip } from '@mantine/core'
 import { useDebouncedValue } from '@mantine/hooks'
 import { PREVIEW_REBUILD_DEBOUNCE_MS } from '@rtwiki/shared/constants'
 import {
   createEmptyHtmlContent,
-  type HtmlPageContentV2,
-  normalizeHtmlContent,
+  type HtmlPageContentV3,
   parseHtmlContent,
   serializeHtmlContent
 } from '@rtwiki/shared/schemas/html-content'
-import { IconInfoCircle } from '@tabler/icons-react'
+import { IconEye, IconInfoCircle, IconPencil } from '@tabler/icons-react'
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ActiveContentBadge } from '../../components/active-content-badge.js'
 import { UI_TEXT } from '../../config/index.js'
@@ -33,12 +32,6 @@ import type { EditorStats, EditorStatus } from './use-codemirror.js'
 export interface HtmlEditorWorkspaceProps {
   pageId: string
   storedContent: string
-  /** Active source subfile; null shows only the rendered preview. */
-  sourceField: 'html' | 'css' | 'javascript' | null
-  /** Returns from a source subfile to the rendered preview. */
-  onExitSource?: () => void
-  /** Switches the active HTML source subfile (or back to preview). */
-  onSourceFieldChange?: (field: 'preview' | 'html' | 'css' | 'javascript') => void
   /** Persists editor content and syncs the pages list. */
   onSaveContent?: (id: string, content: string) => Promise<boolean>
   /** Returns to the pages dashboard from recovery UIs. */
@@ -59,35 +52,21 @@ export interface HtmlEditorWorkspaceProps {
   pageTitle?: string
 }
 
-type ContentField = 'html' | 'css' | 'javascript'
-
-const FIELD_LABELS: Record<ContentField, keyof typeof UI_TEXT> = {
-  html: 'editorPaneLabelHtml',
-  css: 'editorPaneLabelCss',
-  javascript: 'editorPaneLabelJs'
-}
-
 /**
- * Editable HTML-page workspace. Two modes driven by sourceField:
- * - null: rendered preview only (the student view) with a Refresh action.
- * - html/css/javascript: a single CodeMirror editor for that field with an
- *   explicit return-to-preview action (the JavaScript subfile additionally
- *   hosts the preview JS gate).
+ * Editable HTML-page workspace: one CodeMirror HTML editor beside its live
+ * rendered preview, always together.
  *
- * Draft contract: ONE in-memory draft per open page holding all v2 fields,
- * created exactly once per mount (the workspace keys this component by the
- * real parent page id). Server responses NEVER overwrite the draft -- the
- * previous storedContent -> draft reset effect was the rollback race that made
- * typing disappear after subfile switches; persistence reconciliation now
- * flows one way only (draft -> autosave -> server), and stale autosave
- * completions are rejected inside the autosave controller.
+ * Draft contract: ONE in-memory draft per open page holding the single v3
+ * document, created exactly once per mount (the workspace keys this component
+ * by the real parent page id). Server responses NEVER overwrite the draft --
+ * the previous storedContent -> draft reset effect was the rollback race that
+ * made typing disappear; persistence reconciliation now flows one way only
+ * (draft -> autosave -> server), and stale autosave completions are rejected
+ * inside the autosave controller.
  */
 export default function HtmlEditorWorkspace({
   pageId,
   storedContent,
-  sourceField,
-  onExitSource,
-  onSourceFieldChange,
   onSaveContent,
   onFlushRef,
   onSaveStateChange,
@@ -97,12 +76,12 @@ export default function HtmlEditorWorkspace({
 }: HtmlEditorWorkspaceProps): JSX.Element {
   const parseResult = useMemo(() => parseHtmlContent(storedContent), [storedContent])
 
-  const [content, setContent] = useState<HtmlPageContentV2>(() =>
-    parseResult.ok ? normalizeHtmlContent(parseResult.content) : createEmptyHtmlContent()
+  const [content, setContent] = useState<HtmlPageContentV3>(() =>
+    parseResult.ok ? parseResult.content : createEmptyHtmlContent()
   )
   // The preview follows the draft after a short debounce. Mantine's hook owns
-  // the timer; `flush` commits the newest draft synchronously on the two
-  // explicit paths (return-to-preview, manual refresh) that must not wait.
+  // the timer; `flush` commits the newest draft synchronously on the manual
+  // refresh path that must not wait.
   const [previewContent, , { flush: flushPreviewDebounce }] = useDebouncedValue(
     content,
     PREVIEW_REBUILD_DEBOUNCE_MS
@@ -112,6 +91,10 @@ export default function HtmlEditorWorkspace({
   // correlates transactions and renders against it; no server snapshot can
   // ever rewind it because nothing writes back into `content` after mount.
   const generationRef = useRef(0)
+  // Workspace view: split (editor + preview) or preview-only (rendered page
+  // full-width, editor hidden). A view preference of this mount only — the
+  // draft itself is unaffected either way.
+  const [viewMode, setViewMode] = useState<'split' | 'preview'>('preview')
   // Mirror of the newest draft for synchronous reads inside effects/handlers.
   const contentRef = useRef(content)
   contentRef.current = content
@@ -120,11 +103,11 @@ export default function HtmlEditorWorkspace({
   // mounted page; its identity is the real parent page id.
   // biome-ignore lint/correctness/useExhaustiveDependencies: mount-scoped lifecycle observation; content changes are never re-logged here
   useEffect(() => {
-    debugLog('editor', 'editor_mount', { pageId, field: sourceField ?? 'preview' })
+    debugLog('editor', 'editor_mount', { pageId })
     debugLog('editor', 'editor_draft_created', {
       pageId,
-      len: content.html.length + content.css.length + content.javascript.length,
-      hash: safeHash(content.html + content.css + content.javascript)
+      len: content.html.length,
+      hash: safeHash(content.html)
     })
     return () => {
       debugLog('editor', 'editor_unmount', { pageId })
@@ -145,7 +128,7 @@ export default function HtmlEditorWorkspace({
   )
 
   // The autosave hook is content-agnostic: it persists whatever string we
-  // hand it -- here always canonical v2 JSON.
+  // hand it -- here always canonical v3 JSON.
   const { status, error, notifyEdit, save, flush } = useAutosave({
     pageId,
     onSave: handleSave
@@ -182,39 +165,14 @@ export default function HtmlEditorWorkspace({
   // reverted newer typing whenever an autosave response landed (defects 1-3);
   // the draft is now write-only from the editor's perspective.
 
-  // Debug Mode: source-field switches (requested/completed in one commit  --
-  // the switch is synchronous state, so both observations carry the same tick).
-  const previousFieldRef = useRef(sourceField)
-  useEffect(() => {
-    if (previousFieldRef.current === sourceField) return
-    const returningToPreview = previousFieldRef.current !== null && sourceField === null
-    previousFieldRef.current = sourceField
-    debugLog('editor', 'editor_source_switch_requested', {
-      pageId,
-      field: sourceField ?? 'preview'
-    })
-    if (returningToPreview) {
-      // Commit the newest draft into the preview SYNCHRONOUSLY: the rendered
-      // parent must reflect exactly what the user just typed, without waiting
-      // for the debounce or for autosave to finish in the background. `flush`
-      // applies the latest draft immediately when a debounce is pending.
-      flushPreviewDebounce()
-    }
-    debugLog('editor', 'editor_source_switch_completed', {
-      pageId,
-      field: sourceField ?? 'preview'
-    })
-    // flushPreviewDebounce is a stable handler from useDebouncedValue.
-  }, [sourceField, pageId, flushPreviewDebounce])
-
   // Debug Mode: throttled transaction observation (latest keystroke stats at
   // most once per second; length, safe hash and draft generation only).
   const emitTransaction = useMemo(
     () =>
-      createThrottledEmitter(1000, (field: ContentField, value: string, gen: number) => {
+      createThrottledEmitter(1000, (value: string, gen: number) => {
         debugLog('editor', 'editor_transaction', {
           pageId,
-          field,
+          field: 'html',
           gen,
           len: value.length,
           hash: safeHash(value)
@@ -241,20 +199,19 @@ export default function HtmlEditorWorkspace({
   // keeps the mount/no-op cases from emitting a duplicate render request.
   const previewLogKeyRef = useRef<string | null>(null)
   useEffect(() => {
-    const len =
-      previewContent.html.length + previewContent.css.length + previewContent.javascript.length
-    const hash = safeHash(previewContent.html + previewContent.css + previewContent.javascript)
+    const len = previewContent.html.length
+    const hash = safeHash(previewContent.html)
     const key = `${pageId}:${len}:${hash}`
     if (previewLogKeyRef.current === key) return
     previewLogKeyRef.current = key
     debugLog('preview', 'preview_render_requested', { pageId, len, hash })
   }, [previewContent, pageId])
 
-  const updateField = useCallback(
-    (field: ContentField, value: string): void => {
+  const updateHtml = useCallback(
+    (value: string): void => {
       generationRef.current += 1
-      setContent((prev) => ({ ...prev, [field]: value }))
-      emitTransaction(field, value, generationRef.current)
+      setContent((prev) => ({ ...prev, html: value }))
+      emitTransaction(value, generationRef.current)
     },
     [emitTransaction]
   )
@@ -266,9 +223,9 @@ export default function HtmlEditorWorkspace({
 
   // The active-content badge is a second VIEW of the one flag above, not a
   // second flag. It reads `content.jsEnabled` and calls `toggleJs`, so the
-  // Switch in the JavaScript subfile, the badge and the preview can never
-  // disagree about whether scripts run. The iframe sandbox and CSP stay the
-  // actual boundary; this is only a status/control surface.
+  // Switch, the badge and the preview can never disagree about whether
+  // scripts run. The iframe sandbox and CSP stay the actual boundary; this is
+  // only a status/control surface.
   const activeContentBadge = useMemo(
     () => (
       <ActiveContentBadge
@@ -289,8 +246,8 @@ export default function HtmlEditorWorkspace({
 
   // Manual Refresh Preview: rebuilds the sandboxed iframe from the CURRENT
   // draft by regenerating the frame key (new channel ID, fresh document).
-  // This is an explicit user action, never a workaround -- the automatic
-  // return-to-preview path commits the draft synchronously on its own.
+  // This is an explicit user action, never a workaround -- the debounced
+  // preview rebuild commits the draft on its own while typing.
   const [previewNonce, setPreviewNonce] = useState(0)
   const [refreshing, setRefreshing] = useState(false)
   const refreshTimerRef = useRef<number | null>(null)
@@ -424,11 +381,11 @@ export default function HtmlEditorWorkspace({
   // status row; the source is never replaced by an empty result.
   const handleFormat = useCallback(async (): Promise<void> => {
     const view = getViewRef.current?.()
-    if (!view || sourceField === null) return
-    const result = await formatSource(sourceField, view.state.doc.toString())
+    if (!view) return
+    const result = await formatSource('html', view.state.doc.toString())
     if (!result.ok) {
       setFormatError(result.error)
-      debugLog('editor', 'editor_format_failed', { pageId, field: sourceField })
+      debugLog('editor', 'editor_format_failed', { pageId, field: 'html' })
       return
     }
     setFormatError(null)
@@ -438,69 +395,65 @@ export default function HtmlEditorWorkspace({
     })
     debugLog('editor', 'editor_format_applied', {
       pageId,
-      field: sourceField,
+      field: 'html',
       len: result.formatted.length
     })
-  }, [pageId, sourceField])
-
-  /*
-   * The breadcrumb chain and the field label used to be assembled here for the
-   * toolbar's own breadcrumb, and both are now dead in this component: the path
-   * is the info bar's job, built by `App.tsx` from the page list plus
-   * `htmlSource`, and the toolbar's four view buttons say which file is open by
-   * which one is pressed. Computing either here would be a second answer to a
-   * question the shell already answers, and two answers drift.
-   */
+  }, [pageId])
 
   // Expose the page-level toolbar to the parent so it renders in the shared
   // toolbar row directly under the tab strip (matching the Rich page layout),
   // above the file/header bar. Built here because every piece of IDE state it
   // needs lives in this component; the parent only hosts the node.
+  // The preview-JS gate, always visible in the toolbar's trailing slot: a
+  // view-level switch rather than a formatting command, in the same place the
+  // Markdown page puts its Edit/Preview control. The label lives in a tooltip,
+  // not beside the switch, so the trailing slot stays compact at narrow widths
+  // without sacrificing the accessible name or the sandbox hint.
+  const jsGate = useMemo(
+    () => (
+      <>
+        <Button
+          size="xs"
+          variant="subtle"
+          leftSection={viewMode === 'preview' ? <IconPencil size={14} /> : <IconEye size={14} />}
+          onClick={() => {
+            if (viewMode === 'split') {
+              // Preview-only has no fullscreen editor to show: leave
+              // fullscreen rather than stranding the user in an overlay
+              // whose editor they just hid.
+              setFullscreen(false)
+              setViewMode('preview')
+            } else {
+              setViewMode('split')
+            }
+          }}
+          data-testid="html-view-toggle"
+        >
+          {viewMode === 'preview' ? UI_TEXT.htmlEditLabel : UI_TEXT.htmlViewPreviewLabel}
+        </Button>
+        <Group gap="xs" wrap="nowrap">
+          <Tooltip label={UI_TEXT.jsEnabledToggleLabel} position="bottom">
+            <Switch
+              checked={content.jsEnabled}
+              onChange={toggleJs}
+              aria-label={UI_TEXT.jsEnabledToggleLabel}
+              data-testid="js-enabled-toggle"
+            />
+          </Tooltip>
+          <Tooltip label={UI_TEXT.jsSandboxHint} position="bottom-end" withArrow multiline w={260}>
+            <IconInfoCircle size={16} aria-label={UI_TEXT.jsSandboxHint} />
+          </Tooltip>
+        </Group>
+        {activeContentBadge}
+      </>
+    ),
+    [content.jsEnabled, toggleJs, activeContentBadge, viewMode]
+  )
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: stats is load-bearing — it recreates this node so the shell re-reads undo/redo depth
   const toolbarNode = useMemo(() => {
-    /*
-     * No field switcher here any more.
-     *
-     * Preview / HTML / CSS / JS were a `SegmentedControl` rendered here, beside the
-     * toolbar rather than inside it. That put them outside the application toolbar's
-     * `role="toolbar"`, outside its roving focus and outside its overflow, and it is
-     * also why the bar measured 683px in a 1600px row: this `Group` is
-     * `justify="space-between"`, so the bar took only its own content's width and the
-     * switcher floated in the leftover space.
-     *
-     * They are capabilities now (`html.fieldPreview` and its three siblings), rendered by
-     * the shared shell and pinned to the row's right edge by the model's
-     * `align: 'end'`. Same labels, same destinations, same active state.
-     */
-    if (sourceField === null) {
-      /*
-       * The rendered preview gets the same shared toolbar as every other view of
-       * the page, rather than a hand-built strip.
-       *
-       * That strip held exactly one control -- Refresh  -- and none of the field
-       * buttons, so the preview was a dead end: the only route from it to the
-       * HTML, CSS and JavaScript was the page tree. Declaring the navigation
-       * here is what puts editing one click away, and rendering it through
-       * `DocumentToolbar` is what stops it being a second toolbar with its own
-       * focus model outside the shared one.
-       *
-       * `hasEditor: false` is the honest answer rather than a guard: there is no
-       * CodeMirror view on this view, so none of the `ide.*` commands are
-       * declared and the shell leaves them out instead of rendering controls that
-       * cannot act.
-       */
-      return (
-        <SourceToolbarBridge
-          hasEditor={false}
-          field="preview"
-          onFieldChange={(nextField) => onSourceFieldChange?.(nextField)}
-          onRefreshPreview={handleRefreshPreview}
-          trailing={activeContentBadge}
-        />
-      )
-    }
     return (
       <SourceToolbarBridge
-        hasEditor
         getView={() => getViewRef.current?.() ?? null}
         onRefreshPreview={handleRefreshPreview}
         onFormat={() => void handleFormat()}
@@ -510,75 +463,22 @@ export default function HtmlEditorWorkspace({
         onFontSizeChange={setFontSize}
         fullscreen={fullscreen}
         onToggleFullscreen={() => setFullscreen((f) => !f)}
-        field={sourceField ?? 'preview'}
-        onFieldChange={(field) => onSourceFieldChange?.(field)}
-        onReturnToPreview={() => {
-          debugLog('ui', 'ui_return_to_preview', { pageId, field: sourceField })
-          onExitSource?.()
-        }}
         onSaveNow={() => void save()}
         onOpenFind={() => openFind('find')}
         onOpenReplace={() => openFind('replace')}
-        trailing={
-          /*
-           * The preview-JS gate, which lives ONLY in the JavaScript subfile.
-           *
-           * It is a view-level switch rather than a formatting command, so it
-           * rides in the row's trailing slot beside the back-arrow -- the same
-           * place the Markdown page puts its Edit/Preview control. It sat in a
-           * strip of its own beside the editor for a while, which made a fourth
-           * row that no other page has.
-           */
-          <>
-            {sourceField === 'javascript' ? (
-              <Group gap="xs" wrap="nowrap">
-                {/*
-                 * The label lives in a tooltip, not beside the switch. With the
-                 * text visible the trailing group was ~210px wide, which pushed
-                 * the field switcher into the overflow at 1280px and left the
-                 * back arrow and badge off-screen at 1000px. Compact here means
-                 * the measured trailing slot fits without sacrificing the name
-                 * assistive technology reads (aria-label) or the hint.
-                 */}
-                <Tooltip label={UI_TEXT.jsEnabledToggleLabel} position="bottom">
-                  <Switch
-                    checked={content.jsEnabled}
-                    onChange={toggleJs}
-                    aria-label={UI_TEXT.jsEnabledToggleLabel}
-                    data-testid="js-enabled-toggle"
-                  />
-                </Tooltip>
-                <Tooltip
-                  label={UI_TEXT.jsSandboxHint}
-                  position="bottom-end"
-                  withArrow
-                  multiline
-                  w={260}
-                >
-                  <IconInfoCircle size={16} aria-label={UI_TEXT.jsSandboxHint} />
-                </Tooltip>
-              </Group>
-            ) : null}
-            {activeContentBadge}
-          </>
-        }
+        trailing={jsGate}
       />
     )
   }, [
-    sourceField,
-    onSourceFieldChange,
     handleRefreshPreview,
     wordWrap,
     fontSize,
     fullscreen,
     handleFormat,
-    onExitSource,
     save,
-    content.jsEnabled,
-    toggleJs,
-    activeContentBadge,
     openFind,
-    pageId
+    jsGate,
+    stats
   ])
 
   useEffect(() => {
@@ -637,51 +537,31 @@ export default function HtmlEditorWorkspace({
     )
   }
 
-  // Rendered parent view ("student view"): the finished page plus minimal
-  // page-level actions (Refresh preview). No source panes, no JS gate, no
-  // sandbox explanation -- those live in the JavaScript subfile. An empty
-  // page shows a simple empty state instead of an empty sandbox frame.
-  if (sourceField === null) {
-    const isEmpty =
-      content.html.trim() === '' && content.css.trim() === '' && content.javascript.trim() === ''
-    return (
-      <div className={classes.root} data-testid="html-preview-view">
-        {/* The refresh indicator sits with the preview it describes rather than
-            in the toolbar row. It is a transient status, not a control, and in the
-            row it pushed the toolbar right for as long as a rebuild took. */}
-        {refreshing ? (
-          <Text
-            size="xs"
-            c="dimmed"
-            role="status"
-            className={classes.previewStatus}
-            data-testid="preview-refresh-status"
-          >
-            {UI_TEXT.previewRefreshingLabel}
-          </Text>
-        ) : null}
-        {isEmpty ? (
-          <Stack align="center" justify="center" gap="xs" className={classes.previewPane}>
-            <Text c="dimmed">{UI_TEXT.htmlPreviewEmpty}</Text>
-          </Stack>
-        ) : (
-          <Box className={classes.previewPaneFull} data-testid="live-preview">
-            {/* Key = render generation: every refresh rebuilds the frame. */}
-            <PreviewFrame key={previewNonce} content={previewContent} onReady={handleFrameReady} />
-          </Box>
-        )}
-      </div>
-    )
-  }
+  const previewPane = (
+    <>
+      {refreshing ? (
+        <Text
+          size="xs"
+          c="dimmed"
+          role="status"
+          className={classes.previewStatus}
+          data-testid="preview-refresh-status"
+        >
+          {UI_TEXT.previewRefreshingLabel}
+        </Text>
+      ) : null}
+      {/* Key = render generation: every manual refresh rebuilds the frame. */}
+      <PreviewFrame key={previewNonce} content={previewContent} onReady={handleFrameReady} />
+    </>
+  )
 
-  // Source subfile view: an IDE-style workspace -- breadcrumb, source
-  // toolbar, large editor area and a compact status row. The preview-JS gate
-  // lives ONLY in the JavaScript subfile.
+  // Single-document workspace: split (editor + preview) by default, with a
+  // preview-only view that hides the editor for reading the rendered page.
   return (
     <div
       ref={sourceViewRef}
       className={`${classes.root} ${fullscreen ? classes.sourceFullscreen : ''}`}
-      data-testid="html-source-view"
+      data-testid="html-editor-workspace"
       data-fullscreen={fullscreen ? 'true' : 'false'}
     >
       {/*
@@ -714,7 +594,6 @@ export default function HtmlEditorWorkspace({
       ) : null}
       {fullscreen ? (
         <SourceToolbarBridge
-          hasEditor
           getView={() => getViewRef.current?.() ?? null}
           onRefreshPreview={handleRefreshPreview}
           onFormat={() => void handleFormat()}
@@ -724,16 +603,10 @@ export default function HtmlEditorWorkspace({
           onFontSizeChange={setFontSize}
           fullscreen={fullscreen}
           onToggleFullscreen={() => setFullscreen((f) => !f)}
-          field={sourceField ?? 'preview'}
-          onFieldChange={(field) => onSourceFieldChange?.(field)}
-          onReturnToPreview={() => {
-            debugLog('ui', 'ui_return_to_preview', { pageId, field: sourceField })
-            onExitSource?.()
-          }}
           onSaveNow={() => void save()}
           onOpenFind={() => openFind('find')}
           onOpenReplace={() => openFind('replace')}
-          trailing={activeContentBadge}
+          trailing={jsGate}
         />
       ) : null}
 
@@ -756,31 +629,34 @@ export default function HtmlEditorWorkspace({
        * toolbar, exactly as the Rich Note and Markdown pages are.
        */}
 
-      <Box className={classes.editorPaneSingle}>
-        <CodeEditor
-          value={content[sourceField]}
-          onChange={(value) => updateField(sourceField, value)}
-          language={sourceField}
-          label={UI_TEXT[FIELD_LABELS[sourceField]]}
-          wordWrap={wordWrap}
-          fontSize={fontSize}
-          onStatsChange={handleStats}
-          onViewAccessor={(getView) => {
-            getViewRef.current = getView
-          }}
-          extraKeys={modSaveKeys}
-        />
-        {/*
-         * No status row under the editor.
-         *
-         * It repeated what the application status bar at the bottom of the window
-         * already renders, from the same `editorStatus`: the caret label, the
-         * selection count and the format error are all lifted up by
-         * `onEditorStatusChange` and drawn there. Measured on the running app,
-         * the two sat 28px apart reading the same thing -- `Ln 5, Col 2` in the
-         * row and `Ln 5, Col 2` in the bar. One of them was always redundant.
-         */}
-      </Box>
+      {/*
+       * One outer container in both views: the editor pane is shown/hidden
+       * by CSS class only, so switching views never remounts the preview
+       * iframe (no flicker) and CodeMirror keeps its undo history, caret,
+       * and scroll position while hidden.
+       */}
+      <div className={`${classes.split} ${viewMode === 'preview' ? classes.splitPreviewOnly : ''}`}>
+        <Box
+          className={`${classes.editorPane} ${viewMode === 'preview' ? classes.editorPaneHidden : ''}`}
+        >
+          <CodeEditor
+            value={content.html}
+            onChange={updateHtml}
+            language="html"
+            label={UI_TEXT.editorPaneLabelHtml}
+            wordWrap={wordWrap}
+            fontSize={fontSize}
+            onStatsChange={handleStats}
+            onViewAccessor={(getView) => {
+              getViewRef.current = getView
+            }}
+            extraKeys={modSaveKeys}
+          />
+        </Box>
+        <Box className={classes.previewPaneFull} data-testid="html-preview-pane">
+          {previewPane}
+        </Box>
+      </div>
     </div>
   )
 }

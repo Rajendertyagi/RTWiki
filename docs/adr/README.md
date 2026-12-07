@@ -37,6 +37,7 @@ Architecture Decision Records (ADRs) capture significant design decisions made d
 | [ADR-029](ADR-029-include-note.md) | Include Note — Read-Only Embedded Preview | **Accepted** (owner-authorised via the Include Note audit-fix task) |
 | [ADR-030](ADR-030-note-identity.md) | Per-Page Note Identity (Icons and Colours) | **Accepted** (decisions applied in implementation; formal owner sign-off still pending) |
 | [ADR-031](ADR-031-jsx-note-direct-source.md) | JSX Note — Source Stored Directly on the Page | **Accepted** (supersedes only the linked-source workflow of ADR-028) |
+| [ADR-032](ADR-032-html-note-single-document.md) | HTML Note — One Complete Document, Editor Beside Its Preview | **Accepted** (supersedes only the authoring surface and script-delivery mechanism of ADR-007) |
 
 ## How to Read an ADR
 

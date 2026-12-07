@@ -313,7 +313,7 @@ test.describe('connect and find', () => {
       data: {
         title: htmlTitle,
         pageType: 'html',
-        content: JSON.stringify({ version: 2, html: '', css: '', javascript: '', jsEnabled: false })
+        content: JSON.stringify({ version: 3, html: '', jsEnabled: false })
       }
     })
     expect(htmlRes.status()).toBe(201)
@@ -323,7 +323,7 @@ test.describe('connect and find', () => {
     const htmlCard = page.getByRole('button', { name: `Open ${htmlTitle}`, exact: true })
     await htmlCard.waitFor()
     await htmlCard.click()
-    await expect(page.getByTestId('html-preview-view')).toBeVisible({ timeout: 20_000 })
+    await expect(page.getByTestId('html-editor-workspace')).toBeVisible({ timeout: 20_000 })
     await page.keyboard.press('Control+k')
     await expect(page.getByTestId('quick-finder-input')).toBeFocused()
     await page.keyboard.press('Escape')

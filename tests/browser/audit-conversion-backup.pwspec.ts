@@ -73,10 +73,8 @@ test.describe('Runtime audit — conversion, backup, include', () => {
       uniqueTitle('Convert HTML'),
       'html',
       JSON.stringify({
-        version: 2,
+        version: 3,
         html: '<h1>Hello</h1>',
-        css: '',
-        javascript: '',
         jsEnabled: false
       })
     )

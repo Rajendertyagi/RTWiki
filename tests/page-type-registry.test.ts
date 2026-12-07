@@ -67,9 +67,14 @@ describe('page-type registry', () => {
 describe('registry-backed preview extraction', () => {
   it('renders the four existing types identically to the pre-registry reduction', () => {
     expect(pagePlainText(page('rich', RICH))).toBe('Hello world')
-    expect(pagePlainText(page('html', JSON.stringify({ html: '<p>Hi <b>there</b></p>' })))).toBe(
-      'Hi there'
-    )
+    expect(
+      pagePlainText(
+        page(
+          'html',
+          JSON.stringify({ version: 3, html: '<p>Hi <b>there</b></p>', jsEnabled: false })
+        )
+      )
+    ).toBe('Hi there')
     expect(pagePlainText(page('markdown', JSON.stringify({ markdown: '# Title\ntext' })))).toBe(
       'Title text'
     )
@@ -102,7 +107,10 @@ describe('server search extraction across all page types', () => {
   it('keeps the four existing branches unchanged', () => {
     expect(extractSearchableContent('diagram', 'anything')).toBe('')
     expect(
-      extractSearchableContent('html', JSON.stringify({ html: '<p>Hi <b>there</b></p>' }))
+      extractSearchableContent(
+        'html',
+        JSON.stringify({ version: 3, html: '<p>Hi <b>there</b></p>', jsEnabled: false })
+      )
     ).toBe('Hi there')
     expect(
       extractSearchableContent('markdown', JSON.stringify({ markdown: '# Title\ntext' }))

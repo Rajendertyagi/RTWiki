@@ -383,7 +383,7 @@ test.describe('Wunderbaum tree foundation (spike)', () => {
     expect(pages.filter((p) => p.parentId === html.id)).toHaveLength(0)
   })
 
-  test('HTML page source switcher is reachable from the editor', async ({
+  test('HTML editor and preview are together with no source switcher', async ({
     page,
     seedOwnedPage
   }) => {
@@ -391,14 +391,13 @@ test.describe('Wunderbaum tree foundation (spike)', () => {
     await page.goto('/')
     await waitForRow(page, html.id)
     await rowLocator(page, html.id).click()
-    await expect(page.locator('[data-testid="html-preview-view"]')).toBeVisible()
-    await page.getByTestId('html-field-css').click()
-    await expect(page.locator('[data-testid="html-source-view"]')).toBeVisible()
-    await expect(page.locator('[data-testid="code-editor-css"]')).toBeVisible()
-    await page.getByTestId('html-field-js').click()
-    await expect(page.locator('[data-testid="code-editor-javascript"]')).toBeVisible()
-    await page.getByTestId('html-field-html').click()
+    await expect(page.locator('[data-testid="html-editor-workspace"]')).toBeVisible()
+    await page.getByTestId('html-view-toggle').click()
     await expect(page.locator('[data-testid="code-editor-html"]')).toBeVisible()
+    await expect(page.locator('[data-testid="preview-iframe"]')).toBeVisible()
+    await expect(page.locator('[data-testid^="html-field-"]')).toHaveCount(0)
+    await expect(page.locator('[data-testid="code-editor-css"]')).toHaveCount(0)
+    await expect(page.locator('[data-testid="code-editor-javascript"]')).toHaveCount(0)
   })
 
   test('restores expanded state after reload', async ({ page, seedOwnedPage }) => {

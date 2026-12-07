@@ -15,7 +15,7 @@ async function seedHtmlPage(
   content: Record<string, unknown>
 ): Promise<void> {
   const res = await request.post('/api/pages', {
-    data: { title, pageType: 'html', content: JSON.stringify({ version: 2, ...content }) }
+    data: { title, pageType: 'html', content: JSON.stringify({ version: 3, ...content }) }
   })
   expect(res.status()).toBe(201)
 }
@@ -34,20 +34,18 @@ function pageRow(page: Page, title: string) {
   return page.locator('[role="treeitem"]').filter({ hasText: pattern }).first()
 }
 
-test.describe('HTML source subfiles', () => {
+test.describe('HTML single-document workspace', () => {
   test.beforeAll(async ({ request }) => {
     await purgeUntitledPages(request)
   })
 
-  test('an HTML page is one tree row and CSS/JS are reachable in the editor', async ({
+  test('an HTML page is one tree row with editor and preview together, no subfiles', async ({
     page,
     request
   }) => {
     const title = uniqueTitle('HTML One Row')
     await seedHtmlPage(request, title, {
-      html: '<p id="view-marker">rendered</p>',
-      css: 'p { color: red; }',
-      javascript: 'console.log(1)',
+      html: '<style>p { color: red; }</style><p id="view-marker">rendered</p><script>console.log(1)</script>',
       jsEnabled: false
     })
     await openTree(page)
@@ -58,10 +56,17 @@ test.describe('HTML source subfiles', () => {
     await waitForRow(page, id)
     await expect(page.locator('[role="treeitem"][data-subfile-id]')).toHaveCount(0)
     await pageRow(page, title).click()
-    await expect(page.locator('[data-testid="html-preview-view"]')).toBeVisible()
-    await page.getByTestId('html-field-css').click()
-    await expect(page.locator('[data-testid="html-source-view"]')).toBeVisible()
-    await page.getByTestId('html-field-js').click()
-    await expect(page.locator('[data-testid="html-source-view"]')).toBeVisible()
+    await expect(page.locator('[data-testid="html-editor-workspace"]')).toBeVisible()
+    await page.getByTestId('html-view-toggle').click()
+    await expect(page.locator('[data-testid="code-editor-html"]')).toBeVisible()
+    await expect(page.locator('[data-testid="html-preview-pane"]')).toBeVisible()
+    // CSS and JS are part of the one document — no switcher, no subfile editors.
+    await expect(page.locator('[data-testid^="html-field-"]')).toHaveCount(0)
+    await expect(page.locator('[data-testid="code-editor-html"] .cm-content')).toContainText(
+      'color: red'
+    )
+    await expect(page.locator('[data-testid="code-editor-html"] .cm-content')).toContainText(
+      'console.log(1)'
+    )
   })
 })

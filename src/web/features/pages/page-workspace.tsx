@@ -76,18 +76,12 @@ interface PageWorkspaceProps {
     saveState: StatusSaveState
     error?: string | null
   }) => void
-  /** Active HTML source subfile for this page; null = rendered preview. */
-  htmlSourceField?: 'html' | 'css' | 'javascript' | null
-  /** Switches the active HTML source subfile (or back to preview). */
-  onSourceFieldChange?: (field: 'preview' | 'html' | 'css' | 'javascript') => void
   /** Lifts caret/selection + format error to the global status bar. */
   onEditorStatusChange?: (status: EditorStatus) => void
   /** All living pages for internal links and Render Note source resolution. */
   linkablePages?: Array<{ id: string; title: string; pageType: PageType; content: string }>
   /** Opens a page through the controller/tab flow. */
   onOpenPageLink?: (pageId: string) => void
-  /** Returns from a source subfile to the rendered preview. */
-  onExitHtmlSource?: () => void
   /** Creates a page through the controller so the tree refreshes (Render Note bridge). */
   onCreatePage?: (title: string) => Promise<{ id: string } | null>
   /** Called after a history restore so the workspace can refresh the page. */
@@ -119,10 +113,7 @@ export function PageWorkspace({
   onDelete,
   onFlushRef,
   onSaveStateChange,
-  htmlSourceField = null,
-  onSourceFieldChange,
   onEditorStatusChange,
-  onExitHtmlSource,
   linkablePages = EMPTY_LINKABLE_PAGES,
   onOpenPageLink,
   onCreatePage,
@@ -389,9 +380,6 @@ export function PageWorkspace({
           page={page}
           linkablePages={linkablePages}
           onOpenPageLink={onOpenPageLink}
-          sourceField={htmlSourceField}
-          onExitSource={onExitHtmlSource}
-          onSourceFieldChange={onSourceFieldChange}
           onEditorStatusChange={onEditorStatusChange}
           onSaveContent={onSaveContent}
           onPageReplaced={onPageReplaced}
@@ -426,9 +414,6 @@ function PageEditors({
   page,
   linkablePages,
   onOpenPageLink,
-  sourceField,
-  onExitSource,
-  onSourceFieldChange,
   onEditorStatusChange,
   onSaveContent,
   onPageReplaced,
@@ -450,9 +435,6 @@ function PageEditors({
   page: Page
   linkablePages: Array<{ id: string; title: string; pageType: PageType; content: string }>
   onOpenPageLink?: (pageId: string) => void
-  sourceField: 'html' | 'css' | 'javascript' | null
-  onExitSource?: () => void
-  onSourceFieldChange?: (field: 'preview' | 'html' | 'css' | 'javascript') => void
   onEditorStatusChange?: (status: EditorStatus) => void
   onSaveContent?: (id: string, content: string) => Promise<boolean>
   onPageReplaced?: (page: Page) => void
@@ -630,9 +612,6 @@ function PageEditors({
     <HtmlEditorSurface
       page={page}
       pageTitle={page.title}
-      sourceField={sourceField}
-      onExitSource={onExitSource}
-      onSourceFieldChange={onSourceFieldChange}
       onEditorStatusChange={onEditorStatusChange}
       onSaveContent={onSaveContent}
       onBack={onBack}
@@ -645,15 +624,12 @@ function PageEditors({
 
 /**
  * HTML-page surface. Malformed stored content keeps the placeholder — it is
- * never overwritten and never silently "fixed". Valid content (v1 or v2)
- * opens the lazily loaded editable workspace with its live preview.
+ * never overwritten and never silently "fixed". Valid v3 content opens the
+ * lazily loaded editable workspace with its live preview.
  */
 function HtmlEditorSurface({
   page,
   pageTitle,
-  sourceField,
-  onExitSource,
-  onSourceFieldChange,
   onEditorStatusChange,
   onSaveContent,
   onBack,
@@ -663,9 +639,6 @@ function HtmlEditorSurface({
 }: {
   page: Page
   pageTitle: string
-  sourceField: 'html' | 'css' | 'javascript' | null
-  onExitSource?: () => void
-  onSourceFieldChange?: (field: 'preview' | 'html' | 'css' | 'javascript') => void
   onEditorStatusChange?: (status: EditorStatus) => void
   onSaveContent?: (id: string, content: string) => Promise<boolean>
   onBack: () => void
@@ -685,9 +658,6 @@ function HtmlEditorSurface({
           pageId={page.id}
           pageTitle={pageTitle}
           storedContent={page.content}
-          sourceField={sourceField}
-          onExitSource={onExitSource}
-          onSourceFieldChange={onSourceFieldChange}
           onEditorStatusChange={onEditorStatusChange}
           onSaveContent={onSaveContent}
           onBack={onBack}

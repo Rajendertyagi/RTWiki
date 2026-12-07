@@ -157,6 +157,11 @@ const BOOTSTRAP_SCRIPT = [
   '})();'
 ].join('\n')
 
+/** The in-frame bootstrap with its per-preview channel substituted. */
+export function buildBootstrapScript(channelId: string): string {
+  return BOOTSTRAP_SCRIPT.replace('__CHANNEL_ID__', channelId)
+}
+
 export class PreviewBuildError extends Error {}
 
 /**
@@ -234,6 +239,37 @@ function previewScrollbarCss(): string {
 }
 
 /**
+ * Theme canvas CSS for preview documents, shared by the inert srcdoc builder
+ * and the authored-document builder so both paint identically.
+ *
+ * The sandboxed document must not paint the browser's own canvas. Two things
+ * force this:
+ *
+ *  1. A browser gives an iframe document an opaque base background when the
+ *     document declares none, and that base background paints *over* the
+ *     iframe element's own colour. Leaving it alone put a light rectangle in
+ *     the middle of a dark document area.
+ *  2. Declaring the document `transparent` is not enough on its own - a
+ *     transparent root canvas lets the same base background through from
+ *     underneath. The colour therefore has to be stated explicitly.
+ *
+ * The colour is allowlisted rather than escaped, because it is interpolated
+ * into a CSS declaration: a value that is not recognisably a colour is
+ * discarded and the document falls back to transparent.
+ *
+ * Emitted before the page's own head and CSS on purpose: a page is still
+ * allowed to choose its own background, and its declaration should win.
+ */
+export function previewThemeCss(documentBackground?: string, documentColor?: string): string {
+  const background = isPlainCssColor(documentBackground) ? documentBackground : 'transparent'
+  // The default text colour is optional: with no value the document simply
+  // inherits the browser default, which is the correct behaviour for a page
+  // that supplies its own colours.
+  const color = isPlainCssColor(documentColor) ? `\n  color: ${documentColor};` : ''
+  return `html,\nbody {\n  background: ${background};${color}\n}\n${previewScrollbarCss()}`
+}
+
+/**
  * Builds the complete srcdoc string. Throws PreviewBuildError on invalid
  * inputs (bad nonce/channel) — callers must render recoverable UI.
  */
@@ -247,40 +283,15 @@ export function buildPreviewDocument(input: PreviewDocumentInput): string {
   }
 
   const csp = buildPreviewCsp(nonce)
-  const bootstrap = BOOTSTRAP_SCRIPT.replace('__CHANNEL_ID__', channelId)
+  const bootstrap = buildBootstrapScript(channelId)
 
   const styleBlock =
     input.css.trim().length > 0 ? `<style>\n${escapeStyleContent(input.css)}\n</style>` : ''
 
-  /*
-   * The sandboxed document must not paint the browser's own canvas. Two things
-   * force this:
-   *
-   *  1. A browser gives an iframe document an opaque base background when the
-   *     document declares none, and that base background paints *over* the
-   *     iframe element's own colour. Leaving it alone put a light rectangle in
-   *     the middle of a dark document area.
-   *  2. Declaring the document `transparent` is not enough on its own - a
-   *     transparent root canvas lets the same base background through from
-   *     underneath. The colour therefore has to be stated explicitly.
-   *
-   * The colour is allowlisted rather than escaped, because it is interpolated
-   * into a CSS declaration: a value that is not recognisably a colour is
-   * discarded and the document falls back to transparent.
-   *
-   * Emitted before the page's own head and CSS on purpose: a page is still
-   * allowed to choose its own background, and its declaration should win.
-   */
-  const documentBackground = isPlainCssColor(input.documentBackground)
-    ? input.documentBackground
-    : 'transparent'
-  // The default text colour is optional: with no value the document simply
-  // inherits the browser default, which is the correct behaviour for a page
-  // that supplies its own colours.
-  const documentColor = isPlainCssColor(input.documentColor)
-    ? `\n  color: ${input.documentColor};`
-    : ''
-  const transparentCanvasBlock = `<style>\nhtml,\nbody {\n  background: ${documentBackground};${documentColor}\n}\n${previewScrollbarCss()}\n</style>`
+  const transparentCanvasBlock = `<style>\n${previewThemeCss(
+    input.documentBackground,
+    input.documentColor
+  )}\n</style>`
 
   const scriptBlock =
     input.jsEnabled && input.javascript.trim().length > 0

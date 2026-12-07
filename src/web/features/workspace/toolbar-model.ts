@@ -8,7 +8,6 @@ import {
   IconArrowForwardUp,
   IconArrowsDiagonal,
   IconBold,
-  IconBraces,
   IconBulb,
   IconChevronDown,
   IconChevronUp,
@@ -16,7 +15,6 @@ import {
   IconCode,
   IconDeviceFloppy,
   IconDots,
-  IconEye,
   IconFileImport,
   IconFileText,
   IconFoldDown,
@@ -25,7 +23,6 @@ import {
   IconH2,
   IconH3,
   IconHighlight,
-  IconHtml,
   IconInfoCircle,
   IconItalic,
   IconLetterA,
@@ -35,7 +32,6 @@ import {
   IconListCheck,
   IconListNumbers,
   IconNote,
-  IconPalette,
   IconPhoto,
   IconPilcrow,
   IconQuote,
@@ -322,10 +318,9 @@ export const TOOLBAR_GROUPS: readonly ToolbarGroup[] = [
   /*
    * Rebuilding the preview.
    *
-   * Its own group, and not a member of `html-fields`, because a divider is a
-   * claim about what belongs together. Refresh acts on the preview; the field
-   * buttons are navigation between four views of the page. They are not the
-   * same kind of control and the group is where the model says so.
+   * Its own group, because a divider is a claim about what belongs together.
+   * Refresh acts on the preview; the IDE commands act on the document. They
+   * are not the same kind of control and the group is where the model says so.
    *
    * Left-aligned, so the bar starts from the left edge of the row on every
    * surface, the way the Rich Note's and the Markdown page's do.
@@ -334,28 +329,6 @@ export const TOOLBAR_GROUPS: readonly ToolbarGroup[] = [
     key: 'html-preview',
     controls: [
       control('html.refreshPreview', UI_TEXT.refreshPreviewLabel, IconRefresh, 'refresh-preview')
-    ]
-  },
-
-  /*
-   * The HTML page's Preview / HTML / CSS / JS switch, pinned to the right edge.
-   *
-   * Declared as a group rather than left as a `SegmentedControl` beside the bar, which is
-   * where it used to live and why it was outside the toolbar's `role="toolbar"`, its
-   * roving focus and its overflow. Four toggles, one active at a time.
-   *
-   * `align: 'end'` because a view switch belongs at the far right of the row: it is not
-   * an editing action, and pinning it means it stays put while the editing groups to its
-   * left overflow as the window narrows.
-   */
-  {
-    key: 'html-fields',
-    align: 'end',
-    controls: [
-      control('html.fieldPreview', UI_TEXT.editorTabPreview, IconEye, 'html-field-preview'),
-      control('html.fieldHtml', UI_TEXT.editorTabHtml, IconHtml, 'html-field-html'),
-      control('html.fieldCss', UI_TEXT.editorTabCss, IconPalette, 'html-field-css'),
-      control('html.fieldJs', UI_TEXT.editorTabJs, IconBraces, 'html-field-js')
     ]
   }
 ]

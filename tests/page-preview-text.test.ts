@@ -28,10 +28,8 @@ describe('dashboard card preview text (defect 12: raw svg leak)', () => {
   it('never surfaces encoded markup that decodes into tags', () => {
     const text = pagePreviewText(
       htmlPage({
-        version: 2,
+        version: 3,
         html: '&lt;svg&gt;<p>visible</p>',
-        css: '',
-        javascript: '',
         jsEnabled: false
       })
     )
@@ -43,10 +41,8 @@ describe('dashboard card preview text (defect 12: raw svg leak)', () => {
   it('removes unclosed tag fragments', () => {
     const text = pagePreviewText(
       htmlPage({
-        version: 2,
+        version: 3,
         html: '<svg <p>visible tail</p>',
-        css: '',
-        javascript: '',
         jsEnabled: false
       })
     )
@@ -57,10 +53,8 @@ describe('dashboard card preview text (defect 12: raw svg leak)', () => {
   it('strips well-formed markup as before', () => {
     const text = pagePreviewText(
       htmlPage({
-        version: 2,
+        version: 3,
         html: '<style>.x{}</style><h2>Title</h2><p>Body copy</p>',
-        css: '',
-        javascript: '',
         jsEnabled: false
       })
     )
@@ -70,10 +64,8 @@ describe('dashboard card preview text (defect 12: raw svg leak)', () => {
   it('keeps legitimate comparison text intact', () => {
     const text = pagePreviewText(
       htmlPage({
-        version: 2,
+        version: 3,
         html: '<p>1 &lt; 2 and a &amp; b</p>',
-        css: '',
-        javascript: '',
         jsEnabled: false
       })
     )
@@ -82,7 +74,7 @@ describe('dashboard card preview text (defect 12: raw svg leak)', () => {
   })
 
   it('degrades malformed content to an empty string', () => {
-    expect(pagePreviewText({ ...htmlPage({ version: 2 }), content: '{broken' })).toBe('')
+    expect(pagePreviewText({ ...htmlPage({ version: 3 }), content: '{broken' })).toBe('')
   })
 })
 

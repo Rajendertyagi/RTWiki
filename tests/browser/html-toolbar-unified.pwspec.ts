@@ -51,7 +51,7 @@ async function openPreviewPage(page: Page): Promise<string> {
   await dialog.locator('input[type="radio"]').nth(1).check()
   await dialog.getByRole('button', { name: /create/i }).click()
 
-  await expect(page.getByTestId('html-preview-view')).toBeVisible({ timeout: 25_000 })
+  await expect(page.getByTestId('html-editor-workspace')).toBeVisible({ timeout: 25_000 })
   await expect(page.getByTestId('source-toolbar')).toBeVisible({ timeout: 25_000 })
   return title
 }
@@ -67,10 +67,9 @@ async function openSourcePage(page: Page): Promise<string> {
   // The second radio is the HTML page type, which is what this surface is.
   await dialog.locator('input[type="radio"]').nth(1).check()
   await dialog.getByRole('button', { name: /create/i }).click()
-  await expect(page.getByTestId('html-preview-view')).toBeVisible({ timeout: 25_000 })
-
-  await page.getByTestId('html-field-html').click()
-  await expect(page.getByTestId('html-source-view')).toBeVisible({ timeout: 25_000 })
+  await expect(page.getByTestId('html-editor-workspace')).toBeVisible({ timeout: 25_000 })
+  await page.getByTestId('html-view-toggle').click()
+  await expect(page.getByTestId('code-editor-html')).toBeVisible({ timeout: 25_000 })
 
   await expect(page.getByTestId('source-toolbar')).toBeVisible({ timeout: 25_000 })
   await page.waitForTimeout(600)
@@ -151,8 +150,7 @@ test.describe('the HTML page is on the unified toolbar', () => {
       'ide-font-reset',
       'ide-font-increase',
       'ide-save-now',
-      'ide-fullscreen',
-      'return-to-preview'
+      'ide-fullscreen'
     ]
     for (const id of ids) {
       await expect(page.getByTestId(id), `${id} must still exist`).toHaveCount(1)
@@ -396,45 +394,29 @@ test.describe("keyboard model is the shell's", () => {
 })
 
 /**
- * The rendered preview uses the same toolbar SHELL as the subfile editors, but
- * only declares the controls that can act on it (F7). The full IDE set stays on
- * the source views.
+ * The single-document workspace uses the one shared toolbar shell with the
+ * full IDE command set plus Refresh — editor and preview share the bar.
  */
-test.describe('the preview shows only actionable controls in the shared shell', () => {
-  test('only the field switch and Refresh are on the preview bar', async ({ page }) => {
+test.describe('the workspace shows the full actionable set in the shared shell', () => {
+  test('IDE controls and Refresh are on the bar, with no field switcher', async ({ page }) => {
     await page.setViewportSize(WIDE)
     await openPreviewPage(page)
 
-    /*
-     * F7: the preview used to declare all 21 controls and grey out the 16 that
-     * need a CodeMirror view. A control with no command and no stated reason is
-     * dropped by the shared shell, so the preview now carries only the four
-     * field buttons and Refresh — no dead buttons, no dense icon row.
-     */
-    for (const id of [
-      'html-field-preview',
-      'html-field-html',
-      'html-field-css',
-      'html-field-js',
-      'refresh-preview'
-    ]) {
-      await expect(page.getByTestId(id), `${id} must be on the preview bar`).toBeVisible()
+    for (const id of ['refresh-preview', 'ide-find', 'ide-format', 'ide-fullscreen']) {
+      await expect(page.getByTestId(id), `${id} must be on the workspace bar`).toBeVisible()
     }
-    for (const id of ['ide-find', 'ide-comment', 'ide-fullscreen', 'ide-indent']) {
-      await expect(page.getByTestId(id), `${id} must not be on the preview`).toHaveCount(0)
-    }
-
-    // Nothing spills into the overflow: the actionable set fits at every width.
-    await expect(page.getByTestId('toolbar-more')).toHaveCount(0)
+    await expect(page.locator('[data-testid^="html-field-"]')).toHaveCount(0)
+    await expect(page.getByTestId('return-to-preview')).toHaveCount(0)
+    await expect(page.getByTestId('js-enabled-toggle')).toBeVisible()
   })
 
   test('the actionable controls are live and labelled', async ({ page }) => {
     await page.setViewportSize(WIDE)
     await openPreviewPage(page)
 
-    for (const id of ['html-field-css', 'refresh-preview']) {
+    for (const id of ['refresh-preview', 'ide-find']) {
       const control = page.getByTestId(id)
-      await expect(control, `${id} must be live on the preview`).not.toHaveAttribute(
+      await expect(control, `${id} must be live on the workspace`).not.toHaveAttribute(
         'data-disabled',
         'true'
       )
@@ -443,54 +425,35 @@ test.describe('the preview shows only actionable controls in the shared shell', 
     }
   })
 
-  test('the shell is the same height on the preview and on a subfile', async ({ page }) => {
+  test('the shell is the standard 40px height', async ({ page }) => {
     await page.setViewportSize(WIDE)
     await openPreviewPage(page)
 
-    const barHeight = async (): Promise<number> =>
-      page.evaluate(() => {
-        const bar = document.querySelector('[role="toolbar"]')
-        return bar instanceof HTMLElement ? bar.getBoundingClientRect().height : -1
-      })
+    const barHeight = await page.evaluate(() => {
+      const bar = document.querySelector('[role="toolbar"]')
+      return bar instanceof HTMLElement ? bar.getBoundingClientRect().height : -1
+    })
 
-    const previewHeight = await barHeight()
-    await page.getByTestId('html-field-css').click()
-    await expect(page.getByTestId('html-source-view')).toBeVisible({ timeout: 25_000 })
-    await page.waitForTimeout(600)
-    const cssHeight = await barHeight()
-
-    // One shell, one fixed height; the control SET differs by view (F7/R-A).
-    expect(previewHeight).toBe(cssHeight)
-    expect(previewHeight).toBe(40)
-
-    // The source view keeps the full IDE command set.
+    expect(barHeight).toBe(40)
     await expect(page.getByTestId('ide-find')).toBeVisible()
     await expect(page.getByTestId('ide-fullscreen')).toBeVisible()
-    await expect(page.getByTestId('return-to-preview')).toBeVisible()
   })
 
-  test('a field button opens that subfile, and Preview returns', async ({ page }) => {
+  test('Edit reveals the editor beside the preview', async ({ page }) => {
     await page.setViewportSize(WIDE)
     await openPreviewPage(page)
 
-    await page.getByTestId('html-field-css').click()
-    await expect(page.getByTestId('html-source-view')).toBeVisible({ timeout: 25_000 })
-    await expect(page.getByTestId('code-editor-css')).toBeVisible({ timeout: 25_000 })
-
-    await page.getByTestId('html-field-preview').click()
-    await expect(page.getByTestId('html-preview-view')).toBeVisible({ timeout: 25_000 })
+    await page.getByTestId('html-view-toggle').click()
+    await expect(page.getByTestId('code-editor-html')).toBeVisible({ timeout: 25_000 })
+    await expect(page.getByTestId('preview-iframe')).toBeVisible({ timeout: 25_000 })
   })
 
   test('the editor has no frame and no duplicate status row', async ({ page }) => {
     await page.setViewportSize(WIDE)
     await openPreviewPage(page)
 
-    // Subfiles are opened from the toolbar, not from virtual tree rows. The old
-    // expand-then-click dance waited on an "Expand" control that no longer exists
-    // on an HTML page's row, so the click hung until the test timeout and its
-    // `.catch()` fallback ran against an already-closed page.
-    await page.getByTestId('html-field-css').click()
-    await expect(page.getByTestId('code-editor-css')).toBeVisible({ timeout: 25_000 })
+    await page.getByTestId('html-view-toggle').click()
+    await expect(page.getByTestId('code-editor-html')).toBeVisible({ timeout: 25_000 })
 
     // The row that repeated the info bar's caret position is gone.
     await expect(page.getByTestId('ide-status-row')).toHaveCount(0)

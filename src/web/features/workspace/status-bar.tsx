@@ -45,13 +45,6 @@ interface StatusBarProps {
   page?: Page | null
   /** Navigates to a page (used by the backlinks dropdown). */
   onOpenPage?: (pageId: string) => void
-  /**
-   * A virtual child of the open page, shown as the last crumb *after* the page
-   * title. The HTML page's active source field uses this: it is a view of the
-   * page, not a page of its own, so it has no id to navigate to and belongs
-   * below the page in the path (`Doc HTML › HTML`, never `HTML › Doc HTML`).
-   */
-  trailingCrumb?: string | null
   /** Type-specific fields rendered between the type label and the actions. */
   children?: ReactNode
 }
@@ -96,7 +89,6 @@ export function StatusBar({
   onRetry,
   page,
   onOpenPage,
-  trailingCrumb,
   children
 }: StatusBarProps): JSX.Element {
   // 'pending' is deliberately distinct from 'clean'. Autosave is debounced, so
@@ -176,11 +168,7 @@ export function StatusBar({
   const modifiedRelative = page ? formatRelativeTime(page.updatedAt) : ''
   const modifiedAbsolute = page ? formatDate(page.updatedAt) : ''
   const pathString = page
-    ? [
-        ...(breadcrumb ?? []).map((b) => b.title),
-        page.title || UI_TEXT.untitledPage,
-        ...(trailingCrumb ? [trailingCrumb] : [])
-      ].join(' / ')
+    ? [...(breadcrumb ?? []).map((b) => b.title), page.title || UI_TEXT.untitledPage].join(' / ')
     : undefined
 
   return (
@@ -249,16 +237,6 @@ export function StatusBar({
                 </Fragment>
               ))}
               <span className={classes.crumbCurrent}>{page.title || UI_TEXT.untitledPage}</span>
-              {trailingCrumb ? (
-                <>
-                  <span className={classes.crumbSep} aria-hidden>
-                    ›
-                  </span>
-                  <span className={classes.crumbCurrent} data-testid="status-trailing-crumb">
-                    {trailingCrumb}
-                  </span>
-                </>
-              ) : null}
             </>
           ) : (
             <span className={classes.crumbCurrent}>{UI_TEXT.dashboardTitle}</span>

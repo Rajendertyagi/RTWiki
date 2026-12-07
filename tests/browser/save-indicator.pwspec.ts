@@ -44,11 +44,9 @@ async function openEditable(
       typeText: 'truth probe'
     }
   }
-  // An HTML page opens on its rendered preview. The editable source lives behind
-  // the in-editor source switcher.
-  await expect(page.getByTestId('html-preview-view')).toBeVisible()
-  await page.getByTestId('html-field-html').click()
-  await expect(page.getByTestId('html-source-view')).toBeVisible()
+  // An HTML page opens preview-only. Reveal the editor with the Edit toggle.
+  await expect(page.getByTestId('html-editor-workspace')).toBeVisible()
+  await page.getByTestId('html-view-toggle').click()
   await expect(page.locator('[data-testid="code-editor-html"] .cm-content')).toBeVisible()
   return { page, target: '[data-testid="code-editor-html"] .cm-content', typeText: 'truth probe' }
 }

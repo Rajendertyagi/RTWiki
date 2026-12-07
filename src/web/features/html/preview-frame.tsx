@@ -1,5 +1,5 @@
 import { Alert, Box, Button, Stack, Text, useComputedColorScheme } from '@mantine/core'
-import type { HtmlPageContentV2 } from '@rtwiki/shared/schemas/html-content'
+import type { HtmlPageContentV3 } from '@rtwiki/shared/schemas/html-content'
 import { IconAlertCircle } from '@tabler/icons-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { UI_TEXT } from '../../config/index.js'
@@ -7,8 +7,13 @@ import { debugLog, safeHash } from '../../diagnostics/debug-log.js'
 import { reportClientError } from '../../diagnostics/error-reporter.js'
 import { getTheme } from '../../theme/registry.js'
 import classes from './html-preview.module.css'
-import { normalizePreviewHtml } from './normalize-html.js'
-import { buildPreviewDocument, generateChannelId } from './preview-document.js'
+import { buildAuthoredPreviewDocument, normalizePreviewHtml } from './normalize-html.js'
+import {
+  buildBootstrapScript,
+  buildPreviewDocument,
+  generateChannelId,
+  previewThemeCss
+} from './preview-document.js'
 import { isValidPreviewMessage, type PreviewMessage } from './preview-messages.js'
 
 /**
@@ -24,8 +29,15 @@ import { isValidPreviewMessage, type PreviewMessage } from './preview-messages.j
  */
 
 export interface PreviewFrameProps {
-  /** Current (already normalized to v2) page content. */
-  content: HtmlPageContentV2
+  /** Current (already validated) page content. */
+  content: HtmlPageContentV3
+  /**
+   * Whether authored scripts/handlers may execute in this frame. Defaults to
+   * the content's own `jsEnabled` flag; callers that must never execute
+   * authored code (File Notes) pass `'inert'` explicitly so the decision is
+   * structural, not a field they could accidentally set.
+   */
+  execution?: 'inert' | 'authored'
   /** Per-response parent CSP nonce read from the served document's meta tag. */
   nonce?: string
   /** Notifies the parent when the sandboxed frame reports readiness. */
@@ -50,6 +62,7 @@ interface BuildResult {
 
 export function PreviewFrame({
   content,
+  execution: executionProp,
   nonce: nonceProp,
   onReady
 }: PreviewFrameProps): JSX.Element {
@@ -57,6 +70,7 @@ export function PreviewFrame({
   // component usable in isolation. Hooks stay unconditional.
   const nonceFromDocument = useMemo(readParentNonce, [])
   const nonce = nonceProp ?? nonceFromDocument
+  const authored = (executionProp ?? (content.jsEnabled ? 'authored' : 'inert')) === 'authored'
 
   const [status, setStatus] = useState<PreviewStatus>({ kind: 'idle' })
   const iframeRef = useRef<HTMLIFrameElement | null>(null)
@@ -100,8 +114,8 @@ export function PreviewFrame({
       const generation = generationRef.current + 1
       debugLog('preview', 'preview_render_built', {
         gen: generation,
-        len: content.html.length + content.css.length + content.javascript.length,
-        hash: safeHash(content.html + content.css + content.javascript)
+        len: content.html.length,
+        hash: safeHash(content.html)
       })
       return {
         channelId,
@@ -109,9 +123,9 @@ export function PreviewFrame({
         srcdoc: buildPreviewDocument({
           normalizedHead: normalized.head,
           normalizedBody: normalized.body,
-          css: content.css,
-          javascript: content.javascript,
-          jsEnabled: content.jsEnabled,
+          css: '',
+          javascript: '',
+          jsEnabled: false,
           nonce,
           channelId,
           documentBackground: canvasColor,
@@ -142,13 +156,19 @@ export function PreviewFrame({
   )
 
   const initialBuildRef = useRef<BuildResult | null>(null)
+  // Whether an inert srcdoc has been built yet. An authored-first mount
+  // skips the inert build entirely, so toggling scripts off must build one
+  // then — the mount-skip below cannot assume the initial state did it.
+  const inertBuiltRef = useRef(false)
   const [result, setResult] = useState<BuildResult>(() => {
+    if (authored) return {}
     if (initialBuildRef.current) {
       return initialBuildRef.current
     }
     const built = buildPreview()
     const committed = commitPreview(built)
     initialBuildRef.current = committed
+    inertBuiltRef.current = true
     return committed
   })
 
@@ -158,17 +178,109 @@ export function PreviewFrame({
   // previous srcdoc, causing the parent to reject the ready message.
   const hasMountedRef = useRef(false)
   useEffect(() => {
+    if (authored) return
     if (!hasMountedRef.current) {
       hasMountedRef.current = true
-      return
+      // Inert-first mount: the initial state already built the document, and
+      // rebuilding here would regenerate the channel ID while the live iframe
+      // still holds the previous srcdoc. Authored-first mount built nothing,
+      // so the toggle-off transition falls through and builds now.
+      if (inertBuiltRef.current) return
     }
+    inertBuiltRef.current = true
+    setStatus({ kind: 'idle' })
     setResult(commitPreview(buildPreview()))
-  }, [buildPreview, commitPreview])
+  }, [authored, buildPreview, commitPreview])
+
+  // Authored mode: build the complete document (author scripts/handlers
+  // preserved), hand it to the transient preview route, and point the frame
+  // at the stored copy served under the preview-only CSP. Runs on mount too:
+  // there is no inert initial build to skip. A cancellation flag drops stale
+  // responses when typing outruns the round-trip.
+  //
+  // Stored URLs are scoped to an authored *session*: each entry into authored
+  // mode opens a new session in the render-phase transition below, before
+  // anything commits, so the first committed frame of a re-entry can never
+  // load (or accept messages from) the previous session's document.
+  const [authoredStore, setAuthoredStore] = useState<{ session: number; url: string } | undefined>(
+    undefined
+  )
+  const [authoredError, setAuthoredError] = useState<string | undefined>(undefined)
+  const [authoredRetry, setAuthoredRetry] = useState(0)
+  const [authoredSession, setAuthoredSession] = useState(0)
+  const [prevAuthored, setPrevAuthored] = useState(authored)
+  if (prevAuthored !== authored) {
+    setPrevAuthored(authored)
+    if (authored) {
+      setAuthoredSession((n) => n + 1)
+      channelIdRef.current = ''
+    }
+  }
+  // biome-ignore lint/correctness/useExhaustiveDependencies: authoredRetry is the manual-retry retrigger token
+  useEffect(() => {
+    if (!authored) return
+    setStatus({ kind: 'idle' })
+    // Until the new store commits its channel, no message is accepted — the
+    // previous document's bootstrap cannot mark this frame ready.
+    channelIdRef.current = ''
+    let cancelled = false
+    const controller = new AbortController()
+    const timeout = window.setTimeout(() => controller.abort(), 15_000)
+    void (async (): Promise<void> => {
+      try {
+        const channelId = generateChannelId()
+        const generation = generationRef.current + 1
+        debugLog('preview', 'preview_render_built', {
+          gen: generation,
+          len: content.html.length,
+          hash: safeHash(content.html)
+        })
+        const document = buildAuthoredPreviewDocument({
+          sourceHtml: content.html,
+          bootstrapScript: buildBootstrapScript(channelId),
+          themeStyleText: previewThemeCss(canvasColor, textColor)
+        })
+        const res = await fetch('/api/html-preview', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ document }),
+          signal: controller.signal
+        })
+        if (!res.ok) throw new Error(`preview store failed: ${res.status}`)
+        const data = (await res.json()) as { url: string }
+        if (cancelled) return
+        channelIdRef.current = channelId
+        generationRef.current = generation
+        setAuthoredError(undefined)
+        setAuthoredStore({ session: authoredSession, url: data.url })
+      } catch {
+        if (cancelled) return
+        reportClientError('html_preview_error', {
+          pageType: 'html',
+          component: 'PreviewFrame.authored'
+        })
+        setAuthoredError(UI_TEXT.htmlPreviewBuildFailed)
+      } finally {
+        window.clearTimeout(timeout)
+      }
+    })()
+    return () => {
+      cancelled = true
+      controller.abort()
+    }
+  }, [authored, authoredSession, content.html, canvasColor, textColor, authoredRetry])
 
   const retry = useCallback((): void => {
     setStatus({ kind: 'idle' })
+    if (authored) {
+      setAuthoredError(undefined)
+      setAuthoredStore(undefined)
+      channelIdRef.current = ''
+      setAuthoredRetry((n) => n + 1)
+      return
+    }
     setResult(commitPreview(buildPreview()))
-  }, [buildPreview, commitPreview])
+  }, [authored, buildPreview, commitPreview])
 
   const handleMessage = useCallback(
     (event: MessageEvent): void => {
@@ -216,7 +328,8 @@ export function PreviewFrame({
     }
   }, [handleMessage])
 
-  if (result.error) {
+  const buildError = authored ? authoredError : result.error
+  if (buildError) {
     return (
       <Stack gap="md" p="md">
         <Alert
@@ -225,7 +338,7 @@ export function PreviewFrame({
           title={UI_TEXT.htmlPreviewErrorTitle}
           variant="light"
         >
-          <Text size="sm">{result.error}</Text>
+          <Text size="sm">{buildError}</Text>
           <Text size="xs" c="dimmed" mt="xs">
             {UI_TEXT.htmlPreviewPreservedNotice}
           </Text>
@@ -252,11 +365,20 @@ export function PreviewFrame({
           <Text size="sm">{UI_TEXT.htmlPreviewRuntimeMessage}</Text>
         </Alert>
       ) : null}
+      {/*
+       * Keyed by mode, deliberately: React otherwise reuses the same iframe
+       * DOM node across the src -> srcDoc switch, and removing the src
+       * attribute in the same commit strands the frame at about:blank with
+       * the new srcdoc never loaded. A fresh node per mode loads cleanly.
+       */}
       <iframe
+        key={authored ? `authored-${authoredSession}` : 'inert'}
         ref={iframeRef}
         title={UI_TEXT.htmlPreviewIframeTitle}
         sandbox="allow-scripts"
-        srcDoc={result.srcdoc}
+        {...(authored
+          ? { src: authoredStore?.session === authoredSession ? authoredStore.url : undefined }
+          : { srcDoc: result.srcdoc })}
         className={classes.frame}
         data-testid="preview-iframe"
       />
