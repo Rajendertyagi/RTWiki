@@ -113,7 +113,7 @@ Wire only what is needed in `App.tsx`, Dashboard, Sidebar, QuickFinder, `refresh
 One CodeMirror HTML editor beside its live preview when editing, opening preview-only with a single Edit/Preview toggle button (wide windows side by side when editing, stacked when narrow) — no Preview/HTML/CSS/JS switcher (ADR-032).
 
 - Canonical content is the single-document v3 shape `{version:3,html,jsEnabled}`: `html` is one complete document capped at 2 MiB. Clean break (pre-release, no stored data): v1/v2 shapes are rejected, never normalized or migrated.
-- Inline `<style>`/`<script>` live inside the document. Inert previews strip scripts/handlers in srcdoc; enabled previews serve the authored document from the transient `/api/html-preview` route under a preview-only CSP (ADR-032). No virtual tree children.
+- Inline `<style>`/`<script>` live inside the document. Inert previews strip scripts/handlers in srcdoc; enabled previews serve the authored document from the transient `/api/html-preview` route under a preview-only CSP (ADR-032) that allows HTTPS resources and HTTPS API requests, with in-memory storage compatibility. No virtual tree children.
 - JS off by default; explicit opt-in per page via the always-visible toolbar switch. Imported HTML never auto-runs scripts.
 - The active-content indicator is the always-visible JavaScript `Switch` plus `ActiveContentBadge` for HTML pages. It reports and controls state; the iframe sandbox and CSP remain the actual boundary. Disabled by default for imports.
 - Reuse `--rtwiki-document-inset` so HTML aligns with BlockNote and Markdown.
@@ -122,7 +122,7 @@ One CodeMirror HTML editor beside its live preview when editing, opening preview
 
 **Resolution (2026-12-07, ADR-032):** the single-document workspace removes the measured surface wholesale — there is no field switcher, no disabled-command preview bar, no return-to-preview in the overflow path, and no subfile crumb. The editor and preview are always both visible in the shared 40px toolbar shell.
 
-**Tests:** v3 loads and saves; v1/v2 shapes are rejected (clean break); dirty draft survives page switch; editor and preview visible together and preview updates live; script inert by default and enabled only inside the preview frame; toggle on/off transitions; untrusted script cannot reach host origin/storage/network; app CSP unchanged.
+**Tests:** v3 loads and saves; v1/v2 shapes are rejected (clean break); dirty draft survives page switch; editor and preview visible together and preview updates live; script inert by default and enabled only inside the preview frame; toggle on/off transitions; untrusted script cannot reach host origin or storage; network limited to the HTTPS preview policy; app CSP unchanged.
 
 ### 4.4 Code Note
 

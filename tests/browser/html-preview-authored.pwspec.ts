@@ -20,8 +20,13 @@ const AUTHORED_HTML = [
   '<script>',
   "document.documentElement.setAttribute('data-script-ran', 'yes');",
   "document.getElementById('btn').addEventListener('click', function () { document.getElementById('listener').textContent = 'listener-ran'; });",
-  "try { localStorage.setItem('x', 'y'); document.documentElement.setAttribute('data-storage', 'allowed'); }",
-  "catch (e) { document.documentElement.setAttribute('data-storage', 'blocked'); }",
+  'var storageBefore = null;',
+  "try { storageBefore = localStorage.getItem('rt-probe'); } catch (e) {}",
+  'try {',
+  "  localStorage.setItem('rt-probe', 'kept');",
+  "  sessionStorage.setItem('rt-session', 'kept');",
+  "  document.documentElement.setAttribute('data-storage', 'allowed:' + localStorage.getItem('rt-probe') + ':' + sessionStorage.getItem('rt-session') + ':' + (storageBefore === null ? 'empty' : 'kept'));",
+  "} catch (e) { document.documentElement.setAttribute('data-storage', 'blocked:' + e.name); }",
   "try { void parent.document; document.documentElement.setAttribute('data-parent', 'allowed'); }",
   "catch (e) { document.documentElement.setAttribute('data-parent', 'blocked'); }",
   "fetch('/api/pages').then(function () { document.documentElement.setAttribute('data-fetch', 'allowed'); }, function () { document.documentElement.setAttribute('data-fetch', 'blocked'); });",
@@ -88,7 +93,7 @@ test.describe('authored HTML preview execution (real Chromium)', () => {
     const frame = await previewFrame(page)
     await expect(frame.locator('#out')).toBeVisible()
     await expect.poll(() => frameAttr(page, 'data-script-ran'), { timeout: 15_000 }).toBe('yes')
-    expect(await frameAttr(page, 'data-storage')).toBe('blocked')
+    expect(await frameAttr(page, 'data-storage')).toBe('allowed:kept:kept:empty')
     expect(await frameAttr(page, 'data-parent')).toBe('blocked')
     await expect.poll(() => frameAttr(page, 'data-fetch'), { timeout: 15_000 }).toBe('blocked')
 
@@ -101,6 +106,29 @@ test.describe('authored HTML preview execution (real Chromium)', () => {
       () => (window as unknown as { __pwnedFrame?: unknown }).__pwnedFrame
     )
     expect(leaked).toBeUndefined()
+  })
+
+  test('in-memory storage stays inside the frame and resets on reload', async ({
+    page,
+    request
+  }) => {
+    const title = uniqueTitle('Authored Storage')
+    await seedHtmlPage(request, title, true)
+    await openSeeded(page, title)
+
+    await expect
+      .poll(() => frameAttr(page, 'data-storage'), { timeout: 15_000 })
+      .toBe('allowed:kept:kept:empty')
+    // The compatibility layer is frame-local: the host's real storage is untouched.
+    const hostStored = await page.evaluate(() => window.localStorage.getItem('rt-probe'))
+    expect(hostStored).toBeNull()
+
+    await page.reload()
+    await expect(page.getByTestId('html-editor-workspace')).toBeVisible({ timeout: 20_000 })
+    // A fresh preview document starts with empty storage, proving nothing persisted.
+    await expect
+      .poll(() => frameAttr(page, 'data-storage'), { timeout: 20_000 })
+      .toBe('allowed:kept:kept:empty')
   })
 
   test('jsEnabled false: authored script and onclick stay inert', async ({ page, request }) => {

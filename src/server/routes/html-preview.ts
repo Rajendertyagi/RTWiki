@@ -43,21 +43,29 @@ const PREVIEW_TTL_MS = 60_000
 const MAX_STORED_PREVIEWS = 16
 
 /**
- * The preview document's own policy. Inline script and handlers are allowed
- * because that is the feature; everything else stays shut: no network, no
- * external subresources, no embedding beyond this app's own page, and the
- * CSP `sandbox` directive keeps the document inert even if it is navigated
- * to at top level. No `unsafe-eval`, so `eval`/`new Function` stay blocked.
+ * The preview document's own policy.
+ *
+ * Inline script and handlers are allowed because that is the feature. Normal
+ * HTTPS resources (styles, scripts, images, fonts, media) and HTTPS API
+ * requests are allowed by owner decision (2026-12-07) so copied web pages and
+ * authored JavaScript can work in one preview system. The frame stays
+ * opaque-origin (`sandbox allow-scripts` with no `allow-same-origin`), keeps no
+ * embedding, no forms and no top-level navigation powers, and keeps
+ * `unsafe-eval` out. HTTP (not HTTPS) resources stay blocked, as do WebSockets.
+ *
+ * Trade-off on the record: an external request is also an outbound channel. It
+ * is harmless while the frame holds no RTWiki data, and any future bridge that
+ * gives authored content access to notes must reconcile that explicitly.
  */
 export const HTML_PREVIEW_DOCUMENT_CSP = [
   "default-src 'none'",
-  "script-src 'unsafe-inline'",
+  "script-src 'unsafe-inline' https:",
   "script-src-attr 'unsafe-inline'",
-  "style-src 'unsafe-inline'",
-  'img-src data:',
-  "connect-src 'none'",
-  "font-src 'none'",
-  "media-src 'none'",
+  "style-src 'unsafe-inline' https:",
+  'img-src data: https:',
+  'font-src https: data:',
+  'media-src https: data:',
+  'connect-src https:',
   "object-src 'none'",
   "frame-src 'none'",
   "worker-src 'none'",

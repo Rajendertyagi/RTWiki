@@ -165,9 +165,16 @@ const PROBE_JS = [
   'var extScript = document.createElement("script");',
   'extScript.src = "https://external-probe.invalid/x.js";',
   'document.head.appendChild(extScript);',
+  'var extHttp = document.createElement("script");',
+  'extHttp.src = "http://external-probe.invalid/x.js";',
+  'document.head.appendChild(extHttp);',
   'fetch("https://external-probe.invalid/data").then(',
-  '  function () { mark("fetch", "allowed"); },',
-  '  function () { mark("fetch", "blocked"); }',
+  '  function () { mark("fetchHttps", "resolved"); },',
+  '  function () { mark("fetchHttps", "rejected"); }',
+  ');',
+  'fetch("http://external-probe.invalid/data").then(',
+  '  function () { mark("fetchHttp", "resolved"); },',
+  '  function () { mark("fetchHttp", "rejected"); }',
   ');',
   'try {',
   '  var ws = new WebSocket("wss://external-probe.invalid/ws");',
@@ -331,22 +338,45 @@ test.describe('HTML preview security (real Chromium)', () => {
     await expect(frame.locator('html[data-unnonced="ran"]')).toBeAttached({ timeout: 10_000 })
   })
 
-  test('external script loading is blocked', async ({ page, request }) => {
+  test('HTTPS external script and fetch are permitted by the preview policy', async ({
+    page,
+    request
+  }) => {
+    const title = uniqueTitle('Https Allowed')
+    await seedHtmlPage(request, title, { javascript: PROBE_JS })
+    await openPlain(page, title)
+
+    // Give both attempts time to run and any violation to be recorded.
+    await page.waitForTimeout(2000)
+    const violations = await readViolations(page)
+    expect(
+      violations.some((v) => v.includes('https://external-probe.invalid/x.js')),
+      'HTTPS script must not be CSP-blocked'
+    ).toBe(false)
+    expect(
+      violations.some(
+        (v) => v.startsWith('connect-src') && v.includes('https://external-probe.invalid/data')
+      ),
+      'HTTPS fetch must not be CSP-blocked'
+    ).toBe(false)
+  })
+
+  test('HTTP external script is blocked by the preview policy', async ({ page, request }) => {
     const title = uniqueTitle('External Script')
     await seedHtmlPage(request, title, { javascript: PROBE_JS })
     await openPlain(page, title)
 
-    await waitForViolation(page, 'script-src', 'external script')
+    await waitForViolation(page, 'script-src', 'HTTP external script')
   })
 
-  test('fetch requests are blocked', async ({ page, request }) => {
+  test('HTTP fetch is blocked by the preview policy', async ({ page, request }) => {
     const title = uniqueTitle('Fetch Blocked')
     await seedHtmlPage(request, title, { javascript: PROBE_JS })
     await openPlain(page, title)
 
     const frame = page.frameLocator(PREVIEW_FRAME)
-    await expect(frame.locator('html[data-fetch="blocked"]')).toBeAttached()
-    await waitForViolation(page, 'connect-src', 'fetch')
+    await expect(frame.locator('html[data-fetchHttp="rejected"]')).toBeAttached()
+    await waitForViolation(page, 'connect-src', 'HTTP fetch')
   })
 
   test('WebSocket connections are blocked', async ({ page, request }) => {

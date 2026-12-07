@@ -16,8 +16,11 @@
 > **Authoring-surface note (2026-12-07).** The HTML Note's separate HTML/CSS/JavaScript
 > panes and its in-`srcdoc` JS-pane execution are superseded by
 > [ADR-032](ADR-032-html-note-single-document.md): one complete document, editor beside
-> preview, and a transient preview route for enabled scripts. This ADR's sandbox
-> requirements otherwise remain in force.
+> preview, and a transient preview route for enabled scripts. The HTML preview also
+> allows HTTPS resources and HTTPS API requests by owner decision (2026-12-07), while
+> keeping the opaque origin and never allowing same-origin; HTTP/WebSockets remain
+> blocked. Render Note's runtime ([ADR-028](ADR-028-render-note-isolated-runtime.md))
+> remains no-egress. This ADR's sandbox requirements otherwise remain in force.
 
 ## Context
 

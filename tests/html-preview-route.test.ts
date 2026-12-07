@@ -87,14 +87,18 @@ describe('authored HTML preview route', () => {
     expect(await res.text()).toBe(document)
   })
 
-  it('pins a preview CSP that allows inline script/handlers but no network or embedding', () => {
-    expect(HTML_PREVIEW_DOCUMENT_CSP).toContain("script-src 'unsafe-inline'")
+  it('pins a preview CSP that allows inline script/handlers and HTTPS resources but keeps the sandbox', () => {
+    expect(HTML_PREVIEW_DOCUMENT_CSP).toContain("script-src 'unsafe-inline' https:")
     expect(HTML_PREVIEW_DOCUMENT_CSP).toContain("script-src-attr 'unsafe-inline'")
-    expect(HTML_PREVIEW_DOCUMENT_CSP).toContain("connect-src 'none'")
+    expect(HTML_PREVIEW_DOCUMENT_CSP).toContain("style-src 'unsafe-inline' https:")
+    expect(HTML_PREVIEW_DOCUMENT_CSP).toContain('img-src data: https:')
+    expect(HTML_PREVIEW_DOCUMENT_CSP).toContain('font-src https: data:')
+    expect(HTML_PREVIEW_DOCUMENT_CSP).toContain('connect-src https:')
     expect(HTML_PREVIEW_DOCUMENT_CSP).toContain("default-src 'none'")
     expect(HTML_PREVIEW_DOCUMENT_CSP).toContain('sandbox allow-scripts')
     expect(HTML_PREVIEW_DOCUMENT_CSP).not.toContain('unsafe-eval')
     expect(HTML_PREVIEW_DOCUMENT_CSP).not.toContain('allow-same-origin')
+    expect(HTML_PREVIEW_DOCUMENT_CSP).not.toContain("connect-src 'none'")
   })
 
   it('answers 404 for unknown preview ids', async () => {

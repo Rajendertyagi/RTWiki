@@ -91,9 +91,9 @@ has no corresponding code. Unbuilt security work, to be built before any import 
 
 When a page supplies optional custom HTML/CSS/JS (L3), it is rendered only inside an isolated sandbox:
 
-- The sandbox is an `<iframe>` with `sandbox` attributes that **deny same-origin access** (`sandbox="allow-scripts"` without `allow-same-origin`), disable forms where unsafe, and block all network egress (`connect-src 'none'`, no `fetch`/XHR to external hosts).
-- The sandboxed content has **no access** to the application's database, filesystem, cookies, `localStorage`, or the parent DOM. It cannot read or modify other pages.
-- A strict **Content-Security-Policy** is applied to the sandbox: `default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data:; connect-src 'none'`.
+- The sandbox is an `<iframe>` with `sandbox` attributes that **deny same-origin access** (`sandbox="allow-scripts"` without `allow-same-origin`), disable forms where unsafe, and allow only HTTPS resources and HTTPS API requests (owner decision 2026-12-07); HTTP, WebSockets and other schemes remain blocked (`connect-src https:`).
+- The sandboxed content has **no access** to the application's database, filesystem, cookies or the host's `localStorage`, or the parent DOM. It cannot read or modify other pages. An **in-memory** `localStorage`/`sessionStorage` compatibility layer exists inside the frame only (reset whenever the preview reloads); it is not the host's storage.
+- A strict **Content-Security-Policy** is applied to the sandbox: `default-src 'none'; script-src 'unsafe-inline' https:; script-src-attr 'unsafe-inline'; style-src 'unsafe-inline' https:; img-src data: https:; font-src https: data:; media-src https: data:; connect-src https:; object-src 'none'; frame-src 'none'; worker-src 'none'; base-uri 'none'; form-action 'none'; sandbox allow-scripts` (ADR-032).
 - **Active content (scripts) is off by default** and toggleable by a user setting. When disabled, only scoped CSS renders; JavaScript does not execute.
 - Any page using custom content shows a clear visual indicator that active content is present.
 - Trusted-global customization (site-wide custom CSS/JS) is a future, disabled-by-default capability and is not part of the MVP.
@@ -272,29 +272,34 @@ origin. In inert mode, its own stricter meta CSP is applied *in addition to* the
 parent policy (policies intersect):
 
 ```text
-default-src 'none'; script-src 'nonce-<parent>'; script-src-attr 'none';
-style-src 'unsafe-inline'; img-src data:; connect-src 'none'; font-src 'none';
-media-src 'none'; object-src 'none'; frame-src 'none'; worker-src 'none';
-base-uri 'none'; form-action 'none'
+default-src 'none'; script-src 'unsafe-inline' https:; script-src-attr 'unsafe-inline';
+style-src 'unsafe-inline' https:; img-src data: https:; font-src https: data:;
+media-src https: data:; connect-src https:; object-src 'none'; frame-src 'none';
+worker-src 'none'; base-uri 'none'; form-action 'none'; sandbox allow-scripts
 ```
 
 Authored document scripts and inline handlers execute **only when the
 page's `jsEnabled` flag is on** (canonical content v3, ADR-032), and only in
 the enabled preview described in §5.1: the authored document is served by
-the transient route under a preview-only CSP
-(`script-src`/`script-src-attr 'unsafe-inline'`, `connect-src 'none'`,
-`sandbox allow-scripts`), still inside the opaque-origin iframe. The
-bootstrap (our own code, required for navigation defense and status
-reporting) always runs. When disabled, authored HTML is normalized in a
-browser-parsed copy (`script`, `iframe`, `object`, `embed`, `base`, external
-stylesheets, `meta[http-equiv]`, and inline `on*` attributes removed) before
-it enters the preview document, while the stored source remains untouched.
-File Note HTML always uses the inert path. Because the iframe's origin is
-opaque, `postMessage` uses `targetOrigin="*"`, so the parent validates every
-message against three independent checks — `event.source ===
-iframe.contentWindow`, a strict message schema, and an exact per-preview
-channel ID generated with `crypto.getRandomValues()` — and silently ignores
-anything else.
+the transient route under the preview-only CSP above, still inside the
+opaque-origin iframe. The bootstrap (our own code, required for navigation
+defense and status reporting) always runs. Normal HTTPS resources (styles,
+scripts, images, fonts, media) and HTTPS API requests are allowed by owner
+decision (2026-12-07); HTTP, WebSockets, embedding, forms and top-level
+navigation remain blocked. **An external request is also an outbound
+channel** — harmless while the frame holds no RTWiki data, and any future
+bridge that exposes notes to authored content must reconcile that
+explicitly. When disabled, authored HTML is normalized in a browser-parsed
+copy (`script`, `iframe`, `object`, `embed`, `base`, external stylesheets,
+`meta[http-equiv]`, and inline `on*` attributes removed) before it enters
+the preview document, while the stored source remains untouched. File Note
+HTML always uses the inert path. An in-memory `localStorage`/
+`sessionStorage` layer keeps ordinary page scripts working inside the frame
+without exposing host storage. Because the iframe's origin is opaque,
+`postMessage` uses `targetOrigin="*"`, so the parent validates every message
+against three independent checks — `event.source === iframe.contentWindow`,
+a strict message schema, and an exact per-preview channel ID generated with
+`crypto.getRandomValues()` — and silently ignores anything else.
 
 ## 6. Upload and Request Limits
 
