@@ -327,9 +327,9 @@ export function App(): JSX.Element {
    */
   const [newDialogOpen, setNewDialogOpen] = useState(false)
   const [newDialogType, setNewDialogType] = useState<PageType>('rich')
-  // The page shown in the Quick Edit popup; null when closed. The dialog owns
-  // its own navigation stack from this initial id.
-  const [quickEditPageId, setQuickEditPageId] = useState<string | null>(null)
+  // The navigation stack shown in the Quick Edit popup; null when closed.
+  // The dialog owns the stack after opening from this initial value.
+  const [quickEditStack, setQuickEditStack] = useState<string[] | null>(null)
   // Settings workspace view (replaces the page/dashboard in the main area).
   const [settingsOpen, setSettingsOpen] = useState(false)
   // Calendar / study timetable view (replaces the page/dashboard in the main area).
@@ -1033,7 +1033,7 @@ export function App(): JSX.Element {
             onExpandedChange={handleExpandedChange}
             onImportFile={handleImportFile}
             onExportPage={handleExportPage}
-            onQuickEdit={(id) => setQuickEditPageId(id)}
+            onQuickEdit={(id) => setQuickEditStack([id])}
           />
         }
       >
@@ -1100,6 +1100,11 @@ export function App(): JSX.Element {
               page={controller.selectedPage}
               linkablePages={linkablePages}
               onOpenPageLink={(id) => void handleSelectPage(id)}
+              onQuickEditPage={(id) =>
+                // Entered from a link in the main tab: keep the source page
+                // under the target so Back returns to it in the popup.
+                setQuickEditStack(controller.selectedPage ? [controller.selectedPage.id, id] : [id])
+              }
               onSaveContent={controller.savePageContent}
               onPageReplaced={controller.applyServerPage}
               onHistoryRestored={() => {
@@ -1152,13 +1157,13 @@ export function App(): JSX.Element {
         action opens that confirmation, and later Mantine portals stack above
         earlier ones, so the confirm must come last to sit above this popup.
       */}
-      {quickEditPageId !== null ? (
+      {quickEditStack !== null ? (
         <QuickEditDialog
-          key={quickEditPageId}
-          initialPageId={quickEditPageId}
+          key={quickEditStack.join('>')}
+          initialStack={quickEditStack}
           pages={controller.pages}
           linkablePages={linkablePages}
-          onClose={() => setQuickEditPageId(null)}
+          onClose={() => setQuickEditStack(null)}
           onSaveContent={controller.savePageContent}
           onPageReplaced={controller.applyServerPage}
           onRenamePage={handleRenamePage}

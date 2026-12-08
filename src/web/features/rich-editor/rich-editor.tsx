@@ -118,6 +118,12 @@ interface RichEditorProps {
   linkablePages?: LinkablePage[]
   /** Opens a page through the controller/tab flow (flushes pending edits). */
   onOpenPage?: (pageId: string) => void
+  /**
+   * Opens a page in the Quick Edit popup instead (Ctrl/Cmd+click or
+   * Ctrl/Cmd+right-click on an internal link). Falls back to `onOpenPage`
+   * when absent.
+   */
+  onQuickEditPage?: (pageId: string) => void
 }
 
 export function RichEditor({
@@ -134,7 +140,8 @@ export function RichEditor({
   onEditorReady,
   toolbarExternal,
   linkablePages = [],
-  onOpenPage
+  onOpenPage,
+  onQuickEditPage
 }: RichEditorProps): JSX.Element {
   const parseResult = parseStoredDocument(storedContent)
   const [showResetConfirm, setShowResetConfirm] = useState(false)
@@ -294,6 +301,7 @@ export function RichEditor({
           toolbarExternal={toolbarExternal}
           linkablePages={linkablePages}
           onOpenPage={onOpenPage}
+          onQuickEditPage={onQuickEditPage}
         />
       </EditorErrorBoundary>
     </div>
@@ -317,6 +325,7 @@ interface InnerProps {
   toolbarExternal?: boolean
   linkablePages?: LinkablePage[]
   onOpenPage?: (pageId: string) => void
+  onQuickEditPage?: (pageId: string) => void
 }
 
 function RichEditorInner(props: InnerProps): JSX.Element {
@@ -333,7 +342,8 @@ function RichEditorInner(props: InnerProps): JSX.Element {
     onEditorReady,
     toolbarExternal,
     linkablePages = [],
-    onOpenPage
+    onOpenPage,
+    onQuickEditPage
   } = props
   // Stable across renders: it is read by a ProseMirror plugin that lives in the
   // editor state for the life of the page, so it must keep the same identity.
@@ -582,15 +592,46 @@ function RichEditorInner(props: InnerProps): JSX.Element {
       if (id === null) return
       if (knownPageIdsRef.current.has(id)) {
         setBrokenLinkNotice(false)
+        // Ctrl/Cmd+click opens the target in Quick Edit; plain click keeps
+        // the tab navigation it has always had.
+        if ((event.ctrlKey || event.metaKey) && onQuickEditPage) {
+          onQuickEditPage(id)
+          return
+        }
         onOpenPage?.(id)
       } else {
         setBrokenLinkNotice(true)
         window.setTimeout(() => setBrokenLinkNotice(false), 4000)
       }
     }
+    // Ctrl/Cmd+right-click on an internal link is Quick Edit too (Trilium's
+    // documented gesture). Plain right-click is left alone for the browser's
+    // own menu; a broken link gets the same notice as the click path.
+    const contextListener = (event: MouseEvent): void => {
+      if (!event.ctrlKey && !event.metaKey) return
+      if (!onQuickEditPage) return
+      const target = event.target as HTMLElement
+      const anchor = target.closest('a[href^="#/page/"]') as HTMLAnchorElement | null
+      if (!anchor) return
+      event.preventDefault()
+      event.stopPropagation()
+      const id = parseInternalLinkHref(anchor.getAttribute('href') ?? '')
+      if (id === null) return
+      if (knownPageIdsRef.current.has(id)) {
+        setBrokenLinkNotice(false)
+        onQuickEditPage(id)
+      } else {
+        setBrokenLinkNotice(true)
+        window.setTimeout(() => setBrokenLinkNotice(false), 4000)
+      }
+    }
     wrapper.addEventListener('click', listener)
-    return () => wrapper.removeEventListener('click', listener)
-  }, [onOpenPage])
+    wrapper.addEventListener('contextmenu', contextListener)
+    return () => {
+      wrapper.removeEventListener('click', listener)
+      wrapper.removeEventListener('contextmenu', contextListener)
+    }
+  }, [onOpenPage, onQuickEditPage])
 
   const navigateToHeading = (blockId: string): void => {
     editor.setTextCursorPosition(blockId, 'start')

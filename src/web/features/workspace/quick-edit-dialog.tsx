@@ -35,7 +35,12 @@ const FULL_SCREEN_BREAKPOINT_PX = 768
  *   switching the main tab; the back button pops it.
  */
 export interface QuickEditDialogProps {
-  initialPageId: string
+  /**
+   * The initial navigation stack (page ids), bottom first. A tree entry is
+   * `[pageId]`; a Ctrl+click on a link is `[sourcePageId, targetPageId]` so
+   * Back returns to where the reader came from.
+   */
+  initialStack: readonly string[]
   pages: Page[]
   linkablePages: Array<{ id: string; title: string; pageType: PageType; content: string }>
   onClose: () => void
@@ -54,7 +59,7 @@ export interface QuickEditDialogProps {
 }
 
 export function QuickEditDialog({
-  initialPageId,
+  initialStack,
   pages,
   linkablePages,
   onClose,
@@ -69,7 +74,7 @@ export function QuickEditDialog({
 }: QuickEditDialogProps): JSX.Element | null {
   // The navigation stack: every internal link followed inside the popup
   // pushes here, so Back returns to the previous note without touching tabs.
-  const [stack, setStack] = useState<string[]>([initialPageId])
+  const [stack, setStack] = useState<string[]>([...initialStack])
   const currentId = stack[stack.length - 1]
   // Derived live from the page list, never a snapshot: a rename or save from
   // either surface stays visible here.
@@ -109,20 +114,37 @@ export function QuickEditDialog({
     })
   }, [flush, onClose])
 
+  // Navigating the stack unmounts the current workspace (PageWorkspace is
+  // keyed by page), so pending edits must flush first or a quick edit could
+  // be lost. A failed flush keeps the current page and shows the error.
+  const navigate = useCallback(
+    (apply: () => void): void => {
+      void flush().then((ok) => {
+        if (ok) apply()
+      })
+    },
+    [flush]
+  )
+
   const goBack = useCallback((): void => {
     if (stack.length > 1) {
-      setStack((previous) => previous.slice(0, -1))
+      navigate(() => setStack((previous) => previous.slice(0, -1)))
     } else {
       close()
     }
-  }, [stack.length, close])
+  }, [stack.length, close, navigate])
 
-  const openLinked = useCallback((id: string): void => {
-    setStack((previous) => {
-      if (previous[previous.length - 1] === id) return previous
-      return [...previous, id]
-    })
-  }, [])
+  const openLinked = useCallback(
+    (id: string): void => {
+      navigate(() => {
+        setStack((previous) => {
+          if (previous[previous.length - 1] === id) return previous
+          return [...previous, id]
+        })
+      })
+    },
+    [navigate]
+  )
 
   // No-arg wrappers bound to the dialog's page: flush first, then App's by-id
   // handlers. EditorHeader calls these without arguments.
@@ -213,6 +235,7 @@ export function QuickEditDialog({
         page={currentPage}
         linkablePages={linkablePages}
         onOpenPageLink={openLinked}
+        onQuickEditPage={openLinked}
         onSaveContent={onSaveContent}
         onPageReplaced={onPageReplaced}
         onRenamePage={onRenamePage}

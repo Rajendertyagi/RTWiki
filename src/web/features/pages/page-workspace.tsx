@@ -82,6 +82,12 @@ interface PageWorkspaceProps {
   linkablePages?: Array<{ id: string; title: string; pageType: PageType; content: string }>
   /** Opens a page through the controller/tab flow. */
   onOpenPageLink?: (pageId: string) => void
+  /**
+   * Opens a page in Quick Edit instead of the tab flow, for Ctrl/Cmd+click on
+   * internal links. Optional: surfaces without a handler fall back to
+   * `onOpenPageLink`.
+   */
+  onQuickEditPage?: (pageId: string) => void
   /** Creates a page through the controller so the tree refreshes (Render Note bridge). */
   onCreatePage?: (title: string) => Promise<{ id: string } | null>
   /** Called after a history restore so the workspace can refresh the page. */
@@ -118,6 +124,7 @@ export function PageWorkspace({
   onEditorStatusChange,
   linkablePages = EMPTY_LINKABLE_PAGES,
   onOpenPageLink,
+  onQuickEditPage,
   onCreatePage,
   onHistoryRestored
 }: PageWorkspaceProps): JSX.Element {
@@ -380,6 +387,7 @@ export function PageWorkspace({
           page={page}
           linkablePages={linkablePages}
           onOpenPageLink={onOpenPageLink}
+          onQuickEditPage={onQuickEditPage}
           onEditorStatusChange={onEditorStatusChange}
           onSaveContent={onSaveContent}
           onPageReplaced={onPageReplaced}
@@ -415,6 +423,7 @@ function PageEditors({
   page,
   linkablePages,
   onOpenPageLink,
+  onQuickEditPage,
   onEditorStatusChange,
   onSaveContent,
   onPageReplaced,
@@ -437,6 +446,7 @@ function PageEditors({
   page: Page
   linkablePages: Array<{ id: string; title: string; pageType: PageType; content: string }>
   onOpenPageLink?: (pageId: string) => void
+  onQuickEditPage?: (pageId: string) => void
   onEditorStatusChange?: (status: EditorStatus) => void
   onSaveContent?: (id: string, content: string) => Promise<boolean>
   onPageReplaced?: (page: Page) => void
@@ -502,6 +512,7 @@ function PageEditors({
           toolbarExternal
           linkablePages={linkablePages}
           onOpenPage={onOpenPageLink}
+          onQuickEditPage={onQuickEditPage}
         />
       </Suspense>
     )

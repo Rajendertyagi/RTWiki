@@ -156,4 +156,116 @@ test.describe('Quick Edit popup', () => {
       .poll(async () => readPageContent(request, mainId), { timeout: 20_000 })
       .toContain('main tab unsaved text')
   })
+
+  /** A Rich document whose only content is one internal link to `targetId`. */
+  function richLinkDoc(targetId: string): string {
+    return JSON.stringify([
+      {
+        type: 'paragraph',
+        content: [
+          {
+            type: 'link',
+            href: `#/page/${targetId}`,
+            content: [{ type: 'text', text: 'to target', styles: {} }]
+          }
+        ]
+      }
+    ])
+  }
+
+  test('Ctrl+click on an internal link opens the target in the popup, and Back returns', async ({
+    page,
+    request
+  }) => {
+    const targetTitle = uniqueTitle('LinkTarget')
+    const targetId = await seedPage(request, targetTitle, 'rich')
+    const sourceTitle = uniqueTitle('LinkSource')
+    const sourceId = await seedPage(request, sourceTitle, 'rich', richLinkDoc(targetId))
+
+    await page.goto(`/?page=${sourceId}`)
+    const mainEditor = page.locator('[data-testid="rich-editor"]').first()
+    await expect(mainEditor).toBeVisible({ timeout: 20_000 })
+
+    await mainEditor
+      .locator('a[href^="#/page/"]')
+      .first()
+      .click({ modifiers: ['Control'] })
+
+    const dialog = quickEditDialog(page)
+    await expect(dialog).toBeVisible()
+    await expect(dialog.getByTestId('editor-title')).toHaveText(targetTitle)
+
+    // Edits in the popup are flushed before the stack pops, so they persist.
+    const dialogEditor = dialog.locator('.bn-editor').first()
+    await expect(dialogEditor).toBeVisible({ timeout: 20_000 })
+    await dialogEditor.click()
+    await page.keyboard.type('edited in popup')
+
+    await dialog.getByTestId('quick-edit-back').click()
+    await expect(dialog.getByTestId('editor-title')).toHaveText(sourceTitle)
+
+    await page.keyboard.press('Escape')
+    await expect(dialog).toBeHidden()
+
+    await expect
+      .poll(async () => readPageContent(request, targetId), { timeout: 20_000 })
+      .toContain('edited in popup')
+    // The main tab never moved.
+    expect(new URL(page.url()).searchParams.get('page')).toBe(sourceId)
+  })
+
+  test('Ctrl+right-click on an internal link opens the target in the popup', async ({
+    page,
+    request
+  }) => {
+    const targetTitle = uniqueTitle('RightTarget')
+    const targetId = await seedPage(request, targetTitle, 'rich')
+    const sourceId = await seedPage(
+      request,
+      uniqueTitle('RightSource'),
+      'rich',
+      richLinkDoc(targetId)
+    )
+
+    await page.goto(`/?page=${sourceId}`)
+    const mainEditor = page.locator('[data-testid="rich-editor"]').first()
+    await expect(mainEditor).toBeVisible({ timeout: 20_000 })
+
+    await mainEditor
+      .locator('a[href^="#/page/"]')
+      .first()
+      .click({ button: 'right', modifiers: ['Control'] })
+
+    const dialog = quickEditDialog(page)
+    await expect(dialog).toBeVisible()
+    await expect(dialog.getByTestId('editor-title')).toHaveText(targetTitle)
+    await page.keyboard.press('Escape')
+    await expect(dialog).toBeHidden()
+  })
+
+  test('Ctrl+click on a broken link shows the notice and opens no popup', async ({
+    page,
+    request
+  }) => {
+    // A well-formed id that has no page behind it.
+    const missingId = '00000000-0000-4000-8000-000000000000'
+    const sourceId = await seedPage(
+      request,
+      uniqueTitle('BrokenSource'),
+      'rich',
+      richLinkDoc(missingId)
+    )
+
+    await page.goto(`/?page=${sourceId}`)
+    const mainEditor = page.locator('[data-testid="rich-editor"]').first()
+    await expect(mainEditor).toBeVisible({ timeout: 20_000 })
+
+    await mainEditor
+      .locator('a[href^="#/page/"]')
+      .first()
+      .click({ modifiers: ['Control'] })
+
+    await expect(page.getByTestId('broken-link-notice')).toBeVisible()
+    await expect(quickEditDialog(page)).toHaveCount(0)
+  })
 })
