@@ -16,7 +16,7 @@ import { updatePage } from '../../services/pages-api.js'
 import { CodeEditor } from '../html-editor/code-editor.js'
 import { formatSource, hasFormatter } from '../html-editor/format-source.js'
 import { createSourceCapabilities } from '../html-editor/source-capabilities.js'
-import type { UseCodeMirrorResult } from '../html-editor/use-codemirror.js'
+import type { EditorStatus, UseCodeMirrorResult } from '../html-editor/use-codemirror.js'
 import { useAutosave } from '../rich-editor/use-autosave.js'
 import type { EditorCapabilities } from '../workspace/capabilities.js'
 import { setWordWrap, useEditorPreferences } from '../workspace/editor-preferences.js'
@@ -55,6 +55,8 @@ export interface RenderNoteWorkspaceProps {
   onToolbarTrailingReady?: (node: ReactNode | null) => void
   /** Publishes the unified source-editor capabilities to the shared shell. */
   onCapabilitiesReady?: (capabilities: EditorCapabilities | null) => void
+  /** Lifts caret/selection + format error to the global status bar, like Code/HTML. */
+  onEditorStatusChange?: (status: EditorStatus) => void
 }
 
 interface InitialContent {
@@ -71,7 +73,8 @@ export default function RenderNoteWorkspace({
   onSaveStateChange,
   onCreatePage,
   onToolbarTrailingReady,
-  onCapabilitiesReady
+  onCapabilitiesReady,
+  onEditorStatusChange
 }: RenderNoteWorkspaceProps): JSX.Element {
   const initial = useMemo<InitialContent>(() => {
     if (storedContent.trim() === '') {
@@ -93,6 +96,12 @@ export default function RenderNoteWorkspace({
   })
   const [fontSize, setFontSize] = useState<number>(14)
   const [formatError, setFormatError] = useState<string | null>(null)
+  const [stats, setStats] = useState<EditorStatus>({
+    line: 1,
+    column: 1,
+    selectedChars: 0,
+    formatError: null
+  })
   const getViewRef = useRef<UseCodeMirrorResult['getView'] | null>(null)
   const editorPrefs = useEditorPreferences()
 
@@ -134,9 +143,18 @@ export default function RenderNoteWorkspace({
     }
   }, [flush, onFlushRef])
 
+  // Lift caret/selection + format error to the global status bar, the same
+  // seam Code and HTML use — format failures surface there, not in a
+  // surface-local alert.
+  useEffect(() => {
+    onEditorStatusChange?.({ ...stats, formatError })
+  }, [stats, formatError, onEditorStatusChange])
+
   const commit = useCallback(
     (next: RenderPageContent): void => {
       setContent(next)
+      // A stale format failure must not outlive the edit that supersedes it.
+      setFormatError(null)
       notifyEdit(serializeRenderContent(next))
     },
     [notifyEdit]
@@ -144,8 +162,6 @@ export default function RenderNoteWorkspace({
 
   const commitSource = useCallback(
     (source: string): void => {
-      // A stale format failure must not outlive the edit that supersedes it.
-      setFormatError(null)
       commit({ ...content, source })
     },
     [commit, content]
@@ -350,6 +366,7 @@ export default function RenderNoteWorkspace({
             placeholder={UI_TEXT.renderNoteSourcePlaceholder}
             wordWrap={editorPrefs.wordWrap}
             fontSize={fontSize}
+            onStatsChange={(next) => setStats((prev) => ({ ...prev, ...next }))}
             onViewAccessor={(getView) => {
               getViewRef.current = getView
             }}
@@ -357,11 +374,6 @@ export default function RenderNoteWorkspace({
         </div>
 
         <div className={classes.previewPane} data-testid="render-note-preview">
-          {formatError !== null ? (
-            <Alert color="yellow" variant="light" data-testid="render-format-error">
-              <Text size="sm">{formatError}</Text>
-            </Alert>
-          ) : null}
           {compiled.error !== null ? (
             <Alert color="red" variant="light" title={UI_TEXT.renderNoteCompileErrorTitle}>
               <Text component="pre" className={classes.raw} data-testid="render-note-compile-error">

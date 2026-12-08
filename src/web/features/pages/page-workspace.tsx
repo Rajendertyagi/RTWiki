@@ -600,6 +600,7 @@ function PageEditors({
           onSaveContent={onSaveContent}
           onFlushRef={onFlushRef}
           onSaveStateChange={onSaveStateChange}
+          onEditorStatusChange={onEditorStatusChange}
           onCreatePage={onCreatePage}
           onToolbarTrailingReady={onRenderToolbarTrailingReady}
           onCapabilitiesReady={onRenderCapabilitiesReady}

@@ -140,4 +140,34 @@ test.describe('homogeneous toolbar on every CodeMirror surface', () => {
     await expect(page.getByTestId('markdown-rendered')).toBeHidden()
     await expect(bar.getByRole('button', { name: 'Bold' })).toBeVisible()
   })
+
+  test('Render Note: a format failure surfaces in the global status bar', async ({
+    page,
+    request
+  }) => {
+    await page.setViewportSize(WIDE)
+    const id = await seedPage(
+      request,
+      'render',
+      JSON.stringify({
+        version: 2,
+        source: 'const broken = (',
+        mode: 'component',
+        enabled: false,
+        language: 'jsx'
+      })
+    )
+    await openById(page, id)
+    await expect(page.getByTestId('render-note-workspace')).toBeVisible({ timeout: 20_000 })
+    await page.getByTestId('render-view-toggle').click()
+    await expect(page.getByTestId('render-note-source-editor')).toBeVisible()
+
+    // Prettier cannot parse the broken source: the failure is reported in
+    // the global status bar (the Code/HTML seam), not as an in-pane alert,
+    // and the source is left untouched.
+    await page.getByTestId('ide-format').click()
+    await expect(page.getByTestId('status-format-error')).toBeVisible({ timeout: 15_000 })
+    await expect(page.getByTestId('render-format-error')).toHaveCount(0)
+    await expect(page.getByTestId('render-note-source-editor')).toContainText('const broken = (')
+  })
 })
