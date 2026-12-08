@@ -43,10 +43,24 @@ test('a JavaScript note completes DOM names', async ({ page, request }) => {
   await expect(popup).toContainText('Document')
 
   // Bare dot: `document.` with no partial identifier still offers members.
+  // Close the popup first so a stale popup from the previous step cannot
+  // false-pass this assertion.
+  await page.keyboard.press('Escape')
+  await expect(popup).toBeHidden()
   await page.keyboard.press('Control+a')
   await page.keyboard.insertText('document.')
   await expect(popup).toBeVisible({ timeout: 10_000 })
   await expect(popup).toContainText('createElement')
+
+  // Unresolved receiver: `el.` is not a known global, so no DOM members are
+  // offered for it (the flat list would have matched `createElement`).
+  await page.keyboard.press('Control+a')
+  await page.keyboard.insertText('el.cre')
+  await page.waitForTimeout(700)
+  const unresolvedText = await page.evaluate(
+    () => document.querySelector('.cm-tooltip-autocomplete')?.textContent ?? ''
+  )
+  expect(unresolvedText).not.toContain('createElement')
 
   // Inside a string literal the DOM source stays silent: no member names
   // are offered for prose. (Asserted on the popup's text rather than with

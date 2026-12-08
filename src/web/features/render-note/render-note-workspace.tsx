@@ -277,6 +277,7 @@ export default function RenderNoteWorkspace({
           leftSection={viewMode === 'preview' ? <IconPencil size={14} /> : <IconEye size={14} />}
           onClick={() => setViewMode(viewMode === 'preview' ? 'edit' : 'preview')}
           data-testid="render-view-toggle"
+          aria-pressed={viewMode === 'edit'}
         >
           {viewMode === 'preview' ? UI_TEXT.editLabel : UI_TEXT.previewLabel}
         </Button>

@@ -305,6 +305,7 @@ export default function CodeNoteWorkspace({
           leftSection={mode === 'preview' ? <IconPencil size={14} /> : <IconEye size={14} />}
           onClick={() => setMode(mode === 'preview' ? 'edit' : 'preview')}
           data-testid="code-note-view-toggle"
+          aria-pressed={mode === 'edit'}
         >
           {mode === 'preview' ? UI_TEXT.codeEditLabel : UI_TEXT.codePreviewLabel}
         </Button>

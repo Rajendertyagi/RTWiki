@@ -232,6 +232,7 @@ export default function MarkdownPageWorkspace({
         leftSection={mode === 'preview' ? <IconPencil size={12} /> : <IconEye size={12} />}
         onClick={() => setMode(mode === 'preview' ? 'edit' : 'preview')}
         data-testid="markdown-view-toggle"
+        aria-pressed={mode === 'edit'}
       >
         {mode === 'preview'
           ? UI_TEXT.markdownWorkspaceEditLabel

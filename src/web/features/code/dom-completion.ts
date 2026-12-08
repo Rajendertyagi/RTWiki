@@ -15,9 +15,10 @@ import type { EditorState } from '@codemirror/state'
  * Completion is receiver-aware for known globals: `document.` resolves
  * through the `document -> Document` global type to Document's members
  * (including inherited ones, expanded through the interface extends map),
- * ranked ahead of the flat name list. An unresolved receiver (`el.`) falls
- * back to the flat list — there is no variable type inference. Inside
- * strings and comments this source offers nothing.
+ * ranked ahead of the flat name list. An unresolved receiver (`el.`) offers
+ * nothing from this source (CodeMirror's local source still applies) —
+ * there is no variable type inference. Inside strings and comments this
+ * source offers nothing.
  *
  * Failure is not an error: if the dataset cannot load, the source resolves
  * `null` and the editor keeps CodeMirror's local completion.
@@ -81,9 +82,9 @@ export function parseReceiverChain(before: string): ReceiverChain | null {
 /**
  * Resolves a receiver chain to a DOM interface name through the global type
  * map. Only the last segment counts (`window.document.` -> Document,
- * `document.` -> Document): an unknown last segment in a multi-segment
- * chain (`document.body.`) resolves to null and falls through to the flat
- * list, rather than wrongly offering the first segment's members.
+ * `document.` -> Document): an unknown last segment (`document.body.`)
+ * resolves to null, and the source then offers nothing for that chain
+ * rather than wrongly offering another segment's members.
  */
 export function resolveReceiverType(
   segments: readonly string[],
@@ -151,26 +152,30 @@ export async function domCompletionSource(
   // Receiver-aware path: `document.cre` offers Document members only.
   if (chain) {
     const typeName = resolveReceiverType(chain.segments, data.globalTypes)
-    if (typeName) {
-      const expanded = expandReceiverMembers(typeName, data.members, data.extends)
-      const matched = [...expanded.keys()]
-        .filter(
-          (name) => chain.prefix === '' || name.toLowerCase().startsWith(chain.prefix.toLowerCase())
-        )
-        .sort(byRank(chain.prefix))
-        .slice(0, MAX_OPTIONS)
-      if (matched.length === 0) return null
-      return {
-        from: word ? word.from : context.pos,
-        options: matched.map((name) => ({
-          label: name,
-          detail: expanded.get(name),
-          type: /^[A-Z]/.test(name) ? 'class' : 'property'
-        })),
-        validFor: /^[\w$]*$/
-      }
+    if (!typeName) {
+      // Unresolved receiver (`el.`, `document.body.`): offering the flat
+      // global list here would suggest names that are not members of
+      // anything the reader wrote. Stay out and let CodeMirror's local
+      // source complete document identifiers instead.
+      return null
     }
-    // Unresolved receiver: fall through to the flat list below.
+    const expanded = expandReceiverMembers(typeName, data.members, data.extends)
+    const matched = [...expanded.keys()]
+      .filter(
+        (name) => chain.prefix === '' || name.toLowerCase().startsWith(chain.prefix.toLowerCase())
+      )
+      .sort(byRank(chain.prefix))
+      .slice(0, MAX_OPTIONS)
+    if (matched.length === 0) return null
+    return {
+      from: word ? word.from : context.pos,
+      options: matched.map((name) => ({
+        label: name,
+        detail: expanded.get(name),
+        type: /^[A-Z]/.test(name) ? 'class' : 'property'
+      })),
+      validFor: /^[\w$]*$/
+    }
   }
 
   const matched = data.names

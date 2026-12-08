@@ -428,6 +428,7 @@ export default function HtmlEditorWorkspace({
             }
           }}
           data-testid="html-view-toggle"
+          aria-pressed={viewMode === 'split'}
         >
           {viewMode === 'preview' ? UI_TEXT.editLabel : UI_TEXT.previewLabel}
         </Button>
