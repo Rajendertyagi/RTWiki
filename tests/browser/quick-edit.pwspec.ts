@@ -1,0 +1,159 @@
+import { type APIRequestContext, expect, type Page, test } from '@playwright/test'
+
+/**
+ * Quick Edit: the full page workspace in a popup, Trilium-style.
+ *
+ * Isolation is the contract these tests pin: the popup edits its own page
+ * without touching the main tab's selection, URL, status bar or flush
+ * registration. Duplicate test ids and two `role="toolbar"` elements exist
+ * while it is open, so every locator here is scoped to the dialog.
+ */
+
+let seq = 0
+
+function uniqueTitle(base: string): string {
+  seq += 1
+  return `${base} ${Date.now()}-${seq}`
+}
+
+async function seedPage(
+  request: APIRequestContext,
+  title: string,
+  pageType: 'rich' | 'code' | 'markdown',
+  content = ''
+): Promise<string> {
+  const res = await request.post('/api/pages', { data: { title, pageType, content } })
+  expect(res.status(), 'seed page should be created').toBe(201)
+  const body = (await res.json()) as { page?: { id: string }; id?: string }
+  const id = body.page?.id ?? body.id
+  if (!id) throw new Error('the created page had no id')
+  return id
+}
+
+async function readPageContent(request: APIRequestContext, id: string): Promise<string> {
+  const res = await request.get(`/api/pages/${id}`)
+  expect(res.status()).toBe(200)
+  const body = (await res.json()) as { page: { content: string } }
+  return body.page.content
+}
+
+function treeRow(page: Page, id: string) {
+  return page.locator(`[role="treeitem"][data-page-id="${id}"]`)
+}
+
+/**
+ * The visible popup. `data-testid` sits on Mantine's hidden Modal-root wrapper,
+ * so scoping by the dialog role is what addresses the rendered content.
+ */
+function quickEditDialog(page: Page) {
+  return page.getByRole('dialog')
+}
+
+test.describe('Quick Edit popup', () => {
+  test('tree menu opens it, edits save, and the main tab is untouched', async ({
+    page,
+    request
+  }) => {
+    const mainTitle = uniqueTitle('Main')
+    const mainId = await seedPage(request, mainTitle, 'rich')
+    const targetTitle = uniqueTitle('QuickTarget')
+    const targetId = await seedPage(request, targetTitle, 'rich')
+
+    await page.goto(`/?page=${mainId}`)
+    await expect(page.locator('[data-testid="rich-editor"]').first()).toBeVisible({
+      timeout: 20_000
+    })
+    const urlBefore = page.url()
+    const statusBefore = await page.getByTestId('workspace-status-bar').textContent()
+
+    await treeRow(page, targetId).click({ button: 'right' })
+    await page.getByTestId('tree-context-menu').getByText('Quick edit').click()
+
+    const dialog = quickEditDialog(page)
+    await expect(dialog).toBeVisible()
+    // The popup hosts the real workspace: toolbar + editor.
+    await expect(dialog.getByRole('toolbar')).toBeVisible()
+    // Typing works immediately (modal focus trap vs editor focus).
+    const dialogEditor = dialog.locator('.bn-editor').first()
+    await dialogEditor.click()
+    await page.keyboard.type('quick edit text')
+
+    // Close through Escape, which flushes first.
+    await page.keyboard.press('Escape')
+    await expect(dialog).toBeHidden()
+
+    // Saved through the normal autosave path.
+    await expect
+      .poll(async () => readPageContent(request, targetId), { timeout: 20_000 })
+      .toContain('quick edit text')
+
+    // Main tab untouched: same URL, same open page, same status bar text.
+    expect(page.url()).toBe(urlBefore)
+    await expect(page.locator('[data-testid="rich-editor"]').first()).toBeVisible()
+    expect(await page.getByTestId('workspace-status-bar').textContent()).toBe(statusBefore)
+  })
+
+  test('Ctrl+right-click on a tree row opens it directly, without the menu', async ({
+    page,
+    request
+  }) => {
+    const targetTitle = uniqueTitle('CtrlRight')
+    const targetId = await seedPage(request, targetTitle, 'rich')
+    await page.goto('/')
+    await expect(treeRow(page, targetId)).toBeVisible({ timeout: 20_000 })
+
+    await treeRow(page, targetId).click({ button: 'right', modifiers: ['Control'] })
+
+    await expect(quickEditDialog(page)).toBeVisible()
+    await expect(page.getByTestId('tree-context-menu')).toHaveCount(0)
+  })
+
+  test('renaming in the popup updates the tree title', async ({ page, request }) => {
+    const title = uniqueTitle('QuickRename')
+    const id = await seedPage(request, title, 'rich')
+    await page.goto('/')
+    await expect(treeRow(page, id)).toBeVisible({ timeout: 20_000 })
+
+    await treeRow(page, id).click({ button: 'right' })
+    await page.getByTestId('tree-context-menu').getByText('Quick edit').click()
+
+    const dialog = quickEditDialog(page)
+    const renamed = uniqueTitle('Renamed')
+    await dialog.getByTestId('editor-title').dblclick()
+    const input = dialog.getByRole('textbox', { name: 'Title' })
+    await input.fill(renamed)
+    await input.press('Enter')
+
+    await expect(treeRow(page, id)).toContainText(renamed, { timeout: 15_000 })
+  })
+
+  test('closing the popup leaves the main tab’s flush working', async ({ page, request }) => {
+    const mainTitle = uniqueTitle('FlushMain')
+    const mainId = await seedPage(request, mainTitle, 'rich')
+    const otherTitle = uniqueTitle('FlushOther')
+    const otherId = await seedPage(request, otherTitle, 'rich')
+    const popupTitle = uniqueTitle('FlushPopup')
+    const popupId = await seedPage(request, popupTitle, 'rich')
+
+    await page.goto(`/?page=${mainId}`)
+    const mainEditor = page.locator('[data-testid="rich-editor"]').first()
+    await expect(mainEditor).toBeVisible({ timeout: 20_000 })
+    await mainEditor.locator('.bn-editor').first().click()
+    await page.keyboard.type('main tab unsaved text')
+
+    // Open and close the popup on a different page.
+    await treeRow(page, popupId).click({ button: 'right' })
+    await page.getByTestId('tree-context-menu').getByText('Quick edit').click()
+    await expect(quickEditDialog(page)).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(quickEditDialog(page)).toBeHidden()
+
+    // Navigating the main tab flushes through the global ref. If the popup
+    // had clobbered it, this edit would not reach the server.
+    await treeRow(page, otherId).click()
+    await expect(page.getByTestId('workspace-status-bar')).toBeVisible()
+    await expect
+      .poll(async () => readPageContent(request, mainId), { timeout: 20_000 })
+      .toContain('main tab unsaved text')
+  })
+})

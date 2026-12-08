@@ -540,6 +540,7 @@ export const UI_TEXT = {
   buildUpdateMessage: 'RTWiki was updated in the background.',
   buildUpdateReload: 'Reload',
   openAction: 'Open',
+  quickEditLabel: 'Quick edit',
   moveToLabel: 'Move',
   moveUpLabel: 'Move up',
   moveDownLabel: 'Move down',

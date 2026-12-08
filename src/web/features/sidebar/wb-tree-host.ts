@@ -55,6 +55,11 @@ export interface PageTreeHostCallbacks {
       | { kind: 'page'; pageId: string; x: number; y: number }
       | { kind: 'root'; x: number; y: number }
   ) => void
+  /**
+   * Opens Quick Edit for a row on Ctrl/Cmd+right-click, instead of the menu.
+   * Absent when the host was built without a quick-edit hook.
+   */
+  onQuickEditPage?: (pageId: string) => void
   /** Commits an inline rename with the title Wunderbaum's editor collected. */
   onRenameCommit: (pageId: string, title: string) => void
   /** Expansion observation for session persistence. */
@@ -705,6 +710,12 @@ export class PageTreeHost {
       // Blank space opens the root/new-page menu.
       if (key === null) {
         options.callbacks.onContextMenu({ kind: 'root', x: ev.clientX, y: ev.clientY })
+        return
+      }
+      // Ctrl/Cmd+right-click on a row is Quick Edit (Trilium's gesture),
+      // not the menu. Blank space above still opens the root menu.
+      if ((ev.ctrlKey || ev.metaKey) && options.callbacks.onQuickEditPage) {
+        options.callbacks.onQuickEditPage(key)
         return
       }
       options.callbacks.onContextMenu({

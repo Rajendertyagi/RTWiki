@@ -431,7 +431,7 @@ describe('inline style objects', () => {
         'dnd-kit sortable transform/transition/zIndex plus runtime block width/height custom properties (definition at :102-108)',
       'src/web/features/tabs/tab-strip.tsx:164':
         'dnd-kit sortable transform/transition/zIndex (definition at :147-151)',
-      'src/web/features/sidebar/tree-context-menu.tsx:325':
+      'src/web/features/sidebar/tree-context-menu.tsx:334':
         'context-menu anchor positioned at runtime pointer coordinates (definition at :135-141)'
     }
 

@@ -16,6 +16,7 @@ import {
   IconFileText,
   IconFolder,
   IconMarkdown,
+  IconPencil,
   IconPlayerPlay,
   IconTrash
 } from '@tabler/icons-react'
@@ -200,6 +201,14 @@ export function TreeContextMenu({
         onClick={() => onAction('open')}
       >
         {UI_TEXT.openAction}
+      </Menu.Item>
+      <Menu.Item
+        leftSection={<IconPencil size={16} />}
+        rightSection={<Kbd>{`${mod}+Right click`}</Kbd>}
+        disabled={isRoot}
+        onClick={() => onAction('quickEdit')}
+      >
+        {UI_TEXT.quickEditLabel}
       </Menu.Item>
       <Menu.Sub openDelay={80} closeDelay={120} safeAreaPolygon>
         <Menu.Sub.Target>

@@ -52,6 +52,7 @@ import {
   resetLayoutPreferences,
   saveLayoutPreferences
 } from './features/workspace/layout-preferences.js'
+import { QuickEditDialog } from './features/workspace/quick-edit-dialog.js'
 import { StatusBar, type StatusSaveState } from './features/workspace/status-bar.js'
 import { useBuildUpdate } from './features/workspace/use-build-update.js'
 
@@ -326,6 +327,9 @@ export function App(): JSX.Element {
    */
   const [newDialogOpen, setNewDialogOpen] = useState(false)
   const [newDialogType, setNewDialogType] = useState<PageType>('rich')
+  // The page shown in the Quick Edit popup; null when closed. The dialog owns
+  // its own navigation stack from this initial id.
+  const [quickEditPageId, setQuickEditPageId] = useState<string | null>(null)
   // Settings workspace view (replaces the page/dashboard in the main area).
   const [settingsOpen, setSettingsOpen] = useState(false)
   // Calendar / study timetable view (replaces the page/dashboard in the main area).
@@ -1029,6 +1033,7 @@ export function App(): JSX.Element {
             onExpandedChange={handleExpandedChange}
             onImportFile={handleImportFile}
             onExportPage={handleExportPage}
+            onQuickEdit={(id) => setQuickEditPageId(id)}
           />
         }
       >
@@ -1141,6 +1146,32 @@ export function App(): JSX.Element {
         onCreate={handleCreatePage}
         initialType={newDialogType}
       />
+
+      {/*
+        Rendered BEFORE DeleteConfirmModal on purpose: the dialog's delete
+        action opens that confirmation, and later Mantine portals stack above
+        earlier ones, so the confirm must come last to sit above this popup.
+      */}
+      {quickEditPageId !== null ? (
+        <QuickEditDialog
+          key={quickEditPageId}
+          initialPageId={quickEditPageId}
+          pages={controller.pages}
+          linkablePages={linkablePages}
+          onClose={() => setQuickEditPageId(null)}
+          onSaveContent={controller.savePageContent}
+          onPageReplaced={controller.applyServerPage}
+          onRenamePage={handleRenamePage}
+          onSaveIdentity={controller.savePageIdentity}
+          onDeleteRequest={handleDeleteRequest}
+          onDuplicate={(id) => void handleDuplicate(id)}
+          refreshPages={controller.refreshPages}
+          onCreatePage={async (title) => {
+            const created = await controller.createPage(title, 'rich')
+            return created ? { id: created.id } : null
+          }}
+        />
+      ) : null}
 
       <DeleteConfirmModal
         opened={deleteTarget !== null}

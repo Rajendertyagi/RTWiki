@@ -52,6 +52,8 @@ interface SidebarProps {
   onImportFile: (files: File[]) => Promise<boolean>
   /** Exports the given page (context-menu action). */
   onExportPage: (pageId: string) => void
+  /** Opens the Quick Edit popup for a page (context menu / Ctrl+right-click). */
+  onQuickEdit?: (id: string) => void
 }
 
 export function Sidebar({
@@ -77,7 +79,8 @@ export function Sidebar({
   seedExpandedIds,
   onExpandedChange,
   onImportFile,
-  onExportPage
+  onExportPage,
+  onQuickEdit
 }: SidebarProps): JSX.Element {
   const [importError, setImportError] = useState<string | null>(null)
 
@@ -182,7 +185,8 @@ export function Sidebar({
                 onMoveRelative,
                 onDropMove,
                 onRequestImport: requestImport,
-                onExportPage
+                onExportPage,
+                onQuickEdit
               }}
               onCreateRoot={onCreateRoot}
               seedExpandedIds={seedExpandedIds}

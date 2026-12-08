@@ -33,6 +33,8 @@ export interface PageTreeControllerHooks {
   onRequestImport?: () => void
   /** Exports the given page (page context menu). */
   onExportPage?: (pageId: string) => void
+  /** Opens the Quick Edit popup for a page (context menu / Ctrl+right-click). */
+  onQuickEdit?: (id: string) => void
 }
 
 interface PageTreeProps {
@@ -156,6 +158,10 @@ export function PageTree({
         )
       },
       onContextMenu: (payload) => contextMenuRequestRef.current(payload),
+      onQuickEditPage: (pageId) => {
+        debugLog('ui', 'ui_context_menu_action', { pageId, code: 'quickEdit' })
+        callbacksRef.current.hooks.onQuickEdit?.(pageId)
+      },
       onRenameCommit: (pageId, title) => {
         callbacksRef.current.hooks.onRename(pageId, title)
       },
@@ -274,6 +280,7 @@ export function PageTree({
     }
     const id = menu.pageId
     if (action === 'open') onOpen(id)
+    if (action === 'quickEdit') hooks.onQuickEdit?.(id)
     if (action.startsWith('after')) {
       const pageType = typeFromAction(action)
       if (pageType) hooks.onCreateAfterOfType?.(id, pageType)
