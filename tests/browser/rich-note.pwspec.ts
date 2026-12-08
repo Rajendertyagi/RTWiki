@@ -256,13 +256,18 @@ test.describe('Rich Note lifecycle (real application)', () => {
     request
   }) => {
     const title = uniqueTitle('Static HTML page')
-    // Empty content leniently becomes the canonical empty HTML document,
-    // which shows the empty-page state — never the Rich editor. The sandbox
-    // frame itself is covered by the dedicated preview suites.
+    // Empty content leniently becomes the canonical empty HTML document
+    // (v3, preview-only by default) — never the Rich editor. The sandbox
+    // frame itself is covered by the dedicated preview suites; here the
+    // contract is that an HTML page opens its own workspace and preview.
     await seedPage(request, title, 'html', '')
     await page.goto('/')
     await openNote(page, title)
-    await expect(page.getByText(/no content yet/i)).toBeVisible()
+    await expect(page.getByTestId('html-editor-workspace')).toBeVisible()
+    await expect(page.getByTestId('html-preview-pane')).toBeVisible()
+    const frame = page.getByTestId('preview-iframe')
+    await expect(frame).toBeVisible()
+    await expect(frame).toHaveAttribute('sandbox', 'allow-scripts')
     await expect(page.locator(editorRoot)).toHaveCount(0)
     await expect(page.locator('.bn-editor')).toHaveCount(0)
   })
