@@ -231,13 +231,13 @@ test.describe('a ```mermaid fence on a Markdown page', () => {
       element.setAttribute('data-mm-before-round-trip', 'yes')
     })
 
-    await page.getByTestId('markdown-edit-button').click()
+    await page.getByTestId('markdown-view-toggle').click()
     const editor = page.getByTestId('code-editor-markdown')
     await expect(editor).toBeVisible()
     await editor.click()
     await page.keyboard.press('Control+End')
     await page.keyboard.type('\n\nA typed tail.')
-    await page.getByTestId('markdown-preview-button').click()
+    await page.getByTestId('markdown-view-toggle').click()
 
     await expect(page.getByTestId('markdown-rendered')).toContainText('A typed tail.')
     await expect(placeholder(page).locator('svg')).toBeVisible()
@@ -249,12 +249,12 @@ test.describe('a ```mermaid fence on a Markdown page', () => {
     // And a second round trip, because the first one can succeed for the wrong
     // reason - a fresh effect - while the wiring underneath has quietly stopped
     // following the content.
-    await page.getByTestId('markdown-edit-button').click()
+    await page.getByTestId('markdown-view-toggle').click()
     await expect(page.getByTestId('code-editor-markdown')).toBeVisible()
     await page.getByTestId('code-editor-markdown').click()
     await page.keyboard.press('Control+End')
     await page.keyboard.type('\n\nAnd more.')
-    await page.getByTestId('markdown-preview-button').click()
+    await page.getByTestId('markdown-view-toggle').click()
     await expect(placeholder(page).locator('svg')).toBeVisible()
     await expect(page.getByTestId('markdown-rendered')).toContainText('And more.')
 

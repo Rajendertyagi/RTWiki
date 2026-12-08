@@ -489,8 +489,10 @@ export default function HtmlEditorWorkspace({
     // toolbars stacked is a visual defect, and it makes every control ambiguous
     // to both a reader and a test.
     onToolbarReady?.(fullscreen ? null : toolbarNode)
-    return () => onToolbarReady?.(null)
   }, [toolbarNode, onToolbarReady, fullscreen])
+  // Withdraw only on unmount: nulling on every toolbarNode identity change
+  // (caret stats recreate it) flashed an empty row in the parent.
+  useEffect(() => () => onToolbarReady?.(null), [onToolbarReady])
 
   // Keyboard shortcuts (Shift+Alt+F format, F11 full-screen) attach to the
   // source view container via a ref listener so the static wrapper element

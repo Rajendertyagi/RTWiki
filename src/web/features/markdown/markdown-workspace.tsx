@@ -205,10 +205,16 @@ export default function MarkdownPageWorkspace({
    * documented on `diagramActions` in `page-workspace.tsx` — a `setState` given a
    * function calls it as an updater.
    */
+  /*
+   * Publishes upward without withdrawing on identity change: the cleanup
+   * nulls only on unmount. (The previous shape — cleanup nulling on every
+   * dep change — flashed the skeleton row whenever the published value
+   * changed identity, e.g. on a mode switch.)
+   */
   useEffect(() => {
     onCapabilitiesReady?.(capabilities)
-    return () => onCapabilitiesReady?.(null)
   }, [capabilities, onCapabilitiesReady])
+  useEffect(() => () => onCapabilitiesReady?.(null), [onCapabilitiesReady])
 
   /*
    * The view switch, handed up to the same row.
@@ -220,29 +226,20 @@ export default function MarkdownPageWorkspace({
    */
   useEffect(() => {
     onViewSwitchReady?.(
-      <Group gap="xs" wrap="nowrap">
-        <Button
-          size="compact-xs"
-          variant={mode === 'edit' ? 'filled' : 'light'}
-          leftSection={<IconPencil size={12} />}
-          onClick={() => setMode('edit')}
-          data-testid="markdown-edit-button"
-        >
-          {UI_TEXT.markdownWorkspaceEditLabel}
-        </Button>
-        <Button
-          size="compact-xs"
-          variant={mode === 'preview' ? 'filled' : 'light'}
-          leftSection={<IconEye size={12} />}
-          onClick={() => setMode('preview')}
-          data-testid="markdown-preview-button"
-        >
-          {UI_TEXT.markdownWorkspacePreviewLabel}
-        </Button>
-      </Group>
+      <Button
+        size="compact-xs"
+        variant="subtle"
+        leftSection={mode === 'preview' ? <IconPencil size={12} /> : <IconEye size={12} />}
+        onClick={() => setMode(mode === 'preview' ? 'edit' : 'preview')}
+        data-testid="markdown-view-toggle"
+      >
+        {mode === 'preview'
+          ? UI_TEXT.markdownWorkspaceEditLabel
+          : UI_TEXT.markdownWorkspacePreviewLabel}
+      </Button>
     )
-    return () => onViewSwitchReady?.(null)
   }, [mode, onViewSwitchReady])
+  useEffect(() => () => onViewSwitchReady?.(null), [onViewSwitchReady])
   const [stats, setStats] = useState<EditorStatus>({
     line: 1,
     column: 1,

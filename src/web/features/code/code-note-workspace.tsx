@@ -1,7 +1,7 @@
 import { openSearchPanel } from '@codemirror/search'
 import {
-  ActionIcon,
   Alert,
+  Button,
   Group,
   Select,
   Stack,
@@ -253,10 +253,13 @@ export default function CodeNoteWorkspace({
     [editorPrefs.wordWrap, fontSize, editorLanguage, handleFormat, save]
   )
 
+  // Publish without withdrawing on identity change (null only on unmount):
+  // the previous cleanup-on-change shape flashed the skeleton row whenever
+  // font size, word wrap, or language changed the capabilities identity.
   useEffect(() => {
     onCapabilitiesReady?.(capabilities)
-    return () => onCapabilitiesReady?.(null)
   }, [capabilities, onCapabilitiesReady])
+  useEffect(() => () => onCapabilitiesReady?.(null), [onCapabilitiesReady])
 
   const languageOptions = useMemo(
     () => [
@@ -273,9 +276,11 @@ export default function CodeNoteWorkspace({
    * text buttons. The labels made each select 36px tall and the group wrapped
    * to three rows, which grew the shared bar to 58px/123px and pushed it above
    * the tab strip (F1). Labels now live in tooltips and the selects are the
-   * compact size, so all four controls sit in the one fixed-height row. The
+   * compact size, so all controls sit in the one fixed-height row. The
    * shell measures this group and reserves its width before splitting the
-   * formatting controls, so it stays on-screen at both viewports.
+   * formatting controls, so it stays on-screen at both viewports. The
+   * Edit/Preview switch is the same single toggle the HTML and Render
+   * surfaces use, not a pair of buttons.
    */
   useEffect(() => {
     onViewSwitchReady?.(
@@ -294,30 +299,15 @@ export default function CodeNoteWorkspace({
             data-testid="code-note-language"
           />
         </Tooltip>
-        <Tooltip label={UI_TEXT.codeEditLabel} position="bottom">
-          <ActionIcon
-            variant={mode === 'edit' ? 'filled' : 'subtle'}
-            color={mode === 'edit' ? 'blue' : undefined}
-            aria-label={UI_TEXT.codeEditLabel}
-            aria-pressed={mode === 'edit'}
-            onClick={() => setMode('edit')}
-            data-testid="code-note-edit-button"
-          >
-            <IconPencil size={14} />
-          </ActionIcon>
-        </Tooltip>
-        <Tooltip label={UI_TEXT.codePreviewLabel} position="bottom">
-          <ActionIcon
-            variant={mode === 'preview' ? 'filled' : 'subtle'}
-            color={mode === 'preview' ? 'blue' : undefined}
-            aria-label={UI_TEXT.codePreviewLabel}
-            aria-pressed={mode === 'preview'}
-            onClick={() => setMode('preview')}
-            data-testid="code-note-preview-button"
-          >
-            <IconEye size={14} />
-          </ActionIcon>
-        </Tooltip>
+        <Button
+          size="xs"
+          variant="subtle"
+          leftSection={mode === 'preview' ? <IconPencil size={14} /> : <IconEye size={14} />}
+          onClick={() => setMode(mode === 'preview' ? 'edit' : 'preview')}
+          data-testid="code-note-view-toggle"
+        >
+          {mode === 'preview' ? UI_TEXT.codeEditLabel : UI_TEXT.codePreviewLabel}
+        </Button>
         <Tooltip label={UI_TEXT.codeIndentLabel} position="bottom">
           <Select
             size="xs"
@@ -331,8 +321,8 @@ export default function CodeNoteWorkspace({
         </Tooltip>
       </Group>
     )
-    return () => onViewSwitchReady?.(null)
   }, [commit, indentUnit, language, languageOptions, mode, onViewSwitchReady, source])
+  useEffect(() => () => onViewSwitchReady?.(null), [onViewSwitchReady])
 
   /*
    * The preview is derived, never stored. `highlightToTokens` is the one Shiki

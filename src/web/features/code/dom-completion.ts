@@ -139,14 +139,16 @@ export async function domCompletionSource(
 ): Promise<CompletionResult | null> {
   if (isInStringOrComment(context.state, context.pos)) return null
   const word = context.matchBefore(/[\w$]+/)
-  if (!word && !context.explicit) return null
+  const tailStart = Math.max(0, context.pos - 256)
+  const chain = parseReceiverChain(context.state.doc.sliceString(tailStart, context.pos))
+  // A bare receiver dot (`document.`) has no word character yet: still offer
+  // members for it. Without a chain and without an explicit trigger, stay out.
+  if (!word && !context.explicit && !chain) return null
   const prefix = word?.text ?? ''
   const data = await loadData()
   if (data.names.length === 0) return null
 
   // Receiver-aware path: `document.cre` offers Document members only.
-  const tailStart = Math.max(0, context.pos - 256)
-  const chain = parseReceiverChain(context.state.doc.sliceString(tailStart, context.pos))
   if (chain) {
     const typeName = resolveReceiverType(chain.segments, data.globalTypes)
     if (typeName) {

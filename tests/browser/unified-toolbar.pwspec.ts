@@ -45,7 +45,7 @@ async function openMarkdownNote(
   await page.goto(`/?page=${id}`)
   // The editor must be in Edit mode for a caret to exist; Preview is the default.
   await expect(page.getByTestId('markdown-workspace')).toBeVisible({ timeout: 20_000 })
-  await page.getByTestId('markdown-edit-button').click()
+  await page.getByTestId('markdown-view-toggle').click()
   await expect(page.locator('.cm-content')).toBeVisible({ timeout: 20_000 })
   await page.waitForTimeout(300)
   return id
@@ -132,14 +132,22 @@ test.describe('unified toolbar is one bar, on every surface', () => {
     // being dropped. Count both so this still guards against a reduced control
     // set — the intent of the test — instead of asserting a stale on-bar count.
     // Asserted as a floor so adding a control later does not fail it; the exact
-    // figure is asserted in the model unit test.
+    // figure is asserted in the model unit test. At this width the whole set
+    // may fit on the bar (no overflow trigger exists then) — count what is
+    // there either way.
     const bar = page.getByRole('toolbar')
     const onBar = await bar.getByRole('button').count()
-    await bar.getByRole('button', { name: /More formatting/i }).click()
-    const inOverflow = await page.getByRole('dialog').getByRole('button').count()
-    // 36 commands + the overflow trigger (the two trailing view controls are
-    // not formatting commands, but leave the floor loose enough to include them).
-    expect(onBar + inOverflow).toBeGreaterThanOrEqual(37)
+    let inOverflow = 0
+    const more = bar.getByRole('button', { name: /More formatting/i })
+    if ((await more.count()) > 0) {
+      await more.click()
+      inOverflow = await page.getByRole('dialog').getByRole('button').count()
+    }
+    // 34 controls render for Markdown (the full model minus linked-page and
+    // include, which have no Markdown spelling) + the single trailing view
+    // toggle; the overflow trigger adds one more when controls do not fit.
+    // Asserted as a floor so adding a control later does not fail it.
+    expect(onBar + inOverflow).toBeGreaterThanOrEqual(35)
   })
 })
 

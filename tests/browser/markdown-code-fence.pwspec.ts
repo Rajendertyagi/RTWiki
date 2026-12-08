@@ -33,7 +33,7 @@ test('a Python fence in Markdown Edit mode is highlighted', async ({ page, reque
   await page.evaluate(() => sessionStorage.clear())
   await page.goto('/')
   await page.getByRole('button', { name: `Open ${title}`, exact: true }).click()
-  await page.getByTestId('markdown-edit-button').click()
+  await page.getByTestId('markdown-view-toggle').click()
   await expect(page.locator('[data-testid="markdown-workspace"] .cm-content')).toBeVisible()
 
   await expectAllTokensColoured(page, 'code-editor-markdown', 'Markdown fence')

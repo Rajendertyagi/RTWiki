@@ -388,8 +388,8 @@ export default function FileNoteWorkspace({
 
   useEffect(() => {
     onToolbarTrailingReady?.(toolbarTrailing)
-    return () => onToolbarTrailingReady?.(null)
   }, [toolbarTrailing, onToolbarTrailingReady])
+  useEffect(() => () => onToolbarTrailingReady?.(null), [onToolbarTrailingReady])
 
   const renderPreview = (): JSX.Element | null => {
     if (content === null || strategy === null) return null

@@ -259,10 +259,12 @@ export default function RenderNoteWorkspace({
     [content.language, editorPrefs.wordWrap, fontSize, handleFormat, save]
   )
 
+  // Publish without withdrawing on identity change (null only on unmount):
+  // cleanup-on-change flashed the skeleton row on every identity change.
   useEffect(() => {
     onCapabilitiesReady?.(capabilities)
-    return () => onCapabilitiesReady?.(null)
   }, [capabilities, onCapabilitiesReady])
+  useEffect(() => () => onCapabilitiesReady?.(null), [onCapabilitiesReady])
 
   // The active-content control, the language choice and the Edit/Preview view
   // switch live in the shared toolbar, not the body.
@@ -311,8 +313,8 @@ export default function RenderNoteWorkspace({
 
   useEffect(() => {
     onToolbarTrailingReady?.(toolbarTrailing)
-    return () => onToolbarTrailingReady?.(null)
   }, [toolbarTrailing, onToolbarTrailingReady])
+  useEffect(() => () => onToolbarTrailingReady?.(null), [onToolbarTrailingReady])
 
   if (initial.content === null) {
     return (

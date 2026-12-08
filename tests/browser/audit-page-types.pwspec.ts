@@ -158,9 +158,9 @@ test.describe('Runtime audit — seven page types', () => {
       page.getByTestId('markdown-workspace'),
       'J04 step 1: markdown workspace'
     ).toBeVisible()
-    await page.getByTestId('markdown-edit-button').click()
+    await page.getByTestId('markdown-view-toggle').click()
     await typeInCodeMirror(page, '# Audit Markdown Heading', true)
-    await page.getByTestId('markdown-preview-button').click()
+    await page.getByTestId('markdown-view-toggle').click()
     await expect(
       page
         .getByTestId('markdown-rendered')

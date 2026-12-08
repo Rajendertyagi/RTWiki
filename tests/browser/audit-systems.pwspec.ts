@@ -162,7 +162,7 @@ test.describe('Runtime audit — systems', () => {
       JSON.stringify({ version: 1, markdown: 'First version' })
     )
     await openViaFinder(page, title, id)
-    await page.getByTestId('markdown-edit-button').click()
+    await page.getByTestId('markdown-view-toggle').click()
     await page.locator('.cm-content').first().click()
     await page.keyboard.press('Control+a')
     await page.keyboard.type('Second version')
@@ -393,8 +393,7 @@ test.describe('Runtime audit — systems', () => {
     const sharedBar = page.getByRole('toolbar')
     await expect(sharedBar.first(), 'D2: shared DocumentToolbar must exist').toBeVisible()
     await expect(page.getByTestId('code-note-language'), 'D2: language control').toBeVisible()
-    await expect(page.getByTestId('code-note-edit-button'), 'D2: Edit control').toBeVisible()
-    await expect(page.getByTestId('code-note-preview-button'), 'D2: Preview control').toBeVisible()
+    await expect(page.getByTestId('code-note-view-toggle'), 'D2: view toggle').toBeVisible()
     await expect(page.getByTestId('code-note-indent'), 'D2: Indent control').toBeVisible()
     const insideShared = await page.evaluate(() => {
       const bar = document.querySelector('[role="toolbar"]')

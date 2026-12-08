@@ -208,7 +208,7 @@ describe('CodeNoteWorkspace', () => {
     try {
       const editorHost = mounted.container.querySelector('[data-testid="code-editor-javascript"]')
       const paneClassBefore = editorHost?.parentElement?.className ?? ''
-      await mounted.click('code-note-preview-button')
+      await mounted.click('code-note-view-toggle')
       // The preview highlight is asynchronous (one lazy Shiki service).
       const preview = await waitForElement(
         mounted.container,

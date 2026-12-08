@@ -36,7 +36,7 @@ async function openEditable(
     // The Markdown workspace is a mode switch plus a CodeMirror pane; the pane
     // is only mounted in edit mode, so the Edit control has to be pressed first.
     await expect(page.getByTestId('markdown-workspace')).toBeVisible()
-    await page.getByTestId('markdown-edit-button').click()
+    await page.getByTestId('markdown-view-toggle').click()
     await expect(page.locator('[data-testid="markdown-workspace"] .cm-content')).toBeVisible()
     return {
       page,

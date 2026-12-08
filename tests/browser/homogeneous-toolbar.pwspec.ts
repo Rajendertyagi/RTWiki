@@ -68,7 +68,7 @@ test.describe('homogeneous toolbar on every CodeMirror surface', () => {
       await expect(page.getByTestId(controlId), `${controlId} in Edit`).toBeVisible()
     }
 
-    await page.getByTestId('code-note-preview-button').click()
+    await page.getByTestId('code-note-view-toggle').click()
     await expect(page.getByTestId('code-note-preview')).toBeVisible()
     await expect(page.getByTestId('code-editor-javascript')).toBeHidden()
     for (const controlId of IDE_CONTROLS) {
@@ -77,7 +77,7 @@ test.describe('homogeneous toolbar on every CodeMirror surface', () => {
 
     // Back to Edit: the hidden editor must recover measurement and accept
     // typing (CodeMirror re-measures on visibility return).
-    await page.getByTestId('code-note-edit-button').click()
+    await page.getByTestId('code-note-view-toggle').click()
     const editorContent = page.locator('[data-testid="code-editor-javascript"] .cm-content')
     await expect(editorContent).toBeVisible()
     await editorContent.click()
@@ -135,7 +135,7 @@ test.describe('homogeneous toolbar on every CodeMirror surface', () => {
     const bar = page.getByRole('toolbar')
     await expect(bar.getByRole('button', { name: 'Bold' })).toBeVisible()
 
-    await page.getByTestId('markdown-edit-button').click()
+    await page.getByTestId('markdown-view-toggle').click()
     await expect(page.getByTestId('code-editor-markdown')).toBeVisible()
     await expect(page.getByTestId('markdown-rendered')).toBeHidden()
     await expect(bar.getByRole('button', { name: 'Bold' })).toBeVisible()

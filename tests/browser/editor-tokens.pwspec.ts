@@ -80,7 +80,7 @@ test.describe('editor token colours', () => {
       const title = `TokMd ${scheme} ${Date.now()}`
       await seedMarkdownPage(request, title)
       await openPage(page, title)
-      await page.getByTestId('markdown-edit-button').click()
+      await page.getByTestId('markdown-view-toggle').click()
       await expect(page.locator('[data-testid="markdown-workspace"] .cm-content')).toBeVisible()
       await expectAllTokensColoured(page, 'code-editor-markdown', `Markdown ${scheme}`)
     })

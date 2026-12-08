@@ -42,6 +42,12 @@ test('a JavaScript note completes DOM names', async ({ page, request }) => {
   await expect(popup).toContainText('createElement')
   await expect(popup).toContainText('Document')
 
+  // Bare dot: `document.` with no partial identifier still offers members.
+  await page.keyboard.press('Control+a')
+  await page.keyboard.insertText('document.')
+  await expect(popup).toBeVisible({ timeout: 10_000 })
+  await expect(popup).toContainText('createElement')
+
   // Inside a string literal the DOM source stays silent: no member names
   // are offered for prose. (Asserted on the popup's text rather than with
   // `.not.toContainText`, which fails when the popup is absent entirely —
