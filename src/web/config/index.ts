@@ -94,6 +94,12 @@ export const LAYOUT = {
    * otherwise depends on portal mount order), which is why this is explicit.
    */
   confirmZIndex: 1100,
+  /**
+   * Quick Edit popup width on desktop (Trilium parity: its popup dialog is
+   * capped at 75vw). Mantine's modal `size` accepts any CSS length; below the
+   * mobile breakpoint the popup is full-screen instead.
+   */
+  quickEditWidth: '75vw',
   /** Global application status-bar height (footer). Matches Trilium StatusBar 28px. */
   statusBarHeight: 28,
   /** Tab strip geometry. */
@@ -549,6 +555,8 @@ export const UI_TEXT = {
   buildUpdateReload: 'Reload',
   openAction: 'Open',
   quickEditLabel: 'Quick edit',
+  quickEditOpenInTabLabel: 'Open in tab',
+  quickEditAlreadyOpenMessage: 'This page is already open in the main tab.',
   moveToLabel: 'Move',
   moveUpLabel: 'Move up',
   moveDownLabel: 'Move down',

@@ -294,6 +294,153 @@ test.describe('Quick Edit popup', () => {
     await page.unroute('**/api/pages/**')
   })
 
+  test('the popup is 75% of the viewport wide on desktop', async ({ page, request }) => {
+    await page.setViewportSize({ width: 1600, height: 900 })
+    const id = await seedPage(request, uniqueTitle('QuickWidth'), 'rich')
+    await page.goto('/')
+    await treeRow(page, id).click({ button: 'right' })
+    await page.getByTestId('tree-context-menu').getByText('Quick edit').click()
+
+    const dialog = quickEditDialog(page)
+    await expect(dialog).toBeVisible()
+    const box = await dialog.boundingBox()
+    const viewport = page.viewportSize()
+    expect(box).not.toBeNull()
+    // Trilium parity: 75vw, within tolerance for borders.
+    expect(box?.width ?? 0).toBeGreaterThan((viewport?.width ?? 0) * 0.7)
+    expect(box?.width ?? 0).toBeLessThan((viewport?.width ?? 0) * 0.8)
+  })
+
+  test('the Quick edit menu row is single-line with no Kbd', async ({ page, request }) => {
+    const id = await seedPage(request, uniqueTitle('QuickMenuRow'), 'rich')
+    await page.goto('/')
+    await treeRow(page, id).click({ button: 'right' })
+    const menu = page.getByTestId('tree-context-menu')
+    await expect(menu).toBeVisible()
+
+    const openItem = menu.getByRole('menuitem', { name: 'Open', exact: true })
+    const quickItem = menu.getByRole('menuitem', { name: 'Quick edit', exact: true })
+    await expect(quickItem).toHaveAttribute('title', /Right click/)
+    // No wrapping Kbd anywhere in the menu row.
+    await expect(quickItem.locator('kbd')).toHaveCount(0)
+    const openBox = await openItem.boundingBox()
+    const quickBox = await quickItem.boundingBox()
+    expect(Math.abs((quickBox?.height ?? 0) - (openBox?.height ?? 0))).toBeLessThanOrEqual(2)
+  })
+
+  test('maximize opens the popup page in the main tab and persists edits', async ({
+    page,
+    request
+  }) => {
+    const id = await seedPage(request, uniqueTitle('QuickMax'), 'rich')
+    await page.goto('/')
+    await treeRow(page, id).click({ button: 'right' })
+    await page.getByTestId('tree-context-menu').getByText('Quick edit').click()
+
+    const dialog = quickEditDialog(page)
+    const editor = dialog.locator('.bn-editor').first()
+    await expect(editor).toBeVisible({ timeout: 20_000 })
+    await editor.click()
+    await page.keyboard.type('maximize marker')
+
+    await dialog.getByTestId('quick-edit-maximize').click()
+    await expect(dialog).toBeHidden()
+    expect(new URL(page.url()).searchParams.get('page')).toBe(id)
+    await expect
+      .poll(async () => readPageContent(request, id), { timeout: 20_000 })
+      .toContain('maximize marker')
+  })
+
+  test('maximize failure keeps the popup open with the save error', async ({ page, request }) => {
+    const id = await seedPage(request, uniqueTitle('QuickMaxFail'), 'rich')
+    await page.goto('/')
+    await treeRow(page, id).click({ button: 'right' })
+    await page.getByTestId('tree-context-menu').getByText('Quick edit').click()
+
+    const dialog = quickEditDialog(page)
+    const editor = dialog.locator('.bn-editor').first()
+    await expect(editor).toBeVisible({ timeout: 20_000 })
+    await editor.click()
+    await page.keyboard.type('cannot save marker')
+
+    await page.route('**/api/pages/**', (route) => route.fulfill({ status: 500, body: 'nope' }))
+    await dialog.getByTestId('quick-edit-maximize').click()
+    await expect(dialog.getByTestId('quick-edit-save-error')).toBeVisible({ timeout: 20_000 })
+    await expect(dialog).toBeVisible()
+    await page.unroute('**/api/pages/**')
+  })
+
+  test('opening the popup flushes the main tab first', async ({ page, request }) => {
+    const mainId = await seedPage(request, uniqueTitle('OpenFlushMain'), 'rich')
+    const popupId = await seedPage(request, uniqueTitle('OpenFlushPopup'), 'rich')
+    await page.goto(`/?page=${mainId}`)
+    const mainEditor = page.locator('[data-testid="rich-editor"]').first()
+    await expect(mainEditor).toBeVisible({ timeout: 20_000 })
+    await mainEditor.locator('.bn-editor').first().click()
+    await page.keyboard.type('flushed before open')
+
+    await treeRow(page, popupId).click({ button: 'right' })
+    await page.getByTestId('tree-context-menu').getByText('Quick edit').click()
+    await expect(quickEditDialog(page)).toBeVisible()
+
+    // The main tab was saved as part of opening, without navigating it.
+    await expect
+      .poll(async () => readPageContent(request, mainId), { timeout: 20_000 })
+      .toContain('flushed before open')
+  })
+
+  test('a failed opening flush does not open the popup', async ({ page, request }) => {
+    const mainId = await seedPage(request, uniqueTitle('OpenFlushFailMain'), 'rich')
+    const popupId = await seedPage(request, uniqueTitle('OpenFlushFailPopup'), 'rich')
+    await page.goto(`/?page=${mainId}`)
+    const mainEditor = page.locator('[data-testid="rich-editor"]').first()
+    await expect(mainEditor).toBeVisible({ timeout: 20_000 })
+    await mainEditor.locator('.bn-editor').first().click()
+    await page.keyboard.type('unsavable main text')
+
+    await page.route('**/api/pages/**', (route) => route.fulfill({ status: 500, body: 'nope' }))
+    await treeRow(page, popupId).click({ button: 'right' })
+    await page.getByTestId('tree-context-menu').getByText('Quick edit').click()
+
+    await expect(page.getByTestId('pending-flush-error')).toBeVisible({ timeout: 20_000 })
+    await expect(quickEditDialog(page)).toHaveCount(0)
+    await page.unroute('**/api/pages/**')
+  })
+
+  test('same-page maximize is refused, and closing reconciles the main tab', async ({
+    page,
+    request
+  }) => {
+    const id = await seedPage(request, uniqueTitle('QuickSamePage'), 'rich')
+    await page.goto(`/?page=${id}`)
+    await expect(page.locator('[data-testid="rich-editor"]').first()).toBeVisible({
+      timeout: 20_000
+    })
+
+    await treeRow(page, id).click({ button: 'right' })
+    await page.getByTestId('tree-context-menu').getByText('Quick edit').click()
+    const dialog = quickEditDialog(page)
+    const editor = dialog.locator('.bn-editor').first()
+    await expect(editor).toBeVisible({ timeout: 20_000 })
+    await editor.click()
+    await page.keyboard.type('same page marker')
+
+    // Refused: no navigation, popup stays, local message shown.
+    await dialog.getByTestId('quick-edit-maximize').click()
+    await expect(dialog.getByTestId('quick-edit-maximize-error')).toBeVisible({
+      timeout: 20_000
+    })
+    await expect(dialog).toBeVisible()
+    expect(new URL(page.url()).searchParams.get('page')).toBe(id)
+
+    // Closing reconciles: the main editor remounts from the saved content.
+    await page.keyboard.press('Escape')
+    await expect(dialog).toBeHidden()
+    await expect(
+      page.locator('[data-testid="rich-editor"]').first().locator('.bn-editor').first()
+    ).toContainText('same page marker', { timeout: 20_000 })
+  })
+
   test('delete from the popup: confirm stacks above, cancel keeps it, confirm closes it', async ({
     page,
     request

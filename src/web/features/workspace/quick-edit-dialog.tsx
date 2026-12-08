@@ -1,9 +1,9 @@
-import { Alert, Button, Group, Modal, Text } from '@mantine/core'
+import { ActionIcon, Alert, Button, Group, Modal, Text, Tooltip } from '@mantine/core'
 import type { Page, PageType } from '@rtwiki/shared/contracts/pages'
 import type { NoteColor, NoteIcon } from '@rtwiki/shared/schemas/note-identity'
-import { IconArrowLeft } from '@tabler/icons-react'
+import { IconArrowLeft, IconArrowsMaximize } from '@tabler/icons-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { UI_TEXT } from '../../config/index.js'
+import { LAYOUT, UI_TEXT } from '../../config/index.js'
 import { useMediaQueryBelow } from '../../hooks/use-media-query.js'
 import type { EditorStatus } from '../html-editor/use-codemirror.js'
 import { PageWorkspace } from '../pages/page-workspace.js'
@@ -56,6 +56,19 @@ export interface QuickEditDialogProps {
   refreshPages: () => void
   /** Creates a page through the controller so the tree refreshes. */
   onCreatePage?: (title: string) => Promise<{ id: string } | null>
+  /** The page currently open in the main tab, for same-page reconciliation. */
+  mainPageId: string | null
+  /**
+   * Called on a successful exit when the popup showed the main tab's page, so
+   * App remounts the main editor from saved content instead of keeping a
+   * stale draft. App bumps its workspace epoch.
+   */
+  onMainPageChanged: () => void
+  /**
+   * Navigates the main tab to `id` (await, success-gated). App implements this
+   * as `handleSelectPage`; it never clears the popup's stack itself.
+   */
+  onOpenInTab: (id: string) => Promise<boolean>
 }
 
 export function QuickEditDialog({
@@ -70,7 +83,10 @@ export function QuickEditDialog({
   onDeleteRequest,
   onDuplicate,
   refreshPages,
-  onCreatePage
+  onCreatePage,
+  mainPageId,
+  onMainPageChanged,
+  onOpenInTab
 }: QuickEditDialogProps): JSX.Element | null {
   // The navigation stack: every internal link followed inside the popup
   // pushes here, so Back returns to the previous note without touching tabs.
@@ -84,8 +100,21 @@ export function QuickEditDialog({
   const [saveState, setSaveState] = useState<StatusSaveState>('saved')
   const [saveError, setSaveError] = useState<string | null>(null)
   const [formatError, setFormatError] = useState<string | null>(null)
+  const [maximizeError, setMaximizeError] = useState<string | null>(null)
   const flushRef = useRef<(() => Promise<boolean>) | null>(null)
   const isNarrow = useMediaQueryBelow(FULL_SCREEN_BREAKPOINT_PX)
+
+  // Once the popup has shown the page the main tab holds, that page's main
+  // draft may be stale relative to what the popup saved. Sticky: navigating
+  // away in the popup does not undo the fact.
+  const touchedMainRef = useRef(false)
+  useEffect(() => {
+    if (mainPageId !== null && stack.includes(mainPageId)) touchedMainRef.current = true
+  }, [stack, mainPageId])
+
+  const reconcile = useCallback((): void => {
+    if (touchedMainRef.current) onMainPageChanged()
+  }, [onMainPageChanged])
 
   // If the page shown here disappears (deleted while open, including through
   // the delete confirmation this dialog can open), close the dialog. Runs
@@ -110,9 +139,11 @@ export function QuickEditDialog({
 
   const close = useCallback((): void => {
     void flush().then((ok) => {
-      if (ok) onClose()
+      if (!ok) return
+      reconcile()
+      onClose()
     })
-  }, [flush, onClose])
+  }, [flush, reconcile, onClose])
 
   // Navigating the stack unmounts the current workspace (PageWorkspace is
   // keyed by page), so pending edits must flush first or a quick edit could
@@ -169,6 +200,32 @@ export function QuickEditDialog({
     })
   }, [flush, onDuplicate, currentId])
 
+  /*
+   * Maximize: flush the popup, then hand the page to the main tab.
+   *
+   * The dialog owns this exit completely: App's `onOpenInTab` only navigates
+   * and reports success. Same-page maximize is refused (navigating would
+   * leave the main tab's stale draft over the popup's save); the reconcile on
+   * close handles that page instead.
+   */
+  const handleMaximize = useCallback((): void => {
+    setMaximizeError(null)
+    void flush().then(async (ok) => {
+      if (!ok) return
+      if (currentId === mainPageId) {
+        setMaximizeError(UI_TEXT.quickEditAlreadyOpenMessage)
+        return
+      }
+      const navigated = await onOpenInTab(currentId)
+      if (!navigated) {
+        setMaximizeError(UI_TEXT.unsavedChangesWarning)
+        return
+      }
+      reconcile()
+      onClose()
+    })
+  }, [flush, currentId, mainPageId, onOpenInTab, reconcile, onClose])
+
   const handleSaveStateChange = useCallback(
     (state: { isDirty: boolean; saveState: StatusSaveState; error?: string | null }): void => {
       setSaveState(state.saveState)
@@ -202,7 +259,7 @@ export function QuickEditDialog({
       opened
       onClose={close}
       centered
-      size="xl"
+      size={LAYOUT.quickEditWidth}
       fullScreen={isNarrow}
       closeOnClickOutside={false}
       title={
@@ -224,6 +281,16 @@ export function QuickEditDialog({
           <Text size="xs" c="dimmed" data-testid="quick-edit-save-state">
             {saveLabel}
           </Text>
+          <Tooltip label={UI_TEXT.quickEditOpenInTabLabel}>
+            <ActionIcon
+              variant="subtle"
+              aria-label={UI_TEXT.quickEditOpenInTabLabel}
+              onClick={handleMaximize}
+              data-testid="quick-edit-maximize"
+            >
+              <IconArrowsMaximize size={14} />
+            </ActionIcon>
+          </Tooltip>
         </Group>
       }
       classNames={{ body: isNarrow ? classes.bodyFull : classes.body }}
@@ -232,6 +299,11 @@ export function QuickEditDialog({
       {saveError !== null ? (
         <Alert color="red" variant="light" data-testid="quick-edit-save-error">
           {saveError}
+        </Alert>
+      ) : null}
+      {maximizeError !== null ? (
+        <Alert color="orange" variant="light" data-testid="quick-edit-maximize-error">
+          {maximizeError}
         </Alert>
       ) : null}
       {formatError !== null ? (

@@ -330,6 +330,9 @@ export function App(): JSX.Element {
   // The navigation stack shown in the Quick Edit popup; null when closed.
   // The dialog owns the stack after opening from this initial value.
   const [quickEditStack, setQuickEditStack] = useState<string[] | null>(null)
+  // Bumped when the popup showed the main tab's page, so the main workspace
+  // remounts from saved content instead of keeping a stale draft.
+  const [mainWorkspaceEpoch, setMainWorkspaceEpoch] = useState(0)
   // Settings workspace view (replaces the page/dashboard in the main area).
   const [settingsOpen, setSettingsOpen] = useState(false)
   // Calendar / study timetable view (replaces the page/dashboard in the main area).
@@ -502,12 +505,12 @@ export function App(): JSX.Element {
   }, [controller])
 
   const handleSelectPage = useCallback(
-    async (id: string | null): Promise<void> => {
+    async (id: string | null): Promise<boolean> => {
       if (flushRef.current) {
         const ok = await flushRef.current()
         if (!ok) {
           setPendingFlushError(UI_TEXT.unsavedChangesWarning)
-          return
+          return false
         }
         setPendingFlushError(null)
       }
@@ -521,8 +524,38 @@ export function App(): JSX.Element {
       setCalendarOpen(false)
       setTrashOpen(false)
       syncHistory(id, isPopstateRef.current)
+      return true
     },
     [controller]
+  )
+
+  /*
+   * Quick Edit openers.
+   *
+   * Both flush the main workspace first (the opening contract in the plan):
+   * while the popup is open the main tab is behind a focus trap and cannot be
+   * edited, so a clean main tab cannot race the popup's saves. On failure the
+   * popup does not open and the existing pending-flush error is shown.
+   */
+  const openQuickEdit = useCallback(
+    async (id: string, backPageId?: string | null): Promise<void> => {
+      if (flushRef.current) {
+        const ok = await flushRef.current()
+        if (!ok) {
+          setPendingFlushError(UI_TEXT.unsavedChangesWarning)
+          return
+        }
+        setPendingFlushError(null)
+      }
+      setQuickEditStack(backPageId ? [backPageId, id] : [id])
+    },
+    []
+  )
+
+  /** The popup's maximize: navigate the main tab and report success. */
+  const handleQuickEditOpenInTab = useCallback(
+    async (id: string): Promise<boolean> => handleSelectPage(id),
+    [handleSelectPage]
   )
 
   /**
@@ -1033,7 +1066,7 @@ export function App(): JSX.Element {
             onExpandedChange={handleExpandedChange}
             onImportFile={handleImportFile}
             onExportPage={handleExportPage}
-            onQuickEdit={(id) => setQuickEditStack([id])}
+            onQuickEdit={(id) => void openQuickEdit(id)}
           />
         }
       >
@@ -1056,6 +1089,7 @@ export function App(): JSX.Element {
               title="Error"
               withCloseButton
               onClose={() => setPendingFlushError(null)}
+              data-testid="pending-flush-error"
             >
               {pendingFlushError}
             </Alert>
@@ -1097,13 +1131,14 @@ export function App(): JSX.Element {
             />
           ) : controller.selectedPage ? (
             <PageWorkspace
+              key={mainWorkspaceEpoch}
               page={controller.selectedPage}
               linkablePages={linkablePages}
               onOpenPageLink={(id) => void handleSelectPage(id)}
               onQuickEditPage={(id) =>
                 // Entered from a link in the main tab: keep the source page
                 // under the target so Back returns to it in the popup.
-                setQuickEditStack(controller.selectedPage ? [controller.selectedPage.id, id] : [id])
+                void openQuickEdit(id, controller.selectedPage?.id ?? null)
               }
               onSaveContent={controller.savePageContent}
               onPageReplaced={controller.applyServerPage}
@@ -1171,6 +1206,9 @@ export function App(): JSX.Element {
           onDeleteRequest={handleDeleteRequest}
           onDuplicate={(id) => void handleDuplicate(id)}
           refreshPages={controller.refreshPages}
+          mainPageId={controller.selectedPage?.id ?? null}
+          onMainPageChanged={() => setMainWorkspaceEpoch((epoch) => epoch + 1)}
+          onOpenInTab={handleQuickEditOpenInTab}
           onCreatePage={async (title) => {
             const created = await controller.createPage(title, 'rich')
             return created ? { id: created.id } : null

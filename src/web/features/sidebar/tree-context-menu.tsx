@@ -204,7 +204,9 @@ export function TreeContextMenu({
       </Menu.Item>
       <Menu.Item
         leftSection={<IconPencil size={16} />}
-        rightSection={<Kbd>{`${mod}+Right click`}</Kbd>}
+        // The shortcut rides in the native title, not a Kbd: a two-line Kbd
+        // wrapped both it and the label in the shared 220px menu.
+        title={`${mod}+Right click`}
         disabled={isRoot}
         onClick={() => onAction('quickEdit')}
       >
