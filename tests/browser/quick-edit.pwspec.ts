@@ -19,7 +19,7 @@ function uniqueTitle(base: string): string {
 async function seedPage(
   request: APIRequestContext,
   title: string,
-  pageType: 'rich' | 'code' | 'markdown',
+  pageType: 'rich' | 'code' | 'markdown' | 'html',
   content = ''
 ): Promise<string> {
   const res = await request.post('/api/pages', { data: { title, pageType, content } })
@@ -43,10 +43,12 @@ function treeRow(page: Page, id: string) {
 
 /**
  * The visible popup. `data-testid` sits on Mantine's hidden Modal-root wrapper,
- * so scoping by the dialog role is what addresses the rendered content.
+ * so scoping by the dialog role is what addresses the rendered content; the
+ * toolbar filter keeps it distinct from the delete confirmation, which is
+ * also a dialog.
  */
 function quickEditDialog(page: Page) {
-  return page.getByRole('dialog')
+  return page.getByRole('dialog').filter({ has: page.getByRole('toolbar') })
 }
 
 test.describe('Quick Edit popup', () => {
@@ -267,5 +269,119 @@ test.describe('Quick Edit popup', () => {
 
     await expect(page.getByTestId('broken-link-notice')).toBeVisible()
     await expect(quickEditDialog(page)).toHaveCount(0)
+  })
+
+  test('a failed save on close keeps the popup open with the error', async ({ page, request }) => {
+    const title = uniqueTitle('FlushFail')
+    const id = await seedPage(request, title, 'rich')
+    await page.goto('/')
+    await treeRow(page, id).click({ button: 'right' })
+    await page.getByTestId('tree-context-menu').getByText('Quick edit').click()
+
+    const dialog = quickEditDialog(page)
+    await expect(dialog).toBeVisible()
+    const editor = dialog.locator('.bn-editor').first()
+    await expect(editor).toBeVisible({ timeout: 20_000 })
+    await editor.click()
+    await page.keyboard.type('unsaved failure text')
+
+    // Every page write fails from here on: the close must keep the popup and
+    // say so rather than discard the edit.
+    await page.route('**/api/pages/**', (route) => route.fulfill({ status: 500, body: 'nope' }))
+    await page.keyboard.press('Escape')
+    await expect(dialog.getByTestId('quick-edit-save-error')).toBeVisible({ timeout: 20_000 })
+    await expect(dialog).toBeVisible()
+    await page.unroute('**/api/pages/**')
+  })
+
+  test('delete from the popup: confirm stacks above, cancel keeps it, confirm closes it', async ({
+    page,
+    request
+  }) => {
+    const title = uniqueTitle('QuickDelete')
+    const id = await seedPage(request, title, 'rich')
+    await page.goto('/')
+    await treeRow(page, id).click({ button: 'right' })
+    await page.getByTestId('tree-context-menu').getByText('Quick edit').click()
+
+    const dialog = quickEditDialog(page)
+    await expect(dialog).toBeVisible()
+
+    await test.step('open confirm from the popup', async () => {
+      await dialog.getByTestId('editor-actions').click()
+      await page.getByTestId('editor-delete').click()
+    })
+    const confirm = page.getByRole('dialog').filter({ hasText: 'Delete page' })
+    await expect(confirm).toBeVisible()
+    await test.step('cancel keeps both', async () => {
+      await confirm.getByRole('button', { name: 'Cancel' }).click()
+      await expect(confirm).toHaveCount(0)
+      await expect(dialog).toBeVisible()
+    })
+
+    await test.step('confirm deletes and closes the popup', async () => {
+      await dialog.getByTestId('editor-actions').click()
+      await page.getByTestId('editor-delete').click()
+      await confirm.getByRole('button', { name: 'Delete', exact: true }).click()
+      await expect(dialog).toBeHidden({ timeout: 20_000 })
+      await expect(treeRow(page, id)).toHaveCount(0)
+    })
+  })
+
+  test('fullscreen inside the popup, and Escape closes the popup', async ({ page, request }) => {
+    const id = await seedPage(
+      request,
+      uniqueTitle('QuickFullscreen'),
+      'html',
+      JSON.stringify({ version: 3, html: '<p>hi</p>', jsEnabled: false })
+    )
+    await page.goto('/')
+    await treeRow(page, id).click({ button: 'right' })
+    await page.getByTestId('tree-context-menu').getByText('Quick edit').click()
+
+    const dialog = quickEditDialog(page)
+    const workspace = dialog.getByTestId('html-editor-workspace')
+    await expect(workspace).toBeVisible({ timeout: 20_000 })
+
+    // Keyboard path: the IDE buttons may sit in the overflow inside a modal,
+    // but F11 is the documented shortcut and works from the focused editor.
+    await dialog.getByTestId('html-view-toggle').click()
+    await dialog.getByTestId('code-editor-html').click()
+    await page.keyboard.press('F11')
+    await expect(workspace).toHaveAttribute('data-fullscreen', 'true')
+
+    await page.keyboard.press('Escape')
+    await expect(dialog).toBeHidden()
+  })
+
+  test('Escape in the find box closes find, not the popup', async ({ page, request }) => {
+    const id = await seedPage(
+      request,
+      uniqueTitle('QuickFind'),
+      'html',
+      JSON.stringify({ version: 3, html: '<p>hi</p>', jsEnabled: false })
+    )
+    await page.goto('/')
+    await treeRow(page, id).click({ button: 'right' })
+    await page.getByTestId('tree-context-menu').getByText('Quick edit').click()
+
+    const dialog = quickEditDialog(page)
+    await expect(dialog.getByTestId('html-editor-workspace')).toBeVisible({ timeout: 20_000 })
+    await dialog.getByTestId('html-view-toggle').click()
+    await dialog.getByTestId('code-editor-html').click()
+    await page.keyboard.press('Control+f')
+    await expect(page.getByTestId('find-dialog')).toBeVisible()
+
+    await page.getByTestId('find-query').press('Escape')
+    await expect(page.getByTestId('find-dialog')).toHaveCount(0)
+    await expect(dialog).toBeVisible()
+
+    // Replace mode: Escape from the replace field closes find only too.
+    await dialog.getByTestId('code-editor-html').click()
+    await page.keyboard.press('Control+h')
+    await expect(page.getByTestId('find-dialog')).toBeVisible()
+    await page.getByTestId('find-replace').press('Escape')
+    await expect(page.getByTestId('find-dialog')).toHaveCount(0)
+    await expect(dialog).toBeVisible()
   })
 })

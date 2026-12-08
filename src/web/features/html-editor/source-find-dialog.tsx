@@ -32,6 +32,15 @@ export function SourceFindDialog({ getView, mode, onClose }: SourceFindDialogPro
   const searchRef = useRef<HTMLInputElement | null>(null)
   const isReplace = mode === 'replace'
 
+  /**
+   * Mantine's Modal listens for Escape on the window in the CAPTURE phase and
+   * skips the event only when the TARGET itself carries this attribute. Find
+   * is an inline box inside the Quick Edit modal (not a Mantine overlay), so
+   * every focusable control here must carry it; the container's onKeyDown
+   * then closes just the find box.
+   */
+  const stopEscape = { 'data-mantine-stop-propagation': 'true' } as const
+
   // `applyQuery` and `pushQuery` are wrapped rather than left as plain closures
   // so the effect below can depend on them honestly. Unwrapped, they are new
   // function identities on every render, so listing them would re-run the effect
@@ -116,6 +125,15 @@ export function SourceFindDialog({ getView, mode, onClose }: SourceFindDialogPro
       role="dialog"
       aria-label={isReplace ? UI_TEXT.findDialogReplaceTitle : UI_TEXT.findDialogFindTitle}
       data-testid="find-dialog"
+      onKeyDown={(event) => {
+        // Reached only when the focused control carries `stopEscape`:
+        // Mantine's capture listener skips those, then this bubble handler
+        // closes find alone.
+        if (event.key === 'Escape') {
+          event.stopPropagation()
+          handleClose()
+        }
+      }}
     >
       <Group justify="space-between" gap="xs" wrap="nowrap">
         <TextInput
@@ -124,11 +142,13 @@ export function SourceFindDialog({ getView, mode, onClose }: SourceFindDialogPro
           placeholder={UI_TEXT.findDialogSearchPlaceholder}
           value={query}
           onChange={(e) => setQuery(e.currentTarget.value)}
-          onKeyDown={getHotkeyHandler([
-            ['Enter', () => handleNext()],
-            ['shift+Enter', () => handlePrev()],
-            ['Escape', () => handleClose()]
-          ])}
+          onKeyDown={(event) => {
+            getHotkeyHandler([
+              ['Enter', () => handleNext()],
+              ['shift+Enter', () => handlePrev()]
+            ])(event)
+          }}
+          {...stopEscape}
           aria-label={UI_TEXT.findDialogFindTitle}
           data-testid="find-query"
           rightSection={
@@ -143,6 +163,7 @@ export function SourceFindDialog({ getView, mode, onClose }: SourceFindDialogPro
             aria-label="Close"
             onClick={handleClose}
             data-testid="find-close"
+            {...stopEscape}
           >
             <IconX size={16} />
           </ActionIcon>
@@ -159,6 +180,7 @@ export function SourceFindDialog({ getView, mode, onClose }: SourceFindDialogPro
           onKeyDown={getHotkeyHandler([['Enter', () => handleReplace()]])}
           aria-label={UI_TEXT.findDialogReplaceTitle}
           data-testid="find-replace"
+          {...stopEscape}
         />
       ) : null}
 
@@ -169,6 +191,7 @@ export function SourceFindDialog({ getView, mode, onClose }: SourceFindDialogPro
           leftSection={<IconArrowUp size={14} />}
           onClick={handlePrev}
           data-testid="find-prev"
+          {...stopEscape}
         >
           {UI_TEXT.findDialogPreviousLabel}
         </Button>
@@ -178,6 +201,7 @@ export function SourceFindDialog({ getView, mode, onClose }: SourceFindDialogPro
           leftSection={<IconArrowDown size={14} />}
           onClick={handleNext}
           data-testid="find-next"
+          {...stopEscape}
         >
           {UI_TEXT.findDialogNextLabel}
         </Button>
@@ -188,6 +212,7 @@ export function SourceFindDialog({ getView, mode, onClose }: SourceFindDialogPro
               variant="light"
               onClick={handleReplace}
               data-testid="find-replace-one"
+              {...stopEscape}
             >
               {UI_TEXT.findDialogReplaceLabel}
             </Button>
@@ -196,6 +221,7 @@ export function SourceFindDialog({ getView, mode, onClose }: SourceFindDialogPro
               variant="light"
               onClick={handleReplaceAll}
               data-testid="find-replace-all"
+              {...stopEscape}
             >
               {UI_TEXT.findDialogReplaceAllLabel}
             </Button>
@@ -209,18 +235,21 @@ export function SourceFindDialog({ getView, mode, onClose }: SourceFindDialogPro
           label={UI_TEXT.findDialogMatchCaseLabel}
           checked={caseSensitive}
           onChange={(e) => setCaseSensitive(e.currentTarget.checked)}
+          {...stopEscape}
         />
         <Checkbox
           size="xs"
           label={UI_TEXT.findDialogRegexLabel}
           checked={regex}
           onChange={(e) => setRegex(e.currentTarget.checked)}
+          {...stopEscape}
         />
         <Checkbox
           size="xs"
           label={UI_TEXT.findDialogWholeWordLabel}
           checked={wholeWord}
           onChange={(e) => setWholeWord(e.currentTarget.checked)}
+          {...stopEscape}
         />
       </Group>
     </Box>

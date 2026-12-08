@@ -86,6 +86,14 @@ export const LAYOUT = {
    * `overlayZIndex`, so menus, popovers and dialogs still win.
    */
   updateBannerZIndex: 200,
+  /**
+   * Delete confirmation. It must sit above every surface that can open it,
+   * including a fullscreen editor overlay (`overlayZIndex`), because it is a
+   * question about what is underneath and must never be intercepted by it.
+   * Mantine's own modal default is 200 (same for every modal, so stacking
+   * otherwise depends on portal mount order), which is why this is explicit.
+   */
+  confirmZIndex: 1100,
   /** Global application status-bar height (footer). Matches Trilium StatusBar 28px. */
   statusBarHeight: 28,
   /** Tab strip geometry. */

@@ -117,11 +117,20 @@ export function QuickEditDialog({
   // Navigating the stack unmounts the current workspace (PageWorkspace is
   // keyed by page), so pending edits must flush first or a quick edit could
   // be lost. A failed flush keeps the current page and shows the error.
+  // One navigation at a time: two rapid actions across an async flush could
+  // otherwise pop past the bottom of the stack.
+  const navigatingRef = useRef(false)
   const navigate = useCallback(
     (apply: () => void): void => {
-      void flush().then((ok) => {
-        if (ok) apply()
-      })
+      if (navigatingRef.current) return
+      navigatingRef.current = true
+      void flush()
+        .then((ok) => {
+          if (ok) apply()
+        })
+        .finally(() => {
+          navigatingRef.current = false
+        })
     },
     [flush]
   )
