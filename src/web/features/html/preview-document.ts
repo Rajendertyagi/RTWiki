@@ -1,4 +1,4 @@
-import { RENDER_CHANNEL_BYTES } from '@rtwiki/shared/constants'
+import { HTML_BRIDGE_REQUEST_TIMEOUT_MS, RENDER_CHANNEL_BYTES } from '@rtwiki/shared/constants'
 import { LAYOUT } from '../../config/index.js'
 import { CHANNEL_ID_PATTERN } from './preview-messages.js'
 
@@ -178,6 +178,45 @@ const BOOTSTRAP_SCRIPT = [
   '  }',
   "  installStorage('localStorage');",
   "  installStorage('sessionStorage');",
+  '  function installBridge() {',
+  '    var pending = Object.create(null);',
+  '    function randomId() {',
+  '      var bytes = new Uint8Array(8);',
+  '      crypto.getRandomValues(bytes);',
+  '      var out = "";',
+  '      for (var i = 0; i < bytes.length; i++) out += bytes[i].toString(16).padStart(2, "0");',
+  '      return out;',
+  '    }',
+  '    window.addEventListener("message", function (event) {',
+  '      if (event.source !== parent) return;',
+  '      var data = event.data;',
+  '      if (!data || data.type !== "rtwiki-bridge-response" || data.channel !== CHANNEL || !data.requestId) return;',
+  '      var entry = pending[data.requestId];',
+  '      if (!entry) return;',
+  '      delete pending[data.requestId];',
+  '      clearTimeout(entry.timer);',
+  '      if (data.ok) entry.resolve(data.value);',
+  '      else entry.reject(new Error(typeof data.code === "string" ? data.code : "The request failed."));',
+  '    });',
+  '    function call(op, args) {',
+  '      return new Promise(function (resolve, reject) {',
+  '        var requestId = randomId();',
+  '        var timer = setTimeout(function () {',
+  '          delete pending[requestId];',
+  '          reject(new Error("The request timed out."));',
+  '        }, __BRIDGE_TIMEOUT_MS__);',
+  '        pending[requestId] = { resolve: resolve, reject: reject, timer: timer };',
+  '        parent.postMessage({ v: 1, channel: CHANNEL, type: "rtwiki-bridge-request",',
+  '          requestId: requestId, op: op, args: args || {} }, "*");',
+  '      });',
+  '    }',
+  '    window.rtwiki = {',
+  '      readNote: function (id) { return call("readNote", { id: String(id) }); },',
+  '      listPages: function () { return call("listPages", {}); },',
+  '      showMessage: function (message) { return call("showMessage", { message: String(message).slice(0, 2000) }); }',
+  '    };',
+  '  }',
+  '  __BRIDGE_INSTALL__',
   "  window.addEventListener('error', function (event) {",
   "    post({ type: 'rtwiki-preview-error', channel: CHANNEL, operation: 'runtime',",
   "      errorName: (event.error && event.error.name) || 'Error' });",
@@ -204,8 +243,13 @@ const BOOTSTRAP_SCRIPT = [
 ].join('\n')
 
 /** The in-frame bootstrap with its per-preview channel substituted. */
-export function buildBootstrapScript(channelId: string): string {
+export function buildBootstrapScript(
+  channelId: string,
+  options: { bridge?: boolean } = {}
+): string {
   return BOOTSTRAP_SCRIPT.replace('__CHANNEL_ID__', channelId)
+    .replace('__BRIDGE_TIMEOUT_MS__', String(HTML_BRIDGE_REQUEST_TIMEOUT_MS))
+    .replace('__BRIDGE_INSTALL__', options.bridge ? 'installBridge();' : '')
 }
 
 export class PreviewBuildError extends Error {}

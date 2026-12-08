@@ -79,9 +79,9 @@ describe('Code Note language resolution', () => {
     expect(resolveEditorLanguage('css')).toBe('css')
   })
 
-  it('falls back to plain text for languages with no CodeMirror grammar', () => {
-    // TypeScript, Python, JSON, YAML and SQL have Shiki grammars but no
-    // CodeMirror grammar in this build. They must still be editable.
+  it('resolves every registry language to an editor grammar', () => {
+    // The lazy grammar catalogue covers every CODE_LANGUAGES entry, so a
+    // stored language is always editable with highlighting (or a native grammar).
     for (const language of [
       'ts',
       'typescript',
@@ -91,10 +91,15 @@ describe('Code Note language resolution', () => {
       'yaml',
       'sql',
       'java',
-      'csharp'
+      'csharp',
+      'bash',
+      'html',
+      'css',
+      'markdown',
+      'javascript'
     ]) {
-      expect(resolveEditorLanguage(language)).toBeNull()
-      expect(hasEditingGrammar(language)).toBe(false)
+      expect(resolveEditorLanguage(language), language).not.toBeNull()
+      expect(hasEditingGrammar(language), language).toBe(true)
     }
   })
 

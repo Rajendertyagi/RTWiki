@@ -436,15 +436,18 @@ describe('HTML-page canonical content lifecycle', () => {
       source: string
       mode: string
       enabled: boolean
+      language: string
     }
-    expect(parsed.version).toBe(1)
+    expect(parsed.version).toBe(2)
     expect(parsed.mode).toBe('component')
     expect(parsed.enabled).toBe(false)
     expect(parsed.source).toBe('')
+    expect(parsed.language).toBe('jsx')
     expect(service.listPages(db).pages.some((p) => p.title === 'Render (source)')).toBe(false)
 
     const invalidCases = [
       '{"version":2,"source":"","mode":"component","enabled":false}',
+      '{"version":2,"source":"","mode":"component","enabled":false,"language":"python"}',
       '{"version":1,"source":"","mode":"component","enabled":false,"extra":1}',
       '{"version":1,"source":123,"mode":"component","enabled":false}',
       '{"version":1,"source":"","mode":"bogus","enabled":false}',
@@ -460,10 +463,11 @@ describe('HTML-page canonical content lifecycle', () => {
       title: 'Render Update',
       pageType: 'render',
       content: serializeRenderContent({
-        version: 1,
+        version: 2,
         source: 'page-1',
         mode: 'component',
-        enabled: false
+        enabled: false,
+        language: 'jsx'
       })
     })
     for (const content of invalidCases) {
@@ -472,10 +476,11 @@ describe('HTML-page canonical content lifecycle', () => {
       )
     }
     const next = serializeRenderContent({
-      version: 1,
+      version: 2,
       source: 'page-2',
       mode: 'script',
-      enabled: true
+      enabled: true,
+      language: 'tsx'
     })
     const updated = service.updatePage(db, page.id, { content: next, version: page.version })
     expect(updated?.content).toBe(next)

@@ -45,6 +45,7 @@ import {
   reorderInTabs
 } from './features/tabs/tabs-model.js'
 import { TrashView } from './features/trash/trash-view.js'
+import { BuildUpdateBanner } from './features/workspace/build-update-banner.js'
 import {
   type LayoutPreferences,
   loadLayoutPreferences,
@@ -52,6 +53,7 @@ import {
   saveLayoutPreferences
 } from './features/workspace/layout-preferences.js'
 import { StatusBar, type StatusSaveState } from './features/workspace/status-bar.js'
+import { useBuildUpdate } from './features/workspace/use-build-update.js'
 
 import {
   loadWorkspaceSession,
@@ -699,6 +701,8 @@ export function App(): JSX.Element {
 
   // Lifted editor status for the global application status bar.
   const [pageSaveState, setPageSaveState] = useState<StatusSaveState>('saved')
+  // True once the server is serving a newer build than this tab runs.
+  const buildUpdateAvailable = useBuildUpdate()
   const [pageSaveError, setPageSaveError] = useState<string | null>(null)
   const [editorStatus, setEditorStatus] = useState<EditorStatus | null>(null)
 
@@ -1177,6 +1181,8 @@ export function App(): JSX.Element {
       <CloseDialog />
 
       <ScheduleNotifierHost />
+
+      <BuildUpdateBanner visible={buildUpdateAvailable} />
     </>
   )
 }

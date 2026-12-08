@@ -429,7 +429,7 @@ export default function HtmlEditorWorkspace({
           }}
           data-testid="html-view-toggle"
         >
-          {viewMode === 'preview' ? UI_TEXT.htmlEditLabel : UI_TEXT.htmlViewPreviewLabel}
+          {viewMode === 'preview' ? UI_TEXT.editLabel : UI_TEXT.previewLabel}
         </Button>
         <Group gap="xs" wrap="nowrap">
           <Tooltip label={UI_TEXT.jsEnabledToggleLabel} position="bottom">
@@ -454,6 +454,7 @@ export default function HtmlEditorWorkspace({
   const toolbarNode = useMemo(() => {
     return (
       <SourceToolbarBridge
+        minimal
         getView={() => getViewRef.current?.() ?? null}
         onRefreshPreview={handleRefreshPreview}
         onFormat={() => void handleFormat()}
@@ -594,6 +595,7 @@ export default function HtmlEditorWorkspace({
       ) : null}
       {fullscreen ? (
         <SourceToolbarBridge
+          minimal
           getView={() => getViewRef.current?.() ?? null}
           onRefreshPreview={handleRefreshPreview}
           onFormat={() => void handleFormat()}

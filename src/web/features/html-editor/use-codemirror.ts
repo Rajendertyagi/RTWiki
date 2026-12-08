@@ -2,7 +2,13 @@ import { autocompletion, closeBrackets, closeBracketsKeymap } from '@codemirror/
 import { defaultKeymap, history, historyKeymap } from '@codemirror/commands'
 import { css } from '@codemirror/lang-css'
 import { html } from '@codemirror/lang-html'
-import { javascript } from '@codemirror/lang-javascript'
+import {
+  javascript,
+  javascriptLanguage,
+  jsxLanguage,
+  tsxLanguage,
+  typescriptLanguage
+} from '@codemirror/lang-javascript'
 import { markdown } from '@codemirror/lang-markdown'
 import {
   bracketMatching,
@@ -24,9 +30,19 @@ import {
   placeholder
 } from '@codemirror/view'
 import { useEffect, useRef } from 'react'
+import { domCompletionSource } from '../code/dom-completion.js'
+import { EDITOR_LANGUAGES, loadEditorLanguage } from '../code/editor-language-loader.js'
 import { htmlEditorHighlighting, htmlEditorTheme } from './editor-theme.js'
 
-export type CodeEditorLanguage = 'html' | 'css' | 'javascript' | 'markdown' | 'plaintext'
+/**
+ * The grammar selector for a CodeMirror pane.
+ *
+ * A plain `string`, because the authoritative language list is `CODE_LANGUAGES`
+ * (`src/web/features/code/code-registry.ts`) and the lazy grammar catalogue is
+ * `editor-language-loader.ts`. Native grammars are handled synchronously;
+ * every other registry id is loaded on demand.
+ */
+export type CodeEditorLanguage = string
 
 export interface EditorStats {
   line: number
@@ -56,7 +72,19 @@ export function selectionCountLabel(count: number): string {
   return `${count} selected`
 }
 
-function languageExtension(language: CodeEditorLanguage): Extension {
+/**
+ * DOM-name completion for the JavaScript-family grammars, registered through
+ * language data (the same mechanism the lang-* packages use for their own
+ * sources), so it activates only where those languages are active.
+ */
+const domCompletion = [
+  javascriptLanguage.data.of({ autocomplete: domCompletionSource }),
+  jsxLanguage.data.of({ autocomplete: domCompletionSource }),
+  typescriptLanguage.data.of({ autocomplete: domCompletionSource }),
+  tsxLanguage.data.of({ autocomplete: domCompletionSource })
+]
+
+function nativeLanguageExtension(language: CodeEditorLanguage): Extension | null {
   switch (language) {
     case 'html':
       // Native tag matching/closing for HTML sources.
@@ -64,16 +92,31 @@ function languageExtension(language: CodeEditorLanguage): Extension {
     case 'css':
       return css()
     case 'javascript':
-      return javascript()
+      return [javascript(), domCompletion]
+    case 'typescript':
+      return [javascript({ typescript: true }), domCompletion]
+    case 'jsx':
+      return [javascript({ jsx: true }), domCompletion]
+    case 'tsx':
+      return [javascript({ typescript: true, jsx: true }), domCompletion]
     case 'markdown':
-      return markdown()
+      // Fenced blocks use the same lazy catalogue as Code Notes.
+      return markdown({ codeLanguages: EDITOR_LANGUAGES })
     case 'plaintext':
       // No grammar: the document is still fully editable (line numbers,
       // history, search, folding and indentation all remain), it simply has no
-      // syntax highlighting. This is the Code Note fallback for languages the
-      // four bundled CodeMirror grammars do not cover.
+      // syntax highlighting.
       return []
+    default:
+      return null
   }
+}
+
+/** Native grammar when there is one, otherwise the lazily loaded grammar. */
+async function resolveLanguageExtension(language: CodeEditorLanguage): Promise<Extension> {
+  const native = nativeLanguageExtension(language)
+  if (native !== null) return native
+  return (await loadEditorLanguage(language)) ?? []
 }
 
 const BASE_FONT_SIZE = 14
@@ -134,8 +177,11 @@ export function useCodeMirror(options: UseCodeMirrorOptions): UseCodeMirrorResul
   const viewRef = useRef<EditorView | null>(null)
   // Last document string this hook emitted or received -- the loop guard.
   const lastValueRef = useRef(options.value)
-  // Last language configured into the view -- drives compartment swaps.
-  const lastLanguageRef = useRef(options.language)
+  // Last language configured into the view -- drives compartment swaps. A
+  // non-native grammar starts as null so the mount effect loads it.
+  const lastLanguageRef = useRef<string | null>(
+    nativeLanguageExtension(options.language) !== null ? options.language : null
+  )
   const onChangeRef = useRef(options.onChange)
   onChangeRef.current = options.onChange
   const statsRef = useRef(options.onStatsChange)
@@ -177,7 +223,7 @@ export function useCodeMirror(options: UseCodeMirrorOptions): UseCodeMirrorResul
           placeholder(options.placeholder ?? ''),
           highlightActiveLineGutter(),
           historyCompartmentRef.current.of(history()),
-          languageCompartmentRef.current.of(languageExtension(options.language)),
+          languageCompartmentRef.current.of(nativeLanguageExtension(options.language) ?? []),
           foldGutter(),
           drawSelection(),
           dropCursor(),
@@ -228,18 +274,29 @@ export function useCodeMirror(options: UseCodeMirrorOptions): UseCodeMirrorResul
 
   // Field switches arrive as a changed language prop: swap the language
   // extension AND reset history so undo never crosses field boundaries.
+  // Language changes (a Code Note's language picker, a Render note's JSX/TSX
+  // choice): reconfigure the compartment AND reset history so undo never
+  // crosses languages. A lazy grammar loads asynchronously; a stale load is
+  // dropped when the language changes again before it resolves.
   useEffect(() => {
     const view = viewRef.current
     if (!view || options.language === lastLanguageRef.current) {
       return
     }
     lastLanguageRef.current = options.language
-    view.dispatch({
-      effects: [
-        languageCompartmentRef.current.reconfigure(languageExtension(options.language)),
-        historyCompartmentRef.current.reconfigure(history())
-      ]
+    let cancelled = false
+    void resolveLanguageExtension(options.language).then((extension) => {
+      if (cancelled || viewRef.current !== view) return
+      view.dispatch({
+        effects: [
+          languageCompartmentRef.current.reconfigure(extension),
+          historyCompartmentRef.current.reconfigure(history())
+        ]
+      })
     })
+    return () => {
+      cancelled = true
+    }
   }, [options.language])
 
   // External value sync (field switch, external reset). Skipped when the

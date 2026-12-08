@@ -7,7 +7,7 @@ import { classHighlighter } from '@lezer/highlight'
  * editor follows the application color scheme without any JS-side theming.
  * Syntax token colors come from `classHighlighter`: tokens receive stable
  * classes (`.tok-keyword`, `.tok-string`, …) that are styled per color scheme
- * in `html-editor.module.css`.
+ * in `code-editor.module.css`.
  */
 export const htmlEditorTheme = EditorView.theme({
   '&': {

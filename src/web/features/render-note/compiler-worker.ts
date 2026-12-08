@@ -1,7 +1,8 @@
-import { init, transformSync } from 'oxbox'
+import { init } from 'oxbox'
 import { RENDER_MAX_CODE_BYTES } from '../../../shared/constants/index.js'
-import type { RenderMode } from '../../../shared/schemas/render-content.js'
+import type { RenderLanguage, RenderMode } from '../../../shared/schemas/render-content.js'
 import { adaptCompiledModule } from './compiler-adapt.js'
+import { transformRenderSource } from './compiler-transform.js'
 
 /**
  * Dedicated compiler worker for Render Notes.
@@ -30,6 +31,7 @@ export interface CompileWorkerRequest {
   id: number
   source: string
   mode: RenderMode
+  language: RenderLanguage
 }
 
 export interface CompileWorkerResponse {
@@ -39,9 +41,13 @@ export interface CompileWorkerResponse {
   error?: string
 }
 
-async function compile(source: string, mode: RenderMode): Promise<CompileWorkerResponse> {
+async function compile(
+  source: string,
+  mode: RenderMode,
+  language: RenderLanguage
+): Promise<CompileWorkerResponse> {
   if (source.length > RENDER_MAX_CODE_BYTES) {
-    return { id: -1, ok: false, error: 'The linked source is too large to compile.' }
+    return { id: -1, ok: false, error: 'The Render source is too large to compile.' }
   }
 
   try {
@@ -50,43 +56,20 @@ async function compile(source: string, mode: RenderMode): Promise<CompileWorkerR
     return {
       id: -1,
       ok: false,
-      error: `The JSX compiler could not start: ${error instanceof Error ? error.message : String(error)}`
+      error: `The Render compiler could not start: ${error instanceof Error ? error.message : String(error)}`
     }
   }
 
-  let result: ReturnType<typeof transformSync>
-  try {
-    result = transformSync('Note.jsx', source, {
-      lang: 'jsx',
-      sourceType: 'module',
-      jsx: {
-        runtime: 'automatic',
-        importSource: 'react',
-        development: false,
-        pure: true
-      },
-      sourcemap: false
-    })
-  } catch (error) {
+  const transformed = transformRenderSource(source, language)
+  if (!transformed.ok) {
     return {
       id: -1,
       ok: false,
-      error: `The linked source could not be compiled: ${error instanceof Error ? error.message : String(error)}`
+      error: `The source could not be compiled: ${transformed.error}`
     }
   }
 
-  if (result.errors.length > 0) {
-    const messages = result.errors
-      .map((entry) => entry.message)
-      .filter((message) => message.length > 0)
-    return {
-      id: -1,
-      ok: false,
-      error: messages.length > 0 ? messages.join('\n') : 'The linked source has syntax errors.'
-    }
-  }
-
-  const adapted = adaptCompiledModule(result.code, mode)
+  const adapted = adaptCompiledModule(transformed.code, mode)
   if (!adapted.ok) {
     return {
       id: -1,
@@ -102,7 +85,8 @@ self.onmessage = (event: MessageEvent<CompileWorkerRequest>): void => {
   const id = typeof data?.id === 'number' ? data.id : -1
   const source = typeof data?.source === 'string' ? data.source : ''
   const mode: RenderMode = data?.mode === 'script' ? 'script' : 'component'
-  void compile(source, mode).then((result) => {
+  const language: RenderLanguage = data?.language === 'tsx' ? 'tsx' : 'jsx'
+  void compile(source, mode, language).then((result) => {
     const response: CompileWorkerResponse = { ...result, id }
     self.postMessage(response)
   })

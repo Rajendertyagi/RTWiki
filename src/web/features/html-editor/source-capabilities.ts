@@ -92,7 +92,10 @@ const FONT_DEFAULT = 14
  * by the owner as React state, and the toolbar re-renders because the owner does.
  * Inventing a subscription here would be a second source of truth.
  */
-export function createSourceCapabilities(actions: SourceEditingActions): EditorCapabilities {
+export function createSourceCapabilities(
+  actions: SourceEditingActions,
+  options: { minimal?: boolean } = {}
+): EditorCapabilities {
   /** Runs a CodeMirror command against the live view, if there is one. */
   const withView = (action: (view: EditorView) => void) => (): void => {
     const view = actions.getView()
@@ -100,41 +103,45 @@ export function createSourceCapabilities(actions: SourceEditingActions): EditorC
   }
 
   /*
-   * The command set. Refresh is declared on the one workspace; the editor
-   * commands are declared alongside it because the CodeMirror pane is always
-   * present. The shell drops a capability with neither a command nor a stated
-   * reason, so nothing here needs a preview-only variant.
+   * The command set. Refresh is declared on the one workspace. In the minimal
+   * surface (the HTML page's trimmed toolbar) nothing else is declared: the
+   * IDE commands stay reachable by keyboard, so they do not need buttons. The
+   * shell drops a capability with neither a command nor a stated reason.
    */
   const commands: Partial<Record<Capability, () => void>> = {
     'html.refreshPreview': actions.onRefreshPreview
   }
 
-  Object.assign(commands, {
-    // Reused from the shared model: undo and redo are undo and redo everywhere.
-    'history.undo': withView((view) => undo(view)),
-    'history.redo': withView((view) => redo(view)),
-    'ide.find': actions.onOpenFind,
-    'ide.replace': actions.onOpenReplace,
-    'ide.comment': withView((view) => toggleComment(view)),
-    'ide.indent': withView((view) => indentMore(view)),
-    'ide.outdent': withView((view) => indentLess(view)),
-    'ide.format': actions.onFormat,
-    'ide.wordWrap': actions.onToggleWordWrap,
-    'ide.foldAll': withView((view) => foldAll(view)),
-    'ide.unfoldAll': withView((view) => unfoldAll(view)),
-    'ide.fontSmaller': (): void =>
-      actions.onFontSizeChange(Math.max(FONT_MIN, actions.fontSize - FONT_STEP)),
-    'ide.fontReset': (): void => actions.onFontSizeChange(FONT_DEFAULT),
-    'ide.fontLarger': (): void =>
-      actions.onFontSizeChange(Math.min(FONT_MAX, actions.fontSize + FONT_STEP)),
-    'ide.saveNow': actions.onSaveNow,
-    'ide.fullscreen': actions.onToggleFullscreen
-  })
+  if (!options.minimal) {
+    Object.assign(commands, {
+      // Reused from the shared model: undo and redo are undo and redo everywhere.
+      'history.undo': withView((view) => undo(view)),
+      'history.redo': withView((view) => redo(view)),
+      'ide.find': actions.onOpenFind,
+      'ide.replace': actions.onOpenReplace,
+      'ide.comment': withView((view) => toggleComment(view)),
+      'ide.indent': withView((view) => indentMore(view)),
+      'ide.outdent': withView((view) => indentLess(view)),
+      'ide.format': actions.onFormat,
+      'ide.wordWrap': actions.onToggleWordWrap,
+      'ide.foldAll': withView((view) => foldAll(view)),
+      'ide.unfoldAll': withView((view) => unfoldAll(view)),
+      'ide.fontSmaller': (): void =>
+        actions.onFontSizeChange(Math.max(FONT_MIN, actions.fontSize - FONT_STEP)),
+      'ide.fontReset': (): void => actions.onFontSizeChange(FONT_DEFAULT),
+      'ide.fontLarger': (): void =>
+        actions.onFontSizeChange(Math.min(FONT_MAX, actions.fontSize + FONT_STEP)),
+      'ide.saveNow': actions.onSaveNow,
+      'ide.fullscreen': actions.onToggleFullscreen
+    })
+  }
 
   /**
    * Live state: the dynamic editor states, declared where the commands exist.
    */
   const state = (): Partial<Record<Capability, CapabilityState>> => {
+    // The minimal surface declares only Refresh, which has no dynamic state.
+    if (options.minimal) return {}
     const live: Partial<Record<Capability, CapabilityState>> = {}
 
     const view = actions.getView()

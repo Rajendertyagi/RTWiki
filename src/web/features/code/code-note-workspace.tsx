@@ -34,7 +34,8 @@ import {
 import { hasEditingGrammar, resolveEditorLanguage } from './code-editor-language.js'
 import { createCodeNoteCapabilities } from './code-note-capabilities.js'
 import classes from './code-note-workspace.module.css'
-import { CODE_LANGUAGES, type CodeColorScheme } from './code-registry.js'
+import { CODE_LANGUAGES, type CodeColorScheme, resolveCodeLanguage } from './code-registry.js'
+import { detectCodeLanguage, shouldApplyDetection } from './language-detection.js'
 import { highlightToTokens } from './shiki-service.js'
 
 /**
@@ -104,6 +105,8 @@ export default function CodeNoteWorkspace({
 
   const [source, setSource] = useState(initial.content?.source ?? '')
   const [language, setLanguage] = useState(initial.content?.language ?? CODE_PLAIN_TEXT_LANGUAGE)
+  // Once the user picks a language, detection never runs again for this note.
+  const languageTouchedRef = useRef(false)
   const [mode, setMode] = useState<'edit' | 'preview'>('edit')
   const [indentUnit, setIndentUnit] = useState<string>('  ')
   const [fontSize] = useState<number>(14)
@@ -178,6 +181,27 @@ export default function CodeNoteWorkspace({
     [notifyEdit]
   )
 
+  /*
+   * Detect the language once when the note opens.
+   *
+   * The stored language is only corrected when it cannot be trusted (plain
+   * text/unknown, no grammar, or JSON that the content provably is not); a
+   * manual choice is never second-guessed, and detection never runs again.
+   * The corrected value rides the normal autosave, so it is saved with the note.
+   */
+  const detectionDoneRef = useRef(false)
+  // biome-ignore lint/correctness/useExhaustiveDependencies: mount-only detection; later source edits and manual choices are the user's
+  useEffect(() => {
+    if (detectionDoneRef.current) return
+    detectionDoneRef.current = true
+    if (languageTouchedRef.current) return
+    const stored = resolveCodeLanguage(language) ?? language
+    const detected = detectCodeLanguage(source, stored)
+    if (detected === null) return
+    if (!shouldApplyDetection(stored, detected, source, hasEditingGrammar)) return
+    commit(source, detected)
+  }, [])
+
   const capabilities = useMemo(
     () =>
       createCodeNoteCapabilities(() => getViewRef.current?.() ?? null, {
@@ -220,7 +244,10 @@ export default function CodeNoteWorkspace({
             aria-label={UI_TEXT.codeLanguageLabel}
             data={languageOptions}
             value={language}
-            onChange={(value) => commit(source, value ?? CODE_PLAIN_TEXT_LANGUAGE)}
+            onChange={(value) => {
+              languageTouchedRef.current = true
+              commit(source, value ?? CODE_PLAIN_TEXT_LANGUAGE)
+            }}
             allowDeselect={false}
             data-testid="code-note-language"
           />

@@ -24,6 +24,13 @@ async function loadPlugins(language: CodeEditorLanguage): Promise<Plugin[]> {
       const estree = (await import('prettier/plugins/estree')).default as unknown as Plugin
       return [babel, estree]
     }
+    case 'jsx': {
+      const babel = await import('prettier/plugins/babel')
+      const estree = (await import('prettier/plugins/estree')).default as unknown as Plugin
+      return [babel, estree]
+    }
+    case 'tsx':
+      return [await import('prettier/plugins/typescript')]
     case 'markdown':
       // Markdown has no standalone formatter wired into the source toolbar;
       // callers only format html/css/javascript, so this stays empty.
@@ -31,11 +38,15 @@ async function loadPlugins(language: CodeEditorLanguage): Promise<Plugin[]> {
     case 'plaintext':
       // A Code Note falling back to plain text has no formatter plugin.
       return []
+    default:
+      // Every other registry language: no formatter wired into the toolbar.
+      return []
   }
 }
 
 function parserFor(language: CodeEditorLanguage): string {
-  return language === 'javascript' ? 'babel' : language
+  if (language === 'tsx') return 'typescript'
+  return language === 'javascript' || language === 'jsx' ? 'babel' : language
 }
 
 export async function formatSource(

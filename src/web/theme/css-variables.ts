@@ -153,6 +153,7 @@ export function buildThemeCssVariables(
     variables: {
       // Shared overlay stacking level for every floating layer.
       '--rtwiki-overlay-z-index': String(LAYOUT.overlayZIndex),
+      '--rtwiki-update-banner-z-index': String(LAYOUT.updateBannerZIndex),
       // Layout dimensions, published as custom properties so CSS can own layout.
       '--rtwiki-rail-width': `${LAYOUT.railWidth}px`,
       '--rtwiki-divider-hit-width': `${LAYOUT.dividerHitWidth}px`,

@@ -57,9 +57,12 @@ test.describe('source-file IDE', () => {
     return title
   }
 
-  test('toolbar controls exist and the JS gate is in the toolbar', async ({ page }) => {
+  test('the toolbar is minimal: workspace controls only, no IDE buttons', async ({ page }) => {
     await newHtmlPage(page)
     await openSource(page)
+    await expect(page.getByTestId('refresh-preview')).toBeVisible()
+    await expect(page.getByTestId('html-view-toggle')).toBeVisible()
+    await expect(page.getByTestId('js-enabled-toggle')).toBeVisible()
     for (const id of [
       'ide-find',
       'ide-replace',
@@ -73,37 +76,32 @@ test.describe('source-file IDE', () => {
       'ide-save-now',
       'ide-fullscreen'
     ]) {
-      await expect(page.getByTestId(id)).toBeVisible()
+      await expect(page.getByTestId(id), `${id} must not be on the HTML bar`).toHaveCount(0)
     }
-    await expect(page.getByTestId('js-enabled-toggle')).toBeVisible()
     await expect(page.getByTestId('return-to-preview')).toHaveCount(0)
   })
 
-  test('undo/redo through the toolbar edits the document', async ({ page }) => {
+  test('undo/redo from the keyboard edits the document', async ({ page }) => {
     await newHtmlPage(page)
     await openSource(page)
     const editor = page.getByTestId('code-editor-html')
     await editor.click()
     await page.keyboard.type('.a { color: blue; }')
     await expect(editor).toContainText('.a')
-    await page.getByTestId('source-toolbar').getByLabel('Undo').click()
+    await page.keyboard.press('Control+z')
     await expect(editor).not.toContainText('.a')
-    await page.getByTestId('source-toolbar').getByLabel('Redo').click()
+    await page.keyboard.press('Control+y')
     await expect(editor).toContainText('.a')
   })
 
-  test('find panel opens from the toolbar and Ctrl+F inside the editor', async ({ page }) => {
+  test('find panel opens with Ctrl+F inside the editor', async ({ page }) => {
     await newHtmlPage(page)
     await openSource(page)
     // Wait until the CodeMirror view is actually mounted before driving
-    // toolbar commands (the imperative accessor is wired post-mount).
+    // editor commands (the imperative accessor is wired post-mount).
     await expect(page.locator('.cm-editor')).toBeVisible({ timeout: 10_000 })
-    // The toolbar button drives the same find command as Ctrl+F.
-    await page.getByTestId('ide-find').click()
-    // This asserts the *floating* find dialog, which replaced CodeMirror's own
-    // bottom panel (`.cm-panel.cm-search`). That panel no longer exists: the
-    // toolbar's own comment records the replacement, and this test was still
-    // asserting the removed one.
+    await page.getByTestId('code-editor-html').click()
+    await page.keyboard.press('Control+f')
     await expect(page.getByTestId('find-dialog')).toBeVisible({ timeout: 10_000 })
     await page.getByTestId('find-close').click()
     await expect(page.getByTestId('find-dialog')).toHaveCount(0)
@@ -124,26 +122,48 @@ test.describe('source-file IDE', () => {
     await editor.click()
     await page.keyboard.press('Control+a')
     await page.keyboard.type('<p  id="x"   class="y">hi</p>')
-    await page.getByTestId('ide-format').click()
+    await page.keyboard.press('Shift+Alt+F')
     // Prettier's HTML formatter normalizes the attribute spacing.
     await expect(editor).toContainText('<p id="x" class="y">', { timeout: 20_000 })
     // No contained format error is shown.
     await expect(page.getByTestId('status-format-error')).toHaveCount(0)
   })
 
-  test('font size and word wrap toggles work', async ({ page }) => {
+  test('fullscreen still works from the keyboard after the toolbar trim', async ({ page }) => {
     await newHtmlPage(page)
     await openSource(page)
-    await page.getByTestId('ide-font-increase').click()
-    await expect(page.getByTestId('code-editor-html')).toBeVisible()
-    await page.getByTestId('ide-word-wrap').click()
-    await expect(page.getByTestId('ide-word-wrap')).toHaveAttribute('aria-pressed', 'false')
-    await page.getByTestId('ide-fullscreen').click()
+    await page.getByTestId('code-editor-html').click()
+    await page.keyboard.press('F11')
     await expect(page.getByTestId('html-editor-workspace')).toHaveAttribute(
       'data-fullscreen',
       'true'
     )
-    await page.getByTestId('ide-fullscreen').click()
+    await page.keyboard.press('F11')
+    await expect(page.getByTestId('html-editor-workspace')).toHaveAttribute(
+      'data-fullscreen',
+      'false'
+    )
+  })
+
+  test('Ctrl+H and Ctrl+S work from the keyboard', async ({ page }) => {
+    await newHtmlPage(page)
+    await openSource(page)
+    const editor = page.getByTestId('code-editor-html')
+    await editor.click()
+
+    await page.keyboard.press('Control+h')
+    await expect(page.getByTestId('find-dialog')).toBeVisible({ timeout: 10_000 })
+    await page.getByTestId('find-close').click()
+    // Closing the dialog leaves focus outside the editor; refocus before typing.
+    await editor.click()
+    await page.keyboard.type('<p>saved by keyboard</p>')
+    const patch = page.waitForRequest(
+      (req) => req.method() === 'PATCH' && req.url().includes('/api/pages/'),
+      { timeout: 15_000 }
+    )
+    await page.keyboard.press('Control+s')
+    const request = await patch
+    expect(request.postData() ?? '').toContain('saved by keyboard')
   })
 
   test('typed text survives reload and renders in the live preview', async ({ page, request }) => {

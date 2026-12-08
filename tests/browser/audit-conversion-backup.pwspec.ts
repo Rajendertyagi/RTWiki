@@ -181,10 +181,12 @@ test.describe('Runtime audit — conversion, backup, include', () => {
     await expect(page.getByTestId('render-note-workspace'), 'D03: render workspace').toBeVisible({
       timeout: 20_000
     })
+    await expect(page.getByTestId('render-note-source-editor'), 'D03: editor hidden').toBeHidden()
+    await page.getByTestId('render-view-toggle').click()
     const editor = page.getByTestId('render-note-source-editor').locator('.cm-content').first()
     await editor.click()
     await page.keyboard.press('Control+a')
-    await page.keyboard.type('export default () => <div data-testid="d3-out">D3</div>')
+    await page.keyboard.insertText('export default () => <div data-testid="d3-out">D3</div>')
     await page.getByTestId('render-active-content-badge').click()
     await page.getByTestId('render-active-content-badge-render').click()
     // R-B: no manual Refresh — the edit recompiles automatically.

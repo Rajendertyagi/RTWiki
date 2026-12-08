@@ -122,6 +122,12 @@ export const CSV_TABLE_MAX_ROWS = 1000
 // keystroke so typing never rebuilds the sandboxed document per keystroke.
 export const PREVIEW_REBUILD_DEBOUNCE_MS = 800 as const
 export const PROVISIONAL_AUTOSAVE_DEBOUNCE_MS = 2000 as const
+/**
+ * How often an open tab checks whether the served build changed. The check
+ * also runs whenever the tab becomes visible, so a user returning to a
+ * long-open window is told about a new build promptly.
+ */
+export const BUILD_UPDATE_CHECK_INTERVAL_MS = 5 * 60 * 1000
 export const PROVISIONAL_MAX_ATTACHMENT_SIZE_BYTES = 100 * 1024 * 1024
 
 /**
@@ -156,6 +162,23 @@ export const RENDER_RATE_WINDOW_MS = 1000 as const
 export const RENDER_FRAME_RUNTIME_PATH = '/render-frame-runtime.js' as const
 /** Local, same-origin path of the dedicated Render Note compiler worker. */
 export const RENDER_COMPILER_WORKER_PATH = '/render-compiler-worker.js' as const
+
+/**
+ * Authored-HTML bridge contract (ADR-035). Bounds only this bridge; the
+ * opaque-origin sandbox and the message validation rules are unchanged.
+ */
+/** Version stamped on every HTML bridge message; a mismatch is rejected. */
+export const HTML_BRIDGE_VERSION = 1 as const
+/** Largest argument payload the frame may send in one request. */
+export const HTML_BRIDGE_MAX_PAYLOAD_BYTES = 8 * 1024
+/** Largest note content returned by readNote (the rest is never sent). */
+export const HTML_BRIDGE_MAX_CONTENT_BYTES = 256 * 1024
+/** Deadline for a bridge request to receive its response. */
+export const HTML_BRIDGE_REQUEST_TIMEOUT_MS = 10_000 as const
+/** Maximum bridge requests accepted per sliding window. */
+export const HTML_BRIDGE_RATE_LIMIT_MAX = 20 as const
+/** Sliding window for the bridge request rate limit. */
+export const HTML_BRIDGE_RATE_WINDOW_MS = 1000 as const
 
 /**
  * Size above which an accepted document is flagged with a warning.

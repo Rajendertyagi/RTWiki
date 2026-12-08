@@ -81,6 +81,11 @@ export const LAYOUT = {
    * --rtwiki-overlay-z-index CSS variable for stylesheet consumers.
    */
   overlayZIndex: 1000,
+  /**
+   * Update-available banner. Above ordinary page content but below
+   * `overlayZIndex`, so menus, popovers and dialogs still win.
+   */
+  updateBannerZIndex: 200,
   /** Global application status-bar height (footer). Matches Trilium StatusBar 28px. */
   statusBarHeight: 28,
   /** Tab strip geometry. */
@@ -314,7 +319,9 @@ export const UI_TEXT = {
   // seeded source: nothing is stored and nothing runs until rendering is enabled.
   renderNoteSourcePlaceholder: 'Write JSX here, e.g. export default () => <h1>Hello</h1>',
   renderNoteEnableRendering: 'Enable rendering',
-  renderNoteCompileErrorTitle: 'The JSX could not be compiled',
+  renderNoteEmptyPreview: 'Nothing to render yet. Click Edit to write some JSX.',
+  renderNoteCompileErrorTitle: 'The JSX/TSX could not be compiled',
+  renderNoteLanguageLabel: 'Render language',
   renderNoteParseError:
     'This Render Note could not be read. The original content is shown below and has not been changed.',
   renderNoteActiveOn: 'Rendering on',
@@ -435,8 +442,8 @@ export const UI_TEXT = {
   htmlPreviewRuntimeMessage:
     'Code inside the sandboxed preview stopped unexpectedly. The rest of RTWiki is unaffected.',
   editorPaneLabelHtml: 'HTML source editor',
-  htmlEditLabel: 'Edit',
-  htmlViewPreviewLabel: 'Preview',
+  editLabel: 'Edit',
+  previewLabel: 'Preview',
   /**
    * Why an editor control is greyed on the rendered preview.
    *
@@ -530,6 +537,8 @@ export const UI_TEXT = {
   importPreviewFileNoteHint: 'A page that links to the stored original file.',
   exportUnavailable: 'No export available for this page type.',
   backLabel: '‹ Back',
+  buildUpdateMessage: 'RTWiki was updated in the background.',
+  buildUpdateReload: 'Reload',
   openAction: 'Open',
   moveToLabel: 'Move',
   moveUpLabel: 'Move up',

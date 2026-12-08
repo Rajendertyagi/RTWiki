@@ -50,24 +50,39 @@ const NONCE = 'YWJjZGVmZ2hpamtsbW5vcA=='
  */
 
 describe('Render Note content schema', () => {
-  it('creates a disabled, unlinked component note by default', () => {
+  it('creates a disabled JSX component note by default', () => {
     const content = createEmptyRenderContent()
-    expect(content.version).toBe(1)
+    expect(content.version).toBe(2)
     expect(content.source).toBe('')
     expect(content.mode).toBe('component')
     expect(content.enabled).toBe(false)
+    expect(content.language).toBe('jsx')
   })
 
-  it('round-trips a canonical document exactly', () => {
+  it('round-trips a canonical v2 document exactly', () => {
     const content = {
-      version: 1 as const,
-      source: '11111111-1111-4111-8111-111111111111',
+      version: 2 as const,
+      source: 'export default function App() { return <div /> }',
       mode: 'script' as const,
-      enabled: true
+      enabled: true,
+      language: 'tsx' as const
     }
     const parsed = parseRenderContent(serializeRenderContent(content))
     expect(parsed.ok).toBe(true)
     if (parsed.ok) expect(parsed.content).toEqual(content)
+  })
+
+  it('reads a v1 document as JSX and upgrades it in memory', () => {
+    const parsed = parseRenderContent(
+      JSON.stringify({ version: 1, source: '<p>old</p>', mode: 'component', enabled: true })
+    )
+    expect(parsed.ok).toBe(true)
+    if (parsed.ok) {
+      expect(parsed.content.version).toBe(2)
+      expect(parsed.content.language).toBe('jsx')
+      expect(parsed.content.source).toBe('<p>old</p>')
+      expect(parsed.content.enabled).toBe(true)
+    }
   })
 
   it('rejects unknown keys instead of silently dropping author data', () => {
@@ -77,9 +92,13 @@ describe('Render Note content schema', () => {
     expect(parsed.ok).toBe(false)
   })
 
-  it('rejects a future version rather than misreading it', () => {
-    const parsed = parseRenderContent(JSON.stringify({ ...createEmptyRenderContent(), version: 2 }))
-    expect(parsed.ok).toBe(false)
+  it('rejects a future version or an unknown language rather than misreading it', () => {
+    expect(
+      parseRenderContent(JSON.stringify({ ...createEmptyRenderContent(), version: 3 })).ok
+    ).toBe(false)
+    expect(
+      parseRenderContent(JSON.stringify({ ...createEmptyRenderContent(), language: 'python' })).ok
+    ).toBe(false)
   })
 
   it('rejects malformed JSON with a readable error', () => {
@@ -90,10 +109,36 @@ describe('Render Note content schema', () => {
 })
 
 describe('oxbox compiler integration', () => {
+  /*
+   * Force the direct (in-process) compiler path for these tests.
+   *
+   * `sharedDom()` later in this file installs a jsdom `window` global, and the
+   * compiler prefers its Web Worker whenever `window` and `Worker` exist. A
+   * real Worker cannot load the browser worker module under `bun test`, so the
+   * tests would exercise worker plumbing instead of the transform. Hiding both
+   * globals here (and restoring them afterwards) keeps these tests about the
+   * compiler itself; the worker path has its own test below.
+   */
+  let prevWindow: unknown
+  let prevWorker: unknown
+  beforeAll(() => {
+    const globals = globalThis as unknown as Record<string, unknown>
+    prevWindow = globals.window
+    prevWorker = globals.Worker
+    delete globals.window
+    delete globals.Worker
+  })
+  afterAll(() => {
+    const globals = globalThis as unknown as Record<string, unknown>
+    globals.window = prevWindow
+    globals.Worker = prevWorker
+  })
+
   it('uses the React 19 automatic runtime with local jsx-runtime imports', async () => {
     const result = await compileRenderSource(
       'import { useState } from "react"; export default function Note({ title }) { const [n, setN] = useState(0); return <section><h1>{title}</h1><button onClick={() => setN(n + 1)}>{n}</button></section>; }',
-      'component'
+      'component',
+      'jsx'
     )
     expect(result.ok).toBe(true)
     if (!result.ok) return
@@ -109,7 +154,8 @@ describe('oxbox compiler integration', () => {
   it('runs a normal JS Code Note as an imperative script through the same flow', async () => {
     const result = await compileRenderSource(
       'const el = document.createElement("p"); el.textContent = "hello"; document.body.appendChild(el);',
-      'script'
+      'script',
+      'jsx'
     )
     expect(result.ok).toBe(true)
     if (!result.ok) return
@@ -120,7 +166,8 @@ describe('oxbox compiler integration', () => {
   it('surfaces structured compile errors instead of returning blank code', async () => {
     const result = await compileRenderSource(
       'export default function Broken() { return <div>unclosed',
-      'component'
+      'component',
+      'jsx'
     )
     expect(result.ok).toBe(false)
     if (!result.ok) expect(result.error.length).toBeGreaterThan(0)
@@ -153,14 +200,14 @@ describe('oxbox compiler integration', () => {
   })
 
   it('bounds the source size before compiling', async () => {
-    const result = await compileRenderSource('x'.repeat(RENDER_MAX_CODE_BYTES + 1), 'script')
+    const result = await compileRenderSource('x'.repeat(RENDER_MAX_CODE_BYTES + 1), 'script', 'jsx')
     expect(result.ok).toBe(false)
     if (!result.ok) expect(result.error).toContain('too large')
   })
 })
 
 describe('compiler worker fallback and init retry (obs 1)', () => {
-  it('falls back to direct compile when Worker construction fails (infra failure)', async () => {
+  it('reports a worker infrastructure failure instead of compiling on the UI thread', async () => {
     // Fresh module state: workerBroken=false, no live worker. This makes the
     // test deterministic regardless of earlier compile tests in the same file.
     const mod = await import(
@@ -179,13 +226,23 @@ describe('compiler worker fallback and init retry (obs 1)', () => {
       }
       const result = await mod.compileRenderSource(
         'export default function Note(){ return <div>Hello</div>; }',
-        'component'
+        'component',
+        'jsx'
       )
       expect(workerConstructed).toBeGreaterThan(0)
-      expect(result.ok).toBe(true)
-      if (!result.ok) return
-      expect(result.code).toContain('__rtwikiRender.mountComponent(__rtwikiDefault)')
-      expect(result.code).toContain('__rtwikiModules["react/jsx-runtime"]')
+      expect(result.ok).toBe(false)
+      if (result.ok) return
+      expect(result.error).toContain('worker could not start')
+
+      // A later call must not silently compile on the UI thread either: the
+      // worker failure stays reported until the page is reloaded.
+      const later = await mod.compileRenderSource(
+        'export default function Note(){ return <div>Again</div>; }',
+        'component',
+        'jsx'
+      )
+      expect(later.ok).toBe(false)
+      if (!later.ok) expect(later.error).toContain('failed earlier')
     } finally {
       if (prevWorker === undefined) {
         delete (globalThis as unknown as { Worker?: unknown }).Worker
@@ -201,6 +258,14 @@ describe('compiler worker fallback and init retry (obs 1)', () => {
   })
 
   it('retries init after a rejected init() (initPromise cleared on rejection)', async () => {
+    // Force the direct path: the worker path has its own test above, and this
+    // one is about oxbox init retry. Ambient jsdom/window globals must not
+    // redirect it into worker plumbing.
+    const globals = globalThis as unknown as Record<string, unknown>
+    const prevWindow = globals.window
+    const prevWorker = globals.Worker
+    delete globals.window
+    delete globals.Worker
     let initCalls = 0
     mock.module('oxbox', () => ({
       init: async () => {
@@ -218,20 +283,24 @@ describe('compiler worker fallback and init retry (obs 1)', () => {
       )
       const first = await mod.compileRenderSource(
         'export default function N(){ return <div/> }',
-        'component'
+        'component',
+        'jsx'
       )
       expect(first.ok).toBe(false)
-      if (!first.ok) expect(first.error).toContain('The JSX compiler could not start')
+      if (!first.ok) expect(first.error).toContain('The Render compiler could not start')
 
       const second = await mod.compileRenderSource(
         'export default function N(){ return <div/> }',
-        'component'
+        'component',
+        'jsx'
       )
       expect(second.ok).toBe(true)
       if (!second.ok) return
       expect(second.code).toContain('__rtwikiRender.mountComponent(__rtwikiDefault)')
       expect(initCalls).toBeGreaterThanOrEqual(2)
     } finally {
+      globals.window = prevWindow
+      globals.Worker = prevWorker
       mock.module('oxbox', () => oxboxModule)
       mock.restore()
     }

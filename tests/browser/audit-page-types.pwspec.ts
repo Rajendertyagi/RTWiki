@@ -246,10 +246,17 @@ test.describe('Runtime audit — seven page types', () => {
       timeout: 20_000
     })
 
+    // Preview is the default view; the editor is hidden but mounted.
+    await expect(page.getByTestId('render-note-preview'), 'J07: preview first').toBeVisible()
+    await expect(page.getByTestId('render-note-source-editor'), 'J07: editor hidden').toBeHidden()
+    await expect(page.getByTestId('render-note-disabled-cta'), 'J07: enable CTA').toBeVisible()
+    await page.getByTestId('render-view-toggle').click()
+    await expect(page.getByTestId('render-note-source-editor')).toBeVisible()
+
     const editor = page.getByTestId('render-note-source-editor').locator('.cm-content').first()
     await editor.click()
     await page.keyboard.press('Control+a')
-    await page.keyboard.type(
+    await page.keyboard.insertText(
       "export default function App() { return <div data-testid='jsx-output'>JSX AUDIT OK</div> }"
     )
     await expectSaved(page, 'J07 step 2: JSX source saved')
@@ -279,5 +286,78 @@ test.describe('Runtime audit — seven page types', () => {
       frame.getByTestId('jsx-output'),
       'J07 step 5: JSX must render inside the sandbox'
     ).toContainText('JSX AUDIT OK', { timeout: 20_000 })
+  })
+
+  test('J08 Render Note: TSX mode renders TypeScript JSX', async ({ page, request }) => {
+    test.slow()
+    const renderTitle = uniqueTitle('Audit Render TSX')
+    await createPageViaDialog(page, renderTitle, 'render')
+    const renderList = (await (await request.get('/api/pages?limit=100')).json()) as {
+      pages: Array<{ id: string; title: string }>
+    }
+    const renderId = renderList.pages.find((p) => p.title === renderTitle)?.id as string
+    await openViaFinder(page, renderTitle, renderId)
+    await expect(page.getByTestId('render-note-workspace')).toBeVisible({ timeout: 20_000 })
+
+    await page.getByTestId('render-view-toggle').click()
+    await expect(page.getByTestId('render-note-source-editor')).toBeVisible()
+
+    // Switch the persisted language to TSX, then author TypeScript JSX.
+    await page.getByTestId('render-note-language').click()
+    await page.getByRole('option', { name: 'TSX' }).click()
+    const editor = page.getByTestId('render-note-source-editor').locator('.cm-content').first()
+    await editor.click()
+    await page.keyboard.press('Control+a')
+    await page.keyboard.insertText(
+      "type Props = { label: string }; const label: string = 'TSX AUDIT OK'; const App = (_props: Props) => <div data-testid='tsx-output'>{label}</div>; export default App"
+    )
+    await expectSaved(page, 'J08 step 1: TSX source saved')
+    await pwExpect
+      .poll(async () => (await readPage(request, renderId)).content.includes('"language":"tsx"'), {
+        timeout: 20_000,
+        message: 'the TSX language must be persisted'
+      })
+      .toBe(true)
+
+    const badge = page.getByTestId('render-active-content-badge')
+    await badge.click()
+    await page.getByTestId('render-active-content-badge-render').click()
+    await expectSaved(page, 'J08 step 2: enabled state saved')
+
+    await expect(
+      page.getByTestId('render-frame'),
+      'J08 step 3: frame must reach ready'
+    ).toHaveAttribute('data-render-status', 'ready', { timeout: 20_000 })
+    const frame = page.frameLocator('[data-testid="render-frame-iframe"]')
+    await expect(frame.getByTestId('tsx-output')).toContainText('TSX AUDIT OK', {
+      timeout: 20_000
+    })
+  })
+
+  test('J09 Render Note: empty preview and compile-error preview states', async ({ page }) => {
+    test.slow()
+    const renderTitle = uniqueTitle('Audit Render States')
+    await createPageViaDialog(page, renderTitle, 'render')
+    await openViaFinder(page, renderTitle)
+    await expect(page.getByTestId('render-note-workspace')).toBeVisible({ timeout: 20_000 })
+
+    // Disabled: the call-to-action is offered. Enabled with no source: the
+    // preview says so instead of showing a dead placeholder.
+    await expect(page.getByTestId('render-note-disabled-cta')).toBeVisible()
+    await page
+      .getByTestId('render-note-disabled-cta')
+      .getByRole('button', { name: 'Enable rendering' })
+      .click()
+    await expect(page.getByTestId('render-note-empty-preview')).toBeVisible({ timeout: 15_000 })
+
+    // A source that cannot compile reports the error in the preview pane and
+    // renders no duplicate disabled placeholder underneath it.
+    await page.getByTestId('render-view-toggle').click()
+    const editor = page.getByTestId('render-note-source-editor').locator('.cm-content').first()
+    await editor.click()
+    await page.keyboard.press('Control+a')
+    await page.keyboard.insertText('const broken = (')
+    await expect(page.getByTestId('render-note-compile-error')).toBeVisible({ timeout: 20_000 })
+    await expect(page.getByTestId('render-frame')).toHaveCount(0)
   })
 })

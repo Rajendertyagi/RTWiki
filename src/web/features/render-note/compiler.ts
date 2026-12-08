@@ -1,7 +1,8 @@
 import { RENDER_COMPILER_WORKER_PATH, RENDER_MAX_CODE_BYTES } from '@rtwiki/shared/constants'
-import type { RenderMode } from '@rtwiki/shared/schemas/render-content'
-import { init, transformSync } from 'oxbox'
+import type { RenderLanguage, RenderMode } from '@rtwiki/shared/schemas/render-content'
+import { init } from 'oxbox'
 import { adaptCompiledModule } from './compiler-adapt.js'
+import { transformRenderSource } from './compiler-transform.js'
 
 export { type AdaptResult, adaptCompiledModule } from './compiler-adapt.js'
 
@@ -47,6 +48,7 @@ interface WorkerRequest {
   id: number
   source: string
   mode: RenderMode
+  language: RenderLanguage
 }
 
 interface WorkerResponse {
@@ -82,7 +84,7 @@ function resetWorker(): void {
 }
 
 function canUseCompilerWorker(): boolean {
-  return !workerBroken && typeof window !== 'undefined' && typeof Worker !== 'undefined'
+  return typeof window !== 'undefined' && typeof Worker !== 'undefined'
 }
 
 function isWorkerInfraFailure(result: CompileResult): boolean {
@@ -119,13 +121,17 @@ function getCompilerWorker(): Worker {
   return nextWorker
 }
 
-function compileInWorker(source: string, mode: RenderMode): Promise<CompileResult> {
+function compileInWorker(
+  source: string,
+  mode: RenderMode,
+  language: RenderLanguage
+): Promise<CompileResult> {
   return new Promise<CompileResult>((resolve) => {
     try {
       const activeWorker = getCompilerWorker()
       const id = ++workerRequestId
       pendingWorkerRequests.set(id, { resolve })
-      const request: WorkerRequest = { id, source, mode }
+      const request: WorkerRequest = { id, source, mode, language }
       activeWorker.postMessage(request)
     } catch (error) {
       resetWorker()
@@ -138,7 +144,11 @@ function compileInWorker(source: string, mode: RenderMode): Promise<CompileResul
   })
 }
 
-async function compileDirect(source: string, mode: RenderMode): Promise<CompileResult> {
+async function compileDirect(
+  source: string,
+  mode: RenderMode,
+  language: RenderLanguage
+): Promise<CompileResult> {
   if (source.length > RENDER_MAX_CODE_BYTES) {
     return { ok: false, error: 'The JSX source is too large to compile.' }
   }
@@ -148,63 +158,51 @@ async function compileDirect(source: string, mode: RenderMode): Promise<CompileR
   } catch (error) {
     return {
       ok: false,
-      error: `The JSX compiler could not start: ${error instanceof Error ? error.message : String(error)}`
+      error: `The Render compiler could not start: ${error instanceof Error ? error.message : String(error)}`
     }
   }
 
-  let result: ReturnType<typeof transformSync>
-  try {
-    result = transformSync('Note.jsx', source, {
-      lang: 'jsx',
-      sourceType: 'module',
-      jsx: {
-        runtime: 'automatic',
-        importSource: 'react',
-        development: false,
-        pure: true
-      },
-      sourcemap: false
-    })
-  } catch (error) {
+  const transformed = transformRenderSource(source, language)
+  if (!transformed.ok) {
     return {
       ok: false,
-      error: `The linked source could not be compiled: ${error instanceof Error ? error.message : String(error)}`
+      error: `The linked source could not be compiled: ${transformed.error}`
     }
   }
 
-  if (result.errors.length > 0) {
-    const messages = result.errors
-      .map((entry) => entry.message)
-      .filter((message) => message.length > 0)
-    return {
-      ok: false,
-      error: messages.length > 0 ? messages.join('\n') : 'The linked source has syntax errors.'
-    }
-  }
-
-  const adapted = adaptCompiledModule(result.code, mode)
+  const adapted = adaptCompiledModule(transformed.code, mode)
   if (!adapted.ok) {
     return { ok: false, error: adapted.error ?? 'The compiled source could not be prepared.' }
   }
   return { ok: true, code: adapted.code }
 }
 
-/** Compiles a linked source string for the isolated frame. Never throws. */
+/** Compiles a Render Note source for the isolated frame. Never throws. */
 export async function compileRenderSource(
   source: string,
-  mode: RenderMode
+  mode: RenderMode,
+  language: RenderLanguage
 ): Promise<CompileResult> {
   if (source.length > RENDER_MAX_CODE_BYTES) {
-    return { ok: false, error: 'The JSX source is too large to compile.' }
+    return { ok: false, error: 'The Render source is too large to compile.' }
   }
   if (canUseCompilerWorker()) {
-    const result = await compileInWorker(source, mode)
+    if (workerBroken) {
+      // A worker failure is never papered over by compiling on the UI thread:
+      // the user is told, and a reload retries with a fresh worker.
+      return {
+        ok: false,
+        error: 'The Render compiler worker failed earlier. Reload the page to retry.'
+      }
+    }
+    const result = await compileInWorker(source, mode, language)
     if (isWorkerInfraFailure(result)) {
+      // Do not silently compile on the UI thread: a worker failure is
+      // reported to the user. Direct compilation stays for non-browser tests.
       workerBroken = true
       resetWorker()
-      return compileDirect(source, mode)
     }
     return result
   }
-  return compileDirect(source, mode)
+  return compileDirect(source, mode, language)
 }

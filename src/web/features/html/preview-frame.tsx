@@ -1,4 +1,10 @@
 import { Alert, Box, Button, Stack, Text, useComputedColorScheme } from '@mantine/core'
+import {
+  HTML_BRIDGE_MAX_CONTENT_BYTES,
+  HTML_BRIDGE_RATE_LIMIT_MAX,
+  HTML_BRIDGE_RATE_WINDOW_MS,
+  HTML_BRIDGE_VERSION
+} from '@rtwiki/shared/constants'
 import type { HtmlPageContentV3 } from '@rtwiki/shared/schemas/html-content'
 import { IconAlertCircle } from '@tabler/icons-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -6,6 +12,12 @@ import { UI_TEXT } from '../../config/index.js'
 import { debugLog, safeHash } from '../../diagnostics/debug-log.js'
 import { reportClientError } from '../../diagnostics/error-reporter.js'
 import { getTheme } from '../../theme/registry.js'
+import {
+  capUtf8Bytes,
+  type HtmlBridgeRequestOp,
+  isValidHtmlBridgeRequest,
+  validateBridgeArgs
+} from './html-bridge-messages.js'
 import classes from './html-preview.module.css'
 import { buildAuthoredPreviewDocument, normalizePreviewHtml } from './normalize-html.js'
 import {
@@ -73,6 +85,10 @@ export function PreviewFrame({
   const authored = (executionProp ?? (content.jsEnabled ? 'authored' : 'inert')) === 'authored'
 
   const [status, setStatus] = useState<PreviewStatus>({ kind: 'idle' })
+  // Message surfaced by authored HTML through the bridge's showMessage op.
+  const [bridgeNotice, setBridgeNotice] = useState<string | null>(null)
+  // Sliding window of accepted bridge requests (rate limit).
+  const bridgeRequestTimesRef = useRef<number[]>([])
   const iframeRef = useRef<HTMLIFrameElement | null>(null)
   const channelIdRef = useRef<string>('')
   // Monotonic render generation: incremented on every srcdoc rebuild so
@@ -237,7 +253,7 @@ export function PreviewFrame({
         })
         const document = buildAuthoredPreviewDocument({
           sourceHtml: content.html,
-          bootstrapScript: buildBootstrapScript(channelId),
+          bootstrapScript: buildBootstrapScript(channelId, { bridge: true }),
           themeStyleText: previewThemeCss(canvasColor, textColor)
         })
         const res = await fetch('/api/html-preview', {
@@ -282,10 +298,124 @@ export function PreviewFrame({
     setResult(commitPreview(buildPreview()))
   }, [authored, buildPreview, commitPreview])
 
+  /**
+   * Answers one validated bridge request from the preview frame.
+   *
+   * The frame is opaque-origin and holds no app data except what this returns,
+   * so the parent fetches from its own same-origin API rather than exposing a
+   * database handle or an arbitrary request function to the frame. Accepted
+   * risk (owner sign-off 2026-12-08): because the preview may also make HTTPS
+   * requests, authored HTML is trusted like a local script (ADR-035).
+   */
+  const handleBridgeRequest = useCallback(
+    async (
+      op: HtmlBridgeRequestOp,
+      args: Record<string, unknown>
+    ): Promise<{ ok: boolean; value?: unknown; code?: string }> => {
+      if (op === 'showMessage') {
+        setBridgeNotice(String(args.message ?? '').slice(0, 2000))
+        return { ok: true }
+      }
+      if (op === 'readNote') {
+        const id = String(args.id ?? '')
+        const res = await fetch(`/api/pages/${encodeURIComponent(id)}`, { cache: 'no-store' })
+        if (!res.ok) return { ok: false, code: res.status === 404 ? 'not_found' : 'read_failed' }
+        const body = (await res.json()) as {
+          page: { id: string; title: string; pageType: string; content: string }
+        }
+        return {
+          ok: true,
+          value: {
+            id: body.page.id,
+            title: body.page.title,
+            pageType: body.page.pageType,
+            // The bridge never returns more than its documented byte cap.
+            content: capUtf8Bytes(body.page.content, HTML_BRIDGE_MAX_CONTENT_BYTES)
+          }
+        }
+      }
+      if (op === 'listPages') {
+        const res = await fetch('/api/pages?limit=100', { cache: 'no-store' })
+        if (!res.ok) return { ok: false, code: 'read_failed' }
+        const body = (await res.json()) as {
+          pages: Array<{ id: string; title: string; pageType: string }>
+        }
+        return {
+          ok: true,
+          value: body.pages
+            .slice(0, 100)
+            .map((entry) => ({ id: entry.id, title: entry.title, pageType: entry.pageType }))
+        }
+      }
+      return { ok: false, code: 'unknown_op' }
+    },
+    []
+  )
+
   const handleMessage = useCallback(
     (event: MessageEvent): void => {
       // Check 1: identity — only our own iframe's window may talk to us.
       if (!iframeRef.current || event.source !== iframeRef.current.contentWindow) {
+        return
+      }
+      // Authored-HTML bridge requests (ADR-035): after the identical source
+      // check, the strict schema, the exact channel and a rate limit decide.
+      if (isValidHtmlBridgeRequest(event.data)) {
+        const request = event.data
+        if (request.channel !== channelIdRef.current) {
+          return
+        }
+        const now = Date.now()
+        const recent = bridgeRequestTimesRef.current.filter(
+          (time) => now - time < HTML_BRIDGE_RATE_WINDOW_MS
+        )
+        // Prune expired entries on every request, including rate-limited ones.
+        bridgeRequestTimesRef.current = recent
+        if (recent.length >= HTML_BRIDGE_RATE_LIMIT_MAX) {
+          // Answer with a bounded error instead of silence, so authored code
+          // can diagnose the limit rather than waiting for its timeout.
+          debugLog('preview', 'preview_runtime_error', { code: 'rate_limited' })
+          iframeRef.current?.contentWindow?.postMessage(
+            {
+              v: HTML_BRIDGE_VERSION,
+              channel: request.channel,
+              type: 'rtwiki-bridge-response',
+              requestId: request.requestId,
+              ok: false,
+              code: 'rate_limited'
+            },
+            '*'
+          )
+          return
+        }
+        recent.push(now)
+        bridgeRequestTimesRef.current = recent
+        const args = request.args ?? {}
+        const argsError = validateBridgeArgs(request.op, args)
+        void (async (): Promise<void> => {
+          let response: { ok: boolean; value?: unknown; code?: string }
+          if (argsError !== null) {
+            response = { ok: false, code: argsError }
+          } else {
+            try {
+              response = await handleBridgeRequest(request.op, args)
+            } catch {
+              response = { ok: false, code: 'internal' }
+            }
+          }
+          const frame = iframeRef.current
+          if (!frame) return
+          frame.contentWindow?.postMessage(
+            {
+              v: HTML_BRIDGE_VERSION,
+              channel: request.channel,
+              type: 'rtwiki-bridge-response',
+              requestId: request.requestId,
+              ...response
+            },
+            '*'
+          )
+        })()
         return
       }
       // Check 2: strict schema (unknown fields rejected).
@@ -318,7 +448,7 @@ export function PreviewFrame({
         errorName: message.errorName
       })
     },
-    [onReady]
+    [handleBridgeRequest, onReady]
   )
 
   useEffect(() => {
@@ -363,6 +493,17 @@ export function PreviewFrame({
       {status.kind === 'runtime-issue' ? (
         <Alert color="yellow" variant="light" title={UI_TEXT.htmlPreviewRuntimeTitle}>
           <Text size="sm">{UI_TEXT.htmlPreviewRuntimeMessage}</Text>
+        </Alert>
+      ) : null}
+      {bridgeNotice !== null ? (
+        <Alert
+          color="blue"
+          variant="light"
+          withCloseButton
+          onClose={() => setBridgeNotice(null)}
+          data-testid="preview-bridge-notice"
+        >
+          <Text size="sm">{bridgeNotice}</Text>
         </Alert>
       ) : null}
       {/*

@@ -8,6 +8,8 @@
 | **Supersedes** | Only the linked-source workflow of [ADR-028](ADR-028-render-note-isolated-runtime.md): the companion Code Note, the link/source dropdown, the `Run as` selector and the manual Refresh. ADR-028 is not edited in place. |
 | **Remains unchanged** | ADR-028's compiler (oxbox in a dedicated worker), the isolated `sandbox="allow-scripts"` iframe without `allow-same-origin`, the in-`srcdoc` CSP, the versioned message bridge and its three allowlisted operations, the watchdog, and the "disabled by default" rule. ADR-007, ADR-022 and ADR-024 are unchanged. |
 
+> **Language-selection note (2026-12-08).** Stored Render content is now v2 with a required `language` (`jsx` | `tsx`), and the compiler uses that stored value instead of guessing; see [ADR-033](ADR-033-render-note-language-selection.md). v1 documents are read as `jsx`. Everything else in this ADR remains in force.
+
 ## Context
 
 The visual/UX audit of 2026-11-30 measured the Render Note screen (finding F4, requirement R-B in [PLAN_IMPORT_SEARCH_HTML_CODE_FILE.md](../PLAN_IMPORT_SEARCH_HTML_CODE_FILE.md)). The shared toolbar row was an empty 40px skeleton; `Run as`, `Refresh preview` and `Rendering off` lived in the page body; and creating one Render Note silently created a second companion Code Note, so the tree showed two rows for one note. The linked-source design in ADR-028 was the cause: the page held a reference to another page rather than its own content.

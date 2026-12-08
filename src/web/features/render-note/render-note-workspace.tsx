@@ -1,11 +1,13 @@
-import { Alert, Stack, Text } from '@mantine/core'
+import { Alert, Button, Group, Select, Stack, Text } from '@mantine/core'
 import { RENDER_COMPILE_DEBOUNCE_MS } from '@rtwiki/shared/constants'
 import {
   createEmptyRenderContent,
   parseRenderContent,
+  type RenderLanguage,
   type RenderPageContent,
   serializeRenderContent
 } from '@rtwiki/shared/schemas/render-content'
+import { IconEye, IconPencil } from '@tabler/icons-react'
 import { type ReactNode, useCallback, useEffect, useMemo, useState } from 'react'
 import { ActiveContentBadge } from '../../components/active-content-badge.js'
 import { UI_TEXT } from '../../config/index.js'
@@ -74,6 +76,8 @@ export default function RenderNoteWorkspace({
     initial.content ?? createEmptyRenderContent()
   )
   const [notice, setNotice] = useState<string | null>(null)
+  // Reading first: the rendered output is the default; Edit reveals the source.
+  const [viewMode, setViewMode] = useState<'preview' | 'edit'>('preview')
   const [compiled, setCompiled] = useState<{ code: string; error: string | null }>({
     code: '',
     error: null
@@ -136,6 +140,14 @@ export default function RenderNoteWorkspace({
     commit({ ...content, enabled: !content.enabled })
   }, [commit, content])
 
+  const commitLanguage = useCallback(
+    (language: string | null): void => {
+      if (language !== 'jsx' && language !== 'tsx') return
+      commit({ ...content, language: language as RenderLanguage })
+    },
+    [commit, content]
+  )
+
   // Automatic, debounced recompilation. The frame rebuilds from `code`, so no
   // Refresh control is needed: a valid edit reaches the sandbox on its own.
   useEffect(() => {
@@ -145,7 +157,7 @@ export default function RenderNoteWorkspace({
     }
     let cancelled = false
     const timer = setTimeout(() => {
-      void compileRenderSource(content.source, content.mode).then((result) => {
+      void compileRenderSource(content.source, content.mode, content.language).then((result) => {
         if (cancelled) return
         setCompiled(
           result.ok ? { code: result.code, error: null } : { code: '', error: result.error }
@@ -156,7 +168,7 @@ export default function RenderNoteWorkspace({
       cancelled = true
       clearTimeout(timer)
     }
-  }, [content.source, content.mode])
+  }, [content.source, content.mode, content.language])
 
   const handleRequest = useCallback(
     async (
@@ -188,24 +200,49 @@ export default function RenderNoteWorkspace({
     [onCreatePage, pageId, pageTitle]
   )
 
-  // The one active-content control lives in the shared toolbar, not the body.
+  // The active-content control, the language choice and the Edit/Preview view
+  // switch live in the shared toolbar, not the body.
   const toolbarTrailing = useMemo(
     () => (
-      <ActiveContentBadge
-        entries={[
-          {
-            id: 'render',
-            label: UI_TEXT.renderNoteEnableRendering,
-            enabled: content.enabled,
-            onToggle: toggleEnabled
-          }
-        ]}
-        summary={content.enabled ? UI_TEXT.renderNoteActiveOn : UI_TEXT.renderNoteActiveOff}
-        label={UI_TEXT.activeContentBadgeLabel}
-        testId="render-active-content-badge"
-      />
+      <Group gap="xs" wrap="nowrap">
+        <Button
+          size="xs"
+          variant="subtle"
+          leftSection={viewMode === 'preview' ? <IconPencil size={14} /> : <IconEye size={14} />}
+          onClick={() => setViewMode(viewMode === 'preview' ? 'edit' : 'preview')}
+          data-testid="render-view-toggle"
+        >
+          {viewMode === 'preview' ? UI_TEXT.editLabel : UI_TEXT.previewLabel}
+        </Button>
+        <Select
+          size="xs"
+          w={92}
+          value={content.language}
+          onChange={commitLanguage}
+          data={[
+            { value: 'jsx', label: 'JSX' },
+            { value: 'tsx', label: 'TSX' }
+          ]}
+          aria-label={UI_TEXT.renderNoteLanguageLabel}
+          data-testid="render-note-language"
+          allowDeselect={false}
+        />
+        <ActiveContentBadge
+          entries={[
+            {
+              id: 'render',
+              label: UI_TEXT.renderNoteEnableRendering,
+              enabled: content.enabled,
+              onToggle: toggleEnabled
+            }
+          ]}
+          summary={content.enabled ? UI_TEXT.renderNoteActiveOn : UI_TEXT.renderNoteActiveOff}
+          label={UI_TEXT.activeContentBadgeLabel}
+          testId="render-active-content-badge"
+        />
+      </Group>
     ),
-    [content.enabled, toggleEnabled]
+    [content.enabled, content.language, toggleEnabled, commitLanguage, viewMode]
   )
 
   useEffect(() => {
@@ -228,36 +265,63 @@ export default function RenderNoteWorkspace({
 
   return (
     <Stack gap="xs" p="md" className={classes.root} data-testid="render-note-workspace">
-      <div className={classes.editorPane} data-testid="render-note-source-editor">
-        <CodeEditor
-          value={content.source}
-          onChange={commitSource}
-          language="javascript"
-          label={UI_TEXT.renderNoteSourceLabel}
-          placeholder={UI_TEXT.renderNoteSourcePlaceholder}
-        />
+      {/*
+       * One outer container in both views: the editor pane is shown/hidden by
+       * CSS class only, so switching never remounts the preview frame and the
+       * CodeMirror undo history, caret and scroll survive.
+       */}
+      <div className={`${classes.split} ${viewMode === 'preview' ? classes.splitPreviewOnly : ''}`}>
+        <div
+          className={`${classes.editorPane} ${viewMode === 'preview' ? classes.editorPaneHidden : ''}`}
+          data-testid="render-note-source-editor"
+        >
+          <CodeEditor
+            value={content.source}
+            onChange={commitSource}
+            language={content.language}
+            label={UI_TEXT.renderNoteSourceLabel}
+            placeholder={UI_TEXT.renderNoteSourcePlaceholder}
+          />
+        </div>
+
+        <div className={classes.previewPane} data-testid="render-note-preview">
+          {compiled.error !== null ? (
+            <Alert color="red" variant="light" title={UI_TEXT.renderNoteCompileErrorTitle}>
+              <Text component="pre" className={classes.raw} data-testid="render-note-compile-error">
+                {compiled.error}
+              </Text>
+            </Alert>
+          ) : null}
+
+          {notice !== null ? (
+            <Alert color="blue" variant="light" data-testid="render-note-notice">
+              {notice}
+            </Alert>
+          ) : null}
+
+          {compiled.error !== null ? null : !content.enabled ? (
+            <Alert color="gray" variant="light" data-testid="render-note-disabled-cta">
+              <Stack gap="xs" align="flex-start">
+                <Text size="sm">{UI_TEXT.renderFrameDisabled}</Text>
+                <Button size="xs" variant="light" onClick={toggleEnabled}>
+                  {UI_TEXT.renderNoteEnableRendering}
+                </Button>
+              </Stack>
+            </Alert>
+          ) : content.source.trim() === '' ? (
+            <Alert color="gray" variant="light" data-testid="render-note-empty-preview">
+              {UI_TEXT.renderNoteEmptyPreview}
+            </Alert>
+          ) : (
+            <RenderFrame
+              code={compiled.code}
+              mode={content.mode}
+              enabled={content.enabled}
+              onRequest={handleRequest}
+            />
+          )}
+        </div>
       </div>
-
-      {compiled.error !== null ? (
-        <Alert color="red" variant="light" title={UI_TEXT.renderNoteCompileErrorTitle}>
-          <Text component="pre" className={classes.raw} data-testid="render-note-compile-error">
-            {compiled.error}
-          </Text>
-        </Alert>
-      ) : null}
-
-      {notice !== null ? (
-        <Alert color="blue" variant="light" data-testid="render-note-notice">
-          {notice}
-        </Alert>
-      ) : null}
-
-      <RenderFrame
-        code={compiled.code}
-        mode={content.mode}
-        enabled={content.enabled && compiled.error === null}
-        onRequest={handleRequest}
-      />
     </Stack>
   )
 }

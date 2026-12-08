@@ -38,6 +38,9 @@ Architecture Decision Records (ADRs) capture significant design decisions made d
 | [ADR-030](ADR-030-note-identity.md) | Per-Page Note Identity (Icons and Colours) | **Accepted** (decisions applied in implementation; formal owner sign-off still pending) |
 | [ADR-031](ADR-031-jsx-note-direct-source.md) | JSX Note — Source Stored Directly on the Page | **Accepted** (supersedes only the linked-source workflow of ADR-028) |
 | [ADR-032](ADR-032-html-note-single-document.md) | HTML Note — One Complete Document, Editor Beside Its Preview | **Accepted** (supersedes only the authoring surface and script-delivery mechanism of ADR-007) |
+| [ADR-033](ADR-033-render-note-language-selection.md) | Render Note Language Selection (JSX / TSX) | **Accepted** (supersedes only the content shape and compiler-language input of ADR-031) |
+| [ADR-034](ADR-034-jsx-preview-first-workspace.md) | JSX Note Preview-First Workspace | **Accepted** (supersedes only the workspace surface of ADR-031) |
+| [ADR-035](ADR-035-authored-html-bridge.md) | Authored-HTML Bridge | **Accepted** (owner sign-off accepting the exfiltration risk; sandbox unchanged) |
 
 ## How to Read an ADR
 

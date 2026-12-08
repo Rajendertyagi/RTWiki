@@ -301,6 +301,8 @@ against three independent checks — `event.source === iframe.contentWindow`,
 a strict message schema, and an exact per-preview channel ID generated with
 `crypto.getRandomValues()` — and silently ignores anything else.
 
+**Authored-HTML bridge (ADR-035).** When authored JavaScript is enabled, the frame may call a read-only bridge (`readNote`, `listPages`, `showMessage`). The parent answers only after the same source-identity check, a strict schema, exact channel equality, per-operation argument validation and a sliding rate limit; it fetches from its own same-origin API and never hands the frame a database handle or request function. The owner has accepted the exfiltration risk with sign-off: because the preview may make HTTPS requests, authored HTML is trusted like a local script. The sandbox still protects the host DOM, cookies, storage and database. Inert previews and File Note HTML never install the bridge.
+
 ## 6. Upload and Request Limits
 
 The `Config Key` column names what the code actually reads. Several entries previously named `config.*` paths that **do not exist** — `AppConfig` (`src/server/config/index.ts:15-29`) exposes flat `host`, `port`, `dataDir`, and has no `attachments`, `search` or `pages` sub-objects.

@@ -8,7 +8,7 @@ import {
 } from '@rtwiki/shared/constants'
 import type { RenderMode } from '@rtwiki/shared/schemas/render-content'
 import { IconAlertCircle, IconPlayerPlay } from '@tabler/icons-react'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { UI_TEXT } from '../../config/index.js'
 import { debugLog } from '../../diagnostics/debug-log.js'
 import {
@@ -116,6 +116,18 @@ export function RenderFrame({
   }, [code, nonce])
 
   const [result, setResult] = useState<BuildResult>(() => build())
+
+  /*
+   * Mirror the committed channel during render, not in an effect.
+   *
+   * A rebuilt srcdoc can load fast enough to post `ready` before effects run.
+   * The handler then compared it against the PREVIOUS channel, rejected it, and
+   * the watchdog timed out with "did not start in time" even though the frame
+   * was healthy (measured: a TSX note reached ready when opened directly but
+   * timed out after several rapid rebuilds). The ref is a pure mirror of
+   * `result`, so assigning it while rendering is safe under StrictMode.
+   */
+  channelRef.current = result.channelId ?? ''
 
   // Rebuild on code/mode/nonce change or an explicit Refresh. A fresh channel
   // means stale messages from the previous document can never be accepted.
@@ -256,18 +268,35 @@ export function RenderFrame({
     [clearTimers, fail, mode, onReady, onRequest]
   )
 
-  useEffect(() => {
-    window.addEventListener('message', handleMessage)
-    return () => {
-      window.removeEventListener('message', handleMessage)
+  /*
+   * One listener for the frame's lifetime, registered before paint.
+   *
+   * Re-subscribing whenever `handleMessage` changed left a gap between remove
+   * and add; a rebuilt srcdoc loads fast enough that its `ready` could land in
+   * that gap and be lost, after which the watchdog timed out with "did not
+   * start in time" on a healthy frame (measured: J08 Render TSX). The ref
+   * always points at the latest handler, so the listener never needs replacing.
+   */
+  const handleMessageRef = useRef(handleMessage)
+  handleMessageRef.current = handleMessage
+  useLayoutEffect(() => {
+    const listener = (event: MessageEvent): void => {
+      handleMessageRef.current(event)
     }
-  }, [handleMessage])
+    window.addEventListener('message', listener)
+    return () => {
+      window.removeEventListener('message', listener)
+    }
+  }, [])
 
   // Arm the watchdog when a new document is committed, and tear everything down
   // on unmount (navigation, tab close, page switch).
   useEffect(() => {
     if (!enabled || !result.srcdoc) return
-    channelRef.current = result.channelId ?? ''
+    // Capture this document's channel: the render-phase mirror already points
+    // at the NEXT document by the time cleanup runs, so reading the ref there
+    // would send the stop message to the wrong channel.
+    const channel = result.channelId ?? ''
     armWatchdog()
     return () => {
       clearTimers()
@@ -275,7 +304,7 @@ export function RenderFrame({
       if (frame) {
         try {
           frame.contentWindow?.postMessage(
-            { v: RENDER_BRIDGE_VERSION, channel: channelRef.current, type: 'rtwiki-render-stop' },
+            { v: RENDER_BRIDGE_VERSION, channel, type: 'rtwiki-render-stop' },
             '*'
           )
         } catch {
@@ -318,6 +347,12 @@ export function RenderFrame({
       ) : null}
       {result.srcdoc ? (
         <iframe
+          // Keyed by the committed channel: updating `srcdoc` on a live
+          // iframe left the previous document running (measured: ready and
+          // heartbeats from an older channel while the attribute already held
+          // a newer one), so its messages could never match. A fresh element
+          // per document guarantees the old browsing context is discarded.
+          key={result.channelId}
           ref={iframeRef}
           title={UI_TEXT.renderFrameIframeTitle}
           sandbox="allow-scripts"

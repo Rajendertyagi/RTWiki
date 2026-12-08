@@ -83,6 +83,28 @@ await migrateLocalStorageToDatabase()
  */
 const isThemeShowcase = window.location.pathname === THEME_SHOWCASE_PATH
 
+/**
+ * Self-heal a stale tab.
+ *
+ * Vite fires `vite:preloadError` when a lazy chunk from an older build can no
+ * longer be fetched (the classic "Failed to fetch dynamically imported
+ * module"). Reloading once picks up the current build; the short guard stops
+ * a broken deployment from looping the tab.
+ */
+const PRELOAD_RELOAD_KEY = 'rtwiki.preload-reload-at'
+const PRELOAD_RELOAD_GUARD_MS = 30_000
+window.addEventListener('vite:preloadError', (event) => {
+  event.preventDefault()
+  try {
+    const last = Number(sessionStorage.getItem(PRELOAD_RELOAD_KEY) ?? '0')
+    if (Date.now() - last < PRELOAD_RELOAD_GUARD_MS) return
+    sessionStorage.setItem(PRELOAD_RELOAD_KEY, String(Date.now()))
+  } catch {
+    // Storage unavailable: still attempt one reload.
+  }
+  window.location.reload()
+})
+
 ReactDOM.createRoot(rootElement).render(
   <React.StrictMode>
     <ThemeProvider colorSchemeManager={createDbColorSchemeManager()}>

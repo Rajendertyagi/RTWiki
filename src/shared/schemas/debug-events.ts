@@ -75,7 +75,10 @@ export const DEBUG_EVENT_NAMES = {
     'editor_mermaid_lazy_load_failed',
     'editor_format_requested',
     'editor_format_applied',
-    'editor_format_failed'
+    'editor_format_failed',
+    // A lazy CodeMirror grammar failed to load; the editor falls back to plain
+    // text, so the failure is diagnosable rather than silent.
+    'editor_language_load_failed'
   ],
   autosave: [
     'autosave_scheduled',
