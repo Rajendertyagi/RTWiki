@@ -38,6 +38,13 @@
   background: var(--rtwiki-pane, var(--mantine-color-body));
 }
 
+/* Inactive pane in Edit/Preview: still mounted so undo history, caret and
+ * scroll survive the toggle — only its box is removed. */
+.editorPaneHidden,
+.previewPaneHidden {
+  display: none;
+}
+
 .previewPane {
   /* Documented prose scale for the legacy workspace renderer. Kept local so it
      cannot silently drift into the app UI control scale. */

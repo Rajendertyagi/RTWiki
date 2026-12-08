@@ -12,6 +12,21 @@ import type { CodeEditorLanguage } from './use-codemirror.js'
 
 export type FormatResult = { ok: true; formatted: string } | { ok: false; error: string }
 
+/**
+ * Whether `formatSource` has a formatter wired for this language. Surfaces
+ * declare the Format command only when this is true, so the button never
+ * appears where invoking it could only fail.
+ */
+export function hasFormatter(language: string): boolean {
+  return (
+    language === 'html' ||
+    language === 'css' ||
+    language === 'javascript' ||
+    language === 'jsx' ||
+    language === 'tsx'
+  )
+}
+
 async function loadPlugins(language: CodeEditorLanguage): Promise<Plugin[]> {
   switch (language) {
     case 'html':

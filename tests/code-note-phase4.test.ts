@@ -12,9 +12,9 @@ import {
   hasEditingGrammar,
   resolveEditorLanguage
 } from '../src/web/features/code/code-editor-language.js'
-import { createCodeNoteCapabilities } from '../src/web/features/code/code-note-capabilities.js'
 import { CODE_LANGUAGES, resolveCodeLanguage } from '../src/web/features/code/code-registry.js'
 import { highlightToTokens } from '../src/web/features/code/shiki-service.js'
+import { createSourceCapabilities } from '../src/web/features/html-editor/source-capabilities.js'
 import { DEFAULT_INDENT_UNIT } from '../src/web/features/html-editor/use-codemirror.js'
 import { PAGE_TYPE_REGISTRY } from '../src/web/features/pages/page-type-registry.js'
 
@@ -114,13 +114,18 @@ describe('Code Note language resolution', () => {
 })
 
 describe('Code Note capabilities reuse the shared model', () => {
-  it('declares only source-editor commands and reports the wrap preference', () => {
+  it('declares the unified source-editor commands and reports the wrap preference', () => {
     let toggles = 0
-    const capabilities = createCodeNoteCapabilities(() => null, {
+    const capabilities = createSourceCapabilities({
+      getView: () => null,
       wordWrap: true,
       onToggleWordWrap: () => {
         toggles += 1
-      }
+      },
+      fontSize: 14,
+      onFontSizeChange: () => {},
+      onOpenFind: () => {},
+      onOpenReplace: () => {}
     })
     expect(Object.keys(capabilities.commands).sort()).toEqual(
       [
@@ -128,17 +133,26 @@ describe('Code Note capabilities reuse the shared model', () => {
         'history.redo',
         'ide.find',
         'ide.replace',
+        'ide.comment',
         'ide.indent',
         'ide.outdent',
-        'ide.wordWrap'
+        'ide.foldAll',
+        'ide.unfoldAll',
+        'ide.wordWrap',
+        'ide.fontSmaller',
+        'ide.fontReset',
+        'ide.fontLarger'
       ].sort()
     )
     expect(capabilities.state()['ide.wordWrap']).toEqual({ active: true })
     capabilities.commands['ide.wordWrap']?.()
     expect(toggles).toBe(1)
-    // No rich-text commands leaked into a verbatim source editor.
+    // No rich-text commands leaked into a verbatim source editor, and no
+    // HTML-only Refresh or Fullscreen the surface does not implement.
     expect(capabilities.commands['mark.bold']).toBeUndefined()
     expect(capabilities.commands['block.heading1']).toBeUndefined()
+    expect(capabilities.commands['html.refreshPreview']).toBeUndefined()
+    expect(capabilities.commands['ide.fullscreen']).toBeUndefined()
   })
 })
 

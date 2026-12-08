@@ -1,3 +1,4 @@
+import { openSearchPanel } from '@codemirror/search'
 import {
   ActionIcon,
   Alert,
@@ -22,6 +23,8 @@ import { UI_TEXT } from '../../config/index.js'
 import { updatePage } from '../../services/pages-api.js'
 import { RTWIKI_SCROLL } from '../../theme/registry.js'
 import { CodeEditor } from '../html-editor/code-editor.js'
+import { formatSource, hasFormatter } from '../html-editor/format-source.js'
+import { createSourceCapabilities } from '../html-editor/source-capabilities.js'
 import type { EditorStatus, UseCodeMirrorResult } from '../html-editor/use-codemirror.js'
 import { useAutosave } from '../rich-editor/use-autosave.js'
 import type { EditorCapabilities } from '../workspace/capabilities.js'
@@ -32,7 +35,6 @@ import {
   type StatusSaveState
 } from '../workspace/save-state.js'
 import { hasEditingGrammar, resolveEditorLanguage } from './code-editor-language.js'
-import { createCodeNoteCapabilities } from './code-note-capabilities.js'
 import classes from './code-note-workspace.module.css'
 import { CODE_LANGUAGES, type CodeColorScheme, resolveCodeLanguage } from './code-registry.js'
 import { detectCodeLanguage, shouldApplyDetection } from './language-detection.js'
@@ -109,7 +111,8 @@ export default function CodeNoteWorkspace({
   const languageTouchedRef = useRef(false)
   const [mode, setMode] = useState<'edit' | 'preview'>('edit')
   const [indentUnit, setIndentUnit] = useState<string>('  ')
-  const [fontSize] = useState<number>(14)
+  const [fontSize, setFontSize] = useState<number>(14)
+  const [formatError, setFormatError] = useState<string | null>(null)
   const [stats, setStats] = useState<EditorStatus>({
     line: 1,
     column: 1,
@@ -140,7 +143,7 @@ export default function CodeNoteWorkspace({
     [onSaveContent]
   )
 
-  const { status, error, notifyEdit, flush } = useAutosave({ pageId, onSave: handleSave })
+  const { status, error, notifyEdit, flush, save } = useAutosave({ pageId, onSave: handleSave })
 
   useEffect(() => {
     onSaveStateChange?.({
@@ -158,8 +161,8 @@ export default function CodeNoteWorkspace({
   }, [flush, onFlushRef])
 
   useEffect(() => {
-    onEditorStatusChange?.({ ...stats, formatError: null })
-  }, [stats, onEditorStatusChange])
+    onEditorStatusChange?.({ ...stats, formatError })
+  }, [stats, formatError, onEditorStatusChange])
 
   /*
    * One commit path for both source and language edits. Serializing here means
@@ -170,6 +173,8 @@ export default function CodeNoteWorkspace({
     (nextSource: string, nextLanguage: string): void => {
       setSource(nextSource)
       setLanguage(nextLanguage)
+      // A stale format failure must not outlive the edit that supersedes it.
+      setFormatError(null)
       notifyEdit(
         serializeCodeContent({
           version: CODE_CONTENT_VERSION_LATEST,
@@ -202,13 +207,50 @@ export default function CodeNoteWorkspace({
     commit(source, detected)
   }, [])
 
+  /*
+   * The unified source-editor capabilities — the same adapter the HTML page
+   * uses, so Code, HTML and Render toolbars cannot drift apart. Format is
+   * declared only where a formatter is wired for the current language;
+   * Fullscreen is not declared because this surface has no overlay (a button
+   * without one would strand the reader). Find/replace open CodeMirror's own
+   * search panel, which hosts both.
+   */
+  const handleFormat = useCallback(async (): Promise<void> => {
+    const view = getViewRef.current?.()
+    if (!view || !editorLanguage || !hasFormatter(editorLanguage)) return
+    const result = await formatSource(editorLanguage, view.state.doc.toString())
+    if (!result.ok) {
+      setFormatError(result.error)
+      return
+    }
+    setFormatError(null)
+    view.dispatch({
+      changes: { from: 0, to: view.state.doc.length, insert: result.formatted },
+      userEvent: 'input.format'
+    })
+  }, [editorLanguage])
+
   const capabilities = useMemo(
     () =>
-      createCodeNoteCapabilities(() => getViewRef.current?.() ?? null, {
+      createSourceCapabilities({
+        getView: () => getViewRef.current?.() ?? null,
+        onFormat:
+          editorLanguage && hasFormatter(editorLanguage) ? () => void handleFormat() : undefined,
         wordWrap: editorPrefs.wordWrap,
-        onToggleWordWrap: () => setWordWrap(!editorPrefs.wordWrap)
+        onToggleWordWrap: () => setWordWrap(!editorPrefs.wordWrap),
+        fontSize,
+        onFontSizeChange: setFontSize,
+        onSaveNow: () => void save(),
+        onOpenFind: () => {
+          const view = getViewRef.current?.()
+          if (view) openSearchPanel(view)
+        },
+        onOpenReplace: () => {
+          const view = getViewRef.current?.()
+          if (view) openSearchPanel(view)
+        }
       }),
-    [editorPrefs.wordWrap]
+    [editorPrefs.wordWrap, fontSize, editorLanguage, handleFormat, save]
   )
 
   useEffect(() => {
@@ -340,48 +382,53 @@ export default function CodeNoteWorkspace({
         </Text>
       ) : null}
 
-      {mode === 'edit' ? (
-        <div className={classes.editorPane}>
-          <CodeEditor
-            value={source}
-            onChange={(value) => commit(value, language)}
-            language={editorLanguage ?? 'plaintext'}
-            label={UI_TEXT.codeEditorLabel}
-            wordWrap={editorPrefs.wordWrap}
-            fontSize={fontSize}
-            indentUnit={indentUnit}
-            onStatsChange={(next) => setStats((prev) => ({ ...prev, ...next }))}
-            onViewAccessor={(getView) => {
-              getViewRef.current = getView
-            }}
-          />
-        </div>
-      ) : (
-        // biome-ignore lint/a11y/useAriaPropsSupportedByRole: read-only preview; aria-readonly conveys the state to assistive tech
-        <div
-          className={`${classes.previewPane} ${RTWIKI_SCROLL}`}
-          data-testid="code-note-preview"
-          aria-readonly="true"
-          aria-label={UI_TEXT.codePreviewReadOnly}
-        >
-          {preview.html !== null ? (
-            // Shiki's `codeToHtml` escapes the source itself; the same engine is
-            // used by the Markdown viewer and the Rich Editor. No user script
-            // can reach the host from this markup.
-            // biome-ignore lint/security/noDangerouslySetInnerHtml: Shiki-escaped, read-only highlighted source from the one shared highlighter
-            <pre className={classes.code} dangerouslySetInnerHTML={{ __html: preview.html }} />
-          ) : (
-            <pre className={classes.code} data-testid="code-note-preview-plain">
-              {source}
-            </pre>
-          )}
-          {preview.reason !== null ? (
-            <Text size="xs" c="dimmed" data-testid="code-note-preview-hint">
-              {UI_TEXT.codePreviewPlainHint}
-            </Text>
-          ) : null}
-        </div>
-      )}
+      {/*
+       * Both panes stay mounted; the inactive one is hidden by CSS class only,
+       * so the editor's undo history, caret and scroll survive a Preview
+       * round trip and the toolbar commands stay live in both views — the
+       * same pattern the HTML and Render workspaces use.
+       */}
+      <div
+        className={`${classes.editorPane} ${mode === 'preview' ? classes.editorPaneHidden : ''}`}
+      >
+        <CodeEditor
+          value={source}
+          onChange={(value) => commit(value, language)}
+          language={editorLanguage ?? 'plaintext'}
+          label={UI_TEXT.codeEditorLabel}
+          wordWrap={editorPrefs.wordWrap}
+          fontSize={fontSize}
+          indentUnit={indentUnit}
+          onStatsChange={(next) => setStats((prev) => ({ ...prev, ...next }))}
+          onViewAccessor={(getView) => {
+            getViewRef.current = getView
+          }}
+        />
+      </div>
+      {/* biome-ignore lint/a11y/useAriaPropsSupportedByRole: read-only preview; aria-readonly conveys the state to assistive tech */}
+      <div
+        className={`${classes.previewPane} ${mode === 'edit' ? classes.previewPaneHidden : ''} ${RTWIKI_SCROLL}`}
+        data-testid="code-note-preview"
+        aria-readonly="true"
+        aria-label={UI_TEXT.codePreviewReadOnly}
+      >
+        {preview.html !== null ? (
+          // Shiki's `codeToHtml` escapes the source itself; the same engine is
+          // used by the Markdown viewer and the Rich Editor. No user script
+          // can reach the host from this markup.
+          // biome-ignore lint/security/noDangerouslySetInnerHtml: Shiki-escaped, read-only highlighted source from the one shared highlighter
+          <pre className={classes.code} dangerouslySetInnerHTML={{ __html: preview.html }} />
+        ) : (
+          <pre className={classes.code} data-testid="code-note-preview-plain">
+            {source}
+          </pre>
+        )}
+        {preview.reason !== null ? (
+          <Text size="xs" c="dimmed" data-testid="code-note-preview-hint">
+            {UI_TEXT.codePreviewPlainHint}
+          </Text>
+        ) : null}
+      </div>
     </Stack>
   )
 }

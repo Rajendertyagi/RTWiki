@@ -5,7 +5,7 @@ import { sharedDom } from './utils/dom-harness.js'
  * Mounts the real Code Note workspace in jsdom. The point is to exercise the
  * seams a pure test cannot: CodeMirror's line-number gutter, the plain-text
  * fallback for a language with no grammar, and the switch to a read-only
- * preview that never mounts an editor.
+ * preview with the editor mounted but hidden.
  */
 
 let dom: ReturnType<typeof sharedDom>
@@ -203,9 +203,11 @@ describe('CodeNoteWorkspace', () => {
     }
   })
 
-  it('switches to a read-only highlighted preview with no editor mounted', async () => {
+  it('switches to a read-only highlighted preview with the editor mounted but hidden', async () => {
     const mounted = await mount(stored('javascript', 'const x = 1'))
     try {
+      const editorHost = mounted.container.querySelector('[data-testid="code-editor-javascript"]')
+      const paneClassBefore = editorHost?.parentElement?.className ?? ''
       await mounted.click('code-note-preview-button')
       // The preview highlight is asynchronous (one lazy Shiki service).
       const preview = await waitForElement(
@@ -217,7 +219,12 @@ describe('CodeNoteWorkspace', () => {
       const previewRoot = mounted.container.querySelector('[data-testid="code-note-preview"]')
       expect(previewRoot).not.toBeNull()
       expect(previewRoot?.getAttribute('aria-readonly')).toBe('true')
-      expect(mounted.container.querySelector('.cm-editor')).toBeNull()
+      // The editor stays mounted (undo/caret survive) with its pane hidden by
+      // class — the same mounted-hidden pattern the HTML/Render panes use.
+      // The pane's class changes on the switch (the hidden class is added);
+      // the browser spec proves the real `display: none` in a real engine.
+      expect(mounted.container.querySelector('.cm-editor')).not.toBeNull()
+      expect(editorHost?.parentElement?.className).not.toBe(paneClassBefore)
       expect(preview).not.toBeNull()
     } finally {
       mounted.cleanup()

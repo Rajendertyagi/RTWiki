@@ -57,7 +57,10 @@ test.describe('source-file IDE', () => {
     return title
   }
 
-  test('the toolbar is minimal: workspace controls only, no IDE buttons', async ({ page }) => {
+  test('the toolbar is the unified source-editor bar: workspace and IDE controls', async ({
+    page
+  }) => {
+    await page.setViewportSize({ width: 1600, height: 900 })
     await newHtmlPage(page)
     await openSource(page)
     await expect(page.getByTestId('refresh-preview')).toBeVisible()
@@ -67,6 +70,9 @@ test.describe('source-file IDE', () => {
       'ide-find',
       'ide-replace',
       'ide-format',
+      'ide-comment',
+      'ide-indent',
+      'ide-outdent',
       'ide-word-wrap',
       'ide-fold-all',
       'ide-unfold-all',
@@ -76,7 +82,7 @@ test.describe('source-file IDE', () => {
       'ide-save-now',
       'ide-fullscreen'
     ]) {
-      await expect(page.getByTestId(id), `${id} must not be on the HTML bar`).toHaveCount(0)
+      await expect(page.getByTestId(id), `${id} must be on the HTML bar`).toBeVisible()
     }
     await expect(page.getByTestId('return-to-preview')).toHaveCount(0)
   })

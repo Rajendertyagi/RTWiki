@@ -159,8 +159,13 @@ function wholeLineSelection(view: EditorView): LineSelection | null {
  * this wrong is silent: the document still parses, it just loses a line break.
  */
 function readLines(view: EditorView, selection: LineSelection): EditRange {
-  const first = view.state.doc.lineAt(selection.fromLine)
-  const last = view.state.doc.lineAt(selection.toLine)
+  // `doc.line(n)` takes a 1-based line NUMBER; `doc.lineAt(pos)` takes a
+  // position. Passing the number to lineAt worked only by coincidence while
+  // the document was longer than the line count, and threw on an empty
+  // document (`Invalid position 1 in document of length 0`) once the editor
+  // stayed mounted in Preview and state() could see the empty view.
+  const first = view.state.doc.line(selection.fromLine)
+  const last = view.state.doc.line(selection.toLine)
   const from = first.from
   const to = last.from + last.text.length
   return {
@@ -172,8 +177,8 @@ function readLines(view: EditorView, selection: LineSelection): EditRange {
 
 /** Replaces a line range with new text, as one transaction, then refocuses. */
 function writeLines(view: EditorView, range: EditRange, next: readonly string[]): void {
-  const first = view.state.doc.lineAt(range.fromLine)
-  const last = view.state.doc.lineAt(range.toLine)
+  const first = view.state.doc.line(range.fromLine)
+  const last = view.state.doc.line(range.toLine)
   view.dispatch({
     changes: { from: first.from, to: last.from + last.text.length, insert: next.join('\n') }
   })
@@ -361,7 +366,7 @@ export function createMarkdownCapabilities(getView: LiveView): EditorCapabilitie
         continue
       }
       const prefix = BLOCK_PREFIXES[capability as keyof typeof BLOCK_PREFIXES]
-      const first = view.state.doc.lineAt(selection.fromLine).text
+      const first = view.state.doc.line(selection.fromLine).text
       live[capability] = { active: first.trimStart().startsWith(prefix) }
     }
 
@@ -373,7 +378,7 @@ export function createMarkdownCapabilities(getView: LiveView): EditorCapabilitie
      * makes the block group a radio group a reader can read at a glance.
      */
     if (selection) {
-      const first = view.state.doc.lineAt(selection.fromLine).text.trimStart()
+      const first = view.state.doc.line(selection.fromLine).text.trimStart()
       const isPlain = !Object.values(BLOCK_PREFIXES).some((prefix) => first.startsWith(prefix))
       live['block.paragraph'] = { active: isPlain }
     }

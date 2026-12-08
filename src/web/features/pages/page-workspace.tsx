@@ -96,11 +96,13 @@ const EMPTY_LINKABLE_PAGES: Array<{
 }> = []
 
 /**
- * The JSX Note has no formatting commands of its own: its one control is the
- * "Enable rendering" toggle in the trailing slot. An empty capability record
- * is the honest answer — the shared shell still renders the identical bar.
+ * The File Note has no editor and therefore no formatting commands: its page
+ * actions (upload, download, open externally, convert) ride in the trailing
+ * slot. An empty capability record is the honest answer for that surface —
+ * the shared shell still renders the identical bar. (Render Notes publish
+ * real source-editor capabilities; they no longer use this.)
  */
-const JSX_NOTE_CAPABILITIES: EditorCapabilities = { commands: {}, state: () => ({}) }
+const EMPTY_CAPABILITIES: EditorCapabilities = { commands: {}, state: () => ({}) }
 
 export function PageWorkspace({
   page,
@@ -177,6 +179,7 @@ export function PageWorkspace({
    * view/state control, not a formatting command, so it rides in `trailing`.
    */
   const [renderToolbarTrailing, setRenderToolbarTrailing] = useState<ReactNode | null>(null)
+  const [renderCapabilities, setRenderCapabilities] = useState<EditorCapabilities | null>(null)
 
   /*
    * The File Note's actions (upload revision, download, open externally,
@@ -312,9 +315,9 @@ export function PageWorkspace({
               </div>
             )
           ) : page.pageType === 'render' ? (
-            // R-B: the JSX Note publishes its one real control into the same
-            // shell. No empty skeleton, no body-level Run as / Refresh / badge.
-            renderToolbarTrailing ? (
+            // The JSX Note publishes the unified source-editor capabilities
+            // plus its trailing controls into the same shell.
+            renderToolbarTrailing && renderCapabilities ? (
               <Suspense
                 fallback={
                   <div className={classes.toolbarSkeleton} aria-hidden="true">
@@ -323,7 +326,7 @@ export function PageWorkspace({
                 }
               >
                 <DocumentToolbar
-                  capabilities={JSX_NOTE_CAPABILITIES}
+                  capabilities={renderCapabilities}
                   trailing={renderToolbarTrailing}
                 />
               </Suspense>
@@ -343,10 +346,7 @@ export function PageWorkspace({
                   </div>
                 }
               >
-                <DocumentToolbar
-                  capabilities={JSX_NOTE_CAPABILITIES}
-                  trailing={fileToolbarTrailing}
-                />
+                <DocumentToolbar capabilities={EMPTY_CAPABILITIES} trailing={fileToolbarTrailing} />
               </Suspense>
             ) : (
               <div className={classes.toolbarSkeleton} aria-hidden="true">
@@ -394,6 +394,7 @@ export function PageWorkspace({
           onCodeCapabilitiesReady={setCodeCapabilities}
           onCodeViewSwitchReady={setCodeViewSwitch}
           onRenderToolbarTrailingReady={setRenderToolbarTrailing}
+          onRenderCapabilitiesReady={setRenderCapabilities}
           onFileToolbarTrailingReady={setFileToolbarTrailing}
           onDiagramFullscreenChange={setDiagramFullscreen}
           onCreatePage={onCreatePage}
@@ -428,6 +429,7 @@ function PageEditors({
   onCodeCapabilitiesReady,
   onCodeViewSwitchReady,
   onRenderToolbarTrailingReady,
+  onRenderCapabilitiesReady,
   onFileToolbarTrailingReady,
   onDiagramFullscreenChange,
   onCreatePage
@@ -465,6 +467,8 @@ function PageEditors({
   onCodeViewSwitchReady?: (node: ReactNode | null) => void
   /** Receives the JSX Note's Enable-rendering control for the trailing slot. */
   onRenderToolbarTrailingReady?: (node: ReactNode | null) => void
+  /** Receives the JSX Note's source-editor capabilities for the shared row. */
+  onRenderCapabilitiesReady?: (capabilities: EditorCapabilities | null) => void
   /** Receives the File Note's actions for the trailing slot. */
   onFileToolbarTrailingReady?: (node: ReactNode | null) => void
   /** Reports the Diagram page's fullscreen overlay so the host hides its row. */
@@ -598,6 +602,7 @@ function PageEditors({
           onSaveStateChange={onSaveStateChange}
           onCreatePage={onCreatePage}
           onToolbarTrailingReady={onRenderToolbarTrailingReady}
+          onCapabilitiesReady={onRenderCapabilitiesReady}
         />
       </Suspense>
     )

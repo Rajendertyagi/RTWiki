@@ -454,7 +454,6 @@ export default function HtmlEditorWorkspace({
   const toolbarNode = useMemo(() => {
     return (
       <SourceToolbarBridge
-        minimal
         getView={() => getViewRef.current?.() ?? null}
         onRefreshPreview={handleRefreshPreview}
         onFormat={() => void handleFormat()}
@@ -595,7 +594,6 @@ export default function HtmlEditorWorkspace({
       ) : null}
       {fullscreen ? (
         <SourceToolbarBridge
-          minimal
           getView={() => getViewRef.current?.() ?? null}
           onRefreshPreview={handleRefreshPreview}
           onFormat={() => void handleFormat()}

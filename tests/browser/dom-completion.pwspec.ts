@@ -33,4 +33,25 @@ test('a JavaScript note completes DOM names', async ({ page, request }) => {
   await page.keyboard.press('Control+a')
   await page.keyboard.insertText('document.ad')
   await expect(popup).toContainText('addEventListener')
+
+  // Receiver-aware: `document.cre` offers Document members with the
+  // declaring interface as detail — the flat list carries no detail, so
+  // seeing `Document` in the popup proves the receiver path ran.
+  await page.keyboard.press('Control+a')
+  await page.keyboard.insertText('document.cre')
+  await expect(popup).toContainText('createElement')
+  await expect(popup).toContainText('Document')
+
+  // Inside a string literal the DOM source stays silent: no member names
+  // are offered for prose. (Asserted on the popup's text rather than with
+  // `.not.toContainText`, which fails when the popup is absent entirely —
+  // and absent is exactly the desired outcome here.)
+  await page.keyboard.press('Control+a')
+  await page.keyboard.insertText('const s = "document.cre')
+  await page.keyboard.press('Control+Space')
+  await page.waitForTimeout(700)
+  const popupText = await page.evaluate(
+    () => document.querySelector('.cm-tooltip-autocomplete')?.textContent ?? ''
+  )
+  expect(popupText).not.toContain('createElement')
 })

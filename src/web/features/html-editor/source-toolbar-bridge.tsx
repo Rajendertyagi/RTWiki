@@ -23,14 +23,6 @@ import { createSourceCapabilities, type SourceEditingActions } from './source-ca
  */
 export type SourceToolbarBridgeProps = SourceEditingActions & {
   /**
-   * Trim the bar to the workspace controls (Refresh) plus `trailing`.
-   *
-   * The HTML page's toolbar is the owner-approved minimal one: Edit/Preview,
-   * the JavaScript gate, Refresh. The IDE commands remain on the keymap, so
-   * nothing is lost by not drawing buttons for them.
-   */
-  minimal?: boolean
-  /**
    * Anything this view owns that is not a formatting command.
    *
    * The JavaScript gate lives here: it is a view-level switch like the Markdown
@@ -41,7 +33,6 @@ export type SourceToolbarBridgeProps = SourceEditingActions & {
 }
 
 export function SourceToolbarBridge({
-  minimal,
   trailing,
   ...actions
 }: SourceToolbarBridgeProps): React.ReactElement {
@@ -57,7 +48,7 @@ export function SourceToolbarBridge({
    * reintroduce the bug it looks like it prevents. The record is cheap: a dozen
    * closures over props the owner already holds.
    */
-  const capabilities = createSourceCapabilities(actions, { minimal })
+  const capabilities = createSourceCapabilities(actions)
 
   return <DocumentToolbar capabilities={capabilities} testId="source-toolbar" trailing={trailing} />
 }

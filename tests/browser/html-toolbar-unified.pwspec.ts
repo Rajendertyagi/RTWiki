@@ -1,14 +1,15 @@
 import { expect, type Page, test } from '@playwright/test'
 
 /**
- * The HTML page's toolbar is the minimal shared shell.
+ * The HTML page's toolbar is the unified shared shell.
  *
- * After the owner-approved trim it carries exactly three workspace controls
- * (Edit/Preview, JavaScript gate, Refresh) in the one 40px `DocumentToolbar`.
- * General shell behaviour (roving focus, overflow, pressed states) is covered
- * by `rich-toolbar-unified.pwspec.ts`; this file pins the HTML surface's own
- * contract. The IDE commands remain reachable from the keyboard and are
- * exercised in `code-ide.pwspec.ts`.
+ * It carries the workspace controls (Edit/Preview, JavaScript gate, Refresh)
+ * plus the full IDE group (find, replace, comment, indent, format, fold,
+ * wrap, font size, save, fullscreen) in the one 40px `DocumentToolbar` —
+ * the same source-editor bar the Code and Render surfaces publish, so every
+ * CodeMirror page looks the same. General shell behaviour (roving focus,
+ * overflow, pressed states) is covered by `rich-toolbar-unified.pwspec.ts`;
+ * this file pins the HTML surface's own contract.
  */
 
 const WIDE = { width: 1600, height: 900 }
@@ -30,7 +31,7 @@ async function openHtmlPage(page: Page): Promise<string> {
   return title
 }
 
-const REMOVED_FROM_THE_HTML_BAR = [
+const IDE_CONTROLS_ON_THE_HTML_BAR = [
   'ide-find',
   'ide-replace',
   'ide-format',
@@ -44,11 +45,10 @@ const REMOVED_FROM_THE_HTML_BAR = [
   'ide-font-reset',
   'ide-font-increase',
   'ide-save-now',
-  'ide-fullscreen',
-  'return-to-preview'
+  'ide-fullscreen'
 ] as const
 
-test.describe('the HTML toolbar is minimal', () => {
+test.describe('the HTML toolbar is the unified source-editor bar', () => {
   test('there is exactly one toolbar with one roving tab stop', async ({ page }) => {
     await page.setViewportSize(WIDE)
     await openHtmlPage(page)
@@ -57,16 +57,17 @@ test.describe('the HTML toolbar is minimal', () => {
     await expect(page.getByRole('toolbar').locator('[tabindex="0"]')).toHaveCount(1)
   })
 
-  test('only the workspace controls are on the bar', async ({ page }) => {
+  test('workspace and IDE controls are on the bar', async ({ page }) => {
     await page.setViewportSize(WIDE)
     await openHtmlPage(page)
 
     for (const id of ['refresh-preview', 'html-view-toggle', 'js-enabled-toggle']) {
       await expect(page.getByTestId(id), `${id} must be on the bar`).toBeVisible()
     }
-    for (const id of REMOVED_FROM_THE_HTML_BAR) {
-      await expect(page.getByTestId(id), `${id} must not be on the bar`).toHaveCount(0)
+    for (const id of IDE_CONTROLS_ON_THE_HTML_BAR) {
+      await expect(page.getByTestId(id), `${id} must be on the bar`).toBeVisible()
     }
+    await expect(page.getByTestId('return-to-preview')).toHaveCount(0)
     await expect(page.locator('[data-testid^="html-field-"]')).toHaveCount(0)
   })
 

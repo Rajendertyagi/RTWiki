@@ -465,41 +465,48 @@ export default function MarkdownPageWorkspace({
        */}
 
       <div className={classes.contentRow}>
-        {mode === 'edit' ? (
-          <div className={classes.editorPane}>
-            <CodeEditor
-              value={draft}
-              onChange={updateMarkdown}
-              language="markdown"
-              label={UI_TEXT.markdownEditorLabel}
-              wordWrap={editorPrefs.wordWrap}
-              onStatsChange={(s) => setStats((prev) => ({ ...prev, ...s }))}
-              onViewAccessor={(getView) => {
-                getViewRef.current = getView
-              }}
-            />
-          </div>
-        ) : (
-          <div
-            ref={previewRef}
-            // `RTWIKI_SCROLL` rather than a `ScrollArea` wrapper. The preview is the
-            // scroll target for in-page navigation — `pendingHeading` calls
-            // `scrollIntoView` on a heading inside it — and it is full of nested
-            // one-axis scrollers (wide tables, code fences, diagrams) whose height has
-            // to stay content-driven. Inserting a viewport around it would change
-            // which element those nested strips and the heading jump scroll inside,
-            // for no gain over restyling the element that already scrolls.
-            className={`${classes.previewPane} ${RTWIKI_SCROLL}`}
-            data-testid="markdown-rendered"
-            // The scope hook `markdown-content.css` selects on. An attribute rather than
-            // the `previewPane` class, because that class belongs to a CSS module and is
-            // therefore emitted hashed (`._previewPane_1ndoc_42`) - a global stylesheet
-            // selecting `.previewPane` matches nothing. See that file's header.
-            data-rt-markdown-preview=""
-            // biome-ignore lint/security/noDangerouslySetInnerHtml: sanitized Markdown HTML via DOMPurify (micromark escapes raw HTML; strict allowlist on top)
-            dangerouslySetInnerHTML={{ __html: html }}
+        {/*
+         * Both panes stay mounted; the inactive one is hidden by CSS class
+         * only, so the editor's undo history, caret and scroll survive a
+         * Preview round trip and the formatting toolbar stays live in both
+         * views — the same pattern the HTML and Render workspaces use.
+         * Previously the editor unmounted in Preview, which left a full
+         * toolbar whose commands acted on no view at all.
+         */}
+        <div
+          className={`${classes.editorPane} ${mode === 'preview' ? classes.editorPaneHidden : ''}`}
+        >
+          <CodeEditor
+            value={draft}
+            onChange={updateMarkdown}
+            language="markdown"
+            label={UI_TEXT.markdownEditorLabel}
+            wordWrap={editorPrefs.wordWrap}
+            onStatsChange={(s) => setStats((prev) => ({ ...prev, ...s }))}
+            onViewAccessor={(getView) => {
+              getViewRef.current = getView
+            }}
           />
-        )}
+        </div>
+        <div
+          ref={previewRef}
+          // `RTWIKI_SCROLL` rather than a `ScrollArea` wrapper. The preview is the
+          // scroll target for in-page navigation — `pendingHeading` calls
+          // `scrollIntoView` on a heading inside it — and it is full of nested
+          // one-axis scrollers (wide tables, code fences, diagrams) whose height has
+          // to stay content-driven. Inserting a viewport around it would change
+          // which element those nested strips and the heading jump scroll inside,
+          // for no gain over restyling the element that already scrolls.
+          className={`${classes.previewPane} ${mode === 'edit' ? classes.previewPaneHidden : ''} ${RTWIKI_SCROLL}`}
+          data-testid="markdown-rendered"
+          // The scope hook `markdown-content.css` selects on. An attribute rather than
+          // the `previewPane` class, because that class belongs to a CSS module and is
+          // therefore emitted hashed (`._previewPane_1ndoc_42`) - a global stylesheet
+          // selecting `.previewPane` matches nothing. See that file's header.
+          data-rt-markdown-preview=""
+          // biome-ignore lint/security/noDangerouslySetInnerHtml: sanitized Markdown HTML via DOMPurify (micromark escapes raw HTML; strict allowlist on top)
+          dangerouslySetInnerHTML={{ __html: html }}
+        />
 
         <RightSidebarRegion
           pageId={pageId}

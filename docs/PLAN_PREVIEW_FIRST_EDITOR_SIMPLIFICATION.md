@@ -14,7 +14,7 @@
   - Phase 4: HTML toolbar trimmed to the workspace controls.
   - Phase 5: JSX preview-first workspace (ADR-034), including Render frame reliability fixes (stable listener, render-phase channel mirror, keyed iframe).
 - **Done, uncommitted (Phase 6, owner sign-off):** the read-only authored-HTML bridge (ADR-035) with accepted exfiltration risk, rate limiting and strict message validation.
-- **Done, uncommitted (Phase 7):** DOM-name completion for JavaScript-family editors, extracted from `lib.dom.d.ts` at build time (33.4 KB gzip, no runtime dependency).
+- **Done, uncommitted (Phase 7):** DOM-name completion for JavaScript-family editors, extracted from `lib.dom.d.ts` at build time (79.5 KB gzip including receiver data, no runtime dependency).
 
 This plan was produced by auditing every RTWiki page type against reference behaviour (Trilium code notes — also CodeMirror-based, coloured in-editor, minimal chrome) rather than fixing symptoms one at a time. No code change is authorized by this document alone; each phase needs its own go-ahead and ends with a fresh read-only subagent audit.
 
@@ -139,10 +139,10 @@ Owner gave the go-ahead. The planned runtime TypeScript language service was **n
 
 - `scripts/build-dom-completion.ts` generates `src/web/features/code/dom-completion-data.ts` (resolves the lib path in both TS 5 `typescript/lib` and TS 7 `@typescript/typescript-<platform>/lib`).
 - `src/web/features/code/dom-completion.ts` is the completion source, registered through language data for the JavaScript/JSX/TypeScript/TSX grammars in `use-codemirror.ts`; a load failure resolves `null` and keeps CodeMirror’s local source.
-- **Measured:** 6467 unique names, 134,247 bytes raw, **33,435 bytes gzip** (Bun.gzipSync; other gzip implementations differ by a few hundred bytes) — well under the 500 KB budget, with no new runtime package and no worker.
-- **Tests:** `tests/dom-completion.test.ts` (real names such as `addEventListener`/`HTMLDataListElement`/`MediaKeySystemAccess`, sorted and unique, bounded size, and **in sync with the installed lib.dom.d.ts** as a drift guard) and `tests/browser/dom-completion.pwspec.ts` (the popup offers `MediaKeySystemAccess`, and `document.ad` offers `addEventListener`).
+- **Measured:** 6467 unique names, 346,749 bytes raw, **79,547 bytes gzip** (Bun.gzipSync; other gzip implementations differ by a few hundred bytes) — well under the 500 KB budget, with no new runtime package and no worker. The dataset also carries per-interface members, the extends map, and global→type mappings for receiver-aware completion (added 2026-12-08): `document.` resolves through Document (inherited members included, declaring interface shown as detail), and the source stays silent inside strings/comments. Unresolved receivers (`el.`) still fall back to the flat list; there is no variable type inference.
+- **Tests:** `tests/dom-completion.test.ts` (real names such as `addEventListener`/`HTMLDataListElement`/`MediaKeySystemAccess`, sorted and unique, bounded size, **in sync with the installed lib.dom.d.ts** as a drift guard, plus extraction/receiver-helper units) and `tests/browser/dom-completion.pwspec.ts` (the popup offers `MediaKeySystemAccess`, `document.ad` offers `addEventListener`, `document.cre` offers Document members with detail, and no offers inside a string literal).
 
-Known limit: this is name-based completion from the DOM lib, not a type checker, so it does not filter members by the receiver’s type.
+Known limit: this is name-based completion from the DOM lib, not a type checker, so it does not infer variable types — only known-global receivers (`document`, `window`, `localStorage`, …) are resolved.
 
 ## 4. Rendering other pages inside a page
 

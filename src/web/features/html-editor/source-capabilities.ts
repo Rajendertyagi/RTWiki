@@ -52,29 +52,25 @@ import {
  * bounds the way the old bar did, with native `disabled` plus a reason.
  */
 
-/** What the HTML workspace can do. Editor and preview are always both present. */
-interface SourceNavigationActions {
-  /** Rebuilds the rendered preview from the current draft. */
-  onRefreshPreview: () => void
-}
-
-/** What the single-document HTML workspace can do. */
-export interface SourceEditingActions extends SourceNavigationActions {
+/** What a source-editor workspace can do. Every CodeMirror surface (HTML, Code Note, Render Note) answers through this one adapter, so their toolbars cannot drift apart again. Surface-specific actions are optional and declared only when provided. */
+export interface SourceEditingActions {
   /** The live CodeMirror view, or null before the editor mounts. */
   getView: () => EditorView | null
   /** Runs the lazily loaded Prettier build over the document. */
-  onFormat: () => void
+  onFormat?: () => void
   wordWrap: boolean
   onToggleWordWrap: () => void
   fontSize: number
   onFontSizeChange: (size: number) => void
-  fullscreen: boolean
-  onToggleFullscreen: () => void
-  onSaveNow: () => void
+  fullscreen?: boolean
+  onToggleFullscreen?: () => void
+  onSaveNow?: () => void
   /** Opens the floating find dialog. */
-  onOpenFind: () => void
+  onOpenFind?: () => void
   /** Opens the floating find/replace dialog. */
-  onOpenReplace: () => void
+  onOpenReplace?: () => void
+  /** Rebuilds the rendered preview from the current draft (HTML page only). */
+  onRefreshPreview?: () => void
 }
 
 /** The font-size bounds and step, the old bar's own figures. */
@@ -92,10 +88,7 @@ const FONT_DEFAULT = 14
  * by the owner as React state, and the toolbar re-renders because the owner does.
  * Inventing a subscription here would be a second source of truth.
  */
-export function createSourceCapabilities(
-  actions: SourceEditingActions,
-  options: { minimal?: boolean } = {}
-): EditorCapabilities {
+export function createSourceCapabilities(actions: SourceEditingActions): EditorCapabilities {
   /** Runs a CodeMirror command against the live view, if there is one. */
   const withView = (action: (view: EditorView) => void) => (): void => {
     const view = actions.getView()
@@ -103,45 +96,39 @@ export function createSourceCapabilities(
   }
 
   /*
-   * The command set. Refresh is declared on the one workspace. In the minimal
-   * surface (the HTML page's trimmed toolbar) nothing else is declared: the
-   * IDE commands stay reachable by keyboard, so they do not need buttons. The
-   * shell drops a capability with neither a command nor a stated reason.
+   * The command set, identical on every source-editor surface. A capability
+   * is declared only when the surface provides its action: Refresh is the
+   * HTML page's alone, Format only where a formatter is wired, Fullscreen
+   * only where the surface implements the overlay. Everything else — history,
+   * find/replace, comment, indent/outdent, fold, wrap, font size — is what a
+   * CodeMirror editor is, so it is declared here once rather than per surface.
    */
   const commands: Partial<Record<Capability, () => void>> = {
-    'html.refreshPreview': actions.onRefreshPreview
+    'history.undo': withView((view) => undo(view)),
+    'history.redo': withView((view) => redo(view)),
+    'ide.comment': withView((view) => toggleComment(view)),
+    'ide.indent': withView((view) => indentMore(view)),
+    'ide.outdent': withView((view) => indentLess(view)),
+    'ide.foldAll': withView((view) => foldAll(view)),
+    'ide.unfoldAll': withView((view) => unfoldAll(view)),
+    'ide.wordWrap': actions.onToggleWordWrap,
+    'ide.fontSmaller': (): void =>
+      actions.onFontSizeChange(Math.max(FONT_MIN, actions.fontSize - FONT_STEP)),
+    'ide.fontReset': (): void => actions.onFontSizeChange(FONT_DEFAULT),
+    'ide.fontLarger': (): void =>
+      actions.onFontSizeChange(Math.min(FONT_MAX, actions.fontSize + FONT_STEP))
   }
-
-  if (!options.minimal) {
-    Object.assign(commands, {
-      // Reused from the shared model: undo and redo are undo and redo everywhere.
-      'history.undo': withView((view) => undo(view)),
-      'history.redo': withView((view) => redo(view)),
-      'ide.find': actions.onOpenFind,
-      'ide.replace': actions.onOpenReplace,
-      'ide.comment': withView((view) => toggleComment(view)),
-      'ide.indent': withView((view) => indentMore(view)),
-      'ide.outdent': withView((view) => indentLess(view)),
-      'ide.format': actions.onFormat,
-      'ide.wordWrap': actions.onToggleWordWrap,
-      'ide.foldAll': withView((view) => foldAll(view)),
-      'ide.unfoldAll': withView((view) => unfoldAll(view)),
-      'ide.fontSmaller': (): void =>
-        actions.onFontSizeChange(Math.max(FONT_MIN, actions.fontSize - FONT_STEP)),
-      'ide.fontReset': (): void => actions.onFontSizeChange(FONT_DEFAULT),
-      'ide.fontLarger': (): void =>
-        actions.onFontSizeChange(Math.min(FONT_MAX, actions.fontSize + FONT_STEP)),
-      'ide.saveNow': actions.onSaveNow,
-      'ide.fullscreen': actions.onToggleFullscreen
-    })
-  }
+  if (actions.onRefreshPreview) commands['html.refreshPreview'] = actions.onRefreshPreview
+  if (actions.onOpenFind) commands['ide.find'] = actions.onOpenFind
+  if (actions.onOpenReplace) commands['ide.replace'] = actions.onOpenReplace
+  if (actions.onFormat) commands['ide.format'] = actions.onFormat
+  if (actions.onSaveNow) commands['ide.saveNow'] = actions.onSaveNow
+  if (actions.onToggleFullscreen) commands['ide.fullscreen'] = actions.onToggleFullscreen
 
   /**
    * Live state: the dynamic editor states, declared where the commands exist.
    */
   const state = (): Partial<Record<Capability, CapabilityState>> => {
-    // The minimal surface declares only Refresh, which has no dynamic state.
-    if (options.minimal) return {}
     const live: Partial<Record<Capability, CapabilityState>> = {}
 
     const view = actions.getView()
@@ -175,14 +162,16 @@ export function createSourceCapabilities(
 
     live['ide.wordWrap'] = { active: actions.wordWrap }
 
-    live['ide.fullscreen'] = {
-      active: actions.fullscreen,
-      // The name of the action, not the state, which is what a toggle button's
-      // accessible name should say. The old bar swapped between these two strings
-      // and the model could not, hence `CapabilityState.label`.
-      label: actions.fullscreen
-        ? UI_TEXT.workspaceExitFullscreenLabel
-        : UI_TEXT.workspaceFullscreenLabel
+    if (actions.onToggleFullscreen) {
+      live['ide.fullscreen'] = {
+        active: actions.fullscreen ?? false,
+        // The name of the action, not the state, which is what a toggle button's
+        // accessible name should say. The old bar swapped between these two strings
+        // and the model could not, hence `CapabilityState.label`.
+        label: actions.fullscreen
+          ? UI_TEXT.workspaceExitFullscreenLabel
+          : UI_TEXT.workspaceFullscreenLabel
+      }
     }
 
     return live

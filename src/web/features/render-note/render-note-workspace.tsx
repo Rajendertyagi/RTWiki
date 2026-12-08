@@ -1,3 +1,4 @@
+import { openSearchPanel } from '@codemirror/search'
 import { Alert, Button, Group, Select, Stack, Text } from '@mantine/core'
 import { RENDER_COMPILE_DEBOUNCE_MS } from '@rtwiki/shared/constants'
 import {
@@ -8,12 +9,17 @@ import {
   serializeRenderContent
 } from '@rtwiki/shared/schemas/render-content'
 import { IconEye, IconPencil } from '@tabler/icons-react'
-import { type ReactNode, useCallback, useEffect, useMemo, useState } from 'react'
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ActiveContentBadge } from '../../components/active-content-badge.js'
 import { UI_TEXT } from '../../config/index.js'
 import { updatePage } from '../../services/pages-api.js'
 import { CodeEditor } from '../html-editor/code-editor.js'
+import { formatSource, hasFormatter } from '../html-editor/format-source.js'
+import { createSourceCapabilities } from '../html-editor/source-capabilities.js'
+import type { UseCodeMirrorResult } from '../html-editor/use-codemirror.js'
 import { useAutosave } from '../rich-editor/use-autosave.js'
+import type { EditorCapabilities } from '../workspace/capabilities.js'
+import { setWordWrap, useEditorPreferences } from '../workspace/editor-preferences.js'
 import type { StatusSaveState } from '../workspace/save-state.js'
 import { isAutosaveDirty, mapAutosaveStatus } from '../workspace/save-state.js'
 import { compileRenderSource } from './compiler.js'
@@ -47,6 +53,8 @@ export interface RenderNoteWorkspaceProps {
   onCreatePage?: (title: string) => Promise<{ id: string } | null>
   /** Publishes the one toolbar control to the shared shell (R-A). */
   onToolbarTrailingReady?: (node: ReactNode | null) => void
+  /** Publishes the unified source-editor capabilities to the shared shell. */
+  onCapabilitiesReady?: (capabilities: EditorCapabilities | null) => void
 }
 
 interface InitialContent {
@@ -62,7 +70,8 @@ export default function RenderNoteWorkspace({
   onFlushRef,
   onSaveStateChange,
   onCreatePage,
-  onToolbarTrailingReady
+  onToolbarTrailingReady,
+  onCapabilitiesReady
 }: RenderNoteWorkspaceProps): JSX.Element {
   const initial = useMemo<InitialContent>(() => {
     if (storedContent.trim() === '') {
@@ -82,6 +91,10 @@ export default function RenderNoteWorkspace({
     code: '',
     error: null
   })
+  const [fontSize, setFontSize] = useState<number>(14)
+  const [formatError, setFormatError] = useState<string | null>(null)
+  const getViewRef = useRef<UseCodeMirrorResult['getView'] | null>(null)
+  const editorPrefs = useEditorPreferences()
 
   const handleSave = useCallback(
     async (id: string, serialized: string): Promise<void> => {
@@ -95,7 +108,7 @@ export default function RenderNoteWorkspace({
     [onSaveContent]
   )
 
-  const { status, error, notifyEdit, flush } = useAutosave({ pageId, onSave: handleSave })
+  const { status, error, notifyEdit, flush, save } = useAutosave({ pageId, onSave: handleSave })
 
   useEffect(() => {
     const saveState = mapAutosaveStatus(
@@ -131,6 +144,8 @@ export default function RenderNoteWorkspace({
 
   const commitSource = useCallback(
     (source: string): void => {
+      // A stale format failure must not outlive the edit that supersedes it.
+      setFormatError(null)
       commit({ ...content, source })
     },
     [commit, content]
@@ -199,6 +214,55 @@ export default function RenderNoteWorkspace({
     },
     [onCreatePage, pageId, pageTitle]
   )
+
+  /*
+   * The unified source-editor capabilities — the same adapter the HTML and
+   * Code surfaces use, so the JSX toolbar is no longer an empty bar with only
+   * trailing controls. Format is declared only where a formatter is wired
+   * (jsx/tsx both are); Fullscreen is not declared because this surface has
+   * no overlay. Find/replace open CodeMirror's own search panel.
+   */
+  const handleFormat = useCallback(async (): Promise<void> => {
+    const view = getViewRef.current?.()
+    if (!view || !hasFormatter(content.language)) return
+    const result = await formatSource(content.language, view.state.doc.toString())
+    if (!result.ok) {
+      setFormatError(result.error)
+      return
+    }
+    setFormatError(null)
+    view.dispatch({
+      changes: { from: 0, to: view.state.doc.length, insert: result.formatted },
+      userEvent: 'input.format'
+    })
+  }, [content.language])
+
+  const capabilities = useMemo(
+    () =>
+      createSourceCapabilities({
+        getView: () => getViewRef.current?.() ?? null,
+        onFormat: hasFormatter(content.language) ? () => void handleFormat() : undefined,
+        wordWrap: editorPrefs.wordWrap,
+        onToggleWordWrap: () => setWordWrap(!editorPrefs.wordWrap),
+        fontSize,
+        onFontSizeChange: setFontSize,
+        onSaveNow: () => void save(),
+        onOpenFind: () => {
+          const view = getViewRef.current?.()
+          if (view) openSearchPanel(view)
+        },
+        onOpenReplace: () => {
+          const view = getViewRef.current?.()
+          if (view) openSearchPanel(view)
+        }
+      }),
+    [content.language, editorPrefs.wordWrap, fontSize, handleFormat, save]
+  )
+
+  useEffect(() => {
+    onCapabilitiesReady?.(capabilities)
+    return () => onCapabilitiesReady?.(null)
+  }, [capabilities, onCapabilitiesReady])
 
   // The active-content control, the language choice and the Edit/Preview view
   // switch live in the shared toolbar, not the body.
@@ -281,10 +345,20 @@ export default function RenderNoteWorkspace({
             language={content.language}
             label={UI_TEXT.renderNoteSourceLabel}
             placeholder={UI_TEXT.renderNoteSourcePlaceholder}
+            wordWrap={editorPrefs.wordWrap}
+            fontSize={fontSize}
+            onViewAccessor={(getView) => {
+              getViewRef.current = getView
+            }}
           />
         </div>
 
         <div className={classes.previewPane} data-testid="render-note-preview">
+          {formatError !== null ? (
+            <Alert color="yellow" variant="light" data-testid="render-format-error">
+              <Text size="sm">{formatError}</Text>
+            </Alert>
+          ) : null}
           {compiled.error !== null ? (
             <Alert color="red" variant="light" title={UI_TEXT.renderNoteCompileErrorTitle}>
               <Text component="pre" className={classes.raw} data-testid="render-note-compile-error">

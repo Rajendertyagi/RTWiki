@@ -35,6 +35,13 @@
   border-radius: var(--mantine-radius-md);
 }
 
+/* Inactive pane in Edit/Preview: still mounted so undo history, caret and
+ * scroll survive the toggle — only its box is removed. */
+.editorPaneHidden,
+.previewPaneHidden {
+  display: none;
+}
+
 /* Shiki emits a <pre class="shiki"> with inline token colours. The wrapper is
    the scroll container; the code block keeps its own font metrics. */
 .code {
