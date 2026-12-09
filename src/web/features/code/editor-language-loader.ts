@@ -188,3 +188,39 @@ export const EDITOR_LANGUAGES: readonly LanguageDescription[] = CODE_LANGUAGES.f
     load: async () => loadFenceLanguage(entry.id)
   })
 )
+
+/**
+ * Metadata for every language a Markdown fence may name: the union of the
+ * lazy grammar catalogue's ids and the `CODE_LANGUAGES` registry ids,
+ * deduped by id and sorted by id.
+ *
+ * Pure metadata — this reads only the catalogue's keys and the registry's
+ * data, so it imports and loads no grammar. That is what lets fence-language
+ * completion offer suggestions without downloading every grammar up front.
+ * `xml` is included even though it is not a registry member, because the
+ * catalogue can highlight it; its label falls back to its id and it has no
+ * aliases.
+ */
+export function listFenceLanguages(): Array<{
+  id: string
+  label: string
+  aliases: readonly string[]
+}> {
+  const registryById = new Map<string, (typeof CODE_LANGUAGES)[number]>()
+  for (const entry of CODE_LANGUAGES) registryById.set(entry.id, entry)
+  const byId = new Map<string, { id: string; label: string; aliases: readonly string[] }>()
+  for (const id of Object.keys(grammarLoaders)) {
+    const entry = registryById.get(id)
+    byId.set(id, {
+      id,
+      label: entry?.label ?? id,
+      aliases: entry ? [...entry.aliases] : []
+    })
+  }
+  for (const entry of CODE_LANGUAGES) {
+    if (!byId.has(entry.id)) {
+      byId.set(entry.id, { id: entry.id, label: entry.label, aliases: [...entry.aliases] })
+    }
+  }
+  return [...byId.values()].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+}

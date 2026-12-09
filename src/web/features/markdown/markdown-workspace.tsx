@@ -1,3 +1,4 @@
+import { markdownLanguage } from '@codemirror/lang-markdown'
 import type { Command } from '@codemirror/view'
 import { Button, Group, Text, useComputedColorScheme } from '@mantine/core'
 import { parseMarkdownPageContent } from '@rtwiki/shared/schemas/markdown-content'
@@ -50,6 +51,7 @@ import type { StatusSaveState } from '../workspace/save-state.js'
 import { isAutosaveDirty, mapAutosaveStatus } from '../workspace/save-state.js'
 import { attachCodeHighlighting } from './markdown-code-highlight.js'
 import { attachColumnDividers } from './markdown-columns-divider.js'
+import { fenceLanguageCompletion } from './markdown-fence-completion.js'
 import { attachMermaidDiagrams } from './markdown-mermaid-hydrate.js'
 import { extractMarkdownOutline, MARKDOWN_HEADING_SELECTOR } from './markdown-outline.js'
 import { renderMarkdown } from './markdown-render.js'
@@ -242,6 +244,20 @@ export default function MarkdownPageWorkspace({
         }
       }
     ],
+    []
+  )
+
+  /*
+   * Fence-language completion for the Markdown source editor.
+   *
+   * Registered on the shared `markdownLanguage` data facet, so it composes
+   * with the editor's existing autocompletion. Memoized with `[]` because
+   * M0's contract keys the extra-extensions compartment on array identity —
+   * a fresh array per render would reconfigure on every render. The source
+   * reads only the editor state it is handed, so nothing here needs a ref.
+   */
+  const extraExtensions = useMemo(
+    () => [markdownLanguage.data.of({ autocomplete: fenceLanguageCompletion })],
     []
   )
 
@@ -530,6 +546,7 @@ export default function MarkdownPageWorkspace({
             language="markdown"
             label={UI_TEXT.markdownEditorLabel}
             extraKeys={markdownExtraKeys}
+            extraExtensions={extraExtensions}
             wordWrap={editorPrefs.wordWrap}
             onStatsChange={(s) => setStats((prev) => ({ ...prev, ...s }))}
             onViewAccessor={(getView) => {
