@@ -481,6 +481,71 @@ describe('existing behaviour survives the math extension', () => {
   })
 })
 
+describe('the page-break directive', () => {
+  it('renders a leaf ::page-break as an empty page-break div', () => {
+    const doc = parse(renderMarkdown('before\n\n::page-break\n\nafter'))
+    const breakEl = doc.querySelector('div.page-break')
+    expect(breakEl, 'a leaf ::page-break must render the break element').not.toBeNull()
+    expect(breakEl?.textContent).toBe('')
+    expect(breakEl?.getAttributeNames()).toEqual(['class'])
+    expect(doc.querySelector('.rt-unknown-directive'), 'a claimed leaf is not unknown').toBeNull()
+    expect(doc.body.textContent).toContain('before')
+    expect(doc.body.textContent).toContain('after')
+  })
+
+  it('leaves ::page-break literal inside a code span', () => {
+    const doc = parse(renderMarkdown('`::page-break`'))
+    expect(doc.querySelector('.page-break')).toBeNull()
+    expect(doc.querySelector('code')?.textContent).toBe('::page-break')
+  })
+
+  it('leaves ::page-break literal inside a fenced code block', () => {
+    const doc = parse(renderMarkdown('```\n::page-break\n```'))
+    expect(doc.querySelector('.page-break')).toBeNull()
+    expect(doc.querySelector('pre code')?.textContent).toContain('::page-break')
+  })
+
+  it('leaves an escaped \\:\\:page-break literal', () => {
+    // The supported escape, measured: `\:\:page-break` stays literal text.
+    const doc = parse(renderMarkdown('\\:\\:page-break'))
+    expect(doc.querySelector('.page-break')).toBeNull()
+    expect(doc.body.textContent).toContain('::page-break')
+  })
+
+  it('documents that \\::page-break is not a break and is not special-cased', () => {
+    // Plan invariant 7: `\::page-break` is measured to parse as `:` plus a
+    // text directive, not as the supported escape. It is deliberately not
+    // special-cased: the leading `\:` escapes to a literal colon and the
+    // remaining `::page-break` is an unclaimed text directive, so it surfaces
+    // through the fallback as an unknown directive rather than a break. This
+    // test pins that observable shape so a future change cannot silently turn
+    // this form into a break.
+    const doc = parse(renderMarkdown('\\::page-break'))
+    expect(doc.querySelector('.page-break')).toBeNull()
+    const unknown = doc.querySelector('.rt-unknown-directive')
+    expect(unknown, 'the text directive surfaces through the fallback').not.toBeNull()
+    expect(unknown?.getAttribute('data-directive')).toBe('page-break')
+    expect(doc.body.textContent).toBe('::::page-break')
+  })
+
+  it('hands a container :::page-break to the fallback, preserving its content', () => {
+    // Only the leaf form is a break. A container returns `false` from the
+    // named handler, so the `'*'` fallback renders it exactly as it renders
+    // any unclaimed directive: visible, named, and with its body intact.
+    const doc = parse(renderMarkdown('before\n\n:::page-break\n**be careful**\n:::\n\nafter'))
+    expect(doc.querySelector('.page-break'), 'a container is not a break').toBeNull()
+    const unknown = doc.querySelector('.rt-unknown-directive')
+    expect(unknown, 'the container must surface through the fallback').not.toBeNull()
+    expect(unknown?.getAttribute('data-directive')).toBe('page-break')
+    expect(unknown?.querySelector('.rt-unknown-directive__name')?.textContent).toContain(
+      'page-break'
+    )
+    expect(unknown?.querySelector('strong')?.textContent).toBe('be careful')
+    expect(doc.body.textContent).toContain('before')
+    expect(doc.body.textContent).toContain('after')
+  })
+})
+
 describe('the sanitiser profile keeps what generated markup needs', () => {
   /**
    * Applied to the configuration directly, because through `renderMarkdown` there

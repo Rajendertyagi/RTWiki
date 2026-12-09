@@ -104,6 +104,7 @@ describe('the stylesheet covers every element the renderer emits', () => {
     ['table zebra striping', 'tbody tr:nth-child(even) {'],
     ['blockquotes', '[data-rt-markdown-preview] blockquote {'],
     ['horizontal rules', '[data-rt-markdown-preview] hr {'],
+    ['page break (screen hint)', '[data-rt-markdown-preview] .page-break {'],
     ['images', '[data-rt-markdown-preview] img {'],
     ['code blocks', '[data-rt-markdown-preview] pre {'],
     ['footnotes', 'sup > a[data-footnote-ref] {'],
@@ -141,6 +142,15 @@ describe('the stylesheet covers every element the renderer emits', () => {
    * deleted. These fragments now name the whole selector fragment, so a deleted
    * rule fails.
    */
+  it('ships the page-break print rule, not only the screen hint', () => {
+    // The screen rule alone would satisfy the case above while printing
+    // ignored the break entirely, so the `@media print` block is asserted
+    // as a unit: the page-break selector inside it, carrying `break-after`.
+    expect(SELECTORS).toMatch(
+      /@media print\s*\{\s*\[data-rt-markdown-preview\] \.page-break\s*\{[^}]*break-after:\s*page\s*;/
+    )
+  })
+
   it('does not pass on a mention where a selector is required', () => {
     expect(hasRuleFor('.rt-callout--danger')).toBe(true)
     // The same name, but not as a rule head - this is what a bare mention matches.

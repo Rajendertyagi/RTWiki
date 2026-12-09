@@ -367,6 +367,25 @@
   border-top: 1px solid var(--mantine-color-default-border);
 }
 
+/*
+ * Page break (`::page-break`).
+ *
+ * On screen this is only a visual hint that a break was authored here — a
+ * dashed rule in the same border token as `hr`, spaced with a Mantine
+ * spacing token so it cannot drift from the surrounding rhythm. In print
+ * it is the real thing: the content after it starts on a new page.
+ */
+[data-rt-markdown-preview] .page-break {
+  margin: var(--mantine-spacing-md) 0;
+  border-top: 1px dashed var(--mantine-color-default-border);
+}
+
+@media print {
+  [data-rt-markdown-preview] .page-break {
+    break-after: page;
+  }
+}
+
 [data-rt-markdown-preview] img {
   max-width: 100%;
   height: auto;

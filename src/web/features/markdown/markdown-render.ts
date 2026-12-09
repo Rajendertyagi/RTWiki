@@ -135,6 +135,22 @@ const DIRECTIVE_HTML_OPTIONS = {
     this.raw(renderColumnChild(this.encode, directive as ColumnDirectiveInput))
     return undefined
   },
+  /*
+   * `::page-break` — a leaf directive only.
+   *
+   * The emitted markup is a fixed string: no attribute or label from the
+   * directive is ever interpolated, so there is nothing here for a document
+   * to inject through. Any other kind (`:::page-break` as a container, or a
+   * text directive) returns `false`, handing it to the `'*'` fallback below
+   * exactly as an unclaimed name is handled — its content is preserved and
+   * visible rather than swallowed by a handler that only knows how to emit
+   * an empty break.
+   */
+  'page-break'(this: EmitContext, directive: Directive): boolean | undefined {
+    if (directive.type !== 'leafDirective') return false
+    this.tag('<div class="page-break"></div>')
+    return undefined
+  },
   '*'(this: EmitContext, directive: Directive): boolean | undefined {
     /*
      * A callout name is claimed before the fallback runs, so a `:::warning` becomes
