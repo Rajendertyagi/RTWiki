@@ -37,7 +37,11 @@ import { updatePage } from '../../services/pages-api.js'
 import { RTWIKI_SCROLL } from '../../theme/registry.js'
 import type { CodeColorScheme } from '../code/code-registry.js'
 import { CodeEditor } from '../html-editor/code-editor.js'
-import type { EditorStatus, UseCodeMirrorResult } from '../html-editor/use-codemirror.js'
+import type {
+  EditorStats,
+  EditorStatus,
+  UseCodeMirrorResult
+} from '../html-editor/use-codemirror.js'
 import { renderMermaidSvg } from '../rich-editor/blocks/mermaid-render.js'
 import { useAutosave } from '../rich-editor/use-autosave.js'
 import type { LinkablePage } from '../rich-editor/wiki-link.js'
@@ -57,6 +61,13 @@ import { fenceLanguageCompletion } from './markdown-fence-completion.js'
 import { attachMermaidDiagrams } from './markdown-mermaid-hydrate.js'
 import { extractMarkdownOutline, MARKDOWN_HEADING_SELECTOR } from './markdown-outline.js'
 import { createMarkdownOptions, renderMarkdownWithBuiltOptions } from './markdown-render.js'
+import {
+  anchorageRatio,
+  buildAnchors,
+  findAnchorForOffset,
+  MARKER_PROPERTY,
+  MIN_ANCHORAGE_RATIO
+} from './markdown-sync-scroll.js'
 import { wikiLinkCompletionFactory } from './markdown-wiki-link-completion.js'
 import classes from './markdown-workspace.module.css'
 import './markdown-content.css'
@@ -449,6 +460,122 @@ export default function MarkdownPageWorkspace({
   // switch from Edit to Preview, where the target element does not exist yet.
   const [pendingHeading, setPendingHeading] = useState<string | null>(null)
 
+  /*
+   * One-way sync-scroll for the split Edit view (plan F4): source → preview
+   * only, best-effort, no reverse sync.
+   *
+   * Anchors are recomputed from the live preview DOM and the live editor
+   * document whenever the rendered HTML or the source changes (effect
+   * below), and again inside the rAF-throttled cursor handler, because a
+   * keystroke replaces the preview's children from scratch — an anchor
+   * computed before that replacement points at detached nodes. Reading the
+   * view through the existing `getViewRef` accessor seam (no new view ref)
+   * keeps both reads on the current document. When fewer than half the
+   * text-bearing blocks anchor, both the marker and the automatic scroll
+   * are disabled for that document (see `markdown-sync-scroll.ts`).
+   */
+  const markedElementRef = useRef<Element | null>(null)
+  const syncRafRef = useRef<number | null>(null)
+  const modeRef = useRef(mode)
+  useEffect(() => {
+    modeRef.current = mode
+  }, [mode])
+
+  const clearCursorMarker = useCallback((): void => {
+    const marked = markedElementRef.current as HTMLElement | null
+    marked?.style?.removeProperty(MARKER_PROPERTY)
+    markedElementRef.current = null
+  }, [])
+
+  const syncPreviewToCursor = useCallback((): void => {
+    syncRafRef.current = null
+    if (modeRef.current !== 'edit') return
+    const view = getViewRef.current?.() ?? null
+    const preview = previewRef.current
+    if (!view || !preview) return
+    const blocks = Array.from(preview.children).map((element) => ({
+      element,
+      text: element.textContent ?? ''
+    }))
+    const anchors = buildAnchors(blocks, view.state.doc.toString())
+    if (anchorageRatio(blocks, anchors) < MIN_ANCHORAGE_RATIO) {
+      clearCursorMarker()
+      return
+    }
+    const anchor = findAnchorForOffset(anchors, view.state.selection.main.head)
+    if (!anchor) {
+      clearCursorMarker()
+      return
+    }
+    const target = anchor.element as HTMLElement
+    if (markedElementRef.current !== target) {
+      clearCursorMarker()
+      // Custom-property-only inline style (the inline-style gate's allowed
+      // form); `markdown-content.css` consumes it with token/calc CSS.
+      target.style?.setProperty(MARKER_PROPERTY, '1')
+      markedElementRef.current = target
+    }
+    // `scrollIntoView` scrolls without moving focus, so the caret stays in
+    // the source editor. `nearest` leaves an already-visible block alone.
+    target.scrollIntoView({ block: 'nearest' })
+  }, [clearCursorMarker])
+
+  const scheduleSync = useCallback((): void => {
+    if (syncRafRef.current !== null) return
+    syncRafRef.current = requestAnimationFrame(() => {
+      syncPreviewToCursor()
+    })
+  }, [syncPreviewToCursor])
+
+  /*
+   * Caret/selection stats from the editor, plus a sync-scroll schedule.
+   *
+   * `onStatsChange` already fires on every doc change and selection change
+   * (`use-codemirror.ts`), so it is the existing seam for "the cursor
+   * moved" — no new CodeMirror extension and no new view ref. The sync
+   * itself is rAF-throttled inside `scheduleSync`.
+   */
+  const handleEditorStats = useCallback(
+    (next: EditorStats): void => {
+      setStats((prev) => ({ ...prev, ...next }))
+      scheduleSync()
+    },
+    [scheduleSync]
+  )
+
+  // Recompute anchors when the rendered HTML or the source changes, and
+  // disable the marker when the document falls below the anchorage floor.
+  // Scheduling a sync here re-marks the new preview children after a
+  // keystroke replaced them (the previously marked node is detached).
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `html` is a trigger, not a value read in the body — anchors must recompute when the rendered HTML changes; the body reads the live preview DOM.
+  useEffect(() => {
+    if (mode !== 'edit') {
+      clearCursorMarker()
+      return
+    }
+    const preview = previewRef.current
+    if (!preview) return
+    const blocks = Array.from(preview.children).map((element) => ({
+      element,
+      text: element.textContent ?? ''
+    }))
+    const anchors = buildAnchors(blocks, draft)
+    if (anchorageRatio(blocks, anchors) < MIN_ANCHORAGE_RATIO) {
+      clearCursorMarker()
+      return
+    }
+    scheduleSync()
+  }, [draft, html, mode, clearCursorMarker, scheduleSync])
+
+  useEffect(
+    () => () => {
+      if (syncRafRef.current !== null) cancelAnimationFrame(syncRafRef.current)
+      syncRafRef.current = null
+      clearCursorMarker()
+    },
+    [clearCursorMarker]
+  )
+
   const navigateToHeading = useCallback((blockId: string): void => {
     setMode('preview')
     setPendingHeading(blockId)
@@ -481,8 +608,8 @@ export default function MarkdownPageWorkspace({
    * change `mode`. A `MutationObserver` on the container is the signal that
    * actually arrives.
    */
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `mode` is a re-attach trigger, not a value read in the body — see the note above; the preview is visible in both modes now, so there is no mode guard to read.
   useEffect(() => {
-    if (mode !== 'preview') return
     const preview = previewRef.current
     if (!preview) return
     return attachColumnDividers(preview)
@@ -517,8 +644,8 @@ export default function MarkdownPageWorkspace({
    * `renderMermaidSvg` is the editor's single renderer, passed in rather than
    * wrapped, so this feature cannot grow a second Mermaid configuration.
    */
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `mode` is a re-attach trigger, not a value read in the body — see the note above; the preview is visible in both modes now, so there is no mode guard to read.
   useEffect(() => {
-    if (mode !== 'preview') return
     const preview = previewRef.current
     if (!preview) return
     return attachMermaidDiagrams(preview, {
@@ -546,8 +673,8 @@ export default function MarkdownPageWorkspace({
    * Shiki itself is reached through `src/web/features/code/shiki-service.ts`, which
    * shares one lazy instance with the Rich Editor. Nothing here imports an engine.
    */
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `mode` is a re-attach trigger, not a value read in the body — see the note above; the preview is visible in both modes now, so there is no mode guard to read.
   useEffect(() => {
-    if (mode !== 'preview') return
     const preview = previewRef.current
     if (!preview) return
     return attachCodeHighlighting(preview, { colorScheme: codeColorScheme })
@@ -599,66 +726,71 @@ export default function MarkdownPageWorkspace({
 
       <div className={classes.contentRow}>
         {/*
-         * Both panes stay mounted; the inactive one is hidden by CSS class
-         * only, so the editor's undo history, caret and scroll survive a
-         * Preview round trip and the formatting toolbar stays live in both
-         * views — the same pattern the HTML and Render workspaces use.
-         * Previously the editor unmounted in Preview, which left a full
-         * toolbar whose commands acted on no view at all.
+         * The document area is a grid inside the row (plan F4): source and
+         * preview side by side in Edit mode, preview alone in Preview mode.
+         * Both panes stay mounted in both modes; the editor pane is hidden
+         * by CSS class only in Preview, so its undo history, caret and
+         * scroll survive the toggle and the formatting toolbar stays live
+         * in both views — the same pattern the HTML and Render workspaces
+         * use. Previously the editor unmounted in Preview, which left a
+         * full toolbar whose commands acted on no view at all. The right
+         * sidebar stays beside the grid, unchanged.
          */}
-        <div
-          className={`${classes.editorPane} ${mode === 'preview' ? classes.editorPaneHidden : ''}`}
-        >
-          <CodeEditor
-            value={draft}
-            onChange={updateMarkdown}
-            language="markdown"
-            label={UI_TEXT.markdownEditorLabel}
-            extraKeys={markdownExtraKeys}
-            extraExtensions={extraExtensions}
-            wordWrap={editorPrefs.wordWrap}
-            onStatsChange={(s) => setStats((prev) => ({ ...prev, ...s }))}
-            onViewAccessor={(getView) => {
-              getViewRef.current = getView
+        <div className={`${classes.split} ${mode === 'preview' ? classes.splitPreviewOnly : ''}`}>
+          <div
+            className={`${classes.editorPane} ${mode === 'preview' ? classes.editorPaneHidden : ''}`}
+          >
+            <CodeEditor
+              value={draft}
+              onChange={updateMarkdown}
+              language="markdown"
+              label={UI_TEXT.markdownEditorLabel}
+              extraKeys={markdownExtraKeys}
+              extraExtensions={extraExtensions}
+              wordWrap={editorPrefs.wordWrap}
+              onStatsChange={handleEditorStats}
+              onViewAccessor={(getView) => {
+                getViewRef.current = getView
+              }}
+            />
+          </div>
+          {/* biome-ignore lint/a11y/noStaticElementInteractions: delegation only — the interactive elements are the real anchors inside the preview, which are natively focusable; this container is a document, not a control, so a role would be wrong */}
+          {/* biome-ignore lint/a11y/useKeyWithClickEvents: keyboard activation needs no handler here — Enter on a focused inner anchor fires a click that bubbles to this delegation, which is the only path the handler serves */}
+          <div
+            ref={previewRef}
+            // `RTWIKI_SCROLL` rather than a `ScrollArea` wrapper. The preview is the
+            // scroll target for in-page navigation — `pendingHeading` calls
+            // `scrollIntoView` on a heading inside it — and it is full of nested
+            // one-axis scrollers (wide tables, code fences, diagrams) whose height has
+            // to stay content-driven. Inserting a viewport around it would change
+            // which element those nested strips and the heading jump scroll inside,
+            // for no gain over restyling the element that already scrolls.
+            className={`${classes.previewPane} ${RTWIKI_SCROLL}`}
+            data-testid="markdown-rendered"
+            // The scope hook `markdown-content.css` selects on. An attribute rather than
+            // the `previewPane` class, because that class belongs to a CSS module and is
+            // therefore emitted hashed (`._previewPane_1ndoc_42`) - a global stylesheet
+            // selecting `.previewPane` matches nothing. See that file's header.
+            data-rt-markdown-preview=""
+            // Internal-link clicks are delegated here rather than left to the
+            // browser: the preview is `dangerouslySetInnerHTML`, so its anchors
+            // are not React children and no per-anchor handler can exist. Only
+            // `#/page/<id>` anchors are intercepted — every other link keeps
+            // its default behaviour. The id is read back through the shared
+            // `parseInternalLinkHref`, the same parser stored rich links use.
+            onClick={(event) => {
+              const anchor = (event.target as HTMLElement | null)?.closest?.('a[href^="#/page/"]')
+              if (!anchor) return
+              const href = anchor.getAttribute('href')
+              const id = href ? parseInternalLinkHref(href) : null
+              if (!id) return
+              event.preventDefault()
+              onOpenPage?.(id)
             }}
+            // biome-ignore lint/security/noDangerouslySetInnerHtml: sanitized Markdown HTML via DOMPurify (micromark escapes raw HTML; strict allowlist on top)
+            dangerouslySetInnerHTML={{ __html: html }}
           />
         </div>
-        {/* biome-ignore lint/a11y/noStaticElementInteractions: delegation only — the interactive elements are the real anchors inside the preview, which are natively focusable; this container is a document, not a control, so a role would be wrong */}
-        {/* biome-ignore lint/a11y/useKeyWithClickEvents: keyboard activation needs no handler here — Enter on a focused inner anchor fires a click that bubbles to this delegation, which is the only path the handler serves */}
-        <div
-          ref={previewRef}
-          // `RTWIKI_SCROLL` rather than a `ScrollArea` wrapper. The preview is the
-          // scroll target for in-page navigation — `pendingHeading` calls
-          // `scrollIntoView` on a heading inside it — and it is full of nested
-          // one-axis scrollers (wide tables, code fences, diagrams) whose height has
-          // to stay content-driven. Inserting a viewport around it would change
-          // which element those nested strips and the heading jump scroll inside,
-          // for no gain over restyling the element that already scrolls.
-          className={`${classes.previewPane} ${mode === 'edit' ? classes.previewPaneHidden : ''} ${RTWIKI_SCROLL}`}
-          data-testid="markdown-rendered"
-          // The scope hook `markdown-content.css` selects on. An attribute rather than
-          // the `previewPane` class, because that class belongs to a CSS module and is
-          // therefore emitted hashed (`._previewPane_1ndoc_42`) - a global stylesheet
-          // selecting `.previewPane` matches nothing. See that file's header.
-          data-rt-markdown-preview=""
-          // Internal-link clicks are delegated here rather than left to the
-          // browser: the preview is `dangerouslySetInnerHTML`, so its anchors
-          // are not React children and no per-anchor handler can exist. Only
-          // `#/page/<id>` anchors are intercepted — every other link keeps
-          // its default behaviour. The id is read back through the shared
-          // `parseInternalLinkHref`, the same parser stored rich links use.
-          onClick={(event) => {
-            const anchor = (event.target as HTMLElement | null)?.closest?.('a[href^="#/page/"]')
-            if (!anchor) return
-            const href = anchor.getAttribute('href')
-            const id = href ? parseInternalLinkHref(href) : null
-            if (!id) return
-            event.preventDefault()
-            onOpenPage?.(id)
-          }}
-          // biome-ignore lint/security/noDangerouslySetInnerHtml: sanitized Markdown HTML via DOMPurify (micromark escapes raw HTML; strict allowlist on top)
-          dangerouslySetInnerHTML={{ __html: html }}
-        />
 
         <RightSidebarRegion
           pageId={pageId}

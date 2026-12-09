@@ -137,7 +137,9 @@ test.describe('homogeneous toolbar on every CodeMirror surface', () => {
 
     await page.getByTestId('markdown-view-toggle').click()
     await expect(page.getByTestId('code-editor-markdown')).toBeVisible()
-    await expect(page.getByTestId('markdown-rendered')).toBeHidden()
+    // Edit is a side-by-side split now (F4): the preview stays visible beside
+    // the source, so the toolbar must remain live in both modes.
+    await expect(page.getByTestId('markdown-rendered')).toBeVisible()
     await expect(bar.getByRole('button', { name: 'Bold' })).toBeVisible()
   })
 

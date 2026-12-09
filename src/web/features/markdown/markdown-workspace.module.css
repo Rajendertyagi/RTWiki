@@ -21,6 +21,20 @@
   align-items: stretch;
 }
 
+/* The document area inside the row: source and preview side by side in Edit
+ * mode, preview alone in Preview mode (plan F4). Mirrors the HTML/Render
+ * workspaces' `.split` grid — `minmax(0, …)`, `min-height: 0` and
+ * `min-width: 0` keep long lines scrolling inside their own pane instead of
+ * widening the page. `contentRow` stays the flex row and the right sidebar
+ * keeps its place beside this grid. */
+.split {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+}
+
 /* The editing pane deliberately KEEPS its frame and the panel tone, unlike the
  * rendered preview beside it. A text-entry surface has a real argument for
  * staying visually distinct from the result it produces, so you can tell at a
@@ -30,6 +44,7 @@
 .editorPane {
   flex: 1;
   min-height: 0;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   border: 1px solid var(--rtwiki-border, var(--mantine-color-default-border));
@@ -38,10 +53,25 @@
   background: var(--rtwiki-pane, var(--mantine-color-body));
 }
 
-/* Inactive pane in Edit/Preview: still mounted so undo history, caret and
- * scroll survive the toggle — only its box is removed. */
-.editorPaneHidden,
-.previewPaneHidden {
+@media (max-width: 63.99em) {
+  .split {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) minmax(0, 1fr);
+  }
+}
+
+/* Preview-only view: one column, one row. Declared after the stacking query
+ * so it wins at narrow widths too. */
+.splitPreviewOnly {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+}
+
+/* Hidden editor pane in Preview mode: still mounted so undo history, caret
+ * and scroll survive the toggle — only its box is removed. The preview pane
+ * is visible in both modes (alone in Preview, beside the source in Edit),
+ * so it has no hidden variant. */
+.editorPaneHidden {
   display: none;
 }
 
@@ -61,6 +91,7 @@
   --prose-checkbox-gap: var(--mantine-spacing-xxs2);
   flex: 1;
   min-height: 0;
+  min-width: 0;
   overflow: auto;
   /* Block padding stays here; inline padding is owned by markdown-content.css via
    * --rtwiki-document-inset so the Markdown preview and the Rich Note share one

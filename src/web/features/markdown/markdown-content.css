@@ -113,6 +113,36 @@
   }
 }
 
+/*
+ * Cursor-block marker (split Edit view sync-scroll, plan F4).
+ *
+ * The workspace writes `--rtwiki-md-cursor-marker: 1` on the preview block
+ * that contains the source caret (custom-property-only inline style via
+ * `style.setProperty`, allowed by the inline-style gate) and removes it
+ * from the previously marked block. This rule consumes that property: the
+ * marker is a left bar whose width is the property multiplied by a Mantine
+ * spacing token — `0` (the fallback) when unmarked, one spacing step when
+ * marked — drawn as a no-repeat background gradient in a Mantine colour
+ * token, so no spacing or colour literal is introduced (S1/C9 gates) and
+ * marking a block never shifts layout. `background-attachment: local`
+ * keeps the bar with the block's own content when the block itself scrolls
+ * (a wide table or fence), the same technique Trilium's preview marker
+ * uses. The bar is a visual hint only; it carries no information the text
+ * does not, and it is disabled entirely when fewer than half the blocks
+ * anchor (see `markdown-sync-scroll.ts`).
+ */
+[data-rt-markdown-preview] > * {
+  background-image: linear-gradient(
+    to right,
+    var(--mantine-color-blue-filled),
+    var(--mantine-color-blue-filled)
+  );
+  background-repeat: no-repeat;
+  background-position: 0 0;
+  background-size: calc(var(--rtwiki-md-cursor-marker, 0) * var(--mantine-spacing-xxs)) 100%;
+  background-attachment: local;
+}
+
 [data-rt-markdown-preview] h1,
 [data-rt-markdown-preview] h2,
 [data-rt-markdown-preview] h3,
