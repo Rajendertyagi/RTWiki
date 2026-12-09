@@ -18,8 +18,7 @@ import {
   isWholeLineSelection,
   type LineSelection,
   toggleCodeFence,
-  wrapInline,
-  wrapInlinePerLine
+  wrapSelection
 } from './codemirror-markdown-actions.js'
 
 /**
@@ -98,8 +97,11 @@ const BLOCK_PREFIXES = {
  * `mark.underline` is expressed: Markdown has no underline syntax, so it is
  * listed in `MARKDOWN_UNAVAILABLE` rather than given an empty delimiter that a
  * reader would have to notice was empty.
+ *
+ * Exported so the Markdown source editor's keyboard shortcuts read the same
+ * delimiters as the toolbar instead of re-typing `**`, `*`, `$` and `~~`.
  */
-const INLINE_DELIMITERS = {
+export const INLINE_DELIMITERS = {
   'mark.bold': '**',
   'mark.italic': '*',
   'mark.strikethrough': '~~',
@@ -232,24 +234,19 @@ export function createMarkdownCapabilities(getView: LiveView): EditorCapabilitie
 
   // Inline delimiters: the same code path, differing only in the delimiter. The
   // caller states the full delimiter because `*` and `**` are different marks and
-  // a token this function doubled could not tell them apart.
+  // a token this function doubled could not tell them apart. Delegated to the
+  // shared `wrapSelection` helper the keyboard shortcuts also use, so the
+  // toolbar and the shortcuts cannot drift.
   for (const [capability, delimiter] of Object.entries(INLINE_DELIMITERS) as Array<
     [Capability, string]
   >) {
     commands[capability] = () => {
       const view = getView()
       if (!view) return
-      const { from, to } = view.state.selection.main
-      const text = view.state.doc.toString().slice(from, to)
       // Strikethrough behaves per line in practice: a `~~` span across a blank
       // line is not emphasis at all, so wrapping the whole selection would
       // produce text that renders differently from what the button promised.
-      const next =
-        capability === 'mark.strikethrough'
-          ? wrapInlinePerLine(text, delimiter)
-          : wrapInline(text, delimiter)
-      view.dispatch({ changes: { from, to, insert: next } })
-      view.focus()
+      wrapSelection(view, delimiter, capability === 'mark.strikethrough')
     }
   }
 

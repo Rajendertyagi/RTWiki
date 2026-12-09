@@ -24,6 +24,7 @@
  * partial-line selection for a block action rather than silently doing something the
  * reader did not ask for — it reports the control unavailable instead.
  */
+import type { EditorView } from '@codemirror/view'
 
 /** The text a toolbar action replaced, so it can be restored. */
 export interface EditRange {
@@ -138,6 +139,34 @@ export function wrapInlinePerLine(text: string, delimiter: string): string {
     .split('\n')
     .map((line) => (line.length === 0 ? line : wrapInline(line, delimiter)))
     .join('\n')
+}
+
+/**
+ * Wraps the editor's current selection in `delimiter`, in place.
+ *
+ * The one editor-facing wrapper shared by the toolbar (`codemirror-capabilities.ts`)
+ * and the Markdown source editor's keyboard shortcuts, so the two cannot drift on
+ * delimiter or toggle semantics: {@link wrapInline} removes the delimiters when the
+ * selection is already wrapped, and `perLine` routes through
+ * {@link wrapInlinePerLine} for the marks that behave per line (strikethrough).
+ *
+ * An empty selection inserts the delimiter pair and leaves the caret between them,
+ * so typing next lands inside the mark.
+ */
+export function wrapSelection(view: EditorView, delimiter: string, perLine = false): void {
+  const { from, to } = view.state.selection.main
+  if (from === to) {
+    view.dispatch({
+      changes: { from, to, insert: `${delimiter}${delimiter}` },
+      selection: { anchor: from + delimiter.length }
+    })
+    view.focus()
+    return
+  }
+  const text = view.state.doc.sliceString(from, to)
+  const next = perLine ? wrapInlinePerLine(text, delimiter) : wrapInline(text, delimiter)
+  view.dispatch({ changes: { from, to, insert: next } })
+  view.focus()
 }
 
 /** Turns selected lines into a fenced code block, or unfences an existing one. */

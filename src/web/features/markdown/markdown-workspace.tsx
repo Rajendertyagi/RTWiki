@@ -1,3 +1,4 @@
+import type { Command } from '@codemirror/view'
 import { Button, Group, Text, useComputedColorScheme } from '@mantine/core'
 import { parseMarkdownPageContent } from '@rtwiki/shared/schemas/markdown-content'
 import type { NoteColor, NoteIcon } from '@rtwiki/shared/schemas/note-identity'
@@ -38,7 +39,11 @@ import type { EditorStatus, UseCodeMirrorResult } from '../html-editor/use-codem
 import { renderMermaidSvg } from '../rich-editor/blocks/mermaid-render.js'
 import { useAutosave } from '../rich-editor/use-autosave.js'
 import type { EditorCapabilities } from '../workspace/capabilities.js'
-import { createMarkdownCapabilities } from '../workspace/codemirror-capabilities.js'
+import {
+  createMarkdownCapabilities,
+  INLINE_DELIMITERS
+} from '../workspace/codemirror-capabilities.js'
+import { wrapSelection } from '../workspace/codemirror-markdown-actions.js'
 import { useEditorPreferences } from '../workspace/editor-preferences.js'
 import { RightSidebarRegion } from '../workspace/right-sidebar-region.js'
 import type { StatusSaveState } from '../workspace/save-state.js'
@@ -192,6 +197,51 @@ export default function MarkdownPageWorkspace({
     // the view. Calling it per read rather than storing its result is what makes a
     // remounted editor safe: a stored view would be the detached one.
     () => createMarkdownCapabilities(() => getViewRef.current?.() ?? null),
+    []
+  )
+
+  /*
+   * Formatting shortcuts for the Markdown source editor.
+   *
+   * Extra keys are first in the shared keymap (`use-codemirror.ts`), so `Mod-i`
+   * here beats `defaultKeymap`'s `selectParentSyntax`; the Markdown language
+   * keymap binds only Enter/Backspace, so nothing else competes for these keys.
+   * Memoized with `[]` because M0's contract keys the keymap on array identity —
+   * a fresh array per render would churn it. Delimiters come from
+   * `INLINE_DELIMITERS`, the same map the toolbar reads, via the shared
+   * `wrapSelection` helper.
+   */
+  const markdownExtraKeys = useMemo<Array<{ key: string; run: Command }>>(
+    () => [
+      {
+        key: 'Mod-b',
+        run: (view) => {
+          wrapSelection(view, INLINE_DELIMITERS['mark.bold'])
+          return true
+        }
+      },
+      {
+        key: 'Mod-i',
+        run: (view) => {
+          wrapSelection(view, INLINE_DELIMITERS['mark.italic'])
+          return true
+        }
+      },
+      {
+        key: 'Mod-m',
+        run: (view) => {
+          wrapSelection(view, INLINE_DELIMITERS['insert.formula'])
+          return true
+        }
+      },
+      {
+        key: 'Mod-Shift-x',
+        run: (view) => {
+          wrapSelection(view, INLINE_DELIMITERS['mark.strikethrough'], true)
+          return true
+        }
+      }
+    ],
     []
   )
 
@@ -479,6 +529,7 @@ export default function MarkdownPageWorkspace({
             onChange={updateMarkdown}
             language="markdown"
             label={UI_TEXT.markdownEditorLabel}
+            extraKeys={markdownExtraKeys}
             wordWrap={editorPrefs.wordWrap}
             onStatsChange={(s) => setStats((prev) => ({ ...prev, ...s }))}
             onViewAccessor={(getView) => {
