@@ -313,12 +313,22 @@
   margin: 0.25em 0 0.35em;
 }
 
-[data-rt-markdown-preview] li:has(> input[type="checkbox"]) {
+/*
+ * Task (`- [x]`) and radio (`* (x)`) list items share one hanging-indent
+ * treatment: the input replaces the bullet, so the item drops its marker and
+ * pulls back by the list indent. The radio form is the multiple-choice study
+ * note case — the chosen answer carries `checked`, the others do not — and it
+ * mirrors the checkbox rules below rather than restating them, so the spacing
+ * literals (`-1.5em`, `0.55em`) are written once for both input types.
+ */
+[data-rt-markdown-preview] li:has(> input[type="checkbox"]),
+[data-rt-markdown-preview] li:has(> input[type="radio"]) {
   list-style: none;
   margin-left: -1.5em;
 }
 
-[data-rt-markdown-preview] input[type="checkbox"] {
+[data-rt-markdown-preview] input[type="checkbox"],
+[data-rt-markdown-preview] input[type="radio"] {
   margin-right: 0.55em;
   vertical-align: -1px;
   accent-color: var(--mantine-color-blue-filled);
@@ -326,8 +336,10 @@
 }
 
 /* A completed task's text is dimmed. The checkbox carries the state, so this is
- * supporting information rather than the only signal. */
-[data-rt-markdown-preview] li:has(> input[type="checkbox"]:checked) {
+ * supporting information rather than the only signal. A checked radio item
+ * (the chosen answer) shares the same dimmed treatment. */
+[data-rt-markdown-preview] li:has(> input[type="checkbox"]:checked),
+[data-rt-markdown-preview] li:has(> input[type="radio"]:checked) {
   color: var(--mantine-color-dimmed);
   text-decoration: line-through;
   text-decoration-color: var(--mantine-color-default-border);

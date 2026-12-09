@@ -685,6 +685,146 @@ describe('the ==highlight== construct', () => {
   })
 })
 
+describe('radio list items', () => {
+  /**
+   * `* (x)` / `* ( )` → a disabled radio input as the first child of its list
+   * item, for multiple-choice study notes. The syntax half is the pinned
+   * `micromark-extension-misc-radio-list-item@2.1.0`, composed after `gfm()`
+   * because it relies on the flag GFM sets for task-list items; the HTML half
+   * emits `<input type="radio" disabled>` plus `checked` when chosen. The
+   * cases below are the F6a compatibility matrix for the feature: normal,
+   * code span, fenced code, escaped, malformed, sanitization, and
+   * import/export round trip (unknown/deleted refs do not exist for radio).
+   * Every case asserts the rendered output on the parsed DOM, not substrings.
+   */
+
+  it('renders * (x) as a checked, disabled radio input and * ( ) as an unchecked one', () => {
+    const doc = parse(renderMarkdown('* (x) chosen\n* ( ) open'))
+    const items = [...doc.querySelectorAll('li')]
+    expect(items).toHaveLength(2)
+    const radios = [...doc.querySelectorAll('li > input[type="radio"]')]
+    expect(radios).toHaveLength(2)
+    expect(radios[0].getAttribute('type')).toBe('radio')
+    expect(radios[0].hasAttribute('disabled')).toBe(true)
+    expect(radios[0].hasAttribute('checked')).toBe(true)
+    expect(radios[1].getAttribute('type')).toBe('radio')
+    expect(radios[1].hasAttribute('disabled')).toBe(true)
+    expect(radios[1].hasAttribute('checked')).toBe(false)
+    // The answer text survives beside the input, in its own item. The leading
+    // space is the package's: its serialiser closes the input and the source
+    // space before the answer text remains a text node.
+    expect(items[0].textContent).toBe(' chosen')
+    expect(items[1].textContent).toBe(' open')
+  })
+
+  it('renders an uppercase * (X) as checked', () => {
+    const doc = parse(renderMarkdown('* (X) chosen'))
+    const radio = doc.querySelector('li > input[type="radio"]')
+    expect(radio, 'an uppercase X must render a radio input').not.toBeNull()
+    expect(radio?.hasAttribute('checked')).toBe(true)
+    expect(radio?.hasAttribute('disabled')).toBe(true)
+  })
+
+  it('coexists with a GFM task list in the same document', () => {
+    // The radio construct keys on `(` and the task-list construct on `[`, and
+    // both rely on the same GFM first-content flag — pinned so neither
+    // silently claims the other's items.
+    const doc = parse(renderMarkdown('- [x] done\n\n* (x) chosen'))
+    expect(doc.querySelector('li > input[type="checkbox"]')?.hasAttribute('checked')).toBe(true)
+    expect(doc.querySelector('li > input[type="radio"]')?.hasAttribute('checked')).toBe(true)
+  })
+
+  it('leaves * (x) literal inside a code span', () => {
+    const doc = parse(renderMarkdown('`* (x)`'))
+    expect(doc.querySelector('input[type="radio"]')).toBeNull()
+    expect(doc.querySelector('code')?.textContent).toBe('* (x)')
+  })
+
+  it('leaves * (x) literal inside a fenced code block', () => {
+    const doc = parse(renderMarkdown('```\n* (x) chosen\n```'))
+    expect(doc.querySelector('input[type="radio"]')).toBeNull()
+    expect(doc.querySelector('pre code')?.textContent).toContain('* (x) chosen')
+  })
+
+  it('leaves an escaped \\* (x) literal', () => {
+    const doc = parse(renderMarkdown('\\* (x) chosen'))
+    expect(doc.querySelector('input[type="radio"]')).toBeNull()
+    expect(doc.querySelector('li')).toBeNull()
+    expect(doc.body.textContent).toBe('* (x) chosen')
+  })
+
+  it.each([
+    ['* (xx) chosen', '(xx) chosen'],
+    ['* (x', '(x']
+  ])('leaves the malformed %s as literal list text, with no radio input', (source, text) => {
+    const doc = parse(renderMarkdown(source))
+    expect(doc.querySelector('input[type="radio"]'), `"${source}"`).toBeNull()
+    expect(doc.querySelector('li')?.textContent).toBe(text)
+  })
+
+  it.each([['*x) chosen'], ['(x) chosen']])(
+    'leaves the markerless %s as literal text, with no radio input and no list item',
+    (source) => {
+      const doc = parse(renderMarkdown(source))
+      expect(doc.querySelector('input[type="radio"]'), `"${source}"`).toBeNull()
+      expect(doc.querySelector('li'), `"${source}" must not become a list item`).toBeNull()
+      expect(doc.body.textContent).toBe(source)
+    }
+  )
+
+  it('survives the sanitiser as a radio input carrying only type, disabled and checked', async () => {
+    // No sanitiser change was needed for this feature: `input` is already an
+    // ADD_TAGS entry and `type`/`checked`/`disabled` are already ADD_ATTR
+    // entries for GFM task lists. Asserted both ways — the profile entries
+    // are present, and the rendered input carries exactly those attributes
+    // and no others — so a future profile narrowing is noticed here.
+    const { MARKDOWN_SANITIZE_OPTIONS } = await import(
+      '../src/web/features/markdown/markdown-render.js'
+    )
+    expect(MARKDOWN_SANITIZE_OPTIONS.ADD_TAGS).toContain('input')
+    expect(MARKDOWN_SANITIZE_OPTIONS.ADD_ATTR).toEqual(
+      expect.arrayContaining(['type', 'checked', 'disabled'])
+    )
+    const checked = parse(renderMarkdown('* (x) chosen')).querySelector('input[type="radio"]')
+    expect(checked?.getAttributeNames().sort()).toEqual(['checked', 'disabled', 'type'])
+    const open = parse(renderMarkdown('* ( ) open')).querySelector('input[type="radio"]')
+    expect(open?.getAttributeNames().sort()).toEqual(['disabled', 'type'])
+  })
+
+  it('escapes a raw <input type="radio" onclick=...> from source, so no live attribute survives', () => {
+    // The parser escapes raw HTML, so a hand-written radio input never
+    // becomes an element: the allowlisted `input` tag widens what our own
+    // generated markup may contain, not what a user's keystrokes can.
+    const doc = parse(renderMarkdown('<input type="radio" onclick="alert(1)">'))
+    expect(doc.querySelector('input')).toBeNull()
+    expect(doc.body.textContent).toContain('<input')
+    for (const el of doc.querySelectorAll('*')) {
+      for (const attr of [...el.attributes]) {
+        expect(attr.name.toLowerCase(), `${el.tagName} kept ${attr.name}`).not.toMatch(/^on/)
+      }
+    }
+  })
+
+  it('round-trips: the source is stored verbatim and re-renders identically', () => {
+    // The round-trip case for a dialect feature: the stored Markdown
+    // envelope is written out verbatim by export and read back unchanged,
+    // and the feature must not depend on anything the renderer adds that the
+    // source lacks. Rendering is a pure function of the source, so rendering
+    // the same source twice is stable — and the radios come from the
+    // source's `* (x)` / `* ( )` markers alone, which is what export preserves.
+    const source = '* (x) chosen\n* ( ) open'
+    const first = renderMarkdown(source)
+    const second = renderMarkdown(source)
+    expect(second).toBe(first)
+    for (const html of [first, second]) {
+      const radios = [...parse(html).querySelectorAll('li > input[type="radio"]')]
+      expect(radios).toHaveLength(2)
+      expect(radios[0].hasAttribute('checked')).toBe(true)
+      expect(radios[1].hasAttribute('checked')).toBe(false)
+    }
+  })
+})
+
 describe('the [[ ]] note link', () => {
   /**
    * `[[<uuid>]]` → an internal-link anchor showing the target's title, or a

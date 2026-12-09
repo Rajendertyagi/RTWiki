@@ -3,6 +3,7 @@ import { micromark } from 'micromark'
 import { type Directive, directive, directiveHtml } from 'micromark-extension-directive'
 import { gfm, gfmHtml } from 'micromark-extension-gfm'
 import { math, mathHtml } from 'micromark-extension-math'
+import { radioListItem, radioListItemHtml } from 'micromark-extension-misc-radio-list-item'
 import { codes } from 'micromark-util-symbol'
 import { UI_TEXT } from '../../config/index.js'
 import { highlightHtml, highlightTextRule } from './highlight-inline-rule.js'
@@ -22,7 +23,8 @@ import { wikiLinkHtml, wikiLinkTextRule } from './wiki-link-inline-rule.js'
 
 /**
  * The extension set: GitHub-Flavored Markdown, plus `$…$` inline and `$$…$$`
- * display maths, plus `==highlight==`.
+ * display maths, plus `==highlight==`, plus `* (x)` radio list items for
+ * multiple-choice study notes.
  *
  * Each extension has two halves — the first parses the syntax, the second
  * serialises it — and both are composed here, once, at module scope, so every
@@ -216,9 +218,9 @@ export interface MarkdownRenderOptions {
 }
 
 /**
- * Builds the full micromark extension set: GFM, directives, maths (package
- * `flow`, our GitHub-adjacency `text`), `==highlight==`, and `[[page-id]]`
- * note links.
+ * Builds the full micromark extension set: GFM, `* (x)` radio list items,
+ * directives, maths (package `flow`, our GitHub-adjacency `text`),
+ * `==highlight==`, and `[[page-id]]` note links.
  *
  * This is a factory rather than a module constant for one reason only: the
  * wiki-link serialiser needs the title resolver, which is caller state. Every
@@ -232,6 +234,12 @@ export function createMarkdownOptions(options: MarkdownRenderOptions = {}) {
   return {
     extensions: [
       gfm(),
+      // `* (x)` / `* ( )` radio list items, after GFM: the construct relies on
+      // `self._gfmTasklistFirstContentOfListItem`, a flag `gfm()` sets on the
+      // tokenizer, so it only fires as the first content of a list item and
+      // only when GFM ran first. See `radioListItemHtml()` below for why the
+      // sanitiser needs no change for the markup it emits.
+      radioListItem(),
       directive(),
       {
         // `flow` is the package's `$$` handling, kept verbatim. `text` is replaced.
@@ -252,6 +260,12 @@ export function createMarkdownOptions(options: MarkdownRenderOptions = {}) {
     ],
     htmlExtensions: [
       gfmHtml(),
+      // `<input type="radio" disabled>` (plus `checked` when chosen) for the
+      // radio construct above, after GFM for the same composition reason. No
+      // sanitiser change is needed: `MARKDOWN_SANITIZE_OPTIONS` already allows
+      // the `input` tag with `type`, `checked` and `disabled` attributes for
+      // GFM task lists, so the radio markup survives with no profile widening.
+      radioListItemHtml(),
       // After gfm: the directive extension's handlers cover different token types,
       // so the order is not load-bearing, and keeping our own after the packages
       // makes the composition read top-down as "GFM, maths, then RTWiki's own".

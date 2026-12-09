@@ -98,7 +98,15 @@ describe('the stylesheet covers every element the renderer emits', () => {
     ['inline code', '[data-rt-markdown-preview] :not(pre) > code {'],
     ['unordered lists', '[data-rt-markdown-preview] :is(ul, ol) {'],
     ['list items', '[data-rt-markdown-preview] li {'],
-    ['task lists', '[data-rt-markdown-preview] input[type="checkbox"] {'],
+    // Task and radio inputs share one rule (selector list), so the checkbox
+    // selector ends in a comma and the radio selector ends in the brace.
+    ['task lists', '[data-rt-markdown-preview] input[type="checkbox"],'],
+    ['radio list items', '[data-rt-markdown-preview] li:has(> input[type="radio"]) {'],
+    ['radio inputs', '[data-rt-markdown-preview] input[type="radio"] {'],
+    [
+      'checked radio list items',
+      '[data-rt-markdown-preview] li:has(> input[type="radio"]:checked) {'
+    ],
     ['tables', '[data-rt-markdown-preview] table {'],
     ['table header cells', '[data-rt-markdown-preview] thead th {'],
     ['table body cells', '[data-rt-markdown-preview] :is(th, td) {'],
