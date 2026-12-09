@@ -58,6 +58,7 @@ import { isAutosaveDirty, mapAutosaveStatus } from '../workspace/save-state.js'
 import { attachCodeHighlighting } from './markdown-code-highlight.js'
 import { attachColumnDividers } from './markdown-columns-divider.js'
 import { fenceLanguageCompletion } from './markdown-fence-completion.js'
+import { markdownImagePasteExtension } from './markdown-image-paste.js'
 import { attachMermaidDiagrams } from './markdown-mermaid-hydrate.js'
 import { extractMarkdownOutline, MARKDOWN_HEADING_SELECTOR } from './markdown-outline.js'
 import { createMarkdownOptions, renderMarkdownWithBuiltOptions } from './markdown-render.js'
@@ -300,13 +301,18 @@ export default function MarkdownPageWorkspace({
    * as a completion list (`completeFromList`), not as several sources — so
    * `[fenceSource, wikiSource]` in one entry would offer the functions
    * themselves as options.
+   *
+   * The image paste/drop extension (plan F5) joins them: its widget field
+   * and DOM handlers are static and read no changing state, so the `[]`
+   * identity contract holds for it exactly as for the completions.
    */
   const extraExtensions = useMemo(
     () => [
       markdownLanguage.data.of({ autocomplete: fenceLanguageCompletion }),
       markdownLanguage.data.of({
         autocomplete: wikiLinkCompletionFactory(() => linkablePagesRef.current)
-      })
+      }),
+      markdownImagePasteExtension
     ],
     []
   )

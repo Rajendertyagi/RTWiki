@@ -618,6 +618,7 @@ export const UI_TEXT = {
   richPlaceholder: 'Type here…',
   // Images
   imageLabel: 'Image',
+  imageUploading: 'Uploading…',
   imageUploadFailedTitle: 'Image not added',
   imageUploadFailed: 'That image could not be added. Try a PNG, JPEG, GIF, WebP, AVIF or BMP file.',
   imageTooLarge: 'That image is larger than the 100 MB limit.',

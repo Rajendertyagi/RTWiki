@@ -446,6 +446,28 @@
 }
 
 /*
+ * The "Uploading…" chip for an image paste/drop still in flight (plan F5).
+ *
+ * Deliberately **not** scoped under `[data-rt-markdown-preview]`: the chip
+ * is a CodeMirror widget in the *source editor*, not preview markup, so the
+ * preview attribute is never an ancestor of it. The class name is emitted
+ * only by `markdown-image-paste.ts`'s widget, and this stylesheet is the
+ * one the Markdown workspace imports, so the rule lives here rather than
+ * growing a second stylesheet for one chip. Every value is a Mantine token
+ * (spacing, radius, border and surface), so the chip follows both colour
+ * schemes and introduces no spacing or colour literal.
+ */
+.rtwiki-md-uploading-chip {
+  display: inline-block;
+  padding: var(--mantine-spacing-xxs) var(--mantine-spacing-xs);
+  border: 1px solid var(--mantine-color-default-border);
+  border-radius: var(--mantine-radius-sm);
+  background: var(--mantine-color-default-hover);
+  color: var(--mantine-color-dimmed);
+  font-size: 0.875em;
+}
+
+/*
  * Code blocks.
  *
  * Shiki replaces the inner `<code>` with themed spans carrying inline colours,

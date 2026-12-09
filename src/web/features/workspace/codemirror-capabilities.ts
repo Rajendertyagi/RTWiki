@@ -1,6 +1,7 @@
 import { redo, redoDepth, undo, undoDepth } from '@codemirror/commands'
 import type { EditorView } from '@codemirror/view'
 
+import { insertImagesFromFiles } from '../markdown/markdown-image-paste.js'
 import {
   AVAILABLE,
   type Availability,
@@ -66,7 +67,6 @@ const MARKDOWN_UNAVAILABLE: Readonly<Partial<Record<Capability, Availability>>> 
   'indent.outdent': unavailable('Markdown has no outdent syntax'),
   'indent.increase': unavailable('Markdown has no indent syntax'),
   'insert.diagram': unavailable('a diagram is a first-party block, not a Markdown construct'),
-  'insert.image': unavailable('there is no image insert action on this surface'),
   'insert.document': unavailable(
     'a document embed is a first-party block, not a Markdown construct'
   )
@@ -116,6 +116,14 @@ const CALLOUT_DIRECTIVES = {
   'insert.calloutWarning': 'warning',
   'insert.calloutDanger': 'danger'
 } as const satisfies Partial<Record<Capability, string>>
+
+/**
+ * How long after the window regains focus to conclude the image picker was
+ * dismissed. The same grace the rich editor's image/document pickers use:
+ * deferred so it cannot win the race against `change`, which is dispatched
+ * before focus returns.
+ */
+const IMAGE_PICKER_CANCEL_GRACE_MS = 500
 
 /** The selection as whole lines, or null when it starts or ends mid-line. */
 function wholeLineSelection(view: EditorView): LineSelection | null {
@@ -257,6 +265,51 @@ export function createMarkdownCapabilities(getView: LiveView): EditorCapabilitie
     const text = view.state.doc.toString().slice(from, to)
     view.dispatch({ changes: { from, to, insert: buildLink(text, '') } })
     view.focus()
+  }
+
+  /*
+   * Image: a hidden file input whose chosen files go through the same
+   * `insertImagesFromFiles` helper paste and drop use — one upload path, one
+   * widget model, no second route to keep in step. The input is created and
+   * discarded per invocation (a reused input would keep its previous
+   * selection), and the focus backstop removes it when the picker is
+   * dismissed without a change, for browsers that report no cancel event.
+   * The view is captured here; if the reader navigates away while the
+   * picker is open, the helper's destroyed-view check drops the result.
+   */
+  commands['insert.image'] = () => {
+    const view = getView()
+    if (!view) return
+    const input = document.createElement('input')
+    input.type = 'file'
+    input.accept = 'image/*'
+    input.multiple = true
+    input.style.display = 'none'
+
+    const onFocusBack = (): void => {
+      window.setTimeout(() => {
+        if (input.files === null || input.files.length === 0) cleanup()
+      }, IMAGE_PICKER_CANCEL_GRACE_MS)
+    }
+
+    function cleanup(): void {
+      window.removeEventListener('focus', onFocusBack)
+      input.remove()
+    }
+
+    input.addEventListener(
+      'change',
+      () => {
+        const files = input.files ? Array.from(input.files) : []
+        cleanup()
+        if (files.length > 0) void insertImagesFromFiles(view, files)
+      },
+      { once: true }
+    )
+    window.addEventListener('focus', onFocusBack, { once: true })
+
+    document.body.append(input)
+    input.click()
   }
 
   commands['insert.quote'] = () => {
