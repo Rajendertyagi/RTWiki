@@ -1,3 +1,5 @@
+import type { Extension } from '@codemirror/state'
+import type { Command } from '@codemirror/view'
 import { useEffect } from 'react'
 import classes from './code-editor.module.css'
 import {
@@ -23,8 +25,17 @@ export interface CodeEditorProps {
   onStatsChange?: (stats: EditorStats) => void
   /** Receives the imperative view accessor for toolbar commands. */
   onViewAccessor?: (accessor: UseCodeMirrorResult['getView']) => void
-  /** Extra key bindings; return true to mark a keystroke handled. */
-  extraKeys?: Array<{ key: string; run: () => boolean }>
+  /**
+   * Extra key bindings; return true to mark a keystroke handled. `run` is a
+   * CodeMirror `Command`, so it receives the `EditorView`; existing no-arg
+   * callbacks remain assignable.
+   */
+  extraKeys?: Array<{ key: string; run: Command }>
+  /**
+   * Extra extensions, delivered through a compartment in `useCodeMirror`.
+   * Memoize the array: identity, not contents, triggers reconfiguration.
+   */
+  extraExtensions?: Extension[]
   /** Ghost text shown only while the document is empty (never stored). */
   placeholder?: string
 }
@@ -44,6 +55,7 @@ export function CodeEditor(props: CodeEditorProps): JSX.Element {
     indentUnit: props.indentUnit,
     onStatsChange: props.onStatsChange,
     extraKeys: props.extraKeys,
+    extraExtensions: props.extraExtensions,
     placeholder: props.placeholder
   })
 

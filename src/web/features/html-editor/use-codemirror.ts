@@ -20,6 +20,7 @@ import {
 import { highlightSelectionMatches, search, searchKeymap } from '@codemirror/search'
 import { Compartment, EditorState, type Extension } from '@codemirror/state'
 import {
+  type Command,
   drawSelection,
   dropCursor,
   EditorView,
@@ -139,8 +140,20 @@ export interface UseCodeMirrorOptions {
   indentUnit?: string
   /** Selection/caret statistics for the status row. */
   onStatsChange?: (stats: EditorStats) => void
-  /** Extra key bindings; return true to mark a keystroke handled. */
-  extraKeys?: Array<{ key: string; run: () => boolean }>
+  /**
+   * Extra key bindings; return true to mark a keystroke handled. `run` is a
+   * CodeMirror `Command`, so it receives the `EditorView`; existing no-arg
+   * callbacks remain assignable.
+   */
+  extraKeys?: Array<{ key: string; run: Command }>
+  /**
+   * Extra extensions, delivered through a compartment because the view is
+   * built once per pane lifetime. Callers must memoize the array: identity,
+   * not contents, triggers reconfiguration, so a fresh array each render
+   * reconfigures each render. An extension that needs changing state must
+   * read it from a ref, not from a closure captured at construction.
+   */
+  extraExtensions?: Extension[]
   /**
    * Ghost text shown only while the document is empty. It is a CodeMirror
    * decoration, never part of the document, so it cannot be saved or executed.
@@ -193,6 +206,7 @@ export function useCodeMirror(options: UseCodeMirrorOptions): UseCodeMirrorResul
   const wrapCompartmentRef = useRef(new Compartment())
   const fontCompartmentRef = useRef(new Compartment())
   const indentCompartmentRef = useRef(new Compartment())
+  const extraExtensionsCompartmentRef = useRef(new Compartment())
 
   const emitStats = (view: EditorView): void => {
     const head = view.state.selection.main.head
@@ -237,6 +251,7 @@ export function useCodeMirror(options: UseCodeMirrorOptions): UseCodeMirrorResul
           // toolbar's Find/Replace commands.
           search(),
           wrapCompartmentRef.current.of([]),
+          extraExtensionsCompartmentRef.current.of(options.extraExtensions ?? []),
           fontCompartmentRef.current.of(
             EditorView.theme({ '&': { fontSize: `${BASE_FONT_SIZE}px` } })
           ),
@@ -347,6 +362,17 @@ export function useCodeMirror(options: UseCodeMirrorOptions): UseCodeMirrorResul
       )
     })
   }, [options.indentUnit])
+
+  // Extra extensions reconfigure in place when the caller passes a new array
+  // identity (see the option's contract: memoize the array, and read changing
+  // state from refs). Never a remount, never a draft reset.
+  useEffect(() => {
+    const view = viewRef.current
+    if (!view) return
+    view.dispatch({
+      effects: extraExtensionsCompartmentRef.current.reconfigure(options.extraExtensions ?? [])
+    })
+  }, [options.extraExtensions])
 
   return {
     attach: (element: HTMLDivElement | null) => {
