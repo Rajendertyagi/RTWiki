@@ -41,6 +41,7 @@ Architecture Decision Records (ADRs) capture significant design decisions made d
 | [ADR-033](ADR-033-render-note-language-selection.md) | Render Note Language Selection (JSX / TSX) | **Accepted** (supersedes only the content shape and compiler-language input of ADR-031) |
 | [ADR-034](ADR-034-jsx-preview-first-workspace.md) | JSX Note Preview-First Workspace | **Accepted** (supersedes only the workspace surface of ADR-031) |
 | [ADR-035](ADR-035-authored-html-bridge.md) | Authored-HTML Bridge | **Accepted** (owner sign-off accepting the exfiltration risk; sandbox unchanged) |
+| [ADR-036](ADR-036-markdown-dialect-syntax.md) | Markdown Dialect Syntax | **Accepted** (owner sign-off on this record pending) |
 
 ## How to Read an ADR
 
