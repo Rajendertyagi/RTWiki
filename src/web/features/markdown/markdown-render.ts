@@ -18,6 +18,7 @@ import {
 } from './markdown-columns.js'
 import { mermaidHtml } from './markdown-mermaid.js'
 import { mathTextGithubRule } from './math-inline-github-rule.js'
+import { wikiLinkHtml, wikiLinkTextRule } from './wiki-link-inline-rule.js'
 
 /**
  * The extension set: GitHub-Flavored Markdown, plus `$…$` inline and `$$…$$`
@@ -60,6 +61,25 @@ import { mathTextGithubRule } from './math-inline-github-rule.js'
  * preview fail to render — a single typo would blank the page. Disabled, KaTeX
  * renders the source in its error colour, so the reader sees what they wrote and
  * the rest of the page survives.
+ *
+ * ## `[[page-id]]` note links, and why the options are a factory
+ *
+ * `[[<uuid>]]` is RTWiki's own text construct (`wiki-link-inline-rule.ts`),
+ * keyed on `[` — the one code core micromark also claims for ordinary links.
+ * Extension constructs are spliced before core ones, so the wiki construct
+ * is attempted first at every `[` and must fail cleanly (rewind, never
+ * swallow) for `[text](url)` and `[[a]](url)` to keep their ordinary-link
+ * meaning. See that module for the full precedence table.
+ *
+ * The construct's serialiser needs a title resolver — the source carries
+ * only the id — so the extension set is built by {@link createMarkdownOptions}
+ * rather than written once as a constant. The module-level default is built
+ * with no resolver, whose resolver returns `undefined` for every id: every
+ * `[[<uuid>]]` then renders as the unresolved literal inside the broken-link
+ * span, never as an anchor, and never throws. Callers that know living pages
+ * (the Markdown workspace, in M2b) pass a resolver and memoize the resulting
+ * options on the resolver alone — never on the draft, which changes per
+ * keystroke.
  */
 const baseMath = math()
 
@@ -183,38 +203,84 @@ const DIRECTIVE_HTML_OPTIONS = {
 // scope so the render path stays a pure function of its input.
 setColumnsDividerLabel(UI_TEXT.columnsResizeLabel)
 
-const MARKDOWN_OPTIONS = {
-  extensions: [
-    gfm(),
-    directive(),
-    {
-      // `flow` is the package's `$$` handling, kept verbatim. `text` is replaced.
-      ...baseMath,
-      text: { [codes.dollarSign]: mathTextGithubRule() }
-    },
-    // `==highlight==`, after maths: our own text construct, keyed on `=` (61),
-    // which no other text construct in this composition claims. Hand-rolled
-    // rather than `micromark-extension-highlight-mark` because that package's
-    // runtime entry imports a test framework — see `highlight-inline-rule.ts`.
-    { text: { [codes.equalsTo]: highlightTextRule() } }
-  ],
-  htmlExtensions: [
-    gfmHtml(),
-    // After gfm: the directive extension's handlers cover different token types,
-    // so the order is not load-bearing, and keeping our own after the packages
-    // makes the composition read top-down as "GFM, maths, then RTWiki's own".
-    directiveHtml(DIRECTIVE_HTML_OPTIONS),
-    mathHtml({ throwOnError: false, trust: false }),
-    // `<mark>` for the highlight construct above. It handles token types no
-    // other extension here claims, so its position is not load-bearing.
-    highlightHtml(),
-    // ` ```mermaid ` fences, as a placeholder. It replaces three of micromark's
-    // own fenced-code handlers so it can read the info string and choose, and it
-    // captures the default output rather than rewriting it — see that module for
-    // why a fence that is not a diagram is still byte-identical.
-    mermaidHtml()
-  ]
+/**
+ * Options for {@link createMarkdownOptions} and {@link renderMarkdownWithOptions}.
+ *
+ * `resolvePageTitle` maps a canonical page id to its current title, or
+ * `undefined` when the id is not a living page (never existed, or deleted —
+ * one case, because the resolver only knows living pages). Omitting it
+ * selects the default resolver, which returns `undefined` for every id.
+ */
+export interface MarkdownRenderOptions {
+  resolvePageTitle?: (id: string) => string | undefined
 }
+
+/**
+ * Builds the full micromark extension set: GFM, directives, maths (package
+ * `flow`, our GitHub-adjacency `text`), `==highlight==`, and `[[page-id]]`
+ * note links.
+ *
+ * This is a factory rather than a module constant for one reason only: the
+ * wiki-link serialiser needs the title resolver, which is caller state. Every
+ * other extension is stateless and identical across calls. Callers that pass
+ * a resolver must memoize the result on the resolver alone (stabilized with
+ * `useCallback` at the call site) — never on the document draft, which
+ * changes per keystroke and would rebuild the options on every keypress.
+ */
+export function createMarkdownOptions(options: MarkdownRenderOptions = {}) {
+  const resolvePageTitle = options.resolvePageTitle ?? ((): string | undefined => undefined)
+  return {
+    extensions: [
+      gfm(),
+      directive(),
+      {
+        // `flow` is the package's `$$` handling, kept verbatim. `text` is replaced.
+        ...baseMath,
+        text: { [codes.dollarSign]: mathTextGithubRule() }
+      },
+      // `==highlight==`, after maths: our own text construct, keyed on `=` (61),
+      // which no other text construct in this composition claims. Hand-rolled
+      // rather than `micromark-extension-highlight-mark` because that package's
+      // runtime entry imports a test framework — see `highlight-inline-rule.ts`.
+      { text: { [codes.equalsTo]: highlightTextRule() } },
+      // `[[page-id]]`, after highlight: our own text construct, keyed on `[`
+      // (91), which core micromark also claims for ordinary links. Extension
+      // constructs splice before core ones, so this is attempted first at
+      // every `[` and must rewind cleanly on anything that is not a complete
+      // `[[<uuid>]]` — see `wiki-link-inline-rule.ts` for the precedence table.
+      { text: { [codes.leftSquareBracket]: wikiLinkTextRule() } }
+    ],
+    htmlExtensions: [
+      gfmHtml(),
+      // After gfm: the directive extension's handlers cover different token types,
+      // so the order is not load-bearing, and keeping our own after the packages
+      // makes the composition read top-down as "GFM, maths, then RTWiki's own".
+      directiveHtml(DIRECTIVE_HTML_OPTIONS),
+      mathHtml({ throwOnError: false, trust: false }),
+      // `<mark>` for the highlight construct above. It handles token types no
+      // other extension here claims, so its position is not load-bearing.
+      highlightHtml(),
+      // Anchors and broken-link spans for the `[[page-id]]` construct above.
+      // It handles token types no other extension here claims, so its position
+      // is not load-bearing either; it sits with RTWiki's own constructs.
+      wikiLinkHtml(resolvePageTitle),
+      // ` ```mermaid ` fences, as a placeholder. It replaces three of micromark's
+      // own fenced-code handlers so it can read the info string and choose, and it
+      // captures the default output rather than rewriting it — see that module for
+      // why a fence that is not a diagram is still byte-identical.
+      mermaidHtml()
+    ]
+  }
+}
+
+/**
+ * The no-resolver default, built once at module scope for the callers that
+ * have no living-page list to resolve against (file-note workspace, theme
+ * showcase). Its resolver returns `undefined` for every id, so every
+ * `[[<uuid>]]` renders as the unresolved literal inside the broken-link
+ * span: it never emits an anchor and never throws.
+ */
+const DEFAULT_MARKDOWN_OPTIONS = createMarkdownOptions()
 
 /**
  * Renders Markdown source to a sanitised HTML string for preview.
@@ -282,11 +348,34 @@ export const MARKDOWN_SANITIZE_OPTIONS: Config = {
   ]
 }
 
-export function renderMarkdown(source: string): string {
-  const rawHtml = micromark(source, MARKDOWN_OPTIONS)
+function renderWithOptions(
+  source: string,
+  options: ReturnType<typeof createMarkdownOptions>
+): string {
+  const rawHtml = micromark(source, options)
   // DOMPurify's overloads return `TrustedHTML` when `RETURN_TRUSTED_TYPE` is on.
   // RTWiki does not enable that, and the value is injected as a string, so the
   // widening is asserted rather than cast: if trusted types were ever switched on,
   // this would stop compiling instead of silently changing the injected value.
   return DOMPurify.sanitize(rawHtml, MARKDOWN_SANITIZE_OPTIONS) as unknown as string
+}
+
+/**
+ * Renders Markdown with an explicit title resolver for `[[page-id]]` links.
+ *
+ * Exists for callers (and tests) that know living pages; the existing
+ * no-resolver callers keep using {@link renderMarkdown} and its module-level
+ * default. The options are built per call here — a caller rendering on every
+ * keystroke should memoize {@link createMarkdownOptions} on the resolver and
+ * is not served by this convenience wrapper.
+ */
+export function renderMarkdownWithOptions(
+  source: string,
+  options: MarkdownRenderOptions = {}
+): string {
+  return renderWithOptions(source, createMarkdownOptions(options))
+}
+
+export function renderMarkdown(source: string): string {
+  return renderWithOptions(source, DEFAULT_MARKDOWN_OPTIONS)
 }

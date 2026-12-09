@@ -94,6 +94,7 @@ describe('the stylesheet covers every element the renderer emits', () => {
     ],
     ['paragraphs', '[data-rt-markdown-preview] p {'],
     ['links', '[data-rt-markdown-preview] a {'],
+    ['broken note link', '[data-rt-markdown-preview] .rtwiki-broken-link {'],
     ['inline code', '[data-rt-markdown-preview] :not(pre) > code {'],
     ['unordered lists', '[data-rt-markdown-preview] :is(ul, ol) {'],
     ['list items', '[data-rt-markdown-preview] li {'],

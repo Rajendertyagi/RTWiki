@@ -1,4 +1,9 @@
 import { beforeAll, describe, expect, it } from 'bun:test'
+import {
+  buildInternalLinkHref,
+  isUuid,
+  parseInternalLinkHref
+} from '../src/shared/schemas/page-links.js'
 import { parseFragment, sharedDom } from './utils/dom-harness.js'
 
 /**
@@ -18,10 +23,16 @@ import { parseFragment, sharedDom } from './utils/dom-harness.js'
  * its own JSDOM would invalidate the sanitiser every later file is still using.
  */
 let renderMarkdown: (source: string) => string
+let renderMarkdownWithOptions: (
+  source: string,
+  options?: { resolvePageTitle?: (id: string) => string | undefined }
+) => string
 
 beforeAll(async () => {
   sharedDom()
-  ;({ renderMarkdown } = await import('../src/web/features/markdown/markdown-render.js'))
+  ;({ renderMarkdown, renderMarkdownWithOptions } = await import(
+    '../src/web/features/markdown/markdown-render.js'
+  ))
 })
 
 /** Parses rendered output so assertions are about structure, not about substrings. */
@@ -671,6 +682,292 @@ describe('the ==highlight== construct', () => {
     expect(second).toBe(first)
     expect(parse(first).querySelector('mark')?.textContent).toBe('highlight')
     expect(parse(second).querySelector('mark')?.textContent).toBe('highlight')
+  })
+})
+
+describe('the [[ ]] note link', () => {
+  /**
+   * `[[<uuid>]]` → an internal-link anchor showing the target's title, or a
+   * broken-link span when no living page answers to the id. Hand-rolled in
+   * `wiki-link-inline-rule.ts` because the pinned wiki-link package targets
+   * micromark ^2. The cases below are the F2 compatibility matrix: known,
+   * unknown and deleted ids, non-UUID ids, code span, fenced code, escaped,
+   * `[` precedence against ordinary links, nested brackets, the loose
+   * stored-href predicate, the no-resolver default, and the round trip.
+   * Every case asserts the rendered output on the parsed DOM, not substrings.
+   */
+
+  const KNOWN_ID = '123e4567-e89b-12d3-a456-426614174000'
+  const UNKNOWN_ID = '550e8400-e29b-41d4-a716-446655440000'
+  const DELETED_ID = '6ba7b810-9dad-11d1-80b4-00c04fd430c8'
+
+  /** Only KNOWN_ID is a living page; every other id resolves to undefined. */
+  const resolvePageTitle = (id: string): string | undefined =>
+    id === KNOWN_ID ? 'Known Title' : undefined
+  const renderWiki = (source: string): string =>
+    renderMarkdownWithOptions(source, { resolvePageTitle })
+
+  it('renders a known id as an anchor to #/page/<id> showing the resolved title', () => {
+    const doc = parse(renderWiki(`[[${KNOWN_ID}]]`))
+    const anchor = doc.querySelector('a')
+    expect(anchor, 'a known id must render an anchor').not.toBeNull()
+    expect(anchor?.getAttribute('href')).toBe(buildInternalLinkHref(KNOWN_ID))
+    expect(anchor?.getAttribute('href')).toBe(`#/page/${KNOWN_ID}`)
+    expect(anchor?.textContent).toBe('Known Title')
+    // The emitted href is one the stored-link reader still accepts.
+    expect(parseInternalLinkHref(anchor?.getAttribute('href') ?? '')).toBe(KNOWN_ID)
+  })
+
+  it('renders a known id inline, keeping the surrounding sentence intact', () => {
+    const doc = parse(renderWiki(`before [[${KNOWN_ID}]] after`))
+    expect(doc.querySelector('a')?.textContent).toBe('Known Title')
+    expect(doc.body.textContent).toBe('before Known Title after')
+  })
+
+  it('emits the resolved title as encoded text, never as markup', () => {
+    // Titles may contain brackets, `==`, quotes and angle brackets. The
+    // resolver's string must arrive as literal text inside the anchor: no
+    // element children, no attribute smuggled out of the title, and the
+    // anchor carries the href and nothing else.
+    const hostileTitle = 'A [bracket] ==mark== <b>bold</b> " onmouseover="alert(1)'
+    const doc = parse(
+      renderMarkdownWithOptions(`[[${KNOWN_ID}]]`, {
+        resolvePageTitle: (id) => (id === KNOWN_ID ? hostileTitle : undefined)
+      })
+    )
+    const anchor = doc.querySelector('a')
+    expect(anchor?.textContent).toBe(hostileTitle)
+    expect(anchor?.children.length).toBe(0)
+    expect(anchor?.getAttributeNames()).toEqual(['href'])
+    expect(doc.querySelector('b'), 'title markup must not become an element').toBeNull()
+    for (const el of doc.querySelectorAll('*')) {
+      for (const attr of [...el.attributes]) {
+        expect(attr.name.toLowerCase(), `${el.tagName} kept ${attr.name}`).not.toMatch(/^on/)
+      }
+    }
+  })
+
+  it('renders an unknown id as the literal source inside a broken-link span', () => {
+    const doc = parse(renderWiki(`[[${UNKNOWN_ID}]]`))
+    expect(doc.querySelector('a'), 'an unknown id must not become an anchor').toBeNull()
+    const span = doc.querySelector('span.rtwiki-broken-link')
+    expect(span, 'an unknown id must render the broken-link span').not.toBeNull()
+    expect(span?.textContent).toBe(`[[${UNKNOWN_ID}]]`)
+  })
+
+  it('renders a deleted id exactly like an unknown id: one unresolved case', () => {
+    // The resolver only knows living pages, so a deleted page's id and a
+    // never-existed id are indistinguishable by design — same span, same
+    // literal. Pinned separately from the unknown case so the equivalence
+    // is a decision on record, not an accident of shared code.
+    const doc = parse(renderWiki(`[[${DELETED_ID}]]`))
+    expect(doc.querySelector('a')).toBeNull()
+    expect(doc.querySelector('span.rtwiki-broken-link')?.textContent).toBe(`[[${DELETED_ID}]]`)
+  })
+
+  it.each([['[[short]]'], ['[[12345678]]']])(
+    'leaves the non-UUID %s as plain literal text, with no anchor and no span',
+    (source) => {
+      // `12345678` is the interesting half: `parseInternalLinkHref` accepts
+      // it (8+ characters), but the wiki construct requires a canonical
+      // UUID, so it must not anchor — and it is not an unresolved *link*
+      // either, just text that was never a link.
+      const doc = parse(renderWiki(source))
+      expect(doc.querySelector('a'), `"${source}" must not become an anchor`).toBeNull()
+      expect(doc.querySelector('.rtwiki-broken-link'), `"${source}"`).toBeNull()
+      expect(doc.body.textContent).toBe(source)
+    }
+  )
+
+  it('leaves [[<uuid>]] literal inside a code span', () => {
+    const doc = parse(renderWiki(`\`[[${KNOWN_ID}]]\``))
+    expect(doc.querySelector('a')).toBeNull()
+    expect(doc.querySelector('.rtwiki-broken-link')).toBeNull()
+    expect(doc.querySelector('code')?.textContent).toBe(`[[${KNOWN_ID}]]`)
+  })
+
+  it('leaves [[<uuid>]] literal inside a fenced code block', () => {
+    const doc = parse(renderWiki(`\`\`\`\n[[${KNOWN_ID}]]\n\`\`\``))
+    expect(doc.querySelector('a')).toBeNull()
+    expect(doc.querySelector('.rtwiki-broken-link')).toBeNull()
+    expect(doc.querySelector('pre code')?.textContent).toContain(`[[${KNOWN_ID}]]`)
+  })
+
+  it('leaves an escaped \\[[<uuid>]] literal', () => {
+    const doc = parse(renderWiki(`\\[[${KNOWN_ID}]]`))
+    expect(doc.querySelector('a')).toBeNull()
+    expect(doc.querySelector('.rtwiki-broken-link')).toBeNull()
+    expect(doc.body.textContent).toBe(`[[${KNOWN_ID}]]`)
+  })
+
+  it('still renders an ordinary [text](url) link as a link', () => {
+    // `[` precedence, first half: a single bracket is core link syntax and
+    // the wiki construct must rewind without touching it.
+    const doc = parse(renderWiki('[text](https://example.com)'))
+    const anchor = doc.querySelector('a')
+    expect(anchor?.getAttribute('href')).toBe('https://example.com')
+    expect(anchor?.textContent).toBe('text')
+  })
+
+  it('leaves [[a]](url) to ordinary link parsing, with text [a]', () => {
+    // `[` precedence, second half: `a` is not a canonical UUID, so the wiki
+    // construct rewinds and core parsing yields the ordinary link whose
+    // text is `[a]`. Measured against plain micromark before this construct
+    // existed; pinned so the fall-through cannot silently change.
+    const doc = parse(renderWiki('[[a]](https://example.com)'))
+    const anchor = doc.querySelector('a')
+    expect(anchor?.getAttribute('href')).toBe('https://example.com')
+    expect(anchor?.textContent).toBe('[a]')
+  })
+
+  it('does not swallow following text after a malformed [[', () => {
+    // A `[[` that is not a complete `[[<uuid>]]` rewinds as literal text;
+    // the words after it must survive byte-for-byte and no anchor or span
+    // may be produced from the attempt.
+    for (const source of [
+      '[[not-a-uuid]] following text',
+      `[[${KNOWN_ID}] following text`,
+      '[[ following text',
+      `[[${KNOWN_ID} following text`
+    ]) {
+      const doc = parse(renderWiki(source))
+      expect(doc.querySelector('a'), `"${source}"`).toBeNull()
+      expect(doc.querySelector('.rtwiki-broken-link'), `"${source}"`).toBeNull()
+      expect(doc.body.textContent, `"${source}"`).toBe(source)
+    }
+  })
+
+  it('leaves triple brackets literal instead of opening at the second bracket', () => {
+    // The preceding-bracket gate in the tokenizer's first state: a `[`
+    // directly after a `[` does not open, so `[[[<uuid>]]]` is literal text
+    // rather than `[` + wiki link + `]`. (A `previous` guard cannot enforce
+    // this for `[` — measured: core `labelStartLink` has no `previous`, so
+    // `[` always breaks and the attempt ignores the guard.)
+    const doc = parse(renderWiki(`[[[${KNOWN_ID}]]]`))
+    expect(doc.querySelector('a')).toBeNull()
+    expect(doc.querySelector('.rtwiki-broken-link')).toBeNull()
+    expect(doc.body.textContent).toBe(`[[[${KNOWN_ID}]]]`)
+  })
+
+  it('consumes exactly [[<uuid>]] and leaves a trailing bracket literal', () => {
+    const doc = parse(renderWiki(`[[${KNOWN_ID}]]]`))
+    expect(doc.querySelector('a')?.textContent).toBe('Known Title')
+    expect(doc.body.textContent).toBe('Known Title]')
+  })
+
+  it('lets a complete [[<uuid>]] win over an ordinary link reading', () => {
+    // The wiki form is more specific (double bracket, canonical UUID, double
+    // close), so `[[<uuid>]](url)` is a wiki link and `(url)` stays literal.
+    const doc = parse(renderWiki(`[[${KNOWN_ID}]](url)`))
+    expect(doc.querySelector('a')?.getAttribute('href')).toBe(buildInternalLinkHref(KNOWN_ID))
+    expect(doc.querySelector('a')?.textContent).toBe('Known Title')
+    expect(doc.body.textContent).toBe('Known Title(url)')
+  })
+
+  it('documents the nested-link limitation: a wiki link inside link text splits the outer anchor', () => {
+    // Link text is ordinary inline text, so the construct fires there too. The
+    // sanitiser's parser repairs the nested anchors by closing the outer one
+    // before the wiki anchor; the text survives and no attribute is injected.
+    const doc = parse(renderWiki(`[a [[${KNOWN_ID}]] b](url)`))
+    const links = [...doc.querySelectorAll('a')]
+    expect(links.map((a) => a.getAttribute('href'))).toEqual([
+      'url',
+      buildInternalLinkHref(KNOWN_ID)
+    ])
+    expect(doc.body.textContent).toBe('a Known Title b')
+  })
+
+  it.each([`[[${KNOWN_ID}x]]`, '[[', '[[x'])(
+    'leaves an over-long or minimal malformed candidate literal (%s)',
+    (source) => {
+      // A 37th id character proves the candidate cannot be a canonical UUID, and
+      // a bare `[[` / `[[x` never completes — all rewind with nothing swallowed.
+      const doc = parse(renderWiki(source))
+      expect(doc.querySelector('a')).toBeNull()
+      expect(doc.querySelector('.rtwiki-broken-link')).toBeNull()
+      expect(doc.body.textContent).toBe(source)
+    }
+  )
+
+  it('does not consume a candidate across a line ending', () => {
+    const doc = parse(renderWiki(`[[${KNOWN_ID}\n]]`))
+    expect(doc.querySelector('a')).toBeNull()
+    expect(doc.querySelector('.rtwiki-broken-link')).toBeNull()
+    expect(doc.body.textContent).toContain(`[[${KNOWN_ID}`)
+    expect(doc.body.textContent).toContain(']]')
+  })
+
+  it('renders two wiki links on one line independently', () => {
+    const doc = parse(renderWiki(`[[${KNOWN_ID}]] and [[${UNKNOWN_ID}]]`))
+    expect(doc.querySelectorAll('a')).toHaveLength(1)
+    expect(doc.querySelector('a')?.textContent).toBe('Known Title')
+    expect(doc.querySelector('span.rtwiki-broken-link')?.textContent).toBe(`[[${UNKNOWN_ID}]]`)
+  })
+
+  it('accepts an uppercase canonical UUID and preserves its case in the href', () => {
+    const upper = KNOWN_ID.toUpperCase()
+    const doc = parse(
+      renderMarkdownWithOptions(`[[${upper}]]`, {
+        resolvePageTitle: (id) => (id === upper ? 'Upper Title' : undefined)
+      })
+    )
+    expect(doc.querySelector('a')?.getAttribute('href')).toBe(`#/page/${upper}`)
+    expect(doc.querySelector('a')?.textContent).toBe('Upper Title')
+  })
+
+  it('treats an empty-string title as a title, not as unresolved', () => {
+    // The resolver contract is `string | undefined`: only `undefined` means
+    // unresolved. An empty title still anchors (with empty text) rather
+    // than falling into the broken-link span.
+    const doc = parse(renderMarkdownWithOptions(`[[${KNOWN_ID}]]`, { resolvePageTitle: () => '' }))
+    const anchor = doc.querySelector('a')
+    expect(anchor, 'an empty-string title is still a title').not.toBeNull()
+    expect(anchor?.textContent).toBe('')
+    expect(doc.querySelector('.rtwiki-broken-link')).toBeNull()
+  })
+
+  it('with no resolver, renders every [[<uuid>]] as the unresolved literal', () => {
+    // Invariant 3: the module-level default resolver returns undefined for
+    // every id, so the existing no-resolver callers never emit an anchor
+    // and never throw — the literal survives inside the broken-link span.
+    const doc = parse(renderMarkdown(`[[${KNOWN_ID}]]`))
+    expect(doc.querySelector('a'), 'the default resolver must never emit a link').toBeNull()
+    expect(doc.querySelector('span.rtwiki-broken-link')?.textContent).toBe(`[[${KNOWN_ID}]]`)
+  })
+
+  it('keeps the loose stored-href predicate unchanged while isUuid is strict', () => {
+    // Compatibility invariant: `parseInternalLinkHref` accepts any id of
+    // 8+ characters because stored rich-editor links depend on it. The new
+    // canonical `isUuid` gates only the Markdown construct. Both halves are
+    // pinned so tightening one consumer cannot break the other.
+    expect(parseInternalLinkHref(buildInternalLinkHref(KNOWN_ID))).toBe(KNOWN_ID)
+    expect(parseInternalLinkHref('#/page/12345678')).toBe('12345678')
+    expect(parseInternalLinkHref('#/page/short')).toBeNull()
+    expect(isUuid(KNOWN_ID)).toBe(true)
+    expect(isUuid(KNOWN_ID.toUpperCase())).toBe(true)
+    expect(isUuid('12345678')).toBe(false)
+    expect(isUuid('short')).toBe(false)
+    expect(isUuid(42)).toBe(false)
+    expect(isUuid(null)).toBe(false)
+    expect(isUuid(undefined)).toBe(false)
+  })
+
+  it('round-trips: the source is stored verbatim and re-renders identically', () => {
+    // The round-trip case for a dialect feature: the stored Markdown
+    // envelope is written out verbatim by export and read back unchanged,
+    // and the feature must not depend on anything the renderer adds that
+    // the source lacks. Rendering is a pure function of the source (plus
+    // the resolver), so rendering the same source twice is stable — under
+    // both the resolver and the default.
+    const source = `see [[${KNOWN_ID}]] and [[${UNKNOWN_ID}]] end`
+    const first = renderWiki(source)
+    const second = renderWiki(source)
+    expect(second).toBe(first)
+    expect(parse(first).querySelector('a')?.textContent).toBe('Known Title')
+    expect(parse(second).querySelector('span.rtwiki-broken-link')?.textContent).toBe(
+      `[[${UNKNOWN_ID}]]`
+    )
+    expect(renderMarkdown(source)).toBe(renderMarkdown(source))
   })
 })
 

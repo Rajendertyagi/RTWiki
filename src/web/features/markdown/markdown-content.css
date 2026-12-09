@@ -227,6 +227,26 @@
   text-decoration-color: currentcolor;
 }
 
+/*
+ * Unresolved `[[page-id]]` note link.
+ *
+ * The renderer emits this span (never an anchor) when the id is a canonical
+ * UUID no living page answers to — never existed, or deleted; the resolver
+ * cannot tell those apart and neither does this rule. The treatment mirrors
+ * the Rich Editor's broken-link rule (`a.rtwiki-broken-link` in
+ * `rich-editor.module.css`): the same red-filled token, the same wavy
+ * line-through, the same not-allowed cursor, so a broken link reads as the
+ * same defect in both surfaces. It is its own rule rather than an import of
+ * that one because the rich rule is scoped to `.blockNoteWrapper` and to
+ * anchors; this markup is a span inside the Markdown preview. No spacing
+ * values are introduced — the span is inline text and needs none.
+ */
+[data-rt-markdown-preview] .rtwiki-broken-link {
+  color: var(--mantine-color-red-filled);
+  text-decoration: line-through wavy var(--mantine-color-red-filled);
+  cursor: not-allowed;
+}
+
 /* Inline code. `[data-rt-markdown-preview] code` rather than `pre code`, so the two never
  * share a background — that collision was one of the flatness complaints. */
 [data-rt-markdown-preview] :not(pre) > code {
