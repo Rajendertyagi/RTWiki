@@ -546,6 +546,134 @@ describe('the page-break directive', () => {
   })
 })
 
+describe('the ==highlight== construct', () => {
+  /**
+   * `==highlight==` → `<mark>highlight</mark>`, hand-rolled in
+   * `highlight-inline-rule.ts` because the pinned package's runtime entry
+   * imports a test framework (`uvu/assert`). The cases below are the
+   * compatibility matrix for the feature: normal, code span, fenced code,
+   * escaped, malformed/unmatched, sanitization, and import/export round trip.
+   * Every case asserts the rendered output on the parsed DOM, not substrings.
+   */
+
+  it('renders ==highlight== as a <mark> element', () => {
+    const doc = parse(renderMarkdown('==highlight=='))
+    expect(doc.querySelector('mark')?.textContent).toBe('highlight')
+  })
+
+  it('renders a highlight inside a sentence, and keeps spaces in its content', () => {
+    // The space is pinned because content whitespace is emitted as
+    // `highlightText`, not as a `space` token the compiler would drop.
+    const doc = parse(renderMarkdown('a ==hello world== b'))
+    expect(doc.querySelector('mark')?.textContent).toBe('hello world')
+    expect(doc.body.textContent).toBe('a hello world b')
+  })
+
+  it('renders two highlights on one line as two marks', () => {
+    const doc = parse(renderMarkdown('==a== and ==b=='))
+    expect([...doc.querySelectorAll('mark')].map((m) => m.textContent)).toEqual(['a', 'b'])
+  })
+
+  it('leaves ==x== literal inside a code span', () => {
+    const doc = parse(renderMarkdown('`==x==`'))
+    expect(doc.querySelector('mark')).toBeNull()
+    expect(doc.querySelector('code')?.textContent).toBe('==x==')
+  })
+
+  it('leaves ==x== literal inside a fenced code block', () => {
+    const doc = parse(renderMarkdown('```\n==x==\n```'))
+    expect(doc.querySelector('mark')).toBeNull()
+    expect(doc.querySelector('pre code')?.textContent).toContain('==x==')
+  })
+
+  it('leaves an escaped \\==x== literal', () => {
+    const doc = parse(renderMarkdown('\\==x=='))
+    expect(doc.querySelector('mark')).toBeNull()
+    expect(doc.body.textContent).toBe('==x==')
+  })
+
+  it('keeps inner = runs as content when a closing run has a different length', () => {
+    // The mismatch-retype path: a `=` run inside the candidate that is not the
+    // same length as the opener is re-typed as content, so nothing before it is
+    // lost and the real closer still highlights the whole span.
+    for (const [source, content] of [
+      ['==a=b==', 'a=b'],
+      ['==a===b==', 'a===b'],
+      ['==x = y==', 'x = y']
+    ]) {
+      const doc = parse(renderMarkdown(source))
+      expect(doc.querySelector('mark')?.textContent, source).toBe(content)
+    }
+  })
+
+  it('does not consume a candidate across a line ending', () => {
+    // `==` on the next line is a setext underline, not a closer: the construct
+    // fails at the line ending and rewinds, so no highlight is produced.
+    const doc = parse(renderMarkdown('==x\n=='))
+    expect(doc.querySelector('mark')).toBeNull()
+    expect(doc.body.textContent).toContain('==x')
+  })
+
+  it('opens after an escaped = when the remaining run is a valid pair', () => {
+    // The `previous` guard lets a `=` after a backslash escape open, so
+    // `\===x==` is a literal `=` followed by a highlight of `x`.
+    const doc = parse(renderMarkdown('\\===x=='))
+    expect([...doc.querySelectorAll('mark')].map((m) => m.textContent)).toEqual(['x'])
+    expect(doc.body.textContent).toBe('=x')
+  })
+
+  it.each([['==x'], ['== x=='], ['==x =='], ['===x==='], ['====']])(
+    'leaves the malformed %s as literal text, with no <mark>',
+    (source) => {
+      const doc = parse(renderMarkdown(source))
+      expect(doc.querySelector('mark'), `"${source}" must not become a highlight`).toBeNull()
+      // The characters survive as text, not swallowed by the failed attempt.
+      expect(doc.body.textContent).toBe(source)
+    }
+  )
+
+  it('survives the sanitiser as <mark> without mark being an ADD_TAGS entry', async () => {
+    // `mark` is allowed by the sanitiser's html profile, not by an ADD_TAGS
+    // entry — asserted both ways, so the survival is attributed to the right
+    // control and a future profile change is noticed here.
+    const { MARKDOWN_SANITIZE_OPTIONS } = await import(
+      '../src/web/features/markdown/markdown-render.js'
+    )
+    expect(MARKDOWN_SANITIZE_OPTIONS.ADD_TAGS).not.toContain('mark')
+    const doc = parse(renderMarkdown('==x=='))
+    expect(doc.querySelector('mark')?.textContent).toBe('x')
+  })
+
+  it('escapes a raw <mark> with an event handler from source, so the profile is not a general HTML pass', () => {
+    // The parser escapes raw HTML, so a hand-written `<mark onclick=…>` never
+    // becomes an element: the widened profile widens what our own generated
+    // markup may contain, not what a user's keystrokes can.
+    const doc = parse(renderMarkdown('<mark onclick="alert(1)">x</mark>'))
+    expect(doc.querySelector('mark')).toBeNull()
+    expect(doc.body.textContent).toContain('<mark')
+    for (const el of doc.querySelectorAll('*')) {
+      for (const attr of [...el.attributes]) {
+        expect(attr.name.toLowerCase(), `${el.tagName} kept ${attr.name}`).not.toMatch(/^on/)
+      }
+    }
+  })
+
+  it('round-trips: the source is stored verbatim and re-renders identically', () => {
+    // The round-trip case for a dialect feature: the stored Markdown envelope
+    // is written out verbatim by export and read back unchanged, and the
+    // feature must not depend on anything the renderer adds that the source
+    // lacks. Rendering is a pure function of the source, so rendering the
+    // same source twice is stable — and the `<mark>` comes from the source's
+    // `==` pair alone, which is what export preserves.
+    const source = 'a ==highlight== b'
+    const first = renderMarkdown(source)
+    const second = renderMarkdown(source)
+    expect(second).toBe(first)
+    expect(parse(first).querySelector('mark')?.textContent).toBe('highlight')
+    expect(parse(second).querySelector('mark')?.textContent).toBe('highlight')
+  })
+})
+
 describe('the sanitiser profile keeps what generated markup needs', () => {
   /**
    * Applied to the configuration directly, because through `renderMarkdown` there

@@ -5,6 +5,7 @@ import { gfm, gfmHtml } from 'micromark-extension-gfm'
 import { math, mathHtml } from 'micromark-extension-math'
 import { codes } from 'micromark-util-symbol'
 import { UI_TEXT } from '../../config/index.js'
+import { highlightHtml, highlightTextRule } from './highlight-inline-rule.js'
 import { isCalloutDirective, renderCalloutDirective } from './markdown-callouts.js'
 import {
   COLUMN_CHILD_DIRECTIVE_NAME,
@@ -20,7 +21,7 @@ import { mathTextGithubRule } from './math-inline-github-rule.js'
 
 /**
  * The extension set: GitHub-Flavored Markdown, plus `$…$` inline and `$$…$$`
- * display maths.
+ * display maths, plus `==highlight==`.
  *
  * Each extension has two halves — the first parses the syntax, the second
  * serialises it — and both are composed here, once, at module scope, so every
@@ -190,7 +191,12 @@ const MARKDOWN_OPTIONS = {
       // `flow` is the package's `$$` handling, kept verbatim. `text` is replaced.
       ...baseMath,
       text: { [codes.dollarSign]: mathTextGithubRule() }
-    }
+    },
+    // `==highlight==`, after maths: our own text construct, keyed on `=` (61),
+    // which no other text construct in this composition claims. Hand-rolled
+    // rather than `micromark-extension-highlight-mark` because that package's
+    // runtime entry imports a test framework — see `highlight-inline-rule.ts`.
+    { text: { [codes.equalsTo]: highlightTextRule() } }
   ],
   htmlExtensions: [
     gfmHtml(),
@@ -199,6 +205,9 @@ const MARKDOWN_OPTIONS = {
     // makes the composition read top-down as "GFM, maths, then RTWiki's own".
     directiveHtml(DIRECTIVE_HTML_OPTIONS),
     mathHtml({ throwOnError: false, trust: false }),
+    // `<mark>` for the highlight construct above. It handles token types no
+    // other extension here claims, so its position is not load-bearing.
+    highlightHtml(),
     // ` ```mermaid ` fences, as a placeholder. It replaces three of micromark's
     // own fenced-code handlers so it can read the info string and choose, and it
     // captures the default output rather than rewriting it — see that module for
