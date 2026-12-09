@@ -3,6 +3,7 @@ import type { Command } from '@codemirror/view'
 import { Button, Group, Text, useComputedColorScheme } from '@mantine/core'
 import { parseMarkdownPageContent } from '@rtwiki/shared/schemas/markdown-content'
 import type { NoteColor, NoteIcon } from '@rtwiki/shared/schemas/note-identity'
+import { parseInternalLinkHref } from '@rtwiki/shared/schemas/page-links'
 import { IconEye, IconPencil } from '@tabler/icons-react'
 // KaTeX's stylesheet, imported here so maths are styled on a **Markdown** page.
 //
@@ -39,6 +40,7 @@ import { CodeEditor } from '../html-editor/code-editor.js'
 import type { EditorStatus, UseCodeMirrorResult } from '../html-editor/use-codemirror.js'
 import { renderMermaidSvg } from '../rich-editor/blocks/mermaid-render.js'
 import { useAutosave } from '../rich-editor/use-autosave.js'
+import type { LinkablePage } from '../rich-editor/wiki-link.js'
 import type { EditorCapabilities } from '../workspace/capabilities.js'
 import {
   createMarkdownCapabilities,
@@ -54,7 +56,8 @@ import { attachColumnDividers } from './markdown-columns-divider.js'
 import { fenceLanguageCompletion } from './markdown-fence-completion.js'
 import { attachMermaidDiagrams } from './markdown-mermaid-hydrate.js'
 import { extractMarkdownOutline, MARKDOWN_HEADING_SELECTOR } from './markdown-outline.js'
-import { renderMarkdown } from './markdown-render.js'
+import { createMarkdownOptions, renderMarkdownWithBuiltOptions } from './markdown-render.js'
+import { wikiLinkCompletionFactory } from './markdown-wiki-link-completion.js'
 import classes from './markdown-workspace.module.css'
 import './markdown-content.css'
 /**
@@ -142,6 +145,13 @@ export interface MarkdownPageWorkspaceProps {
   onViewSwitchReady?: (node: ReactNode | null) => void
   /** Opens a page through the controller/tab flow, for the sidebar's backlinks. */
   onOpenPage?: (pageId: string) => void
+  /**
+   * Every living page, for `[[ ]]` note-link completion and for resolving a
+   * `[[<page-id>]]` source reference to its current title in the preview.
+   * The same list the rich surfaces receive; without it the Markdown editor
+   * could neither offer links nor render their titles.
+   */
+  linkablePages: LinkablePage[]
 }
 
 /**
@@ -166,7 +176,8 @@ export default function MarkdownPageWorkspace({
   onEditorStatusChange,
   onCapabilitiesReady,
   onViewSwitchReady,
-  onOpenPage
+  onOpenPage,
+  linkablePages
 }: MarkdownPageWorkspaceProps): JSX.Element {
   const parsed = parseMarkdownPageContent(storedContent)
   const committedSource = parsed.ok ? parsed.value.markdown : ''
@@ -248,16 +259,44 @@ export default function MarkdownPageWorkspace({
   )
 
   /*
-   * Fence-language completion for the Markdown source editor.
+   * The current linkable pages, mirrored into a ref for the completion source.
    *
-   * Registered on the shared `markdownLanguage` data facet, so it composes
+   * The wiki-link source is built once inside the `[]`-memoized extension
+   * array below, so it cannot close over the `linkablePages` prop without
+   * freezing the first render's list. Reading through this ref instead keeps
+   * the extension identity stable (M0 contract, plan invariant 1) while the
+   * source always filters the current pages. The ref is seeded with the
+   * first render's list and refreshed by effect whenever the prop changes.
+   */
+  const linkablePagesRef = useRef(linkablePages)
+  useEffect(() => {
+    linkablePagesRef.current = linkablePages
+  }, [linkablePages])
+
+  /*
+   * Fence-language and note-link completion for the Markdown source editor.
+   *
+   * Registered on the shared `markdownLanguage` data facet, so they compose
    * with the editor's existing autocompletion. Memoized with `[]` because
    * M0's contract keys the extra-extensions compartment on array identity —
-   * a fresh array per render would reconfigure on every render. The source
-   * reads only the editor state it is handed, so nothing here needs a ref.
+   * a fresh array per render would reconfigure on every render. The fence
+   * source reads only the editor state it is handed; the wiki-link source
+   * reads changing state (the page list) from `linkablePagesRef` above, so
+   * neither needs the array to change.
+   *
+   * Two separate `data.of` entries, deliberately: CodeMirror reads every
+   * `autocomplete` facet value as one source, but an *array* value is read
+   * as a completion list (`completeFromList`), not as several sources — so
+   * `[fenceSource, wikiSource]` in one entry would offer the functions
+   * themselves as options.
    */
   const extraExtensions = useMemo(
-    () => [markdownLanguage.data.of({ autocomplete: fenceLanguageCompletion })],
+    () => [
+      markdownLanguage.data.of({ autocomplete: fenceLanguageCompletion }),
+      markdownLanguage.data.of({
+        autocomplete: wikiLinkCompletionFactory(() => linkablePagesRef.current)
+      })
+    ],
     []
   )
 
@@ -367,7 +406,37 @@ export default function MarkdownPageWorkspace({
     notifyEdit(JSON.stringify({ version: 1, markdown: value }))
   }
 
-  const html = useMemo(() => renderMarkdown(draft), [draft])
+  /*
+   * Title resolution for `[[<page-id>]]` note links in the preview.
+   *
+   * Stabilized with `useCallback` on `linkablePages` alone, and the options
+   * object below is memoized on the resolver alone — never on `draft`, which
+   * changes per keystroke and would rebuild the options (and re-render every
+   * link) on every keypress (plan invariant 2). An id the list does not know
+   * — never existed, or deleted and therefore absent — resolves to
+   * `undefined`, which the renderer draws as the unresolved literal.
+   *
+   * The built extension set is memoized on the resolver alone, so a keystroke
+   * (which changes only `draft`) reuses the same micromark configuration and
+   * only the source string changes. `renderMarkdownWithBuiltOptions` takes that
+   * opaque set; the resolver is captured inside it at build time.
+   */
+  const resolvePageTitle = useCallback(
+    (id: string): string | undefined => {
+      const page = linkablePages.find((candidate) => candidate.id === id)
+      return page && !page.deletedAt ? page.title : undefined
+    },
+    [linkablePages]
+  )
+  const markdownOptions = useMemo(
+    () => createMarkdownOptions({ resolvePageTitle }),
+    [resolvePageTitle]
+  )
+
+  const html = useMemo(
+    () => renderMarkdownWithBuiltOptions(draft, markdownOptions),
+    [draft, markdownOptions]
+  )
 
   // The outline follows the draft, not the saved document, so it updates as the
   // reader types. It is built by the same lexer that renders the preview, so the
@@ -554,6 +623,8 @@ export default function MarkdownPageWorkspace({
             }}
           />
         </div>
+        {/* biome-ignore lint/a11y/noStaticElementInteractions: delegation only — the interactive elements are the real anchors inside the preview, which are natively focusable; this container is a document, not a control, so a role would be wrong */}
+        {/* biome-ignore lint/a11y/useKeyWithClickEvents: keyboard activation needs no handler here — Enter on a focused inner anchor fires a click that bubbles to this delegation, which is the only path the handler serves */}
         <div
           ref={previewRef}
           // `RTWIKI_SCROLL` rather than a `ScrollArea` wrapper. The preview is the
@@ -570,6 +641,21 @@ export default function MarkdownPageWorkspace({
           // therefore emitted hashed (`._previewPane_1ndoc_42`) - a global stylesheet
           // selecting `.previewPane` matches nothing. See that file's header.
           data-rt-markdown-preview=""
+          // Internal-link clicks are delegated here rather than left to the
+          // browser: the preview is `dangerouslySetInnerHTML`, so its anchors
+          // are not React children and no per-anchor handler can exist. Only
+          // `#/page/<id>` anchors are intercepted — every other link keeps
+          // its default behaviour. The id is read back through the shared
+          // `parseInternalLinkHref`, the same parser stored rich links use.
+          onClick={(event) => {
+            const anchor = (event.target as HTMLElement | null)?.closest?.('a[href^="#/page/"]')
+            if (!anchor) return
+            const href = anchor.getAttribute('href')
+            const id = href ? parseInternalLinkHref(href) : null
+            if (!id) return
+            event.preventDefault()
+            onOpenPage?.(id)
+          }}
           // biome-ignore lint/security/noDangerouslySetInnerHtml: sanitized Markdown HTML via DOMPurify (micromark escapes raw HTML; strict allowlist on top)
           dangerouslySetInnerHTML={{ __html: html }}
         />

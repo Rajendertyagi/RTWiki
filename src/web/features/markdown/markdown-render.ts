@@ -360,20 +360,36 @@ function renderWithOptions(
   return DOMPurify.sanitize(rawHtml, MARKDOWN_SANITIZE_OPTIONS) as unknown as string
 }
 
+/** The built extension set returned by {@link createMarkdownOptions}. */
+export type MarkdownOptions = ReturnType<typeof createMarkdownOptions>
+
 /**
  * Renders Markdown with an explicit title resolver for `[[page-id]]` links.
  *
  * Exists for callers (and tests) that know living pages; the existing
  * no-resolver callers keep using {@link renderMarkdown} and its module-level
  * default. The options are built per call here — a caller rendering on every
- * keystroke should memoize {@link createMarkdownOptions} on the resolver and
- * is not served by this convenience wrapper.
+ * keystroke should use {@link renderMarkdownWithBuiltOptions} with a set
+ * memoized on the resolver instead.
  */
 export function renderMarkdownWithOptions(
   source: string,
   options: MarkdownRenderOptions = {}
 ): string {
   return renderWithOptions(source, createMarkdownOptions(options))
+}
+
+/**
+ * Renders Markdown with a pre-built extension set.
+ *
+ * The set is opaque to callers: build it once with {@link createMarkdownOptions}
+ * and memoize it on the resolver alone (never on the document draft), then pass
+ * it here on every render. This is the path for a caller that renders on every
+ * keystroke — it avoids rebuilding the micromark extension set per keypress,
+ * which is the reason the options are a factory in the first place.
+ */
+export function renderMarkdownWithBuiltOptions(source: string, options: MarkdownOptions): string {
+  return renderWithOptions(source, options)
 }
 
 export function renderMarkdown(source: string): string {

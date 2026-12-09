@@ -559,6 +559,7 @@ function PageEditors({
           onCapabilitiesReady={onMarkdownCapabilitiesReady}
           onViewSwitchReady={onMarkdownViewSwitchReady}
           onOpenPage={onOpenPageLink}
+          linkablePages={linkablePages}
         />
       </Suspense>
     )
