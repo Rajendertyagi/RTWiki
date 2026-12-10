@@ -18,10 +18,14 @@ RTWiki's Markdown page type supports four constructs that CommonMark and GFM do 
 | `==highlight==` | Highlighted text, rendered as `<mark>` | M1d |
 | `::page-break` | Leaf directive; a page break in print and a dashed hint on screen | M1c |
 | `* (x)` / `* ( )` | Radio list items for multiple-choice study notes | M5 |
+| `Term` + `: definition` | Definition lists, rendered as `<dl>`/`<dt>`/`<dd>` | M6a |
+| `---` / `+++` fence at document start | YAML/TOML frontmatter; consumed by the renderer, never rendered | M6b |
+| `## Title {#my-id}` | Stable heading id on ATX headings; `[[<uuid>#my-id]]` links to it | M6c |
+| `>` / `^` table-cell markers | Extended tables: `>` widens the next cell (`colspan`), `^` widens the cell above (`rowspan`) | M6d |
 
 These are not presentation hints: they change what a **stored document means**. A Markdown page's envelope stores the source verbatim, so a dialect construct is persisted as typed and re-interpreted on every render. ADR-004 establishes BlockNote JSON as canonical for Rich Notes; this ADR is the Markdown counterpart for the dialect layer.
 
-The implementation needed a consistent policy for three recurring questions: whether to adopt a package or hand-roll a construct, how ids are validated, and how a reader can tell that a construct did not resolve. The Markdown parity plan (owner-approved) required an ADR for each dialect extension; this single record covers all four so the policy is written once.
+The implementation needed a consistent policy for three recurring questions: whether to adopt a package or hand-roll a construct, how ids are validated, and how a reader can tell that a construct did not resolve. The Markdown parity plan (owner-approved) required an ADR for each dialect extension; this single record covers all eight so the policy is written once.
 
 ## Decision
 
@@ -33,6 +37,11 @@ The implementation needed a consistent policy for three recurring questions: whe
    - `micromark-extension-wiki-link@0.0.4` targets micromark ^2 and dates from 2021.
    - `micromark-extension-highlight-mark@1.2.0` imports `uvu/assert` (a test framework) in its runtime `lib/index.js` plus six dependencies.
    One package passed and was pinned at exactly `2.1.0`: `micromark-extension-misc-radio-list-item` (five small dependencies, no test framework in the runtime path, composes with the existing `gfm()` flag). A hand-rolled construct is ours to maintain; that cost is accepted only when the package is unfit.
+
+   The backlog constructs (M6) applied the same check with three further outcomes:
+   - **Adopted pinned:** `micromark-extension-definition-list@2.0.2` (seven small dependencies, no test framework in the runtime path) and the official `micromark-extension-frontmatter@2.0.0` (four small dependencies; its HTML half buffers and discards the block, so frontmatter is consumed and never rendered).
+   - **Syntax adopted, HTML hand-rolled:** `micromark-extension-extended-table@2.0.3` tokenizes `>`/`^` cell markers but generates no span HTML (its README states this; its HTML half writes the markers back as text). RTWiki adopts its syntax half pinned at exactly `2.0.3` and hand-rolls the HTML assembly (whole-table buffering with grid placement), because spans mutate cells whose tags a streaming serialiser has already emitted. Marker semantics follow the upstream references (crossnote and mdast-util-extended-table): `>` widens the next cell to its right, `^` widens the cell above.
+   - **Hand-rolled entirely:** `micromark-heading-id@2.0.0` is syntax-only with no HTML serializer, so it cannot emit `id` attributes in a micromark-compile pipeline. Heading ids are therefore a hand-rolled construct plus serialiser (ATX headings only; setext headings keep the marker literal). One measured limitation: DOMPurify's anti-clobbering check drops ids colliding with document/form built-ins (such as `target`) in real browsers; the marker is still swallowed and no sanitiser weakening was made for it.
 
 4. **Ids are UUID-only for new note links.** A new canonical `isUuid` predicate gates the `[[ ]]` construct. `parseInternalLinkHref` deliberately stays loose (any id of 8+ characters) because stored Rich Note links depend on that tolerance; tightening it would break links that already exist. The two predicates are not interchangeable.
 
@@ -47,6 +56,8 @@ The implementation needed a consistent policy for three recurring questions: whe
 - **Adopt the wiki-link package.** Rejected: it targets an incompatible micromark major and is unmaintained.
 - **Adopt the highlight package.** Rejected: its runtime entry imports a test framework, which would land in the client bundle for one delimiter pair.
 - **Hand-roll radio lists too.** Rejected: the pinned package is clean, small, MIT, and composes with the existing GFM flag; duplicating it would add maintenance for no benefit.
+- **Adopt the heading-id package.** Rejected: it is syntax-only with no HTML serializer, so it cannot emit `id` attributes in this pipeline; the construct and serialiser are hand-rolled instead.
+- **Use the extended-table package's HTML half.** Rejected: it writes the marker characters back as text and generates no `colspan`/`rowspan` attributes (by its own README); only its syntax half is adopted, with hand-rolled HTML assembly.
 - **Store rendered HTML instead of source.** Rejected: it would bake titles into links, break rename safety, and contradict the canonical-source model of ADR-004.
 - **Emit source offsets or block ids from the renderer for exact sync.** Deferred: it would require a custom HTML extension over every block constructor or a second extension-matched pass, both larger than the feature earns. Text anchoring with an anchorage floor is the v1 trade-off.
 

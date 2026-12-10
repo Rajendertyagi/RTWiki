@@ -1,11 +1,16 @@
 import DOMPurify, { type Config } from 'dompurify'
 import { micromark } from 'micromark'
+import { defList, defListHtml } from 'micromark-extension-definition-list'
 import { type Directive, directive, directiveHtml } from 'micromark-extension-directive'
+import { extendedTable } from 'micromark-extension-extended-table'
+import { frontmatter, frontmatterHtml } from 'micromark-extension-frontmatter'
 import { gfm, gfmHtml } from 'micromark-extension-gfm'
 import { math, mathHtml } from 'micromark-extension-math'
 import { radioListItem, radioListItemHtml } from 'micromark-extension-misc-radio-list-item'
 import { codes } from 'micromark-util-symbol'
 import { UI_TEXT } from '../../config/index.js'
+import { extendedTableHtml } from './extended-table-html.js'
+import { headingIdHtml, headingIdTextRule } from './heading-id-inline-rule.js'
 import { highlightHtml, highlightTextRule } from './highlight-inline-rule.js'
 import { isCalloutDirective, renderCalloutDirective } from './markdown-callouts.js'
 import {
@@ -22,9 +27,17 @@ import { mathTextGithubRule } from './math-inline-github-rule.js'
 import { wikiLinkHtml, wikiLinkTextRule } from './wiki-link-inline-rule.js'
 
 /**
- * The extension set: GitHub-Flavored Markdown, plus `$…$` inline and `$$…$$`
+ * The extension set: YAML/TOML frontmatter at the very start of the document
+ * (consumed, never rendered — see {@link createMarkdownOptions}), plus
+ * GitHub-Flavored Markdown, plus `$…$` inline and `$$…$$`
  * display maths, plus `==highlight==`, plus `* (x)` radio list items for
- * multiple-choice study notes.
+ * multiple-choice study notes, plus definition lists (`Term` followed by
+ * `: definition`), plus stable heading ids (`## Title {#my-id}` →
+ * `<h2 id="my-id">Title</h2>`, ATX headings only — see
+ * `heading-id-inline-rule.ts`), plus extended-table cell markers (`>` →
+ * `colspan`, `^` → `rowspan` — syntax from the pinned
+ * `micromark-extension-extended-table`, HTML assembly hand-rolled in
+ * `extended-table-html.ts` because the package generates no span HTML).
  *
  * Each extension has two halves — the first parses the syntax, the second
  * serialises it — and both are composed here, once, at module scope, so every
@@ -218,9 +231,12 @@ export interface MarkdownRenderOptions {
 }
 
 /**
- * Builds the full micromark extension set: GFM, `* (x)` radio list items,
- * directives, maths (package `flow`, our GitHub-adjacency `text`),
- * `==highlight==`, and `[[page-id]]` note links.
+ * Builds the full micromark extension set: YAML/TOML frontmatter (consumed
+ * at document start, never rendered), GFM, definition lists, `* (x)`
+ * radio list items, directives, maths (package `flow`, our GitHub-adjacency
+ * `text`), `==highlight==`, `[[page-id]]` note links (with an optional
+ * `#fragment` naming a heading id on the target page), `{#id}` heading
+ * ids on ATX headings, and extended-table `>`/`^` cell markers.
  *
  * This is a factory rather than a module constant for one reason only: the
  * wiki-link serialiser needs the title resolver, which is caller state. Every
@@ -233,7 +249,36 @@ export function createMarkdownOptions(options: MarkdownRenderOptions = {}) {
   const resolvePageTitle = options.resolvePageTitle ?? ((): string | undefined => undefined)
   return {
     extensions: [
+      // YAML (`---`) and TOML (`+++`) frontmatter, first and before GFM:
+      // frontmatter is a document-start flow construct, so it must claim the
+      // opening fence before core/GFM constructs can read that same `---` as
+      // a thematic break or a setext heading underline. With the default
+      // `anywhere: false` it is recognised only at the very start of the
+      // document, so a `---` later in the document is unaffected (asserted by
+      // test). Both presets are registered because notes in the wild carry
+      // either fence; this phase only consumes the block — no metadata is
+      // parsed into page fields and nothing is rendered from it (see
+      // `frontmatterHtml` below).
+      frontmatter(['yaml', 'toml']),
       gfm(),
+      // Extended-table cell markers (`>` → colspan, `^` → rowspan), after
+      // GFM: the constructs are text constructs that only fire at the start
+      // of a table cell, so GFM's table tokenizer must own the cell first.
+      // The package exports `extendedTable` as a plain extension object, not
+      // a factory, so it is composed uncalled — measured against
+      // `micromark-extension-extended-table@2.0.3`. Only the syntax half is
+      // adopted: the package's HTML writes the marker characters back as
+      // text and generates no span attributes (see `extended-table-html.ts`).
+      extendedTable,
+      // Definition lists (`Term` then `: definition`), after GFM. The package
+      // exports `defList` as a plain extension object keyed on `:` (58) in
+      // `document`, not as a factory, so it is composed uncalled — measured
+      // against `micromark-extension-definition-list@2.0.2`. It only claims a
+      // `:` line when a preceding paragraph can be the term and the marker is
+      // followed by whitespace, so footnote definitions (`[^1]: …`, keyed on
+      // `[`), directives (`::…`, whose second `:` is not whitespace) and a
+      // lone `: definition` all fall through untouched; the tests pin each.
+      defList,
       // `* (x)` / `* ( )` radio list items, after GFM: the construct relies on
       // `self._gfmTasklistFirstContentOfListItem`, a flag `gfm()` sets on the
       // tokenizer, so it only fires as the first content of a list item and
@@ -256,10 +301,49 @@ export function createMarkdownOptions(options: MarkdownRenderOptions = {}) {
       // constructs splice before core ones, so this is attempted first at
       // every `[` and must rewind cleanly on anything that is not a complete
       // `[[<uuid>]]` — see `wiki-link-inline-rule.ts` for the precedence table.
-      { text: { [codes.leftSquareBracket]: wikiLinkTextRule() } }
+      { text: { [codes.leftSquareBracket]: wikiLinkTextRule() } },
+      // `{#id}` heading ids, after the wiki link: our own text construct,
+      // keyed on `{` (123), which no other text construct in this composition
+      // claims. It recognises the `{#id}` shape anywhere in inline text; the
+      // ATX-heading gate lives in its serialiser (see
+      // `heading-id-inline-rule.ts` for why the tokenizer cannot see the
+      // heading token), so outside an ATX heading the slice stays literal.
+      { text: { [codes.leftCurlyBrace]: headingIdTextRule() } }
     ],
     htmlExtensions: [
+      // The serialiser half of frontmatter, first for the same reason as the
+      // syntax half above. It buffers the block and discards it: nothing is
+      // generated in the output HTML for frontmatter, so no sanitiser change
+      // is needed and frontmatter content can never reach the output
+      // (asserted by test).
+      frontmatterHtml(['yaml', 'toml']),
       gfmHtml(),
+      // Extended-table HTML assembly, immediately after `gfmHtml()` — the
+      // position is load-bearing. micromark combines HTML extensions by
+      // assignment in order, so a later handler for the same token+phase
+      // replaces an earlier one: registering this after `gfmHtml()` makes
+      // its `table`/`tableRow`/`tableData`/`tableHeader`/`tableHead`/
+      // `tableBody` handlers replace gfm-table's, which is what lets a
+      // `>`/`^` marker widen a cell whose tag gfm-table would already have
+      // emitted. The package's own `extendedTableHtml` is deliberately not
+      // registered (it only writes the marker characters back as text).
+      // gfm-table's `codeTextData` handler is not replaced and keeps
+      // unescaping `\|` in cells, because `extendedTableHtml` still stores
+      // the alignment array under gfm-table's `tableAlign` key. No sanitiser
+      // change is needed: `colspan`, `rowspan` and `align` survive
+      // DOMPurify's html profile on `td`/`th` — asserted by test, so a
+      // future profile narrowing is noticed there rather than silently
+      // dropping the spans. See `extended-table-html.ts` for the full
+      // placement rules and orphan-marker decisions.
+      extendedTableHtml(),
+      // `<dl>` / `<dt>` / `<dd>` for the definition-list construct above, after
+      // GFM. `defListHtml` is likewise a plain object in 2.0.2, not a factory,
+      // so it is composed uncalled. No sanitiser change is needed:
+      // `MARKDOWN_SANITIZE_OPTIONS` uses DOMPurify's html profile, which
+      // already allows `dl`, `dt` and `dd`, and the serialiser emits them with
+      // no attributes — asserted by test, so a future profile narrowing is
+      // noticed there rather than silently dropping definition lists.
+      defListHtml,
       // `<input type="radio" disabled>` (plus `checked` when chosen) for the
       // radio construct above, after GFM for the same composition reason. No
       // sanitiser change is needed: `MARKDOWN_SANITIZE_OPTIONS` already allows
@@ -278,6 +362,16 @@ export function createMarkdownOptions(options: MarkdownRenderOptions = {}) {
       // It handles token types no other extension here claims, so its position
       // is not load-bearing either; it sits with RTWiki's own constructs.
       wikiLinkHtml(resolvePageTitle),
+      // The deferred ATX opening tag (with the captured `id`, when the
+      // heading carried a `{#id}`) and the swallow/literal decision for the
+      // `{#id}` construct above. It replaces core's `atxHeadingSequence` and
+      // `atxHeading` exit handlers, so it must sit with RTWiki's own
+      // constructs rather than after a package that might claim the same
+      // token types. No sanitiser change is needed: `MARKDOWN_SANITIZE_OPTIONS`
+      // uses DOMPurify's html profile, which already allows the `id`
+      // attribute — asserted by test, so a future profile narrowing is
+      // noticed there rather than silently dropping heading ids.
+      headingIdHtml(),
       // ` ```mermaid ` fences, as a placeholder. It replaces three of micromark's
       // own fenced-code handlers so it can read the info string and choose, and it
       // captures the default output rather than rewriting it — see that module for

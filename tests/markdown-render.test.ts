@@ -825,6 +825,366 @@ describe('radio list items', () => {
   })
 })
 
+describe('definition lists', () => {
+  /**
+   * `Term` followed by `: definition` → `<dl><dt>Term</dt><dd>definition</dd></dl>`.
+   * The syntax and serialiser halves are the pinned
+   * `micromark-extension-definition-list@2.0.2`, composed after `gfm()`; both
+   * halves are plain objects in that package, not factories. The cases below
+   * are the F6b compatibility matrix for the feature: normal, code span,
+   * fenced code, escaped, malformed/unmatched, sanitization, and
+   * import/export round trip (unknown/deleted refs do not exist for
+   * definition lists). Every case asserts the rendered output on the parsed
+   * DOM, not substrings.
+   */
+
+  it('renders a term and its definition as a dl with one dt and one dd', () => {
+    const doc = parse(renderMarkdown('Term\n: definition'))
+    const dl = doc.querySelector('dl')
+    expect(dl, 'a term followed by `: definition` must render a dl').not.toBeNull()
+    expect(dl?.querySelector('dt')?.textContent).toBe('Term')
+    expect(dl?.querySelector('dd')?.textContent).toBe('definition')
+    expect(doc.querySelectorAll('dt')).toHaveLength(1)
+    expect(doc.querySelectorAll('dd')).toHaveLength(1)
+  })
+
+  it('renders multiple terms for one definition, and multiple definitions for one term', () => {
+    const terms = parse(renderMarkdown('Term 1\nTerm 2\n: definition'))
+    expect([...terms.querySelectorAll('dt')].map((dt) => dt.textContent)).toEqual([
+      'Term 1',
+      'Term 2'
+    ])
+    expect([...terms.querySelectorAll('dd')].map((dd) => dd.textContent)).toEqual(['definition'])
+
+    const defs = parse(renderMarkdown('Term\n: def one\n: def two'))
+    expect([...defs.querySelectorAll('dt')].map((dt) => dt.textContent)).toEqual(['Term'])
+    expect([...defs.querySelectorAll('dd')].map((dd) => dd.textContent)).toEqual([
+      'def one',
+      'def two'
+    ])
+  })
+
+  it('renders successive term/definition pairs as one dl', () => {
+    const doc = parse(renderMarkdown('Term 1\n: def 1\n\nTerm 2\n: def 2'))
+    expect(doc.querySelectorAll('dl')).toHaveLength(1)
+    expect([...doc.querySelectorAll('dt')].map((dt) => dt.textContent)).toEqual([
+      'Term 1',
+      'Term 2'
+    ])
+    expect([...doc.querySelectorAll('dd')].map((dd) => dd.textContent)).toEqual(['def 1', 'def 2'])
+  })
+
+  it('renders a loose list (blank line between term and definition) with the definition wrapped in a paragraph', () => {
+    // Measured: the blank line makes the list loose, so the serialiser wraps
+    // the definition in a `<p>` inside the `<dd>` — the same tight/loose
+    // distinction ordinary lists make.
+    const doc = parse(renderMarkdown('Term\n\n: definition'))
+    const dl = doc.querySelector('dl')
+    expect(dl, 'a loose term/definition pair must still render a dl').not.toBeNull()
+    expect(dl?.querySelector('dt')?.textContent).toBe('Term')
+    expect(dl?.querySelector('dd p')?.textContent).toBe('definition')
+  })
+
+  it('renders inline formatting inside the term and the definition', () => {
+    const doc = parse(renderMarkdown('**Term**\n: definition with *emph*'))
+    expect(doc.querySelector('dt strong')?.textContent).toBe('Term')
+    expect(doc.querySelector('dd em')?.textContent).toBe('emph')
+  })
+
+  it('renders a code span as the term, and as the definition', () => {
+    // A code span that *is* the term or the definition is ordinary inline
+    // content of that part — only a `: definition` written *inside* code
+    // stays literal (next test).
+    const term = parse(renderMarkdown('`Term`\n: definition'))
+    expect(term.querySelector('dt code')?.textContent).toBe('Term')
+    const def = parse(renderMarkdown('Term\n: `definition`'))
+    expect(def.querySelector('dd code')?.textContent).toBe('definition')
+  })
+
+  it('leaves `: definition` literal inside a code span', () => {
+    for (const source of ['Use `: definition` here', '`Term: definition`', '`: definition`']) {
+      const doc = parse(renderMarkdown(source))
+      expect(doc.querySelector('dl'), `"${source}" must not become a definition list`).toBeNull()
+      expect(doc.querySelector('code')?.textContent, `"${source}"`).toContain(': definition')
+    }
+  })
+
+  it('documents that a code span spanning the term/definition lines becomes a dl with literal backticks', () => {
+    // Measured against the pinned package: the construct is document-level
+    // and claims the preceding paragraph as the term before inline parsing,
+    // so a backtick opened on the term line and closed on the definition
+    // line does not protect the `:`. The backticks survive as literal text
+    // in the dt/dd rather than being swallowed. Pinned so a future package
+    // change here is noticed, not silently absorbed.
+    const doc = parse(renderMarkdown('`Term\n: definition`'))
+    expect(doc.querySelector('dl')).not.toBeNull()
+    expect(doc.querySelector('dt')?.textContent).toBe('`Term')
+    expect(doc.querySelector('dd')?.textContent).toBe('definition`')
+  })
+
+  it('leaves a term and `: definition` literal inside a fenced code block', () => {
+    const doc = parse(renderMarkdown('```\nTerm\n: definition\n```'))
+    expect(doc.querySelector('dl')).toBeNull()
+    expect(doc.querySelector('pre code')?.textContent).toContain('Term\n: definition')
+  })
+
+  it('leaves an escaped \\: literal: no dl, and the colon survives as text', () => {
+    // Measured: `\:` escapes the marker, so the construct never fires and
+    // the two lines stay one paragraph; the backslash is consumed by the
+    // escape and the colon arrives as literal text.
+    const doc = parse(renderMarkdown('Term\n\\: definition'))
+    expect(doc.querySelector('dl'), 'an escaped colon must not become a definition list').toBeNull()
+    expect(doc.querySelector('p')?.textContent).toBe('Term\n: definition')
+  })
+
+  it('leaves a lone `: definition` with no preceding term as a paragraph', () => {
+    const doc = parse(renderMarkdown(': definition'))
+    expect(doc.querySelector('dl')).toBeNull()
+    expect(doc.querySelector('p')?.textContent).toBe(': definition')
+  })
+
+  it('leaves a term with no definition as a paragraph', () => {
+    const alone = parse(renderMarkdown('Term'))
+    expect(alone.querySelector('dl')).toBeNull()
+    expect(alone.querySelector('p')?.textContent).toBe('Term')
+
+    const followed = parse(renderMarkdown('Term\n\nSome paragraph.'))
+    expect(followed.querySelector('dl')).toBeNull()
+    expect([...followed.querySelectorAll('p')].map((p) => p.textContent)).toEqual([
+      'Term',
+      'Some paragraph.'
+    ])
+  })
+
+  it('leaves `:definition` with no space after the colon as a paragraph, with no dl', () => {
+    // Measured: the marker must be followed by whitespace (or end of line);
+    // without it the definition-list construct rewinds and no dl is produced.
+    // The paragraph text is not quite the source, though: `:definition` is
+    // then claimed by the directive extension's text construct and rendered
+    // through the unknown-directive fallback, which prefixes `:::` — the
+    // same measured shape as `\::page-break` in the page-break tests. Pinned
+    // so the interaction is on record rather than discovered later.
+    const doc = parse(renderMarkdown('Term\n:definition'))
+    expect(doc.querySelector('dl')).toBeNull()
+    expect(doc.querySelector('p')?.textContent).toBe('Term\n:::definition')
+  })
+
+  it('survives the sanitiser as bare dl/dt/dd with no attributes and no ADD_TAGS entry', async () => {
+    // No sanitiser change was needed for this feature: `dl`, `dt` and `dd`
+    // are in DOMPurify's html profile, which `MARKDOWN_SANITIZE_OPTIONS`
+    // already enables, and the serialiser emits them with no attributes.
+    // Asserted both ways — the tags are not ADD_TAGS entries, and the
+    // rendered elements carry no attributes at all — so a future profile
+    // narrowing is noticed here.
+    const { MARKDOWN_SANITIZE_OPTIONS } = await import(
+      '../src/web/features/markdown/markdown-render.js'
+    )
+    for (const tag of ['dl', 'dt', 'dd']) {
+      expect(
+        MARKDOWN_SANITIZE_OPTIONS.ADD_TAGS,
+        `${tag} must not be an ADD_TAGS entry`
+      ).not.toContain(tag)
+    }
+    const doc = parse(renderMarkdown('Term\n: definition'))
+    for (const tag of ['dl', 'dt', 'dd']) {
+      const el = doc.querySelector(tag)
+      expect(el, `the rendered ${tag} must survive the sanitiser`).not.toBeNull()
+      expect(el?.getAttributeNames(), `the rendered ${tag} must carry no attributes`).toEqual([])
+    }
+  })
+
+  it('escapes a raw <dl onclick=...> from source, so no live attribute survives', () => {
+    // The parser escapes raw HTML, so a hand-written definition list never
+    // becomes elements: the html profile widens what our own generated
+    // markup may contain, not what a user's keystrokes can.
+    const doc = parse(renderMarkdown('<dl onclick="alert(1)"><dt>x</dt></dl>'))
+    expect(doc.querySelector('dl')).toBeNull()
+    expect(doc.querySelector('dt')).toBeNull()
+    expect(doc.body.textContent).toContain('<dl')
+    for (const el of doc.querySelectorAll('*')) {
+      for (const attr of [...el.attributes]) {
+        expect(attr.name.toLowerCase(), `${el.tagName} kept ${attr.name}`).not.toMatch(/^on/)
+      }
+    }
+  })
+
+  it('coexists with a footnote definition in the same document', () => {
+    // `[^1]: …` also carries a colon, but its marker line starts with `[`,
+    // not `:`, so the definition-list construct must not claim it — and a
+    // real definition list beside it must still render.
+    const doc = parse(renderMarkdown('A claim[^1].\n\n[^1]: the note\n\nTerm\n: definition'))
+    expect(doc.querySelector('sup a')).not.toBeNull()
+    expect(doc.body.textContent).toContain('the note')
+    expect(doc.querySelector('dl dt')?.textContent).toBe('Term')
+    expect(doc.querySelector('dl dd')?.textContent).toBe('definition')
+  })
+
+  it('round-trips: the source is stored verbatim and re-renders identically', () => {
+    // The round-trip case for a dialect feature: the stored Markdown
+    // envelope is written out verbatim by export and read back unchanged,
+    // and the feature must not depend on anything the renderer adds that the
+    // source lacks. Rendering is a pure function of the source, so rendering
+    // the same source twice is stable — and the dl comes from the source's
+    // term and `: definition` lines alone, which is what export preserves.
+    const source = 'Term\n: definition'
+    const first = renderMarkdown(source)
+    const second = renderMarkdown(source)
+    expect(second).toBe(first)
+    for (const html of [first, second]) {
+      const doc = parse(html)
+      expect(doc.querySelector('dl dt')?.textContent).toBe('Term')
+      expect(doc.querySelector('dl dd')?.textContent).toBe('definition')
+    }
+  })
+})
+
+describe('frontmatter', () => {
+  /**
+   * YAML (`---`) / TOML (`+++`) frontmatter at the very start of the document
+   * is consumed by the renderer and never rendered as content: the pinned
+   * `micromark-extension-frontmatter@2.0.0` serialiser buffers the block and
+   * discards it, so nothing reaches the output HTML and no sanitiser change
+   * is needed. This phase only makes the renderer consume frontmatter — no
+   * metadata is parsed into page fields and there is no UI for it; the stored
+   * source keeps the frontmatter verbatim (round-trip case below). The cases
+   * below are the F6b compatibility matrix for the feature. Every case
+   * asserts the rendered output on the parsed DOM, not substrings — except
+   * the sanitisation case, where absence from the HTML string *is* the
+   * property, because the block is discarded rather than escaped.
+   */
+
+  it('consumes YAML frontmatter and renders only the body', () => {
+    const doc = parse(renderMarkdown('---\ntitle: X\n---\n\n# Heading'))
+    expect(doc.querySelector('h1')?.textContent).toBe('Heading')
+    // No frontmatter text, no <hr> from the fences, and no setext heading
+    // formed by the closing fence underlining `title: X`.
+    expect(doc.querySelectorAll('hr')).toHaveLength(0)
+    expect(doc.querySelector('h2')).toBeNull()
+    expect(doc.body.textContent).not.toContain('title')
+  })
+
+  it('consumes TOML frontmatter and renders only the body', () => {
+    const doc = parse(renderMarkdown('+++\ntitle = "X"\n+++\n\nBody'))
+    expect(doc.querySelector('p')?.textContent).toBe('Body')
+    expect(doc.querySelectorAll('hr')).toHaveLength(0)
+    expect(doc.body.textContent).not.toContain('title')
+  })
+
+  it('does not consume frontmatter that is not at the start of the document', () => {
+    // Measured: with `anywhere: false` (the default) the construct only fires
+    // at the very start, so after a paragraph the same fences are ordinary
+    // Markdown — the first `---` is a thematic break and the second is a
+    // setext underline turning `title: X` into an <h2>.
+    const doc = parse(renderMarkdown('Intro paragraph.\n\n---\ntitle: X\n---\n\nAfter'))
+    expect([...doc.querySelectorAll('p')].map((p) => p.textContent)).toEqual([
+      'Intro paragraph.',
+      'After'
+    ])
+    expect(doc.querySelectorAll('hr')).toHaveLength(1)
+    expect(doc.querySelector('h2')?.textContent).toBe('title: X')
+  })
+
+  it('does not consume unclosed YAML frontmatter: it renders as ordinary Markdown', () => {
+    // Measured against the pinned package: with no closing fence the
+    // construct rewinds, so the opening `---` is a thematic break and the
+    // would-be frontmatter lines are body content. Pinned so a future
+    // package change here is noticed rather than silently absorbed.
+    const doc = parse(renderMarkdown('---\ntitle: X\n\n# Heading'))
+    expect(doc.querySelectorAll('hr')).toHaveLength(1)
+    expect(doc.querySelector('p')?.textContent).toBe('title: X')
+    expect(doc.querySelector('h1')?.textContent).toBe('Heading')
+  })
+
+  it('does not consume unclosed TOML frontmatter: the fences stay literal text', () => {
+    // The TOML counterpart, measured: `+++` is not a thematic-break or
+    // setext marker, so an unclosed TOML block stays a literal paragraph
+    // rather than becoming an <hr> the way unclosed YAML does.
+    const doc = parse(renderMarkdown('+++\ntitle = "X"\n\nBody'))
+    expect(doc.querySelectorAll('hr')).toHaveLength(0)
+    expect([...doc.querySelectorAll('p')].map((p) => p.textContent)).toEqual([
+      '+++\ntitle = "X"',
+      'Body'
+    ])
+  })
+
+  it('leaves `---` literal inside a code span', () => {
+    const doc = parse(renderMarkdown('Use `---` here'))
+    expect(doc.querySelectorAll('hr')).toHaveLength(0)
+    expect(doc.querySelector('code')?.textContent).toBe('---')
+  })
+
+  it('leaves frontmatter-shaped text literal inside a fenced code block', () => {
+    const doc = parse(renderMarkdown('```\n---\ntitle: X\n---\n```'))
+    expect(doc.querySelectorAll('hr')).toHaveLength(0)
+    expect(doc.querySelector('pre code')?.textContent).toContain('---\ntitle: X\n---')
+  })
+
+  it('does not treat a document starting with \\--- as frontmatter', () => {
+    // Measured: the escape defeats the fence, so nothing is consumed — the
+    // escaped dashes are literal text and the later `---` is a setext
+    // underline, giving an <h2> of the first two lines.
+    const doc = parse(renderMarkdown('\\---\ntitle: X\n---\n\n# Heading'))
+    expect(doc.querySelector('h2')?.textContent).toBe('---\ntitle: X')
+    expect(doc.querySelector('h1')?.textContent).toBe('Heading')
+    expect(doc.body.textContent).toContain('title: X')
+  })
+
+  it('never lets frontmatter content reach the output, including raw HTML', () => {
+    // The serialiser discards the block rather than escaping it, so absence
+    // from the HTML string is the property under test here (unlike raw HTML
+    // in the body, which is escaped and therefore legitimately present as
+    // text). No leaked text, no leaked attributes, no live elements.
+    const html = renderMarkdown(
+      '---\ntitle: <script>alert(1)</script>\nbad: <img src=x onerror=alert(1)>\n---\n\nBody'
+    )
+    const doc = parse(html)
+    expect(doc.body.textContent).toBe('Body')
+    expect(doc.querySelectorAll('script')).toHaveLength(0)
+    expect(doc.querySelectorAll('img')).toHaveLength(0)
+    expect(html).not.toContain('alert')
+    expect(html).not.toContain('onerror')
+    expect(html).not.toContain('title')
+    for (const el of doc.querySelectorAll('*')) {
+      for (const attr of [...el.attributes]) {
+        expect(attr.name.toLowerCase(), `${el.tagName} kept ${attr.name}`).not.toMatch(/^on/)
+      }
+    }
+  })
+
+  it('still renders a --- thematic break later in the document, after frontmatter', () => {
+    const doc = parse(renderMarkdown('---\ntitle: X\n---\n\n# Heading\n\n---\n\nAfter'))
+    expect(doc.querySelector('h1')?.textContent).toBe('Heading')
+    expect(doc.querySelectorAll('hr')).toHaveLength(1)
+    expect(doc.querySelector('p')?.textContent).toBe('After')
+  })
+
+  it('still renders a setext heading later in the document, after frontmatter', () => {
+    const doc = parse(renderMarkdown('---\ntitle: X\n---\n\nHeading\n---\n\nBody'))
+    expect(doc.querySelector('h2')?.textContent).toBe('Heading')
+    expect(doc.querySelectorAll('hr')).toHaveLength(0)
+    expect(doc.querySelector('p')?.textContent).toBe('Body')
+  })
+
+  it('round-trips: the source is stored verbatim and re-renders identically', () => {
+    // The round-trip case for a dialect feature: the stored Markdown
+    // envelope is written out verbatim by export and read back unchanged,
+    // frontmatter included, and the feature must not depend on anything the
+    // renderer adds that the source lacks. Rendering is a pure function of
+    // the source, so rendering the same source twice is stable — and the
+    // frontmatter is still consumed on every render, because consumption
+    // happens at render time, not by rewriting the stored source.
+    const source = '---\ntitle: X\n---\n\n# Heading'
+    const first = renderMarkdown(source)
+    const second = renderMarkdown(source)
+    expect(second).toBe(first)
+    for (const html of [first, second]) {
+      const doc = parse(html)
+      expect(doc.querySelector('h1')?.textContent).toBe('Heading')
+      expect(doc.body.textContent).not.toContain('title')
+    }
+  })
+})
+
 describe('the [[ ]] note link', () => {
   /**
    * `[[<uuid>]]` → an internal-link anchor showing the target's title, or a
@@ -1109,6 +1469,184 @@ describe('the [[ ]] note link', () => {
     )
     expect(renderMarkdown(source)).toBe(renderMarkdown(source))
   })
+
+  it('renders a known [[<uuid>#slug]] as an anchor carrying the fragment', () => {
+    // The fragment names a heading id on the target page. The href is the
+    // internal page href plus `#slug`, and the loose stored-href reader
+    // still accepts it — returning `<uuid>#slug` whole, which is what the
+    // workspace click delegation splits back apart.
+    const doc = parse(renderWiki(`[[${KNOWN_ID}#section-1]]`))
+    const anchor = doc.querySelector('a')
+    expect(anchor, 'a known id with a fragment must render an anchor').not.toBeNull()
+    expect(anchor?.getAttribute('href')).toBe(`#/page/${KNOWN_ID}#section-1`)
+    expect(anchor?.textContent).toBe('Known Title')
+    expect(parseInternalLinkHref(anchor?.getAttribute('href') ?? '')).toBe(`${KNOWN_ID}#section-1`)
+  })
+
+  it('renders an unknown [[<uuid>#slug]] as the whole literal in a broken-link span', () => {
+    // The fragment does not rescue an unknown id, and the span keeps the
+    // whole source — fragment included — so the reader sees exactly what
+    // was written.
+    const doc = parse(renderWiki(`[[${UNKNOWN_ID}#section-1]]`))
+    expect(doc.querySelector('a'), 'an unknown id must not become an anchor').toBeNull()
+    const span = doc.querySelector('span.rtwiki-broken-link')
+    expect(span, 'an unknown id must render the broken-link span').not.toBeNull()
+    expect(span?.textContent).toBe(`[[${UNKNOWN_ID}#section-1]]`)
+  })
+
+  it.each([
+    [`[[${KNOWN_ID}#]]`],
+    [`[[${KNOWN_ID}#bad slug]]`],
+    ['[[#section-1]]'],
+    [`[[${KNOWN_ID}#${'a'.repeat(65)}]]`]
+  ])('leaves the malformed fragment candidate %s as plain literal text', (source) => {
+    // An empty fragment, a fragment outside the id charset, a fragment with
+    // no UUID before it, and a fragment past the length bound are not note
+    // links at all — no anchor, and not an unresolved link either: just
+    // text that was never a link.
+    const doc = parse(renderWiki(source))
+    expect(doc.querySelector('a'), `"${source}" must not become an anchor`).toBeNull()
+    expect(doc.querySelector('.rtwiki-broken-link'), `"${source}"`).toBeNull()
+    expect(doc.body.textContent).toBe(source)
+  })
+})
+
+describe('heading ids ({#id} on ATX headings)', () => {
+  /**
+   * `## Title {#my-id}` → `<h2 id="my-id">Title</h2>`. Hand-rolled in
+   * `heading-id-inline-rule.ts` because the pinned `micromark-heading-id`
+   * package is syntax-only (no HTML serializer), so it cannot emit the
+   * attribute in this pipeline. The cases below pin: the id attribute and
+   * the swallowed marker, invalid ids staying literal, the ATX-only gate
+   * (paragraph and setext stay literal), code and escapes staying literal,
+   * duplicate ids both emitting, the sanitiser keeping the generated `id`
+   * while raw source markup stays escaped, and the round trip.
+   */
+
+  it('puts the id on the heading element and drops the marker from its text', () => {
+    const doc = parse(renderMarkdown('## Title {#my-id}'))
+    const heading = doc.querySelector('h2')
+    expect(heading, 'the ATX heading must render').not.toBeNull()
+    expect(heading?.getAttribute('id')).toBe('my-id')
+    expect(heading?.textContent).toBe('Title')
+  })
+
+  it('applies at every ATX rank', () => {
+    const doc = parse(renderMarkdown('# One {#one}\n\n### Three {#three}'))
+    expect(doc.querySelector('h1')?.getAttribute('id')).toBe('one')
+    expect(doc.querySelector('h1')?.textContent).toBe('One')
+    expect(doc.querySelector('h3')?.getAttribute('id')).toBe('three')
+    expect(doc.querySelector('h3')?.textContent).toBe('Three')
+  })
+
+  it('leaves a heading with no marker exactly as core renders it', () => {
+    // Regression pin for the deferred opening tag: a heading carrying no
+    // `{#id}` must come out byte-identical to core's — no id attribute, no
+    // trimmed or added whitespace.
+    const doc = parse(renderMarkdown('## Plain Title'))
+    const heading = doc.querySelector('h2')
+    expect(heading?.hasAttribute('id')).toBe(false)
+    expect(heading?.textContent).toBe('Plain Title')
+  })
+
+  it('keeps inline markup inside an id-carrying heading', () => {
+    const doc = parse(renderMarkdown('## **Bold** and `code` {#mixed}'))
+    const heading = doc.querySelector('h2')
+    expect(heading?.getAttribute('id')).toBe('mixed')
+    expect(heading?.querySelector('strong')?.textContent).toBe('Bold')
+    expect(heading?.querySelector('code')?.textContent).toBe('code')
+    expect(heading?.textContent).toBe('Bold and code')
+  })
+
+  it.each(['## Title {#bad id}', '## Title {#bad!}', '## Title {#}'])(
+    'leaves the invalid id in %s as literal heading text, with no id attribute',
+    (source) => {
+      // A space or punctuation outside the id charset, and an empty id, can
+      // never validate — the candidate rewinds and the marker stays visible.
+      const doc = parse(renderMarkdown(source))
+      const heading = doc.querySelector('h2')
+      expect(heading?.hasAttribute('id')).toBe(false)
+      expect(heading?.textContent).toBe(source.slice('## '.length))
+    }
+  )
+
+  it('leaves {#id} literal in a paragraph', () => {
+    const doc = parse(renderMarkdown('Some text {#my-id} here'))
+    expect(doc.querySelector('[id="my-id"]'), 'no element may carry the id').toBeNull()
+    expect(doc.querySelector('p')?.textContent).toBe('Some text {#my-id} here')
+  })
+
+  it('leaves {#id} literal in a setext heading (documented limitation)', () => {
+    // Only ATX headings fire. A setext heading's text is ordinary inline
+    // text outside an `atxHeading` token, so the marker stays visible and
+    // no id is emitted — the documented limitation of the construct.
+    const doc = parse(renderMarkdown('Title {#my-id}\n==='))
+    const heading = doc.querySelector('h1')
+    expect(heading?.hasAttribute('id')).toBe(false)
+    expect(heading?.textContent).toBe('Title {#my-id}')
+  })
+
+  it('leaves {#id} literal inside a code span in a heading, while a real marker still applies', () => {
+    const doc = parse(renderMarkdown('## `{#code}` Title {#real}'))
+    const heading = doc.querySelector('h2')
+    expect(heading?.getAttribute('id')).toBe('real')
+    expect(heading?.querySelector('code')?.textContent).toBe('{#code}')
+    expect(heading?.textContent).toBe('{#code} Title')
+  })
+
+  it('leaves a heading-shaped line inside a fenced code block as code', () => {
+    const doc = parse(renderMarkdown('```\n## Fenced {#no}\n```'))
+    expect(doc.querySelector('h2'), 'fenced code must not become a heading').toBeNull()
+    expect(doc.querySelector('pre code')?.textContent).toContain('## Fenced {#no}')
+  })
+
+  it('leaves an escaped \\{#id} literal in a heading', () => {
+    const doc = parse(renderMarkdown('## Title \\{#esc}'))
+    const heading = doc.querySelector('h2')
+    expect(heading?.hasAttribute('id')).toBe(false)
+    expect(heading?.textContent).toBe('Title {#esc}')
+  })
+
+  it('emits duplicate ids on both headings (documented: no de-duplication)', () => {
+    // Two headings carrying the same id both emit it. There is deliberately
+    // no renaming pass — duplicate ids in the output are the author's doing
+    // and stay visible rather than being silently rewritten.
+    const doc = parse(renderMarkdown('## One {#dup}\n\n## Two {#dup}'))
+    const headings = [...doc.querySelectorAll('h2')]
+    expect(headings.map((h) => h.getAttribute('id'))).toEqual(['dup', 'dup'])
+    expect(headings.map((h) => h.textContent)).toEqual(['One', 'Two'])
+  })
+
+  it('keeps the generated id through the sanitiser, while raw source markup stays escaped', () => {
+    // The generated `id` attribute survives DOMPurify's html profile (that
+    // survival is what makes the feature work at all). Raw HTML in the
+    // source is a different matter: micromark escapes it, so a hand-written
+    // `<h2 id=… onclick=…>` in a heading arrives as visible text — no
+    // element, no handler attribute, nothing executable.
+    const generated = parse(renderMarkdown('## Title {#my-id}'))
+    expect(generated.querySelector('h2')?.getAttribute('id')).toBe('my-id')
+
+    const raw = parse(renderMarkdown('## <h2 id="raw" onclick="alert(1)">Title</h2>'))
+    const headings = [...raw.querySelectorAll('h2')]
+    expect(headings).toHaveLength(1)
+    expect(headings[0].getAttribute('id')).toBeNull()
+    expect(headings[0].textContent).toContain('<h2 id="raw" onclick="alert(1)">Title</h2>')
+    for (const el of raw.querySelectorAll('*')) {
+      for (const attr of [...el.attributes]) {
+        expect(attr.name.toLowerCase(), `${el.tagName} kept ${attr.name}`).not.toMatch(/^on/)
+      }
+    }
+  })
+
+  it('round-trips: the source is stored verbatim and re-renders identically', () => {
+    const source = '## Title {#my-id}\n\nSee [[123e4567-e89b-12d3-a456-426614174000#my-id]].'
+    const first = renderMarkdown(source)
+    const second = renderMarkdown(source)
+    expect(second).toBe(first)
+    const doc = parse(first)
+    expect(doc.querySelector('h2')?.getAttribute('id')).toBe('my-id')
+    expect(doc.querySelector('h2')?.textContent).toBe('Title')
+  })
 })
 
 describe('the sanitiser profile keeps what generated markup needs', () => {
@@ -1180,5 +1718,258 @@ describe('the sanitiser profile keeps what generated markup needs', () => {
       MARKDOWN_SANITIZE_OPTIONS
     )
     expect(out).not.toMatch(/<style/i)
+  })
+})
+
+describe('extended tables', () => {
+  /**
+   * `>` / `^` cell markers → `colspan` / `rowspan`. The syntax half is the
+   * pinned `micromark-extension-extended-table@2.0.3` (composed uncalled,
+   * after `gfm()`); the HTML half is hand-rolled in
+   * `extended-table-html.ts` because the package generates no span HTML —
+   * its serialiser only writes the marker characters back as text. The
+   * cases below are the F6b compatibility matrix for the feature: normal,
+   * code span, fenced code, escaped, malformed/unmatched, sanitization,
+   * and import/export round trip (unknown/deleted refs do not exist for
+   * tables). Every case asserts the rendered output on the parsed DOM,
+   * not substrings — except the plain-table regression, where the exact
+   * HTML string *is* the property (byte-identical to gfm-table's output).
+   *
+   * Direction: `>` widens the next placed cell in its row (merge to
+   * right, per crossnote and mdast-util-extended-table, so documents
+   * port unchanged) and `^` widens the cell above in its column
+   * (crossnote behaviour, including into the header row).
+   */
+
+  it('renders a plain GFM table byte-identically to gfm-table alone', () => {
+    // Regression pin for replacing gfm-table's handlers: with no markers
+    // anywhere, the assembled output must match the streaming output
+    // exactly — structure, alignment attributes and line endings.
+    expect(renderMarkdown('| a | b |\n| - | - |\n| 1 | 2 |')).toBe(
+      '<table>\n<thead>\n<tr>\n<th>a</th>\n<th>b</th>\n</tr>\n</thead>\n' +
+        '<tbody>\n<tr>\n<td>1</td>\n<td>2</td>\n</tr>\n</tbody>\n</table>'
+    )
+    expect(renderMarkdown('| a | b | c |\n|:--|:-:|--:|\n| 1 | 2 | 3 |')).toBe(
+      '<table>\n<thead>\n<tr>\n' +
+        '<th align="left">a</th>\n<th align="center">b</th>\n<th align="right">c</th>\n</tr>\n</thead>\n' +
+        '<tbody>\n<tr>\n' +
+        '<td align="left">1</td>\n<td align="center">2</td>\n<td align="right">3</td>\n</tr>\n</tbody>\n</table>'
+    )
+  })
+
+  it('widens the next cell for a > marker: colspan, and no marker cell', () => {
+    // Right-merge: `1` takes the marker's slot as its leftmost column, so
+    // it covers columns 1–2 and `2` sits under the third header.
+    const doc = parse(renderMarkdown('| a | b | c |\n|---|---|---|\n| > | 1 | 2 |'))
+    const bodyCells = [...doc.querySelectorAll('tbody td')]
+    expect(bodyCells.map((td) => td.textContent)).toEqual(['1', '2'])
+    expect(bodyCells[0].getAttribute('colspan')).toBe('2')
+    expect(bodyCells[1].hasAttribute('colspan')).toBe(false)
+    expect(doc.body.textContent).not.toContain('>')
+  })
+
+  it('chains consecutive > markers onto the next cell', () => {
+    const doc = parse(renderMarkdown('| a | b | c |\n|---|---|---|\n| > | > | 1 |'))
+    const bodyCells = [...doc.querySelectorAll('tbody td')]
+    expect(bodyCells).toHaveLength(1)
+    expect(bodyCells[0].textContent).toBe('1')
+    expect(bodyCells[0].getAttribute('colspan')).toBe('3')
+  })
+
+  it('widens the cell above for a ^ marker: rowspan, and no marker cell', () => {
+    const doc = parse(renderMarkdown('| a | b |\n|---|---|\n| ^ | 1 |'))
+    const header = doc.querySelector('thead th')
+    expect(header?.textContent).toBe('a')
+    expect(header?.getAttribute('rowspan')).toBe('2')
+    expect([...doc.querySelectorAll('tbody td')].map((td) => td.textContent)).toEqual(['1'])
+    expect(doc.body.textContent).not.toContain('^')
+  })
+
+  it('extends a rowspan over further rows with a ^ in each row', () => {
+    const doc = parse(renderMarkdown('| a | b |\n|---|---|\n| ^ | 1 |\n| ^ | 2 |'))
+    expect(doc.querySelector('thead th')?.getAttribute('rowspan')).toBe('3')
+    expect([...doc.querySelectorAll('tbody td')].map((td) => td.textContent)).toEqual(['1', '2'])
+  })
+
+  it('combines colspan and rowspan on one cell (a 2x2 block)', () => {
+    // Under right-merge + merge-above: `x` is widened by the preceding
+    // `>` to colspan 2 (covering both columns of body row 1), then the
+    // two `^` markers in body row 2 both target `x` — the first extends
+    // its rowspan to 2, the second finds it already covering its row
+    // (via its colspan) and must not increment again. Body row 2 emits
+    // no cells of its own: both its slots are covered by `x`.
+    const doc = parse(renderMarkdown('| a | b |\n|---|---|\n| > | x |\n| ^ | ^ |'))
+    const bodyCells = [...doc.querySelectorAll('tbody td')]
+    expect(bodyCells.map((td) => td.textContent)).toEqual(['x'])
+    expect(bodyCells[0].getAttribute('colspan')).toBe('2')
+    expect(bodyCells[0].getAttribute('rowspan')).toBe('2')
+    expect(doc.querySelectorAll('tbody tr')[1].querySelectorAll('td')).toHaveLength(0)
+  })
+
+  it('applies a > marker in the header row to the next header cell', () => {
+    const doc = parse(renderMarkdown('| > | a | c |\n|---|---|---|\n| 1 | 2 | 3 |'))
+    const headers = [...doc.querySelectorAll('thead th')]
+    expect(headers.map((th) => th.textContent)).toEqual(['a', 'c'])
+    expect(headers[0].getAttribute('colspan')).toBe('2')
+    expect([...doc.querySelectorAll('tbody td')].map((td) => td.textContent)).toEqual([
+      '1',
+      '2',
+      '3'
+    ])
+  })
+
+  it('keeps the alignment attribute on a spanned cell', () => {
+    // The spanned cell's alignment is its leftmost covered column's:
+    // `1` covers columns 1–2, so it carries column 1's `left`.
+    const doc = parse(renderMarkdown('| a | b | c |\n|:--|:-:|--:|\n| > | 1 | 2 |'))
+    const spanned = doc.querySelector('tbody td')
+    expect(spanned?.textContent).toBe('1')
+    expect(spanned?.getAttribute('align')).toBe('left')
+    expect(spanned?.getAttribute('colspan')).toBe('2')
+    expect(doc.querySelectorAll('tbody td')[1].getAttribute('align')).toBe('right')
+  })
+
+  it('keeps inline formatting inside a spanned cell', () => {
+    const doc = parse(renderMarkdown('| a | b |\n|---|---|\n| > | *1* |'))
+    const cell = doc.querySelector('tbody td')
+    expect(cell?.getAttribute('colspan')).toBe('2')
+    expect(cell?.querySelector('em')?.textContent).toBe('1')
+  })
+
+  it('leaves a > marker literal inside a code span in a cell, with no span', () => {
+    const doc = parse(renderMarkdown('| a | b |\n|---|---|\n| `>` | 1 |'))
+    const cell = doc.querySelector('tbody td')
+    expect(cell?.querySelector('code')?.textContent).toBe('>')
+    expect(cell?.hasAttribute('colspan')).toBe(false)
+    expect([...doc.querySelectorAll('tbody td')].map((td) => td.textContent)).toEqual(['>', '1'])
+  })
+
+  it('leaves a table-shaped fence literal inside a fenced code block', () => {
+    const doc = parse(renderMarkdown('```\n| a | b |\n|---|---|\n| > | 1 |\n```'))
+    expect(doc.querySelector('table')).toBeNull()
+    expect(doc.querySelector('pre code')?.textContent).toContain('| > | 1 |')
+  })
+
+  it('leaves escaped \\> and \\^ markers literal, with no span', () => {
+    const gt = parse(renderMarkdown('| a | b |\n|---|---|\n| \\> | 1 |'))
+    expect(gt.querySelector('tbody td')?.textContent).toBe('>')
+    expect(gt.querySelector('tbody td')?.hasAttribute('colspan')).toBe(false)
+
+    const caret = parse(renderMarkdown('| a | b |\n|---|---|\n| \\^ | 1 |'))
+    expect(caret.querySelector('tbody td')?.textContent).toBe('^')
+    expect(caret.querySelector('thead th')?.hasAttribute('rowspan')).toBe(false)
+  })
+
+  it('degrades a trailing > with no following cell to an ordinary empty cell (documented orphan)', () => {
+    // No placed cell follows the marker in its row, so it becomes an
+    // empty cell in its own column: the grid keeps its column count and
+    // no cell is lost. A row of only markers degrades the same way.
+    const trailing = parse(renderMarkdown('| a | b | c |\n|---|---|---|\n| 1 | 2 | > |'))
+    const trailingCells = [...trailing.querySelectorAll('tbody td')]
+    expect(trailingCells.map((td) => td.textContent)).toEqual(['1', '2', ''])
+    for (const cell of trailingCells) {
+      expect(cell.hasAttribute('colspan')).toBe(false)
+    }
+
+    const onlyMarkers = parse(renderMarkdown('| a | b |\n|---|---|\n| > | > |'))
+    const markerCells = [...onlyMarkers.querySelectorAll('tbody td')]
+    expect(markerCells.map((td) => td.textContent)).toEqual(['', ''])
+    for (const cell of markerCells) {
+      expect(cell.hasAttribute('colspan')).toBe(false)
+    }
+  })
+
+  it('degrades a ^ in the first row to an ordinary empty header cell (documented orphan)', () => {
+    const doc = parse(renderMarkdown('| ^ | b |\n|---|---|\n| 1 | 2 |'))
+    const headers = [...doc.querySelectorAll('thead th')]
+    expect(headers.map((th) => th.textContent)).toEqual(['', 'b'])
+    expect(headers[0].hasAttribute('rowspan')).toBe(false)
+    expect([...doc.querySelectorAll('tbody td')].map((td) => td.textContent)).toEqual(['1', '2'])
+  })
+
+  it('renders a marker with other content as literal text, with no span', () => {
+    // The syntax package re-types the marker as data when the cell holds
+    // anything else, so these handlers never see a marker flag.
+    const gt = parse(renderMarkdown('| a | b |\n|---|---|\n| > text | 1 |'))
+    expect(gt.querySelector('tbody td')?.textContent).toBe('> text')
+    expect(gt.querySelector('tbody td')?.hasAttribute('colspan')).toBe(false)
+
+    const caret = parse(renderMarkdown('| a | b |\n|---|---|\n| ^ text | 1 |'))
+    expect(caret.querySelector('tbody td')?.textContent).toBe('^ text')
+    expect(caret.querySelector('thead th')?.hasAttribute('rowspan')).toBe(false)
+  })
+
+  it('still pads a short row that contains a span, accounting for the span', () => {
+    // `a` rowspan 2 covers the first body row's first column, `1` sits in
+    // the second, and the third column is padded — three visual columns,
+    // two emitted body cells.
+    const doc = parse(renderMarkdown('| a | b | c |\n|---|---|---|\n| ^ | 1 |'))
+    expect(doc.querySelector('thead th')?.getAttribute('rowspan')).toBe('2')
+    const bodyCells = [...doc.querySelectorAll('tbody td')]
+    expect(bodyCells.map((td) => td.textContent)).toEqual(['1', ''])
+  })
+
+  it('still drops overflow body cells beyond the delimiter column count', () => {
+    const doc = parse(renderMarkdown('| a | b |\n|---|---|\n| 1 | 2 | 3 |'))
+    expect([...doc.querySelectorAll('tbody td')].map((td) => td.textContent)).toEqual(['1', '2'])
+  })
+
+  it('still unescapes an escaped pipe in a cell (gfm codeTextData preserved)', () => {
+    // Replacing gfm-table's cell handlers must not lose its `codeTextData`
+    // handler, which unescapes `\|` inside cells via the `tableAlign` key
+    // this extension still sets.
+    const doc = parse(renderMarkdown('| a | b |\n|---|---|\n| x\\|y | 2 |'))
+    expect([...doc.querySelectorAll('tbody td')].map((td) => td.textContent)).toEqual(['x|y', '2'])
+  })
+
+  it('survives the sanitiser as colspan/rowspan via the html profile, with no ADD_ATTR entry', async () => {
+    // No sanitiser change was needed for this feature: `colspan`, `rowspan`
+    // and `align` are in DOMPurify's html profile, which
+    // `MARKDOWN_SANITIZE_OPTIONS` already enables. Asserted both ways —
+    // the attributes are not ADD_ATTR entries, and the rendered cells
+    // carry them — so a future profile narrowing is noticed here.
+    const { MARKDOWN_SANITIZE_OPTIONS } = await import(
+      '../src/web/features/markdown/markdown-render.js'
+    )
+    expect(MARKDOWN_SANITIZE_OPTIONS.ADD_ATTR).not.toContain('colspan')
+    expect(MARKDOWN_SANITIZE_OPTIONS.ADD_ATTR).not.toContain('rowspan')
+
+    const doc = parse(renderMarkdown('| a | b | c |\n|---|---|---|\n| > | 1 | 2 |\n| ^ | ^ | 3 |'))
+    const spanned = doc.querySelector('tbody td')
+    expect(spanned?.getAttribute('colspan')).toBe('2')
+    expect(spanned?.getAttribute('rowspan')).toBe('2')
+  })
+
+  it('escapes a raw <td colspan="2" onclick=...> from source, so no live attribute survives', () => {
+    // The parser escapes raw HTML, so a hand-written spanned cell never
+    // becomes an element: the html profile widens what our own generated
+    // markup may contain, not what a user's keystrokes can.
+    const doc = parse(renderMarkdown('<td colspan="2" onclick="alert(1)">x</td>'))
+    expect(doc.querySelector('td')).toBeNull()
+    expect(doc.body.textContent).toContain('<td')
+    for (const el of doc.querySelectorAll('*')) {
+      for (const attr of [...el.attributes]) {
+        expect(attr.name.toLowerCase(), `${el.tagName} kept ${attr.name}`).not.toMatch(/^on/)
+      }
+    }
+  })
+
+  it('round-trips: the source is stored verbatim and re-renders identically', () => {
+    // The round-trip case for a dialect feature: the stored Markdown
+    // envelope is written out verbatim by export and read back unchanged,
+    // and the feature must not depend on anything the renderer adds that
+    // the source lacks. Rendering is a pure function of the source, so
+    // rendering the same source twice is stable — and the spans come from
+    // the source's `>`/`^` markers alone, which is what export preserves.
+    const source = '| a | b | c |\n|---|---|---|\n| > | 1 | 2 |\n| ^ | ^ | 3 |'
+    const first = renderMarkdown(source)
+    const second = renderMarkdown(source)
+    expect(second).toBe(first)
+    for (const html of [first, second]) {
+      const spanned = parse(html).querySelector('tbody td')
+      expect(spanned?.textContent).toBe('1')
+      expect(spanned?.getAttribute('colspan')).toBe('2')
+      expect(spanned?.getAttribute('rowspan')).toBe('2')
+    }
   })
 })

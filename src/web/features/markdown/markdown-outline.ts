@@ -58,7 +58,13 @@ export function extractMarkdownOutline(source: string): DocumentOutlineEntry[] {
 
   const entries: DocumentOutlineEntry[] = []
   headings.forEach((heading, index) => {
-    const text = heading.text.trim()
+    // Strip a trailing `{#id}` heading-id marker before trimming. The mdast
+    // parser does not know the construct (it is a micromark text construct,
+    // `heading-id-inline-rule.ts`), so `## Title {#my-id}` arrives here as
+    // the text `Title {#my-id}` while the preview shows `Title` under an
+    // `<h2 id="my-id">`. Without the strip the outline would display the
+    // marker the preview hides.
+    const text = heading.text.replace(/\s*\{#[\w-]+\}\s*$/, '').trim()
     // A bare `###` is a real heading with nothing in it. It is left out of the
     // outline because an entry reading "Untitled" is noise, but `index` still
     // counts it: numbering follows the renderer's heading order, so skipping an
