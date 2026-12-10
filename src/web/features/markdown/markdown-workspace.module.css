@@ -194,3 +194,50 @@
   flex: 1;
   min-height: 0;
 }
+
+/* The frontmatter properties panel (M7c1): a read-only key/value list in
+ * the root column above the document row. Token colours and spacing only;
+ * the 1px border is the standard frame weight used by the panes above. */
+.propertiesPanel {
+  border: 1px solid var(--mantine-color-default-border);
+  border-radius: var(--mantine-radius-md);
+  background: var(--mantine-color-body);
+  padding: var(--mantine-spacing-xs) var(--mantine-spacing-sm);
+}
+
+.propertiesHeading {
+  font-size: var(--mantine-font-size-sm);
+  font-weight: 600;
+  color: var(--mantine-color-dimmed);
+  margin-bottom: var(--mantine-spacing-xxs);
+}
+
+.propertiesList {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--mantine-spacing-xxs);
+}
+
+.propertiesRow {
+  display: flex;
+  gap: var(--mantine-spacing-sm);
+  min-width: 0;
+}
+
+.propertiesKey {
+  flex: 0 0 auto;
+  font-size: var(--mantine-font-size-sm);
+  color: var(--mantine-color-dimmed);
+}
+
+.propertiesValue {
+  margin: 0;
+  min-width: 0;
+  font-size: var(--mantine-font-size-sm);
+  overflow-wrap: anywhere;
+}
+
+.propertiesValue a {
+  color: var(--mantine-color-blue-filled);
+}

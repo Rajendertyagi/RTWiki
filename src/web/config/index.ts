@@ -740,6 +740,8 @@ export const UI_TEXT = {
   markdownWorkspaceEditLabel: 'Edit source',
   markdownWorkspacePreviewLabel: 'Preview',
   markdownEditorLabel: 'Markdown source editor',
+  /** Heading of the read-only frontmatter properties panel (M7c1). */
+  markdownPropertiesLabel: 'Properties',
   diagramWorkspacePreviewLabel: 'Diagram preview',
   mindMapWorkspacePreviewLabel: 'Mind map preview',
   workspaceFullscreenLabel: 'Full screen',
