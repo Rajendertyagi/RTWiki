@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'bun:test'
-import { extractIncludeTargetId } from '../src/web/features/markdown/markdown-include.js'
+import {
+  extractIncludeTarget,
+  extractIncludeTargetId
+} from '../src/web/features/markdown/markdown-include.js'
 
 /**
  * `extractIncludeTargetId` — recovering the `:::include` target id from the
@@ -103,6 +106,84 @@ describe('extractIncludeTargetId', () => {
     expect(extractIncludeTargetId('<p>hello</p>')).toBeNull()
     expect(
       extractIncludeTargetId(`<p><a href="#/page/${KNOWN_ID}">T</a></p><p>more</p>`)
+    ).toBeNull()
+  })
+})
+
+describe('extractIncludeTarget', () => {
+  /**
+   * The fragment-aware extractor behind heading-scoped includes: the id
+   * and the `#slug` fragment are both recovered and both validated. A
+   * fragment outside the heading-id charset (`[A-Za-z0-9_-]+`) rejects the
+   * whole target, so the handler falls back visibly instead of slicing on
+   * a slug no heading can carry.
+   */
+
+  it('returns the id with no fragment for a whole-page resolved anchor', () => {
+    const target = extractIncludeTarget(`<p><a href="#/page/${KNOWN_ID}">Known Title</a></p>`)
+    expect(target?.id).toBe(KNOWN_ID)
+    expect(target?.fragment).toBeUndefined()
+  })
+
+  it('returns id and fragment for a resolved anchor carrying a fragment', () => {
+    expect(
+      extractIncludeTarget(`<p><a href="#/page/${KNOWN_ID}#section-1">Known Title</a></p>`)
+    ).toEqual({ id: KNOWN_ID, fragment: 'section-1' })
+  })
+
+  it('returns id and fragment for a broken-link span carrying a fragment', () => {
+    expect(
+      extractIncludeTarget(
+        `<p><span class="rtwiki-broken-link">[[${KNOWN_ID}#my_section-2]]</span></p>`
+      )
+    ).toEqual({ id: KNOWN_ID, fragment: 'my_section-2' })
+  })
+
+  it('returns the id with no fragment for a broken-link span without one', () => {
+    const target = extractIncludeTarget(
+      `<p><span class="rtwiki-broken-link">[[${KNOWN_ID}]]</span></p>`
+    )
+    expect(target?.id).toBe(KNOWN_ID)
+    expect(target?.fragment).toBeUndefined()
+  })
+
+  it.each([
+    ['a space', `#bad slug`],
+    ['a dot', '#bad.slug'],
+    ['a slash', '#bad/slug'],
+    ['an empty fragment', '#'],
+    ['a second hash', '#a#b']
+  ])('rejects a resolved anchor whose fragment contains %s', (_label, fragment) => {
+    expect(
+      extractIncludeTarget(`<p><a href="#/page/${KNOWN_ID}${fragment}">Known Title</a></p>`)
+    ).toBeNull()
+  })
+
+  it.each([
+    ['a space', '#bad slug'],
+    ['a dot', '#bad.slug'],
+    ['an empty fragment', '#']
+  ])('rejects a broken-link span whose fragment contains %s', (_label, fragment) => {
+    expect(
+      extractIncludeTarget(
+        `<p><span class="rtwiki-broken-link">[[${KNOWN_ID}${fragment}]]</span></p>`
+      )
+    ).toBeNull()
+  })
+
+  it('rejects a fragment on a non-UUID id in either shape', () => {
+    expect(extractIncludeTarget(`<p><a href="#/page/short#section-1">Short</a></p>`)).toBeNull()
+    expect(
+      extractIncludeTarget(`<p><span class="rtwiki-broken-link">[[short#section-1]]</span></p>`)
+    ).toBeNull()
+  })
+
+  it('keeps extractIncludeTargetId as a wrapper returning only the id', () => {
+    expect(
+      extractIncludeTargetId(`<p><a href="#/page/${KNOWN_ID}#section-1">Known Title</a></p>`)
+    ).toBe(KNOWN_ID)
+    expect(
+      extractIncludeTargetId(`<p><a href="#/page/${KNOWN_ID}#bad slug">Known Title</a></p>`)
     ).toBeNull()
   })
 })

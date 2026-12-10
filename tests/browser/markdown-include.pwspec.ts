@@ -74,3 +74,35 @@ test(':::include embeds the target markdown in Preview, and a wiki link inside t
   await expect(page.getByTestId('editor-title')).toHaveText(thirdTitle)
   await expect(page.getByTestId('markdown-workspace')).toBeVisible()
 })
+
+test(':::include with a fragment embeds only the named section in Preview', async ({
+  page,
+  request
+}) => {
+  seq += 1
+  const stamp = `${Date.now()}-${seq}`
+  const sectionOneText = `Section one unique text ${stamp}.`
+  const sectionTwoText = `Section two unique text ${stamp}.`
+  const targetId = await seedMarkdownPage(
+    request,
+    `SectionIncludeTarget ${stamp}`,
+    `## One {#one}\n\n${sectionOneText}\n\n## Two {#two}\n\n${sectionTwoText}\n`
+  )
+  const hostId = await seedMarkdownPage(
+    request,
+    `SectionIncludeHost ${stamp}`,
+    `Host intro.\n\n:::include\n[[${targetId}#two]]\n:::\n`
+  )
+
+  await page.goto(`/?page=${hostId}`)
+  await expect(page.getByTestId('markdown-workspace')).toBeVisible({ timeout: 20_000 })
+  const preview = page.getByTestId('markdown-rendered')
+  const embed = preview.locator('.rtwiki-include')
+  await expect(embed).toBeVisible()
+  // Only section two is embedded: its heading (carrying the rendered id)
+  // and its text are present, section one's text is absent.
+  await expect(embed.locator('h2#two')).toContainText('Two')
+  await expect(embed).toContainText(sectionTwoText)
+  await expect(embed).not.toContainText(sectionOneText)
+  await expect(embed.locator('#one')).toHaveCount(0)
+})

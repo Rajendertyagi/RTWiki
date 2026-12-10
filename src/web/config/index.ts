@@ -382,6 +382,7 @@ export const UI_TEXT = {
   includeCycle: 'Circular include — not shown',
   includeTooDeep: 'Include nesting is too deep — not shown',
   includeUnsupported: 'Included page is not a Markdown page',
+  includeSectionMissing: 'Included section not found',
   convertToHtmlLabel: 'Convert to HTML page',
   convertFailedLabel: 'The page could not be converted.',
   openLabel: 'Open',

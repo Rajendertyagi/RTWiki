@@ -40,9 +40,10 @@ import { MAX_INCLUDE_DEPTH } from '../rich-editor/blocks/include-resolution.js'
  * | `[[<uuid>]]` unresolved  | `<p><span class="rtwiki-broken-link">[[<uuid>]]</span></p>`           |
  * | `[[<uuid>#slug]]` unres. | `<p><span class="rtwiki-broken-link">[[<uuid>#slug]]</span></p>`      |
  *
- * A fragment (`#slug`) is accepted by the same shapes and ignored in v1:
- * the whole target page is included. Heading-scoped slicing is a recorded
- * fast-follow, not v1 scope.
+ * A fragment (`#slug`) is accepted by the same shapes and scopes the
+ * include: only the section starting at the ATX heading carrying
+ * `{#<slug>}` is embedded (see {@link sliceMarkdownSection}). Without a
+ * fragment the whole target page is included, as before.
  *
  * ## Guards mirror Rich Include, in the same order
  *
@@ -132,7 +133,40 @@ const RESOLVED_INCLUDE_PATTERN = /^<p><a href="#\/page\/([^"]+)">[^<]*<\/a><\/p>
 const BROKEN_INCLUDE_PATTERN = /^<p><span class="rtwiki-broken-link">\[\[([^\]]+)\]\]<\/span><\/p>$/
 
 /**
- * Extracts the include target id from a directive's compiled content, or
+ * The fragment charset: letters, digits, underscore and hyphen, one or
+ * more. This is the same charset a heading id accepts
+ * (`heading-id-inline-rule.ts`) and a wiki-link fragment validates
+ * (`wiki-link-inline-rule.ts`), so every fragment extracted here can name
+ * a rendered heading id — and anything outside it is rejected outright
+ * rather than passed to the section slicer.
+ */
+const FRAGMENT_PATTERN = /^[A-Za-z0-9_-]+$/
+
+/** An include target recovered from a directive body: a page id, plus the optional heading fragment. */
+export interface IncludeTarget {
+  id: string
+  fragment?: string
+}
+
+/**
+ * Splits a `<uuid>[#fragment]` tail into its parts, validating both: the
+ * id with {@link isUuid} and, when a `#` is present, the fragment against
+ * {@link FRAGMENT_PATTERN}. An empty or out-of-charset fragment (including
+ * a second `#`) rejects the whole target.
+ */
+function parseIncludeTail(tail: string): IncludeTarget | null {
+  const hashIndex = tail.indexOf('#')
+  if (hashIndex === -1) {
+    return isUuid(tail) ? { id: tail } : null
+  }
+  const id = tail.slice(0, hashIndex)
+  const fragment = tail.slice(hashIndex + 1)
+  if (!isUuid(id) || !FRAGMENT_PATTERN.test(fragment)) return null
+  return { id, fragment }
+}
+
+/**
+ * Extracts the include target from a directive's compiled content, or
  * `null` when the body is not exactly one wiki link.
  *
  * Pure and exported for tests. The content is trimmed first (the compiler
@@ -141,30 +175,147 @@ const BROKEN_INCLUDE_PATTERN = /^<p><span class="rtwiki-broken-link">\[\[([^\]]+
  * rejection, so extra text or a second link can never slip through. The
  * id is the href after `#/page/` up to an optional `#fragment`, or the
  * literal inside `[[…]]` up to an optional `#fragment`; it is returned
- * only when {@link isUuid} accepts it. The fragment is accepted and
- * ignored in v1 (the whole page is included).
+ * only when {@link isUuid} accepts it and any fragment matches the
+ * heading-id charset.
  */
-export function extractIncludeTargetId(contentHtml: string): string | null {
+export function extractIncludeTarget(contentHtml: string): IncludeTarget | null {
   const trimmed = contentHtml.trim()
   if (trimmed === '') return null
 
   const resolved = RESOLVED_INCLUDE_PATTERN.exec(trimmed)
   if (resolved !== null) {
-    const hrefTail = resolved[1] ?? ''
-    const hashIndex = hrefTail.indexOf('#')
-    const id = hashIndex === -1 ? hrefTail : hrefTail.slice(0, hashIndex)
-    return isUuid(id) ? id : null
+    return parseIncludeTail(resolved[1] ?? '')
   }
 
   const broken = BROKEN_INCLUDE_PATTERN.exec(trimmed)
   if (broken !== null) {
-    const literal = broken[1] ?? ''
-    const hashIndex = literal.indexOf('#')
-    const id = hashIndex === -1 ? literal : literal.slice(0, hashIndex)
-    return isUuid(id) ? id : null
+    return parseIncludeTail(broken[1] ?? '')
   }
 
   return null
+}
+
+/**
+ * The include target id only, for callers that do not scope by fragment.
+ * A thin wrapper over {@link extractIncludeTarget}; a body whose fragment
+ * is out of charset is rejected here exactly as there.
+ */
+export function extractIncludeTargetId(contentHtml: string): string | null {
+  return extractIncludeTarget(contentHtml)?.id ?? null
+}
+
+/**
+ * A fence run at line start: up to three spaces or tabs, then at least
+ * three backticks or tildes. Deliberately simple — see
+ * {@link sliceMarkdownSection}.
+ */
+const FENCE_PATTERN = /^[ \t]{0,3}(`{3,}|~{3,})/
+
+/**
+ * A closing fence run: the same line-start shape, but followed only by
+ * optional spaces/tabs to end of line. A closing fence carries no info
+ * string (CommonMark), so a line like ```` ```js ```` inside a fence is
+ * content, not a closer — only the run length and character still have
+ * to match the opener (checked by the caller).
+ */
+const FENCE_CLOSE_PATTERN = /^[ \t]{0,3}(`{3,}|~{3,})[ \t]*$/
+
+/**
+ * Any ATX heading line: one to six `#`, then either end of line or
+ * whitespace and content. Seven or more `#` cannot match (the character
+ * after the run is another `#`, neither whitespace nor end of line).
+ */
+const ATX_HEADING_PATTERN = /^(#{1,6})(?:[ \t]+.*)?$/
+
+/** Escapes a literal string for interpolation into a regular expression. */
+function escapeRegExp(literal: string): string {
+  return literal.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+/**
+ * Slices one heading-scoped section out of a Markdown source: from the
+ * first ATX heading line carrying `{#<slug>}` at its end, up to (not
+ * including) the next ATX heading of the same or a higher level, or to
+ * end of input. Returns `null` when no heading carries the slug.
+ *
+ * Pure and exported for tests. The heading-id syntax is the renderer's
+ * own (`## Title {#my-id}` → `<hN id="my-id">`): ATX headings only, the
+ * `{#slug}` marker at the end of the heading line. The slug is matched
+ * literally (regex-escaped), so a slug containing `.` or `+` names only
+ * that exact marker.
+ *
+ * Fence awareness is deliberately simple and line-based: a line starting
+ * (after up to three spaces/tabs) with a run of at least three backticks
+ * or tildes opens a fence (an info string after the run is allowed on
+ * the opener), and a later line closes it only when it is a run of the
+ * same character at least as long followed by nothing but optional
+ * spaces/tabs to end of line — a closing fence carries no info string,
+ * so an interior ```` ```js ```` line is content, not a closer. Lines
+ * inside a fence are never headings — neither the target nor a section
+ * boundary — so a heading-like line inside a fenced block neither starts
+ * a section nor ends one, and the fence itself is kept whole inside the
+ * slice. An unclosed fence swallows to EOF conservatively: boundary
+ * headings inside an unclosed fence do not stop the section. Indented
+ * code blocks, blockquote/list nesting and setext headings are not
+ * modelled: heading ids only exist on ATX headings (M6c), and a section
+ * slice is a source range, not a parse.
+ *
+ * Line endings: the source is split on `\n` and a trailing `\r` is
+ * stripped per line for matching; the slice is joined with `\n`. The
+ * recursive render normalises line endings anyway, so CRLF sources slice
+ * identically to LF ones.
+ */
+export function sliceMarkdownSection(source: string, slug: string): string | null {
+  const lines = source.split('\n').map((line) => (line.endsWith('\r') ? line.slice(0, -1) : line))
+  const targetPattern = new RegExp(`^(#{1,6})[ \\t]+.*\\{#${escapeRegExp(slug)}\\}[ \\t]*$`)
+
+  let fenceChar: string | null = null
+  let fenceLength = 0
+  let startIndex = -1
+  let startLevel = 0
+  let endIndex = lines.length
+
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index] ?? ''
+    const fenceMatch = FENCE_PATTERN.exec(line)
+
+    if (fenceChar !== null) {
+      // Only a bare fence run closes: same character, at least as long as
+      // the opener, and nothing after it but spaces/tabs. A run carrying
+      // an info string (```js) is interior content, not a closer.
+      const run = FENCE_CLOSE_PATTERN.exec(line)?.[1] ?? ''
+      if (run[0] === fenceChar && run.length >= fenceLength) {
+        fenceChar = null
+        fenceLength = 0
+      }
+      continue
+    }
+
+    if (fenceMatch !== null) {
+      const run = fenceMatch[1] ?? ''
+      fenceChar = run[0] ?? '`'
+      fenceLength = run.length
+      continue
+    }
+
+    if (startIndex === -1) {
+      const target = targetPattern.exec(line)
+      if (target !== null) {
+        startIndex = index
+        startLevel = (target[1] ?? '').length
+      }
+      continue
+    }
+
+    const heading = ATX_HEADING_PATTERN.exec(line)
+    if (heading !== null && (heading[1] ?? '').length <= startLevel) {
+      endIndex = index
+      break
+    }
+  }
+
+  if (startIndex === -1) return null
+  return lines.slice(startIndex, endIndex).join('\n')
 }
 
 /**
@@ -175,8 +326,10 @@ export function extractIncludeTargetId(contentHtml: string): string | null {
  * every non-container kind and every body that is not exactly one wiki
  * link, so malformed includes preserve their content instead of vanishing.
  * Every other outcome emits a visible box: the embedded content, or one of
- * the four placeholders (too-deep, cycle, unsupported, missing), checked
- * in Rich Include's order.
+ * the five placeholders (too-deep, cycle, unsupported, missing,
+ * section-missing), checked in Rich Include's order — section-missing is
+ * only reachable after a successful lookup, when a fragment names no
+ * heading in the target.
  */
 export function createIncludeHandler(
   deps: IncludeHandlerDeps
@@ -186,8 +339,9 @@ export function createIncludeHandler(
   return function includeHandler(this: EmitContextLike, directive: Directive): boolean | undefined {
     if (directive.type !== 'containerDirective') return false
 
-    const id = extractIncludeTargetId(directive.content ?? '')
-    if (id === null) return false
+    const target = extractIncludeTarget(directive.content ?? '')
+    if (target === null) return false
+    const { id, fragment } = target
 
     // Depth before cycle before lookup — the Rich Include order. A chain
     // deeper than the cap reports too-deep even if it is also circular,
@@ -235,9 +389,29 @@ export function createIncludeHandler(
       return undefined
     }
 
+    // Heading-scoped include: a fragment embeds only the section starting
+    // at the heading carrying `{#<fragment>}`. Slicing happens after the
+    // lookup (and after the depth/cycle guards above), so a missing page
+    // still reports as missing and a cycle as a cycle; a page that exists
+    // but has no such heading reports as section-missing instead of
+    // silently embedding the whole page.
+    let embedSource = source
+    if (fragment !== undefined) {
+      const sliced = sliceMarkdownSection(source, fragment)
+      if (sliced === null) {
+        this.tag('<div class="rtwiki-include rtwiki-include--section-missing">')
+        this.raw(this.encode(UI_TEXT.includeSectionMissing))
+        this.raw(' ')
+        this.raw(this.encode(`[[${id}#${fragment}]]`))
+        this.tag('</div>')
+        return undefined
+      }
+      embedSource = sliced
+    }
+
     // Already DOMPurify-sanitised by the recursive render; the outer pass
     // re-sanitises the composed document.
-    const rendered = renderTarget(source, [...ancestors, id], depth + 1)
+    const rendered = renderTarget(embedSource, [...ancestors, id], depth + 1)
     this.tag('<div class="rtwiki-include">')
     this.raw(rendered)
     this.tag('</div>')

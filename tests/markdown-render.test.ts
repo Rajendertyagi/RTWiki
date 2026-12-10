@@ -2449,11 +2449,98 @@ describe(':::include', () => {
     expect(doc.querySelector('h1'), 'the target heading must not be embedded').toBeNull()
   })
 
-  it('includes the whole page for a fragment body [[<uuid>#slug]] (v1)', () => {
-    const doc = parse(renderInclude(`:::include\n[[${TARGET_ID}#target-heading]]\n:::`))
+  it('embeds only the named section for a fragment body [[<uuid>#slug]]', () => {
+    const sectioned = new Map(contents)
+    sectioned.set(
+      TARGET_ID,
+      [
+        '# Target Heading',
+        '',
+        '## One {#one}',
+        '',
+        'Section one unique text.',
+        '',
+        '## Two {#two}',
+        '',
+        'Section two unique text.'
+      ].join('\n')
+    )
+    const doc = parse(
+      renderMarkdownWithOptions(`:::include\n[[${TARGET_ID}#two]]\n:::`, {
+        resolvePageContent: (id) => sectioned.get(id),
+        resolvePageTitle
+      })
+    )
     const box = doc.querySelector('.rtwiki-include')
-    expect(box, 'a fragment body is still an include in v1').not.toBeNull()
-    expect(box?.querySelector('h1')?.textContent).toBe('Target Heading')
+    expect(box, 'a fragment body must embed the named section').not.toBeNull()
+    expect(box?.className).toBe('rtwiki-include')
+    // The section heading is present, carrying its rendered id.
+    const heading = box?.querySelector('h2')
+    expect(heading?.textContent).toBe('Two')
+    expect(heading?.getAttribute('id')).toBe('two')
+    expect(box?.textContent).toContain('Section two unique text.')
+    // Everything outside the section is absent from the embed.
+    expect(box?.textContent).not.toContain('Section one unique text.')
+    expect(box?.querySelector('h1'), 'the page heading is outside the section').toBeNull()
+    expect(box?.querySelector('#one'), 'the other section heading must not embed').toBeNull()
+  })
+
+  it('includes the whole page, both sections, when the body has no fragment', () => {
+    const sectioned = new Map(contents)
+    sectioned.set(
+      TARGET_ID,
+      '## One {#one}\n\nSection one unique text.\n\n## Two {#two}\n\nSection two unique text.'
+    )
+    const doc = parse(
+      renderMarkdownWithOptions(includeSource(TARGET_ID), {
+        resolvePageContent: (id) => sectioned.get(id),
+        resolvePageTitle
+      })
+    )
+    const box = doc.querySelector('.rtwiki-include')
+    expect(box?.textContent).toContain('Section one unique text.')
+    expect(box?.textContent).toContain('Section two unique text.')
+    expect(box?.querySelector('#one')?.textContent).toBe('One')
+    expect(box?.querySelector('#two')?.textContent).toBe('Two')
+  })
+
+  it('renders the section-missing placeholder when the fragment names no heading', () => {
+    const doc = parse(renderInclude(`:::include\n[[${TARGET_ID}#no-such-section]]\n:::`))
+    const placeholder = doc.querySelector('.rtwiki-include--section-missing')
+    expect(
+      placeholder,
+      'an unknown slug must render the section-missing placeholder'
+    ).not.toBeNull()
+    expect(placeholder?.textContent).toContain(UI_TEXT.includeSectionMissing)
+    expect(placeholder?.textContent).toContain(`[[${TARGET_ID}#no-such-section]]`)
+    // The target page exists, so this is not the missing placeholder, and
+    // its content is not embedded as a fallback.
+    expect(doc.querySelector('.rtwiki-include--missing')).toBeNull()
+    expect(doc.querySelector('h1'), 'a missing section must not embed the whole page').toBeNull()
+  })
+
+  it('still bounds a nested include inside a section by the cycle guard', () => {
+    const sectioned = new Map(contents)
+    sectioned.set(TARGET_ID, `## Sec {#sec}\n\nSection body.\n\n:::include\n[[${NESTED_ID}]]\n:::`)
+    sectioned.set(NESTED_ID, `Nested body.\n\n:::include\n[[${TARGET_ID}]]\n:::`)
+    const doc = parse(
+      renderMarkdownWithOptions(`:::include\n[[${TARGET_ID}#sec]]\n:::`, {
+        resolvePageContent: (id) => sectioned.get(id),
+        resolvePageTitle
+      })
+    )
+    const boxes = [...doc.querySelectorAll('.rtwiki-include')]
+    // Outer section embed, nested embed, then the cycle placeholder where
+    // the chain repeats the target — the section slice does not bypass
+    // the ancestor guard.
+    expect(boxes).toHaveLength(3)
+    expect(boxes[0]?.querySelector('h2')?.getAttribute('id')).toBe('sec')
+    expect(boxes[0]?.textContent).toContain('Section body.')
+    expect(boxes[1]?.textContent).toContain('Nested body.')
+    const placeholder = doc.querySelector('.rtwiki-include--cycle')
+    expect(placeholder, 'the repeat of the target must be the cycle placeholder').not.toBeNull()
+    expect(placeholder?.textContent).toContain(UI_TEXT.includeCycle)
+    expect(placeholder?.textContent).toContain(`[[${TARGET_ID}]]`)
   })
 
   it('leaves :::include literal inside a fenced code block', () => {
