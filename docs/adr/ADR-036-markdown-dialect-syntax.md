@@ -70,4 +70,4 @@ The implementation needed a consistent policy for three recurring questions: whe
 - A new dialect construct requires an update to this ADR (syntax, escape, fit-check outcome, compatibility matrix).
 - If the renderer starts emitting source offsets or block ids, the best-effort text-anchor decision (7) can be superseded by a new ADR.
 - If a package that failed the fit check is later fixed, re-run the check before adopting it; do not grandfather it.
-- The phrase "the single `MARKDOWN_OPTIONS`" in [ADR-017](ADR-017-markdown-engine-micromark.md) §Maths is now stale because the options are a factory. Updating that accepted ADR requires explicit owner authorization and a dedicated superseding ADR; it is deliberately left untouched here.
+- [ADR-017](ADR-017-markdown-engine-micromark.md) §Maths was updated under owner authorization on 2026-12-10 to describe the options factory; no decision in ADR-017 changed.
