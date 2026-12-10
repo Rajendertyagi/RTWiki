@@ -1,3 +1,4 @@
+import { stripInlineComments as stripSharedInlineComments } from '@rtwiki/shared/markdown/inline-comments'
 import { fromMarkdown } from 'mdast-util-from-markdown'
 import { toString as mdastToString } from 'mdast-util-to-string'
 import type { DocumentOutlineEntry } from '../rich-editor/document.js'
@@ -86,48 +87,18 @@ export function extractMarkdownOutline(source: string): DocumentOutlineEntry[] {
 /**
  * Removes inline `%%…%%` comment spans from heading text.
  *
- * Mirrors the renderer's semantics (`comment-inline-rule.ts`): exactly two
- * `%` open, a closing run of exactly two `%` closes (a run of any other
- * length is content the scan continues past), first close wins, one line
- * only, and an unmatched opener is left as literal text. It is a second,
- * small implementation of that rule rather than a shared one, because the
- * text it receives is mdast-resolved — escapes are already gone, so there is
- * no backslash left to honour here (the same limitation the `{#id}` strip
- * above already carries for `\{#id}`).
+ * Delegates to the shared scanner (`stripInlineComments` in
+ * `src/shared/markdown/inline-comments.ts`), which mirrors the renderer's
+ * semantics (`comment-inline-rule.ts`): exactly two `%` open, a closing run
+ * of exactly two `%` closes (a run of any other length is content the scan
+ * continues past), first close wins, one line only, and an unmatched opener
+ * is left as literal text. Escapes are not honoured (`honorEscapes: false`)
+ * because the text it receives is mdast-resolved — escapes are already
+ * gone, so there is no backslash left to honour here (the same limitation
+ * the `{#id}` strip above already carries for `\{#id}`).
  */
 function stripInlineComments(text: string): string {
-  let out = ''
-  let i = 0
-  while (i < text.length) {
-    // An opener immediately after another `%` is not attempted, mirroring
-    // the renderer's `previous` guard.
-    if (text[i] === '%' && text[i + 1] === '%' && !(i > 0 && text[i - 1] === '%')) {
-      let j = i + 2
-      let closeEnd = -1
-      while (j < text.length) {
-        const c = text[j]
-        if (c === '\n' || c === '\r') break
-        if (c === '%') {
-          let k = j
-          while (k < text.length && text[k] === '%') k++
-          if (k - j === 2) {
-            closeEnd = k
-            break
-          }
-          j = k
-          continue
-        }
-        j++
-      }
-      if (closeEnd !== -1) {
-        i = closeEnd
-        continue
-      }
-    }
-    out += text[i]
-    i++
-  }
-  return out
+  return stripSharedInlineComments(text, { honorEscapes: false })
 }
 
 /**

@@ -2055,6 +2055,14 @@ describe('%%comment%%', () => {
     expect(heading?.textContent).not.toContain('%%')
   })
 
+  it('swallows a comment inside a table cell', () => {
+    const doc = parse(renderMarkdown('| a %%x%% | b |\n| - | - |\n| 1 | 2 |'))
+    const cell = doc.querySelector('th')
+    expect(cell?.textContent).toBe('a ')
+    expect(cell?.textContent).not.toContain('%%')
+    expect(cell?.textContent).not.toContain('x')
+  })
+
   it('swallows a comment inside a link label, keeping the link intact', () => {
     // Measured: link text is ordinary inline text, so the comment construct
     // fires there and is discarded; the anchor and href are unaffected.

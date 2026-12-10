@@ -1,5 +1,6 @@
 import { UNSUPPORTED_BLOCK_MARKER } from '@rtwiki/shared/constants'
 import type { PageType } from '@rtwiki/shared/contracts/pages'
+import { stripInlineComments } from '@rtwiki/shared/markdown/inline-comments'
 import { type DefaultTreeAdapterTypes, parse } from 'parse5'
 
 /**
@@ -73,68 +74,30 @@ function readStringField(storedContent: string, key: string): string {
  * changes; the block form of comments is a later phase and is not handled
  * here.
  *
- * Mirrors the renderer's semantics (`comment-inline-rule.ts`): exactly two
- * `%` open, a closing run of exactly two `%` closes (a run of any other
- * length is content the scan continues past), first close wins, one line
- * only, empty `%%%%` counts, and a backslash escape before the opener
- * (`\%%x%%`) is not a comment. It is a second, small implementation of that
- * rule rather than a shared one, because the server must not import the web
- * feature's tokenizer; agreement is pinned by tests on both sides.
+ * Delegates to the shared scanner (`stripInlineComments` in
+ * `src/shared/markdown/inline-comments.ts`), which mirrors the renderer's
+ * semantics (`comment-inline-rule.ts`): exactly two `%` open, a closing run
+ * of exactly two `%` closes (a run of any other length is content the scan
+ * continues past), first close wins, one line only, empty `%%%%` counts,
+ * and a backslash escape before the opener (`\%%x%%`) is not a comment. The
+ * shared scanner lives in `src/shared/` precisely so the server need not
+ * import the web feature's tokenizer; agreement with the renderer is pinned
+ * by tests on both sides.
+ *
+ * ## Code-span caveat
+ *
+ * This strip runs on the raw Markdown source, before any parsing, so it
+ * cannot tell a comment from code: a `%%…%%` sequence inside a code span or
+ * a fenced code block is stripped too, even though the renderer keeps code
+ * literal and a reader can see it. That direction is safe — hidden text can
+ * never leak into the index through a code context — at the cost that
+ * visible code which happens to contain `%%…%%` becomes unsearchable for
+ * that span. Recorded deliberately (SubQ audit note 2): fixing it would
+ * require parsing the Markdown on the server before indexing, which this
+ * branch deliberately does not do.
  */
 function stripMarkdownInlineComments(markdown: string): string {
-  let out = ''
-  let i = 0
-  // True only right after an escape pair, where the renderer's `previous`
-  // guard lets a `%` be attempted despite a preceding `%`.
-  let afterEscape = false
-  while (i < markdown.length) {
-    const ch = markdown[i]
-    if (ch === '\\' && i + 1 < markdown.length && isAsciiPunctuation(markdown[i + 1])) {
-      out += ch + markdown[i + 1]
-      i += 2
-      afterEscape = true
-      continue
-    }
-    const canOpen = !(i > 0 && markdown[i - 1] === '%' && !afterEscape)
-    afterEscape = false
-    if (canOpen && ch === '%' && markdown[i + 1] === '%') {
-      let j = i + 2
-      let closeEnd = -1
-      while (j < markdown.length) {
-        const c = markdown[j]
-        if (c === '\n' || c === '\r') break
-        if (c === '%') {
-          let k = j
-          while (k < markdown.length && markdown[k] === '%') k++
-          if (k - j === 2) {
-            closeEnd = k
-            break
-          }
-          j = k
-          continue
-        }
-        j++
-      }
-      if (closeEnd !== -1) {
-        i = closeEnd
-        continue
-      }
-    }
-    out += ch
-    i++
-  }
-  return out
-}
-
-/** Whether a character is ASCII punctuation — the set a backslash can escape. */
-function isAsciiPunctuation(ch: string): boolean {
-  const code = ch.charCodeAt(0)
-  return (
-    (code >= 33 && code <= 47) ||
-    (code >= 58 && code <= 64) ||
-    (code >= 91 && code <= 96) ||
-    (code >= 123 && code <= 126)
-  )
+  return stripInlineComments(markdown, { honorEscapes: true })
 }
 
 /** Elements whose entire subtree is invisible machinery, never readable text. */

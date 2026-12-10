@@ -134,6 +134,39 @@ describe('searchable-content resolution per page type', () => {
     expect(text).toContain('%%x%%')
   })
 
+  it('preserves non-comment % text in a markdown index', () => {
+    // A single `%` cannot open a comment, so percent text that is not a
+    // comment must survive indexing untouched.
+    const percentOff = extractSearchableContent(
+      'markdown',
+      JSON.stringify({ version: 1, markdown: '50% off today' })
+    )
+    expect(percentOff).toBe('50% off today')
+
+    const encoded = extractSearchableContent(
+      'markdown',
+      JSON.stringify({ version: 1, markdown: 'a %20 b' })
+    )
+    expect(encoded).toBe('a %20 b')
+  })
+
+  it('preserves an unmatched %% opener as literal text', () => {
+    const text = extractSearchableContent(
+      'markdown',
+      JSON.stringify({ version: 1, markdown: 'unmatched %% here' })
+    )
+    expect(text).toBe('unmatched %% here')
+  })
+
+  it('strips %%a%b%% (a single % inside is content, not a closer)', () => {
+    const text = extractSearchableContent(
+      'markdown',
+      JSON.stringify({ version: 1, markdown: 'x %%a%b%% y' })
+    )
+    expect(text).toBe('x  y')
+    expect(text).not.toContain('a%b')
+  })
+
   it('indexes legacy/malformed html content as empty rather than JSON punctuation', () => {
     expect(extractSearchableContent('html', '<p>pre-canonical garbage</p>')).toBe('')
     expect(extractSearchableContent('html', 'not json at all')).toBe('')

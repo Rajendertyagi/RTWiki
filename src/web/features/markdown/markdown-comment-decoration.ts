@@ -1,5 +1,6 @@
 import { type Extension, type RangeSet, RangeSetBuilder } from '@codemirror/state'
 import { Decoration, type EditorView, ViewPlugin, type ViewUpdate } from '@codemirror/view'
+import { findInlineCommentSpans } from '@rtwiki/shared/markdown/inline-comments'
 
 /**
  * Editor dimming for inline `%%comment%%` spans in the Markdown source editor.
@@ -13,13 +14,16 @@ import { Decoration, type EditorView, ViewPlugin, type ViewUpdate } from '@codem
  * `Decoration.mark` the stylesheet dims (`.rt-md-comment` in
  * `markdown-content.css`).
  *
- * The finder deliberately mirrors the renderer's semantics — exactly two `%`
- * open, a closing run of exactly two `%` closes, a run of any other length
- * inside is content, first close wins, one line only, empty `%%%%` counts,
- * and a backslash escape before the opener (`\%%x%%`) is not a comment — but
- * it is a second implementation of that rule, not the same code. Agreement
- * between the two is therefore enforced by tests feeding identical inputs to
- * both (`tests/markdown-comment-decoration.test.ts`), not assumed.
+ * The finder delegates to the shared textual scanner
+ * (`src/shared/markdown/inline-comments.ts`), which mirrors the renderer's
+ * semantics — exactly two `%` open, a closing run of exactly two `%` closes,
+ * a run of any other length inside is content, first close wins, one line
+ * only, empty `%%%%` counts, and a backslash escape before the opener
+ * (`\%%x%%`) is not a comment. That scanner is still a second implementation
+ * of the rule rather than the renderer's tokenizer, so agreement between
+ * the two is enforced by tests feeding identical inputs to both
+ * (`tests/markdown-comment-decoration.test.ts`,
+ * `tests/inline-comments.test.ts`), not assumed.
  *
  * ## Why a ViewPlugin over the visible ranges
  *
@@ -58,89 +62,24 @@ const commentMark = Decoration.mark({ class: COMMENT_CLASS })
  * Scanning is confined to the range, so a caller passing a visible slice
  * pays only for that slice.
  *
- * The scan mirrors `comment-inline-rule.ts` state for state: an opener is
- * exactly the first two `%` of a candidate; inside, a `%` run of exactly two
- * closes and a run of any other length is content the scan continues past; a
- * line ending or the end of the range fails the candidate, which then
- * rewinds by one character so its `%`s are re-read as ordinary text. A
- * backslash followed by ASCII punctuation outside a comment is an escape —
- * both characters are skipped — which is what keeps `\%%x%%` from being
- * reported, matching the renderer's character-escape handling. An opener
- * immediately after another `%` is not attempted, mirroring the renderer's
- * `previous` guard — that is what keeps `%%%%%%` literal here as it is in
- * the preview, instead of re-reading its tail as an empty comment. (The one
- * thing this textual scan cannot mirror is code context: a `%%…%%` inside a
- * code span or fence is dimmed in the editor even though the renderer keeps
- * it literal. That is cosmetic only — the preview is unaffected.)
+ * Delegates to the shared scanner (`findInlineCommentSpans`), which mirrors
+ * `comment-inline-rule.ts`: an opener is exactly the first two `%` of a
+ * candidate; inside, a `%` run of exactly two closes and a run of any other
+ * length is content the scan continues past; a line ending or the end of the
+ * range fails the candidate, which then rewinds by one character so its
+ * `%`s are re-read as ordinary text. A backslash followed by ASCII
+ * punctuation outside a comment is an escape — both characters are skipped
+ * — which is what keeps `\%%x%%` from being reported, matching the
+ * renderer's character-escape handling. An opener immediately after another
+ * `%` is not attempted, mirroring the renderer's `previous` guard — that is
+ * what keeps `%%%%%%` literal here as it is in the preview, instead of
+ * re-reading its tail as an empty comment. (The one thing this textual scan
+ * cannot mirror is code context: a `%%…%%` inside a code span or fence is
+ * dimmed in the editor even though the renderer keeps it literal. That is
+ * cosmetic only — the preview is unaffected.)
  */
 export function findCommentRanges(text: string, from: number, to: number): CommentRange[] {
-  const ranges: CommentRange[] = []
-  const start = Math.max(0, from)
-  const end = Math.min(text.length, to)
-  if (end <= start) return ranges
-
-  let i = start
-  // True only at the position right after an escape pair, where the
-  // renderer's `previous` guard lets a `%` be attempted despite a preceding
-  // `%` (that `%` was the escaped character).
-  let afterEscape = false
-  while (i < end) {
-    const ch = text[i]
-    if (ch === '\\' && i + 1 < end && isAsciiPunctuation(text[i + 1])) {
-      // An escape outside a comment: the escaped character cannot open one.
-      i += 2
-      afterEscape = true
-      continue
-    }
-    const precededByPercent = i > start && text[i - 1] === '%'
-    const canOpen = !(precededByPercent && !afterEscape)
-    afterEscape = false
-    if (!canOpen || ch !== '%' || i + 1 >= end || text[i + 1] !== '%') {
-      i++
-      continue
-    }
-
-    // Opener at i..i+1. Scan the content for a closing run of exactly two.
-    let j = i + 2
-    let closeEnd = -1
-    while (j < end) {
-      const c = text[j]
-      if (c === '\n' || c === '\r') break
-      if (c === '%') {
-        let k = j
-        while (k < end && text[k] === '%') k++
-        if (k - j === 2) {
-          closeEnd = k
-          break
-        }
-        // A mismatched run is content; the scan continues past it.
-        j = k
-        continue
-      }
-      j++
-    }
-
-    if (closeEnd !== -1) {
-      ranges.push({ from: i, to: closeEnd })
-      i = closeEnd
-    } else {
-      // Unmatched: rewind one character, as the renderer's `nok` does, and
-      // re-read from there. The `%`s survive as ordinary text.
-      i++
-    }
-  }
-  return ranges
-}
-
-/** Whether a character is ASCII punctuation — the set a backslash can escape. */
-function isAsciiPunctuation(ch: string): boolean {
-  const code = ch.charCodeAt(0)
-  return (
-    (code >= 33 && code <= 47) ||
-    (code >= 58 && code <= 64) ||
-    (code >= 91 && code <= 96) ||
-    (code >= 123 && code <= 126)
-  )
+  return findInlineCommentSpans(text, { from, to })
 }
 
 /** Builds the decoration set for the ranges the view currently shows. */
