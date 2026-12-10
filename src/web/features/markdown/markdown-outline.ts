@@ -96,9 +96,14 @@ export function extractMarkdownOutline(source: string): DocumentOutlineEntry[] {
  * because the text it receives is mdast-resolved — escapes are already
  * gone, so there is no backslash left to honour here (the same limitation
  * the `{#id}` strip above already carries for `\{#id}`).
+ *
+ * Block comments are explicitly not stripped (`blockComments: false`):
+ * heading text is a single line with no block-start context, so the block
+ * form cannot occur inside it — a `%%` at the start of a heading is inline
+ * content the inline rule judges, exactly as the preview renders it.
  */
 function stripInlineComments(text: string): string {
-  return stripSharedInlineComments(text, { honorEscapes: false })
+  return stripSharedInlineComments(text, { honorEscapes: false, blockComments: false })
 }
 
 /**

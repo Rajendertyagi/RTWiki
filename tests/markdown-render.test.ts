@@ -1984,11 +1984,12 @@ describe('%%comment%%', () => {
    * Inline `%%comment%%` hidden text → swallowed whole, nothing emitted.
    * Hand-rolled in `comment-inline-rule.ts` (no clean standalone package
    * exists); the serialiser buffers and discards, so preview, export and
-   * screen readers never see the content. Inline form only — the block form
-   * is deferred to M7a2. Every case asserts the rendered output on the
-   * parsed DOM, not substrings, except the sanitisation case where absence
-   * from the HTML string *is* the property (the comment is discarded, not
-   * escaped).
+   * screen readers never see the content. The block form (M7a2) claims
+   * line-start `%%` lines first — see the block describe below; the cases
+   * here that start a line with `%%` pin that interaction. Every case
+   * asserts the rendered output on the parsed DOM, not substrings, except
+   * the sanitisation case where absence from the HTML string *is* the
+   * property (the comment is discarded, not escaped).
    */
 
   it('swallows a normal comment and keeps the surrounding text intact', () => {
@@ -2010,8 +2011,13 @@ describe('%%comment%%', () => {
   })
 
   it('swallows two comments on one line', () => {
+    // M7a2: a line starting with `%%` is now claimed by the block form, so
+    // the first comment closes the block and `and %%b%%` is trailing text
+    // (its own paragraph, second comment swallowed inline). The separator
+    // space after the closing `%%` is dropped with the paragraph opening,
+    // where the inline-only form preserved it (` and `).
     const doc = parse(renderMarkdown('%%a%% and %%b%%'))
-    expect(doc.body.textContent).toBe(' and ')
+    expect(doc.body.textContent).toBe('and ')
   })
 
   it('leaves %%x%% literal inside a code span', () => {
@@ -2031,22 +2037,29 @@ describe('%%comment%%', () => {
     expect(doc.body.textContent).toBe('%%x%%')
   })
 
-  it.each([['%%x'], ['%x%']])('leaves the malformed %s as literal text', (source) => {
+  // `%%x` alone is no longer in this list: at a block start it is an
+  // unclosed block comment and hides to EOF (see the block describe below).
+  // Mid-line, an unmatched opener still rewinds to literal text.
+  it.each([['%x%'], ['a %%x b']])('leaves the malformed %s as literal text', (source) => {
     const doc = parse(renderMarkdown(source))
     expect(doc.body.textContent).toBe(source)
   })
 
-  it('leaves %%%x%%% literal: its closing run is three long, so it never closes', () => {
-    // Measured and pinned: the opener is the first two `%`; the closing run
-    // of three is re-typed as content, no valid closer follows on the line,
-    // and the candidate rewinds whole — every character survives as text.
+  it('renders %%%x%%% as %: at a block start the block form closes at the next %% substring', () => {
+    // Measured and pinned (M7a2): the inline form alone left this literal
+    // (its closing run is three long, so it never closes). At a block start
+    // the block form claims the line first and closes at the first `%%` of
+    // the trailing run, leaving the third `%` as trailing text.
     const doc = parse(renderMarkdown('%%%x%%%'))
-    expect(doc.body.textContent).toBe('%%%x%%%')
+    expect(doc.body.textContent).toBe('%')
   })
 
   it('does not consume a comment across a line ending', () => {
-    const doc = parse(renderMarkdown('%%x\ny%%'))
-    expect(doc.body.textContent).toBe('%%x\ny%%')
+    // Mid-line opener: the inline form cannot span lines, so both halves
+    // stay literal. (At a line start the block form hides across lines —
+    // see the block describe below.)
+    const doc = parse(renderMarkdown('a %%x\ny%% b'))
+    expect(doc.body.textContent).toBe('a %%x\ny%% b')
   })
 
   it('swallows a comment inside a heading', () => {
@@ -2095,6 +2108,153 @@ describe('%%comment%%', () => {
     expect(second).toBe(first)
     expect(parse(first).body.textContent).toBe('a  b')
     expect(parse(second).body.textContent).toBe('a  b')
+  })
+})
+
+describe('block comments (%% at line start)', () => {
+  /**
+   * Block form (M7a2): a line beginning with `%%` hides everything until
+   * the next `%%`, across blank lines and Markdown; text after the closing
+   * `%%` renders as a paragraph; unclosed hides to EOF. Hand-rolled flow
+   * construct in `comment-inline-rule.ts` — see that module for the spike
+   * findings behind the trailing-text paragraph (a naive mid-line `ok`
+   * eats the first trailing character), the paragraph-interruption guard
+   * and the substring closing rule. Every case asserts on the parsed DOM.
+   */
+
+  it('hides paragraphs, blank lines and Markdown until the closing %%', () => {
+    const doc = parse(renderMarkdown('before\n\n%%\n# hidden heading\n\n**hidden**\n%%\n\nafter'))
+    expect(doc.body.textContent).toContain('before')
+    expect(doc.body.textContent).toContain('after')
+    expect(doc.body.textContent).not.toContain('hidden')
+    expect(doc.querySelector('h1')).toBeNull()
+    expect(doc.querySelector('strong')).toBeNull()
+  })
+
+  it('renders text after the closing %% on its line as a paragraph', () => {
+    const doc = parse(renderMarkdown('%%\nhidden\n%% visible'))
+    expect(doc.querySelector('p')?.textContent).toBe('visible')
+    expect(doc.body.textContent).not.toContain('hidden')
+  })
+
+  it('renders Markdown in the trailing text', () => {
+    const doc = parse(renderMarkdown('%%\nhidden\n%% **bold** tail'))
+    expect(doc.querySelector('strong')?.textContent).toBe('bold')
+    expect(doc.body.textContent).not.toContain('hidden')
+  })
+
+  it('hides trailing text on the opening line', () => {
+    const doc = parse(renderMarkdown('%% hidden\nmore\n%%'))
+    expect(doc.body.textContent.trim()).toBe('')
+    expect(doc.querySelector('p')).toBeNull()
+  })
+
+  it('closes on the opening line itself: %%x%% tail leaves tail visible', () => {
+    const doc = parse(renderMarkdown('%%x%% tail'))
+    expect(doc.querySelector('p')?.textContent).toBe('tail')
+  })
+
+  it('closes on the opening line with no separator space: %%x%%tail', () => {
+    // The spike's corruption case for a naive mid-line exit (`tt<p>ail</p>`);
+    // the trailing-paragraph design renders the whole word.
+    const doc = parse(renderMarkdown('%%x%%tail'))
+    expect(doc.querySelector('p')?.textContent).toBe('tail')
+  })
+
+  it('hides to end of document when unclosed', () => {
+    const doc = parse(renderMarkdown('before\n\n%%\nhidden\nmore hidden'))
+    expect(doc.body.textContent).toContain('before')
+    expect(doc.body.textContent).not.toContain('hidden')
+  })
+
+  it('hides a lone unmatched %%x line (unclosed block, not literal)', () => {
+    const doc = parse(renderMarkdown('%%x'))
+    expect(doc.body.textContent).toBe('')
+  })
+
+  it('fires with up to three leading spaces', () => {
+    for (const indent of ['  ', '   ']) {
+      const doc = parse(renderMarkdown(`${indent}%%\nhidden\n%%\nvisible`))
+      expect(doc.body.textContent).toContain('visible')
+      expect(doc.body.textContent).not.toContain('hidden')
+    }
+  })
+
+  it('does not fire with four leading spaces: indented code stays literal', () => {
+    const doc = parse(renderMarkdown('    %%\nhidden\n%%\nvisible'))
+    expect(doc.querySelector('pre code')?.textContent).toContain('%%')
+    expect(doc.body.textContent).toContain('hidden')
+    expect(doc.body.textContent).toContain('visible')
+  })
+
+  it('fires inside a blockquote, including a lazy closing line', () => {
+    const doc = parse(renderMarkdown('> %%\n> hidden\n> %% visible'))
+    expect(doc.querySelector('blockquote p')?.textContent).toBe('visible')
+    expect(doc.body.textContent).not.toContain('hidden')
+
+    const lazy = parse(renderMarkdown('> %%\n> hidden\n%% visible'))
+    expect(lazy.querySelector('blockquote p')?.textContent).toBe('visible')
+    expect(lazy.body.textContent).not.toContain('hidden')
+  })
+
+  it('fires inside a list item', () => {
+    const doc = parse(renderMarkdown('- %%\n  hidden\n  %% visible'))
+    expect(doc.querySelector('li')?.textContent).toBe('visible')
+    expect(doc.body.textContent).not.toContain('hidden')
+  })
+
+  it('does not interrupt a paragraph: a mid-paragraph %% line is inline text', () => {
+    // Interrupt guard: the paragraph continues as one block, and the inline
+    // construct swallows %%hidden%% on that line.
+    const doc = parse(renderMarkdown('para text\n%%hidden%% more'))
+    expect(doc.querySelectorAll('p')).toHaveLength(1)
+    expect(doc.querySelector('p')?.textContent).toBe('para text\n more')
+    expect(doc.body.textContent).not.toContain('hidden')
+  })
+
+  it('does not interrupt a paragraph with a block-shaped opener either', () => {
+    // Measured: with no blank line before it, the %% lines are lazy
+    // paragraph continuation; the inline form cannot span lines, so they
+    // stay literal inside the one paragraph.
+    const doc = parse(renderMarkdown('para text\n%%\nhidden\n%%\nafter'))
+    expect(doc.querySelectorAll('p')).toHaveLength(1)
+    expect(doc.querySelector('p')?.textContent).toContain('hidden')
+  })
+
+  it('leaves %% lines literal inside a fenced code block', () => {
+    const doc = parse(renderMarkdown('```\n%%\nhidden\n%%\n```'))
+    expect(doc.querySelector('pre code')?.textContent).toContain('%%\nhidden\n%%')
+  })
+
+  it('still swallows inline comments mid-line (regression)', () => {
+    const doc = parse(renderMarkdown('a %%hidden%% b'))
+    expect(doc.body.textContent).toBe('a  b')
+  })
+
+  it('closes at the next %% substring: a run of three leaves the third % as trailing text', () => {
+    // Pinned divergence from the inline exactly-two run rule (see the
+    // module doc in `comment-inline-rule.ts`).
+    const doc = parse(renderMarkdown('%%\nhidden\n%%% tail'))
+    expect(doc.querySelector('p')?.textContent).toBe('% tail')
+    expect(doc.body.textContent).not.toContain('hidden')
+  })
+
+  it('emits nothing for a block comment: raw HTML inside never reaches the output', () => {
+    const html = renderMarkdown('%%\n<script>alert(1)</script>\n%%\nvisible')
+    const doc = parse(html)
+    expect(doc.querySelectorAll('script')).toHaveLength(0)
+    expect(doc.body.textContent).toContain('visible')
+    expect(html).not.toContain('alert')
+    expect(html).not.toContain('%%')
+  })
+
+  it('round-trips: the source is stored verbatim and re-renders identically', () => {
+    const source = 'before\n\n%%\nhidden\n%% visible\nafter'
+    const first = renderMarkdown(source)
+    const second = renderMarkdown(source)
+    expect(second).toBe(first)
+    expect(parse(first).body.textContent).not.toContain('hidden')
+    expect(parse(first).body.textContent).toContain('visible')
   })
 })
 

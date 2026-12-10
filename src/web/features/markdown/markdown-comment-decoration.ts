@@ -19,9 +19,13 @@ import { findInlineCommentSpans } from '@rtwiki/shared/markdown/inline-comments'
  * semantics — exactly two `%` open, a closing run of exactly two `%` closes,
  * a run of any other length inside is content, first close wins, one line
  * only, empty `%%%%` counts, and a backslash escape before the opener
- * (`\%%x%%`) is not a comment. That scanner is still a second implementation
- * of the rule rather than the renderer's tokenizer, so agreement between
- * the two is enforced by tests feeding identical inputs to both
+ * (`\%%x%%`) is not a comment. It passes `blockComments: true`, so a
+ * line-start `%%` block comment is dimmed across all its lines (to its
+ * closing `%%`, or to the end of the visible slice when the closer is off
+ * screen — a block opener is a comment in the renderer either way). That
+ * scanner is still a second implementation of the rule rather than the
+ * renderer's tokenizer, so agreement between the two is enforced by tests
+ * feeding identical inputs to both
  * (`tests/markdown-comment-decoration.test.ts`,
  * `tests/inline-comments.test.ts`), not assumed.
  *
@@ -62,12 +66,14 @@ const commentMark = Decoration.mark({ class: COMMENT_CLASS })
  * Scanning is confined to the range, so a caller passing a visible slice
  * pays only for that slice.
  *
- * Delegates to the shared scanner (`findInlineCommentSpans`), which mirrors
- * `comment-inline-rule.ts`: an opener is exactly the first two `%` of a
- * candidate; inside, a `%` run of exactly two closes and a run of any other
- * length is content the scan continues past; a line ending or the end of the
- * range fails the candidate, which then rewinds by one character so its
- * `%`s are re-read as ordinary text. A backslash followed by ASCII
+ * Delegates to the shared scanner (`findInlineCommentSpans`) with
+ * `blockComments: true`, which mirrors `comment-inline-rule.ts`: an opener
+ * is exactly the first two `%` of a candidate; inside an inline candidate, a
+ * `%` run of exactly two closes and a run of any other length is content the
+ * scan continues past; a line ending or the end of the range fails the
+ * inline candidate, which then rewinds by one character so its `%`s are
+ * re-read as ordinary text — while a line-start `%%` opens a block span to
+ * the next `%%` or the range end instead. A backslash followed by ASCII
  * punctuation outside a comment is an escape — both characters are skipped
  * — which is what keeps `\%%x%%` from being reported, matching the
  * renderer's character-escape handling. An opener immediately after another
@@ -79,7 +85,7 @@ const commentMark = Decoration.mark({ class: COMMENT_CLASS })
  * cosmetic only — the preview is unaffected.)
  */
 export function findCommentRanges(text: string, from: number, to: number): CommentRange[] {
-  return findInlineCommentSpans(text, { from, to })
+  return findInlineCommentSpans(text, { from, to, blockComments: true })
 }
 
 /** Builds the decoration set for the ranges the view currently shows. */

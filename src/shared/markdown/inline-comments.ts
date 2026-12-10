@@ -1,10 +1,11 @@
 /**
- * Shared linear-time scanner for inline `%%comment%%` spans.
+ * Shared linear-time scanner for `%%comment%%` spans, inline and (opt-in)
+ * block.
  *
  * One implementation for every textual consumer of the comment rule — the
  * editor decoration finder, the heading-outline strip and the server search
  * extractor — so the rule is defined once and cannot drift between them. The
- * renderer itself (`comment-inline-rule.ts`, a micromark text construct) is
+ * renderer itself (`comment-inline-rule.ts`, micromark constructs) is
  * not shared code: it tokenizes, these consumers scan plain text. Agreement
  * between the scanner and the renderer is therefore enforced by tests feeding
  * identical inputs to both (`tests/inline-comments.test.ts`), not assumed.
@@ -18,6 +19,21 @@
  * immediately after another `%` is not attempted — the renderer's `previous`
  * guard — except right after a backslash escape pair, where that preceding
  * `%` was the escaped character.
+ *
+ * ## The block form (opt-in, `blockComments`)
+ *
+ * With `blockComments: true`, a line whose first non-space content (at most
+ * three leading spaces) starts with `%%` opens a block span instead: it ends
+ * at the next `%%` substring (inclusive) or at the end of the range, across
+ * line endings, and text after the closing `%%` on that line is outside the
+ * span. This mirrors the renderer's flow construct, including its substring
+ * closing rule (a run of three closes at its first two) — which is why the
+ * block scan is a plain substring search, not the inline run-length scan.
+ * An unclosed block opener always opens (to the end of the range), unlike an
+ * unmatched inline opener, which is literal. The option defaults to `false`
+ * so existing inline-only callers keep their behaviour; the decoration
+ * finder and the search extractor opt in, the heading outline does not
+ * (heading text is single-line, so a block span cannot occur inside it).
  *
  * ## Why this scan is linear
  *
@@ -67,27 +83,40 @@ export interface FindInlineCommentSpansOptions {
    * `true`; pass `false` for already-parsed text (see the module doc).
    */
   honorEscapes?: boolean
+  /**
+   * Whether a line beginning with `%%` (after at most three spaces) opens a
+   * multi-line block span ending at the next `%%` or the range end. Defaults
+   * to `false` (inline spans only); see the module doc.
+   */
+  blockComments?: boolean
 }
 
 /** Options for {@link stripInlineComments}. */
 export interface StripInlineCommentsOptions {
   /** Whether a backslash escape before an opener prevents it. Defaults to `true`. */
   honorEscapes?: boolean
+  /** Whether line-start `%%` opens a multi-line block span. Defaults to `false`. */
+  blockComments?: boolean
 }
 
 /**
- * Finds the inline `%%…%%` comment spans wholly inside `[from, to]`.
+ * Finds the `%%…%%` comment spans wholly inside `[from, to]`.
  *
  * Pure and total: out-of-range or inverted bounds yield no spans rather than
- * throwing, and a span cut by either boundary is not reported (and not
- * clipped), because a clipped half-span would hide text the renderer does
- * not treat as a comment. Scanning is confined to the range.
+ * throwing, and an inline span cut by either boundary is not reported (and
+ * not clipped), because a clipped half-span would hide text the renderer does
+ * not treat as a comment. Scanning is confined to the range. The one
+ * exception is a block span (with `blockComments`) whose closer lies beyond
+ * `to`: a line-start `%%` opens a block comment in the renderer whether or
+ * not its closer is in range, so the span is reported to the range end —
+ * exactly the part a visible-range consumer should dim or strip.
  */
 export function findInlineCommentSpans(
   text: string,
   options?: FindInlineCommentSpansOptions
 ): InlineCommentSpan[] {
   const honorEscapes = options?.honorEscapes ?? true
+  const blockComments = options?.blockComments ?? false
   const start = Math.max(0, options?.from ?? 0)
   const end = Math.min(text.length, options?.to ?? text.length)
   const spans: InlineCommentSpan[] = []
@@ -101,14 +130,66 @@ export function findInlineCommentSpans(
   // Per-line horizon: openers before this index are known to fail (see the
   // module doc). Reset at every line ending.
   let deadUntil = start
+  // Block-form line-start state: true while only spaces have been seen on
+  // the current line. Initialised from the character before the range (and
+  // a short look-back over spaces) so a range starting mid-line does not
+  // mistake its first characters for a line start.
+  let atLineStart = start === 0 || text[start - 1] === '\n' || text[start - 1] === '\r'
+  let spacesAtLineStart = 0
+  if (!atLineStart) {
+    let k = start
+    while (k > 0 && text[k - 1] === ' ') k++
+    if (k === 0 || text[k - 1] === '\n' || text[k - 1] === '\r') {
+      atLineStart = true
+      spacesAtLineStart = start - k
+    }
+  }
   while (i < end) {
     const ch = text[i]
     if (ch === '\n' || ch === '\r') {
       deadUntil = start
       afterEscape = false
+      atLineStart = true
+      spacesAtLineStart = 0
       i++
       continue
     }
+    if (atLineStart && ch === ' ') {
+      spacesAtLineStart++
+      i++
+      continue
+    }
+    if (
+      blockComments &&
+      atLineStart &&
+      spacesAtLineStart <= 3 &&
+      ch === '%' &&
+      i + 1 < end &&
+      text[i + 1] === '%'
+    ) {
+      // Block opener at i..i+1: single forward substring search for the
+      // closing `%%`, across line endings. No closer in range means the
+      // span runs to the range end (unclosed hides to EOF in the renderer;
+      // for a visible-range slice that is exactly the part to dim/strip).
+      let j = i + 2
+      let closeEnd = end
+      while (j + 1 < end) {
+        if (text[j] === '%' && text[j + 1] === '%') {
+          closeEnd = j + 2
+          break
+        }
+        j++
+      }
+      spans.push({ from: i, to: closeEnd })
+      i = closeEnd
+      atLineStart = false
+      spacesAtLineStart = 0
+      deadUntil = start
+      afterEscape = false
+      continue
+    }
+    // Any other content ends the line-start state.
+    atLineStart = false
     if (honorEscapes && ch === '\\' && i + 1 < end && isAsciiPunctuation(text[i + 1])) {
       // An escape outside a comment: the escaped character cannot open one.
       i += 2
@@ -183,7 +264,10 @@ export function findInlineCommentSpans(
  * its linear running time exactly.
  */
 export function stripInlineComments(text: string, options?: StripInlineCommentsOptions): string {
-  const spans = findInlineCommentSpans(text, { honorEscapes: options?.honorEscapes ?? true })
+  const spans = findInlineCommentSpans(text, {
+    honorEscapes: options?.honorEscapes ?? true,
+    blockComments: options?.blockComments ?? false
+  })
   if (spans.length === 0) return text
   let out = ''
   let cursor = 0

@@ -207,10 +207,19 @@ describe('scanner/renderer agreement', () => {
 
   for (const source of cases) {
     it(`agrees on ${JSON.stringify(source)}`, () => {
-      const visible = normalizeLineEndings(stripInlineComments(source))
+      // M7a2: the loop now strips with `blockComments: true` because the
+      // renderer claims line-start `%%` lines with the block form; the
+      // inline-only strip would disagree on exactly those cases. Leading
+      // whitespace is dropped from both sides: the renderer drops the
+      // separator space after a closing block `%%` when it opens the
+      // trailing paragraph (a silent `whitespace` token), while the scanner
+      // preserves source whitespace.
+      const visible = normalizeLineEndings(
+        stripInlineComments(source, { blockComments: true })
+      ).replace(/^\s+/, '')
       const rendered = normalizeLineEndings(
         parseFragment(renderMarkdown(source)).body.textContent ?? ''
-      )
+      ).replace(/^\s+/, '')
       expect(rendered).toBe(visible)
     })
   }
@@ -235,6 +244,101 @@ describe('scanner/renderer agreement', () => {
   })
 })
 
+describe('block spans (blockComments: true)', () => {
+  const block = { blockComments: true } as const
+
+  it('is off by default: a multi-line line-start %% is not a span', () => {
+    expect(findInlineCommentSpans('%%\nhidden\n%% visible')).toEqual([])
+    expect(stripInlineComments('%%\nhidden\n%% visible')).toBe('%%\nhidden\n%% visible')
+  })
+
+  it('finds a basic block span ending at the closing %%', () => {
+    // '%%\n' (3) + 'hidden\n' (7) + '%%' -> to = 12; trailing text excluded.
+    expect(findInlineCommentSpans('%%\nhidden\n%% visible', block)).toEqual([{ from: 0, to: 12 }])
+    expect(stripInlineComments('%%\nhidden\n%% visible', block)).toBe(' visible')
+  })
+
+  it('closes on the opening line itself', () => {
+    expect(findInlineCommentSpans('%%x%% tail', block)).toEqual([{ from: 0, to: 5 }])
+    expect(stripInlineComments('%%x%% tail', block)).toBe(' tail')
+  })
+
+  it('runs to end of input when unclosed', () => {
+    expect(findInlineCommentSpans('%%\nhidden', block)).toEqual([{ from: 0, to: 9 }])
+    expect(stripInlineComments('%%\nhidden', block)).toBe('')
+    expect(findInlineCommentSpans('%%x', block)).toEqual([{ from: 0, to: 3 }])
+  })
+
+  it('allows up to three leading spaces, reported from the %%', () => {
+    expect(findInlineCommentSpans('  %%\nhidden\n%%', block)).toEqual([{ from: 2, to: 14 }])
+    expect(findInlineCommentSpans('   %%x%% y', block)).toEqual([{ from: 3, to: 8 }])
+  })
+
+  it('does not open a block span with four leading spaces', () => {
+    expect(findInlineCommentSpans('    %%\nhidden', block)).toEqual([])
+  })
+
+  it('does not open a block span mid-line', () => {
+    expect(findInlineCommentSpans('a %%\nhidden', block)).toEqual([])
+  })
+
+  it('mixes inline and block spans on one pass', () => {
+    const source = 'a %%x%%\n%%\nhidden\n%% b %%y%%'
+    expect(findInlineCommentSpans(source, block)).toEqual([
+      { from: 2, to: 7 },
+      { from: 8, to: 20 },
+      { from: 23, to: 28 }
+    ])
+    expect(stripInlineComments(source, block)).toBe('a \n b ')
+  })
+
+  it('closes at the next %% substring, not an exactly-two run', () => {
+    // Mirrors the renderer's block scan: a run of three closes at its first
+    // two and the third % is outside the span.
+    expect(findInlineCommentSpans('%%\nhidden\n%%% tail', block)).toEqual([{ from: 0, to: 12 }])
+    expect(stripInlineComments('%%\nhidden\n%%% tail', block)).toBe('% tail')
+  })
+
+  it('keeps a single % inside the block content', () => {
+    expect(findInlineCommentSpans('%%\na%b\n%% visible', block)).toEqual([{ from: 0, to: 9 }])
+  })
+})
+
+describe('scanner/renderer agreement (block form)', () => {
+  /**
+   * The block corpus: which words survive must match the renderer exactly.
+   * Comparison is by word sequence, not raw text — the renderer reflows
+   * paragraphs (its own `<p>` boundaries and inter-block newlines) while
+   * the scanner preserves source whitespace, so layout whitespace is not
+   * part of what is being agreed on here. The scanner's own whitespace
+   * behaviour is pinned exactly in the block-spans describe above.
+   */
+  const cases = [
+    '%%\nhidden\n%% visible',
+    '%% hidden\nmore\n%%',
+    '%%x%% tail',
+    '%%x%%tail',
+    '%%\nhidden forever',
+    'a\n\n%%\nhidden\n\nmore\n%%\n\nb',
+    '  %%\nhidden\n%%\nvisible',
+    '%%x\ny%%',
+    '%%\na%b\n%% visible',
+    'before\n\n%%\nhidden\n%% visible\nafter'
+  ]
+
+  function words(text: string): string {
+    return text.split(/\s+/).filter(Boolean).join(' ')
+  }
+
+  for (const source of cases) {
+    it(`agrees on ${JSON.stringify(source)}`, () => {
+      const visible = words(stripInlineComments(source, { blockComments: true }))
+      const rendered = words(parseFragment(renderMarkdown(source)).body.textContent ?? '')
+      expect(rendered).toBe(visible)
+    })
+  }
+})
+
 describe('linear-time scan', () => {
   it('handles a 200k pathological line in well under 100ms', () => {
     // `%%%a ` repeated: every `%%` opener fails only at end-of-line, so a
@@ -246,6 +350,26 @@ describe('linear-time scan', () => {
     const spans = findInlineCommentSpans(text)
     const elapsed = performance.now() - start
     expect(spans).toEqual([])
+    expect(elapsed).toBeLessThan(100)
+  })
+
+  it('handles a 200k unclosed block opener in well under 100ms', () => {
+    // One block scan to end of input: a single forward substring search,
+    // never rescanned per line or per `%`.
+    const text = `%%${'a'.repeat(200_000)}`
+    const start = performance.now()
+    const spans = findInlineCommentSpans(text, { blockComments: true })
+    const elapsed = performance.now() - start
+    expect(spans).toEqual([{ from: 0, to: text.length }])
+    expect(elapsed).toBeLessThan(100)
+  })
+
+  it('handles many block-opener lines in well under 100ms', () => {
+    const text = '%%a\n'.repeat(50_000)
+    const start = performance.now()
+    const spans = findInlineCommentSpans(text, { blockComments: true })
+    const elapsed = performance.now() - start
+    expect(spans.length).toBeGreaterThan(0)
     expect(elapsed).toBeLessThan(100)
   })
 })

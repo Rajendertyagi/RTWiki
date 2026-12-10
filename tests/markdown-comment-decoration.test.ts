@@ -30,9 +30,14 @@ describe('findCommentRanges', () => {
     expect(findCommentRanges('a %%%% b', 0, 8)).toEqual([{ from: 2, to: 6 }])
   })
 
-  it('ignores an unmatched opener', () => {
-    expect(findCommentRanges('%%x', 0, 3)).toEqual([])
+  it('ignores an unmatched mid-line opener', () => {
     expect(findCommentRanges('a %%x b', 0, 7)).toEqual([])
+  })
+
+  it('reports an unclosed line-start opener as a block span to the range end', () => {
+    // M7a2: the finder passes blockComments:true, and a line-start `%%`
+    // always opens a block comment in the renderer (unclosed hides to EOF).
+    expect(findCommentRanges('%%x', 0, 3)).toEqual([{ from: 0, to: 3 }])
   })
 
   it('ignores a single %', () => {
@@ -50,8 +55,14 @@ describe('findCommentRanges', () => {
     expect(findCommentRanges('%%a%b%%', 0, 7)).toEqual([{ from: 0, to: 7 }])
   })
 
-  it('does not span a line ending', () => {
-    expect(findCommentRanges('%%x\ny%%', 0, 7)).toEqual([])
+  it('spans a line ending for a line-start block opener', () => {
+    // M7a2: with blockComments:true the finder dims the whole block span,
+    // as the renderer hides it.
+    expect(findCommentRanges('%%x\ny%%', 0, 7)).toEqual([{ from: 0, to: 7 }])
+  })
+
+  it('does not span a line ending for a mid-line inline opener', () => {
+    expect(findCommentRanges('a %%x\ny%%', 0, 9)).toEqual([])
   })
 
   it('does not report an escaped \\%%x%%', () => {
@@ -119,7 +130,11 @@ describe('finder/renderer agreement', () => {
       }
       visible += source.slice(cursor)
       const doc = parseFragment(renderMarkdown(source))
-      expect(doc.body.textContent).toBe(visible)
+      // Leading whitespace is dropped from both sides: for a line-start
+      // block comment the renderer drops the separator space after the
+      // closing `%%` when it opens the trailing paragraph, while the finder
+      // preserves source whitespace (`%%a%% and %%b%%` -> `and ` vs ` and `).
+      expect((doc.body.textContent ?? '').replace(/^\s+/, '')).toBe(visible.replace(/^\s+/, ''))
     })
   }
 })

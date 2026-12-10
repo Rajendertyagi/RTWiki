@@ -158,6 +158,40 @@ describe('searchable-content resolution per page type', () => {
     expect(text).toBe('unmatched %% here')
   })
 
+  it('excludes block %%comment%% content from a markdown page index', () => {
+    // M7a2: a line-start %% hides to the next %% across lines, so the
+    // hidden lines must not be searchable; surrounding text stays.
+    const stored = JSON.stringify({
+      version: 1,
+      markdown: 'Visible\n\n%%\nsecretblock\n%%\nAfter words'
+    })
+    const text = extractSearchableContent('markdown', stored)
+    expect(text).toContain('Visible')
+    expect(text).toContain('After words')
+    expect(text).not.toContain('secretblock')
+    expect(text).not.toContain('%%')
+  })
+
+  it('indexes text after a closing block %% on the same line', () => {
+    const stored = JSON.stringify({
+      version: 1,
+      markdown: '%%\nsecret\n%%trailingword here'
+    })
+    const text = extractSearchableContent('markdown', stored)
+    expect(text).toContain('trailingword')
+    expect(text).not.toContain('secret')
+  })
+
+  it('excludes an unclosed block comment to the end of the source', () => {
+    const stored = JSON.stringify({
+      version: 1,
+      markdown: 'Visible\n\n%%\nsecretforever'
+    })
+    const text = extractSearchableContent('markdown', stored)
+    expect(text).toContain('Visible')
+    expect(text).not.toContain('secretforever')
+  })
+
   it('strips %%a%b%% (a single % inside is content, not a closer)', () => {
     const text = extractSearchableContent(
       'markdown',

@@ -64,25 +64,28 @@ function readStringField(storedContent: string, key: string): string {
 }
 
 /**
- * Removes inline `%%…%%` comment spans from Markdown source before indexing.
+ * Removes `%%…%%` comment spans from Markdown source before indexing.
  *
  * Authorized narrow change (Markdown extensions plan, phase M7a): hidden
  * comment text must not be searchable, so the markdown branch strips comment
  * spans from the source *before* applying {@link SEARCH_EXTRACTION_MAX_CHARS}
  * — the cap then counts visible text only, and a long comment cannot push
  * visible text past the cap and out of the index. Nothing else on the server
- * changes; the block form of comments is a later phase and is not handled
- * here.
+ * changes. Phase M7a2 extended the strip to the block form: a line-start
+ * `%%` hides to the next `%%` (or end of source), so block-hidden text is
+ * unsearchable too, while text after the closing `%%` stays indexed.
  *
  * Delegates to the shared scanner (`stripInlineComments` in
- * `src/shared/markdown/inline-comments.ts`), which mirrors the renderer's
- * semantics (`comment-inline-rule.ts`): exactly two `%` open, a closing run
- * of exactly two `%` closes (a run of any other length is content the scan
- * continues past), first close wins, one line only, empty `%%%%` counts,
- * and a backslash escape before the opener (`\%%x%%`) is not a comment. The
- * shared scanner lives in `src/shared/` precisely so the server need not
- * import the web feature's tokenizer; agreement with the renderer is pinned
- * by tests on both sides.
+ * `src/shared/markdown/inline-comments.ts`) with `blockComments: true`,
+ * which mirrors the renderer's semantics (`comment-inline-rule.ts`): exactly
+ * two `%` open, a closing run of exactly two `%` closes an inline comment
+ * (a run of any other length is content the scan continues past), first
+ * close wins, one line only for the inline form, empty `%%%%` counts, and a
+ * backslash escape before the opener (`\%%x%%`) is not a comment; the block
+ * form closes at the next `%%` substring across lines. The shared scanner
+ * lives in `src/shared/` precisely so the server need not import the web
+ * feature's tokenizer; agreement with the renderer is pinned by tests on
+ * both sides.
  *
  * ## Code-span caveat
  *
@@ -97,7 +100,7 @@ function readStringField(storedContent: string, key: string): string {
  * branch deliberately does not do.
  */
 function stripMarkdownInlineComments(markdown: string): string {
-  return stripInlineComments(markdown, { honorEscapes: true })
+  return stripInlineComments(markdown, { honorEscapes: true, blockComments: true })
 }
 
 /** Elements whose entire subtree is invisible machinery, never readable text. */
