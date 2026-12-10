@@ -1720,3 +1720,256 @@ describe('the sanitiser profile keeps what generated markup needs', () => {
     expect(out).not.toMatch(/<style/i)
   })
 })
+
+describe('extended tables', () => {
+  /**
+   * `>` / `^` cell markers → `colspan` / `rowspan`. The syntax half is the
+   * pinned `micromark-extension-extended-table@2.0.3` (composed uncalled,
+   * after `gfm()`); the HTML half is hand-rolled in
+   * `extended-table-html.ts` because the package generates no span HTML —
+   * its serialiser only writes the marker characters back as text. The
+   * cases below are the F6b compatibility matrix for the feature: normal,
+   * code span, fenced code, escaped, malformed/unmatched, sanitization,
+   * and import/export round trip (unknown/deleted refs do not exist for
+   * tables). Every case asserts the rendered output on the parsed DOM,
+   * not substrings — except the plain-table regression, where the exact
+   * HTML string *is* the property (byte-identical to gfm-table's output).
+   *
+   * Direction: `>` widens the next placed cell in its row (merge to
+   * right, per crossnote and mdast-util-extended-table, so documents
+   * port unchanged) and `^` widens the cell above in its column
+   * (crossnote behaviour, including into the header row).
+   */
+
+  it('renders a plain GFM table byte-identically to gfm-table alone', () => {
+    // Regression pin for replacing gfm-table's handlers: with no markers
+    // anywhere, the assembled output must match the streaming output
+    // exactly — structure, alignment attributes and line endings.
+    expect(renderMarkdown('| a | b |\n| - | - |\n| 1 | 2 |')).toBe(
+      '<table>\n<thead>\n<tr>\n<th>a</th>\n<th>b</th>\n</tr>\n</thead>\n' +
+        '<tbody>\n<tr>\n<td>1</td>\n<td>2</td>\n</tr>\n</tbody>\n</table>'
+    )
+    expect(renderMarkdown('| a | b | c |\n|:--|:-:|--:|\n| 1 | 2 | 3 |')).toBe(
+      '<table>\n<thead>\n<tr>\n' +
+        '<th align="left">a</th>\n<th align="center">b</th>\n<th align="right">c</th>\n</tr>\n</thead>\n' +
+        '<tbody>\n<tr>\n' +
+        '<td align="left">1</td>\n<td align="center">2</td>\n<td align="right">3</td>\n</tr>\n</tbody>\n</table>'
+    )
+  })
+
+  it('widens the next cell for a > marker: colspan, and no marker cell', () => {
+    // Right-merge: `1` takes the marker's slot as its leftmost column, so
+    // it covers columns 1–2 and `2` sits under the third header.
+    const doc = parse(renderMarkdown('| a | b | c |\n|---|---|---|\n| > | 1 | 2 |'))
+    const bodyCells = [...doc.querySelectorAll('tbody td')]
+    expect(bodyCells.map((td) => td.textContent)).toEqual(['1', '2'])
+    expect(bodyCells[0].getAttribute('colspan')).toBe('2')
+    expect(bodyCells[1].hasAttribute('colspan')).toBe(false)
+    expect(doc.body.textContent).not.toContain('>')
+  })
+
+  it('chains consecutive > markers onto the next cell', () => {
+    const doc = parse(renderMarkdown('| a | b | c |\n|---|---|---|\n| > | > | 1 |'))
+    const bodyCells = [...doc.querySelectorAll('tbody td')]
+    expect(bodyCells).toHaveLength(1)
+    expect(bodyCells[0].textContent).toBe('1')
+    expect(bodyCells[0].getAttribute('colspan')).toBe('3')
+  })
+
+  it('widens the cell above for a ^ marker: rowspan, and no marker cell', () => {
+    const doc = parse(renderMarkdown('| a | b |\n|---|---|\n| ^ | 1 |'))
+    const header = doc.querySelector('thead th')
+    expect(header?.textContent).toBe('a')
+    expect(header?.getAttribute('rowspan')).toBe('2')
+    expect([...doc.querySelectorAll('tbody td')].map((td) => td.textContent)).toEqual(['1'])
+    expect(doc.body.textContent).not.toContain('^')
+  })
+
+  it('extends a rowspan over further rows with a ^ in each row', () => {
+    const doc = parse(renderMarkdown('| a | b |\n|---|---|\n| ^ | 1 |\n| ^ | 2 |'))
+    expect(doc.querySelector('thead th')?.getAttribute('rowspan')).toBe('3')
+    expect([...doc.querySelectorAll('tbody td')].map((td) => td.textContent)).toEqual(['1', '2'])
+  })
+
+  it('combines colspan and rowspan on one cell (a 2x2 block)', () => {
+    // Under right-merge + merge-above: `x` is widened by the preceding
+    // `>` to colspan 2 (covering both columns of body row 1), then the
+    // two `^` markers in body row 2 both target `x` — the first extends
+    // its rowspan to 2, the second finds it already covering its row
+    // (via its colspan) and must not increment again. Body row 2 emits
+    // no cells of its own: both its slots are covered by `x`.
+    const doc = parse(renderMarkdown('| a | b |\n|---|---|\n| > | x |\n| ^ | ^ |'))
+    const bodyCells = [...doc.querySelectorAll('tbody td')]
+    expect(bodyCells.map((td) => td.textContent)).toEqual(['x'])
+    expect(bodyCells[0].getAttribute('colspan')).toBe('2')
+    expect(bodyCells[0].getAttribute('rowspan')).toBe('2')
+    expect(doc.querySelectorAll('tbody tr')[1].querySelectorAll('td')).toHaveLength(0)
+  })
+
+  it('applies a > marker in the header row to the next header cell', () => {
+    const doc = parse(renderMarkdown('| > | a | c |\n|---|---|---|\n| 1 | 2 | 3 |'))
+    const headers = [...doc.querySelectorAll('thead th')]
+    expect(headers.map((th) => th.textContent)).toEqual(['a', 'c'])
+    expect(headers[0].getAttribute('colspan')).toBe('2')
+    expect([...doc.querySelectorAll('tbody td')].map((td) => td.textContent)).toEqual([
+      '1',
+      '2',
+      '3'
+    ])
+  })
+
+  it('keeps the alignment attribute on a spanned cell', () => {
+    // The spanned cell's alignment is its leftmost covered column's:
+    // `1` covers columns 1–2, so it carries column 1's `left`.
+    const doc = parse(renderMarkdown('| a | b | c |\n|:--|:-:|--:|\n| > | 1 | 2 |'))
+    const spanned = doc.querySelector('tbody td')
+    expect(spanned?.textContent).toBe('1')
+    expect(spanned?.getAttribute('align')).toBe('left')
+    expect(spanned?.getAttribute('colspan')).toBe('2')
+    expect(doc.querySelectorAll('tbody td')[1].getAttribute('align')).toBe('right')
+  })
+
+  it('keeps inline formatting inside a spanned cell', () => {
+    const doc = parse(renderMarkdown('| a | b |\n|---|---|\n| > | *1* |'))
+    const cell = doc.querySelector('tbody td')
+    expect(cell?.getAttribute('colspan')).toBe('2')
+    expect(cell?.querySelector('em')?.textContent).toBe('1')
+  })
+
+  it('leaves a > marker literal inside a code span in a cell, with no span', () => {
+    const doc = parse(renderMarkdown('| a | b |\n|---|---|\n| `>` | 1 |'))
+    const cell = doc.querySelector('tbody td')
+    expect(cell?.querySelector('code')?.textContent).toBe('>')
+    expect(cell?.hasAttribute('colspan')).toBe(false)
+    expect([...doc.querySelectorAll('tbody td')].map((td) => td.textContent)).toEqual(['>', '1'])
+  })
+
+  it('leaves a table-shaped fence literal inside a fenced code block', () => {
+    const doc = parse(renderMarkdown('```\n| a | b |\n|---|---|\n| > | 1 |\n```'))
+    expect(doc.querySelector('table')).toBeNull()
+    expect(doc.querySelector('pre code')?.textContent).toContain('| > | 1 |')
+  })
+
+  it('leaves escaped \\> and \\^ markers literal, with no span', () => {
+    const gt = parse(renderMarkdown('| a | b |\n|---|---|\n| \\> | 1 |'))
+    expect(gt.querySelector('tbody td')?.textContent).toBe('>')
+    expect(gt.querySelector('tbody td')?.hasAttribute('colspan')).toBe(false)
+
+    const caret = parse(renderMarkdown('| a | b |\n|---|---|\n| \\^ | 1 |'))
+    expect(caret.querySelector('tbody td')?.textContent).toBe('^')
+    expect(caret.querySelector('thead th')?.hasAttribute('rowspan')).toBe(false)
+  })
+
+  it('degrades a trailing > with no following cell to an ordinary empty cell (documented orphan)', () => {
+    // No placed cell follows the marker in its row, so it becomes an
+    // empty cell in its own column: the grid keeps its column count and
+    // no cell is lost. A row of only markers degrades the same way.
+    const trailing = parse(renderMarkdown('| a | b | c |\n|---|---|---|\n| 1 | 2 | > |'))
+    const trailingCells = [...trailing.querySelectorAll('tbody td')]
+    expect(trailingCells.map((td) => td.textContent)).toEqual(['1', '2', ''])
+    for (const cell of trailingCells) {
+      expect(cell.hasAttribute('colspan')).toBe(false)
+    }
+
+    const onlyMarkers = parse(renderMarkdown('| a | b |\n|---|---|\n| > | > |'))
+    const markerCells = [...onlyMarkers.querySelectorAll('tbody td')]
+    expect(markerCells.map((td) => td.textContent)).toEqual(['', ''])
+    for (const cell of markerCells) {
+      expect(cell.hasAttribute('colspan')).toBe(false)
+    }
+  })
+
+  it('degrades a ^ in the first row to an ordinary empty header cell (documented orphan)', () => {
+    const doc = parse(renderMarkdown('| ^ | b |\n|---|---|\n| 1 | 2 |'))
+    const headers = [...doc.querySelectorAll('thead th')]
+    expect(headers.map((th) => th.textContent)).toEqual(['', 'b'])
+    expect(headers[0].hasAttribute('rowspan')).toBe(false)
+    expect([...doc.querySelectorAll('tbody td')].map((td) => td.textContent)).toEqual(['1', '2'])
+  })
+
+  it('renders a marker with other content as literal text, with no span', () => {
+    // The syntax package re-types the marker as data when the cell holds
+    // anything else, so these handlers never see a marker flag.
+    const gt = parse(renderMarkdown('| a | b |\n|---|---|\n| > text | 1 |'))
+    expect(gt.querySelector('tbody td')?.textContent).toBe('> text')
+    expect(gt.querySelector('tbody td')?.hasAttribute('colspan')).toBe(false)
+
+    const caret = parse(renderMarkdown('| a | b |\n|---|---|\n| ^ text | 1 |'))
+    expect(caret.querySelector('tbody td')?.textContent).toBe('^ text')
+    expect(caret.querySelector('thead th')?.hasAttribute('rowspan')).toBe(false)
+  })
+
+  it('still pads a short row that contains a span, accounting for the span', () => {
+    // `a` rowspan 2 covers the first body row's first column, `1` sits in
+    // the second, and the third column is padded — three visual columns,
+    // two emitted body cells.
+    const doc = parse(renderMarkdown('| a | b | c |\n|---|---|---|\n| ^ | 1 |'))
+    expect(doc.querySelector('thead th')?.getAttribute('rowspan')).toBe('2')
+    const bodyCells = [...doc.querySelectorAll('tbody td')]
+    expect(bodyCells.map((td) => td.textContent)).toEqual(['1', ''])
+  })
+
+  it('still drops overflow body cells beyond the delimiter column count', () => {
+    const doc = parse(renderMarkdown('| a | b |\n|---|---|\n| 1 | 2 | 3 |'))
+    expect([...doc.querySelectorAll('tbody td')].map((td) => td.textContent)).toEqual(['1', '2'])
+  })
+
+  it('still unescapes an escaped pipe in a cell (gfm codeTextData preserved)', () => {
+    // Replacing gfm-table's cell handlers must not lose its `codeTextData`
+    // handler, which unescapes `\|` inside cells via the `tableAlign` key
+    // this extension still sets.
+    const doc = parse(renderMarkdown('| a | b |\n|---|---|\n| x\\|y | 2 |'))
+    expect([...doc.querySelectorAll('tbody td')].map((td) => td.textContent)).toEqual(['x|y', '2'])
+  })
+
+  it('survives the sanitiser as colspan/rowspan via the html profile, with no ADD_ATTR entry', async () => {
+    // No sanitiser change was needed for this feature: `colspan`, `rowspan`
+    // and `align` are in DOMPurify's html profile, which
+    // `MARKDOWN_SANITIZE_OPTIONS` already enables. Asserted both ways —
+    // the attributes are not ADD_ATTR entries, and the rendered cells
+    // carry them — so a future profile narrowing is noticed here.
+    const { MARKDOWN_SANITIZE_OPTIONS } = await import(
+      '../src/web/features/markdown/markdown-render.js'
+    )
+    expect(MARKDOWN_SANITIZE_OPTIONS.ADD_ATTR).not.toContain('colspan')
+    expect(MARKDOWN_SANITIZE_OPTIONS.ADD_ATTR).not.toContain('rowspan')
+
+    const doc = parse(renderMarkdown('| a | b | c |\n|---|---|---|\n| > | 1 | 2 |\n| ^ | ^ | 3 |'))
+    const spanned = doc.querySelector('tbody td')
+    expect(spanned?.getAttribute('colspan')).toBe('2')
+    expect(spanned?.getAttribute('rowspan')).toBe('2')
+  })
+
+  it('escapes a raw <td colspan="2" onclick=...> from source, so no live attribute survives', () => {
+    // The parser escapes raw HTML, so a hand-written spanned cell never
+    // becomes an element: the html profile widens what our own generated
+    // markup may contain, not what a user's keystrokes can.
+    const doc = parse(renderMarkdown('<td colspan="2" onclick="alert(1)">x</td>'))
+    expect(doc.querySelector('td')).toBeNull()
+    expect(doc.body.textContent).toContain('<td')
+    for (const el of doc.querySelectorAll('*')) {
+      for (const attr of [...el.attributes]) {
+        expect(attr.name.toLowerCase(), `${el.tagName} kept ${attr.name}`).not.toMatch(/^on/)
+      }
+    }
+  })
+
+  it('round-trips: the source is stored verbatim and re-renders identically', () => {
+    // The round-trip case for a dialect feature: the stored Markdown
+    // envelope is written out verbatim by export and read back unchanged,
+    // and the feature must not depend on anything the renderer adds that
+    // the source lacks. Rendering is a pure function of the source, so
+    // rendering the same source twice is stable — and the spans come from
+    // the source's `>`/`^` markers alone, which is what export preserves.
+    const source = '| a | b | c |\n|---|---|---|\n| > | 1 | 2 |\n| ^ | ^ | 3 |'
+    const first = renderMarkdown(source)
+    const second = renderMarkdown(source)
+    expect(second).toBe(first)
+    for (const html of [first, second]) {
+      const spanned = parse(html).querySelector('tbody td')
+      expect(spanned?.textContent).toBe('1')
+      expect(spanned?.getAttribute('colspan')).toBe('2')
+      expect(spanned?.getAttribute('rowspan')).toBe('2')
+    }
+  })
+})

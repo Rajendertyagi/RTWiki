@@ -2,12 +2,14 @@ import DOMPurify, { type Config } from 'dompurify'
 import { micromark } from 'micromark'
 import { defList, defListHtml } from 'micromark-extension-definition-list'
 import { type Directive, directive, directiveHtml } from 'micromark-extension-directive'
+import { extendedTable } from 'micromark-extension-extended-table'
 import { frontmatter, frontmatterHtml } from 'micromark-extension-frontmatter'
 import { gfm, gfmHtml } from 'micromark-extension-gfm'
 import { math, mathHtml } from 'micromark-extension-math'
 import { radioListItem, radioListItemHtml } from 'micromark-extension-misc-radio-list-item'
 import { codes } from 'micromark-util-symbol'
 import { UI_TEXT } from '../../config/index.js'
+import { extendedTableHtml } from './extended-table-html.js'
 import { headingIdHtml, headingIdTextRule } from './heading-id-inline-rule.js'
 import { highlightHtml, highlightTextRule } from './highlight-inline-rule.js'
 import { isCalloutDirective, renderCalloutDirective } from './markdown-callouts.js'
@@ -32,7 +34,10 @@ import { wikiLinkHtml, wikiLinkTextRule } from './wiki-link-inline-rule.js'
  * multiple-choice study notes, plus definition lists (`Term` followed by
  * `: definition`), plus stable heading ids (`## Title {#my-id}` →
  * `<h2 id="my-id">Title</h2>`, ATX headings only — see
- * `heading-id-inline-rule.ts`).
+ * `heading-id-inline-rule.ts`), plus extended-table cell markers (`>` →
+ * `colspan`, `^` → `rowspan` — syntax from the pinned
+ * `micromark-extension-extended-table`, HTML assembly hand-rolled in
+ * `extended-table-html.ts` because the package generates no span HTML).
  *
  * Each extension has two halves — the first parses the syntax, the second
  * serialises it — and both are composed here, once, at module scope, so every
@@ -230,8 +235,8 @@ export interface MarkdownRenderOptions {
  * at document start, never rendered), GFM, definition lists, `* (x)`
  * radio list items, directives, maths (package `flow`, our GitHub-adjacency
  * `text`), `==highlight==`, `[[page-id]]` note links (with an optional
- * `#fragment` naming a heading id on the target page), and `{#id}` heading
- * ids on ATX headings.
+ * `#fragment` naming a heading id on the target page), `{#id}` heading
+ * ids on ATX headings, and extended-table `>`/`^` cell markers.
  *
  * This is a factory rather than a module constant for one reason only: the
  * wiki-link serialiser needs the title resolver, which is caller state. Every
@@ -256,6 +261,15 @@ export function createMarkdownOptions(options: MarkdownRenderOptions = {}) {
       // `frontmatterHtml` below).
       frontmatter(['yaml', 'toml']),
       gfm(),
+      // Extended-table cell markers (`>` → colspan, `^` → rowspan), after
+      // GFM: the constructs are text constructs that only fire at the start
+      // of a table cell, so GFM's table tokenizer must own the cell first.
+      // The package exports `extendedTable` as a plain extension object, not
+      // a factory, so it is composed uncalled — measured against
+      // `micromark-extension-extended-table@2.0.3`. Only the syntax half is
+      // adopted: the package's HTML writes the marker characters back as
+      // text and generates no span attributes (see `extended-table-html.ts`).
+      extendedTable,
       // Definition lists (`Term` then `: definition`), after GFM. The package
       // exports `defList` as a plain extension object keyed on `:` (58) in
       // `document`, not as a factory, so it is composed uncalled — measured
@@ -304,6 +318,24 @@ export function createMarkdownOptions(options: MarkdownRenderOptions = {}) {
       // (asserted by test).
       frontmatterHtml(['yaml', 'toml']),
       gfmHtml(),
+      // Extended-table HTML assembly, immediately after `gfmHtml()` — the
+      // position is load-bearing. micromark combines HTML extensions by
+      // assignment in order, so a later handler for the same token+phase
+      // replaces an earlier one: registering this after `gfmHtml()` makes
+      // its `table`/`tableRow`/`tableData`/`tableHeader`/`tableHead`/
+      // `tableBody` handlers replace gfm-table's, which is what lets a
+      // `>`/`^` marker widen a cell whose tag gfm-table would already have
+      // emitted. The package's own `extendedTableHtml` is deliberately not
+      // registered (it only writes the marker characters back as text).
+      // gfm-table's `codeTextData` handler is not replaced and keeps
+      // unescaping `\|` in cells, because `extendedTableHtml` still stores
+      // the alignment array under gfm-table's `tableAlign` key. No sanitiser
+      // change is needed: `colspan`, `rowspan` and `align` survive
+      // DOMPurify's html profile on `td`/`th` — asserted by test, so a
+      // future profile narrowing is noticed there rather than silently
+      // dropping the spans. See `extended-table-html.ts` for the full
+      // placement rules and orphan-marker decisions.
+      extendedTableHtml(),
       // `<dl>` / `<dt>` / `<dd>` for the definition-list construct above, after
       // GFM. `defListHtml` is likewise a plain object in 2.0.2, not a factory,
       // so it is composed uncalled. No sanitiser change is needed:
