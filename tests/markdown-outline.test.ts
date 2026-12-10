@@ -55,4 +55,12 @@ describe('markdown outline', () => {
   it('closes a trailing ATX marker', () => {
     expect(extractMarkdownOutline('## Closed ##')[0].text).toBe('Closed')
   })
+
+  it('strips a trailing {#id} heading marker so the entry matches the preview', () => {
+    // The mdast parser does not know the `{#id}` construct, so without the
+    // strip the outline would show `Section {#target}` while the preview
+    // shows `Section` under `<h2 id="target">`.
+    const outline = extractMarkdownOutline('## Section {#target}\n\n## Plain')
+    expect(outline.map((e) => e.text)).toEqual(['Section', 'Plain'])
+  })
 })

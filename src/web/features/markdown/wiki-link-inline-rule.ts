@@ -28,6 +28,26 @@ declare module 'micromark-util-types' {
 }
 
 /**
+ * The longest heading fragment a note link may carry after the `#`.
+ *
+ * The bound exists so a candidate scan stays bounded: a 65th fragment
+ * character proves the candidate cannot validate, and failing there is the
+ * same idea as the 36-character UUID bound in the tokenizer — `nok` rewinds
+ * either way, so scanning to the end of the line would buy nothing.
+ */
+const MAX_FRAGMENT_LENGTH = 64
+
+/**
+ * The fragment charset: letters, digits, underscore and hyphen, one or more.
+ *
+ * This is the same charset a heading id accepts (`heading-id-inline-rule.ts`),
+ * which is what makes the two halves compose: every id a heading can carry
+ * is a fragment a note link can name. The set contains no quote, space or
+ * `]`, which is what makes the fragment safe to append to an href.
+ */
+const FRAGMENT_PATTERN = /^[A-Za-z0-9_-]+$/
+
+/**
  * Inline `[[page-id]]` note links, as a hand-rolled micromark text construct.
  *
  * ## Why this is hand-rolled and the package is not used
@@ -41,12 +61,17 @@ declare module 'micromark-util-types' {
  *
  * ## The rule implemented
  *
- * Exactly `[[`, a canonical UUID, then `]]`, all on one line:
+ * Exactly `[[`, a canonical UUID, an optional `#fragment`, then `]]`, all on
+ * one line. The fragment names a heading id (`{#my-id}` — see
+ * `heading-id-inline-rule.ts`) on the target page:
  *
  * | Source                                  | Result                                   |
  * | --------------------------------------- | ---------------------------------------- |
  * | `[[<uuid>]]` (resolver knows the id)    | `<a href="#/page/<uuid>">Title</a>`      |
  * | `[[<uuid>]]` (resolver does not)        | `<span class="rtwiki-broken-link">[[<uuid>]]</span>` |
+ * | `[[<uuid>#slug]]` (resolver knows)      | `<a href="#/page/<uuid>#slug">Title</a>` |
+ * | `[[<uuid>#slug]]` (resolver does not)   | broken-link span, whole `[[<uuid>#slug]]` literal |
+ * | `[[<uuid>#]]`, `[[<uuid>#bad slug]]`, `[[#slug]]` | literal text (empty/bad fragment, or no UUID) |
  * | `[[short]]`, `[[12345678]]`             | literal text (not a canonical UUID)      |
  * | `[[<uuid>]`, `[[`, `[[x`                | literal text (no complete `[[uuid]]`)    |
  * | `\[[<uuid>]]`                           | literal text (the first `[` is escaped)  |
@@ -144,6 +169,20 @@ export function wikiLinkTextRule(): Construct {
     let id = ''
 
     /**
+     * The candidate fragment after `#`, and whether the scan is past it.
+     *
+     * Collected separately from the id for the same reason the id is
+     * collected at all: a character-at-a-time state machine cannot look
+     * ahead to the closing `]]`, so both halves are accumulated as they are
+     * consumed and validated whole once the closer has been read. The `#`
+     * itself belongs to neither accumulator — it is consumed into the
+     * `wikiLinkId` token (so the token slice still reads `uuid#fragment`)
+     * and only flips the phase.
+     */
+    let fragment = ''
+    let inFragment = false
+
+    /**
      * @type {State}
      *   Start of a candidate, at the first `[`.
      *
@@ -184,22 +223,51 @@ export function wikiLinkTextRule(): Construct {
 
     /**
      * @type {State}
-     *   Inside the candidate id.
+     *   Inside the candidate id, then inside its fragment.
      *
-     * The id ends at the first `]`. A `[`, a line ending, end of input, or
-     * whitespace inside the brackets can never become a canonical UUID, so
-     * each fails the candidate immediately — `nok` rewinds, and the text is
-     * re-read as ordinary content. The length bound is the same idea: a
-     * canonical UUID is 36 characters, so a 37th id character proves the
-     * candidate cannot validate, and failing there bounds the scan instead
-     * of consuming to the end of the line looking for a `]]` that would
-     * only be rewound anyway.
+     * The id ends at the first `]` or at `#`, which flips the scan into the
+     * fragment phase. A `[`, a line ending, end of input, or whitespace
+     * inside the brackets can never become a canonical UUID, so each fails
+     * the candidate immediately — `nok` rewinds, and the text is re-read as
+     * ordinary content. The length bounds are the same idea: a canonical
+     * UUID is 36 characters and a fragment is at most
+     * {@link MAX_FRAGMENT_LENGTH}, so a character past either bound proves
+     * the candidate cannot validate, and failing there bounds the scan
+     * instead of consuming to the end of the line looking for a `]]` that
+     * would only be rewound anyway.
+     *
+     * The `#` transition fails immediately when there is no UUID part yet
+     * (`[[#slug]]`) or when a second `#` appears — `#` is outside the
+     * fragment charset, so neither can ever validate. Whether the fragment
+     * is non-empty (`[[<uuid>#]]`) is decided in {@link afterClose}, once
+     * the closer has been read, like the UUID check itself.
      */
     function idState(code: Code): State | undefined {
       if (code === codes.rightSquareBracket) {
         effects.exit('wikiLinkId')
         effects.enter('wikiLinkSequence')
         return sequenceClose(code)
+      }
+      if (code === codes.numberSign) {
+        if (inFragment || id.length === 0) return nok(code)
+        inFragment = true
+        effects.consume(code)
+        return idState
+      }
+      if (inFragment) {
+        if (
+          code === codes.eof ||
+          code === codes.leftSquareBracket ||
+          isWhitespace(code) ||
+          isLineEnding(code) ||
+          !isFragmentCode(code) ||
+          fragment.length >= MAX_FRAGMENT_LENGTH
+        ) {
+          return nok(code)
+        }
+        effects.consume(code)
+        fragment += String.fromCharCode(code)
+        return idState
       }
       if (
         code === codes.eof ||
@@ -231,8 +299,10 @@ export function wikiLinkTextRule(): Construct {
     /**
      * @type {State}
      *   The closing pair has ended. Exactly two `]` close the candidate —
-     *   a single `]` (`[[<uuid>]`) is not a wiki link — and the accumulated
-     *   id must be a canonical UUID. Either failure returns `nok`, which
+     *   a single `]` (`[[<uuid>]`) is not a wiki link — the accumulated id
+     *   must be a canonical UUID, and a fragment, when the `#` phase was
+     *   entered, must be non-empty and within the charset and length bound
+     *   (`[[<uuid>#]]` is not a wiki link). Any failure returns `nok`, which
      *   rewinds the whole candidate so core parsing re-reads it as ordinary
      *   text or as an ordinary link (`[[a]](url)`).
      */
@@ -241,6 +311,14 @@ export function wikiLinkTextRule(): Construct {
       effects.consume(code)
       effects.exit('wikiLinkSequence')
       if (!isUuid(id)) return nok(code)
+      if (
+        inFragment &&
+        (fragment.length === 0 ||
+          fragment.length > MAX_FRAGMENT_LENGTH ||
+          !FRAGMENT_PATTERN.test(fragment))
+      ) {
+        return nok(code)
+      }
       effects.exit('wikiLink')
       return ok(code)
     }
@@ -253,6 +331,18 @@ export function wikiLinkTextRule(): Construct {
     // same failure.)
     return start
   }
+}
+
+/** Whether a code is a letter, digit, underscore or hyphen — the fragment charset. */
+function isFragmentCode(code: Code): boolean {
+  if (code === null) return false
+  return (
+    (code >= codes.digit0 && code <= codes.digit9) ||
+    (code >= codes.uppercaseA && code <= codes.uppercaseZ) ||
+    (code >= codes.lowercaseA && code <= codes.lowercaseZ) ||
+    code === codes.underscore ||
+    code === codes.dash
+  )
 }
 
 /** Whether a code is a space or a tab. */
@@ -276,13 +366,17 @@ function isLineEnding(code: Code): boolean {
  *
  * ## Safety: two facts, both load-bearing
  *
- * 1. **No user data reaches an attribute except a validated UUID.**
- *    `buildInternalLinkHref` only concatenates (`#/page/` + id), so it is
- *    safe exactly when the id cannot contain a quote, a space, or a `]`.
- *    The tokenizer already validated the id with {@link isUuid} before
- *    emitting the token, and this handler validates again before
- *    concatenating — the href is built from a canonical UUID or not at all,
- *    even if a future tokenizer change let a non-UUID token through.
+ * 1. **No user data reaches an attribute except a validated UUID and a
+ *    validated fragment.** `buildInternalLinkHref` only concatenates
+ *    (`#/page/` + id), so it is safe exactly when the id cannot contain a
+ *    quote, a space, or a `]`. The tokenizer already validated the id with
+ *    {@link isUuid} before emitting the token, and this handler validates
+ *    again before concatenating — the href is built from a canonical UUID
+ *    or not at all, even if a future tokenizer change let a non-UUID token
+ *    through. The optional `#fragment` is appended the same way: split from
+ *    the slice at the first `#`, re-matched against the fragment charset
+ *    and length bound here, and only then concatenated — the charset
+ *    contains no quote, so the fragment cannot break out of the attribute.
  * 2. **The title is text, never markup.** It is written through
  *    `this.encode` (the compiler's escaper) via `this.raw`, never
  *    interpolated unescaped into a tag string. A title may contain `[`,
@@ -293,9 +387,10 @@ function isLineEnding(code: Code): boolean {
  *    alt text the anchor tags vanish and the title text remains, which is
  *    what alt text is for.
  *
- * The unresolved branch emits the literal source `[[<id>]]` — recovered from
- * the token slice, encoded the same way — inside the broken-link span, so
- * the reader sees exactly what was written and the id survives for repair.
+ * The unresolved branch emits the literal source — `[[<id>]]`, or the whole
+ * `[[<id>#slug]]` when a fragment was written — recovered from the token
+ * slice, encoded the same way, inside the broken-link span, so the reader
+ * sees exactly what was written and the id survives for repair.
  * The span carries no attribute derived from the document beyond its fixed
  * class.
  *
@@ -309,10 +404,21 @@ function isLineEnding(code: Code): boolean {
 export function wikiLinkHtml(resolvePageTitle: (id: string) => string | undefined): HtmlExtension {
   const onexitWikiLink: Handle = function (token) {
     const literal = this.sliceSerialize(token)
-    const id = literal.slice(2, -2)
-    const title = isUuid(id) ? resolvePageTitle(id) : undefined
+    const inner = literal.slice(2, -2)
+    // Split at the first `#`: everything before it is the page id, everything
+    // after it is the heading fragment. A second `#` lands inside the
+    // fragment half and fails the charset re-validation below, so the whole
+    // candidate falls to the broken-link span rather than anchoring.
+    const hashIndex = inner.indexOf('#')
+    const id = hashIndex === -1 ? inner : inner.slice(0, hashIndex)
+    const fragment = hashIndex === -1 ? '' : inner.slice(hashIndex + 1)
+    const validFragment =
+      hashIndex === -1 ||
+      (fragment.length <= MAX_FRAGMENT_LENGTH && FRAGMENT_PATTERN.test(fragment))
+    const title = isUuid(id) && validFragment ? resolvePageTitle(id) : undefined
     if (title !== undefined) {
-      this.tag(`<a href="${buildInternalLinkHref(id)}">`)
+      const href = buildInternalLinkHref(id) + (fragment ? `#${fragment}` : '')
+      this.tag(`<a href="${href}">`)
       this.raw(this.encode(title))
       this.tag('</a>')
       return

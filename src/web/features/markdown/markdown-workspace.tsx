@@ -784,14 +784,45 @@ export default function MarkdownPageWorkspace({
             // `#/page/<id>` anchors are intercepted — every other link keeps
             // its default behaviour. The id is read back through the shared
             // `parseInternalLinkHref`, the same parser stored rich links use.
+            // A `[[<uuid>#slug]]` note link carries a heading fragment after
+            // the page id (see the handler): same-page fragments scroll to
+            // the named heading in this preview; cross-page fragments are
+            // dropped and navigation lands on the target page.
             onClick={(event) => {
               const anchor = (event.target as HTMLElement | null)?.closest?.('a[href^="#/page/"]')
               if (!anchor) return
               const href = anchor.getAttribute('href')
-              const id = href ? parseInternalLinkHref(href) : null
-              if (!id) return
+              const parsed = href ? parseInternalLinkHref(href) : null
+              if (!parsed) return
+              // `parseInternalLinkHref` returns everything after `#/page/`,
+              // heading fragment included — split the fragment off before
+              // comparing page ids.
+              const hashIndex = parsed.indexOf('#')
+              const targetPageId = hashIndex === -1 ? parsed : parsed.slice(0, hashIndex)
+              const rawSlug = hashIndex === -1 ? '' : parsed.slice(hashIndex + 1)
+              // Only a slug in the heading-id charset can name a rendered
+              // heading; anything else (an ordinary Markdown link that
+              // merely starts with `#/page/`) falls through to plain page
+              // navigation below.
+              const slug = /^[A-Za-z0-9_-]+$/.test(rawSlug) ? rawSlug : ''
+              if (slug && targetPageId === pageId) {
+                event.preventDefault()
+                // Attribute selector, not a bare `#slug`: the slug is
+                // document data, and `[id="…"]` needs no selector escaping
+                // for the id charset.
+                previewRef.current
+                  ?.querySelector(`[id="${slug}"]`)
+                  ?.scrollIntoView({ block: 'start' })
+                return
+              }
+              if (!targetPageId) return
               event.preventDefault()
-              onOpenPage?.(id)
+              // Cross-page fragments are dropped: navigation lands on the
+              // target page without scrolling to the named heading. The
+              // target page's preview is not mounted yet at click time, so
+              // there is nothing to scroll to — same-page fragments above
+              // are the supported case.
+              onOpenPage?.(targetPageId)
             }}
             // biome-ignore lint/security/noDangerouslySetInnerHtml: sanitized Markdown HTML via DOMPurify (micromark escapes raw HTML; strict allowlist on top)
             dangerouslySetInnerHTML={{ __html: html }}

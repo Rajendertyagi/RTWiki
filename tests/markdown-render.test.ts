@@ -1469,6 +1469,184 @@ describe('the [[ ]] note link', () => {
     )
     expect(renderMarkdown(source)).toBe(renderMarkdown(source))
   })
+
+  it('renders a known [[<uuid>#slug]] as an anchor carrying the fragment', () => {
+    // The fragment names a heading id on the target page. The href is the
+    // internal page href plus `#slug`, and the loose stored-href reader
+    // still accepts it — returning `<uuid>#slug` whole, which is what the
+    // workspace click delegation splits back apart.
+    const doc = parse(renderWiki(`[[${KNOWN_ID}#section-1]]`))
+    const anchor = doc.querySelector('a')
+    expect(anchor, 'a known id with a fragment must render an anchor').not.toBeNull()
+    expect(anchor?.getAttribute('href')).toBe(`#/page/${KNOWN_ID}#section-1`)
+    expect(anchor?.textContent).toBe('Known Title')
+    expect(parseInternalLinkHref(anchor?.getAttribute('href') ?? '')).toBe(`${KNOWN_ID}#section-1`)
+  })
+
+  it('renders an unknown [[<uuid>#slug]] as the whole literal in a broken-link span', () => {
+    // The fragment does not rescue an unknown id, and the span keeps the
+    // whole source — fragment included — so the reader sees exactly what
+    // was written.
+    const doc = parse(renderWiki(`[[${UNKNOWN_ID}#section-1]]`))
+    expect(doc.querySelector('a'), 'an unknown id must not become an anchor').toBeNull()
+    const span = doc.querySelector('span.rtwiki-broken-link')
+    expect(span, 'an unknown id must render the broken-link span').not.toBeNull()
+    expect(span?.textContent).toBe(`[[${UNKNOWN_ID}#section-1]]`)
+  })
+
+  it.each([
+    [`[[${KNOWN_ID}#]]`],
+    [`[[${KNOWN_ID}#bad slug]]`],
+    ['[[#section-1]]'],
+    [`[[${KNOWN_ID}#${'a'.repeat(65)}]]`]
+  ])('leaves the malformed fragment candidate %s as plain literal text', (source) => {
+    // An empty fragment, a fragment outside the id charset, a fragment with
+    // no UUID before it, and a fragment past the length bound are not note
+    // links at all — no anchor, and not an unresolved link either: just
+    // text that was never a link.
+    const doc = parse(renderWiki(source))
+    expect(doc.querySelector('a'), `"${source}" must not become an anchor`).toBeNull()
+    expect(doc.querySelector('.rtwiki-broken-link'), `"${source}"`).toBeNull()
+    expect(doc.body.textContent).toBe(source)
+  })
+})
+
+describe('heading ids ({#id} on ATX headings)', () => {
+  /**
+   * `## Title {#my-id}` → `<h2 id="my-id">Title</h2>`. Hand-rolled in
+   * `heading-id-inline-rule.ts` because the pinned `micromark-heading-id`
+   * package is syntax-only (no HTML serializer), so it cannot emit the
+   * attribute in this pipeline. The cases below pin: the id attribute and
+   * the swallowed marker, invalid ids staying literal, the ATX-only gate
+   * (paragraph and setext stay literal), code and escapes staying literal,
+   * duplicate ids both emitting, the sanitiser keeping the generated `id`
+   * while raw source markup stays escaped, and the round trip.
+   */
+
+  it('puts the id on the heading element and drops the marker from its text', () => {
+    const doc = parse(renderMarkdown('## Title {#my-id}'))
+    const heading = doc.querySelector('h2')
+    expect(heading, 'the ATX heading must render').not.toBeNull()
+    expect(heading?.getAttribute('id')).toBe('my-id')
+    expect(heading?.textContent).toBe('Title')
+  })
+
+  it('applies at every ATX rank', () => {
+    const doc = parse(renderMarkdown('# One {#one}\n\n### Three {#three}'))
+    expect(doc.querySelector('h1')?.getAttribute('id')).toBe('one')
+    expect(doc.querySelector('h1')?.textContent).toBe('One')
+    expect(doc.querySelector('h3')?.getAttribute('id')).toBe('three')
+    expect(doc.querySelector('h3')?.textContent).toBe('Three')
+  })
+
+  it('leaves a heading with no marker exactly as core renders it', () => {
+    // Regression pin for the deferred opening tag: a heading carrying no
+    // `{#id}` must come out byte-identical to core's — no id attribute, no
+    // trimmed or added whitespace.
+    const doc = parse(renderMarkdown('## Plain Title'))
+    const heading = doc.querySelector('h2')
+    expect(heading?.hasAttribute('id')).toBe(false)
+    expect(heading?.textContent).toBe('Plain Title')
+  })
+
+  it('keeps inline markup inside an id-carrying heading', () => {
+    const doc = parse(renderMarkdown('## **Bold** and `code` {#mixed}'))
+    const heading = doc.querySelector('h2')
+    expect(heading?.getAttribute('id')).toBe('mixed')
+    expect(heading?.querySelector('strong')?.textContent).toBe('Bold')
+    expect(heading?.querySelector('code')?.textContent).toBe('code')
+    expect(heading?.textContent).toBe('Bold and code')
+  })
+
+  it.each(['## Title {#bad id}', '## Title {#bad!}', '## Title {#}'])(
+    'leaves the invalid id in %s as literal heading text, with no id attribute',
+    (source) => {
+      // A space or punctuation outside the id charset, and an empty id, can
+      // never validate — the candidate rewinds and the marker stays visible.
+      const doc = parse(renderMarkdown(source))
+      const heading = doc.querySelector('h2')
+      expect(heading?.hasAttribute('id')).toBe(false)
+      expect(heading?.textContent).toBe(source.slice('## '.length))
+    }
+  )
+
+  it('leaves {#id} literal in a paragraph', () => {
+    const doc = parse(renderMarkdown('Some text {#my-id} here'))
+    expect(doc.querySelector('[id="my-id"]'), 'no element may carry the id').toBeNull()
+    expect(doc.querySelector('p')?.textContent).toBe('Some text {#my-id} here')
+  })
+
+  it('leaves {#id} literal in a setext heading (documented limitation)', () => {
+    // Only ATX headings fire. A setext heading's text is ordinary inline
+    // text outside an `atxHeading` token, so the marker stays visible and
+    // no id is emitted — the documented limitation of the construct.
+    const doc = parse(renderMarkdown('Title {#my-id}\n==='))
+    const heading = doc.querySelector('h1')
+    expect(heading?.hasAttribute('id')).toBe(false)
+    expect(heading?.textContent).toBe('Title {#my-id}')
+  })
+
+  it('leaves {#id} literal inside a code span in a heading, while a real marker still applies', () => {
+    const doc = parse(renderMarkdown('## `{#code}` Title {#real}'))
+    const heading = doc.querySelector('h2')
+    expect(heading?.getAttribute('id')).toBe('real')
+    expect(heading?.querySelector('code')?.textContent).toBe('{#code}')
+    expect(heading?.textContent).toBe('{#code} Title')
+  })
+
+  it('leaves a heading-shaped line inside a fenced code block as code', () => {
+    const doc = parse(renderMarkdown('```\n## Fenced {#no}\n```'))
+    expect(doc.querySelector('h2'), 'fenced code must not become a heading').toBeNull()
+    expect(doc.querySelector('pre code')?.textContent).toContain('## Fenced {#no}')
+  })
+
+  it('leaves an escaped \\{#id} literal in a heading', () => {
+    const doc = parse(renderMarkdown('## Title \\{#esc}'))
+    const heading = doc.querySelector('h2')
+    expect(heading?.hasAttribute('id')).toBe(false)
+    expect(heading?.textContent).toBe('Title {#esc}')
+  })
+
+  it('emits duplicate ids on both headings (documented: no de-duplication)', () => {
+    // Two headings carrying the same id both emit it. There is deliberately
+    // no renaming pass — duplicate ids in the output are the author's doing
+    // and stay visible rather than being silently rewritten.
+    const doc = parse(renderMarkdown('## One {#dup}\n\n## Two {#dup}'))
+    const headings = [...doc.querySelectorAll('h2')]
+    expect(headings.map((h) => h.getAttribute('id'))).toEqual(['dup', 'dup'])
+    expect(headings.map((h) => h.textContent)).toEqual(['One', 'Two'])
+  })
+
+  it('keeps the generated id through the sanitiser, while raw source markup stays escaped', () => {
+    // The generated `id` attribute survives DOMPurify's html profile (that
+    // survival is what makes the feature work at all). Raw HTML in the
+    // source is a different matter: micromark escapes it, so a hand-written
+    // `<h2 id=… onclick=…>` in a heading arrives as visible text — no
+    // element, no handler attribute, nothing executable.
+    const generated = parse(renderMarkdown('## Title {#my-id}'))
+    expect(generated.querySelector('h2')?.getAttribute('id')).toBe('my-id')
+
+    const raw = parse(renderMarkdown('## <h2 id="raw" onclick="alert(1)">Title</h2>'))
+    const headings = [...raw.querySelectorAll('h2')]
+    expect(headings).toHaveLength(1)
+    expect(headings[0].getAttribute('id')).toBeNull()
+    expect(headings[0].textContent).toContain('<h2 id="raw" onclick="alert(1)">Title</h2>')
+    for (const el of raw.querySelectorAll('*')) {
+      for (const attr of [...el.attributes]) {
+        expect(attr.name.toLowerCase(), `${el.tagName} kept ${attr.name}`).not.toMatch(/^on/)
+      }
+    }
+  })
+
+  it('round-trips: the source is stored verbatim and re-renders identically', () => {
+    const source = '## Title {#my-id}\n\nSee [[123e4567-e89b-12d3-a456-426614174000#my-id]].'
+    const first = renderMarkdown(source)
+    const second = renderMarkdown(source)
+    expect(second).toBe(first)
+    const doc = parse(first)
+    expect(doc.querySelector('h2')?.getAttribute('id')).toBe('my-id')
+    expect(doc.querySelector('h2')?.textContent).toBe('Title')
+  })
 })
 
 describe('the sanitiser profile keeps what generated markup needs', () => {

@@ -8,6 +8,7 @@ import { math, mathHtml } from 'micromark-extension-math'
 import { radioListItem, radioListItemHtml } from 'micromark-extension-misc-radio-list-item'
 import { codes } from 'micromark-util-symbol'
 import { UI_TEXT } from '../../config/index.js'
+import { headingIdHtml, headingIdTextRule } from './heading-id-inline-rule.js'
 import { highlightHtml, highlightTextRule } from './highlight-inline-rule.js'
 import { isCalloutDirective, renderCalloutDirective } from './markdown-callouts.js'
 import {
@@ -29,7 +30,9 @@ import { wikiLinkHtml, wikiLinkTextRule } from './wiki-link-inline-rule.js'
  * GitHub-Flavored Markdown, plus `$…$` inline and `$$…$$`
  * display maths, plus `==highlight==`, plus `* (x)` radio list items for
  * multiple-choice study notes, plus definition lists (`Term` followed by
- * `: definition`).
+ * `: definition`), plus stable heading ids (`## Title {#my-id}` →
+ * `<h2 id="my-id">Title</h2>`, ATX headings only — see
+ * `heading-id-inline-rule.ts`).
  *
  * Each extension has two halves — the first parses the syntax, the second
  * serialises it — and both are composed here, once, at module scope, so every
@@ -226,7 +229,9 @@ export interface MarkdownRenderOptions {
  * Builds the full micromark extension set: YAML/TOML frontmatter (consumed
  * at document start, never rendered), GFM, definition lists, `* (x)`
  * radio list items, directives, maths (package `flow`, our GitHub-adjacency
- * `text`), `==highlight==`, and `[[page-id]]` note links.
+ * `text`), `==highlight==`, `[[page-id]]` note links (with an optional
+ * `#fragment` naming a heading id on the target page), and `{#id}` heading
+ * ids on ATX headings.
  *
  * This is a factory rather than a module constant for one reason only: the
  * wiki-link serialiser needs the title resolver, which is caller state. Every
@@ -282,7 +287,14 @@ export function createMarkdownOptions(options: MarkdownRenderOptions = {}) {
       // constructs splice before core ones, so this is attempted first at
       // every `[` and must rewind cleanly on anything that is not a complete
       // `[[<uuid>]]` — see `wiki-link-inline-rule.ts` for the precedence table.
-      { text: { [codes.leftSquareBracket]: wikiLinkTextRule() } }
+      { text: { [codes.leftSquareBracket]: wikiLinkTextRule() } },
+      // `{#id}` heading ids, after the wiki link: our own text construct,
+      // keyed on `{` (123), which no other text construct in this composition
+      // claims. It recognises the `{#id}` shape anywhere in inline text; the
+      // ATX-heading gate lives in its serialiser (see
+      // `heading-id-inline-rule.ts` for why the tokenizer cannot see the
+      // heading token), so outside an ATX heading the slice stays literal.
+      { text: { [codes.leftCurlyBrace]: headingIdTextRule() } }
     ],
     htmlExtensions: [
       // The serialiser half of frontmatter, first for the same reason as the
@@ -318,6 +330,16 @@ export function createMarkdownOptions(options: MarkdownRenderOptions = {}) {
       // It handles token types no other extension here claims, so its position
       // is not load-bearing either; it sits with RTWiki's own constructs.
       wikiLinkHtml(resolvePageTitle),
+      // The deferred ATX opening tag (with the captured `id`, when the
+      // heading carried a `{#id}`) and the swallow/literal decision for the
+      // `{#id}` construct above. It replaces core's `atxHeadingSequence` and
+      // `atxHeading` exit handlers, so it must sit with RTWiki's own
+      // constructs rather than after a package that might claim the same
+      // token types. No sanitiser change is needed: `MARKDOWN_SANITIZE_OPTIONS`
+      // uses DOMPurify's html profile, which already allows the `id`
+      // attribute — asserted by test, so a future profile narrowing is
+      // noticed there rather than silently dropping heading ids.
+      headingIdHtml(),
       // ` ```mermaid ` fences, as a placeholder. It replaces three of micromark's
       // own fenced-code handlers so it can read the info string and choose, and it
       // captures the default output rather than rewriting it — see that module for
