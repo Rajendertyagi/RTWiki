@@ -57,6 +57,7 @@ import type { StatusSaveState } from '../workspace/save-state.js'
 import { isAutosaveDirty, mapAutosaveStatus } from '../workspace/save-state.js'
 import { attachCodeHighlighting } from './markdown-code-highlight.js'
 import { attachColumnDividers } from './markdown-columns-divider.js'
+import { markdownCommentDecoration } from './markdown-comment-decoration.js'
 import { fenceLanguageCompletion } from './markdown-fence-completion.js'
 import { markdownImagePasteExtension } from './markdown-image-paste.js'
 import { attachMermaidDiagrams } from './markdown-mermaid-hydrate.js'
@@ -305,6 +306,10 @@ export default function MarkdownPageWorkspace({
    * The image paste/drop extension (plan F5) joins them: its widget field
    * and DOM handlers are static and read no changing state, so the `[]`
    * identity contract holds for it exactly as for the completions.
+   *
+   * The `%%comment%%` dimming decoration (M7a) joins them for the same
+   * reason: the ViewPlugin is static and recomputes from the view it is
+   * handed, so the `[]` identity contract holds for it too.
    */
   const extraExtensions = useMemo(
     () => [
@@ -312,7 +317,8 @@ export default function MarkdownPageWorkspace({
       markdownLanguage.data.of({
         autocomplete: wikiLinkCompletionFactory(() => linkablePagesRef.current)
       }),
-      markdownImagePasteExtension
+      markdownImagePasteExtension,
+      markdownCommentDecoration
     ],
     []
   )

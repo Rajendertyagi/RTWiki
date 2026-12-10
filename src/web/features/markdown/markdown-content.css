@@ -514,6 +514,24 @@
 }
 
 /*
+ * Inline `%%comment%%` spans in the source editor (M7a).
+ *
+ * Deliberately **not** scoped under `[data-rt-markdown-preview]`, for the
+ * same reason as the uploading chip above: this class is emitted by a
+ * CodeMirror decoration in the *source editor* (`markdown-comment-decoration.ts`),
+ * not by preview markup, so the preview attribute is never an ancestor of
+ * it. The class name is emitted only by that decoration, and this stylesheet
+ * is the one the Markdown workspace imports, so the rule lives here rather
+ * than growing a second stylesheet for one mark. The dimmed text token is
+ * the whole treatment — the comment stays readable and editable in the
+ * source, it merely recedes, and it follows both colour schemes with no new
+ * literal.
+ */
+.rt-md-comment {
+  color: var(--mantine-color-dimmed);
+}
+
+/*
  * Code blocks.
  *
  * Shiki replaces the inner `<code>` with themed spans carrying inline colours,

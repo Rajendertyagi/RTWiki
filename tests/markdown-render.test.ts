@@ -1973,3 +1973,114 @@ describe('extended tables', () => {
     }
   })
 })
+
+describe('%%comment%%', () => {
+  /**
+   * Inline `%%comment%%` hidden text → swallowed whole, nothing emitted.
+   * Hand-rolled in `comment-inline-rule.ts` (no clean standalone package
+   * exists); the serialiser buffers and discards, so preview, export and
+   * screen readers never see the content. Inline form only — the block form
+   * is deferred to M7a2. Every case asserts the rendered output on the
+   * parsed DOM, not substrings, except the sanitisation case where absence
+   * from the HTML string *is* the property (the comment is discarded, not
+   * escaped).
+   */
+
+  it('swallows a normal comment and keeps the surrounding text intact', () => {
+    const doc = parse(renderMarkdown('a %%hidden%% b'))
+    expect(doc.body.textContent).toBe('a  b')
+    expect(doc.body.textContent).not.toContain('hidden')
+  })
+
+  it('swallows an empty comment (%%%% renders nothing)', () => {
+    const doc = parse(renderMarkdown('a %%%% b'))
+    expect(doc.body.textContent).toBe('a  b')
+  })
+
+  it('keeps a single % inside the content: %%a%b%% is one comment', () => {
+    // A closing run must be exactly two; the single `%` is re-typed as
+    // content and the scan continues to the real closer.
+    const doc = parse(renderMarkdown('x %%a%b%% y'))
+    expect(doc.body.textContent).toBe('x  y')
+  })
+
+  it('swallows two comments on one line', () => {
+    const doc = parse(renderMarkdown('%%a%% and %%b%%'))
+    expect(doc.body.textContent).toBe(' and ')
+  })
+
+  it('leaves %%x%% literal inside a code span', () => {
+    const doc = parse(renderMarkdown('`%%x%%`'))
+    expect(doc.querySelector('code')?.textContent).toBe('%%x%%')
+  })
+
+  it('leaves %%x%% literal inside a fenced code block', () => {
+    const doc = parse(renderMarkdown('```\n%%x%%\n```'))
+    expect(doc.querySelector('pre code')?.textContent).toContain('%%x%%')
+  })
+
+  it('leaves an escaped \\%%x%% as literal %%x%% text', () => {
+    // Pinned escape form: the character escape consumes `\` + the first
+    // `%`, leaving a lone `%` that cannot open — no special-casing.
+    const doc = parse(renderMarkdown('\\%%x%%'))
+    expect(doc.body.textContent).toBe('%%x%%')
+  })
+
+  it.each([['%%x'], ['%x%']])('leaves the malformed %s as literal text', (source) => {
+    const doc = parse(renderMarkdown(source))
+    expect(doc.body.textContent).toBe(source)
+  })
+
+  it('leaves %%%x%%% literal: its closing run is three long, so it never closes', () => {
+    // Measured and pinned: the opener is the first two `%`; the closing run
+    // of three is re-typed as content, no valid closer follows on the line,
+    // and the candidate rewinds whole — every character survives as text.
+    const doc = parse(renderMarkdown('%%%x%%%'))
+    expect(doc.body.textContent).toBe('%%%x%%%')
+  })
+
+  it('does not consume a comment across a line ending', () => {
+    const doc = parse(renderMarkdown('%%x\ny%%'))
+    expect(doc.body.textContent).toBe('%%x\ny%%')
+  })
+
+  it('swallows a comment inside a heading', () => {
+    // Measured: the trailing space before the swallowed comment survives
+    // (`Q `), because core's trailing-whitespace trim only fires for a data
+    // token at the end of the text events — the same shape the heading-id
+    // construct documents. The comment itself is gone.
+    const doc = parse(renderMarkdown('## Q %%a%%'))
+    const heading = doc.querySelector('h2')
+    expect(heading?.textContent).toBe('Q ')
+    expect(heading?.textContent).not.toContain('%%')
+  })
+
+  it('swallows a comment inside a link label, keeping the link intact', () => {
+    // Measured: link text is ordinary inline text, so the comment construct
+    // fires there and is discarded; the anchor and href are unaffected.
+    const doc = parse(renderMarkdown('[a %%x%% b](https://example.com)'))
+    const link = doc.querySelector('a')
+    expect(link?.getAttribute('href')).toBe('https://example.com')
+    expect(link?.textContent).toBe('a  b')
+  })
+
+  it('emits nothing for a comment: raw HTML inside it never reaches the output', () => {
+    const html = renderMarkdown('a %%<script>alert(1)</script>%% b')
+    const doc = parse(html)
+    expect(doc.querySelectorAll('script')).toHaveLength(0)
+    expect(doc.body.textContent).toBe('a  b')
+    // Absence from the HTML string is the property here: the comment is
+    // discarded by the serialiser's buffer, not escaped into visible text.
+    expect(html).not.toContain('alert')
+    expect(html).not.toContain('%%')
+  })
+
+  it('round-trips: the source is stored verbatim and re-renders identically', () => {
+    const source = 'a %%hidden%% b'
+    const first = renderMarkdown(source)
+    const second = renderMarkdown(source)
+    expect(second).toBe(first)
+    expect(parse(first).body.textContent).toBe('a  b')
+    expect(parse(second).body.textContent).toBe('a  b')
+  })
+})

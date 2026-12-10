@@ -58,13 +58,16 @@ export function extractMarkdownOutline(source: string): DocumentOutlineEntry[] {
 
   const entries: DocumentOutlineEntry[] = []
   headings.forEach((heading, index) => {
-    // Strip a trailing `{#id}` heading-id marker before trimming. The mdast
-    // parser does not know the construct (it is a micromark text construct,
-    // `heading-id-inline-rule.ts`), so `## Title {#my-id}` arrives here as
-    // the text `Title {#my-id}` while the preview shows `Title` under an
-    // `<h2 id="my-id">`. Without the strip the outline would display the
-    // marker the preview hides.
-    const text = heading.text.replace(/\s*\{#[\w-]+\}\s*$/, '').trim()
+    // Strip inline `%%comment%%` spans, then a trailing `{#id}` heading-id
+    // marker, before trimming. Neither parser here knows either construct
+    // (both are micromark text constructs — `comment-inline-rule.ts` and
+    // `heading-id-inline-rule.ts`), so `## Q %%a%% {#my-id}` arrives here as
+    // the text `Q %%a%% {#my-id}` while the preview shows `Q`. Without the
+    // strips the outline would display markers the preview hides — and for
+    // a comment, content the preview deliberately swallows.
+    const text = stripInlineComments(heading.text)
+      .replace(/\s*\{#[\w-]+\}\s*$/, '')
+      .trim()
     // A bare `###` is a real heading with nothing in it. It is left out of the
     // outline because an entry reading "Untitled" is noise, but `index` still
     // counts it: numbering follows the renderer's heading order, so skipping an
@@ -78,6 +81,53 @@ export function extractMarkdownOutline(source: string): DocumentOutlineEntry[] {
     })
   })
   return entries
+}
+
+/**
+ * Removes inline `%%…%%` comment spans from heading text.
+ *
+ * Mirrors the renderer's semantics (`comment-inline-rule.ts`): exactly two
+ * `%` open, a closing run of exactly two `%` closes (a run of any other
+ * length is content the scan continues past), first close wins, one line
+ * only, and an unmatched opener is left as literal text. It is a second,
+ * small implementation of that rule rather than a shared one, because the
+ * text it receives is mdast-resolved — escapes are already gone, so there is
+ * no backslash left to honour here (the same limitation the `{#id}` strip
+ * above already carries for `\{#id}`).
+ */
+function stripInlineComments(text: string): string {
+  let out = ''
+  let i = 0
+  while (i < text.length) {
+    // An opener immediately after another `%` is not attempted, mirroring
+    // the renderer's `previous` guard.
+    if (text[i] === '%' && text[i + 1] === '%' && !(i > 0 && text[i - 1] === '%')) {
+      let j = i + 2
+      let closeEnd = -1
+      while (j < text.length) {
+        const c = text[j]
+        if (c === '\n' || c === '\r') break
+        if (c === '%') {
+          let k = j
+          while (k < text.length && text[k] === '%') k++
+          if (k - j === 2) {
+            closeEnd = k
+            break
+          }
+          j = k
+          continue
+        }
+        j++
+      }
+      if (closeEnd !== -1) {
+        i = closeEnd
+        continue
+      }
+    }
+    out += text[i]
+    i++
+  }
+  return out
 }
 
 /**

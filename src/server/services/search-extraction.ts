@@ -62,6 +62,81 @@ function readStringField(storedContent: string, key: string): string {
   return ''
 }
 
+/**
+ * Removes inline `%%…%%` comment spans from Markdown source before indexing.
+ *
+ * Authorized narrow change (Markdown extensions plan, phase M7a): hidden
+ * comment text must not be searchable, so the markdown branch strips comment
+ * spans from the source *before* applying {@link SEARCH_EXTRACTION_MAX_CHARS}
+ * — the cap then counts visible text only, and a long comment cannot push
+ * visible text past the cap and out of the index. Nothing else on the server
+ * changes; the block form of comments is a later phase and is not handled
+ * here.
+ *
+ * Mirrors the renderer's semantics (`comment-inline-rule.ts`): exactly two
+ * `%` open, a closing run of exactly two `%` closes (a run of any other
+ * length is content the scan continues past), first close wins, one line
+ * only, empty `%%%%` counts, and a backslash escape before the opener
+ * (`\%%x%%`) is not a comment. It is a second, small implementation of that
+ * rule rather than a shared one, because the server must not import the web
+ * feature's tokenizer; agreement is pinned by tests on both sides.
+ */
+function stripMarkdownInlineComments(markdown: string): string {
+  let out = ''
+  let i = 0
+  // True only right after an escape pair, where the renderer's `previous`
+  // guard lets a `%` be attempted despite a preceding `%`.
+  let afterEscape = false
+  while (i < markdown.length) {
+    const ch = markdown[i]
+    if (ch === '\\' && i + 1 < markdown.length && isAsciiPunctuation(markdown[i + 1])) {
+      out += ch + markdown[i + 1]
+      i += 2
+      afterEscape = true
+      continue
+    }
+    const canOpen = !(i > 0 && markdown[i - 1] === '%' && !afterEscape)
+    afterEscape = false
+    if (canOpen && ch === '%' && markdown[i + 1] === '%') {
+      let j = i + 2
+      let closeEnd = -1
+      while (j < markdown.length) {
+        const c = markdown[j]
+        if (c === '\n' || c === '\r') break
+        if (c === '%') {
+          let k = j
+          while (k < markdown.length && markdown[k] === '%') k++
+          if (k - j === 2) {
+            closeEnd = k
+            break
+          }
+          j = k
+          continue
+        }
+        j++
+      }
+      if (closeEnd !== -1) {
+        i = closeEnd
+        continue
+      }
+    }
+    out += ch
+    i++
+  }
+  return out
+}
+
+/** Whether a character is ASCII punctuation — the set a backslash can escape. */
+function isAsciiPunctuation(ch: string): boolean {
+  const code = ch.charCodeAt(0)
+  return (
+    (code >= 33 && code <= 47) ||
+    (code >= 58 && code <= 64) ||
+    (code >= 91 && code <= 96) ||
+    (code >= 123 && code <= 126)
+  )
+}
+
 /** Elements whose entire subtree is invisible machinery, never readable text. */
 const EXCLUDED_ELEMENTS = new Set(['script', 'style', 'template'])
 
@@ -401,8 +476,13 @@ export function extractSearchableContent(pageType: PageType, storedContent: stri
       ) {
         // Capped like every other branch. This one was not: a Markdown page's whole
         // source went into the index unbounded, while the HTML and rich branches were
-        // sliced. Same row, same scan, different ceiling.
-        return (parsed as { markdown: string }).markdown.slice(0, SEARCH_EXTRACTION_MAX_CHARS)
+        // sliced. Same row, same scan, different ceiling. Inline `%%…%%` comments
+        // are stripped first (M7a, authorized above), so the cap counts visible
+        // text only.
+        return stripMarkdownInlineComments((parsed as { markdown: string }).markdown).slice(
+          0,
+          SEARCH_EXTRACTION_MAX_CHARS
+        )
       }
     } catch {
       // Malformed/legacy content falls through to the empty-string contract.

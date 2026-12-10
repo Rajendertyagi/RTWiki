@@ -9,6 +9,7 @@ import { math, mathHtml } from 'micromark-extension-math'
 import { radioListItem, radioListItemHtml } from 'micromark-extension-misc-radio-list-item'
 import { codes } from 'micromark-util-symbol'
 import { UI_TEXT } from '../../config/index.js'
+import { commentHtml, commentTextRule } from './comment-inline-rule.js'
 import { extendedTableHtml } from './extended-table-html.js'
 import { headingIdHtml, headingIdTextRule } from './heading-id-inline-rule.js'
 import { highlightHtml, highlightTextRule } from './highlight-inline-rule.js'
@@ -30,7 +31,8 @@ import { wikiLinkHtml, wikiLinkTextRule } from './wiki-link-inline-rule.js'
  * The extension set: YAML/TOML frontmatter at the very start of the document
  * (consumed, never rendered — see {@link createMarkdownOptions}), plus
  * GitHub-Flavored Markdown, plus `$…$` inline and `$$…$$`
- * display maths, plus `==highlight==`, plus `* (x)` radio list items for
+ * display maths, plus `==highlight==`, plus inline `%%comment%%` hidden text
+ * (swallowed whole — see `comment-inline-rule.ts`), plus `* (x)` radio list items for
  * multiple-choice study notes, plus definition lists (`Term` followed by
  * `: definition`), plus stable heading ids (`## Title {#my-id}` →
  * `<h2 id="my-id">Title</h2>`, ATX headings only — see
@@ -234,7 +236,8 @@ export interface MarkdownRenderOptions {
  * Builds the full micromark extension set: YAML/TOML frontmatter (consumed
  * at document start, never rendered), GFM, definition lists, `* (x)`
  * radio list items, directives, maths (package `flow`, our GitHub-adjacency
- * `text`), `==highlight==`, `[[page-id]]` note links (with an optional
+ * `text`), `==highlight==`, inline `%%comment%%` hidden text (consumed and
+ * discarded — nothing is emitted), `[[page-id]]` note links (with an optional
  * `#fragment` naming a heading id on the target page), `{#id}` heading
  * ids on ATX headings, and extended-table `>`/`^` cell markers.
  *
@@ -296,6 +299,13 @@ export function createMarkdownOptions(options: MarkdownRenderOptions = {}) {
       // rather than `micromark-extension-highlight-mark` because that package's
       // runtime entry imports a test framework — see `highlight-inline-rule.ts`.
       { text: { [codes.equalsTo]: highlightTextRule() } },
+      // Inline `%%comment%%` hidden text, after highlight: our own text
+      // construct, keyed on `%` (37), which no other text construct in this
+      // composition claims. Hand-rolled rather than a package because no
+      // clean standalone `%%comment%%` package exists — see
+      // `comment-inline-rule.ts`. Inline form only; the block form is a
+      // later phase (M7a2).
+      { text: { [codes.percentSign]: commentTextRule() } },
       // `[[page-id]]`, after highlight: our own text construct, keyed on `[`
       // (91), which core micromark also claims for ordinary links. Extension
       // constructs splice before core ones, so this is attempted first at
@@ -358,6 +368,11 @@ export function createMarkdownOptions(options: MarkdownRenderOptions = {}) {
       // `<mark>` for the highlight construct above. It handles token types no
       // other extension here claims, so its position is not load-bearing.
       highlightHtml(),
+      // The swallow for the `%%comment%%` construct above: it buffers the
+      // comment and discards it, so nothing — not even a span — is emitted
+      // and no sanitiser change is needed. It handles token types no other
+      // extension here claims, so its position is not load-bearing.
+      commentHtml(),
       // Anchors and broken-link spans for the `[[page-id]]` construct above.
       // It handles token types no other extension here claims, so its position
       // is not load-bearing either; it sits with RTWiki's own constructs.
