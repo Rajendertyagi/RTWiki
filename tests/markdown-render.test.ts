@@ -1038,6 +1038,153 @@ describe('definition lists', () => {
   })
 })
 
+describe('frontmatter', () => {
+  /**
+   * YAML (`---`) / TOML (`+++`) frontmatter at the very start of the document
+   * is consumed by the renderer and never rendered as content: the pinned
+   * `micromark-extension-frontmatter@2.0.0` serialiser buffers the block and
+   * discards it, so nothing reaches the output HTML and no sanitiser change
+   * is needed. This phase only makes the renderer consume frontmatter — no
+   * metadata is parsed into page fields and there is no UI for it; the stored
+   * source keeps the frontmatter verbatim (round-trip case below). The cases
+   * below are the F6b compatibility matrix for the feature. Every case
+   * asserts the rendered output on the parsed DOM, not substrings — except
+   * the sanitisation case, where absence from the HTML string *is* the
+   * property, because the block is discarded rather than escaped.
+   */
+
+  it('consumes YAML frontmatter and renders only the body', () => {
+    const doc = parse(renderMarkdown('---\ntitle: X\n---\n\n# Heading'))
+    expect(doc.querySelector('h1')?.textContent).toBe('Heading')
+    // No frontmatter text, no <hr> from the fences, and no setext heading
+    // formed by the closing fence underlining `title: X`.
+    expect(doc.querySelectorAll('hr')).toHaveLength(0)
+    expect(doc.querySelector('h2')).toBeNull()
+    expect(doc.body.textContent).not.toContain('title')
+  })
+
+  it('consumes TOML frontmatter and renders only the body', () => {
+    const doc = parse(renderMarkdown('+++\ntitle = "X"\n+++\n\nBody'))
+    expect(doc.querySelector('p')?.textContent).toBe('Body')
+    expect(doc.querySelectorAll('hr')).toHaveLength(0)
+    expect(doc.body.textContent).not.toContain('title')
+  })
+
+  it('does not consume frontmatter that is not at the start of the document', () => {
+    // Measured: with `anywhere: false` (the default) the construct only fires
+    // at the very start, so after a paragraph the same fences are ordinary
+    // Markdown — the first `---` is a thematic break and the second is a
+    // setext underline turning `title: X` into an <h2>.
+    const doc = parse(renderMarkdown('Intro paragraph.\n\n---\ntitle: X\n---\n\nAfter'))
+    expect([...doc.querySelectorAll('p')].map((p) => p.textContent)).toEqual([
+      'Intro paragraph.',
+      'After'
+    ])
+    expect(doc.querySelectorAll('hr')).toHaveLength(1)
+    expect(doc.querySelector('h2')?.textContent).toBe('title: X')
+  })
+
+  it('does not consume unclosed YAML frontmatter: it renders as ordinary Markdown', () => {
+    // Measured against the pinned package: with no closing fence the
+    // construct rewinds, so the opening `---` is a thematic break and the
+    // would-be frontmatter lines are body content. Pinned so a future
+    // package change here is noticed rather than silently absorbed.
+    const doc = parse(renderMarkdown('---\ntitle: X\n\n# Heading'))
+    expect(doc.querySelectorAll('hr')).toHaveLength(1)
+    expect(doc.querySelector('p')?.textContent).toBe('title: X')
+    expect(doc.querySelector('h1')?.textContent).toBe('Heading')
+  })
+
+  it('does not consume unclosed TOML frontmatter: the fences stay literal text', () => {
+    // The TOML counterpart, measured: `+++` is not a thematic-break or
+    // setext marker, so an unclosed TOML block stays a literal paragraph
+    // rather than becoming an <hr> the way unclosed YAML does.
+    const doc = parse(renderMarkdown('+++\ntitle = "X"\n\nBody'))
+    expect(doc.querySelectorAll('hr')).toHaveLength(0)
+    expect([...doc.querySelectorAll('p')].map((p) => p.textContent)).toEqual([
+      '+++\ntitle = "X"',
+      'Body'
+    ])
+  })
+
+  it('leaves `---` literal inside a code span', () => {
+    const doc = parse(renderMarkdown('Use `---` here'))
+    expect(doc.querySelectorAll('hr')).toHaveLength(0)
+    expect(doc.querySelector('code')?.textContent).toBe('---')
+  })
+
+  it('leaves frontmatter-shaped text literal inside a fenced code block', () => {
+    const doc = parse(renderMarkdown('```\n---\ntitle: X\n---\n```'))
+    expect(doc.querySelectorAll('hr')).toHaveLength(0)
+    expect(doc.querySelector('pre code')?.textContent).toContain('---\ntitle: X\n---')
+  })
+
+  it('does not treat a document starting with \\--- as frontmatter', () => {
+    // Measured: the escape defeats the fence, so nothing is consumed — the
+    // escaped dashes are literal text and the later `---` is a setext
+    // underline, giving an <h2> of the first two lines.
+    const doc = parse(renderMarkdown('\\---\ntitle: X\n---\n\n# Heading'))
+    expect(doc.querySelector('h2')?.textContent).toBe('---\ntitle: X')
+    expect(doc.querySelector('h1')?.textContent).toBe('Heading')
+    expect(doc.body.textContent).toContain('title: X')
+  })
+
+  it('never lets frontmatter content reach the output, including raw HTML', () => {
+    // The serialiser discards the block rather than escaping it, so absence
+    // from the HTML string is the property under test here (unlike raw HTML
+    // in the body, which is escaped and therefore legitimately present as
+    // text). No leaked text, no leaked attributes, no live elements.
+    const html = renderMarkdown(
+      '---\ntitle: <script>alert(1)</script>\nbad: <img src=x onerror=alert(1)>\n---\n\nBody'
+    )
+    const doc = parse(html)
+    expect(doc.body.textContent).toBe('Body')
+    expect(doc.querySelectorAll('script')).toHaveLength(0)
+    expect(doc.querySelectorAll('img')).toHaveLength(0)
+    expect(html).not.toContain('alert')
+    expect(html).not.toContain('onerror')
+    expect(html).not.toContain('title')
+    for (const el of doc.querySelectorAll('*')) {
+      for (const attr of [...el.attributes]) {
+        expect(attr.name.toLowerCase(), `${el.tagName} kept ${attr.name}`).not.toMatch(/^on/)
+      }
+    }
+  })
+
+  it('still renders a --- thematic break later in the document, after frontmatter', () => {
+    const doc = parse(renderMarkdown('---\ntitle: X\n---\n\n# Heading\n\n---\n\nAfter'))
+    expect(doc.querySelector('h1')?.textContent).toBe('Heading')
+    expect(doc.querySelectorAll('hr')).toHaveLength(1)
+    expect(doc.querySelector('p')?.textContent).toBe('After')
+  })
+
+  it('still renders a setext heading later in the document, after frontmatter', () => {
+    const doc = parse(renderMarkdown('---\ntitle: X\n---\n\nHeading\n---\n\nBody'))
+    expect(doc.querySelector('h2')?.textContent).toBe('Heading')
+    expect(doc.querySelectorAll('hr')).toHaveLength(0)
+    expect(doc.querySelector('p')?.textContent).toBe('Body')
+  })
+
+  it('round-trips: the source is stored verbatim and re-renders identically', () => {
+    // The round-trip case for a dialect feature: the stored Markdown
+    // envelope is written out verbatim by export and read back unchanged,
+    // frontmatter included, and the feature must not depend on anything the
+    // renderer adds that the source lacks. Rendering is a pure function of
+    // the source, so rendering the same source twice is stable — and the
+    // frontmatter is still consumed on every render, because consumption
+    // happens at render time, not by rewriting the stored source.
+    const source = '---\ntitle: X\n---\n\n# Heading'
+    const first = renderMarkdown(source)
+    const second = renderMarkdown(source)
+    expect(second).toBe(first)
+    for (const html of [first, second]) {
+      const doc = parse(html)
+      expect(doc.querySelector('h1')?.textContent).toBe('Heading')
+      expect(doc.body.textContent).not.toContain('title')
+    }
+  })
+})
+
 describe('the [[ ]] note link', () => {
   /**
    * `[[<uuid>]]` → an internal-link anchor showing the target's title, or a

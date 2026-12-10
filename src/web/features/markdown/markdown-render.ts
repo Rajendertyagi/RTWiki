@@ -2,6 +2,7 @@ import DOMPurify, { type Config } from 'dompurify'
 import { micromark } from 'micromark'
 import { defList, defListHtml } from 'micromark-extension-definition-list'
 import { type Directive, directive, directiveHtml } from 'micromark-extension-directive'
+import { frontmatter, frontmatterHtml } from 'micromark-extension-frontmatter'
 import { gfm, gfmHtml } from 'micromark-extension-gfm'
 import { math, mathHtml } from 'micromark-extension-math'
 import { radioListItem, radioListItemHtml } from 'micromark-extension-misc-radio-list-item'
@@ -23,7 +24,9 @@ import { mathTextGithubRule } from './math-inline-github-rule.js'
 import { wikiLinkHtml, wikiLinkTextRule } from './wiki-link-inline-rule.js'
 
 /**
- * The extension set: GitHub-Flavored Markdown, plus `$…$` inline and `$$…$$`
+ * The extension set: YAML/TOML frontmatter at the very start of the document
+ * (consumed, never rendered — see {@link createMarkdownOptions}), plus
+ * GitHub-Flavored Markdown, plus `$…$` inline and `$$…$$`
  * display maths, plus `==highlight==`, plus `* (x)` radio list items for
  * multiple-choice study notes, plus definition lists (`Term` followed by
  * `: definition`).
@@ -220,7 +223,8 @@ export interface MarkdownRenderOptions {
 }
 
 /**
- * Builds the full micromark extension set: GFM, definition lists, `* (x)`
+ * Builds the full micromark extension set: YAML/TOML frontmatter (consumed
+ * at document start, never rendered), GFM, definition lists, `* (x)`
  * radio list items, directives, maths (package `flow`, our GitHub-adjacency
  * `text`), `==highlight==`, and `[[page-id]]` note links.
  *
@@ -235,6 +239,17 @@ export function createMarkdownOptions(options: MarkdownRenderOptions = {}) {
   const resolvePageTitle = options.resolvePageTitle ?? ((): string | undefined => undefined)
   return {
     extensions: [
+      // YAML (`---`) and TOML (`+++`) frontmatter, first and before GFM:
+      // frontmatter is a document-start flow construct, so it must claim the
+      // opening fence before core/GFM constructs can read that same `---` as
+      // a thematic break or a setext heading underline. With the default
+      // `anywhere: false` it is recognised only at the very start of the
+      // document, so a `---` later in the document is unaffected (asserted by
+      // test). Both presets are registered because notes in the wild carry
+      // either fence; this phase only consumes the block — no metadata is
+      // parsed into page fields and nothing is rendered from it (see
+      // `frontmatterHtml` below).
+      frontmatter(['yaml', 'toml']),
       gfm(),
       // Definition lists (`Term` then `: definition`), after GFM. The package
       // exports `defList` as a plain extension object keyed on `:` (58) in
@@ -270,6 +285,12 @@ export function createMarkdownOptions(options: MarkdownRenderOptions = {}) {
       { text: { [codes.leftSquareBracket]: wikiLinkTextRule() } }
     ],
     htmlExtensions: [
+      // The serialiser half of frontmatter, first for the same reason as the
+      // syntax half above. It buffers the block and discards it: nothing is
+      // generated in the output HTML for frontmatter, so no sanitiser change
+      // is needed and frontmatter content can never reach the output
+      // (asserted by test).
+      frontmatterHtml(['yaml', 'toml']),
       gfmHtml(),
       // `<dl>` / `<dt>` / `<dd>` for the definition-list construct above, after
       // GFM. `defListHtml` is likewise a plain object in 2.0.2, not a factory,
