@@ -825,6 +825,219 @@ describe('radio list items', () => {
   })
 })
 
+describe('definition lists', () => {
+  /**
+   * `Term` followed by `: definition` → `<dl><dt>Term</dt><dd>definition</dd></dl>`.
+   * The syntax and serialiser halves are the pinned
+   * `micromark-extension-definition-list@2.0.2`, composed after `gfm()`; both
+   * halves are plain objects in that package, not factories. The cases below
+   * are the F6b compatibility matrix for the feature: normal, code span,
+   * fenced code, escaped, malformed/unmatched, sanitization, and
+   * import/export round trip (unknown/deleted refs do not exist for
+   * definition lists). Every case asserts the rendered output on the parsed
+   * DOM, not substrings.
+   */
+
+  it('renders a term and its definition as a dl with one dt and one dd', () => {
+    const doc = parse(renderMarkdown('Term\n: definition'))
+    const dl = doc.querySelector('dl')
+    expect(dl, 'a term followed by `: definition` must render a dl').not.toBeNull()
+    expect(dl?.querySelector('dt')?.textContent).toBe('Term')
+    expect(dl?.querySelector('dd')?.textContent).toBe('definition')
+    expect(doc.querySelectorAll('dt')).toHaveLength(1)
+    expect(doc.querySelectorAll('dd')).toHaveLength(1)
+  })
+
+  it('renders multiple terms for one definition, and multiple definitions for one term', () => {
+    const terms = parse(renderMarkdown('Term 1\nTerm 2\n: definition'))
+    expect([...terms.querySelectorAll('dt')].map((dt) => dt.textContent)).toEqual([
+      'Term 1',
+      'Term 2'
+    ])
+    expect([...terms.querySelectorAll('dd')].map((dd) => dd.textContent)).toEqual(['definition'])
+
+    const defs = parse(renderMarkdown('Term\n: def one\n: def two'))
+    expect([...defs.querySelectorAll('dt')].map((dt) => dt.textContent)).toEqual(['Term'])
+    expect([...defs.querySelectorAll('dd')].map((dd) => dd.textContent)).toEqual([
+      'def one',
+      'def two'
+    ])
+  })
+
+  it('renders successive term/definition pairs as one dl', () => {
+    const doc = parse(renderMarkdown('Term 1\n: def 1\n\nTerm 2\n: def 2'))
+    expect(doc.querySelectorAll('dl')).toHaveLength(1)
+    expect([...doc.querySelectorAll('dt')].map((dt) => dt.textContent)).toEqual([
+      'Term 1',
+      'Term 2'
+    ])
+    expect([...doc.querySelectorAll('dd')].map((dd) => dd.textContent)).toEqual(['def 1', 'def 2'])
+  })
+
+  it('renders a loose list (blank line between term and definition) with the definition wrapped in a paragraph', () => {
+    // Measured: the blank line makes the list loose, so the serialiser wraps
+    // the definition in a `<p>` inside the `<dd>` — the same tight/loose
+    // distinction ordinary lists make.
+    const doc = parse(renderMarkdown('Term\n\n: definition'))
+    const dl = doc.querySelector('dl')
+    expect(dl, 'a loose term/definition pair must still render a dl').not.toBeNull()
+    expect(dl?.querySelector('dt')?.textContent).toBe('Term')
+    expect(dl?.querySelector('dd p')?.textContent).toBe('definition')
+  })
+
+  it('renders inline formatting inside the term and the definition', () => {
+    const doc = parse(renderMarkdown('**Term**\n: definition with *emph*'))
+    expect(doc.querySelector('dt strong')?.textContent).toBe('Term')
+    expect(doc.querySelector('dd em')?.textContent).toBe('emph')
+  })
+
+  it('renders a code span as the term, and as the definition', () => {
+    // A code span that *is* the term or the definition is ordinary inline
+    // content of that part — only a `: definition` written *inside* code
+    // stays literal (next test).
+    const term = parse(renderMarkdown('`Term`\n: definition'))
+    expect(term.querySelector('dt code')?.textContent).toBe('Term')
+    const def = parse(renderMarkdown('Term\n: `definition`'))
+    expect(def.querySelector('dd code')?.textContent).toBe('definition')
+  })
+
+  it('leaves `: definition` literal inside a code span', () => {
+    for (const source of ['Use `: definition` here', '`Term: definition`', '`: definition`']) {
+      const doc = parse(renderMarkdown(source))
+      expect(doc.querySelector('dl'), `"${source}" must not become a definition list`).toBeNull()
+      expect(doc.querySelector('code')?.textContent, `"${source}"`).toContain(': definition')
+    }
+  })
+
+  it('documents that a code span spanning the term/definition lines becomes a dl with literal backticks', () => {
+    // Measured against the pinned package: the construct is document-level
+    // and claims the preceding paragraph as the term before inline parsing,
+    // so a backtick opened on the term line and closed on the definition
+    // line does not protect the `:`. The backticks survive as literal text
+    // in the dt/dd rather than being swallowed. Pinned so a future package
+    // change here is noticed, not silently absorbed.
+    const doc = parse(renderMarkdown('`Term\n: definition`'))
+    expect(doc.querySelector('dl')).not.toBeNull()
+    expect(doc.querySelector('dt')?.textContent).toBe('`Term')
+    expect(doc.querySelector('dd')?.textContent).toBe('definition`')
+  })
+
+  it('leaves a term and `: definition` literal inside a fenced code block', () => {
+    const doc = parse(renderMarkdown('```\nTerm\n: definition\n```'))
+    expect(doc.querySelector('dl')).toBeNull()
+    expect(doc.querySelector('pre code')?.textContent).toContain('Term\n: definition')
+  })
+
+  it('leaves an escaped \\: literal: no dl, and the colon survives as text', () => {
+    // Measured: `\:` escapes the marker, so the construct never fires and
+    // the two lines stay one paragraph; the backslash is consumed by the
+    // escape and the colon arrives as literal text.
+    const doc = parse(renderMarkdown('Term\n\\: definition'))
+    expect(doc.querySelector('dl'), 'an escaped colon must not become a definition list').toBeNull()
+    expect(doc.querySelector('p')?.textContent).toBe('Term\n: definition')
+  })
+
+  it('leaves a lone `: definition` with no preceding term as a paragraph', () => {
+    const doc = parse(renderMarkdown(': definition'))
+    expect(doc.querySelector('dl')).toBeNull()
+    expect(doc.querySelector('p')?.textContent).toBe(': definition')
+  })
+
+  it('leaves a term with no definition as a paragraph', () => {
+    const alone = parse(renderMarkdown('Term'))
+    expect(alone.querySelector('dl')).toBeNull()
+    expect(alone.querySelector('p')?.textContent).toBe('Term')
+
+    const followed = parse(renderMarkdown('Term\n\nSome paragraph.'))
+    expect(followed.querySelector('dl')).toBeNull()
+    expect([...followed.querySelectorAll('p')].map((p) => p.textContent)).toEqual([
+      'Term',
+      'Some paragraph.'
+    ])
+  })
+
+  it('leaves `:definition` with no space after the colon as a paragraph, with no dl', () => {
+    // Measured: the marker must be followed by whitespace (or end of line);
+    // without it the definition-list construct rewinds and no dl is produced.
+    // The paragraph text is not quite the source, though: `:definition` is
+    // then claimed by the directive extension's text construct and rendered
+    // through the unknown-directive fallback, which prefixes `:::` — the
+    // same measured shape as `\::page-break` in the page-break tests. Pinned
+    // so the interaction is on record rather than discovered later.
+    const doc = parse(renderMarkdown('Term\n:definition'))
+    expect(doc.querySelector('dl')).toBeNull()
+    expect(doc.querySelector('p')?.textContent).toBe('Term\n:::definition')
+  })
+
+  it('survives the sanitiser as bare dl/dt/dd with no attributes and no ADD_TAGS entry', async () => {
+    // No sanitiser change was needed for this feature: `dl`, `dt` and `dd`
+    // are in DOMPurify's html profile, which `MARKDOWN_SANITIZE_OPTIONS`
+    // already enables, and the serialiser emits them with no attributes.
+    // Asserted both ways — the tags are not ADD_TAGS entries, and the
+    // rendered elements carry no attributes at all — so a future profile
+    // narrowing is noticed here.
+    const { MARKDOWN_SANITIZE_OPTIONS } = await import(
+      '../src/web/features/markdown/markdown-render.js'
+    )
+    for (const tag of ['dl', 'dt', 'dd']) {
+      expect(
+        MARKDOWN_SANITIZE_OPTIONS.ADD_TAGS,
+        `${tag} must not be an ADD_TAGS entry`
+      ).not.toContain(tag)
+    }
+    const doc = parse(renderMarkdown('Term\n: definition'))
+    for (const tag of ['dl', 'dt', 'dd']) {
+      const el = doc.querySelector(tag)
+      expect(el, `the rendered ${tag} must survive the sanitiser`).not.toBeNull()
+      expect(el?.getAttributeNames(), `the rendered ${tag} must carry no attributes`).toEqual([])
+    }
+  })
+
+  it('escapes a raw <dl onclick=...> from source, so no live attribute survives', () => {
+    // The parser escapes raw HTML, so a hand-written definition list never
+    // becomes elements: the html profile widens what our own generated
+    // markup may contain, not what a user's keystrokes can.
+    const doc = parse(renderMarkdown('<dl onclick="alert(1)"><dt>x</dt></dl>'))
+    expect(doc.querySelector('dl')).toBeNull()
+    expect(doc.querySelector('dt')).toBeNull()
+    expect(doc.body.textContent).toContain('<dl')
+    for (const el of doc.querySelectorAll('*')) {
+      for (const attr of [...el.attributes]) {
+        expect(attr.name.toLowerCase(), `${el.tagName} kept ${attr.name}`).not.toMatch(/^on/)
+      }
+    }
+  })
+
+  it('coexists with a footnote definition in the same document', () => {
+    // `[^1]: …` also carries a colon, but its marker line starts with `[`,
+    // not `:`, so the definition-list construct must not claim it — and a
+    // real definition list beside it must still render.
+    const doc = parse(renderMarkdown('A claim[^1].\n\n[^1]: the note\n\nTerm\n: definition'))
+    expect(doc.querySelector('sup a')).not.toBeNull()
+    expect(doc.body.textContent).toContain('the note')
+    expect(doc.querySelector('dl dt')?.textContent).toBe('Term')
+    expect(doc.querySelector('dl dd')?.textContent).toBe('definition')
+  })
+
+  it('round-trips: the source is stored verbatim and re-renders identically', () => {
+    // The round-trip case for a dialect feature: the stored Markdown
+    // envelope is written out verbatim by export and read back unchanged,
+    // and the feature must not depend on anything the renderer adds that the
+    // source lacks. Rendering is a pure function of the source, so rendering
+    // the same source twice is stable — and the dl comes from the source's
+    // term and `: definition` lines alone, which is what export preserves.
+    const source = 'Term\n: definition'
+    const first = renderMarkdown(source)
+    const second = renderMarkdown(source)
+    expect(second).toBe(first)
+    for (const html of [first, second]) {
+      const doc = parse(html)
+      expect(doc.querySelector('dl dt')?.textContent).toBe('Term')
+      expect(doc.querySelector('dl dd')?.textContent).toBe('definition')
+    }
+  })
+})
+
 describe('the [[ ]] note link', () => {
   /**
    * `[[<uuid>]]` → an internal-link anchor showing the target's title, or a

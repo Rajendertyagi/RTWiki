@@ -1,5 +1,6 @@
 import DOMPurify, { type Config } from 'dompurify'
 import { micromark } from 'micromark'
+import { defList, defListHtml } from 'micromark-extension-definition-list'
 import { type Directive, directive, directiveHtml } from 'micromark-extension-directive'
 import { gfm, gfmHtml } from 'micromark-extension-gfm'
 import { math, mathHtml } from 'micromark-extension-math'
@@ -24,7 +25,8 @@ import { wikiLinkHtml, wikiLinkTextRule } from './wiki-link-inline-rule.js'
 /**
  * The extension set: GitHub-Flavored Markdown, plus `$…$` inline and `$$…$$`
  * display maths, plus `==highlight==`, plus `* (x)` radio list items for
- * multiple-choice study notes.
+ * multiple-choice study notes, plus definition lists (`Term` followed by
+ * `: definition`).
  *
  * Each extension has two halves — the first parses the syntax, the second
  * serialises it — and both are composed here, once, at module scope, so every
@@ -218,9 +220,9 @@ export interface MarkdownRenderOptions {
 }
 
 /**
- * Builds the full micromark extension set: GFM, `* (x)` radio list items,
- * directives, maths (package `flow`, our GitHub-adjacency `text`),
- * `==highlight==`, and `[[page-id]]` note links.
+ * Builds the full micromark extension set: GFM, definition lists, `* (x)`
+ * radio list items, directives, maths (package `flow`, our GitHub-adjacency
+ * `text`), `==highlight==`, and `[[page-id]]` note links.
  *
  * This is a factory rather than a module constant for one reason only: the
  * wiki-link serialiser needs the title resolver, which is caller state. Every
@@ -234,6 +236,15 @@ export function createMarkdownOptions(options: MarkdownRenderOptions = {}) {
   return {
     extensions: [
       gfm(),
+      // Definition lists (`Term` then `: definition`), after GFM. The package
+      // exports `defList` as a plain extension object keyed on `:` (58) in
+      // `document`, not as a factory, so it is composed uncalled — measured
+      // against `micromark-extension-definition-list@2.0.2`. It only claims a
+      // `:` line when a preceding paragraph can be the term and the marker is
+      // followed by whitespace, so footnote definitions (`[^1]: …`, keyed on
+      // `[`), directives (`::…`, whose second `:` is not whitespace) and a
+      // lone `: definition` all fall through untouched; the tests pin each.
+      defList,
       // `* (x)` / `* ( )` radio list items, after GFM: the construct relies on
       // `self._gfmTasklistFirstContentOfListItem`, a flag `gfm()` sets on the
       // tokenizer, so it only fires as the first content of a list item and
@@ -260,6 +271,14 @@ export function createMarkdownOptions(options: MarkdownRenderOptions = {}) {
     ],
     htmlExtensions: [
       gfmHtml(),
+      // `<dl>` / `<dt>` / `<dd>` for the definition-list construct above, after
+      // GFM. `defListHtml` is likewise a plain object in 2.0.2, not a factory,
+      // so it is composed uncalled. No sanitiser change is needed:
+      // `MARKDOWN_SANITIZE_OPTIONS` uses DOMPurify's html profile, which
+      // already allows `dl`, `dt` and `dd`, and the serialiser emits them with
+      // no attributes — asserted by test, so a future profile narrowing is
+      // noticed there rather than silently dropping definition lists.
+      defListHtml,
       // `<input type="radio" disabled>` (plus `checked` when chosen) for the
       // radio construct above, after GFM for the same composition reason. No
       // sanitiser change is needed: `MARKDOWN_SANITIZE_OPTIONS` already allows

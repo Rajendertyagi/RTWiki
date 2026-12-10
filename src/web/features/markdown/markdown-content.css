@@ -345,6 +345,40 @@
   text-decoration-color: var(--mantine-color-default-border);
 }
 
+/*
+ * Definition lists (`Term` then `: definition`).
+ *
+ * The serialiser emits bare `<dl>`/`<dt>`/`<dd>` with no attributes, so these
+ * element selectors are the whole styling surface. Every spacing value is a
+ * Mantine token — no new spacing literal, so the S1 gate baseline is
+ * untouched — and the rhythm mirrors the `ul`/`ol` rules above: the term
+ * carries the hierarchy by weight, the definition is indented past the term,
+ * and a loose definition (blank line after the term, so the serialiser wraps
+ * it in a `<p>`) drops that paragraph's bottom margin so the pair still reads
+ * as one item.
+ */
+[data-rt-markdown-preview] dl {
+  margin: 0 0 var(--mantine-spacing-md);
+  line-height: 1.65;
+}
+
+[data-rt-markdown-preview] dt {
+  font-weight: 650;
+  color: var(--mantine-color-text);
+}
+
+[data-rt-markdown-preview] dd {
+  margin: 0 0 var(--mantine-spacing-xs) var(--mantine-spacing-xl);
+}
+
+[data-rt-markdown-preview] dd:last-child {
+  margin-bottom: 0;
+}
+
+[data-rt-markdown-preview] dd > p:last-child {
+  margin-bottom: 0;
+}
+
 /* ========================================================================== *
  * Tables
  *
