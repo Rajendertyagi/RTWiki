@@ -147,7 +147,7 @@ Safe `.md` import and export, Markdown templates, preview refinements, and clear
 - `UI_TEXT` additions (templates, labels)
 
 **Dependencies**
-- The Markdown page type already supports edit/preview. The shared import pipeline (HTML/Markdown import) already exists. `.md` round-trip must stay safe (DOMPurify; no HTML/script execution).
+- The Markdown page type already supports edit/preview. File import now goes through the one ingest module (`src/server/ingest/`), which also serves `POST /api/import` and `POST /api/attachments`; the wider eight-stage shared import pipeline of [ADR-006](adr/ADR-006-rich-content-and-import-contract.md) is **not built** - see [ADR-020](adr/ADR-020-search-and-conversion-boundary.md) and [ADR-024](adr/ADR-024-one-ingest-pipeline-and-structured-import.md). `.md` round-trip must stay safe (DOMPurify; no HTML/script execution).
 
 **Storage impact**
 - None new. Templates are code constants; import/export are file operations and are not stored in the database.
@@ -168,10 +168,10 @@ Safe `.md` import and export, Markdown templates, preview refinements, and clear
 ### Slice 5: Rich Document Improvements
 
 **User-visible outcome**
-Linked child-page cards (embed/navigate to child pages from a rich document), better Formula / Diagram / Mind Map presentation, and subject/chapter templates — without redesigning the whole rich editor.
+Linked child-page cards (embed/navigate to child pages from a rich document), better Formula / Diagram presentation, and subject/chapter templates — without redesigning the whole rich editor.
 
 **Affected systems**
-- `src/web/features/rich-editor/*` (formula, diagram, mindmap blocks; linked child-page card block; insert menus; templates)
+- `src/web/features/rich-editor/*` (formula, diagram blocks; linked child-page card block; insert menus; templates)
 - `VISUAL_BLOCKS.md` reference and the rich-content schema (new linked-page block type, backward-compatible)
 - Existing wiki-links / backlinks (`WIKI_LINKS.md`) as the foundation for linked child-page cards
 
@@ -184,7 +184,7 @@ Linked child-page cards (embed/navigate to child pages from a rich document), be
 **Manual owner checklist**
 - Linked child-page cards render with title/type and open the child on click.
 - Formula blocks render clearly (KaTeX) and edit smoothly.
-- Diagram / Mind Map blocks present cleanly with clear edit/preview.
+- Diagram blocks present cleanly with clear edit/preview.
 - Subject/chapter templates create well-structured starter documents.
 - No regression in core rich editing; existing documents still load.
 
@@ -209,7 +209,7 @@ LAN access means reading and editing the same workspace from another device. It 
 
 ## Phase 4: Visual Mind Map Editor
 
-This phase replaces static Mermaid mind maps with a fully interactive visual editor using React Flow. Mermaid mind maps remain available as a quick-insert option.
+This phase replaces static Mermaid mind maps with a fully interactive visual editor using React Flow. Mermaid mind maps remain available as a quick-insert option, as one of the diagram templates.
 
 | Feature | Description |
 |---------|------------|
@@ -241,8 +241,9 @@ with the browser-first application kept as a secondary mode. See
 | System tray integration | Native tray icon with Open / Open in Browser / Start with Windows / Quit; close-to-tray |
 | Launch at login | Opt-in autostart from Settings and the tray menu |
 | Native notifications and dialogs | OS toasts via the Tauri notification plugin (Web Notification API fallback); OS file picker via WebView2 |
-| Single instance | Second launch focuses the existing window |
-| Managed port | Settings persists `data/server.json`; Restart respawns the sidecar on the new port |
+| Single instance | Second launch focuses the existing window; bootstrap (startup sequence) detects a running copy before touching files (read-only port probe exception) |
+| Managed port | Settings persists `server.port` in the SQLite `settings` table; Restart respawns the sidecar on the new port; a busy port is reported with the `--port` override, never auto-picked |
+| Ordered bootstrap and graceful shutdown | Logged startup steps; bounded shutdown on every close path with a full save into the main DB file (folder normally safe to copy after a clean close), a clean-exit marker, and Job-Object sidecar ownership (no orphan, no marker files) |
 | Close behavior | Settings-managed ask / minimize-to-tray / quit |
 
 Browser mode is preserved via the tray "Open in Browser" action and
@@ -271,6 +272,16 @@ See [ADR-006](adr/ADR-006-rich-content-and-import-contract.md) for the import co
 
 Each phase beyond Phase 1 requires an explicit owner decision before starting. The roadmap is a living document — phases may be added, removed, or reordered based on user feedback and technical discoveries during earlier phases.
 
+## Deferred Options (not planned work)
+
+Recorded so an option the owner considered is not lost or re-proposed from scratch. **Nothing here is
+scheduled or committed**, and nothing here changes current behaviour.
+
+- [RUST_SERVER_PROPOSAL.md](RUST_SERVER_PROPOSAL.md) — replacing the Bun API server with a Rust one,
+  primarily for a smaller executable. Deferred by owner decision. Its main motivation rests on an
+  **unmeasured** size estimate, and its first recommended step is to measure that. ADR-002 remains
+  accepted and in force.
+
 ## Cross-References
 
 - [MVP_SCOPE.md](MVP_SCOPE.md) — what is in and out of the MVP
@@ -280,3 +291,4 @@ Each phase beyond Phase 1 requires an explicit owner decision before starting. T
 - [AI_CONTENT_IMPORT.md](AI_CONTENT_IMPORT.md) — note-package contract and import pipeline
 - [ADR-006](adr/ADR-006-rich-content-and-import-contract.md) — rich-content model and import contract
 - [ADR-007](adr/ADR-007-sandboxed-custom-content.md) — sandboxed custom content
+- [RUST_SERVER_PROPOSAL.md](RUST_SERVER_PROPOSAL.md) — the deferred Rust server option

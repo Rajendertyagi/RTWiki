@@ -1,4 +1,7 @@
 .root {
+  /* Local geometry for the transient refresh status line. */
+  --html-preview-status-pad-block: var(--mantine-spacing-xxs2);
+  --html-preview-status-pad-inline: var(--mantine-spacing-sm);
   position: relative;
   display: flex;
   flex-direction: column;
@@ -7,30 +10,12 @@
   min-height: 0;
 }
 
-.controls {
-  flex-shrink: 0;
-}
-
-.split {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  gap: var(--mantine-spacing-sm);
-  flex: 1;
-  min-height: 0;
-}
-
-.editorPane,
-.previewPane {
-  min-height: 320px;
-  min-width: 0;
-  overflow: hidden;
-}
-
-@media (max-width: 48em) {
-  .split {
-    grid-template-columns: 1fr;
-    grid-template-rows: minmax(280px, auto) minmax(320px, auto);
-  }
+/* The transient "refreshing" line above the preview. It used to sit in the
+ * toolbar row, where it pushed the toolbar sideways for as long as a rebuild
+ * took; it belongs with the preview it describes. */
+.previewStatus {
+  flex: 0 0 auto;
+  padding: var(--html-preview-status-pad-block) var(--html-preview-status-pad-inline);
 }
 
 .previewPaneFull {
@@ -40,42 +25,105 @@
    * flex:1 on .frame would do nothing. */
   display: flex;
   flex-direction: column;
-  border: 1px solid var(--rtwiki-border, var(--mantine-color-default-border));
-  border-radius: var(--mantine-radius-md);
   overflow: hidden;
-  background: var(--rtwiki-surface, var(--mantine-color-body));
+  /* The rendered HTML page is the document, so it takes the canvas tone and
+     carries no frame. A border and radius here made the page read as a card
+     inside a panel - the same defect the Rich Note already had fixed. It was
+     also painted with the panel tone, so in dark mode the content was darker
+     than the page around it and read as a hole rather than as content. */
+  background: var(--rtwiki-canvas, var(--mantine-color-body));
 }
 
-.editorPaneSingle {
+/* The single-document workspace: editor and preview always together.
+ * Side by side above the lg breakpoint, stacked below it, so neither pane is
+ * squeezed into an unusable measure at tablet widths. `minmax(0, …)` and
+ * `min-height: 0` keep long lines scrolling inside their own pane instead of
+ * widening the page. */
+.split {
   flex: 1;
   min-height: 0;
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  min-width: 0;
 }
 
-.statusRow {
-  min-height: 22px;
-  border-top: 1px solid var(--mantine-color-default-border);
-  padding-top: var(--mantine-spacing-xs);
+.editorPane {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  /* Same content measure as BlockNote and the Markdown preview: one token,
+     so an HTML page's authored content lines up with every other document. */
+  padding-inline: var(--rtwiki-document-inset);
+}
+
+@media (max-width: 63.99em) {
+  .split {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) minmax(0, 1fr);
+  }
+}
+
+/* Preview-only view: one column, one row. Declared after the stacking query
+ * so it wins at narrow widths too. */
+.splitPreviewOnly {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+}
+
+/* Hidden editor pane: the view stays mounted (undo history, caret and scroll
+ * survive the toggle) — only its box is removed. */
+.editorPaneHidden {
+  display: none;
 }
 
 /* In-app full-screen editor overlay above every shell layer. */
 .sourceFullscreen {
   position: fixed;
   inset: 0;
-  z-index: var(--rtwiki-overlay-z-index, 1000);
-  background: var(--rtwiki-background, var(--mantine-color-body));
+  z-index: var(--rtwiki-overlay-z-index);
+  background: var(--rtwiki-canvas, var(--mantine-color-body));
   padding: var(--mantine-spacing-md);
 }
 
-/* Inside full-screen the toolbar is re-rendered within this overlay (the shared
- * top toolbar row is covered), so it draws its own box again. */
-.sourceFullscreen .toolbar {
-  border-bottom: 1px solid var(--rtwiki-chrome-border);
-  background: var(--rtwiki-chrome-bg);
-  padding-inline: var(--rtwiki-chrome-pad-x);
-  height: var(--rtwiki-toolbar-height);
+/* The title/status strip above the toolbar in fullscreen. Same chrome tokens
+ * as the normal rows, so the overlay reads as the same application shell. */
+.fullscreenShell {
   flex-shrink: 0;
-  border-top-left-radius: var(--mantine-radius-md);
-  border-top-right-radius: var(--mantine-radius-md);
+  background: var(--rtwiki-chrome-surface, var(--mantine-color-body));
 }
+
+.fullscreenHeader {
+  height: var(--rtwiki-toolbar-height);
+  padding-inline: var(--rtwiki-chrome-pad-x);
+}
+
+.fullscreenTitle {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/*
+ * Rules removed from this file, listed so their absence is a decision on the
+ * record rather than a gap a reader has to guess at.
+ *
+ * `.breadcrumb*` styled the parent-chain crumb the toolbar used to carry, and
+ * `.statusRow` / `.statusLanguage` / `.statusCaret` / `.statusSelection` styled
+ * the row under the editor that repeated the info bar's caret position. Both
+ * elements are gone: the path is the info bar's job, and the info bar already
+ * showed the caret.
+ *
+ * `.controls` was already unreferenced when the split layout landed — verified
+ * against `HEAD`, where the same rule exists and the name is used nowhere in
+ * `src/`. `.split` and `.editorPane` are live again for the single-document
+ * workspace. `.previewPane` and `.sourceFullscreen .toolbar` were removed as
+ * dead: no element carries those classes (the preview uses `.previewPaneFull`,
+ * and the fullscreen toolbar is the shared shell with no `toolbar` class).
+ *
+ * A rule with no element is not documentation. It is a claim about the layout
+ * that a reader must spend time disproving, and CSS modules give no compiler
+ * error when it goes stale — nothing but this list stops it reading as current.
+ */

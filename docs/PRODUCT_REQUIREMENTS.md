@@ -94,7 +94,7 @@ RTWiki is built to receive rich study notes produced by external AI tools. The a
 | R-044 | The application must support optional per-page custom HTML/CSS/JS (L3) rendered in an isolated sandbox (iframe) with no same-origin access to the application. |
 | R-045 | The application must provide a RTWiki note-package (`.rtwiki.zip`) as the preferred interchange format for AI-generated pages, containing a manifest, content, optional HTML/CSS/JS, and assets. |
 | R-046 | The note-package manifest must declare a schema `version` and a list of pages; the importer must validate the manifest before any content is written. |
-| R-047 | Import must localize referenced images and assets into `data/attachments/` and rewrite references to the localized storage path. |
+| R-047 | Import must localize referenced images and assets into application-owned storage and rewrite references to the localized storage path. |
 | R-048 | Import must be transactional: either all pages and assets are written, or none. A failed import must not leave partial data behind. |
 | R-049 | Import must support rollback: a failed or rejected import must not alter existing pages; the prior workspace state must remain intact. |
 | R-050 | The importer must reject packages that exceed configured size limits (ZIP-bomb protection) and must prevent path traversal in archive entry names. |
@@ -107,7 +107,7 @@ RTWiki is built to receive rich study notes produced by external AI tools. The a
 | R-057 | When conversion of rich HTML/Markdown to canonical JSON is not lossless, the original rich-HTML source must be stored as a typed `richHtml` block inside `pages.content` (see [AI Content Import](AI_CONTENT_IMPORT.md)) so no content is silently lost. |
 | R-058 | Unknown or unrecognized block types must be preserved (stored) rather than deleted; they must render with a safe fallback and be flagged for review. |
 | R-059 | Per-page custom CSS must be scoped (encapsulated) so it cannot affect the rest of the application; it must not apply outside the page that defines it. |
-| R-060 | Per-page custom JavaScript must run only inside a sandboxed iframe; it must have no same-origin, database, or filesystem access and no network egress. |
+| R-060 | Per-page custom JavaScript must run only inside a sandboxed iframe; it must have no same-origin, database, or filesystem access. The HTML preview may load HTTPS resources and make HTTPS API requests (owner decision 2026-12-07, [ADR-032](adr/ADR-032-html-note-single-document.md)); HTTP, WebSockets, forms and top-level navigation stay blocked, and Render Note's runtime keeps no network egress. |
 | R-061 | The application must show a preview of imported content before saving, displaying the sanitized output and any warnings (unknown blocks, stripped scripts). |
 | R-062 | Imported custom content (CSS/JS) must be disableable by a user setting; active content (scripts) must be off by default and toggleable. |
 | R-063 | The RTWiki core application must not depend on any external AI service or network at runtime; receiving AI-generated content occurs only through local files or the localhost import API. A future optional AI chat may use either a local-model adapter (offline) or an explicitly-selected cloud provider (opt-in, with disclosure of what is sent and no committed credentials); the core app and all offline features work without any AI or network. |

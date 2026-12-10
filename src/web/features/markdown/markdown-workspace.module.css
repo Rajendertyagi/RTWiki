@@ -7,30 +7,102 @@
   flex: 1;
 }
 
-.bar {
-  flex-shrink: 0;
-  padding: 0 var(--rtwiki-chrome-pad-x);
+/* The `.bar` rule that lived here is gone with the row it styled. The formatting
+   bar and the Edit/Preview switch are both published up to the workspace's shared
+   toolbar row now, so this feature no longer draws a row of its own. */
+
+/* The document surface and the right-hand panel sit side by side, with the bar
+ * above both. Mirrors the Rich editor's row so the panel lands in the same place
+ * on every page type and the reader's saved pane width carries across. */
+.contentRow {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: stretch;
 }
 
+/* The document area inside the row: source and preview side by side in Edit
+ * mode, preview alone in Preview mode (plan F4). Mirrors the HTML/Render
+ * workspaces' `.split` grid — `minmax(0, …)`, `min-height: 0` and
+ * `min-width: 0` keep long lines scrolling inside their own pane instead of
+ * widening the page. `contentRow` stays the flex row and the right sidebar
+ * keeps its place beside this grid. */
+.split {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+}
+
+/* The editing pane deliberately KEEPS its frame and the panel tone, unlike the
+ * rendered preview beside it. A text-entry surface has a real argument for
+ * staying visually distinct from the result it produces, so you can tell at a
+ * glance which one the cursor is in. That is a design decision rather than a
+ * defect, and it is not covered by the document-surface test. Revisit it only
+ * with the owner's intent in hand - do not remove this frame as cleanup. */
 .editorPane {
   flex: 1;
   min-height: 0;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   border: 1px solid var(--rtwiki-border, var(--mantine-color-default-border));
   border-radius: var(--mantine-radius-md);
   overflow: hidden;
-  background: var(--rtwiki-surface, var(--mantine-color-body));
+  background: var(--rtwiki-pane, var(--mantine-color-body));
+}
+
+@media (max-width: 63.99em) {
+  .split {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) minmax(0, 1fr);
+  }
+}
+
+/* Preview-only view: one column, one row. Declared after the stacking query
+ * so it wins at narrow widths too. */
+.splitPreviewOnly {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+}
+
+/* Hidden editor pane in Preview mode: still mounted so undo history, caret
+ * and scroll survive the toggle — only its box is removed. The preview pane
+ * is visible in both modes (alone in Preview, beside the source in Edit),
+ * so it has no hidden variant. */
+.editorPaneHidden {
+  display: none;
 }
 
 .previewPane {
+  /* Documented prose scale for the legacy workspace renderer. Kept local so it
+     cannot silently drift into the app UI control scale. */
+  --prose-heading-gap-start: 0.6em;
+  --prose-heading-gap-end: 0.3em;
+  --prose-block-gap: 0.75em;
+  --prose-list-indent: 1.5em;
+  --prose-cell-pad-block: var(--mantine-spacing-xxs);
+  --prose-cell-pad-inline: var(--mantine-spacing-xs);
+  --prose-code-pad-block: 1px;
+  --prose-code-pad-inline: var(--mantine-spacing-xxs);
+  --prose-code-font-size: 0.9em;
+  --prose-quote-border-width: 3px;
+  --prose-checkbox-gap: var(--mantine-spacing-xxs2);
   flex: 1;
   min-height: 0;
+  min-width: 0;
   overflow: auto;
-  padding: var(--mantine-spacing-md);
-  border: 1px solid var(--rtwiki-border, var(--mantine-color-default-border));
-  border-radius: var(--mantine-radius-md);
-  background: var(--rtwiki-surface, var(--mantine-color-body));
+  /* Block padding stays here; inline padding is owned by markdown-content.css via
+   * --rtwiki-document-inset so the Markdown preview and the Rich Note share one
+   * measure. Setting `padding` shorthand here would override that rule at equal
+   * specificity. */
+  padding-block: var(--mantine-spacing-md);
+  /* Rendered Markdown is the document, exactly like the Rich Note: it takes the
+   * canvas tone and carries no frame. It was previously bordered, rounded and
+   * painted with the panel tone, so in dark mode the rendered page was darker
+   * than its surroundings and read as a hole. */
+  background: var(--rtwiki-canvas, var(--mantine-color-body));
   /* Rendered Markdown: readable line length, native block styling. */
   line-height: 1.6;
   font-size: var(--mantine-font-size-sm);
@@ -39,36 +111,36 @@
 .previewPane :global(h1),
 .previewPane :global(h2),
 .previewPane :global(h3) {
-  margin: 0.6em 0 0.3em;
+  margin: var(--prose-heading-gap-start) 0 var(--prose-heading-gap-end);
   line-height: 1.25;
 }
 
 .previewPane :global(p) {
-  margin: 0 0 0.75em;
+  margin: 0 0 var(--prose-block-gap);
 }
 
 .previewPane :global(ul),
 .previewPane :global(ol) {
-  margin: 0 0 0.75em;
-  padding-left: 1.5em;
+  margin: 0 0 var(--prose-block-gap);
+  padding-left: var(--prose-list-indent);
 }
 
 .previewPane :global(table) {
   border-collapse: collapse;
-  margin: 0 0 0.75em;
+  margin: 0 0 var(--prose-block-gap);
 }
 
 .previewPane :global(th),
 .previewPane :global(td) {
   border: 1px solid var(--mantine-color-default-border);
-  padding: 4px 8px;
+  padding: var(--prose-cell-pad-block) var(--prose-cell-pad-inline);
 }
 
 .previewPane :global(code) {
   background: var(--mantine-color-default-hover);
   border-radius: var(--mantine-radius-xs);
-  padding: 1px 4px;
-  font-size: 0.9em;
+  padding: var(--prose-code-pad-block) var(--prose-code-pad-inline);
+  font-size: var(--prose-code-font-size);
 }
 
 .previewPane :global(pre) {
@@ -84,9 +156,9 @@
 }
 
 .previewPane :global(blockquote) {
-  margin: 0 0 0.75em;
+  margin: 0 0 var(--prose-block-gap);
   padding-left: var(--mantine-spacing-md);
-  border-left: 3px solid var(--mantine-color-default-border);
+  border-left: var(--prose-quote-border-width) solid var(--mantine-color-default-border);
   color: var(--mantine-color-dimmed);
 }
 
@@ -94,13 +166,27 @@
   color: var(--mantine-color-blue-filled);
 }
 
-/* GFM task-list checkboxes render as disabled inputs (sanitizer allows them). */
-.previewPane :global(li.task-list-item) {
+/*
+ * GFM task-list checkboxes render as disabled inputs (sanitizer allows them).
+ *
+ * `:has()` rather than `.task-list-item`, because that class is emitted by
+ * **neither** parser and the rule therefore matched nothing - it has been dead for
+ * the whole life of the feature. Measured against both engines: a task item is
+ * `<li><input type="checkbox" disabled checked>`, with no class on the `<li>` or
+ * anywhere else. `marked`'s documented `task-list-item` class belongs to its
+ * `gfm: true` renderer output and is not produced here.
+ *
+ * The structure is the only stable thing both parsers agree on, so the structure is
+ * what is selected. The alternative - injecting the class in the renderer - would
+ * mean a second pass over the rendered HTML with a regular expression, which is a
+ * second parser to keep in step and a new way for content to be mangled.
+ */
+.previewPane :global(li:has(> input[type="checkbox"])) {
   list-style: none;
 }
 
 .previewPane :global(input[type="checkbox"]) {
-  margin-right: 6px;
+  margin-right: var(--prose-checkbox-gap);
   vertical-align: middle;
 }
 

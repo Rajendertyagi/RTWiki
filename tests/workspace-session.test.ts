@@ -31,7 +31,6 @@ function validState(): WorkspaceSessionState {
     version: WORKSPACE_SESSION_VERSION,
     openPageIds: [ID_A, ID_B],
     activePageId: ID_B,
-    sourceField: 'preview',
     expandedTreeIds: [ID_A]
   }
 }
@@ -79,20 +78,16 @@ describe('workspace session model', () => {
     expect(resolved?.activePageId).toBe(ID_A)
   })
 
-  it('resolve restores the HTML source view only for html pages', () => {
-    const htmlSession = { ...validState(), activePageId: ID_B, sourceField: 'css' as const }
-    const resolvedHtml = resolveRestorableWorkspace(htmlSession, [
+  it('ignores an obsolete sourceField in stored payloads', () => {
+    const raw = JSON.stringify({ ...validState(), sourceField: 'css' })
+    const parsed = parseWorkspaceSession(raw)
+    expect(parsed).toEqual(validState())
+    expect(parsed).not.toHaveProperty('sourceField')
+    const resolved = resolveRestorableWorkspace(parsed as WorkspaceSessionState, [
       page(ID_A, 'rich'),
       page(ID_B, 'html')
     ])
-    expect(resolvedHtml?.htmlSource).toEqual({ pageId: ID_B, field: 'css' })
-
-    const richSession = { ...validState(), activePageId: ID_A, sourceField: 'javascript' as const }
-    const resolvedRich = resolveRestorableWorkspace(richSession, [
-      page(ID_A, 'rich'),
-      page(ID_B, 'html')
-    ])
-    expect(resolvedRich?.htmlSource).toBeNull()
+    expect(resolved).not.toHaveProperty('htmlSource')
   })
 
   it('falls back to the first surviving tab when the active page vanished', () => {
@@ -123,7 +118,6 @@ describe('workspace session model', () => {
       version: WORKSPACE_SESSION_VERSION,
       openPageIds: [],
       activePageId: null,
-      sourceField: 'preview',
       expandedTreeIds: []
     }
     expect(resolveRestorableWorkspace(session, [page(ID_A, 'rich')])).toBeNull()
@@ -134,14 +128,12 @@ describe('workspace session model', () => {
       version: WORKSPACE_SESSION_VERSION,
       openPageIds: [],
       activePageId: null,
-      sourceField: 'preview',
       expandedTreeIds: [ID_A]
     }
     const resolved = resolveRestorableWorkspace(session, [page(ID_A, 'rich'), page(ID_B, 'rich')])
     expect(resolved).not.toBeNull()
     expect(resolved?.tabs).toEqual([])
     expect(resolved?.activePageId).toBeNull()
-    expect(resolved?.htmlSource).toBeNull()
     expect(resolved?.expandedTreeIds).toEqual([ID_A])
   })
 
@@ -161,7 +153,6 @@ describe('workspace session model', () => {
       version: WORKSPACE_SESSION_VERSION,
       openPageIds: [ID_C],
       activePageId: ID_C,
-      sourceField: 'preview',
       expandedTreeIds: [ID_C]
     }
     expect(resolveRestorableWorkspace(deleted, [page(ID_A, 'rich')])).toBeNull()
@@ -171,7 +162,6 @@ describe('workspace session model', () => {
         version: WORKSPACE_SESSION_VERSION,
         openPageIds: ['../etc/passwd', 'not-a-uuid'],
         activePageId: '../etc/passwd',
-        sourceField: 'preview',
         expandedTreeIds: ['not-a-uuid']
       })
     )

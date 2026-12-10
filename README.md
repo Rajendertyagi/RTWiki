@@ -6,7 +6,7 @@ A lightweight, offline-first personal knowledge workspace for a family user. RTW
 
 **MVP foundation implemented — rich-content features planned**
 
-The application foundation and portable Windows build are implemented. Rich-content features (AI-generated note import, native rich blocks, sandboxed custom content) are planned and documented in the `docs/` folder. All architecture decisions are recorded in the Architecture Decision Records.
+The application foundation and portable Windows build are implemented. A file-ingest foundation exists (`POST /api/import`, `POST /api/attachments`): DOCX and text files become editable Markdown pages with provenance. The full AI note-package import, native rich blocks and sandboxed custom content remain planned and are documented in the `docs/` folder. All architecture decisions are recorded in the Architecture Decision Records.
 
 ## Key Requirements
 
@@ -89,7 +89,7 @@ See [ARCHITECTURE.md](docs/ARCHITECTURE.md) and the ADRs for details.
 RTWiki runs an automatic documentation check on every pull request and on every push to `main`.
 
 - **No local installation is required** — GitHub Actions runs the check for you.
-- Developers who have **Bun 1.3.14** installed may optionally run the same check locally:
+- Developers who have **Bun 1.3.14 or newer** installed may optionally run the same check locally (CI pins 1.4.5):
 
   ```bash
   bun scripts/verify-docs.ts

@@ -8,9 +8,11 @@
  *   fired inside tests or CI (callers pass `openBrowser: false` there).
  */
 
+import { DEFAULT_HOST } from '@rtwiki/shared/constants'
+
 export type Launcher = (url: string) => Promise<void> | void
 
-const LOOPBACK_PREFIXES = ['http://127.0.0.1:', 'http://localhost:']
+const LOOPBACK_PREFIXES = [`http://${DEFAULT_HOST}:`, 'http://localhost:']
 
 function isLoopback(url: string): boolean {
   return LOOPBACK_PREFIXES.some((prefix) => url.startsWith(prefix))

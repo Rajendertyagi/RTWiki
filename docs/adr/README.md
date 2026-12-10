@@ -10,12 +10,38 @@ Architecture Decision Records (ADRs) capture significant design decisions made d
 | [ADR-002](ADR-002-bun-hono-sqlite.md) | Bun, Hono, and SQLite | **Accepted** |
 | [ADR-003](ADR-003-react-blocknote-mantine.md) | React, BlockNote, and Mantine | **Accepted** |
 | [ADR-004](ADR-004-canonical-block-json-format.md) | Canonical BlockNote JSON Format | **Accepted** |
-| [ADR-005](ADR-005-portable-data-layout.md) | Portable Data Layout Beside the Executable | **Accepted** |
+| [ADR-005](ADR-005-portable-data-layout.md) | Portable Data Layout Beside the Executable | **Accepted** (attachments storage superseded by ADR-014; attachment serving disposition policy superseded by ADR-015 and ADR-016) |
 | [ADR-006](ADR-006-rich-content-and-import-contract.md) | Rich-Content Model and Note-Package Import Contract | **Accepted** |
 | [ADR-007](ADR-007-sandboxed-custom-content.md) | Sandboxed Custom HTML/CSS/JS | **Accepted** |
 | [ADR-008](ADR-008-page-hierarchy-and-workspace-tree.md) | Page Hierarchy and the Workspace Tree | **Accepted** |
 | [ADR-009](ADR-009-study-scheduler-notifications.md) | Study Scheduler Notification Engine and Settings | **Accepted** |
+| [ADR-010](ADR-010-chart-block.md) | Rich Note Chart Block (Future Feature) | **Accepted** |
 | [ADR-011](ADR-011-tauri-desktop-wrapper.md) | Tauri Desktop Wrapper (Native App with Browser Mode) | **Accepted** |
+| [ADR-012](ADR-012-diagram-rendering-and-sanitisation.md) | Diagram Rendering and Sanitisation Contract | **Accepted** |
+| [ADR-013](ADR-013-image-attachments.md) | Image Attachments — Content-Based Validation and Id-Addressed Serving | **Accepted** (§4 storage location superseded by ADR-014) |
+| [ADR-014](ADR-014-blob-stored-image-bytes.md) | Image Bytes Stored in the Database | **Accepted** |
+| [ADR-015](ADR-015-document-attachments.md) | Document Attachments — Forced Download and Extracted Text | **Accepted** (§3 "never served inline" superseded by ADR-016; §7 superseded by ADR-023) |
+| [ADR-016](ADR-016-inline-document-viewing.md) | Inline Document Viewing on a Separate Route | **Accepted** (owner-authorised 2026-09-27) |
+| [ADR-017](ADR-017-markdown-engine-micromark.md) | Markdown Engine — micromark | **Accepted** (replaces `marked`) |
+| [ADR-018](ADR-018-documented-vs-built.md) | Documented vs. Built — the Code Is the Authority | **Accepted** |
+| [ADR-019](ADR-019-one-mermaid-page-and-block.md) | One Mermaid Page, One Mermaid Block — the Mind Map page and block are retired | **Accepted** (owner-authorised 2026-09-29) |
+| [ADR-020](ADR-020-search-and-conversion-boundary.md) | Search Storage and the Import Conversion Boundary | **Accepted** (supersedes the search and import-adapter findings of ADR-018; ADR-018 itself unchanged) |
+| [ADR-021](ADR-021-shiki-and-code-language-registry.md) | One Shiki Engine and One Code-Language Registry for Both Surfaces | **Accepted** |
+| [ADR-022](ADR-022-capability-driven-document-toolbar.md) | One Document Toolbar, Driven by Editor Capabilities | **Accepted** |
+| [ADR-023](ADR-023-signatureless-bytes-and-forced-download.md) | Signatureless Bytes Are Stored and Served as Forced Downloads | **Accepted** (supersedes ADR-015 §7 only) |
+| [ADR-024](ADR-024-one-ingest-pipeline-and-structured-import.md) | One Ingest Pipeline and Structured Import | **Accepted** (foundation only; full ADR-006 pipeline still unbuilt) |
+| [ADR-025](ADR-025-openapi-library-selection.md) | OpenAPI Library Selection for the External-AI Capability Surface | **Accepted** (Phase 0 library selection only; does not authorise Phase 2 integration) |
+| [ADR-026](ADR-026-import-preview-and-confirm.md) | Import Preview and Confirm | **Accepted** (supersedes ADR-024:200 "No preview step" only; `.rtwiki.zip` still deferred) |
+| [ADR-027](ADR-027-file-note-and-document-viewer.md) | File Note and the Document Viewer | **Accepted** (supersedes only the affected embedded-viewer rejection in ADR-016) |
+| [ADR-028](ADR-028-render-note-isolated-runtime.md) | Render Note — Isolated Runtime, Compiler and Bridge | **Accepted** (supersedes only the changed Render Note scope of ADR-007) |
+| [ADR-029](ADR-029-include-note.md) | Include Note — Read-Only Embedded Preview | **Accepted** (owner-authorised via the Include Note audit-fix task) |
+| [ADR-030](ADR-030-note-identity.md) | Per-Page Note Identity (Icons and Colours) | **Accepted** (decisions applied in implementation; formal owner sign-off still pending) |
+| [ADR-031](ADR-031-jsx-note-direct-source.md) | JSX Note — Source Stored Directly on the Page | **Accepted** (supersedes only the linked-source workflow of ADR-028) |
+| [ADR-032](ADR-032-html-note-single-document.md) | HTML Note — One Complete Document, Editor Beside Its Preview | **Accepted** (supersedes only the authoring surface and script-delivery mechanism of ADR-007) |
+| [ADR-033](ADR-033-render-note-language-selection.md) | Render Note Language Selection (JSX / TSX) | **Accepted** (supersedes only the content shape and compiler-language input of ADR-031) |
+| [ADR-034](ADR-034-jsx-preview-first-workspace.md) | JSX Note Preview-First Workspace | **Accepted** (supersedes only the workspace surface of ADR-031) |
+| [ADR-035](ADR-035-authored-html-bridge.md) | Authored-HTML Bridge | **Accepted** (owner sign-off accepting the exfiltration risk; sandbox unchanged) |
+| [ADR-036](ADR-036-markdown-dialect-syntax.md) | Markdown Dialect Syntax | **Accepted** (owner sign-off on this record pending) |
 
 ## How to Read an ADR
 

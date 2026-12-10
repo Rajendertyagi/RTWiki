@@ -10,17 +10,20 @@ import {
   IconCornerDownRight,
   IconEdit,
   IconExternalLink,
+  IconFile,
   IconFileExport,
   IconFileImport,
   IconFileText,
   IconFolder,
   IconMarkdown,
-  IconSitemap,
+  IconPencil,
+  IconPlayerPlay,
   IconTrash
 } from '@tabler/icons-react'
 import type { CSSProperties } from 'react'
 import { useEffect, useState } from 'react'
 import { UI_TEXT } from '../../config/index.js'
+import { PAGE_TYPE_REGISTRY } from '../pages/page-type-registry.js'
 import type { MoveTarget } from './page-tree.js'
 import classes from './page-tree.module.css'
 
@@ -55,36 +58,49 @@ const isMac =
   /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent || '')
 const mod = isMac ? '⌘' : 'Ctrl'
 
-const AFTER_ITEMS: ReadonlyArray<TypeItem> = [
-  {
-    action: 'afterRich',
-    label: UI_TEXT.newAfterRichPage,
-    icon: IconFileText,
-    shortcut: `${mod}+Shift+Enter`
-  },
-  { action: 'afterHtml', label: UI_TEXT.newAfterHtmlPage, icon: IconCode },
-  { action: 'afterMarkdown', label: UI_TEXT.newAfterMarkdownPage, icon: IconMarkdown },
-  { action: 'afterDiagram', label: UI_TEXT.newAfterDiagramPage, icon: IconChartArea },
-  { action: 'afterMindMap', label: UI_TEXT.newAfterMindMapPage, icon: IconSitemap }
-]
+const TYPE_ICONS: Record<string, typeof IconFileText> = {
+  document: IconFileText,
+  html: IconCode,
+  markdown: IconMarkdown,
+  diagram: IconChartArea,
+  code: IconCode,
+  file: IconFile,
+  render: IconPlayerPlay
+}
 
-const CHILD_ITEMS: ReadonlyArray<TypeItem> = [
-  {
-    action: 'childRich',
-    label: UI_TEXT.newChildRichPage,
-    icon: IconFileText,
-    shortcut: `${mod}+Enter`
-  },
-  { action: 'childHtml', label: UI_TEXT.newChildHtmlPage, icon: IconCode },
-  { action: 'childMarkdown', label: UI_TEXT.newChildMarkdownPage, icon: IconMarkdown },
-  { action: 'childDiagram', label: UI_TEXT.newDiagramPage, icon: IconChartArea },
-  { action: 'childMindMap', label: UI_TEXT.newMindMapPage, icon: IconSitemap }
-]
+function capitalize(value: string): string {
+  return value.length === 0 ? value : `${value.charAt(0).toUpperCase()}${value.slice(1)}`
+}
 
-// Import sources. Today only Markdown; kept as a submenu so tomorrow other
-// importers (HTML, OPML, etc.) slot in without touching the menu layout.
+function buildTypeItems(kind: 'after' | 'child'): ReadonlyArray<TypeItem> {
+  const labelPrefix = kind === 'after' ? 'newAfter' : 'newChild'
+  return Object.values(PAGE_TYPE_REGISTRY)
+    .filter((meta) => meta.editor !== null)
+    .map((meta) => {
+      const cap = capitalize(meta.id)
+      const labelKey = `${labelPrefix}${cap}Page` as keyof typeof UI_TEXT
+      const shortcut =
+        meta.id === 'rich' && kind === 'after'
+          ? `${mod}+Shift+Enter`
+          : meta.id === 'rich' && kind === 'child'
+            ? `${mod}+Enter`
+            : undefined
+      return {
+        action: `${kind}${cap}`,
+        label: UI_TEXT[labelKey] ?? UI_TEXT[meta.labelKey],
+        icon: TYPE_ICONS[meta.iconKey] ?? IconFileText,
+        ...(shortcut ? { shortcut } : {})
+      }
+    })
+}
+
+const AFTER_ITEMS: ReadonlyArray<TypeItem> = buildTypeItems('after')
+const CHILD_ITEMS: ReadonlyArray<TypeItem> = buildTypeItems('child')
+
+// One general import entry: the file picker accepts every format the server's
+// ingest pipeline supports, so no per-format menu items are needed.
 const IMPORT_ITEMS: ReadonlyArray<TypeItem> = [
-  { action: 'importMarkdown', label: UI_TEXT.importMarkdownLabel, icon: IconMarkdown }
+  { action: 'importFile', label: UI_TEXT.importFileLabel, icon: IconFileImport }
 ]
 
 /**
@@ -147,7 +163,7 @@ export function TreeContextMenu({
     </>
   )
 
-  // Import is a submenu (Markdown today; other sources slot in later).
+  // Import is a submenu so future sources can slot in without changing the layout.
   const renderImportSubmenu = (): JSX.Element => (
     <Menu.Sub openDelay={80} closeDelay={120} safeAreaPolygon>
       <Menu.Sub.Target>
@@ -185,6 +201,16 @@ export function TreeContextMenu({
         onClick={() => onAction('open')}
       >
         {UI_TEXT.openAction}
+      </Menu.Item>
+      <Menu.Item
+        leftSection={<IconPencil size={16} />}
+        // The shortcut rides in the native title, not a Kbd: a two-line Kbd
+        // wrapped both it and the label in the shared 220px menu.
+        title={`${mod}+Right click`}
+        disabled={isRoot}
+        onClick={() => onAction('quickEdit')}
+      >
+        {UI_TEXT.quickEditLabel}
       </Menu.Item>
       <Menu.Sub openDelay={80} closeDelay={120} safeAreaPolygon>
         <Menu.Sub.Target>

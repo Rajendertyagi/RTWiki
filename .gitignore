@@ -10,6 +10,10 @@ test-results/
 dist/
 build/
 out/
+# Generated standalone runtime for the isolated Render Note frame (built by
+# scripts/build-render-frame.ts into public/, then copied into build/web/).
+public/render-frame-runtime.js
+public/render-compiler-worker.js
 .target/
 .release/
 
@@ -40,6 +44,10 @@ logs/
 data/
 
 # Compiled executables and packaged artifacts
+# `package/` is a local copy of a built portable folder used for smoke tests.
+# Biome reads .gitignore (vcs.useIgnoreFile), so leaving it unignored makes
+# minified Vite assets fail the required format:check gate locally.
+package/
 *.exe
 *.msi
 *.zip
@@ -66,3 +74,17 @@ ehthumbs.db
 # OS metadata
 .DS_Store
 Thumbs.db
+
+# Scratch and throwaway artefacts, not product sources.
+#
+# docs/plans holds design mockups and working notes that are useful while a
+# change is in progress and are not part of the shipped documentation, which
+# lives in docs/ proper. .agnes is scratch output from tooling. Biome reads
+# .gitignore (vcs.useIgnoreFile), so leaving these untracked-but-unignored put
+# 162 lint errors from mockup HTML into a required CI gate.
+docs/plans/
+.agnes/
+
+# Random document fuzz runner: failing files and reports are kept outside the
+# repo by default, but ignore a local copy if one is placed here.
+rtwiki-doc-fuzz-failures/

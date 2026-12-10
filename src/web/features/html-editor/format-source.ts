@@ -12,6 +12,21 @@ import type { CodeEditorLanguage } from './use-codemirror.js'
 
 export type FormatResult = { ok: true; formatted: string } | { ok: false; error: string }
 
+/**
+ * Whether `formatSource` has a formatter wired for this language. Surfaces
+ * declare the Format command only when this is true, so the button never
+ * appears where invoking it could only fail.
+ */
+export function hasFormatter(language: string): boolean {
+  return (
+    language === 'html' ||
+    language === 'css' ||
+    language === 'javascript' ||
+    language === 'jsx' ||
+    language === 'tsx'
+  )
+}
+
 async function loadPlugins(language: CodeEditorLanguage): Promise<Plugin[]> {
   switch (language) {
     case 'html':
@@ -24,15 +39,29 @@ async function loadPlugins(language: CodeEditorLanguage): Promise<Plugin[]> {
       const estree = (await import('prettier/plugins/estree')).default as unknown as Plugin
       return [babel, estree]
     }
+    case 'jsx': {
+      const babel = await import('prettier/plugins/babel')
+      const estree = (await import('prettier/plugins/estree')).default as unknown as Plugin
+      return [babel, estree]
+    }
+    case 'tsx':
+      return [await import('prettier/plugins/typescript')]
     case 'markdown':
       // Markdown has no standalone formatter wired into the source toolbar;
       // callers only format html/css/javascript, so this stays empty.
+      return []
+    case 'plaintext':
+      // A Code Note falling back to plain text has no formatter plugin.
+      return []
+    default:
+      // Every other registry language: no formatter wired into the toolbar.
       return []
   }
 }
 
 function parserFor(language: CodeEditorLanguage): string {
-  return language === 'javascript' ? 'babel' : language
+  if (language === 'tsx') return 'typescript'
+  return language === 'javascript' || language === 'jsx' ? 'babel' : language
 }
 
 export async function formatSource(

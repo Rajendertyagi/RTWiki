@@ -33,7 +33,7 @@ RTWiki/
 │   ├── rtwiki.sqlite
 │   ├── rtwiki.sqlite-wal
 │   ├── rtwiki.sqlite-shm
-│   ├── attachments/
+│   ├── attachments/     # legacy: image files predate ADR-014, no longer written
 │   └── backups/
 └── logs/
     └── rtwiki.log
@@ -57,15 +57,18 @@ RTWiki/
 │   ├── rtwiki.sqlite-wal
 │   ├── rtwiki.sqlite-shm
 │   ├── attachments/
-│   ├── backups/
-│   └── window-state.json (desktop window geometry; UI-only state, excluded from backups)
+│   └── backups/
 └── logs/
     └── rtwiki.log
 ```
 
-`window-state.json` holds only window geometry (integers and a boolean), never
-user content. No system directory (`%APPDATA%`, registry files) is written for
-workspace state.
+All persistent settings — including the listening port, close behavior, backup
+schedule, and desktop window geometry — live in the `settings` table inside
+`rtwiki.sqlite` (single source of truth). Window geometry holds only integers
+and a boolean, never user content. No system directory (`%APPDATA%`, registry
+files) is written for workspace state. The legacy JSON files (`server.json`,
+`desktop.json`, `backups.json`, `window-state.json`) are no longer read or
+written; they are left untouched on existing installs and are not recreated.
 
 ### How Paths Are Determined
 
@@ -73,7 +76,7 @@ At startup, the application resolves the absolute path of its own executable and
 
 ```
 <directory_of_RTWiki.exe>/data/rtwiki.sqlite
-<directory_of_RTWiki.exe>/data/attachments/
+<directory_of_RTWiki.exe>/data/attachments/    # legacy, read once by the ADR-014 migration
 <directory_of_RTWiki.exe>/data/backups/
 <directory_of_RTWiki.exe>/logs/rtwiki.log
 ```
@@ -119,13 +122,70 @@ On first launch the application:
 
 SQLite WAL mode is enabled. The WAL (`-wal`) and shutdown (`-shm`) files are stored in the same `data/` directory as the main database file. No WAL files are placed outside the data directory.
 
+At graceful shutdown the server performs a bounded full save
+(`PRAGMA wal_checkpoint(TRUNCATE)`) into the main file before closing, so the
+folder is **normally safe to copy after a clean close** (a failure is logged and
+the database still closes). The `data/` directory also holds the `clean-exit`
+marker (created once bootstrap checks pass, removed on a clean exit). It is not
+user content and is not included in backups. Server ownership is a Windows Job
+Object (`KILL_ON_JOB_CLOSE`), not a marker file: the server dies with the shell.
+
 ### Attachments
+
+> **Superseded by [ADR-014](ADR-014-blob-stored-image-bytes.md).** Image bytes are stored in the
+> `attachments` table, not as files under `data/attachments/`. The decision below remains in force for
+> everything else on this page: the database, backups and logs still live beside the executable, and
+> the directory name is still defined once in the config module.
 
 Allowed attachments are stored under `data/attachments/`. The storage path for each attachment is derived from the attachment's unique ID and the configured attachments subdirectory name.
 
 ### Backups
 
-User-created backups are stored under `data/backups/`. A backup archive includes the database file and all attachments. Ordinary log files are **excluded** from backups.
+> **Superseded by [ADR-014](ADR-014-blob-stored-image-bytes.md).** A backup is now a single consistent
+> snapshot of the database, taken with `VACUUM INTO`. It no longer has to gather an attachments
+> directory alongside it, which removes the possibility of a backup whose database and files disagree.
+
+**Built** (`src/server/backup/`, `docs/BACKUP_PLAN.md`). The layout is:
+
+```text
+data/
+├── rtwiki.sqlite
+├── rtwiki.pre-restore-<timestamp>.sqlite   <- the database a restore replaced, moved aside
+├── rtwiki.pre-restore-<timestamp>.sqlite-wal
+├── rtwiki.pre-restore-<timestamp>.sqlite-shm
+├── attachments/
+└── backups/
+    ├── rtwiki-backup-daily
+    ├── rtwiki-backup-weekly
+    └── rtwiki-backup-monthly
+```
+
+**Three fixed slots, one file each, overwritten in place.** The filename is the period, not a
+timestamp, which is what bounds storage at three files with no retention setting to configure and
+stops one period overwriting another. There is deliberately no pruning code. The cost — a mistake
+that persists across a backup window overwrites that period's last good copy — is recorded in the
+plan rather than argued about here.
+
+**A backup in progress is written as `rtwiki-backup-<period>.partial`** and moved onto its slot only
+once complete. This is forced by the API rather than chosen for safety: `VACUUM INTO` refuses a
+target that already exists, so a slot cannot be written in place at all. Leftover `.partial` files
+are swept at startup, because "delete on failure" does not run when the process is killed and an
+interrupted `VACUUM INTO` "might be incomplete and corrupt".
+
+**The pre-restore copy is not a backup and is not treated as one.** It lives in `data/`, not
+`data/backups/`, precisely so it is never a backup candidate and never swept as one. It is written by
+restore and is never deleted: a bad restore is recoverable by hand. It carries the `-wal` and `-shm`
+sidecars under matching names, because a working WAL database is three files and replacing only the
+main one would leave the previous database's WAL to be replayed over the restored one. To recover,
+rename all three back.
+
+Logs are **excluded** from backups, as they always have been. There is no backup *or restore* feature
+that gathers `logs/`; the statement is retained because it is still true, not because anything
+implements it.
+
+The one exception to "a backup is one file": a database caught mid-migration by `dropStoredName()`
+has attachment bytes still in `data/attachments/`, and the backup service **refuses** rather than
+producing a backup that looks complete and is not. See [SECURITY.md](../SECURITY.md) §8.1.
 
 ### Logs
 

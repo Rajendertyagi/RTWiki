@@ -3,26 +3,21 @@ import {
   ActionIcon,
   Button,
   Group,
-  Select,
   Text,
   Textarea,
   Tooltip,
   useComputedColorScheme
 } from '@mantine/core'
+import { useDebouncedValue } from '@mantine/hooks'
 import { PREVIEW_REBUILD_DEBOUNCE_MS } from '@rtwiki/shared/constants'
-import {
-  IconAspectRatio,
-  IconPencil,
-  IconPlayerPlay,
-  IconRefresh,
-  IconZoomIn,
-  IconZoomOut
-} from '@tabler/icons-react'
+import { IconAspectRatio, IconPencil, IconPlayerPlay, IconRefresh } from '@tabler/icons-react'
 import { useEffect, useRef, useState } from 'react'
-import { LAYOUT, UI_TEXT } from '../../../config/index.js'
+import { UI_TEXT } from '../../../config/index.js'
 import { debugLog, safeHash } from '../../../diagnostics/debug-log.js'
-import { DIAGRAM_TEMPLATES } from '../insert-blocks.js'
+import { RTWIKI_SCROLL } from '../../../theme/registry.js'
 import { ResizableBlockContainer } from './block-resize.js'
+import { DiagramTemplateBar } from './diagram-template-bar.js'
+import { DiagramView } from './diagram-view.js'
 import classes from './mermaid-block.module.css'
 import { renderMermaidSvg } from './mermaid-render.js'
 
@@ -30,7 +25,7 @@ import { renderMermaidSvg } from './mermaid-render.js'
  * Shared preview-first view for Mermaid-backed blocks (Diagram, Mind Map).
  *
  * Normal view: the rendered (sanitized) SVG only, with a compact toolbar
- * (Edit, Fit/Actual, and zoom for Mind Map). Edit view: a source editor on
+ * (Edit and Fit/Actual). Edit view: a source editor on
  * the left and a LIVE rendered preview on the right — typing re-renders the
  * preview without requiring Apply. Apply commits the source through the editor
  * (so autosave sees an ordinary document change) and exits edit mode; Cancel
@@ -57,6 +52,18 @@ export interface MermaidBlockViewProps {
   height?: string
   /** Persists new container dimensions without disturbing other props. */
   onCommitSize?: (width: string, height: string) => void
+  /**
+   * The Mermaid renderer to use, defaulting to the editor's single
+   * `renderMermaidSvg`.
+   *
+   * This exists so a test can drive the block's render *states* - committed,
+   * in flight, errored - without replacing the renderer module process-wide.
+   * A `mock.module` override of `mermaid-render.js` is global and, per Bun's own
+   * documented behaviour, survives into every later test file: it made an
+   * unrelated renderer test see the stub and fail depending on file order.
+   * `attachMermaidDiagrams` takes its renderer the same way.
+   */
+  render?: typeof renderMermaidSvg
 }
 
 type RenderErrorCode = 'parse_error' | 'render_error'
@@ -66,10 +73,6 @@ const ERROR_MESSAGES: Record<RenderErrorCode, string> = {
   render_error: UI_TEXT.diagramErrorTitle
 }
 
-const ZOOM_MIN = 0.5
-const ZOOM_MAX = 2
-const ZOOM_STEP = 0.25
-
 export function MermaidBlockView({
   blockId,
   source,
@@ -78,7 +81,8 @@ export function MermaidBlockView({
   contentRef,
   width = '',
   height = '',
-  onCommitSize
+  onCommitSize,
+  render = renderMermaidSvg
 }: MermaidBlockViewProps): JSX.Element {
   const colorScheme = useComputedColorScheme('light')
   const [editing, setEditing] = useState(false)
@@ -88,9 +92,15 @@ export function MermaidBlockView({
   const [renderSeq, setRenderSeq] = useState(0)
   const [liveSvg, setLiveSvg] = useState<string | null>(null)
   const [liveError, setLiveError] = useState<RenderErrorCode | null>(null)
-  const [debouncedDraft, setDebouncedDraft] = useState(source)
+  const [debouncedDraft] = useDebouncedValue(draft, PREVIEW_REBUILD_DEBOUNCE_MS)
   const [fit, setFit] = useState(true)
-  const [zoom, setZoom] = useState(1)
+  // Bumped on every committed render so React remounts the SVG host and
+  // re-applies dangerouslySetInnerHTML. Mermaid's render() removes the
+  // previously injected <svg> element with the same deterministic id from the
+  // document; when the new SVG string is identical React would otherwise skip
+  // the DOM update, leaving the host empty while data-rendered stays true.
+  const [committedRenderKey, setCommittedRenderKey] = useState(0)
+  const [liveRenderKey, setLiveRenderKey] = useState(0)
 
   // Generation tokens: an older async render can never overwrite a newer
   // preview. Each render increments its own token; on resolution we apply the
@@ -99,52 +109,75 @@ export function MermaidBlockView({
   const liveGenRef = useRef(0)
   const latestSourceRef = useRef(source)
   latestSourceRef.current = source
+  const wasEditingRef = useRef(false)
 
   // Committed preview (normal view) — re-renders on source/theme/retry.
   // biome-ignore lint/correctness/useExhaustiveDependencies: renderSeq is the manual Retry trigger and is intentionally not read inside the effect
   useEffect(() => {
     const gen = ++committedGenRef.current
+    const ac = new AbortController()
     setErrorCode(null)
-    void renderMermaidSvg(source, {
+    void render(source, {
       theme: colorScheme === 'dark' ? 'dark' : 'default',
       blockId,
-      blockType
+      blockType,
+      signal: ac.signal
     }).then((result) => {
       if (gen !== committedGenRef.current) return
       if (result.ok) {
         setCommittedSvg(result.svg)
+        setCommittedRenderKey((key) => key + 1)
       } else {
+        // A cancelled render was superseded or unmounted: it is not a failure
+        // and must not blank the diagram or raise an error.
+        if (result.code === 'cancelled' || result.code === 'empty_source') return
         setCommittedSvg(null)
         setErrorCode(result.code)
       }
     })
-  }, [source, colorScheme, renderSeq, blockId, blockType])
-
-  // Debounce the live draft so typing never re-renders per keystroke.
-  useEffect(() => {
-    const timer = setTimeout(() => setDebouncedDraft(draft), PREVIEW_REBUILD_DEBOUNCE_MS)
-    return () => clearTimeout(timer)
-  }, [draft])
+    return () => ac.abort()
+  }, [source, colorScheme, renderSeq, blockId, blockType, render])
 
   // Live preview (edit view) — re-renders on debounced draft/theme/retry.
+  // Only runs while editing: the live render uses the same deterministic
+  // Mermaid id as the committed render, and Mermaid's render() removes the
+  // previous SVG with that id from the document. Running it while the committed
+  // preview is visible would strip the committed SVG out of the DOM.
   // biome-ignore lint/correctness/useExhaustiveDependencies: renderSeq is the manual Retry trigger and is intentionally not read inside the effect
   useEffect(() => {
+    if (!editing) return
     const gen = ++liveGenRef.current
+    const ac = new AbortController()
     setLiveError(null)
-    void renderMermaidSvg(debouncedDraft, {
+    void render(debouncedDraft, {
       theme: colorScheme === 'dark' ? 'dark' : 'default',
       blockId,
-      blockType
+      blockType,
+      signal: ac.signal
     }).then((result) => {
       if (gen !== liveGenRef.current) return
       if (result.ok) {
         setLiveSvg(result.svg)
+        setLiveRenderKey((key) => key + 1)
       } else {
+        // Superseded or unmounted: not a failure, so keep whatever is shown.
+        if (result.code === 'cancelled' || result.code === 'empty_source') return
         setLiveSvg(null)
         setLiveError(result.code)
       }
     })
-  }, [debouncedDraft, colorScheme, renderSeq, blockId, blockType])
+    return () => ac.abort()
+  }, [editing, debouncedDraft, colorScheme, renderSeq, blockId, blockType])
+
+  // Leaving edit mode: a live render may have removed the committed SVG from
+  // the DOM (same deterministic Mermaid id). Force the committed host to
+  // remount so its SVG is re-inserted.
+  useEffect(() => {
+    if (wasEditingRef.current && !editing) {
+      setCommittedRenderKey((key) => key + 1)
+    }
+    wasEditingRef.current = editing
+  }, [editing])
 
   const startEditing = (): void => {
     setDraft(source)
@@ -170,34 +203,6 @@ export function MermaidBlockView({
     setEditing(false)
   }
 
-  const zoomControls = (
-    <Group gap={2} wrap="nowrap" className={classes.zoomControls}>
-      <ActionIcon
-        size="xs"
-        variant="subtle"
-        aria-label="Zoom out"
-        disabled={zoom <= ZOOM_MIN}
-        data-testid={`${blockType}-zoom-out`}
-        onClick={() => setZoom((z) => Math.max(ZOOM_MIN, Math.round((z - ZOOM_STEP) * 100) / 100))}
-      >
-        <IconZoomOut size={14} />
-      </ActionIcon>
-      <Text size="xs" className={classes.zoomLabel} data-testid={`${blockType}-zoom-label`}>
-        {Math.round(zoom * 100)}%
-      </Text>
-      <ActionIcon
-        size="xs"
-        variant="subtle"
-        aria-label="Zoom in"
-        disabled={zoom >= ZOOM_MAX}
-        data-testid={`${blockType}-zoom-in`}
-        onClick={() => setZoom((z) => Math.min(ZOOM_MAX, Math.round((z + ZOOM_STEP) * 100) / 100))}
-      >
-        <IconZoomIn size={14} />
-      </ActionIcon>
-    </Group>
-  )
-
   const fitToggle = (
     <Tooltip label={fit ? UI_TEXT.diagramActualSizeLabel : UI_TEXT.diagramFitLabel}>
       <ActionIcon
@@ -214,10 +219,16 @@ export function MermaidBlockView({
   // The ProseMirror text host must exist in every state; visually hidden.
   const sourceHost = <div ref={contentRef} className={classes.hiddenSource} aria-hidden="true" />
 
-  const renderSvg = (svg: string): JSX.Element => (
+  const renderSvg = (svg: string, renderKey: number): JSX.Element => (
     <div
-      className={`${classes.zoomHost} ${classes.svgHost} ${fit ? classes.fit : classes.actual}`}
-      style={{ width: `${zoom * 100}%` }}
+      key={renderKey}
+      // No `--zoom-level` and no `.zoomHost`. Those belonged to a second, older zoom
+      // that sized the diagram by changing a layout width; the diagram's zoom is now
+      // `DiagramView`'s transform, which is the only view both surfaces use and the
+      // only one whose overflow is reachable (see `diagram-view.module.css`). Two
+      // zoom mechanisms on one block meant the block's scale depended on which
+      // controls the reader happened to press.
+      className={`${classes.svgHost} ${fit ? classes.fit : classes.actual}`}
       data-testid={`${blockType}-svg`}
       // Sanitized by svg-sanitize.ts (script/handler/external-ref removal)
       // and Mermaid strict-mode DOMPurify before it reaches this state.
@@ -242,22 +253,18 @@ export function MermaidBlockView({
               data-testid={`${blockType}-source-input`}
             />
             {blockType === 'diagram' ? (
-              <Select
-                size="xs"
-                className={classes.templateSelect}
-                data-testid="diagram-template"
-                aria-label={UI_TEXT.diagramTemplateLabel}
-                placeholder={UI_TEXT.diagramTemplateLabel}
-                clearable
-                comboboxProps={{ withinPortal: true, zIndex: LAYOUT.overlayZIndex }}
-                data={Object.entries(DIAGRAM_TEMPLATES).map(([value, def]) => ({
-                  value,
-                  label: def.label
-                }))}
-                onChange={(value) => {
-                  if (value && DIAGRAM_TEMPLATES[value]) {
-                    setDraft(DIAGRAM_TEMPLATES[value].source)
-                  }
+              /* The same bar the Diagram page uses, rather than a second,
+                 different picker. Two ways to choose a template in one
+                 application is the kind of inconsistency that has to be
+                 remembered rather than discovered, and this way the block also
+                 gets the variants (Flowchart's four directions) for free. */
+              <DiagramTemplateBar
+                onPick={(source) => {
+                  setDraft(source)
+                  debugLog('ui', 'ui_context_menu_action', {
+                    targetId: blockId,
+                    code: 'diagram-template-pick'
+                  })
                 }}
               />
             ) : null}
@@ -283,7 +290,6 @@ export function MermaidBlockView({
           </div>
           <div className={classes.editPreview}>
             <Group gap={4} wrap="nowrap" className={classes.previewToolbar}>
-              {blockType === 'mindMap' ? zoomControls : null}
               {fitToggle}
             </Group>
             {liveError !== null ? (
@@ -291,7 +297,9 @@ export function MermaidBlockView({
                 {ERROR_MESSAGES[liveError]}
               </Text>
             ) : liveSvg !== null ? (
-              <div className={classes.previewScroll}>{renderSvg(liveSvg)}</div>
+              <div className={`${classes.previewScroll} ${RTWIKI_SCROLL}`}>
+                {renderSvg(liveSvg, liveRenderKey)}
+              </div>
             ) : (
               <Text size="xs" c="dimmed" role="status">
                 …
@@ -338,16 +346,19 @@ export function MermaidBlockView({
       className={classes.previewPane}
       data-testid={`${blockType}-preview`}
       data-rendered={committedSvg !== null}
+      /*
+       * This pane is the Rich Note's declared width boundary. Its content box is the
+       * note's text column, and that is what bounds a block here.
+       * `blockWidthBoundary` reads this attribute rather than guessing from layout CSS —
+       * see `BLOCK_WIDTH_BOUNDARY_ATTR` in `block-resize.tsx`.
+       */
+      data-block-width-boundary=""
     >
       {sourceHost}
       <Text size="xs" fw={600} className={classes.caption} data-testid={`${blockType}-caption`}>
         {blockType === 'diagram' ? UI_TEXT.diagramLabel : UI_TEXT.mindMapLabel}
       </Text>
       <Group gap={4} wrap="nowrap" className={classes.previewToolbar}>
-        <Text size="xs" fw={600} className={classes.caption} data-testid={`${blockType}-caption`}>
-          {blockType === 'diagram' ? UI_TEXT.diagramLabel : UI_TEXT.mindMapLabel}
-        </Text>
-        {blockType === 'mindMap' ? zoomControls : null}
         {fitToggle}
         <Tooltip label={UI_TEXT.diagramEditLabel} position="top">
           <ActionIcon
@@ -369,11 +380,20 @@ export function MermaidBlockView({
           onCommit={onCommitSize ?? (() => undefined)}
           testIdPrefix={blockType}
         >
-          <div
-            className={classes.previewScroll}
-            style={height !== '' ? { height: '100%' } : undefined}
-          >
-            {renderSvg(committedSvg)}
+          <div className={`${classes.previewScroll} ${RTWIKI_SCROLL}`}>
+            {/* The diagram's own view — zoom, pan, reset, full screen — is the same
+             * component the Diagram page uses, so the two surfaces cannot drift apart
+             * again. It is separate from the block's size: these move the picture,
+             * the corner handle changes the box, and neither affects the other.
+             *
+             * Its test ids are prefixed `note-view` rather than the block type so they
+             * cannot collide with the block's own `diagram-` prefixed controls. It used
+             * to matter more than that: a retired `mindMap` block carried a second,
+             * toolbar zoom addressed as `mindMap-zoom-in`, and the two sets landed on
+             * one id. That second zoom is gone — `DiagramView` is the only view. */}
+            <DiagramView testIdPrefix="note-view">
+              {renderSvg(committedSvg, committedRenderKey)}
+            </DiagramView>
           </div>
         </ResizableBlockContainer>
       ) : (

@@ -6,26 +6,36 @@
   flex-wrap: wrap;
   gap: var(--mantine-spacing-md);
   /* Auto height so the title + subtitle wrap gracefully at narrow widths
-     instead of being clipped by a fixed 40px bar (audit UI-007). */
+     instead of being clipped by a fixed 40px bar (audit UI-007).
+
+     Panel-toned with no bottom rule, for the same reason the toolbar is: the
+     active tab merges into whatever sits directly beneath it by taking the
+     panel tone. A canvas-toned header with a rule under it left the tab
+     meeting a hard line instead - the "flat tab bar" look. The surface step
+     against the canvas below is what separates the header now. */
   padding: var(--mantine-spacing-xs) var(--rtwiki-chrome-pad-x);
   margin-bottom: var(--mantine-spacing-md);
-  border-bottom: 1px solid var(--rtwiki-chrome-border);
-  background: var(--rtwiki-chrome-bg);
+  border-bottom: none;
+  background: var(--rtwiki-pane, var(--mantine-color-body));
 }
 
 /* Dashboard scroll owner (Slice 1: scroll ownership). The only vertically
  * scrolling element on the dashboard route; .mainContent never scrolls.
  * Uses the shared chrome inset so the page grid and header align with the
  * tab strip and toolbar above. */
+/* The dashboard's scroll region is a `ScrollArea` (see `dashboard.tsx`), so the
+   element carries RTWiki's scrollbar and its `flex: 1` / `min-height: 0` binding to
+   the shell's height chain. It keeps no `overflow-y`: the component owns the axis,
+   and declaring it here would only fight the component's own viewport. */
 .scrollRegion {
   flex: 1;
   min-height: 0;
-  overflow-y: auto;
   padding-inline: var(--rtwiki-chrome-pad-x);
 }
 
 .grid {
+  --dashboard-card-min-width: 300px;
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(var(--dashboard-card-min-width), 1fr));
   gap: var(--mantine-spacing-md);
 }

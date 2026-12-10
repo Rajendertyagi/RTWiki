@@ -1,5 +1,6 @@
 import { type APIRequestContext, expect, type Page, test } from '@playwright/test'
 import { purgeUntitledPages } from './utils/cleanup.js'
+import { goHome } from './utils/shell.js'
 
 /**
  * Connected-navigation workflows: internal page links ([[ picker + toolbar),
@@ -17,12 +18,14 @@ async function seedRich(
   request: APIRequestContext,
   title: string,
   blocks: Array<Record<string, unknown>> = []
-): Promise<{ id: string }> {
+): Promise<{ id: string; version: number }> {
   const res = await request.post('/api/pages', {
     data: { title, pageType: 'rich', content: JSON.stringify(blocks) }
   })
   expect(res.status(), 'seed page should be created').toBe(201)
-  const body = (await res.json()) as { page: { id: string } }
+  // `version` travels with the seed: a later PATCH must present the version it
+  // read, or the server rejects the write as superseded.
+  const body = (await res.json()) as { page: { id: string; version: number } }
   return body.page
 }
 
@@ -36,10 +39,7 @@ async function openNote(page: Page, title: string): Promise<void> {
   await page.goto('/')
   // Session restoration may reopen the last workspace directly; go Home
   // first so the dashboard card lookup is always valid.
-  await page.locator('[aria-label="Home"]').click()
-  // The dashboard heading may be a <h1>, <h2>, or plain text depending on
-  // the current layout; match on the "Pages" text rather than role=heading.
-  await expect(page.getByText('Pages', { exact: true }).first()).toBeVisible()
+  await goHome(page)
   await page.getByRole('button', { name: `Open ${title}`, exact: true }).click()
   await expect(page.locator('[data-testid="rich-editor"]')).toBeVisible()
 }
@@ -119,15 +119,19 @@ test.describe('connect and find', () => {
     ])
 
     // Rename the target via the API — the stored href keeps working.
-    await request.patch(`/api/pages/${targetPage.id}`, { data: { title: 'Renamed Target' } })
+    await request.patch(`/api/pages/${targetPage.id}`, {
+      data: { title: 'Renamed Target', version: targetPage.version }
+    })
 
     await openNote(page, source)
     const tabCountBefore = await page.locator('[role="tab"]').count()
     await page.locator('a[href^="#/page/"]').first().click()
     await expect(page.getByTestId('rich-editor')).toBeVisible()
     await expect(page.locator('[role="tab"]')).toHaveCount(tabCountBefore + 1)
-    // The renamed title is visible in the header input.
-    await expect(page.locator('input[aria-label="Title"]')).not.toHaveValue(/Rename Me/)
+    // The renamed title is visible in the header. The title is a *button*
+    // carrying the title as text until it is double-clicked into an input, so
+    // the assertion has to read text, not an input value.
+    await expect(page.getByTestId('editor-title')).toHaveText('Renamed Target')
 
     // Clicking again must not duplicate the tab.
     await openNote(page, source)
@@ -196,7 +200,10 @@ test.describe('connect and find', () => {
     // Remove the link in the source → server index empties → revisiting the
     // target shows the explicit empty state.
     const removeRes = await request.patch(`/api/pages/${sourcePage.id}`, {
-      data: { content: JSON.stringify([{ id: 'p', type: 'paragraph' }]) }
+      data: {
+        content: JSON.stringify([{ id: 'p', type: 'paragraph' }]),
+        version: sourcePage.version
+      }
     })
     expect(removeRes.status()).toBe(200)
     await expect
@@ -240,8 +247,9 @@ test.describe('connect and find', () => {
     await expect(anchor).toHaveClass(/rtwiki-broken-link/)
     await anchor.click()
     await expect(page.getByTestId('broken-link-notice')).toBeVisible()
-    // Still on the same note (no navigation to a different page).
-    await expect(page.locator('input[aria-label="Title"]')).toHaveValue(source)
+    // Still on the same note (no navigation to a different page). The title is
+    // a button carrying the text until double-clicked into an input.
+    await expect(page.getByTestId('editor-title')).toHaveText(source)
 
     // Recreating a page with the SAME TITLE must not reconnect the old ID.
     await seedRich(request, target)
@@ -269,14 +277,30 @@ test.describe('connect and find', () => {
     await openNote(page, rich)
     await page.keyboard.press('Control+k')
     await expect(page.getByTestId('quick-finder-input')).toBeVisible()
+    // Focus, not just visibility. The modal's focus trap resolves its initial
+    // target one macrotask AFTER React applies `autoFocus`, so the input is
+    // visible for a beat before it is actually the focused element. Typing
+    // through that window is what let keystrokes reach the document instead,
+    // so wait for the invariant the user relies on rather than the paint.
+    await expect(page.getByTestId('quick-finder-input')).toBeFocused()
     await page.keyboard.type(needle)
+    await expect(page.getByTestId('quick-finder-input')).toHaveValue(needle)
     await expect(page.getByTestId('quick-finder-results')).toContainText(needle)
+    // The harm this test exists for: the open note must be untouched. Without
+    // this the suite can pass on a run that still wrote the needle into the
+    // page, because `quick-finder-results` keeps listing every page while the
+    // query is empty.
+    await expect(page.getByTestId('rich-editor')).not.toContainText(needle)
     await page.keyboard.press('Escape')
     await expect(page.getByTestId('quick-finder-input')).toHaveCount(0)
 
     // Content match: searching for body text finds the page too.
     await page.keyboard.press('Control+k')
-    await page.getByTestId('quick-finder-input').fill('quantum haystack')
+    await expect(page.getByTestId('quick-finder-input')).toBeFocused()
+    // Typed, not filled: `fill()` assigns the value directly and so exercises
+    // no key events at all. Every real user path here is keystrokes.
+    await page.keyboard.type('quantum haystack')
+    await expect(page.getByTestId('quick-finder-input')).toHaveValue('quantum haystack')
     await expect(page.getByTestId('quick-finder-results')).toContainText(needle)
     // Arrow to it and open.
     await page.keyboard.press('ArrowDown')
@@ -289,26 +313,130 @@ test.describe('connect and find', () => {
       data: {
         title: htmlTitle,
         pageType: 'html',
-        content: JSON.stringify({ version: 2, html: '', css: '', javascript: '', jsEnabled: false })
+        content: JSON.stringify({ version: 3, html: '', jsEnabled: false })
       }
     })
     expect(htmlRes.status()).toBe(201)
     await page.goto('/')
-    await page.locator('[aria-label="Home"]').click()
+    await goHome(page)
     await expect(page.getByText('Pages', { exact: true }).first()).toBeVisible()
     const htmlCard = page.getByRole('button', { name: `Open ${htmlTitle}`, exact: true })
     await htmlCard.waitFor()
     await htmlCard.click()
-    await expect(page.getByTestId('html-preview-view')).toBeVisible({ timeout: 20_000 })
+    await expect(page.getByTestId('html-editor-workspace')).toBeVisible({ timeout: 20_000 })
     await page.keyboard.press('Control+k')
-    await expect(page.getByTestId('quick-finder-input')).toBeVisible()
+    await expect(page.getByTestId('quick-finder-input')).toBeFocused()
     await page.keyboard.press('Escape')
 
     await page.goto('/')
     await page.keyboard.press('Control+k')
-    await expect(page.getByTestId('quick-finder-input')).toBeVisible()
+    await expect(page.getByTestId('quick-finder-input')).toBeFocused()
     await page.keyboard.press('Escape')
     await expect(page.getByTestId('quick-finder-input')).toHaveCount(0)
+  })
+
+  test('Ctrl+K typing never reaches the open document, whatever the needle contains', async ({
+    page,
+    request
+  }) => {
+    // A regression pin for a data-corrupting focus race, not a finder-search
+    // test. The finder used to hand initial focus to the modal's own close
+    // button instead of the search box, so:
+    //   - the rich editor's post-mount focus poll (which deliberately reclaims
+    //     focus from buttons) pulled the caret into the document, and
+    //   - a Space in the needle activated that close button, which called
+    //     onClose and unmounted the finder mid-word.
+    // Either way the rest of the word was typed into the user's page and
+    // autosaved. Both the needle below and the previous one contain spaces, so
+    // both paths are reachable from ordinary typing.
+    const rich = uniqueTitle('Focus Victim')
+    const stored = await seedRich(request, rich, [
+      {
+        id: 'p',
+        type: 'paragraph',
+        content: [{ type: 'text', text: 'untouched body', styles: {} }]
+      }
+    ])
+    const needle = uniqueTitle('Corrupt Needle')
+
+    await openNote(page, rich)
+    await expect(page.getByTestId('rich-editor')).toBeVisible()
+    // The status bar's word/char tally is the cheapest witness that the
+    // document itself did not change, and unlike a text match it cannot be
+    // fooled by a needle that happens to render oddly.
+    const before = await page.getByTestId('status-word-count').textContent()
+
+    await page.keyboard.press('Control+k')
+    await expect(page.getByTestId('quick-finder-input')).toBeFocused()
+    await page.keyboard.type(needle)
+
+    // Both halves: the finder kept every character, and the document kept none.
+    await expect(page.getByTestId('quick-finder-input')).toHaveValue(needle)
+    await expect(page.getByTestId('rich-editor')).not.toContainText(needle)
+    expect(await page.getByTestId('status-word-count').textContent()).toBe(before)
+
+    await page.keyboard.press('Escape')
+    await expect(page.getByTestId('quick-finder-input')).toHaveCount(0)
+
+    // An unchanged document schedules no autosave, so the stored copy is
+    // already final here; the check pins that nothing reached the server.
+    expect(await getStoredContent(request, stored.id)).toContain('untouched body')
+    expect(await getStoredContent(request, stored.id)).not.toContain(needle)
+  })
+
+  /**
+   * UNRUN. Written to be run; not executed. The Playwright suite was already in
+   * flight on this machine when the fix landed, and this change was not allowed
+   * to start a second run or a web build. Nothing below has been observed to
+   * pass, and the reasoning it encodes has not been confirmed against a trace
+   * the way the finder's was - it is carried over from `f145259`, where the
+   * identical mechanism was measured to the millisecond in a real browser.
+   *
+   * A regression pin for a keyboard-trap defect, not a new-page test. The same
+   * defect that made Ctrl+K type into the document was live here: the Modal
+   * renders a `title`, so `withCloseButton` defaults true, the close button
+   * precedes the body in DOM order, and `useFocusTrap` chose its initial target
+   * on a `setTimeout(0)` - one macrotask *after* React applied `autoFocus` - with
+   * no `[data-autofocus]` to point it at the field. So `autoFocus` was
+   * decorative, the close button held focus, and typing lost the leading
+   * characters to it. Worse here than in the finder: a Space activates a
+   * `<button>`, so the dialog called `onClose` and vanished mid-title.
+   */
+  test('typing a New page title reaches the field, not the dialog close button', async ({
+    page
+  }) => {
+    await page.goto('/')
+    await page.locator('[aria-label="New page"]').first().click()
+    const dialog = page.getByRole('dialog')
+    await expect(dialog).toBeVisible()
+    const title = dialog.getByLabel('Title')
+
+    // Focus, not just visibility. The trap resolves its initial target one
+    // macrotask after React applies `autoFocus`, so the field is visible for a
+    // beat before it is the focused element - and typing inside that window is
+    // precisely how the first characters were lost. Wait for the invariant a
+    // user relies on, not for the paint.
+    await expect(title).toBeFocused()
+
+    // Typed, never `fill()`. `fill()` assigns a value and emits no key events
+    // at all, so it needs no focus and could never have caught this. The space
+    // is in the needle on purpose: it is what a `<button>` is activated by, so
+    // on the unfixed build it both drops characters and closes the dialog.
+    const needle = `${uniqueTitle('Title Typing')} middle word`
+    await page.keyboard.type(needle)
+
+    // Both halves of the same failure as the finder's, asserted in the order
+    // that tells them apart. On the unfixed build the Space activates the close
+    // button, so the field is **unmounted** and a bare `toHaveValue` would just
+    // report "element not found" - which says nothing about focus. The liveness
+    // checks come first so the diagnosis is the right one, then the value.
+    await expect(title).toHaveCount(1)
+    await expect(dialog).toBeVisible()
+    await expect(title).toHaveValue(needle)
+    // Still focused at the end: the trap took focus once on mount and only
+    // handles Tab thereafter, so it cannot have taken it back. If it ever does,
+    // this is the assertion that notices.
+    await expect(title).toBeFocused()
   })
 
   test('recent pages persist across reload and respect the 20-item bound', async ({

@@ -1,0 +1,177 @@
+/*
+ * Desktop window chrome — a single band holding the tab strip with the window
+ * controls overlaid at its right end. The launcher rail and page tree run the
+ * full window height beside it (AppShell `layout="alt"`), so this is the only
+ * chrome row.
+ *
+ * Height is `100%` of the AppShell.Header, whose height comes from
+ * `LAYOUT.chromeBandHeight`, so the band cannot disagree with the offset
+ * Mantine applies to the content regions.
+ *
+ * Dragging uses Tauri's native `data-tauri-drag-region` on the band and its
+ * content row (the attribute only applies to the element that receives the
+ * click). The tab strip carries its own drag spacer so a packed strip stays
+ * grabbable. Caption buttons sit outside the drag regions.
+ */
+
+.root {
+  /* Windows caption geometry: three 46px controls. Declared once and derived,
+     so the tab-strip reservation and the buttons cannot drift apart. */
+  --window-control-width: 46px;
+  --window-controls-width: calc(var(--window-control-width) * 3);
+
+  position: relative;
+  display: flex;
+  align-items: center;
+  height: 100%;
+  /* Reserve the caption controls so tabs can never sit underneath them. */
+  padding-inline-end: var(--window-controls-width);
+  overflow: hidden;
+  background: var(--rtwiki-chrome-bg);
+  border-bottom: 1px solid var(--rtwiki-chrome-border);
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.dragBackdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+}
+
+.titleText {
+  position: relative;
+  z-index: 1;
+  flex-shrink: 0;
+  padding-inline: var(--mantine-spacing-xs) 0;
+  font-size: var(--mantine-font-size-xs);
+  color: var(--mantine-color-text);
+  opacity: 0.65;
+  white-space: nowrap;
+}
+
+.tabSlot {
+  position: relative;
+  z-index: 1;
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+}
+
+.controls {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-end: 0;
+  z-index: 2;
+  display: flex;
+  align-items: stretch;
+}
+
+/*
+ * Windows caption-button geometry: full band height, a 46px wide hit target,
+ * square corners.
+ */
+.ctrlBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--window-control-width);
+  height: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--mantine-color-text);
+  cursor: default;
+  transition:
+    background-color 75ms linear,
+    color 75ms linear;
+}
+
+.ctrlBtn:hover {
+  background: color-mix(in srgb, var(--mantine-color-text) 10%, transparent);
+}
+
+.ctrlBtn:active {
+  background: color-mix(in srgb, var(--mantine-color-text) 15%, transparent);
+}
+
+.ctrlBtn:focus-visible {
+  outline: 1px solid var(--mantine-color-text);
+  outline-offset: -2px;
+}
+
+.closeBtn:hover {
+  background: #e81123;
+  color: #fff;
+}
+
+.closeBtn:active {
+  background: #c50f1f;
+}
+
+/* Caption glyphs — 10px, drawn with borders/background so they stay crisp. */
+
+.glyphMinimize {
+  width: 10px;
+  height: 1px;
+  background: currentColor;
+}
+
+.glyphMaximize {
+  width: 10px;
+  height: 10px;
+  border: 1px solid currentColor;
+}
+
+.glyphRestore {
+  position: relative;
+  display: block;
+  width: 10px;
+  height: 10px;
+}
+
+.glyphRestore::before,
+.glyphRestore::after {
+  content: "";
+  position: absolute;
+  width: 7px;
+  height: 7px;
+  border: 1px solid currentColor;
+}
+
+.glyphRestore::before {
+  inset-block-start: 0;
+  inset-inline-end: 0;
+}
+
+.glyphRestore::after {
+  inset-block-end: 0;
+  inset-inline-start: 0;
+}
+
+.glyphClose {
+  position: relative;
+  display: block;
+  width: 10px;
+  height: 10px;
+}
+
+.glyphClose::before,
+.glyphClose::after {
+  content: "";
+  position: absolute;
+  inset-block-start: 50%;
+  inset-inline-start: 0;
+  width: 100%;
+  height: 1px;
+  background: currentColor;
+}
+
+.glyphClose::before {
+  transform: translateY(-50%) rotate(45deg);
+}
+
+.glyphClose::after {
+  transform: translateY(-50%) rotate(-45deg);
+}

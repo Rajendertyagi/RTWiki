@@ -2,17 +2,27 @@
   display: flex;
   flex-direction: column;
   height: 100%;
-  padding: var(--mantine-spacing-sm);
-  border-right: 1px solid var(--rtwiki-border, var(--mantine-color-default-border));
-  background: var(--rtwiki-surface-raised, var(--mantine-color-default));
+  width: 100%;
+  /* 7px, not 4px. The rail is 48px and its action icons are 34px, so the
+     horizontal padding is what centres them: (48 - 34) / 2 = 7px on each side.
+     The flex default would otherwise left-align a fixed-width button and leave
+     11px of dead space on the right, which reads as an off-centre icon. */
+  padding: var(--mantine-spacing-xs) var(--rtwiki-rail-padding-inline);
+  border-right: none;
+  background: var(--rtwiki-rail, var(--rtwiki-elevated, var(--mantine-color-default)));
+  /* No shadow. The rail is a structural column, not a surface floating above
+     the page, and its separation from the tree is already a step in surface
+     tone. The hard-coded directional drop here was the same heavy pattern
+     removed from the active tab. */
+  box-shadow: none;
 }
 
 /* Debug-active status dot. Static presentational rule extracted from TSX
  * (inventory #24); values preserved exactly. */
 .statusDot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
+  width: var(--rtwiki-status-dot-size);
+  height: var(--rtwiki-status-dot-size);
+  border-radius: var(--rtwiki-radius-pill);
   background: var(--mantine-color-teal-filled);
 }
 
@@ -25,6 +35,6 @@
 
 .railFooter {
   margin-top: auto;
-  padding-top: var(--mantine-spacing-sm);
-  border-top: 1px solid var(--rtwiki-border, var(--mantine-color-default-border));
+  padding-top: var(--mantine-spacing-xs);
+  border-top: none;
 }

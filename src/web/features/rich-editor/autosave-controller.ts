@@ -1,3 +1,5 @@
+import { PROVISIONAL_AUTOSAVE_DEBOUNCE_MS } from '@rtwiki/shared/constants'
+
 export type AutosaveStatus = 'idle' | 'dirty' | 'saving' | 'saved' | 'error'
 
 export interface AutosaveState {
@@ -57,7 +59,7 @@ export function createAutosaveController(options: AutosaveControllerOptions): {
   flush: () => Promise<boolean>
   dispose: () => void
 } {
-  const debounceMs = options.debounceMs ?? 2000
+  const debounceMs = options.debounceMs ?? PROVISIONAL_AUTOSAVE_DEBOUNCE_MS
   // Debug events are observed through an indirection so a throwing observer
   // can never break saving.
   const emitEvent = (name: keyof AutosaveEventSink, revision: number): void => {

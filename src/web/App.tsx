@@ -1,38 +1,61 @@
+import { BlockNoteEditor, markdownToBlocks } from '@blocknote/core'
 import { Alert, Stack, Text } from '@mantine/core'
+import { notifications } from '@mantine/notifications'
 import type { PageType } from '@rtwiki/shared/contracts/pages'
-import {
-  parseMarkdownPageContent,
-  serializeMarkdownContent
-} from '@rtwiki/shared/schemas/markdown-content.js'
+import { markdownNoteTitle } from '@rtwiki/shared/import/policy'
+import type { ImportItemFields } from '@rtwiki/shared/schemas/import.js'
+import { parseMarkdownPageContent } from '@rtwiki/shared/schemas/markdown-content.js'
+import type { NoteColor, NoteIcon } from '@rtwiki/shared/schemas/note-identity.js'
 import { IconAlertCircle, IconCheck } from '@tabler/icons-react'
+import { invoke } from '@tauri-apps/api/core'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { CloseDialog } from './components/close-dialog.js'
 import { pageTypeLabel } from './components/page-type-badge.js'
+import { WindowChrome } from './components/window-chrome.js'
 import { UI_TEXT } from './config/index.js'
 import { debugLog } from './diagnostics/debug-log.js'
 import { Calendar } from './features/calendar/calendar.js'
 import { ScheduleNotifierHost } from './features/calendar/schedule-notifications.js'
 import { Dashboard } from './features/dashboard/dashboard.js'
 import { QuickFinder } from './features/finder/quick-finder.js'
-import type { EditorStatus } from './features/html-editor/use-codemirror.js'
+import {
+  caretPositionLabel,
+  type EditorStatus,
+  selectionCountLabel
+} from './features/html-editor/use-codemirror.js'
 import { DeleteConfirmModal } from './features/pages/delete-confirm-modal.js'
+import { ImportPreviewModal } from './features/pages/import-preview-modal.js'
 import { NewPageDialog } from './features/pages/new-page-dialog.js'
 import { PageWorkspace } from './features/pages/page-workspace.js'
 import {
   buildTemplateContent,
   type RichTemplateKey
 } from './features/rich-editor/rich-templates.js'
+import { rtwikiBlockSchema } from './features/rich-editor/schema.js'
 import { SettingsWorkspace } from './features/settings/settings-workspace.js'
+import { ShortcutHelpModal } from './features/shortcuts/shortcut-help.js'
 import { fetchShutdownToken, requestShutdown } from './features/shutdown/shutdown-client.js'
 import { StopConfirmModal } from './features/shutdown/stop-confirm-modal.js'
 import { TabStrip } from './features/tabs/tab-strip.js'
-import { closeInTabs, type OpenTab, openInTabs, renameInTabs } from './features/tabs/tabs-model.js'
+import {
+  closeInTabs,
+  type OpenTab,
+  openInTabs,
+  renameInTabs,
+  reorderInTabs
+} from './features/tabs/tabs-model.js'
+import { TrashView } from './features/trash/trash-view.js'
+import { BuildUpdateBanner } from './features/workspace/build-update-banner.js'
 import {
   type LayoutPreferences,
   loadLayoutPreferences,
   resetLayoutPreferences,
   saveLayoutPreferences
 } from './features/workspace/layout-preferences.js'
-import { StatusBar } from './features/workspace/status-bar.js'
+import { QuickEditDialog } from './features/workspace/quick-edit-dialog.js'
+import { StatusBar, type StatusSaveState } from './features/workspace/status-bar.js'
+import { useBuildUpdate } from './features/workspace/use-build-update.js'
+
 import {
   loadWorkspaceSession,
   resolveRestorableWorkspace,
@@ -43,6 +66,13 @@ import { usePagesController } from './hooks/use-pages-controller.js'
 import { AppShellLayout } from './layout/app-shell.js'
 import { Sidebar } from './layout/sidebar.js'
 import { UtilityRail } from './layout/utility-rail.js'
+import {
+  confirmImport,
+  discardImportPreview,
+  type ImportPreview,
+  previewImport
+} from './services/import-api.js'
+import { isNativeMode } from './services/native-bridge.js'
 import { downloadTextFile, sanitizeFileName } from './util/file-download.js'
 import { pagePreviewText } from './util/page-preview-text.js'
 import { recordRecentPage } from './util/recent-pages.js'
@@ -80,7 +110,26 @@ function syncHistory(id: string | null, isPopstate: boolean): void {
   else window.history.pushState({ pageId: id }, '', url)
 }
 
+/**
+ * True when the page runs inside the Tauri desktop shell. Constant for the
+ * lifetime of the document: the IPC bridge is injected before the app boots
+ * and never appears or disappears at runtime.
+ */
+const isNative = isNativeMode()
+
 export function App(): JSX.Element {
+  // Tell the native shell to reveal the window only once React has actually
+  // mounted and rendered. The shell used to reveal on WebView2's page-load
+  // event, which also fires for ERR_CONNECTION_REFUSED error pages — showing a
+  // connection-error flash during boot. This signal proves the real app is on
+  // screen. Browser mode has no shell bridge, so the call is a safe no-op there.
+  useEffect(() => {
+    if (!isNative) return
+    void invoke('app_ready').catch(() => {
+      // Best-effort: the shell's safety timeout reveals the window regardless.
+    })
+  }, [])
+
   const controller = usePagesController()
   const [openTabs, setOpenTabs] = useState<OpenTab[]>([])
   // Pane geometry preferences (Slice 2): explicit user widths and collapse
@@ -128,59 +177,90 @@ export function App(): JSX.Element {
   useEffect(() => {
     if (controller.loading || sessionReadyRef.current) return
     sessionReadyRef.current = true
-    // Deep-link: a ?page=<id> URL opens that page directly (Issue 5), taking
-    // precedence over the saved session.
+    // A `?page=<id>` URL names the page to open, but it must not *replace* the
+    // workspace.
+    //
+    // This branch used to `return` before the session was read, so any reload
+    // with the parameter present opened that one page and dropped every other
+    // open tab - and then rewrote the session with just that page, making the
+    // loss permanent. The app writes `?page=` into the URL itself on every
+    // navigation, so this was not an edge case: open two pages, reload, and one
+    // of them was gone. The deep link is now additive - the session restores,
+    // and the linked page is ensured open and made active.
     const deepLinkId = new URLSearchParams(window.location.search).get('page')
-    if (deepLinkId) {
-      const target = controller.pages.find((p) => p.id === deepLinkId)
-      if (target) {
-        controller.selectPage(deepLinkId)
-        const params = new URLSearchParams(window.location.search)
-        params.set('page', deepLinkId)
-        window.history.replaceState(
-          { pageId: deepLinkId },
-          '',
-          `${window.location.pathname}?${params.toString()}`
-        )
-        debugLog('navigation', 'nav_active_page_changed', { pageId: deepLinkId })
-        return
-      }
-    }
+    const deepLinkPage = deepLinkId ? controller.pages.find((p) => p.id === deepLinkId) : undefined
     const storage = workspaceStorageRef.current
     if (!storage) return
     const session = loadWorkspaceSession(storage)
-    if (!session) return
+    if (!session && !deepLinkPage) return
     debugLog('ui', 'ui_browser_reload_restore', {})
-    const resolved = resolveRestorableWorkspace(session, controller.pages)
-    if (!resolved) {
+
+    let activePageId: string | null = null
+    let tabs: OpenTab[] = []
+    let restoredExpansion = 0
+    if (session) {
+      const resolved = resolveRestorableWorkspace(session, controller.pages)
+      if (resolved) {
+        tabs = resolved.tabs
+        activePageId = resolved.activePageId
+        restoredExpansion = resolved.expandedTreeIds.length
+        if (resolved.expandedTreeIds.length > 0) {
+          const seed = new Set(resolved.expandedTreeIds)
+          expandedIdsRef.current = seed
+          setSeedExpandedIds(seed)
+        }
+      }
+    }
+
+    // The linked page joins the restored set rather than replacing it.
+    if (deepLinkPage && !tabs.some((tab) => tab.pageId === deepLinkPage.id)) {
+      tabs = [
+        ...tabs,
+        {
+          pageId: deepLinkPage.id,
+          title: deepLinkPage.title || UI_TEXT.untitledPage,
+          pageType: deepLinkPage.pageType,
+          icon: deepLinkPage.icon,
+          color: deepLinkPage.color
+        }
+      ]
+    }
+    if (deepLinkPage) {
+      activePageId = deepLinkPage.id
+      const params = new URLSearchParams(window.location.search)
+      params.set('page', deepLinkPage.id)
+      window.history.replaceState(
+        { pageId: deepLinkPage.id },
+        '',
+        `${window.location.pathname}?${params.toString()}`
+      )
+    }
+
+    // "Nothing to restore" means neither tabs nor expansion. A session holding
+    // only an expanded subtree - every tab closed, the tree still open where you
+    // left it - is a real state and must be kept. An earlier version of this
+    // block tested `tabs.length === 0` alone, which wiped that expansion: the
+    // check conflated "no pages" with "nothing", and closing every tab then
+    // reloading lost the tree shape.
+    if (tabs.length === 0 && restoredExpansion === 0) {
       debugLog('navigation', 'nav_session_invalid_discarded', { code: 'no_valid_pages' })
       saveWorkspaceSession(storage, {
         version: 1,
         openPageIds: [],
         activePageId: null,
-        sourceField: 'preview',
         expandedTreeIds: []
       })
       return
     }
-    setOpenTabs(resolved.tabs)
-    controller.selectPage(resolved.activePageId)
-    if (resolved.htmlSource) {
-      setHtmlSource(resolved.htmlSource)
-    }
-    if (resolved.expandedTreeIds.length > 0) {
-      const seed = new Set(resolved.expandedTreeIds)
-      expandedIdsRef.current = seed
-      setSeedExpandedIds(seed)
-    }
+    setOpenTabs(tabs)
+    controller.selectPage(activePageId)
     debugLog('navigation', 'nav_session_restored', {
-      pageId: resolved.activePageId ?? undefined,
-      field: resolved.htmlSource?.field ?? 'preview'
+      pageId: activePageId ?? undefined
     })
   }, [controller.loading, controller.pages])
 
   // Persist workspace metadata after every meaningful navigation change.
-  // Defined after the htmlSource state; mirrors for expansion writes live
+  // Defined after the comment above; mirrors for expansion writes live
   // with that state's declarations.
   const selectedId = controller.selectedPage?.id ?? null
 
@@ -203,24 +283,128 @@ export function App(): JSX.Element {
   // PageWorkspace takes the plain title list derived below.
   const breadcrumbTrail = useMemo(() => {
     const byId = new Map(controller.pages.map((p) => [p.id, p]))
-    const chain: Array<{ id: string; title: string }> = []
+    const chain: Array<{
+      id: string
+      title: string
+      pageType?: PageType
+      icon?: NoteIcon | null
+      color?: NoteColor | null
+    }> = []
     let cursor = controller.selectedPage?.parentId ?? null
     while (cursor !== null) {
       const parent = byId.get(cursor)
       if (!parent) break
-      chain.unshift({ id: parent.id, title: parent.title || UI_TEXT.untitledPage })
+      chain.unshift({
+        id: parent.id,
+        title: parent.title || UI_TEXT.untitledPage,
+        pageType: parent.pageType,
+        icon: parent.icon,
+        color: parent.color
+      })
       cursor = parent.parentId ?? null
     }
     return chain
   }, [controller.pages, controller.selectedPage])
-  const breadcrumb = breadcrumbTrail.map((b) => b.title)
+
+  const linkablePages = useMemo(
+    () =>
+      controller.pages.map((p) => ({
+        id: p.id,
+        title: p.title,
+        pageType: p.pageType,
+        preview: pagePreviewText(p),
+        content: p.content,
+        deletedAt: p.deletedAt
+      })),
+    [controller.pages]
+  )
+  /*
+   * `breadcrumbTrail` is the info bar's path, built further down with the open
+   * subfile appended. There is no second, title-only copy of it for the page
+   * workspace: the HTML editor's breadcrumb moved to the info bar, so nothing in
+   * the workspace needs the plain title list, and two copies of a path would be
+   * two answers to "where am I".
+   */
   const [newDialogOpen, setNewDialogOpen] = useState(false)
   const [newDialogType, setNewDialogType] = useState<PageType>('rich')
+  // The navigation stack shown in the Quick Edit popup; null when closed.
+  // The dialog owns the stack after opening from this initial value.
+  const [quickEditStack, setQuickEditStack] = useState<string[] | null>(null)
+  // Bumped when the popup showed the main tab's page, so the main workspace
+  // remounts from saved content instead of keeping a stale draft.
+  const [mainWorkspaceEpoch, setMainWorkspaceEpoch] = useState(0)
   // Settings workspace view (replaces the page/dashboard in the main area).
   const [settingsOpen, setSettingsOpen] = useState(false)
   // Calendar / study timetable view (replaces the page/dashboard in the main area).
   const [calendarOpen, setCalendarOpen] = useState(false)
+  // Trash workspace view (replaces the page/dashboard in the main area).
+  const [trashOpen, setTrashOpen] = useState(false)
+  // Keyboard shortcut help modal state.
+  const [shortcutsOpen, setShortcutsOpen] = useState(false)
+
+  // Opens the Trash view, flushing pending edits first.
+  const handleOpenTrash = async (): Promise<void> => {
+    if (flushRef.current) {
+      const ok = await flushRef.current()
+      if (!ok) {
+        setPendingFlushError(UI_TEXT.unsavedChangesWarning)
+        return
+      }
+      setPendingFlushError(null)
+    }
+    setTrashOpen(true)
+    setSettingsOpen(false)
+    setCalendarOpen(false)
+  }
+
+  // Opens the Settings workspace, flushing pending edits first so leaving a
+  // page never silently drops unsaved work.
+  const handleOpenSettings = async (): Promise<void> => {
+    if (flushRef.current) {
+      const ok = await flushRef.current()
+      if (!ok) {
+        setPendingFlushError(UI_TEXT.unsavedChangesWarning)
+        return
+      }
+      setPendingFlushError(null)
+    }
+    setSettingsOpen(true)
+    setTrashOpen(false)
+    setCalendarOpen(false)
+  }
+
+  const handleCloseSettings = (): void => {
+    setSettingsOpen(false)
+  }
+
+  // Opens the Calendar view, flushing pending edits first so leaving a page
+  // never silently drops unsaved work.
+  const handleOpenCalendar = async (): Promise<void> => {
+    if (flushRef.current) {
+      const ok = await flushRef.current()
+      if (!ok) {
+        setPendingFlushError(UI_TEXT.unsavedChangesWarning)
+        return
+      }
+      setPendingFlushError(null)
+    }
+    setCalendarOpen(true)
+    setSettingsOpen(false)
+    setTrashOpen(false)
+  }
+
+  const handleCloseCalendar = (): void => {
+    setCalendarOpen(false)
+  }
   const [deleteTarget, setDeleteTarget] = useState<{ id: string; title: string } | null>(null)
+  // Phase 3: a preview is held only in memory until the user confirms. Clearing
+  // it (Cancel) only discards that in-memory preview — no page or attachment is
+  // ever written on the server.
+  const [importPreview, setImportPreview] = useState<ImportPreview | null>(null)
+  const [importConfirming, setImportConfirming] = useState(false)
+  const [importRepreviewing, setImportRepreviewing] = useState(false)
+  const [importConfirmError, setImportConfirmError] = useState<string | null>(null)
+  const importFilesRef = useRef<File[]>([])
   const [stopDialogOpen, setStopDialogOpen] = useState(false)
   const [shutdownToken, setShutdownToken] = useState<string | null>(null)
   const [shutdownStatus, setShutdownStatus] = useState<'idle' | 'stopping' | 'stopped' | 'error'>(
@@ -235,6 +419,44 @@ export function App(): JSX.Element {
     void fetchShutdownToken().then((token) => {
       if (token) setShutdownToken(token)
     })
+  }, [])
+
+  /**
+   * There is deliberately **no** flush on `pagehide` or `visibilitychange`.
+   *
+   * Up to `PROVISIONAL_AUTOSAVE_DEBOUNCE_MS` of typing is
+   * lost when the document is torn down, and prescribed flushing the controller on
+   * those two events. That was built here, measured, and **removed**: it is a
+   * design error, not a fault in the implementation.
+   *
+   * Two reasons, and the second is the one that decided it.
+   *
+   * 1. **The write is not deliverable.** Neither event lets the page await
+   *    anything. A browser tears the document down as soon as the handler returns,
+   *    so an in-flight `PATCH` is usually cancelled. The fix would trade a certain
+   *    two-second loss for an *unreliable* save.
+   * 2. **A background write races the app's optimistic concurrency.** Page writes
+   *    are version-checked: a stale `version` is refused with 409. Every existing
+   *    flush is user-initiated and awaited, so a conflict surfaces to whoever
+   *    caused it. A flush fired by the browser on teardown is neither, and it
+   *    lands between a read and a write belonging to someone else — a second tab,
+   *    or the user themselves — turning their edit into a conflict they did not
+   *    cause and cannot explain.
+   *
+   * Measured: adding the listeners took the browser suite from 5 failures to 12,
+   * every one a rename-and-navigate spec. Removing them returned it to 5, and
+   * those 5 are `backup-panel`, which is flaky independently of this and failed on
+   * the unmodified baseline too.
+   *
+   * The loss this would have prevented is real and is still real. Its fix belongs
+   * with the draft-in-`IndexedDB` option that entry weighs and rejects on privacy
+   * grounds — the owner's decision, because it means a second copy of private note
+   * content in the browser profile. What must not happen is shipping a "fix" that
+   * breaks version-checked writes to close a two-second window.
+   */
+  useEffect(() => {
+    // Deliberately empty. The comment above is the point: someone reaching for a
+    // lifecycle handler here should meet the measurement before the idea.
   }, [])
 
   const handleStop = useCallback((): void => {
@@ -283,7 +505,40 @@ export function App(): JSX.Element {
   }, [controller])
 
   const handleSelectPage = useCallback(
-    async (id: string | null): Promise<void> => {
+    async (id: string | null): Promise<boolean> => {
+      if (flushRef.current) {
+        const ok = await flushRef.current()
+        if (!ok) {
+          setPendingFlushError(UI_TEXT.unsavedChangesWarning)
+          return false
+        }
+        setPendingFlushError(null)
+      }
+      controller.selectPage(id)
+      if (id !== null) {
+        // Genuinely-opened tracking for the Ctrl+K finder.
+        recordRecentPage(id)
+      }
+      debugLog('navigation', 'nav_active_page_changed', { pageId: id ?? undefined })
+      setSettingsOpen(false)
+      setCalendarOpen(false)
+      setTrashOpen(false)
+      syncHistory(id, isPopstateRef.current)
+      return true
+    },
+    [controller]
+  )
+
+  /*
+   * Quick Edit openers.
+   *
+   * Both flush the main workspace first (the opening contract in the plan):
+   * while the popup is open the main tab is behind a focus trap and cannot be
+   * edited, so a clean main tab cannot race the popup's saves. On failure the
+   * popup does not open and the existing pending-flush error is shown.
+   */
+  const openQuickEdit = useCallback(
+    async (id: string, backPageId?: string | null): Promise<void> => {
       if (flushRef.current) {
         const ok = await flushRef.current()
         if (!ok) {
@@ -292,33 +547,139 @@ export function App(): JSX.Element {
         }
         setPendingFlushError(null)
       }
-      controller.selectPage(id)
-      if (id !== null) {
-        // Genuinely-opened tracking for the Ctrl+K finder (parent pages only:
-        // virtual HTML subfiles resolve before this point).
-        recordRecentPage(id)
-      }
-      debugLog('navigation', 'nav_active_page_changed', { pageId: id ?? undefined })
-      // Any normal navigation lands on the rendered parent view.
-      setHtmlSource(null)
-      syncHistory(id, isPopstateRef.current)
+      setQuickEditStack(backPageId ? [backPageId, id] : [id])
     },
-    [controller]
+    []
   )
 
-  const handleImportMarkdown = useCallback(
-    async (fileName: string, source: string): Promise<void> => {
-      const title = fileName.replace(/\.(md|markdown)$/i, '').trim() || UI_TEXT.untitledPage
-      const page = await controller.createPage(
-        title,
-        'markdown',
-        serializeMarkdownContent({ version: 1, markdown: source })
-      )
-      if (!page) return
-      if (flushRef.current) await flushRef.current()
-      void handleSelectPage(page.id)
+  /** The popup's maximize: navigate the main tab and report success. */
+  const handleQuickEditOpenInTab = useCallback(
+    async (id: string): Promise<boolean> => handleSelectPage(id),
+    [handleSelectPage]
+  )
+
+  /**
+   * Phase 3 preview-before-confirm import.
+   *
+   * The picker no longer commits on selection. It runs the server's real
+   * detection/conversion stage through `/api/import/preview`, which writes
+   * nothing, and opens a review modal. Only the explicit Confirm action spends
+   * the one-time preview id at `/api/import/confirm`; Cancel releases the
+   * preview with a fire-and-forget DELETE so its bytes are not retained, but
+   * makes no page or attachment write of any kind.
+   *
+   * A refusal arrives as an Error carrying the server's own message; the picker
+   * reports it next to the control the user pressed, exactly as before.
+   */
+  const handleImportFile = useCallback(async (files: File[]): Promise<boolean> => {
+    const preview = await previewImport(files)
+    importFilesRef.current = files
+    setImportPreview(preview)
+    return true
+  }, [])
+
+  /**
+   * Cancel clears local state and asks the server to drop the retained preview.
+   * The discard is fire-and-forget and never creates a page or attachment.
+   */
+  const handleCancelImport = useCallback((): void => {
+    if (importPreview) discardImportPreview(importPreview.previewId)
+    importFilesRef.current = []
+    setImportPreview(null)
+    setImportConfirmError(null)
+  }, [importPreview])
+
+  /** Re-runs preview with the user's intent/target choices before confirm. */
+  const handleRepreviewImport = useCallback(
+    async (items: ImportItemFields[]): Promise<void> => {
+      if (importPreview === null) return
+      const files = importFilesRef.current
+      if (files.length === 0) return
+      setImportRepreviewing(true)
+      setImportConfirmError(null)
+      try {
+        const next = await previewImport(files, { items })
+        discardImportPreview(importPreview.previewId)
+        setImportPreview(next)
+      } catch (err) {
+        notifications.show({
+          title: UI_TEXT.importErrorTitle,
+          message: err instanceof Error ? err.message : UI_TEXT.importPreviewConfirmFailed,
+          color: 'red',
+          autoClose: 8000
+        })
+      } finally {
+        setImportRepreviewing(false)
+      }
     },
-    [controller, handleSelectPage]
+    [importPreview]
+  )
+
+  /** Confirm commits every prepared page in one server-side transaction. */
+  const handleConfirmImport = useCallback(
+    async (items?: readonly ImportItemFields[]): Promise<void> => {
+      if (importPreview === null) return
+      setImportConfirming(true)
+      setImportConfirmError(null)
+      try {
+        const baseItems: ImportItemFields[] =
+          items !== undefined
+            ? items.map((item) => ({ ...item }))
+            : importPreview.pages.map((page) => ({
+                intent: page.intent ?? (page.targetType === null ? 'attach' : 'convert'),
+                ...(page.targetType !== null ? { targetType: page.targetType } : {})
+              }))
+
+        const needsRichConversion = baseItems.some((item, index) => {
+          const target = item.targetType ?? importPreview.pages[index]?.targetType ?? null
+          return target === 'rich' && item.content === undefined
+        })
+
+        let confirmItems: ImportItemFields[] = baseItems
+        if (needsRichConversion) {
+          const editor = BlockNoteEditor.create({ schema: rtwikiBlockSchema })
+          try {
+            confirmItems = baseItems.map((item, index) => {
+              const target = item.targetType ?? importPreview.pages[index]?.targetType ?? null
+              if (target !== 'rich' || item.content !== undefined) return item
+              const markdown = importPreview.pages[index]?.markdown ?? ''
+              const blocks = markdownToBlocks(markdown, editor.pmSchema)
+              return { ...item, content: JSON.stringify(blocks) }
+            })
+          } finally {
+            editor._tiptapEditor.destroy()
+          }
+        }
+
+        const result = await confirmImport(importPreview.previewId, { items: confirmItems })
+        setImportPreview(null)
+        importFilesRef.current = []
+        setImportConfirmError(null)
+        // Surface every advisory warning: a skipped image or a lossy conversion
+        // must never be silently dropped (AGENTS.md §4).
+        for (const warning of result.warnings) {
+          notifications.show({
+            title: UI_TEXT.importWarningTitle,
+            message: warning.message,
+            color: 'yellow',
+            autoClose: 8000
+          })
+        }
+        // Insert committed pages locally before any async refetch so the
+        // selection-sync effect never clears a selection that points at one of
+        // these pages mid-flight, then select the first imported page.
+        controller.insertPages(result.pages)
+        const first = result.pages[0]
+        if (first) void handleSelectPage(first.id)
+      } catch (err) {
+        setImportConfirmError(
+          err instanceof Error ? err.message : UI_TEXT.importPreviewConfirmFailed
+        )
+      } finally {
+        setImportConfirming(false)
+      }
+    },
+    [importPreview, handleSelectPage, controller]
   )
 
   const handleExportPage = useCallback(
@@ -327,7 +688,13 @@ export function App(): JSX.Element {
       if (page?.pageType !== 'markdown') return
       const parsed = parseMarkdownPageContent(page.content)
       const markdown = parsed.ok ? parsed.value.markdown : ''
-      const title = page.title.replace(/\.(md|markdown)$/i, '').trim() || UI_TEXT.untitledPage
+      /*
+       * The same name derivation the import boundary uses, called directly. An export is
+       * not an import — there is no source to convert — so routing it through the converter
+       * would be a fiction. What is genuinely shared is the answer to "what is this note
+       * called", which is why that is a named function rather than a copy of a regex.
+       */
+      const title = markdownNoteTitle(page.title) || UI_TEXT.untitledPage
       downloadTextFile(`${sanitizeFileName(title)}.md`, markdown, 'text/markdown')
     },
     [controller]
@@ -351,43 +718,14 @@ export function App(): JSX.Element {
       }
       setPendingFlushError(null)
     }
-    controller.selectPage(null)
-  }
-
-  // Opens the Settings workspace, flushing pending edits first so leaving a
-  // page never silently drops unsaved work.
-  const handleOpenSettings = async (): Promise<void> => {
-    if (flushRef.current) {
-      const ok = await flushRef.current()
-      if (!ok) {
-        setPendingFlushError(UI_TEXT.unsavedChangesWarning)
-        return
-      }
-      setPendingFlushError(null)
-    }
-    setSettingsOpen(true)
-  }
-
-  const handleCloseSettings = (): void => {
     setSettingsOpen(false)
-  }
-
-  // Opens the Calendar view, flushing pending edits first so leaving a page
-  // never silently drops unsaved work.
-  const handleOpenCalendar = async (): Promise<void> => {
-    if (flushRef.current) {
-      const ok = await flushRef.current()
-      if (!ok) {
-        setPendingFlushError(UI_TEXT.unsavedChangesWarning)
-        return
-      }
-      setPendingFlushError(null)
-    }
-    setCalendarOpen(true)
-  }
-
-  const handleCloseCalendar = (): void => {
     setCalendarOpen(false)
+    setTrashOpen(false)
+    controller.selectPage(null)
+    // The URL must follow the selection. Going Home without this left
+    // `?page=<id>` in the address bar, and since a deep link is honoured on
+    // load, reloading then brought the page you had left back again.
+    syncHistory(null, isPopstateRef.current)
   }
 
   // Resets persisted layout preferences and re-applies the defaults live.
@@ -398,27 +736,32 @@ export function App(): JSX.Element {
     setTreeOpen(!defaults.treeCollapsed)
   }
 
-  // HTML source-subfile view: which field of which page is being edited.
-  const [htmlSource, setHtmlSource] = useState<{
-    pageId: string
-    field: 'html' | 'css' | 'javascript'
-  } | null>(null)
-
   // Lifted editor status for the global application status bar.
-  const [pageSaveState, setPageSaveState] = useState<'clean' | 'saving' | 'saved' | 'error'>(
-    'saved'
-  )
+  const [pageSaveState, setPageSaveState] = useState<StatusSaveState>('saved')
+  // True once the server is serving a newer build than this tab runs.
+  const buildUpdateAvailable = useBuildUpdate()
   const [pageSaveError, setPageSaveError] = useState<string | null>(null)
   const [editorStatus, setEditorStatus] = useState<EditorStatus | null>(null)
 
-  // Global Ctrl+K page finder. Safe everywhere: no installed CodeMirror
-  // keymap binds Mod-K, and the finder is a plain Mantine modal.
+  // Global Ctrl+K page finder and ? Keyboard Shortcuts Modal listeners.
   const [finderOpen, setFinderOpen] = useState(false)
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent): void => {
       if (event.ctrlKey && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'k') {
         event.preventDefault()
         setFinderOpen((open) => !open)
+      } else if (event.key === '?' && !event.ctrlKey && !event.altKey && !event.metaKey) {
+        const target = event.target as HTMLElement | null
+        const isEditing =
+          target &&
+          (target.tagName === 'INPUT' ||
+            target.tagName === 'TEXTAREA' ||
+            target.isContentEditable ||
+            target.closest('.bn-editor'))
+        if (!isEditing) {
+          event.preventDefault()
+          setShortcutsOpen((open) => !open)
+        }
       }
     }
     window.addEventListener('keydown', onKeyDown)
@@ -430,8 +773,6 @@ export function App(): JSX.Element {
   openTabsRef.current = openTabs
   const activeIdRef = useRef(selectedId)
   activeIdRef.current = selectedId
-  const htmlSourceRef = useRef(htmlSource)
-  htmlSourceRef.current = htmlSource
 
   /** Expansion writes persist immediately so a refresh after collapse/expand alone still restores. */
   const handleExpandedChange = useCallback((ids: ReadonlySet<string>): void => {
@@ -442,7 +783,6 @@ export function App(): JSX.Element {
       version: 1,
       openPageIds: openTabsRef.current.map((tab) => tab.pageId),
       activePageId: activeIdRef.current,
-      sourceField: htmlSourceRef.current?.field ?? 'preview',
       expandedTreeIds: [...ids]
     })
   }, [])
@@ -456,11 +796,10 @@ export function App(): JSX.Element {
       version: 1,
       openPageIds: openTabs.map((tab) => tab.pageId),
       activePageId: selectedId,
-      sourceField: htmlSource?.field ?? 'preview',
       expandedTreeIds: [...expandedIdsRef.current]
     })
     debugLog('navigation', 'nav_session_state_stored', { pageId: selectedId ?? undefined })
-  }, [openTabs, selectedId, htmlSource, controller.loading])
+  }, [openTabs, selectedId, controller.loading])
 
   /** Flushes pending edits before switching the visible source/preview. */
   const flushQuietly = async (): Promise<boolean> => {
@@ -468,42 +807,6 @@ export function App(): JSX.Element {
     const ok = await flushRef.current()
     if (!ok) setPendingFlushError(UI_TEXT.unsavedChangesWarning)
     return ok
-  }
-
-  const handleOpenHtmlSource = async (
-    pageId: string,
-    field: 'html' | 'css' | 'javascript'
-  ): Promise<void> => {
-    debugLog('navigation', 'nav_source_view_changed', { pageId, field })
-    if (controller.selectedPage?.id !== pageId) {
-      const ok = await flushQuietly()
-      if (!ok) return
-      controller.selectPage(pageId)
-    } else if (!(await flushQuietly())) {
-      return
-    }
-    setHtmlSource({ pageId, field })
-  }
-
-  const handleExitHtmlSource = async (): Promise<void> => {
-    if (!(await flushQuietly())) return
-    debugLog('navigation', 'nav_source_view_changed', {
-      pageId: controller.selectedPage?.id,
-      field: 'preview'
-    })
-    setHtmlSource(null)
-  }
-
-  // Drives the Preview/HTML/CSS/JavaScript switcher in the shared toolbar row.
-  // 'preview' returns to the rendered view; a field opens that source subfile.
-  const handleSourceFieldChange = (field: 'preview' | 'html' | 'css' | 'javascript'): void => {
-    const pageId = controller.selectedPage?.id
-    if (!pageId) return
-    if (field === 'preview') {
-      void handleExitHtmlSource()
-    } else {
-      void handleOpenHtmlSource(pageId, field)
-    }
   }
 
   const handleCreatePage = async (
@@ -515,6 +818,11 @@ export function App(): JSX.Element {
       pageType === 'rich' && template && template !== 'blank'
         ? buildTemplateContent(template)
         : undefined
+    // Let a refused create reject all the way to NewPageDialog's `try/catch`:
+    // that is what keeps the dialog open, preserves the entered title and shows
+    // the server message. Swallowing it here used to close the dialog on failure
+    // and silently lose the title. The controller still records `mutationError`,
+    // so the shell's error banner is unchanged.
     const page = await controller.createPage(title, pageType, content)
     if (page) void handleSelectPage(page.id)
   }
@@ -533,6 +841,8 @@ export function App(): JSX.Element {
     setOpenTabs(tabResult.tabs)
     if (tabResult.activatePageId !== (controller.selectedPage?.id ?? null)) {
       controller.selectPage(tabResult.activatePageId)
+      // Deleting the open page must not leave the address bar naming it.
+      syncHistory(tabResult.activatePageId, isPopstateRef.current)
     }
     setDeleteTarget(null)
   }
@@ -552,6 +862,10 @@ export function App(): JSX.Element {
     setOpenTabs(result.tabs)
     if (isActive) {
       controller.selectPage(result.activatePageId)
+      // Closing a tab is a navigation and the URL must follow it. Without
+      // this, closing the last tab left `?page=<id>` in the address bar and a
+      // reload brought the closed page straight back.
+      syncHistory(result.activatePageId, isPopstateRef.current)
     }
   }
 
@@ -628,6 +942,7 @@ export function App(): JSX.Element {
   // Global application status bar, always visible at the viewport bottom. Shows
   // page type + save state on any open page, and caret/selection/format status
   // while editing code; on the dashboard it shows the app is ready.
+
   const globalStatusBar = controller.selectedPage ? (
     <StatusBar
       pageTypeLabel={pageTypeLabel(controller.selectedPage.pageType)}
@@ -642,11 +957,11 @@ export function App(): JSX.Element {
       {editorStatus ? (
         <>
           <Text size="xs" c="dimmed" data-testid="status-caret-position">
-            Ln {editorStatus.line}, Col {editorStatus.column}
+            {caretPositionLabel(editorStatus)}
           </Text>
           {editorStatus.selectedChars > 0 ? (
             <Text size="xs" c="dimmed" data-testid="status-selection-count">
-              {editorStatus.selectedChars} selected
+              {selectionCountLabel(editorStatus.selectedChars)}
             </Text>
           ) : null}
           {editorStatus.formatError !== null ? (
@@ -665,6 +980,25 @@ export function App(): JSX.Element {
     </StatusBar>
   )
 
+  // The tab strip has one home per runtime: inside the desktop chrome band
+  // (native) or at the top of the workspace (browser). `isNative` is static for
+  // the page lifetime, so the branch is resolved outside the render path.
+  const tabStripNode = (
+    <TabStrip
+      tabs={openTabs}
+      activePageId={controller.selectedPage?.id ?? null}
+      onSelect={(id) => {
+        debugLog('ui', 'ui_tab_select', { tabId: id ?? undefined })
+        void handleSelectPage(id)
+      }}
+      onClose={(id) => void handleTabClose(id)}
+      onReorder={(orderedIds) => {
+        debugLog('ui', 'ui_tab_reorder', { len: orderedIds.length })
+        setOpenTabs((current) => reorderInTabs(current, orderedIds))
+      }}
+    />
+  )
+
   return (
     <>
       <AppShellLayout
@@ -673,20 +1007,17 @@ export function App(): JSX.Element {
         onTreeWidthChange={setTreeWidth}
         onTreeWidthCommit={handleTreeWidthCommit}
         statusBar={globalStatusBar}
-        tabStrip={
-          <TabStrip
-            tabs={openTabs}
-            activePageId={controller.selectedPage?.id ?? null}
-            onSelect={(id) => {
-              debugLog('ui', 'ui_tab_select', { tabId: id ?? undefined })
-              void handleSelectPage(id)
-            }}
-            onClose={(id) => void handleTabClose(id)}
-          />
-        }
+        chrome={isNative ? <WindowChrome tabStrip={tabStripNode} /> : undefined}
+        // Browser mode renders no window caption buttons, so an empty tab strip
+        // is a dead 40px band across the top of the dashboard. Only render it
+        // when a tab actually exists. Native mode keeps the band unconditionally
+        // because the caption buttons live in it.
+        tabStrip={isNative ? undefined : openTabs.length > 0 ? tabStripNode : undefined}
         utilityRail={
           <UtilityRail
-            activeHome={controller.selectedPage === null}
+            activeHome={
+              controller.selectedPage === null && !settingsOpen && !calendarOpen && !trashOpen
+            }
             onHome={handleHome}
             onSearchFocus={handleSearchFocus}
             onNewPage={handleNewPage}
@@ -695,6 +1026,9 @@ export function App(): JSX.Element {
             settingsOpen={settingsOpen}
             onOpenCalendar={() => void handleOpenCalendar()}
             calendarOpen={calendarOpen}
+            onOpenTrash={() => void handleOpenTrash()}
+            trashOpen={trashOpen}
+            onOpenShortcuts={() => setShortcutsOpen(true)}
             treeOpen={treeOpen}
             onToggleTree={handleToggleTree}
           />
@@ -704,8 +1038,8 @@ export function App(): JSX.Element {
             pages={controller.pages}
             loading={controller.loading}
             error={controller.error}
-            searchQuery={controller.searchQuery}
-            onSearchChange={controller.setSearchQuery}
+            filter={controller.sidebarFilter}
+            onFilterChange={controller.setSidebarFilter}
             selectedId={controller.selectedPage?.id ?? null}
             onSelect={handleSelectPage}
             searchInputRef={searchInputRef}
@@ -723,12 +1057,16 @@ export function App(): JSX.Element {
             onMoveTo={(id, newParentId) => controller.moveTo(id, newParentId)}
             onMoveRelative={(id, delta) => controller.moveRelative(id, delta)}
             onDropMove={controller.moveToPosition}
-            onCreateRoot={(pageType) => void controller.createPage(UI_TEXT.untitledPage, pageType)}
-            onOpenHtmlSource={(pageId, field) => void handleOpenHtmlSource(pageId, field)}
+            onCreateRoot={(pageType) => {
+              void controller.createPage(UI_TEXT.untitledPage, pageType).catch(() => {
+                // Reported by the shell's error banner; nothing to do here.
+              })
+            }}
             seedExpandedIds={seedExpandedIds}
             onExpandedChange={handleExpandedChange}
-            onImportMarkdown={handleImportMarkdown}
+            onImportFile={handleImportFile}
             onExportPage={handleExportPage}
+            onQuickEdit={(id) => void openQuickEdit(id)}
           />
         }
       >
@@ -751,6 +1089,7 @@ export function App(): JSX.Element {
               title="Error"
               withCloseButton
               onClose={() => setPendingFlushError(null)}
+              data-testid="pending-flush-error"
             >
               {pendingFlushError}
             </Alert>
@@ -784,27 +1123,33 @@ export function App(): JSX.Element {
               pages={controller.pages.map((p) => ({ id: p.id, title: p.title }))}
               onClose={handleCloseCalendar}
             />
+          ) : trashOpen ? (
+            <TrashView
+              onRestorePage={() => {
+                controller.refreshPages()
+              }}
+            />
           ) : controller.selectedPage ? (
             <PageWorkspace
+              key={mainWorkspaceEpoch}
               page={controller.selectedPage}
-              breadcrumb={breadcrumb}
-              linkablePages={controller.pages.map((p) => ({
-                id: p.id,
-                title: p.title,
-                pageType: p.pageType,
-                preview: pagePreviewText(p)
-              }))}
+              linkablePages={linkablePages}
               onOpenPageLink={(id) => void handleSelectPage(id)}
-              htmlSourceField={
-                htmlSource && htmlSource.pageId === controller.selectedPage.id
-                  ? htmlSource.field
-                  : null
+              onQuickEditPage={(id) =>
+                // Entered from a link in the main tab: keep the source page
+                // under the target so Back returns to it in the popup.
+                void openQuickEdit(id, controller.selectedPage?.id ?? null)
               }
-              onSourceFieldChange={handleSourceFieldChange}
-              onExitHtmlSource={() => void handleExitHtmlSource()}
               onSaveContent={controller.savePageContent}
+              onPageReplaced={controller.applyServerPage}
+              onHistoryRestored={() => {
+                const id = controller.selectedPage?.id
+                if (id) controller.selectPage(id)
+                controller.refreshPages()
+              }}
               onBack={handleWorkspaceClose}
               onRenamePage={handleRenamePage}
+              onSaveIdentity={controller.savePageIdentity}
               onDuplicate={handleWorkspaceDuplicate}
               onDelete={handleWorkspaceDelete}
               onFlushRef={(fn) => {
@@ -815,13 +1160,16 @@ export function App(): JSX.Element {
                 setPageSaveError(state.error ?? null)
               }}
               onEditorStatusChange={setEditorStatus}
+              onCreatePage={async (title) => {
+                const created = await controller.createPage(title, 'rich')
+                return created ? { id: created.id } : null
+              }}
             />
           ) : (
             <Dashboard
               pages={controller.pages}
               loading={controller.loading}
               error={controller.error}
-              searchQuery={controller.searchQuery}
               onOpen={handleSelectPage}
               onDuplicate={handleDuplicate}
               onDelete={handleDeleteRequest}
@@ -839,11 +1187,54 @@ export function App(): JSX.Element {
         initialType={newDialogType}
       />
 
+      {/*
+        Rendered BEFORE DeleteConfirmModal on purpose: the dialog's delete
+        action opens that confirmation, and later Mantine portals stack above
+        earlier ones, so the confirm must come last to sit above this popup.
+      */}
+      {quickEditStack !== null ? (
+        <QuickEditDialog
+          key={quickEditStack.join('>')}
+          initialStack={quickEditStack}
+          pages={controller.pages}
+          linkablePages={linkablePages}
+          onClose={() => setQuickEditStack(null)}
+          onSaveContent={controller.savePageContent}
+          onPageReplaced={controller.applyServerPage}
+          onRenamePage={handleRenamePage}
+          onSaveIdentity={controller.savePageIdentity}
+          onDeleteRequest={handleDeleteRequest}
+          onDuplicate={(id) => void handleDuplicate(id)}
+          refreshPages={controller.refreshPages}
+          mainPageId={controller.selectedPage?.id ?? null}
+          onMainPageChanged={() => setMainWorkspaceEpoch((epoch) => epoch + 1)}
+          onOpenInTab={handleQuickEditOpenInTab}
+          onCreatePage={async (title) => {
+            const created = await controller.createPage(title, 'rich')
+            return created ? { id: created.id } : null
+          }}
+        />
+      ) : null}
+
       <DeleteConfirmModal
         opened={deleteTarget !== null}
         pageTitle={deleteTarget?.title ?? UI_TEXT.untitledPage}
         onClose={() => setDeleteTarget(null)}
         onConfirm={handleDeleteConfirm}
+      />
+
+      <ImportPreviewModal
+        opened={importPreview !== null}
+        preview={importPreview}
+        confirming={importConfirming}
+        repreviewing={importRepreviewing}
+        error={importConfirmError}
+        onConfirm={(items) => void handleConfirmImport(items)}
+        onCancel={handleCancelImport}
+        onRepreview={(items) => {
+          void handleRepreviewImport(items)
+        }}
+        onDismissError={() => setImportConfirmError(null)}
       />
 
       <StopConfirmModal
@@ -859,7 +1250,13 @@ export function App(): JSX.Element {
         onOpenPage={(id) => void handleSelectPage(id)}
       />
 
+      <ShortcutHelpModal opened={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
+
+      <CloseDialog />
+
       <ScheduleNotifierHost />
+
+      <BuildUpdateBanner visible={buildUpdateAvailable} />
     </>
   )
 }

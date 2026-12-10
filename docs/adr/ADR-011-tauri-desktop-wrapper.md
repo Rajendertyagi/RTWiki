@@ -68,8 +68,7 @@ RTWiki/
 ├── data/
 │   ├── rtwiki.sqlite
 │   ├── attachments/
-│   ├── backups/
-│   └── window-state.json (desktop window geometry; UI-only state)
+│   └── backups/
 └── logs/
     └── rtwiki.log
 ```
@@ -90,14 +89,16 @@ written (AC-058).
 | System tray | Core `tray-icon` feature; menu: Open RTWiki / Open in Browser / Start with Windows / Quit |
 | Single instance | `tauri-plugin-single-instance` (registered first); focuses the existing window |
 | Close to tray | Window close hides to tray; Quit only from the tray menu |
-| Window geometry | Custom portable persistence to `data/window-state.json` |
+| Window geometry | Stored in the SQLite `settings` table (`window.geometry`); shell writes best-effort |
 | Native notifications | `tauri-plugin-notification` when the IPC bridge is available, otherwise the Web Notification API |
 | Native file dialogs | WebView2 renders `<input type="file">` with the OS picker; no change to the import path |
 | Startup errors | `tauri-plugin-dialog` message dialog (Rust side) |
 | Browser mode | Tray "Open in Browser" and `RTWiki.exe --browser` open the default browser |
-| Managed port | Settings persists `data/server.json`; shell and server both honor it |
-| Close behavior | Settings persists `data/desktop.json` (ask / minimize / quit); shell reads it on every close |
-| Restart handshake | Frontend records `data/restart-requested`, shuts down, shell respawns the sidecar |
+| Managed port | Settings persists `server.port` in the SQLite `settings` table; shell and server both honor it |
+| Close behavior | Settings persists `desktop.closeBehavior` (ask / minimize / quit) in the SQLite `settings` table; shell reads it fresh on every close with a remembered-value fallback |
+| Server ownership | Shell puts the sidecar in a Windows Job Object (`KILL_ON_JOB_CLOSE`); the OS stops the server when the shell exits. No marker files. |
+| Restart | Frontend calls the `restart_server` Tauri command; the shell stops its own server and spawns a new one on the new port. A borrowed server is never restarted. |
+| Borrowed server | If a server is already answering at startup (e.g. browser mode), the shell uses it but never stops or restarts it. |
 
 ### Dual mode
 
@@ -109,38 +110,146 @@ The native app is the default. Browser mode is preserved:
 - The browser-first artifact (a single `RTWiki.exe` server plus `web/`) continues
   to be built and published unchanged.
 
-### Managed port and restart handshake
+### Managed port and restart
 
 The loopback port is Settings-managed, not hardcoded:
 
-- `data/server.json` (`{ port }`) is the source of truth. Priority at boot:
-  CLI `--port` beats the file, which beats the compiled default (8080).
-  Only unprivileged ports (1024–65535) are accepted; anything else falls back
-  to the default and the Settings API rejects it with 400.
-- The shell reads the file at boot, spawns the sidecar with that port, and
-  bakes it into the window URL — no navigation fix-up is ever needed.
-- Changing the port takes effect on restart. The frontend flow is: save the
-  port (`PUT /api/settings/server`), record a restart request
-  (`POST /api/settings/server/restart`, creating `data/restart-requested`),
-  shut the server down through the token-protected endpoint, then poll the
-  new port's `/health` and reload the window onto the new URL.
-- The shell's watch thread consumes the flag and respawns the sidecar with
-  the freshly saved port. The same path recovers from unexpected sidecar
-  exits (bounded: 3 crash respawns per minute, then an error dialog instead
-  of a loop). A stale flag is cleared at boot.
-- In browser mode there is no respawner: saving the port works, but the user
-  relaunches manually. The Restart button is therefore desktop-only.
+- The `server.port` row in the SQLite `settings` table is the source of truth.
+  Priority at boot: CLI `--port` beats the stored value, which beats the
+  compiled default (8080). Only unprivileged ports (1024–65535) are accepted;
+  anything else falls back to the default and the Settings API rejects it with
+  400. The server opens and migrates the DB before reading the port.
+- The shell reads the value at boot with a short busy timeout, falling back to
+  the remembered value on any failure (missing DB, mid-restore swap, busy),
+  spawns the sidecar with that port, and bakes it into the window URL — no
+  navigation fix-up is ever needed.
+- **Startup order:** the server is started in a background thread at the same
+  time the WebView2 window is being created, so the two overlap. Previously the
+  server was only launched after the window engine finished, serialising ~2.6s
+  of work. The borrowed-server check (is a server already answering?) still runs
+  first, before any new server is spawned. Health probes use a short 150ms TCP
+  **connect** timeout (a dead loopback port otherwise stalls ~2s on Windows) but
+  a 3s **reply** timeout, so a slow-but-live server is still detected and
+  borrowed rather than duplicated. If a spawned server exits because the port is
+  taken, the shell falls back to borrowing the existing server or shows a clear
+  error — it never hangs hidden. Poll intervals are adaptive (10ms then 100ms)
+  so the common fast path is snappy without wasting power.
+- Changing the port takes effect on restart. The frontend saves the port
+  (`PUT /api/settings/server`) then calls the `restart_server` Tauri command.
+  The shell validates the port, stops the server it owns through the
+  token-protected `/api/shutdown` endpoint, spawns a replacement on the new
+  port, re-establishes the Job Object, and polls `/health` before returning.
+  There are no flag files. The command refuses to restart a borrowed server
+  with a clear message.
+- In browser mode there is no shell to restart the server. Saving the port
+  works, but the Settings page tells the user to close and reopen RTWiki. The
+  Restart button is therefore desktop-only.
+
+### Server ownership and shutdown
+
+Ownership is a process relationship, not a file. The shell creates a Windows
+Job Object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` and assigns the sidecar to
+it. The job handle is held for the shell's lifetime; when the shell exits —
+normally or by being killed in Task Manager — Windows terminates the server.
+This is the OS guarantee that no server is ever left behind, and it replaces
+the old owner-marker / PID-verification / watch-thread design.
+
+- If a server is already answering at startup (e.g. one started by browser
+  mode), the shell **uses** it but never owns, stops, or restarts it. This is
+  the borrowed-server rule, covered by a real-folder smoke test.
+- Graceful shutdown is one bounded path: the shell POSTs the shutdown token to
+  `/api/shutdown`, then waits up to one 8-second budget for the child to exit.
+  The server's own internal limits (2s drain + 3s full save) sit inside that
+  budget with margin. If the budget expires the child is force-stopped and a
+  warning is logged. The child's exit is the proof of completion — there is no
+  log-string polling.
+- A minimal watcher detects an owned server exiting unexpectedly and emits a
+  `sidecar:crashed` event so the UI can offer a Restart button. It does not
+  respawn automatically and uses no flags.
 
 ### Close behavior
 
-`data/desktop.json` (`{ closeBehavior: "ask" | "minimize" | "quit" }`) is
-managed in Settings and read by the shell on every close, so changes apply
-immediately with no restart:
+The `desktop.closeBehavior` and `desktop.rememberCloseChoice` rows in the
+SQLite `settings` table are managed in Settings and read by the shell fresh on
+every close (with a short busy timeout and a remembered-value fallback), so
+changes apply immediately with no restart:
 
 - `minimize` hides to the tray (geometry saved); `quit` exits the app.
-- `ask` (default) shows a one-shot native dialog: OK minimizes, dismissing
-  keeps the window open. Quit stays on the tray menu in every mode.
-- The setting is meaningless in a browser, so the control is disabled there.
+- `ask` (default) emits `rtwiki:close-request` to the frontend, which shows an
+  in-app dialog with three actions — Minimize to tray, Exit RTWiki, Cancel —
+  and a "Remember my choice" checkbox. Checking it persists the chosen
+  behavior through the settings API, so the shell acts directly next time.
+  The dialog calls `close_dialog_ready` immediately on mount — before and
+  independently of the `listen()` promise — so the shell knows a listener exists
+  before it emits; it re-arms after the listener registers. The shell retries the
+  emit for up to 1.5s when the handshake is not yet complete, and logs the
+  fallback instead of failing silently. A prompt flag with a 10s grace ignores
+  duplicate presses and expires a lost prompt. If no listener is ready or
+  delivery fails, the shell hides to tray — the safe default that discards
+  nothing. Quit stays on the tray menu in every mode.
+- `rememberCloseChoice` (default `false`) pre-checks that box in the dialog;
+  it is exposed as a checkbox in Settings → Desktop app.
+- The settings are meaningless in a browser, so the controls are disabled there.
+
+### Bootstrap (startup sequence) and graceful shutdown
+
+**Bootstrap (startup sequence)** runs in strict order, each step only after the
+previous succeeds, and logs a named `bootstrap_step` event for each:
+
+1. Detect an already-running copy **before touching any file or folder**. The
+   one allowed exception is a short, read-only look at the database to find the
+   saved port — without it the check would miss a copy running on a changed port.
+2. Check the data folder exists and is writable, with a friendly message if not.
+3. Open the database, run upgrades, and run the integrity check. A damaged
+   database stops startup with a message pointing at `data/backups/`.
+4. Read settings; each invalid setting resets only itself, in memory.
+5. Choose the port. If it is already in use, show a clear message naming the port
+   and the `--port` override. Never auto-pick a different port — that would put
+   the shell and server out of sync. The CLI override exists precisely because a
+   Settings screen cannot help when the app cannot start.
+6. Start the server, wait until it reports healthy, then open the window.
+7. Every step is logged, so a failed start shows exactly where it stopped.
+
+A small clean-exit marker (`data/clean-exit`) is created once the checks pass and
+removed on a clean exit. On the next start — **after** the running-copy check, so
+a second copy never mistakes the first copy's marker for a crash — its presence
+makes the first log line say the previous run did not close cleanly.
+
+**Graceful shutdown** runs on every normal close path: window close, quit menu,
+restart, and system shutdown (Tauri `RunEvent::ExitRequested`, available in 2.12).
+It is idempotent and ordered:
+
+1. Save window position (best effort, never blocking).
+2. Stop accepting new work, then wait a short bounded time for work in progress;
+   never hang forever.
+3. Write pending database changes fully into the main file with a short time
+   limit; on failure log it and still close. The folder is **normally safe to
+   copy after a clean close**.
+4. Close the database cleanly.
+5. Remove the clean-exit marker (the only marker that remains, and it is a
+   diagnostic, not ownership state).
+6. Stop the server process only if this shell owns it (it spawned it and holds
+   the child handle). A borrowed server is left running. The Job Object is the
+   backstop if this step never runs.
+7. Exit with a normal exit code.
+
+The compiled server is a GUI-subsystem PE image (`hideConsole: true` in
+`scripts/build.ts`); `CREATE_NO_WINDOW` in `sidecar.rs` remains as defence in
+depth. Fatal startup errors are still written to the log and to a findable
+`STARTUP-ERROR.txt` beside the executable, so the browser-first build does not
+fail silently without a console.
+
+### Window dragging
+
+The frameless window is dragged by Tauri's native `data-tauri-drag-region`
+attribute placed on every element that can receive a non-interactive click —
+the chrome band's backdrop, title text and tab slot, plus the tab strip root,
+its scroller and a dedicated 40px-minimum spacer at the tail so a packed tab
+row stays grabbable. Tauri's `drag.js` only fires for a direct click on an
+attributed element, so each surface needs the attribute; caption buttons sit
+outside those regions so their clicks are not swallowed. The loopback remote
+capability grants `core:window:allow-start-dragging`, which this mechanism
+uses. Double-click on empty chrome toggles maximize.
 
 ### Frontend bridge and graceful degradation
 The frontend reaches native features through one guarded module
@@ -165,10 +274,20 @@ desktop shell additive and prevents a broken IPC bridge from blocking core use.
   enable/disable/query, and notification permissions are granted to the frontend.
   No filesystem, shell-execute, or arbitrary-open permissions are exposed to web
   content.
+- The webview loads the **loopback origin**, which Tauri classifies as *remote*:
+  "by default the API is only accessible to bundled code shipped with the Tauri
+  App". The custom window chrome therefore needs its own remote capability
+  (`capabilities/remote-loopback.json`) or every window command is denied and the
+  chrome renders inert — a failure mode that is invisible until a real Windows
+  build is launched. That capability grants only window controls
+  (drag / minimize / toggle-maximize / is-maximized / hide / close) plus the
+  event listener, scoped to `http://127.0.0.1:*`, and relies on the navigation
+  handler to guarantee that origin is always RTWiki's own server. No filesystem,
+  shell, or network permission is granted to remote content.
 - The sidecar is spawned from Rust with an explicit path and an argument array —
   no shell string interpolation.
-- The desktop window geometry file contains no user content, only integers and a
-  boolean.
+- The desktop window geometry setting (`window.geometry` in the SQLite settings
+  table) contains no user content, only integers and a boolean.
 
 ## Alternatives Considered
 
@@ -206,7 +325,7 @@ desktop shell additive and prevents a broken IPC bridge from blocking core use.
 
 | Risk | Likelihood | Mitigation |
 |------|-----------|------------|
-| The Tauri IPC bootstrap is blocked by the server's Content-Security-Policy | Medium | The frontend bridge degrades gracefully; native notifications fall back to the Web Notification API. Verify on a real Windows build and, if needed, add a desktop-scoped CSP accommodation in a follow-up change. |
+| The Tauri IPC bootstrap is blocked by the server's Content-Security-Policy | Medium | Resolved on a real Windows build: the bridge initialises, because Tauri's IPC falls back to `window.ipc.postMessage` when the custom protocol is unavailable, which the CSP does not block. Notifications use the native path; autostart reports its real state. If a future WebView2 change removes that fallback, revisit. |
 | Windows toast branding for a portable (non-installed) app shows a generic identity | Medium | Accepted with the portable-ZIP distribution decision; native notifications still appear. Revisit if an installer is authorized. |
 | A stale autostart registry entry after the folder is moved | Low | The Settings/tray toggle reads and rewrites the entry; documented as a known limitation. |
 | The sidecar fails to start (missing file, port occupied by another app) | Low | The shell shows a native message dialog with the failure and exits; the server log records the cause. |
@@ -217,8 +336,9 @@ desktop shell additive and prevents a broken IPC bridge from blocking core use.
 
 This decision should be revisited if:
 
-- The IPC bridge proves unusable under the strict CSP and a desktop-scoped CSP
-  accommodation is required (security review needed).
+- The server's CSP ever gains a directive that blocks `window.ipc.postMessage`,
+  which is the transport Tauri's IPC falls back to for the loopback origin.
+- A desktop-scoped CSP accommodation is required for any reason.
 - An installer (MSI/NSIS) is authorized, which would change the portable layout
   and enable proper toast branding and file associations.
 - The two-executable artifact size becomes a problem.

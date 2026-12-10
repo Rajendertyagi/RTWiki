@@ -1,4 +1,14 @@
-import { ActionIcon, Box, Button, Group, Paper, Stack, Text, Tooltip } from '@mantine/core'
+import {
+  ActionIcon,
+  Box,
+  Button,
+  Group,
+  Paper,
+  ScrollArea,
+  Stack,
+  Text,
+  Tooltip
+} from '@mantine/core'
 import { Schedule, type ScheduleEventData, type ScheduleViewLevel } from '@mantine/schedule'
 import {
   DEFAULT_PERIOD_NOTIFICATIONS,
@@ -13,6 +23,7 @@ import { useMemo, useState } from 'react'
 import { UI_TEXT } from '../../config/index.js'
 import { useScheduleController } from '../../hooks/use-schedule-controller.js'
 import type { ReminderPayload, ScheduleEntryPayload } from '../../services/schedule-api.js'
+import type { CSSVars } from '../../style-props.js'
 import classes from './calendar.module.css'
 import { PresetsPanel } from './presets-panel.js'
 import {
@@ -33,10 +44,14 @@ function PaletteBox({ block }: { block: PaletteBlock }): JSX.Element {
       draggable
       onDragStart={(e) => setPaletteDragData(e, block)}
       className={classes.paletteBox}
-      style={{
-        backgroundColor: `var(--mantine-color-${block.color}-light)`,
-        color: `var(--mantine-color-${block.color}-light-color)`
-      }}
+      // The colour comes from the block's own data, so it arrives as custom
+      // properties and the paint rule stays in the stylesheet.
+      style={
+        {
+          '--swatch-bg': `var(--mantine-color-${block.color}-light)`,
+          '--swatch-fg': `var(--mantine-color-${block.color}-light-color)`
+        } as CSSVars
+      }
       data-testid="palette-block"
     >
       <Group justify="space-between" wrap="nowrap" gap={4}>
@@ -322,9 +337,9 @@ export function Calendar({ pages, onClose }: CalendarProps): JSX.Element {
               {UI_TEXT.scheduleAgenda}
             </Text>
           </Group>
-          <Box className={classes.todayScroll}>
+          <ScrollArea className={classes.todayScroll} type="always" scrollbars="y">
             <TodayAgenda events={todayEvents} />
-          </Box>
+          </ScrollArea>
         </Paper>
       </Box>
 

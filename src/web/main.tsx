@@ -1,5 +1,4 @@
 import '@blocknote/core/fonts/inter.css'
-import { MantineProvider } from '@mantine/core'
 import React from 'react'
 import ReactDOM from 'react-dom/client'
 import '@blocknote/mantine/style.css'
@@ -7,11 +6,52 @@ import '@mantine/core/styles.css'
 import '@mantine/dates/styles.css'
 import '@mantine/schedule/styles.css'
 import '@mantine/notifications/styles.css'
+/*
+ * KaTeX's stylesheet, imported from the **entry** rather than from
+ * `markdown-workspace.tsx` where it used to live.
+ *
+ * ## Why it moved: measured, not tidiness
+ *
+ * At `122e172` this built to its own eager `katex-*.css`. It stopped doing so once
+ * syntax highlighting was added, and the cause is a chunk-graph cycle:
+ *
+ * ```text
+ *   markdown-workspace ──imports──▶ katex.min.css
+ *         │
+ *         └──imports──▶ attachCodeHighlighting ──▶ shiki-service ──▶ shiki/core
+ * ```
+ *
+ * Vite put both in one chunk, so `katex.min.css` was emitted as part of the **lazy**
+ * `shiki-service-*.css`. Verified in the built output: it was the only stylesheet
+ * containing `.katex-mathml`, and the served `<link>` list carries only
+ * `index-*.css`.
+ *
+ * ## What that looks like to a reader
+ *
+ * KaTeX's `.katex-mathml` is the MathML subtree that exists for **screen readers
+ * only**; its CSS hides it from the page. With the stylesheet absent, that subtree
+ * renders visibly, so every formula shows its glyph-by-glyph letterforms *and* the
+ * rendered maths side by side. Measured on the running app: "Sectionformula" spelled
+ * out one letter per line, beside `(mx₂+nx₁)/(m+n)`.
+ *
+ * ## Why the entry
+ *
+ * A note's maths must look right the moment the page is readable, and it must not
+ * depend on whether a code fence happened to trigger the highlighter. Only the entry
+ * chunk is loaded unconditionally, so this is the one import site that cannot be
+ * made lazy. The duplicate import in `markdown-workspace.tsx` is kept — a bare import
+ * of a plain `.css` is idempotent — so that module remains correct if it is ever
+ * loaded in a context without this entry.
+ */
+import 'katex/dist/katex.min.css'
 import { App } from './App.js'
 import { AppErrorBoundary } from './diagnostics/app-error-boundary.js'
 import { configureDebugLoggingFromStorage } from './diagnostics/debug-log.js'
 import { installGlobalErrorReporting } from './diagnostics/error-reporter.js'
-import { rtwikiCssVariablesResolver, theme } from './theme/index.js'
+import { THEME_SHOWCASE_PATH, ThemeShowcase } from './features/theme-showcase/theme-showcase.js'
+import { createDbColorSchemeManager } from './theme/color-scheme-manager.js'
+import { migrateLocalStorageToDatabase } from './theme/migrate-local-storage.js'
+import { ThemeProvider } from './theme/theme-provider.js'
 // Centralized customization entry: loaded last so hierarchy/layout variables
 // can override defaults without touching component CSS modules.
 import './theme/customization.css'
@@ -30,12 +70,45 @@ if (!rootElement) {
   throw new Error('RTWiki: root element #root not found in index.html')
 }
 
+// Migrate the two legacy localStorage preferences into the database before
+// render. The pre-paint bootstrap has already applied the correct palette, so
+// awaiting this cannot cause a flash.
+await migrateLocalStorageToDatabase()
+
+/**
+ * Internal theming reference (gate C4). A dedicated, extensionless path renders
+ * the component showcase inside the SAME ThemeProvider as the app, so Playwright
+ * reads real computed styles under the active theme. It is never linked from
+ * normal navigation; the only way here is typing the path directly.
+ */
+const isThemeShowcase = window.location.pathname === THEME_SHOWCASE_PATH
+
+/**
+ * Self-heal a stale tab.
+ *
+ * Vite fires `vite:preloadError` when a lazy chunk from an older build can no
+ * longer be fetched (the classic "Failed to fetch dynamically imported
+ * module"). Reloading once picks up the current build; the short guard stops
+ * a broken deployment from looping the tab.
+ */
+const PRELOAD_RELOAD_KEY = 'rtwiki.preload-reload-at'
+const PRELOAD_RELOAD_GUARD_MS = 30_000
+window.addEventListener('vite:preloadError', (event) => {
+  event.preventDefault()
+  try {
+    const last = Number(sessionStorage.getItem(PRELOAD_RELOAD_KEY) ?? '0')
+    if (Date.now() - last < PRELOAD_RELOAD_GUARD_MS) return
+    sessionStorage.setItem(PRELOAD_RELOAD_KEY, String(Date.now()))
+  } catch {
+    // Storage unavailable: still attempt one reload.
+  }
+  window.location.reload()
+})
+
 ReactDOM.createRoot(rootElement).render(
   <React.StrictMode>
-    <MantineProvider theme={theme} cssVariablesResolver={rtwikiCssVariablesResolver}>
-      <AppErrorBoundary>
-        <App />
-      </AppErrorBoundary>
-    </MantineProvider>
+    <ThemeProvider colorSchemeManager={createDbColorSchemeManager()}>
+      <AppErrorBoundary>{isThemeShowcase ? <ThemeShowcase /> : <App />}</AppErrorBoundary>
+    </ThemeProvider>
   </React.StrictMode>
 )

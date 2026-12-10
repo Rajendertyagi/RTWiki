@@ -1,20 +1,17 @@
 import { reminderSchema, scheduleEntrySchema } from '@rtwiki/shared/schemas/schedule'
 import type { Context } from 'hono'
 import { Hono } from 'hono'
+import { describeRoute } from 'hono-openapi'
 import type { getDb } from '../database/index.js'
+import { AI_SAFE_TAG } from '../openapi/index.js'
 import * as service from '../services/schedule-service.js'
+import { type JsonBodyResult, readJson } from '../utils/read-json.js'
 
-type BodyResult = { ok: true; body: unknown } | { ok: false; error: string }
-
-async function readJson(c: Context): Promise<BodyResult> {
-  try {
-    const text = await c.req.text()
-    if (text.length === 0) return { ok: false, error: 'Empty request body' }
-    return { ok: true, body: JSON.parse(text) as unknown }
-  } catch {
-    return { ok: false, error: 'Invalid JSON' }
-  }
-}
+export type { JsonBodyResult }
+// Re-exported so `schedule-presets.ts` keeps importing the reader from here,
+// as it did before the reader moved to `utils/read-json.ts` to be shared with
+// the backup routes. There is still exactly one implementation.
+export { readJson }
 
 function badRequest(c: Context, message: string): Response {
   return c.json({ error: message }, 400)
@@ -24,18 +21,26 @@ export function createScheduleRoutes(getDbFn: () => ReturnType<typeof getDb>): H
   const routes = new Hono()
 
   // ---- Schedule entries ----
-  routes.get('/entries', (c) => {
-    try {
-      const db = getDbFn()
-      return c.json({ entries: service.listScheduleEntries(db) })
-    } catch (err) {
-      return c.json({ error: errorMessage(err) }, 500)
+  routes.get(
+    '/entries',
+    describeRoute({
+      tags: [AI_SAFE_TAG],
+      summary: 'List schedule entries',
+      responses: { 200: { description: 'Schedule entries' } }
+    }),
+    (c) => {
+      try {
+        const db = getDbFn()
+        return c.json({ entries: service.listScheduleEntries(db) })
+      } catch (err) {
+        return c.json({ error: errorMessage(err) }, 500)
+      }
     }
-  })
+  )
 
   routes.post('/entries', async (c) => {
     const body = await readJson(c)
-    if (!body.ok) return badRequest(c, body.error)
+    if (!body.ok) return body.response
     const parsed = scheduleEntrySchema.safeParse(body.body)
     if (!parsed.success) {
       return badRequest(c, parsed.error.issues[0]?.message ?? 'Invalid entry')
@@ -52,20 +57,28 @@ export function createScheduleRoutes(getDbFn: () => ReturnType<typeof getDb>): H
     }
   })
 
-  routes.get('/entries/:id', (c) => {
-    try {
-      const db = getDbFn()
-      const found = service.listScheduleEntries(db).find((e) => e.id === c.req.param('id'))
-      if (!found) return c.json({ error: 'Entry not found' }, 404)
-      return c.json({ entry: found })
-    } catch (err) {
-      return c.json({ error: errorMessage(err) }, 500)
+  routes.get(
+    '/entries/:id',
+    describeRoute({
+      tags: [AI_SAFE_TAG],
+      summary: 'Get a schedule entry by id',
+      responses: { 200: { description: 'Schedule entry' }, 404: { description: 'Not found' } }
+    }),
+    (c) => {
+      try {
+        const db = getDbFn()
+        const found = service.listScheduleEntries(db).find((e) => e.id === c.req.param('id'))
+        if (!found) return c.json({ error: 'Entry not found' }, 404)
+        return c.json({ entry: found })
+      } catch (err) {
+        return c.json({ error: errorMessage(err) }, 500)
+      }
     }
-  })
+  )
 
   routes.patch('/entries/:id', async (c) => {
     const body = await readJson(c)
-    if (!body.ok) return badRequest(c, body.error)
+    if (!body.ok) return body.response
     const parsed = scheduleEntrySchema.safeParse(body.body)
     if (!parsed.success) {
       return badRequest(c, parsed.error.issues[0]?.message ?? 'Invalid entry')
@@ -95,18 +108,26 @@ export function createScheduleRoutes(getDbFn: () => ReturnType<typeof getDb>): H
   })
 
   // ---- Reminders ----
-  routes.get('/reminders', (c) => {
-    try {
-      const db = getDbFn()
-      return c.json({ reminders: service.listReminders(db) })
-    } catch (err) {
-      return c.json({ error: errorMessage(err) }, 500)
+  routes.get(
+    '/reminders',
+    describeRoute({
+      tags: [AI_SAFE_TAG],
+      summary: 'List reminders',
+      responses: { 200: { description: 'Reminders' } }
+    }),
+    (c) => {
+      try {
+        const db = getDbFn()
+        return c.json({ reminders: service.listReminders(db) })
+      } catch (err) {
+        return c.json({ error: errorMessage(err) }, 500)
+      }
     }
-  })
+  )
 
   routes.post('/reminders', async (c) => {
     const body = await readJson(c)
-    if (!body.ok) return badRequest(c, body.error)
+    if (!body.ok) return body.response
     const parsed = reminderSchema.safeParse(body.body)
     if (!parsed.success) {
       return badRequest(c, parsed.error.issues[0]?.message ?? 'Invalid reminder')
@@ -123,20 +144,28 @@ export function createScheduleRoutes(getDbFn: () => ReturnType<typeof getDb>): H
     }
   })
 
-  routes.get('/reminders/:id', (c) => {
-    try {
-      const db = getDbFn()
-      const found = service.listReminders(db).find((r) => r.id === c.req.param('id'))
-      if (!found) return c.json({ error: 'Reminder not found' }, 404)
-      return c.json({ reminder: found })
-    } catch (err) {
-      return c.json({ error: errorMessage(err) }, 500)
+  routes.get(
+    '/reminders/:id',
+    describeRoute({
+      tags: [AI_SAFE_TAG],
+      summary: 'Get a reminder by id',
+      responses: { 200: { description: 'Reminder' }, 404: { description: 'Not found' } }
+    }),
+    (c) => {
+      try {
+        const db = getDbFn()
+        const found = service.listReminders(db).find((r) => r.id === c.req.param('id'))
+        if (!found) return c.json({ error: 'Reminder not found' }, 404)
+        return c.json({ reminder: found })
+      } catch (err) {
+        return c.json({ error: errorMessage(err) }, 500)
+      }
     }
-  })
+  )
 
   routes.patch('/reminders/:id', async (c) => {
     const body = await readJson(c)
-    if (!body.ok) return badRequest(c, body.error)
+    if (!body.ok) return body.response
     const parsed = reminderSchema.safeParse(body.body)
     if (!parsed.success) {
       return badRequest(c, parsed.error.issues[0]?.message ?? 'Invalid reminder')

@@ -1,0 +1,53 @@
+.card {
+  display: flex;
+  align-items: center;
+  gap: var(--mantine-spacing-sm);
+  padding: var(--mantine-spacing-sm);
+  border: 1px solid var(--mantine-color-default-border);
+  border-radius: var(--mantine-radius-md);
+  background: var(--mantine-color-default-subtle);
+  margin: var(--mantine-spacing-xxs2) 0;
+}
+
+.icon {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--mantine-radius-sm);
+  background: var(--mantine-color-default);
+  color: var(--mantine-color-text);
+}
+
+.body {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.name {
+  font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.actions {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: var(--mantine-spacing-xxs);
+  flex-wrap: wrap;
+}
+
+.textBody {
+  font-family: var(--mantine-font-family-monospace);
+  font-size: var(--rtwiki-code-compact-font-size);
+  line-height: 1.5;
+}
+
+.hiddenHost {
+  display: none;
+}

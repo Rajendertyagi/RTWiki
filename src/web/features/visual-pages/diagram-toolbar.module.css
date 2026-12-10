@@ -1,0 +1,19 @@
+/*
+ * The Diagram page's creation controls, slotted into the shared toolbar's
+ * trailing area. These are the same two rules the page workspace used when the
+ * controls sat in its own row; they moved here so the full-screen overlay can
+ * render the identical shell without importing a CSS module from another
+ * feature.
+ */
+
+.createRow {
+  flex: 1 1 auto;
+  min-width: 0;
+  align-items: center;
+}
+
+/* The button must not be what absorbs the squeeze — the measured template bar
+ * beside it is the element designed to handle a narrow window. */
+.addButton {
+  flex-shrink: 0;
+}

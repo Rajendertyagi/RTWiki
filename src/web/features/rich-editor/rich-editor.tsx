@@ -5,18 +5,24 @@ import { useComputedColorScheme } from '@mantine/core'
 import type { AutosaveStatus } from './autosave-controller.js'
 import '@blocknote/core/fonts/inter.css'
 import '@blocknote/mantine/style.css'
-import { Alert, Button, Stack, Text, Tooltip } from '@mantine/core'
+import { Alert, Button, Stack, Text } from '@mantine/core'
+import type { NoteColor, NoteIcon } from '@rtwiki/shared/schemas/note-identity'
 import { parseInternalLinkHref } from '@rtwiki/shared/schemas/page-links'
-import { IconAlertCircle, IconLayoutSidebar } from '@tabler/icons-react'
+import { IconAlertCircle } from '@tabler/icons-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { LAYOUT, UI_TEXT } from '../../config/index.js'
+import { UI_TEXT } from '../../config/index.js'
 import { reportClientError } from '../../diagnostics/error-reporter.js'
-import { useMediaQueryBelow } from '../../hooks/use-media-query.js'
-import { PaneDivider } from '../../layout/pane-divider.js'
 import { updatePage } from '../../services/pages-api.js'
-import { loadLayoutPreferences, saveLayoutPreferences } from '../workspace/layout-preferences.js'
-import { RightSidebar } from '../workspace/right-sidebar.js'
+import { RTWIKI_SCROLL } from '../../theme/registry.js'
+import { richBlocksPlainText } from '../../util/page-preview-text.js'
+import { createSyntaxHighlightingExtension } from '../code/blocknote-shiki.js'
+import { useEditorPreferences } from '../workspace/editor-preferences.js'
+import { RightSidebarRegion } from '../workspace/right-sidebar-region.js'
+import type { StatusSaveState } from '../workspace/save-state.js'
+import { mapAutosaveStatus } from '../workspace/save-state.js'
+import { IncludeContext, type IncludeContextValue } from './blocks/include-block.js'
 import { LinkedPageContext, type LinkedPageContextValue } from './blocks/linked-page-block.js'
+import { uploadAttachment } from './blocks/upload-attachment.js'
 import {
   containUnknownBlocks,
   createDefaultDocument,
@@ -24,9 +30,9 @@ import {
   extractOutline,
   parseStoredDocument
 } from './document.js'
-import { EditorErrorBoundary } from './editor-error-boundary.js'
+import { EditorErrorBoundary, ResetConfirmation } from './editor-error-boundary.js'
 import classes from './rich-editor.module.css'
-import { RichToolbar } from './rich-toolbar.js'
+import { RichToolbarBridge } from './rich-toolbar-bridge.js'
 import {
   type AnyRichEditor,
   KNOWN_BLOCK_TYPES,
@@ -35,30 +41,45 @@ import {
 } from './schema.js'
 import { RTSideMenu } from './side-menu.js'
 import { RTSuggestionMenu, RTWikiLinkMenu } from './slash-menu.js'
+import {
+  createSpellcheckExtensionFactory,
+  createSpellcheckHolder
+} from './spell/spellcheck-extension.js'
+import { useSpellcheck } from './spell/use-spellcheck.js'
 import { useAutosave } from './use-autosave.js'
 import type { LinkablePage } from './wiki-link.js'
 
 /**
- * Cheap word count over a BlockNote document. Walks block inline content only
- * (no deep recursion into nested structures beyond one level); runs on every
- * change but stays O(n) over visible text, so it never lags editing.
+ * Word count over a BlockNote document.
+ *
+ * **Aligned deliberately with the dashboard preview and the status bar.** This
+ * used to be a third convention: it read only top-level blocks' inline content,
+ * so a word typed in a sub-list or a table cell counted here but not in the
+ * status bar for the same page — one document, two different numbers, both on
+ * screen. An undocumented third behaviour is worse than a slightly slower one,
+ * so this now calls the same reduction `pagePlainText` uses.
+ *
+ * The cost was measured rather than assumed, because this runs on every change.
+ * Per call, against the top-level-only version it replaced:
+ *
+ * | Document                          | was  | now   |
+ * |-----------------------------------|------|-------|
+ * | 150 blocks (19 kB)                | 0.02 | 0.08  |
+ * | 800 blocks (100 kB)               | 0.03 | 0.20  |
+ * | 2,500 blocks (314 kB)             | 0.20 | 1.87  |
+ * | 12,000 blocks (1.5 MB)            | 0.98 | 11.67 |
+ *
+ * (ms, Bun 1.4.2, 200 runs after warm-up.) Sub-millisecond for any realistic
+ * study note. The worst row is a 1.5 MB document, and the same handler already
+ * spends 5.1 ms there on `JSON.stringify(editor.document)` for autosave — the
+ * walk is not what makes such a page slow, and it stays inside a 16 ms frame
+ * until roughly 10,000 blocks, which is a document no person writes.
  */
-function countBlockWords(document: ReadonlyArray<{ content?: unknown }>): number {
-  let words = 0
-  for (const block of document) {
-    const inline = block.content
-    if (!Array.isArray(inline)) continue
-    for (const node of inline as ReadonlyArray<unknown>) {
-      const text =
-        typeof node === 'object' && node !== null && 'text' in node
-          ? (node as { text?: unknown }).text
-          : undefined
-      if (typeof text !== 'string') continue
-      const matches = text.trim().match(/\S+/g)
-      if (matches) words += matches.length
-    }
-  }
-  return words
+function countBlockWords(document: ReadonlyArray<unknown>): number {
+  const text = richBlocksPlainText(document)
+  if (text.length === 0) return 0
+  const matches = text.match(/\S+/g)
+  return matches ? matches.length : 0
 }
 
 /**
@@ -70,15 +91,15 @@ function countBlockWords(document: ReadonlyArray<{ content?: unknown }>): number
  * added again). Session-only: never persisted; the saved explicit choice is
  * restored automatically when space returns. (Currently 919px.)
  */
-const TEMP_COLLAPSE_MAX_WIDTH_PX =
-  LAYOUT.treePaneMinWidth + LAYOUT.workspaceMinWidth + LAYOUT.rightSidebarMinWidth - 1
-
 interface RichEditorProps {
   pageId: string
   storedContent: string
   pageTitle: string
   createdDate?: string
   updatedDate?: string
+  /** Per-page identity for the shared badge in the right sidebar. */
+  icon?: NoteIcon | null
+  color?: NoteColor | null
   /** Persists content; when provided it also syncs the pages list. */
   onSaveContent?: (id: string, content: string) => Promise<boolean>
   /** Returns to the pages dashboard from recovery UIs. */
@@ -86,7 +107,7 @@ interface RichEditorProps {
   onFlushRef?: (fn: (() => Promise<boolean>) | null) => void
   onSaveStateChange?: (state: {
     isDirty: boolean
-    saveState: 'clean' | 'saving' | 'saved' | 'error'
+    saveState: StatusSaveState
     error?: string | null
   }) => void
   /** Hands the live editor instance to the parent once initialized. */
@@ -97,6 +118,12 @@ interface RichEditorProps {
   linkablePages?: LinkablePage[]
   /** Opens a page through the controller/tab flow (flushes pending edits). */
   onOpenPage?: (pageId: string) => void
+  /**
+   * Opens a page in the Quick Edit popup instead (Ctrl/Cmd+click or
+   * Ctrl/Cmd+right-click on an internal link). Falls back to `onOpenPage`
+   * when absent.
+   */
+  onQuickEditPage?: (pageId: string) => void
 }
 
 export function RichEditor({
@@ -104,6 +131,8 @@ export function RichEditor({
   storedContent,
   createdDate,
   updatedDate,
+  icon,
+  color,
   onSaveContent,
   onBack,
   onFlushRef,
@@ -111,7 +140,8 @@ export function RichEditor({
   onEditorReady,
   toolbarExternal,
   linkablePages = [],
-  onOpenPage
+  onOpenPage,
+  onQuickEditPage
 }: RichEditorProps): JSX.Element {
   const parseResult = parseStoredDocument(storedContent)
   const [showResetConfirm, setShowResetConfirm] = useState(false)
@@ -137,7 +167,11 @@ export function RichEditor({
     if (onSaveStateChange) {
       onSaveStateChange({
         isDirty,
-        saveState: status as 'clean' | 'saving' | 'saved' | 'error',
+        // Mapped, not cast. This used to cast `AutosaveStatus` straight to the
+        // display type, so `'dirty'` reached the status bar as a value it does
+        // not recognise and fell through to "Saved" - a Rich Note claimed to be
+        // saved while the edit was still only in memory.
+        saveState: mapAutosaveStatus(status),
         error: status === 'error' ? error : null
       })
     }
@@ -178,6 +212,9 @@ export function RichEditor({
   }, [status, pageId])
 
   // Handle reset after malformed content or a contained editor failure.
+  // The only place stored content is replaced. Both recovery screens route here,
+  // and neither reaches it until the user has confirmed `ResetConfirmation` —
+  // RTWiki keeps no backup copy, so an unconfirmed reset would be unrecoverable.
   const handleReset = (): void => {
     setShowResetConfirm(false)
     setHasReset(true)
@@ -199,7 +236,7 @@ export function RichEditor({
             {parseResult.errorMessage}
           </Text>
           <Text size="xs" c="dimmed" mt="xs">
-            {UI_TEXT.richEditorPreserveNotice}
+            {UI_TEXT.richEditorParseRecoveryNotice}
           </Text>
         </Alert>
 
@@ -208,21 +245,16 @@ export function RichEditor({
         </Text>
 
         {!showResetConfirm ? (
-          <Button variant="light" color="red" onClick={() => setShowResetConfirm(true)}>
+          <Button
+            variant="light"
+            color="red"
+            onClick={() => setShowResetConfirm(true)}
+            data-testid="reset-request"
+          >
             {UI_TEXT.richEditorResetButton}
           </Button>
         ) : (
-          <Stack gap="xs">
-            <Text size="sm" fw={500}>
-              Are you sure? This will replace the stored content with an empty document.
-            </Text>
-            <Button color="red" onClick={handleReset}>
-              Confirm reset
-            </Button>
-            <Button variant="subtle" onClick={() => setShowResetConfirm(false)}>
-              {UI_TEXT.cancelButton}
-            </Button>
-          </Stack>
+          <ResetConfirmation onConfirm={handleReset} onCancel={() => setShowResetConfirm(false)} />
         )}
 
         {status === 'error' ? (
@@ -249,6 +281,9 @@ export function RichEditor({
 
   return (
     <div className={classes.editorRoot} data-testid="rich-editor">
+      {/* `onReset` is the same destructive action the malformed-content screen
+          above guards, reached here only through the boundary's own
+          `ResetConfirmation`. */}
       <EditorErrorBoundary onReset={handleReset} onRetry={handleRetry} onBack={onBack}>
         <RichEditorInner
           key={`${pageId}-${resetSeq}`}
@@ -260,10 +295,13 @@ export function RichEditor({
           retry={retry}
           createdDate={createdDate}
           updatedDate={updatedDate}
+          icon={icon}
+          color={color}
           onEditorReady={onEditorReady}
           toolbarExternal={toolbarExternal}
           linkablePages={linkablePages}
           onOpenPage={onOpenPage}
+          onQuickEditPage={onQuickEditPage}
         />
       </EditorErrorBoundary>
     </div>
@@ -279,12 +317,15 @@ interface InnerProps {
   retry: () => Promise<boolean>
   createdDate?: string
   updatedDate?: string
+  icon?: NoteIcon | null
+  color?: NoteColor | null
   /** Hands the live editor instance to the parent once initialized. */
   onEditorReady?: (editor: AnyRichEditor | null) => void
   /** Renders without the built-in toolbar; the parent hosts it externally. */
   toolbarExternal?: boolean
   linkablePages?: LinkablePage[]
   onOpenPage?: (pageId: string) => void
+  onQuickEditPage?: (pageId: string) => void
 }
 
 function RichEditorInner(props: InnerProps): JSX.Element {
@@ -296,14 +337,63 @@ function RichEditorInner(props: InnerProps): JSX.Element {
     error,
     createdDate,
     updatedDate,
+    icon,
+    color,
     onEditorReady,
     toolbarExternal,
     linkablePages = [],
-    onOpenPage
+    onOpenPage,
+    onQuickEditPage
   } = props
+  // Stable across renders: it is read by a ProseMirror plugin that lives in the
+  // editor state for the life of the page, so it must keep the same identity.
+  const spellcheckHolderRef = useRef(createSpellcheckHolder())
+  const spellcheckExtension = useMemo(
+    () => createSpellcheckExtensionFactory(spellcheckHolderRef.current),
+    []
+  )
+
+  /*
+   * Syntax highlighting for the editor's code blocks.
+   *
+   * BlockNote ships the integration but leaves it **off**: its own types say
+   * "Highlighting is opt-in: the user adds this extension to the editor's
+   * `extensions` (configured with a `createHighlighter`) to enable it. When it's
+   * absent, content renders as plain text." So without this line a code block in a
+   * Rich Note is unstyled text, and the audit found no highlighter anywhere in
+   * RTWiki.
+   *
+   * The callback resolves RTWiki's **shared** Shiki instance
+   * (`src/web/features/code/shiki-service.ts`), the same one the Markdown preview
+   * uses, so both surfaces honour one alias table and one theme pair from
+   * `code-registry.ts`. This is an adapter, not a second highlighting system.
+   *
+   * `useMemo` with an empty dependency list is load-bearing: `useCreateBlockNote`
+   * is created once for the page's lifetime, and passing a new extension array on
+   * every render would rebuild the editor's extension state on every keystroke.
+   */
+  const syntaxHighlightingExtension = useMemo(() => createSyntaxHighlightingExtension(), [])
+
   const editor = useCreateBlockNote(
     {
+      extensions: [spellcheckExtension, syntaxHighlightingExtension],
       schema: rtwikiBlockSchema,
+      // BlockNote routes the file picker, paste and drop through this one hook.
+      // It dispatches on the browser's reported type purely to decide *which
+      // uploader's failure message* the user should see; the server identifies
+      // the file from its own bytes either way, so this cannot make an
+      // unacceptable file acceptable.
+      //
+      // It has to dispatch rather than call one uploader: a single `uploadImage`
+      // meant a dropped PDF was reported as "That image could not be added",
+      // which is both wrong and unactionable. Two uploaders remain - the request
+      // shape and the size check are shared by `uploadDocument` - so there is no
+      // second request path to keep in step.
+      //
+      // The returned URL is what gets stored in the block, which keeps the
+      // document canonical BlockNote JSON (ADR-004) with the attachment
+      // catalogue - not the file - as the source of truth.
+      uploadFile: uploadAttachment,
       initialContent: initialDocument as unknown as RTWikiPartialBlock[],
       dictionary: {
         ...en,
@@ -317,57 +407,21 @@ function RichEditorInner(props: InnerProps): JSX.Element {
   )
 
   const blocknoteTheme = useComputedColorScheme('light')
+  // Spell check is a user preference and its personal dictionary belongs to the
+  // reader, so both come from the versioned editor preference store rather than
+  // being hard-coded here. The hook loads the dictionary into the holder the
+  // extension's plugin reads; it never mutates the editor view.
+  const editorPrefs = useEditorPreferences()
+  useSpellcheck(
+    editor,
+    spellcheckHolderRef.current,
+    editorPrefs.spellCheck,
+    editorPrefs.personalWords
+  )
   const [outline, setOutline] = useState<DocumentOutlineEntry[]>(() =>
     extractOutline(initialDocument)
   )
   const [, setWordCount] = useState(() => countBlockWords(initialDocument))
-  // Right-sidebar geometry (Slice 2): the explicit width/collapse are the
-  // user's persisted preference; the temporary narrow-window collapse is
-  // derived from the viewport and never persisted. Effective visibility is
-  // explicit OR temporary; the saved explicit choice restores automatically
-  // when space returns.
-  const [sidebarWidth, setSidebarWidth] = useState(() => loadLayoutPreferences().rightSidebarWidth)
-  const [explicitCollapsed, setExplicitCollapsed] = useState(
-    () => loadLayoutPreferences().rightSidebarCollapsed
-  )
-  const narrowCollapse = useMediaQueryBelow(TEMP_COLLAPSE_MAX_WIDTH_PX)
-  // Session-only restore of a temporarily collapsed sidebar: shows the
-  // sidebar for the current narrow-window state without reading or writing
-  // the saved preference. Dropped as soon as the viewport leaves the narrow
-  // state so the derived rule governs fresh afterwards.
-  const [narrowOverride, setNarrowOverride] = useState(false)
-  useEffect(() => {
-    if (!narrowCollapse) setNarrowOverride(false)
-  }, [narrowCollapse])
-  const sidebarCollapsed = explicitCollapsed || (narrowCollapse && !narrowOverride)
-
-  const persistSidebarPrefs = (patch: {
-    rightSidebarWidth?: number
-    rightSidebarCollapsed?: boolean
-  }): void => {
-    saveLayoutPreferences({ ...loadLayoutPreferences(), ...patch })
-  }
-
-  const handleSidebarCollapse = (): void => {
-    setExplicitCollapsed(true)
-    persistSidebarPrefs({ rightSidebarCollapsed: true })
-  }
-
-  const handleSidebarExpand = (): void => {
-    // Explicit collapse control: clears the saved choice. A temporary
-    // collapse instead restores visibility for the current narrow-window
-    // state only and never changes or persists rightSidebarCollapsed.
-    if (explicitCollapsed) {
-      setExplicitCollapsed(false)
-      persistSidebarPrefs({ rightSidebarCollapsed: false })
-    } else {
-      setNarrowOverride(true)
-    }
-  }
-
-  const handleSidebarWidthCommit = (width: number): void => {
-    persistSidebarPrefs({ rightSidebarWidth: width })
-  }
 
   // Hand the live editor instance to the parent so an externally hosted
   // toolbar can bind to it; cleared on unmount/editor replacement.
@@ -393,7 +447,27 @@ function RichEditorInner(props: InnerProps): JSX.Element {
       const editorHasFocus = editorEl !== null && active !== null && editorEl.contains(active)
       const focusOnOtherInput =
         active !== null &&
-        (active.closest('input, textarea, [contenteditable="true"], [role="tree"]') !== null ||
+        (active.closest(
+          // `role="tab"` belongs here for the same reason `role="tree"` already
+          // does: both are deliberate keyboard focus targets. Without it, this
+          // grace window stole focus from the tab strip for up to 1.2s after a
+          // page opened, so reordering tabs with Ctrl+Arrow moved the tab and
+          // then the caret jumped into the document. Buttons are deliberately
+          // NOT listed: reclaiming focus from a button is the whole point of
+          // this effect, since a Mantine Modal restores focus to its trigger.
+          //
+          // `role="dialog"` closes the gap that made that last rule dangerous.
+          // A button is only reclaimable when it belongs to the page the user
+          // came from; a button INSIDE an open dialog (Mantine renders the
+          // modal content as `<section role="dialog">`) is a deliberate target
+          // and this effect used to yank focus straight out of the dialog into
+          // the document. Press Ctrl+K and type and the words landed in the
+          // open note, not the search box. Reclaiming from the dialog's
+          // trigger still works: Mantine's `useFocusReturn` moves focus back
+          // out of the dialog ~10ms after it closes, so by the time this
+          // effect sees the trigger the dialog is no longer an ancestor.
+          'input, textarea, [contenteditable="true"], [role="tree"], [role="tab"], [role="tablist"], [role="dialog"]'
+        ) !== null ||
           active === editorEl)
       if (editorEl && !editorHasFocus && !focusOnOtherInput) {
         const blocks = editor.document
@@ -442,9 +516,30 @@ function RichEditorInner(props: InnerProps): JSX.Element {
       const anchors = wrapper.querySelectorAll(
         'a[href^="#/page/"]'
       ) as NodeListOf<HTMLAnchorElement>
-      for (const anchor of anchors) {
-        const id = parseInternalLinkHref(anchor.getAttribute('href') ?? '')
-        anchor.classList.toggle('rtwiki-broken-link', id === null || !known.has(id))
+      // Stop ProseMirror's DOM observer while toggling classes so our attribute
+      // changes don't trigger a reconciliation that replaces the nodes and
+      // strips the class we just added. Only touch the observer when a change is
+      // needed to keep the stop/start window as small as possible.
+      const domObserver = (
+        editor as unknown as {
+          prosemirrorView?: { domObserver?: { stop: () => void; start: () => void } }
+        }
+      ).prosemirrorView?.domObserver
+      let stopped = false
+      try {
+        for (const anchor of anchors) {
+          const id = parseInternalLinkHref(anchor.getAttribute('href') ?? '')
+          const broken = id === null || !known.has(id)
+          if (anchor.classList.contains('rtwiki-broken-link') !== broken) {
+            if (!stopped) {
+              domObserver?.stop()
+              stopped = true
+            }
+            anchor.classList.toggle('rtwiki-broken-link', broken)
+          }
+        }
+      } finally {
+        if (stopped) domObserver?.start()
       }
     }
     scan()
@@ -459,8 +554,22 @@ function RichEditorInner(props: InnerProps): JSX.Element {
       }, 1000)
     }
     const unsub = editor.onChange(schedule)
+    // BlockNote renders anchors asynchronously after mount; editor.onChange does
+    // not fire for those DOM-only renders, so observe childList/subtree changes
+    // and schedule the same debounced scan. Attributes are intentionally not
+    // observed: scan() only toggles classes, and classList.toggle with a force
+    // argument is a no-op when state already matches, so this cannot loop.
+    const wrapper = wrapperRef.current
+    const observer =
+      wrapper && typeof MutationObserver !== 'undefined'
+        ? new MutationObserver(() => {
+            schedule()
+          })
+        : null
+    observer?.observe(wrapper as Node, { childList: true, subtree: true })
     return () => {
       unsub()
+      observer?.disconnect()
       if (timer !== null) window.clearTimeout(timer)
     }
   }, [editor, knownPageIds])
@@ -483,15 +592,46 @@ function RichEditorInner(props: InnerProps): JSX.Element {
       if (id === null) return
       if (knownPageIdsRef.current.has(id)) {
         setBrokenLinkNotice(false)
+        // Ctrl/Cmd+click opens the target in Quick Edit; plain click keeps
+        // the tab navigation it has always had.
+        if ((event.ctrlKey || event.metaKey) && onQuickEditPage) {
+          onQuickEditPage(id)
+          return
+        }
         onOpenPage?.(id)
       } else {
         setBrokenLinkNotice(true)
         window.setTimeout(() => setBrokenLinkNotice(false), 4000)
       }
     }
+    // Ctrl/Cmd+right-click on an internal link is Quick Edit too (Trilium's
+    // documented gesture). Plain right-click is left alone for the browser's
+    // own menu; a broken link gets the same notice as the click path.
+    const contextListener = (event: MouseEvent): void => {
+      if (!event.ctrlKey && !event.metaKey) return
+      if (!onQuickEditPage) return
+      const target = event.target as HTMLElement
+      const anchor = target.closest('a[href^="#/page/"]') as HTMLAnchorElement | null
+      if (!anchor) return
+      event.preventDefault()
+      event.stopPropagation()
+      const id = parseInternalLinkHref(anchor.getAttribute('href') ?? '')
+      if (id === null) return
+      if (knownPageIdsRef.current.has(id)) {
+        setBrokenLinkNotice(false)
+        onQuickEditPage(id)
+      } else {
+        setBrokenLinkNotice(true)
+        window.setTimeout(() => setBrokenLinkNotice(false), 4000)
+      }
+    }
     wrapper.addEventListener('click', listener)
-    return () => wrapper.removeEventListener('click', listener)
-  }, [onOpenPage])
+    wrapper.addEventListener('contextmenu', contextListener)
+    return () => {
+      wrapper.removeEventListener('click', listener)
+      wrapper.removeEventListener('contextmenu', contextListener)
+    }
+  }, [onOpenPage, onQuickEditPage])
 
   const navigateToHeading = (blockId: string): void => {
     editor.setTextCursorPosition(blockId, 'start')
@@ -518,6 +658,23 @@ function RichEditorInner(props: InnerProps): JSX.Element {
     [linkablePages, onOpenPage]
   )
 
+  // Read-only include context. Built from the same living page list the link
+  // picker uses; no editor instance and no autosave hook is created here.
+  const includeContextValue = useMemo<IncludeContextValue>(
+    () => ({
+      pages: linkablePages.map((page) => ({
+        id: page.id,
+        title: page.title,
+        pageType: page.pageType ?? 'rich',
+        content: page.content ?? '',
+        deletedAt: page.deletedAt ?? null
+      })),
+      hostPageId: pageId,
+      openPage: (id) => onOpenPage?.(id)
+    }),
+    [linkablePages, pageId, onOpenPage]
+  )
+
   return (
     <div className={classes.richColumn}>
       {status === 'error' ? (
@@ -532,73 +689,51 @@ function RichEditorInner(props: InnerProps): JSX.Element {
         </Alert>
       ) : null}
 
-      {toolbarExternal ? null : <RichToolbar editor={editor} linkablePages={linkablePages} />}
+      {toolbarExternal ? null : <RichToolbarBridge editor={editor} linkablePages={linkablePages} />}
 
       <div className={classes.richRow}>
         <Stack gap="xs" className={classes.editorContainer}>
-          <div className={classes.blockNoteWrapper} ref={wrapperRef}>
+          {/*
+           * `RTWIKI_SCROLL` restyles the editor's own scroll container rather than
+           * replacing it. See the note on `.blockNoteWrapper`: BlockNote scrolls the
+           * caret inside this element, so it must stay the single viewport.
+           */}
+          <div className={`${classes.blockNoteWrapper} ${RTWIKI_SCROLL}`} ref={wrapperRef}>
             <LinkedPageContext.Provider value={linkedPageContextValue}>
-              <BlockNoteView
-                editor={editor}
-                theme={blocknoteTheme}
-                formattingToolbar={false}
-                sideMenu={false}
-              >
-                {/* Custom side menu replaces the built-in controller (disabled
-                    above) so exactly ONE drag-handle menu exists, carrying the
-                    Move up / Move down actions. */}
-                <RTSideMenu editor={editor} />
-                <RTSuggestionMenu editor={editor} />
-                {linkablePages.length > 0 ? (
-                  <RTWikiLinkMenu editor={editor} pages={linkablePages} />
-                ) : null}
-              </BlockNoteView>
+              <IncludeContext.Provider value={includeContextValue}>
+                <BlockNoteView
+                  editor={editor}
+                  theme={blocknoteTheme}
+                  formattingToolbar={false}
+                  slashMenu={false}
+                  sideMenu={false}
+                >
+                  {/* Custom side menu replaces the built-in controller (disabled
+                      above) so exactly ONE drag-handle menu exists, carrying the
+                      Move up / Move down actions. */}
+                  <RTSideMenu editor={editor} />
+                  <RTSuggestionMenu editor={editor} />
+                  {linkablePages.length > 0 ? (
+                    <RTWikiLinkMenu editor={editor} pages={linkablePages} />
+                  ) : null}
+                </BlockNoteView>
+              </IncludeContext.Provider>
             </LinkedPageContext.Provider>
           </div>
         </Stack>
 
-        {sidebarCollapsed ? (
-          <Tooltip
-            label={explicitCollapsed ? UI_TEXT.rightSidebarLabel : UI_TEXT.restoreSidebarLabel}
-            position="left"
-          >
-            <button
-              type="button"
-              className={classes.sidebarExpand}
-              aria-label={
-                explicitCollapsed ? UI_TEXT.rightSidebarLabel : UI_TEXT.restoreSidebarLabel
-              }
-              onClick={handleSidebarExpand}
-            >
-              <IconLayoutSidebar size={16} />
-            </button>
-          </Tooltip>
-        ) : (
-          <>
-            <PaneDivider
-              value={sidebarWidth}
-              min={LAYOUT.rightSidebarMinWidth}
-              max={LAYOUT.rightSidebarMaxWidth}
-              direction={-1}
-              onChange={setSidebarWidth}
-              onCommit={handleSidebarWidthCommit}
-              ariaLabel={UI_TEXT.resizeSidebarLabel}
-              testId="sidebar-divider"
-            />
-            <RightSidebar
-              key={pageId}
-              width={sidebarWidth}
-              outline={outline}
-              pageTypeLabel={UI_TEXT.richNote}
-              createdDate={createdDate ?? ''}
-              updatedDate={updatedDate ?? ''}
-              pageId={pageId}
-              onNavigateToHeading={navigateToHeading}
-              onOpenPage={onOpenPage}
-              onCollapse={handleSidebarCollapse}
-            />
-          </>
-        )}
+        <RightSidebarRegion
+          pageId={pageId}
+          outline={outline}
+          pageTypeLabel={UI_TEXT.richNote}
+          pageType="rich"
+          icon={icon}
+          color={color}
+          createdDate={createdDate ?? ''}
+          updatedDate={updatedDate ?? ''}
+          onNavigateToHeading={navigateToHeading}
+          onOpenPage={onOpenPage}
+        />
       </div>
     </div>
   )
@@ -606,3 +741,11 @@ function RichEditorInner(props: InnerProps): JSX.Element {
 
 // Re-export for testing
 export { serializeDocument } from './document.js'
+/**
+ * The Rich Note's toolbar entry point.
+ *
+ * Now the bridge rather than `rich-toolbar.tsx`. The name is kept so
+ * `page-workspace.tsx`'s lazy import is unchanged, and so the old component's
+ * removal is a single-file deletion rather than a rename ripple through the shell.
+ */
+export { RichToolbarBridge as RichToolbar } from './rich-toolbar-bridge.js'

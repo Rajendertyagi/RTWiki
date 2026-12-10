@@ -1,4 +1,4 @@
-import { Alert, Loader, Stack, Text, Title } from '@mantine/core'
+import { Alert, Loader, ScrollArea, Stack, Text, Title } from '@mantine/core'
 import type { Page } from '@rtwiki/shared/contracts/pages'
 import { IconAlertCircle } from '@tabler/icons-react'
 import { UI_TEXT } from '../../config/index.js'
@@ -10,7 +10,6 @@ interface DashboardProps {
   pages: Page[]
   loading: boolean
   error: string | null
-  searchQuery: string
   onOpen: (id: string) => void
   onDuplicate: (id: string) => void
   onDelete: (id: string) => void
@@ -20,9 +19,14 @@ interface DashboardProps {
 
 export function Dashboard(props: DashboardProps): JSX.Element {
   return (
-    <div className={classes.scrollRegion} data-testid="dashboard-scroll">
+    <ScrollArea
+      className={classes.scrollRegion}
+      data-testid="dashboard-scroll"
+      type="always"
+      scrollbars="y"
+    >
       <DashboardContent {...props} />
-    </div>
+    </ScrollArea>
   )
 }
 
@@ -30,7 +34,6 @@ function DashboardContent({
   pages,
   loading,
   error,
-  searchQuery,
   onOpen,
   onDuplicate,
   onDelete,
@@ -56,18 +59,8 @@ function DashboardContent({
     )
   }
 
-  if (pages.length === 0 && !searchQuery.trim()) {
+  if (pages.length === 0) {
     return <EmptyState onCreateRich={onCreateRich} onCreateHtml={onCreateHtml} />
-  }
-
-  if (pages.length === 0 && searchQuery.trim()) {
-    return (
-      <Stack align="center" gap="sm" py="xl">
-        <Text c="dimmed" ta="center">
-          {UI_TEXT.noResults}
-        </Text>
-      </Stack>
-    )
   }
 
   return (

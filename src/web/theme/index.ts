@@ -1,70 +1,40 @@
 import type { CSSVariablesResolver } from '@mantine/core'
-import { createTheme } from '@mantine/core'
-import { LAYOUT } from '../config/index.js'
+import type { Adjustments } from './adjustments.js'
+import { buildThemeCssVariables, formatFallbackMessage } from './css-variables.js'
+import type { AppTheme } from './registry.js'
 
-export const rtwikiCssVariablesResolver: CSSVariablesResolver = () => ({
-  variables: {
-    // Shared overlay stacking level for every floating layer (menus,
-    // popovers, portals, full-screen workspaces). Defined once here so
-    // stylesheet consumers and inline styles never diverge.
-    '--rtwiki-overlay-z-index': String(LAYOUT.overlayZIndex)
-  },
-  light: {
-    '--rtwiki-background': '#f5f5f5',
-    '--rtwiki-surface': '#ffffff',
-    '--rtwiki-surface-raised': '#fafafa',
-    '--rtwiki-border': '#e0e0e0',
-    '--rtwiki-text': '#1a1a1a',
-    '--rtwiki-text-muted': '#666666'
-  },
-  dark: {
-    '--rtwiki-background': '#1a1a1a',
-    '--rtwiki-surface': '#242424',
-    '--rtwiki-surface-raised': '#2a2a2a',
-    '--rtwiki-border': '#3a3a3a',
-    '--rtwiki-text': '#e8e8e8',
-    '--rtwiki-text-muted': '#888888'
-  }
-})
+export { buildThemeCssVariables } from './css-variables.js'
+export type {
+  AppTheme,
+  RequiredInteractionToken,
+  RequiredVariantToken,
+  ThemeVariant,
+  ThemeVariants
+} from './registry.js'
+export {
+  APP_THEMES,
+  buildVariantVariables,
+  DEFAULT_THEME_ID,
+  getTheme,
+  REQUIRED_INTERACTION_TOKENS,
+  REQUIRED_VARIANT_TOKENS,
+  VARIANT_TOKEN_NAMES
+} from './registry.js'
 
-export const theme = createTheme({
-  primaryColor: 'blue',
-  colors: {
-    blue: [
-      '#eaf4ff',
-      '#d0e4ff',
-      '#a5cbff',
-      '#75afff',
-      '#4c96ff',
-      '#2f80ff',
-      '#1c70ff',
-      '#0d63fb',
-      '#0058eb',
-      '#004fd9'
-    ]
-  },
-  primaryShade: { light: 6, dark: 8 },
-  fontFamily: 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
-  defaultRadius: 'md',
-  radius: { xs: '4px', sm: '6px', md: '8px', lg: '12px', xl: '16px' },
-  shadows: {
-    xs: '0 1px 2px rgba(0,0,0,0.05)',
-    sm: '0 2px 8px rgba(0,0,0,0.08)',
-    md: '0 4px 16px rgba(0,0,0,0.12)'
-  },
-  focusRing: 'auto',
-  spacing: {
-    xs: '8px',
-    sm: '12px',
-    md: '16px',
-    lg: '20px',
-    xl: '24px'
-  },
-  fontSizes: {
-    xs: '0.75rem',
-    sm: '0.8125rem',
-    md: '0.875rem',
-    lg: '1rem',
-    xl: '1.125rem'
-  }
-})
+/**
+ * Builds the Mantine CSS variables resolver for one theme. Mantine applies the
+ * returned `light` or `dark` map based on `data-mantine-color-scheme`, so the
+ * binary scheme selects a variant *within* whichever theme is active.
+ *
+ * The values come from the same server-safe module the pre-paint bootstrap
+ * uses, so the first screen and the final screen cannot disagree.
+ */
+export function createThemeCssVariablesResolver(
+  theme: AppTheme,
+  adjustments?: Adjustments
+): CSSVariablesResolver {
+  return () =>
+    buildThemeCssVariables(theme, adjustments, (fallback) => {
+      console.warn(formatFallbackMessage(fallback))
+    })
+}

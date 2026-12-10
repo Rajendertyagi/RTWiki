@@ -41,9 +41,3 @@
   cursor: text;
   user-select: none;
 }
-
-.typeIcon {
-  flex: 0 0 auto;
-  display: inline-flex;
-  color: var(--mantine-color-dimmed);
-}

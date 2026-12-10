@@ -2,18 +2,23 @@
  * Client for the server-managed settings API (/api/settings) plus the
  * desktop restart flow (ADR-011).
  *
- * The listening port and the shell close behavior live in data/server.json
- * and data/desktop.json so the workspace stays portable. Changing the port
- * takes effect on restart: in the desktop app the shell respawns the sidecar
- * (restart handshake via POST /api/settings/server/restart followed by the
- * token-protected shutdown); in a browser the user relaunches manually.
+ * The listening port and the shell close behavior live in the SQLite settings
+ * table so the workspace stays portable. Changing the port takes effect on
+ * restart: in the desktop app the shell restarts the server it owns directly
+ * through the `restart_server` Tauri command; in a browser there is no shell,
+ * so the user is told to close and reopen RTWiki.
  */
 
-import type { CloseBehavior } from '@rtwiki/shared/constants'
-import { SHUTDOWN_TOKEN_HEADER } from '@rtwiki/shared/constants'
+import {
+  AI_TOOL_GROUPS,
+  type AiToolGroup,
+  type CloseBehavior,
+  DEFAULT_HOST
+} from '@rtwiki/shared/constants'
+import { invoke } from '@tauri-apps/api/core'
+import { isNativeMode } from './native-bridge.js'
 
 const SETTINGS_BASE = '/api/settings'
-const SHUTDOWN_BASE = '/api/shutdown'
 
 export interface ServerPortSettings {
   port: number
@@ -24,6 +29,42 @@ export interface ServerPortSettings {
 
 export interface DesktopSettings {
   closeBehavior: CloseBehavior
+  rememberCloseChoice: boolean
+}
+
+export interface AppearanceSettings {
+  themeId: string
+  colorScheme: 'auto' | 'light' | 'dark'
+  contrast: number
+  glassOpacity: number
+  themes: Array<{ id: string; name: string }>
+}
+
+export async function getAppearanceSettings(signal?: AbortSignal): Promise<AppearanceSettings> {
+  const res = await fetch(`${SETTINGS_BASE}/appearance`, { signal })
+  if (!res.ok) throw new Error(await readError(res, 'Could not load appearance settings'))
+  return (await res.json()) as AppearanceSettings
+}
+
+export async function updateAppearance(input: {
+  themeId?: string
+  colorScheme?: 'auto' | 'light' | 'dark'
+  contrast?: number
+  glassOpacity?: number
+}): Promise<AppearanceSettings> {
+  const res = await fetch(`${SETTINGS_BASE}/appearance`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input)
+  })
+  if (!res.ok) throw new Error(await readError(res, 'Could not save appearance settings'))
+  return (await res.json()) as AppearanceSettings
+}
+
+export async function updateColorScheme(
+  colorScheme: 'auto' | 'light' | 'dark'
+): Promise<AppearanceSettings> {
+  return updateAppearance({ colorScheme })
 }
 
 async function readError(res: Response, fallback: string): Promise<string> {
@@ -67,8 +108,20 @@ export async function updateCloseBehavior(closeBehavior: CloseBehavior): Promise
   return (await res.json()) as DesktopSettings
 }
 
+export async function updateRememberCloseChoice(
+  rememberCloseChoice: boolean
+): Promise<DesktopSettings> {
+  const res = await fetch(`${SETTINGS_BASE}/desktop`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ rememberCloseChoice })
+  })
+  if (!res.ok) throw new Error(await readError(res, 'Could not save the close-dialog preference'))
+  return (await res.json()) as DesktopSettings
+}
+
 function healthUrl(port: number): string {
-  return `http://127.0.0.1:${port}/health`
+  return `http://${DEFAULT_HOST}:${port}/health`
 }
 
 async function healthOk(port: number): Promise<boolean> {
@@ -89,26 +142,19 @@ async function healthOk(port: number): Promise<boolean> {
 /**
  * Restarts the server onto a new port (desktop app only).
  *
- * Records the restart request for the shell, shuts the server down through
- * the token-protected endpoint, then waits for the respawned sidecar to
- * answer on the new port. Returns true when the new server is healthy.
- * Throws with a human-readable message on failure.
+ * The shell owns the server through a Job Object and restarts it directly via
+ * the `restart_server` command. The command validates the port, rejects calls
+ * from outside the app window, and refuses to restart a borrowed server.
+ * Returns true when the new server is healthy. Throws a human-readable message
+ * on failure (including the borrowed-server case).
  */
 export async function restartServerOnPort(port: number, timeoutMs = 30_000): Promise<boolean> {
-  const flag = await fetch(`${SETTINGS_BASE}/server/restart`, { method: 'POST' })
-  if (!flag.ok) throw new Error(await readError(flag, 'Could not request restart'))
-
-  const tokenRes = await fetch(`${SHUTDOWN_BASE}/token`)
-  if (!tokenRes.ok) throw new Error(await readError(tokenRes, 'Could not start restart'))
-  const { token } = (await tokenRes.json()) as { token: string }
-  if (!token) throw new Error('Could not start restart (empty token)')
-
-  const shutdown = await fetch(`${SHUTDOWN_BASE}`, {
-    method: 'POST',
-    headers: { [SHUTDOWN_TOKEN_HEADER]: token }
-  })
-  if (shutdown.status !== 202) throw new Error(await readError(shutdown, 'Server refused restart'))
-
+  if (!isNativeMode()) {
+    // Browser mode has no shell to restart the server. The UI shows the
+    // relaunch message instead; this is a defensive no-op.
+    return false
+  }
+  await invoke('restart_server', { port })
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
     if (await healthOk(port)) return true
@@ -118,5 +164,28 @@ export async function restartServerOnPort(port: number, timeoutMs = 30_000): Pro
 }
 
 export function serverBaseUrl(port: number): string {
-  return `http://127.0.0.1:${port}/`
+  return `http://${DEFAULT_HOST}:${port}/`
 }
+
+export interface AiToolsSettings {
+  enabled: boolean
+  groups: Record<AiToolGroup, boolean>
+}
+
+export async function getAiToolsSettings(signal?: AbortSignal): Promise<AiToolsSettings> {
+  const res = await fetch(`${SETTINGS_BASE}/ai-tools`, { signal })
+  if (!res.ok) throw new Error(await readError(res, 'Could not load AI tool settings'))
+  return (await res.json()) as AiToolsSettings
+}
+
+export async function updateAiToolsSettings(input: AiToolsSettings): Promise<AiToolsSettings> {
+  const res = await fetch(`${SETTINGS_BASE}/ai-tools`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input)
+  })
+  if (!res.ok) throw new Error(await readError(res, 'Could not save AI tool settings'))
+  return (await res.json()) as AiToolsSettings
+}
+
+export { AI_TOOL_GROUPS, type AiToolGroup }

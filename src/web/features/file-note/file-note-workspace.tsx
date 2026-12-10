@@ -1,0 +1,580 @@
+import { Alert, Badge, Button, Group, Stack, Text, useComputedColorScheme } from '@mantine/core'
+import type { Page } from '@rtwiki/shared/contracts/pages'
+import { type FilePageContent, parseFileContent } from '@rtwiki/shared/schemas/file-content'
+import {
+  HTML_CONTENT_VERSION_LATEST,
+  type HtmlPageContentV3
+} from '@rtwiki/shared/schemas/html-content'
+import {
+  IconAlertCircle,
+  IconDownload,
+  IconExternalLink,
+  IconFileAlert,
+  IconInfoCircle,
+  IconUpload,
+  IconWorld
+} from '@tabler/icons-react'
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { UI_TEXT } from '../../config/index.js'
+import { convertPage } from '../../services/pages-api.js'
+import { RTWIKI_SCROLL } from '../../theme/registry.js'
+import { highlightToTokens } from '../code/shiki-service.js'
+import { PreviewFrame } from '../html/preview-frame.js'
+import { renderMarkdown } from '../markdown/markdown-render.js'
+import type { StatusSaveState } from '../workspace/save-state.js'
+import { DocumentViewer } from './document-viewer.js'
+import {
+  fetchAttachmentBytes,
+  fetchAttachmentText,
+  replaceFileNoteRevision
+} from './file-note-api.js'
+import classes from './file-note-workspace.module.css'
+import {
+  type FilePreviewStrategy,
+  fileNoteOpenUrl,
+  resolvePreviewStrategy
+} from './preview-strategy.js'
+
+/**
+ * Dedicated full-page workspace for the File Note type.
+ *
+ * The stored document is `{version:1, attachmentUrl, displayName?, detectedFormat}`.
+ * It holds one canonical attachment reference and never a copy of the bytes.
+ * The workspace fetches those bytes from the one attachment store and hands
+ * them to the appropriate renderer; Download, Open externally and Upload new
+ * revision are the only mutations. A revision is one atomic server request:
+ * the new bytes and the version-checked page reference commit together, so a
+ * stored attachment can never be orphaned by a failed page save.
+ *
+ * Nothing here executes file content in the host origin. PDF/Office go to the
+ * sandboxed-by-design viewer; Markdown goes through RTWiki's Micromark +
+ * DOMPurify; code/JSON through the one Shiki service; raw HTML through RTWiki's
+ * opaque-origin preview iframe. Legacy Office and unknown formats get a clear
+ * refusal plus Download rather than a misleading preview.
+ */
+export interface FileNoteWorkspaceProps {
+  pageId: string
+  /** The version this workspace read, used as the revision's compare-and-swap baseline. */
+  version: number
+  storedContent: string
+  createdDate?: string
+  updatedDate?: string
+  /** Merges the server-returned page into controller state after a revision. */
+  onPageReplaced?: (page: Page) => void
+  onFlushRef?: (fn: (() => Promise<boolean>) | null) => void
+  onSaveStateChange?: (state: {
+    isDirty: boolean
+    saveState: StatusSaveState
+    error?: string | null
+  }) => void
+  /**
+   * Publishes this page's file actions into the shared toolbar shell. A File
+   * Note has no formatting commands, but it must still show the one bar every
+   * other page type shows — with its own actions in the trailing slot.
+   */
+  onToolbarTrailingReady?: (node: ReactNode | null) => void
+}
+
+interface InitialContent {
+  /** Null for empty (not yet uploaded) or malformed stored content. */
+  content: FilePageContent | null
+  raw: string
+}
+
+interface HighlightedCode {
+  html: string | null
+  plain: string
+}
+
+/** Whether the local runtime can play a media MIME type at all. */
+function canPlayMedia(mediaType: 'audio' | 'video', mimeType: string): boolean {
+  if (typeof document === 'undefined') return false
+  const element = document.createElement(mediaType)
+  return typeof element.canPlayType === 'function' && element.canPlayType(mimeType) !== ''
+}
+
+/** Human-readable size, using binary units so the number matches the OS. */
+function formatSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+}
+
+export default function FileNoteWorkspace({
+  pageId,
+  version,
+  storedContent,
+  createdDate: _createdDate,
+  updatedDate: _updatedDate,
+  onPageReplaced,
+  onFlushRef,
+  onSaveStateChange,
+  onToolbarTrailingReady
+}: FileNoteWorkspaceProps): JSX.Element {
+  const initial = useMemo<InitialContent>(() => {
+    if (storedContent.trim() === '') return { content: null, raw: '' }
+    const parsed = parseFileContent(storedContent)
+    return parsed.ok ? { content: parsed.content, raw: '' } : { content: null, raw: storedContent }
+  }, [storedContent])
+
+  const content = initial.content
+  const strategy = useMemo<FilePreviewStrategy | null>(
+    () =>
+      content === null ? null : resolvePreviewStrategy(content.detectedFormat, content.displayName),
+    [content]
+  )
+
+  const [bytes, setBytes] = useState<Uint8Array | null>(null)
+  const [text, setText] = useState<string | null>(null)
+  const [loading, setLoading] = useState(false)
+  const [loadError, setLoadError] = useState<string | null>(null)
+  const [viewerWarning, setViewerWarning] = useState<string | null>(null)
+  const [revisionBusy, setRevisionBusy] = useState(false)
+  const [actionError, setActionError] = useState<string | null>(null)
+  const [conversionWarning, setConversionWarning] = useState<string | null>(null)
+  const [highlighted, setHighlighted] = useState<HighlightedCode>({ html: null, plain: '' })
+
+  const fileInputRef = useRef<HTMLInputElement | null>(null)
+  const colorScheme = useComputedColorScheme('light')
+  const viewerTheme: 'light' | 'dark' = colorScheme === 'dark' ? 'dark' : 'light'
+
+  useEffect(() => {
+    onFlushRef?.(null)
+    onSaveStateChange?.({ isDirty: false, saveState: 'clean' })
+  }, [onFlushRef, onSaveStateChange])
+
+  // One load per canonical reference. Aborting on change/unmount means a slow
+  // document cannot overwrite the preview of a newer revision or a closed tab.
+  useEffect(() => {
+    if (content === null || strategy === null) return
+    const controller = new AbortController()
+    setLoading(true)
+    setLoadError(null)
+    setViewerWarning(null)
+    setBytes(null)
+    setText(null)
+
+    const needsBytes =
+      strategy.kind === 'viewer' || strategy.kind === 'image' || strategy.kind === 'media'
+    const needsText =
+      strategy.kind === 'markdown' ||
+      strategy.kind === 'code' ||
+      strategy.kind === 'text' ||
+      strategy.kind === 'html'
+    const tasks: Array<Promise<void>> = []
+    if (needsBytes) {
+      tasks.push(
+        fetchAttachmentBytes(content.attachmentUrl, controller.signal).then((loaded) => {
+          if (!controller.signal.aborted) setBytes(loaded)
+        })
+      )
+    }
+    if (needsText) {
+      tasks.push(
+        fetchAttachmentText(content.attachmentUrl, controller.signal).then((loaded) => {
+          if (!controller.signal.aborted) setText(loaded)
+        })
+      )
+    }
+
+    void Promise.all(tasks)
+      .then(() => {
+        if (!controller.signal.aborted) setLoading(false)
+      })
+      .catch((err: unknown) => {
+        if (controller.signal.aborted) return
+        setLoadError(err instanceof Error ? err.message : UI_TEXT.fileNotePreviewError)
+        setLoading(false)
+      })
+
+    return () => controller.abort()
+  }, [content, strategy])
+
+  // Shiki is the one highlighter, shared with Code Notes and Markdown. The
+  // result is derived, never stored, and an unknown language falls back to
+  // escaped plain text rather than executing anything.
+  useEffect(() => {
+    if (strategy?.kind !== 'code' || text === null) return
+    let cancelled = false
+    void highlightToTokens(text, strategy.language, viewerTheme).then((outcome) => {
+      if (cancelled) return
+      setHighlighted(
+        outcome.kind === 'highlighted'
+          ? { html: outcome.html, plain: text }
+          : { html: null, plain: text }
+      )
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [strategy, text, viewerTheme])
+
+  const handleViewerError = useCallback((message: string) => {
+    setLoadError(message)
+  }, [])
+  const handleViewerWarning = useCallback((message: string) => {
+    // Recoverable renderer diagnostics (e.g. pdf/fake-worker,
+    // pdf/worker-fallback-cdn) must not be swallowed silently. Surface them as
+    // a visible notice and keep a console trace for diagnostics.
+    console.warn('[file-note-viewer]', message)
+    setViewerWarning(message)
+  }, [])
+
+  const handleFileChosen = useCallback(
+    async (file: File | undefined): Promise<void> => {
+      if (!file) return
+      setRevisionBusy(true)
+      setActionError(null)
+      onSaveStateChange?.({ isDirty: false, saveState: 'saving' })
+      try {
+        // One request carries the bytes and the version-checked reference. The
+        // server commits the attachment, the before_update revision, the page
+        // write and the operation together; a stale version leaves nothing
+        // behind. The browser's type is only an advisory hint — byte detection
+        // decides the stored format, exactly as on creation.
+        const result = await replaceFileNoteRevision(
+          file,
+          pageId,
+          version,
+          file.name,
+          file.type || 'application/octet-stream'
+        )
+        onPageReplaced?.(result.page)
+        onSaveStateChange?.({ isDirty: false, saveState: 'saved' })
+      } catch (err) {
+        const message = err instanceof Error ? err.message : UI_TEXT.fileNoteUploadFailed
+        setActionError(message)
+        onSaveStateChange?.({ isDirty: false, saveState: 'error', error: message })
+      } finally {
+        setRevisionBusy(false)
+      }
+    },
+    [pageId, version, onPageReplaced, onSaveStateChange]
+  )
+
+  const openFilePicker = useCallback(() => {
+    fileInputRef.current?.click()
+  }, [])
+
+  /**
+   * "Convert to HTML page" is an explicit, version-checked action. The server
+   * keeps the original attachment and captures a restorable revision; a lossy
+   * conversion returns a warning that is shown here rather than silently
+   * dropped. A stale version is refused with no mutation.
+   */
+  const handleConvertToHtml = useCallback(async (): Promise<void> => {
+    setRevisionBusy(true)
+    setActionError(null)
+    setConversionWarning(null)
+    try {
+      const result = await convertPage(pageId, 'html', version)
+      onPageReplaced?.(result.page)
+      if (result.warning) setConversionWarning(result.warning)
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : UI_TEXT.convertFailedLabel)
+    } finally {
+      setRevisionBusy(false)
+    }
+  }, [pageId, version, onPageReplaced])
+
+  const onInputChange = useCallback(
+    (event: React.ChangeEvent<HTMLInputElement>): void => {
+      const file = event.target.files?.[0]
+      event.target.value = ''
+      void handleFileChosen(file)
+    },
+    [handleFileChosen]
+  )
+
+  const attachmentUrl = content?.attachmentUrl ?? ''
+  const viewUrl = strategy === null ? '' : fileNoteOpenUrl(attachmentUrl, strategy)
+
+  const htmlContent = useMemo<HtmlPageContentV3 | null>(() => {
+    if (strategy?.kind !== 'html' || text === null) return null
+    return {
+      version: HTML_CONTENT_VERSION_LATEST,
+      html: text,
+      jsEnabled: false
+    }
+  }, [strategy, text])
+
+  const markdownHtml = useMemo(() => {
+    if (strategy?.kind !== 'markdown' || text === null) return null
+    return renderMarkdown(text)
+  }, [strategy, text])
+
+  const mediaPlayable =
+    strategy?.kind === 'media' && canPlayMedia(strategy.mediaType, content?.detectedFormat ?? '')
+
+  /*
+   * The file actions are view-level operations, not formatting commands, so
+   * they ride in the shared shell's trailing slot exactly like the HTML page's
+   * back arrow and the JSX Note's enable toggle. Built here because every
+   * value they need (the canonical reference, the preview URL, the busy flag)
+   * lives in this component; the parent only hosts the node.
+   */
+  const toolbarTrailing = useMemo<ReactNode>(
+    () => (
+      <Group gap="xs" wrap="nowrap">
+        <Button
+          size="compact-xs"
+          variant="filled"
+          leftSection={<IconUpload size={12} />}
+          onClick={openFilePicker}
+          loading={revisionBusy}
+          data-testid="file-note-revision-button"
+        >
+          {content === null ? UI_TEXT.fileNoteUpload : UI_TEXT.fileNoteReplace}
+        </Button>
+        {content !== null ? (
+          <>
+            <Button
+              component="a"
+              href={attachmentUrl}
+              download={content.displayName}
+              size="compact-xs"
+              variant="light"
+              leftSection={<IconDownload size={12} />}
+              data-testid="file-note-download"
+            >
+              {UI_TEXT.fileNoteDownload}
+            </Button>
+            {viewUrl !== '' ? (
+              <Button
+                component="a"
+                href={viewUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                size="compact-xs"
+                variant="light"
+                leftSection={<IconExternalLink size={12} />}
+                data-testid="file-note-open-externally"
+              >
+                {UI_TEXT.fileNoteOpenExternally}
+              </Button>
+            ) : null}
+            <Button
+              size="compact-xs"
+              variant="light"
+              leftSection={<IconWorld size={12} />}
+              onClick={() => void handleConvertToHtml()}
+              loading={revisionBusy}
+              data-testid="file-note-convert-html"
+            >
+              {UI_TEXT.convertToHtmlLabel}
+            </Button>
+          </>
+        ) : null}
+        <input
+          ref={fileInputRef}
+          type="file"
+          className={classes.hiddenInput}
+          onChange={onInputChange}
+          data-testid="file-note-file-input"
+          aria-label={UI_TEXT.fileNoteUpload}
+        />
+      </Group>
+    ),
+    [
+      content,
+      attachmentUrl,
+      viewUrl,
+      revisionBusy,
+      openFilePicker,
+      handleConvertToHtml,
+      onInputChange
+    ]
+  )
+
+  useEffect(() => {
+    onToolbarTrailingReady?.(toolbarTrailing)
+  }, [toolbarTrailing, onToolbarTrailingReady])
+  useEffect(() => () => onToolbarTrailingReady?.(null), [onToolbarTrailingReady])
+
+  const renderPreview = (): JSX.Element | null => {
+    if (content === null || strategy === null) return null
+    if (loading) {
+      return (
+        <Text size="sm" c="dimmed" data-testid="file-note-loading">
+          {UI_TEXT.fileNoteLoading}
+        </Text>
+      )
+    }
+    if (loadError !== null) {
+      return (
+        <Alert icon={<IconAlertCircle size={16} />} color="red" variant="light">
+          {loadError}
+        </Alert>
+      )
+    }
+
+    switch (strategy.kind) {
+      case 'viewer':
+        return bytes === null ? null : (
+          <DocumentViewer
+            bytes={bytes}
+            docType={strategy.docType}
+            theme={viewerTheme}
+            onError={handleViewerError}
+            onWarning={handleViewerWarning}
+          />
+        )
+      case 'markdown':
+        return markdownHtml === null ? null : (
+          // renderMarkdown() is Micromark + the one DOMPurify profile; no user
+          // script can reach the host from this markup.
+          <div
+            className={`${classes.document} ${RTWIKI_SCROLL}`}
+            data-testid="file-note-markdown"
+            // biome-ignore lint/security/noDangerouslySetInnerHtml: Micromark output sanitized by the one shared DOMPurify profile
+            dangerouslySetInnerHTML={{ __html: markdownHtml }}
+          />
+        )
+      case 'code':
+        return (
+          <div className={`${classes.document} ${RTWIKI_SCROLL}`} data-testid="file-note-code">
+            {highlighted.html !== null ? (
+              // Shiki escapes the source itself; the same engine is used by the
+              // Markdown viewer and the Code Note preview.
+              // biome-ignore lint/security/noDangerouslySetInnerHtml: Shiki-escaped source from the one shared highlighter
+              <pre dangerouslySetInnerHTML={{ __html: highlighted.html }} />
+            ) : (
+              <pre>{highlighted.plain}</pre>
+            )}
+          </div>
+        )
+      case 'text':
+        return (
+          <pre className={`${classes.document} ${RTWIKI_SCROLL}`} data-testid="file-note-text">
+            {text ?? ''}
+          </pre>
+        )
+      case 'html':
+        return htmlContent === null ? null : (
+          <div className={classes.htmlFrame} data-testid="file-note-html">
+            <PreviewFrame content={htmlContent} execution="inert" />
+          </div>
+        )
+      case 'image':
+        return (
+          <div className={classes.imagePane} data-testid="file-note-image">
+            <img src={attachmentUrl} alt={content.displayName ?? UI_TEXT.fileNote} />
+          </div>
+        )
+      case 'media':
+        return mediaPlayable ? (
+          <div className={classes.imagePane} data-testid="file-note-media">
+            {strategy.mediaType === 'audio' ? (
+              // biome-ignore lint/a11y/useMediaCaption: user-uploaded attachment; no caption track is available
+              <audio controls src={attachmentUrl} />
+            ) : (
+              // biome-ignore lint/a11y/useMediaCaption: user-uploaded attachment; no caption track is available
+              <video controls src={attachmentUrl} />
+            )}
+          </div>
+        ) : (
+          <Alert icon={<IconInfoCircle size={16} />} color="blue" variant="light">
+            {UI_TEXT.fileNoteMediaUnsupported}
+          </Alert>
+        )
+      case 'unsupported':
+        return (
+          <Alert
+            icon={<IconFileAlert size={16} />}
+            color="orange"
+            variant="light"
+            data-testid="file-note-unsupported"
+          >
+            {strategy.reason === 'legacy_office'
+              ? UI_TEXT.fileNoteLegacyOffice
+              : UI_TEXT.fileNoteUnsupported}
+          </Alert>
+        )
+    }
+  }
+
+  if (content === null && initial.raw !== '') {
+    return (
+      <Stack gap="sm" p="md" data-testid="file-note-workspace">
+        <Alert color="red" variant="light">
+          {UI_TEXT.fileNoteParseError}
+        </Alert>
+        <Text component="pre" className={classes.raw} data-testid="file-note-preserved-raw">
+          {initial.raw}
+        </Text>
+      </Stack>
+    )
+  }
+
+  return (
+    <Stack gap="xs" p="md" className={classes.root} data-testid="file-note-workspace">
+      {/*
+       * The file actions live in the shared toolbar shell now, not in a second
+       * row here. Every page type shows the same bar; only the controls slotted
+       * into it differ.
+       */}
+
+      {actionError !== null ? (
+        <Alert icon={<IconAlertCircle size={16} />} color="red" variant="light">
+          {actionError}
+        </Alert>
+      ) : null}
+
+      {conversionWarning !== null ? (
+        <Alert icon={<IconInfoCircle size={16} />} color="orange" variant="light" role="status">
+          {conversionWarning}
+        </Alert>
+      ) : null}
+
+      {viewerWarning !== null ? (
+        <Alert
+          icon={<IconInfoCircle size={16} />}
+          color="yellow"
+          variant="light"
+          role="status"
+          data-testid="file-note-viewer-warning"
+        >
+          {UI_TEXT.fileNoteViewerWarning}: {viewerWarning}
+        </Alert>
+      ) : null}
+
+      {content === null ? (
+        <Alert icon={<IconInfoCircle size={16} />} color="blue" variant="light">
+          {UI_TEXT.fileNoteNoAttachment}
+        </Alert>
+      ) : (
+        <>
+          <Group gap="xs" wrap="wrap" aria-label={UI_TEXT.fileNoteMetadata}>
+            <Text size="xs" c="dimmed">
+              {UI_TEXT.fileNoteFormatLabel}:
+            </Text>
+            <Badge variant="light" data-testid="file-note-format">
+              {content.detectedFormat}
+            </Badge>
+            {bytes !== null ? (
+              <>
+                <Text size="xs" c="dimmed">
+                  {UI_TEXT.fileNoteSizeLabel}:
+                </Text>
+                <Text size="xs" c="dimmed" data-testid="file-note-size">
+                  {formatSize(bytes.byteLength)}
+                </Text>
+              </>
+            ) : null}
+            <Text size="xs" c="dimmed">
+              {UI_TEXT.fileNoteReadOnly}
+            </Text>
+          </Group>
+          {/* biome-ignore lint/a11y/useAriaPropsSupportedByRole: read-only preview; aria-readonly conveys the state to assistive tech */}
+          <div
+            className={classes.preview}
+            aria-readonly="true"
+            aria-label={UI_TEXT.fileNoteReadOnly}
+          >
+            {renderPreview()}
+          </div>
+        </>
+      )}
+    </Stack>
+  )
+}

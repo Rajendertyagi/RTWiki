@@ -10,7 +10,29 @@
   height: 100dvh;
   min-height: 0;
   overflow: hidden;
-  background: var(--rtwiki-background, var(--mantine-color-body));
+  background: var(--rtwiki-canvas, var(--mantine-color-body));
+}
+
+/*
+ * Desktop chrome band host (AppShell.Header). Mantine already sizes and
+ * positions the fixed header from the `header` prop; this only neutralises the
+ * header's own padding and border.
+ */
+.chromeHeader {
+  padding: 0;
+  overflow: hidden;
+}
+
+/*
+ * Mantine's `withBorder` bottom border sits *inside* the header's height, so
+ * it would steal a pixel from the tab strip (28 + 40 in a 68px box). The band
+ * supplies its own separator through the tab strip's own bottom border, which
+ * is inside that row's height. Attribute selector, not a bare class: it must
+ * outrank Mantine's `:where([data-with-border])` rule regardless of stylesheet
+ * order.
+ */
+.chromeHeader[data-with-border] {
+  border-bottom: 0;
 }
 
 .mobileBar {
@@ -25,13 +47,16 @@
   height: 100%;
   min-height: 0;
   overflow: hidden;
-  background: var(--rtwiki-surface, var(--mantine-color-body));
+  background: var(--rtwiki-pane, var(--mantine-color-body));
 }
 
 .railColumn {
   display: flex;
   flex-direction: column;
   flex-shrink: 0;
+  /* From the published layout token (LAYOUT.railWidth), so the box is owned by
+     CSS rather than by an inline style on the element. */
+  width: var(--rtwiki-rail-width);
 }
 
 .sidebarColumn {

@@ -2,6 +2,13 @@ import { type APIRequestContext, expect, type Page, test } from '@playwright/tes
 import { purgeUntitledPages } from './utils/cleanup.js'
 import { waitForRow } from './utils/row-visibility.js'
 
+/** Narrows a value the test assumes is present, failing with a diagnostic if it is not. */
+function must<T>(value: T | null | undefined, what: string): T {
+  if (value === null || value === undefined) {
+    throw new Error(`${what} is missing - the test premise did not hold`)
+  }
+  return value
+}
 /**
  * Tree creation menus (Trilium-pattern): right-click on empty tree space
  * offers root creation; right-click on a row offers child creation plus the
@@ -70,8 +77,11 @@ test.describe('Sidebar creation menus', () => {
       )
     })
     await expect(page.getByTestId('tree-context-menu')).toBeVisible()
-    await page.getByRole('menuitem', { name: 'New page' }).hover()
-    await page.getByRole('menuitem', { name: 'New Rich Note' }).click()
+    // The creation actions live under a type submenu. On the root's own menu
+    // "Insert child note" is the live one: the root is not a page, so it routes
+    // through onCreateRoot and creates a top-level page.
+    await page.getByRole('menuitem', { name: 'Insert child note' }).hover()
+    await page.getByRole('menuitem', { name: 'New child Rich Note' }).click()
 
     await expect(page.getByRole('tab', { name: /Untitled/i })).toHaveAttribute(
       'aria-selected',
@@ -96,8 +106,8 @@ test.describe('Sidebar creation menus', () => {
         })
       )
     })
-    await page.getByRole('menuitem', { name: 'New page' }).hover()
-    await page.getByRole('menuitem', { name: 'New HTML Page' }).click()
+    await page.getByRole('menuitem', { name: 'Insert child note' }).hover()
+    await page.getByRole('menuitem', { name: 'New child HTML Page' }).click()
 
     const pages = await listPages(request)
     const created = pages.find((p) => p.title.startsWith('Untitled') && p.pageType === 'html')
@@ -202,7 +212,18 @@ test.describe('Sidebar creation menus', () => {
       )
     })
     await expect(page.getByTestId('tree-context-menu')).toBeVisible()
-    await page.locator('h4, [data-testid="page-tree"]').first().click()
+    // A neutral outside target, clicked by absolute coordinates in the main
+    // workspace region. The previous `h4, [data-testid="page-tree"]` matched the
+    // dashboard heading first, which is not a reliable click target, and the
+    // test timed out rather than failing on the behaviour it was written to
+    // check. The menu is portalled over the sidebar, so a point in the middle of
+    // the content area is unambiguously outside it and cannot hit a page row.
+    const main = await page.locator('main').boundingBox()
+    expect(main, 'the main workspace region must be present').not.toBeNull()
+    await page.mouse.click(
+      must(main, 'main column box').x + must(main, 'main column box').width / 2,
+      must(main, 'main column box').y + must(main, 'main column box').height / 2
+    )
     await expect(page.getByTestId('tree-context-menu')).toBeHidden()
     expect((await listPages(request)).length).toBe(before)
   })
@@ -211,10 +232,9 @@ test.describe('Sidebar creation menus', () => {
     const parentTitle = uniqueTitle('KbdMenu')
     await seedPage(request, parentTitle, 'rich')
     await openTree(page)
-    await waitForRow(
-      page,
-      (await listPages(request)).find((p) => p.title.startsWith(parentTitle))?.id ?? null
-    )
+    const parentId = (await listPages(request)).find((p) => p.title.startsWith(parentTitle))?.id
+    if (!parentId) throw new Error('parent page not found')
+    await waitForRow(page, parentId)
 
     const row = page.locator('[role="treeitem"]').filter({ hasText: parentTitle })
     await row.click()
@@ -227,10 +247,9 @@ test.describe('Sidebar creation menus', () => {
     const parentTitle = uniqueTitle('ShiftF10')
     await seedPage(request, parentTitle, 'rich')
     await openTree(page)
-    await waitForRow(
-      page,
-      (await listPages(request)).find((p) => p.title.startsWith(parentTitle))?.id ?? null
-    )
+    const parentId = (await listPages(request)).find((p) => p.title.startsWith(parentTitle))?.id
+    if (!parentId) throw new Error('parent page not found')
+    await waitForRow(page, parentId)
 
     const row = page.locator('[role="treeitem"]').filter({ hasText: parentTitle })
     await row.click()
@@ -238,18 +257,17 @@ test.describe('Sidebar creation menus', () => {
     await expect(page.getByTestId('tree-context-menu')).toBeVisible()
   })
 
-  test('right-clicking a subfile row opens no menu', async ({ page, request }) => {
-    const parentTitle = uniqueTitle('SubNoMenu')
+  test('right-clicking an HTML page row opens the page menu', async ({ page, request }) => {
+    const parentTitle = uniqueTitle('HtmlMenu')
     await seedPage(request, parentTitle, 'html')
     await openTree(page)
     const parentPage = (await listPages(request)).find((p) => p.title.startsWith(parentTitle))
-    await waitForRow(page, parentPage?.id ?? null)
+    if (!parentPage) throw new Error('parent page not found')
+    await waitForRow(page, parentPage.id)
 
     const row = page.locator('[role="treeitem"]').filter({ hasText: parentTitle })
-    await row.locator('[aria-label="Expand"]').click()
-    const sub = page.locator('[role="treeitem"][data-subfile-id$="::html"]')
-    await sub.waitFor()
-    await sub.click({ button: 'right' })
-    await expect(page.getByTestId('tree-context-menu')).toBeHidden()
+    await row.click({ button: 'right' })
+    await expect(page.getByTestId('tree-context-menu')).toBeVisible()
+    await expect(page.locator('[role="treeitem"][data-subfile-id]')).toHaveCount(0)
   })
 })

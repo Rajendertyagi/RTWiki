@@ -1,12 +1,36 @@
 import { z } from 'zod'
+import { MAX_BATCH_PAGES } from '../constants/index.js'
+import type { PageType } from '../contracts/pages.js'
+import { NoteColorSchema, NoteIconSchema } from './note-identity.js'
+
+/**
+ * The canonical page types, defined once. `CreatePageSchema`, the import preview
+ * descriptor and the conversion endpoint all derive from this tuple, so a new
+ * type cannot be added to one without the others (AGENTS.md §5 — one source of
+ * truth).
+ *
+ * `mindmap` is deliberately absent: migration 010 rewrites any surviving row to
+ * `diagram`, so a row that still holds it is a corrupted database and is
+ * rejected rather than silently coerced.
+ */
+export const PAGE_TYPES = ['rich', 'html', 'diagram', 'markdown', 'code', 'file', 'render'] as const
+
+/** Runtime guard for the shared page-type union, derived from {@link PAGE_TYPES}. */
+export function isPageType(value: unknown): value is PageType {
+  return typeof value === 'string' && (PAGE_TYPES as readonly string[]).includes(value)
+}
 
 export const CreatePageSchema = z.object({
   title: z.string().min(1).max(200),
-  pageType: z.enum(['rich', 'html', 'diagram', 'mindmap', 'markdown']).default('rich'),
+  pageType: z.enum(PAGE_TYPES).default('rich'),
   content: z.string().default(''),
   // Optional parent: omitted/NULL creates a root page. Validated against a
   // living parent inside the creation transaction.
-  parentId: z.string().uuid().nullable().optional()
+  parentId: z.string().uuid().nullable().optional(),
+  // Per-page identity. Omitted or NULL leaves the value unset; the allowed
+  // values come from the one shared allowlist, never a local literal list.
+  icon: NoteIconSchema.nullable().optional(),
+  color: NoteColorSchema.nullable().optional()
 })
 
 /**
@@ -18,10 +42,54 @@ export const CreatePageSchema = z.object({
  * Hierarchy changes are equally out of scope for PATCH: `parentId` is absent
  * here and the route layer rejects any request that carries it — moves happen
  * only through `POST /api/pages/:id/move`.
+ *
+ * `version` is the writer's optimistic-lock token: the page version it last
+ * read. It is REQUIRED and never defaulted. An update is applied only when the
+ * stored version still equals it, so a writer that read the page earlier (a
+ * second tab or window) is rejected with 409 instead of silently overwriting a
+ * newer save. Omitting it must be a validation error, never a wildcard.
  */
 export const UpdatePageSchema = z.object({
   title: z.string().min(1).max(200).optional(),
-  content: z.string().optional()
+  content: z.string().optional(),
+  version: z
+    .number({ error: 'A page version is required: reload the page and try again' })
+    .int()
+    .min(1),
+  // NULL clears the value back to "unset"; omitted leaves it untouched. Both
+  // are captured in a revision exactly like a title/content change.
+  icon: NoteIconSchema.nullable().optional(),
+  color: NoteColorSchema.nullable().optional()
+})
+
+/**
+ * Body of `POST /api/pages/:id/convert`.
+ *
+ * Conversion is deliberately NOT a field on `UpdatePageSchema`: it is a separate,
+ * version-checked operation so a stale writer can never silently retype a page.
+ * `expectedVersion` is the version the caller last read; the service applies the
+ * change only while the stored version still matches, exactly like a PATCH.
+ *
+ * The allowed source/target pairs are owned by the service, not by this schema —
+ * the schema only bounds the shape. No pairs are implemented in Phase 1; the
+ * endpoint exists so later phases add a pair without a new route or contract.
+ */
+export const ConvertPageSchema = z.object({
+  targetType: z.enum(PAGE_TYPES),
+  expectedVersion: z.number().int().min(1)
+})
+
+export type ConvertPageInput = z.infer<typeof ConvertPageSchema>
+
+/**
+ * Payload for `POST /api/pages/batch`. Each item is validated with the very
+ * same `CreatePageSchema` the single-page endpoint uses, so a batch can never
+ * accept a shape the ordinary create would reject. The byte ceiling on the
+ * request body is the existing page-route ceiling; the count ceiling is the
+ * shared `MAX_BATCH_PAGES`, so one request cannot request unbounded write work.
+ */
+export const BatchCreatePagesSchema = z.object({
+  pages: z.array(CreatePageSchema).min(1).max(MAX_BATCH_PAGES)
 })
 
 export type CreatePageInput = z.infer<typeof CreatePageSchema>

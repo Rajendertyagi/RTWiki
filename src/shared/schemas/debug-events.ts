@@ -43,6 +43,7 @@ export const DEBUG_EVENT_NAMES = {
     'ui_subfile_open',
     'ui_card_open',
     'ui_tab_select',
+    'ui_tab_reorder',
     'ui_context_menu_action',
     'ui_return_to_preview',
     'ui_refresh_preview',
@@ -68,9 +69,16 @@ export const DEBUG_EVENT_NAMES = {
     'editor_block_render_requested',
     'editor_block_render_succeeded',
     'editor_block_render_failed',
+    // Mermaid's one-off force-load of its lazily-registered diagram types. It is
+    // a distinct step from the render itself, and it is allowed to fail without
+    // failing the render, so it needs its own code to be diagnosable.
+    'editor_mermaid_lazy_load_failed',
     'editor_format_requested',
     'editor_format_applied',
-    'editor_format_failed'
+    'editor_format_failed',
+    // A lazy CodeMirror grammar failed to load; the editor falls back to plain
+    // text, so the failure is diagnosable rather than silent.
+    'editor_language_load_failed'
   ],
   autosave: [
     'autosave_scheduled',
@@ -151,8 +159,6 @@ export const DebugEventSchema = z
     message: 'Event name does not belong to the declared category'
   })
 
-export type DebugEvent = z.infer<typeof DebugEventSchema>
-
 /**
  * Ingest envelope: one batch of events sharing a debug session ID. Keeping
  * the session ID at envelope level means every persisted line still carries
@@ -164,5 +170,3 @@ export const DebugEventBatchSchema = z
     events: z.array(DebugEventSchema).min(1).max(CLIENT_DEBUG_MAX_EVENTS_PER_BATCH)
   })
   .refine((batch) => batch.events.length > 0, { message: 'Empty batch' })
-
-export type DebugEventBatch = z.infer<typeof DebugEventBatchSchema>

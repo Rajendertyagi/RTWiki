@@ -8,7 +8,7 @@ This document describes the logical and physical data model for RTWiki. It defin
 - **UTC timestamps on all time fields.** Stored as `TEXT` in ISO 8601 format (`YYYY-MM-DDTHH:MM:SS.sssZ`) for SQLite compatibility and sortability.
 - **Soft delete everywhere.** No row is ever physically removed from the core tables. A `deleted_at` column marks rows as deleted; a recycle-bin cleanup job handles permanent removal.
 - **BlockNote JSON as the canonical content format.** Page content is stored as a versioned, RTWiki-extended BlockNote JSON document (never raw HTML or Markdown). Rich structures use typed custom blocks; when conversion from a source is not lossless, the original rich-HTML source is stored as a typed `richHtml` block inside `pages.content`; unknown block types are preserved, not deleted.
-- **FTS5 for search.** A dedicated virtual table indexes searchable text derived from page content.
+- **Derived-text search.** A `search_index` table holds the readable text derived from each page's own content plus the text of every document it references, queried with `LIKE`. An FTS5 table exists alongside it and is unused — see [3.6](#36-search-index).
 
 ## 2. Entity Diagram (Textual)
 
@@ -55,10 +55,27 @@ attachments
   ├── uploaded_at (TEXT, UTC)
   └── deleted_at (TEXT, UTC)
 
-search_index                  ← SQLite FTS5 virtual table (auto-maintained)
+import_sources                 ← import provenance; NO FK to pages (survives deletion)
+  ├── id (PK, UUID)
+  ├── page_id (TEXT)           ← page created by the import; deliberately not a FK
+  ├── attachment_id (TEXT)     ← bytes stored by the import
+  ├── source_kind (TEXT)       ← CHECK IN ('file'); paste/api are rejected
+  ├── original_name (TEXT)
+  ├── byte_size (INTEGER)
+  ├── checksum (TEXT)
+  ├── mime_type (TEXT)
+  └── created_at (TEXT, UTC)
+
+search_index                  ← ordinary table, not FTS5
   ├── page_id (PK, FK → pages.id)
   ├── title (TEXT)
-  └── content (TEXT)           ← plain text extracted from BlockNote JSON
+  └── content (TEXT)           ← plain text extracted from the page, plus the
+                                  extracted text of every document it references
+
+search_index_fts              ← SQLite FTS5 external-content mirror. CREATED BUT
+                                  UNUSED: declared in migration 001 and never
+                                  written, read or queried. See "Search storage"
+                                  below.
 
 settings
   ├── key (TEXT, PK)
@@ -122,24 +139,36 @@ Both are junction tables that enforce referential integrity at the database leve
 
 ### 3.5 Attachments
 
-Each attachment row records metadata about a file stored on disk. The actual file is stored at a generated path derived from the `stored_filename` column. The mapping is:
+Image bytes are stored in the `attachments.data` column, not as files in a directory (see [ADR-014](adr/ADR-014-blob-stored-image-bytes.md)). The row is written as a single statement, so an attachment cannot exist as bytes without metadata or the reverse. Files left behind by a database created before that change are read once by the migration and then left on disk untouched; removing them is a separate retention decision.
 
-```
-<data_directory>/attachments/<stored_filename>
-```
+**Documents share this table** ([ADR-015](adr/ADR-015-document-attachments.md)). `kind` distinguishes an image from a document, and `extracted_text` holds the readable text a document yielded, which is appended to the **owning page's** `search_index` row so the document can be found by what is inside it. `bytes_stored` distinguishes a deliberate absence from an unfinished ADR-014 migration. **Signature-less bytes (`.txt`, `.md`, `.html`, `.csv`) — D1-A asymmetry:** NEW imports store their original bytes and are downloadable as forced downloads; legacy rows written before migration 011 have `data = NULL`, `bytes_stored = 0` and still 404 on both download and `/view`. Their bytes were discarded at upload and cannot be backfilled. See [ADR-023](adr/ADR-023-signatureless-bytes-and-forced-download.md).
 
-**Ownership:** Attachments are optionally owned by a page (`page_id`). If `page_id` is `NULL`, the attachment exists independently (e.g., a file the user wants to keep in the library but not yet attached to any page). When a page is soft-deleted, its owned attachments are also soft-deleted.
+**Addressing:** The browser addresses an attachment by `id`, never by filename. `GET /api/attachments/:id` looks the row up and streams its bytes, so no user-supplied string ever reaches the filesystem — there is no path to reach. See [ADR-013](adr/ADR-013-image-attachments.md).
 
-**Filename generation:** Stored filenames are generated as `<UUID>_<original_filename>` to prevent collisions while preserving the original name for display.
+**Filename generation:** Stored names are `<UUID>.<extension>`, where the extension is chosen from the file's own detected type — never from the uploader's filename or its declared `Content-Type`. The original filename is kept in `original_name` for display only, with path separators and control characters removed. A request naming `../../../etc/passwd` therefore produces an ordinary UUID name like any other upload; there is no traversal to defend against, because no part of the request becomes a path.
 
-### 3.6 Search Index (FTS5)
+**Type and size:** `mime_type` and `byte_size` are recorded from the bytes, never from the request. The type is decided by reading the file's container structure with `file-type`, and the accepted-format list in `src/shared/attachments/image-formats.ts` is what maps that to a stored type. Accepted formats are PNG, JPEG, GIF, WebP, AVIF and BMP. SVG, TIFF, HEIC and JPEG XL are deliberately not accepted — see [ADR-013](adr/ADR-013-image-attachments.md). Pixel dimensions are read from the header without decoding and capped at `PROVISIONAL_MAX_IMAGE_PIXELS`; the byte ceiling is the separate 100 MB attachment limit (raised from 50 MB).
 
-The `search_index` table is a SQLite FTS5 virtual table. It is kept in sync automatically:
+**Ownership:** There is no foreign key to `pages`. An attachment may be uploaded before it is referenced, and a note may be deleted while its images are still on disk. The consequence is that deleting a page does not delete its images: the files become orphans, reclaimable from this table but not yet reclaimed automatically. This is an open retention decision rather than a defect.
 
-- On page `INSERT` or `UPDATE`: extract plain text from the BlockNote JSON content, upsert the row.
-- On page soft-delete: delete the corresponding row from the FTS5 table.
+### 3.6 Search Index
 
-**Content extraction:** The extractor walks the BlockNote JSON tree (including typed custom blocks such as cards, tabs, callouts, and grids) and collects text from text blocks, heading blocks, list items, table cells, code blocks, and custom-block text. It skips image URLs, attachment paths, and embedded script content.
+`search_index` is an **ordinary table**, not an FTS5 virtual table, and is queried with `LIKE`:
+
+- On page create or content update: extract plain text, upsert the row.
+- On page soft-delete or permanent delete: delete the row.
+- On attachment delete: recompute the rows of every page that referenced it, so the
+  removed document's words stop being findable.
+
+**Content extraction:** The extractor walks the BlockNote JSON tree (including typed custom blocks such as cards, tabs, callouts, and grids) and collects text from text blocks, heading blocks, list items, table cells, code blocks, and custom-block text. It skips image URLs, attachment paths, and embedded script content. Diagram and Mind Map blocks are skipped entirely; only the page title is searchable for those. A Markdown page indexes its own source; an HTML page indexes text extracted from its HTML with `script`/`style`/`template` subtrees skipped.
+
+**A document's text is part of its owning page's row.** A page owns an attachment by referencing its URL in its own content (there is no foreign key, by design — see 3.5). Attachment text is therefore *appended* to the owning page's `search_index` row rather than given an index of its own, so a page with both prose and an attached PDF appears **once** in results and is found by words from either. The page's own text is placed first so a large attachment can never displace it; the whole row is bounded (`SEARCH_INDEX_MAX_CHARS`).
+
+#### The unused FTS5 table
+
+Migration `001` also creates `search_index_fts`, an external-content FTS5 mirror of `search_index`. **It is never written, read or queried.** `GET /api/pages?q=` searches the base table with `si.title LIKE ? OR si.content LIKE ?`.
+
+It is left in place deliberately, and the current search path is not changed to use it. Switching to FTS5 would be a real behavioural change — tokenisation, ranking, and partial-word matching all differ from `LIKE`, and `LIKE '%term%'` is what the current results and tests are written against. That belongs in its own phase with its own evidence, not inside a change about document storage. `LIKE '%term%'` cannot use an index, so search is a full scan of the index; that is a known cost, not a correctness problem, and it is bounded by the row-size cap above.
 
 ### 3.7 Settings
 
@@ -149,11 +178,15 @@ A simple key-value store for application-level configuration that the user can c
 
 Each backup record points to a ZIP archive on disk. The archive path is relative to the data directory (`data/backups/`). The `rtwiki_version` column records the application version at backup time, enabling the restore path to reject archives from incompatible versions. Backups include the database and attachments but exclude log files.
 
+### 3.9 Import Sources
+
+Created by migration `013_create_import_sources`. One row per full ingest through `POST /api/import`, written in the same transaction as the page and its attachment. It is a **snapshot of the import event**, not a property of the page: there is deliberately **no foreign key to `pages`**, so the row survives deletion, duplication or re-import of the page. `source_kind` is constrained to `'file'`; `paste` and `api` sources are rejected before any bytes are read. See [ADR-024](adr/ADR-024-one-ingest-pipeline-and-structured-import.md).
+
 ## 4. Deletion and Recycle-Bin Behaviour
 
 | Action | Effect |
 |--------|--------|
-| Soft delete page | Sets `pages.deleted_at` to current UTC timestamp. Owned attachments are also soft-deleted. FTS5 row is removed. |
+| Soft delete page | Sets `pages.deleted_at` to current UTC timestamp. Owned attachments are also soft-deleted. The `search_index` row is removed, so a note in the recycle bin is not findable. |
 | Restore from recycle bin | Sets `deleted_at` back to `NULL`. |
 | Permanent deletion | Performed by an explicit user action or an automated cleanup job that removes rows where `deleted_at` is older than a configurable retention period (default: 30 days). |
 | Restore from backup | Imports rows from the backup archive into the live database. Conflicting UUIDs are handled by the restore service (overwrite or skip based on the user's choice). |

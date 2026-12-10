@@ -1,36 +1,35 @@
 import { Badge } from '@mantine/core'
 import type { PageType } from '@rtwiki/shared/contracts/pages'
 import { UI_TEXT } from '../config/index.js'
-
-const LABELS: Record<PageType, string> = {
-  rich: UI_TEXT.richNote,
-  html: UI_TEXT.htmlPage,
-  markdown: UI_TEXT.markdownNote,
-  diagram: UI_TEXT.diagramPage,
-  mindmap: UI_TEXT.mindMapPage
-}
+import { PAGE_TYPE_REGISTRY } from '../features/pages/page-type-registry.js'
 
 const COLORS: Record<PageType, string> = {
   rich: 'blue',
   html: 'teal',
   markdown: 'cyan',
   diagram: 'violet',
-  mindmap: 'grape'
+  code: 'gray',
+  file: 'orange',
+  render: 'grape'
 }
 
 interface PageTypeBadgeProps {
   pageType: PageType
 }
 
-/** Single readable label source for every page type. */
+/**
+ * Single readable label source for every page type. The registry owns the
+ * type → UI_TEXT key mapping; this function is the only accessor that turns it
+ * into a string, so no consumer needs a second label table.
+ */
 export function pageTypeLabel(pageType: PageType): string {
-  return LABELS[pageType]
+  return UI_TEXT[PAGE_TYPE_REGISTRY[pageType].labelKey]
 }
 
 export function PageTypeBadge({ pageType }: PageTypeBadgeProps): JSX.Element {
   return (
     <Badge color={COLORS[pageType]} variant="light" size="sm">
-      {LABELS[pageType]}
+      {pageTypeLabel(pageType)}
     </Badge>
   )
 }

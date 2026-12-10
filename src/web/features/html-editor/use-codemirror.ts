@@ -2,7 +2,13 @@ import { autocompletion, closeBrackets, closeBracketsKeymap } from '@codemirror/
 import { defaultKeymap, history, historyKeymap } from '@codemirror/commands'
 import { css } from '@codemirror/lang-css'
 import { html } from '@codemirror/lang-html'
-import { javascript } from '@codemirror/lang-javascript'
+import {
+  javascript,
+  javascriptLanguage,
+  jsxLanguage,
+  tsxLanguage,
+  typescriptLanguage
+} from '@codemirror/lang-javascript'
 import { markdown } from '@codemirror/lang-markdown'
 import {
   bracketMatching,
@@ -14,18 +20,30 @@ import {
 import { highlightSelectionMatches, search, searchKeymap } from '@codemirror/search'
 import { Compartment, EditorState, type Extension } from '@codemirror/state'
 import {
+  type Command,
   drawSelection,
   dropCursor,
   EditorView,
   highlightActiveLine,
   highlightActiveLineGutter,
   keymap,
-  lineNumbers
+  lineNumbers,
+  placeholder
 } from '@codemirror/view'
 import { useEffect, useRef } from 'react'
+import { domCompletionSource } from '../code/dom-completion.js'
+import { EDITOR_LANGUAGES, loadEditorLanguage } from '../code/editor-language-loader.js'
 import { htmlEditorHighlighting, htmlEditorTheme } from './editor-theme.js'
 
-export type CodeEditorLanguage = 'html' | 'css' | 'javascript' | 'markdown'
+/**
+ * The grammar selector for a CodeMirror pane.
+ *
+ * A plain `string`, because the authoritative language list is `CODE_LANGUAGES`
+ * (`src/web/features/code/code-registry.ts`) and the lazy grammar catalogue is
+ * `editor-language-loader.ts`. Native grammars are handled synchronously;
+ * every other registry id is loaded on demand.
+ */
+export type CodeEditorLanguage = string
 
 export interface EditorStats {
   line: number
@@ -38,7 +56,36 @@ export interface EditorStatus extends EditorStats {
   formatError: string | null
 }
 
-function languageExtension(language: CodeEditorLanguage): Extension {
+/**
+ * Formats a caret position for display, e.g. `Ln 12, Col 4`.
+ *
+ * Shared deliberately. The same numbers are shown twice: in the application
+ * status bar at the bottom of the window, and in the source editor's own status
+ * row. Two independent format strings would eventually disagree, and the
+ * discrepancy would look like a bug in one of them rather than duplicated code.
+ */
+export function caretPositionLabel(stats: Pick<EditorStats, 'line' | 'column'>): string {
+  return `Ln ${stats.line}, Col ${stats.column}`
+}
+
+/** Formats a selection size for display, e.g. `42 selected`. */
+export function selectionCountLabel(count: number): string {
+  return `${count} selected`
+}
+
+/**
+ * DOM-name completion for the JavaScript-family grammars, registered through
+ * language data (the same mechanism the lang-* packages use for their own
+ * sources), so it activates only where those languages are active.
+ */
+const domCompletion = [
+  javascriptLanguage.data.of({ autocomplete: domCompletionSource }),
+  jsxLanguage.data.of({ autocomplete: domCompletionSource }),
+  typescriptLanguage.data.of({ autocomplete: domCompletionSource }),
+  tsxLanguage.data.of({ autocomplete: domCompletionSource })
+]
+
+function nativeLanguageExtension(language: CodeEditorLanguage): Extension | null {
   switch (language) {
     case 'html':
       // Native tag matching/closing for HTML sources.
@@ -46,13 +93,37 @@ function languageExtension(language: CodeEditorLanguage): Extension {
     case 'css':
       return css()
     case 'javascript':
-      return javascript()
+      return [javascript(), domCompletion]
+    case 'typescript':
+      return [javascript({ typescript: true }), domCompletion]
+    case 'jsx':
+      return [javascript({ jsx: true }), domCompletion]
+    case 'tsx':
+      return [javascript({ typescript: true, jsx: true }), domCompletion]
     case 'markdown':
-      return markdown()
+      // Fenced blocks use the same lazy catalogue as Code Notes.
+      return markdown({ codeLanguages: EDITOR_LANGUAGES })
+    case 'plaintext':
+      // No grammar: the document is still fully editable (line numbers,
+      // history, search, folding and indentation all remain), it simply has no
+      // syntax highlighting.
+      return []
+    default:
+      return null
   }
 }
 
+/** Native grammar when there is one, otherwise the lazily loaded grammar. */
+async function resolveLanguageExtension(language: CodeEditorLanguage): Promise<Extension> {
+  const native = nativeLanguageExtension(language)
+  if (native !== null) return native
+  return (await loadEditorLanguage(language)) ?? []
+}
+
 const BASE_FONT_SIZE = 14
+
+/** Default indent unit, kept here so the editor and its callers share one value. */
+export const DEFAULT_INDENT_UNIT = '  '
 
 export interface UseCodeMirrorOptions {
   /** Controlled document value. */
@@ -65,27 +136,46 @@ export interface UseCodeMirrorOptions {
   wordWrap: boolean
   /** Font size in px (toolbar-controlled). */
   fontSize: number
+  /** Indent unit inserted by indentation commands. Defaults to two spaces. */
+  indentUnit?: string
   /** Selection/caret statistics for the status row. */
   onStatsChange?: (stats: EditorStats) => void
-  /** Extra key bindings; return true to mark a keystroke handled. */
-  extraKeys?: Array<{ key: string; run: () => boolean }>
+  /**
+   * Extra key bindings; return true to mark a keystroke handled. `run` is a
+   * CodeMirror `Command`, so it receives the `EditorView`; existing no-arg
+   * callbacks remain assignable.
+   */
+  extraKeys?: Array<{ key: string; run: Command }>
+  /**
+   * Extra extensions, delivered through a compartment because the view is
+   * built once per pane lifetime. Callers must memoize the array: identity,
+   * not contents, triggers reconfiguration, so a fresh array each render
+   * reconfigures each render. An extension that needs changing state must
+   * read it from a ref, not from a closure captured at construction.
+   */
+  extraExtensions?: Extension[]
+  /**
+   * Ghost text shown only while the document is empty. It is a CodeMirror
+   * decoration, never part of the document, so it cannot be saved or executed.
+   */
+  placeholder?: string
 }
 
 export interface UseCodeMirrorResult {
   /** Ref callback attaching the editor to a host element. */
   attach: (element: HTMLDivElement | null) => void
-  /** Imperative view access for toolbar commands (undo/find/format…). */
+  /** Imperative view access for toolbar commands (undo/find/format...). */
   getView: () => EditorView | null
 }
 
 /**
- * Thin lifecycle wrapper around CodeMirror 6 — deliberately no third-party
+ * Thin lifecycle wrapper around CodeMirror 6 -- deliberately no third-party
  * React binding.
  *
  * The view is created ONCE per pane lifetime and survives source-field
  * switches: the document, language and history are swapped through
  * compartments instead of remounting. Remounting per field was the defect-1
- * amplifier — a fresh view seeded mid-flush could resurrect stale text and
+ * amplifier -- a fresh view seeded mid-flush could resurrect stale text and
  * destroyed typing continuity. History is reset together with the language
  * so an undo after a switch can never drag a previous field's document into
  * the current one.
@@ -98,10 +188,13 @@ export interface UseCodeMirrorResult {
 export function useCodeMirror(options: UseCodeMirrorOptions): UseCodeMirrorResult {
   const hostRef = useRef<HTMLDivElement | null>(null)
   const viewRef = useRef<EditorView | null>(null)
-  // Last document string this hook emitted or received — the loop guard.
+  // Last document string this hook emitted or received -- the loop guard.
   const lastValueRef = useRef(options.value)
-  // Last language configured into the view — drives compartment swaps.
-  const lastLanguageRef = useRef(options.language)
+  // Last language configured into the view -- drives compartment swaps. A
+  // non-native grammar starts as null so the mount effect loads it.
+  const lastLanguageRef = useRef<string | null>(
+    nativeLanguageExtension(options.language) !== null ? options.language : null
+  )
   const onChangeRef = useRef(options.onChange)
   onChangeRef.current = options.onChange
   const statsRef = useRef(options.onStatsChange)
@@ -112,6 +205,8 @@ export function useCodeMirror(options: UseCodeMirrorOptions): UseCodeMirrorResul
   const historyCompartmentRef = useRef(new Compartment())
   const wrapCompartmentRef = useRef(new Compartment())
   const fontCompartmentRef = useRef(new Compartment())
+  const indentCompartmentRef = useRef(new Compartment())
+  const extraExtensionsCompartmentRef = useRef(new Compartment())
 
   const emitStats = (view: EditorView): void => {
     const head = view.state.selection.main.head
@@ -137,9 +232,12 @@ export function useCodeMirror(options: UseCodeMirrorOptions): UseCodeMirrorResul
         doc: options.value,
         extensions: [
           lineNumbers(),
+          // Ghost hint for an empty document (F17). Static for the view's
+          // lifetime; an empty string is a no-op for every other editor.
+          placeholder(options.placeholder ?? ''),
           highlightActiveLineGutter(),
           historyCompartmentRef.current.of(history()),
-          languageCompartmentRef.current.of(languageExtension(options.language)),
+          languageCompartmentRef.current.of(nativeLanguageExtension(options.language) ?? []),
           foldGutter(),
           drawSelection(),
           dropCursor(),
@@ -153,6 +251,7 @@ export function useCodeMirror(options: UseCodeMirrorOptions): UseCodeMirrorResul
           // toolbar's Find/Replace commands.
           search(),
           wrapCompartmentRef.current.of([]),
+          extraExtensionsCompartmentRef.current.of(options.extraExtensions ?? []),
           fontCompartmentRef.current.of(
             EditorView.theme({ '&': { fontSize: `${BASE_FONT_SIZE}px` } })
           ),
@@ -166,7 +265,7 @@ export function useCodeMirror(options: UseCodeMirrorOptions): UseCodeMirrorResul
             ...defaultKeymap,
             ...historyKeymap
           ]),
-          indentUnit.of('  '),
+          indentCompartmentRef.current.of(indentUnit.of(options.indentUnit ?? DEFAULT_INDENT_UNIT)),
           EditorView.contentAttributes.of({ 'aria-label': options.ariaLabel }),
           EditorView.updateListener.of((update) => {
             if (update.docChanged) {
@@ -190,18 +289,29 @@ export function useCodeMirror(options: UseCodeMirrorOptions): UseCodeMirrorResul
 
   // Field switches arrive as a changed language prop: swap the language
   // extension AND reset history so undo never crosses field boundaries.
+  // Language changes (a Code Note's language picker, a Render note's JSX/TSX
+  // choice): reconfigure the compartment AND reset history so undo never
+  // crosses languages. A lazy grammar loads asynchronously; a stale load is
+  // dropped when the language changes again before it resolves.
   useEffect(() => {
     const view = viewRef.current
     if (!view || options.language === lastLanguageRef.current) {
       return
     }
     lastLanguageRef.current = options.language
-    view.dispatch({
-      effects: [
-        languageCompartmentRef.current.reconfigure(languageExtension(options.language)),
-        historyCompartmentRef.current.reconfigure(history())
-      ]
+    let cancelled = false
+    void resolveLanguageExtension(options.language).then((extension) => {
+      if (cancelled || viewRef.current !== view) return
+      view.dispatch({
+        effects: [
+          languageCompartmentRef.current.reconfigure(extension),
+          historyCompartmentRef.current.reconfigure(history())
+        ]
+      })
     })
+    return () => {
+      cancelled = true
+    }
   }, [options.language])
 
   // External value sync (field switch, external reset). Skipped when the
@@ -218,7 +328,7 @@ export function useCodeMirror(options: UseCodeMirrorOptions): UseCodeMirrorResul
     })
   }, [options.value])
 
-  // Word-wrap toggle reconfigures in place — never a remount, never a draft
+  // Word-wrap toggle reconfigures in place -- never a remount, never a draft
   // reset.
   useEffect(() => {
     const view = viewRef.current
@@ -240,6 +350,29 @@ export function useCodeMirror(options: UseCodeMirrorOptions): UseCodeMirrorResul
       )
     })
   }, [options.fontSize])
+
+  // Indent-unit changes reconfigure in place, so a Code Note's indent setting
+  // takes effect on the next indentation command without remounting the view.
+  useEffect(() => {
+    const view = viewRef.current
+    if (!view) return
+    view.dispatch({
+      effects: indentCompartmentRef.current.reconfigure(
+        indentUnit.of(options.indentUnit ?? DEFAULT_INDENT_UNIT)
+      )
+    })
+  }, [options.indentUnit])
+
+  // Extra extensions reconfigure in place when the caller passes a new array
+  // identity (see the option's contract: memoize the array, and read changing
+  // state from refs). Never a remount, never a draft reset.
+  useEffect(() => {
+    const view = viewRef.current
+    if (!view) return
+    view.dispatch({
+      effects: extraExtensionsCompartmentRef.current.reconfigure(options.extraExtensions ?? [])
+    })
+  }, [options.extraExtensions])
 
   return {
     attach: (element: HTMLDivElement | null) => {

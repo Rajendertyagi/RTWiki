@@ -1,5 +1,7 @@
 import { type APIRequestContext, test as baseTest, expect, type Page } from '@playwright/test'
+import { purgeAllPages } from './utils/cleanup.js'
 import { waitForRow } from './utils/row-visibility.js'
+import { railHome } from './utils/shell.js'
 
 /**
  * Wunderbaum tree foundation — integration spike proof (Phase 1).
@@ -95,10 +97,6 @@ async function listPages(
 
 function rowLocator(page: Page, pageId: string) {
   return page.locator(`[role="treeitem"][data-page-id="${pageId}"]`)
-}
-
-function subfileLocator(page: Page, pageId: string, field: string) {
-  return page.locator(`[role="treeitem"][data-subfile-id="${pageId}::${field}"]`)
 }
 
 async function expandRow(page: Page, pageId: string): Promise<void> {
@@ -199,6 +197,15 @@ async function closeAllTabs(page: Page): Promise<void> {
 }
 
 test.describe('Wunderbaum tree foundation (spike)', () => {
+  // Every test in this file is about the *tree row itself* — expanding it,
+  // right-clicking it, renaming it with F2. The tree is virtualised, so a page
+  // buried under the ~1200 pages a full-suite run accumulates has no row in the
+  // DOM and cannot be reached by scrolling. Opening a page by name is not the
+  // subject here, so the finder cannot stand in; the database has to start small.
+  test.beforeAll(async ({ request }) => {
+    await purgeAllPages(request)
+  })
+
   test('mounts exactly one tree instance that survives remounts', async ({
     page,
     seedOwnedPage
@@ -208,7 +215,7 @@ test.describe('Wunderbaum tree foundation (spike)', () => {
     await page.getByTestId('page-tree').waitFor()
     await expect(page.locator('.wunderbaum')).toHaveCount(1)
     // Remount the whole tree through a dashboard round-trip.
-    await page.getByLabel('Home').click()
+    await railHome(page).click()
     await page.getByTestId('page-tree').waitFor()
     await expect(page.locator('.wunderbaum')).toHaveCount(1)
     // Full reload still leaves exactly one instance.
@@ -362,42 +369,35 @@ test.describe('Wunderbaum tree foundation (spike)', () => {
       .toBe(JSON.stringify(before))
   })
 
-  test('virtual source rows render without becoming database pages', async ({
+  test('HTML page renders as one tree row with no virtual subfiles', async ({
     page,
     request,
     seedOwnedPage
   }) => {
-    const html = await seedOwnedPage(uniqueTitle('VirtHtml'), { pageType: 'html' })
+    const html = await seedOwnedPage(uniqueTitle('HtmlOneRow'), { pageType: 'html' })
     await page.goto('/')
-    await expandRow(page, html.id)
-    await expect(subfileLocator(page, html.id, 'html')).toBeVisible()
-    await expect(subfileLocator(page, html.id, 'css')).toBeVisible()
-    await expect(subfileLocator(page, html.id, 'javascript')).toBeVisible()
-    // Group order: html -> css -> javascript, immediately below the parent.
-    const keys = await page.evaluate(() => {
-      const rows = [...document.querySelectorAll('[role="treeitem"][data-subfile-id]')]
-      return rows.map((r) => r.getAttribute('data-subfile-id'))
-    })
-    expect(keys).toEqual([`${html.id}::html`, `${html.id}::css`, `${html.id}::javascript`])
-    // No new database pages were created for the virtual rows.
+    await waitForRow(page, html.id)
+    await expect(rowLocator(page, html.id)).toBeVisible()
+    await expect(page.locator('[role="treeitem"][data-subfile-id]')).toHaveCount(0)
     const pages = await listPages(request)
     expect(pages.filter((p) => p.parentId === html.id)).toHaveLength(0)
   })
 
-  test('clicking each virtual row opens the correct source field', async ({
+  test('HTML editor and preview are together with no source switcher', async ({
     page,
     seedOwnedPage
   }) => {
     const html = await seedOwnedPage(uniqueTitle('SrcHtml'), { pageType: 'html' })
     await page.goto('/')
-    await expandRow(page, html.id)
-    await subfileLocator(page, html.id, 'css').click()
-    await expect(page.locator('[data-testid="html-source-view"]')).toBeVisible()
-    await expect(page.locator('[data-testid="code-editor-css"]')).toBeVisible()
-    await subfileLocator(page, html.id, 'javascript').click()
-    await expect(page.locator('[data-testid="code-editor-javascript"]')).toBeVisible()
-    await subfileLocator(page, html.id, 'html').click()
+    await waitForRow(page, html.id)
+    await rowLocator(page, html.id).click()
+    await expect(page.locator('[data-testid="html-editor-workspace"]')).toBeVisible()
+    await page.getByTestId('html-view-toggle').click()
     await expect(page.locator('[data-testid="code-editor-html"]')).toBeVisible()
+    await expect(page.locator('[data-testid="preview-iframe"]')).toBeVisible()
+    await expect(page.locator('[data-testid^="html-field-"]')).toHaveCount(0)
+    await expect(page.locator('[data-testid="code-editor-css"]')).toHaveCount(0)
+    await expect(page.locator('[data-testid="code-editor-javascript"]')).toHaveCount(0)
   })
 
   test('restores expanded state after reload', async ({ page, seedOwnedPage }) => {
@@ -413,57 +413,25 @@ test.describe('Wunderbaum tree foundation (spike)', () => {
     await expect(rowLocator(page, parent.id)).toHaveAttribute('aria-expanded', 'true')
   })
 
-  test('preserves the virtual group while real pages move and duplicate', async ({
+  test('moving a real page into an HTML parent works without virtual subfiles', async ({
     page,
     request,
-    seedOwnedPage,
-    ownedPageIds
+    seedOwnedPage
   }) => {
     const html = await seedOwnedPage(uniqueTitle('GrpHtml'), { pageType: 'html' })
     const mover = await seedOwnedPage(uniqueTitle('GrpMover'))
     await page.goto('/')
-    await expandRow(page, html.id)
+    await waitForRow(page, html.id)
     await waitForRow(page, mover.id)
-    // Move the real page INTO the html parent (over = append after group).
     await rowLocator(page, mover.id).dragTo(rowLocator(page, html.id), {
       targetPosition: { x: 60, y: 16 }
     })
-    const pages = await listPages(request)
-    expect(pages.find((p) => p.id === mover.id)?.parentId).toBe(html.id)
-    // Re-expand the HTML parent so its virtual group becomes visible again
-    // (the move may have collapsed it during the tree reload).
-    await expandRow(page, html.id)
-    await waitForRow(page, html.id, 'html')
-    // The virtual group still renders first, contiguously.
-    const keys = await page.evaluate(() => {
-      const rows = [...document.querySelectorAll('[role="treeitem"][data-subfile-id]')]
-      return rows.map((r) => r.getAttribute('data-subfile-id'))
-    })
-    expect(keys).toEqual([`${html.id}::html`, `${html.id}::css`, `${html.id}::javascript`])
-    // Duplicate the html page: the copy gets its own intact group.
-    await request.post(`/api/pages/${html.id}/duplicate`)
-    const after = await listPages(request)
-    const copy = after.find(
-      (p) => p.title.startsWith(`${'GrpHtml'} - Copy`) || p.title.includes('Copy')
-    )
-    expect(copy).toBeDefined()
-    // The duplicate is owned by this test too: track it for teardown.
-    if (copy) ownedPageIds.push(copy.id)
-    expect(copy?.parentId).toBeNull()
-    await expect(subfileLocator(page, html.id, 'html')).toBeVisible()
-    // Owned roots keep creation order (the duplicate appends last);
-    // unrelated pages in the shared database are ignored.
-    const ownedRoots = copy ? [html.id, copy.id] : [html.id]
     await expect
-      .poll(
-        async () =>
-          (await listPages(request))
-            .filter((p) => ownedRoots.includes(p.id))
-            .sort((x, y) => x.position - y.position)
-            .map((p) => p.id),
-        { timeout: 10_000 }
-      )
-      .toEqual(ownedRoots)
+      .poll(async () => (await listPages(request)).find((p) => p.id === mover.id)?.parentId, {
+        timeout: 10_000
+      })
+      .toBe(html.id)
+    await expect(page.locator('[role="treeitem"][data-subfile-id]')).toHaveCount(0)
   })
 
   test('test-owned teardown tolerates a page already deleted in-test', async ({
@@ -578,34 +546,6 @@ test.describe('spike drag-and-drop regions (Wunderbaum host)', () => {
     await page.waitForTimeout(1500)
     expect(moves).toHaveLength(0)
     expect(JSON.stringify(await listPages(request))).toBe(before)
-  })
-
-  test('dropping onto a virtual subfile row posts no move', async ({
-    page,
-    request,
-    seedOwnedPage
-  }) => {
-    const html = await seedOwnedPage(uniqueTitle('VirtTarget'), { pageType: 'html' })
-    const mover = await seedOwnedPage(uniqueTitle('VirtMover'))
-    const moves = collectMoveRequests(page)
-    const before = JSON.stringify(await listPages(request))
-    await page.goto('/')
-    await expandRow(page, html.id)
-    await waitForRow(page, mover.id)
-    const subfile = subfileLocator(page, html.id, 'css')
-    await waitForRow(page, html.id, 'css')
-    const box = await subfile.boundingBox()
-    if (!box) throw new Error('subfile row is not visible')
-    await rowLocator(page, mover.id).dragTo(subfile, {
-      targetPosition: { x: Math.round(box.width / 2), y: Math.round(box.height / 2) }
-    })
-    await page.waitForTimeout(1500)
-    expect(moves).toHaveLength(0)
-    expect(JSON.stringify(await listPages(request))).toBe(before)
-    // The mover was NOT appended as a root: its parent is still null and the
-    // virtual group still renders first.
-    const pages = await listPages(request)
-    expect(pages.find((p) => p.id === mover.id)?.parentId).toBeNull()
   })
 
   test('foreign native drops post no move and change nothing', async ({
@@ -733,23 +673,6 @@ test.describe('spike inline rename (Wunderbaum host)', () => {
     expect(patches.filter((url) => url.endsWith(`/api/pages/${a.id}`))).toHaveLength(0)
     const pages = await listPages(request)
     expect(pages.find((p) => p.id === a.id)?.title).toBe(a.title)
-  })
-
-  test('virtual HTML/CSS/JS rows offer no rename entry point', async ({ page, seedOwnedPage }) => {
-    const html = await seedOwnedPage(uniqueTitle('VirtRen'), { pageType: 'html' })
-    await page.goto('/')
-    await expandRow(page, html.id)
-    const cssRow = subfileLocator(page, html.id, 'css')
-    await waitForRow(page, html.id, 'css')
-    // No context menu on virtual rows (and therefore no Rename item).
-    await cssRow.click({ button: 'right' })
-    await page.waitForTimeout(500)
-    await expect(page.getByTestId('tree-context-menu')).toHaveCount(0)
-    // F2 with a virtual row focused must not embed an editor in that row.
-    await cssRow.click()
-    await page.keyboard.press('F2')
-    await page.waitForTimeout(500)
-    await expect(cssRow.locator('input.wb-input-edit')).toHaveCount(0)
   })
 })
 

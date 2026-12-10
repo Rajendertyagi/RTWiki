@@ -1,4 +1,5 @@
 import { existsSync } from 'node:fs'
+import { DEFAULT_HOST, DEFAULT_PORT } from '@rtwiki/shared/constants'
 import { bootstrap, type Runtime } from './bootstrap.js'
 import { resolveRuntimePaths } from './config/index.js'
 import { reportFatalStartupError } from './fatal.js'
@@ -9,6 +10,23 @@ interface CliFlags {
   noOpen: boolean
   /** Overrides the default listening port (8080). */
   port?: number
+  /**
+   * Overrides the data directory. **Test and automation use only.**
+   *
+   * Not an environment variable and not AppData, so the portable-layout rule is
+   * untouched, and absent means the single documented behaviour: the data
+   * directory beside the executable. This exists because the browser suite needs
+   * a database it can create pages in and throw away, and it had no way to get
+   * one — the web server it starts used the real `data/` directory, so every run
+   * added pages to the user's own database. That is why the development database
+   * held thousands of test pages, and why tree and dashboard lookups started
+   * timing out: the sidebar virtualises, so a freshly seeded page was landing
+   * outside the rendered window.
+   *
+   * `bootstrap({ dataDir })` already existed and was already used by the unit
+   * tests; this only exposes it to the harness that needed it all along.
+   */
+  dataDir?: string
 }
 
 function parseArgs(argv: string[]): CliFlags {
@@ -21,10 +39,16 @@ function parseArgs(argv: string[]): CliFlags {
       port = parsed
     }
   }
+  const dataDirIndex = argv.indexOf('--data-dir')
+  const dataDirRaw = dataDirIndex >= 0 ? argv[dataDirIndex + 1] : undefined
   return {
     smokeTest: argv.includes('--smoke-test'),
     noOpen: argv.includes('--no-open'),
-    port
+    port,
+    // A flag with no value is ignored rather than becoming an empty string,
+    // which would resolve to the current directory and put a database somewhere
+    // surprising.
+    dataDir: dataDirRaw === undefined || dataDirRaw.length === 0 ? undefined : dataDirRaw
   }
 }
 
@@ -44,7 +68,9 @@ async function runSmokeTest(): Promise<number> {
     runtime = await bootstrap({ logger, openBrowser: false })
     const { paths } = runtime
 
-    const healthRes = await runtime.server.fetch(new Request('http://127.0.0.1:8080/health'))
+    const healthRes = await runtime.server.fetch(
+      new Request(`http://${DEFAULT_HOST}:${DEFAULT_PORT}/health`)
+    )
     if (healthRes.status !== 200) {
       logger.error('Smoke test failed: health endpoint not ok', {
         event: 'smoke',
@@ -54,7 +80,9 @@ async function runSmokeTest(): Promise<number> {
       return 1
     }
 
-    const rootRes = await runtime.server.fetch(new Request('http://127.0.0.1:8080/'))
+    const rootRes = await runtime.server.fetch(
+      new Request(`http://${DEFAULT_HOST}:${DEFAULT_PORT}/`)
+    )
     if (rootRes.status !== 200) {
       logger.error('Smoke test failed: frontend root not served', {
         event: 'smoke',
@@ -95,7 +123,8 @@ async function main(): Promise<void> {
 
   const runtime = await bootstrap({
     openBrowser: !flags.noOpen,
-    ...(flags.port === undefined ? {} : { port: flags.port })
+    ...(flags.port === undefined ? {} : { port: flags.port }),
+    ...(flags.dataDir === undefined ? {} : { dataDir: flags.dataDir })
   })
 
   // If an existing instance was detected, bootstrap returns a null server.

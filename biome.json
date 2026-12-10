@@ -9,7 +9,7 @@
   "linter": {
     "enabled": true,
     "rules": {
-      "recommended": true,
+      "preset": "recommended",
       "correctness": {
         "noUnusedVariables": "error",
         "noUndeclaredDependencies": "off",
@@ -34,7 +34,13 @@
   },
   "overrides": [
     {
-      "includes": ["src/server/**", "tests/**", "scripts/**", "vite.config.ts"],
+      "includes": [
+        "src/server/**",
+        "tests/**",
+        "scripts/**",
+        "vite.config.ts",
+        "vite.render-frame.config.ts"
+      ],
       "linter": {
         "rules": {
           "correctness": {
@@ -61,5 +67,10 @@
       "**/*.html",
       "!!**/.agent-sandbox"
     ]
+  },
+  "vcs": {
+    "enabled": true,
+    "clientKind": "git",
+    "useIgnoreFile": true
   }
 }

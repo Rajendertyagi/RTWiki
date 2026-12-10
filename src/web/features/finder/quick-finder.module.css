@@ -1,6 +1,7 @@
+/* The result list. The cap and the scrolling are the `ScrollArea` that wraps it,
+   so this rule keeps only the spacing: `margin-top` belongs here because it is
+   the gap below the search field, and the rows below that are inside the frame. */
 .results {
-  max-height: 320px;
-  overflow-y: auto;
   margin-top: var(--mantine-spacing-xs);
 }
 
@@ -13,7 +14,7 @@
 .resultItem {
   display: block;
   width: 100%;
-  padding: 6px 10px;
+  padding: var(--mantine-spacing-xxs2) var(--mantine-spacing-xs);
   border: none;
   border-radius: var(--mantine-radius-xs);
   background: transparent;

@@ -9,30 +9,91 @@
 :root {
   /* Row geometry — tight but comfortable: 30px rows keep a full click target
      and visible focus ring while reading denser than the former 32px. */
-  --rtwiki-tree-row-height: 30px;
-  --rtwiki-tree-row-inner-height: 28px;
-  --rtwiki-tree-subfile-row-height: 26px;
-  --rtwiki-tree-indent-step: 16px;
-  /* Chevron: 14px click target, crisp SVG mask glyph, sits close to the icon. */
-  --rtwiki-tree-expander-size: 18px;
-  --rtwiki-tree-glyph-size: 12px;
+  --rtwiki-tree-row-height: 32px;
+  --rtwiki-tree-row-inner-height: 30px;
+  --rtwiki-tree-subfile-row-height: 28px;
+  --rtwiki-tree-title-size: 14px;
+  /* One horizontal inset for the whole pane. The search field, the Home row and
+     every page row must start and end on the same line; they previously used
+     three different widths (265px, 281px and 276px inside a 281px pane), so the
+     selected fill changed width depending on what was selected. */
+  --rtwiki-tree-pane-inset: var(--mantine-spacing-xs);
+  /* Nesting step. MUST stay equal to the library's internal ICON_WIDTH (20px):
+     it is what --wb-icon-outer-width renders, and the library lays out one cell
+     per level at that width. Pinned here so the value has one home; the tree
+     stylesheet asserts it. */
+  --rtwiki-tree-indent-step: 20px;
+  /* Chevron. The cell is the library's own --wb-icon-outer-width (20px); only
+     the glyph inside it is sized here. 80% reads as a confident 16px chevron.
+     The previous 75% of an 18px box was ~13.5px and read as decoration rather
+     than as a disclosure control. */
+  --rtwiki-tree-expander-glyph: 80%;
   /* Icon slots. */
-  --rtwiki-tree-icon-size: 16px;
+  --rtwiki-tree-icon-size: 18px;
   --rtwiki-tree-icon-outer-height: 22px;
   --rtwiki-tree-subfile-icon-size: 14px;
   /* Horizontal rhythm: chevron -> icon 2px (tight), icon -> title 5px. */
   --rtwiki-tree-expander-icon-gap: 2px;
-  --rtwiki-tree-icon-title-gap: 5px;
-  /* Row outer padding — zero so the root column starts at the indent step
-     (padding + expander + gap == --rtwiki-tree-indent-step), keeping the root
+  --rtwiki-tree-icon-title-gap: var(--mantine-spacing-xxs2);
+  /* Row outer padding - zero so the root column starts at the indent step
+     (the expander cell IS the indent step), keeping the root
      lead equal to the per-level indent instead of larger. */
   --rtwiki-tree-row-padding-left: 0px;
-  --rtwiki-tree-row-padding-right: 8px;
   /* Reserved trailing space so the hover action button never overlaps titles. */
   --rtwiki-tree-action-reserve: 24px;
-  /* Context menu width: fixed and compact, independent of title length. */
-  --rtwiki-tree-menu-width: 240px;
   --rtwiki-drop-target-border: var(--mantine-color-blue-6);
+  /* Pill radius for circular indicators. */
+  --rtwiki-radius-pill: 50%;
+  /* Tab close button resting opacity. */
+  --rtwiki-tab-close-opacity: 0.7;
+  /* Tree row radius, shared by the Home row and Wunderbaum page rows so the
+     two line up. The 1px content inset matches the tree's own content edge. */
+  --rtwiki-tree-row-radius: 6px;
+  --rtwiki-tree-content-inset: 1px;
+  /* Accent bar width for selected rows and drop indicators. */
+  --rtwiki-selection-accent-width: 3px;
+  /* Tree motion. The hover duration is owned by MOTION.treeHover in
+     config/index.ts and emitted by the theme bridge as
+     --rtwiki-motion-tree-hover; only the tree-specific quick expander feedback
+     is defined here (single use, no evidence to move ownership). */
+  --rtwiki-motion-tree-quick: 80ms;
+  /* Tree interaction geometry: title floor, row action chip, subfile rows and
+     the scoped context menu. */
+  --rtwiki-tree-min-title-width: 72px;
+  --rtwiki-tree-action-offset: var(--mantine-spacing-xxs);
+  --rtwiki-tree-action-icon-size: 22px;
+  --rtwiki-tree-action-font-size: 14px;
+  --rtwiki-tree-subfile-font-size: 12.5px;
+  --rtwiki-tree-subfile-pad-left: var(--mantine-spacing-xxs2);
+  --rtwiki-tree-menu-pad-inline: 14px;
+  --rtwiki-tree-menu-section-gap: var(--mantine-spacing-sm);
+  /* Rich editor semantic colours. These are theme tokens, not hardcoded
+     fallbacks: the resolver emits each value in a scheme-scoped rule
+     (:root[data-mantine-color-scheme=...]) that outranks this :root declaration,
+     so the active theme always supplies the colour. The references below keep
+     the inventory of editor colour tokens in one place. */
+  --rtwiki-spellcheck-underline: var(--rtwiki-spellcheck-underline);
+  /* Diagram template family palette — six theme tokens, one per family. */
+  --rtwiki-tpl-flow: var(--rtwiki-tpl-flow);
+  --rtwiki-tpl-structures: var(--rtwiki-tpl-structures);
+  --rtwiki-tpl-timing: var(--rtwiki-tpl-timing);
+  --rtwiki-tpl-thinking: var(--rtwiki-tpl-thinking);
+  --rtwiki-tpl-analysis: var(--rtwiki-tpl-analysis);
+  --rtwiki-tpl-data: var(--rtwiki-tpl-data);
+  /* Small elevation for control chips (a theme token), and the compact
+     monospace text size shared by document and linked-page previews. */
+  --rtwiki-shadow-chip: var(--rtwiki-shadow-chip);
+  --rtwiki-code-compact-font-size: 13px;
+  /* Editor and placeholder minimum heights. */
+  --rtwiki-editor-min-height: 320px;
+  --rtwiki-html-placeholder-min-height: 300px;
+  /* Prose/content tokens shared by the Markdown notice and Mermaid error blocks. */
+  --rtwiki-prose-mark-radius: 3px;
+  --rtwiki-prose-notice-pad-block: var(--mantine-spacing-xxs);
+  --rtwiki-prose-notice-pad-inline: var(--mantine-spacing-xs);
+  --rtwiki-prose-notice-border-width: 3px;
+  --rtwiki-prose-notice-font-size: 0.9em;
+  --rtwiki-prose-divider-width: 1px;
 }
 
 /*
@@ -44,25 +105,148 @@
  */
 :root {
   /* Surfaces and separators. */
-  --rtwiki-chrome-bg: var(--mantine-color-body);
-  --rtwiki-chrome-surface: var(--mantine-color-body);
-  --rtwiki-chrome-border: var(--mantine-color-default-border);
+  --rtwiki-chrome-bg: var(--rtwiki-canvas, var(--mantine-color-body));
+  --rtwiki-chrome-surface: var(--rtwiki-pane, var(--mantine-color-body));
+  --rtwiki-chrome-border: var(--rtwiki-chrome-hairline);
   /* Shared horizontal chrome padding (left/right of each row). */
   --rtwiki-chrome-pad-x: var(--mantine-spacing-sm);
+  /* The document text inset: how far a note's text sits from the edge of its
+   * surface. ONE value for both document types, because a Rich Note and a
+   * Markdown preview must present the same measure.
+
+     54px is BlockNote's own `.bn-editor { padding-inline: 54px }`
+     (@blocknote/core/dist/style.css) - measured on a live Rich Note at 1440px:
+     a 790px editor inside a ~900px pane. `rich-editor.module.css` overrides
+     BlockNote's padding to read this token, so the number below is the single
+     source and the two surfaces cannot drift.
+
+     The mechanism matters: an inset *inside* a full-width surface, NOT a
+     `max-width` with `margin-inline: auto`. The latter was measured on the
+     Markdown preview at the same viewport and produced a 547px box with 145.7px
+     of dead gutter on each side - a narrow page floating in empty space. See
+     `markdown-content.css` for that measurement. */
+  --rtwiki-document-inset: 54px;
   /* Row heights — tab strip, toolbars and the page header share one equal,
      compact height so the chrome reads as a single stacked bar. */
   --rtwiki-row-height: 40px;
   --rtwiki-tab-height: var(--rtwiki-row-height);
   --rtwiki-toolbar-height: var(--rtwiki-row-height);
   --rtwiki-header-height: var(--rtwiki-row-height);
-  --rtwiki-statusbar-height: 26px;
+  /* The tallest a scrolling dropdown may grow before it scrolls instead.
+     Published from `LAYOUT.panelMaxHeight` by the theme resolver, so the
+     stylesheets that set `max-height` and the `ScrollArea` call sites that set
+     `mah` are reading one number. It used to be a `320px` literal restated in
+     four stylesheets. */
+  --rtwiki-panel-max-height: 320px;
+  /* ---------------------------------------------------------------
+     Scrollbars. Two mechanisms, one set of values.
+
+     RTWiki uses Mantine `ScrollArea` where it owns the scroll container, and
+     restyled native scrollbars where a library owns it (Wunderbaum's tree,
+     BlockNote's editor) or where content scrolls horizontally inside a text
+     flow (markdown tables, code, formulas). The appearance must not depend on
+     which one you get, so both read these values.
+
+     `--rtwiki-scrollbar-size` is published from `LAYOUT.scrollbar.size` by the
+     theme resolver in `theme/index.ts`, not written here — the same number the
+     `ScrollArea` components are given. That is what keeps the two mechanisms
+     from drifting.
+
+     Colours are mixed from Mantine's own text colour rather than hardcoded, so
+     they follow the active theme automatically and need no separate dark-scheme
+     block. A transparent track is deliberate: a visible groove around a
+     6px thumb reads as a heavy frame on a compact window. */
+  --rtwiki-scrollbar-thumb: color-mix(in srgb, var(--mantine-color-text) 26%, transparent);
+  --rtwiki-scrollbar-thumb-hover: color-mix(in srgb, var(--mantine-color-text) 42%, transparent);
+  --rtwiki-scrollbar-track: transparent;
+  --rtwiki-scrollbar-radius: calc(var(--rtwiki-scrollbar-size) / 2);
+  /* The status bar's own height is LAYOUT.statusBarHeight (28px), published as
+     --rtwiki-status-bar-height by the theme resolver. It used to be restated
+     here as 26px, which disagreed with the single source; the stylesheet now
+     reads the config rather than repeating it. */
   /* Compact divider between toolbar groups. */
   --rtwiki-chrome-divider: var(--mantine-color-default-border);
-  /* Shared selected/active row fill — tree rows and the Home/root nav entry
-     read this so their selection colour is identical. Opaque enough to keep
-     light text legible on a dark theme (the 16% tint was too faint there). */
-  --rtwiki-active-fill: color-mix(in srgb, var(--mantine-color-blue-filled) 22%, transparent);
+
+  --rtwiki-tree-hover: var(--rtwiki-hover, var(--mantine-color-default-hover));
   --rtwiki-active-accent: var(--mantine-color-blue-filled);
+}
+
+/*
+ * Applied through theme component defaults, so every floating layer picks up
+ * the recipe without each call site having to remember it.
+ */
+.rtwiki-floating {
+  box-shadow: var(--rtwiki-floating-shadow);
+  background: var(--rtwiki-floating-bg);
+}
+
+/*
+ * Mantine hardcodes the resting Checkbox/Radio box to white (light) and
+ * dark-6 (dark) directly on the input class (Checkbox.css:52,57;
+ * Radio.css:64,69). No component CSS variable controls that declaration, so a
+ * Styles API inline style is not usable here: it would also beat the
+ * :checked/:disabled/:indeterminate rules that own the other states.
+ *
+ * These selectors target ONLY the resting box. :not(:checked) preserves the
+ * accent fill (--checkbox-color / --radio-color), :not(:disabled) preserves
+ * the decision-3 disabled surface (--mantine-color-disabled), and
+ * :not([data-indeterminate]) preserves the indeterminate fill. The error rule
+ * only sets border-color, so it is unaffected.
+ *
+ * --rtwiki-pane is the raised control surface, consistent with Kbd and
+ * SegmentedControl; Mantine's own border still outlines the box.
+ */
+.mantine-Checkbox-input:not(:checked):not(:disabled):not([data-indeterminate]),
+.mantine-Radio-radio:not(:checked):not(:disabled) {
+  background-color: var(--rtwiki-pane);
+}
+
+/*
+ * NavLink's default hover/active background is hardcoded to gray-0 (light)
+ * and dark-6 (dark) on the root class (NavLink.css:15-29). The active and
+ * active+hover states are already owned by --nl-bg / --nl-hover
+ * (NavLink.css:39,46,53), so they are excluded here. --rtwiki-hover is the
+ * semantic hover surface (component-roles.ts INTERACTION_ROLES.hover).
+ */
+@media (hover: hover) {
+  .mantine-NavLink-root:not([data-active]):not([aria-current="page"]):not([data-disabled]):hover {
+    background-color: var(--rtwiki-hover);
+  }
+}
+
+@media (hover: none) {
+  .mantine-NavLink-root:not([data-active]):not([aria-current="page"]):not([data-disabled]):active {
+    background-color: var(--rtwiki-hover);
+  }
+}
+
+/* Interface adjustments (Contrast / Glass opacity) are applied by the theme
+ * resolver and by inline styles on <html>, not here. Mantine injects its
+ * resolver style tag after this stylesheet, so a rule here would be
+ * overridden. See src/web/theme/adjustments.ts. */
+
+/*
+ * The toast's auto-close countdown.
+ *
+ * It is drawn as a pseudo-element, and by default it is a 6px block of fully
+ * saturated colour running down the left edge of the toast - inset 4px from the
+ * side and 8px from the top and bottom, with an 8px radius. Against a dark,
+ * quiet surface that reads as a loud accent bar rather than a progress hint,
+ * which is the opposite of how a notification should present itself.
+ *
+ * Re-laid as a 2px line along the bottom edge: the same information, in the
+ * conventional place, at a weight that does not compete with the message. The
+ * countdown stays functional; it is simply no longer the loudest thing in the
+ * corner of the screen.
+ */
+.rtwiki-notification::before {
+  top: auto;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  width: auto;
+  height: 2px;
+  border-radius: 0;
 }
 
 /*
@@ -76,4 +260,162 @@ html,
 body,
 #root {
   height: 100%;
+}
+
+/*
+ * The shared native scrollbar, for the surfaces a library owns.
+ *
+ * ## Where this applies, and why it is not a global rule
+ *
+ * Mantine `ScrollArea` is the mechanism wherever RTWiki owns the scroll
+ * container: it draws the scrollbar itself, so those surfaces never show a
+ * native bar and never need this class. This class is for the two cases that
+ * cannot use it:
+ *
+ * 1. **A library owns the scroll container.** Wunderbaum's tree scrolls inside
+ *    the element it creates, and `wb-tree-host.ts` reads and pins that same
+ *    element's `scrollTop` across animation frames; BlockNote's editor scrolls
+ *    in `.blockNoteWrapper`, which its own caret-scrolling depends on. Replacing
+ *    either with `ScrollArea` would mean rewriting the library's scrolling
+ *    architecture to obtain a cosmetic difference, which is not a trade worth
+ *    making.
+ * 2. **Content scrolls horizontally inside a text flow** — a markdown table, a
+ *    code block, a display formula. These are one-dimensional strips whose
+ *    height must stay content-driven, so a two-axis overlay component would add
+ *    a wrapper that buys nothing.
+ *
+ * It is deliberately a class rather than a `*` selector. A universal rule would
+ * also reach browser-level and third-party chrome RTWiki does not own, and would
+ * silently restyle widgets nobody here has looked at.
+ *
+ * ## Why the standard properties alone are not enough
+ *
+ * `scrollbar-width: thin` is a *keyword*, not a measurement: Chromium resolves it
+ * to roughly 11px, which is not the 6px this design uses, and `scrollbar-color`
+ * paints a square-cornered thumb with no radius. Neither can produce the
+ * capsule thumb the size token implies.
+ *
+ * There is also a real conflict between them: per the CSS Scrollbars
+ * specification a Chromium browser that sees a non-`auto` `scrollbar-width`
+ * **ignores** `::-webkit-scrollbar` entirely. So setting both does not layer
+ * them, it discards the vendor rules and leaves the ~11px standard bar — the
+ * opposite of the intent.
+ *
+ * Hence the split below. The standard properties are the base and are what a
+ * browser without vendor pseudo-elements (Firefox) uses. The vendor block is
+ * gated on `@supports selector(::-webkit-scrollbar)`, so it only applies where
+ * those pseudo-elements are honoured, and it resets `scrollbar-width` to `auto`
+ * so the browser does not discard the rules it is about to honour.
+ *
+ * The repository already carried both forms together in
+ * `sidebar/page-tree.module.css`; this is that pairing, generalised and given one
+ * source of values.
+ */
+.rtwiki-scroll {
+  /* Standard properties: the Firefox path, and the base for everything else. */
+  scrollbar-width: thin;
+  scrollbar-color: var(--rtwiki-scrollbar-thumb) var(--rtwiki-scrollbar-track);
+}
+
+@supports selector(::-webkit-scrollbar) {
+  .rtwiki-scroll {
+    /*
+     * Required, not incidental. A non-`auto` `scrollbar-width` makes Chromium
+     * ignore every `::-webkit-scrollbar` rule below, which would silently leave
+     * the ~11px standard bar in place.
+     */
+    scrollbar-width: auto;
+  }
+
+  .rtwiki-scroll::-webkit-scrollbar {
+    width: var(--rtwiki-scrollbar-size);
+    height: var(--rtwiki-scrollbar-size);
+  }
+
+  .rtwiki-scroll::-webkit-scrollbar-track {
+    background: var(--rtwiki-scrollbar-track);
+  }
+
+  .rtwiki-scroll::-webkit-scrollbar-thumb {
+    background: var(--rtwiki-scrollbar-thumb);
+    border-radius: var(--rtwiki-scrollbar-radius);
+  }
+
+  .rtwiki-scroll::-webkit-scrollbar-thumb:hover {
+    background: var(--rtwiki-scrollbar-thumb-hover);
+  }
+
+  /* The corner appears when both axes overflow; keep it invisible. */
+  .rtwiki-scroll::-webkit-scrollbar-corner {
+    background: var(--rtwiki-scrollbar-track);
+  }
+}
+
+/*
+ * BlockNote editor text must follow the active RTWiki theme, not BlockNote's
+ * own fixed light/dark palette.
+ *
+ * Cascade reasoning (measured, not assumed): BlockNote declares
+ * `--bn-colors-editor-text: #3f3f3f` on `.bn-root` and `#cfcfcf` on
+ * `.bn-root[data-color-scheme="dark"]` (in `@blocknote/mantine/style.css`,
+ * bundled into `diagram-template-bar-*.css`, linked before this file's
+ * `index-*.css`). `.bn-editor` then paints `color: var(--bn-colors-editor-text)`.
+ *
+ * Declaring the variable on `.bn-editor` itself wins over the value inherited
+ * from `.bn-root` regardless of the ancestor rule's higher specificity: a
+ * custom property's computed value is decided by the cascade on the element
+ * itself, and inheritance only applies when the element has no declaration.
+ * This file also loads after BlockNote's stylesheet, so no `!important` is
+ * needed. Scoping to `.bn-editor` keeps menus, tooltips and other BlockNote UI
+ * on their own variables.
+ */
+.bn-editor {
+  --bn-colors-editor-text: var(--rtwiki-text);
+}
+
+/*
+ * Reduced motion — RTWiki-owned transitions (Phase 4a finding 1).
+ *
+ * Mantine's `respectReducedMotion: true` only governs Mantine's own
+ * Transition/Collapse/FloatingIndicator components. It does not touch the CSS
+ * transitions RTWiki declares in its own stylesheets. This is the single
+ * render-time override for those: it collapses every RTWiki-owned duration to
+ * zero when the OS asks for reduced motion, WITHOUT changing the MOTION config
+ * values (MOTION.fast/tab/treeHover/cardHover stay as authored).
+ *
+ * Inventory of RTWiki-owned transitions and how each is covered:
+ *   - tab-strip.module.css (.tab, .tab::after, .tabClose) ..... --rtwiki-motion-tab / -fast
+ *   - page-card.module.css (.card) ........................... --rtwiki-motion-card-hover
+ *   - page-tree.module.css (.wb-row, expander, row action) ... --rtwiki-motion-tree-hover / -quick / -fast
+ *   - sidebar.module.css (.navItem) .......................... --rtwiki-motion-tree-hover
+ *   - pane-divider.module.css (.line) ........................ --rtwiki-motion-fast
+ *   - markdown-columns.css (.rt-cols__divider::after) ........ --rtwiki-motion-fast
+ *   - diagram-view.module.css (.controls) ................... --rtwiki-motion-fast
+ *   - debug-log-viewer.module.css (.rowChevron) .............. --rtwiki-motion-fast
+ *   - markdown-content.css ([data-rt-markdown-preview] a) .... raw 120ms (no token)
+ *   - window-chrome.module.css (.ctrlBtn) .................... raw 75ms (no token)
+ *
+ * The token overrides use `!important` because Mantine injects its resolver
+ * style tag AFTER this stylesheet (see the note above), so a plain declaration
+ * here would lose the cascade. The two raw-duration consumers are targeted by
+ * their global selectors — CSS Modules hash the class names, so they cannot be
+ * named from here. This is deliberately NOT a blanket `*` rule: only RTWiki's
+ * own declarations are touched; Mantine and third-party chrome keep theirs.
+ */
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --rtwiki-motion-fast: 0ms !important;
+    --rtwiki-motion-tab: 0ms !important;
+    --rtwiki-motion-tree-hover: 0ms !important;
+    --rtwiki-motion-card-hover: 0ms !important;
+    --rtwiki-motion-tree-quick: 0ms !important;
+  }
+
+  [data-rt-markdown-preview] a {
+    transition: none !important;
+  }
+
+  [data-testid="window-chrome"] button {
+    transition: none !important;
+  }
 }

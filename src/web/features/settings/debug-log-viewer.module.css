@@ -1,4 +1,16 @@
 .root {
+  --debug-log-category-max-width: 220px;
+  --debug-log-region-min-height: 220px;
+  --debug-log-row-gap: var(--mantine-spacing-xxs2);
+  --debug-log-row-pad-block: var(--mantine-spacing-xxs);
+  --debug-log-row-pad-inline: 2px;
+  --debug-log-meta-pad-top: var(--mantine-spacing-xxs);
+  --debug-log-meta-pad-right: var(--mantine-spacing-xxs);
+  --debug-log-meta-pad-bottom: var(--mantine-spacing-xs);
+  --debug-log-meta-pad-left: 22px;
+  --debug-log-meta-gap: 2px;
+  --debug-log-meta-row-gap: var(--mantine-spacing-xs);
+  --debug-log-meta-key-width: 90px;
   display: flex;
   flex-direction: column;
   gap: var(--mantine-spacing-xs);
@@ -10,20 +22,36 @@
 }
 
 .categorySelect {
-  max-width: 220px;
+  max-width: var(--debug-log-category-max-width);
 }
 
+/*
+ * The scrolling region for the log entries.
+ *
+ * The scrollbar is a `ScrollArea` (see `debug-log-viewer.tsx`), which is why this
+ * rule no longer declares `overflow-y` or a scrollbar colour — the component draws
+ * the bar and carries the shared thickness. What is left is the box: the border,
+ * surface, inset and the height floors, which belong to the frame the entries sit
+ * in rather than to the scroll axis.
+ *
+ * The `ScrollArea` outside it keeps this region's `onScroll` working through
+ * `viewportRef`, because "follow new entries only when the reader is already at
+ * the bottom" reads the real scroll position and cannot work off a wrapper.
+ */
 .logRegion {
   flex: 1;
-  min-height: 220px;
+  min-height: var(--debug-log-region-min-height);
   max-height: 100%;
-  overflow-y: auto;
   border: 1px solid var(--rtwiki-border, var(--mantine-color-default-border));
   border-radius: var(--mantine-radius-sm);
-  background: var(--rtwiki-surface, var(--mantine-color-body));
+  background: var(--rtwiki-pane, var(--mantine-color-body));
   padding: var(--mantine-spacing-xs);
-  scrollbar-width: thin;
-  scrollbar-color: var(--rtwiki-border, var(--mantine-color-default-border)) transparent;
+}
+
+/* The scroll area that owns the log's vertical axis and the pane's height. */
+.logScroll {
+  flex: 1;
+  min-height: 0;
 }
 
 .emptyState {
@@ -42,9 +70,9 @@
 .rowHeader {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--debug-log-row-gap);
   width: 100%;
-  padding: 4px 2px;
+  padding: var(--debug-log-row-pad-block) var(--debug-log-row-pad-inline);
   background: transparent;
   border: none;
   cursor: pointer;
@@ -54,12 +82,12 @@
 }
 
 .rowHeader:hover {
-  background: var(--rtwiki-surface-raised, var(--mantine-color-default-hover));
+  background: var(--rtwiki-elevated, var(--mantine-color-default-hover));
 }
 
 .rowChevron {
   flex: 0 0 auto;
-  transition: transform 120ms ease;
+  transition: transform var(--rtwiki-motion-fast) ease;
   color: var(--rtwiki-text-muted, var(--mantine-color-dimmed));
 }
 
@@ -124,20 +152,21 @@
 }
 
 .meta {
-  padding: 4px 4px 8px 22px;
+  padding: var(--debug-log-meta-pad-top) var(--debug-log-meta-pad-right)
+    var(--debug-log-meta-pad-bottom) var(--debug-log-meta-pad-left);
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: var(--debug-log-meta-gap);
 }
 
 .metaRow {
   display: flex;
-  gap: 8px;
+  gap: var(--debug-log-meta-row-gap);
   font-size: var(--mantine-font-size-xs);
 }
 
 .metaKey {
-  flex: 0 0 90px;
+  flex: 0 0 var(--debug-log-meta-key-width);
   color: var(--rtwiki-text-muted, var(--mantine-color-dimmed));
 }
 

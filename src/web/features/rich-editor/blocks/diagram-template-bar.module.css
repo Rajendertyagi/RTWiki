@@ -1,0 +1,132 @@
+/* Flat diagram-template bar: one row, never wrapping, never scrolling. Whatever
+   does not fit is split off by the shared useToolbarOverflow hook into a
+   trailing dropdown, so the row is the same shape as the rich document toolbar.
+
+   Owned by the diagram block module rather than the diagram page, because both
+   surfaces use this bar: a whole Diagram page and a diagram block inside a Rich
+   Note. See ADR-012. */
+
+.templateBar {
+  /* Local bar geometry: control gap, separator, and variant mark. */
+  --tpl-bar-gap: 2px;
+  --tpl-sep-width: 1px;
+  --tpl-sep-height: 24px;
+  --tpl-sep-margin: var(--mantine-spacing-xxs2);
+  --tpl-variant-mark-width: 1.2em;
+  --tpl-variant-mark-opacity: 0.8;
+  display: flex;
+  align-items: center;
+  gap: var(--tpl-bar-gap);
+  /* `flex: 1 1 auto`, and this is the fix for a bar that would never grow again.
+   *
+   * `useToolbarOverflow` decides how many controls fit by reading this element's
+   * `clientWidth` and nothing else, so `clientWidth` has to mean "the room there
+   * is", not "the room my contents happen to take up".
+   *
+   * `0 0 auto` broke that outright: the bar was always exactly as wide as all 30
+   * templates, the budget was never exceeded, and the trailing "more" menu could
+   * never appear. Measured at a 900px window: 1093px of content in a 564px row,
+   * spilling past the window edge with no overflow control anywhere.
+   *
+   * `0 1 auto` fixed that and created the opposite fault, which is subtler. Once a
+   * split is applied the tail is no longer in the bar, so the bar's content is
+   * narrower than the row, and a shrink-to-fit element then *is* its content: the
+   * measurement collapses to whatever survived the split and stops tracking the
+   * window entirely. Measured: 504px at a 1000px window, still 504px after widening
+   * to 1800px with the "more" button still showing, and still 319px after widening
+   * again from a narrower window. `1` on grow is what makes the bar report the row's
+   * width, so widening the window brings the split controls back.
+   *
+   * A wide window looks exactly as it did: the bar's contents are left-aligned, so
+   * filling the row changes nothing until there is something to put in it. */
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.templateSlot {
+  display: inline-flex;
+  flex: 0 0 auto;
+}
+
+.templateSep {
+  width: var(--tpl-sep-width);
+  height: var(--tpl-sep-height);
+  background: var(--mantine-color-default-border);
+  margin: 0 var(--tpl-sep-margin);
+  flex: 0 0 auto;
+}
+
+/* Colour carries the family, so a glance tells you the kind of diagram before
+ * you hover for the name. Outline icons were tried first and read badly at this
+ * length; filled shapes plus colour is what makes the row legible.
+ *
+ * One class, applied to the icon wherever it is shown, because the same template
+ * is drawn in three places and they used to disagree:
+ *
+ *   - on the bar, as a 24px coloured button;
+ *   - in the bar's own trailing overflow dropdown, as an 18px icon in a text row;
+ *   - in the Rich Note's Insert -> Diagram menu, likewise.
+ *
+ * The two menu rows were plain black while the bar was coloured, so a control
+ * changed its appearance the moment it moved into the dropdown beside it. Measured
+ * on the Diagram page: bar icons `rgb(76, 141, 255)` by family, dropdown rows
+ * `rgb(0, 0, 0)`. A control that looks different in the place it moved to is
+ * harder to recognise, which defeats the reason the bar is coloured at all.
+ */ .familyIcon[data-family="flow"] {
+  color: var(--rtwiki-tpl-flow);
+}
+
+.familyIcon[data-family="structures"] {
+  color: var(--rtwiki-tpl-structures);
+}
+
+.familyIcon[data-family="timing"] {
+  color: var(--rtwiki-tpl-timing);
+}
+
+.familyIcon[data-family="thinking"] {
+  color: var(--rtwiki-tpl-thinking);
+}
+
+.familyIcon[data-family="analysis"] {
+  color: var(--rtwiki-tpl-analysis);
+}
+
+.familyIcon[data-family="data"] {
+  color: var(--rtwiki-tpl-data);
+}
+
+.templateButton:hover,
+.templateButton[data-expanded] {
+  background: var(--mantine-color-default-hover);
+}
+
+.moreButton {
+  flex: 0 0 auto;
+}
+
+/* The trailing dropdown holds real menu rows - a plain template is a Menu.Item,
+   a template with variants a Menu.Sub - so it is a single column of text rows,
+   not the wrapped grid of icon buttons this replaced. Mantine gives its items
+   width:100%, which only lines up as a column if the container is one.
+
+   The column shape and the padding stay here, on the `Menu.Dropdown`. The cap
+   and the scrolling moved into the `ScrollArea` that wraps the rows, so this
+   dropdown carries RTWiki's scrollbar rather than a native one and the cap comes
+   from `LAYOUT.panelMaxHeight` rather than a literal in this file. */
+.moreMenu {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  padding: var(--mantine-spacing-xs);
+}
+
+/* The short mark at the left of a variant row - a direction arrow, or a syntax
+   version. Fixed width so the labels that follow line up. */
+.variantMark {
+  display: inline-block;
+  width: var(--tpl-variant-mark-width);
+  text-align: center;
+  opacity: var(--tpl-variant-mark-opacity);
+}

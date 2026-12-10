@@ -1,0 +1,237 @@
+/*
+ * `:::columns` — an N-pane row with draggable dividers, on a Markdown page.
+ *
+ * ## Why this is a PLAIN stylesheet, and not a CSS module
+ *
+ * Two measured facts, both of which cost the whole feature a browser run before
+ * they were found. Neither is visible by reading the source.
+ *
+ * **1. A CSS module hashes its class names, and the markup is a string.**
+ * `renderMarkdown` produces the column block as an HTML **string** and injects
+ * it through `dangerouslySetInnerHTML`, so a hashed name cannot be substituted
+ * into it. The names here are therefore fixed `rt-cols*` globals, declared once
+ * as constants in `markdown-columns.ts` — which is also what the runtime wiring
+ * and the element scanner select on. A CSS module is the wrong tool for markup
+ * that is emitted as text.
+ *
+ * **2. A bare side-effect import of a `*.module.css` emits no CSS at all.**
+ * Measured with this repo's Vite: `import './x.module.css'` in a module produced
+ * no stylesheet in the output, while `import classes from './x.module.css'` in
+ * the same module emitted it. A file that both supplied a class map *and* was
+ * bare-imported contributed only the first one's CSS — silently, with no error.
+ * A bare import of a **plain** `.css` is the form that works, and it is the form
+ * every other bare CSS import in this app already uses (`main.tsx`,
+ * `wb-tree-host.ts`, `markdown-workspace.tsx` for KaTeX).
+ *
+ * So: plain `.css`, imported for its side effect, names left global. **`do not
+ * add `:global(...)` here** — that syntax is only understood by the CSS-modules
+ * compiler, so in a plain stylesheet it reaches the browser verbatim and matches
+ * nothing. Measured and asserted.
+ *
+ * ## The duplication with `markdown-columns.ts` is real, and it is guarded
+ *
+ * The class names appear in the render string (as constants) and here (as
+ * selectors), because a stylesheet cannot import a TypeScript constant. That is
+ * inherent to emitting raw HTML. `tests/markdown-columns-styles.test.ts` runs the
+ * real Vite CSS pipeline over this file and fails if any name the renderer emits
+ * has no matching rule — which is the only test that can see the difference
+ * between "the name is in the source" and "a rule for it ships".
+ */
+
+/* Local geometry for the unknown-directive notice. The shared notice tokens
+ * (padding, border width, font size) live in customization.css. */
+:root {
+  --cols-directive-pad-block: var(--mantine-spacing-xxs2);
+  --cols-directive-pad-inline: var(--mantine-spacing-xs);
+  --cols-directive-border-width: 1px;
+  --cols-directive-name-font-size: 0.85em;
+  --cols-directive-inline-pad: var(--mantine-spacing-xxs);
+}
+
+/* The row. `align-items: stretch` so a short pane still lines up with a tall one;
+ * the divider is `align-self: stretch` for the same reason. */
+.rt-cols {
+  display: flex;
+  align-items: stretch;
+  margin: 0 0 0.75em;
+  /* A row holds several documents, so it is never wider than its page. */
+  max-width: 100%;
+}
+
+/*
+ * Panes.
+ *
+ * `min-width: 0` is what actually stops a wide child — a table, a long code
+ * fence, an unbreakable token — from forcing the pane past its share and pushing
+ * the divider out of the block. Without it `flex-basis` is only a suggestion.
+ *
+ * ## The `flex` rule, and the custom property behind it
+ *
+ * Each pane's grow factor arrives as an inline `--rt-cols-pane-flex: N` — a
+ * number that only exists at runtime, which no stylesheet can express on its
+ * own. So the shorthand that consumes it lives **here**, and this rule is the
+ * reason a stylesheet is the right owner of it rather than the inline style.
+ *
+ * It used to be `flex: N 1 0%` inline. An inline declaration beats every
+ * stylesheet rule it competes with, so this rule would have been **dead weight
+ * that looked load-bearing**, and nothing could have said so: the markup is a
+ * string, a unit test has no computed style to read, and CSS coverage reports
+ * selector *matching*, never which declaration won the cascade. Routing the
+ * number through a custom property makes the pairing checkable —
+ * `tests/markdown-columns-styles.test.ts` builds this file and asserts the rule
+ * ships and references the property, which is the check that makes a dead rule
+ * observable instead of plausible.
+ *
+ * The `, 1` in the `var()` is **load-bearing**. A `var()` with no fallback makes
+ * the entire declaration invalid at computed-value time, and each longhand then
+ * takes its initial value: measured in Chromium, this resolves to `0 1 auto`, so
+ * the panes stop growing to share the row and size to their content. Not a
+ * zero-width collapse - the wrong guess, recorded because it is the one a reader
+ * would make. An equal share is the right thing to degrade to: it is what a pane
+ * with no width asked for means. tests/browser/markdown-columns-sizing.pwspec.ts
+ * removes the property from a live pane and asserts this.
+ */
+.rt-cols__pane {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  flex: var(--rt-cols-pane-flex, 1) 1 0%;
+}
+
+.rt-cols__pane > *:first-child {
+  margin-top: 0;
+}
+
+.rt-cols__pane > *:last-child {
+  margin-bottom: 0;
+}
+
+/*
+ * The divider. The element is the pointer hit-area and the focus target; the 1px
+ * line appears on hover, on keyboard focus, and while dragging, exactly as the
+ * shell's pane dividers do.
+ *
+ * The hit-area width comes from the published layout token via the global custom
+ * property set in `theme/index.ts`, so this and the shell's dividers are one
+ * width with one source — not a second literal.
+ */
+.rt-cols__divider {
+  flex: 0 0 auto;
+  align-self: stretch;
+  cursor: col-resize;
+  touch-action: none;
+  background: transparent;
+  border: none;
+  padding: 0;
+  outline: none;
+  width: var(--rtwiki-divider-hit-width);
+  /*
+   * The visible line is a pseudo-element rather than a child: the emitted HTML
+   * has no child here, and adding one would mean the render string and this
+   * stylesheet each half-implement the same element.
+   */
+  position: relative;
+}
+
+.rt-cols__divider::after {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: 50%;
+  width: var(--rtwiki-prose-divider-width);
+  transform: translateX(-50%);
+  background: transparent;
+  transition: background-color var(--rtwiki-motion-fast) ease;
+}
+
+.rt-cols__divider:hover::after,
+.rt-cols__divider:focus-visible::after {
+  background: var(--rtwiki-border, var(--mantine-color-default-border));
+}
+
+.rt-cols__divider[data-dragging="true"]::after {
+  background: var(--mantine-color-blue-filled);
+}
+
+.rt-cols__divider:focus-visible {
+  outline: var(--rtwiki-focus-ring-width) solid var(--mantine-color-blue-outline);
+  outline-offset: var(--rtwiki-focus-ring-offset);
+}
+
+/*
+ * The notice shown when an authored width was present and rejected. It names the
+ * value that was rejected and the one being used, so a typo is visible where it
+ * happened rather than only in the resulting layout.
+ */
+.rt-cols__notice {
+  margin: 0 0 0.5em;
+  padding: var(--rtwiki-prose-notice-pad-block) var(--rtwiki-prose-notice-pad-inline);
+  border-left: var(--rtwiki-prose-notice-border-width) solid var(--mantine-color-yellow-filled);
+  background: var(--mantine-color-yellow-light);
+  color: var(--mantine-color-yellow-text);
+  font-size: var(--rtwiki-prose-notice-font-size);
+}
+
+/*
+ * An unclaimed `:::` directive, rendered visibly with its name.
+ *
+ * This styling is the point of the element. The extension buffers a container's
+ * body and hands it to the handler, so an unhandled directive is *deleted*
+ * rather than merely unstyled; this block is what shows the content was surfaced
+ * instead. It deliberately reads as a problem without being one — the note's own
+ * content is intact underneath it.
+ */
+.rt-unknown-directive {
+  margin: 0 0 0.75em;
+  padding: var(--cols-directive-pad-block) var(--cols-directive-pad-inline);
+  border: var(--cols-directive-border-width) dashed var(--mantine-color-default-border);
+  border-radius: var(--mantine-radius-sm);
+  background: var(--mantine-color-default-hover);
+}
+
+.rt-unknown-directive__name {
+  margin: 0 0 0.35em;
+  color: var(--mantine-color-dimmed);
+  font-family: var(--mantine-font-family-monospace);
+  font-size: var(--cols-directive-name-font-size);
+  word-break: break-all;
+}
+
+/* Inline form, for a leaf or a text directive, which cannot hold block content. */
+span.rt-unknown-directive {
+  display: inline;
+  margin: 0;
+  padding: 0 var(--cols-directive-inline-pad);
+  border-radius: var(--mantine-radius-xs);
+}
+
+/*
+ * Stacked on a narrow viewport. The divider is removed rather than left inert:
+ * a `col-resize` cursor and a focusable separator that cannot move are worse than
+ * no control at all. The panes stack in source order, so the first stays first.
+ *
+ * `!important` is not needed and not used. Nothing here has to out-specify the
+ * pane's `flex`, because this block changes the **axis** the row lays panes out
+ * on, not the value.
+ *
+ * **Unchanged by the move to a custom property, and not measured.** The shorthand
+ * resolved to the same `N 1 0%` before and after, so the behaviour here is
+ * whatever it was: on a column axis the flex shorthand sizes the *block* axis, so
+ * the grow factor distributes height rather than width. That was true of the old
+ * inline `flex: N 1 0%` too, which is why this is a note and not a change. Whether
+ * the result is what the author wanted is **unobserved** — the browser spec runs
+ * at one desktop size, and no unit test has a layout engine. Recorded as unknown
+ * rather than asserted, because that is what it is.
+ */
+@media (max-width: 47.99em) {
+  .rt-cols {
+    flex-direction: column;
+  }
+
+  .rt-cols__pane {
+    display: block;
+  }
+
+  .rt-cols__divider {
+    display: none;
+  }
+}

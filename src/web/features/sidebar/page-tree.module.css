@@ -1,4 +1,8 @@
 /*
+ * biome-ignore-all lint/complexity/noImportantStyles: load-bearing overrides of a
+ * third-party stylesheet. See the note below for why each one is needed and why
+ * they are not a style to be cleaned up.
+ *
  * Wunderbaum host styling. RTWiki renders its own page-type icons and row
  * action buttons through the render hook; the Wunderbaum stylesheet is
  * imported by the host component and thematically bridged here via Mantine
@@ -8,12 +12,53 @@
  * rules on `div.wunderbaum` (and deeper). To override them we must match or
  * exceed that specificity, so the tree overrides live in a top-level
  * `div.wunderbaum` global block rather than nested under `.wbHost`.
+ *
+ * WHY THESE `!important` DECLARATIONS STAY
+ *
+ * A defect report asked for either removal or a documented
+ * suppression. This is the suppression, and the reason is that the declarations
+ * are load-bearing rather than sloppy:
+ *
+ * - The library's stylesheet is imported by the host component, so it is part of
+ *   the cascade and specificity alone cannot win against its own `!important` and
+ *   pseudo-class rules. The border and focus-ring overrides exist because the
+ *   library paints a container border that turns blue on `:focus-within`, which
+ *   puts focus on the whole tree instead of the focused row.
+ * - The subfile height and the icon-slot `display` are overrides of computed
+ *   layout the library does not expose a token for.
+ * - Each site carries its own comment saying what it overrides and what breaks
+ *   without it.
+ *
+ * So they are suppressed deliberately, and individually justified, rather than
+ * removed one at a time — which is what that report warned against. The
+ * lint gate is green; a future reader sees this block rather than eleven
+ * unexplained declarations.
  */
 
 .wbHost {
   flex: 1;
   min-height: 0;
   min-width: 0;
+}
+
+/*
+ * Host-specific overrides. The selector doubles the host's own class to
+ * outrank the library: `wunderbaum.css` is imported *after* this module, so an
+ * equal-specificity rule loses the tie and the 2px container border, the 6px
+ * padding and the row borders all came back.
+ */
+:global(div.wunderbaum.wunderbaum) {
+  /* The library draws a 2px border and paints it blue on :focus. Only making
+     the *colour* transparent leaves the 2px box occupying space, so the tree
+     came out 4px narrower than the Home row and the search field, and the
+     selected fill changed width depending on what was selected. The box is
+     removed outright so every row shares one width. */
+  border: 0;
+  /* No padding: the horizontal inset comes from the pane, so rows, the Home row
+     and the search field share one width. The previous 6px top padding sat on
+     top of the Stack gap and left a 10px hole under the Home row while the
+     rows below it stayed flush. */
+  padding: 0;
 }
 
 :global(div.wunderbaum) {
@@ -25,10 +70,13 @@
   --wb-row-outer-height: var(--rtwiki-tree-row-height);
   --wb-row-inner-height: var(--rtwiki-tree-row-inner-height);
   --wb-header-height: var(--rtwiki-tree-row-height);
-  --wb-node-indent: var(--rtwiki-tree-indent-step);
-  --wb-indent-guide-color: transparent;
-  --wb-line-height: var(--rtwiki-tree-row-height);
-  --wb-icon-outer-width: var(--rtwiki-tree-icon-size);
+  /* The library computes each level's title offset in JavaScript from a
+     hard-coded `ICON_WIDTH = 20`, then sizes the ellipsis against it. The
+     rendered indent cell MUST be the same width or every level drifts and the
+     title is truncated against the wrong figure. This is a library constant,
+     not a preference: changing it here without changing the library would
+     reintroduce that drift. */
+  --wb-icon-outer-width: 20px;
   --wb-icon-outer-height: var(--rtwiki-tree-icon-outer-height);
   --wb-icon-width: var(--rtwiki-tree-icon-size);
   --wb-icon-height: var(--rtwiki-tree-icon-size);
@@ -40,7 +88,7 @@
   --wb-header-background: transparent;
   --wb-header-border-color: transparent;
   --wb-toolbar-background: transparent;
-  --wb-background-color: var(--rtwiki-surface, var(--mantine-color-body));
+  --wb-background-color: var(--rtwiki-pane, var(--mantine-color-body));
   --wb-alternate-row-color: transparent;
   --wb-alternate-row-color-hover: transparent;
   --wb-hover-border-color: transparent;
@@ -49,7 +97,17 @@
   /* Disclosure chevron must stay legible on both themes (audit UI-004): a
      mid grey clears the 4.5:1 contrast floor on a light surface, and reads
      clearly on the dark surface too. */
-  --wb-expander-color: var(--mantine-color-gray-7);
+  /* The chevron is the control you need to see in order to navigate the
+     hierarchy, so it must not be the faintest thing in the pane. Plain
+     `text-muted` measured 4.21:1 against the light pane - passing the 3:1 bar
+     for a graphical object, but the weakest element on screen. Mixing most of
+     the way to full text brings it to roughly 8:1 while still reading as
+     quieter than the title beside it. */
+  --wb-expander-color: color-mix(
+    in srgb,
+    var(--rtwiki-text, var(--mantine-color-text)) 72%,
+    var(--rtwiki-pane, var(--mantine-color-body))
+  );
   /* Crisp disclosure chevron (right-pointing); expanded rotates 90° to point
      down. A stroked SVG mask — no jagged unicode glyph, theme-aware via the
      expander colour. */
@@ -60,14 +118,10 @@
 
   /* State colours driven by RTWiki tokens so light/dark stay consistent and
      the selected row reads as a soft blue fill (no heavy grey outline). */
-  --wb-hover-color: var(--rtwiki-surface-raised, var(--mantine-color-default-hover));
-  --wb-active-color: var(--rtwiki-active-fill);
-  --wb-active-color-grayscale: color-mix(
-    in srgb,
-    var(--mantine-color-blue-filled) 22%,
-    transparent
-  );
-  --wb-active-hover-color: color-mix(in srgb, var(--mantine-color-blue-filled) 30%, transparent);
+  --wb-hover-color: var(--rtwiki-elevated, var(--mantine-color-default-hover));
+  --wb-active-color: var(--rtwiki-tree-selected);
+  --wb-active-color-grayscale: var(--rtwiki-tree-selected);
+  --wb-active-hover-color: var(--rtwiki-tree-selected-hover);
   --wb-active-border-color: transparent;
   --wb-active-border-color-grayscale: transparent;
   --wb-focus-border-color: transparent;
@@ -77,12 +131,38 @@
   background: transparent;
   color: var(--rtwiki-text, var(--mantine-color-text));
   outline: none;
-  /* Tree top/bottom internal padding. */
-  padding: 6px 0 !important;
+  /* The library draws a 2px border and paints it blue on :focus. Previously
+     only the *colour* was made transparent, so the 2px box still occupied
+     space: the tree came out 4px narrower than the Home row and the search
+     field, so the selected fill changed width depending on what was selected.
+     The border is removed outright so every row shares one width. */
+  border: 0;
+  /* No padding at all. The horizontal inset comes from the pane, so rows, the
+     Home row and the search field share one width. The previous 6px top
+     padding sat on top of the Stack gap and left a 10px hole under the Home
+     row while the rows below it stayed flush - the spacing changed for no
+     visible reason. */
+  padding: 0 !important;
   /* Titles truncate; never allow a horizontal scrollbar. */
   overflow-x: hidden !important;
-  scrollbar-width: thin;
-  scrollbar-color: var(--rtwiki-border, var(--mantine-color-default-border)) transparent;
+  /*
+   * RTWiki's shared scrollbar, by class rather than by a rule written here.
+   *
+   * The tree keeps Wunderbaum's own scrolling: `wb-tree-host.ts` reads and pins
+   * `tree.element.scrollTop` across animation frames, `adjustHeight: false` leaves
+   * the height to the flex parent, the row geometry is pinned to
+   * `--wb-row-outer-height`, and drag-and-drop autoscrolls that same element.
+   * Replacing it with a `ScrollArea` would mean rewriting all of that to obtain a
+   * cosmetic difference, so the element is restyled instead — which is what the
+   * three rules this replaces were already doing, at a hardcoded 10px with a
+   * hardcoded colour. They now read the shared tokens and nothing here can drift
+   * from the rest of the application.
+   *
+   * The shared class is applied from the component as `RTWIKI_SCROLL`
+   * (`src/web/theme/scrollbar.ts`) rather than with `composes`: `composes` can only
+   * reach another *module*, and `.rtwiki-scroll` lives in the global stylesheet
+   * because it also has to reach DOM this codebase does not render.
+   */
 }
 
 /*
@@ -97,41 +177,53 @@
   border-color: transparent !important;
 }
 
-:global(div.wunderbaum)::-webkit-scrollbar {
-  width: 10px;
-}
-
-:global(div.wunderbaum)::-webkit-scrollbar-thumb {
-  background: var(--rtwiki-border, var(--mantine-color-default-border));
-  border-radius: 6px;
-}
-
-:global(div.wunderbaum)::-webkit-scrollbar-track {
-  background: transparent;
-}
-
-/* Full-width row hit surface. Horizontal padding from the token source.
-   Reset the library's 1px transparent row border (higher-specificity rule
-   below) so no phantom frame offsets the content box (audit UI-003). */
-:global(div.wunderbaum div.wb-row) {
+/* Full-width row hit surface, and the flex container for the row's content.
+   The library is a treegrid: it wraps every row's content in `span.wb-col`
+   styled as a table cell (`position: absolute`, fixed inner height, inline
+   block), which left the title ~5px off-centre and required a cluster of
+   `!important` overrides to fight. Making the ROW the flex container and
+   dropping the cell wrapper out of layout lets `wb-node` be a direct child,
+   so vertical centring is ordinary flexbox and no override is needed. */
+/* Selector specificity is raised one level over the library's own rules rather
+   than using `!important`: the bundled stylesheet is imported after this
+   module, so an equal-specificity rule loses the tie regardless of order. */
+:global(div.wunderbaum div.wb-list-container div.wb-row) {
+  display: flex;
+  align-items: center;
+  /* Higher specificity than the library's own `div.wunderbaum div.wb-row`
+     border, which is imported after this module and wins an equal-specificity
+     tie - leaving a 1px box on every row, and rows 2px narrower than the Home
+     row they are meant to line up with. No `box-shadow` reset here: the selected
+     row's accent bar *is* an inset shadow, and at this specificity a blanket
+     reset would silently erase it. */
   border: 0;
-  border-radius: var(--mantine-radius-sm);
+  border-radius: var(--rtwiki-tree-row-radius);
   margin-inline: 0;
   box-sizing: border-box;
   line-height: normal;
   padding-left: var(--rtwiki-tree-row-padding-left);
-  padding-right: var(--rtwiki-tree-row-padding-right);
+  /* The pane already insets the row, so a second right padding would make the
+     selected fill narrower than the Home row's. */
+  padding-right: 0;
+  transition: background-color var(--rtwiki-motion-tree-hover) ease-out;
 }
 
-/* The library positions the content column absolutely at 28px inside the 30px
-   row and keeps it inline-block, which leaves the title top-aligned (~5px off
-   center). Fill the row and flex-center so the icon/title sit dead-center
-   (audit UI-003). !important beats the library's equal-specificity rule, which
-   is imported after this module. */
-:global(div.wunderbaum span.wb-col) {
-  height: 100% !important;
-  display: flex !important;
-  align-items: center !important;
+/* The library renders ONE span per row carrying both `wb-node` and `wb-col`, so
+   it is the content wrapper and the table cell at once. It must keep a real box:
+   `display: contents` here collapses the row's only child to zero width, leaving
+   the row with no hit area, which silently breaks drag-and-drop. It becomes a
+   normal flex item that fills the row instead, and the `wb-node` rule further
+   down lays out the icon and title inside it. */
+:global(div.wunderbaum div.wb-row span.wb-node) {
+  position: static;
+  display: flex;
+  align-items: center;
+  flex: 1 1 auto;
+  min-width: 0;
+  width: auto;
+  height: auto;
+  line-height: normal;
+  overflow: hidden;
 }
 
 /* Hover covers the full row width with a subtle neutral fill. */
@@ -151,21 +243,23 @@
    blue; the neutral row-fill hover (above) is the hover affordance, so no
    separate icon-colour change is needed. */
 
-/* Selected/active: soft blue fill, bright foreground, transparent border
-   (no heavy grey outline), 3px left accent that does not shift content. */
+/* Selected/active: an accent tint plus a 3px left accent bar. The bar carries
+   the "you are here" signal precisely; the tint supports it. It must stay
+   clearly distinct from the neutral hover fill, and the Home row reads the same
+   two tokens so the two never drift apart. */
 :global(div.wb-row.wb-selected),
 :global(div.wb-row.wb-active) {
   color: var(--rtwiki-text, var(--mantine-color-text));
   border-color: transparent !important;
-  background: var(--wb-active-color);
-  box-shadow: inset 3px 0 0 var(--mantine-color-blue-filled);
+  background: var(--rtwiki-tree-selected);
+  box-shadow: inset var(--rtwiki-selection-accent-width) 0 0 var(--mantine-color-blue-filled);
 }
 
-/* Keep the blue fill (never the neutral hover tint) when a selected row is
-   hovered again, so the selection stays clearly visible in either theme. */
+/* Selected + hovered: a stronger version of the same accent, never the neutral
+   hover tint, so a selected row stays identifiable under the pointer. */
 :global(div.wb-row.wb-selected:hover),
 :global(div.wb-row.wb-active:hover) {
-  background: var(--wb-active-hover-color);
+  background: var(--rtwiki-tree-selected-hover);
 }
 
 /* Keyboard focus: clearly visible blue ring, independent of hover (audit
@@ -175,15 +269,15 @@
    specificity focus rule. */
 :global(div.wb-row.wb-focus) {
   border-color: transparent !important;
-  box-shadow: inset 0 0 0 2px var(--mantine-color-blue-filled) !important;
+  box-shadow: inset 0 0 0 var(--rtwiki-focus-ring-width) var(--mantine-color-blue-filled) !important;
 }
 
 :global(div.wb-row.wb-selected.wb-focus),
 :global(div.wb-row.wb-active.wb-focus) {
   border-color: transparent !important;
   box-shadow:
-    inset 3px 0 0 var(--mantine-color-blue-filled),
-    inset 0 0 0 2px var(--mantine-color-blue-filled) !important;
+    inset var(--rtwiki-selection-accent-width) 0 0 var(--mantine-color-blue-filled),
+    inset 0 0 0 var(--rtwiki-focus-ring-width) var(--mantine-color-blue-filled) !important;
 }
 
 /* Distinct drag/drop states (Feature 1 contract). */
@@ -192,52 +286,79 @@
 }
 
 :global(div.wb-row.wb-drop-target.wb-drop-before) {
-  box-shadow: inset 0 3px 0 0 var(--rtwiki-drop-target-border, var(--mantine-color-blue-6));
+  box-shadow: inset 0 var(--rtwiki-selection-accent-width) 0 0
+    var(--rtwiki-drop-target-border, var(--mantine-color-blue-6));
 }
 
 :global(div.wb-row.wb-drop-target.wb-drop-after) {
-  box-shadow: inset 0 -3px 0 0 var(--rtwiki-drop-target-border, var(--mantine-color-blue-6));
+  box-shadow: inset 0 calc(-1 * var(--rtwiki-selection-accent-width)) 0 0
+    var(--rtwiki-drop-target-border, var(--mantine-color-blue-6));
 }
 
 :global(div.wb-row.wb-drop-target.wb-drop-over) {
-  box-shadow: inset 0 0 0 2px var(--rtwiki-drop-target-border, var(--mantine-color-blue-6));
+  box-shadow: inset 0 0 0 var(--rtwiki-focus-ring-width)
+    var(--rtwiki-drop-target-border, var(--mantine-color-blue-6));
   background: color-mix(in srgb, var(--mantine-color-blue-filled) 14%, transparent);
 }
 
 /* Expander: disclosure control only. A crisp SVG chevron (mask) replaces the
    jagged unicode glyph. Collapsed points right; expanded rotates 90° to point
    down. Colour follows the expander token so it adapts to light/dark. */
+/* The expander occupies the same cell as one nesting level, so its box comes
+   from the library's own `--wb-icon-outer-width` and needs no override. Only
+   the glyph inside is sized here, and it now reads at 16px rather than 13.5px
+   so the disclosure control is visible without hovering. */
 :global(i.wb-expander) {
   color: transparent;
-  cursor: pointer;
-  width: var(--rtwiki-tree-expander-size) !important;
-  height: var(--rtwiki-tree-expander-size) !important;
   padding: 0;
   margin: 0;
   border: 0;
   border-radius: var(--mantine-radius-xs);
-  background-color: var(--wb-expander-color);
+  background-color: transparent;
   background-image: none;
-  -webkit-mask: var(--rtwiki-chevron) center / 75% no-repeat;
-  mask: var(--rtwiki-chevron) center / 75% no-repeat;
+  mask: none;
+  -webkit-mask: none;
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  cursor: default;
+  pointer-events: none;
   transition:
-    background-color 80ms ease,
-    transform 120ms ease;
+    background-color var(--rtwiki-motion-tree-quick) ease,
+    opacity var(--rtwiki-motion-tree-hover) ease-in,
+    transform var(--rtwiki-motion-fast) ease;
 }
 
 :global(i.wb-expander::before) {
   content: none;
 }
 
+/* Only real folder / expandable rows show the disclosure chevron mask.
+   Leaf and childless nodes receive wb-indent and remain completely blank/transparent. */
+:global(i.wb-expander.rtw-expander:not(.wb-indent)) {
+  cursor: pointer;
+  pointer-events: auto;
+  opacity: 0.65;
+  background-color: var(--wb-expander-color);
+  -webkit-mask: var(--rtwiki-chevron) center / var(--rtwiki-tree-expander-glyph) no-repeat;
+  mask: var(--rtwiki-chevron) center / var(--rtwiki-tree-expander-glyph) no-repeat;
+}
+
+:global(i.wb-expander.wb-indent) {
+  -webkit-mask: none !important;
+  mask: none !important;
+  background-color: transparent !important;
+  cursor: default !important;
+  pointer-events: none !important;
+}
+
 :global(i.wb-expander.rtw-expanded) {
   transform: rotate(90deg);
 }
 
-:global(div.wb-row:hover i.wb-expander),
-:global(div.wb-row.wb-focus i.wb-expander) {
+:global(div.wb-row:hover i.wb-expander.rtw-expander:not(.wb-indent)),
+:global(div.wb-row.wb-focus i.wb-expander.rtw-expander:not(.wb-indent)) {
+  opacity: 1;
   background-color: color-mix(
     in srgb,
     var(--rtwiki-text-muted, var(--mantine-color-dimmed)) 55%,
@@ -256,11 +377,11 @@
   flex: 0 0 auto;
 }
 
-/* Leaf and subfile rows render no expander, so reserve its width before the
-   icon. Without this the icon floats left of the parent's icon column and
-   looks stranded; the spacer keeps every type's icon on one vertical line. */
+/* Leaf and subfile rows render no expander, so their icon would sit one cell to
+   the left of every parent row's icon. Reserve exactly one expander cell,
+   expressed in the same token the cell itself uses, so the two cannot drift. */
 :global(span.wb-node:not(:has(i.wb-expander)) i.rtw-page-icon) {
-  margin-left: calc(var(--rtwiki-tree-expander-size) + var(--rtwiki-tree-expander-icon-gap));
+  margin-left: var(--wb-icon-outer-width);
 }
 
 :global(i.rtw-page-icon svg) {
@@ -299,14 +420,27 @@
   flex: 0 0 auto;
 }
 
-/* Title: 13px / 18px, one line, ellipsis. */
-:global(span.wb-title) {
+/* Title: 14px, one line, ellipsis. Matches the body reading size rather than
+   the smaller label size, so the tree is read rather than scanned.
+
+   Scoped to match the library's own selector and then some, so this outranks its
+   `min-width: 1em` on the same element. The library stylesheet is imported after
+   this module, and its selector is one level deeper
+   (`div.wunderbaum span.wb-node span.wb-title`), so an unscoped `span.wb-title`
+   rule loses outright - which is why the readability floor below was still being
+   reported as 14px after the rule looked correct. */
+:global(div.wunderbaum.wunderbaum span.wb-node span.wb-title) {
   flex: 1 1 auto;
-  min-width: 0;
   cursor: pointer;
-  font-size: 13px;
-  line-height: 18px;
+  font-size: var(--rtwiki-tree-title-size);
+  line-height: 1.25;
   vertical-align: middle;
+  /* Each nesting level costs 20px of title, and the tree does not scroll
+     sideways. Without a floor, a page eleven levels deep is left with roughly
+     one character of name and no way to read it. The floor guarantees the
+     ellipsis has something to show; the title attribute still carries the full
+     name on hover. */
+  min-width: var(--rtwiki-tree-min-title-width);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -319,23 +453,26 @@
 }
 
 /* Row action button: hidden until hover/focus; absolutely positioned so it
-   never changes row width or shifts the title. */
+   never changes row width or shifts the title. Circular chip matching Trilium Next. */
 :global(button.rtw-row-action) {
   display: none;
   position: absolute;
-  right: 4px;
+  right: var(--rtwiki-tree-action-offset);
   top: 50%;
   transform: translateY(-50%);
-  width: 20px;
-  height: 20px;
+  width: var(--rtwiki-tree-action-icon-size);
+  height: var(--rtwiki-tree-action-icon-size);
   border: none;
-  border-radius: var(--mantine-radius-xs);
+  border-radius: var(--rtwiki-radius-pill);
   background: transparent;
   color: var(--rtwiki-text-muted, var(--mantine-color-dimmed));
   cursor: pointer;
-  font-size: 14px;
+  font-size: var(--rtwiki-tree-action-font-size);
   line-height: 1;
   padding: 0;
+  transition:
+    background-color var(--rtwiki-motion-tree-hover) ease-out,
+    color var(--rtwiki-motion-tree-hover) ease-out;
 }
 
 :global(button.rtw-row-action::before) {
@@ -348,9 +485,12 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  /* Opaque surface so the glyph stays legible over the blue selection fill
-     (audit UI-005). */
-  background: var(--rtwiki-surface, var(--mantine-color-body));
+  /* Transparent rather than an opaque pane fill. An opaque surface kept the
+     glyph legible over the blue selection, but on a *selected* row it painted a
+     near-white square on top of the blue - hovering the item you had chosen
+     showed a white blot where the action button appeared. The glyph is now kept
+     legible by the row's own colour instead. */
+  background: transparent;
   color: var(--rtwiki-text, var(--mantine-color-text));
 }
 
@@ -366,7 +506,7 @@
 }
 
 :global(.rtw-type-subfile span.wb-title) {
-  font-size: 12.5px;
+  font-size: var(--rtwiki-tree-subfile-font-size);
   font-style: normal;
   color: color-mix(in srgb, var(--rtwiki-text, var(--mantine-color-text)) 72%, transparent);
 }
@@ -376,7 +516,7 @@
    block beneath the parent note (audit UI-006). */
 :global(div.wb-row.rtw-type-subfile span.wb-node) {
   border-left: 1px solid var(--rtwiki-border, var(--mantine-color-default-border));
-  padding-left: 6px;
+  padding-left: var(--rtwiki-tree-subfile-pad-left);
   margin-left: calc(-1 * var(--rtwiki-tree-indent-step) + 2px);
 }
 
@@ -387,10 +527,10 @@
  * gap between each icon and its label.
  */
 .treeMenu .treeMenuItem {
-  padding-left: 14px;
-  padding-right: 14px;
+  padding-left: var(--rtwiki-tree-menu-pad-inline);
+  padding-right: var(--rtwiki-tree-menu-pad-inline);
 }
 
 .treeMenu .treeMenuItemSection {
-  margin-right: 10px;
+  margin-right: var(--rtwiki-tree-menu-section-gap);
 }

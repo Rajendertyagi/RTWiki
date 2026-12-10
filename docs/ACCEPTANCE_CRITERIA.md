@@ -60,8 +60,23 @@ This document defines measurable, observable pass/fail criteria for the MVP. Eac
 | ID | Criterion | Pass Condition |
 |----|----------|---------------|
 | AC-029 | A user can upload an image file (PNG, JPG, GIF). | The image appears in the page and can be viewed by clicking it. |
-| AC-030 | A user can upload a PDF file. | The PDF appears as an attachable file in the page with a download link. |
-| AC-031 | A user can upload a document file (DOCX, ODT, TXT, MD). | The file appears as an attachable file in the page with a download link. |
+| AC-029a | A user can upload a WebP, AVIF or BMP image. | The image appears in the page and is served at the type its bytes actually are. |
+| AC-029b | An uploaded image is identified from its own structure, not from the request's declared type or its name. | A file that merely begins with a valid image signature is rejected; a real image sent under a false name and a false `Content-Type` is stored and served at its true type. |
+| AC-029c | An image declaring more than 50 megapixels in its header is rejected. | The application shows a message naming the pixel limit and the file is not stored. |
+| AC-029d | A rejected SVG upload is reported as an SVG. | The message names SVG as the reason, so the user is not told only that "something" is unsupported. |
+| AC-030 | A user can upload a PDF file. | The PDF is stored, its text is searchable, and it downloads rather than opening in the app. |
+| AC-030a | A user can upload a document file (DOCX, XLSX, PPTX, ODT, ODS, ODP, RTF, EPUB). | The document is stored and its text is searchable. |
+| AC-030b | A user can upload a plain text, Markdown or HTML file. | The text is extracted, stored, and searchable, and the file is not offered for download, because its type can never be established from its bytes. The text becomes part of the *attached document's* searchable text and is reachable through "View text"; it is **not** merged into the note's own rich content, which is a different feature (Markdown page import). |
+| AC-030c | A document is never rendered in the application's origin **without an explicit click**. | `GET /api/attachments/:id` sets `Content-Disposition: attachment`, a `default-src 'none'; sandbox` content security policy, and `X-Content-Type-Options: nosniff`. Inline serving exists only on the separate `/view` route, reached by choosing View, and the editor card embeds nothing — no `iframe`, `embed` or `object`. |
+| AC-030d | A document's identity comes from its bytes, not from its name or declared type. | A PDF renamed `.txt` is stored and served as a PDF, and its contents are not read as note text. |
+| AC-030e | A download filename cannot alter the response headers. | A filename containing CR, LF, a quote or a path separator produces a well-formed header with none of those characters able to terminate it. |
+| AC-031 | A user can upload a document file (DOCX, ODT, TXT, MD) **from the Rich Note toolbar**. | The Document control opens a file picker; the chosen file appears in the note as a card carrying its own name, and is still there after a reload. Reachable by control, not by position on the bar. |
+| AC-031a | A document is refused with a message that names a document. | An oversized or unsupported document is reported in document words. It is never described as an image, and never answered with an image-only reason such as a pixel count. |
+| AC-031b | A dropped or pasted document is explained on the document path, not the image path. | Dropping a PDF attaches it; dropping a PNG still attaches an image. Neither is reported as the other. |
+| AC-031c | An attached document offers three ways to open it, each a real keyboard-reachable control with a visible name. | **View text**, **View** and **Download** are all present, focusable, and labelled with those words rather than an icon alone. View and Download point at genuinely different routes. View opens in a new tab with `rel="noopener noreferrer"`. |
+| AC-031d | View text renders the text RTWiki already extracted, and says so when there is none. | The extracted text appears in the app. A document with no readable text — a scanned PDF — states that, and points at View or Download, rather than showing an empty box. |
+| AC-031e | View opens the document in a new tab and the browser draws it. | A real browser loads the view route, attaches its PDF viewer, and shows the document at `127.0.0.1`. A download produces no page; the response carries `inline` and the recorded byte-detected type. |
+| AC-031f | The view route does not weaken the download route or the application policy. | The download route still sends `attachment` with `sandbox`. The view route's policy is per-response and never inherits the application-wide `script-src 'self'`. |
 | AC-032 | An upload of a file with a disallowed extension is rejected. | The application shows an error message and the file is not stored. |
 | AC-033 | An upload of a file exceeding the size limit is rejected. | The application shows an error message and the file is not stored. |
 
@@ -123,7 +138,7 @@ This document defines measurable, observable pass/fail criteria for the MVP. Eac
 |----|----------|---------------|
 | AC-056 | The downloadable artifact is a `.zip` file containing an `.exe` and all runtime assets. | Extracting the zip shows a single executable. The `data/` and `logs/` directories are absent from the fresh ZIP; they are created automatically on first launch. |
 | AC-057 | Running the `.exe` starts the application without requiring any installed runtime. | The application launches and opens in the default browser. No error about missing Bun, Node, or .NET is shown. |
-| AC-058 | The application stores all mutable data beside the executable. | After first run, a `data/` directory and a `logs/` directory exist beside the `.exe`, containing `rtwiki.sqlite`, `attachments/`, `backups/`, and `rtwiki.log` respectively. No data is written to `%LOCALAPPDATA%` or any other system directory. |
+| AC-058 | The application stores all mutable data beside the executable. | After first run, a `data/` directory and a `logs/` directory exist beside the `.exe`, containing `rtwiki.sqlite`, `backups/`, and `rtwiki.log` respectively. Image bytes live inside the database ([ADR-014](adr/ADR-014-blob-stored-image-bytes.md)); an `attachments/` directory may exist on a workspace created before that change and is not written to. No data is written to `%LOCALAPPDATA%` or any other system directory. |
 
 ## 14. Non-Functional Targets
 
@@ -147,7 +162,7 @@ These criteria validate the rich-content model (native blocks, `rt-*` HTML, and 
 | AC-067 | A Grid block (L1) is a first-class multi-column responsive layout. | The grid renders two or more columns that reflow on narrow widths. |
 | AC-068 | Mathematical formulas render inline and as block. | Both inline and block formulas render as properly formatted math notation. |
 | AC-069 | Mermaid diagrams, including mind maps, render. | The diagram renders as a visual graphic within the page. |
-| AC-070 | Imported images are localized to `data/attachments/`. | Images referenced by imported content are stored locally and their references are rewritten; they display offline. |
+| AC-070 | Imported images are localized to application storage. | Images referenced by imported content are stored locally and their references are rewritten; they display offline. |
 | AC-071 | A note-package with an invalid or missing manifest is rejected. | The application shows a clear error and writes no partial data. |
 | AC-072 | A failed import rolls back completely. | After a failed import, all previously existing pages remain unchanged and intact. |
 | AC-073 | Unknown block types are preserved, not deleted. | An unrecognized block is stored, rendered with a safe fallback, and flagged for review. |
@@ -178,10 +193,10 @@ available. See [ADR-011](adr/ADR-011-tauri-desktop-wrapper.md).
 | AC-089 | Closing the window minimizes to the tray instead of quitting. | Clicking the window close button hides the window; the tray icon remains and the server keeps running. |
 | AC-090 | A second launch focuses the existing window. | Starting `RTWiki.exe` while an instance runs brings the existing window forward; no second server starts. |
 | AC-091 | Autostart is opt-in and effective after login. | Enabling Start with Windows (Settings or tray) registers launch-at-login; after reboot and login the app is running without manual start. |
-| AC-092 | Window geometry persists across restarts in the portable folder. | Resizing/moving the window, quitting, and relaunching restores the geometry from `data/window-state.json`; no state is written outside the application folder. |
+| AC-092 | Window geometry persists across restarts in the portable folder. | Resizing/moving the window, quitting, and relaunching restores the geometry from the `window.geometry` row in the SQLite `settings` table; no state is written outside the application folder. |
 | AC-093 | Scheduler notifications surface as OS toasts from the desktop app. | A due study reminder shows a native OS notification while the window is minimized to the tray. |
 | AC-094 | Browser mode still works from the desktop package. | Tray "Open in Browser" and `RTWiki.exe --browser` open the default browser at the running server with full functionality. |
-| AC-095 | A saved port applies after relaunch. | Saving a valid port persists `data/server.json`; after relaunch the server listens on the new port. Invalid ports are rejected with a clear error. |
+| AC-095 | A saved port applies after relaunch. | Saving a valid port persists the `server.port` row in the SQLite `settings` table; after relaunch the server listens on the new port. Invalid ports are rejected with a clear error. |
 | AC-096 | The desktop Restart button respawns the server on the new port. | After saving a port, Restart now shuts the server down, the shell respawns the sidecar, and the window reloads on the new URL. |
 | AC-097 | Window close follows the configured behavior. | `ask` shows a dialog, `minimize` hides to the tray, `quit` exits; a Settings change applies to the next close without restart. |
 
@@ -209,3 +224,36 @@ artifact. It supplements, and does not replace, the MVP criteria above.
 8. Cards show readable previews; raw serialized JSON is never displayed.
 9. Search filters pages by title.
 10. No obsolete placeholder copy remains in the UI.
+
+## Bootstrap (startup sequence) and graceful shutdown acceptance criteria
+
+- AC-BOOT-1: A second copy is detected before any data folder or database is
+  created; the only earlier access is a read-only port probe.
+- AC-BOOT-2: An unwritable data folder produces a friendly, actionable message
+  and no database is created.
+- AC-BOOT-3: A damaged database stops startup with a message pointing at
+  `data/backups/`.
+- AC-BOOT-4: Each invalid setting resets only itself, in memory.
+- AC-BOOT-5: A busy port produces a clear message naming the port and the
+  `--port` override; no different port is auto-picked.
+- AC-BOOT-6: The server reports healthy before the window opens, and every step
+  emits a named log event so a failed start shows where it stopped.
+- AC-SHUT-1: Graceful shutdown runs on window close, quit menu, restart and
+  system shutdown, and is idempotent.
+- AC-SHUT-2: Window position is saved best effort; stopping work is bounded and
+  never hangs.
+- AC-SHUT-3: Pending database changes are fully saved into the main file with a
+  short limit; a failure is logged and the database still closes. The folder is
+  **normally safe to copy after a clean close** (asserted by a test).
+- AC-SHUT-4: The clean-exit marker is removed on a clean exit and its absence on
+  the next start reports an unclean previous run. No restart/shutdown flag files
+  exist.
+- AC-SHUT-5: The server is stopped only when this shell owns it (it spawned it).
+  Ownership is a Windows Job Object with `KILL_ON_JOB_CLOSE`: killing the shell
+  kills the server, so no orphan remains. A borrowed server is never stopped.
+- AC-CRASH-1: After a crash the next start recovers with no data loss and the
+  first log line says the previous run did not close cleanly; a second copy does
+  not mistake the first copy's marker for a crash.
+- AC-A1: The compiled server is PE subsystem 2 (GUI) and opens no console window.
+- AC-A2: Clicking X with `closeBehavior = "ask"` shows the close dialog.
+- AC-A3: No `RTWikiServer.exe` remains after quitting by any route.

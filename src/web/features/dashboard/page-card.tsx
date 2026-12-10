@@ -1,8 +1,8 @@
 import { ActionIcon, Card, Menu } from '@mantine/core'
 import type { Page } from '@rtwiki/shared/contracts/pages'
 import { IconCopy, IconDotsVertical, IconTrash } from '@tabler/icons-react'
+import { PageIdentityBadge } from '../../components/page-identity-badge.js'
 import { pageTypeLabel } from '../../components/page-type-badge.js'
-import { PageTypeIcon } from '../../components/page-type-icon.js'
 import { UI_TEXT } from '../../config/index.js'
 import { debugLog } from '../../diagnostics/debug-log.js'
 import { formatDate } from '../../util/format-date.js'
@@ -34,7 +34,7 @@ interface PageCardProps {
 export function PageCard({ page, onOpen, onDuplicate, onDelete }: PageCardProps): JSX.Element {
   const displayTitle = page.title || UI_TEXT.untitledPage
   const preview = pagePreviewText(page)
-  const isVisual = page.pageType === 'diagram' || page.pageType === 'mindmap'
+  const isVisual = page.pageType === 'diagram'
 
   return (
     <Card
@@ -55,7 +55,13 @@ export function PageCard({ page, onOpen, onDuplicate, onDelete }: PageCardProps)
       >
         <span className={classes.cardHeader}>
           <span className={classes.typeTile} aria-hidden="true">
-            <PageTypeIcon pageType={page.pageType} size={14} />
+            <PageIdentityBadge
+              pageType={page.pageType}
+              icon={page.icon}
+              color={page.color}
+              size={14}
+              testId={`card-identity-${page.id}`}
+            />
           </span>
           <span className={classes.cardTitle} title={displayTitle}>
             {displayTitle}
@@ -66,11 +72,16 @@ export function PageCard({ page, onOpen, onDuplicate, onDelete }: PageCardProps)
           <span className={classes.cardPreview}>{preview}</span>
         ) : isVisual ? (
           <span className={classes.cardPlaceholder}>
-            <PageTypeIcon pageType={page.pageType} size={28} />
+            <PageIdentityBadge
+              pageType={page.pageType}
+              icon={page.icon}
+              color={page.color}
+              size={28}
+            />
             <span>{pageTypeLabel(page.pageType)}</span>
           </span>
         ) : (
-          <span className={classes.cardPreview}>{UI_TEXT.editorPlaceholderContent}</span>
+          <span className={classes.cardPreview}>{UI_TEXT.emptyPagePreview}</span>
         )}
 
         <span className={classes.cardMeta}>

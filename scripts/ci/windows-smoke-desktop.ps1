@@ -87,6 +87,32 @@ if ($hShellBuild -ne $hShellApp) { throw 'SHELL IDENTITY MISMATCH' }
 if ($hSidecarBuild -ne $hSidecarApp) { throw 'SIDECAR IDENTITY MISMATCH' }
 Write-Host 'IDENTITY OK: shell and sidecar match their build outputs'
 
+# A1 proof: BOTH the shell and the sidecar must be GUI-subsystem (2) PE images,
+# so Windows never creates a console window for either. CREATE_NO_WINDOW in
+# sidecar.rs is additional defence-in-depth, not the primary control. The shell
+# is made GUI by the windows_subsystem attribute in src-tauri/src/main.rs.
+function Get-PeSubsystem([string] $Path) {
+  $stream = [IO.File]::OpenRead((Resolve-Path $Path))
+  try {
+    $reader = New-Object IO.BinaryReader($stream)
+    $stream.Position = 0x3C
+    $peOffset = $reader.ReadInt32()
+    $stream.Position = $peOffset + 4 + 20 + 68
+    return $reader.ReadUInt16()
+  } finally {
+    $stream.Dispose()
+  }
+}
+$shellSubsystem = Get-PeSubsystem $exe
+if ($shellSubsystem -ne 2) {
+  throw "Shell PE subsystem is $shellSubsystem, expected 2 (GUI). Add the windows_subsystem attribute to src-tauri/src/main.rs"
+}
+$sidecarSubsystem = Get-PeSubsystem $sidecar
+if ($sidecarSubsystem -ne 2) {
+  throw "Sidecar PE subsystem is $sidecarSubsystem, expected 2 (GUI). Add hideConsole:true in scripts/build.ts"
+}
+Write-Host "A1 SUBSYSTEM OK: shell and sidecar PE subsystem=2 (GUI, no console window)"
+
 $p = $null
 $secondP = $null
 $shutdownToken = $null
@@ -159,6 +185,65 @@ try {
   if ([string]::IsNullOrWhiteSpace($root.Content)) { throw 'GET / returned empty HTML' }
   Write-Host 'ROOT OK: GET / serves the SPA'
 
+  # A2 proof: with closeBehavior="ask", clicking X must show the in-app close
+  # dialog. The Rust shell only emits rtwiki:close-request when the frontend's
+  # close_dialog_ready handshake has armed it; this asserts the real dialog is
+  # visible through Windows UI Automation, then cancels it so the shell lives on.
+  $askBody = '{"closeBehavior":"ask","rememberCloseChoice":false}'
+  Invoke-WebRequest "$Base/api/settings/desktop" -Method PUT -Body $askBody `
+    -Headers @{ 'Content-Type' = 'application/json' } -UseBasicParsing | Out-Null
+
+  # The frontend arms the handshake on mount. On a loaded CI runner that mount
+  # can outlast the shell's 1.5s retry window, after which the shell hides to
+  # tray and no dialog ever appears. Wait for the explicit readiness log before
+  # clicking X so the assertion tests the dialog, not mount timing.
+  $shellLog = Join-Path $appDir 'logs/rtwiki-shell.log'
+  $readyDeadline = (Get-Date).AddSeconds(30)
+  $handshakeArmed = $false
+  while ((Get-Date) -lt $readyDeadline) {
+    if ((Test-Path $shellLog -PathType Leaf) -and
+        (Select-String -Path $shellLog -SimpleMatch 'close_dialog_ready invoked' -Quiet)) {
+      $handshakeArmed = $true
+      break
+    }
+    Start-Sleep -Milliseconds 250
+  }
+  if (-not $handshakeArmed) { throw 'A2: frontend close_dialog_ready handshake never armed' }
+  Write-Host 'A2 HANDSHAKE OK: frontend armed the close dialog listener'
+
+  $p.Refresh()
+  if (-not $p.CloseMainWindow()) { throw 'A2: could not send WM_CLOSE to the shell' }
+
+  # Poll the UI Automation tree instead of a single fixed-delay lookup: tree
+  # population is not deterministic on a shared runner.
+  Add-Type -AssemblyName UIAutomationClient
+  Add-Type -AssemblyName UIAutomationTypes
+  $uiRoot = [System.Windows.Automation.AutomationElement]::RootElement
+  $dialogCondition = New-Object System.Windows.Automation.PropertyCondition(
+    [System.Windows.Automation.AutomationElement]::NameProperty, 'Close RTWiki?')
+  $dialogDeadline = (Get-Date).AddSeconds(15)
+  $dialog = $null
+  while ((Get-Date) -lt $dialogDeadline) {
+    $dialog = $uiRoot.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $dialogCondition)
+    if ($dialog) { break }
+    Start-Sleep -Milliseconds 250
+  }
+  if (-not $dialog) { throw 'A2: close dialog did not appear when X was clicked' }
+  Write-Host 'A2 DIALOG OK: close dialog appeared when X was clicked'
+  # Dismiss with Cancel so the shell stays resident for the remaining checks.
+  $cancelCondition = New-Object System.Windows.Automation.PropertyCondition(
+    [System.Windows.Automation.AutomationElement]::NameProperty, 'Cancel')
+  $cancel = $dialog.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $cancelCondition)
+  if ($cancel) {
+    $invoke = $cancel.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
+    $invoke.Invoke()
+  } else {
+    # No Cancel element exposed: the dialog's own Escape handler closes it.
+    $p.Refresh()
+    if (-not $p.HasExited) { $p.CloseMainWindow() | Out-Null }
+  }
+  Start-Sleep -Seconds 1
+
   # Second shell instance must attach (single-instance) and exit cleanly.
   $secondP = Start-Process -FilePath $exe -WorkingDirectory $workDir `
              -NoNewWindow -PassThru -RedirectStandardOutput (Join-Path $DiagDir 'desktop-second.out.txt') `
@@ -206,6 +291,100 @@ try {
   }
   if (-not $completeSeen) { throw 'shutdown_complete event missing after authorized shutdown' }
   Write-Host 'LOG FINAL OK: shutdown_complete persisted; shutdown token absent'
+
+  # A3 proof (new design): ownership is a process relationship, not a marker.
+  #   1. A shell starts and owns a sidecar via a Windows Job Object.
+  #   2. The shell is killed forcibly (Task Manager equivalent). The OS must
+  #      terminate the sidecar with it — no orphan, no marker involved.
+  #   3. A standalone server is started (as browser mode would). A shell launched
+  #      against it must USE it but never stop it — the borrowed-server rule.
+  if ($null -ne $p) {
+    $p.Refresh()
+    if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
+  }
+  Start-Sleep -Seconds 2
+
+  $ownerP = $null
+  $borrowShellP = $null
+  $standaloneP = $null
+  $a3SidecarPid = $null
+  try {
+    # --- Part 1: kill the shell, the server must die with it (Job Object) ---
+    $ownerP = Start-Process -FilePath $exe -WorkingDirectory $workDir `
+              -NoNewWindow -PassThru -RedirectStandardOutput (Join-Path $DiagDir 'desktop-a3-owner.out.txt') `
+              -RedirectStandardError (Join-Path $DiagDir 'desktop-a3-owner.err.txt')
+    $ownerReady = $false
+    for ($i = 0; $i -lt 60; $i++) {
+      try {
+        $r = Invoke-WebRequest "$Base/health" -UseBasicParsing -TimeoutSec 2
+        if ($r.StatusCode -eq 200) { $ownerReady = $true; break }
+      } catch { }
+      Start-Sleep -Seconds 1
+    }
+    if (-not $ownerReady) { throw 'A3: owner shell did not become ready' }
+    $ownerListener = Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue
+    if (-not $ownerListener) { throw 'A3: owner shell has no sidecar listener' }
+    $a3SidecarPid = $ownerListener[0].OwningProcess
+    Write-Host "A3 OWNER OK: shell $($ownerP.Id) owns sidecar PID $a3SidecarPid"
+
+    # Kill the shell forcibly. The Job Object must take the server with it.
+    Stop-Process -Id $ownerP.Id -Force -ErrorAction SilentlyContinue
+    $ownerP | Wait-Process -Timeout 20 -ErrorAction SilentlyContinue
+    Start-Sleep -Seconds 3
+    $survivor = Get-Process -Id $a3SidecarPid -ErrorAction SilentlyContinue
+    if ($survivor) { throw "A3: sidecar PID $a3SidecarPid survived the shell being killed (Job Object failed)" }
+    $listenerAfter = Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue
+    if ($listenerAfter) { throw 'A3: port still has a listener after the shell was killed' }
+    Write-Host "A3 JOB OBJECT OK: sidecar PID $a3SidecarPid died with the shell; no orphan"
+
+    # --- Part 2: a borrowed server is used but never stopped ---
+    $standaloneP = Start-Process -FilePath $sidecar -WorkingDirectory $appDir `
+                   -ArgumentList '--no-open','--port',"$Port" -PassThru `
+                   -RedirectStandardOutput (Join-Path $DiagDir 'desktop-a3-standalone.out.txt') `
+                   -RedirectStandardError (Join-Path $DiagDir 'desktop-a3-standalone.err.txt')
+    $borrowReady = $false
+    for ($i = 0; $i -lt 30; $i++) {
+      try {
+        $r = Invoke-WebRequest "$Base/health" -UseBasicParsing -TimeoutSec 2
+        if ($r.StatusCode -eq 200) { $borrowReady = $true; break }
+      } catch { }
+      Start-Sleep -Seconds 1
+    }
+    if (-not $borrowReady) { throw 'A3: standalone server did not become ready' }
+    $borrowShellP = Start-Process -FilePath $exe -WorkingDirectory $workDir `
+                    -NoNewWindow -PassThru -RedirectStandardOutput (Join-Path $DiagDir 'desktop-a3-borrow.out.txt') `
+                    -RedirectStandardError (Join-Path $DiagDir 'desktop-a3-borrow.err.txt')
+    Start-Sleep -Seconds 6
+    $borrowListener = Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue
+    if (-not $borrowListener -or $borrowListener[0].OwningProcess -ne $standaloneP.Id) {
+      throw 'A3: shell replaced the borrowed server instead of using it'
+    }
+    Write-Host "A3 BORROW OK: shell uses standalone server PID $($standaloneP.Id) without replacing it"
+
+    # Close the borrowing shell. The borrowed server must survive.
+    $setBody = '{"closeBehavior":"quit","rememberCloseChoice":false}'
+    Invoke-WebRequest "$Base/api/settings/desktop" -Method PUT -Body $setBody `
+      -Headers @{ 'Content-Type' = 'application/json' } -UseBasicParsing | Out-Null
+    $borrowShellP.Refresh()
+    if (-not $borrowShellP.CloseMainWindow()) { throw 'A3: could not send WM_CLOSE to the borrowing shell' }
+    $borrowShellP | Wait-Process -Timeout 15 -ErrorAction SilentlyContinue
+    $borrowShellP.Refresh()
+    if (-not $borrowShellP.HasExited) { throw 'A3: borrowing shell did not exit' }
+    Start-Sleep -Seconds 2
+    $standaloneAlive = Get-Process -Id $standaloneP.Id -ErrorAction SilentlyContinue
+    if (-not $standaloneAlive) { throw 'A3: shell stopped a server it did not start' }
+    Write-Host 'A3 BORROW SURVIVES OK: borrowed server still running after the shell closed'
+  } finally {
+    foreach ($proc in @($ownerP, $borrowShellP, $standaloneP)) {
+      if ($null -ne $proc) {
+        $proc.Refresh()
+        if (-not $proc.HasExited) { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue }
+      }
+    }
+    if ($null -ne $a3SidecarPid) {
+      Stop-Process -Id $a3SidecarPid -Force -ErrorAction SilentlyContinue
+    }
+  }
 
   Write-Host 'DESKTOP SMOKE TEST PASSED'
 } catch {

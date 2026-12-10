@@ -1,22 +1,36 @@
 import { ActionIcon, Button, Group, Popover, Stack, Text, UnstyledButton } from '@mantine/core'
-import type { Page } from '@rtwiki/shared/contracts/pages'
+import type { Page, PageType } from '@rtwiki/shared/contracts/pages'
+import type { NoteColor, NoteIcon } from '@rtwiki/shared/schemas/note-identity'
 import { IconArrowBackUp, IconArrowUpRight, IconHome, IconInfoCircle } from '@tabler/icons-react'
 import type { ReactNode } from 'react'
 import { Fragment, useEffect, useState } from 'react'
+import { PageIdentityBadge } from '../../components/page-identity-badge.js'
 import { UI_TEXT } from '../../config/index.js'
 import { getBacklinks, getOutgoingLinks } from '../../services/pages-api.js'
+import { RTWIKI_SCROLL } from '../../theme/registry.js'
 import { formatDate, formatRelativeTime } from '../../util/format-date.js'
 import { pagePlainText } from '../../util/page-preview-text.js'
+import { PAGE_TYPE_REGISTRY } from '../pages/page-type-registry.js'
+import type { StatusSaveState } from './save-state.js'
 import classes from './status-bar.module.css'
 
-export type StatusSaveState = 'clean' | 'saving' | 'saved' | 'error'
+// The save states and the mapping onto them live in ./save-state.ts, shared by
+// every editor. Re-exported so existing importers keep one obvious entry point.
+export type { StatusSaveState } from './save-state.js'
 
 interface StatusBarProps {
   /** Compact page-type label shown on the left (e.g. "Rich Note"). */
   pageTypeLabel: string
   /** Ancestor chain (excluding the open page) for the clickable breadcrumb.
-   *  Mirrors Trilium's status-bar breadcrumb of links to parent notes. */
-  breadcrumb?: Array<{ id: string; title: string }>
+   *  Mirrors Trilium's status-bar breadcrumb of links to parent notes. Identity
+   *  fields are optional so older callers keep working unchanged. */
+  breadcrumb?: Array<{
+    id: string
+    title: string
+    pageType?: PageType
+    icon?: NoteIcon | null
+    color?: NoteColor | null
+  }>
   /** Navigates to the dashboard / home (Trilium's root breadcrumb icon). */
   onHome?: () => void
   /** True when the dashboard is the active view; colours the home icon like
@@ -77,18 +91,22 @@ export function StatusBar({
   onOpenPage,
   children
 }: StatusBarProps): JSX.Element {
+  // 'pending' is deliberately distinct from 'clean'. Autosave is debounced, so
+  // there is a window in which an edit exists but no save has run yet. Folding
+  // that window into 'clean' made the bar announce "Saved" for work that was
+  // still only in memory, which is the one thing a save indicator must never do.
   const saveLabel =
     saveState === 'saving'
       ? UI_TEXT.saveStatusSaving
       : saveState === 'error'
         ? UI_TEXT.saveStatusError
-        : UI_TEXT.saveStatusSaved
+        : saveState === 'pending'
+          ? UI_TEXT.saveStatusPending
+          : UI_TEXT.saveStatusSaved
 
   const text = page ? pagePlainText(page) : ''
   const showWordCount =
-    page != null &&
-    (page.pageType === 'rich' || page.pageType === 'markdown' || page.pageType === 'html') &&
-    text.length > 0
+    page != null && PAGE_TYPE_REGISTRY[page.pageType].supportsWordCount && text.length > 0
   const wordCount = showWordCount ? text.trim().split(/\s+/).filter(Boolean).length : 0
   const charCount = text.length
 
@@ -155,46 +173,75 @@ export function StatusBar({
 
   return (
     <div
-      className={classes.bar}
+      className={`${classes.bar} ${RTWIKI_SCROLL}`}
       role="status"
       aria-live="polite"
       data-testid="workspace-status-bar"
     >
       <div className={classes.left}>
+        {page ? (
+          <PageIdentityBadge
+            pageType={page.pageType}
+            icon={page.icon}
+            color={page.color}
+            size={14}
+            testId="status-identity"
+          />
+        ) : null}
         <Text size="xs" c="dimmed" className={classes.typeLabel}>
           {pageTypeLabel}
         </Text>
-        {page ? (
-          <nav className={classes.breadcrumb} aria-label={UI_TEXT.pageLocationLabel}>
-            <ActionIcon
-              variant={activeHome ? 'filled' : 'subtle'}
-              color={activeHome ? 'blue' : 'gray'}
-              size="sm"
-              onClick={() => onHome?.()}
-              aria-label={UI_TEXT.utilityRailHome}
-              aria-current={activeHome ? 'page' : undefined}
-              className={classes.homeButton}
-              data-testid="status-home"
-            >
-              <IconHome size={16} />
-            </ActionIcon>
-            {breadcrumb?.map((crumb) => (
-              <Fragment key={crumb.id}>
-                <UnstyledButton
-                  className={classes.crumb}
-                  onClick={() => onOpenPage?.(crumb.id)}
-                  data-testid="status-crumb"
-                >
-                  {crumb.title}
-                </UnstyledButton>
-                <span className={classes.crumbSep} aria-hidden>
-                  ›
-                </span>
-              </Fragment>
-            ))}
-            <span className={classes.crumbCurrent}>{page.title || UI_TEXT.untitledPage}</span>
-          </nav>
-        ) : null}
+        {/*
+          The location breadcrumb renders for the dashboard too, not only when a
+          page is open. It used to be gated on `page`, so on Home the bar showed
+          nothing but the app name and the readiness line: no indication of
+          where you were and no way to get back. With no page there is simply no
+          breadcrumb trail, but the Home button and its label still belong.
+        */}
+        <nav className={classes.breadcrumb} aria-label={UI_TEXT.pageLocationLabel}>
+          <ActionIcon
+            variant={activeHome ? 'filled' : 'subtle'}
+            color={activeHome ? 'blue' : 'gray'}
+            size="sm"
+            onClick={() => onHome?.()}
+            aria-label={UI_TEXT.utilityRailHome}
+            aria-current={activeHome ? 'page' : undefined}
+            className={classes.homeButton}
+            data-testid="status-home"
+          >
+            <IconHome size={16} />
+          </ActionIcon>
+          {page ? (
+            <>
+              {breadcrumb?.map((crumb) => (
+                <Fragment key={crumb.id}>
+                  <UnstyledButton
+                    className={classes.crumb}
+                    onClick={() => onOpenPage?.(crumb.id)}
+                    data-testid="status-crumb"
+                  >
+                    {crumb.pageType ? (
+                      <PageIdentityBadge
+                        pageType={crumb.pageType}
+                        icon={crumb.icon}
+                        color={crumb.color}
+                        size={12}
+                        testId={`status-crumb-identity-${crumb.id}`}
+                      />
+                    ) : null}
+                    {crumb.title}
+                  </UnstyledButton>
+                  <span className={classes.crumbSep} aria-hidden>
+                    ›
+                  </span>
+                </Fragment>
+              ))}
+              <span className={classes.crumbCurrent}>{page.title || UI_TEXT.untitledPage}</span>
+            </>
+          ) : (
+            <span className={classes.crumbCurrent}>{UI_TEXT.dashboardTitle}</span>
+          )}
+        </nav>
         {children}
       </div>
 
@@ -244,7 +291,7 @@ export function StatusBar({
               <Text size="xs" fw={600} c="dimmed" className={classes.dropdownHeader}>
                 {UI_TEXT.backlinksHeading}
               </Text>
-              <Stack gap={2} className={classes.backlinksList}>
+              <Stack gap={2} className={`${classes.backlinksList} ${RTWIKI_SCROLL}`}>
                 {backlinks?.map((entry) => (
                   <UnstyledButton
                     key={entry.id}
@@ -279,7 +326,7 @@ export function StatusBar({
               <Text size="xs" fw={600} c="dimmed" className={classes.dropdownHeader}>
                 {UI_TEXT.statusLinksLabel}
               </Text>
-              <Stack gap={2} className={classes.backlinksList}>
+              <Stack gap={2} className={`${classes.backlinksList} ${RTWIKI_SCROLL}`}>
                 {outgoing?.map((entry) => (
                   <UnstyledButton
                     key={entry.id}

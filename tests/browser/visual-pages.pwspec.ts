@@ -35,11 +35,7 @@ test.describe('dedicated diagram and mind map pages', () => {
     expect(pageErrors, 'no uncaught browser exceptions').toEqual([])
   })
 
-  async function createViaDialog(
-    page: Page,
-    title: string,
-    type: 'diagram' | 'mindmap'
-  ): Promise<void> {
+  async function createViaDialog(page: Page, title: string, type: 'diagram'): Promise<void> {
     await page.goto('/')
     await page.locator('[aria-label="New page"]').first().click()
     const dialog = page.getByRole('dialog')
@@ -54,12 +50,14 @@ test.describe('dedicated diagram and mind map pages', () => {
     await createViaDialog(page, title, 'diagram')
     // Starter flowchart renders immediately in view mode.
     await expect(page.getByTestId('diagram-rendered').locator('svg')).toBeVisible()
-    // The tree shows the new page with its type label.
-    await expect(page.locator('[role="tree"]').getByText(title)).toBeVisible()
+    // The tree shows the new page with its type label. Wunderbaum overwrites
+    // React's role="tree" with role="treegrid", so the stable hook is the
+    // container's test id (see tree-geometry.pwspec.ts:440).
+    await expect(page.getByTestId('page-tree').getByText(title)).toBeVisible()
   })
 
-  test('create a Mind Map child page from the tree context menu', async ({ page }) => {
-    const parentTitle = uniqueTitle('MindMap Parent')
+  test('create a Diagram child page from the tree context menu', async ({ page }) => {
+    const parentTitle = uniqueTitle('Diagram Child Parent')
     await page.goto('/')
     await page.locator('[aria-label="New page"]').first().click()
     const dialog = page.getByRole('dialog')
@@ -67,15 +65,49 @@ test.describe('dedicated diagram and mind map pages', () => {
     await dialog.getByRole('button', { name: /create/i }).click()
     await expect(page.locator('[data-testid="rich-editor"]')).toBeVisible()
 
-    // Right-click the row → context menu → Mind map page (child).
+    // Right-click the row → context menu → Diagram page (child).
     const row = page.locator('[role="treeitem"]', { hasText: parentTitle }).first()
     await row.click({ button: 'right' })
     await expect(page.getByTestId('tree-context-menu')).toBeVisible()
     await page.getByRole('menuitem', { name: 'Insert child note' }).hover()
-    await page.getByRole('menuitem', { name: 'Mind map page' }).click()
-    await expect(page.getByTestId('mindmap-workspace')).toBeVisible({ timeout: 15_000 })
+    // The type submenu is built from PAGE_TYPE_REGISTRY. There is no
+    // `newChildDiagramPage` key in UI_TEXT, so the diagram entry falls back to
+    // `diagramPage` ("Diagram") rather than the old hardcoded "Diagram page".
+    await page.getByRole('menuitem', { name: 'Diagram', exact: true }).click()
+    await expect(page.getByTestId('diagram-workspace')).toBeVisible({ timeout: 15_000 })
     // The new page is a child of the parent (visible in breadcrumb or tree).
-    await expect(page.getByTestId('mindmap-rendered').locator('svg')).toBeVisible()
+    await expect(page.getByTestId('diagram-rendered').locator('svg')).toBeVisible()
+  })
+
+  // The Mind Map page is retired. These assert the removal rather than trusting
+  // it: a creation path that survived would let a user make a page whose type the
+  // API now rejects, and the failure would surface as a confusing error at save.
+  test('no Mind Map page can be created from the New Page dialog', async ({ page }) => {
+    await page.goto('/')
+    await page.locator('[aria-label="New page"]').first().click()
+    const dialog = page.getByRole('dialog')
+    await expect(dialog.getByTestId('new-page-type-diagram')).toBeVisible()
+    await expect(dialog.getByTestId('new-page-type-mindmap')).toHaveCount(0)
+    await expect(dialog.getByText('Mind map', { exact: true })).toHaveCount(0)
+  })
+
+  test('no Mind Map page can be created from the tree context menu', async ({ page }) => {
+    const parentTitle = uniqueTitle('No MindMap Parent')
+    await page.goto('/')
+    await page.locator('[aria-label="New page"]').first().click()
+    const dialog = page.getByRole('dialog')
+    await dialog.getByLabel('Title').fill(parentTitle)
+    await dialog.getByRole('button', { name: /create/i }).click()
+    await expect(page.locator('[data-testid="rich-editor"]')).toBeVisible()
+
+    const row = page.locator('[role="treeitem"]', { hasText: parentTitle }).first()
+    await row.click({ button: 'right' })
+    await expect(page.getByTestId('tree-context-menu')).toBeVisible()
+    await page.getByRole('menuitem', { name: 'Insert child note' }).hover()
+    // Registry-driven label: no `newChildDiagramPage` key exists, so the entry
+    // falls back to `diagramPage` ("Diagram"). Mind Map is retired and absent.
+    await expect(page.getByRole('menuitem', { name: 'Diagram', exact: true })).toBeVisible()
+    await expect(page.getByRole('menuitem', { name: 'Mind map page' })).toHaveCount(0)
   })
 
   test('diagram workspace: edit mode with live preview, template, apply/cancel', async ({
@@ -92,22 +124,51 @@ test.describe('dedicated diagram and mind map pages', () => {
     await expect(page.getByTestId('diagram-rendered').locator('svg')).toBeVisible()
 
     // Enter edit mode; live preview renders without Apply.
-    await page.getByTestId('diagram-edit-button').click()
+    await page.getByTestId('diagram-block-edit-0').click()
     const input = page.getByTestId('diagram-source-input')
     await input.fill('sequenceDiagram\n    Alice->>Bob: Hi')
     await expect(page.getByTestId('diagram-live-preview').locator('svg')).toBeVisible()
 
-    // Template picker loads a starter into the source.
-    await page.getByTestId('diagram-template').click()
-    await page.getByText('Flowchart', { exact: true }).click()
-    await expect(page.getByTestId('diagram-source-input')).toHaveValue(/graph|flowchart/)
+    // The template controls are in the page's toolbar row now, not in the edit
+    // pane, and choosing one adds a diagram rather than filling the source. So
+    // this step is gone from here; the picker's behaviour is covered in
+    // diagram-templates.pwspec.ts against the toolbar itself. What remains of this
+    // test is the source editor itself.
 
     // Cancel restores the applied source; then apply a real change.
     await page.getByTestId('diagram-cancel').click()
-    await page.getByTestId('diagram-edit-button').click()
+    await page.getByTestId('diagram-block-edit-0').click()
     await page.getByTestId('diagram-source-input').fill('stateDiagram-v2\n    [*] --> Idle')
     await page.getByTestId('diagram-apply').click()
     await expect(page.getByTestId('diagram-rendered').locator('svg')).toBeVisible()
+  })
+
+  test('a broken diagram does not take the rest of the page with it', async ({ page, request }) => {
+    const title = uniqueTitle('Bad Diagram Among Good')
+    const res = await request.post('/api/pages', {
+      data: {
+        title,
+        pageType: 'diagram',
+        content: JSON.stringify({
+          version: 2,
+          type: 'diagram',
+          blocks: [
+            { id: 'good', source: 'flowchart TD\n    A[Fine] --> B[Also fine]' },
+            { id: 'bad', source: 'graph TD\n  A [broken' }
+          ]
+        })
+      }
+    })
+    expect(res.status()).toBe(201)
+    await page.goto('/')
+    await page.getByRole('button', { name: `Open ${title}`, exact: true }).click()
+    await expect(page.getByTestId('diagram-workspace')).toBeVisible()
+
+    // Only the broken block shows an error; the good one still draws. Before the
+    // block list, one failure replaced the single canvas for the whole page.
+    await expect(page.getByTestId('diagram-block-1-error')).toBeVisible({ timeout: 15_000 })
+    await expect(page.getByTestId('diagram-block-0-error')).toHaveCount(0)
+    await expect(page.getByTestId('diagram-block-0').locator('svg').first()).toBeVisible()
   })
 
   test('invalid diagram syntax stays contained with retry', async ({ page }) => {
@@ -119,11 +180,13 @@ test.describe('dedicated diagram and mind map pages', () => {
     await dialog.getByTestId('new-page-type-diagram').click()
     await dialog.getByRole('button', { name: /create/i }).click()
     await expect(page.getByTestId('diagram-workspace')).toBeVisible()
-    await page.getByTestId('diagram-edit-button').click()
+    await page.getByTestId('diagram-block-edit-0').click()
     await page.getByTestId('diagram-source-input').fill('graph TD\n  A [broken')
     await page.getByTestId('diagram-apply').click()
-    await expect(page.getByTestId('diagram-error')).toBeVisible()
-    await expect(page.getByTestId('diagram-retry')).toBeVisible()
+    // The error belongs to the block that failed, so the id is per block. A broken
+    // diagram no longer replaces the whole page's canvas.
+    await expect(page.getByTestId('diagram-block-0-error')).toBeVisible()
+    await expect(page.getByTestId('diagram-block-0-retry')).toBeVisible()
   })
 
   test('fit, zoom, refresh and full-screen controls work', async ({ page }) => {
@@ -136,8 +199,21 @@ test.describe('dedicated diagram and mind map pages', () => {
     await dialog.getByRole('button', { name: /create/i }).click()
     await expect(page.getByTestId('diagram-rendered').locator('svg')).toBeVisible()
 
-    await page.getByTestId('diagram-zoom-in').click()
-    await expect(page.getByTestId('diagram-zoom-label')).toHaveText('125%')
+    // Zoom belongs to the block, not to the page: the page-level `--zoom-level` layer
+    // is gone, so the block's own control is the only one and it is what scales the
+    // drawing. Measured, not asserted from a label - see
+    // `diagram-workspace-layout.pwspec.ts` and the effective-scale tests.
+    await page
+      .locator('[data-testid="diagram-block-0-container"] [class*="_host_"]')
+      .first()
+      .hover()
+    await page.getByTestId('diagram-block-0-zoom-in').click()
+    const zoomed = await page
+      .locator('[data-testid="diagram-block-0-container"] [class*="_layer_"] svg')
+      .first()
+      .evaluate((el) => el.getBoundingClientRect().width / el.clientWidth)
+    expect(zoomed).toBeCloseTo(1.25, 2)
+
     await page.getByTestId('diagram-refresh').click()
     await expect(page.getByTestId('diagram-rendered').locator('svg')).toBeVisible()
     await page.getByTestId('diagram-fullscreen').click()
@@ -154,22 +230,53 @@ test.describe('dedicated diagram and mind map pages', () => {
     await dialog.getByTestId('new-page-type-diagram').click()
     await dialog.getByRole('button', { name: /create/i }).click()
     await expect(page.getByTestId('diagram-workspace')).toBeVisible()
-    await page.getByTestId('diagram-edit-button').click()
+    await page.getByTestId('diagram-block-edit-0').click()
     await page
       .getByTestId('diagram-source-input')
       .fill('erDiagram\n    CUSTOMER ||--o{ ORDER : places')
     await page.getByTestId('diagram-apply').click()
-    await expect(page.getByTestId('diagram-save-status')).toContainText(/Saved/i, {
-      timeout: 15_000
-    })
 
-    const res = await request.get('/api/pages')
-    const body = (await res.json()) as { pages: Array<{ title: string; content: string }> }
-    const stored = body.pages.find((p) => p.title === title)?.content ?? ''
-    expect(stored).toContain('CUSTOMER')
+    // Synchronise on the thing actually under test: the autosaved content.
+    //
+    // Two earlier versions of this test were wrong in ways worth recording.
+    // It looked for `diagram-save-status`, a testid that no longer exists
+    // anywhere in the source, so it failed on "element(s) not found" and never
+    // reached the assertion that proves the save. Pointing it at the shared
+    // status bar was still wrong: that bar renders "Saved" for a CLEAN page
+    // too (status-bar.tsx computes the label from saveState, and clean maps to
+    // "Saved"), so the assertion passed instantly and the test then read the API
+    // before the 2000ms autosave debounce had fired — a race, reporting
+    // default content for an edit that had in fact been saved.
+    //
+    // Measured: apply -> saved -> view re-renders lands between 500ms and 2000ms.
+    let pageId = ''
+    await expect
+      .poll(
+        async () => {
+          const res = await request.get('/api/pages')
+          const body = (await res.json()) as {
+            pages: Array<{ id: string; title: string; content: string }>
+          }
+          const found = body.pages.find((p) => p.title === title)
+          if (found?.content.includes('CUSTOMER')) pageId = found.id
+          return found?.content ?? ''
+        },
+        { timeout: 15_000 }
+      )
+      .toContain('CUSTOMER')
+
+    // Now that a save has demonstrably happened, the status bar is a meaningful
+    // thing to assert on.
+    await expect(page.getByTestId('workspace-status-bar')).toContainText(/Saved/i)
 
     await page.reload()
-    await page.getByRole('button', { name: `Open ${title}`, exact: true }).click()
+    // Reopen by id rather than by dashboard card. The dashboard paginates, and a
+    // freshly created page sits at the end of the tree, so on a database with
+    // many pages the "Open <title>" button is simply not on the first page —
+    // which made this assertion depend on how much test data happened to be
+    // lying around.
+    await page.goto(`/?page=${pageId}`)
+    await expect(page.getByTestId('diagram-workspace')).toBeVisible()
     await expect(page.getByTestId('diagram-rendered').locator('svg')).toBeVisible()
   })
 

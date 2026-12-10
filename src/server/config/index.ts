@@ -9,8 +9,7 @@ import {
   DEFAULT_HOST,
   DEFAULT_PORT,
   LOG_FILENAME,
-  LOGS_DIR,
-  MAX_REQUEST_SIZE
+  LOGS_DIR
 } from '@rtwiki/shared/constants'
 
 export interface AppConfig {
@@ -18,8 +17,6 @@ export interface AppConfig {
   version: string
   host: string
   port: number
-  apiPrefix: string
-  healthPath: string
   frontendDistDir: string
   dataDir: string
   databaseFilename: string
@@ -27,7 +24,6 @@ export interface AppConfig {
   backupDir: string
   logDir: string
   logFilename: string
-  maxRequestSize: number
 }
 
 export interface CreateConfigOverrides {
@@ -41,16 +37,13 @@ export function createConfig(baseDir: string, overrides: CreateConfigOverrides =
     version: APP_VERSION,
     host: overrides.host ?? DEFAULT_HOST,
     port: overrides.port ?? DEFAULT_PORT,
-    apiPrefix: '/api',
-    healthPath: '/health',
     frontendDistDir: joinPaths(baseDir, 'dist', 'web'),
     dataDir: joinPaths(baseDir, 'data'),
     databaseFilename: DATABASE_FILENAME,
     attachmentDir: ATTACHMENTS_DIR,
     backupDir: BACKUPS_DIR,
     logDir: joinPaths(baseDir, LOGS_DIR),
-    logFilename: LOG_FILENAME,
-    maxRequestSize: MAX_REQUEST_SIZE
+    logFilename: LOG_FILENAME
   }
 }
 

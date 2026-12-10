@@ -134,32 +134,3 @@ export function expandForRange(
 export function rangesOverlap(startA: string, endA: string, startB: string, endB: string): boolean {
   return startA < endB && startB < endA
 }
-
-/**
- * Returns the set of entry ids that overlap at least one other enabled entry
- * (same weekday for weekly, same date for one-off). Used to surface a warning
- * in the form, not to block saves.
- */
-export function findOverlappingEntryIds(entries: ScheduleEntry[]): Set<string> {
-  const active = entries.filter((e) => e.enabled)
-  const overlaps = new Set<string>()
-  for (let i = 0; i < active.length; i += 1) {
-    for (let j = i + 1; j < active.length; j += 1) {
-      const a = active[i]
-      const b = active[j]
-      const sameDay =
-        a.recurrenceKind === 'weekly' && b.recurrenceKind === 'weekly'
-          ? (a.weekdays ?? []).some((d) => (b.weekdays ?? []).includes(d))
-          : a.recurrenceKind === 'oneoff' &&
-            b.recurrenceKind === 'oneoff' &&
-            a.date != null &&
-            a.date === b.date
-      if (!sameDay) continue
-      if (rangesOverlap(a.startTime, a.endTime, b.startTime, b.endTime)) {
-        overlaps.add(a.id)
-        overlaps.add(b.id)
-      }
-    }
-  }
-  return overlaps
-}

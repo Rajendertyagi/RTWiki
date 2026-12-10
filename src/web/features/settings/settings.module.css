@@ -1,42 +1,126 @@
 .workspace {
+  --settings-nav-gap: 2px;
+  --settings-nav-item-min-height: 30px;
+  --settings-nav-compact-gap: var(--mantine-spacing-xxs2);
+  --settings-active-accent-width: 3px;
+  --settings-content-max-width: 640px;
   display: flex;
   height: 100%;
   min-height: 0;
-  background: var(--rtwiki-surface, var(--mantine-color-body));
+  background: var(--rtwiki-pane, var(--mantine-color-body));
 }
 
+/*
+ * The section list, styled from the same tokens as the page tree's rows.
+ *
+ * Trilium styles its settings navigation from the left-pane item tokens, so the
+ * settings list and the note tree are the same visual object. That is the rule
+ * being followed here: one idiom for "a list you pick from". These are the same
+ * custom properties the tree rows use, not approximations of them.
+ */
 .nav {
-  flex: 0 0 180px;
+  flex: 0 0 var(--rtwiki-settings-nav-width);
   display: flex;
   flex-direction: column;
-  gap: 2px;
-  padding: var(--mantine-spacing-sm);
+  gap: var(--settings-nav-gap);
+  padding: var(--rtwiki-tree-pane-inset, var(--mantine-spacing-xs));
   border-right: 1px solid var(--rtwiki-border, var(--mantine-color-default-border));
   background: var(--rtwiki-chrome-surface, var(--mantine-color-body));
 }
 
+.navSearch {
+  flex: 0 0 auto;
+  margin-bottom: var(--settings-nav-compact-gap);
+}
+
+/* The section list. The vertical axis is the `ScrollArea` that wraps it, so this
+   rule keeps the column shape and the gap and no longer declares `overflow-y`. */
+.navList {
+  display: flex;
+  flex-direction: column;
+  gap: var(--settings-nav-gap);
+  min-height: 0;
+}
+
+/* The scroll area that gives the section list RTWiki's scrollbar and its height. */
+.navScroll {
+  flex: 1;
+  min-height: 0;
+}
+
 .navItem {
-  display: block;
+  display: flex;
+  align-items: center;
+  gap: var(--mantine-spacing-xs);
   width: 100%;
-  padding: 8px 12px;
+  /* Matches the tree row's vertical rhythm rather than inventing its own. */
+  min-height: var(--rtwiki-tree-row-inner-height, var(--settings-nav-item-min-height));
+  padding: 0 var(--mantine-spacing-xs);
   border: none;
   border-radius: var(--mantine-radius-sm);
   background: transparent;
   text-align: left;
   font: inherit;
-  font-size: var(--mantine-font-size-sm);
+  font-size: var(--rtwiki-tree-title-size, var(--mantine-font-size-sm));
   color: var(--rtwiki-text, var(--mantine-color-text));
   cursor: pointer;
 }
 
 .navItem:hover {
-  background: var(--rtwiki-surface-raised, var(--mantine-color-default-hover));
+  background: var(--rtwiki-elevated, var(--mantine-color-default-hover));
 }
 
 .navItemActive {
   background: var(--rtwiki-active-fill);
   color: var(--rtwiki-text, var(--mantine-color-text));
-  box-shadow: inset 3px 0 0 var(--rtwiki-active-accent, var(--mantine-color-blue-filled));
+  box-shadow: inset var(--settings-active-accent-width) 0 0
+    var(--rtwiki-active-accent, var(--mantine-color-blue-filled));
+}
+
+/* The icon leads, the label truncates: the same shape as a tree row. */
+.navItem svg {
+  flex: 0 0 auto;
+}
+
+.navItemLabel {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.navEmpty {
+  padding: var(--mantine-spacing-xs);
+  text-align: center;
+}
+
+/*
+ * Narrow windows: the nav cannot sit beside a minimum-width content pane, so it
+ * becomes a horizontal strip above the content and the content gets the full
+ * width. This is what keeps the scheme SegmentedControl and the slider labels
+ * from being squeezed into each other at 390px and 800px.
+ */
+.workspaceStacked {
+  flex-direction: column;
+}
+
+.workspaceStacked .nav {
+  flex: 0 0 auto;
+  width: 100%;
+  border-right: 0;
+  border-bottom: 1px solid var(--rtwiki-border, var(--mantine-color-default-border));
+}
+
+.workspaceStacked .navScroll {
+  flex: 0 0 auto;
+}
+
+.workspaceStacked .navList {
+  flex-direction: row;
+  flex-wrap: wrap;
+}
+
+.workspaceStacked .navItem {
+  width: auto;
 }
 
 .content {
@@ -46,9 +130,19 @@
   flex-direction: column;
 }
 
+/*
+ * The close control only.
+ *
+ * This used to carry a "Settings" title as well, which named the pane the
+ * navigation beside it already names, and pushed the content down a row for
+ * nothing. Trilium's settings pages have no such heading: the navigation is the
+ * page identity.
+ */
 .header {
   flex: 0 0 auto;
-  padding: var(--mantine-spacing-md) var(--mantine-spacing-lg);
+  display: flex;
+  justify-content: flex-end;
+  padding: var(--mantine-spacing-xs) var(--mantine-spacing-sm);
   border-bottom: 1px solid var(--rtwiki-border, var(--mantine-color-default-border));
 }
 
@@ -58,8 +152,13 @@
 }
 
 .section {
-  max-width: 640px;
+  max-width: var(--settings-content-max-width);
   padding: var(--mantine-spacing-lg);
+}
+
+/* Narrow windows keep more of the content pane for the controls. */
+.workspaceStacked .section {
+  padding: var(--mantine-spacing-md);
 }
 
 .kv {
@@ -67,6 +166,6 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--mantine-spacing-sm);
-  padding: 6px 0;
+  padding: var(--settings-nav-compact-gap) 0;
   border-bottom: 1px solid var(--rtwiki-border, var(--mantine-color-default-border));
 }

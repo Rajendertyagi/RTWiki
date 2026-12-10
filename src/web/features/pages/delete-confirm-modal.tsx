@@ -1,5 +1,5 @@
 import { Button, Group, Modal, Stack, Text } from '@mantine/core'
-import { UI_TEXT } from '../../config/index.js'
+import { LAYOUT, UI_TEXT } from '../../config/index.js'
 
 interface DeleteConfirmModalProps {
   opened: boolean
@@ -15,7 +15,13 @@ export function DeleteConfirmModal({
   onConfirm
 }: DeleteConfirmModalProps): JSX.Element {
   return (
-    <Modal opened={opened} onClose={onClose} title={UI_TEXT.deleteTitle} centered>
+    <Modal
+      opened={opened}
+      onClose={onClose}
+      title={UI_TEXT.deleteTitle}
+      centered
+      zIndex={LAYOUT.confirmZIndex}
+    >
       <Stack gap="md">
         <Text size="sm">{UI_TEXT.deleteConfirmation}</Text>
         {pageTitle ? (

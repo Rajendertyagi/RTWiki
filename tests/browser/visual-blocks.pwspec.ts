@@ -1,5 +1,6 @@
 import { type APIRequestContext, expect, type Page, test } from '@playwright/test'
 import { purgeUntitledPages } from './utils/cleanup.js'
+import { railHome } from './utils/shell.js'
 
 /**
  * Visual knowledge blocks (Formula, Diagram, Mind Map, Callouts) in the
@@ -44,10 +45,57 @@ async function openNote(page: Page, title: string): Promise<void> {
   await expect(page.locator('[data-testid="rich-editor"]')).toBeVisible()
 }
 
+/** Picks a diagram template from wherever the bar currently holds it.
+ *
+ * The block's split editor is much narrower than a Diagram page, so at these
+ * widths only the first few templates sit on the row and the rest are in the
+ * trailing "more" dropdown. Addressing the row directly would make these
+ * assertions depend on the current width, which is not what they are about. */
+async function pickTemplate(page: Page, id: string): Promise<void> {
+  const onBar = page.getByTestId(`template-${id}`)
+  if ((await onBar.count()) > 0) {
+    await onBar.click()
+    return
+  }
+  await page.getByTestId('template-more').click()
+  const row = page.getByTestId(`template-row-${id}`)
+  await row.waitFor({ state: 'visible', timeout: 5_000 })
+  await row.click()
+  await expect(page.getByTestId('template-more')).toHaveAttribute('aria-expanded', 'false')
+}
+
 /** Inserts a block through its persistent toolbar control (one compact
- * icon per entry; the former Insert dropdown was removed). */
+ * icon per entry; the former Insert dropdown was removed).
+ *
+ * The bar cannot fit all 28 controls in its ~920px row, so the tail of it -
+ * which is where the callouts live - moves into the trailing "more" menu. This
+ * helper uses the control wherever it currently is, so the assertions stay about
+ * what inserting a callout does rather than where the button is filed. */
 async function insertViaMenu(page: Page, key: string): Promise<void> {
-  await page.getByTestId(key).click()
+  const onBar = page.getByTestId(key)
+  if ((await onBar.count()) > 0) {
+    await onBar.click()
+    return
+  }
+  await page.getByTestId('toolbar-more').click()
+  const inMenu = page.getByTestId(key)
+  await inMenu.waitFor({ state: 'visible', timeout: 5_000 })
+  await inMenu.click()
+}
+
+/** Opens an insertion chooser and picks one of its options.
+ *
+ * The control itself is filed wherever the bar currently has room, exactly as
+ * {@link insertViaMenu} handles it, so the assertion stays about what the chosen
+ * template produces rather than about where the button sits. The option is
+ * addressed by its own testid, which the toolbar builds from the entry key and
+ * the template id — so this cannot pass against a template the Diagram page does
+ * not offer. */
+async function insertViaChooser(page: Page, key: string, optionId: string): Promise<void> {
+  await insertViaMenu(page, key)
+  const option = page.getByTestId(`${key}-option-${optionId}`)
+  await option.waitFor({ state: 'visible', timeout: 5_000 })
+  await option.click()
 }
 
 function nextSave(page: Page): {
@@ -171,11 +219,14 @@ test.describe('visual knowledge blocks', () => {
     await openNote(page, title)
 
     const save = nextSave(page)
-    await insertViaMenu(page, 'insert-diagram')
+    // Through the chooser, because that is now what the Diagram button does: it
+    // opens a template list rather than dropping one fixed starter. Asserting on
+    // the template's own source is what makes this a test of the chooser.
+    await insertViaChooser(page, 'insert-diagram', 'flowchart')
     const result = await save.done
     expect(result.ok).toBe(true)
     expect(result.payload).toContain('"type":"diagram"')
-    expect(result.payload).toContain('graph TD')
+    expect(result.payload).toContain('flowchart')
 
     // Rendered SVG appears inside the sanitized host.
     await expectRendered(page, 'diagram')
@@ -213,30 +264,33 @@ test.describe('visual knowledge blocks', () => {
     await expectRendered(page, 'diagram')
   })
 
-  test('mind map: insert → render → edit → reload', async ({ page, request }) => {
+  test('mind map template: chooser → render → edit → reload', async ({ page, request }) => {
     const title = uniqueTitle('VB MindMap')
     const p = await seedRich(request, title, [])
     await openNote(page, title)
 
+    // The mind map is chosen from the toolbar's Mermaid chooser, not from a
+    // second block type: Mermaid's `mindmap` is one of the shared templates.
     const save = nextSave(page)
-    await insertViaMenu(page, 'insert-mind-map')
+    await insertViaChooser(page, 'insert-diagram', 'mindmap')
     const result = await save.done
     expect(result.ok).toBe(true)
-    expect(result.payload).toContain('"type":"mindMap"')
-    await expectRendered(page, 'mindMap')
+    expect(result.payload).toContain('"type":"diagram"')
+    expect(result.payload).toContain('mindmap')
+    await expectRendered(page, 'diagram')
 
-    await page.getByTestId('mindMap-edit-button').click()
-    const input = page.getByTestId('mindMap-source-input')
+    await page.getByTestId('diagram-edit-button').click()
+    const input = page.getByTestId('diagram-source-input')
     await input.fill('mindmap\n  root((Root))\n    Alpha\n    Beta')
     const applySave = nextSave(page)
-    await page.getByTestId('mindMap-apply').click()
+    await page.getByTestId('diagram-apply').click()
     const applied = await applySave.done
     expect(applied.ok).toBe(true)
     expect(applied.payload).toContain('Beta')
 
     await page.reload()
     await openNote(page, title)
-    await expectRendered(page, 'mindMap')
+    await expectRendered(page, 'diagram')
     const stored = await getStoredContent(request, p.id)
     expect(stored).toContain('Beta')
   })
@@ -283,6 +337,18 @@ test.describe('visual knowledge blocks', () => {
     ])
     await openNote(page, title)
     // Either a contained render or a contained error — never execution.
+    //
+    // Rendering is asynchronous, so wait for one of those two terminal states
+    // before deciding which assertion applies. Sampling immediately could read
+    // "neither yet" and then assert the wrong branch. Both branches keep their
+    // original assertions; only the wait is new.
+    await page.waitForFunction(
+      () =>
+        document.querySelector('[data-testid="diagram-svg"]') !== null ||
+        document.querySelector('[data-testid="diagram-error"]') !== null,
+      undefined,
+      { timeout: 15_000 }
+    )
     const rendered = await page.locator('[data-testid="diagram-svg"]').count()
     if (rendered > 0) {
       const host = page.locator('[data-testid="diagram-svg"]').first()
@@ -379,7 +445,7 @@ test.describe('visual knowledge blocks', () => {
       data: {
         title: htmlTitle,
         pageType: 'html',
-        content: JSON.stringify({ version: 2, html: '', css: '', javascript: '', jsEnabled: false })
+        content: JSON.stringify({ version: 3, html: '', jsEnabled: false })
       }
     })
     expect(htmlRes.status()).toBe(201)
@@ -394,11 +460,11 @@ test.describe('visual knowledge blocks', () => {
 
     // Switch away immediately (before autosave of further edits would land):
     // return to the dashboard first, then open the other page from its card.
-    await page.locator('[aria-label="Home"]').click()
+    await railHome(page).click()
     await expect(page.getByRole('heading', { name: 'Pages' })).toBeVisible()
     await page.getByRole('button', { name: `Open ${htmlTitle}`, exact: true }).click()
-    await expect(page.locator('[data-testid="html-preview-view"]')).toBeVisible()
-    await page.locator('[aria-label="Home"]').click()
+    await expect(page.locator('[data-testid="html-editor-workspace"]')).toBeVisible()
+    await railHome(page).click()
     await expect(page.getByRole('heading', { name: 'Pages' })).toBeVisible()
     await page.getByRole('button', { name: `Open ${richTitle}`, exact: true }).click()
     await expect(page.locator('[data-testid="rich-editor"]')).toBeVisible()
@@ -519,30 +585,66 @@ test.describe('visual knowledge blocks', () => {
     await expectRendered(page, 'diagram')
 
     await page.getByTestId('diagram-edit-button').click()
-    await page.getByTestId('diagram-template').click()
-    await page.getByText('Sequence', { exact: true }).click()
+    // The block uses the same flat template bar as the Diagram page, not a
+    // separate dropdown. The block's split editor is narrow, so most templates
+    // sit in the trailing "more" dropdown rather than on the row - the same
+    // arrangement the rich toolbar's own tests already handle.
+    await pickTemplate(page, 'sequence')
     await expect(page.getByTestId('diagram-source-input')).toHaveValue(/sequenceDiagram/)
     await expect(page.locator('[data-testid="diagram-svg"] svg').first()).toBeVisible()
+    await page.getByTestId('diagram-cancel').click()
+  })
+
+  test('diagram: the block offers template variants, as the page does', async ({
+    page,
+    request
+  }) => {
+    // The point of sharing the bar rather than keeping a dropdown: the block
+    // gains the variants too. Flowchart is the case that matters, because
+    // Mermaid offers it in four directions.
+    const title = uniqueTitle('VB DiagramVariant')
+    await seedRich(request, title, [{ id: 'd', type: 'diagram', content: 'graph TD\n  A-->B' }])
+    await openNote(page, title)
+    await expectRendered(page, 'diagram')
+
+    await page.getByTestId('diagram-edit-button').click()
+    await pickTemplate(page, 'flowchart')
+    await page.getByTestId('template-variant-flowchart-Left-to-right').click()
+    await expect(page.getByTestId('diagram-source-input')).toHaveValue(/^flowchart LR/)
     await page.getByTestId('diagram-cancel').click()
   })
 
   test('mind map: live preview renders while typing', async ({ page, request }) => {
     const title = uniqueTitle('VB LiveMindMap')
     await seedRich(request, title, [
-      { id: 'mm', type: 'mindMap', content: 'mindmap\n  root((R))\n    A\n    B' }
+      { id: 'mm', type: 'diagram', content: 'mindmap\n  root((R))\n    A\n    B' }
     ])
     await openNote(page, title)
-    await expectRendered(page, 'mindMap')
+    await expectRendered(page, 'diagram')
 
-    await page.getByTestId('mindMap-edit-button').click()
-    const input = page.getByTestId('mindMap-source-input')
+    await page.getByTestId('diagram-edit-button').click()
+    const input = page.getByTestId('diagram-source-input')
     await input.fill('mindmap\n  root((Root))\n    Alpha\n    Beta\n    Gamma')
-    await expect(page.locator('[data-testid="mindMap-svg"] svg').first()).toBeVisible()
-    await page.getByTestId('mindMap-cancel').click()
-    await expect(page.getByTestId('mindMap-preview')).toBeVisible()
+    await expect(page.locator('[data-testid="diagram-svg"] svg').first()).toBeVisible()
+    await page.getByTestId('diagram-cancel').click()
+    await expect(page.getByTestId('diagram-preview')).toBeVisible()
   })
 
-  test('mind map: zoom controls resize the rendered map', async ({ page, request }) => {
+  // This covers a note written before the `mindMap` block was retired: it still
+  // carries that type, and it still has to open, render and zoom. Nothing inserts
+  // this type any more, so the block type is seeded on purpose.
+  //
+  // It used to assert `mindMap-zoom-label` walking 100% -> 125% -> 150% -> 125%.
+  // That was covering a SECOND zoom which changed the diagram's layout width,
+  // living beside the shared view's transform zoom — so a legacy block's scale
+  // depended on which control the reader pressed, and the two sets could collide
+  // on one id. It is gone; `DiagramView` is the only view, and this asserts that
+  // instead. The guarantee that was actually wanted — zoom never clips the diagram
+  // out of reach — is kept, and asserted as reachability instead of as a label.
+  test('a note that still holds a mindMap block renders and uses the one shared view', async ({
+    page,
+    request
+  }) => {
     const title = uniqueTitle('VB ZoomMindMap')
     await seedRich(request, title, [
       { id: 'mm', type: 'mindMap', content: 'mindmap\n  root((R))\n    A\n    B' }
@@ -550,16 +652,40 @@ test.describe('visual knowledge blocks', () => {
     await openNote(page, title)
     await expectRendered(page, 'mindMap')
 
-    const label = page.getByTestId('mindMap-zoom-label')
-    await expect(label).toHaveText('100%')
-    await page.getByTestId('mindMap-zoom-in').click()
-    await expect(label).toHaveText('125%')
-    await page.getByTestId('mindMap-zoom-in').click()
-    await expect(label).toHaveText('150%')
-    await page.getByTestId('mindMap-zoom-out').click()
-    await expect(label).toHaveText('125%')
-    // Zoom never clips: the SVG host keeps its natural width at >100%.
-    await expect(page.locator('[data-testid="mindMap-svg"] svg').first()).toBeVisible()
+    // The legacy block type is only a read alias now, so it gets the shared view.
+    await expect(page.getByTestId('note-view-zoom-in')).toHaveCount(1)
+    await expect(page.getByTestId('note-view-zoom-out')).toHaveCount(1)
+    // The removed width-based zoom leaves nothing behind.
+    await expect(page.getByTestId('mindMap-zoom-label')).toHaveCount(0)
+    await expect(page.getByTestId('mindMap-zoom-in')).toHaveCount(0)
+    await expect(page.getByTestId('mindMap-zoom-out')).toHaveCount(0)
+
+    // And it scales the picture, through the shared view's transform.
+    const stage = page.locator('[data-testid="mindMap-preview"] [class*="_stage_"]')
+    await expect(stage).toHaveCount(1)
+    const svg = page.locator('[data-testid="mindMap-svg"]').first()
+    const drawnWidth = async () =>
+      await page
+        .locator('[data-testid="mindMap-svg"] svg')
+        .first()
+        .evaluate((el) => Math.round(el.getBoundingClientRect().width))
+
+    const before = await drawnWidth()
+    await page.locator('[data-testid="mindMap-preview"]').hover()
+    await page.getByTestId('note-view-zoom-in').click()
+    expect(await drawnWidth(), 'the shared view must scale the picture').toBeGreaterThan(before)
+
+    // Zoom must not push the diagram somewhere it cannot be scrolled back from: the
+    // stage owns the overflow, so a zoomed legacy block reports a real scroll extent.
+    const measured = await stage.evaluate((el) => ({
+      clientH: el.clientHeight,
+      scrollH: el.scrollHeight
+    }))
+    expect(
+      measured.scrollH,
+      'a zoomed legacy block must stay reachable on the shared stage'
+    ).toBeGreaterThanOrEqual(measured.clientH)
+    await expect(svg).toBeVisible()
   })
 
   test('callout: switch variant after insertion preserves rich text', async ({ page, request }) => {
