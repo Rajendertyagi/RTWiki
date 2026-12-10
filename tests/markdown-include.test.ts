@@ -1,0 +1,108 @@
+import { describe, expect, it } from 'bun:test'
+import { extractIncludeTargetId } from '../src/web/features/markdown/markdown-include.js'
+
+/**
+ * `extractIncludeTargetId` — recovering the `:::include` target id from the
+ * compiled directive body.
+ *
+ * `directiveHtml` handlers receive only compiled HTML, never the source
+ * slice, so the include handler accepts a body only when it is exactly one
+ * wiki-link output. These cases pin the two measured shapes (resolved
+ * anchor, broken-link span, each with and without a `#fragment`) and the
+ * rejections around them: extra text, two links, a non-UUID, and empty or
+ * whitespace-only bodies must all return `null` so the handler falls back
+ * to rendering the body visibly instead of swallowing it.
+ */
+
+const KNOWN_ID = '123e4567-e89b-12d3-a456-426614174000'
+const OTHER_ID = '550e8400-e29b-41d4-a716-446655440000'
+
+describe('extractIncludeTargetId', () => {
+  it('extracts the id from a resolved anchor', () => {
+    expect(extractIncludeTargetId(`<p><a href="#/page/${KNOWN_ID}">Known Title</a></p>`)).toBe(
+      KNOWN_ID
+    )
+  })
+
+  it('extracts the id from a resolved anchor carrying a fragment, ignoring the fragment', () => {
+    expect(
+      extractIncludeTargetId(`<p><a href="#/page/${KNOWN_ID}#section-1">Known Title</a></p>`)
+    ).toBe(KNOWN_ID)
+  })
+
+  it('extracts the id from a broken-link span', () => {
+    expect(
+      extractIncludeTargetId(`<p><span class="rtwiki-broken-link">[[${KNOWN_ID}]]</span></p>`)
+    ).toBe(KNOWN_ID)
+  })
+
+  it('extracts the id from a broken-link span carrying a fragment, ignoring the fragment', () => {
+    expect(
+      extractIncludeTargetId(
+        `<p><span class="rtwiki-broken-link">[[${KNOWN_ID}#section-1]]</span></p>`
+      )
+    ).toBe(KNOWN_ID)
+  })
+
+  it('trims surrounding whitespace and the trailing newline the compiler leaves', () => {
+    // Measured: `directive.content` ends with `</p>\n`. Leading blank lines
+    // are trimmed the same way.
+    expect(extractIncludeTargetId(`<p><a href="#/page/${KNOWN_ID}">T</a></p>\n`)).toBe(KNOWN_ID)
+    expect(extractIncludeTargetId(`\n  <p><a href="#/page/${KNOWN_ID}">T</a></p>\n\n`)).toBe(
+      KNOWN_ID
+    )
+    expect(
+      extractIncludeTargetId(`<p><span class="rtwiki-broken-link">[[${KNOWN_ID}]]</span></p>\n`)
+    ).toBe(KNOWN_ID)
+  })
+
+  it('preserves an uppercase canonical UUID', () => {
+    const upper = KNOWN_ID.toUpperCase()
+    expect(extractIncludeTargetId(`<p><a href="#/page/${upper}">T</a></p>`)).toBe(upper)
+  })
+
+  it('rejects a body with extra text beside the link', () => {
+    expect(
+      extractIncludeTargetId(`<p>hello <a href="#/page/${KNOWN_ID}">Known Title</a></p>`)
+    ).toBeNull()
+    expect(
+      extractIncludeTargetId(`<p><a href="#/page/${KNOWN_ID}">Known Title</a> trailing</p>`)
+    ).toBeNull()
+  })
+
+  it('rejects a body holding two links', () => {
+    expect(
+      extractIncludeTargetId(
+        `<p><a href="#/page/${KNOWN_ID}">One</a> <a href="#/page/${OTHER_ID}">Two</a></p>`
+      )
+    ).toBeNull()
+  })
+
+  it('rejects a non-UUID id in either shape', () => {
+    expect(extractIncludeTargetId(`<p><a href="#/page/short">Short</a></p>`)).toBeNull()
+    expect(
+      extractIncludeTargetId(`<p><span class="rtwiki-broken-link">[[short]]</span></p>`)
+    ).toBeNull()
+    expect(extractIncludeTargetId(`<p><a href="#/page/12345678">Eight</a></p>`)).toBeNull()
+  })
+
+  it('rejects an anchor carrying an extra attribute', () => {
+    // The wiki-link serialiser emits exactly one attribute (`href`); anything
+    // more is not the measured shape and must not be treated as an include.
+    expect(
+      extractIncludeTargetId(`<p><a href="#/page/${KNOWN_ID}" title="x">Known Title</a></p>`)
+    ).toBeNull()
+  })
+
+  it('rejects empty and whitespace-only bodies', () => {
+    expect(extractIncludeTargetId('')).toBeNull()
+    expect(extractIncludeTargetId('  \n\n  ')).toBeNull()
+  })
+
+  it('rejects plain paragraphs and multiple paragraphs', () => {
+    expect(extractIncludeTargetId('<p>hello</p>')).toBeNull()
+    expect(
+      extractIncludeTargetId(`<p><a href="#/page/${KNOWN_ID}">T</a></p><p>more</p>`)
+    ).toBeNull()
+  })
+})

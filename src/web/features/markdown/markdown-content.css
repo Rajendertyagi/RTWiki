@@ -277,6 +277,39 @@
   cursor: not-allowed;
 }
 
+/*
+ * `:::include` transclusion (M7b).
+ *
+ * The embed box is the callout frame without a variant tint: the same
+ * border, radius and spacing tokens, over a faint hover-surface tint, so
+ * included content reads as quoted material inside the host rather than
+ * as the host's own prose. Every value is a Mantine token (or a
+ * `color-mix` of one, as the callouts above do), so both colour schemes
+ * work with no new literal.
+ *
+ * The three failure placeholders — missing, cycle and too-deep — reuse
+ * the broken-link treatment above: the same red-filled token, at the
+ * callout-danger mix percentages, so a failed include reads as the same
+ * defect as a broken link. The unsupported placeholder (the target
+ * exists but is not a Markdown page) keeps the neutral box, because it
+ * carries a working link to the page rather than a defect.
+ */
+[data-rt-markdown-preview] .rtwiki-include {
+  margin: var(--mantine-spacing-md) 0;
+  padding: var(--mantine-spacing-sm) var(--mantine-spacing-md);
+  border: 1px solid var(--mantine-color-default-border);
+  border-radius: var(--mantine-radius-md);
+  background: color-mix(in srgb, var(--mantine-color-default-hover) 45%, transparent);
+}
+
+[data-rt-markdown-preview] .rtwiki-include--missing,
+[data-rt-markdown-preview] .rtwiki-include--cycle,
+[data-rt-markdown-preview] .rtwiki-include--too-deep {
+  color: var(--mantine-color-red-filled);
+  border-color: color-mix(in srgb, var(--mantine-color-red-filled) 35%, transparent);
+  background: color-mix(in srgb, var(--mantine-color-red-filled) 10%, transparent);
+}
+
 /* Inline code. `[data-rt-markdown-preview] code` rather than `pre code`, so the two never
  * share a background — that collision was one of the flatness complaints. */
 [data-rt-markdown-preview] :not(pre) > code {

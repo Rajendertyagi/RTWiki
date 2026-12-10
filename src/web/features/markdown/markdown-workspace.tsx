@@ -443,6 +443,18 @@ export default function MarkdownPageWorkspace({
    * (which changes only `draft`) reuses the same micromark configuration and
    * only the source string changes. `renderMarkdownWithBuiltOptions` takes that
    * opaque set; the resolver is captured inside it at build time.
+   *
+   * `resolvePageContent` is the `:::include` counterpart, built from the
+   * same list on the same dependency: a Markdown page's stored envelope is
+   * unwrapped to its source, and anything else — unknown, deleted, another
+   * page type, or unparseable content — resolves to `undefined`, which the
+   * renderer draws as the missing or unsupported placeholder. Because both
+   * resolvers are rebuilt when `linkablePages` changes, editing a target
+   * note re-renders the host embed without reopening it. `hostPageId` seeds
+   * the include ancestor chain with this page, so a self-include is a cycle
+   * immediately; `pageId` is stable for the life of this workspace mount
+   * (the workspace is keyed by page id), so including it in the memo deps
+   * costs nothing.
    */
   const resolvePageTitle = useCallback(
     (id: string): string | undefined => {
@@ -451,9 +463,19 @@ export default function MarkdownPageWorkspace({
     },
     [linkablePages]
   )
+  const resolvePageContent = useCallback(
+    (id: string): string | undefined => {
+      const page = linkablePages.find((candidate) => candidate.id === id)
+      if (!page || page.deletedAt || page.pageType !== 'markdown') return undefined
+      if (page.content === undefined) return undefined
+      const parsed = parseMarkdownPageContent(page.content)
+      return parsed.ok ? parsed.value.markdown : undefined
+    },
+    [linkablePages]
+  )
   const markdownOptions = useMemo(
-    () => createMarkdownOptions({ resolvePageTitle }),
-    [resolvePageTitle]
+    () => createMarkdownOptions({ resolvePageTitle, resolvePageContent, hostPageId: pageId }),
+    [resolvePageTitle, resolvePageContent, pageId]
   )
 
   const html = useMemo(
