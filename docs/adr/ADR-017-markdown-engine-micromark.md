@@ -92,9 +92,10 @@ execution. It is user-visible, so it is recorded here and asserted by a test.
 
 ## Maths
 
-`micromark-extension-math` is composed into the same single `MARKDOWN_OPTIONS` as GFM, so maths and
+`micromark-extension-math` is composed by `createMarkdownOptions()` alongside GFM, so maths and
 Markdown cannot drift apart. KaTeX does the rendering, at parse time, into the same HTML string the
-sanitiser then processes.
+sanitiser then processes. (The options are a factory rather than a single constant because the
+wiki-link serialiser needs a title resolver; see [ADR-036](ADR-036-markdown-dialect-syntax.md).)
 
 ### The sanitiser widening is what makes this possible
 

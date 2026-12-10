@@ -1,6 +1,9 @@
 import { ActionIcon, Divider, ScrollArea, Stack, Text, Tooltip } from '@mantine/core'
+import type { PageType } from '@rtwiki/shared/contracts/pages'
+import type { NoteColor, NoteIcon } from '@rtwiki/shared/schemas/note-identity'
 import { IconLayoutSidebar } from '@tabler/icons-react'
 import { useEffect, useRef, useState } from 'react'
+import { PageIdentityBadge } from '../../components/page-identity-badge.js'
 import { LAYOUT, UI_TEXT } from '../../config/index.js'
 import { getBacklinks } from '../../services/pages-api.js'
 import type { CSSVars } from '../../style-props.js'
@@ -23,6 +26,10 @@ interface RightSidebarProps {
    */
   outline?: DocumentOutlineEntry[]
   pageTypeLabel: string
+  /** Identity of the open page; optional so legacy callers keep working. */
+  pageType?: PageType
+  icon?: NoteIcon | null
+  color?: NoteColor | null
   createdDate: string
   updatedDate: string
   /** Page whose backlinks are listed; omitted on legacy callers. */
@@ -47,6 +54,9 @@ interface RightSidebarProps {
 export function RightSidebar({
   outline,
   pageTypeLabel,
+  pageType,
+  icon,
+  color,
   createdDate,
   updatedDate,
   pageId,
@@ -185,7 +195,19 @@ export function RightSidebar({
         </Text>
         <Stack gap={4} className={classes.infoBlock}>
           <Text size="xs">
-            {UI_TEXT.pageInfoType}: {pageTypeLabel}
+            {UI_TEXT.pageInfoType}:{' '}
+            {pageType ? (
+              <PageIdentityBadge
+                pageType={pageType}
+                icon={icon}
+                color={color}
+                size={12}
+                withLabel
+                testId="right-sidebar-identity"
+              />
+            ) : (
+              pageTypeLabel
+            )}
           </Text>
           <Text size="xs">
             {UI_TEXT.pageInfoCreated}: {createdDate}

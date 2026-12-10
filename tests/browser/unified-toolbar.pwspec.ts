@@ -45,7 +45,7 @@ async function openMarkdownNote(
   await page.goto(`/?page=${id}`)
   // The editor must be in Edit mode for a caret to exist; Preview is the default.
   await expect(page.getByTestId('markdown-workspace')).toBeVisible({ timeout: 20_000 })
-  await page.getByTestId('markdown-edit-button').click()
+  await page.getByTestId('markdown-view-toggle').click()
   await expect(page.locator('.cm-content')).toBeVisible({ timeout: 20_000 })
   await page.waitForTimeout(300)
   return id
@@ -61,7 +61,17 @@ async function docText(page: Page): Promise<string> {
 
 /** Presses a toolbar control by its accessible name. */
 async function press(page: Page, name: string): Promise<void> {
-  await page.getByRole('toolbar').getByRole('button', { name, exact: false }).first().click()
+  const bar = page.getByRole('toolbar')
+  let button = bar.getByRole('button', { name, exact: false }).first()
+  // Controls that do not fit at the current width are moved into the overflow
+  // panel, which is portalled out of the toolbar into a role="dialog". They are
+  // still the same controls — reach them there rather than assuming every
+  // command is painted on the bar.
+  if ((await button.count()) === 0) {
+    await bar.getByRole('button', { name: /More formatting/i }).click()
+    button = page.getByRole('dialog').getByRole('button', { name, exact: false }).first()
+  }
+  await button.click()
   await page.waitForTimeout(200)
 }
 
@@ -117,11 +127,27 @@ test.describe('unified toolbar is one bar, on every surface', () => {
     await page.setViewportSize(WIDE)
     await openMarkdownNote(page, request, 'text')
 
-    // The same 35 commands plus the overflow button. Asserted as a floor rather
-    // than an exact count so adding a control later does not fail this test; the
-    // exact figure is asserted in the model unit test.
-    const count = await page.getByRole('toolbar').getByRole('button').count()
-    expect(count).toBeGreaterThanOrEqual(36)
+    // The full command set is split between the bar and the overflow panel:
+    // controls that do not fit at this width move into the panel rather than
+    // being dropped. Count both so this still guards against a reduced control
+    // set — the intent of the test — instead of asserting a stale on-bar count.
+    // Asserted as a floor so adding a control later does not fail it; the exact
+    // figure is asserted in the model unit test. At this width the whole set
+    // may fit on the bar (no overflow trigger exists then) — count what is
+    // there either way.
+    const bar = page.getByRole('toolbar')
+    const onBar = await bar.getByRole('button').count()
+    let inOverflow = 0
+    const more = bar.getByRole('button', { name: /More formatting/i })
+    if ((await more.count()) > 0) {
+      await more.click()
+      inOverflow = await page.getByRole('dialog').getByRole('button').count()
+    }
+    // 34 controls render for Markdown (the full model minus linked-page and
+    // include, which have no Markdown spelling) + the single trailing view
+    // toggle; the overflow trigger adds one more when controls do not fit.
+    // Asserted as a floor so adding a control later does not fail it.
+    expect(onBar + inOverflow).toBeGreaterThanOrEqual(35)
   })
 })
 

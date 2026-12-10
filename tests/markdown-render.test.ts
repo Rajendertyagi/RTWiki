@@ -1,4 +1,9 @@
 import { beforeAll, describe, expect, it } from 'bun:test'
+import {
+  buildInternalLinkHref,
+  isUuid,
+  parseInternalLinkHref
+} from '../src/shared/schemas/page-links.js'
 import { parseFragment, sharedDom } from './utils/dom-harness.js'
 
 /**
@@ -18,10 +23,16 @@ import { parseFragment, sharedDom } from './utils/dom-harness.js'
  * its own JSDOM would invalidate the sanitiser every later file is still using.
  */
 let renderMarkdown: (source: string) => string
+let renderMarkdownWithOptions: (
+  source: string,
+  options?: { resolvePageTitle?: (id: string) => string | undefined }
+) => string
 
 beforeAll(async () => {
   sharedDom()
-  ;({ renderMarkdown } = await import('../src/web/features/markdown/markdown-render.js'))
+  ;({ renderMarkdown, renderMarkdownWithOptions } = await import(
+    '../src/web/features/markdown/markdown-render.js'
+  ))
 })
 
 /** Parses rendered output so assertions are about structure, not about substrings. */
@@ -478,6 +489,625 @@ describe('existing behaviour survives the math extension', () => {
     const doc = parse(renderMarkdown('<b>raw</b> and <script>alert(1)</script>'))
     expect(doc.querySelector('b')).toBeNull()
     expect(doc.querySelectorAll('script')).toHaveLength(0)
+  })
+})
+
+describe('the page-break directive', () => {
+  it('renders a leaf ::page-break as an empty page-break div', () => {
+    const doc = parse(renderMarkdown('before\n\n::page-break\n\nafter'))
+    const breakEl = doc.querySelector('div.page-break')
+    expect(breakEl, 'a leaf ::page-break must render the break element').not.toBeNull()
+    expect(breakEl?.textContent).toBe('')
+    expect(breakEl?.getAttributeNames()).toEqual(['class'])
+    expect(doc.querySelector('.rt-unknown-directive'), 'a claimed leaf is not unknown').toBeNull()
+    expect(doc.body.textContent).toContain('before')
+    expect(doc.body.textContent).toContain('after')
+  })
+
+  it('leaves ::page-break literal inside a code span', () => {
+    const doc = parse(renderMarkdown('`::page-break`'))
+    expect(doc.querySelector('.page-break')).toBeNull()
+    expect(doc.querySelector('code')?.textContent).toBe('::page-break')
+  })
+
+  it('leaves ::page-break literal inside a fenced code block', () => {
+    const doc = parse(renderMarkdown('```\n::page-break\n```'))
+    expect(doc.querySelector('.page-break')).toBeNull()
+    expect(doc.querySelector('pre code')?.textContent).toContain('::page-break')
+  })
+
+  it('leaves an escaped \\:\\:page-break literal', () => {
+    // The supported escape, measured: `\:\:page-break` stays literal text.
+    const doc = parse(renderMarkdown('\\:\\:page-break'))
+    expect(doc.querySelector('.page-break')).toBeNull()
+    expect(doc.body.textContent).toContain('::page-break')
+  })
+
+  it('documents that \\::page-break is not a break and is not special-cased', () => {
+    // Plan invariant 7: `\::page-break` is measured to parse as `:` plus a
+    // text directive, not as the supported escape. It is deliberately not
+    // special-cased: the leading `\:` escapes to a literal colon and the
+    // remaining `::page-break` is an unclaimed text directive, so it surfaces
+    // through the fallback as an unknown directive rather than a break. This
+    // test pins that observable shape so a future change cannot silently turn
+    // this form into a break.
+    const doc = parse(renderMarkdown('\\::page-break'))
+    expect(doc.querySelector('.page-break')).toBeNull()
+    const unknown = doc.querySelector('.rt-unknown-directive')
+    expect(unknown, 'the text directive surfaces through the fallback').not.toBeNull()
+    expect(unknown?.getAttribute('data-directive')).toBe('page-break')
+    expect(doc.body.textContent).toBe('::::page-break')
+  })
+
+  it('hands a container :::page-break to the fallback, preserving its content', () => {
+    // Only the leaf form is a break. A container returns `false` from the
+    // named handler, so the `'*'` fallback renders it exactly as it renders
+    // any unclaimed directive: visible, named, and with its body intact.
+    const doc = parse(renderMarkdown('before\n\n:::page-break\n**be careful**\n:::\n\nafter'))
+    expect(doc.querySelector('.page-break'), 'a container is not a break').toBeNull()
+    const unknown = doc.querySelector('.rt-unknown-directive')
+    expect(unknown, 'the container must surface through the fallback').not.toBeNull()
+    expect(unknown?.getAttribute('data-directive')).toBe('page-break')
+    expect(unknown?.querySelector('.rt-unknown-directive__name')?.textContent).toContain(
+      'page-break'
+    )
+    expect(unknown?.querySelector('strong')?.textContent).toBe('be careful')
+    expect(doc.body.textContent).toContain('before')
+    expect(doc.body.textContent).toContain('after')
+  })
+})
+
+describe('the ==highlight== construct', () => {
+  /**
+   * `==highlight==` → `<mark>highlight</mark>`, hand-rolled in
+   * `highlight-inline-rule.ts` because the pinned package's runtime entry
+   * imports a test framework (`uvu/assert`). The cases below are the
+   * compatibility matrix for the feature: normal, code span, fenced code,
+   * escaped, malformed/unmatched, sanitization, and import/export round trip.
+   * Every case asserts the rendered output on the parsed DOM, not substrings.
+   */
+
+  it('renders ==highlight== as a <mark> element', () => {
+    const doc = parse(renderMarkdown('==highlight=='))
+    expect(doc.querySelector('mark')?.textContent).toBe('highlight')
+  })
+
+  it('renders a highlight inside a sentence, and keeps spaces in its content', () => {
+    // The space is pinned because content whitespace is emitted as
+    // `highlightText`, not as a `space` token the compiler would drop.
+    const doc = parse(renderMarkdown('a ==hello world== b'))
+    expect(doc.querySelector('mark')?.textContent).toBe('hello world')
+    expect(doc.body.textContent).toBe('a hello world b')
+  })
+
+  it('renders two highlights on one line as two marks', () => {
+    const doc = parse(renderMarkdown('==a== and ==b=='))
+    expect([...doc.querySelectorAll('mark')].map((m) => m.textContent)).toEqual(['a', 'b'])
+  })
+
+  it('leaves ==x== literal inside a code span', () => {
+    const doc = parse(renderMarkdown('`==x==`'))
+    expect(doc.querySelector('mark')).toBeNull()
+    expect(doc.querySelector('code')?.textContent).toBe('==x==')
+  })
+
+  it('leaves ==x== literal inside a fenced code block', () => {
+    const doc = parse(renderMarkdown('```\n==x==\n```'))
+    expect(doc.querySelector('mark')).toBeNull()
+    expect(doc.querySelector('pre code')?.textContent).toContain('==x==')
+  })
+
+  it('leaves an escaped \\==x== literal', () => {
+    const doc = parse(renderMarkdown('\\==x=='))
+    expect(doc.querySelector('mark')).toBeNull()
+    expect(doc.body.textContent).toBe('==x==')
+  })
+
+  it('keeps inner = runs as content when a closing run has a different length', () => {
+    // The mismatch-retype path: a `=` run inside the candidate that is not the
+    // same length as the opener is re-typed as content, so nothing before it is
+    // lost and the real closer still highlights the whole span.
+    for (const [source, content] of [
+      ['==a=b==', 'a=b'],
+      ['==a===b==', 'a===b'],
+      ['==x = y==', 'x = y']
+    ]) {
+      const doc = parse(renderMarkdown(source))
+      expect(doc.querySelector('mark')?.textContent, source).toBe(content)
+    }
+  })
+
+  it('does not consume a candidate across a line ending', () => {
+    // `==` on the next line is a setext underline, not a closer: the construct
+    // fails at the line ending and rewinds, so no highlight is produced.
+    const doc = parse(renderMarkdown('==x\n=='))
+    expect(doc.querySelector('mark')).toBeNull()
+    expect(doc.body.textContent).toContain('==x')
+  })
+
+  it('opens after an escaped = when the remaining run is a valid pair', () => {
+    // The `previous` guard lets a `=` after a backslash escape open, so
+    // `\===x==` is a literal `=` followed by a highlight of `x`.
+    const doc = parse(renderMarkdown('\\===x=='))
+    expect([...doc.querySelectorAll('mark')].map((m) => m.textContent)).toEqual(['x'])
+    expect(doc.body.textContent).toBe('=x')
+  })
+
+  it.each([['==x'], ['== x=='], ['==x =='], ['===x==='], ['====']])(
+    'leaves the malformed %s as literal text, with no <mark>',
+    (source) => {
+      const doc = parse(renderMarkdown(source))
+      expect(doc.querySelector('mark'), `"${source}" must not become a highlight`).toBeNull()
+      // The characters survive as text, not swallowed by the failed attempt.
+      expect(doc.body.textContent).toBe(source)
+    }
+  )
+
+  it('survives the sanitiser as <mark> without mark being an ADD_TAGS entry', async () => {
+    // `mark` is allowed by the sanitiser's html profile, not by an ADD_TAGS
+    // entry — asserted both ways, so the survival is attributed to the right
+    // control and a future profile change is noticed here.
+    const { MARKDOWN_SANITIZE_OPTIONS } = await import(
+      '../src/web/features/markdown/markdown-render.js'
+    )
+    expect(MARKDOWN_SANITIZE_OPTIONS.ADD_TAGS).not.toContain('mark')
+    const doc = parse(renderMarkdown('==x=='))
+    expect(doc.querySelector('mark')?.textContent).toBe('x')
+  })
+
+  it('escapes a raw <mark> with an event handler from source, so the profile is not a general HTML pass', () => {
+    // The parser escapes raw HTML, so a hand-written `<mark onclick=…>` never
+    // becomes an element: the widened profile widens what our own generated
+    // markup may contain, not what a user's keystrokes can.
+    const doc = parse(renderMarkdown('<mark onclick="alert(1)">x</mark>'))
+    expect(doc.querySelector('mark')).toBeNull()
+    expect(doc.body.textContent).toContain('<mark')
+    for (const el of doc.querySelectorAll('*')) {
+      for (const attr of [...el.attributes]) {
+        expect(attr.name.toLowerCase(), `${el.tagName} kept ${attr.name}`).not.toMatch(/^on/)
+      }
+    }
+  })
+
+  it('round-trips: the source is stored verbatim and re-renders identically', () => {
+    // The round-trip case for a dialect feature: the stored Markdown envelope
+    // is written out verbatim by export and read back unchanged, and the
+    // feature must not depend on anything the renderer adds that the source
+    // lacks. Rendering is a pure function of the source, so rendering the
+    // same source twice is stable — and the `<mark>` comes from the source's
+    // `==` pair alone, which is what export preserves.
+    const source = 'a ==highlight== b'
+    const first = renderMarkdown(source)
+    const second = renderMarkdown(source)
+    expect(second).toBe(first)
+    expect(parse(first).querySelector('mark')?.textContent).toBe('highlight')
+    expect(parse(second).querySelector('mark')?.textContent).toBe('highlight')
+  })
+})
+
+describe('radio list items', () => {
+  /**
+   * `* (x)` / `* ( )` → a disabled radio input as the first child of its list
+   * item, for multiple-choice study notes. The syntax half is the pinned
+   * `micromark-extension-misc-radio-list-item@2.1.0`, composed after `gfm()`
+   * because it relies on the flag GFM sets for task-list items; the HTML half
+   * emits `<input type="radio" disabled>` plus `checked` when chosen. The
+   * cases below are the F6a compatibility matrix for the feature: normal,
+   * code span, fenced code, escaped, malformed, sanitization, and
+   * import/export round trip (unknown/deleted refs do not exist for radio).
+   * Every case asserts the rendered output on the parsed DOM, not substrings.
+   */
+
+  it('renders * (x) as a checked, disabled radio input and * ( ) as an unchecked one', () => {
+    const doc = parse(renderMarkdown('* (x) chosen\n* ( ) open'))
+    const items = [...doc.querySelectorAll('li')]
+    expect(items).toHaveLength(2)
+    const radios = [...doc.querySelectorAll('li > input[type="radio"]')]
+    expect(radios).toHaveLength(2)
+    expect(radios[0].getAttribute('type')).toBe('radio')
+    expect(radios[0].hasAttribute('disabled')).toBe(true)
+    expect(radios[0].hasAttribute('checked')).toBe(true)
+    expect(radios[1].getAttribute('type')).toBe('radio')
+    expect(radios[1].hasAttribute('disabled')).toBe(true)
+    expect(radios[1].hasAttribute('checked')).toBe(false)
+    // The answer text survives beside the input, in its own item. The leading
+    // space is the package's: its serialiser closes the input and the source
+    // space before the answer text remains a text node.
+    expect(items[0].textContent).toBe(' chosen')
+    expect(items[1].textContent).toBe(' open')
+  })
+
+  it('renders an uppercase * (X) as checked', () => {
+    const doc = parse(renderMarkdown('* (X) chosen'))
+    const radio = doc.querySelector('li > input[type="radio"]')
+    expect(radio, 'an uppercase X must render a radio input').not.toBeNull()
+    expect(radio?.hasAttribute('checked')).toBe(true)
+    expect(radio?.hasAttribute('disabled')).toBe(true)
+  })
+
+  it('coexists with a GFM task list in the same document', () => {
+    // The radio construct keys on `(` and the task-list construct on `[`, and
+    // both rely on the same GFM first-content flag — pinned so neither
+    // silently claims the other's items.
+    const doc = parse(renderMarkdown('- [x] done\n\n* (x) chosen'))
+    expect(doc.querySelector('li > input[type="checkbox"]')?.hasAttribute('checked')).toBe(true)
+    expect(doc.querySelector('li > input[type="radio"]')?.hasAttribute('checked')).toBe(true)
+  })
+
+  it('leaves * (x) literal inside a code span', () => {
+    const doc = parse(renderMarkdown('`* (x)`'))
+    expect(doc.querySelector('input[type="radio"]')).toBeNull()
+    expect(doc.querySelector('code')?.textContent).toBe('* (x)')
+  })
+
+  it('leaves * (x) literal inside a fenced code block', () => {
+    const doc = parse(renderMarkdown('```\n* (x) chosen\n```'))
+    expect(doc.querySelector('input[type="radio"]')).toBeNull()
+    expect(doc.querySelector('pre code')?.textContent).toContain('* (x) chosen')
+  })
+
+  it('leaves an escaped \\* (x) literal', () => {
+    const doc = parse(renderMarkdown('\\* (x) chosen'))
+    expect(doc.querySelector('input[type="radio"]')).toBeNull()
+    expect(doc.querySelector('li')).toBeNull()
+    expect(doc.body.textContent).toBe('* (x) chosen')
+  })
+
+  it.each([
+    ['* (xx) chosen', '(xx) chosen'],
+    ['* (x', '(x']
+  ])('leaves the malformed %s as literal list text, with no radio input', (source, text) => {
+    const doc = parse(renderMarkdown(source))
+    expect(doc.querySelector('input[type="radio"]'), `"${source}"`).toBeNull()
+    expect(doc.querySelector('li')?.textContent).toBe(text)
+  })
+
+  it.each([['*x) chosen'], ['(x) chosen']])(
+    'leaves the markerless %s as literal text, with no radio input and no list item',
+    (source) => {
+      const doc = parse(renderMarkdown(source))
+      expect(doc.querySelector('input[type="radio"]'), `"${source}"`).toBeNull()
+      expect(doc.querySelector('li'), `"${source}" must not become a list item`).toBeNull()
+      expect(doc.body.textContent).toBe(source)
+    }
+  )
+
+  it('survives the sanitiser as a radio input carrying only type, disabled and checked', async () => {
+    // No sanitiser change was needed for this feature: `input` is already an
+    // ADD_TAGS entry and `type`/`checked`/`disabled` are already ADD_ATTR
+    // entries for GFM task lists. Asserted both ways — the profile entries
+    // are present, and the rendered input carries exactly those attributes
+    // and no others — so a future profile narrowing is noticed here.
+    const { MARKDOWN_SANITIZE_OPTIONS } = await import(
+      '../src/web/features/markdown/markdown-render.js'
+    )
+    expect(MARKDOWN_SANITIZE_OPTIONS.ADD_TAGS).toContain('input')
+    expect(MARKDOWN_SANITIZE_OPTIONS.ADD_ATTR).toEqual(
+      expect.arrayContaining(['type', 'checked', 'disabled'])
+    )
+    const checked = parse(renderMarkdown('* (x) chosen')).querySelector('input[type="radio"]')
+    expect(checked?.getAttributeNames().sort()).toEqual(['checked', 'disabled', 'type'])
+    const open = parse(renderMarkdown('* ( ) open')).querySelector('input[type="radio"]')
+    expect(open?.getAttributeNames().sort()).toEqual(['disabled', 'type'])
+  })
+
+  it('escapes a raw <input type="radio" onclick=...> from source, so no live attribute survives', () => {
+    // The parser escapes raw HTML, so a hand-written radio input never
+    // becomes an element: the allowlisted `input` tag widens what our own
+    // generated markup may contain, not what a user's keystrokes can.
+    const doc = parse(renderMarkdown('<input type="radio" onclick="alert(1)">'))
+    expect(doc.querySelector('input')).toBeNull()
+    expect(doc.body.textContent).toContain('<input')
+    for (const el of doc.querySelectorAll('*')) {
+      for (const attr of [...el.attributes]) {
+        expect(attr.name.toLowerCase(), `${el.tagName} kept ${attr.name}`).not.toMatch(/^on/)
+      }
+    }
+  })
+
+  it('round-trips: the source is stored verbatim and re-renders identically', () => {
+    // The round-trip case for a dialect feature: the stored Markdown
+    // envelope is written out verbatim by export and read back unchanged,
+    // and the feature must not depend on anything the renderer adds that the
+    // source lacks. Rendering is a pure function of the source, so rendering
+    // the same source twice is stable — and the radios come from the
+    // source's `* (x)` / `* ( )` markers alone, which is what export preserves.
+    const source = '* (x) chosen\n* ( ) open'
+    const first = renderMarkdown(source)
+    const second = renderMarkdown(source)
+    expect(second).toBe(first)
+    for (const html of [first, second]) {
+      const radios = [...parse(html).querySelectorAll('li > input[type="radio"]')]
+      expect(radios).toHaveLength(2)
+      expect(radios[0].hasAttribute('checked')).toBe(true)
+      expect(radios[1].hasAttribute('checked')).toBe(false)
+    }
+  })
+})
+
+describe('the [[ ]] note link', () => {
+  /**
+   * `[[<uuid>]]` → an internal-link anchor showing the target's title, or a
+   * broken-link span when no living page answers to the id. Hand-rolled in
+   * `wiki-link-inline-rule.ts` because the pinned wiki-link package targets
+   * micromark ^2. The cases below are the F2 compatibility matrix: known,
+   * unknown and deleted ids, non-UUID ids, code span, fenced code, escaped,
+   * `[` precedence against ordinary links, nested brackets, the loose
+   * stored-href predicate, the no-resolver default, and the round trip.
+   * Every case asserts the rendered output on the parsed DOM, not substrings.
+   */
+
+  const KNOWN_ID = '123e4567-e89b-12d3-a456-426614174000'
+  const UNKNOWN_ID = '550e8400-e29b-41d4-a716-446655440000'
+  const DELETED_ID = '6ba7b810-9dad-11d1-80b4-00c04fd430c8'
+
+  /** Only KNOWN_ID is a living page; every other id resolves to undefined. */
+  const resolvePageTitle = (id: string): string | undefined =>
+    id === KNOWN_ID ? 'Known Title' : undefined
+  const renderWiki = (source: string): string =>
+    renderMarkdownWithOptions(source, { resolvePageTitle })
+
+  it('renders a known id as an anchor to #/page/<id> showing the resolved title', () => {
+    const doc = parse(renderWiki(`[[${KNOWN_ID}]]`))
+    const anchor = doc.querySelector('a')
+    expect(anchor, 'a known id must render an anchor').not.toBeNull()
+    expect(anchor?.getAttribute('href')).toBe(buildInternalLinkHref(KNOWN_ID))
+    expect(anchor?.getAttribute('href')).toBe(`#/page/${KNOWN_ID}`)
+    expect(anchor?.textContent).toBe('Known Title')
+    // The emitted href is one the stored-link reader still accepts.
+    expect(parseInternalLinkHref(anchor?.getAttribute('href') ?? '')).toBe(KNOWN_ID)
+  })
+
+  it('renders a known id inline, keeping the surrounding sentence intact', () => {
+    const doc = parse(renderWiki(`before [[${KNOWN_ID}]] after`))
+    expect(doc.querySelector('a')?.textContent).toBe('Known Title')
+    expect(doc.body.textContent).toBe('before Known Title after')
+  })
+
+  it('emits the resolved title as encoded text, never as markup', () => {
+    // Titles may contain brackets, `==`, quotes and angle brackets. The
+    // resolver's string must arrive as literal text inside the anchor: no
+    // element children, no attribute smuggled out of the title, and the
+    // anchor carries the href and nothing else.
+    const hostileTitle = 'A [bracket] ==mark== <b>bold</b> " onmouseover="alert(1)'
+    const doc = parse(
+      renderMarkdownWithOptions(`[[${KNOWN_ID}]]`, {
+        resolvePageTitle: (id) => (id === KNOWN_ID ? hostileTitle : undefined)
+      })
+    )
+    const anchor = doc.querySelector('a')
+    expect(anchor?.textContent).toBe(hostileTitle)
+    expect(anchor?.children.length).toBe(0)
+    expect(anchor?.getAttributeNames()).toEqual(['href'])
+    expect(doc.querySelector('b'), 'title markup must not become an element').toBeNull()
+    for (const el of doc.querySelectorAll('*')) {
+      for (const attr of [...el.attributes]) {
+        expect(attr.name.toLowerCase(), `${el.tagName} kept ${attr.name}`).not.toMatch(/^on/)
+      }
+    }
+  })
+
+  it('renders an unknown id as the literal source inside a broken-link span', () => {
+    const doc = parse(renderWiki(`[[${UNKNOWN_ID}]]`))
+    expect(doc.querySelector('a'), 'an unknown id must not become an anchor').toBeNull()
+    const span = doc.querySelector('span.rtwiki-broken-link')
+    expect(span, 'an unknown id must render the broken-link span').not.toBeNull()
+    expect(span?.textContent).toBe(`[[${UNKNOWN_ID}]]`)
+  })
+
+  it('renders a deleted id exactly like an unknown id: one unresolved case', () => {
+    // The resolver only knows living pages, so a deleted page's id and a
+    // never-existed id are indistinguishable by design — same span, same
+    // literal. Pinned separately from the unknown case so the equivalence
+    // is a decision on record, not an accident of shared code.
+    const doc = parse(renderWiki(`[[${DELETED_ID}]]`))
+    expect(doc.querySelector('a')).toBeNull()
+    expect(doc.querySelector('span.rtwiki-broken-link')?.textContent).toBe(`[[${DELETED_ID}]]`)
+  })
+
+  it.each([['[[short]]'], ['[[12345678]]']])(
+    'leaves the non-UUID %s as plain literal text, with no anchor and no span',
+    (source) => {
+      // `12345678` is the interesting half: `parseInternalLinkHref` accepts
+      // it (8+ characters), but the wiki construct requires a canonical
+      // UUID, so it must not anchor — and it is not an unresolved *link*
+      // either, just text that was never a link.
+      const doc = parse(renderWiki(source))
+      expect(doc.querySelector('a'), `"${source}" must not become an anchor`).toBeNull()
+      expect(doc.querySelector('.rtwiki-broken-link'), `"${source}"`).toBeNull()
+      expect(doc.body.textContent).toBe(source)
+    }
+  )
+
+  it('leaves [[<uuid>]] literal inside a code span', () => {
+    const doc = parse(renderWiki(`\`[[${KNOWN_ID}]]\``))
+    expect(doc.querySelector('a')).toBeNull()
+    expect(doc.querySelector('.rtwiki-broken-link')).toBeNull()
+    expect(doc.querySelector('code')?.textContent).toBe(`[[${KNOWN_ID}]]`)
+  })
+
+  it('leaves [[<uuid>]] literal inside a fenced code block', () => {
+    const doc = parse(renderWiki(`\`\`\`\n[[${KNOWN_ID}]]\n\`\`\``))
+    expect(doc.querySelector('a')).toBeNull()
+    expect(doc.querySelector('.rtwiki-broken-link')).toBeNull()
+    expect(doc.querySelector('pre code')?.textContent).toContain(`[[${KNOWN_ID}]]`)
+  })
+
+  it('leaves an escaped \\[[<uuid>]] literal', () => {
+    const doc = parse(renderWiki(`\\[[${KNOWN_ID}]]`))
+    expect(doc.querySelector('a')).toBeNull()
+    expect(doc.querySelector('.rtwiki-broken-link')).toBeNull()
+    expect(doc.body.textContent).toBe(`[[${KNOWN_ID}]]`)
+  })
+
+  it('still renders an ordinary [text](url) link as a link', () => {
+    // `[` precedence, first half: a single bracket is core link syntax and
+    // the wiki construct must rewind without touching it.
+    const doc = parse(renderWiki('[text](https://example.com)'))
+    const anchor = doc.querySelector('a')
+    expect(anchor?.getAttribute('href')).toBe('https://example.com')
+    expect(anchor?.textContent).toBe('text')
+  })
+
+  it('leaves [[a]](url) to ordinary link parsing, with text [a]', () => {
+    // `[` precedence, second half: `a` is not a canonical UUID, so the wiki
+    // construct rewinds and core parsing yields the ordinary link whose
+    // text is `[a]`. Measured against plain micromark before this construct
+    // existed; pinned so the fall-through cannot silently change.
+    const doc = parse(renderWiki('[[a]](https://example.com)'))
+    const anchor = doc.querySelector('a')
+    expect(anchor?.getAttribute('href')).toBe('https://example.com')
+    expect(anchor?.textContent).toBe('[a]')
+  })
+
+  it('does not swallow following text after a malformed [[', () => {
+    // A `[[` that is not a complete `[[<uuid>]]` rewinds as literal text;
+    // the words after it must survive byte-for-byte and no anchor or span
+    // may be produced from the attempt.
+    for (const source of [
+      '[[not-a-uuid]] following text',
+      `[[${KNOWN_ID}] following text`,
+      '[[ following text',
+      `[[${KNOWN_ID} following text`
+    ]) {
+      const doc = parse(renderWiki(source))
+      expect(doc.querySelector('a'), `"${source}"`).toBeNull()
+      expect(doc.querySelector('.rtwiki-broken-link'), `"${source}"`).toBeNull()
+      expect(doc.body.textContent, `"${source}"`).toBe(source)
+    }
+  })
+
+  it('leaves triple brackets literal instead of opening at the second bracket', () => {
+    // The preceding-bracket gate in the tokenizer's first state: a `[`
+    // directly after a `[` does not open, so `[[[<uuid>]]]` is literal text
+    // rather than `[` + wiki link + `]`. (A `previous` guard cannot enforce
+    // this for `[` — measured: core `labelStartLink` has no `previous`, so
+    // `[` always breaks and the attempt ignores the guard.)
+    const doc = parse(renderWiki(`[[[${KNOWN_ID}]]]`))
+    expect(doc.querySelector('a')).toBeNull()
+    expect(doc.querySelector('.rtwiki-broken-link')).toBeNull()
+    expect(doc.body.textContent).toBe(`[[[${KNOWN_ID}]]]`)
+  })
+
+  it('consumes exactly [[<uuid>]] and leaves a trailing bracket literal', () => {
+    const doc = parse(renderWiki(`[[${KNOWN_ID}]]]`))
+    expect(doc.querySelector('a')?.textContent).toBe('Known Title')
+    expect(doc.body.textContent).toBe('Known Title]')
+  })
+
+  it('lets a complete [[<uuid>]] win over an ordinary link reading', () => {
+    // The wiki form is more specific (double bracket, canonical UUID, double
+    // close), so `[[<uuid>]](url)` is a wiki link and `(url)` stays literal.
+    const doc = parse(renderWiki(`[[${KNOWN_ID}]](url)`))
+    expect(doc.querySelector('a')?.getAttribute('href')).toBe(buildInternalLinkHref(KNOWN_ID))
+    expect(doc.querySelector('a')?.textContent).toBe('Known Title')
+    expect(doc.body.textContent).toBe('Known Title(url)')
+  })
+
+  it('documents the nested-link limitation: a wiki link inside link text splits the outer anchor', () => {
+    // Link text is ordinary inline text, so the construct fires there too. The
+    // sanitiser's parser repairs the nested anchors by closing the outer one
+    // before the wiki anchor; the text survives and no attribute is injected.
+    const doc = parse(renderWiki(`[a [[${KNOWN_ID}]] b](url)`))
+    const links = [...doc.querySelectorAll('a')]
+    expect(links.map((a) => a.getAttribute('href'))).toEqual([
+      'url',
+      buildInternalLinkHref(KNOWN_ID)
+    ])
+    expect(doc.body.textContent).toBe('a Known Title b')
+  })
+
+  it.each([`[[${KNOWN_ID}x]]`, '[[', '[[x'])(
+    'leaves an over-long or minimal malformed candidate literal (%s)',
+    (source) => {
+      // A 37th id character proves the candidate cannot be a canonical UUID, and
+      // a bare `[[` / `[[x` never completes — all rewind with nothing swallowed.
+      const doc = parse(renderWiki(source))
+      expect(doc.querySelector('a')).toBeNull()
+      expect(doc.querySelector('.rtwiki-broken-link')).toBeNull()
+      expect(doc.body.textContent).toBe(source)
+    }
+  )
+
+  it('does not consume a candidate across a line ending', () => {
+    const doc = parse(renderWiki(`[[${KNOWN_ID}\n]]`))
+    expect(doc.querySelector('a')).toBeNull()
+    expect(doc.querySelector('.rtwiki-broken-link')).toBeNull()
+    expect(doc.body.textContent).toContain(`[[${KNOWN_ID}`)
+    expect(doc.body.textContent).toContain(']]')
+  })
+
+  it('renders two wiki links on one line independently', () => {
+    const doc = parse(renderWiki(`[[${KNOWN_ID}]] and [[${UNKNOWN_ID}]]`))
+    expect(doc.querySelectorAll('a')).toHaveLength(1)
+    expect(doc.querySelector('a')?.textContent).toBe('Known Title')
+    expect(doc.querySelector('span.rtwiki-broken-link')?.textContent).toBe(`[[${UNKNOWN_ID}]]`)
+  })
+
+  it('accepts an uppercase canonical UUID and preserves its case in the href', () => {
+    const upper = KNOWN_ID.toUpperCase()
+    const doc = parse(
+      renderMarkdownWithOptions(`[[${upper}]]`, {
+        resolvePageTitle: (id) => (id === upper ? 'Upper Title' : undefined)
+      })
+    )
+    expect(doc.querySelector('a')?.getAttribute('href')).toBe(`#/page/${upper}`)
+    expect(doc.querySelector('a')?.textContent).toBe('Upper Title')
+  })
+
+  it('treats an empty-string title as a title, not as unresolved', () => {
+    // The resolver contract is `string | undefined`: only `undefined` means
+    // unresolved. An empty title still anchors (with empty text) rather
+    // than falling into the broken-link span.
+    const doc = parse(renderMarkdownWithOptions(`[[${KNOWN_ID}]]`, { resolvePageTitle: () => '' }))
+    const anchor = doc.querySelector('a')
+    expect(anchor, 'an empty-string title is still a title').not.toBeNull()
+    expect(anchor?.textContent).toBe('')
+    expect(doc.querySelector('.rtwiki-broken-link')).toBeNull()
+  })
+
+  it('with no resolver, renders every [[<uuid>]] as the unresolved literal', () => {
+    // Invariant 3: the module-level default resolver returns undefined for
+    // every id, so the existing no-resolver callers never emit an anchor
+    // and never throw — the literal survives inside the broken-link span.
+    const doc = parse(renderMarkdown(`[[${KNOWN_ID}]]`))
+    expect(doc.querySelector('a'), 'the default resolver must never emit a link').toBeNull()
+    expect(doc.querySelector('span.rtwiki-broken-link')?.textContent).toBe(`[[${KNOWN_ID}]]`)
+  })
+
+  it('keeps the loose stored-href predicate unchanged while isUuid is strict', () => {
+    // Compatibility invariant: `parseInternalLinkHref` accepts any id of
+    // 8+ characters because stored rich-editor links depend on it. The new
+    // canonical `isUuid` gates only the Markdown construct. Both halves are
+    // pinned so tightening one consumer cannot break the other.
+    expect(parseInternalLinkHref(buildInternalLinkHref(KNOWN_ID))).toBe(KNOWN_ID)
+    expect(parseInternalLinkHref('#/page/12345678')).toBe('12345678')
+    expect(parseInternalLinkHref('#/page/short')).toBeNull()
+    expect(isUuid(KNOWN_ID)).toBe(true)
+    expect(isUuid(KNOWN_ID.toUpperCase())).toBe(true)
+    expect(isUuid('12345678')).toBe(false)
+    expect(isUuid('short')).toBe(false)
+    expect(isUuid(42)).toBe(false)
+    expect(isUuid(null)).toBe(false)
+    expect(isUuid(undefined)).toBe(false)
+  })
+
+  it('round-trips: the source is stored verbatim and re-renders identically', () => {
+    // The round-trip case for a dialect feature: the stored Markdown
+    // envelope is written out verbatim by export and read back unchanged,
+    // and the feature must not depend on anything the renderer adds that
+    // the source lacks. Rendering is a pure function of the source (plus
+    // the resolver), so rendering the same source twice is stable — under
+    // both the resolver and the default.
+    const source = `see [[${KNOWN_ID}]] and [[${UNKNOWN_ID}]] end`
+    const first = renderWiki(source)
+    const second = renderWiki(source)
+    expect(second).toBe(first)
+    expect(parse(first).querySelector('a')?.textContent).toBe('Known Title')
+    expect(parse(second).querySelector('span.rtwiki-broken-link')?.textContent).toBe(
+      `[[${UNKNOWN_ID}]]`
+    )
+    expect(renderMarkdown(source)).toBe(renderMarkdown(source))
   })
 })
 

@@ -413,8 +413,9 @@ test.describe('diagram templates', () => {
     await page.getByTestId('template-bar').evaluate((el) => {
       el.style.width = '300px'
     })
-    await page.waitForTimeout(400)
     const more = page.getByTestId('template-more')
+    // `toBeVisible` polls until the ResizeObserver has applied the overflow, so no
+    // fixed sleep is needed here -- the wait is bounded by the assertion's timeout.
     await expect(more, 'the bar must overflow at 300px').toBeVisible()
     await more.focus()
     await page.keyboard.press('Enter')
@@ -659,6 +660,25 @@ test.describe('diagram templates', () => {
     await expect(page.locator('[data-content-type="diagram"]').first()).toBeVisible({
       timeout: 10_000
     })
+
+    /*
+     * Wait for the popover to finish closing before opening it again.
+     *
+     * Picking a template calls `close()`, which starts Mantine's 150ms exit
+     * transition, and `useFocusReturn` schedules a 10ms timer that restores focus to
+     * the trigger. Reopening while either is still in flight reuses the dropdown
+     * instance instead of mounting a fresh one, so `DiagramTemplateMenu`'s mount
+     * effect -- the thing that focuses the first row -- does not run again. The
+     * chooser then opens with focus left in the editor, and Escape (which Mantine
+     * only handles when focus is inside the dropdown) silently does nothing.
+     *
+     * This was measured as a full-suite-only failure: the test passed in isolation
+     * and 20 consecutive repeats, but failed once at test 153/699 after 152 other
+     * tests had loaded the machine. Waiting for the menu to be hidden is a bounded
+     * wait on the state the next step depends on, not a fixed sleep, and it makes
+     * the reopen deterministic regardless of how fast the machine is.
+     */
+    await expect(menu).toBeHidden()
 
     /*
      * Escape must still dismiss it.

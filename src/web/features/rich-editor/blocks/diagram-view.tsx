@@ -365,6 +365,19 @@ export function DiagramView({ children, testIdPrefix }: DiagramViewProps): JSX.E
     if (fullscreen && (overlayRect.width > 0 || overlayRect.height > 0)) fitToScreen()
   }, [fullscreen, overlayRect.width, overlayRect.height, fitToScreen])
 
+  // A transformed layer's visual bounds should contribute to the stage's scrollable
+  // overflow, but on the diagram page the scroll container can keep a stale scroll
+  // extent until layout is forced to recalculate. Toggle overflow before paint.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `view` is a re-run trigger, not a value read inside the effect — the reflow must happen whenever the view (fit/zoom/fullscreen) changes.
+  useLayoutEffect(() => {
+    const stage = stageRef.current
+    if (stage === null) return
+    const prev = stage.style.overflow
+    stage.style.overflow = 'hidden'
+    void stage.scrollWidth
+    stage.style.overflow = prev
+  }, [view])
+
   const layer = (
     <div
       ref={layerRef}

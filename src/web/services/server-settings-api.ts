@@ -9,7 +9,12 @@
  * so the user is told to close and reopen RTWiki.
  */
 
-import type { CloseBehavior } from '@rtwiki/shared/constants'
+import {
+  AI_TOOL_GROUPS,
+  type AiToolGroup,
+  type CloseBehavior,
+  DEFAULT_HOST
+} from '@rtwiki/shared/constants'
 import { invoke } from '@tauri-apps/api/core'
 import { isNativeMode } from './native-bridge.js'
 
@@ -116,7 +121,7 @@ export async function updateRememberCloseChoice(
 }
 
 function healthUrl(port: number): string {
-  return `http://127.0.0.1:${port}/health`
+  return `http://${DEFAULT_HOST}:${port}/health`
 }
 
 async function healthOk(port: number): Promise<boolean> {
@@ -159,5 +164,28 @@ export async function restartServerOnPort(port: number, timeoutMs = 30_000): Pro
 }
 
 export function serverBaseUrl(port: number): string {
-  return `http://127.0.0.1:${port}/`
+  return `http://${DEFAULT_HOST}:${port}/`
 }
+
+export interface AiToolsSettings {
+  enabled: boolean
+  groups: Record<AiToolGroup, boolean>
+}
+
+export async function getAiToolsSettings(signal?: AbortSignal): Promise<AiToolsSettings> {
+  const res = await fetch(`${SETTINGS_BASE}/ai-tools`, { signal })
+  if (!res.ok) throw new Error(await readError(res, 'Could not load AI tool settings'))
+  return (await res.json()) as AiToolsSettings
+}
+
+export async function updateAiToolsSettings(input: AiToolsSettings): Promise<AiToolsSettings> {
+  const res = await fetch(`${SETTINGS_BASE}/ai-tools`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input)
+  })
+  if (!res.ok) throw new Error(await readError(res, 'Could not save AI tool settings'))
+  return (await res.json()) as AiToolsSettings
+}
+
+export { AI_TOOL_GROUPS, type AiToolGroup }

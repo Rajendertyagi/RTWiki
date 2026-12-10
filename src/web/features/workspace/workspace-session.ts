@@ -5,10 +5,10 @@ import type { OpenTab } from '../tabs/tabs-model.js'
 /**
  * Browser-refresh workspace restoration (session metadata only).
  *
- * Persisted payload: open page IDs (ordered), the active page ID, the active
- * HTML view (preview/html/css/javascript) and expanded tree row IDs. Note
- * CONTENT is never stored here — pending edits rely on normal autosave, and
- * everything else is re-read from the server on load.
+ * Persisted payload: open page IDs (ordered), the active page ID and
+ * expanded tree row IDs. Note CONTENT is never stored here — pending edits
+ * rely on normal autosave, and everything else is re-read from the server on
+ * load. An obsolete `sourceField` key in an older stored payload is ignored.
  *
  * sessionStorage satisfies normal browser refresh: it survives reloads and
  * dies with the tab, so a reopened RTWiki starts clean at Home by design.
@@ -21,14 +21,10 @@ export const WORKSPACE_SESSION_VERSION = 1
 const MAX_OPEN_PAGE_IDS = 50
 const MAX_EXPANDED_IDS = 200
 
-export type WorkspaceSourceField = 'preview' | 'html' | 'css' | 'javascript'
-
 export interface WorkspaceSessionState {
   version: typeof WORKSPACE_SESSION_VERSION
   openPageIds: string[]
   activePageId: string | null
-  /** Active view for an HTML page; ignored for Rich Notes. */
-  sourceField: WorkspaceSourceField
   expandedTreeIds: string[]
 }
 
@@ -76,17 +72,10 @@ export function parseWorkspaceSession(raw: string | null): WorkspaceSessionState
         ? candidate.activePageId
         : null
 
-  const sourceField = (['preview', 'html', 'css', 'javascript'] as const).includes(
-    candidate.sourceField as WorkspaceSourceField
-  )
-    ? (candidate.sourceField as WorkspaceSourceField)
-    : 'preview'
-
   return {
     version: WORKSPACE_SESSION_VERSION,
     openPageIds,
     activePageId,
-    sourceField,
     expandedTreeIds
   }
 }
@@ -124,16 +113,13 @@ export function saveWorkspaceSession(
 export interface RestorableWorkspace {
   tabs: OpenTab[]
   activePageId: string | null
-  /** Source view to reopen; null when the active page is not an HTML page. */
-  htmlSource: { pageId: string; field: 'html' | 'css' | 'javascript' } | null
   expandedTreeIds: string[]
 }
 
 /**
  * Resolves a stored session against freshly loaded pages: drops deleted or
  * missing IDs, rebuilds deduplicated tabs in their saved order, restores the
- * active page plus its HTML source/preview mode, and falls back safely when
- * nothing valid remains.
+ * active page, and falls back safely when nothing valid remains.
  */
 export function resolveRestorableWorkspace(
   session: WorkspaceSessionState,
@@ -155,7 +141,9 @@ export function resolveRestorableWorkspace(
     tabs.push({
       pageId: page.id,
       title: page.title || UI_TEXT.untitledPage,
-      pageType: page.pageType
+      pageType: page.pageType,
+      icon: page.icon,
+      color: page.color
     })
   }
   const expandedTreeIds = session.expandedTreeIds.filter((id) => byId.has(id))
@@ -170,11 +158,5 @@ export function resolveRestorableWorkspace(
       ? session.activePageId
       : (tabs[0]?.pageId ?? null)
 
-  const activePage = activePageId !== null ? byId.get(activePageId) : undefined
-  const htmlSource =
-    activePage && activePage.pageType === 'html' && session.sourceField !== 'preview'
-      ? { pageId: activePage.id, field: session.sourceField }
-      : null
-
-  return { tabs, activePageId, htmlSource, expandedTreeIds }
+  return { tabs, activePageId, expandedTreeIds }
 }

@@ -4,6 +4,7 @@ import { pageTypeLabel } from '../../components/page-type-badge.js'
 import { UI_TEXT } from '../../config/index.js'
 import { debugLog } from '../../diagnostics/debug-log.js'
 import { RTWIKI_SCROLL } from '../../theme/registry.js'
+import { PAGE_TYPE_REGISTRY } from '../pages/page-type-registry.js'
 import classes from './page-tree.module.css'
 import { isMoveToAction, TreeContextMenu } from './tree-context-menu.js'
 import { buildDescendantChecker } from './wb-adapter.js'
@@ -32,6 +33,8 @@ export interface PageTreeControllerHooks {
   onRequestImport?: () => void
   /** Exports the given page (page context menu). */
   onExportPage?: (pageId: string) => void
+  /** Opens the Quick Edit popup for a page (context menu / Ctrl+right-click). */
+  onQuickEdit?: (id: string) => void
 }
 
 interface PageTreeProps {
@@ -39,14 +42,19 @@ interface PageTreeProps {
   activePageId: string | null
   onOpen: (id: string) => void
   hooks: PageTreeControllerHooks
-  /** Opens an HTML page's virtual source subfile in the central workspace. */
-  onOpenHtmlSource: (pageId: string, field: 'html' | 'css' | 'javascript') => void
+
   /** Creates a new ROOT page from the tree's empty-space context menu. */
   onCreateRoot?: (pageType: PageType) => void
   /** Session-restoration seed for the expansion set. */
   seedExpandedIds?: ReadonlySet<string>
   /** Expansion observation for session persistence. */
   onExpandedChange?: (ids: ReadonlySet<string>) => void
+  /**
+   * Ancestor IDs to force-expand while a local sidebar filter is active.
+   * `undefined` means no active filter; an empty set means active filter with
+   * no ancestors to force.
+   */
+  filterExpandedIds?: ReadonlySet<string>
 }
 
 type ContextMenuState =
@@ -81,10 +89,10 @@ export function PageTree({
   activePageId,
   onOpen,
   hooks,
-  onOpenHtmlSource,
   onCreateRoot,
   seedExpandedIds,
-  onExpandedChange
+  onExpandedChange,
+  filterExpandedIds
 }: PageTreeProps): JSX.Element {
   const containerRef = useRef<HTMLDivElement | null>(null)
   const hostRef = useRef<PageTreeHost | null>(null)
@@ -112,7 +120,6 @@ export function PageTree({
     activePageId,
     onOpen,
     hooks,
-    onOpenHtmlSource,
     onCreateRoot,
     onExpandedChange
   })
@@ -121,10 +128,11 @@ export function PageTree({
     activePageId,
     onOpen,
     hooks,
-    onOpenHtmlSource,
     onCreateRoot,
     onExpandedChange
   }
+  const filterExpandedIdsRef = useRef<ReadonlySet<string> | undefined>(filterExpandedIds)
+  filterExpandedIdsRef.current = filterExpandedIds
 
   // Builds the host callback bundle from the always-latest refs. Shared by the
   // mount and reload paths so the two never drift. Memoized with empty deps:
@@ -136,10 +144,7 @@ export function PageTree({
         debugLog('ui', 'ui_tree_row_open', { pageId })
         callbacksRef.current.onOpen(pageId)
       },
-      onOpenSubfile: (pageId, field) => {
-        debugLog('ui', 'ui_subfile_open', { pageId, field })
-        callbacksRef.current.onOpenHtmlSource(pageId, field)
-      },
+
       onDropMove: (move: DropMove) => {
         debugLog('ui', 'ui_drag_drop', {
           pageId: move.pageId,
@@ -153,6 +158,10 @@ export function PageTree({
         )
       },
       onContextMenu: (payload) => contextMenuRequestRef.current(payload),
+      onQuickEditPage: (pageId) => {
+        debugLog('ui', 'ui_context_menu_action', { pageId, code: 'quickEdit' })
+        callbacksRef.current.hooks.onQuickEdit?.(pageId)
+      },
       onRenameCommit: (pageId, title) => {
         callbacksRef.current.hooks.onRename(pageId, title)
       },
@@ -178,7 +187,8 @@ export function PageTree({
       activePageId: callbacksRef.current.activePageId,
       untitledLabel: UI_TEXT.untitledPage,
       isSelfOrDescendant: (a, c) => isSelfOrDescendantRef.current(a, c),
-      callbacks: makeHostCallbacks()
+      callbacks: makeHostCallbacks(),
+      filterExpandedIds: filterExpandedIdsRef.current
     })
 
     imperativeRef.current = {
@@ -193,13 +203,13 @@ export function PageTree({
     }
   }, [makeHostCallbacks])
 
-  // Reload data in place ONLY when the page collection changes. A full
-  // Wunderbaum reload discards and rebuilds every row, which resets the
-  // viewport scroll position; running it on every selection change was the
-  // cause of the tree "jumping" when a row in the lower half was clicked.
-  // Callbacks are read through callbacksRef (always latest) so identity churn
-  // in the inline props (onOpen/hooks are recreated every App render) cannot
-  // retrigger a reload — that thrash once blanked the tree.
+  // Reload data in place when the page collection or filter-forced expansion
+  // changes. A full Wunderbaum reload discards and rebuilds every row, which
+  // resets the viewport scroll position; running it on every selection change
+  // was the cause of the tree "jumping" when a row in the lower half was
+  // clicked. Callbacks are read through callbacksRef (always latest) so identity
+  // churn in the inline props (onOpen/hooks are recreated every App render)
+  // cannot retrigger a reload — that thrash once blanked the tree.
   // activePageId is read at reload time but intentionally omitted from the deps:
   // selection is applied separately (applyActive effect) so clicking a row never
   // triggers a full reload. Adding it here would reintroduce the scroll jump.
@@ -213,9 +223,10 @@ export function PageTree({
       activePageId,
       untitledLabel: UI_TEXT.untitledPage,
       isSelfOrDescendant: (a, c) => isSelfOrDescendantRef.current(a, c),
-      callbacks: makeHostCallbacks()
+      callbacks: makeHostCallbacks(),
+      filterExpandedIds
     })
-  }, [pages, makeHostCallbacks])
+  }, [pages, makeHostCallbacks, filterExpandedIds])
 
   // Apply selection changes WITHOUT reloading data. host.applyActive() keeps
   // the scroll position when the target row is already visible, so clicking a
@@ -269,6 +280,7 @@ export function PageTree({
     }
     const id = menu.pageId
     if (action === 'open') onOpen(id)
+    if (action === 'quickEdit') hooks.onQuickEdit?.(id)
     if (action.startsWith('after')) {
       const pageType = typeFromAction(action)
       if (pageType) hooks.onCreateAfterOfType?.(id, pageType)
@@ -276,6 +288,7 @@ export function PageTree({
       const pageType = typeFromAction(action)
       if (!pageType) return
       imperativeRef.current.expandPage(id)
+      if (!PAGE_TYPE_REGISTRY[pageType].supportsCreateChild) return
       if (pageType === 'rich') hooks.onCreateChild(id)
       else if (pageType === 'html') hooks.onCreateChildHtml?.(id)
       else hooks.onCreateChildOfType?.(id, pageType)
@@ -408,12 +421,13 @@ function RenameSignalConsumer({
 
 /** Maps a context-menu action (new / after / child prefix) to its page type. */
 function typeFromAction(action: string): PageType | null {
-  if (action === 'newRich' || action === 'afterRich' || action === 'childRich') return 'rich'
-  if (action === 'newHtml' || action === 'afterHtml' || action === 'childHtml') return 'html'
-  if (action === 'newMarkdown' || action === 'afterMarkdown' || action === 'childMarkdown')
-    return 'markdown'
-  if (action === 'newDiagram' || action === 'afterDiagram' || action === 'childDiagram')
-    return 'diagram'
+  for (const prefix of ['after', 'child', 'new'] as const) {
+    if (!action.startsWith(prefix)) continue
+    const rest = action.slice(prefix.length)
+    if (rest.length === 0) continue
+    const candidate = `${rest.charAt(0).toLowerCase()}${rest.slice(1)}`
+    if (candidate in PAGE_TYPE_REGISTRY) return candidate as PageType
+  }
   return null
 }
 

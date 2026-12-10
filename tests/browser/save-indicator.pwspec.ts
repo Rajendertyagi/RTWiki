@@ -36,7 +36,7 @@ async function openEditable(
     // The Markdown workspace is a mode switch plus a CodeMirror pane; the pane
     // is only mounted in edit mode, so the Edit control has to be pressed first.
     await expect(page.getByTestId('markdown-workspace')).toBeVisible()
-    await page.getByTestId('markdown-edit-button').click()
+    await page.getByTestId('markdown-view-toggle').click()
     await expect(page.locator('[data-testid="markdown-workspace"] .cm-content')).toBeVisible()
     return {
       page,
@@ -44,23 +44,9 @@ async function openEditable(
       typeText: 'truth probe'
     }
   }
-  // An HTML page opens on its rendered preview. The editable source lives behind
-  // the source view, reached through the subfile row in the tree.
-  await expect(page.getByTestId('html-preview-view')).toBeVisible()
-  const tree = page.getByTestId('page-tree')
-  const row = page.locator(`[role="treeitem"][data-subfile-id$="::html"]`)
-  if ((await row.count()) === 0) {
-    const parent = page.locator('[role="treeitem"]').filter({ hasText: title }).first()
-    const expand = parent.locator('[aria-label="Expand"]')
-    if ((await expand.count()) > 0) await expand.click()
-    await page.waitForTimeout(400)
-  }
-  await tree.evaluate((el) => {
-    el.scrollTop = el.scrollHeight
-  })
-  await page.waitForTimeout(300)
-  await page.locator(`[role="treeitem"][data-subfile-id$="::html"]`).click()
-  await expect(page.getByTestId('html-source-view')).toBeVisible()
+  // An HTML page opens preview-only. Reveal the editor with the Edit toggle.
+  await expect(page.getByTestId('html-editor-workspace')).toBeVisible()
+  await page.getByTestId('html-view-toggle').click()
   await expect(page.locator('[data-testid="code-editor-html"] .cm-content')).toBeVisible()
   return { page, target: '[data-testid="code-editor-html"] .cm-content', typeText: 'truth probe' }
 }

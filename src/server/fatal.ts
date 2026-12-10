@@ -1,4 +1,5 @@
 import { mkdirSync, writeFileSync } from 'node:fs'
+import { LOG_FILENAME, LOGS_DIR } from '@rtwiki/shared/constants'
 import { dirname, joinPaths, resolveRuntimePaths } from './config/index.js'
 import { createLogger } from './logging/index.js'
 
@@ -62,7 +63,7 @@ function writeStartupErrorFile(message: string, logPath: string): void {
     '',
     message,
     '',
-    'The detailed log is in logs/rtwiki.log beside RTWiki.exe.',
+    `The detailed log is in ${LOGS_DIR}/${LOG_FILENAME} beside RTWiki.exe.`,
     'Fix the problem above, then start RTWiki again.'
   ].join('\n')
   const targets = [joinPaths(paths.exeDir, STARTUP_ERROR_FILENAME)]

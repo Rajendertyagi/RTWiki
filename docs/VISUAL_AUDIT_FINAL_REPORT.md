@@ -197,3 +197,50 @@ All changes are uncommitted in the working tree at report time. No commit or pus
 **COMPLETE.** Every required major screen and applicable state was audited; the full theme × scheme × viewport matrix was covered; **all 260 final screenshots were individually opened and visually inspected**; confirmed defects were fixed at source; all known hardcoded values were resolved; all 13 waivers were individually reviewed with W-003 and W-005 removed; keyboard/accessibility coverage was completed; the full regression suite and production build pass; and the final screenshot matrix was recaptured and inspected after the last change.
 
 Limitations honestly stated: Mermaid theme-following remains deferred by owner Decision 2 (W-004); and the 3 risky Mantine surface keys remain at defaults pending visual validation (W-006). These are documented, accepted exceptions — not uninspected screenshots or hidden defects. The desktop sidecar spawn path (formerly W-005) is no longer a limitation: it was verified end-to-end by the Windows desktop smoke test (F7).
+
+## Current-branch re-audit (feature/external-ai-integration, 2026-11-28)
+
+**Branch:** `feature/external-ai-integration` · **HEAD:** `2bab5cb19c942cc633d80e06554f3f997324a869` · **Re-audit date:** 2026-11-28
+
+This is an additive record of a fresh visual audit on the current branch. It does not revise or supersede the `develop` baseline (sections A–E above). No application source was changed and no commit or push was made as part of this re-audit.
+
+### Scope and coverage
+
+A fresh headless visual matrix was captured on the current branch. Coverage expanded from the baseline's 16 screens to **18 screens**: the prior 16 plus two new surfaces — **import-preview-modal** and **page-history-panel**.
+
+- 4 themes (`default`, `pastel-dreams`, `catppuccin`, `vercel`) × 2 schemes (light/dark) at 1280×800.
+- All 18 screens at 390×844, 800×528 and 1440×900 in the default theme.
+- 6 theme-sensitive screens × 4 themes × 2 schemes at 390×844.
+
+### Screenshot count and manifest
+
+- **288 unique PNGs**, all SHA-256 distinct.
+- Manifest: `D:\Coding\OpenCode\user\tmp\opencode\screenshots\visual-matrix-current\manifest.json` — `requestedTotal` 300, `uniqueCaptured` 288, `deduplicatedOverlaps` 12, `uncaptured` `[]`.
+
+### Inspection summary
+
+A representative sample was visually inspected: dashboard light/dark, rich-editor, html-editor dark, import-preview-modal, page-history-panel dark, trash, settings-appearance mobile, catppuccin dark settings, vercel light new-page-dialog, pastel-dreams markdown, diagram at 800×528, tooltip, delete-dialog, search-finder and mobile rich-editor. **No visual defects were found.** Tooltip labels ("Expand page tree", "Trash", "Home") in some captures are capture pointer/focus artifacts, not app defects. The mobile rich-editor heading wraps to four lines at 390×844 — acceptable at that narrow width.
+
+### Audit verdict
+
+- **Confirmed defects: 0.** **Unresolved theme debt: 0.**
+- **Waivers: 11**, all with the 7 required fields present: W-001, W-002, W-004, W-006, W-007, W-008, W-009, W-010, W-011, W-012, W-013. `docs/theme-waivers.md` was not changed.
+- C9 allowlisted literals remain legitimate: `window-chrome.module.css:105,106,110` (Windows close-button colors, W-013) and `mantine-base.ts:23-25` (fixed Mantine shadow scale).
+- Settings mobile slider spacing confirmed acceptable: manifest assertions show an 8px gap and `anyIntersects=false` for all 8 settings-appearance @390×844 captures; code at `settings-workspace.tsx:597-626,642-664` wraps sliders in `<Box pt="xl">` with hint `mb="md"`.
+- New UI surfaces (`import-preview-modal.tsx`, `page-history-panel.tsx`, `trash-view.tsx`, `editor-header.tsx`, `sidebar.tsx`) use Mantine tokens/semantic colors with no hardcoded literals.
+- No contradiction with this report or `docs/PENDING_ACTIONABLE.md`.
+
+### Verification
+
+| Command | Result |
+|---|---|
+| `bunx tsc --noEmit` | PASS |
+| `bun test` | 2176 pass / 0 fail / 15,298 expect() calls / 143 files |
+| `bun scripts/verify-docs.ts` | PASS — 653 links, 88 structural checks, 0 failures/warnings |
+
+Caveat: the `bun test` process exited with code 1 after the passing summary, due to the known W-006 fallback-log noise (the same pattern recorded in the baseline report above). The output shows 0 failures; this is tooling noise, not a test failure.
+
+### Open items
+
+- **W-004** — Mermaid theme-following remains deferred by owner Decision 2.
+- **W-006** — risky Mantine surface keys remain pending focused visual validation of default/disabled control states; the 288-shot matrix did not specifically target those states.

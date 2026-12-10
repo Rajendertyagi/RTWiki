@@ -10,7 +10,7 @@ import {
   IconTrash
 } from '@tabler/icons-react'
 import type { JSX } from 'react'
-import { useRef } from 'react'
+import { useCallback, useRef } from 'react'
 import { LAYOUT, UI_TEXT } from '../../config/index.js'
 import type { CSSVars } from '../../style-props.js'
 import { ResizableBlockContainer } from '../rich-editor/blocks/block-resize.js'
@@ -86,11 +86,18 @@ export function DiagramBlockCard({
     id: block.id
   })
 
-  // Ref merger: supplies @dnd-kit's setNodeRef while keeping itemRef for the live resize target
-  const setCombinedRef = (node: HTMLDivElement | null) => {
+  // Ref merger: supplies @dnd-kit's setNodeRef while keeping itemRef for the live resize target.
+  // Stable identity: React detaches and re-attaches a callback ref when its identity changes,
+  // and the detach runs before child layout effects — so an inline function here caused
+  // block-resize's clearLive layout effect to see itemRef.current === null after a commit,
+  // leaving stale --block-width-live / data-live on the item. The ref indirection keeps the
+  // callback stable even if dnd-kit changes setNodeRef identity.
+  const setNodeRefRef = useRef(setNodeRef)
+  setNodeRefRef.current = setNodeRef
+  const setCombinedRef = useCallback((node: HTMLDivElement | null) => {
     itemRef.current = node
-    setNodeRef(node)
-  }
+    setNodeRefRef.current(node)
+  }, [])
 
   const style = {
     transform: CSS.Translate.toString(transform),

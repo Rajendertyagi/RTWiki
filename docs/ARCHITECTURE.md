@@ -393,8 +393,8 @@ So a reader looking for "the maths extension" will find two files, and that is e
 
 ### Directive containers: `:::columns`
 
-`micromark-extension-directive` is composed into the same single `MARKDOWN_OPTIONS`, and its
-serialiser half `directiveHtml` is what RTWiki's own handlers are registered with. Three modules own it:
+`micromark-extension-directive` is composed by `createMarkdownOptions()` alongside the other
+extensions, and its serialiser half `directiveHtml` is what RTWiki's own handlers are registered with. Three modules own it:
 `markdown-render.ts` registers the handlers at the composition root, `markdown-columns.ts` decides what
 they mean as pure `string -> string` functions, and `markdown-columns-scanner.ts` holds the one
 top-level-element scanner both the two-pane split and the N-child collection are built on. The drag is

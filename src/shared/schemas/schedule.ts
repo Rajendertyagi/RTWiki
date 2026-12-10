@@ -133,14 +133,10 @@ export const createPresetSchema = z.object({
   data: schedulePresetDataSchema
 })
 
-export type CreatePresetInput = z.infer<typeof createPresetSchema>
-
 export const updatePresetSchema = z.object({
   name: z.string().min(1).max(120).optional(),
   data: schedulePresetDataSchema.optional()
 })
-
-export type UpdatePresetInput = z.infer<typeof updatePresetSchema>
 
 export const applyPresetSchema = z.object({
   source: z.discriminatedUnion('type', [
@@ -149,5 +145,3 @@ export const applyPresetSchema = z.object({
   ]),
   mode: z.enum(['replace', 'add'])
 })
-
-export type ApplyPresetInput = z.infer<typeof applyPresetSchema>

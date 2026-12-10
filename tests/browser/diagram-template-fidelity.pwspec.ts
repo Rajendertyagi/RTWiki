@@ -190,43 +190,50 @@ async function seedDiagramPage(
 }
 
 /**
- * Waits until every diagram on the page has drawn something.
+ * Waits until every diagram on the page has reached a terminal state — rendered
+ * or errored — rather than polling a bare SVG count under a three-minute ceiling.
  *
- * The selector differs by surface, and that is stated here rather than hidden behind
- * a "clever" helper:
+ * The old poll could only succeed if every SVG appeared. When a render fails, or
+ * when the SVG is removed after React has mounted it, the count never reaches
+ * `count` and the test burns three minutes before reporting a useless
+ * "expected 10, received 0". Both surfaces publish an explicit terminal state:
  *
- *  - a note's block is `diagram-svg`, and the sanitised SVG is injected straight into
- *    it, so it is a direct child;
- *  - a Diagram page's card is `diagram-block-<n>-svg`, and the SVG is a *grandchild*,
- *    behind the zoom host and the wrapper the markup is injected into.
+ *  - a note block sets `data-rendered="true"` on `diagram-preview` when its
+ *    committed SVG is in state, and shows `diagram-error` on failure;
+ *  - a Diagram page card shows `diagram-block-<n>-svg` once its SVG is in state,
+ *    or `diagram-block-<n>-error` on failure.
  *
- * Two separate mistakes were made here while writing this file, and both presented
- * as the same symptom - "no diagram rendered, count zero" - when in fact every
- * diagram had rendered perfectly. A selector written for one surface and used on the
- * other, and then a `> svg` child combinator on the surface where the SVG is nested.
- * Recorded because that failure mode is indistinguishable from a real product fault,
- * and the only way out is to know what the markup actually is on each surface.
- */ async function waitForAllDiagrams(
+ * Waiting for rendered + errored to equal the number of diagrams bounds the wait
+ * to the actual work and lets the per-template assertions below report the real
+ * failure immediately, instead of hiding it behind a timeout.
+ */
+async function waitForAllDiagrams(
   page: Page,
   count: number,
   where: 'note' | 'page'
 ): Promise<void> {
-  const selector =
+  const rendered =
     where === 'note'
-      ? '[data-testid="diagram-svg"] > svg'
-      : '[data-testid^="diagram-block-"][data-testid$="-svg"] svg'
+      ? '[data-testid="diagram-preview"][data-rendered="true"]'
+      : '[data-testid^="diagram-block-"][data-testid$="-svg"]'
+  const errored =
+    where === 'note'
+      ? '[data-testid="diagram-error"]'
+      : '[data-testid^="diagram-block-"][data-testid$="-error"]'
   await expect
-    .poll(async () => page.evaluate((sel) => document.querySelectorAll(sel).length, selector), {
-      // Generous, and deliberately so. The first render in a fresh browser context
-      // force-loads every lazily-registered Mermaid definition, which is where the
-      // 1.4MB ELK and 435kB Cytoscape chunks come from, and RTWiki serialises every
-      // render through one queue so a page of ten diagrams renders one after
-      // another. Sixty seconds was not enough for a cold page of ten; nothing here
-      // is asserting a *duration*, only that every diagram finishes, so the wait is
-      // as long as the work can legitimately take.
-      timeout: 180_000,
-      message: `every diagram must finish rendering on the ${where}`
-    })
+    .poll(
+      async () => (await page.locator(rendered).count()) + (await page.locator(errored).count()),
+      {
+        // The first render in a fresh browser context force-loads Mermaid's lazy
+        // diagram chunks, and RTWiki serialises renders through one queue. That is
+        // real work, but it is bounded: a page of ten settles in well under this.
+        // Nothing here asserts a duration — only that every diagram reaches a
+        // terminal state — so the ceiling is a guard against a hung render, not a
+        // substitute for waiting on the condition.
+        timeout: 25_000,
+        message: `every diagram must settle (render or error) on the ${where}`
+      }
+    )
     .toBe(count)
   // One frame for the layout that follows the render, so the geometry read is of a
   // settled box rather than of the frame the SVG was attached in.
@@ -270,10 +277,10 @@ for (const [batchIndex, batch] of BATCHES.entries()) {
     page,
     request
   }) => {
-    // Ten diagrams on each of two surfaces, rendered one at a time through a shared
-    // queue, with a cold chunk download for the lazily-registered types. The default
-    // 30s is not a bound on any of that.
-    test.setTimeout(600_000)
+    // Two surfaces, each bounded by waitForAllDiagrams' 25s settle wait, plus
+    // seeding and navigation. The old 600s ceiling only let a hung render hide
+    // behind a three-minute poll; the bounded waits now fail fast and locally.
+    test.setTimeout(90_000)
     const noteId = await seedNote(request, `FID note ${batchIndex} ${Date.now()}`, batch)
     const pageId = await seedDiagramPage(request, `FID page ${batchIndex} ${Date.now()}`, batch)
 

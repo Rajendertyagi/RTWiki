@@ -8,6 +8,8 @@
  */
 
 import {
+  AI_TOOL_GROUPS,
+  type AiToolGroup,
   BACKUP_DEFAULT_INTERVAL_HOURS,
   BACKUP_SLOTS,
   type BackupSlot,
@@ -27,6 +29,7 @@ import {
   MAX_USER_PORT,
   MIN_BACKUP_INTERVAL_HOURS,
   MIN_USER_PORT,
+  SETTINGS_KEY_AI_TOOLS,
   SETTINGS_KEY_BACKUP_SLOTS,
   SETTINGS_KEY_CLOSE_BEHAVIOR,
   SETTINGS_KEY_COLOR_SCHEME,
@@ -135,17 +138,64 @@ export function writeServerPort(getDb: GetDb, port: number): ServerSettings {
   return { port }
 }
 
+export function defaultAiToolsSettings(): AiToolsSettings {
+  const groups = {} as Record<AiToolGroup, boolean>
+  for (const group of AI_TOOL_GROUPS) groups[group] = true
+  return { enabled: false, groups }
+}
+
+export function isValidAiToolsSettings(value: unknown): value is AiToolsSettings {
+  if (!isRecord(value)) return false
+  if (typeof value.enabled !== 'boolean') return false
+  if (!isRecord(value.groups)) return false
+  for (const group of AI_TOOL_GROUPS) {
+    if (typeof value.groups[group] !== 'boolean') return false
+  }
+  return true
+}
+
+export function readAiToolsSettings(getDb: GetDb): AiToolsSettings {
+  const defaults = defaultAiToolsSettings()
+  const parsed = parseJson(readRaw(getDb, SETTINGS_KEY_AI_TOOLS))
+  if (!isRecord(parsed)) return defaults
+  const enabled = typeof parsed.enabled === 'boolean' ? parsed.enabled : defaults.enabled
+  const groups = {} as Record<AiToolGroup, boolean>
+  const rawGroups = isRecord(parsed.groups) ? parsed.groups : {}
+  for (const group of AI_TOOL_GROUPS) {
+    const value = rawGroups[group]
+    groups[group] = typeof value === 'boolean' ? value : defaults.groups[group]
+  }
+  return { enabled, groups }
+}
+
+export function writeAiToolsSettings(getDb: GetDb, settings: AiToolsSettings): AiToolsSettings {
+  if (!isValidAiToolsSettings(settings)) {
+    throw new Error('Invalid AI tools settings')
+  }
+  const groups = {} as Record<AiToolGroup, boolean>
+  for (const group of AI_TOOL_GROUPS) groups[group] = settings.groups[group]
+  const next: AiToolsSettings = { enabled: settings.enabled, groups }
+  writeRaw(getDb, SETTINGS_KEY_AI_TOOLS, JSON.stringify(next))
+  return next
+}
+
 /**
  * Result of the explicit settings read during bootstrap (startup sequence).
  * `resetKeys` names the keys whose stored value was invalid and was therefore
  * reset in memory only — the stored row is left untouched, and every other key
  * keeps its own value.
  */
+export interface AiToolsSettings {
+  enabled: boolean
+  groups: Record<AiToolGroup, boolean>
+}
+
 export interface SettingsReadResult {
   port: number
   desktop: DesktopSettings
   appearance: AppearanceSettings
   backup: BackupSettings
+  aiTools: AiToolsSettings
   resetKeys: string[]
 }
 
@@ -202,11 +252,17 @@ export function readAllSettings(getDb: GetDb): SettingsReadResult {
     resetKeys.push(SETTINGS_KEY_BACKUP_SLOTS)
   }
 
+  const aiToolsStored = readRaw(getDb, SETTINGS_KEY_AI_TOOLS)
+  if (aiToolsStored !== null && !isValidAiToolsSettings(parseJson(aiToolsStored))) {
+    resetKeys.push(SETTINGS_KEY_AI_TOOLS)
+  }
+
   return {
     port: readServerPort(getDb),
     desktop: readDesktopSettings(getDb),
     appearance: readAppearanceSettings(getDb),
     backup: readBackupSettings(getDb),
+    aiTools: readAiToolsSettings(getDb),
     resetKeys
   }
 }

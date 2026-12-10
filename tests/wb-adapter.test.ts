@@ -4,9 +4,7 @@ import {
   buildForest,
   comparePages,
   forestToNodeData,
-  parseSubfileKey,
-  resolveDropMove,
-  subfileKey
+  resolveDropMove
 } from '../src/web/features/sidebar/wb-adapter.js'
 
 function page(id: string, overrides: Partial<Page> = {}): Page {
@@ -23,23 +21,22 @@ function page(id: string, overrides: Partial<Page> = {}): Page {
   } as Page
 }
 
-describe('subfile key identity', () => {
-  it('round-trips and never collides with page UUID keys', () => {
-    const pageId = '8f1c2b3a-1111-4222-8333-444455556666'
-    for (const field of ['html', 'css', 'javascript'] as const) {
-      const key = subfileKey(pageId, field)
-      expect(parseSubfileKey(key)).toEqual({ pageId, field })
-      // A subfile key must never LOOK like the page id (row identity).
-      expect(key.startsWith(pageId)).toBe(false)
-    }
+describe('forestToNodeData', () => {
+  it('renders HTML pages as normal rows without virtual subfiles', () => {
+    const forest = buildForest([
+      page('child1', { parentId: 'parent', position: 0 }),
+      page('child2', { parentId: 'parent', position: 1 }),
+      page('parent', { pageType: 'html', position: 0 })
+    ])
+    const data = forestToNodeData(forest, new Set(['parent']), 'Untitled')
+    const parent = data.find((n) => n.key === 'parent')
+    expect(parent?.children?.map((c) => c.key)).toEqual(['child1', 'child2'])
   })
 
-  it('rejects malformed keys', () => {
-    const pageId = '8f1c2b3a-1111-4222-8333-444455556666'
-    expect(parseSubfileKey(pageId)).toBeNull()
-    expect(parseSubfileKey('subfile:bogus')).toBeNull()
-    expect(parseSubfileKey(`${subfileKey(pageId, 'html')}:x`)).toBeNull()
-    expect(parseSubfileKey(`subfile:${pageId}:`)).toBeNull()
+  it('gives childless HTML pages no synthetic children', () => {
+    const forest = buildForest([page('solo', { pageType: 'html' })])
+    const data = forestToNodeData(forest, new Set(['solo']), 'Untitled')
+    expect(data[0].children).toBeUndefined()
   })
 })
 
@@ -78,32 +75,8 @@ describe('buildForest', () => {
   })
 })
 
-describe('forestToNodeData virtual group placement', () => {
-  it('places the three subfiles first, real children after (Feature 2)', () => {
-    const forest = buildForest([
-      page('child1', { parentId: 'parent', position: 0 }),
-      page('child2', { parentId: 'parent', position: 1 }),
-      page('parent', { pageType: 'html', position: 0 })
-    ])
-    const data = forestToNodeData(forest, new Set(['parent']), 'Untitled')
-    const parent = data.find((n) => n.key === 'parent')
-    expect(parent?.children?.map((c) => c.key)).toEqual([
-      subfileKey('parent', 'html'),
-      subfileKey('parent', 'css'),
-      subfileKey('parent', 'javascript'),
-      'child1',
-      'child2'
-    ])
-  })
-
-  it('gives childless HTML pages the virtual group (always expandable)', () => {
-    const forest = buildForest([page('solo', { pageType: 'html' })])
-    const data = forestToNodeData(forest, new Set(['solo']), 'Untitled')
-    expect(data[0].children?.map((c) => c.data.field)).toEqual(['html', 'css', 'javascript'])
-    expect(data[0].children?.every((c) => c.data.kind === 'subfile')).toBe(true)
-  })
-
-  it('rich pages carry no virtual rows', () => {
+describe('forestToNodeData', () => {
+  it('rich pages carry no synthetic children', () => {
     const forest = buildForest([page('rich1')])
     const data = forestToNodeData(forest, new Set(), 'Untitled')
     expect(data[0].children).toBeUndefined()

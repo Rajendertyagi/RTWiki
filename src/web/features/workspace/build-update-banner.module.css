@@ -1,0 +1,8 @@
+.banner {
+  position: fixed;
+  right: var(--mantine-spacing-md);
+  bottom: calc(var(--rtwiki-status-bar-height, 28px) + var(--mantine-spacing-md));
+  z-index: var(--rtwiki-update-banner-z-index);
+  max-width: min(440px, calc(100vw - 2 * var(--mantine-spacing-md)));
+  background: var(--mantine-color-body);
+}

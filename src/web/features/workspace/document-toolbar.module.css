@@ -40,6 +40,13 @@
   gap: 2px;
   width: 100%;
   /*
+   * One fixed height on every surface and at every viewport (R-A). The row
+   * owns the chrome; the bar is the control strip inside it. Without this the
+   * bar's height followed its tallest child, so a wrapping group of labelled
+   * selects grew it to 58px/123px and pushed it above the tab strip (F1).
+   */
+  height: var(--rtwiki-toolbar-height);
+  /*
    * A known, measured limitation, left visible rather than half-fixed.
    *
    * The bar measures **683px inside a 1600px row** on the HTML page, because that row
@@ -93,6 +100,33 @@
  */
 .pinnedEnd {
   margin-left: auto;
+}
+
+/*
+ * The surface-owned view controls (Markdown's Edit/Preview, the HTML page's
+ * back arrow / JS gate / badge, the Code Note's Language/Edit/Preview/Indent).
+ * They are flex siblings of the measured run, so `useToolbarOverflow` reserves
+ * this box's width before deciding what fits. `margin-left: auto` pins them to
+ * the row's right edge on surfaces with no `align: 'end'` group; where such a
+ * group exists its own auto margin comes first and this one is a no-op, which
+ * preserves the visual order the field switch already had.
+ */
+.trailing {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+  gap: var(--mantine-spacing-xxs);
+  margin-left: auto;
+}
+
+/*
+ * A surface whose whole bar is its own controls (the Diagram page) fills the
+ * trailing slot so a nested measured bar can read the room it actually has.
+ * `margin-left: auto` is harmless here — there is no measured run to push away.
+ */
+.trailingFill {
+  flex: 1 1 auto;
+  min-width: 0;
 }
 
 /*
@@ -188,8 +222,16 @@
 .moreMenu {
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
+  align-items: stretch;
   gap: 2px;
+  /*
+   * A bound is what turns the overflow from a wide strip into a grid. Without
+   * it the dropdown sized to its twenty-odd icon buttons and painted across the
+   * page header and the right sidebar (F13). The shared panel-width token is
+   * the same one every other wrapping floating list reads.
+   */
+  min-width: var(--rtwiki-panel-max-width);
+  max-width: 100%;
 }
 
 /*
@@ -202,14 +244,30 @@
  * the last row would break one column early.
  */
 .moreScroll {
+  /* The root is a block so the viewport fills the dropdown's width. The flex
+   * grid lives on the viewport below, where the items actually are. */
+  display: block;
+}
+
+/*
+ * The wrapping has to live on ScrollArea's viewport, not its root: the root's
+ * only child is the viewport, so a flex rule there never reaches the items and
+ * the labelled controls stack into one very tall column.
+ */
+.moreViewport {
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
+  align-content: flex-start;
   gap: 2px;
 }
 
 .moreItem {
-  display: inline-flex;
+  display: flex;
+  /* A share of the line, not `fullWidth`: a 100%-wide child claims a whole
+   * flex line and the panel stays one tall column however wide it may grow.
+   * Half the viewport minus half the gap gives a two-column grid. */
+  flex: 1 1 calc(50% - 2px);
+  min-width: 0;
 }
 
 /*

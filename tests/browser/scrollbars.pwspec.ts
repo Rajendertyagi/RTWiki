@@ -361,15 +361,11 @@ test.describe('library-owned containers keep their own scrolling', () => {
 
   test('the sandboxed HTML preview carries the scrollbar in its own document', async ({ page }) => {
     await newPageOfType(page, 1, `ScrollHtml ${Date.now()}`)
-    await page.getByTestId('html-preview-view').waitFor({ state: 'visible', timeout: 30_000 })
-    await page.getByTestId('html-field-html').waitFor({ state: 'visible', timeout: 30_000 })
-    await page.getByTestId('html-field-html').click()
+    await page.getByTestId('html-editor-workspace').waitFor({ state: 'visible', timeout: 30_000 })
+    await page.getByTestId('html-view-toggle').click()
     await page.getByTestId('code-editor-html').waitFor({ state: 'visible', timeout: 30_000 })
     await page.getByTestId('code-editor-html').click()
     await page.keyboard.insertText('<p>tall</p>\n'.repeat(300))
-    await page.waitForTimeout(1500)
-    await page.getByTestId('html-field-preview').click()
-    await page.getByTestId('html-preview-view').waitFor({ state: 'visible', timeout: 30_000 })
     await page.waitForTimeout(2500)
 
     /*

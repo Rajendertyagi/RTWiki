@@ -64,9 +64,9 @@ function formWith(file: File, extra: Record<string, string> = {}): FormData {
 }
 
 interface ImportResponse {
-  page: { id: string; title: string; pageType: string; content: string }
+  page: { id: string; title: string; pageType: string; content: string } | null
   attachment: { id: string; mimeType: string; byteSize: number }
-  provenance: { id: string; pageId: string; sourceKind: string; originalName: string }
+  provenance: { id: string; pageId: string; sourceKind: string; originalName: string } | null
   warnings: Array<{ code: string; message: string }>
   error?: string
   code?: string
@@ -102,18 +102,18 @@ describe('POST /api/import', () => {
     expect(body.attachment).toBeDefined()
     expect(body.provenance).toBeDefined()
     expect(Array.isArray(body.warnings)).toBe(true)
-    expect(body.page.title).toBe('note')
-    expect(body.page.pageType).toBe('markdown')
-    expect(body.provenance.sourceKind).toBe('file')
-    expect(body.provenance.originalName).toBe('note.md')
-    expect(body.provenance.pageId).toBe(body.page.id)
+    expect(body.page!.title).toBe('note')
+    expect(body.page!.pageType).toBe('markdown')
+    expect(body.provenance!.sourceKind).toBe('file')
+    expect(body.provenance!.originalName).toBe('note.md')
+    expect(body.provenance!.pageId).toBe(body.page!.id)
     expect(body.attachment.mimeType).toBe('text/markdown')
 
     // The page is real, not just a response shape.
-    const stored = db.query('SELECT content FROM pages WHERE id = ?').get(body.page.id) as {
+    const stored = db.query('SELECT content FROM pages WHERE id = ?').get(body.page!.id) as {
       content: string
     }
-    expect(stored.content).toBe(body.page.content)
+    expect(stored.content).toBe(body.page!.content)
   })
 
   it('refuses a non-multipart body with 415 wrong_media_type', async () => {
@@ -203,7 +203,7 @@ describe('POST /api/import', () => {
     })
     expect(res.status).toBe(201)
     const body = (await res.json()) as ImportResponse
-    const parsed = parseMarkdownPageContent(body.page.content)
+    const parsed = parseMarkdownPageContent(body.page!.content)
     expect(parsed.ok).toBe(true)
     if (parsed.ok) expect(parsed.value.markdown).toBe(FENCED)
   })
@@ -226,5 +226,58 @@ describe('POST /api/import', () => {
       n: number
     }
     expect(pages.n).toBe(0)
+  })
+
+  function makePdf(body: string): Uint8Array {
+    const content = `BT /F1 18 Tf 60 700 Td (${body}) Tj ET`
+    const objects = [
+      '<< /Type /Catalog /Pages 2 0 R >>',
+      '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+      '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>',
+      `<< /Length ${content.length} >>\nstream\n${content}\nendstream`,
+      '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>'
+    ]
+    let pdf = '%PDF-1.4\n'
+    const offsets: number[] = []
+    objects.forEach((object, index) => {
+      offsets.push(pdf.length)
+      pdf += `${index + 1} 0 obj\n${object}\nendobj\n`
+    })
+    const xref = pdf.length
+    pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`
+    for (const offset of offsets) pdf += `${String(offset).padStart(10, '0')} 00000 n \n`
+    pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF`
+    return new Uint8Array(Buffer.from(pdf, 'latin1'))
+  }
+
+  it('defaults PDF with omitted intent to attachment-only (no page)', async () => {
+    const pdf = makePdf('Quarterly report')
+    const file = new File([pdf as BlobPart], 'report.pdf', { type: 'application/pdf' })
+    const beforePages = (db.query('SELECT count(*) AS n FROM pages').get() as { n: number }).n
+    const res = await app.request(`${BASE}/api/import`, {
+      method: 'POST',
+      body: formWith(file)
+    })
+    expect(res.status).toBe(201)
+    const body = (await res.json()) as ImportResponse
+    expect(body.page).toBeNull()
+    expect(body.provenance).toBeNull()
+    expect(body.attachment.mimeType).toBe('application/pdf')
+    const afterPages = (db.query('SELECT count(*) AS n FROM pages').get() as { n: number }).n
+    expect(afterPages).toBe(beforePages)
+  })
+
+  it('converts PDF on explicit convert intent and surfaces lossy_conversion warning', async () => {
+    const pdf = makePdf('Quarterly report')
+    const file = new File([pdf as BlobPart], 'report.pdf', { type: 'application/pdf' })
+    const res = await app.request(`${BASE}/api/import`, {
+      method: 'POST',
+      body: formWith(file, { intent: 'convert' })
+    })
+    expect(res.status).toBe(201)
+    const body = (await res.json()) as ImportResponse
+    expect(body.page).not.toBeNull()
+    expect(body.page?.pageType).toBe('markdown')
+    expect(body.warnings.some((w) => w.code === 'lossy_conversion')).toBe(true)
   })
 })

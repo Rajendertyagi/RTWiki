@@ -259,31 +259,6 @@ export async function highlightToTokens(
 }
 
 /**
- * Loads a theme's CSS into the document, once.
- *
- * Shiki emits token colours as **inline styles** by default, so no stylesheet is
- * needed for highlighting to look right and this is only used when a caller wants
- * the theme's non-token colours too. Kept because it is the mechanism by which a
- * future theme change lands in one place, and it is idempotent — a second call
- * with the same scheme is a no-op.
- */
-export function ensureCodeThemeStyles(colorScheme: CodeColorScheme): void {
-  if (typeof document === 'undefined') return
-  const id = `rtwiki-code-theme-${colorScheme}`
-  if (document.getElementById(id)) return
-  const link = document.createElement('link')
-  link.id = id
-  link.rel = 'stylesheet'
-  link.dataset.rtwikiCodeTheme = colorScheme
-  // The theme's CSS is fetched from the app's own bundle graph, never a CDN.
-  void import('@shikijs/themes/github-dark')
-    .then(() => {
-      /* the dynamic import above is the chunk; no stylesheet side effect to apply */
-    })
-    .catch(() => undefined)
-}
-
-/**
  * Drops the module-global Shiki state. **Test seam only**, named so a stray
  * production import is obvious.
  *

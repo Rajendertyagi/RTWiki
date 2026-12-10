@@ -1,5 +1,9 @@
+import { markdownLanguage } from '@codemirror/lang-markdown'
+import type { Command } from '@codemirror/view'
 import { Button, Group, Text, useComputedColorScheme } from '@mantine/core'
 import { parseMarkdownPageContent } from '@rtwiki/shared/schemas/markdown-content'
+import type { NoteColor, NoteIcon } from '@rtwiki/shared/schemas/note-identity'
+import { parseInternalLinkHref } from '@rtwiki/shared/schemas/page-links'
 import { IconEye, IconPencil } from '@tabler/icons-react'
 // KaTeX's stylesheet, imported here so maths are styled on a **Markdown** page.
 //
@@ -33,20 +37,39 @@ import { updatePage } from '../../services/pages-api.js'
 import { RTWIKI_SCROLL } from '../../theme/registry.js'
 import type { CodeColorScheme } from '../code/code-registry.js'
 import { CodeEditor } from '../html-editor/code-editor.js'
-import type { EditorStatus, UseCodeMirrorResult } from '../html-editor/use-codemirror.js'
+import type {
+  EditorStats,
+  EditorStatus,
+  UseCodeMirrorResult
+} from '../html-editor/use-codemirror.js'
 import { renderMermaidSvg } from '../rich-editor/blocks/mermaid-render.js'
 import { useAutosave } from '../rich-editor/use-autosave.js'
+import type { LinkablePage } from '../rich-editor/wiki-link.js'
 import type { EditorCapabilities } from '../workspace/capabilities.js'
-import { createMarkdownCapabilities } from '../workspace/codemirror-capabilities.js'
+import {
+  createMarkdownCapabilities,
+  INLINE_DELIMITERS
+} from '../workspace/codemirror-capabilities.js'
+import { wrapSelection } from '../workspace/codemirror-markdown-actions.js'
 import { useEditorPreferences } from '../workspace/editor-preferences.js'
 import { RightSidebarRegion } from '../workspace/right-sidebar-region.js'
 import type { StatusSaveState } from '../workspace/save-state.js'
 import { isAutosaveDirty, mapAutosaveStatus } from '../workspace/save-state.js'
 import { attachCodeHighlighting } from './markdown-code-highlight.js'
 import { attachColumnDividers } from './markdown-columns-divider.js'
+import { fenceLanguageCompletion } from './markdown-fence-completion.js'
+import { markdownImagePasteExtension } from './markdown-image-paste.js'
 import { attachMermaidDiagrams } from './markdown-mermaid-hydrate.js'
 import { extractMarkdownOutline, MARKDOWN_HEADING_SELECTOR } from './markdown-outline.js'
-import { renderMarkdown } from './markdown-render.js'
+import { createMarkdownOptions, renderMarkdownWithBuiltOptions } from './markdown-render.js'
+import {
+  anchorageRatio,
+  buildAnchors,
+  findAnchorForOffset,
+  MARKER_PROPERTY,
+  MIN_ANCHORAGE_RATIO
+} from './markdown-sync-scroll.js'
+import { wikiLinkCompletionFactory } from './markdown-wiki-link-completion.js'
 import classes from './markdown-workspace.module.css'
 import './markdown-content.css'
 /**
@@ -93,6 +116,9 @@ export interface MarkdownPageWorkspaceProps {
   storedContent: string
   createdDate?: string
   updatedDate?: string
+  /** Per-page identity for the shared badge in the right sidebar. */
+  icon?: NoteIcon | null
+  color?: NoteColor | null
   onSaveContent?: (id: string, content: string) => Promise<boolean>
   onFlushRef?: (fn: (() => Promise<boolean>) | null) => void
   onSaveStateChange?: (state: {
@@ -131,6 +157,13 @@ export interface MarkdownPageWorkspaceProps {
   onViewSwitchReady?: (node: ReactNode | null) => void
   /** Opens a page through the controller/tab flow, for the sidebar's backlinks. */
   onOpenPage?: (pageId: string) => void
+  /**
+   * Every living page, for `[[ ]]` note-link completion and for resolving a
+   * `[[<page-id>]]` source reference to its current title in the preview.
+   * The same list the rich surfaces receive; without it the Markdown editor
+   * could neither offer links nor render their titles.
+   */
+  linkablePages: LinkablePage[]
 }
 
 /**
@@ -147,13 +180,16 @@ export default function MarkdownPageWorkspace({
   storedContent,
   createdDate,
   updatedDate,
+  icon,
+  color,
   onSaveContent,
   onFlushRef,
   onSaveStateChange,
   onEditorStatusChange,
   onCapabilitiesReady,
   onViewSwitchReady,
-  onOpenPage
+  onOpenPage,
+  linkablePages
 }: MarkdownPageWorkspaceProps): JSX.Element {
   const parsed = parseMarkdownPageContent(storedContent)
   const committedSource = parsed.ok ? parsed.value.markdown : ''
@@ -190,6 +226,98 @@ export default function MarkdownPageWorkspace({
   )
 
   /*
+   * Formatting shortcuts for the Markdown source editor.
+   *
+   * Extra keys are first in the shared keymap (`use-codemirror.ts`), so `Mod-i`
+   * here beats `defaultKeymap`'s `selectParentSyntax`; the Markdown language
+   * keymap binds only Enter/Backspace, so nothing else competes for these keys.
+   * Memoized with `[]` because M0's contract keys the keymap on array identity —
+   * a fresh array per render would churn it. Delimiters come from
+   * `INLINE_DELIMITERS`, the same map the toolbar reads, via the shared
+   * `wrapSelection` helper.
+   */
+  const markdownExtraKeys = useMemo<Array<{ key: string; run: Command }>>(
+    () => [
+      {
+        key: 'Mod-b',
+        run: (view) => {
+          wrapSelection(view, INLINE_DELIMITERS['mark.bold'])
+          return true
+        }
+      },
+      {
+        key: 'Mod-i',
+        run: (view) => {
+          wrapSelection(view, INLINE_DELIMITERS['mark.italic'])
+          return true
+        }
+      },
+      {
+        key: 'Mod-m',
+        run: (view) => {
+          wrapSelection(view, INLINE_DELIMITERS['insert.formula'])
+          return true
+        }
+      },
+      {
+        key: 'Mod-Shift-x',
+        run: (view) => {
+          wrapSelection(view, INLINE_DELIMITERS['mark.strikethrough'], true)
+          return true
+        }
+      }
+    ],
+    []
+  )
+
+  /*
+   * The current linkable pages, mirrored into a ref for the completion source.
+   *
+   * The wiki-link source is built once inside the `[]`-memoized extension
+   * array below, so it cannot close over the `linkablePages` prop without
+   * freezing the first render's list. Reading through this ref instead keeps
+   * the extension identity stable (M0 contract, plan invariant 1) while the
+   * source always filters the current pages. The ref is seeded with the
+   * first render's list and refreshed by effect whenever the prop changes.
+   */
+  const linkablePagesRef = useRef(linkablePages)
+  useEffect(() => {
+    linkablePagesRef.current = linkablePages
+  }, [linkablePages])
+
+  /*
+   * Fence-language and note-link completion for the Markdown source editor.
+   *
+   * Registered on the shared `markdownLanguage` data facet, so they compose
+   * with the editor's existing autocompletion. Memoized with `[]` because
+   * M0's contract keys the extra-extensions compartment on array identity —
+   * a fresh array per render would reconfigure on every render. The fence
+   * source reads only the editor state it is handed; the wiki-link source
+   * reads changing state (the page list) from `linkablePagesRef` above, so
+   * neither needs the array to change.
+   *
+   * Two separate `data.of` entries, deliberately: CodeMirror reads every
+   * `autocomplete` facet value as one source, but an *array* value is read
+   * as a completion list (`completeFromList`), not as several sources — so
+   * `[fenceSource, wikiSource]` in one entry would offer the functions
+   * themselves as options.
+   *
+   * The image paste/drop extension (plan F5) joins them: its widget field
+   * and DOM handlers are static and read no changing state, so the `[]`
+   * identity contract holds for it exactly as for the completions.
+   */
+  const extraExtensions = useMemo(
+    () => [
+      markdownLanguage.data.of({ autocomplete: fenceLanguageCompletion }),
+      markdownLanguage.data.of({
+        autocomplete: wikiLinkCompletionFactory(() => linkablePagesRef.current)
+      }),
+      markdownImagePasteExtension
+    ],
+    []
+  )
+
+  /*
    * Publishes the capabilities upward, and withdraws them on unmount.
    *
    * The withdrawal matters as much as the publish: the row outlives this
@@ -199,10 +327,16 @@ export default function MarkdownPageWorkspace({
    * documented on `diagramActions` in `page-workspace.tsx` — a `setState` given a
    * function calls it as an updater.
    */
+  /*
+   * Publishes upward without withdrawing on identity change: the cleanup
+   * nulls only on unmount. (The previous shape — cleanup nulling on every
+   * dep change — flashed the skeleton row whenever the published value
+   * changed identity, e.g. on a mode switch.)
+   */
   useEffect(() => {
     onCapabilitiesReady?.(capabilities)
-    return () => onCapabilitiesReady?.(null)
   }, [capabilities, onCapabilitiesReady])
+  useEffect(() => () => onCapabilitiesReady?.(null), [onCapabilitiesReady])
 
   /*
    * The view switch, handed up to the same row.
@@ -214,29 +348,21 @@ export default function MarkdownPageWorkspace({
    */
   useEffect(() => {
     onViewSwitchReady?.(
-      <Group gap="xs" wrap="nowrap">
-        <Button
-          size="compact-xs"
-          variant={mode === 'edit' ? 'filled' : 'light'}
-          leftSection={<IconPencil size={12} />}
-          onClick={() => setMode('edit')}
-          data-testid="markdown-edit-button"
-        >
-          {UI_TEXT.markdownWorkspaceEditLabel}
-        </Button>
-        <Button
-          size="compact-xs"
-          variant={mode === 'preview' ? 'filled' : 'light'}
-          leftSection={<IconEye size={12} />}
-          onClick={() => setMode('preview')}
-          data-testid="markdown-preview-button"
-        >
-          {UI_TEXT.markdownWorkspacePreviewLabel}
-        </Button>
-      </Group>
+      <Button
+        size="compact-xs"
+        variant="subtle"
+        leftSection={mode === 'preview' ? <IconPencil size={12} /> : <IconEye size={12} />}
+        onClick={() => setMode(mode === 'preview' ? 'edit' : 'preview')}
+        data-testid="markdown-view-toggle"
+        aria-pressed={mode === 'edit'}
+      >
+        {mode === 'preview'
+          ? UI_TEXT.markdownWorkspaceEditLabel
+          : UI_TEXT.markdownWorkspacePreviewLabel}
+      </Button>
     )
-    return () => onViewSwitchReady?.(null)
   }, [mode, onViewSwitchReady])
+  useEffect(() => () => onViewSwitchReady?.(null), [onViewSwitchReady])
   const [stats, setStats] = useState<EditorStatus>({
     line: 1,
     column: 1,
@@ -297,7 +423,37 @@ export default function MarkdownPageWorkspace({
     notifyEdit(JSON.stringify({ version: 1, markdown: value }))
   }
 
-  const html = useMemo(() => renderMarkdown(draft), [draft])
+  /*
+   * Title resolution for `[[<page-id>]]` note links in the preview.
+   *
+   * Stabilized with `useCallback` on `linkablePages` alone, and the options
+   * object below is memoized on the resolver alone — never on `draft`, which
+   * changes per keystroke and would rebuild the options (and re-render every
+   * link) on every keypress (plan invariant 2). An id the list does not know
+   * — never existed, or deleted and therefore absent — resolves to
+   * `undefined`, which the renderer draws as the unresolved literal.
+   *
+   * The built extension set is memoized on the resolver alone, so a keystroke
+   * (which changes only `draft`) reuses the same micromark configuration and
+   * only the source string changes. `renderMarkdownWithBuiltOptions` takes that
+   * opaque set; the resolver is captured inside it at build time.
+   */
+  const resolvePageTitle = useCallback(
+    (id: string): string | undefined => {
+      const page = linkablePages.find((candidate) => candidate.id === id)
+      return page && !page.deletedAt ? page.title : undefined
+    },
+    [linkablePages]
+  )
+  const markdownOptions = useMemo(
+    () => createMarkdownOptions({ resolvePageTitle }),
+    [resolvePageTitle]
+  )
+
+  const html = useMemo(
+    () => renderMarkdownWithBuiltOptions(draft, markdownOptions),
+    [draft, markdownOptions]
+  )
 
   // The outline follows the draft, not the saved document, so it updates as the
   // reader types. It is built by the same lexer that renders the preview, so the
@@ -309,6 +465,122 @@ export default function MarkdownPageWorkspace({
   // Set on click and consumed by the effect below. Navigation has to survive the
   // switch from Edit to Preview, where the target element does not exist yet.
   const [pendingHeading, setPendingHeading] = useState<string | null>(null)
+
+  /*
+   * One-way sync-scroll for the split Edit view (plan F4): source → preview
+   * only, best-effort, no reverse sync.
+   *
+   * Anchors are recomputed from the live preview DOM and the live editor
+   * document whenever the rendered HTML or the source changes (effect
+   * below), and again inside the rAF-throttled cursor handler, because a
+   * keystroke replaces the preview's children from scratch — an anchor
+   * computed before that replacement points at detached nodes. Reading the
+   * view through the existing `getViewRef` accessor seam (no new view ref)
+   * keeps both reads on the current document. When fewer than half the
+   * text-bearing blocks anchor, both the marker and the automatic scroll
+   * are disabled for that document (see `markdown-sync-scroll.ts`).
+   */
+  const markedElementRef = useRef<Element | null>(null)
+  const syncRafRef = useRef<number | null>(null)
+  const modeRef = useRef(mode)
+  useEffect(() => {
+    modeRef.current = mode
+  }, [mode])
+
+  const clearCursorMarker = useCallback((): void => {
+    const marked = markedElementRef.current as HTMLElement | null
+    marked?.style?.removeProperty(MARKER_PROPERTY)
+    markedElementRef.current = null
+  }, [])
+
+  const syncPreviewToCursor = useCallback((): void => {
+    syncRafRef.current = null
+    if (modeRef.current !== 'edit') return
+    const view = getViewRef.current?.() ?? null
+    const preview = previewRef.current
+    if (!view || !preview) return
+    const blocks = Array.from(preview.children).map((element) => ({
+      element,
+      text: element.textContent ?? ''
+    }))
+    const anchors = buildAnchors(blocks, view.state.doc.toString())
+    if (anchorageRatio(blocks, anchors) < MIN_ANCHORAGE_RATIO) {
+      clearCursorMarker()
+      return
+    }
+    const anchor = findAnchorForOffset(anchors, view.state.selection.main.head)
+    if (!anchor) {
+      clearCursorMarker()
+      return
+    }
+    const target = anchor.element as HTMLElement
+    if (markedElementRef.current !== target) {
+      clearCursorMarker()
+      // Custom-property-only inline style (the inline-style gate's allowed
+      // form); `markdown-content.css` consumes it with token/calc CSS.
+      target.style?.setProperty(MARKER_PROPERTY, '1')
+      markedElementRef.current = target
+    }
+    // `scrollIntoView` scrolls without moving focus, so the caret stays in
+    // the source editor. `nearest` leaves an already-visible block alone.
+    target.scrollIntoView({ block: 'nearest' })
+  }, [clearCursorMarker])
+
+  const scheduleSync = useCallback((): void => {
+    if (syncRafRef.current !== null) return
+    syncRafRef.current = requestAnimationFrame(() => {
+      syncPreviewToCursor()
+    })
+  }, [syncPreviewToCursor])
+
+  /*
+   * Caret/selection stats from the editor, plus a sync-scroll schedule.
+   *
+   * `onStatsChange` already fires on every doc change and selection change
+   * (`use-codemirror.ts`), so it is the existing seam for "the cursor
+   * moved" — no new CodeMirror extension and no new view ref. The sync
+   * itself is rAF-throttled inside `scheduleSync`.
+   */
+  const handleEditorStats = useCallback(
+    (next: EditorStats): void => {
+      setStats((prev) => ({ ...prev, ...next }))
+      scheduleSync()
+    },
+    [scheduleSync]
+  )
+
+  // Recompute anchors when the rendered HTML or the source changes, and
+  // disable the marker when the document falls below the anchorage floor.
+  // Scheduling a sync here re-marks the new preview children after a
+  // keystroke replaced them (the previously marked node is detached).
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `html` is a trigger, not a value read in the body — anchors must recompute when the rendered HTML changes; the body reads the live preview DOM.
+  useEffect(() => {
+    if (mode !== 'edit') {
+      clearCursorMarker()
+      return
+    }
+    const preview = previewRef.current
+    if (!preview) return
+    const blocks = Array.from(preview.children).map((element) => ({
+      element,
+      text: element.textContent ?? ''
+    }))
+    const anchors = buildAnchors(blocks, draft)
+    if (anchorageRatio(blocks, anchors) < MIN_ANCHORAGE_RATIO) {
+      clearCursorMarker()
+      return
+    }
+    scheduleSync()
+  }, [draft, html, mode, clearCursorMarker, scheduleSync])
+
+  useEffect(
+    () => () => {
+      if (syncRafRef.current !== null) cancelAnimationFrame(syncRafRef.current)
+      syncRafRef.current = null
+      clearCursorMarker()
+    },
+    [clearCursorMarker]
+  )
 
   const navigateToHeading = useCallback((blockId: string): void => {
     setMode('preview')
@@ -342,8 +614,8 @@ export default function MarkdownPageWorkspace({
    * change `mode`. A `MutationObserver` on the container is the signal that
    * actually arrives.
    */
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `mode` is a re-attach trigger, not a value read in the body — see the note above; the preview is visible in both modes now, so there is no mode guard to read.
   useEffect(() => {
-    if (mode !== 'preview') return
     const preview = previewRef.current
     if (!preview) return
     return attachColumnDividers(preview)
@@ -378,8 +650,8 @@ export default function MarkdownPageWorkspace({
    * `renderMermaidSvg` is the editor's single renderer, passed in rather than
    * wrapped, so this feature cannot grow a second Mermaid configuration.
    */
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `mode` is a re-attach trigger, not a value read in the body — see the note above; the preview is visible in both modes now, so there is no mode guard to read.
   useEffect(() => {
-    if (mode !== 'preview') return
     const preview = previewRef.current
     if (!preview) return
     return attachMermaidDiagrams(preview, {
@@ -407,8 +679,8 @@ export default function MarkdownPageWorkspace({
    * Shiki itself is reached through `src/web/features/code/shiki-service.ts`, which
    * shares one lazy instance with the Rich Editor. Nothing here imports an engine.
    */
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `mode` is a re-attach trigger, not a value read in the body — see the note above; the preview is visible in both modes now, so there is no mode guard to read.
   useEffect(() => {
-    if (mode !== 'preview') return
     const preview = previewRef.current
     if (!preview) return
     return attachCodeHighlighting(preview, { colorScheme: codeColorScheme })
@@ -459,21 +731,37 @@ export default function MarkdownPageWorkspace({
        */}
 
       <div className={classes.contentRow}>
-        {mode === 'edit' ? (
-          <div className={classes.editorPane}>
+        {/*
+         * The document area is a grid inside the row (plan F4): source and
+         * preview side by side in Edit mode, preview alone in Preview mode.
+         * Both panes stay mounted in both modes; the editor pane is hidden
+         * by CSS class only in Preview, so its undo history, caret and
+         * scroll survive the toggle and the formatting toolbar stays live
+         * in both views — the same pattern the HTML and Render workspaces
+         * use. Previously the editor unmounted in Preview, which left a
+         * full toolbar whose commands acted on no view at all. The right
+         * sidebar stays beside the grid, unchanged.
+         */}
+        <div className={`${classes.split} ${mode === 'preview' ? classes.splitPreviewOnly : ''}`}>
+          <div
+            className={`${classes.editorPane} ${mode === 'preview' ? classes.editorPaneHidden : ''}`}
+          >
             <CodeEditor
               value={draft}
               onChange={updateMarkdown}
               language="markdown"
               label={UI_TEXT.markdownEditorLabel}
+              extraKeys={markdownExtraKeys}
+              extraExtensions={extraExtensions}
               wordWrap={editorPrefs.wordWrap}
-              onStatsChange={(s) => setStats((prev) => ({ ...prev, ...s }))}
+              onStatsChange={handleEditorStats}
               onViewAccessor={(getView) => {
                 getViewRef.current = getView
               }}
             />
           </div>
-        ) : (
+          {/* biome-ignore lint/a11y/noStaticElementInteractions: delegation only — the interactive elements are the real anchors inside the preview, which are natively focusable; this container is a document, not a control, so a role would be wrong */}
+          {/* biome-ignore lint/a11y/useKeyWithClickEvents: keyboard activation needs no handler here — Enter on a focused inner anchor fires a click that bubbles to this delegation, which is the only path the handler serves */}
           <div
             ref={previewRef}
             // `RTWIKI_SCROLL` rather than a `ScrollArea` wrapper. The preview is the
@@ -490,15 +778,33 @@ export default function MarkdownPageWorkspace({
             // therefore emitted hashed (`._previewPane_1ndoc_42`) - a global stylesheet
             // selecting `.previewPane` matches nothing. See that file's header.
             data-rt-markdown-preview=""
+            // Internal-link clicks are delegated here rather than left to the
+            // browser: the preview is `dangerouslySetInnerHTML`, so its anchors
+            // are not React children and no per-anchor handler can exist. Only
+            // `#/page/<id>` anchors are intercepted — every other link keeps
+            // its default behaviour. The id is read back through the shared
+            // `parseInternalLinkHref`, the same parser stored rich links use.
+            onClick={(event) => {
+              const anchor = (event.target as HTMLElement | null)?.closest?.('a[href^="#/page/"]')
+              if (!anchor) return
+              const href = anchor.getAttribute('href')
+              const id = href ? parseInternalLinkHref(href) : null
+              if (!id) return
+              event.preventDefault()
+              onOpenPage?.(id)
+            }}
             // biome-ignore lint/security/noDangerouslySetInnerHtml: sanitized Markdown HTML via DOMPurify (micromark escapes raw HTML; strict allowlist on top)
             dangerouslySetInnerHTML={{ __html: html }}
           />
-        )}
+        </div>
 
         <RightSidebarRegion
           pageId={pageId}
           outline={outline}
           pageTypeLabel={UI_TEXT.markdownPage}
+          pageType="markdown"
+          icon={icon}
+          color={color}
           createdDate={createdDate ?? ''}
           updatedDate={updatedDate ?? ''}
           onNavigateToHeading={navigateToHeading}

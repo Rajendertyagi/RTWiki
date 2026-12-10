@@ -774,7 +774,7 @@ bun run test:compiled-images
 | `src/web/config/index.ts` | The `UI_TEXT` dictionary � every user-facing string |
 | `src/web/features/rich-editor/schema.ts` | The block list. **Known architectural debt** |
 | `src/web/features/rich-editor/document.ts` | Canonical Block JSON; `containUnknownBlocks` |
-| `src/web/features/markdown/markdown-render.ts` | The micromark composition point; the single `MARKDOWN_OPTIONS` |
+| `src/web/features/markdown/markdown-render.ts` | The micromark composition point; `createMarkdownOptions()` and the no-resolver default |
 | `src/web/features/settings/settings-workspace.tsx` | The `Section` union and every settings panel |
 | `src/web/features/workspace/workspace-session.ts` | Tab and editor restoration |
 

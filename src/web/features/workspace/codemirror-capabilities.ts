@@ -1,6 +1,7 @@
 import { redo, redoDepth, undo, undoDepth } from '@codemirror/commands'
 import type { EditorView } from '@codemirror/view'
 
+import { insertImagesFromFiles } from '../markdown/markdown-image-paste.js'
 import {
   AVAILABLE,
   type Availability,
@@ -18,8 +19,7 @@ import {
   isWholeLineSelection,
   type LineSelection,
   toggleCodeFence,
-  wrapInline,
-  wrapInlinePerLine
+  wrapSelection
 } from './codemirror-markdown-actions.js'
 
 /**
@@ -67,7 +67,6 @@ const MARKDOWN_UNAVAILABLE: Readonly<Partial<Record<Capability, Availability>>> 
   'indent.outdent': unavailable('Markdown has no outdent syntax'),
   'indent.increase': unavailable('Markdown has no indent syntax'),
   'insert.diagram': unavailable('a diagram is a first-party block, not a Markdown construct'),
-  'insert.image': unavailable('there is no image insert action on this surface'),
   'insert.document': unavailable(
     'a document embed is a first-party block, not a Markdown construct'
   )
@@ -98,8 +97,11 @@ const BLOCK_PREFIXES = {
  * `mark.underline` is expressed: Markdown has no underline syntax, so it is
  * listed in `MARKDOWN_UNAVAILABLE` rather than given an empty delimiter that a
  * reader would have to notice was empty.
+ *
+ * Exported so the Markdown source editor's keyboard shortcuts read the same
+ * delimiters as the toolbar instead of re-typing `**`, `*`, `$` and `~~`.
  */
-const INLINE_DELIMITERS = {
+export const INLINE_DELIMITERS = {
   'mark.bold': '**',
   'mark.italic': '*',
   'mark.strikethrough': '~~',
@@ -114,6 +116,14 @@ const CALLOUT_DIRECTIVES = {
   'insert.calloutWarning': 'warning',
   'insert.calloutDanger': 'danger'
 } as const satisfies Partial<Record<Capability, string>>
+
+/**
+ * How long after the window regains focus to conclude the image picker was
+ * dismissed. The same grace the rich editor's image/document pickers use:
+ * deferred so it cannot win the race against `change`, which is dispatched
+ * before focus returns.
+ */
+const IMAGE_PICKER_CANCEL_GRACE_MS = 500
 
 /** The selection as whole lines, or null when it starts or ends mid-line. */
 function wholeLineSelection(view: EditorView): LineSelection | null {
@@ -159,8 +169,13 @@ function wholeLineSelection(view: EditorView): LineSelection | null {
  * this wrong is silent: the document still parses, it just loses a line break.
  */
 function readLines(view: EditorView, selection: LineSelection): EditRange {
-  const first = view.state.doc.lineAt(selection.fromLine)
-  const last = view.state.doc.lineAt(selection.toLine)
+  // `doc.line(n)` takes a 1-based line NUMBER; `doc.lineAt(pos)` takes a
+  // position. Passing the number to lineAt worked only by coincidence while
+  // the document was longer than the line count, and threw on an empty
+  // document (`Invalid position 1 in document of length 0`) once the editor
+  // stayed mounted in Preview and state() could see the empty view.
+  const first = view.state.doc.line(selection.fromLine)
+  const last = view.state.doc.line(selection.toLine)
   const from = first.from
   const to = last.from + last.text.length
   return {
@@ -172,8 +187,8 @@ function readLines(view: EditorView, selection: LineSelection): EditRange {
 
 /** Replaces a line range with new text, as one transaction, then refocuses. */
 function writeLines(view: EditorView, range: EditRange, next: readonly string[]): void {
-  const first = view.state.doc.lineAt(range.fromLine)
-  const last = view.state.doc.lineAt(range.toLine)
+  const first = view.state.doc.line(range.fromLine)
+  const last = view.state.doc.line(range.toLine)
   view.dispatch({
     changes: { from: first.from, to: last.from + last.text.length, insert: next.join('\n') }
   })
@@ -227,24 +242,19 @@ export function createMarkdownCapabilities(getView: LiveView): EditorCapabilitie
 
   // Inline delimiters: the same code path, differing only in the delimiter. The
   // caller states the full delimiter because `*` and `**` are different marks and
-  // a token this function doubled could not tell them apart.
+  // a token this function doubled could not tell them apart. Delegated to the
+  // shared `wrapSelection` helper the keyboard shortcuts also use, so the
+  // toolbar and the shortcuts cannot drift.
   for (const [capability, delimiter] of Object.entries(INLINE_DELIMITERS) as Array<
     [Capability, string]
   >) {
     commands[capability] = () => {
       const view = getView()
       if (!view) return
-      const { from, to } = view.state.selection.main
-      const text = view.state.doc.toString().slice(from, to)
       // Strikethrough behaves per line in practice: a `~~` span across a blank
       // line is not emphasis at all, so wrapping the whole selection would
       // produce text that renders differently from what the button promised.
-      const next =
-        capability === 'mark.strikethrough'
-          ? wrapInlinePerLine(text, delimiter)
-          : wrapInline(text, delimiter)
-      view.dispatch({ changes: { from, to, insert: next } })
-      view.focus()
+      wrapSelection(view, delimiter, capability === 'mark.strikethrough')
     }
   }
 
@@ -255,6 +265,51 @@ export function createMarkdownCapabilities(getView: LiveView): EditorCapabilitie
     const text = view.state.doc.toString().slice(from, to)
     view.dispatch({ changes: { from, to, insert: buildLink(text, '') } })
     view.focus()
+  }
+
+  /*
+   * Image: a hidden file input whose chosen files go through the same
+   * `insertImagesFromFiles` helper paste and drop use — one upload path, one
+   * widget model, no second route to keep in step. The input is created and
+   * discarded per invocation (a reused input would keep its previous
+   * selection), and the focus backstop removes it when the picker is
+   * dismissed without a change, for browsers that report no cancel event.
+   * The view is captured here; if the reader navigates away while the
+   * picker is open, the helper's destroyed-view check drops the result.
+   */
+  commands['insert.image'] = () => {
+    const view = getView()
+    if (!view) return
+    const input = document.createElement('input')
+    input.type = 'file'
+    input.accept = 'image/*'
+    input.multiple = true
+    input.style.display = 'none'
+
+    const onFocusBack = (): void => {
+      window.setTimeout(() => {
+        if (input.files === null || input.files.length === 0) cleanup()
+      }, IMAGE_PICKER_CANCEL_GRACE_MS)
+    }
+
+    function cleanup(): void {
+      window.removeEventListener('focus', onFocusBack)
+      input.remove()
+    }
+
+    input.addEventListener(
+      'change',
+      () => {
+        const files = input.files ? Array.from(input.files) : []
+        cleanup()
+        if (files.length > 0) void insertImagesFromFiles(view, files)
+      },
+      { once: true }
+    )
+    window.addEventListener('focus', onFocusBack, { once: true })
+
+    document.body.append(input)
+    input.click()
   }
 
   commands['insert.quote'] = () => {
@@ -361,7 +416,7 @@ export function createMarkdownCapabilities(getView: LiveView): EditorCapabilitie
         continue
       }
       const prefix = BLOCK_PREFIXES[capability as keyof typeof BLOCK_PREFIXES]
-      const first = view.state.doc.lineAt(selection.fromLine).text
+      const first = view.state.doc.line(selection.fromLine).text
       live[capability] = { active: first.trimStart().startsWith(prefix) }
     }
 
@@ -373,7 +428,7 @@ export function createMarkdownCapabilities(getView: LiveView): EditorCapabilitie
      * makes the block group a radio group a reader can read at a glance.
      */
     if (selection) {
-      const first = view.state.doc.lineAt(selection.fromLine).text.trimStart()
+      const first = view.state.doc.line(selection.fromLine).text.trimStart()
       const isPlain = !Object.values(BLOCK_PREFIXES).some((prefix) => first.startsWith(prefix))
       live['block.paragraph'] = { active: isPlain }
     }

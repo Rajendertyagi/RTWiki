@@ -42,14 +42,23 @@ async function openDiagramPage(
 const BAR_BUTTONS =
   '[data-testid^="template-"]:not([data-testid="template-more"]):not([data-testid="template-bar"])'
 
-/** The six family colours, as the stylesheet defines them. */
+/**
+ * The six family colours, as the default (light) theme tokens define them.
+ *
+ * These used to be hard-coded `rgb()` values. The palette now lives in the theme
+ * (`src/web/themes/default.json`, `tplFlow`/`tplStructures`/... under the light
+ * semantic group) and is emitted as OKLCH, which is what `getComputedStyle`
+ * reports. The strings below are those tokens' computed values, so the exact-set
+ * comparisons still prove every family is represented and that all three
+ * renderings (bar, dropdown, note menu) agree.
+ */
 const FAMILY_PALETTE = [
-  'rgb(76, 141, 255)',
-  'rgb(157, 123, 255)',
-  'rgb(47, 184, 122)',
-  'rgb(217, 161, 58)',
-  'rgb(224, 100, 140)',
-  'rgb(53, 184, 196)'
+  'oklch(0.52 0.17 260)', // flow
+  'oklch(0.52 0.16 295)', // structures
+  'oklch(0.51 0.13 155)', // timing
+  'oklch(0.53 0.13 75)', // thinking
+  'oklch(0.53 0.16 5)', // analysis
+  'oklch(0.51 0.12 205)' // data
 ]
 
 /** Computed colour of a template's icon, wherever it is currently shown. */
@@ -149,7 +158,7 @@ test.describe('a template looks the same wherever it is shown', () => {
     await expect(page.getByTestId('template-more'), 'narrow: the split is needed').toHaveCount(1)
     const barNarrow = await iconColours(page, BAR_BUTTONS)
     await page.getByTestId('template-more').click()
-    await page.waitForTimeout(400)
+    await expect(page.locator('[data-testid^="template-row-"]').first()).toBeVisible()
     const inMenu = await iconColours(page, '[data-testid^="template-row-"]')
     expect(inMenu.length, 'the dropdown has rows to compare').toBeGreaterThan(3)
     // Every row is a family colour, and between them the rows cover all six - so

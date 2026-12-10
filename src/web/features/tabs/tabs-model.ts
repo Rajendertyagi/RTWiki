@@ -7,12 +7,16 @@
  */
 
 import type { PageType } from '@rtwiki/shared/contracts/pages'
+import type { NoteColor, NoteIcon } from '@rtwiki/shared/schemas/note-identity'
 import { reorderByIds } from '../../util/reorder.js'
 
 export interface OpenTab {
   pageId: string
   title: string
   pageType: PageType
+  /** Mirrored per-page identity so the tab shows the same badge as the tree. */
+  icon: NoteIcon | null
+  color: NoteColor | null
 }
 
 export interface CloseTabResult {
@@ -31,16 +35,26 @@ export function findTab(tabs: OpenTab[], pageId: string): OpenTab | undefined {
  */
 export function openInTabs(
   tabs: OpenTab[],
-  page: { id: string; title: string; pageType: PageType },
+  page: {
+    id: string
+    title: string
+    pageType: PageType
+    icon?: NoteIcon | null
+    color?: NoteColor | null
+  },
   untitledLabel: string
 ): OpenTab[] {
   if (findTab(tabs, page.id)) return tabs
-  return [...tabs, { pageId: page.id, title: page.title || untitledLabel, pageType: page.pageType }]
-}
-
-/** Activates an existing tab without mutating anything. */
-export function activationIsAlreadyOpen(tabs: OpenTab[], pageId: string): boolean {
-  return findTab(tabs, pageId) !== undefined
+  return [
+    ...tabs,
+    {
+      pageId: page.id,
+      title: page.title || untitledLabel,
+      pageType: page.pageType,
+      icon: page.icon ?? null,
+      color: page.color ?? null
+    }
+  ]
 }
 
 /**
@@ -72,11 +86,6 @@ export function renameInTabs(
   return tabs.map((tab) =>
     tab.pageId === pageId ? { ...tab, title: title || untitledLabel } : tab
   )
-}
-
-/** Removes tabs whose pages were deleted. */
-export function removeFromTabs(tabs: OpenTab[], deletedIds: ReadonlySet<string>): OpenTab[] {
-  return tabs.filter((tab) => !deletedIds.has(tab.pageId))
 }
 
 /**

@@ -232,10 +232,9 @@ test.describe('Sidebar creation menus', () => {
     const parentTitle = uniqueTitle('KbdMenu')
     await seedPage(request, parentTitle, 'rich')
     await openTree(page)
-    await waitForRow(
-      page,
-      (await listPages(request)).find((p) => p.title.startsWith(parentTitle))?.id ?? null
-    )
+    const parentId = (await listPages(request)).find((p) => p.title.startsWith(parentTitle))?.id
+    if (!parentId) throw new Error('parent page not found')
+    await waitForRow(page, parentId)
 
     const row = page.locator('[role="treeitem"]').filter({ hasText: parentTitle })
     await row.click()
@@ -248,10 +247,9 @@ test.describe('Sidebar creation menus', () => {
     const parentTitle = uniqueTitle('ShiftF10')
     await seedPage(request, parentTitle, 'rich')
     await openTree(page)
-    await waitForRow(
-      page,
-      (await listPages(request)).find((p) => p.title.startsWith(parentTitle))?.id ?? null
-    )
+    const parentId = (await listPages(request)).find((p) => p.title.startsWith(parentTitle))?.id
+    if (!parentId) throw new Error('parent page not found')
+    await waitForRow(page, parentId)
 
     const row = page.locator('[role="treeitem"]').filter({ hasText: parentTitle })
     await row.click()
@@ -259,18 +257,17 @@ test.describe('Sidebar creation menus', () => {
     await expect(page.getByTestId('tree-context-menu')).toBeVisible()
   })
 
-  test('right-clicking a subfile row opens no menu', async ({ page, request }) => {
-    const parentTitle = uniqueTitle('SubNoMenu')
+  test('right-clicking an HTML page row opens the page menu', async ({ page, request }) => {
+    const parentTitle = uniqueTitle('HtmlMenu')
     await seedPage(request, parentTitle, 'html')
     await openTree(page)
     const parentPage = (await listPages(request)).find((p) => p.title.startsWith(parentTitle))
-    await waitForRow(page, parentPage?.id ?? null)
+    if (!parentPage) throw new Error('parent page not found')
+    await waitForRow(page, parentPage.id)
 
     const row = page.locator('[role="treeitem"]').filter({ hasText: parentTitle })
-    await row.locator('[aria-label="Expand"]').click()
-    const sub = page.locator('[role="treeitem"][data-subfile-id$="::html"]')
-    await sub.waitFor()
-    await sub.click({ button: 'right' })
-    await expect(page.getByTestId('tree-context-menu')).toBeHidden()
+    await row.click({ button: 'right' })
+    await expect(page.getByTestId('tree-context-menu')).toBeVisible()
+    await expect(page.locator('[role="treeitem"][data-subfile-id]')).toHaveCount(0)
   })
 })

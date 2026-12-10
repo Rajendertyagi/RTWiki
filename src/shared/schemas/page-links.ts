@@ -18,6 +18,23 @@
  */
 export const RTWIKI_LINK_PREFIX = '#/page/' as const
 
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+/**
+ * The canonical predicate for internal-link ids, used by the Markdown
+ * `[[page-id]]` construct (F2) — the one place a new id is *minted into*
+ * source text and later trusted enough to concatenate into an href.
+ *
+ * `parseInternalLinkHref` below deliberately stays loose (any id of 8+
+ * characters): stored rich-editor links depend on that tolerance, and
+ * tightening it would break links that already exist. This predicate is
+ * therefore additive — it gates new Markdown wiki links only, and changes
+ * nothing about how stored hrefs are read back.
+ */
+export function isUuid(value: unknown): value is string {
+  return typeof value === 'string' && UUID_PATTERN.test(value)
+}
+
 /** Extracts the target page ID from an internal link href, or null. */
 export function parseInternalLinkHref(href: string): string | null {
   if (!href.startsWith(RTWIKI_LINK_PREFIX)) return null

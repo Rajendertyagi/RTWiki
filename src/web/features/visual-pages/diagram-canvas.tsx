@@ -56,6 +56,12 @@ export function DiagramCanvas({
   // page's Refresh reaches every block; this one re-renders only the block whose
   // Retry was pressed, which is the point of having it on that block.
   const [localSeq, setLocalSeq] = useState(0)
+  // Bumped on every committed render so React remounts the SVG host and
+  // re-applies dangerouslySetInnerHTML. Mermaid's render() removes the
+  // previously injected <svg> element with the same deterministic id from the
+  // document; when the new SVG string is identical React would otherwise skip
+  // the DOM update, leaving the host empty.
+  const [svgRenderKey, setSvgRenderKey] = useState(0)
   const genRef = useRef(0)
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: renderSeq and localSeq are the page Refresh and this block's Retry triggers; they are deliberately not read inside the effect, and removing them would make both buttons do nothing
@@ -72,6 +78,7 @@ export function DiagramCanvas({
       if (gen !== genRef.current) return
       if (result.ok) {
         setSvg(result.svg)
+        setSvgRenderKey((key) => key + 1)
       } else {
         // Superseded or unmounted: not a failure, so keep what is on screen.
         if (result.code === 'cancelled' || result.code === 'empty_source') return
@@ -140,8 +147,12 @@ export function DiagramCanvas({
        * suppression silently stopped applying - the rule reappeared on a line that
        * had already been reviewed and approved. A suppression separated from its
        * target is worse than no suppression. */}
-      {/* biome-ignore lint/security/noDangerouslySetInnerHtml: contained sanitized SVG rendering */}
-      <div className={classes.svgInner} dangerouslySetInnerHTML={{ __html: svg }} />
+      <div
+        key={svgRenderKey}
+        className={classes.svgInner}
+        // biome-ignore lint/security/noDangerouslySetInnerHtml: contained sanitized SVG rendering
+        dangerouslySetInnerHTML={{ __html: svg }}
+      />
     </div>
   )
 }

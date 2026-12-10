@@ -44,7 +44,9 @@ describe('pages-controller-utils', () => {
     createdAt: now,
     updatedAt: now,
     deletedAt: null,
-    version: 1
+    version: 1,
+    icon: null,
+    color: null
   }
 
   describe('findSelectionAfterDeletion', () => {
@@ -299,7 +301,11 @@ describe('HTML-page content API validation', () => {
   it('creates an html page without content as the canonical empty document', async () => {
     const page = await createHtmlPage()
     expect(page.pageType).toBe('html')
-    expect(page.content).toBe('{"version":2,"html":"","css":"","javascript":"","jsEnabled":false}')
+    const parsed = JSON.parse(page.content) as { version: number; html: string; jsEnabled: boolean }
+    expect(parsed.version).toBe(3)
+    expect(parsed.jsEnabled).toBe(false)
+    expect(parsed.html).toContain('<!DOCTYPE html>')
+    expect(parsed.html).toContain('</html>')
   })
 
   it('rejects malformed non-empty html content with the structured error format', async () => {
@@ -316,7 +322,7 @@ describe('HTML-page content API validation', () => {
   })
 
   it('creates and reloads populated canonical html content verbatim', async () => {
-    const canonical = '{"version":1,"html":"<p>round trip</p>","css":"p{}","javascript":""}'
+    const canonical = '{"version":3,"html":"<p>round trip</p>","jsEnabled":false}'
     const page = await createHtmlPage(canonical)
 
     const getRes = await fetch(`${apiUrl()}/api/pages/${page.id}`)
@@ -340,7 +346,7 @@ describe('HTML-page content API validation', () => {
 
   it('accepts valid canonical html content on update', async () => {
     const page = await createHtmlPage()
-    const next = '{"version":1,"html":"<i>ok</i>","css":"","javascript":""}'
+    const next = '{"version":3,"html":"<i>ok</i>","jsEnabled":false}'
     const res = await fetch(`${apiUrl()}/api/pages/${page.id}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
@@ -367,7 +373,7 @@ describe('HTML-page content API validation', () => {
     const oversized = JSON.stringify({
       title: 'Too Big',
       pageType: 'html',
-      content: `{"version":1,"html":"${'a'.repeat(5 * 1024 * 1024)}","css":"","javascript":""}`
+      content: `{"version":3,"html":"${'a'.repeat(5 * 1024 * 1024)}","jsEnabled":false}`
     })
     const res = await fetch(`${apiUrl()}/api/pages`, {
       method: 'POST',

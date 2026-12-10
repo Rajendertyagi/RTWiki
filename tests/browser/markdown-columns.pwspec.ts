@@ -103,7 +103,7 @@ async function openPage(page: Page, title: string): Promise<void> {
 
 /** Switches a Markdown page into the source editor and focuses it. */
 async function openSourceEditor(page: Page): Promise<void> {
-  await page.getByTestId('markdown-edit-button').click()
+  await page.getByTestId('markdown-view-toggle').click()
   await expect(page.getByTestId('code-editor-markdown')).toBeVisible()
   await page.getByTestId('code-editor-markdown').click()
 }
@@ -397,7 +397,7 @@ test.describe(':::columns', () => {
     // Type one character into the source, which re-renders the preview.
     await openSourceEditor(page)
     await page.keyboard.type('x')
-    await page.getByTestId('markdown-preview-button').click()
+    await page.getByTestId('markdown-view-toggle').click()
     await expect(page.getByTestId('markdown-rendered')).toBeVisible()
 
     const dividerAfter = page.getByTestId('markdown-rendered').getByTestId('rt-cols-divider')
@@ -509,7 +509,7 @@ test.describe(':::columns', () => {
     // blanked the workspace while it was being typed.
     await expect(page.getByTestId('code-editor-markdown')).toBeVisible()
 
-    await page.getByTestId('markdown-preview-button').click()
+    await page.getByTestId('markdown-view-toggle').click()
     const preview = page.getByTestId('markdown-rendered')
     await expect(preview.locator(LEFT_PANE)).toContainText('Left pane')
     await expect(preview.locator(RIGHT_PANE)).toContainText('Right pane')
@@ -854,7 +854,7 @@ test.describe(':::columns with N children', () => {
     // Still in the editor, and the source is what was typed.
     await expect(page.getByTestId('code-editor-markdown')).toBeVisible()
 
-    await page.getByTestId('markdown-preview-button').click()
+    await page.getByTestId('markdown-view-toggle').click()
     const row = page.getByTestId('markdown-rendered').locator('.rt-cols')
     await expect(row.locator(PANE)).toHaveCount(3)
     await expect(row.getByTestId('rt-cols-divider')).toHaveCount(2)

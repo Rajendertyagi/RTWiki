@@ -4,23 +4,29 @@ import {
   APP_VERSION,
   DEFAULT_HOST,
   DEFAULT_PORT,
-  HEALTH_PATH
+  HEALTH_PATH,
+  RENDER_COMPILER_WORKER_PATH,
+  RENDER_FRAME_RUNTIME_PATH
 } from '@rtwiki/shared/constants'
 import { Hono } from 'hono'
 import { NONCE, type SecureHeadersVariables, secureHeaders } from 'hono/secure-headers'
+import { generateSpecs } from 'hono-openapi'
 import { createAttachmentRoutes } from './attachments/attachment-routes.js'
 import { checkIntegrity, getDb } from './database/index.js'
 import { createConsoleLogger, type Logger } from './logging/index.js'
+import { deriveAiTools, OPENAPI_DOCUMENTATION, type OpenApiSpec } from './openapi/index.js'
 import { createBackupRoutes } from './routes/backup.js'
 import { createClientDebugEventRoutes, type DebugEventSink } from './routes/client-debug-events.js'
 import { createClientErrorRoutes } from './routes/client-errors.js'
+import { createHtmlPreviewRoutes } from './routes/html-preview.js'
 import { createImportRoutes } from './routes/import.js'
 import { createPageRoutes } from './routes/pages.js'
+import { createRecoveryRoutes } from './routes/recovery.js'
 import { createScheduleRoutes } from './routes/schedule.js'
 import { createSchedulePresetRoutes } from './routes/schedule-presets.js'
 import { createSettingsRoutes } from './routes/settings.js'
 import { createShutdownRoutes } from './routes/shutdown.js'
-import { readAppearanceSettings } from './settings/index.js'
+import { readAiToolsSettings, readAppearanceSettings } from './settings/index.js'
 import type { ShutdownCoordinator } from './shutdown-coordinator.js'
 import { serveStatic } from './static.js'
 import { isAllowedHost, isUnsafeMethod } from './utils/request-host.js'
@@ -74,6 +80,21 @@ export const APP_CONTENT_SECURITY_POLICY = {
   baseUri: ["'self'"],
   frameAncestors: ["'none'"]
 }
+
+/**
+ * Narrow CSP for the dedicated Render Note compiler worker.
+ *
+ * The worker runs oxbox (WASM) to compile JSX off the main thread. WASM
+ * compilation requires `wasm-unsafe-eval` in CSP3; granting it here, on this
+ * one same-origin worker response only, keeps the app-wide CSP unchanged.
+ * The worker has no DOM, no network, and no access to app state.
+ */
+export const RENDER_COMPILER_WORKER_CSP = [
+  "default-src 'none'",
+  "script-src 'self' 'wasm-unsafe-eval'",
+  "connect-src 'none'",
+  "worker-src 'none'"
+].join('; ')
 
 /** Security headers via Hono's official secureHeaders middleware. */
 const securityHeaders = secureHeaders({
@@ -142,6 +163,17 @@ export function createApp(deps: AppDependencies): Hono<{ Variables: AppVariables
     await next()
     const override = c.get(DOCUMENT_CSP_KEY)
     if (typeof override === 'string') c.header('Content-Security-Policy', override)
+  })
+
+  // The Render Note frame runtime is loaded by an opaque-origin sandboxed iframe
+  // (sandbox without allow-same-origin). From that origin, a same-origin script
+  // fetch is cross-origin and would be blocked without CORS. The runtime is a
+  // public, inert JS asset; allowing any origin is safe. Registered before
+  // securityHeaders so its post-next header wins over secureHeaders' CORP default.
+  app.use(RENDER_FRAME_RUNTIME_PATH, async (c, next) => {
+    await next()
+    c.header('Access-Control-Allow-Origin', '*')
+    c.header('Cross-Origin-Resource-Policy', 'cross-origin')
   })
 
   // Registered before all routes so the nonce exists in context by the time
@@ -257,6 +289,10 @@ export function createApp(deps: AppDependencies): Hono<{ Variables: AppVariables
   })
 
   app.route('/api/pages', createPageRoutes(deps.getDb))
+  // Transient authored-preview documents (Phase 2): served under their own
+  // CSP via the DOCUMENT_CSP_KEY override, never the app-wide policy.
+  app.route('/api/html-preview', createHtmlPreviewRoutes())
+  app.route('/api/recovery', createRecoveryRoutes(deps.getDb))
   // Full ingest: page + attachment + provenance in one transaction (ADR-024).
   // The attachment route below is the other consumer of the same ingest core.
   app.route('/api/import', createImportRoutes(deps.getDb))
@@ -315,6 +351,56 @@ export function createApp(deps: AppDependencies): Hono<{ Variables: AppVariables
     '/api/client-debug-events',
     createClientDebugEventRoutes({ sink: deps.debugEventSink, scrubValues: [deps.token] })
   )
+
+  // OpenAPI document and the AI tool manifest derived from it.
+  //
+  // The document is generated once, lazily, on the first request — by then every
+  // `app.route()` child above is mounted. Caching the Promise (not just the
+  // resolved value) makes concurrent first requests share one generation, so two
+  // reads are byte-identical. `generateSpecs` skips routes with no OpenAPI
+  // metadata entirely, which is what makes the tool manifest fail-safe: a new
+  // dangerous route added without a tag cannot appear in it.
+  let cachedSpecJson: Promise<string> | undefined
+  const getSpecJson = (): Promise<string> => {
+    cachedSpecJson ??= generateSpecs(app, {
+      documentation: OPENAPI_DOCUMENTATION
+    }).then((spec) => JSON.stringify(spec))
+    return cachedSpecJson
+  }
+
+  app.get('/openapi.json', async (c) => {
+    const specJson = await getSpecJson()
+    return c.newResponse(specJson, 200, { 'content-type': 'application/json' })
+  })
+
+  app.get('/api/ai/tools', async (c) => {
+    const spec = JSON.parse(await getSpecJson()) as OpenApiSpec
+    const allTools = deriveAiTools(spec)
+    let aiToolsSettings: { enabled: boolean; groups: Record<string, boolean> }
+    try {
+      aiToolsSettings = readAiToolsSettings(deps.getDb)
+    } catch {
+      aiToolsSettings = { enabled: false, groups: {} }
+    }
+    if (!aiToolsSettings.enabled) {
+      return c.json({ tools: [], enabled: false, groups: aiToolsSettings.groups })
+    }
+    const tools = allTools.filter((tool) => {
+      const match = /^\/api\/([^/]+)/.exec(tool.path)
+      const group = match?.[1] ?? ''
+      return aiToolsSettings.groups[group] === true
+    })
+    return c.json({ tools, enabled: true, groups: aiToolsSettings.groups })
+  })
+
+  // The Render Note compiler worker needs `wasm-unsafe-eval` for oxbox WASM
+  // compilation. Serve it with a narrow CSP on this response only; the
+  // app-wide CSP remains unchanged. The DOCUMENT_CSP_KEY post-middleware above
+  // applies this override after secureHeaders.
+  app.use(RENDER_COMPILER_WORKER_PATH, async (c, next) => {
+    c.set(DOCUMENT_CSP_KEY, RENDER_COMPILER_WORKER_CSP)
+    await next()
+  })
 
   app.use(
     '/*',

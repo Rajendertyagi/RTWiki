@@ -1,9 +1,4 @@
-import {
-  PROVISIONAL_AUTOSAVE_DEBOUNCE_MS,
-  UNSUPPORTED_BLOCK_MARKER
-} from '@rtwiki/shared/constants'
-
-export const AUTOSAVE_DEBOUNCE_MS = PROVISIONAL_AUTOSAVE_DEBOUNCE_MS
+import { UNSUPPORTED_BLOCK_MARKER } from '@rtwiki/shared/constants'
 
 export type BlockNoteDocument = Array<Record<string, unknown>>
 

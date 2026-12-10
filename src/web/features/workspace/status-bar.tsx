@@ -1,13 +1,16 @@
 import { ActionIcon, Button, Group, Popover, Stack, Text, UnstyledButton } from '@mantine/core'
-import type { Page } from '@rtwiki/shared/contracts/pages'
+import type { Page, PageType } from '@rtwiki/shared/contracts/pages'
+import type { NoteColor, NoteIcon } from '@rtwiki/shared/schemas/note-identity'
 import { IconArrowBackUp, IconArrowUpRight, IconHome, IconInfoCircle } from '@tabler/icons-react'
 import type { ReactNode } from 'react'
 import { Fragment, useEffect, useState } from 'react'
+import { PageIdentityBadge } from '../../components/page-identity-badge.js'
 import { UI_TEXT } from '../../config/index.js'
 import { getBacklinks, getOutgoingLinks } from '../../services/pages-api.js'
 import { RTWIKI_SCROLL } from '../../theme/registry.js'
 import { formatDate, formatRelativeTime } from '../../util/format-date.js'
 import { pagePlainText } from '../../util/page-preview-text.js'
+import { PAGE_TYPE_REGISTRY } from '../pages/page-type-registry.js'
 import type { StatusSaveState } from './save-state.js'
 import classes from './status-bar.module.css'
 
@@ -19,8 +22,15 @@ interface StatusBarProps {
   /** Compact page-type label shown on the left (e.g. "Rich Note"). */
   pageTypeLabel: string
   /** Ancestor chain (excluding the open page) for the clickable breadcrumb.
-   *  Mirrors Trilium's status-bar breadcrumb of links to parent notes. */
-  breadcrumb?: Array<{ id: string; title: string }>
+   *  Mirrors Trilium's status-bar breadcrumb of links to parent notes. Identity
+   *  fields are optional so older callers keep working unchanged. */
+  breadcrumb?: Array<{
+    id: string
+    title: string
+    pageType?: PageType
+    icon?: NoteIcon | null
+    color?: NoteColor | null
+  }>
   /** Navigates to the dashboard / home (Trilium's root breadcrumb icon). */
   onHome?: () => void
   /** True when the dashboard is the active view; colours the home icon like
@@ -65,7 +75,7 @@ function InfoRow({ label, value }: InfoRowProps): JSX.Element {
  * floating layers at LAYOUT.overlayZIndex paint above it).
  *
  * Mirrors Trilium's bottom bar: a breadcrumb-style path on the left and a row
- * of metadata actions on the right â€” word/character count, last-modified time,
+ * of metadata actions on the right — word/character count, last-modified time,
  * a backlinks dropdown listing the pages that link here, a note-info popover,
  * and the save state.
  */
@@ -96,9 +106,7 @@ export function StatusBar({
 
   const text = page ? pagePlainText(page) : ''
   const showWordCount =
-    page != null &&
-    (page.pageType === 'rich' || page.pageType === 'markdown' || page.pageType === 'html') &&
-    text.length > 0
+    page != null && PAGE_TYPE_REGISTRY[page.pageType].supportsWordCount && text.length > 0
   const wordCount = showWordCount ? text.trim().split(/\s+/).filter(Boolean).length : 0
   const charCount = text.length
 
@@ -171,6 +179,15 @@ export function StatusBar({
       data-testid="workspace-status-bar"
     >
       <div className={classes.left}>
+        {page ? (
+          <PageIdentityBadge
+            pageType={page.pageType}
+            icon={page.icon}
+            color={page.color}
+            size={14}
+            testId="status-identity"
+          />
+        ) : null}
         <Text size="xs" c="dimmed" className={classes.typeLabel}>
           {pageTypeLabel}
         </Text>
@@ -203,10 +220,19 @@ export function StatusBar({
                     onClick={() => onOpenPage?.(crumb.id)}
                     data-testid="status-crumb"
                   >
+                    {crumb.pageType ? (
+                      <PageIdentityBadge
+                        pageType={crumb.pageType}
+                        icon={crumb.icon}
+                        color={crumb.color}
+                        size={12}
+                        testId={`status-crumb-identity-${crumb.id}`}
+                      />
+                    ) : null}
                     {crumb.title}
                   </UnstyledButton>
                   <span className={classes.crumbSep} aria-hidden>
-                    â€º
+                    ›
                   </span>
                 </Fragment>
               ))}
@@ -225,7 +251,7 @@ export function StatusBar({
             size="xs"
             c="dimmed"
             className={classes.field}
-            title={`${UI_TEXT.statusWordsLabel}: ${wordCount} Â· ${UI_TEXT.statusCharsLabel}: ${charCount}`}
+            title={`${UI_TEXT.statusWordsLabel}: ${wordCount} · ${UI_TEXT.statusCharsLabel}: ${charCount}`}
             data-testid="status-word-count"
           >
             {UI_TEXT.statusWordChars

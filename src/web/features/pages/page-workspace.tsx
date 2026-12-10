@@ -1,28 +1,28 @@
-import { Box, Button, Group, Skeleton, Stack } from '@mantine/core'
-import type { Page } from '@rtwiki/shared/contracts/pages'
+import { Box, Skeleton, Stack } from '@mantine/core'
+import type { Page, PageType } from '@rtwiki/shared/contracts/pages'
 import { parseHtmlContent } from '@rtwiki/shared/schemas/html-content'
-import { IconPlus } from '@tabler/icons-react'
+import type { NoteColor, NoteIcon } from '@rtwiki/shared/schemas/note-identity'
 import { lazy, type ReactNode, Suspense, useEffect, useState } from 'react'
-import { UI_TEXT } from '../../config/index.js'
 import { HtmlPlaceholder } from '../html/html-placeholder.js'
 import { HtmlEditorErrorBoundary } from '../html-editor/html-editor-error-boundary.js'
 import type { EditorStatus } from '../html-editor/use-codemirror.js'
-import { DiagramTemplateBar } from '../rich-editor/blocks/diagram-template-bar.js'
 import type { AnyRichEditor } from '../rich-editor/schema.js'
 import type { DiagramCreateActions } from '../visual-pages/mermaid-workspace.js'
 import type { EditorCapabilities } from '../workspace/capabilities.js'
 import type { StatusSaveState } from '../workspace/status-bar.js'
 import { EditorHeader } from './editor-header.js'
+import {
+  CodeNoteWorkspace,
+  FileNoteWorkspace,
+  HtmlEditorWorkspace,
+  hasEditor,
+  MarkdownPageWorkspace,
+  MermaidPageWorkspace,
+  RenderNoteWorkspace,
+  RichEditorWorkspace
+} from './page-type-registry.js'
 import classes from './page-workspace.module.css'
-
-// CodeMirror is heavy and only needed on HTML pages — loaded as its own chunk.
-const HtmlEditorWorkspace = lazy(() => import('../html-editor/html-editor.js'))
-
-// BlockNote (+KaTeX for math blocks) is heavy and only needed on Rich Notes;
-// loaded as its own chunk so the initial application bundle stays lean.
-const RichEditor = lazy(() =>
-  import('../rich-editor/rich-editor.js').then((m) => ({ default: m.RichEditor }))
-)
+import PendingPageTypeWorkspace from './pending-page-type-workspace.js'
 
 // The toolbar is part of the rich-editor feature and is reached through the same
 // lazy module as the editor above, so it lands in one chunk rather than pulling
@@ -48,23 +48,26 @@ const DocumentToolbar = lazy(() =>
   import('../workspace/document-toolbar.js').then((m) => ({ default: m.DocumentToolbar }))
 )
 
-// Dedicated Diagram / Mind Map workspaces share one lazily loaded component
-// (Mermaid itself is further code-split inside the render pipeline).
-const MermaidPageWorkspace = lazy(() => import('../visual-pages/mermaid-workspace.js'))
-
-// Markdown pages: source editor + rendered preview, lazily loaded.
-const MarkdownPageWorkspace = lazy(() => import('../markdown/markdown-workspace.js'))
+// The Diagram page's controls in the same shell, lazy for the same reason: the
+// template catalogue and its icons must not land in the eager entry chunk.
+const DiagramToolbar = lazy(() =>
+  import('../visual-pages/diagram-toolbar.js').then((m) => ({ default: m.DiagramToolbar }))
+)
 
 interface PageWorkspaceProps {
   page: Page
   /** Persists editor content and syncs the pages list. */
   onSaveContent?: (id: string, content: string) => Promise<boolean>
+  /** Merges a page the server already saved (e.g. a File Note revision) into state. */
+  onPageReplaced?: (page: Page) => void
   onBack: () => void
   /**
    * Renames THIS page by id — the same (id, title) contract as the tree, so
    * header and tree renames share one controller path.
    */
   onRenamePage: (id: string, title: string) => Promise<boolean>
+  /** Persists this page's icon/colour through the versioned save path. */
+  onSaveIdentity: (id: string, icon: NoteIcon | null, color: NoteColor | null) => Promise<boolean>
   onDuplicate: () => void
   onDelete: () => void
   onFlushRef: (fn: (() => Promise<boolean>) | null) => void
@@ -73,35 +76,57 @@ interface PageWorkspaceProps {
     saveState: StatusSaveState
     error?: string | null
   }) => void
-  /** Active HTML source subfile for this page; null = rendered preview. */
-  htmlSourceField?: 'html' | 'css' | 'javascript' | null
-  /** Switches the active HTML source subfile (or back to preview). */
-  onSourceFieldChange?: (field: 'preview' | 'html' | 'css' | 'javascript') => void
   /** Lifts caret/selection + format error to the global status bar. */
   onEditorStatusChange?: (status: EditorStatus) => void
-  /** All living pages (id+title) for internal-link insertion. */
-  linkablePages?: Array<{ id: string; title: string }>
+  /** All living pages for internal links and Render Note source resolution. */
+  linkablePages?: Array<{ id: string; title: string; pageType: PageType; content: string }>
   /** Opens a page through the controller/tab flow. */
   onOpenPageLink?: (pageId: string) => void
-  /** Returns from a source subfile to the rendered preview. */
-  onExitHtmlSource?: () => void
+  /**
+   * Opens a page in Quick Edit instead of the tab flow, for Ctrl/Cmd+click on
+   * internal links. Optional: surfaces without a handler fall back to
+   * `onOpenPageLink`.
+   */
+  onQuickEditPage?: (pageId: string) => void
+  /** Creates a page through the controller so the tree refreshes (Render Note bridge). */
+  onCreatePage?: (title: string) => Promise<{ id: string } | null>
+  /** Called after a history restore so the workspace can refresh the page. */
+  onHistoryRestored?: () => void
 }
+
+const EMPTY_LINKABLE_PAGES: Array<{
+  id: string
+  title: string
+  pageType: PageType
+  content: string
+}> = []
+
+/**
+ * The File Note has no editor and therefore no formatting commands: its page
+ * actions (upload, download, open externally, convert) ride in the trailing
+ * slot. An empty capability record is the honest answer for that surface —
+ * the shared shell still renders the identical bar. (Render Notes publish
+ * real source-editor capabilities; they no longer use this.)
+ */
+const EMPTY_CAPABILITIES: EditorCapabilities = { commands: {}, state: () => ({}) }
 
 export function PageWorkspace({
   page,
   onSaveContent,
+  onPageReplaced,
   onBack,
   onRenamePage,
+  onSaveIdentity,
   onDuplicate,
   onDelete,
   onFlushRef,
   onSaveStateChange,
-  htmlSourceField = null,
-  onSourceFieldChange,
   onEditorStatusChange,
-  onExitHtmlSource,
-  linkablePages = [],
-  onOpenPageLink
+  linkablePages = EMPTY_LINKABLE_PAGES,
+  onOpenPageLink,
+  onQuickEditPage,
+  onCreatePage,
+  onHistoryRestored
 }: PageWorkspaceProps): JSX.Element {
   // Rich pages host the persistent toolbar OUTSIDE the editor component so
   // it sits directly under the tab strip, above the title/actions row. The
@@ -137,6 +162,13 @@ export function PageWorkspace({
   const [markdownCapabilities, setMarkdownCapabilities] = useState<EditorCapabilities | null>(null)
 
   /*
+   * The Code Note's editing capabilities, published through the same seam and
+   * rendered by the same shared toolbar shell as the Markdown page's. A Code
+   * Note must not grow a second toolbar system.
+   */
+  const [codeCapabilities, setCodeCapabilities] = useState<EditorCapabilities | null>(null)
+
+  /*
    * The Markdown page's Edit/Preview switch, published by its workspace.
    *
    * A node rather than capabilities: it is a view control, not a formatting
@@ -146,23 +178,38 @@ export function PageWorkspace({
    * the bar rather than in a row of its own.
    */
   const [markdownViewSwitch, setMarkdownViewSwitch] = useState<ReactNode | null>(null)
+  const [codeViewSwitch, setCodeViewSwitch] = useState<ReactNode | null>(null)
 
   /*
-   * The row, for every page type.
-   *
-   * It used to exclude Markdown, which is the whole reason that page's toolbar
-   * had nowhere to go and ended up in a row of its own below the header. There is
-   * no page type left that has no editing surface, so the row is unconditional —
-   * stated as a constant rather than a comparison because a comparison over a
-   * four-value union that is always true is a lie the type checker is right to
-   * reject, and a new page type then gets the row by default instead of silently
-   * losing it.
+   * The JSX Note's one toolbar control — "Enable rendering" — published by its
+   * workspace into the same shared shell every other page type uses. It is a
+   * view/state control, not a formatting command, so it rides in `trailing`.
    */
-  const wantsToolbarRow = true
+  const [renderToolbarTrailing, setRenderToolbarTrailing] = useState<ReactNode | null>(null)
+  const [renderCapabilities, setRenderCapabilities] = useState<EditorCapabilities | null>(null)
+
+  /*
+   * The File Note's actions (upload revision, download, open externally,
+   * convert) published into the same shell. It has no formatting commands, but
+   * R-A gives every page type the identical bar — the controls vary, the shell
+   * does not.
+   */
+  const [fileToolbarTrailing, setFileToolbarTrailing] = useState<ReactNode | null>(null)
+
+  /*
+   * While the Diagram page's full-screen overlay is up it renders the same
+   * shell itself. The normal row must stand down so there is exactly one
+   * `[role="toolbar"]` in the DOM (R-A).
+   */
+  const [diagramFullscreen, setDiagramFullscreen] = useState(false)
+
+  // R-A: every page type gets the shell — including File Notes, which used to
+  // have no row at all. Kept as a named value so the intent is visible here.
+  const hasToolbarRow = true
 
   return (
     <div className={classes.workspace}>
-      {wantsToolbarRow && (
+      {hasToolbarRow && (
         <div
           className={classes.toolbarRow}
           data-testid={
@@ -170,7 +217,9 @@ export function PageWorkspace({
               ? 'diagram-toolbar-row'
               : page.pageType === 'markdown'
                 ? 'markdown-toolbar-row'
-                : 'rich-toolbar-row'
+                : page.pageType === 'code'
+                  ? 'code-toolbar-row'
+                  : 'rich-toolbar-row'
           }
           aria-busy={page.pageType === 'rich' && !richEditor}
         >
@@ -203,23 +252,22 @@ export function PageWorkspace({
           //
           // Rendered only once the workspace has handed its actions up, so a click
           // cannot land before there is anything to add to.
-          diagramActions ? (
-            <Group gap="xs" wrap="nowrap" className={classes.diagramCreateRow}>
-              <Button
-                size="compact-sm"
-                variant="light"
-                className={classes.addDiagramButton}
-                leftSection={<IconPlus size={14} />}
-                onClick={diagramActions.addDiagram}
-                // Disabled rather than failing on click: the cap is a real limit
-                // and the control should say so instead of doing nothing.
-                disabled={!diagramActions.canAdd}
-                data-testid="diagram-add-block"
-              >
-                {UI_TEXT.diagramAddBlockLabel}
-              </Button>
-              <DiagramTemplateBar onPick={diagramActions.pickTemplate} />
-            </Group>
+          diagramActions && !diagramFullscreen ? (
+            // R-A: the creation controls are slotted into the ONE shared shell,
+            // not drawn as a second bar above the page header. The template bar
+            // keeps its own measured overflow inside the shell's trailing slot.
+            // In fullscreen the overlay renders this same component instead.
+            <Suspense
+              fallback={
+                <div className={classes.toolbarSkeleton} aria-hidden="true">
+                  <span />
+                  <span />
+                  <span />
+                </div>
+              }
+            >
+              <DiagramToolbar actions={diagramActions} />
+            </Suspense>
           ) : page.pageType === 'markdown' ? (
             // Rendered only once the workspace has published its capabilities, so
             // a control cannot appear before there is an editor to act on. The
@@ -250,6 +298,68 @@ export function PageWorkspace({
                 <span />
               </div>
             )
+          ) : page.pageType === 'code' ? (
+            // The Code Note publishes the same capability record the Markdown
+            // page does, so the shared shell renders its IDE commands here and
+            // the surface never draws a second bar.
+            codeCapabilities ? (
+              <Suspense
+                fallback={
+                  <div className={classes.toolbarSkeleton} aria-hidden="true">
+                    <span />
+                    <span />
+                    <span />
+                  </div>
+                }
+              >
+                <DocumentToolbar capabilities={codeCapabilities} trailing={codeViewSwitch} />
+              </Suspense>
+            ) : (
+              <div className={classes.toolbarSkeleton} aria-hidden="true">
+                <span />
+                <span />
+                <span />
+              </div>
+            )
+          ) : page.pageType === 'render' ? (
+            // The JSX Note publishes the unified source-editor capabilities
+            // plus its trailing controls into the same shell.
+            renderToolbarTrailing && renderCapabilities ? (
+              <Suspense
+                fallback={
+                  <div className={classes.toolbarSkeleton} aria-hidden="true">
+                    <span />
+                  </div>
+                }
+              >
+                <DocumentToolbar
+                  capabilities={renderCapabilities}
+                  trailing={renderToolbarTrailing}
+                />
+              </Suspense>
+            ) : (
+              <div className={classes.toolbarSkeleton} aria-hidden="true">
+                <span />
+              </div>
+            )
+          ) : page.pageType === 'file' ? (
+            // The File Note publishes its actions into the same shell. No
+            // formatting commands, but the bar is identical to every other page.
+            fileToolbarTrailing ? (
+              <Suspense
+                fallback={
+                  <div className={classes.toolbarSkeleton} aria-hidden="true">
+                    <span />
+                  </div>
+                }
+              >
+                <DocumentToolbar capabilities={EMPTY_CAPABILITIES} trailing={fileToolbarTrailing} />
+              </Suspense>
+            ) : (
+              <div className={classes.toolbarSkeleton} aria-hidden="true">
+                <span />
+              </div>
+            )
           ) : (
             <div className={classes.toolbarSkeleton} aria-hidden="true">
               <span />
@@ -264,8 +374,10 @@ export function PageWorkspace({
         page={page}
         onBack={onBack}
         onRename={(title) => onRenamePage(page.id, title)}
+        onIdentityChange={(icon, color) => onSaveIdentity(page.id, icon, color)}
         onDuplicate={onDuplicate}
         onDelete={onDelete}
+        onHistoryRestored={onHistoryRestored}
       />
 
       <div className={classes.content}>
@@ -275,11 +387,10 @@ export function PageWorkspace({
           page={page}
           linkablePages={linkablePages}
           onOpenPageLink={onOpenPageLink}
-          sourceField={htmlSourceField}
-          onExitSource={onExitHtmlSource}
-          onSourceFieldChange={onSourceFieldChange}
+          onQuickEditPage={onQuickEditPage}
           onEditorStatusChange={onEditorStatusChange}
           onSaveContent={onSaveContent}
+          onPageReplaced={onPageReplaced}
           onBack={onBack}
           onFlushRef={onFlushRef}
           onSaveStateChange={onSaveStateChange}
@@ -288,6 +399,13 @@ export function PageWorkspace({
           onDiagramCreateActionsReady={setDiagramActions}
           onMarkdownCapabilitiesReady={setMarkdownCapabilities}
           onMarkdownViewSwitchReady={setMarkdownViewSwitch}
+          onCodeCapabilitiesReady={setCodeCapabilities}
+          onCodeViewSwitchReady={setCodeViewSwitch}
+          onRenderToolbarTrailingReady={setRenderToolbarTrailing}
+          onRenderCapabilitiesReady={setRenderCapabilities}
+          onFileToolbarTrailingReady={setFileToolbarTrailing}
+          onDiagramFullscreenChange={setDiagramFullscreen}
+          onCreatePage={onCreatePage}
         />
       </div>
     </div>
@@ -305,11 +423,10 @@ function PageEditors({
   page,
   linkablePages,
   onOpenPageLink,
-  sourceField,
-  onExitSource,
-  onSourceFieldChange,
+  onQuickEditPage,
   onEditorStatusChange,
   onSaveContent,
+  onPageReplaced,
   onBack,
   onFlushRef,
   onSaveStateChange,
@@ -317,16 +434,22 @@ function PageEditors({
   onToolbarReady,
   onDiagramCreateActionsReady,
   onMarkdownCapabilitiesReady,
-  onMarkdownViewSwitchReady
+  onMarkdownViewSwitchReady,
+  onCodeCapabilitiesReady,
+  onCodeViewSwitchReady,
+  onRenderToolbarTrailingReady,
+  onRenderCapabilitiesReady,
+  onFileToolbarTrailingReady,
+  onDiagramFullscreenChange,
+  onCreatePage
 }: {
   page: Page
-  linkablePages?: Array<{ id: string; title: string }>
+  linkablePages: Array<{ id: string; title: string; pageType: PageType; content: string }>
   onOpenPageLink?: (pageId: string) => void
-  sourceField: 'html' | 'css' | 'javascript' | null
-  onExitSource?: () => void
-  onSourceFieldChange?: (field: 'preview' | 'html' | 'css' | 'javascript') => void
+  onQuickEditPage?: (pageId: string) => void
   onEditorStatusChange?: (status: EditorStatus) => void
   onSaveContent?: (id: string, content: string) => Promise<boolean>
+  onPageReplaced?: (page: Page) => void
   onBack: () => void
   onFlushRef: (fn: (() => Promise<boolean>) | null) => void
   onSaveStateChange: (state: { isDirty: boolean; saveState: StatusSaveState }) => void
@@ -348,6 +471,20 @@ function PageEditors({
   onMarkdownCapabilitiesReady?: (capabilities: EditorCapabilities | null) => void
   /** Receives the Markdown page's Edit/Preview switch, for the row's trailing slot. */
   onMarkdownViewSwitchReady?: (node: ReactNode | null) => void
+  /** Receives the Code Note's editing capabilities for the shared toolbar row. */
+  onCodeCapabilitiesReady?: (capabilities: EditorCapabilities | null) => void
+  /** Receives the Code Note's Edit/Preview/Language/Indent controls for the trailing slot. */
+  onCodeViewSwitchReady?: (node: ReactNode | null) => void
+  /** Receives the JSX Note's Enable-rendering control for the trailing slot. */
+  onRenderToolbarTrailingReady?: (node: ReactNode | null) => void
+  /** Receives the JSX Note's source-editor capabilities for the shared row. */
+  onRenderCapabilitiesReady?: (capabilities: EditorCapabilities | null) => void
+  /** Receives the File Note's actions for the trailing slot. */
+  onFileToolbarTrailingReady?: (node: ReactNode | null) => void
+  /** Reports the Diagram page's fullscreen overlay so the host hides its row. */
+  onDiagramFullscreenChange?: (fullscreen: boolean) => void
+  /** Creates a page through the controller so the tree refreshes (Render Note bridge). */
+  onCreatePage?: (title: string) => Promise<{ id: string } | null>
 }): JSX.Element | null {
   const [mounted, setMounted] = useState(false)
   useEffect(() => {
@@ -359,12 +496,14 @@ function PageEditors({
   if (page.pageType === 'rich') {
     return (
       <Suspense fallback={<RichEditorSkeleton />}>
-        <RichEditor
+        <RichEditorWorkspace
           pageId={page.id}
           storedContent={page.content}
           pageTitle={page.title}
           createdDate={page.createdAt}
           updatedDate={page.updatedAt}
+          icon={page.icon}
+          color={page.color}
           onSaveContent={onSaveContent}
           onBack={onBack}
           onFlushRef={onFlushRef}
@@ -373,6 +512,7 @@ function PageEditors({
           toolbarExternal
           linkablePages={linkablePages}
           onOpenPage={onOpenPageLink}
+          onQuickEditPage={onQuickEditPage}
         />
       </Suspense>
     )
@@ -387,11 +527,15 @@ function PageEditors({
           pageType={page.pageType}
           createdDate={page.createdAt}
           updatedDate={page.updatedAt}
+          icon={page.icon}
+          color={page.color}
           onSaveContent={onSaveContent}
           onFlushRef={onFlushRef}
           onSaveStateChange={onSaveStateChange}
           onOpenPage={onOpenPageLink}
           onCreateActionsReady={onDiagramCreateActionsReady}
+          pageTitle={page.title}
+          onFullscreenChange={onDiagramFullscreenChange}
         />
       </Suspense>
     )
@@ -406,6 +550,8 @@ function PageEditors({
           storedContent={page.content}
           createdDate={page.createdAt}
           updatedDate={page.updatedAt}
+          icon={page.icon}
+          color={page.color}
           onSaveContent={onSaveContent}
           onFlushRef={onFlushRef}
           onSaveStateChange={onSaveStateChange}
@@ -413,16 +559,77 @@ function PageEditors({
           onCapabilitiesReady={onMarkdownCapabilitiesReady}
           onViewSwitchReady={onMarkdownViewSwitchReady}
           onOpenPage={onOpenPageLink}
+          linkablePages={linkablePages}
         />
       </Suspense>
     )
   }
+  if (page.pageType === 'code') {
+    return (
+      <Suspense fallback={<VisualWorkspaceSkeleton />}>
+        <CodeNoteWorkspace
+          key={page.id}
+          pageId={page.id}
+          storedContent={page.content}
+          createdDate={page.createdAt}
+          updatedDate={page.updatedAt}
+          onSaveContent={onSaveContent}
+          onFlushRef={onFlushRef}
+          onSaveStateChange={onSaveStateChange}
+          onEditorStatusChange={onEditorStatusChange}
+          onCapabilitiesReady={onCodeCapabilitiesReady}
+          onViewSwitchReady={onCodeViewSwitchReady}
+        />
+      </Suspense>
+    )
+  }
+  if (page.pageType === 'file') {
+    return (
+      <Suspense fallback={<VisualWorkspaceSkeleton />}>
+        <FileNoteWorkspace
+          key={page.id}
+          pageId={page.id}
+          version={page.version}
+          storedContent={page.content}
+          createdDate={page.createdAt}
+          updatedDate={page.updatedAt}
+          onPageReplaced={onPageReplaced}
+          onFlushRef={onFlushRef}
+          onSaveStateChange={onSaveStateChange}
+          onToolbarTrailingReady={onFileToolbarTrailingReady}
+        />
+      </Suspense>
+    )
+  }
+  if (page.pageType === 'render') {
+    return (
+      <Suspense fallback={<VisualWorkspaceSkeleton />}>
+        <RenderNoteWorkspace
+          key={page.id}
+          pageId={page.id}
+          storedContent={page.content}
+          pageTitle={page.title}
+          onSaveContent={onSaveContent}
+          onFlushRef={onFlushRef}
+          onSaveStateChange={onSaveStateChange}
+          onEditorStatusChange={onEditorStatusChange}
+          onCreatePage={onCreatePage}
+          onToolbarTrailingReady={onRenderToolbarTrailingReady}
+          onCapabilitiesReady={onRenderCapabilitiesReady}
+        />
+      </Suspense>
+    )
+  }
+  // New page types are in the shared union and registry before their editors
+  // exist. Render a safe read-only surface rather than falling through to the
+  // HTML editor, which would silently show the wrong document.
+  if (!hasEditor(page.pageType)) {
+    return <PendingPageTypeWorkspace pageType={page.pageType} />
+  }
   return (
     <HtmlEditorSurface
       page={page}
-      sourceField={sourceField}
-      onExitSource={onExitSource}
-      onSourceFieldChange={onSourceFieldChange}
+      pageTitle={page.title}
       onEditorStatusChange={onEditorStatusChange}
       onSaveContent={onSaveContent}
       onBack={onBack}
@@ -435,14 +642,12 @@ function PageEditors({
 
 /**
  * HTML-page surface. Malformed stored content keeps the placeholder — it is
- * never overwritten and never silently "fixed". Valid content (v1 or v2)
- * opens the lazily loaded editable workspace with its live preview.
+ * never overwritten and never silently "fixed". Valid v3 content opens the
+ * lazily loaded editable workspace with its live preview.
  */
 function HtmlEditorSurface({
   page,
-  sourceField,
-  onExitSource,
-  onSourceFieldChange,
+  pageTitle,
   onEditorStatusChange,
   onSaveContent,
   onBack,
@@ -451,9 +656,7 @@ function HtmlEditorSurface({
   onToolbarReady
 }: {
   page: Page
-  sourceField: 'html' | 'css' | 'javascript' | null
-  onExitSource?: () => void
-  onSourceFieldChange?: (field: 'preview' | 'html' | 'css' | 'javascript') => void
+  pageTitle: string
   onEditorStatusChange?: (status: EditorStatus) => void
   onSaveContent?: (id: string, content: string) => Promise<boolean>
   onBack: () => void
@@ -471,10 +674,8 @@ function HtmlEditorSurface({
         <HtmlEditorWorkspace
           key={page.id}
           pageId={page.id}
+          pageTitle={pageTitle}
           storedContent={page.content}
-          sourceField={sourceField}
-          onExitSource={onExitSource}
-          onSourceFieldChange={onSourceFieldChange}
           onEditorStatusChange={onEditorStatusChange}
           onSaveContent={onSaveContent}
           onBack={onBack}

@@ -51,14 +51,6 @@ export function recordRecentPage(pageId: string): void {
   saveEntries(entries.slice(0, RECENT_PAGES_MAX))
 }
 
-export function clearRecentPages(): void {
-  try {
-    window.localStorage.removeItem(STORAGE_KEY)
-  } catch {
-    // Storage unavailable (private mode etc.) — recents are best-effort.
-  }
-}
-
 function saveEntries(entries: RecentPageEntry[]): void {
   try {
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(entries))

@@ -1,0 +1,76 @@
+/* Read-only include card. Distinct from the linked-page navigation card: a
+   left accent marks the content as embedded, and there is no editable surface. */
+.card {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--mantine-spacing-sm);
+  padding: var(--mantine-spacing-sm);
+  border: 1px solid var(--mantine-color-default-border);
+  border-left: 3px solid var(--mantine-color-blue-5);
+  border-radius: var(--mantine-radius-md);
+  background: var(--mantine-color-default-subtle);
+  margin: var(--mantine-spacing-xxs2) 0;
+}
+
+.cardIcon {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: calc(var(--mantine-spacing-xl) + var(--mantine-spacing-xxs));
+  height: calc(var(--mantine-spacing-xl) + var(--mantine-spacing-xxs));
+  border-radius: var(--mantine-radius-sm);
+  background: var(--mantine-color-default);
+  color: var(--mantine-color-text);
+}
+
+.cardBody {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.cardTitle {
+  font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cardPreview {
+  margin-top: 2px;
+  font-size: var(--rtwiki-code-compact-font-size);
+  color: var(--mantine-color-dimmed);
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  white-space: pre-wrap;
+}
+
+.cardActions {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.broken {
+  border-color: var(--mantine-color-orange-4);
+  border-left-color: var(--mantine-color-orange-5);
+  background: var(--mantine-color-orange-0);
+}
+
+.brokenText {
+  font-size: var(--rtwiki-code-compact-font-size);
+  color: var(--mantine-color-orange-7);
+}
+
+.picker {
+  margin: var(--mantine-spacing-xxs2) 0;
+}
+
+.hiddenHost {
+  display: none;
+}

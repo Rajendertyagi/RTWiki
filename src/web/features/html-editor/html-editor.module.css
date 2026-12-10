@@ -10,12 +10,6 @@
   min-height: 0;
 }
 
-.previewPane {
-  min-height: var(--rtwiki-editor-min-height);
-  min-width: 0;
-  overflow: hidden;
-}
-
 /* The transient "refreshing" line above the preview. It used to sit in the
  * toolbar row, where it pushed the toolbar sideways for as long as a rebuild
  * took; it belongs with the preview it describes. */
@@ -40,11 +34,48 @@
   background: var(--rtwiki-canvas, var(--mantine-color-body));
 }
 
-.editorPaneSingle {
+/* The single-document workspace: editor and preview always together.
+ * Side by side above the lg breakpoint, stacked below it, so neither pane is
+ * squeezed into an unusable measure at tablet widths. `minmax(0, …)` and
+ * `min-height: 0` keep long lines scrolling inside their own pane instead of
+ * widening the page. */
+.split {
   flex: 1;
   min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  min-width: 0;
+}
+
+.editorPane {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
   display: flex;
   flex-direction: column;
+  /* Same content measure as BlockNote and the Markdown preview: one token,
+     so an HTML page's authored content lines up with every other document. */
+  padding-inline: var(--rtwiki-document-inset);
+}
+
+@media (max-width: 63.99em) {
+  .split {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) minmax(0, 1fr);
+  }
+}
+
+/* Preview-only view: one column, one row. Declared after the stacking query
+ * so it wins at narrow widths too. */
+.splitPreviewOnly {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+}
+
+/* Hidden editor pane: the view stays mounted (undo history, caret and scroll
+ * survive the toggle) — only its box is removed. */
+.editorPaneHidden {
+  display: none;
 }
 
 /* In-app full-screen editor overlay above every shell layer. */
@@ -56,16 +87,23 @@
   padding: var(--mantine-spacing-md);
 }
 
-/* Inside full-screen the toolbar is re-rendered within this overlay (the shared
- * top toolbar row is covered), so it draws its own box again. */
-.sourceFullscreen .toolbar {
-  border-bottom: 1px solid var(--rtwiki-chrome-border);
-  background: var(--rtwiki-chrome-bg);
-  padding-inline: var(--rtwiki-chrome-pad-x);
-  height: var(--rtwiki-toolbar-height);
+/* The title/status strip above the toolbar in fullscreen. Same chrome tokens
+ * as the normal rows, so the overlay reads as the same application shell. */
+.fullscreenShell {
   flex-shrink: 0;
-  border-top-left-radius: var(--mantine-radius-md);
-  border-top-right-radius: var(--mantine-radius-md);
+  background: var(--rtwiki-chrome-surface, var(--mantine-color-body));
+}
+
+.fullscreenHeader {
+  height: var(--rtwiki-toolbar-height);
+  padding-inline: var(--rtwiki-chrome-pad-x);
+}
+
+.fullscreenTitle {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /*
@@ -78,12 +116,12 @@
  * elements are gone: the path is the info bar's job, and the info bar already
  * showed the caret.
  *
- * `.controls`, `.split` and `.editorPane` were already unreferenced when this
- * change started — verified against `HEAD`, where the same three rules exist and
- * the same three names are used nowhere in `src/`. They described a two-pane
- * editor/preview split layout that the page no longer has: a subfile shows either
- * the editor or the preview, never both at once. `.editorPane` was only ever half
- * of the shared `.editorPane, .previewPane` rule, so `.previewPane` is kept.
+ * `.controls` was already unreferenced when the split layout landed — verified
+ * against `HEAD`, where the same rule exists and the name is used nowhere in
+ * `src/`. `.split` and `.editorPane` are live again for the single-document
+ * workspace. `.previewPane` and `.sourceFullscreen .toolbar` were removed as
+ * dead: no element carries those classes (the preview uses `.previewPaneFull`,
+ * and the fullscreen toolbar is the shared shell with no `toolbar` class).
  *
  * A rule with no element is not documentation. It is a claim about the layout
  * that a reader must spend time disproving, and CSS modules give no compiler

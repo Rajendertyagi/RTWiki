@@ -4,10 +4,12 @@ import { type APIRequestContext, expect, type Locator, type Page, test } from '@
  * Phase 1 — New Page dialog redesign: layout, responsiveness and keyboard
  * accessibility in a real browser.
  *
- * The dialog used to wrap its four page-type radios 3+1 in a `<Group>`, clip
+ * The dialog used to wrap its page-type radios 3+1 in a `<Group>`, clip
  * "Revision Sheet" in a full-width `SegmentedControl`, and have no responsive
  * sizing. This spec drives the real UI at four viewports and asserts the
- * replacement 2x2 grids, the responsive modal, and the keyboard contract.
+ * replacement two-column grids, the responsive modal, and the keyboard
+ * contract. The page-type grid now covers every editor-backed type (seven at
+ * present); the four rich templates remain a 2x2 grid.
  *
  * Appearance is set through `PUT /api/settings/appearance` and the page is
  * reloaded, matching the API-driven setup used by theme-universal.pwspec.ts.
@@ -38,14 +40,20 @@ const VIEWPORTS: ViewportCase[] = [
   { width: 390, height: 844, name: '390x844', createType: 'markdown' }
 ]
 
+// The dialog renders every page type that has an editor, in registry order.
+// The original four types were joined by Code, File and Render notes, so the
+// grid is now 2 columns x 4 rows (the last row holds a single item).
 const PAGE_TYPE_LABELS = {
   rich: 'Rich Note',
   html: 'HTML Page',
   diagram: 'Diagram',
-  markdown: 'Markdown Page'
+  markdown: 'Markdown Note',
+  code: 'Code Note',
+  file: 'File Note',
+  render: 'Render Note'
 } as const
 
-const PAGE_TYPE_VALUES = ['rich', 'html', 'diagram', 'markdown'] as const
+const PAGE_TYPE_VALUES = ['rich', 'html', 'diagram', 'markdown', 'code', 'file', 'render'] as const
 
 const TEMPLATE_KEYS = ['blank', 'subject', 'chapter', 'revision'] as const
 
@@ -97,28 +105,52 @@ async function openApp(page: Page, width: number, height: number): Promise<void>
   await page.setViewportSize({ width, height })
   await page.goto('/')
   // The page tree only mounts once a page exists; the dashboard's create
-  // button is always present, so it is the reliable readiness signal.
+  // button is always present in the empty state this spec drives, so it is
+  // the reliable readiness signal. `beforeAll` clears the shared test
+  // database so the empty state is guaranteed regardless of spec order.
   await expect(page.getByRole('button', { name: 'Create Rich Note' })).toBeVisible({
     timeout: 20_000
   })
 }
 
+/**
+ * Mantine's modal opens with a scale/translate transition. A full-screen dialog
+ * starts a few pixels above the viewport mid-transition, so geometry must not
+ * be measured until its bounding box stops changing. Polling for two identical
+ * consecutive boxes is deterministic and bounded, unlike a fixed sleep.
+ */
+async function waitForDialogSettled(dialog: Locator): Promise<void> {
+  let previous: string | null = null
+  await expect
+    .poll(
+      async () => {
+        const box = await dialog.boundingBox()
+        const current = box
+          ? `${Math.round(box.x)},${Math.round(box.y)},${Math.round(box.width)},${Math.round(box.height)}`
+          : 'none'
+        const stable = current === previous
+        previous = current
+        return stable
+      },
+      { timeout: 5_000, message: 'dialog geometry must settle before it is measured' }
+    )
+    .toBe(true)
+}
+
 async function openDialog(page: Page): Promise<Locator> {
   // The utility-rail "New page" button lives in the sidebar, which becomes an
   // off-viewport drawer at narrow widths. The dashboard's "Create Rich Note"
-  // button opens the same dialog and is always visible in the main surface.
+  // button opens the same dialog and is always visible in the main surface
+  // while the dashboard is empty (guaranteed by `beforeAll`).
   await page.getByRole('button', { name: 'Create Rich Note' }).click()
   const dialog = page.getByRole('dialog')
   await expect(dialog).toBeVisible()
-  // Mantine's modal opens with a ~200ms scale/translate transition. A full-screen
-  // dialog starts a few pixels above the viewport mid-transition, so let it
-  // settle before any geometry is measured.
-  await page.waitForTimeout(300)
+  await waitForDialogSettled(dialog)
   return dialog
 }
 
 async function countPagesWithTitle(request: APIRequestContext, title: string): Promise<number> {
-  const res = await request.get(`/api/pages?q=${encodeURIComponent(title)}&limit=200`)
+  const res = await request.get(`/api/pages?q=${encodeURIComponent(title)}&limit=100`)
   expect(res.ok()).toBe(true)
   const body = (await res.json()) as { pages: Array<{ title: string }> }
   return body.pages.filter((p) => p.title === title).length
@@ -150,6 +182,31 @@ function assertTwoByTwo(boxes: Box[], label: string): void {
   for (const row of rows) {
     expect(row.count, `${label}: two items per row (y=${Math.round(row.y)})`).toBe(2)
   }
+}
+
+/**
+ * Asserts items fill a two-column grid: every row has two items except an odd
+ * final row, which has one. Used for the page-type radios, now that the dialog
+ * renders all seven editor-backed types rather than the original four.
+ */
+function assertTwoColumnGrid(boxes: Box[], label: string, expectedCount: number): void {
+  expect(boxes, `${label}: ${expectedCount} items`).toHaveLength(expectedCount)
+  const rows: Array<{ y: number; count: number }> = []
+  for (const box of boxes) {
+    const row = rows.find((candidate) => Math.abs(candidate.y - box.y) <= 4)
+    if (row) row.count += 1
+    else rows.push({ y: box.y, count: 1 })
+  }
+  expect(rows, `${label}: ${Math.ceil(expectedCount / 2)} rows`).toHaveLength(
+    Math.ceil(expectedCount / 2)
+  )
+  for (const [index, row] of rows.entries()) {
+    const expectedInRow = index === rows.length - 1 && expectedCount % 2 === 1 ? 1 : 2
+    expect(row.count, `${label}: row ${index} has ${expectedInRow} items`).toBe(expectedInRow)
+  }
+  const sortedX = boxes.map((b) => b.x).sort((a, b) => a - b)
+  const columns = sortedX.filter((x, i) => i === 0 || x - sortedX[i - 1] > 4)
+  expect(columns, `${label}: two columns`).toHaveLength(2)
 }
 
 async function focusedInfo(page: Page): Promise<FocusInfo> {
@@ -187,10 +244,12 @@ async function assertFocusRing(page: Page, label: string): Promise<void> {
 // ---------------------------------------------------------------------------
 
 async function assertLayout(page: Page, dialog: Locator, label: string): Promise<void> {
-  // Four page-type radios in a balanced 2x2 grid.
+  // Every editor-backed page type is offered in a two-column grid.
   const radios = dialog.getByRole('radio')
-  await expect(radios, `${label}: four radios`).toHaveCount(4)
-  assertTwoByTwo(await boxesOf(radios), `${label} page-type radios`)
+  await expect(radios, `${label}: ${PAGE_TYPE_VALUES.length} radios`).toHaveCount(
+    PAGE_TYPE_VALUES.length
+  )
+  assertTwoColumnGrid(await boxesOf(radios), `${label} page-type radios`, PAGE_TYPE_VALUES.length)
 
   // Four template buttons in a balanced 2x2 grid, each label fully visible.
   const templates = dialog.locator('[data-testid^="new-page-template-"]')
@@ -262,8 +321,8 @@ async function assertKeyboardContract(page: Page, dialog: Locator, label: string
 
   // Return to Rich Note so the template grid is present, then Tab into it.
   // ArrowLeft is used rather than Home because Mantine's Radio.Group does not
-  // implement Home/End; three left arrows reverse the three right arrows above.
-  for (let i = 0; i < 3; i += 1) await page.keyboard.press('ArrowLeft')
+  // implement Home/End; one left arrow reverses each right arrow above.
+  for (let i = 0; i < PAGE_TYPE_VALUES.length - 1; i += 1) await page.keyboard.press('ArrowLeft')
   focus = await focusedInfo(page)
   expect(focus.value, `${label}: ArrowLeft must return to rich`).toBe('rich')
 
@@ -351,8 +410,24 @@ async function createPage(
 // Cleanup
 // ---------------------------------------------------------------------------
 
+test.beforeAll(async ({ request }) => {
+  // This spec drives the dashboard's empty-state "Create Rich Note" button,
+  // which only renders while the dashboard has no pages. Earlier specs seed
+  // the shared throwaway database, so clear it once here to restore the state
+  // the spec was written against. Only this throwaway test database is touched.
+  const ids: string[] = []
+  for (let offset = 0; ; offset += 100) {
+    const res = await request.get(`/api/pages?limit=100&offset=${offset}`)
+    expect(res.ok()).toBe(true)
+    const body = (await res.json()) as { pages: Array<{ id: string }> }
+    ids.push(...body.pages.map((p) => p.id))
+    if (body.pages.length < 100) break
+  }
+  for (const id of ids) await request.delete(`/api/pages/${id}`)
+})
+
 test.afterEach(async ({ request }) => {
-  const res = await request.get(`/api/pages?q=${PREFIX}&limit=200`)
+  const res = await request.get(`/api/pages?q=${PREFIX}&limit=100`)
   const body = (await res.json()) as { pages: Array<{ id: string; title: string }> }
   for (const p of body.pages) {
     if (p.title.startsWith(PREFIX)) await request.delete(`/api/pages/${p.id}`)

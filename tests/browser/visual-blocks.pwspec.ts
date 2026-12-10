@@ -445,7 +445,7 @@ test.describe('visual knowledge blocks', () => {
       data: {
         title: htmlTitle,
         pageType: 'html',
-        content: JSON.stringify({ version: 2, html: '', css: '', javascript: '', jsEnabled: false })
+        content: JSON.stringify({ version: 3, html: '', jsEnabled: false })
       }
     })
     expect(htmlRes.status()).toBe(201)
@@ -463,7 +463,7 @@ test.describe('visual knowledge blocks', () => {
     await railHome(page).click()
     await expect(page.getByRole('heading', { name: 'Pages' })).toBeVisible()
     await page.getByRole('button', { name: `Open ${htmlTitle}`, exact: true }).click()
-    await expect(page.locator('[data-testid="html-preview-view"]')).toBeVisible()
+    await expect(page.locator('[data-testid="html-editor-workspace"]')).toBeVisible()
     await railHome(page).click()
     await expect(page.getByRole('heading', { name: 'Pages' })).toBeVisible()
     await page.getByRole('button', { name: `Open ${richTitle}`, exact: true }).click()

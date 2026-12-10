@@ -323,6 +323,7 @@ export interface InsertEntry {
     | 'formula'
     | 'diagram'
     | 'linkedPage'
+    | 'include'
     | 'image'
     | 'document'
     | 'table'
@@ -428,6 +429,20 @@ function linkedPageEntry(): InsertEntry {
     insert: (editor) =>
       insertOrReplace(editor, {
         type: 'linkedPage',
+        props: { targetId: '' }
+      } as never)
+  }
+}
+
+function includeEntry(): InsertEntry {
+  return {
+    key: 'insert-include',
+    label: UI_TEXT.includeNoteLabel,
+    icon: 'include',
+    run: 'blocks',
+    insert: (editor) =>
+      insertOrReplace(editor, {
+        type: 'include',
         props: { targetId: '' }
       } as never)
   }
@@ -558,6 +573,9 @@ function baseEntries(editor: AnyEditor): InsertEntry[] {
   }
   if ('linkedPage' in editor.schema.blockSchema) {
     entries.push(linkedPageEntry())
+  }
+  if ('include' in editor.schema.blockSchema) {
+    entries.push(includeEntry())
   }
   if ('image' in editor.schema.blockSchema) {
     entries.push(imageEntry())

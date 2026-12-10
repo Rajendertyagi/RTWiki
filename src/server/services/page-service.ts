@@ -1,5 +1,13 @@
 import type { Database } from 'bun:sqlite'
+import { MAX_PAGE_REVISIONS_PER_PAGE, RECOVERY_RETENTION_DAYS } from '@rtwiki/shared/constants'
 import type { Page, PageType } from '@rtwiki/shared/contracts/pages'
+import {
+  CODE_CONTENT_VERSION_LATEST,
+  createEmptyCodeContent,
+  parseCodeContent,
+  serializeCodeContent
+} from '@rtwiki/shared/schemas/code-content'
+import { attachmentIdFromUrl, parseFileContent } from '@rtwiki/shared/schemas/file-content'
 import {
   createEmptyHtmlContent,
   parseHtmlContent,
@@ -7,10 +15,29 @@ import {
 } from '@rtwiki/shared/schemas/html-content'
 import {
   createStarterMarkdownContent,
-  parseMarkdownPageContent
+  parseMarkdownPageContent,
+  serializeMarkdownContent
 } from '@rtwiki/shared/schemas/markdown-content'
+import type { NoteColor, NoteIcon } from '@rtwiki/shared/schemas/note-identity'
 import { extractPageLinks, findLinkContext } from '@rtwiki/shared/schemas/page-links'
-import type { CreatePageInput, UpdatePageInput } from '@rtwiki/shared/schemas/pages'
+import type {
+  ConvertPageInput,
+  CreatePageInput,
+  UpdatePageInput
+} from '@rtwiki/shared/schemas/pages'
+import {
+  type OperationKind,
+  OperationKindSchema,
+  type RecoveryActor,
+  RecoveryActorSchema,
+  type RevisionCaptureKind,
+  RevisionCaptureKindSchema
+} from '@rtwiki/shared/schemas/recovery'
+import {
+  createEmptyRenderContent,
+  parseRenderContent,
+  serializeRenderContent
+} from '@rtwiki/shared/schemas/render-content'
 import { parseRichContent } from '@rtwiki/shared/schemas/rich-content'
 import {
   createStarterVisualContent,
@@ -22,6 +49,7 @@ import {
   attachmentTextForContent,
   pageIdsReferencingAttachment
 } from '../attachments/attachment-references.js'
+import { getAttachment } from '../attachments/attachment-repository.js'
 import * as repo from '../repositories/page-repository.js'
 import { HierarchyError } from '../repositories/page-repository.js'
 import { composeSearchableContent, extractSearchableContent } from './search-extraction.js'
@@ -33,9 +61,113 @@ import { composeSearchableContent, extractSearchableContent } from './search-ext
  */
 export class PageValidationError extends Error {}
 
+/**
+ * Raised when an undo targets a revision that no longer exists or has aged out
+ * of the retention window. The route maps it to 410 `recovery_data_expired`;
+ * no mutation has happened when it is thrown.
+ */
+export class RecoveryDataExpiredError extends Error {
+  constructor(message = 'This change is too old to undo.') {
+    super(message)
+    this.name = 'RecoveryDataExpiredError'
+  }
+}
+
 // Hierarchy violations originate in the repository transaction; re-exported
 // here so routes map `status` onto HTTP without importing the repository.
 export { HierarchyError } from '../repositories/page-repository.js'
+
+const MS_PER_DAY = 24 * 60 * 60 * 1000
+
+function resolveActor(actor: RecoveryActor | undefined): RecoveryActor {
+  const value = actor ?? 'local-client'
+  const parsed = RecoveryActorSchema.safeParse(value)
+  if (!parsed.success) throw new PageValidationError('Invalid recovery actor')
+  return parsed.data
+}
+
+function isExpired(capturedAt: string): boolean {
+  return Date.parse(capturedAt) < Date.now() - RECOVERY_RETENTION_DAYS * MS_PER_DAY
+}
+
+/**
+ * Captures a pre-mutation snapshot inside the caller's transaction. The
+ * searchable text is always recomputed through the one shared extractor, never
+ * copied from raw page JSON.
+ */
+export function captureRevisionCore(
+  db: Database,
+  page: Page,
+  searchContent: string,
+  captureKind: RevisionCaptureKind,
+  actor: RecoveryActor,
+  extra: { childrenSnapshot?: string | null; linksSnapshot?: string | null } = {}
+): string {
+  const parsedKind = RevisionCaptureKindSchema.safeParse(captureKind)
+  if (!parsedKind.success) throw new PageValidationError('Invalid revision capture kind')
+  const id = crypto.randomUUID()
+  repo.insertRevisionCore(db, {
+    id,
+    pageId: page.id,
+    version: page.version,
+    title: page.title,
+    content: page.content,
+    pageType: page.pageType,
+    parentId: page.parentId,
+    position: page.position,
+    searchContent,
+    childrenSnapshot: extra.childrenSnapshot ?? null,
+    linksSnapshot: extra.linksSnapshot ?? null,
+    captureKind: parsedKind.data,
+    actor,
+    capturedAt: new Date().toISOString(),
+    createdAt: page.createdAt,
+    icon: page.icon,
+    color: page.color
+  })
+  return id
+}
+
+/**
+ * Records one committed recovery operation. The chain rule is enforced here:
+ * the newest still-open operation for the page gets this operation's
+ * `before_revision_id` as its `after_revision_id`, so one revision can be
+ * referenced by two operations and the retention prune must check both.
+ */
+export function logOperationCore(
+  db: Database,
+  kind: OperationKind,
+  targetPageId: string | null,
+  beforeRevisionId: string | null,
+  actor: RecoveryActor
+): string {
+  const parsedKind = OperationKindSchema.safeParse(kind)
+  if (!parsedKind.success) throw new PageValidationError('Invalid operation kind')
+  if (beforeRevisionId !== null && targetPageId !== null) {
+    db.run(
+      `UPDATE operation_log SET after_revision_id = ?
+       WHERE id = (
+         SELECT id FROM operation_log
+         WHERE target_page_id = ? AND after_revision_id IS NULL
+         ORDER BY created_at DESC, rowid DESC LIMIT 1
+       )`,
+      [beforeRevisionId, targetPageId]
+    )
+  }
+  const id = crypto.randomUUID()
+  repo.insertOperationCore(db, {
+    id,
+    operationKind: parsedKind.data,
+    targetPageId,
+    targetAttachmentId: null,
+    beforeRevisionId,
+    afterRevisionId: null,
+    actor,
+    status: 'committed',
+    createdAt: new Date().toISOString()
+  })
+  return id
+}
 
 /**
  * Resolves the stored content string for a newly created HTML page.
@@ -94,6 +226,38 @@ function resolveCreatedContent(pageType: PageType, content: string): string {
     }
     return content
   }
+  if (pageType === 'file') {
+    // Empty means "not uploaded yet" — the workspace shows its upload prompt.
+    // Any non-empty value must be the canonical, versioned reference so a
+    // malformed document can never masquerade as a File Note.
+    if (content === '') return content
+    const parsed = parseFileContent(content)
+    if (!parsed.ok) throw new PageValidationError(parsed.error)
+    return content
+  }
+  if (pageType === 'code') {
+    // Empty means "give me a starter document" on create, mirroring html/markdown.
+    // The create dialog sends no body; without this, Code Note creation would fail.
+    if (content === '') {
+      return serializeCodeContent(createEmptyCodeContent())
+    }
+    const parsed = parseCodeContent(content)
+    if (!parsed.ok) {
+      throw new PageValidationError(parsed.error)
+    }
+    return content
+  }
+  if (pageType === 'render') {
+    // Empty means "give me a starter document" on create, mirroring html/markdown/code.
+    if (content === '') {
+      return serializeRenderContent(createEmptyRenderContent())
+    }
+    const parsed = parseRenderContent(content)
+    if (!parsed.ok) {
+      throw new PageValidationError(parsed.error)
+    }
+    return content
+  }
   return content
 }
 
@@ -146,6 +310,28 @@ function validateReplacementContent(pageType: PageType, content: string): void {
       throw new PageValidationError(parsed.error)
     }
   }
+  if (pageType === 'file') {
+    // The revision path writes a canonical reference, never raw bytes. An empty
+    // update is still refused by the caller's no-op check; here a non-empty
+    // value must parse as the versioned File Note document.
+    const parsed = parseFileContent(content)
+    if (!parsed.ok) throw new PageValidationError(parsed.error)
+    return
+  }
+  if (pageType === 'code') {
+    const parsed = parseCodeContent(content)
+    if (!parsed.ok) {
+      throw new PageValidationError(parsed.error)
+    }
+    return
+  }
+  if (pageType === 'render') {
+    const parsed = parseRenderContent(content)
+    if (!parsed.ok) {
+      throw new PageValidationError(parsed.error)
+    }
+    return
+  }
 }
 
 /** True when the page type owns a dedicated Mermaid workspace. */
@@ -165,7 +351,11 @@ export function isVisualPageType(pageType: PageType): pageType is VisualPageType
  * attachment itself — is handled explicitly in the attachment route, which recomputes the
  * pages that referenced it.
  */
-function searchContentForPage(db: Database, pageType: PageType, storedContent: string): string {
+export function searchContentForPage(
+  db: Database,
+  pageType: PageType,
+  storedContent: string
+): string {
   const own = extractSearchableContent(pageType, storedContent)
   return composeSearchableContent(own, attachmentTextForContent(db, storedContent))
 }
@@ -196,7 +386,11 @@ export function reindexPagesReferencingAttachment(db: Database, attachmentId: st
  * caller so provenance can be written against it in the same transaction.
  */
 export function createPageCore(db: Database, id: string, input: CreatePageInput): Page {
-  const content = resolveCreatedContent(input.pageType, input.content)
+  let content = resolveCreatedContent(input.pageType, input.content)
+
+  // A Render Note is one page: its JSX lives in `content.source`. R-B removed
+  // the companion Code Note, so creating one never writes a second tree row.
+
   const searchContent = searchContentForPage(db, input.pageType, content)
 
   if (input.parentId != null) {
@@ -206,10 +400,19 @@ export function createPageCore(db: Database, id: string, input: CreatePageInput)
     }
   }
   const position = repo.nextChildPosition(db, input.parentId ?? null)
-  const page = repo.createPage(db, id, input.title, input.pageType, content, searchContent, {
-    parentId: input.parentId ?? null,
-    position
-  })
+  const page = repo.createPage(
+    db,
+    id,
+    input.title,
+    input.pageType,
+    content,
+    searchContent,
+    {
+      parentId: input.parentId ?? null,
+      position
+    },
+    { icon: input.icon, color: input.color }
+  )
   // Maintain the internal-link index for the new page (rich pages only). The
   // core variant avoids a nested BEGIN IMMEDIATE when the caller owns the lock.
   if (input.pageType === 'rich') {
@@ -226,6 +429,25 @@ export function createPage(db: Database, input: CreatePageInput): Page {
     const page = createPageCore(db, id, input)
     db.run('COMMIT')
     return page
+  } catch (err) {
+    db.run('ROLLBACK')
+    throw err
+  }
+}
+
+/**
+ * Creates several related pages in ONE write transaction. Every item goes
+ * through `createPageCore`, so content validation, search indexing and the
+ * internal-link index are identical to the single-page path — this is not a
+ * second ingest path or a new content format. A failure in any item rolls the
+ * whole batch back, so a caller never sees a partially created set.
+ */
+export function createPagesBatch(db: Database, inputs: CreatePageInput[]): Page[] {
+  db.run('BEGIN IMMEDIATE')
+  try {
+    const pages = inputs.map((input) => createPageCore(db, crypto.randomUUID(), input))
+    db.run('COMMIT')
+    return pages
   } catch (err) {
     db.run('ROLLBACK')
     throw err
@@ -263,34 +485,306 @@ export function getPageOrThrow(db: Database, id: string): Page {
  * Stored legacy/malformed content is never touched by this path: validation
  * applies to writes only, so reads keep returning stored bytes verbatim.
  */
-export function updatePage(db: Database, id: string, input: UpdatePageInput): Page | null {
-  const existing = repo.getPage(db, id)
-  if (!existing) return null
+export function updatePage(
+  db: Database,
+  id: string,
+  input: UpdatePageInput,
+  actor?: RecoveryActor
+): Page | null {
+  const resolvedActor = resolveActor(actor)
+  // The read, validation, revision capture, CAS write, search update, link
+  // replacement and operation row all share one write lock. A stale version
+  // rolls the whole unit back, so no revision or log row survives a 409.
+  db.run('BEGIN IMMEDIATE')
+  try {
+    const existing = repo.getPage(db, id)
+    if (!existing) {
+      db.run('COMMIT')
+      return null
+    }
+    // A no-field write is a no-op in the repository; it is not an operation
+    // and must not produce a revision or a log row. Icon/colour count as fields
+    // here: setting or clearing either is a real, revision-captured change.
+    if (
+      input.title === undefined &&
+      input.content === undefined &&
+      input.icon === undefined &&
+      input.color === undefined
+    ) {
+      db.run('COMMIT')
+      return existing
+    }
 
-  // Search text is recomputed on every write so the index always reflects
-  // the current stored content for the page's (immutable) type.
-  let searchContent: string | undefined
-  if (input.content !== undefined) {
-    // One validator for every type, on the authoritative write path. This is what
-    // closes the autosave bypass of the Markdown character limit; see the note on
-    // `validateReplacementContent`.
-    validateReplacementContent(existing.pageType, input.content)
-    searchContent = searchContentForPage(db, existing.pageType, input.content)
-  } else {
-    searchContent = searchContentForPage(db, existing.pageType, existing.content)
-  }
-
-  const updated = repo.updatePage(db, id, { ...input, searchContent })
-  // Maintain the internal-link index on every content write. Non-rich page
-  // types cannot carry wiki links, so their outgoing set is cleared.
-  if (updated !== null && input.content !== undefined) {
-    if (existing.pageType === 'rich') {
-      repo.replaceOutgoingLinks(db, id, extractPageLinks(input.content))
+    // Search text is recomputed on every write so the index always reflects
+    // the current stored content for the page's (immutable) type.
+    let searchContent: string
+    if (input.content !== undefined) {
+      // One validator for every type, on the authoritative write path. This is what
+      // closes the autosave bypass of the Markdown character limit; see the note on
+      // `validateReplacementContent`.
+      validateReplacementContent(existing.pageType, input.content)
+      searchContent = searchContentForPage(db, existing.pageType, input.content)
     } else {
-      repo.replaceOutgoingLinks(db, id, [])
+      searchContent = searchContentForPage(db, existing.pageType, existing.content)
+    }
+
+    const beforeRevisionId = captureRevisionCore(
+      db,
+      existing,
+      searchContentForPage(db, existing.pageType, existing.content),
+      'before_update',
+      resolvedActor
+    )
+    const updated = repo.updatePageCore(db, id, { ...input, searchContent })
+    // Maintain the internal-link index on every content write. Non-rich page
+    // types cannot carry wiki links, so their outgoing set is cleared.
+    if (updated !== null && input.content !== undefined) {
+      repo.replaceOutgoingLinksCore(
+        db,
+        id,
+        existing.pageType === 'rich' ? extractPageLinks(input.content) : []
+      )
+    }
+    logOperationCore(db, 'page.update', id, beforeRevisionId, resolvedActor)
+    db.run('COMMIT')
+    return updated
+  } catch (err) {
+    db.run('ROLLBACK')
+    throw err
+  }
+}
+
+/**
+ * The explicit, implemented conversion pairs, keyed `from->to`.
+ *
+ * This is deliberately a closed list, not a matrix: a new pair is one entry
+ * plus its branch in {@link buildConvertedContent}. No generic "convert any
+ * type to any type" path exists, so a caller can never ask for a conversion
+ * nobody designed. The four pairs here are the ones with a defined, testable
+ * content mapping that needs no new package:
+ *
+ * - `file->html`: "Convert to HTML page" for a File Note. The original
+ *   attachment is kept and referenced from the new page; the File Note's
+ *   structure is not carried over, so this is lossy.
+ * - `html->code`: the authored HTML becomes inert Code Note source. CSS and
+ *   JavaScript are not carried into the Code Note, so this is lossy.
+ * - `code->markdown`: the verbatim source becomes Markdown. Lossless only
+ *   when the Code Note's language is already `markdown`.
+ */
+const CONVERSION_PAIRS: ReadonlySet<string> = new Set([
+  'file->html',
+  'html->code',
+  'code->markdown',
+  'code->render'
+])
+
+/** True when an explicit, implemented conversion pair exists. */
+export function canConvertPage(from: PageType, to: PageType): boolean {
+  return CONVERSION_PAIRS.has(`${from}->${to}`)
+}
+
+/**
+ * The single warning text for a lossy conversion. Kept here so the service and
+ * every client that surfaces it show the same promise: the original is in the
+ * page's revision history and can be restored.
+ */
+export const CONVERSION_LOSSY_WARNING =
+  'This conversion keeps the original as a revision you can restore. Some formatting or file data is not carried into the new type.'
+
+/** Escapes text that is placed into the generated HTML page's markup. */
+function escapeHtmlText(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
+}
+
+interface BuiltConversion {
+  content: string
+  lossy: boolean
+}
+
+/**
+ * Builds the target content for one explicit pair. Every branch parses the
+ * source with its own canonical parser first, so malformed or foreign stored
+ * content is refused before any write. The target is validated separately by
+ * {@link validateConvertedContent} before the transaction commits.
+ */
+function buildConvertedContent(
+  from: PageType,
+  to: PageType,
+  storedContent: string,
+  db: Database
+): BuiltConversion {
+  if (from === 'file' && to === 'html') {
+    const parsed = parseFileContent(storedContent)
+    if (!parsed.ok) throw new PageValidationError(`Source File Note is invalid: ${parsed.error}`)
+    const attachmentId = attachmentIdFromUrl(parsed.content.attachmentUrl)
+    if (attachmentId === null) {
+      throw new PageValidationError('This File Note does not reference a valid attachment.')
+    }
+    // The safety condition for "Convert to HTML page": the referenced file must
+    // still exist as a living attachment. We never delete or rewrite it, so the
+    // original bytes stay available through the new page's link.
+    const attachment = getAttachment(db, attachmentId)
+    if (attachment === null) {
+      throw new PageValidationError('The file for this File Note is no longer available.')
+    }
+    const label = escapeHtmlText(
+      parsed.content.displayName ?? attachment.originalName ?? 'Attached file'
+    )
+    const href = escapeHtmlText(`${parsed.content.attachmentUrl}/view`)
+    const html = `<p>Converted from the File Note <strong>${label}</strong>. <a href="${href}">Open the original file</a>.</p>`
+    return {
+      content: serializeHtmlContent({ ...createEmptyHtmlContent(), html }),
+      lossy: true
     }
   }
-  return updated
+
+  if (from === 'html' && to === 'code') {
+    const parsed = parseHtmlContent(storedContent)
+    if (!parsed.ok) throw new PageValidationError(`Source HTML page is invalid: ${parsed.error}`)
+    return {
+      content: serializeCodeContent({
+        version: CODE_CONTENT_VERSION_LATEST,
+        language: 'html',
+        source: parsed.content.html
+      }),
+      lossy: true
+    }
+  }
+
+  if (from === 'code' && to === 'markdown') {
+    const parsed = parseCodeContent(storedContent)
+    if (!parsed.ok) throw new PageValidationError(`Source Code Note is invalid: ${parsed.error}`)
+    return {
+      content: serializeMarkdownContent({ version: 1, markdown: parsed.content.source }),
+      lossy: parsed.content.language !== 'markdown'
+    }
+  }
+
+  if (from === 'code' && to === 'render') {
+    const parsed = parseCodeContent(storedContent)
+    if (!parsed.ok) throw new PageValidationError(`Source Code Note is invalid: ${parsed.error}`)
+    // R-B: the source text moves into the Render Note itself. No companion page
+    // is created, so the conversion yields exactly one new tree row.
+    return {
+      content: serializeRenderContent({
+        ...createEmptyRenderContent(),
+        source: parsed.content.source,
+        mode: 'component',
+        enabled: false
+      }),
+      lossy: false
+    }
+  }
+
+  // Defensive: canConvertPage is checked by the caller, but a future edit that
+  // adds a pair to the set without a branch must fail loudly, never fall through
+  // to a silent no-op.
+  throw new PageValidationError(`Conversion from ${from} to ${to} is not available.`)
+}
+
+/** Validates freshly built target content against the target type's own schema. */
+function validateConvertedContent(to: PageType, content: string): void {
+  if (to === 'html') {
+    const parsed = parseHtmlContent(content)
+    if (!parsed.ok) throw new PageValidationError(`Converted HTML page is invalid: ${parsed.error}`)
+    return
+  }
+  if (to === 'code') {
+    const parsed = parseCodeContent(content)
+    if (!parsed.ok) throw new PageValidationError(`Converted Code Note is invalid: ${parsed.error}`)
+    return
+  }
+  if (to === 'markdown') {
+    const parsed = parseMarkdownPageContent(content)
+    if (!parsed.ok)
+      throw new PageValidationError(`Converted Markdown note is invalid: ${parsed.error}`)
+    return
+  }
+  if (to === 'render') {
+    const parsed = parseRenderContent(content)
+    if (!parsed.ok)
+      throw new PageValidationError(`Converted Render Note is invalid: ${parsed.error}`)
+    return
+  }
+  throw new PageValidationError(`Conversion to ${to} is not available.`)
+}
+
+/** Result of a committed conversion. `warning` is present only when lossy. */
+export interface ConvertPageResult {
+  page: Page
+  warning?: string
+  conversion: { from: PageType; to: PageType; lossy: boolean }
+}
+
+/**
+ * Version-checked, single-transaction type conversion.
+ *
+ * The read, expected-version check, source parse, target build, target
+ * validation, before-revision capture, guarded write, search re-index and
+ * operation log all share one `BEGIN IMMEDIATE`. A stale writer cannot retype a
+ * page, and any validation failure rolls the whole unit back so the original
+ * stays byte-identical. The before-revision is the preservation mechanism for
+ * lossy pairs: the original type and content are restorable through the
+ * existing revision path.
+ */
+export function convertPage(
+  db: Database,
+  id: string,
+  input: ConvertPageInput
+): ConvertPageResult | null {
+  db.run('BEGIN IMMEDIATE')
+  try {
+    const existing = repo.getPage(db, id)
+    if (!existing) {
+      db.run('COMMIT')
+      return null
+    }
+    if (existing.version !== input.expectedVersion) {
+      throw new repo.PageVersionConflictError(input.expectedVersion, existing.version)
+    }
+    if (!canConvertPage(existing.pageType, input.targetType)) {
+      throw new PageValidationError(
+        `Conversion from ${existing.pageType} to ${input.targetType} is not available.`
+      )
+    }
+
+    const built = buildConvertedContent(existing.pageType, input.targetType, existing.content, db)
+    validateConvertedContent(input.targetType, built.content)
+
+    const searchContent = searchContentForPage(db, input.targetType, built.content)
+    const beforeRevisionId = captureRevisionCore(
+      db,
+      existing,
+      searchContentForPage(db, existing.pageType, existing.content),
+      'before_update',
+      'local-client'
+    )
+    const updated = repo.updatePageCore(db, id, {
+      pageType: input.targetType,
+      content: built.content,
+      searchContent,
+      version: input.expectedVersion
+    })
+    if (updated === null) {
+      db.run('COMMIT')
+      return null
+    }
+    logOperationCore(db, 'page.update', id, beforeRevisionId, 'local-client')
+    db.run('COMMIT')
+    return {
+      page: updated,
+      ...(built.lossy ? { warning: CONVERSION_LOSSY_WARNING } : {}),
+      conversion: { from: existing.pageType, to: input.targetType, lossy: built.lossy }
+    }
+  } catch (err) {
+    db.run('ROLLBACK')
+    throw err
+  }
 }
 
 export function duplicatePage(db: Database, id: string): Page | null {
@@ -304,14 +798,31 @@ export function duplicatePage(db: Database, id: string): Page | null {
   return copy
 }
 
-export function softDeletePage(db: Database, id: string): boolean {
-  const deleted = repo.softDeletePage(db, id)
-  if (deleted) {
-    // Outgoing links die with the source; incoming links survive as broken
-    // links so sources keep their stored IDs and can repair or remove them.
-    repo.deleteOutgoingLinks(db, id)
+export function softDeletePage(db: Database, id: string, actor?: RecoveryActor): boolean {
+  const resolvedActor = resolveActor(actor)
+  db.run('BEGIN IMMEDIATE')
+  try {
+    const existing = repo.getPage(db, id)
+    if (!existing) {
+      db.run('COMMIT')
+      return false
+    }
+    // The snapshot's search text comes from the shared extractor, not from the
+    // raw stored JSON. Outgoing links die with the source; incoming links
+    // survive as broken links so sources keep their stored IDs.
+    const searchContent = searchContentForPage(db, existing.pageType, existing.content)
+    const revisionId = repo.softDeletePageCore(db, id, searchContent, resolvedActor)
+    if (revisionId === null) {
+      db.run('COMMIT')
+      return false
+    }
+    logOperationCore(db, 'page.trash', id, revisionId, resolvedActor)
+    db.run('COMMIT')
+    return true
+  } catch (err) {
+    db.run('ROLLBACK')
+    throw err
   }
-  return deleted
 }
 
 export interface BacklinkEntry {
@@ -351,10 +862,231 @@ export function listTrashedPages(db: Database): { pages: Page[]; total: number }
   return repo.listTrashedPages(db)
 }
 
-export function restorePage(db: Database, id: string): Page | null {
-  return repo.restorePage(db, id)
+export interface RestorePageInput {
+  /** When present, use the revision-backed path; otherwise the legacy fallback. */
+  revisionId?: string
+  actor?: RecoveryActor
+  /**
+   * Trash restoration only: refuse a living page instead of letting a stale
+   * pre-delete revision undo it. The history UI's explicit-revision restore
+   * deliberately omits this flag so living-page undo keeps working.
+   */
+  requireTrashed?: boolean
 }
 
-export function permanentlyDeletePage(db: Database, id: string): boolean {
-  return repo.permanentlyDeletePage(db, id)
+export function restorePage(db: Database, id: string, input: RestorePageInput = {}): Page | null {
+  const resolvedActor = resolveActor(input.actor)
+  db.run('BEGIN IMMEDIATE')
+  try {
+    const existing = db
+      .query(
+        'SELECT id, title, content, page_type, parent_id, position, created_at, updated_at, deleted_at, version, icon, color FROM pages WHERE id = ?'
+      )
+      .get(id) as Record<string, unknown> | undefined
+    if (!existing) {
+      db.run('COMMIT')
+      return null
+    }
+
+    // A trash restore has no business touching a living page. Without this
+    // guard, a stale `before_soft_delete` revision resolved by the route would
+    // fall through to the living-page undo branch below and silently revert
+    // the page. Refuse before any read or write beyond the existence check.
+    if (input.requireTrashed === true && existing.deleted_at === null) {
+      db.run('COMMIT')
+      return null
+    }
+
+    const pageType = String(existing.page_type) as PageType
+    const currentContent = String(existing.content ?? '')
+
+    // A living page has no trash state to restore; the only valid operation is
+    // an undo to a prior revision. The legacy fallback below is exclusively for
+    // pre-015 trash, where no snapshot was captured.
+    if (existing.deleted_at === null) {
+      if (input.revisionId === undefined) {
+        db.run('COMMIT')
+        return null
+      }
+      const revision = repo.getRevision(db, input.revisionId, id) ?? undefined
+      if (!revision || isExpired(revision.capturedAt) || revision.searchContent === null) {
+        throw new RecoveryDataExpiredError()
+      }
+      // Capture the current living state so the undo itself is undoable.
+      const beforeRevisionId = captureRevisionCore(
+        db,
+        {
+          id: String(existing.id),
+          title: String(existing.title ?? ''),
+          content: currentContent,
+          pageType,
+          parentId: (existing.parent_id as string) || null,
+          position: Number(existing.position ?? 0),
+          createdAt: String(existing.created_at),
+          updatedAt: String(existing.updated_at),
+          deletedAt: null,
+          version: Number(existing.version ?? 0),
+          icon: (existing.icon as NoteIcon) ?? null,
+          color: (existing.color as NoteColor) ?? null
+        },
+        searchContentForPage(db, pageType, currentContent),
+        'before_restore',
+        resolvedActor
+      )
+      const page = repo.restoreLivingPageCore(db, id, {
+        revision,
+        // Outgoing links are a derived index of the canonical content. A
+        // before_update revision carries no links_snapshot, so derive them
+        // from the revision's own content — the same rule updatePage uses.
+        links: extractPageLinks(revision.content),
+        // The snapshot's search text is immutable history: it was computed when
+        // the revision was captured and may include text from an attachment
+        // that has since been trashed. Recompute from the restored content under
+        // CURRENT attachment visibility so a trashed document's words do not
+        // become findable again. The revision row itself is never mutated.
+        searchContent: searchContentForPage(db, revision.pageType, revision.content)
+      })
+      if (page === null) {
+        db.run('COMMIT')
+        return null
+      }
+      logOperationCore(db, 'page.revision.restore', id, beforeRevisionId, resolvedActor)
+      db.run('COMMIT')
+      return page
+    }
+
+    // --- Trashed page: existing restore-to-living behaviour (unchanged) -----
+    let revision: repo.RevisionSnapshot | undefined
+    let children: repo.ChildSnapshot[] | undefined
+    let links: string[] | undefined
+    let searchContent: string
+
+    if (input.revisionId !== undefined) {
+      revision = repo.getRevision(db, input.revisionId, id) ?? undefined
+      if (!revision || isExpired(revision.capturedAt)) {
+        throw new RecoveryDataExpiredError()
+      }
+      // Validate every required snapshot field BEFORE any mutation. A partial
+      // or corrupt snapshot is treated exactly like an expired one: 410, no
+      // writes, no half-restored page.
+      if (
+        revision.searchContent === null ||
+        revision.childrenSnapshot === null ||
+        revision.linksSnapshot === null
+      ) {
+        throw new RecoveryDataExpiredError()
+      }
+      try {
+        const parsedChildren: unknown = JSON.parse(revision.childrenSnapshot)
+        const parsedLinks: unknown = JSON.parse(revision.linksSnapshot)
+        if (!Array.isArray(parsedChildren) || !Array.isArray(parsedLinks)) {
+          throw new RecoveryDataExpiredError()
+        }
+        children = parsedChildren as repo.ChildSnapshot[]
+        links = parsedLinks as string[]
+      } catch (err) {
+        if (err instanceof RecoveryDataExpiredError) throw err
+        throw new RecoveryDataExpiredError()
+      }
+      // As in the living-page undo path, the snapshot's search text is immutable
+      // history and may carry text from an attachment that has since been
+      // trashed. Recompute from the restored content under CURRENT attachment
+      // visibility; leave the revision row untouched.
+      searchContent = searchContentForPage(db, revision.pageType, revision.content)
+    } else {
+      searchContent = searchContentForPage(db, pageType, currentContent)
+    }
+
+    // Capture the current trashed state so the restore itself is undoable.
+    const beforeRevisionId = captureRevisionCore(
+      db,
+      {
+        id: String(existing.id),
+        title: String(existing.title ?? ''),
+        content: currentContent,
+        pageType,
+        parentId: (existing.parent_id as string) || null,
+        position: Number(existing.position ?? 0),
+        createdAt: String(existing.created_at),
+        updatedAt: String(existing.updated_at),
+        deletedAt: String(existing.deleted_at),
+        version: Number(existing.version ?? 0),
+        icon: (existing.icon as NoteIcon) ?? null,
+        color: (existing.color as NoteColor) ?? null
+      },
+      searchContentForPage(db, pageType, currentContent),
+      'before_restore',
+      resolvedActor
+    )
+
+    const page = repo.restorePageCore(db, id, {
+      revision,
+      children,
+      links,
+      searchContent,
+      // A normal trash restore (requireTrashed) keeps the row's identity; an
+      // explicit undo to a named revision overwrites it with the snapshot's
+      // values, NULL included (owner decisions 4 and 5).
+      restoreIdentity: input.requireTrashed !== true,
+      actor: resolvedActor
+    })
+    if (page === null) {
+      db.run('COMMIT')
+      return null
+    }
+    logOperationCore(
+      db,
+      revision ? 'page.revision.restore' : 'page.restore',
+      id,
+      beforeRevisionId,
+      resolvedActor
+    )
+    db.run('COMMIT')
+    return page
+  } catch (err) {
+    db.run('ROLLBACK')
+    throw err
+  }
+}
+
+export function permanentlyDeletePage(db: Database, id: string, actor?: RecoveryActor): boolean {
+  const resolvedActor = resolveActor(actor)
+  db.run('BEGIN IMMEDIATE')
+  try {
+    const deleted = repo.permanentlyDeletePageCore(db, id, resolvedActor)
+    db.run('COMMIT')
+    return deleted
+  } catch (err) {
+    db.run('ROLLBACK')
+    throw err
+  }
+}
+
+/** Bounded newest-first revision history for one page. */
+export function listPageRevisions(
+  db: Database,
+  id: string,
+  limit: number = MAX_PAGE_REVISIONS_PER_PAGE
+): repo.RevisionSnapshot[] {
+  return repo.listRevisions(db, id, limit)
+}
+
+/**
+ * Id of the newest usable pre-delete snapshot, when one exists. The normal
+ * trash-restore route uses it so hierarchy, links and search text come back;
+ * pages trashed before migration 015 have no snapshot and fall back to legacy.
+ */
+export function latestPreDeleteRevisionId(db: Database, id: string): string | undefined {
+  return repo.findLatestPreDeleteRevision(db, id)?.id
+}
+
+/** Bounded newest-first recent operations for the recovery view. */
+export function listRecoveryOperations(db: Database, limit: number): repo.OperationRecord[] {
+  return repo.listOperations(db, limit)
+}
+
+/** One transactional retention pass; call once at startup. */
+export function pruneRecoveryData(db: Database): repo.PruneResult {
+  const cutoff = new Date(Date.now() - RECOVERY_RETENTION_DAYS * MS_PER_DAY).toISOString()
+  return repo.pruneRecoveryData(db, cutoff, MAX_PAGE_REVISIONS_PER_PAGE)
 }

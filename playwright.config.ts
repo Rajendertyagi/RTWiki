@@ -43,7 +43,10 @@ export default defineConfig({
   reporter: [['list']],
   use: {
     baseURL,
-    trace: 'retain-on-failure'
+    trace: 'retain-on-failure',
+    launchOptions: {
+      args: ['--site-per-process']
+    }
   },
   // Cold BlockNote mounts on CI runners can exceed the default 5s.
   expect: { timeout: 15_000 },

@@ -12,20 +12,11 @@ import type { Page } from '@playwright/test'
  * or we have scrolled past the full document height.
  *
  * @param page       Playwright page handle.
- * @param pageId     UUID of the page row to wait for (null for subfile rows).
- * @param subfileField  If given, waits for a virtual HTML/CSS/JS subfile row
- *                      instead of a page row.
+ * @param pageId     UUID of the page row to wait for.
  * @param timeoutMs   Maximum total time to spend scrolling (default 20 s).
  */
-export async function waitForRow(
-  page: Page,
-  pageId: string | null,
-  subfileField?: string,
-  timeoutMs = 20_000
-): Promise<void> {
-  const selector = subfileField
-    ? `[role="treeitem"][data-subfile-id="${pageId}::${subfileField}"]`
-    : `[role="treeitem"][data-page-id="${pageId}"]`
+export async function waitForRow(page: Page, pageId: string, timeoutMs = 20_000): Promise<void> {
+  const selector = `[role="treeitem"][data-page-id="${pageId}"]`
   const row = page.locator(selector)
   const tree = page.getByTestId('page-tree')
 
@@ -77,7 +68,7 @@ export async function waitForRow(
   // Final diagnostic: tell the user exactly what we found.
   const count = await row.count()
   const totalRows = await page.locator('[role="treeitem"][data-page-id]').count()
-  const label = subfileField ? `subfile[${pageId}::${subfileField}]` : `page[${pageId}]`
+  const label = `page[${pageId}]`
   throw new Error(
     `Tree row ${label} did not materialize after ${timeoutMs} ms of scrolling. ` +
       `DOM row count = ${count}, total tree rows = ${totalRows}. ` +
@@ -91,15 +82,5 @@ export async function scrollToPageRow(
   pageId: string,
   timeoutMs = 20_000
 ): Promise<void> {
-  await waitForRow(page, pageId, undefined, timeoutMs)
-}
-
-/** Convenience wrapper for virtual subfile rows. */
-export async function scrollToSubfileRow(
-  page: Page,
-  pageId: string,
-  field: string,
-  timeoutMs = 20_000
-): Promise<void> {
-  await waitForRow(page, pageId, field, timeoutMs)
+  await waitForRow(page, pageId, timeoutMs)
 }

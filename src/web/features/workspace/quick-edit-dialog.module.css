@@ -1,0 +1,31 @@
+/*
+ * The Quick Edit dialog body. The hosted PageWorkspace is a flex column that
+ * needs a bounded height, so the body owns one and the workspace fills it.
+ *
+ * The height is the modal's own layout math rather than a new magic number:
+ * Mantine defines `--modal-y-offset` on the modal (5dvh) and caps the content
+ * at `100dvh - 2 * offset`; subtracting the body padding leaves exactly the
+ * space the content may use. calc() keeps the tokens together in one place.
+ */
+.body {
+  height: calc(
+    var(--modal-content-height, 100dvh) -
+    var(--modal-y-offset, 5dvh) *
+    2 -
+    var(--mantine-spacing-xl) *
+    2
+  );
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* Full-screen on a narrow window: the modal already owns the viewport. */
+.bodyFull {
+  height: calc(var(--modal-content-height, 100dvh) - var(--mantine-spacing-xl) * 2);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}

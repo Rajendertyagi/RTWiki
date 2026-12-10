@@ -16,6 +16,17 @@ export const MAX_USER_PORT = 65535 as const
 // JSON encoding overhead of a fully populated canonical HTML-page content
 // document (2 MiB HTML + 2 x 512 KiB CSS/JS) with generous headroom.
 export const MAX_PAGE_JSON_BODY_BYTES = 4 * 1024 * 1024
+
+/**
+ * Largest number of pages `POST /api/pages/batch` may create in one transaction.
+ *
+ * The request body already has a byte ceiling above; this bounds the amount of
+ * write and search-index work a single batch can request. Defined once so the
+ * schema that refuses an oversized batch and any client that builds one cannot
+ * disagree about the number.
+ */
+export const MAX_BATCH_PAGES = 100
+
 // Ceiling for schedule entry, reminder and timetable-preset JSON bodies.
 // A timetable is a list of small period/reminder records (titles capped at 200
 // characters, times as HH:mm), so this is generous by roughly an order of
@@ -58,6 +69,39 @@ export const MAX_MARKDOWN_SOURCE_CHARS = 100_000
 export const DEFAULT_IMPORTED_PAGE_TITLE = 'Untitled' as const
 
 /**
+ * Import preview store bounds (Phase 3, `POST /api/import/preview`).
+ *
+ * A preview keeps the prepared bytes in memory until confirm consumes them. It
+ * is process-local and non-durable by design: a restart discards every pending
+ * preview, and the client must preview again. These two values keep that store
+ * bounded so a long-running session cannot grow it without limit. They are
+ * provisional centralized defaults, like the neighbouring limits.
+ */
+export const IMPORT_PREVIEW_TTL_MS = 10 * 60 * 1000
+export const IMPORT_PREVIEW_MAX_ENTRIES = 32
+
+/**
+ * Total bytes retained across all pending import previews.
+ *
+ * A preview holds the prepared file bytes in memory until confirm consumes them.
+ * Without an aggregate ceiling, 32 entries of near-100 MB files could retain
+ * roughly 3.2 GB. On `store()` the oldest entries are evicted until the total
+ * fits this budget. A single preview is still admitted even if it alone exceeds
+ * the budget: the multipart body limit already bounds one request, and refusing
+ * an explicitly requested preview would be worse than a bounded overshoot.
+ */
+export const IMPORT_PREVIEW_MAX_TOTAL_BYTES = 256 * 1024 * 1024
+
+/**
+ * Largest number of files a single import preview may contain.
+ *
+ * Bounds the conversion work of one preview request and the number of pages a
+ * confirm commits in one transaction. Defined once so the store that refuses an
+ * oversized batch and any client that builds one cannot disagree.
+ */
+export const IMPORT_PREVIEW_MAX_FILES_PER_PREVIEW = 50
+
+/**
  * Largest Markdown file the picker will *read into memory*.
  *
  * A transport concern, distinct from `MAX_MARKDOWN_SOURCE_CHARS` above and deliberately
@@ -66,11 +110,75 @@ export const DEFAULT_IMPORTED_PAGE_TITLE = 'Untitled' as const
  * 50 MB file to `FileReader` for a check that was always going to fail.
  */
 export const MARKDOWN_IMPORT_MAX_FILE_BYTES = 1024 * 1024
+
+/**
+ * Largest number of data rows rendered into a Markdown table when a `.csv` is
+ * converted to a native note (Phase 2 import routing). Beyond this the table is
+ * bounded and a `csv/truncated` warning is emitted — never a silent truncation.
+ * The original bytes are always stored as an attachment, so nothing is lost.
+ */
+export const CSV_TABLE_MAX_ROWS = 1000
 // Live-preview rebuild delay for editable HTML pages: applied after the last
 // keystroke so typing never rebuilds the sandboxed document per keystroke.
 export const PREVIEW_REBUILD_DEBOUNCE_MS = 800 as const
 export const PROVISIONAL_AUTOSAVE_DEBOUNCE_MS = 2000 as const
+/**
+ * How often an open tab checks whether the served build changed. The check
+ * also runs whenever the tab becomes visible, so a user returning to a
+ * long-open window is told about a new build promptly.
+ */
+export const BUILD_UPDATE_CHECK_INTERVAL_MS = 5 * 60 * 1000
 export const PROVISIONAL_MAX_ATTACHMENT_SIZE_BYTES = 100 * 1024 * 1024
+
+/**
+ * Render Note isolated-runtime contract (Phase 10). These are defined once here
+ * so the host bridge, the frame runtime and the tests cannot drift apart. None
+ * of them is a new global request ceiling — they bound only the render bridge.
+ */
+/** Version stamped on every bridge message; a mismatch is rejected. */
+export const RENDER_BRIDGE_VERSION = 1 as const
+/** Per-instance channel: 16 cryptographically random bytes, hex-encoded. */
+export const RENDER_CHANNEL_BYTES = 16 as const
+/** Largest compiled script injected into the isolated frame. */
+export const RENDER_MAX_CODE_BYTES = 1024 * 1024
+
+/** Debounce between a JSX edit and its automatic recompile (R-B). */
+export const RENDER_COMPILE_DEBOUNCE_MS = 250 as const
+/** Largest single bridge payload (requests and responses). */
+export const RENDER_MAX_PAYLOAD_BYTES = 8 * 1024
+/** Deadline for a frame request to receive its response. */
+export const RENDER_REQUEST_TIMEOUT_MS = 5000 as const
+/** Deadline for the frame to report ready after a rebuild. */
+export const RENDER_READY_TIMEOUT_MS = 10000 as const
+/** Frame heartbeat cadence; the host treats a missed heartbeat as runaway code. */
+export const RENDER_HEARTBEAT_INTERVAL_MS = 1000 as const
+/** Host watchdog window: no heartbeat for this long destroys the frame. */
+export const RENDER_HEARTBEAT_TIMEOUT_MS = 4000 as const
+/** Maximum bridge requests accepted per sliding window. */
+export const RENDER_RATE_LIMIT_MAX = 20 as const
+/** Sliding window for the bridge request rate limit. */
+export const RENDER_RATE_WINDOW_MS = 1000 as const
+/** Local, same-origin path of the standalone frame runtime bundle. */
+export const RENDER_FRAME_RUNTIME_PATH = '/render-frame-runtime.js' as const
+/** Local, same-origin path of the dedicated Render Note compiler worker. */
+export const RENDER_COMPILER_WORKER_PATH = '/render-compiler-worker.js' as const
+
+/**
+ * Authored-HTML bridge contract (ADR-035). Bounds only this bridge; the
+ * opaque-origin sandbox and the message validation rules are unchanged.
+ */
+/** Version stamped on every HTML bridge message; a mismatch is rejected. */
+export const HTML_BRIDGE_VERSION = 1 as const
+/** Largest argument payload the frame may send in one request. */
+export const HTML_BRIDGE_MAX_PAYLOAD_BYTES = 8 * 1024
+/** Largest note content returned by readNote (the rest is never sent). */
+export const HTML_BRIDGE_MAX_CONTENT_BYTES = 256 * 1024
+/** Deadline for a bridge request to receive its response. */
+export const HTML_BRIDGE_REQUEST_TIMEOUT_MS = 10_000 as const
+/** Maximum bridge requests accepted per sliding window. */
+export const HTML_BRIDGE_RATE_LIMIT_MAX = 20 as const
+/** Sliding window for the bridge request rate limit. */
+export const HTML_BRIDGE_RATE_WINDOW_MS = 1000 as const
 
 /**
  * Size above which an accepted document is flagged with a warning.
@@ -214,8 +322,6 @@ export const SCHEDULE_COLORS = [
   'pink'
 ] as const
 
-export type ScheduleColor = (typeof SCHEDULE_COLORS)[number]
-
 export const DEFAULT_PERIOD_NOTIFICATIONS = {
   enabled: true,
   start: true,
@@ -260,12 +366,6 @@ export const SHUTDOWN_DRAIN_TIMEOUT_MS = 2_000 as const
 // database is still closed: the folder is normally safe to copy after a clean close.
 export const SHUTDOWN_FULL_SAVE_TIMEOUT_MS = 3_000 as const
 
-// Bounds for the shell's own log file (S3): a portable app must not slowly fill
-// the drive. The shell keeps this many recent rotated files, each capped in size.
-export const SHELL_LOG_FILENAME = 'rtwiki-shell.log' as const
-export const SHELL_LOG_MAX_BYTES = 512 * 1024
-export const SHELL_LOG_MAX_ROTATED_FILES = 3
-
 // Window close behaviors for the desktop shell (ADR-011). Single source of
 // truth shared by the server validator, the Settings UI, and documentation.
 export const CLOSE_BEHAVIORS = ['ask', 'minimize', 'quit'] as const
@@ -282,11 +382,16 @@ export const SETTINGS_KEY_SERVER_PORT = 'server.port' as const
 export const SETTINGS_KEY_CLOSE_BEHAVIOR = 'desktop.closeBehavior' as const
 export const SETTINGS_KEY_REMEMBER_CLOSE_CHOICE = 'desktop.rememberCloseChoice' as const
 export const SETTINGS_KEY_BACKUP_SLOTS = 'backup.slots' as const
-export const SETTINGS_KEY_WINDOW_GEOMETRY = 'window.geometry' as const
 export const SETTINGS_KEY_THEME_ID = 'appearance.themeId' as const
 export const SETTINGS_KEY_COLOR_SCHEME = 'appearance.colorScheme' as const
 export const SETTINGS_KEY_CONTRAST = 'appearance.contrast' as const
 export const SETTINGS_KEY_GLASS_OPACITY = 'appearance.glassOpacity' as const
+export const SETTINGS_KEY_AI_TOOLS = 'ai.tools' as const
+
+/** Groups that can be exposed through the derived AI tool manifest. */
+export const AI_TOOL_GROUPS = ['pages', 'attachments', 'schedule', 'settings', 'import'] as const
+
+export type AiToolGroup = (typeof AI_TOOL_GROUPS)[number]
 
 /** Valid color-scheme choices. `auto` follows the operating system. */
 export const COLOR_SCHEMES = ['auto', 'light', 'dark'] as const
@@ -383,3 +488,25 @@ export const BACKUP_VALIDATION_REASONS = [
 ] as const
 
 export type BackupValidationReason = (typeof BACKUP_VALIDATION_REASONS)[number]
+
+// ---------------------------------------------------------------------------
+// Recovery (docs/PLAN_EXTERNAL_AI_INTEGRATION.md §6)
+// ---------------------------------------------------------------------------
+
+/**
+ * How long a soft-deleted attachment is kept before the startup purge may
+ * reclaim it, in days. The purge also requires that no living or trashed page
+ * and no retained revision snapshot still references the attachment's URL.
+ * Distinct from the living-orphan sweep's `DEFAULT_UNREFERENCED_MIN_AGE_MS`,
+ * which governs a different set of rows.
+ */
+export const TRASHED_ATTACHMENT_RETENTION_DAYS = 30 as const
+
+/**
+ * Upper bound on retained revisions per page. The newest revision is never
+ * pruned, so "undo last change" always has a target.
+ */
+export const MAX_PAGE_REVISIONS_PER_PAGE = 10 as const
+
+/** Age in days past which operation-log rows and eligible revisions are pruned. */
+export const RECOVERY_RETENTION_DAYS = 30 as const

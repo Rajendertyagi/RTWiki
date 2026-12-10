@@ -212,17 +212,89 @@ async function readFit(page: Page, surface: Surface): Promise<FitReading> {
   })
 }
 
+/**
+ * Bounded waits replace fixed sleeps. Each one observes the value the next
+ * assertion depends on, so a slow renderer delays the test instead of handing
+ * it a stale measurement. Every wait is capped, so a genuinely broken control
+ * fails on the assertion rather than hanging.
+ */
+async function waitForControls(page: Page, surface: Surface): Promise<void> {
+  await expect(
+    page.locator(`${surface.container} [class*="_host_"] > [class*="_controls_"]`).first()
+  ).toHaveCSS('opacity', '1')
+}
+
+async function waitForSvgStable(page: Page, surface: Surface): Promise<void> {
+  let previous = -1
+  await expect
+    .poll(
+      async () => {
+        const width = await page
+          .locator(surface.svg)
+          .first()
+          .evaluate((el) => (el as SVGElement).clientWidth)
+        const stable = width > 0 && width === previous
+        previous = width
+        return stable
+      },
+      { timeout: 15_000 }
+    )
+    .toBe(true)
+}
+
+async function waitForScale(page: Page, surface: Surface, expected: number): Promise<void> {
+  await expect
+    .poll(async () => Math.abs((await readScale(page, surface)).declared - expected) < 0.001, {
+      timeout: 10_000
+    })
+    .toBe(true)
+}
+
+async function waitForFit(page: Page, surface: Surface): Promise<FitReading> {
+  await expect(page.locator(`${surface.overlay} [class*="_layer_"]`)).toHaveCount(1)
+  let previous: FitReading | undefined
+  await expect
+    .poll(
+      async () => {
+        const current = await readFit(page, surface)
+        const stable =
+          previous !== undefined &&
+          previous.fit === current.fit &&
+          previous.fitOffset === current.fitOffset &&
+          previous.paintedWidth === current.paintedWidth
+        previous = current
+        return stable
+      },
+      { timeout: 10_000 }
+    )
+    .toBe(true)
+  return previous as FitReading
+}
+
+async function waitForFullScreenClosed(page: Page, surface: Surface): Promise<void> {
+  await expect(page.locator(surface.overlay)).toHaveCount(0)
+  await expect
+    .poll(
+      async () =>
+        await page
+          .locator(surface.layer)
+          .evaluate((el) => (el as HTMLElement).style.getPropertyValue('--view-fit').trim()),
+      { timeout: 10_000 }
+    )
+    .toBe('')
+}
+
 async function hoverHost(page: Page, surface: Surface): Promise<void> {
   const box = await page.locator(`${surface.container} [class*="_host_"]`).first().boundingBox()
   if (box) await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
-  await page.waitForTimeout(240)
+  await waitForControls(page, surface)
 }
 
 async function openSurface(page: Page, title: string, surface: Surface): Promise<void> {
   await page.goto('/')
   await openPageViaFinder(page, title)
   await expect(page.locator(surface.svg).first()).toBeVisible({ timeout: 25_000 })
-  await page.waitForTimeout(900)
+  await waitForSvgStable(page, surface)
 }
 
 for (const surface of surfaces('')) {
@@ -271,7 +343,7 @@ for (const surface of surfaces('')) {
         await check('at rest')
         await hoverHost(page, surface)
         await page.getByTestId(surface.zoomIn).click()
-        await page.waitForTimeout(300)
+        await waitForScale(page, surface, 1.25)
         await check('after one zoom in')
 
         // Down to the floor, and the floor holds. One hover is enough: every click lands
@@ -279,8 +351,9 @@ for (const surface of surfaces('')) {
         for (let i = 0; i < 30; i++) {
           const btn = page.getByTestId(surface.zoomOut)
           if (!(await btn.isEnabled())) break
+          const before = (await readScale(page, surface)).declared
           await btn.click()
-          await page.waitForTimeout(90)
+          await waitForScale(page, surface, Math.max(ZOOM_MIN, before * 0.8))
         }
         const floor = await check('at the minimum')
         expect(floor.declared, `the floor is ZOOM_MIN`).toBeCloseTo(ZOOM_MIN, 3)
@@ -289,8 +362,9 @@ for (const surface of surfaces('')) {
         for (let i = 0; i < 40; i++) {
           const btn = page.getByTestId(surface.zoomIn)
           if (!(await btn.isEnabled())) break
+          const before = (await readScale(page, surface)).declared
           await btn.click()
-          await page.waitForTimeout(90)
+          await waitForScale(page, surface, Math.min(ZOOM_MAX, before * 1.25))
         }
         const ceiling = await check('at the maximum')
         expect(ceiling.declared, `the ceiling is ZOOM_MAX`).toBeCloseTo(ZOOM_MAX, 3)
@@ -298,7 +372,7 @@ for (const surface of surfaces('')) {
         // Reset returns to exactly 1, from anywhere.
         await hoverHost(page, surface)
         await page.getByTestId(surface.reset).click()
-        await page.waitForTimeout(350)
+        await waitForScale(page, surface, 1)
         const reset = await check('after reset')
         expect(reset.declared, 'reset returns to 100%').toBe(1)
 
@@ -418,7 +492,7 @@ for (const surface of surfaces('')) {
 
         await hoverHost(page, surface)
         await page.getByTestId(surface.zoomIn).click()
-        await page.waitForTimeout(320)
+        await waitForScale(page, surface, 1.25)
         const zoomed = await readScale(page, surface)
         expect(zoomed.declared).toBeGreaterThan(first.declared)
 
@@ -454,7 +528,7 @@ for (const surface of surfaces('')) {
         // And a reload restores the box, with the zoom back at 1 because it was never stored.
         await page.reload()
         await expect(page.locator(surface.svg).first()).toBeVisible({ timeout: 25_000 })
-        await page.waitForTimeout(800)
+        await waitForSvgStable(page, surface)
         const reloaded = await readScale(page, surface)
         expect(reloaded.declared, 'zoom is visual and is not persisted').toBe(1)
         expect(
@@ -480,8 +554,7 @@ for (const surface of surfaces('')) {
         await hoverHost(page, surface)
         await page.getByTestId(surface.fullScreen).click()
         await expect(page.locator(surface.overlay)).toBeVisible({ timeout: 10_000 })
-        await page.waitForTimeout(900)
-        const unzoomed = await readFit(page, surface)
+        const unzoomed = await waitForFit(page, surface)
 
         // fit is derived from the viewport and the layout, nothing else.
         const expectedFit = Math.max(
@@ -528,7 +601,7 @@ for (const surface of surfaces('')) {
         ).toBeLessThanOrEqual(0)
 
         await page.keyboard.press('Escape')
-        await page.waitForTimeout(700)
+        await waitForFullScreenClosed(page, surface)
 
         // The stored box never moved while all of that happened.
         const after = await page.locator(surface.container).evaluate((el) => {
@@ -554,13 +627,12 @@ for (const surface of surfaces('')) {
           await hoverHost(page, surface)
           await page.getByTestId(surface.fullScreen).click()
           await expect(page.locator(surface.overlay)).toBeVisible({ timeout: 10_000 })
-          await page.waitForTimeout(900)
-          return await readFit(page, surface)
+          return await waitForFit(page, surface)
         }
 
         const unzoomed = await enterAndRead()
         await page.keyboard.press('Escape')
-        await page.waitForTimeout(700)
+        await waitForFullScreenClosed(page, surface)
 
         // --- zoomed, and fit must be the *same* number: it is a property of the drawing
         // and the screen, not of the reader's magnification. The pre-fix fit measured the
@@ -568,7 +640,7 @@ for (const surface of surfaces('')) {
         // 1 and was clamped to 1 - fit silently did nothing at any zoom.
         await hoverHost(page, surface)
         await page.getByTestId(surface.zoomIn).click()
-        await page.waitForTimeout(320)
+        await waitForScale(page, surface, 1.25)
         const zoomed = await enterAndRead()
 
         expect(zoomed.declared, 'the reader zoom is 1.25 here').toBeCloseTo(1.25, 3)
@@ -587,7 +659,7 @@ for (const surface of surfaces('')) {
 
         // Leaving full screen must leave nothing of it behind.
         await page.keyboard.press('Escape')
-        await page.waitForTimeout(700)
+        await waitForFullScreenClosed(page, surface)
         const leftovers = await page.locator(surface.layer).evaluate((el) => ({
           fit: el.style.getPropertyValue('--view-fit'),
           offset: el.style.getPropertyValue('--view-fit-offset'),

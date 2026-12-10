@@ -1,4 +1,5 @@
 import { Box, TextInput } from '@mantine/core'
+import { DEFAULT_IMPORTED_PAGE_TITLE } from '@rtwiki/shared/constants'
 import type { PageType } from '@rtwiki/shared/contracts/pages'
 import { buildInternalLinkHref } from '@rtwiki/shared/schemas/page-links'
 import type { JSX } from 'react'
@@ -23,6 +24,10 @@ export interface LinkablePage {
   pageType?: PageType
   /** Short safe preview text for card surfaces. */
   preview?: string
+  /** Canonical stored content, when the caller has it (used by Include blocks). */
+  content?: string
+  /** Trash timestamp, when the caller has it; a trashed page is not includable. */
+  deletedAt?: string | null
 }
 
 export function filterLinkablePages(
@@ -40,7 +45,7 @@ export function filterLinkablePages(
 /** Inserts (or applies to the selection) an internal link in the editor. */
 export function insertWikiLink(editor: AnyRichEditor, page: LinkablePage): void {
   const href = buildInternalLinkHref(page.id)
-  const title = page.title || 'Untitled'
+  const title = page.title || DEFAULT_IMPORTED_PAGE_TITLE
   try {
     // Applies to the current text selection when there is one; otherwise
     // inserts the page title as the link text at the cursor.

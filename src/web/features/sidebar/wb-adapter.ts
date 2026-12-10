@@ -6,55 +6,27 @@
  * Corruption safety mirrors the legacy tree-model: manually edited databases
  * could contain cyclic parent chains; orphaned/cyclic nodes surface as extra
  * root rows instead of disappearing or looping forever.
- *
- * Virtual HTML source group (Feature 2): every HTML page owns a protected
- * three-row group (HTML / CSS / JavaScript) that renders immediately below
- * the parent, in that exact order, BEFORE any real child pages. Virtual rows
- * use synthetic `subfile:<pageId>:<field>` keys that can never collide with
- * page UUIDs and never map back to persisted pages.
  */
 
 import type { Page } from '@rtwiki/shared/contracts/pages'
-
-export type SubfileField = 'html' | 'css' | 'javascript'
-
-export const SUBFILE_FIELDS: readonly SubfileField[] = ['html', 'css', 'javascript']
-
-export const SUBFILE_LABELS: Record<SubfileField, string> = {
-  html: 'HTML',
-  css: 'CSS',
-  javascript: 'JavaScript'
-}
-
-const SUBFILE_PREFIX = 'subfile:'
-
-export function subfileKey(pageId: string, field: SubfileField): string {
-  return `${SUBFILE_PREFIX}${pageId}:${field}`
-}
-
-export function parseSubfileKey(key: string): { pageId: string; field: SubfileField } | null {
-  if (!key.startsWith(SUBFILE_PREFIX)) return null
-  const rest = key.slice(SUBFILE_PREFIX.length)
-  const sep = rest.indexOf(':')
-  if (sep <= 0) return null
-  const field = rest.slice(sep + 1) as SubfileField
-  if (!SUBFILE_FIELDS.includes(field)) return null
-  return { pageId: rest.slice(0, sep), field }
-}
+import type { NoteColor, NoteIcon } from '@rtwiki/shared/schemas/note-identity'
 
 /** Node shape the component passes to Wunderbaum (structural subset). */
 export interface RtwNodeData {
   key: string
   title: string
-  type: Page['pageType'] | 'subfile'
+  type: Page['pageType']
   expanded: boolean
   unselectable: true
   /** RTWiki identity payload; reaches event handlers via node.data. */
   data: {
-    kind: 'page' | 'subfile'
+    kind: 'page'
     pageId: string
-    pageType: Page['pageType'] | null
-    field: SubfileField | null
+    pageType: Page['pageType']
+    field: null
+    /** Per-page identity, carried to the render hook for the row icon. */
+    icon: NoteIcon | null
+    color: NoteColor | null
   }
   children?: RtwNodeData[]
 }
@@ -113,22 +85,9 @@ export function buildForest(pages: Page[]): ForestNode[] {
   return nodes
 }
 
-function subfileNodes(pageId: string): RtwNodeData[] {
-  return SUBFILE_FIELDS.map((field) => ({
-    key: subfileKey(pageId, field),
-    title: SUBFILE_LABELS[field],
-    type: 'subfile',
-    expanded: false,
-    unselectable: true,
-    data: { kind: 'subfile', pageId, pageType: null, field }
-  }))
-}
-
 /**
- * Converts the forest into node data. HTML pages ALWAYS carry the three
- * virtual rows as their first children (the expander must exist even with no
- * real children); expansion flags control visibility, matching Wunderbaum's
- * model. Real children follow the virtual group (Feature 2 ordering).
+ * Converts the forest into node data. Expansion flags control visibility,
+ * matching Wunderbaum's model.
  */
 export function forestToNodeData(
   forest: ForestNode[],
@@ -138,8 +97,7 @@ export function forestToNodeData(
   const walk = (nodes: ForestNode[]): RtwNodeData[] => {
     const result: RtwNodeData[] = []
     for (const node of nodes) {
-      const isHtml = node.page.pageType === 'html'
-      const children: RtwNodeData[] = isHtml ? subfileNodes(node.page.id) : []
+      const children: RtwNodeData[] = []
       for (const child of node.children) {
         children.push(...walk([child]))
       }
@@ -153,7 +111,9 @@ export function forestToNodeData(
           kind: 'page',
           pageId: node.page.id,
           pageType: node.page.pageType,
-          field: null
+          field: null,
+          icon: node.page.icon,
+          color: node.page.color
         },
         ...(children.length > 0 ? { children } : {})
       })

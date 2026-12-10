@@ -84,18 +84,36 @@ describe('the stylesheet covers every element the renderer emits', () => {
     ['headings h3', '[data-rt-markdown-preview] h3 {'],
     ['headings h4', '[data-rt-markdown-preview] h4 {'],
     ['headings h5/h6', '[data-rt-markdown-preview] h5,'],
+    [
+      'heading anchor affordance',
+      '[data-rt-markdown-preview] :is(h1, h2, h3, h4, h5, h6)::after {'
+    ],
+    [
+      'heading anchor reveal on hover/focus',
+      '[data-rt-markdown-preview] :is(h1, h2, h3, h4, h5, h6):hover::after,'
+    ],
     ['paragraphs', '[data-rt-markdown-preview] p {'],
     ['links', '[data-rt-markdown-preview] a {'],
+    ['broken note link', '[data-rt-markdown-preview] .rtwiki-broken-link {'],
     ['inline code', '[data-rt-markdown-preview] :not(pre) > code {'],
     ['unordered lists', '[data-rt-markdown-preview] :is(ul, ol) {'],
     ['list items', '[data-rt-markdown-preview] li {'],
-    ['task lists', '[data-rt-markdown-preview] input[type="checkbox"] {'],
+    // Task and radio inputs share one rule (selector list), so the checkbox
+    // selector ends in a comma and the radio selector ends in the brace.
+    ['task lists', '[data-rt-markdown-preview] input[type="checkbox"],'],
+    ['radio list items', '[data-rt-markdown-preview] li:has(> input[type="radio"]) {'],
+    ['radio inputs', '[data-rt-markdown-preview] input[type="radio"] {'],
+    [
+      'checked radio list items',
+      '[data-rt-markdown-preview] li:has(> input[type="radio"]:checked) {'
+    ],
     ['tables', '[data-rt-markdown-preview] table {'],
     ['table header cells', '[data-rt-markdown-preview] thead th {'],
     ['table body cells', '[data-rt-markdown-preview] :is(th, td) {'],
     ['table zebra striping', 'tbody tr:nth-child(even) {'],
     ['blockquotes', '[data-rt-markdown-preview] blockquote {'],
     ['horizontal rules', '[data-rt-markdown-preview] hr {'],
+    ['page break (screen hint)', '[data-rt-markdown-preview] .page-break {'],
     ['images', '[data-rt-markdown-preview] img {'],
     ['code blocks', '[data-rt-markdown-preview] pre {'],
     ['footnotes', 'sup > a[data-footnote-ref] {'],
@@ -124,14 +142,24 @@ describe('the stylesheet covers every element the renderer emits', () => {
   /*
    * The mutation check.
    *
-   * Every fragment above includes its opening brace, which is what makes it a
-   * selector rather than a mention. A substring check without it is satisfied by any
-   * mention at all — and each callout variant name occurs **twice** in the
-   * stylesheet (the box rule and its `__title` rule), so deleting the box rule
-   * entirely still left the name present and the test passed. Measured: 42 pass with
-   * `.rt-callout--danger`'s box rule deleted. These fragments now name the whole
-   * selector plus `{`, so a deleted rule fails.
+   * Every fragment above is a full selector fragment (ending in `{` or a
+   * selector-list comma), which is what makes it a selector rather than a mention.
+   * A substring check without it is satisfied by any mention at all — and each
+   * callout variant name occurs **twice** in the stylesheet (the box rule and its
+   * `__title` rule), so deleting the box rule entirely still left the name present
+   * and the test passed. Measured: 42 pass with `.rt-callout--danger`'s box rule
+   * deleted. These fragments now name the whole selector fragment, so a deleted
+   * rule fails.
    */
+  it('ships the page-break print rule, not only the screen hint', () => {
+    // The screen rule alone would satisfy the case above while printing
+    // ignored the break entirely, so the `@media print` block is asserted
+    // as a unit: the page-break selector inside it, carrying `break-after`.
+    expect(SELECTORS).toMatch(
+      /@media print\s*\{\s*\[data-rt-markdown-preview\] \.page-break\s*\{[^}]*break-after:\s*page\s*;/
+    )
+  })
+
   it('does not pass on a mention where a selector is required', () => {
     expect(hasRuleFor('.rt-callout--danger')).toBe(true)
     // The same name, but not as a rule head - this is what a bare mention matches.

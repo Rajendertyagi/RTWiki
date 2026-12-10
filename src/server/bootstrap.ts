@@ -10,13 +10,17 @@ import {
   DEBUG_LOG_FILENAME,
   DEBUG_LOG_MAX_BYTES,
   DEBUG_LOG_MAX_ROTATED_FILES,
+  DEFAULT_HOST,
   DEFAULT_PORT,
   SETTINGS_KEY_SERVER_PORT,
   SHUTDOWN_DRAIN_TIMEOUT_MS,
   SHUTDOWN_FULL_SAVE_TIMEOUT_MS
 } from '@rtwiki/shared/constants'
 import { createApp } from './app.js'
-import { reclaimUnreferencedAttachments } from './attachments/attachment-retention.js'
+import {
+  purgeExpiredTrashedAttachments,
+  reclaimUnreferencedAttachments
+} from './attachments/attachment-retention.js'
 import { sweepPartialBackups } from './backup/backup-service.js'
 import { type BackupSchedule, startBackupSchedule } from './backup/schedule.js'
 import { joinPaths, type RuntimePaths, resolveRuntimePaths } from './config/index.js'
@@ -34,6 +38,7 @@ import { type Launcher, launchBrowser } from './launcher.js'
 import { createLogger, type Logger } from './logging/index.js'
 import { RotatingJsonlSink } from './logging/rotating-sink.js'
 import { sanitizePathForLog } from './logging/sanitize-path.js'
+import { pruneRecoveryData } from './services/page-service.js'
 import { readAllSettings } from './settings/index.js'
 import { ShutdownCoordinator } from './shutdown-coordinator.js'
 
@@ -66,11 +71,6 @@ export interface Runtime {
   backupSchedule: BackupSchedule | null
   /** Shorthand for coordinator.requestShutdown(). */
   shutdown: () => Promise<void>
-}
-
-export interface ExistingInstanceResult {
-  detected: true
-  url: string
 }
 
 /**
@@ -143,7 +143,7 @@ interface ExistingInstanceProbe {
  * in `probePort()`, which is required to find a copy on a changed port.
  */
 async function probeExistingInstance(port: number): Promise<ExistingInstanceProbe> {
-  const url = `http://127.0.0.1:${port}/health`
+  const url = `http://${DEFAULT_HOST}:${port}/health`
   try {
     const controller = new AbortController()
     const timeoutId = setTimeout(() => controller.abort(), 2000)
@@ -153,7 +153,7 @@ async function probeExistingInstance(port: number): Promise<ExistingInstanceProb
     if (res.ok) {
       const body = (await res.json()) as Record<string, unknown>
       if (body.app === 'RTWiki') {
-        return { detected: true, url: `http://127.0.0.1:${port}/`, occupiedByOther: false }
+        return { detected: true, url: `http://${DEFAULT_HOST}:${port}/`, occupiedByOther: false }
       }
     }
 
@@ -474,6 +474,35 @@ export async function bootstrap(options: BootstrapOptions = {}): Promise<Runtime
   // write lock first.
   sweepPartialBackups(dataDir)
 
+  // One transactional recovery prune at startup, never per request. It runs
+  // BEFORE the trashed-attachment purge so condition (c) of that purge sees only
+  // revisions that are still retained: an expired revision must not keep an
+  // attachment alive, but a retained one must. Both routines are synchronous
+  // and open their own BEGIN IMMEDIATE transaction.
+  step('recovery_prune')
+  try {
+    const pruned = pruneRecoveryData(db)
+    const purged = purgeExpiredTrashedAttachments(db)
+    if (pruned.operationsDeleted > 0 || pruned.revisionsDeleted > 0 || purged.purged.length > 0) {
+      logger.info('Recovery prune completed', {
+        event: 'startup',
+        action: 'recovery_prune',
+        operationsDeleted: pruned.operationsDeleted,
+        revisionsDeleted: pruned.revisionsDeleted,
+        attachmentsPurged: purged.purged.length,
+        bytesReclaimed: purged.bytes
+      })
+    }
+  } catch (err) {
+    // A failed pass rolls its own transaction back, so the data is exactly as it
+    // was before. Stale recovery data is not a reason to refuse to start.
+    logger.warn('Recovery prune failed', {
+      event: 'startup',
+      action: 'recovery_prune',
+      detail: err instanceof Error ? err.message : String(err)
+    })
+  }
+
   // Reclaims attachments no document refers to. Runs once at
   // startup rather than on a timer: the leak only grows when a note is deleted, and
   // a startup pass costs one table scan, whereas a timer would keep re-scanning for
@@ -561,7 +590,7 @@ export async function bootstrap(options: BootstrapOptions = {}): Promise<Runtime
   // binding (ADR-001) means changing this ONE line to the configured host, and
   // nothing else: the Host allowlist in `request-host.ts` already accepts
   // whatever this is.
-  const bindHost = '127.0.0.1'
+  const bindHost = DEFAULT_HOST
 
   // Create a fresh Hono app with the coordinator injected.
   const app = createApp({

@@ -1,4 +1,5 @@
 import { existsSync } from 'node:fs'
+import { DEFAULT_HOST, DEFAULT_PORT } from '@rtwiki/shared/constants'
 import { bootstrap, type Runtime } from './bootstrap.js'
 import { resolveRuntimePaths } from './config/index.js'
 import { reportFatalStartupError } from './fatal.js'
@@ -67,7 +68,9 @@ async function runSmokeTest(): Promise<number> {
     runtime = await bootstrap({ logger, openBrowser: false })
     const { paths } = runtime
 
-    const healthRes = await runtime.server.fetch(new Request('http://127.0.0.1:8080/health'))
+    const healthRes = await runtime.server.fetch(
+      new Request(`http://${DEFAULT_HOST}:${DEFAULT_PORT}/health`)
+    )
     if (healthRes.status !== 200) {
       logger.error('Smoke test failed: health endpoint not ok', {
         event: 'smoke',
@@ -77,7 +80,9 @@ async function runSmokeTest(): Promise<number> {
       return 1
     }
 
-    const rootRes = await runtime.server.fetch(new Request('http://127.0.0.1:8080/'))
+    const rootRes = await runtime.server.fetch(
+      new Request(`http://${DEFAULT_HOST}:${DEFAULT_PORT}/`)
+    )
     if (rootRes.status !== 200) {
       logger.error('Smoke test failed: frontend root not served', {
         event: 'smoke',

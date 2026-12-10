@@ -6,6 +6,11 @@ import { closeDatabase, type getDb, initDatabase } from '../src/server/database/
 import { runMigrations } from '../src/server/database/migrations.js'
 import * as repo from '../src/server/repositories/page-repository.js'
 import * as service from '../src/server/services/page-service.js'
+import { createEmptyCodeContent, serializeCodeContent } from '../src/shared/schemas/code-content.js'
+import {
+  createEmptyRenderContent,
+  serializeRenderContent
+} from '../src/shared/schemas/render-content.js'
 
 function makeTempDir(): string {
   const dir = join(
@@ -54,7 +59,7 @@ describe('page CRUD', () => {
   })
 
   it('creates a page with type html', () => {
-    const canonical = '{"version":1,"html":"<div>hi</div>","css":"","javascript":""}'
+    const canonical = '{"version":3,"html":"<div>hi</div>","jsEnabled":false}'
     const page = service.createPage(db, {
       title: 'HTML Page',
       pageType: 'html',
@@ -163,6 +168,37 @@ describe('page CRUD', () => {
     })
     const result = service.listPages(db, { search: 'mitochondria' })
     expect(result.pages.some((p) => p.title === 'Notes')).toBe(true)
+  })
+
+  it('treats LIKE wildcards in search as literal characters', () => {
+    service.createPage(db, {
+      title: '100% done',
+      pageType: 'rich',
+      content: richDoc('percent')
+    })
+    service.createPage(db, {
+      title: '100X done',
+      pageType: 'rich',
+      content: richDoc('other')
+    })
+    service.createPage(db, {
+      title: 'a_b',
+      pageType: 'rich',
+      content: richDoc('underscore')
+    })
+    service.createPage(db, {
+      title: 'axb',
+      pageType: 'rich',
+      content: richDoc('other2')
+    })
+
+    const percent = service.listPages(db, { search: '100%' })
+    expect(percent.pages.some((p) => p.title === '100% done')).toBe(true)
+    expect(percent.pages.some((p) => p.title === '100X done')).toBe(false)
+
+    const underscore = service.listPages(db, { search: 'a_b' })
+    expect(underscore.pages.some((p) => p.title === 'a_b')).toBe(true)
+    expect(underscore.pages.some((p) => p.title === 'axb')).toBe(false)
   })
 
   it('duplicates a page with new id and copy suffix', () => {
@@ -276,12 +312,17 @@ describe('HTML-page canonical content lifecycle', () => {
   it('lenient create: omitted content becomes the canonical empty document', () => {
     const page = service.createPage(db, { title: 'Empty HTML', pageType: 'html', content: '' })
     expect(page.pageType).toBe('html')
-    expect(page.content).toBe('{"version":2,"html":"","css":"","javascript":"","jsEnabled":false}')
+    const parsed = JSON.parse(page.content) as { version: number; html: string; jsEnabled: boolean }
+    expect(parsed.version).toBe(3)
+    expect(parsed.jsEnabled).toBe(false)
+    expect(parsed.html).toContain('<!DOCTYPE html>')
+    expect(parsed.html).toContain('</html>')
   })
 
   it('stores and retrieves populated canonical content verbatim', () => {
     // Key order and formatting are preserved exactly as submitted.
-    const canonical = '{"version":1,"html":"<h1>Title</h1>","css":"h1{color:red}","javascript":""}'
+    const canonical =
+      '{"version":3,"html":"<h1>Title</h1><style>h1{color:red}</style>","jsEnabled":false}'
     const page = service.createPage(db, {
       title: 'HTML Test',
       pageType: 'html',
@@ -307,15 +348,14 @@ describe('HTML-page canonical content lifecycle', () => {
       service.createPage(db, {
         title: 'Wrong Version',
         pageType: 'html',
-        content: '{"version":2,"html":"","css":"","javascript":""}'
+        content: '{"version":2,"html":"","jsEnabled":false}'
       })
     ).toThrow(service.PageValidationError)
     expect(() =>
       service.createPage(db, {
         title: 'Unknown Keys',
         pageType: 'html',
-        content:
-          '{"version":1,"html":"","css":"","javascript":"","jsEnabled":false,"schemaVersion":1}'
+        content: '{"version":3,"html":"","jsEnabled":false,"schemaVersion":1}'
       })
     ).toThrow(service.PageValidationError)
   })
@@ -324,12 +364,12 @@ describe('HTML-page canonical content lifecycle', () => {
     const page = service.createPage(db, { title: 'Update HTML', pageType: 'html', content: '' })
     expect(() =>
       service.updatePage(db, page.id, {
-        content: '{"version":9,"html":"","css":"","javascript":""}',
+        content: '{"version":9,"html":"","jsEnabled":false}',
         version: page.version
       })
     ).toThrow(service.PageValidationError)
 
-    const next = '{"version":1,"html":"<p>v2</p>","css":"","javascript":"console.log(2)"}'
+    const next = '{"version":3,"html":"<p>v2</p><script>console.log(2)</script>","jsEnabled":true}'
     const updated = service.updatePage(db, page.id, { content: next, version: page.version })
     expect(updated?.content).toBe(next)
   })
@@ -354,6 +394,96 @@ describe('HTML-page canonical content lifecycle', () => {
       version: page.version
     })
     expect(updated?.content).toBe(richDoc('updated'))
+  })
+
+  it('validates code-page content on create and update', () => {
+    // Empty create content maps to the canonical starter, mirroring html/markdown.
+    const created = service.createPage(db, { title: 'Code', pageType: 'code', content: '' })
+    expect(created.content).toBe(serializeCodeContent(createEmptyCodeContent()))
+
+    const invalidCases = [
+      '{"version":2,"language":"js","source":"x"}',
+      '{"version":1,"language":"js","source":"x","extra":1}',
+      '{"version":1,"language":"js","source":123}'
+    ]
+    for (const content of invalidCases) {
+      expect(() =>
+        service.createPage(db, { title: 'Bad Code', pageType: 'code', content })
+      ).toThrow(service.PageValidationError)
+    }
+
+    const page = service.createPage(db, {
+      title: 'Code Update',
+      pageType: 'code',
+      content: serializeCodeContent({ version: 1, language: 'javascript', source: 'const x = 1' })
+    })
+    for (const content of invalidCases) {
+      expect(() => service.updatePage(db, page.id, { content, version: page.version })).toThrow(
+        service.PageValidationError
+      )
+    }
+    const next = serializeCodeContent({ version: 1, language: 'python', source: 'print(1)' })
+    const updated = service.updatePage(db, page.id, { content: next, version: page.version })
+    expect(updated?.content).toBe(next)
+  })
+
+  it('validates render-page content on create and update', () => {
+    // Empty create content maps to the canonical starter, mirroring html/markdown/code.
+    // R-B: a JSX Note stores its own source and creates exactly one tree row.
+    const created = service.createPage(db, { title: 'Render', pageType: 'render', content: '' })
+    const parsed = JSON.parse(created.content) as {
+      version: number
+      source: string
+      mode: string
+      enabled: boolean
+      language: string
+    }
+    expect(parsed.version).toBe(2)
+    expect(parsed.mode).toBe('component')
+    expect(parsed.enabled).toBe(false)
+    expect(parsed.source).toBe('')
+    expect(parsed.language).toBe('jsx')
+    expect(service.listPages(db).pages.some((p) => p.title === 'Render (source)')).toBe(false)
+
+    const invalidCases = [
+      '{"version":2,"source":"","mode":"component","enabled":false}',
+      '{"version":2,"source":"","mode":"component","enabled":false,"language":"python"}',
+      '{"version":1,"source":"","mode":"component","enabled":false,"extra":1}',
+      '{"version":1,"source":123,"mode":"component","enabled":false}',
+      '{"version":1,"source":"","mode":"bogus","enabled":false}',
+      'not json'
+    ]
+    for (const content of invalidCases) {
+      expect(() =>
+        service.createPage(db, { title: 'Bad Render', pageType: 'render', content })
+      ).toThrow(service.PageValidationError)
+    }
+
+    const page = service.createPage(db, {
+      title: 'Render Update',
+      pageType: 'render',
+      content: serializeRenderContent({
+        version: 2,
+        source: 'page-1',
+        mode: 'component',
+        enabled: false,
+        language: 'jsx'
+      })
+    })
+    for (const content of invalidCases) {
+      expect(() => service.updatePage(db, page.id, { content, version: page.version })).toThrow(
+        service.PageValidationError
+      )
+    }
+    const next = serializeRenderContent({
+      version: 2,
+      source: 'page-2',
+      mode: 'script',
+      enabled: true,
+      language: 'tsx'
+    })
+    const updated = service.updatePage(db, page.id, { content: next, version: page.version })
+    expect(updated?.content).toBe(next)
   })
 
   it('preserves stored legacy/malformed content verbatim (validate-on-write only)', () => {
@@ -393,7 +523,7 @@ describe('HTML-page canonical content lifecycle', () => {
   })
 
   it('duplicates and deletes html pages unchanged', () => {
-    const canonical = '{"version":1,"html":"<b>x</b>","css":"","javascript":""}'
+    const canonical = '{"version":3,"html":"<b>x</b>","jsEnabled":false}'
     const page = service.createPage(db, {
       title: 'Dup Delete',
       pageType: 'html',
@@ -424,10 +554,9 @@ describe('HTML-page search indexing', () => {
 
   it('indexes readable HTML text, not markup, CSS or JavaScript', () => {
     const canonical = JSON.stringify({
-      version: 1,
-      html: '<h1>Photosynthesis Overview</h1><p>Chloroplasts convert light energy.</p>',
-      css: '.cssOnlyMarker { color: red; }',
-      javascript: 'var jsOnlyMarker = 1;'
+      version: 3,
+      html: '<h1>Photosynthesis Overview</h1><p>Chloroplasts convert light energy.</p><style>.cssOnlyMarker { color: red; }</style><script>var jsOnlyMarker = 1;</script>',
+      jsEnabled: false
     })
     const page = service.createPage(db, {
       title: 'Biology Notes',
@@ -446,19 +575,17 @@ describe('HTML-page search indexing', () => {
 
   it('refreshes the index when html content is updated', () => {
     const v1 = JSON.stringify({
-      version: 1,
+      version: 3,
       html: '<p>OriginalSearchTerm lives here</p>',
-      css: '',
-      javascript: ''
+      jsEnabled: false
     })
     const page = service.createPage(db, { title: 'Refresh Test', pageType: 'html', content: v1 })
     expect(service.listPages(db, { search: 'OriginalSearchTerm' }).pages).toHaveLength(1)
 
     const v2 = JSON.stringify({
-      version: 1,
+      version: 3,
       html: '<p>ReplacementSearchTerm lives here</p>',
-      css: '',
-      javascript: ''
+      jsEnabled: false
     })
     service.updatePage(db, page.id, { content: v2, version: page.version })
 
@@ -468,10 +595,9 @@ describe('HTML-page search indexing', () => {
 
   it('removes the search entry on deletion', () => {
     const canonical = JSON.stringify({
-      version: 1,
+      version: 3,
       html: '<p>DeleteableSearchTerm</p>',
-      css: '',
-      javascript: ''
+      jsEnabled: false
     })
     const page = service.createPage(db, {
       title: 'Delete Search',
@@ -501,10 +627,9 @@ describe('HTML-page search indexing', () => {
 
   it('duplicates refresh the index for html copies', () => {
     const canonical = JSON.stringify({
-      version: 1,
+      version: 3,
       html: '<p>DuplicateIndexTerm</p>',
-      css: '',
-      javascript: ''
+      jsEnabled: false
     })
     const page = service.createPage(db, {
       title: 'Dup Search',

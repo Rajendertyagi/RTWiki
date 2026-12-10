@@ -54,6 +54,20 @@ async function makeHierarchy(request: APIRequestContext, depth: number, prefix: 
 }
 
 test.describe('Tree geometry', () => {
+  /**
+   * The selected-row colour assertions below pin the light scheme's blue accent
+   * (`0.109804 0.439216 1`). The scheme is a shared SQLite setting, and earlier
+   * specs leave it pinned to `dark`, where the same token resolves to a
+   * different blue. Pin the light scheme (and the default theme that defines
+   * the token) before every test so the measurement is of a known palette.
+   */
+  test.beforeEach(async ({ request }) => {
+    const res = await request.put('/api/settings/appearance', {
+      data: { themeId: 'default', colorScheme: 'light' }
+    })
+    expect(res.status(), 'reset appearance to default light').toBe(200)
+  })
+
   test('nesting levels land on an exact indent grid', async ({ page, request }) => {
     mkdirSync(OUT, { recursive: true })
     const prefix = uniqueTitle('Geo')
@@ -61,37 +75,34 @@ test.describe('Tree geometry', () => {
     await page.setViewportSize({ width: 1280, height: 800 })
     // Reload so the tree loads the newly created hierarchy from the API.
     await page.goto('/')
-    await expect(page.locator('[data-testid="page-tree"]')).toBeVisible({ timeout: 20_000 })
-    // The tree virtualises: a row exists in the DOM only when it is near the
-    // viewport, so scroll the container before looking for it.
     const tree = page.locator('[data-testid="page-tree"]')
+    await expect(tree).toBeVisible({ timeout: 20_000 })
+    // The tree virtualises: a row exists in the DOM only when it is near the
+    // viewport, so scroll the container before looking for it. `toBeVisible`
+    // then polls until the row is actually rendered instead of guessing at a
+    // fixed settle time.
     await tree.evaluate((el) => {
       el.scrollTop = el.scrollHeight
     })
-    await page.waitForTimeout(400)
-    await expect(
+    const rowAt = (level: number) =>
       page
-        .locator('[role="treeitem"]')
-        .filter({ hasText: `${prefix}-L0` })
-        .first()
-    ).toBeVisible({ timeout: 20_000 })
-
-    // Expand the chain. The tree virtualises, so a row must be scrolled into
-    // view before it exists in the DOM - only rendered rows can be measured.
-    let level = 0
-    while (level < 4) {
-      const row = page
         .locator('[role="treeitem"]')
         .filter({ hasText: `${prefix}-L${level}` })
         .first()
-      await row.scrollIntoViewIfNeeded({ timeout: 10_000 })
-      const expander = row.locator('i.wb-expander')
-      if ((await expander.count()) === 0) break
+    await expect(rowAt(0)).toBeVisible({ timeout: 20_000 })
+
+    // Expand the chain. Each expansion renders the next level directly below
+    // its parent, so waiting for that row to become visible is the deterministic
+    // signal that the tree has caught up. This replaces fixed sleeps and an
+    // unbounded scrollIntoViewIfNeeded on a row virtualization may not have
+    // mounted yet, which could consume the whole test timeout.
+    for (let level = 0; level < 3; level += 1) {
+      const expander = rowAt(level).locator('i.wb-expander')
+      await expect(expander).toBeVisible({ timeout: 10_000 })
       await expander.click()
-      await page.waitForTimeout(200)
-      level += 1
+      await expect(rowAt(level + 1)).toBeVisible({ timeout: 20_000 })
     }
-    await page.waitForTimeout(500)
+    await expect(rowAt(3)).toBeVisible({ timeout: 20_000 })
 
     const offsets = await page.evaluate((prefix) => {
       const rows = Array.from(document.querySelectorAll('[role="treeitem"]'))
@@ -332,7 +343,21 @@ test.describe('Tree geometry', () => {
     // Select a page: Home must clear, exactly one page row lights up, and it
     // must use the same fill Home used.
     await page.locator('[role="treeitem"]').first().click()
-    await page.waitForTimeout(500)
+    // Playwright leaves the pointer on the row it clicked. Move it away so the
+    // measurement is of the settled selected state, not a hover transition:
+    // the row animates its background over --rtwiki-motion-tree-hover, and a
+    // fixed sleep would sample an arbitrary point in that animation.
+    await page.mouse.move(0, 0)
+    await expect
+      .poll(
+        async () =>
+          page.evaluate(() => {
+            const sel = document.querySelector('div.wb-row.wb-active') as HTMLElement | null
+            return sel ? getComputedStyle(sel).backgroundColor : null
+          }),
+        { timeout: 10_000 }
+      )
+      .toContain('0.109804 0.439216 1')
     state = await page.evaluate(() => {
       const root = document.querySelector('[data-testid="tree-root-entry"]') as HTMLElement
       const rows = Array.from(
@@ -423,14 +448,26 @@ test.describe('Tree geometry', () => {
     // aria-activedescendant is the only thing that tells a screen reader where
     // the arrow keys are. Without it, pressing Down announces nothing.
     await page.goto('/')
-    await expect(page.locator('[role="treeitem"]').first()).toBeVisible({ timeout: 20_000 })
-    await page.waitForTimeout(300)
-
-    await page.locator('[role="treeitem"]').first().click()
-    await page.waitForTimeout(400)
+    const firstRow = page.locator('[role="treeitem"]').first()
+    await expect(firstRow).toBeVisible({ timeout: 20_000 })
+    await firstRow.click()
+    // Wunderbaum owns the container and overwrites React's role="tree" with
+    // role="treegrid", so the stable hook is the test id, not the ARIA role.
+    // Poll for the attribute instead of sleeping a fixed time: the click
+    // handler sets it synchronously, but the row may still be re-rendering.
+    await expect
+      .poll(
+        async () =>
+          page.evaluate(() => {
+            const tree = document.querySelector('[data-testid="page-tree"]') as HTMLElement | null
+            return tree?.getAttribute('aria-activedescendant') ?? null
+          }),
+        { timeout: 10_000 }
+      )
+      .toBeTruthy()
 
     const m = await page.evaluate(() => {
-      const tree = document.querySelector('[role="tree"]') as HTMLElement
+      const tree = document.querySelector('[data-testid="page-tree"]') as HTMLElement
       const ad = tree.getAttribute('aria-activedescendant')
       return {
         activeDescendant: ad,
@@ -473,32 +510,25 @@ test.describe('Tree geometry', () => {
     await tree.evaluate((el) => {
       el.scrollTop = el.scrollHeight
     })
-    await page.waitForTimeout(500)
 
-    for (let i = 0; i < 9; i += 1) {
-      const row = page
+    // Expand the chain deterministically. Each expansion renders the next level
+    // directly below its parent, so waiting for that row to become visible is
+    // the signal that the virtualised tree has caught up. The old version used
+    // fixed sleeps plus an unbounded scrollIntoViewIfNeeded().catch(() => {}),
+    // which could silently swallow a hang and exhaust the whole test timeout.
+    const rowAt = (level: number) =>
+      page
         .locator('[role="treeitem"]')
-        .filter({ hasText: `Level${i}` })
+        .filter({ hasText: `Level${level}` })
         .first()
-      // Each expansion pushes the next level further down a virtualised list,
-      // so the row has to be re-scrolled into existence every time.
-      if ((await row.count()) === 0) {
-        await tree.evaluate((el) => {
-          el.scrollTop = el.scrollHeight
-        })
-        await page.waitForTimeout(250)
-      }
-      await row.scrollIntoViewIfNeeded().catch(() => {})
-      const exp = row.locator('i.wb-expander')
-      if (
-        (await exp.count()) > 0 &&
-        !((await exp.getAttribute('class')) ?? '').includes('rtw-expanded')
-      ) {
-        await exp.click().catch(() => {})
-        await page.waitForTimeout(200)
-      }
+    await expect(rowAt(0)).toBeVisible({ timeout: 20_000 })
+    for (let i = 0; i < 8; i += 1) {
+      const exp = rowAt(i).locator('i.wb-expander')
+      await expect(exp).toBeVisible({ timeout: 10_000 })
+      await exp.click()
+      await expect(rowAt(i + 1)).toBeVisible({ timeout: 20_000 })
     }
-    await page.waitForTimeout(400)
+    await expect(rowAt(8)).toBeVisible({ timeout: 20_000 })
 
     // The floor is the mechanism, and it applies at every depth, so assert it
     // directly rather than depending on a nine-level expansion dance in a
@@ -669,7 +699,7 @@ test.describe('Tree geometry', () => {
     await page.waitForTimeout(1200)
 
     // The child must now be a child of the parent, not a root.
-    const nested = await request.get('/api/pages?limit=200')
+    const nested = await request.get('/api/pages?limit=100')
     const body = (await nested.json()) as {
       pages: Array<{ id: string; title: string; parentId?: string | null }>
     }

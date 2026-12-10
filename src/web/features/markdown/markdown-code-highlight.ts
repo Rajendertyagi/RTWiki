@@ -161,6 +161,15 @@ export function attachCodeHighlighting(
   return () => {
     stopped = true
     observer.disconnect()
+    // A scheme change tears this attachment down and mounts a new one. Done blocks
+    // carry the old theme's inline colours and pending blocks were mid-flight in
+    // this attachment; the in-flight promise will see `stopped` and bail before any
+    // write, so clear every mark so the next attachment can re-highlight all blocks.
+    for (const element of container.querySelectorAll<HTMLElement>(
+      `${CODE_SELECTOR}[${PROCESSED_ATTRIBUTE}]`
+    )) {
+      element.removeAttribute(PROCESSED_ATTRIBUTE)
+    }
   }
 }
 

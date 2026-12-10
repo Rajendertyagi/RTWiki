@@ -2,7 +2,13 @@ import { describe, expect, test } from 'bun:test'
 import { moveInTabs, type OpenTab, reorderInTabs } from '../src/web/features/tabs/tabs-model.js'
 
 function tabs(...ids: string[]): OpenTab[] {
-  return ids.map((id) => ({ pageId: id, title: id.toUpperCase(), pageType: 'rich' as const }))
+  return ids.map((id) => ({
+    pageId: id,
+    title: id.toUpperCase(),
+    pageType: 'rich' as const,
+    icon: null,
+    color: null
+  }))
 }
 
 const ids = (list: OpenTab[]): string[] => list.map((tab) => tab.pageId)

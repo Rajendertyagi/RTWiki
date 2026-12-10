@@ -1,0 +1,139 @@
+import { normaliseMimeType } from '@rtwiki/shared/attachments/document-formats'
+import { resolveCodeLanguage } from '../code/code-registry.js'
+
+/**
+ * The in-app preview policy for a File Note, derived from the byte-detected
+ * format (and the display name only as a naming hint for signature-less text).
+ *
+ * This is deliberately a pure function: it decides *which* renderer owns the
+ * file, never renders anything. Keeping the decision separate from the React
+ * surface makes the security-relevant choices testable without a DOM — in
+ * particular that RTWiki's own Micromark/Shiki/sandbox win over the viewer's
+ * Markdown/HTML renderers, and that legacy Office gets a clear refusal.
+ */
+export type ViewerDocType = 'pdf' | 'docx' | 'xlsx' | 'pptx' | 'csv'
+
+export type FilePreviewStrategy =
+  | { kind: 'viewer'; docType: ViewerDocType }
+  | { kind: 'markdown' }
+  | { kind: 'code'; language: string }
+  | { kind: 'text' }
+  | { kind: 'html' }
+  | { kind: 'image' }
+  | { kind: 'media'; mediaType: 'audio' | 'video' }
+  | { kind: 'unsupported'; reason: 'legacy_office' | 'no_preview' }
+
+/** Formats omni-doc-viewer renders well and RTWiki has no better own renderer for. */
+const VIEWER_MIME_TYPES: Readonly<Record<string, ViewerDocType>> = {
+  'application/pdf': 'pdf',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document': 'docx',
+  'application/vnd.ms-word.document.macroEnabled.12': 'docx',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.template': 'docx',
+  'application/vnd.ms-word.template.macroEnabled.12': 'docx',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': 'xlsx',
+  'application/vnd.ms-excel.sheet.macroEnabled.12': 'xlsx',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.template': 'xlsx',
+  'application/vnd.ms-excel.template.macroEnabled.12': 'xlsx',
+  'application/vnd.openxmlformats-officedocument.presentationml.presentation': 'pptx',
+  'application/vnd.ms-powerpoint.presentation.macroEnabled.12': 'pptx',
+  'application/vnd.openxmlformats-officedocument.presentationml.template': 'pptx',
+  'application/vnd.ms-powerpoint.template.macroEnabled.12': 'pptx',
+  'application/vnd.openxmlformats-officedocument.presentationml.slideshow': 'pptx',
+  'application/vnd.ms-powerpoint.slideshow.macroEnabled.12': 'pptx',
+  'text/csv': 'csv'
+}
+
+/** Old OLE Office files RTWiki refuses at ingest and cannot preview here. */
+const LEGACY_OFFICE_MIME_TYPES = new Set(['application/msword', 'application/vnd.ms-powerpoint'])
+
+/**
+ * Containers RTWiki stores but the viewer has no renderer for. They stay
+ * downloadable; claiming a preview would be a lie.
+ */
+const NO_PREVIEW_MIME_TYPES = new Set([
+  'application/vnd.oasis.opendocument.text',
+  'application/vnd.oasis.opendocument.presentation',
+  'application/vnd.oasis.opendocument.spreadsheet',
+  'application/vnd.oasis.opendocument.graphics',
+  'application/rtf',
+  'application/epub+zip',
+  'application/x-tex'
+])
+
+/** Lower-cased final extension of a display name, or '' when there is none. */
+function extensionOf(displayName: string | undefined): string {
+  if (typeof displayName !== 'string') return ''
+  const dot = displayName.lastIndexOf('.')
+  if (dot < 0 || dot === displayName.length - 1) return ''
+  return displayName.slice(dot + 1).toLowerCase()
+}
+
+/**
+ * Chooses the preview owner for one File Note.
+ *
+ * The order matters: RTWiki's own renderers are checked before any viewer
+ * fallback, so a Markdown file is never handed to `marked` and a raw HTML file
+ * is never handed to the viewer's iframe — both would bypass RTWiki's single
+ * sanitisation/sandbox decisions.
+ */
+export function resolvePreviewStrategy(
+  detectedFormat: string,
+  displayName?: string
+): FilePreviewStrategy {
+  const mime = normaliseMimeType(detectedFormat) ?? ''
+
+  const viewerDocType = VIEWER_MIME_TYPES[mime]
+  if (viewerDocType !== undefined) return { kind: 'viewer', docType: viewerDocType }
+
+  if (LEGACY_OFFICE_MIME_TYPES.has(mime)) {
+    return { kind: 'unsupported', reason: 'legacy_office' }
+  }
+  if (NO_PREVIEW_MIME_TYPES.has(mime)) {
+    return { kind: 'unsupported', reason: 'no_preview' }
+  }
+
+  if (mime === 'text/markdown') return { kind: 'markdown' }
+  if (mime === 'text/html') return { kind: 'html' }
+  if (mime === 'application/json') return { kind: 'code', language: 'json' }
+
+  if (mime.startsWith('image/')) return { kind: 'image' }
+  if (mime.startsWith('audio/')) return { kind: 'media', mediaType: 'audio' }
+  if (mime.startsWith('video/')) return { kind: 'media', mediaType: 'video' }
+
+  // Signature-less text: the extension is only a naming hint. The one code
+  // language registry decides whether it is source; Markdown/HTML are routed
+  // to RTWiki's own renderers above, never to Shiki or the viewer.
+  if (mime === 'text/plain' || mime === '') {
+    const extension = extensionOf(displayName)
+    if (extension === 'md') return { kind: 'markdown' }
+    if (extension === 'html' || extension === 'htm') return { kind: 'html' }
+    const language = resolveCodeLanguage(extension)
+    if (language !== undefined && language !== 'markdown' && language !== 'html') {
+      return { kind: 'code', language }
+    }
+    return { kind: 'text' }
+  }
+
+  return { kind: 'unsupported', reason: 'no_preview' }
+}
+
+/**
+ * The "Open externally" target for a File Note. Documents use ADR-016's
+ * separate inline `/view` route; images and media are already drawn inline by
+ * the download route, so they use the canonical URL directly. Download always
+ * uses the canonical URL, whose server-set disposition forces a save.
+ */
+export function fileNoteOpenUrl(attachmentUrl: string, strategy: FilePreviewStrategy): string {
+  if (attachmentUrl === '') return ''
+  // Legacy Office files cannot be rendered by /view and are refused at ingest;
+  // hiding "Open externally" avoids a 404. Download remains available.
+  if (strategy.kind === 'unsupported' && strategy.reason === 'legacy_office') return ''
+  const isDocument =
+    strategy.kind === 'viewer' ||
+    strategy.kind === 'unsupported' ||
+    strategy.kind === 'text' ||
+    strategy.kind === 'markdown' ||
+    strategy.kind === 'code' ||
+    strategy.kind === 'html'
+  return isDocument ? `${attachmentUrl}/view` : attachmentUrl
+}

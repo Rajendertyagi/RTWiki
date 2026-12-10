@@ -50,8 +50,10 @@ test.describe('dedicated diagram and mind map pages', () => {
     await createViaDialog(page, title, 'diagram')
     // Starter flowchart renders immediately in view mode.
     await expect(page.getByTestId('diagram-rendered').locator('svg')).toBeVisible()
-    // The tree shows the new page with its type label.
-    await expect(page.locator('[role="tree"]').getByText(title)).toBeVisible()
+    // The tree shows the new page with its type label. Wunderbaum overwrites
+    // React's role="tree" with role="treegrid", so the stable hook is the
+    // container's test id (see tree-geometry.pwspec.ts:440).
+    await expect(page.getByTestId('page-tree').getByText(title)).toBeVisible()
   })
 
   test('create a Diagram child page from the tree context menu', async ({ page }) => {
@@ -68,7 +70,10 @@ test.describe('dedicated diagram and mind map pages', () => {
     await row.click({ button: 'right' })
     await expect(page.getByTestId('tree-context-menu')).toBeVisible()
     await page.getByRole('menuitem', { name: 'Insert child note' }).hover()
-    await page.getByRole('menuitem', { name: 'Diagram page' }).click()
+    // The type submenu is built from PAGE_TYPE_REGISTRY. There is no
+    // `newChildDiagramPage` key in UI_TEXT, so the diagram entry falls back to
+    // `diagramPage` ("Diagram") rather than the old hardcoded "Diagram page".
+    await page.getByRole('menuitem', { name: 'Diagram', exact: true }).click()
     await expect(page.getByTestId('diagram-workspace')).toBeVisible({ timeout: 15_000 })
     // The new page is a child of the parent (visible in breadcrumb or tree).
     await expect(page.getByTestId('diagram-rendered').locator('svg')).toBeVisible()
@@ -99,7 +104,9 @@ test.describe('dedicated diagram and mind map pages', () => {
     await row.click({ button: 'right' })
     await expect(page.getByTestId('tree-context-menu')).toBeVisible()
     await page.getByRole('menuitem', { name: 'Insert child note' }).hover()
-    await expect(page.getByRole('menuitem', { name: 'Diagram page' })).toBeVisible()
+    // Registry-driven label: no `newChildDiagramPage` key exists, so the entry
+    // falls back to `diagramPage` ("Diagram"). Mind Map is retired and absent.
+    await expect(page.getByRole('menuitem', { name: 'Diagram', exact: true })).toBeVisible()
     await expect(page.getByRole('menuitem', { name: 'Mind map page' })).toHaveCount(0)
   })
 

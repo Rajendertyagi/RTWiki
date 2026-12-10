@@ -94,6 +94,20 @@ test.afterAll(async ({ request }) => {
   }
 })
 
+/**
+ * The colour-scheme choice is stored in the shared SQLite settings table, so a
+ * previous spec's choice survives into this file. The dark-mode tests below
+ * drive the scheme with `emulateMedia`, which only works when the stored choice
+ * is `auto`; otherwise a pinned choice wins and `scheme(page)` disagrees with
+ * the emulated OS. Reset it before every test rather than relying on file order.
+ */
+test.beforeEach(async ({ request }) => {
+  const res = await request.put('/api/settings/appearance', {
+    data: { colorScheme: 'auto' }
+  })
+  expect(res.status(), 'reset appearance to auto').toBe(200)
+})
+
 /** The app's resolved colour scheme, from the DOM rather than a stored setting. */
 async function scheme(page: Page): Promise<string> {
   return page.evaluate(
@@ -160,20 +174,82 @@ test.describe('Markdown typography', () => {
     expect(border).not.toBe('0px none')
   })
 
-  test('prose is capped to a readable measure on a wide pane', async ({ page, request }) => {
+  test('prose uses the document inset and fills its pane on a wide viewport', async ({
+    page,
+    request
+  }) => {
     const title = uniqueTitle('Markdown measure')
     await seedMarkdown(request, title, 'A paragraph.\n')
     await page.setViewportSize({ width: 1600, height: 900 })
     await openPage(page, title)
 
-    const width = await page.evaluate(() => {
+    const measured = await page.evaluate(() => {
       const el = document.querySelector('[data-testid="markdown-rendered"]')
-      return el ? el.getBoundingClientRect().width : 0
+      if (!el) return null
+      const style = getComputedStyle(el)
+      const parent = el.parentElement
+      return {
+        width: el.getBoundingClientRect().width,
+        parentWidth: parent ? parent.getBoundingClientRect().width : 0,
+        paddingInlineStart: style.paddingInlineStart,
+        insetVar: style.getPropertyValue('--rtwiki-document-inset').trim()
+      }
     })
-    // 78ch at the pane's font size. Asserted as an upper bound rather than an
-    // exact figure so a font-size token change does not fail an unrelated test.
-    expect(width).toBeGreaterThan(0)
-    expect(width).toBeLessThan(1000)
+    expect(measured, 'the preview must exist').not.toBeNull()
+    // The prose measure is the Rich Note's mechanism: padding inside a surface that
+    // fills the pane, not a max-width cap that leaves dead gutters. The inset is the
+    // single shared token, so the computed padding must resolve to it.
+    expect(measured?.paddingInlineStart).toBe(measured?.insetVar)
+    expect(Number.parseFloat(measured?.insetVar ?? '0')).toBeGreaterThan(0)
+    // Fills its pane: the element takes the available width rather than capping at a
+    // narrow 78ch measure. On a 1600px viewport the preview shares the row with the
+    // sidebar but must still be substantially wider than the old cap.
+    expect(measured?.width).toBeGreaterThan(900)
+    expect(measured?.width).toBeLessThanOrEqual(measured?.parentWidth ?? 0)
+  })
+  test('heading anchor affordance is hidden at rest and revealed on hover and keyboard focus', async ({
+    page,
+    request
+  }) => {
+    const title = uniqueTitle('Markdown heading anchor')
+    await seedMarkdown(request, title, '## Anchor heading\n\nBody text.\n')
+    await openPage(page, title)
+
+    const heading = page.locator('[data-testid="markdown-rendered"] h2').first()
+    await expect(heading).toBeVisible()
+
+    const readAfterOpacity = (): Promise<string> =>
+      heading.evaluate((el) => getComputedStyle(el, '::after').opacity)
+
+    // At rest the affordance is present in the DOM but invisible, so it never shifts
+    // layout. Default opacity is 1, so this fails if the ::after rule is removed.
+    await expect.poll(readAfterOpacity).toBe('0')
+
+    // Hover reveals it.
+    await heading.hover()
+    await expect.poll(readAfterOpacity).toBe('1')
+
+    // Move the pointer away and confirm it returns to rest.
+    await page.locator('[data-testid="markdown-rendered"] p').first().hover()
+    await expect.poll(readAfterOpacity).toBe('0')
+
+    // Keyboard focus reveals it. Headings are not naturally tabbable, so the test
+    // gives this one a tabindex and tabs to it from a preceding focusable element -
+    // a deterministic keyboard path that triggers :focus-visible in Chromium.
+    await page.evaluate(() => {
+      const h = document.querySelector('[data-testid="markdown-rendered"] h2')
+      if (!h) return
+      h.setAttribute('tabindex', '0')
+      const before = document.createElement('button')
+      before.type = 'button'
+      before.id = 'before-heading-anchor-test'
+      before.textContent = 'before'
+      h.parentElement?.insertBefore(before, h)
+    })
+    await page.locator('#before-heading-anchor-test').focus()
+    await page.keyboard.press('Tab')
+    await expect(heading).toBeFocused()
+    await expect.poll(readAfterOpacity).toBe('1')
   })
 })
 

@@ -19,7 +19,8 @@ import {
   writeDesktopSettings,
   writeServerPort
 } from '../src/server/settings/index.js'
-import { SETTINGS_KEY_WINDOW_GEOMETRY } from '../src/shared/constants/index.js'
+
+const SETTINGS_KEY_WINDOW_GEOMETRY = 'window.geometry' as const
 
 let tempDir: string
 let db: ReturnType<typeof initDatabase>

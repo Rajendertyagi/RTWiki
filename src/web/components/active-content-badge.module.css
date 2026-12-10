@@ -1,0 +1,22 @@
+/* The badge is a real control (a button), so it must advertise that. */
+.target {
+  cursor: pointer;
+  /* Mantine uppercases Badge labels by default. This badge reports a state
+     sentence ("JavaScript off"), so it stays in sentence case (F7/F18). */
+  text-transform: none;
+}
+
+/* Right-hand state token on each menu item. */
+.state {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--mantine-spacing-xxs2);
+  color: var(--mantine-color-dimmed);
+  font-size: var(--mantine-font-size-xs);
+}
+
+/* The sandbox reminder is a sentence, not a one-word menu heading. */
+.note {
+  white-space: normal;
+  line-height: 1.4;
+}

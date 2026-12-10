@@ -16,6 +16,8 @@ function makePage(overrides: Partial<Page> = {}): Page {
     updatedAt: now,
     deletedAt: null,
     version: 1,
+    icon: null,
+    color: null,
     ...overrides
   }
 }

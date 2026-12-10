@@ -24,6 +24,7 @@ import {
 import { useDebouncedValue } from '@mantine/hooks'
 import { PREVIEW_REBUILD_DEBOUNCE_MS } from '@rtwiki/shared/constants'
 import type { PageType } from '@rtwiki/shared/contracts/pages'
+import type { NoteColor, NoteIcon } from '@rtwiki/shared/schemas/note-identity'
 import {
   MAX_VISUAL_PAGE_BLOCKS,
   parseVisualPageContent,
@@ -43,6 +44,7 @@ import { RightSidebarRegion } from '../workspace/right-sidebar-region.js'
 import { mapAutosaveStatus, type StatusSaveState } from '../workspace/save-state.js'
 import { DiagramBlockCard } from './diagram-block-card.js'
 import type { RenderErrorCode } from './diagram-canvas.js'
+import { DiagramToolbar } from './diagram-toolbar.js'
 import classes from './mermaid-workspace.module.css'
 import { starterSourceFor } from './starter-source.js'
 
@@ -99,6 +101,9 @@ export interface MermaidPageWorkspaceProps {
   pageType: Extract<PageType, 'diagram'>
   createdDate?: string
   updatedDate?: string
+  /** Per-page identity for the shared badge in the right sidebar. */
+  icon?: NoteIcon | null
+  color?: NoteColor | null
   onSaveContent?: (id: string, content: string) => Promise<boolean>
   onFlushRef?: (fn: (() => Promise<boolean>) | null) => void
   onSaveStateChange?: (state: {
@@ -118,6 +123,13 @@ export interface MermaidPageWorkspaceProps {
    * node means the toolbar never re-renders because the workspace re-rendered.
    */
   onCreateActionsReady?: (actions: DiagramCreateActions | null) => void
+  /** The page title, shown in the minimal shell kept inside fullscreen. */
+  pageTitle?: string
+  /**
+   * Tells the host whether the overlay is up, so it can hide the normal toolbar
+   * row and leave exactly one `[role="toolbar"]` in the DOM (R-A).
+   */
+  onFullscreenChange?: (fullscreen: boolean) => void
 }
 
 const ERROR_MESSAGE = UI_TEXT.diagramErrorTitle
@@ -134,11 +146,15 @@ export default function MermaidPageWorkspace({
   pageType,
   createdDate,
   updatedDate,
+  icon,
+  color,
   onSaveContent,
   onFlushRef,
   onSaveStateChange,
   onOpenPage,
-  onCreateActionsReady
+  onCreateActionsReady,
+  pageTitle,
+  onFullscreenChange
 }: MermaidPageWorkspaceProps): JSX.Element {
   // The secure Mermaid pipeline keys its render IDs by block type. The Mind Map
   // page is retired, so a Diagram page is always the `diagram` token. The
@@ -180,6 +196,11 @@ export default function MermaidPageWorkspace({
   const [debouncedDraft] = useDebouncedValue(draft, PREVIEW_REBUILD_DEBOUNCE_MS)
   const [liveSvg, setLiveSvg] = useState<string | null>(null)
   const [liveError, setLiveError] = useState<RenderErrorCode | null>(null)
+  // Bumped on every live render so React remounts the SVG host and re-applies
+  // dangerouslySetInnerHTML. Mermaid's render() removes the previously injected
+  // <svg> element with the same deterministic id from the document; when the new
+  // SVG string is identical React would otherwise skip the DOM update.
+  const [liveRenderKey, setLiveRenderKey] = useState(0)
   // Bumped by the page-level Refresh. It reaches every block, so one press
   // re-renders the whole page rather than only the block that happens to be
   // failing.
@@ -202,6 +223,13 @@ export default function MermaidPageWorkspace({
     pageId,
     onSave: handleSave
   })
+
+  // The host hides its own toolbar row while the overlay is up, so the overlay
+  // can render the same shell without leaving a second one in the DOM.
+  useEffect(() => {
+    onFullscreenChange?.(fullscreen)
+  }, [fullscreen, onFullscreenChange])
+  useEffect(() => () => onFullscreenChange?.(false), [onFullscreenChange])
 
   useEffect(() => {
     onSaveStateChange?.({
@@ -265,8 +293,10 @@ export default function MermaidPageWorkspace({
       signal: ac.signal
     }).then((result) => {
       if (gen !== liveGenRef.current) return
-      if (result.ok) setLiveSvg(result.svg)
-      else {
+      if (result.ok) {
+        setLiveSvg(result.svg)
+        setLiveRenderKey((key) => key + 1)
+      } else {
         // Superseded or unmounted: not a failure, so keep the current diagram.
         if (result.code === 'cancelled' || result.code === 'empty_source') return
         setLiveSvg(null)
@@ -558,8 +588,12 @@ export default function MermaidPageWorkspace({
   const renderSvgArea = (currentSvg: string): JSX.Element => (
     <div className={`${classes.svgHost} ${fit ? classes.fit : classes.actual}`}>
       {/* Sanitized by svg-sanitize.ts + Mermaid strict-mode DOMPurify. */}
-      {/* biome-ignore lint/security/noDangerouslySetInnerHtml: contained sanitized SVG rendering */}
-      <div className={classes.svgInner} dangerouslySetInnerHTML={{ __html: currentSvg }} />
+      <div
+        key={liveRenderKey}
+        className={classes.svgInner}
+        // biome-ignore lint/security/noDangerouslySetInnerHtml: contained sanitized SVG rendering
+        dangerouslySetInnerHTML={{ __html: currentSvg }}
+      />
     </div>
   )
 
@@ -625,6 +659,9 @@ export default function MermaidPageWorkspace({
     <RightSidebarRegion
       pageId={pageId}
       pageTypeLabel={UI_TEXT.diagramPage}
+      pageType="diagram"
+      icon={icon}
+      color={color}
       createdDate={createdDate ?? ''}
       updatedDate={updatedDate ?? ''}
       onOpenPage={onOpenPage}
@@ -637,6 +674,29 @@ export default function MermaidPageWorkspace({
       data-testid={`${pageType}-workspace`}
       data-mode={editingIndex === null ? 'view' : 'edit'}
     >
+      {/*
+       * Fullscreen keeps a minimal shell: the page title, its save status and
+       * the SAME toolbar the normal workspace uses. It used to drop all three
+       * and leave only the diagram card with three tiny icons (F11).
+       */}
+      {fullscreen ? (
+        <div className={classes.fullscreenShell}>
+          <Group justify="space-between" wrap="nowrap" className={classes.fullscreenHeader}>
+            <Group gap="xs" wrap="nowrap">
+              <Text size="sm" fw={600} className={classes.fullscreenTitle}>
+                {pageTitle || UI_TEXT.untitledPage}
+              </Text>
+              <Text size="xs" c="dimmed">
+                {UI_TEXT.diagramPage}
+              </Text>
+            </Group>
+            <Text size="xs" c="dimmed" data-testid="diagram-fullscreen-status">
+              {isDirty ? UI_TEXT.saveStatusPending : UI_TEXT.saveStatusSaved}
+            </Text>
+          </Group>
+          <DiagramToolbar actions={readCreateActions()} />
+        </div>
+      ) : null}
       {parseFailed ? (
         <Text size="sm" c="red" role="alert" data-testid={`${pageType}-parse-error`}>
           {parsed.error}

@@ -1,13 +1,14 @@
 import { type APIRequestContext, expect, type Frame, type Page, test } from '@playwright/test'
 
 /**
- * Real-Chromium security suite for sandboxed HTML previews (Phase 4A).
+ * Real-Chromium security suite for sandboxed HTML previews.
  *
  * String/unit tests cannot prove CSP or sandbox enforcement, so every
  * security property below is exercised in a real browser against the real
- * built application. Probes run INSIDE the seeded JavaScript pane (which is
- * itself nonce'd), recording outcomes and `securitypolicyviolation` events
- * into the frame's own DOM — no test-injected script bypasses page policies.
+ * built application. Probes run as authored document scripts (enabled mode)
+ * or are stripped/ignored (inert mode), recording outcomes and
+ * `securitypolicyviolation` events into the frame's own DOM — no
+ * test-injected script bypasses page policies.
  */
 
 const PREVIEW_FRAME = '[data-testid="preview-iframe"]'
@@ -34,11 +35,14 @@ async function seedHtmlPage(
   title: string,
   options: SeedOptions = {}
 ): Promise<void> {
+  // One complete document: css/javascript options become inline elements of
+  // the single authored HTML document, exactly as a user would write them.
+  const documentHtml = `${options.css ? `<style>${options.css}</style>` : ''}${
+    options.html ?? '<p id="seed-body">seed body</p>'
+  }${options.javascript ? `<script>${options.javascript}</script>` : ''}`
   const content = JSON.stringify({
-    version: 2,
-    html: options.html ?? '<p id="seed-body">seed body</p>',
-    css: options.css ?? '',
-    javascript: options.javascript ?? '',
+    version: 3,
+    html: documentHtml,
     jsEnabled: options.jsEnabled ?? true
   })
   const res = await request.post('/api/pages', {
@@ -103,16 +107,21 @@ async function awaitPreviewReady(page: Page): Promise<void> {
   await expect(page.locator(PREVIEW_ROOT)).toHaveAttribute('data-preview-status', 'ready')
 }
 
-function srcdocFrame(page: Page): Frame {
-  const frame = page.frames().find((f) => f.url() === 'about:srcdoc')
-  if (!frame) {
-    throw new Error('srcdoc preview frame not found')
+async function previewFrame(page: Page): Promise<Frame> {
+  const deadline = Date.now() + 15_000
+  while (Date.now() < deadline) {
+    const frames = page.frames()
+    const frame =
+      frames.find((f) => f.url().includes('/api/html-preview/')) ??
+      frames.find((f) => f.url() === 'about:srcdoc')
+    if (frame) return frame
+    await page.waitForTimeout(100)
   }
-  return frame
+  throw new Error('preview frame not found')
 }
 
 async function readViolations(page: Page): Promise<string[]> {
-  return srcdocFrame(page).evaluate(() => (window as AppWindow).__violations ?? [])
+  return (await previewFrame(page)).evaluate(() => (window as AppWindow).__violations ?? [])
 }
 
 async function waitForViolation(
@@ -156,9 +165,16 @@ const PROBE_JS = [
   'var extScript = document.createElement("script");',
   'extScript.src = "https://external-probe.invalid/x.js";',
   'document.head.appendChild(extScript);',
+  'var extHttp = document.createElement("script");',
+  'extHttp.src = "http://external-probe.invalid/x.js";',
+  'document.head.appendChild(extHttp);',
   'fetch("https://external-probe.invalid/data").then(',
-  '  function () { mark("fetch", "allowed"); },',
-  '  function () { mark("fetch", "blocked"); }',
+  '  function () { mark("fetchHttps", "resolved"); },',
+  '  function () { mark("fetchHttps", "rejected"); }',
+  ');',
+  'fetch("http://external-probe.invalid/data").then(',
+  '  function () { mark("fetchHttp", "resolved"); },',
+  '  function () { mark("fetchHttp", "rejected"); }',
   ');',
   'try {',
   '  var ws = new WebSocket("wss://external-probe.invalid/ws");',
@@ -248,7 +264,7 @@ test.describe('HTML preview security (real Chromium)', () => {
 
   // --- Execution and normalization ---
 
-  test('JavaScript-pane code executes inside the sandbox', async ({ page, request }) => {
+  test('authored document script executes inside the sandbox', async ({ page, request }) => {
     const title = uniqueTitle('JS Exec')
     await seedHtmlPage(request, title, { javascript: PROBE_JS })
     await openPlain(page, title)
@@ -264,7 +280,8 @@ test.describe('HTML preview security (real Chromium)', () => {
     const title = uniqueTitle('Html Script')
     const smuggledScript = '<script>window.__htmlPaneRan = true;</script>'
     await seedHtmlPage(request, title, {
-      html: `<p>before</p>${smuggledScript}<p id="after-marker">after</p>`
+      html: `<p>before</p>${smuggledScript}<p id="after-marker">after</p>`,
+      jsEnabled: false
     })
     await openPlain(page, title)
 
@@ -284,7 +301,8 @@ test.describe('HTML preview security (real Chromium)', () => {
     const title = uniqueTitle('Inline Handler')
     await seedHtmlPage(request, title, {
       html: `<button onclick="document.documentElement.setAttribute('data-handler','ran')">go</button>`,
-      javascript: PROBE_JS
+      javascript: PROBE_JS,
+      jsEnabled: false
     })
     await openPlain(page, title)
     await awaitPreviewReady(page)
@@ -296,7 +314,7 @@ test.describe('HTML preview security (real Chromium)', () => {
 
   // --- Platform enforcement probes ---
 
-  test('eval is blocked despite being attempted from the executing JS pane', async ({
+  test('eval is blocked despite being attempted from the executing authored script', async ({
     page,
     request
   }) => {
@@ -308,32 +326,57 @@ test.describe('HTML preview security (real Chromium)', () => {
     await expect(frame.locator('html[data-eval^="blocked"]')).toBeAttached()
   })
 
-  test('dynamically injected unnonced inline script is blocked', async ({ page, request }) => {
-    const title = uniqueTitle('Unnonced Script')
+  test('dynamically injected inline script executes in authored mode (authorized inline)', async ({
+    page,
+    request
+  }) => {
+    const title = uniqueTitle('Dynamic Inline')
     await seedHtmlPage(request, title, { javascript: PROBE_JS })
     await openPlain(page, title)
 
     const frame = page.frameLocator(PREVIEW_FRAME)
-    await expect(frame.locator('html[data-unnonced="blocked"]')).toBeAttached({ timeout: 10_000 })
-    await waitForViolation(page, 'script-src', 'unnonced inline script')
+    await expect(frame.locator('html[data-unnonced="ran"]')).toBeAttached({ timeout: 10_000 })
   })
 
-  test('external script loading is blocked', async ({ page, request }) => {
+  test('HTTPS external script and fetch are permitted by the preview policy', async ({
+    page,
+    request
+  }) => {
+    const title = uniqueTitle('Https Allowed')
+    await seedHtmlPage(request, title, { javascript: PROBE_JS })
+    await openPlain(page, title)
+
+    // Give both attempts time to run and any violation to be recorded.
+    await page.waitForTimeout(2000)
+    const violations = await readViolations(page)
+    expect(
+      violations.some((v) => v.includes('https://external-probe.invalid/x.js')),
+      'HTTPS script must not be CSP-blocked'
+    ).toBe(false)
+    expect(
+      violations.some(
+        (v) => v.startsWith('connect-src') && v.includes('https://external-probe.invalid/data')
+      ),
+      'HTTPS fetch must not be CSP-blocked'
+    ).toBe(false)
+  })
+
+  test('HTTP external script is blocked by the preview policy', async ({ page, request }) => {
     const title = uniqueTitle('External Script')
     await seedHtmlPage(request, title, { javascript: PROBE_JS })
     await openPlain(page, title)
 
-    await waitForViolation(page, 'script-src', 'external script')
+    await waitForViolation(page, 'script-src', 'HTTP external script')
   })
 
-  test('fetch requests are blocked', async ({ page, request }) => {
+  test('HTTP fetch is blocked by the preview policy', async ({ page, request }) => {
     const title = uniqueTitle('Fetch Blocked')
     await seedHtmlPage(request, title, { javascript: PROBE_JS })
     await openPlain(page, title)
 
     const frame = page.frameLocator(PREVIEW_FRAME)
-    await expect(frame.locator('html[data-fetch="blocked"]')).toBeAttached()
-    await waitForViolation(page, 'connect-src', 'fetch')
+    await expect(frame.locator('html[data-fetchHttp="rejected"]')).toBeAttached()
+    await waitForViolation(page, 'connect-src', 'HTTP fetch')
   })
 
   test('WebSocket connections are blocked', async ({ page, request }) => {
@@ -396,12 +439,12 @@ test.describe('HTML preview security (real Chromium)', () => {
     expect(msgs.some((m) => m.startsWith('rtwiki-preview-error|anchor-navigation|'))).toBe(true)
   })
 
-  test('sandbox attribute is exactly allow-scripts with srcdoc delivery', async ({
+  test('sandbox attribute is exactly allow-scripts with srcdoc delivery (inert)', async ({
     page,
     request
   }) => {
     const title = uniqueTitle('Sandbox Attr')
-    await seedHtmlPage(request, title)
+    await seedHtmlPage(request, title, { jsEnabled: false })
     await openPlain(page, title)
 
     const iframe = page.locator(PREVIEW_FRAME)
@@ -429,7 +472,7 @@ test.describe('HTML preview security (real Chromium)', () => {
 
     // Posted from INSIDE the frame (correct source) but with a wrong
     // channel: rejected.
-    await srcdocFrame(page).evaluate(() => {
+    await (await previewFrame(page)).evaluate(() => {
       parent.postMessage(
         { type: 'rtwiki-preview-error', channel: 'f'.repeat(32), operation: 'wrong-channel' },
         '*'
@@ -444,7 +487,21 @@ test.describe('HTML preview security (real Chromium)', () => {
       )
     }, channel)
 
-    await page.waitForTimeout(500)
+    // Both probes are delivered asynchronously via postMessage. Wait until the
+    // recorder has actually seen them before asserting the app ignored them;
+    // a fixed sleep could pass before either message was dispatched.
+    await expect
+      .poll(
+        async () => {
+          const seen = await readMessages(page)
+          return (
+            seen.some((m) => m.includes('|wrong-channel|')) &&
+            seen.some((m) => m.includes('|source-spoof|'))
+          )
+        },
+        { timeout: 10_000, message: 'both rejection probes must reach the application window' }
+      )
+      .toBe(true)
     await expect(page.locator(PREVIEW_ROOT)).toHaveAttribute('data-preview-status', 'ready')
     await expect(page.getByText(RUNTIME_ISSUE_TEXT)).toHaveCount(0)
   })
@@ -484,7 +541,7 @@ test.describe('HTML preview security (real Chromium)', () => {
     })
 
     const title = uniqueTitle('No Nonce')
-    await seedHtmlPage(request, title)
+    await seedHtmlPage(request, title, { jsEnabled: false })
 
     // Strip the nonce meta from the served document: the app must fail
     // closed instead of building a preview that could not execute.

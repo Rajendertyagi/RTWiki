@@ -44,6 +44,27 @@ async function drawnWidth(page: Page, svgTestId: string): Promise<number> {
     .evaluate((el: SVGElement) => Math.round(el.getBoundingClientRect().width))
 }
 
+/**
+ * A "nothing changed" assertion cannot use `expect.poll`: poll stops at the first
+ * passing sample, so it would pass instantly and never give a stray write time to
+ * land. This samples the whole bounded window and asserts at every sample, which
+ * is what "nothing was written during the debounce" actually means.
+ */
+async function expectStableFor(
+  sample: () => Promise<string>,
+  assert: (value: string) => void,
+  durationMs: number
+): Promise<void> {
+  const start = Date.now()
+  let elapsed = 0
+  while (elapsed < durationMs) {
+    assert(await sample())
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    elapsed = Date.now() - start
+  }
+  assert(await sample())
+}
+
 /** Seeds a Rich Note holding one block of the given type. */
 async function seedNote(
   request: APIRequestContext,
@@ -77,7 +98,6 @@ test.describe('diagram view controls', () => {
     await expect(page.locator('[data-testid="diagram-svg"] svg').first()).toBeVisible({
       timeout: 20_000
     })
-    await page.waitForTimeout(400)
 
     // All eight controls are present.
     for (const id of [
@@ -93,10 +113,12 @@ test.describe('diagram view controls', () => {
       await expect(page.getByTestId(id)).toHaveCount(1)
     }
 
-    expect(await readViewState(page, '[data-testid="diagram-svg"]')).toEqual({
-      x: '0px',
-      scale: '1'
-    })
+    await expect
+      .poll(() => readViewState(page, '[data-testid="diagram-svg"]'))
+      .toEqual({
+        x: '0px',
+        scale: '1'
+      })
 
     // The cluster is revealed on hover and is inert until then, so a click has to
     // hover the block first. That is deliberate: a permanently visible pad of eight
@@ -104,16 +126,20 @@ test.describe('diagram view controls', () => {
     await page.locator('[data-testid="diagram-preview"]').hover()
     await page.getByTestId('note-view-zoom-in').click()
     await page.getByTestId('note-view-pan-right').click()
-    expect(await readViewState(page, '[data-testid="diagram-svg"]')).toEqual({
-      x: '40px',
-      scale: '1.25'
-    })
+    await expect
+      .poll(() => readViewState(page, '[data-testid="diagram-svg"]'))
+      .toEqual({
+        x: '40px',
+        scale: '1.25'
+      })
 
     await page.getByTestId('note-view-reset-view').click()
-    expect(await readViewState(page, '[data-testid="diagram-svg"]')).toEqual({
-      x: '0px',
-      scale: '1'
-    })
+    await expect
+      .poll(() => readViewState(page, '[data-testid="diagram-svg"]'))
+      .toEqual({
+        x: '0px',
+        scale: '1'
+      })
 
     await page.getByTestId('note-view-full-screen').click()
     await expect(page.getByTestId('note-view-full-screen-open')).toBeVisible()
@@ -123,13 +149,22 @@ test.describe('diagram view controls', () => {
     // Moving the picture must not write to the document. Only a real block-size
     // change is stored, so a stored width after all this would mean the view
     // controls had started editing the page.
-    await page.waitForTimeout(1200)
-    const after = (await (await request.get(`/api/pages/${created.page.id}`)).json()) as {
-      page?: { content: string }
-      content?: string
+    const readStored = async (): Promise<string> => {
+      const after = (await (await request.get(`/api/pages/${created.page.id}`)).json()) as {
+        page?: { content: string }
+        content?: string
+      }
+      return after.page?.content ?? after.content ?? ''
     }
-    const raw = after.page?.content ?? after.content ?? ''
-    expect(raw).not.toContain('"width"')
+    await expectStableFor(
+      readStored,
+      (raw) => {
+        expect(raw, 'the view controls must not write a width to the document').not.toContain(
+          '"width"'
+        )
+      },
+      1200
+    )
   })
 
   test('a diagram is never stretched past its own size, whatever the box does', async ({
@@ -144,7 +179,6 @@ test.describe('diagram view controls', () => {
     await expect(page.locator('[data-testid="diagram-svg"] svg').first()).toBeVisible({
       timeout: 20_000
     })
-    await page.waitForTimeout(400)
 
     const natural = await drawnWidth(page, '[data-testid="diagram-svg"]')
     expect(natural).toBe(196)
@@ -158,12 +192,13 @@ test.describe('diagram view controls', () => {
     // inferred: it is the state this test exists to prevent returning.
     await page.locator('[data-testid="diagram-preview"]').hover()
     await page.getByTestId('diagram-preset-large').click({ force: true })
-    await page.waitForTimeout(600)
-    expect(await drawnWidth(page, '[data-testid="diagram-svg"]')).toBe(natural)
+    await expect.poll(() => drawnWidth(page, '[data-testid="diagram-svg"]')).toBe(natural)
 
     // And it shrinks only when the box is genuinely narrower than the diagram.
     await page.getByTestId('diagram-preset-small').click({ force: true })
-    await page.waitForTimeout(600)
+    await expect
+      .poll(() => drawnWidth(page, '[data-testid="diagram-svg"]'))
+      .toBeLessThanOrEqual(natural)
     const small = await drawnWidth(page, '[data-testid="diagram-svg"]')
     expect(small).toBeGreaterThan(0)
     expect(small).toBeLessThanOrEqual(natural)
@@ -182,7 +217,6 @@ test.describe('diagram view controls', () => {
     await expect(
       page.locator('section[data-testid="diagram-block-0"] [data-testid="diagram-rendered"] svg')
     ).toBeVisible({ timeout: 20_000 })
-    await page.waitForTimeout(500)
 
     for (const id of [
       'diagram-block-0-pan-up',
@@ -205,7 +239,7 @@ test.describe('diagram view controls', () => {
     ).toHaveCount(1)
 
     const state = () => readViewState(page, '[data-testid="diagram-block-0-svg"]')
-    expect(await state()).toEqual({ x: '0px', scale: '1' })
+    await expect.poll(state).toEqual({ x: '0px', scale: '1' })
 
     // The cluster is revealed on hover and is inert until then, so a click has to
     // hover the block first. That is deliberate: a permanently visible pad of eight
@@ -213,9 +247,9 @@ test.describe('diagram view controls', () => {
     await page.locator('section[data-testid="diagram-block-0"]').hover()
     await page.getByTestId('diagram-block-0-zoom-in').click()
     await page.getByTestId('diagram-block-0-pan-down').click()
-    expect(await state()).toEqual({ x: '0px', scale: '1.25' })
+    await expect.poll(state).toEqual({ x: '0px', scale: '1.25' })
     await page.getByTestId('diagram-block-0-reset-view').click()
-    expect(await state()).toEqual({ x: '0px', scale: '1' })
+    await expect.poll(state).toEqual({ x: '0px', scale: '1' })
   })
 
   test('a note block that still holds a mindMap uses the one shared view', async ({
@@ -249,12 +283,12 @@ test.describe('diagram view controls', () => {
 
     // And it is the working one: pressing it scales the picture.
     const state = () => readViewState(page, '[data-testid="mindMap-svg"]')
-    expect(await state()).toEqual({ x: '0px', scale: '1' })
+    await expect.poll(state).toEqual({ x: '0px', scale: '1' })
     // The preview pane is `${blockType}-preview`, so a `mindMap` block's is not
     // `diagram-preview`.
     await page.locator('[data-testid="mindMap-preview"]').hover()
     await page.getByTestId('note-view-zoom-in').click()
-    expect(await state()).toEqual({ x: '0px', scale: '1.25' })
+    await expect.poll(state).toEqual({ x: '0px', scale: '1.25' })
   })
 
   // The three tests below each guard one reported fault. Every one was reproduced
@@ -276,7 +310,6 @@ test.describe('diagram view controls', () => {
     await expect(page.locator('[data-testid="diagram-svg"] svg').first()).toBeVisible({
       timeout: 20_000
     })
-    await page.waitForTimeout(400)
     await page.locator('[data-testid="diagram-preview"]').hover()
 
     // Asserted on the *painted* position, not on the custom property. The property
@@ -294,21 +327,21 @@ test.describe('diagram view controls', () => {
 
     const startTop = await edge('top')
     await page.getByTestId('note-view-pan-up').click()
-    await page.waitForTimeout(200)
-    expect(await edge('top'), 'pan up must move the picture toward the top').toBeLessThan(startTop)
+    await expect
+      .poll(() => edge('top'), 'pan up must move the picture toward the top')
+      .toBeLessThan(startTop)
 
     await page.getByTestId('note-view-pan-down').click()
-    await page.waitForTimeout(200)
-    expect(await edge('top'), 'pan down must undo pan up').toBe(startTop)
+    await expect.poll(() => edge('top'), 'pan down must undo pan up').toBe(startTop)
 
     // The horizontal pair, which was already right and must stay right.
     const startLeft = await edge('left')
     await page.getByTestId('note-view-pan-right').click()
-    await page.waitForTimeout(200)
-    expect(await edge('left'), 'pan right must move the picture right').toBeGreaterThan(startLeft)
+    await expect
+      .poll(() => edge('left'), 'pan right must move the picture right')
+      .toBeGreaterThan(startLeft)
     await page.getByTestId('note-view-pan-left').click()
-    await page.waitForTimeout(200)
-    expect(await edge('left'), 'pan left must undo pan right').toBe(startLeft)
+    await expect.poll(() => edge('left'), 'pan left must undo pan right').toBe(startLeft)
   })
 
   test('full screen grows the diagram, carries its own controls, and comes back exactly', async ({
@@ -334,7 +367,6 @@ test.describe('diagram view controls', () => {
     await expect(page.locator('[data-testid="diagram-svg"] svg').first()).toBeVisible({
       timeout: 20_000
     })
-    await page.waitForTimeout(400)
 
     const read = async (): Promise<{
       svgCount: number
@@ -368,11 +400,22 @@ test.describe('diagram view controls', () => {
 
     const before = await read()
     expect(before.svgCount, 'one diagram in the document').toBe(1)
+    const [beforeW, beforeH] = before.diagram.split('x').map(Number)
 
     await page.locator('[data-testid="diagram-preview"]').hover()
     await page.getByTestId('note-view-full-screen').click()
     await expect(page.getByTestId('note-view-full-screen-open')).toBeVisible()
-    await page.waitForTimeout(600)
+    // The fit is applied in an effect after the overlay mounts, so wait for the
+    // visible growth rather than for a fixed interval.
+    await expect
+      .poll(
+        async () => {
+          const [w] = (await read()).diagram.split('x').map(Number)
+          return w ?? 0
+        },
+        { message: 'the diagram must grow in full screen' }
+      )
+      .toBeGreaterThan(beforeW ?? 0)
 
     const during = await read()
     expect(during.padInOverlay, 'full screen must carry the view controls').toBe(1)
@@ -383,7 +426,6 @@ test.describe('diagram view controls', () => {
     expect(during.box, 'the block keeps its size while full screen is open').toBe(before.box)
     // And the picture is genuinely bigger, which is the whole point of the button.
     const [duringW, duringH] = during.diagram.split('x').map(Number)
-    const [beforeW, beforeH] = before.diagram.split('x').map(Number)
     expect(
       duringH ?? 0,
       `the diagram must grow in full screen: ${before.diagram} -> ${during.diagram}`
@@ -395,7 +437,9 @@ test.describe('diagram view controls', () => {
 
     await page.keyboard.press('Escape')
     await expect(page.getByTestId('note-view-full-screen-open')).toHaveCount(0)
-    await page.waitForTimeout(600)
+    await expect
+      .poll(async () => (await read()).diagram, 'the diagram returns to the size it had')
+      .toBe(before.diagram)
 
     // Back exactly as it was. This is the assertion that catches the trap the first
     // attempt at the fit fell into: it multiplied a screen-fit scale into the
@@ -429,28 +473,42 @@ test.describe('diagram view controls', () => {
     await expect(page.locator('[data-testid="diagram-svg"] svg').first()).toBeVisible({
       timeout: 20_000
     })
-    await page.waitForTimeout(400)
 
     await page.locator('[data-testid="diagram-preview"]').hover()
     await page.getByTestId('diagram-preset-fit').click({ force: true })
-    await page.waitForTimeout(700)
 
-    const measured = await page
-      .getByTestId('note-view-pan-up')
-      .locator('..')
-      .evaluate((el: HTMLElement) => {
-        const container = document.querySelector('[data-testid="diagram-container"]') as HTMLElement
-        const p = el.getBoundingClientRect()
-        const c = container.getBoundingClientRect()
-        const button = el.querySelector('[data-testid="note-view-zoom-in"]')
-        const b = button?.getBoundingClientRect()
-        return {
-          pad: `${Math.round(p.width)}x${Math.round(p.height)}`,
-          container: Math.round(c.height),
-          padInsideBlock: p.top >= c.top - 1 && p.bottom <= c.bottom + 1 && p.left >= c.left - 1,
-          zoomButtonReachable: b !== null && b !== undefined && b.height > 0 && b.top >= c.top - 1
-        }
-      })
+    const measure = async () =>
+      await page
+        .getByTestId('note-view-pan-up')
+        .locator('..')
+        .evaluate((el: HTMLElement) => {
+          const container = document.querySelector(
+            '[data-testid="diagram-container"]'
+          ) as HTMLElement
+          const p = el.getBoundingClientRect()
+          const c = container.getBoundingClientRect()
+          const button = el.querySelector('[data-testid="note-view-zoom-in"]')
+          const b = button?.getBoundingClientRect()
+          return {
+            pad: `${Math.round(p.width)}x${Math.round(p.height)}`,
+            container: Math.round(c.height),
+            padInsideBlock: p.top >= c.top - 1 && p.bottom <= c.bottom + 1 && p.left >= c.left - 1,
+            zoomButtonReachable: b !== null && b !== undefined && b.height > 0 && b.top >= c.top - 1
+          }
+        })
+
+    // The preset resizes the box; wait for the pad to be laid out inside its final
+    // shape instead of guessing how long that takes.
+    await expect
+      .poll(
+        async () => {
+          const m = await measure()
+          return m.pad !== '0x0' && m.padInsideBlock && m.zoomButtonReachable
+        },
+        { message: 'the control pad must be laid out inside the short block' }
+      )
+      .toBe(true)
+    const measured = await measure()
 
     expect(measured.pad, 'the control pad has a real size').not.toBe('0x0')
     expect(
@@ -474,11 +532,9 @@ test.describe('diagram view controls', () => {
         .evaluate((el: SVGElement) => Math.round(el.getBoundingClientRect().width))
     const beforeZoom = await width()
     await page.getByTestId('note-view-zoom-in').click()
-    await page.waitForTimeout(250)
-    expect(await width(), 'zoom must do something on a short block').toBeGreaterThan(beforeZoom)
+    await expect.poll(width, 'zoom must do something on a short block').toBeGreaterThan(beforeZoom)
     await page.getByTestId('note-view-reset-view').click()
-    await page.waitForTimeout(250)
-    expect(await width(), 'reset must undo it again').toBe(beforeZoom)
+    await expect.poll(width, 'reset must undo it again').toBe(beforeZoom)
   })
 
   /*
@@ -507,7 +563,15 @@ test.describe('diagram view controls', () => {
         .first()
         .boundingBox()
       if (b) await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2)
-      await page.waitForTimeout(350)
+      // The cluster is inert until hover: opacity 0 and pointer-events none. Wait
+      // for the computed style to flip rather than for a fixed settle interval.
+      await expect
+        .poll(() =>
+          page
+            .getByTestId('diagram-block-0-zoom-in')
+            .evaluate((el) => getComputedStyle(el.parentElement as HTMLElement).pointerEvents)
+        )
+        .toBe('auto')
     }
 
     test('zoom does not change the stored block size, and full screen restores it', async ({
@@ -529,7 +593,19 @@ test.describe('diagram view controls', () => {
       expect(res.status()).toBe(201)
       await page.setViewportSize({ width: 1440, height: 900 })
       await page.goto('/')
-      await page.waitForTimeout(1500)
+      await expect
+        .poll(
+          () =>
+            page.evaluate(
+              (t) =>
+                Array.from(document.querySelectorAll('button')).some(
+                  (b) => b.getAttribute('aria-label') === `Open ${t}`
+                ),
+              title
+            ),
+          { message: 'the new page must appear in the tree' }
+        )
+        .toBe(true)
       await page.evaluate((t) => {
         const btn = Array.from(document.querySelectorAll('button')).find(
           (b) => b.getAttribute('aria-label') === `Open ${t}`
@@ -541,52 +617,76 @@ test.describe('diagram view controls', () => {
         .locator('[data-testid="diagram-block-0-container"]')
         .first()
         .scrollIntoViewIfNeeded()
-      await page.waitForTimeout(600)
+      await expect(
+        page.locator('[data-testid="diagram-block-0-container"] svg').first()
+      ).toBeVisible({ timeout: 20_000 })
       await page.getByTestId('diagram-block-0-preset-medium').click()
-      await page.waitForTimeout(1000)
 
       const container = page.getByTestId('diagram-block-0-container')
       const stored = async () => ({
         w: await container.getAttribute('data-width'),
         h: await container.getAttribute('data-height')
       })
+      // The preset commits a real width/height to the block; wait for those
+      // attributes instead of guessing how long the commit takes.
+      await expect.poll(async () => (await stored()).w).toMatch(/^\d+$/)
       const before = await stored()
 
       await hoverBlock(page)
       await page.getByTestId('diagram-block-0-zoom-in').click()
       await page.getByTestId('diagram-block-0-pan-down').click()
-      await page.waitForTimeout(500)
+      await expectStableFor(
+        async () => JSON.stringify(await stored()),
+        (raw) => {
+          expect(
+            JSON.parse(raw),
+            'zoom and pan are view state and must not touch the document'
+          ).toEqual(before)
+        },
+        500
+      )
       expect(await stored(), 'zoom and pan are view state and must not touch the document').toEqual(
         before
       )
 
       await hoverBlock(page)
       await page.getByTestId('diagram-block-0-full-screen').click()
-      await page.waitForTimeout(1000)
+      await expect(page.getByTestId('diagram-block-0-full-screen-open')).toBeVisible()
       await page.keyboard.press('Escape')
-      await page.waitForTimeout(1000)
+      await expect(page.getByTestId('diagram-block-0-full-screen-open')).toHaveCount(0)
 
       expect(await stored(), 'leaving full screen must not alter the stored size').toEqual(before)
-      expect(
-        await container.evaluate((el) => Math.round(el.getBoundingClientRect().height)),
-        'the rendered box must come back at its stored height'
-      ).toBe(Number(before.h))
-      expect(
-        await page.evaluate(() => {
-          const l = document.querySelector<HTMLElement>(
-            '[data-testid="diagram-block-0-container"] [class*="_layer_"]'
-          )
-          return l ? getComputedStyle(l).getPropertyValue('--view-fit').trim() : '(gone)'
-        }),
-        'the full-screen fit scale must be cleared, or it multiplies into the box view'
-      ).toBe('')
+      await expect
+        .poll(
+          () => container.evaluate((el) => Math.round(el.getBoundingClientRect().height)),
+          'the rendered box must come back at its stored height'
+        )
+        .toBe(Number(before.h))
+      await expect
+        .poll(
+          () =>
+            page.evaluate(() => {
+              const l = document.querySelector<HTMLElement>(
+                '[data-testid="diagram-block-0-container"] [class*="_layer_"]'
+              )
+              return l ? getComputedStyle(l).getPropertyValue('--view-fit').trim() : '(gone)'
+            }),
+          'the full-screen fit scale must be cleared, or it multiplies into the box view'
+        )
+        .toBe('')
 
       // And the document the server holds still carries the same size.
-      const storedDoc = await (
-        await request.get(`/api/pages/${await pageId(request, title)}`)
-      ).json()
-      const blocks = JSON.parse((storedDoc as { page: { content: string } }).page.content).blocks
-      expect(blocks[0].height, 'the persisted height must be untouched by the view').toBe(before.h)
+      await expect
+        .poll(async () => {
+          const storedDoc = await (
+            await request.get(`/api/pages/${await pageId(request, title)}`)
+          ).json()
+          const blocks = JSON.parse(
+            (storedDoc as { page: { content: string } }).page.content
+          ).blocks
+          return blocks[0].height
+        }, 'the persisted height must be untouched by the view')
+        .toBe(before.h)
     })
   })
 })

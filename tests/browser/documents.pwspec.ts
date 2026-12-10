@@ -1,5 +1,5 @@
 import type { APIRequestContext, Page } from '@playwright/test'
-import { chromium, expect, test } from '@playwright/test'
+import { type Browser, chromium, expect, test } from '@playwright/test'
 import { clickControl } from './utils/toolbar.js'
 
 /**
@@ -177,6 +177,30 @@ async function dropFile(page: Page, name: string, mimeType: string, base64: stri
     },
     { name, mimeType, base64 }
   )
+}
+
+/**
+ * Launches a real, PDF-capable Chromium browser.
+ *
+ * The bundled Chromium Playwright ships has no PDF viewer: navigating to a PDF
+ * downloads it and `goto` throws "Download is starting". A system Chromium build
+ * is therefore required for the measurement below. Chrome is preferred; where it
+ * is not installed (this machine, and windows-latest CI), Microsoft Edge is the
+ * same engine with the same built-in viewer and is used instead. Both are real
+ * browsers, so the assertion is unchanged - only which binary serves it differs.
+ */
+async function launchPdfBrowser(): Promise<Browser> {
+  for (const channel of ['chrome', 'msedge'] as const) {
+    try {
+      return await chromium.launch({ channel })
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err)
+      // A missing distribution is the only reason to try the next channel. Any
+      // other launch failure is a real problem and must not be swallowed.
+      if (!/is not found|Executable doesn't exist/.test(message)) throw err
+    }
+  }
+  throw new Error('No system Chromium browser with a PDF viewer is installed')
 }
 
 test.describe('documents in the Rich editor', () => {
@@ -434,9 +458,10 @@ test.describe('documents in the Rich editor', () => {
     const card = editorFileCard(page).first()
     await expect(card).toBeVisible({ timeout: 15_000 })
 
-    // Real Chrome, because the bundled Chromium has no PDF viewer. `channel` is not
-    // configurable per-test, so a dedicated context is launched for the measurement
-    // and the app page is only used to obtain a genuine attachment.
+    // A real system Chromium browser, because the bundled Chromium has no PDF
+    // viewer. `channel` is not configurable per-test, so a dedicated context is
+    // launched for the measurement and the app page is only used to obtain a
+    // genuine attachment.
     const origin = new URL(page.url()).origin
     const viewUrl = await page.evaluate(
       async ({ base, b64 }) => {
@@ -454,10 +479,11 @@ test.describe('documents in the Rich editor', () => {
 
     // The Playwright-provided `browser` is the bundled Chromium, which has no PDF
     // viewer - measured: it downloads the file and `goto` throws "Download is
-    // starting". Real Chrome is launched instead, because it has one. A test written
-    // against the bundled build would have reported that inline viewing does not
-    // work, which would be a statement about the harness rather than the product.
-    const chrome = await chromium.launch({ channel: 'chrome' })
+    // starting". A real system Chromium build is launched instead, because it has
+    // one. A test written against the bundled build would have reported that inline
+    // viewing does not work, which would be a statement about the harness rather
+    // than the product.
+    const chrome = await launchPdfBrowser()
     const chromeContext = await chrome.newContext()
     const viewPage = await chromeContext.newPage()
     const consoleErrors: string[] = []
@@ -486,11 +512,18 @@ test.describe('documents in the Rich editor', () => {
     expect(observed.hostname).toBe('127.0.0.1')
     expect(observed.pathname).toMatch(/^\/api\/attachments\/[0-9a-f-]{36}\/view$/)
 
-    // A page exists at the view URL and Chrome has attached its PDF viewer. A
+    // A page exists at the view URL and the browser has attached its PDF viewer. A
     // download would have produced no page and no viewer frames, so this is the
-    // assertion that distinguishes "rendered" from "saved".
-    await viewPage.waitForTimeout(3000)
-    expect(viewPage.frames().length, 'chrome attached its PDF viewer').toBeGreaterThan(1)
+    // assertion that distinguishes "rendered" from "saved". Wait for that state
+    // rather than sleeping a fixed number of milliseconds: the viewer can attach in
+    // well under a second on a warm machine and take longer on a cold one.
+    await expect
+      .poll(() => viewPage.frames().length, {
+        timeout: 15_000,
+        message: 'the browser must attach its PDF viewer frames'
+      })
+      .toBeGreaterThan(1)
+    expect(viewPage.frames().length, 'the browser attached its PDF viewer').toBeGreaterThan(1)
 
     // Headers are read over the API rather than from the navigation.
     //

@@ -36,12 +36,13 @@ import {
   IconFileAnalytics,
   IconLayoutSidebar,
   IconPalette,
+  IconRobot,
   IconSearch,
   IconTextCaption,
   IconX
 } from '@tabler/icons-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { LAYOUT, UI_TEXT } from '../../config/index.js'
+import { AI_TOOLS_GROUP_LABELS, LAYOUT, UI_TEXT } from '../../config/index.js'
 import {
   debugLog,
   isDebugLoggingEnabled,
@@ -61,14 +62,18 @@ import {
 } from '../../services/native-bridge.js'
 import { scheduleNotifier } from '../../services/schedule-notifier.js'
 import {
+  AI_TOOL_GROUPS,
+  type AiToolsSettings,
   type AppearanceSettings,
   type DesktopSettings,
+  getAiToolsSettings,
   getAppearanceSettings,
   getDesktopSettings,
   getServerSettings,
   restartServerOnPort,
   type ServerPortSettings,
   serverBaseUrl,
+  updateAiToolsSettings,
   updateAppearance,
   updateCloseBehavior,
   updateRememberCloseChoice,
@@ -86,7 +91,15 @@ import { BackupPanel } from './backup-panel.js'
 import { DebugLogViewer } from './debug-log-viewer.js'
 import classes from './settings.module.css'
 
-type Section = 'appearance' | 'layout' | 'editor' | 'debugLogs' | 'scheduler' | 'desktop' | 'backup'
+type Section =
+  | 'appearance'
+  | 'layout'
+  | 'editor'
+  | 'debugLogs'
+  | 'scheduler'
+  | 'desktop'
+  | 'backup'
+  | 'aiTools'
 
 /**
  * The two independently-failing server-side reads, and one failed load of each.
@@ -131,6 +144,7 @@ const SECTIONS: { id: Section; label: string; icon: React.ComponentType<{ size?:
   { id: 'scheduler', label: UI_TEXT.settingsScheduler, icon: IconCalendarEvent },
   { id: 'desktop', label: UI_TEXT.settingsDesktop, icon: IconAppWindow },
   { id: 'backup', label: UI_TEXT.settingsBackup, icon: IconDeviceFloppy },
+  { id: 'aiTools', label: UI_TEXT.settingsAiTools, icon: IconRobot },
   { id: 'debugLogs', label: UI_TEXT.settingsDebugLogs, icon: IconFileAnalytics }
 ]
 
@@ -192,6 +206,8 @@ export function SettingsWorkspace({
   const [desktopSettings, setDesktopSettings] = useState<DesktopSettings | null>(null)
   const [appearance, setAppearance] = useState<AppearanceSettings | null>(null)
   const [appearanceError, setAppearanceError] = useState<string | null>(null)
+  const [aiToolsSettings, setAiToolsSettings] = useState<AiToolsSettings | null>(null)
+  const [aiToolsError, setAiToolsError] = useState<string | null>(null)
   const [portField, setPortField] = useState<string>('')
   const [portMessage, setPortMessage] = useState<string | null>(null)
   const [restarting, setRestarting] = useState<boolean>(false)
@@ -229,11 +245,9 @@ export function SettingsWorkspace({
    * shown.
    */
   const loadSettings = useCallback(async (): Promise<void> => {
-    const [serverResult, desktopResult, appearanceResult] = await Promise.allSettled([
-      getServerSettings(),
-      getDesktopSettings(),
-      getAppearanceSettings()
-    ])
+    const [serverResult, desktopResult, appearanceResult, aiToolsResult] = await Promise.allSettled(
+      [getServerSettings(), getDesktopSettings(), getAppearanceSettings(), getAiToolsSettings()]
+    )
     if (!settingsMounted.current) return
 
     if (serverResult.status === 'fulfilled') {
@@ -263,6 +277,14 @@ export function SettingsWorkspace({
       setAppearanceError(
         appearanceResult.reason instanceof Error ? appearanceResult.reason.message : null
       )
+    }
+
+    if (aiToolsResult.status === 'fulfilled') {
+      setAiToolsSettings(aiToolsResult.value)
+      setAiToolsError(null)
+    } else {
+      debugLog('error', 'error_api_failure', { code: 'get_ai_tools_settings' })
+      setAiToolsError(aiToolsResult.reason instanceof Error ? aiToolsResult.reason.message : null)
     }
   }, [])
 
@@ -419,6 +441,20 @@ export function SettingsWorkspace({
       .catch((err: unknown) => {
         debugLog('error', 'error_api_failure', { code: 'update_remember_close_choice' })
         setCloseMessage(err instanceof Error ? err.message : UI_TEXT.desktopRememberCloseSaveFailed)
+      })
+  }
+
+  const persistAiToolsSettings = (next: AiToolsSettings): void => {
+    setAiToolsSettings(next)
+    setAiToolsError(null)
+    void updateAiToolsSettings(next)
+      .then((saved) => {
+        setAiToolsSettings(saved)
+        setAiToolsError(null)
+      })
+      .catch((err: unknown) => {
+        debugLog('error', 'error_api_failure', { code: 'update_ai_tools_settings' })
+        setAiToolsError(err instanceof Error ? err.message : UI_TEXT.aiToolsSaveError)
       })
   }
 
@@ -799,6 +835,68 @@ export function SettingsWorkspace({
                   it always mounted would poll /api/backup on every settings
                   visit. */}
               <BackupPanel />
+            </Stack>
+          ) : null}
+
+          {section === 'aiTools' ? (
+            <Stack gap="sm" className={classes.section}>
+              <Title order={5}>{UI_TEXT.settingsAiTools}</Title>
+              <Text size="sm" c="dimmed">
+                {UI_TEXT.aiToolsHint}
+              </Text>
+              <Group justify="space-between" wrap="nowrap">
+                <div>
+                  <Text size="sm" w={500}>
+                    {UI_TEXT.aiToolsEnabledLabel}
+                  </Text>
+                  <Text size="xs" c="dimmed">
+                    {UI_TEXT.aiToolsEnabledHint}
+                  </Text>
+                </div>
+                <Switch
+                  checked={aiToolsSettings?.enabled ?? false}
+                  disabled={aiToolsSettings === null}
+                  onChange={(event) => {
+                    if (!aiToolsSettings) return
+                    persistAiToolsSettings({
+                      ...aiToolsSettings,
+                      enabled: event.currentTarget.checked
+                    })
+                  }}
+                  aria-label={UI_TEXT.aiToolsEnabledLabel}
+                  data-testid="ai-tools-enabled"
+                />
+              </Group>
+              <Divider />
+              <Text size="sm" w={500}>
+                {UI_TEXT.aiToolsGroupsLabel}
+              </Text>
+              <Stack gap={6}>
+                {AI_TOOL_GROUPS.map((group) => (
+                  <Switch
+                    key={group}
+                    checked={aiToolsSettings?.groups[group] ?? true}
+                    disabled={aiToolsSettings === null || !aiToolsSettings.enabled}
+                    onChange={(event) => {
+                      if (!aiToolsSettings) return
+                      persistAiToolsSettings({
+                        ...aiToolsSettings,
+                        groups: { ...aiToolsSettings.groups, [group]: event.currentTarget.checked }
+                      })
+                    }}
+                    label={AI_TOOLS_GROUP_LABELS[group]}
+                    data-testid={`ai-tools-group-${group}`}
+                  />
+                ))}
+              </Stack>
+              <Alert color="yellow" variant="light" data-testid="ai-tools-disclosure">
+                <Text size="xs">{UI_TEXT.aiToolsDisclosure}</Text>
+              </Alert>
+              {aiToolsError ? (
+                <Text size="sm" c="red">
+                  {aiToolsError}
+                </Text>
+              ) : null}
             </Stack>
           ) : null}
 
