@@ -45,6 +45,7 @@ import type {
 import { renderMermaidSvg } from '../rich-editor/blocks/mermaid-render.js'
 import { useAutosave } from '../rich-editor/use-autosave.js'
 import type { LinkablePage } from '../rich-editor/wiki-link.js'
+import { listTextSnippets } from '../snippets/snippet-sources.js'
 import type { EditorCapabilities } from '../workspace/capabilities.js'
 import {
   createMarkdownCapabilities,
@@ -62,6 +63,7 @@ import { markdownImagePasteExtension } from './markdown-image-paste.js'
 import { attachMermaidDiagrams } from './markdown-mermaid-hydrate.js'
 import { extractMarkdownOutline, MARKDOWN_HEADING_SELECTOR } from './markdown-outline.js'
 import { createMarkdownOptions, renderMarkdownWithBuiltOptions } from './markdown-render.js'
+import { snippetCompletionFactory } from './markdown-snippet-completion.js'
 import {
   anchorageRatio,
   buildAnchors,
@@ -292,11 +294,14 @@ export default function MarkdownPageWorkspace({
    * with the editor's existing autocompletion. Memoized with `[]` because
    * M0's contract keys the extra-extensions compartment on array identity —
    * a fresh array per render would reconfigure on every render. The fence
-   * source reads only the editor state it is handed; the wiki-link source
-   * reads changing state (the page list) from `linkablePagesRef` above, so
-   * neither needs the array to change.
+   * source reads only the editor state it is handed; the wiki-link and
+   * snippet sources read changing state (the page list) from
+   * `linkablePagesRef` above, so neither needs the array to change. The
+   * snippet source derives its options from that same ref via
+   * `listTextSnippets` (Markdown snippets only, T2), so a snippet marked or
+   * edited elsewhere is offered in its current form.
    *
-   * Two separate `data.of` entries, deliberately: CodeMirror reads every
+   * Separate `data.of` entries, deliberately: CodeMirror reads every
    * `autocomplete` facet value as one source, but an *array* value is read
    * as a completion list (`completeFromList`), not as several sources — so
    * `[fenceSource, wikiSource]` in one entry would offer the functions
@@ -311,6 +316,11 @@ export default function MarkdownPageWorkspace({
       markdownLanguage.data.of({ autocomplete: fenceLanguageCompletion }),
       markdownLanguage.data.of({
         autocomplete: wikiLinkCompletionFactory(() => linkablePagesRef.current)
+      }),
+      markdownLanguage.data.of({
+        autocomplete: snippetCompletionFactory(() =>
+          listTextSnippets(linkablePagesRef.current, 'markdown')
+        )
       }),
       markdownImagePasteExtension
     ],
