@@ -579,6 +579,7 @@ function PageEditors({
           onEditorStatusChange={onEditorStatusChange}
           onCapabilitiesReady={onCodeCapabilitiesReady}
           onViewSwitchReady={onCodeViewSwitchReady}
+          linkablePages={linkablePages}
         />
       </Suspense>
     )

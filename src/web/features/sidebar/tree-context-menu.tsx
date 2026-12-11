@@ -5,6 +5,7 @@ import {
   IconArrowDownLeft,
   IconArrowUp,
   IconChartArea,
+  IconCheck,
   IconCode,
   IconCopy,
   IconCornerDownRight,
@@ -18,6 +19,8 @@ import {
   IconMarkdown,
   IconPencil,
   IconPlayerPlay,
+  IconScissors,
+  IconTemplate,
   IconTrash
 } from '@tabler/icons-react'
 import type { CSSProperties } from 'react'
@@ -35,6 +38,10 @@ interface TreeContextMenuProps {
   menu: TreeContextMenuState | null
   /** Page type of the target page (page menus only); gates export options. */
   pageType?: PageType | null
+  /** Current template marking of the target page; drives the check-state item. */
+  isTemplate?: boolean
+  /** Current snippet marking of the target page; drives the check-state item. */
+  isSnippet?: boolean
   moveTargets: MoveTarget[]
   onAction: (action: string) => void
   onDismiss: () => void
@@ -117,6 +124,8 @@ const IMPORT_ITEMS: ReadonlyArray<TypeItem> = [
 export function TreeContextMenu({
   menu,
   pageType,
+  isTemplate = false,
+  isSnippet = false,
   moveTargets,
   onAction,
   onDismiss,
@@ -243,6 +252,26 @@ export function TreeContextMenu({
         onClick={() => onAction('duplicate')}
       >
         {UI_TEXT.duplicateAction}
+      </Menu.Item>
+      <Menu.Item
+        leftSection={<IconTemplate size={16} />}
+        rightSection={isTemplate ? <IconCheck size={16} /> : undefined}
+        disabled={isRoot}
+        aria-checked={isTemplate}
+        data-testid="tree-mark-template"
+        onClick={() => onAction('toggleTemplate')}
+      >
+        {UI_TEXT.markAsTemplate}
+      </Menu.Item>
+      <Menu.Item
+        leftSection={<IconScissors size={16} />}
+        rightSection={isSnippet ? <IconCheck size={16} /> : undefined}
+        disabled={isRoot}
+        aria-checked={isSnippet}
+        data-testid="tree-mark-snippet"
+        onClick={() => onAction('toggleSnippet')}
+      >
+        {UI_TEXT.markAsSnippet}
       </Menu.Item>
       <Menu.Item
         color="red"

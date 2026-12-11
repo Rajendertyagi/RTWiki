@@ -9,11 +9,12 @@ import {
   Text,
   TextInput
 } from '@mantine/core'
-import type { PageType } from '@rtwiki/shared/contracts/pages'
+import type { Page, PageType } from '@rtwiki/shared/contracts/pages'
 import { IconAlertCircle } from '@tabler/icons-react'
 import { useEffect, useState } from 'react'
 import { UI_TEXT } from '../../config/index.js'
 import { useMediaQueryBelow } from '../../hooks/use-media-query.js'
+import { listPages } from '../../services/pages-api.js'
 import { RICH_TEMPLATES, type RichTemplateKey } from '../rich-editor/rich-templates.js'
 import { PAGE_TYPE_REGISTRY } from './page-type-registry.js'
 
@@ -34,7 +35,12 @@ const TEMPLATE_OPTIONS = (Object.keys(RICH_TEMPLATES) as RichTemplateKey[]).map(
 interface NewPageDialogProps {
   opened: boolean
   onClose: () => void
-  onCreate: (title: string, pageType: PageType, template?: RichTemplateKey) => Promise<void>
+  onCreate: (
+    title: string,
+    pageType: PageType,
+    template?: RichTemplateKey,
+    templateId?: string
+  ) => Promise<void>
   initialType?: PageType
 }
 
@@ -47,6 +53,8 @@ export function NewPageDialog({
   const [title, setTitle] = useState('')
   const [pageType, setPageType] = useState<PageType>(initialType)
   const [template, setTemplate] = useState<RichTemplateKey>('blank')
+  const [userTemplates, setUserTemplates] = useState<Page[]>([])
+  const [userTemplateId, setUserTemplateId] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const isNarrow = useMediaQueryBelow(FULL_SCREEN_BREAKPOINT_PX)
@@ -56,10 +64,29 @@ export function NewPageDialog({
       setTitle('')
       setPageType(initialType)
       setTemplate('blank')
+      setUserTemplateId(null)
       setError(null)
       setSubmitting(false)
+      // User-defined templates for the picker, fetched dialog-locally on open
+      // through the same list endpoint (template=true filter). A failed fetch
+      // leaves the built-in presets working; it never blocks creation.
+      let cancelled = false
+      listPages(undefined, { template: true, limit: 100 })
+        .then((result) => {
+          if (!cancelled) setUserTemplates(result.pages)
+        })
+        .catch(() => {
+          if (!cancelled) setUserTemplates([])
+        })
+      return () => {
+        cancelled = true
+      }
     }
   }, [opened, initialType])
+
+  // The picker is filtered by the selected type, so a chosen user template's
+  // type always matches; the server still lets the template win on create.
+  const visibleUserTemplates = userTemplates.filter((t) => t.pageType === pageType)
 
   const handleSubmit = async (): Promise<void> => {
     // The title field's Enter key calls this directly, bypassing the Create
@@ -78,7 +105,11 @@ export function NewPageDialog({
     setSubmitting(true)
     setError(null)
     try {
-      await onCreate(trimmed, pageType, pageType === 'rich' ? template : undefined)
+      if (userTemplateId !== null) {
+        await onCreate(trimmed, pageType, undefined, userTemplateId)
+      } else {
+        await onCreate(trimmed, pageType, pageType === 'rich' ? template : undefined)
+      }
       onClose()
     } catch (err) {
       const message = err instanceof Error ? err.message : UI_TEXT.errorCreatingPage
@@ -143,7 +174,12 @@ export function NewPageDialog({
         <Radio.Group
           label={UI_TEXT.typeLabel}
           value={pageType}
-          onChange={(v) => setPageType(v as PageType)}
+          onChange={(v) => {
+            setPageType(v as PageType)
+            // A user-template selection belongs to the type it was picked
+            // under; changing type clears it rather than carrying a stale id.
+            setUserTemplateId(null)
+          }}
         >
           <SimpleGrid cols={2} spacing="sm" mt="xs">
             {Object.values(PAGE_TYPE_REGISTRY)
@@ -186,9 +222,44 @@ export function NewPageDialog({
                     variant={selected ? 'filled' : 'default'}
                     aria-pressed={selected}
                     data-testid={`new-page-template-${option.value}`}
-                    onClick={() => setTemplate(option.value)}
+                    onClick={() => {
+                      setTemplate(option.value)
+                      setUserTemplateId(null)
+                    }}
                   >
                     {option.label}
+                  </Button>
+                )
+              })}
+            </SimpleGrid>
+          </Stack>
+        ) : null}
+
+        {visibleUserTemplates.length > 0 ? (
+          <Stack gap={4}>
+            <Text size="sm" fw={500}>
+              {UI_TEXT.yourTemplates}
+            </Text>
+            <SimpleGrid cols={2} spacing="sm" role="group" aria-label={UI_TEXT.yourTemplates}>
+              {visibleUserTemplates.map((userTemplate) => {
+                const selected = userTemplateId === userTemplate.id
+                return (
+                  <Button
+                    key={userTemplate.id}
+                    fullWidth
+                    variant={selected ? 'filled' : 'default'}
+                    aria-pressed={selected}
+                    data-testid={`new-page-user-template-${userTemplate.id}`}
+                    onClick={() => {
+                      if (selected) {
+                        setUserTemplateId(null)
+                      } else {
+                        setUserTemplateId(userTemplate.id)
+                        setPageType(userTemplate.pageType)
+                      }
+                    }}
+                  >
+                    {userTemplate.title || UI_TEXT.untitledPage}
                   </Button>
                 )
               })}

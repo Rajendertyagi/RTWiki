@@ -8,6 +8,7 @@ import {
 import type { JSX } from 'react'
 import { useMemo } from 'react'
 import { UI_TEXT } from '../../config/index.js'
+import { listRichSnippets, type SnippetBlocksOption } from '../snippets/snippet-sources.js'
 import { getInsertEntries, runInsertEntry } from './insert-blocks.js'
 import type { AnyRichEditor } from './schema.js'
 import { filterLinkablePages, insertWikiLink, type LinkablePage } from './wiki-link.js'
@@ -81,4 +82,63 @@ export function RTWikiLinkMenu({
       )
   }, [editor, pages])
   return <SuggestionMenuController triggerCharacter="[[" getItems={getItems} />
+}
+
+/**
+ * Inserts a rich snippet's blocks after the caret block.
+ *
+ * BlockNote's suggestion-menu wrapper clears the `/snippet` trigger text
+ * (and any query typed after it) before `onItemClick` runs, so the caret
+ * block is the block the trigger was typed in, with the trigger already
+ * removed. The snippet blocks therefore land immediately after it — the
+ * same `insertBlocks(blocks, caretBlock, 'after')` shape the Insert-menu
+ * entries in insert-blocks.ts use. An empty block list or a missing caret
+ * block is a no-op: `listRichSnippets` already excludes empty documents,
+ * so this guard only covers a snippet list that changed under the menu.
+ */
+function insertSnippetBlocks(editor: AnyRichEditor, snippet: SnippetBlocksOption): void {
+  if (snippet.blocks.length === 0) return
+  const caretBlock = editor.getTextCursorPosition().block
+  if (!caretBlock) return
+  editor.insertBlocks(snippet.blocks as never, caretBlock, 'after')
+}
+
+/**
+ * The `/snippet` rich-snippet menu (plan F2 / T3): typing `/snippet` near
+ * the caret opens a searchable picker of rich snippet pages; picking one
+ * inserts a copy of its blocks after the caret block. There is no live
+ * link back — editing the snippet page later never rewrites this document.
+ *
+ * `/snippet` is a multi-character trigger, which BlockNote supports with
+ * longest-match precedence over the single-character `/` slash menu, so
+ * typing the full word hands over from the slash menu to this one. When
+ * no rich snippet exists the controller is not mounted at all, so the
+ * trigger is never registered and `/` keeps its ordinary slash behaviour
+ * instead of opening an empty menu.
+ */
+export function RTWikiSnippetMenu({
+  editor,
+  pages
+}: {
+  editor: AnyRichEditor
+  pages: LinkablePage[]
+}): JSX.Element | null {
+  const hasSnippets = useMemo(() => listRichSnippets(pages).length > 0, [pages])
+  const getItems = useMemo(() => {
+    return async (query: string) => {
+      const q = query.trim().toLowerCase()
+      return listRichSnippets(pages)
+        .filter((snippet) => q === '' || snippet.title.toLowerCase().includes(q))
+        .slice(0, 8)
+        .map(
+          (snippet): DefaultReactSuggestionItem => ({
+            title: snippet.title,
+            aliases: [snippet.id],
+            onItemClick: () => insertSnippetBlocks(editor, snippet)
+          })
+        )
+    }
+  }, [editor, pages])
+  if (!hasSnippets) return null
+  return <SuggestionMenuController triggerCharacter="/snippet" getItems={getItems} />
 }

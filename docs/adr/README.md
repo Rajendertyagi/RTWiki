@@ -42,6 +42,7 @@ Architecture Decision Records (ADRs) capture significant design decisions made d
 | [ADR-034](ADR-034-jsx-preview-first-workspace.md) | JSX Note Preview-First Workspace | **Accepted** (supersedes only the workspace surface of ADR-031) |
 | [ADR-035](ADR-035-authored-html-bridge.md) | Authored-HTML Bridge | **Accepted** (owner sign-off accepting the exfiltration risk; sandbox unchanged) |
 | [ADR-036](ADR-036-markdown-dialect-syntax.md) | Markdown Dialect Syntax | **Accepted** (owner sign-off on this record pending) |
+| [ADR-037](ADR-037-user-templates-and-snippets.md) | User Templates and Snippets | **Accepted** (implemented and audited on `feature/templates-snippets`; owner sign-off pending) |
 
 ## How to Read an ADR
 

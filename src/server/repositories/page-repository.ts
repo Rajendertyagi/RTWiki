@@ -44,6 +44,9 @@ export interface RevisionSnapshot {
   /** Per-page identity captured alongside title/content; NULL means unset. */
   icon: NoteIcon | null
   color: NoteColor | null
+  /** Template/snippet marking captured alongside title/content (migration 017). */
+  isTemplate: boolean
+  isSnippet: boolean
 }
 
 /** A committed recovery operation, stored in `operation_log`. */
@@ -163,8 +166,8 @@ export function insertRevisionCore(db: Database, revision: RevisionSnapshot): vo
     `INSERT INTO page_revisions
        (id, page_id, version, title, content, page_type, parent_id, position,
         search_content, children_snapshot, links_snapshot, capture_kind, actor, captured_at, created_at,
-        icon, color)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        icon, color, is_template, is_snippet)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       revision.id,
       revision.pageId,
@@ -182,7 +185,9 @@ export function insertRevisionCore(db: Database, revision: RevisionSnapshot): vo
       revision.capturedAt,
       revision.createdAt,
       revision.icon,
-      revision.color
+      revision.color,
+      revision.isTemplate ? 1 : 0,
+      revision.isSnippet ? 1 : 0
     ]
   )
 }
@@ -225,7 +230,9 @@ function revisionRowToSnapshot(row: Record<string, unknown>): RevisionSnapshot {
     capturedAt: row.captured_at as string,
     createdAt: row.created_at as string,
     icon: (row.icon as NoteIcon) ?? null,
-    color: (row.color as NoteColor) ?? null
+    color: (row.color as NoteColor) ?? null,
+    isTemplate: Number(row.is_template ?? 0) !== 0,
+    isSnippet: Number(row.is_snippet ?? 0) !== 0
   }
 }
 
@@ -385,15 +392,33 @@ export function createPage(
   content: string,
   searchContent: string,
   hierarchy: { parentId: string | null; position: number } = { parentId: null, position: 0 },
-  identity: { icon?: NoteIcon | null; color?: NoteColor | null } = {}
+  identity: {
+    icon?: NoteIcon | null
+    color?: NoteColor | null
+    isTemplate?: boolean
+    isSnippet?: boolean
+  } = {}
 ): Page {
   const now = new Date().toISOString()
   const { icon, color } = normalizeNoteIdentity(identity.icon, identity.color)
   db.run(
     `INSERT INTO pages
-       (id, title, content, page_type, parent_id, position, created_at, updated_at, version, icon, color)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
-    [id, title, content, pageType, hierarchy.parentId, hierarchy.position, now, now, icon, color]
+       (id, title, content, page_type, parent_id, position, created_at, updated_at, version, icon, color, is_template, is_snippet)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)`,
+    [
+      id,
+      title,
+      content,
+      pageType,
+      hierarchy.parentId,
+      hierarchy.position,
+      now,
+      now,
+      icon,
+      color,
+      identity.isTemplate ? 1 : 0,
+      identity.isSnippet ? 1 : 0
+    ]
   )
   db.run('INSERT INTO search_index (page_id, title, content) VALUES (?, ?, ?)', [
     id,
@@ -416,7 +441,7 @@ export function nextChildPosition(db: Database, parentId: string | null): number
 export function getPage(db: Database, id: string): Page | null {
   const row = db
     .query(
-      'SELECT id, title, content, page_type, parent_id, position, created_at, updated_at, deleted_at, version, icon, color FROM pages WHERE id = ? AND deleted_at IS NULL'
+      'SELECT id, title, content, page_type, parent_id, position, created_at, updated_at, deleted_at, version, icon, color, is_template, is_snippet FROM pages WHERE id = ? AND deleted_at IS NULL'
     )
     .get(id) as Record<string, unknown> | undefined
   if (!row) return null
@@ -456,6 +481,10 @@ export function updatePageCore(
     icon?: NoteIcon | null
     /** Per-page colour; NULL clears it. Omitted leaves it untouched. */
     color?: NoteColor | null
+    /** Template marking; omitted leaves it untouched. */
+    isTemplate?: boolean
+    /** Snippet marking; omitted leaves it untouched. */
+    isSnippet?: boolean
     /** The version this writer read. Required: there is no unguarded write. */
     version: number
   }
@@ -493,6 +522,14 @@ export function updatePageCore(
     const { color } = normalizeNoteIdentity(undefined, fields.color)
     sets.push('color = ?')
     values.push(color)
+  }
+  if (fields.isTemplate !== undefined) {
+    sets.push('is_template = ?')
+    values.push(fields.isTemplate ? 1 : 0)
+  }
+  if (fields.isSnippet !== undefined) {
+    sets.push('is_snippet = ?')
+    values.push(fields.isSnippet ? 1 : 0)
   }
 
   if (sets.length === 0) return existing
@@ -533,6 +570,8 @@ export function updatePage(
     searchContent?: string
     icon?: NoteIcon | null
     color?: NoteColor | null
+    isTemplate?: boolean
+    isSnippet?: boolean
     version: number
   }
 ): Page | null {
@@ -588,10 +627,12 @@ export function duplicatePage(db: Database, id: string, searchContent?: string):
       'UPDATE pages SET position = position + 1, structure_version = structure_version + 1 WHERE parent_id IS ? AND deleted_at IS NULL AND position > ?',
       [source.parentId, source.position]
     )
+    // Template/snippet flags are deliberately NOT copied: a duplicate is an
+    // ordinary page, and template/snippet status is never silently cloned.
     db.run(
       `INSERT INTO pages
-         (id, title, content, page_type, parent_id, position, created_at, updated_at, version, icon, color)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         (id, title, content, page_type, parent_id, position, created_at, updated_at, version, icon, color, is_template, is_snippet)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0)`,
       [
         newId,
         `${source.title} - Copy`,
@@ -676,7 +717,9 @@ export function softDeletePageCore(
     capturedAt: now,
     createdAt: existing.createdAt,
     icon: existing.icon,
-    color: existing.color
+    color: existing.color,
+    isTemplate: existing.isTemplate,
+    isSnippet: existing.isSnippet
   })
 
   // The deleted page is still living at this point, so exclude it explicitly
@@ -723,7 +766,7 @@ export function softDeletePage(
 export function listTrashedPages(db: Database): { pages: Page[]; total: number } {
   const pages = db
     .query(
-      'SELECT id, title, content, page_type, parent_id, position, created_at, updated_at, deleted_at, version, icon, color FROM pages WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC'
+      'SELECT id, title, content, page_type, parent_id, position, created_at, updated_at, deleted_at, version, icon, color, is_template, is_snippet FROM pages WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC'
     )
     .all()
     .map((r) => rowToPage(r as Record<string, unknown>))
@@ -747,9 +790,11 @@ export interface RestorePageOptions {
    */
   searchContent?: string
   /**
-   * When true, overwrite the row's icon/color with the revision's values.
-   * Only an explicit "undo to this revision" sets this. A normal trash restore
-   * leaves the values the row had when it was trashed (owner decision 5).
+   * When true, overwrite the row's icon/color and template/snippet flags with
+   * the revision's values. Only an explicit "undo to this revision" sets this.
+   * A normal trash restore leaves the values the row had when it was trashed
+   * (owner decision 5) — soft delete never changed them, so they are already
+   * the values the page had.
    */
   restoreIdentity?: boolean
   actor: RecoveryActor
@@ -776,7 +821,7 @@ export function restorePageCore(
 ): Page | null {
   const existing = db
     .query(
-      'SELECT id, title, content, page_type, parent_id, position, created_at, updated_at, deleted_at, version, icon, color FROM pages WHERE id = ?'
+      'SELECT id, title, content, page_type, parent_id, position, created_at, updated_at, deleted_at, version, icon, color, is_template, is_snippet FROM pages WHERE id = ?'
     )
     .get(id) as Record<string, unknown> | undefined
 
@@ -860,13 +905,16 @@ export function restorePageCore(
     replaceOutgoingLinksCore(db, id, options.links ?? [])
 
     // Identity is the one field group that does NOT follow the revision on a
-    // normal trash restore: soft delete left the row's icon/color untouched, so
-    // "put it back as it was" keeps those values. Only an explicit undo asks for
-    // the revision's values, including NULL = unset (owner decision 5).
+    // normal trash restore: soft delete left the row's icon/color and flags
+    // untouched, so "put it back as it was" keeps those values. Only an
+    // explicit undo asks for the revision's values, including NULL = unset
+    // (owner decision 5).
     if (options.restoreIdentity === true) {
-      db.run('UPDATE pages SET icon = ?, color = ? WHERE id = ?', [
+      db.run('UPDATE pages SET icon = ?, color = ?, is_template = ?, is_snippet = ? WHERE id = ?', [
         revision.icon,
         revision.color,
+        revision.isTemplate ? 1 : 0,
+        revision.isSnippet ? 1 : 0,
         id
       ])
     }
@@ -990,6 +1038,7 @@ export function restoreLivingPageCore(
   db.run(
     `UPDATE pages
      SET title = ?, content = ?, page_type = ?, icon = ?, color = ?,
+         is_template = ?, is_snippet = ?,
          created_at = ?, updated_at = ?, version = version + 1
      WHERE id = ?`,
     [
@@ -998,6 +1047,8 @@ export function restoreLivingPageCore(
       revision.pageType,
       revision.icon,
       revision.color,
+      revision.isTemplate ? 1 : 0,
+      revision.isSnippet ? 1 : 0,
       revision.createdAt,
       now,
       id
@@ -1064,9 +1115,23 @@ function escapeLikeTerm(term: string): string {
 
 export function listPages(
   db: Database,
-  options: { search?: string; limit?: number; offset?: number } = {}
+  options: {
+    search?: string
+    limit?: number
+    offset?: number
+    /** When true, only user-template pages (`is_template = 1`). */
+    template?: boolean
+    /** When true, only snippet pages (`is_snippet = 1`). */
+    snippet?: boolean
+  } = {}
 ): { pages: Page[]; total: number } {
-  const { search, limit = 50, offset = 0 } = options
+  const { search, limit = 50, offset = 0, template = false, snippet = false } = options
+  // Flag filters compose with the search filter below; trashed pages are
+  // excluded by every branch (`deleted_at IS NULL` is unconditional).
+  const flagConditions: string[] = []
+  if (template) flagConditions.push('is_template = 1')
+  if (snippet) flagConditions.push('is_snippet = 1')
+  const flagSuffix = flagConditions.length > 0 ? ` AND ${flagConditions.join(' AND ')}` : ''
 
   if (search && search.trim().length > 0) {
     const term = search.trim()
@@ -1082,9 +1147,9 @@ export function listPages(
     // tie-break is not the stable thing to build on. See docs/BACKUP_PLAN.md 3.3.
     const pages = db
       .query(
-        `SELECT p.id, p.title, p.content, p.page_type, p.parent_id, p.position, p.created_at, p.updated_at, p.deleted_at, p.version, p.icon, p.color
+        `SELECT p.id, p.title, p.content, p.page_type, p.parent_id, p.position, p.created_at, p.updated_at, p.deleted_at, p.version, p.icon, p.color, p.is_template, p.is_snippet
          FROM pages p INNER JOIN search_index si ON si.page_id = p.id
-         WHERE p.deleted_at IS NULL AND (si.title LIKE ? ESCAPE '\\' OR si.content LIKE ? ESCAPE '\\')
+         WHERE p.deleted_at IS NULL AND (si.title LIKE ? ESCAPE '\\' OR si.content LIKE ? ESCAPE '\\')${flagSuffix}
          ORDER BY p.updated_at DESC, p.rowid DESC LIMIT ? OFFSET ?`
       )
       .all(likeTerm, likeTerm, limit, offset)
@@ -1093,7 +1158,7 @@ export function listPages(
     const countRow = db
       .query(
         `SELECT COUNT(*) as count FROM pages p INNER JOIN search_index si ON si.page_id = p.id
-         WHERE p.deleted_at IS NULL AND (si.title LIKE ? ESCAPE '\\' OR si.content LIKE ? ESCAPE '\\')`
+         WHERE p.deleted_at IS NULL AND (si.title LIKE ? ESCAPE '\\' OR si.content LIKE ? ESCAPE '\\')${flagSuffix}`
       )
       .get(likeTerm, likeTerm) as { count: number }
 
@@ -1106,13 +1171,13 @@ export function listPages(
   // from a backup. Content is unaffected. See docs/BACKUP_PLAN.md 3.3.
   const pages = db
     .query(
-      'SELECT id, title, content, page_type, parent_id, position, created_at, updated_at, deleted_at, version, icon, color FROM pages WHERE deleted_at IS NULL ORDER BY updated_at DESC, rowid DESC LIMIT ? OFFSET ?'
+      `SELECT id, title, content, page_type, parent_id, position, created_at, updated_at, deleted_at, version, icon, color, is_template, is_snippet FROM pages WHERE deleted_at IS NULL${flagSuffix} ORDER BY updated_at DESC, rowid DESC LIMIT ? OFFSET ?`
     )
     .all(limit, offset)
     .map((r) => rowToPage(r as Record<string, unknown>))
 
   const countRow = db
-    .query('SELECT COUNT(*) as count FROM pages WHERE deleted_at IS NULL')
+    .query(`SELECT COUNT(*) as count FROM pages WHERE deleted_at IS NULL${flagSuffix}`)
     .get() as { count: number }
 
   return { pages, total: countRow.count }
@@ -1131,7 +1196,9 @@ function rowToPage(row: Record<string, unknown>): Page {
     deletedAt: (row.deleted_at as string) || null,
     version: row.version as number,
     icon: (row.icon as NoteIcon) ?? null,
-    color: (row.color as NoteColor) ?? null
+    color: (row.color as NoteColor) ?? null,
+    isTemplate: Number(row.is_template ?? 0) !== 0,
+    isSnippet: Number(row.is_snippet ?? 0) !== 0
   }
 }
 

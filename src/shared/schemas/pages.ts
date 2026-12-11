@@ -30,7 +30,13 @@ export const CreatePageSchema = z.object({
   // Per-page identity. Omitted or NULL leaves the value unset; the allowed
   // values come from the one shared allowlist, never a local literal list.
   icon: NoteIconSchema.nullable().optional(),
-  color: NoteColorSchema.nullable().optional()
+  color: NoteColorSchema.nullable().optional(),
+  // Optional user template to copy verbatim on create (ADR-037). Validated as
+  // a page id here; existence, trash state and the template flag are checked
+  // inside the creation transaction, where a refusal creates no page.
+  templateId: z.string().uuid().optional(),
+  isTemplate: z.boolean().optional(),
+  isSnippet: z.boolean().optional()
 })
 
 /**
@@ -59,7 +65,11 @@ export const UpdatePageSchema = z.object({
   // NULL clears the value back to "unset"; omitted leaves it untouched. Both
   // are captured in a revision exactly like a title/content change.
   icon: NoteIconSchema.nullable().optional(),
-  color: NoteColorSchema.nullable().optional()
+  color: NoteColorSchema.nullable().optional(),
+  // Template/snippet marking. Omitted leaves the flag untouched; both are
+  // captured in a revision exactly like an icon/colour change.
+  isTemplate: z.boolean().optional(),
+  isSnippet: z.boolean().optional()
 })
 
 /**

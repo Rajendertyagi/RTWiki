@@ -396,7 +396,9 @@ describe('identity plumbing into the six surfaces', () => {
       deletedAt: null,
       version: 1,
       icon: 'rocket',
-      color: 'orange'
+      color: 'orange',
+      isTemplate: false,
+      isSnippet: false
     }
     const nodes = forestToNodeData([{ page, children: [] }], new Set(), 'Untitled')
     expect(nodes[0]?.data.icon).toBe('rocket')

@@ -21,6 +21,7 @@ import {
 const MIGRATION_014 = '014_soft_delete_attachments'
 const MIGRATION_015 = '015_recovery_data'
 const MIGRATION_016 = '016_note_identity'
+const MIGRATION_017 = '017_template_snippet_flags'
 
 let tempDir: string
 let db: ReturnType<typeof getDb>
@@ -81,13 +82,17 @@ function rollBackRecoveryMigrations(): void {
   db.run('ALTER TABLE pages DROP COLUMN structure_version')
   // 016 added identity columns to `pages` and `page_revisions`. Dropping the
   // revisions table above removes its copies; the pages copies must go too so
-  // the re-run applies 016 from a clean 015-era shape.
+  // the re-run applies 016 from a clean 015-era shape. 017's flag columns on
+  // `pages` go the same way (their `page_revisions` copies died with the table).
   db.run('ALTER TABLE pages DROP COLUMN icon')
   db.run('ALTER TABLE pages DROP COLUMN color')
-  db.run('DELETE FROM _migrations WHERE name IN (?, ?, ?)', [
+  db.run('ALTER TABLE pages DROP COLUMN is_template')
+  db.run('ALTER TABLE pages DROP COLUMN is_snippet')
+  db.run('DELETE FROM _migrations WHERE name IN (?, ?, ?, ?)', [
     MIGRATION_014,
     MIGRATION_015,
-    MIGRATION_016
+    MIGRATION_016,
+    MIGRATION_017
   ])
 }
 
@@ -109,9 +114,11 @@ describe('migrations 014 and 015: recovery foundation', () => {
     expect(names).toContain(MIGRATION_014)
     expect(names).toContain(MIGRATION_015)
     expect(names).toContain(MIGRATION_016)
+    expect(names).toContain(MIGRATION_017)
     expect(requiredMigrationNames()).toContain(MIGRATION_014)
     expect(requiredMigrationNames()).toContain(MIGRATION_015)
     expect(requiredMigrationNames()).toContain(MIGRATION_016)
+    expect(requiredMigrationNames()).toContain(MIGRATION_017)
   })
 
   it('derive the required set from the migration calls, not a second list', () => {
@@ -142,7 +149,9 @@ describe('migrations 014 and 015: recovery foundation', () => {
       captured_at: 'TEXT',
       created_at: 'TEXT',
       icon: 'TEXT',
-      color: 'TEXT'
+      color: 'TEXT',
+      is_template: 'INTEGER',
+      is_snippet: 'INTEGER'
     })
     expect(columnTypes('operation_log')).toEqual({
       id: 'TEXT',
@@ -188,6 +197,24 @@ describe('migrations 014 and 015: recovery foundation', () => {
     ).filter((column) => column.name === 'icon' || column.name === 'color')
     expect(identityColumns).toHaveLength(2)
     expect(identityColumns.every((column) => column.notnull === 0)).toBe(true)
+
+    // Template/snippet flags (017) are NOT NULL DEFAULT 0 on both tables:
+    // every pre-existing row backfills to unflagged.
+    for (const table of ['pages', 'page_revisions']) {
+      const flagColumns = (
+        db.query(`PRAGMA table_info(${table})`).all() as Array<{
+          name: string
+          type: string
+          notnull: number
+          dflt_value: string | null
+        }>
+      ).filter((column) => column.name === 'is_template' || column.name === 'is_snippet')
+      expect(flagColumns).toHaveLength(2)
+      expect(flagColumns.every((column) => column.type === 'INTEGER' && column.notnull === 1)).toBe(
+        true
+      )
+      expect(flagColumns.every((column) => column.dflt_value === '0')).toBe(true)
+    }
   })
 
   it('apply over existing pages and attachments without losing data', async () => {
@@ -222,6 +249,14 @@ describe('migrations 014 and 015: recovery foundation', () => {
     expect(migrationNames()).toContain(MIGRATION_014)
     expect(migrationNames()).toContain(MIGRATION_015)
     expect(migrationNames()).toContain(MIGRATION_016)
+    expect(migrationNames()).toContain(MIGRATION_017)
+
+    // The 016→017 upgrade backfills both flags to 0 on the existing row.
+    const flags = db
+      .query('SELECT is_template, is_snippet FROM pages WHERE id = ?')
+      .get('p-existing') as { is_template: number; is_snippet: number }
+    expect(flags.is_template).toBe(0)
+    expect(flags.is_snippet).toBe(0)
 
     const identity = db.query('SELECT icon, color FROM pages WHERE id = ?').get('p-existing') as {
       icon: string | null
@@ -237,7 +272,7 @@ describe('migrations 014 and 015: recovery foundation', () => {
     if (!result.ok) return
     expect(validateBackupFile(result.path).ok).toBe(true)
 
-    for (const name of [MIGRATION_014, MIGRATION_015, MIGRATION_016]) {
+    for (const name of [MIGRATION_014, MIGRATION_015, MIGRATION_016, MIGRATION_017]) {
       const path = join(tempDir, `missing-${name}.sqlite`)
       copyFileSync(result.path, path)
       const target = new Database(path)

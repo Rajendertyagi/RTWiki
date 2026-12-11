@@ -495,6 +495,22 @@ export async function runMigrations(
     db.run('ALTER TABLE page_revisions ADD COLUMN icon TEXT')
     db.run('ALTER TABLE page_revisions ADD COLUMN color TEXT')
   })
+
+  await applyMigration(db, '017_template_snippet_flags', (db) => {
+    // User-defined templates and snippets (ADR-037). Two boolean flags on the
+    // page row replace Trilium's `#template` label: a page may carry either or
+    // both. `NOT NULL DEFAULT 0` backfills every existing page to unflagged,
+    // so the upgrade is additive and no row changes meaning.
+    //
+    // `page_revisions` carries the same two columns, following the 016
+    // icon/color precedent: a flag toggle is a revision-captured change, and
+    // an undo to a prior revision must restore the flag state it captured
+    // rather than silently dropping the marking.
+    db.run('ALTER TABLE pages ADD COLUMN is_template INTEGER NOT NULL DEFAULT 0')
+    db.run('ALTER TABLE pages ADD COLUMN is_snippet INTEGER NOT NULL DEFAULT 0')
+    db.run('ALTER TABLE page_revisions ADD COLUMN is_template INTEGER NOT NULL DEFAULT 0')
+    db.run('ALTER TABLE page_revisions ADD COLUMN is_snippet INTEGER NOT NULL DEFAULT 0')
+  })
 }
 
 /**

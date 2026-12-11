@@ -28,6 +28,10 @@ export interface LinkablePage {
   content?: string
   /** Trash timestamp, when the caller has it; a trashed page is not includable. */
   deletedAt?: string | null
+  /** Template marking, when the caller has it (snippet/template pickers filter on it). */
+  isTemplate?: boolean
+  /** Snippet marking, when the caller has it (snippet pickers filter on it). */
+  isSnippet?: boolean
 }
 
 export function filterLinkablePages(
