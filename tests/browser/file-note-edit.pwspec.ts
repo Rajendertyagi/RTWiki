@@ -323,6 +323,38 @@ test.describe('File Note Phase 2 editing', () => {
     expect(revisionRequests).toBe(1)
   })
 
+  test('convert while dirty prompts flush; Cancel keeps the file note', async ({ page }) => {
+    test.setTimeout(180_000)
+    await uploadFixture(page, 'sample.docx', DOCX_MIME)
+    await editDocx(page, 'EDITED_TOKEN_CONVERT_CANCEL')
+    await page.getByTestId('file-note-convert-html').click()
+    await expect(flushDialog(page)).toBeVisible({ timeout: 15_000 })
+    await page.getByTestId('file-note-flush-cancel').click()
+    await expect(flushDialog(page)).toBeHidden({ timeout: 15_000 })
+    // Still a file note, still editing: conversion did not happen.
+    await expect(page.getByTestId('file-note-workspace')).toBeVisible()
+    await expect(page.getByTestId('file-note-viewer')).toBeVisible()
+    await expect(page.getByTestId('file-note-edit-state')).toContainText('Editing')
+  })
+
+  test('convert after flush-save shows notice and stays a file note', async ({ page }) => {
+    test.setTimeout(180_000)
+    await uploadFixture(page, 'sample.docx', DOCX_MIME)
+    await editDocx(page, 'EDITED_TOKEN_CONVERT_SAVE')
+    await page.getByTestId('file-note-convert-html').click()
+    await expect(flushDialog(page)).toBeVisible({ timeout: 15_000 })
+    await page.getByTestId('file-note-flush-save').click()
+    await expect(flushDialog(page)).toBeHidden({ timeout: 30_000 })
+    // Save happened (version moved), so conversion stopped with a notice
+    // instead of converting against a stale version.
+    await expect(page.getByText(/Changes saved\. Click "Convert to HTML page" again/)).toBeVisible({
+      timeout: 15_000
+    })
+    await expect(page.getByTestId('file-note-workspace')).toBeVisible()
+    await expect(page.getByTestId('file-note-viewer')).toBeVisible()
+    await expect(page.getByTestId('file-note-edit-state')).toContainText('Read-only')
+  })
+
   test('popstate back prompts flush and restores URL on Cancel (popstate regression)', async ({
     page
   }) => {

@@ -168,6 +168,17 @@ export default function FileNoteWorkspace({
   // In-flight save guard: the Save button is disabled while saving, but the
   // Ctrl+S path is not — a second save must never start over a running one.
   const savingRef = useRef(false)
+  // Latest known server version: prop-synced below and updated synchronously
+  // on every successful revision (save/upload/convert) so the convert guard
+  // can tell whether a flush-triggered save moved the version. The sync
+  // effect only fires when the prop changes, and success paths set the ref
+  // to result.page.version before the parent re-renders with that same
+  // version as the prop — so the effect re-sets the identical value and
+  // cannot clobber a newer ref with a stale one.
+  const currentVersionRef = useRef(version)
+  useEffect(() => {
+    currentVersionRef.current = version
+  }, [version])
   const flushResolverRef = useRef<((choice: 'save' | 'discard' | 'cancel') => void) | null>(null)
   // Single-flight flush: concurrent navigation sources (e.g. a popstate
   // flush plus a finder navigation) must share one dialog/promise instead
@@ -286,6 +297,7 @@ export default function FileNoteWorkspace({
         const file = blobToFile(blob, displayName)
         const result = await replaceFileNoteRevision(file, pageId, version, displayName, file.type)
         onPageReplaced?.(result.page)
+        currentVersionRef.current = result.page.version
         saveFailedRef.current = false
         onSaveStateChange?.({ isDirty: false, saveState: 'saved' })
         saveResolverRef.current?.(true)
@@ -417,6 +429,19 @@ export default function FileNoteWorkspace({
     return () => onFlushRef?.(null)
   }, [flush, onFlushRef])
 
+  // Unmount while a flush prompt is pending: resolve it as cancel so
+  // awaiters (e.g. App's popstate flush) never hang on a gone workspace.
+  // Raw resolver, not resolveFlush: that would setState on an unmounted
+  // component. Mount-only effect: resolving in the registration cleanup
+  // above would also fire on re-registration churn (new onFlushRef identity
+  // per App render) and cancel a live dialog.
+  useEffect(() => {
+    return () => {
+      flushResolverRef.current?.('cancel')
+      flushResolverRef.current = null
+    }
+  }, [])
+
   // Ctrl+S saves while editing (explicit save only — no binary autosave).
   // Capture phase + stopPropagation: the engine's own Ctrl+S handler must not
   // start a competing save that bypasses saveViaController's
@@ -473,6 +498,7 @@ export default function FileNoteWorkspace({
           file.type || 'application/octet-stream'
         )
         onPageReplaced?.(result.page)
+        currentVersionRef.current = result.page.version
         // A fresh uploaded revision supersedes any failed-save state; clear it
         // explicitly so the gated reset below cannot leave it stuck.
         saveFailedRef.current = false
@@ -517,7 +543,21 @@ export default function FileNoteWorkspace({
     setActionError(null)
     setConversionWarning(null)
     try {
-      const result = await convertPage(pageId, 'html', version)
+      // Converting discards the engine's live document, so unsaved edits must
+      // go through the flush guard first. If the flush saved, the version
+      // moved: stop with a notice instead of converting against a stale
+      // version (which would 409) — the user clicks Convert again.
+      const versionBefore = currentVersionRef.current
+      if (dirtyRef.current || editingRef.current) {
+        const ok = await flush()
+        if (ok !== true) return
+        if (currentVersionRef.current !== versionBefore) {
+          setConversionWarning(UI_TEXT.fileNoteConvertAfterSave)
+          return
+        }
+      }
+      const result = await convertPage(pageId, 'html', currentVersionRef.current)
+      currentVersionRef.current = result.page.version
       onPageReplaced?.(result.page)
       if (result.warning) setConversionWarning(result.warning)
     } catch (err) {
@@ -525,7 +565,7 @@ export default function FileNoteWorkspace({
     } finally {
       setRevisionBusy(false)
     }
-  }, [pageId, version, onPageReplaced])
+  }, [pageId, flush, onPageReplaced])
 
   const onInputChange = useCallback(
     (event: React.ChangeEvent<HTMLInputElement>): void => {
