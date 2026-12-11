@@ -305,6 +305,8 @@ test.describe('File Note Phase 2 editing', () => {
       mimeType: DOCX_MIME,
       buffer: fixture('sample.docx')
     })
+    // Poll until the held upload request is actually in flight, then try Save.
+    await expect.poll(() => revisionRequests).toBe(1)
     await page.getByTestId('file-note-save-button').click()
     await page.waitForTimeout(500)
     expect(revisionRequests).toBe(1)
@@ -319,6 +321,31 @@ test.describe('File Note Phase 2 editing', () => {
       timeout: 15_000
     })
     expect(revisionRequests).toBe(1)
+  })
+
+  test('popstate back prompts flush and restores URL on Cancel (popstate regression)', async ({
+    page
+  }) => {
+    test.setTimeout(180_000)
+    const otherTitle = uniqueTitle('Popstate Other')
+    await createPageViaDialog(page, otherTitle, 'rich')
+    const { title } = await uploadFixture(page, 'sample.docx', DOCX_MIME)
+    const pageId = await pageIdByTitle(page, title)
+    await editDocx(page, 'EDITED_TOKEN_POPSTATE')
+    // Browser Back must flush-gate like finder navigation: dirty prompts.
+    await page.goBack()
+    await expect(flushDialog(page)).toBeVisible({ timeout: 15_000 })
+    await page.getByTestId('file-note-flush-cancel').click()
+    await expect(flushDialog(page)).toBeHidden({ timeout: 15_000 })
+    // Cancel restores the file note's URL and keeps the viewer mounted.
+    await expect(page.getByTestId('file-note-viewer')).toBeVisible()
+    await expect.poll(() => page.url()).toContain(pageId)
+    // A second Back + Discard navigates away when chosen.
+    await page.goBack()
+    await expect(flushDialog(page)).toBeVisible({ timeout: 15_000 })
+    await page.getByTestId('file-note-flush-discard').click()
+    await expect(flushDialog(page)).toBeHidden({ timeout: 15_000 })
+    await expect(page.getByTestId('file-note-viewer')).toHaveCount(0)
   })
 
   test('hostile links stay neutralized after edit-mode toggles', async ({ page }) => {

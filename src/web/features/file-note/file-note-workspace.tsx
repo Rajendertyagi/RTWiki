@@ -480,7 +480,7 @@ export default function FileNoteWorkspace({
         }
         const message = err instanceof Error ? err.message : UI_TEXT.fileNoteUploadFailed
         setActionError(message)
-        onSaveStateChange?.({ isDirty: false, saveState: 'error', error: message })
+        onSaveStateChange?.({ isDirty: wasDirty, saveState: 'error', error: message })
       } finally {
         setRevisionBusy(false)
         savingRef.current = false

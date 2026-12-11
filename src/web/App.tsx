@@ -101,13 +101,25 @@ function buildPageUrl(id: string | null): string {
 
 /** Mirrors the active page into the URL. Skipped when the URL already matches
  * (avoids duplicate history entries); during a popstate we replace rather than
- * push so the browser's own history entry is authoritative. */
-function syncHistory(id: string | null, isPopstate: boolean): void {
+ * push so the browser's own history entry is authoritative. When a committed
+ * ref is passed it is updated to the synced id/URL — the popstate handler
+ * restores that URL when a back/forward flush is cancelled. */
+function syncHistory(
+  id: string | null,
+  isPopstate: boolean,
+  committed?: { current: { id: string | null; url: string } | null }
+): void {
   const current = new URLSearchParams(window.location.search).get('page') ?? null
-  if (current === id) return
+  if (current === id) {
+    if (committed) {
+      committed.current = { id, url: `${window.location.pathname}${window.location.search}` }
+    }
+    return
+  }
   const url = buildPageUrl(id)
   if (isPopstate) window.history.replaceState({ pageId: id }, '', url)
   else window.history.pushState({ pageId: id }, '', url)
+  if (committed) committed.current = { id, url }
 }
 
 /**
@@ -168,6 +180,18 @@ export function App(): JSX.Element {
   // resulting selection does not push a fresh history entry (that would trap
   // the user in a loop).
   const isPopstateRef = useRef(false)
+  // Last committed page id/URL (updated by syncHistory): the popstate
+  // handler restores this URL when a back/forward flush is cancelled.
+  const committedHistoryRef = useRef<{ id: string | null; url: string } | null>(null)
+  if (committedHistoryRef.current === null) {
+    committedHistoryRef.current = {
+      id: new URLSearchParams(window.location.search).get('page') ?? null,
+      url: `${window.location.pathname}${window.location.search}`
+    }
+  }
+  // True while a popstate-triggered flush is in progress; rapid subsequent
+  // pops are ignored until it settles.
+  const popstateFlushRef = useRef(false)
   const [seedExpandedIds, setSeedExpandedIds] = useState<ReadonlySet<string>>(new Set())
   // Live expansion mirror for persistence writes (avoids re-render coupling).
   const expandedIdsRef = useRef<ReadonlySet<string>>(new Set())
@@ -493,17 +517,43 @@ export function App(): JSX.Element {
     setNewDialogOpen(true)
   }
 
-  // Browser back/forward support: read the deep-link param and select that page.
+  // Browser back/forward support: flush-gated like every other navigation.
+  // The browser has already moved the URL, so a cancelled/failed flush
+  // restores the last committed URL instead of selecting the target (a
+  // genuine save failure already shows the pending-flush banner via
+  // flushQuietly — it is not duplicated here).
   useEffect(() => {
     const onPopState = (): void => {
+      if (popstateFlushRef.current) return
       isPopstateRef.current = true
-      const id = new URLSearchParams(window.location.search).get('page') ?? null
-      controller.selectPage(id)
-      isPopstateRef.current = false
+      const targetId = new URLSearchParams(window.location.search).get('page') ?? null
+      const currentId = controller.selectedPage?.id ?? null
+      if (targetId === currentId) {
+        isPopstateRef.current = false
+        return
+      }
+      const committed = committedHistoryRef.current
+      let previous = { id: currentId, url: buildPageUrl(currentId) }
+      if (committed !== null && committed.id === currentId) previous = committed
+      popstateFlushRef.current = true
+      void (async () => {
+        try {
+          if (await flushQuietly()) {
+            controller.selectPage(targetId)
+            syncHistory(targetId, true, committedHistoryRef)
+          } else {
+            committedHistoryRef.current = previous
+            window.history.pushState({ pageId: previous.id }, '', previous.url)
+          }
+        } finally {
+          popstateFlushRef.current = false
+          isPopstateRef.current = false
+        }
+      })()
     }
     window.addEventListener('popstate', onPopState)
     return () => window.removeEventListener('popstate', onPopState)
-  }, [controller])
+  }, [controller, flushQuietly])
 
   const handleSelectPage = useCallback(
     async (id: string | null): Promise<boolean> => {
@@ -517,7 +567,7 @@ export function App(): JSX.Element {
       setSettingsOpen(false)
       setCalendarOpen(false)
       setTrashOpen(false)
-      syncHistory(id, isPopstateRef.current)
+      syncHistory(id, isPopstateRef.current, committedHistoryRef)
       return true
     },
     [controller, flushQuietly]
@@ -705,7 +755,7 @@ export function App(): JSX.Element {
     // The URL must follow the selection. Going Home without this left
     // `?page=<id>` in the address bar, and since a deep link is honoured on
     // load, reloading then brought the page you had left back again.
-    syncHistory(null, isPopstateRef.current)
+    syncHistory(null, isPopstateRef.current, committedHistoryRef)
   }
 
   // Resets persisted layout preferences and re-applies the defaults live.
@@ -817,7 +867,7 @@ export function App(): JSX.Element {
     if (tabResult.activatePageId !== (controller.selectedPage?.id ?? null)) {
       controller.selectPage(tabResult.activatePageId)
       // Deleting the open page must not leave the address bar naming it.
-      syncHistory(tabResult.activatePageId, isPopstateRef.current)
+      syncHistory(tabResult.activatePageId, isPopstateRef.current, committedHistoryRef)
     }
     setDeleteTarget(null)
   }
@@ -833,7 +883,7 @@ export function App(): JSX.Element {
       // Closing a tab is a navigation and the URL must follow it. Without
       // this, closing the last tab left `?page=<id>` in the address bar and a
       // reload brought the closed page straight back.
-      syncHistory(result.activatePageId, isPopstateRef.current)
+      syncHistory(result.activatePageId, isPopstateRef.current, committedHistoryRef)
     }
   }
 
