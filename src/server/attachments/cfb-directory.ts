@@ -43,7 +43,7 @@ const ENTRY_TYPE_EMPTY = 0
  * The stream names in a CFB container's directory, or `null` when the bytes
  * are not a well-formed CFB container within the bounds above.
  */
-export function readCfbStreamNames(bytes: Uint8Array): Set<string> | null {
+export function readCfbStreamNames(bytes: Uint8Array): ReadonlySet<string> | null {
   try {
     return readCfbStreamNamesInner(bytes)
   } catch {

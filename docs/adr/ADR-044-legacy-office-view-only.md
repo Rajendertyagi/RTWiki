@@ -69,7 +69,8 @@ file's own sector count, caps directory entries, follows chains with visited
 sets, and returns `null` — a refusal — on any malformation. A
 password-protected *legacy* file (its password lives inside the
 `WordDocument` stream) is accepted and the viewer shows a contained error
-asking for the password; this is recorded, not claimed as refused. Encrypted
+saying password-protected legacy documents are not supported; this is
+recorded, not claimed as refused. Encrypted
 OOXML stays refused at ingest. Automated tests use a synthetic CFB fixture
 (directory names only, empty streams): it proves classification, ingest
 acceptance and the contained viewer error, never rendering. Rendering of a

@@ -136,7 +136,7 @@ Implemented by `src/server/attachments/`, `src/shared/attachments/image-formats.
 
 The CSP already allows these images: `img-src 'self' data:` permits a same-origin `/api/attachments/...` URL.
 
-**Legacy binary Office (DOC/XLS/PPT, ADR-044).** These OLE/CFB files are classified at ingest from their directory stream names by a bounded reader (`src/server/attachments/cfb-directory.ts`: header validation, DIFAT walk, visited-set chain following, entry caps, `null` on malformed input) and stored with no extracted text. They preview view-only inside a File Note — no macro execution, no editing, no bridge — and are excluded from inline `/view` serving by the same shared predicate the UI consults. Encrypted OOXML (`EncryptionInfo`/`EncryptedPackage`) stays refused at ingest; a password-protected *legacy* file is accepted and the viewer shows a contained error asking for the password.
+**Legacy binary Office (DOC/XLS/PPT, ADR-044).** These OLE/CFB files are classified at ingest from their directory stream names by a bounded reader (`src/server/attachments/cfb-directory.ts`: header validation, DIFAT walk, visited-set chain following, entry caps, `null` on malformed input) and stored with no extracted text. They preview view-only inside a File Note — no macro execution, no editing, no bridge — and are excluded from inline `/view` serving by the same shared predicate the UI consults. Encrypted OOXML (`EncryptionInfo`/`EncryptedPackage`) stays refused at ingest; a password-protected *legacy* file is accepted and the viewer shows a contained error saying password-protected legacy documents are not supported.
 
 ## 4. Server Binding
 
