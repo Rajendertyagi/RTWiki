@@ -313,7 +313,9 @@ export default function FileNoteWorkspace({
       // Bound the restore flag to this save attempt: a stale flag from an
       // earlier failure must not survive into (or past) this save.
       restoreEditingRef.current = false
+      let resolveSave: ((ok: boolean) => void) | null = null
       const done = new Promise<boolean>((resolve) => {
+        resolveSave = resolve
         saveResolverRef.current = resolve
       })
       try {
@@ -342,6 +344,9 @@ export default function FileNoteWorkspace({
       })
       const result = await Promise.race([done, timeout])
       if (timer !== undefined) clearTimeout(timer)
+      if (resolveSave !== null && saveResolverRef.current === resolveSave) {
+        saveResolverRef.current = null
+      }
       if (!result) {
         // The engine swallows onSave failures (save() resolves, the resolver
         // answers false), so failure also arrives here — restore edit mode on
@@ -422,13 +427,21 @@ export default function FileNoteWorkspace({
   const handleFileChosen = useCallback(
     async (file: File | undefined): Promise<void> => {
       if (!file) return
+      // Upload and save are mutually exclusive under savingRef: an upload
+      // must never interleave with an in-flight save (or vice versa) — two
+      // revision requests for the same page/version would conflict.
+      if (savingRef.current) return
+      savingRef.current = true
       // Exit edit mode synchronously BEFORE the upload request, for the same
       // snapshot-determinism reason as save: otherwise the engine stays in
       // edit mode over the new bytes while the success path below clears the
       // dirty flags, desyncing editing/dirty state. On failure, restore edit
       // mode (same restoreEditingRef pattern as save failure) for a retry.
       const wasEditing = editingRef.current
+      const wasDirty = dirtyRef.current
       viewerHandleRef.current?.setEditing(false)
+      editingRef.current = false
+      setEditing(false)
       restoreEditingRef.current = false
       setRevisionBusy(true)
       setActionError(null)
@@ -461,11 +474,16 @@ export default function FileNoteWorkspace({
           editingRef.current = true
           setEditing(true)
         }
+        if (wasDirty) {
+          dirtyRef.current = true
+          setDirty(true)
+        }
         const message = err instanceof Error ? err.message : UI_TEXT.fileNoteUploadFailed
         setActionError(message)
         onSaveStateChange?.({ isDirty: false, saveState: 'error', error: message })
       } finally {
         setRevisionBusy(false)
+        savingRef.current = false
       }
     },
     [pageId, version, onPageReplaced, onSaveStateChange]
@@ -517,7 +535,7 @@ export default function FileNoteWorkspace({
   // here would let a later navigation flush drop them silently. Only a
   // clean, non-editing same-page change may clear stale state.
   const prevPageIdRef = useRef(pageId)
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `attachmentUrl` is a trigger, not a value read in the body — the reset must run when the underlying file changes.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `attachmentUrl` is a trigger, not a value read in the body — the reset must run when the underlying file changes; `onSaveStateChange` is deliberately excluded because App passes a new inline handler each render (including it would re-run the reset every render and emit clean over active states).
   useEffect(() => {
     const pageChanged = prevPageIdRef.current !== pageId
     prevPageIdRef.current = pageId
@@ -601,6 +619,7 @@ export default function FileNoteWorkspace({
           leftSection={<IconUpload size={12} />}
           onClick={openFilePicker}
           loading={revisionBusy}
+          disabled={saving}
           data-testid="file-note-revision-button"
         >
           {content === null ? UI_TEXT.fileNoteUpload : UI_TEXT.fileNoteReplace}

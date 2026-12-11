@@ -281,6 +281,46 @@ test.describe('File Note Phase 2 editing', () => {
     await expect(flushDialog(page)).toBeHidden({ timeout: 15_000 })
   })
 
+  test('save during an upload revision is ignored (no second revision)', async ({ page }) => {
+    test.setTimeout(180_000)
+    await uploadFixture(page, 'sample.docx', DOCX_MIME)
+    await editDocx(page, 'EDITED_TOKEN_UPLOAD_GUARD')
+    // Hold the upload revision response so the upload window stays open
+    // deterministically while a Save is attempted inside it.
+    let releaseUpload: () => void = () => {}
+    const uploadGate = new Promise<void>((resolve) => {
+      releaseUpload = resolve
+    })
+    let revisionRequests = 0
+    await page.route('**/api/import/file-note-revision', async (route) => {
+      revisionRequests++
+      await uploadGate
+      await route.continue()
+    })
+    // Start an upload revision (same fixture bytes) and, while it is held
+    // in flight, click Save. The mutual-exclusion guard must ignore it:
+    // no second revision request, no conflict.
+    await page.getByTestId('file-note-file-input').setInputFiles({
+      name: 'sample.docx',
+      mimeType: DOCX_MIME,
+      buffer: fixture('sample.docx')
+    })
+    await page.getByTestId('file-note-save-button').click()
+    await page.waitForTimeout(500)
+    expect(revisionRequests).toBe(1)
+    releaseUpload()
+    // Uploaded revision renders; no conflict/action error from a second save.
+    await expect(page.getByTestId('file-note-viewer')).toContainText(
+      'SPIKE_TOKEN_DOCX paragraph text for extraction.',
+      { timeout: 20_000 }
+    )
+    await expect(page.getByText(/changed elsewhere/)).toHaveCount(0)
+    await expect(page.getByTestId('file-note-edit-state')).toContainText('Read-only', {
+      timeout: 15_000
+    })
+    expect(revisionRequests).toBe(1)
+  })
+
   test('hostile links stay neutralized after edit-mode toggles', async ({ page }) => {
     test.setTimeout(180_000)
     await uploadFixture(page, 'sample.docx', DOCX_MIME)
