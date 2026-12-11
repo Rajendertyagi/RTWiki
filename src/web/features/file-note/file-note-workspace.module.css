@@ -54,6 +54,12 @@
   width: 100%;
 }
 
+/* office-engine needs an explicit height; the host box above supplies it. */
+:global(.rtwiki-file-note-viewer) > * {
+  height: 100%;
+  width: 100%;
+}
+
 .imagePane {
   flex: 1;
   min-height: 0;

@@ -128,7 +128,6 @@ export default function FileNoteWorkspace({
   const [text, setText] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
   const [loadError, setLoadError] = useState<string | null>(null)
-  const [viewerWarning, setViewerWarning] = useState<string | null>(null)
   const [revisionBusy, setRevisionBusy] = useState(false)
   const [actionError, setActionError] = useState<string | null>(null)
   const [conversionWarning, setConversionWarning] = useState<string | null>(null)
@@ -150,7 +149,6 @@ export default function FileNoteWorkspace({
     const controller = new AbortController()
     setLoading(true)
     setLoadError(null)
-    setViewerWarning(null)
     setBytes(null)
     setText(null)
 
@@ -212,14 +210,6 @@ export default function FileNoteWorkspace({
   const handleViewerError = useCallback((message: string) => {
     setLoadError(message)
   }, [])
-  const handleViewerWarning = useCallback((message: string) => {
-    // Recoverable renderer diagnostics (e.g. pdf/fake-worker,
-    // pdf/worker-fallback-cdn) must not be swallowed silently. Surface them as
-    // a visible notice and keep a console trace for diagnostics.
-    console.warn('[file-note-viewer]', message)
-    setViewerWarning(message)
-  }, [])
-
   const handleFileChosen = useCallback(
     async (file: File | undefined): Promise<void> => {
       if (!file) return
@@ -416,7 +406,6 @@ export default function FileNoteWorkspace({
             docType={strategy.docType}
             theme={viewerTheme}
             onError={handleViewerError}
-            onWarning={handleViewerWarning}
           />
         )
       case 'markdown':
@@ -523,18 +512,6 @@ export default function FileNoteWorkspace({
       {conversionWarning !== null ? (
         <Alert icon={<IconInfoCircle size={16} />} color="orange" variant="light" role="status">
           {conversionWarning}
-        </Alert>
-      ) : null}
-
-      {viewerWarning !== null ? (
-        <Alert
-          icon={<IconInfoCircle size={16} />}
-          color="yellow"
-          variant="light"
-          role="status"
-          data-testid="file-note-viewer-warning"
-        >
-          {UI_TEXT.fileNoteViewerWarning}: {viewerWarning}
         </Alert>
       ) : null}
 

@@ -1,22 +1,26 @@
-import { type RenderResult, renderDocument } from 'omni-doc-viewer'
-import { useEffect, useRef } from 'react'
+import { createViewerController, DocViewer } from '@p10node/office-engine'
+import '@p10node/office-engine/styles.css'
+import officeWorkerUrl from '@p10node/office-engine/worker?url'
+import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
+import { useEffect, useMemo, useRef } from 'react'
 import { neutraliseHostileLinks } from './neutralise-hostile-links.js'
 import type { ViewerDocType } from './preview-strategy.js'
-import { viewerRenderTuning } from './viewer-config.js'
+import { viewerPdfAssetsUrl } from './viewer-config.js'
 
 /**
- * Thin React shell over the core `renderDocument` from omni-doc-viewer.
+ * Thin React shell over office-engine's `<DocViewer>` (ADR-038), view-only in
+ * Phase 1. RTWiki owns its own action row (Download / Open externally / Upload
+ * revision), so the engine runs `headless` with its File menu, Open and
+ * Download controls disabled; `allowSave` stays true and a host controller is
+ * passed so Phase 2 editing can save through `controller.save()` without
+ * rewiring this seam. All engine-specific props stay inside this module.
  *
- * Deliberately NOT the package's `<DocViewer>`: RTWiki owns its own action row
- * (Download / Open externally / Upload revision) and its own UI text, and the
- * React shell would bring a second toolbar with its own labels and print/download
- * controls. The core renderer gives one handle whose `destroy()` tears down
- * listeners and engine resources on unmount or source change.
- *
- * The bytes are passed straight in as a `Uint8Array` — the Phase 0 proof
- * verified this path renders PDF and DOCX with no document fetch at all. The
- * PDF worker resolves same-origin from Vite's emitted asset and the CDN fallback
- * is explicitly off, so no network egress is possible.
+ * The bytes are passed straight in as a `Uint8Array` — no document fetch. The
+ * engine worker is a same-origin Vite asset (no blob worker, which the CSP
+ * would block), styles come from the packaged stylesheet
+ * (`injectStyles={false}`), and PDF rendering uses host-provided pdf.js with
+ * its worker and `/pdf-assets/` assets resolved same-origin. No network
+ * egress is possible.
  */
 export interface DocumentViewerProps {
   /** The attachment's stored bytes, fetched once by the workspace. */
@@ -27,59 +31,79 @@ export interface DocumentViewerProps {
   readonly theme: 'light' | 'dark'
   /** Receives a fatal render error as a user-facing message. */
   readonly onError: (message: string) => void
-  /** Receives a recoverable renderer warning for diagnostics. */
-  readonly onWarning: (message: string) => void
+}
+
+function officeWorker(): Worker {
+  return new Worker(officeWorkerUrl, { type: 'module' })
+}
+
+async function loadPdfJs(): Promise<unknown> {
+  const pdfjs = await import('pdfjs-dist')
+  pdfjs.GlobalWorkerOptions.workerSrc = pdfWorkerUrl
+  return pdfjs
 }
 
 export function DocumentViewer({
   bytes,
   docType,
   theme,
-  onError,
-  onWarning
+  onError
 }: DocumentViewerProps): JSX.Element {
   const hostRef = useRef<HTMLDivElement | null>(null)
+  const controller = useMemo(() => createViewerController(), [])
 
+  // Hostile-link neutralization for the React lifecycle: engine re-renders can
+  // reintroduce document-supplied hrefs, so reapply on DOM mutations. The
+  // engine's own filter allows tel:/sms:/ftp(s):/relative — RTWiki's stricter
+  // http/https/mailto/# policy must be enforced here (ADR-038 decision 5).
   useEffect(() => {
     const container = hostRef.current
     if (!container) return
-
-    const controller = new AbortController()
-    let handle: RenderResult | null = null
-    let cancelled = false
-
-    void renderDocument({
-      container,
-      ...viewerRenderTuning(bytes, docType, theme),
-      signal: controller.signal,
-      onWarning: (warning) => {
-        if (!cancelled) onWarning(warning.message)
+    let applying = false
+    const observer = new MutationObserver(() => {
+      if (applying) return
+      applying = true
+      try {
+        neutraliseHostileLinks(container)
+      } finally {
+        applying = false
       }
     })
-      .then((result) => {
-        if (cancelled) {
-          result.destroy()
-          return
-        }
-        // Third-party renderers may emit document-supplied hrefs (PDF link
-        // annotations, DOCX external relationships, PPTX hyperlinks) without
-        // scheme validation. Neutralise executable schemes before the content is
-        // trusted in the host DOM; CSP is defence in depth, not the only layer.
-        neutraliseHostileLinks(container)
-        handle = result
-      })
-      .catch((err: unknown) => {
-        if (cancelled || controller.signal.aborted) return
-        onError(err instanceof Error ? err.message : 'The document could not be displayed.')
-      })
+    observer.observe(container, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+      attributeFilter: ['href', 'xlink:href']
+    })
+    return () => observer.disconnect()
+  }, [])
 
-    return () => {
-      cancelled = true
-      controller.abort()
-      handle?.destroy()
-      container.replaceChildren()
-    }
-  }, [bytes, docType, theme, onError, onWarning])
+  const pdfAssetsUrl = viewerPdfAssetsUrl(docType)
+  const pdfjs = useMemo(
+    () => (pdfAssetsUrl === undefined ? undefined : { module: loadPdfJs, assets: pdfAssetsUrl }),
+    [pdfAssetsUrl]
+  )
 
-  return <div ref={hostRef} className="rtwiki-file-note-viewer" data-testid="file-note-viewer" />
+  return (
+    <div ref={hostRef} className="rtwiki-file-note-viewer" data-testid="file-note-viewer">
+      <DocViewer
+        src={bytes}
+        name={`document.${docType}`}
+        editable={false}
+        allowEdit={false}
+        allowSave={true}
+        allowDownload={false}
+        allowOpen={false}
+        fileMenu={false}
+        headless={true}
+        captureSelectAll={false}
+        injectStyles={false}
+        theme={theme}
+        worker={officeWorker}
+        pdfjs={pdfjs}
+        controller={controller}
+        onError={(err) => onError(err.message)}
+      />
+    </div>
+  )
 }

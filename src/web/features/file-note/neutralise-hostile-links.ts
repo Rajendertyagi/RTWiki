@@ -1,7 +1,7 @@
 /**
  * Neutralises hostile link targets in rendered third-party document output.
  *
- * The File Note viewer renders PDF/DOCX/PPTX bytes through omni-doc-viewer into
+ * The File Note viewer renders PDF/DOCX/PPTX bytes through office-engine into
  * a host DOM container. Upstream renderers may emit `href`/`xlink:href` values
  * taken from the document (PDF link annotations, DOCX external relationships,
  * PPTX hyperlinks) without scheme validation. RTWiki's CSP is a second layer,

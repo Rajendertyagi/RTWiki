@@ -42,7 +42,7 @@ import {
 } from '../src/web/features/file-note/preview-strategy.js'
 import {
   VIEWER_PDF_ASSETS_URL,
-  viewerRenderTuning
+  viewerPdfAssetsUrl
 } from '../src/web/features/file-note/viewer-config.js'
 import { PAGE_TYPE_REGISTRY } from '../src/web/features/pages/page-type-registry.js'
 
@@ -245,17 +245,14 @@ describe('File Note media detection (B3)', () => {
 })
 
 describe('File Note viewer is offline and CSP-clean', () => {
-  it('passes bytes straight through with no CDN fallback and local assets', () => {
-    const bytes = new Uint8Array([0x25, 0x50, 0x44, 0x46])
-    const tuning = viewerRenderTuning(bytes, 'pdf', 'light')
-    expect(tuning.source).toBe(bytes)
-    expect(tuning.source instanceof Uint8Array).toBe(true)
-    expect(tuning.type).toBe('pdf')
-    expect(tuning.pdf.workerFallbackCdn).toBe(false)
-    expect(tuning.pdf.assetsUrl).toBe(VIEWER_PDF_ASSETS_URL)
+  it('wires pdf.js assets same-origin for PDF only, with no CDN fallback (ADR-038)', () => {
+    expect(viewerPdfAssetsUrl('pdf')).toBe(VIEWER_PDF_ASSETS_URL)
+    expect(viewerPdfAssetsUrl('docx')).toBeUndefined()
+    expect(viewerPdfAssetsUrl('xlsx')).toBeUndefined()
+    expect(viewerPdfAssetsUrl('pptx')).toBeUndefined()
+    expect(viewerPdfAssetsUrl('csv')).toBeUndefined()
     expect(VIEWER_PDF_ASSETS_URL.startsWith('/')).toBe(true)
-    expect(JSON.stringify(tuning)).not.toContain('https://')
-    expect(JSON.stringify(tuning)).not.toContain('http://')
+    expect(VIEWER_PDF_ASSETS_URL).not.toContain('://')
   })
 })
 

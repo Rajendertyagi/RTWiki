@@ -72,7 +72,9 @@ export const APP_CONTENT_SECURITY_POLICY = {
   defaultSrc: ["'self'"],
   scriptSrc: ["'self'", NONCE],
   styleSrc: ["'self'", "'unsafe-inline'"],
-  imgSrc: ["'self'", 'data:'],
+  // `blob:` is for office-engine's embedded images/charts only (ADR-038
+  // decision 2); no other directive is widened for the File Note viewer.
+  imgSrc: ["'self'", 'data:', 'blob:'],
   // KaTeX (official math integration) ships its fonts inline as data: URIs;
   // data: fonts are inert content and cannot execute.
   fontSrc: ["'self'", 'data:'],

@@ -29,6 +29,13 @@ describe('app content security policy', () => {
     expect(APP_CONTENT_SECURITY_POLICY.scriptSrc).not.toContain("'unsafe-eval'")
   })
 
+  it('allows blob images for the File Note viewer, and nothing wider (ADR-038)', () => {
+    // office-engine loads embedded images/charts via URL.createObjectURL.
+    // Pinned exactly so a future widening (or removal, which silently breaks
+    // embedded images) fails here instead of in the browser console.
+    expect(APP_CONTENT_SECURITY_POLICY.imgSrc).toEqual(["'self'", 'data:', 'blob:'])
+  })
+
   it('blocks plugins and network origins outright', () => {
     expect(APP_CONTENT_SECURITY_POLICY.objectSrc).toEqual(["'none'"])
     expect(APP_CONTENT_SECURITY_POLICY.defaultSrc).toEqual(["'self'"])

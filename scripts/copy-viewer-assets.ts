@@ -33,17 +33,7 @@ console.log(`Copied pdf.js assets to ${destination}`)
 const webRoot = join(repoRoot, 'build', 'web')
 cpSync(join(repoRoot, 'NOTICE'), join(webRoot, 'NOTICE.txt'))
 
-const licencePackages = [
-  'omni-doc-viewer',
-  'pdfjs-dist',
-  'docx-preview',
-  '@e965/xlsx',
-  'pptx-preview',
-  'emf-converter',
-  'jszip',
-  'marked',
-  'dompurify'
-] as const
+const licencePackages = ['@p10node/office-engine', 'pdfjs-dist', 'dompurify'] as const
 const licenceDestination = join(webRoot, 'licenses')
 mkdirSync(licenceDestination, { recursive: true })
 for (const name of licencePackages) {
@@ -53,8 +43,7 @@ for (const name of licencePackages) {
     ? readdirSync(packageDir).filter((file) => /^(LICENSE|NOTICE|COPYING)/i.test(file))
     : []
 
-  // Some packages ship no licence file in node_modules (e.g. pptx-preview
-  // declares ISC in package.json but includes no LICENSE). A checked-in
+  // Some packages ship no licence file in node_modules. A checked-in
   // fallback under licenses/<package>/ keeps the portable build compliant.
   const fallbackDir = join(repoRoot, 'licenses', name.replace('/', '--'))
   const fallbackFiles =
@@ -75,3 +64,19 @@ for (const name of licencePackages) {
   }
 }
 console.log(`Copied ${licencePackages.length} package notice(s) to ${licenceDestination}`)
+
+// office-engine bundles third-party code whose notices live in
+// dist/THIRD_PARTY_LICENSES.txt rather than a root LICENSE (ADR-038).
+const thirdPartySource = join(
+  repoRoot,
+  'node_modules',
+  '@p10node',
+  'office-engine',
+  'dist',
+  'THIRD_PARTY_LICENSES.txt'
+)
+if (existsSync(thirdPartySource)) {
+  const target = join(licenceDestination, '@p10node--office-engine')
+  mkdirSync(target, { recursive: true })
+  cpSync(thirdPartySource, join(target, 'THIRD_PARTY_LICENSES.txt'))
+}

@@ -84,13 +84,10 @@ export default defineConfig({
   resolve: {
     alias: {
       '@rtwiki/shared': resolve(repoRoot, 'src/shared'),
-      '@rtwiki/web': resolve(repoRoot, 'src/web'),
-      // @napi-rs/canvas is a Node-only optional peer of pdfjs-dist and
-      // emf-converter. Both reference it only in a fallback branch guarded by
-      // "no document / no OffscreenCanvas", which is unreachable in the browser.
-      // Without this alias the bundler tries to inline a native .node binary and
-      // the web build fails (measured in the Phase 0 viewer proof).
-      '@napi-rs/canvas': resolve(repoRoot, 'src/web/shims/canvas-stub.ts')
+      '@rtwiki/web': resolve(repoRoot, 'src/web')
+      // No @napi-rs/canvas stub (ADR-038): with pdfjs-dist as a direct
+      // dependency the web build succeeds without aliasing its Node-only
+      // optional peer (verified in the Phase 0 spike).
     }
   },
   server: {

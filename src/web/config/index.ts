@@ -325,7 +325,6 @@ export const UI_TEXT = {
     'This File Note changed elsewhere, so the new file was not saved. Reload and try again.',
   fileNoteUploadFailed: 'The file could not be uploaded.',
   fileNoteReadOnly: 'Read-only file preview',
-  fileNoteViewerWarning: 'Preview warning',
   renderNote: 'Render Note',
   // JSX Note (Render Note) workspace. All user-facing strings live here, never in the feature.
   renderNoteSourceLabel: 'JSX source',

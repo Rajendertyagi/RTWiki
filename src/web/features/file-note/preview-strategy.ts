@@ -23,7 +23,7 @@ export type FilePreviewStrategy =
   | { kind: 'media'; mediaType: 'audio' | 'video' }
   | { kind: 'unsupported'; reason: 'legacy_office' | 'no_preview' }
 
-/** Formats omni-doc-viewer renders well and RTWiki has no better own renderer for. */
+/** Formats the File Note viewer (office-engine, ADR-038) renders and RTWiki has no better own renderer for. */
 const VIEWER_MIME_TYPES: Readonly<Record<string, ViewerDocType>> = {
   'application/pdf': 'pdf',
   'application/vnd.openxmlformats-officedocument.wordprocessingml.document': 'docx',

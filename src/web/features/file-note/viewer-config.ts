@@ -12,32 +12,11 @@ export const VIEWER_PDF_ASSETS_URL = '/pdf-assets/'
 export const VIEWER_PDF_ASSETS_DIR = 'pdf-assets'
 
 /**
- * The format-independent part of a `renderDocument` call, kept pure so the
- * offline/CSP decisions can be asserted without a DOM or a mocked module.
- * The component adds only the live container, abort signal and callbacks.
+ * The pdf.js asset base for one File Note render, or `undefined` for non-PDF
+ * formats. Kept pure so the offline/CSP decision can be asserted without a DOM
+ * or a mocked module; the component adds the live pdf.js loader and worker.
+ * No CDN fallback exists anywhere in this wiring (ADR-038).
  */
-export interface ViewerRenderTuning {
-  readonly source: Uint8Array
-  readonly type: ViewerDocType
-  readonly pdf: {
-    readonly workerFallbackCdn: false
-    readonly assetsUrl: string
-  }
-  readonly theme: 'light' | 'dark'
-}
-
-/** Builds the exact tuning the viewer receives for one File Note render. */
-export function viewerRenderTuning(
-  bytes: Uint8Array,
-  docType: ViewerDocType,
-  theme: 'light' | 'dark'
-): ViewerRenderTuning {
-  return {
-    source: bytes,
-    type: docType,
-    // Offline-first: never fall back to a CDN, and use the locally packaged
-    // pdf.js assets for CMap/JPX/ICC support. No app-wide CSP change is needed.
-    pdf: { workerFallbackCdn: false, assetsUrl: VIEWER_PDF_ASSETS_URL },
-    theme
-  }
+export function viewerPdfAssetsUrl(docType: ViewerDocType): string | undefined {
+  return docType === 'pdf' ? VIEWER_PDF_ASSETS_URL : undefined
 }

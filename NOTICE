@@ -1,46 +1,32 @@
 RTWiki — Third-Party Notices
 ============================
 
-This build includes omni-doc-viewer 0.2.0 (MIT), used by the File Note viewer
-for PDF and Office rendering. Its upstream NOTICE is reproduced verbatim below.
-The full licence texts of every dependency are shipped in the source
-distribution under node_modules/<package>/LICENSE (or LICENSE.md / LICENSE.txt)
-and are included in the portable build's web assets directory.
+This build includes @p10node/office-engine 0.21.0 (MIT), used by the File Note
+viewer for PDF and Office rendering (ADR-038). It has no runtime dependencies;
+its bundled third-party notices ship in dist/THIRD_PARTY_LICENSES.txt and are
+copied into the portable build. The full licence texts of every dependency are
+shipped in the source distribution under node_modules/<package>/LICENSE (or
+LICENSE.md / LICENSE.txt) and are included in the portable build's web assets
+directory.
 
-RTWiki does not use omni-doc-viewer's Markdown or HTML renderers: Markdown file
+RTWiki does not use office-engine's Markdown or HTML renderers: Markdown file
 previews use RTWiki's Micromark + DOMPurify pipeline and raw HTML file previews
-use RTWiki's opaque-origin sandboxed iframe. The viewer's PDF worker is resolved
-same-origin and its CDN fallback is disabled; no runtime network access is
-required.
+use RTWiki's opaque-origin sandboxed iframe. The viewer's workers and pdf.js
+assets are resolved same-origin; no runtime network access is required.
 
 --------------------------------------------------------------------------------
 
-omni-doc-viewer
-Copyright (c) 2026 omni-doc-viewer contributors
+@p10node/office-engine
+Copyright (c) 2026 p10node contributors
 
-This product depends on the following third-party rendering engines and
-libraries, each under its own license. omni-doc-viewer itself is MIT-licensed;
-it wraps these engines behind a unified API and does not modify them.
+MIT-licensed, zero runtime dependencies. PDF rendering uses host-provided
+pdfjs-dist (below); office-engine's own bundled third-party notices are in
+dist/THIRD_PARTY_LICENSES.txt.
 
 - pdfjs-dist (Mozilla pdf.js) — Apache License 2.0
     https://github.com/mozilla/pdf.js
-- docx-preview — Apache License 2.0
-    https://github.com/VolodymyrBaydalka/docxjs
-- @e965/xlsx (SheetJS Community Edition 0.20.x, unmodified republish of the
-  official SheetJS release to the npm registry) — Apache License 2.0
-    https://github.com/SheetJS/sheetjs
-    https://github.com/e965/sheetjs-npm-publisher
-- pptx-preview — ISC License (package.json). The author's README restricts
-  redistribution of the *source code*; omni-doc-viewer consumes only the
-  published npm distribution, unmodified.
-    https://www.npmjs.com/package/pptx-preview
-- emf-converter — Apache License 2.0
-    https://github.com/ChristopherVR/emf-converter
-- jszip — MIT License (dual MIT/GPL-3.0)
-    https://github.com/Stuk/jszip
-- marked — MIT License
-    https://github.com/markedjs/marked
-- DOMPurify — Apache License 2.0 (dual Apache-2.0/MPL-2.0)
+- DOMPurify — Apache License 2.0 (dual Apache-2.0/MPL-2.0), used by RTWiki's
+  Markdown render path, not by the File Note viewer
     https://github.com/cure53/DOMPurify
 
 Full license texts are available in each package's distribution under
