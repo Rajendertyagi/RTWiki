@@ -1,3 +1,4 @@
+import { stripInlineComments as stripSharedInlineComments } from '@rtwiki/shared/markdown/inline-comments'
 import { fromMarkdown } from 'mdast-util-from-markdown'
 import { toString as mdastToString } from 'mdast-util-to-string'
 import type { DocumentOutlineEntry } from '../rich-editor/document.js'
@@ -58,13 +59,16 @@ export function extractMarkdownOutline(source: string): DocumentOutlineEntry[] {
 
   const entries: DocumentOutlineEntry[] = []
   headings.forEach((heading, index) => {
-    // Strip a trailing `{#id}` heading-id marker before trimming. The mdast
-    // parser does not know the construct (it is a micromark text construct,
-    // `heading-id-inline-rule.ts`), so `## Title {#my-id}` arrives here as
-    // the text `Title {#my-id}` while the preview shows `Title` under an
-    // `<h2 id="my-id">`. Without the strip the outline would display the
-    // marker the preview hides.
-    const text = heading.text.replace(/\s*\{#[\w-]+\}\s*$/, '').trim()
+    // Strip inline `%%comment%%` spans, then a trailing `{#id}` heading-id
+    // marker, before trimming. Neither parser here knows either construct
+    // (both are micromark text constructs — `comment-inline-rule.ts` and
+    // `heading-id-inline-rule.ts`), so `## Q %%a%% {#my-id}` arrives here as
+    // the text `Q %%a%% {#my-id}` while the preview shows `Q`. Without the
+    // strips the outline would display markers the preview hides — and for
+    // a comment, content the preview deliberately swallows.
+    const text = stripInlineComments(heading.text)
+      .replace(/\s*\{#[\w-]+\}\s*$/, '')
+      .trim()
     // A bare `###` is a real heading with nothing in it. It is left out of the
     // outline because an entry reading "Untitled" is noise, but `index` still
     // counts it: numbering follows the renderer's heading order, so skipping an
@@ -78,6 +82,28 @@ export function extractMarkdownOutline(source: string): DocumentOutlineEntry[] {
     })
   })
   return entries
+}
+
+/**
+ * Removes inline `%%…%%` comment spans from heading text.
+ *
+ * Delegates to the shared scanner (`stripInlineComments` in
+ * `src/shared/markdown/inline-comments.ts`), which mirrors the renderer's
+ * semantics (`comment-inline-rule.ts`): exactly two `%` open, a closing run
+ * of exactly two `%` closes (a run of any other length is content the scan
+ * continues past), first close wins, one line only, and an unmatched opener
+ * is left as literal text. Escapes are not honoured (`honorEscapes: false`)
+ * because the text it receives is mdast-resolved — escapes are already
+ * gone, so there is no backslash left to honour here (the same limitation
+ * the `{#id}` strip above already carries for `\{#id}`).
+ *
+ * Block comments are explicitly not stripped (`blockComments: false`):
+ * heading text is a single line with no block-start context, so the block
+ * form cannot occur inside it — a `%%` at the start of a heading is inline
+ * content the inline rule judges, exactly as the preview renders it.
+ */
+function stripInlineComments(text: string): string {
+  return stripSharedInlineComments(text, { honorEscapes: false, blockComments: false })
 }
 
 /**

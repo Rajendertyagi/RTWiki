@@ -1,5 +1,6 @@
 import { UNSUPPORTED_BLOCK_MARKER } from '@rtwiki/shared/constants'
 import type { PageType } from '@rtwiki/shared/contracts/pages'
+import { stripInlineComments } from '@rtwiki/shared/markdown/inline-comments'
 import { type DefaultTreeAdapterTypes, parse } from 'parse5'
 
 /**
@@ -60,6 +61,46 @@ function readStringField(storedContent: string, key: string): string {
     // Malformed/legacy content falls through to the empty-string contract.
   }
   return ''
+}
+
+/**
+ * Removes `%%…%%` comment spans from Markdown source before indexing.
+ *
+ * Authorized narrow change (Markdown extensions plan, phase M7a): hidden
+ * comment text must not be searchable, so the markdown branch strips comment
+ * spans from the source *before* applying {@link SEARCH_EXTRACTION_MAX_CHARS}
+ * — the cap then counts visible text only, and a long comment cannot push
+ * visible text past the cap and out of the index. Nothing else on the server
+ * changes. Phase M7a2 extended the strip to the block form: a line-start
+ * `%%` hides to the next `%%` (or end of source), so block-hidden text is
+ * unsearchable too, while text after the closing `%%` stays indexed.
+ *
+ * Delegates to the shared scanner (`stripInlineComments` in
+ * `src/shared/markdown/inline-comments.ts`) with `blockComments: true`,
+ * which mirrors the renderer's semantics (`comment-inline-rule.ts`): exactly
+ * two `%` open, a closing run of exactly two `%` closes an inline comment
+ * (a run of any other length is content the scan continues past), first
+ * close wins, one line only for the inline form, empty `%%%%` counts, and a
+ * backslash escape before the opener (`\%%x%%`) is not a comment; the block
+ * form closes at the next `%%` substring across lines. The shared scanner
+ * lives in `src/shared/` precisely so the server need not import the web
+ * feature's tokenizer; agreement with the renderer is pinned by tests on
+ * both sides.
+ *
+ * ## Code-span caveat
+ *
+ * This strip runs on the raw Markdown source, before any parsing, so it
+ * cannot tell a comment from code: a `%%…%%` sequence inside a code span or
+ * a fenced code block is stripped too, even though the renderer keeps code
+ * literal and a reader can see it. That direction is safe — hidden text can
+ * never leak into the index through a code context — at the cost that
+ * visible code which happens to contain `%%…%%` becomes unsearchable for
+ * that span. Recorded deliberately (SubQ audit note 2): fixing it would
+ * require parsing the Markdown on the server before indexing, which this
+ * branch deliberately does not do.
+ */
+function stripMarkdownInlineComments(markdown: string): string {
+  return stripInlineComments(markdown, { honorEscapes: true, blockComments: true })
 }
 
 /** Elements whose entire subtree is invisible machinery, never readable text. */
@@ -401,8 +442,13 @@ export function extractSearchableContent(pageType: PageType, storedContent: stri
       ) {
         // Capped like every other branch. This one was not: a Markdown page's whole
         // source went into the index unbounded, while the HTML and rich branches were
-        // sliced. Same row, same scan, different ceiling.
-        return (parsed as { markdown: string }).markdown.slice(0, SEARCH_EXTRACTION_MAX_CHARS)
+        // sliced. Same row, same scan, different ceiling. Inline `%%…%%` comments
+        // are stripped first (M7a, authorized above), so the cap counts visible
+        // text only.
+        return stripMarkdownInlineComments((parsed as { markdown: string }).markdown).slice(
+          0,
+          SEARCH_EXTRACTION_MAX_CHARS
+        )
       }
     } catch {
       // Malformed/legacy content falls through to the empty-string contract.

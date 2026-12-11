@@ -3,7 +3,11 @@ import type { Command } from '@codemirror/view'
 import { Button, Group, Text, useComputedColorScheme } from '@mantine/core'
 import { parseMarkdownPageContent } from '@rtwiki/shared/schemas/markdown-content'
 import type { NoteColor, NoteIcon } from '@rtwiki/shared/schemas/note-identity'
-import { parseInternalLinkHref } from '@rtwiki/shared/schemas/page-links'
+import {
+  buildInternalLinkHref,
+  isUuid,
+  parseInternalLinkHref
+} from '@rtwiki/shared/schemas/page-links'
 import { IconEye, IconPencil } from '@tabler/icons-react'
 // KaTeX's stylesheet, imported here so maths are styled on a **Markdown** page.
 //
@@ -31,7 +35,7 @@ import { IconEye, IconPencil } from '@tabler/icons-react'
  * conflict.
  */
 import 'katex/dist/katex.min.css'
-import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { UI_TEXT } from '../../config/index.js'
 import { updatePage } from '../../services/pages-api.js'
 import { RTWIKI_SCROLL } from '../../theme/registry.js'
@@ -57,7 +61,14 @@ import type { StatusSaveState } from '../workspace/save-state.js'
 import { isAutosaveDirty, mapAutosaveStatus } from '../workspace/save-state.js'
 import { attachCodeHighlighting } from './markdown-code-highlight.js'
 import { attachColumnDividers } from './markdown-columns-divider.js'
+import { markdownCommentDecoration } from './markdown-comment-decoration.js'
 import { fenceLanguageCompletion } from './markdown-fence-completion.js'
+import {
+  frontmatterByteLength,
+  MAX_FRONTMATTER_BYTES,
+  parseMarkdownFrontmatter,
+  splitMarkdownFrontmatter
+} from './markdown-frontmatter.js'
 import { markdownImagePasteExtension } from './markdown-image-paste.js'
 import { attachMermaidDiagrams } from './markdown-mermaid-hydrate.js'
 import { extractMarkdownOutline, MARKDOWN_HEADING_SELECTOR } from './markdown-outline.js'
@@ -100,6 +111,133 @@ import './markdown-columns.css'
  * `markdown-mermaid.css`.
  */
 import './markdown-mermaid.css'
+
+/*
+ * Frontmatter property values (M7c1), formatted for the read-only panel.
+ *
+ * Values are **atomic text** (plan F3): no Markdown rendering inside a
+ * value — `**bold**` displays literally. The one recognition a string
+ * value gets is `[[<uuid>]]`, rendered as a link to that page (the same
+ * canonical form the preview uses), because a property pointing at a note
+ * is a reference, not prose. Everything else is scalar text: numbers and
+ * booleans via `String`, dates as their ISO day, arrays comma-joined
+ * scalar-wise, and nested values as JSON truncated to a readable length.
+ * Nothing here writes back to the source or to page fields (C1 is
+ * display-only; editable write-back is the later C2 phase).
+ */
+const PROPERTY_LINK_SEGMENT = /\[\[([0-9a-fA-F-]{36,})\]\]/g
+const PROPERTY_JSON_MAX_LENGTH = 80
+
+function truncatePropertyJson(value: unknown): string {
+  let json: string
+  try {
+    json = JSON.stringify(value) ?? String(value)
+  } catch {
+    json = String(value)
+  }
+  return json.length > PROPERTY_JSON_MAX_LENGTH
+    ? `${json.slice(0, PROPERTY_JSON_MAX_LENGTH)}…`
+    : json
+}
+
+/**
+ * A stable key for one segment of a formatted value: the segment's own
+ * text plus how many times that text has already occurred in this value.
+ * Segments are positional pieces of one immutable string, so content plus
+ * occurrence is unique and stable across renders without using the array
+ * index as a key.
+ */
+function nextSegmentKey(seen: Map<string, number>, base: string): string {
+  const occurrence = seen.get(base) ?? 0
+  seen.set(base, occurrence + 1)
+  return `${base}#${occurrence}`
+}
+
+function renderPropertyString(
+  text: string,
+  resolvePageTitle: (id: string) => string | undefined,
+  onOpenPage: ((pageId: string) => void) | undefined
+): ReactNode {
+  // `split` with a capture group interleaves text and captured ids:
+  // even positions are literal text, odd positions are `[[…]]` candidates.
+  // A candidate that is not a canonical uuid keeps its brackets as text.
+  const seen = new Map<string, number>()
+  return text.split(PROPERTY_LINK_SEGMENT).map((part, position) => {
+    if (position % 2 === 1 && isUuid(part)) {
+      return (
+        <a
+          key={nextSegmentKey(seen, `link:${part}`)}
+          href={buildInternalLinkHref(part)}
+          onClick={(event) => {
+            event.preventDefault()
+            onOpenPage?.(part)
+          }}
+        >
+          {resolvePageTitle(part) ?? part}
+        </a>
+      )
+    }
+    const literal = position % 2 === 1 ? `[[${part}]]` : part
+    return <Fragment key={nextSegmentKey(seen, `text:${literal}`)}>{literal}</Fragment>
+  })
+}
+
+function formatPropertyScalar(
+  value: unknown,
+  resolvePageTitle: (id: string) => string | undefined,
+  onOpenPage: ((pageId: string) => void) | undefined
+): ReactNode {
+  if (typeof value === 'string') return renderPropertyString(value, resolvePageTitle, onOpenPage)
+  if (value instanceof Date) {
+    return Number.isNaN(value.getTime()) ? String(value) : value.toISOString().slice(0, 10)
+  }
+  if (
+    typeof value === 'number' ||
+    typeof value === 'boolean' ||
+    typeof value === 'bigint' ||
+    value === null ||
+    value === undefined
+  ) {
+    return String(value)
+  }
+  return truncatePropertyJson(value)
+}
+
+function isPropertyScalar(value: unknown): boolean {
+  return (
+    value === null ||
+    value === undefined ||
+    typeof value === 'string' ||
+    typeof value === 'number' ||
+    typeof value === 'boolean' ||
+    typeof value === 'bigint' ||
+    value instanceof Date
+  )
+}
+
+function formatPropertyValue(
+  value: unknown,
+  resolvePageTitle: (id: string) => string | undefined,
+  onOpenPage: ((pageId: string) => void) | undefined
+): ReactNode {
+  if (!Array.isArray(value)) return formatPropertyScalar(value, resolvePageTitle, onOpenPage)
+  const seen = new Map<string, number>()
+  const nodes: ReactNode[] = []
+  value.forEach((item, index) => {
+    if (index > 0) nodes.push(<Fragment key={nextSegmentKey(seen, 'sep:, ')}>, </Fragment>)
+    const base = isPropertyScalar(item)
+      ? `item:${String(item)}`
+      : `item:${truncatePropertyJson(item)}`
+    nodes.push(
+      <Fragment key={nextSegmentKey(seen, base)}>
+        {isPropertyScalar(item)
+          ? formatPropertyScalar(item, resolvePageTitle, onOpenPage)
+          : truncatePropertyJson(item)}
+      </Fragment>
+    )
+  })
+  return nodes
+}
 
 export interface MarkdownPageWorkspaceProps {
   pageId: string
@@ -197,6 +335,38 @@ export default function MarkdownPageWorkspace({
 
   const [mode, setMode] = useState<'edit' | 'preview'>('preview')
   const [draft, setDraft] = useState(committedSource)
+
+  /*
+   * Frontmatter metadata for the read-only properties panel (M7c1).
+   *
+   * The cheap synchronous splitter runs first on every draft change: no
+   * fence (or a block over the size cap) clears the panel without ever
+   * importing a parser. Only a fenced, in-cap block reaches
+   * `parseMarkdownFrontmatter`, which lazy-loads `yaml`/`smol-toml` by
+   * dynamic import. The cancellation flag drops a stale result when the
+   * draft moves on while a parse is in flight. A parse failure resolves
+   * `null` — no panel, no throw; the renderer still consumes the block.
+   * This workspace imports no diagnostics logger, so a failure is silent
+   * here rather than adding a new logging call site for it.
+   */
+  const [metadata, setMetadata] = useState<{
+    fence: 'yaml' | 'toml'
+    data: Record<string, unknown>
+  } | null>(null)
+  useEffect(() => {
+    const split = splitMarkdownFrontmatter(draft)
+    if (!split || frontmatterByteLength(split.raw) > MAX_FRONTMATTER_BYTES) {
+      setMetadata(null)
+      return
+    }
+    let cancelled = false
+    void parseMarkdownFrontmatter(draft).then((result) => {
+      if (!cancelled) setMetadata(result)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [draft])
 
   /*
    * The live CodeMirror view accessor, for the toolbar.
@@ -305,6 +475,10 @@ export default function MarkdownPageWorkspace({
    * The image paste/drop extension (plan F5) joins them: its widget field
    * and DOM handlers are static and read no changing state, so the `[]`
    * identity contract holds for it exactly as for the completions.
+   *
+   * The `%%comment%%` dimming decoration (M7a) joins them for the same
+   * reason: the ViewPlugin is static and recomputes from the view it is
+   * handed, so the `[]` identity contract holds for it too.
    */
   const extraExtensions = useMemo(
     () => [
@@ -312,7 +486,8 @@ export default function MarkdownPageWorkspace({
       markdownLanguage.data.of({
         autocomplete: wikiLinkCompletionFactory(() => linkablePagesRef.current)
       }),
-      markdownImagePasteExtension
+      markdownImagePasteExtension,
+      markdownCommentDecoration
     ],
     []
   )
@@ -437,6 +612,18 @@ export default function MarkdownPageWorkspace({
    * (which changes only `draft`) reuses the same micromark configuration and
    * only the source string changes. `renderMarkdownWithBuiltOptions` takes that
    * opaque set; the resolver is captured inside it at build time.
+   *
+   * `resolvePageContent` is the `:::include` counterpart, built from the
+   * same list on the same dependency: a Markdown page's stored envelope is
+   * unwrapped to its source, and anything else — unknown, deleted, another
+   * page type, or unparseable content — resolves to `undefined`, which the
+   * renderer draws as the missing or unsupported placeholder. Because both
+   * resolvers are rebuilt when `linkablePages` changes, editing a target
+   * note re-renders the host embed without reopening it. `hostPageId` seeds
+   * the include ancestor chain with this page, so a self-include is a cycle
+   * immediately; `pageId` is stable for the life of this workspace mount
+   * (the workspace is keyed by page id), so including it in the memo deps
+   * costs nothing.
    */
   const resolvePageTitle = useCallback(
     (id: string): string | undefined => {
@@ -445,9 +632,19 @@ export default function MarkdownPageWorkspace({
     },
     [linkablePages]
   )
+  const resolvePageContent = useCallback(
+    (id: string): string | undefined => {
+      const page = linkablePages.find((candidate) => candidate.id === id)
+      if (!page || page.deletedAt || page.pageType !== 'markdown') return undefined
+      if (page.content === undefined) return undefined
+      const parsed = parseMarkdownPageContent(page.content)
+      return parsed.ok ? parsed.value.markdown : undefined
+    },
+    [linkablePages]
+  )
   const markdownOptions = useMemo(
-    () => createMarkdownOptions({ resolvePageTitle }),
-    [resolvePageTitle]
+    () => createMarkdownOptions({ resolvePageTitle, resolvePageContent, hostPageId: pageId }),
+    [resolvePageTitle, resolvePageContent, pageId]
   )
 
   const html = useMemo(
@@ -729,7 +926,32 @@ export default function MarkdownPageWorkspace({
        * workspace's own `gap` was all that separated them, and the row was
        * neither the tab strip nor the toolbar.
        */}
-
+      {/*
+       * The frontmatter properties panel (M7c1): read-only, in the root
+       * column directly above `contentRow`, so it spans the document width
+       * and never covers the right sidebar. Shown only when the parsed
+       * block is a non-empty plain object; the source is never mutated and
+       * no page field is written from it.
+       */}
+      {metadata !== null && Object.keys(metadata.data).length > 0 && (
+        <section
+          className={classes.propertiesPanel}
+          data-testid="markdown-properties"
+          aria-label={UI_TEXT.markdownPropertiesLabel}
+        >
+          <div className={classes.propertiesHeading}>{UI_TEXT.markdownPropertiesLabel}</div>
+          <dl className={classes.propertiesList}>
+            {Object.entries(metadata.data).map(([key, value]) => (
+              <div className={classes.propertiesRow} key={key}>
+                <dt className={classes.propertiesKey}>{key}</dt>
+                <dd className={classes.propertiesValue}>
+                  {formatPropertyValue(value, resolvePageTitle, onOpenPage)}
+                </dd>
+              </div>
+            ))}
+          </dl>
+        </section>
+      )}
       <div className={classes.contentRow}>
         {/*
          * The document area is a grid inside the row (plan F4): source and

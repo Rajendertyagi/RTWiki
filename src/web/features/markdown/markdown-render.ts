@@ -1,5 +1,5 @@
 import DOMPurify, { type Config } from 'dompurify'
-import { micromark } from 'micromark'
+import { micromark, type Options } from 'micromark'
 import { defList, defListHtml } from 'micromark-extension-definition-list'
 import { type Directive, directive, directiveHtml } from 'micromark-extension-directive'
 import { extendedTable } from 'micromark-extension-extended-table'
@@ -9,6 +9,7 @@ import { math, mathHtml } from 'micromark-extension-math'
 import { radioListItem, radioListItemHtml } from 'micromark-extension-misc-radio-list-item'
 import { codes } from 'micromark-util-symbol'
 import { UI_TEXT } from '../../config/index.js'
+import { commentBlockRule, commentHtml, commentTextRule } from './comment-inline-rule.js'
 import { extendedTableHtml } from './extended-table-html.js'
 import { headingIdHtml, headingIdTextRule } from './heading-id-inline-rule.js'
 import { highlightHtml, highlightTextRule } from './highlight-inline-rule.js'
@@ -22,6 +23,7 @@ import {
   renderUnknownDirective,
   setColumnsDividerLabel
 } from './markdown-columns.js'
+import { createIncludeHandler } from './markdown-include.js'
 import { mermaidHtml } from './markdown-mermaid.js'
 import { mathTextGithubRule } from './math-inline-github-rule.js'
 import { wikiLinkHtml, wikiLinkTextRule } from './wiki-link-inline-rule.js'
@@ -30,7 +32,9 @@ import { wikiLinkHtml, wikiLinkTextRule } from './wiki-link-inline-rule.js'
  * The extension set: YAML/TOML frontmatter at the very start of the document
  * (consumed, never rendered — see {@link createMarkdownOptions}), plus
  * GitHub-Flavored Markdown, plus `$…$` inline and `$$…$$`
- * display maths, plus `==highlight==`, plus `* (x)` radio list items for
+ * display maths, plus `==highlight==`, plus `%%comment%%` hidden text in both
+ * forms — inline, and block (a `%%` line hiding to the next `%%`; swallowed
+ * whole — see `comment-inline-rule.ts`), plus `* (x)` radio list items for
  * multiple-choice study notes, plus definition lists (`Term` followed by
  * `: definition`), plus stable heading ids (`## Title {#my-id}` →
  * `<h2 id="my-id">Title</h2>`, ATX headings only — see
@@ -225,18 +229,38 @@ setColumnsDividerLabel(UI_TEXT.columnsResizeLabel)
  * `undefined` when the id is not a living page (never existed, or deleted —
  * one case, because the resolver only knows living pages). Omitting it
  * selects the default resolver, which returns `undefined` for every id.
+ *
+ * `resolvePageContent` maps a canonical page id to that page's Markdown
+ * **source** for `:::include` transclusion, or `undefined` when the id is
+ * not an includable Markdown page (unknown, deleted, or another page
+ * type — the title resolver distinguishes the last case, which renders
+ * the unsupported placeholder with a link). Omitting it selects the
+ * default resolver, which returns `undefined` for every id, so every
+ * include renders the missing placeholder and never throws.
+ *
+ * `hostPageId` is the page being rendered, when the caller knows it. It
+ * seeds the include ancestor chain (`[hostPageId]`, empty when omitted),
+ * so a page that includes itself is a cycle immediately — the same
+ * seeding Rich Include uses. The Markdown workspace passes its own
+ * `pageId`; file-note and theme callers omit it.
  */
 export interface MarkdownRenderOptions {
   resolvePageTitle?: (id: string) => string | undefined
+  resolvePageContent?: (id: string) => string | undefined
+  hostPageId?: string
 }
 
 /**
  * Builds the full micromark extension set: YAML/TOML frontmatter (consumed
  * at document start, never rendered), GFM, definition lists, `* (x)`
  * radio list items, directives, maths (package `flow`, our GitHub-adjacency
- * `text`), `==highlight==`, `[[page-id]]` note links (with an optional
+ * `text`), `==highlight==`, `%%comment%%` hidden text in both forms (inline
+ * and block; consumed and discarded — nothing is emitted for the comment
+ * itself), `[[page-id]]` note links (with an optional
  * `#fragment` naming a heading id on the target page), `{#id}` heading
- * ids on ATX headings, and extended-table `>`/`^` cell markers.
+ * ids on ATX headings, extended-table `>`/`^` cell markers, and
+ * `:::include` transclusion of another Markdown page (see
+ * `markdown-include.ts`).
  *
  * This is a factory rather than a module constant for one reason only: the
  * wiki-link serialiser needs the title resolver, which is caller state. Every
@@ -244,9 +268,26 @@ export interface MarkdownRenderOptions {
  * a resolver must memoize the result on the resolver alone (stabilized with
  * `useCallback` at the call site) — never on the document draft, which
  * changes per keystroke and would rebuild the options on every keypress.
+ *
+ * The `:::include` handler needs the same resolvers plus the include
+ * ancestor chain and depth, so the build is split in two: this internal
+ * builder takes `(resolvers, ancestors, depth)` and its `renderTarget`
+ * recursively builds and renders with the extended chain, while the
+ * public {@link createMarkdownOptions} below delegates with the host
+ * seeded as the first ancestor at depth 0. The recursion is bounded by
+ * the handler's depth cap (see `markdown-include.ts`), and each level's
+ * output is sanitised by {@link renderWithOptions} before the outer pass
+ * re-sanitises the composed document.
  */
-export function createMarkdownOptions(options: MarkdownRenderOptions = {}) {
-  const resolvePageTitle = options.resolvePageTitle ?? ((): string | undefined => undefined)
+function buildMarkdownOptions(
+  resolvers: {
+    resolvePageTitle: (id: string) => string | undefined
+    resolvePageContent: (id: string) => string | undefined
+  },
+  ancestors: readonly string[],
+  depth: number
+): Options {
+  const { resolvePageTitle, resolvePageContent } = resolvers
   return {
     extensions: [
       // YAML (`---`) and TOML (`+++`) frontmatter, first and before GFM:
@@ -296,6 +337,23 @@ export function createMarkdownOptions(options: MarkdownRenderOptions = {}) {
       // rather than `micromark-extension-highlight-mark` because that package's
       // runtime entry imports a test framework — see `highlight-inline-rule.ts`.
       { text: { [codes.equalsTo]: highlightTextRule() } },
+      // Block `%%` comments, immediately before the inline form below: our
+      // own flow construct, keyed on `%` (37) at block starts, which no other
+      // flow construct in this composition claims — so its position among
+      // the flow extensions is not load-bearing. It sits with its inline
+      // sibling because both forms are one rule in one module
+      // (`comment-inline-rule.ts`), and flow registration guarantees it is
+      // attempted before content (paragraph) parsing can claim a `%%` line.
+      // The construct refuses to interrupt a paragraph (`this.interrupt`
+      // guard), so a mid-paragraph `%%` line still belongs to the inline
+      // form below.
+      { flow: { [codes.percentSign]: commentBlockRule() } },
+      // Inline `%%comment%%` hidden text, after highlight: our own text
+      // construct, keyed on `%` (37), which no other text construct in this
+      // composition claims. Hand-rolled rather than a package because no
+      // clean standalone `%%comment%%` package exists — see
+      // `comment-inline-rule.ts`.
+      { text: { [codes.percentSign]: commentTextRule() } },
       // `[[page-id]]`, after highlight: our own text construct, keyed on `[`
       // (91), which core micromark also claims for ordinary links. Extension
       // constructs splice before core ones, so this is attempted first at
@@ -353,11 +411,34 @@ export function createMarkdownOptions(options: MarkdownRenderOptions = {}) {
       // After gfm: the directive extension's handlers cover different token types,
       // so the order is not load-bearing, and keeping our own after the packages
       // makes the composition read top-down as "GFM, maths, then RTWiki's own".
-      directiveHtml(DIRECTIVE_HTML_OPTIONS),
+      // The `include` handler is built per render level (it closes over this
+      // level's ancestors and depth) and spread over the shared options, so
+      // every existing registration — columns, column, page-break and the
+      // `'*'` fallback — is unchanged and the fallback still claims any
+      // include the handler declines by returning `false`.
+      directiveHtml({
+        ...DIRECTIVE_HTML_OPTIONS,
+        include: createIncludeHandler({
+          resolvePageContent,
+          resolvePageTitle,
+          ancestors,
+          depth,
+          renderTarget: (source, nextAncestors, nextDepth) =>
+            renderWithOptions(source, buildMarkdownOptions(resolvers, nextAncestors, nextDepth))
+        })
+      }),
       mathHtml({ throwOnError: false, trust: false }),
       // `<mark>` for the highlight construct above. It handles token types no
       // other extension here claims, so its position is not load-bearing.
       highlightHtml(),
+      // The swallow for both `%%comment%%` constructs above (inline `comment`
+      // and block `commentBlock`): it buffers the comment and discards it, so
+      // nothing — not even a span — is emitted and no sanitiser change is
+      // needed. The block form's trailing paragraph is a sibling token
+      // outside `commentBlock`, so it renders normally. It handles token
+      // types no other extension here claims, so its position is not
+      // load-bearing.
+      commentHtml(),
       // Anchors and broken-link spans for the `[[page-id]]` construct above.
       // It handles token types no other extension here claims, so its position
       // is not load-bearing either; it sits with RTWiki's own constructs.
@@ -382,11 +463,45 @@ export function createMarkdownOptions(options: MarkdownRenderOptions = {}) {
 }
 
 /**
+ * The built extension set returned by {@link createMarkdownOptions}.
+ *
+ * Named for the callers that memoize it, and aliased to micromark's own
+ * `Options` rather than inferred from the builder: the builder recurses
+ * through `renderTarget`, so an inferred return type would reference
+ * itself. The alias is the explicit annotation that breaks that cycle.
+ */
+export type MarkdownOptions = Options
+
+/**
+ * Builds the public extension set for one document render.
+ *
+ * Delegates to the internal builder with the include ancestor chain seeded
+ * from `hostPageId` (`[hostPageId]` when given, empty otherwise) at depth
+ * 0, and with default resolvers that return `undefined` for every id when
+ * the caller supplies none — so the no-resolver default renders every
+ * `:::include` as the missing placeholder, never as embedded content and
+ * never by throwing. Callers that pass resolvers must memoize the result
+ * on the resolvers alone, never on the document draft (see the internal
+ * builder's note).
+ */
+export function createMarkdownOptions(options: MarkdownRenderOptions = {}): MarkdownOptions {
+  const resolvePageTitle = options.resolvePageTitle ?? ((): string | undefined => undefined)
+  const resolvePageContent = options.resolvePageContent ?? ((): string | undefined => undefined)
+  return buildMarkdownOptions(
+    { resolvePageTitle, resolvePageContent },
+    options.hostPageId ? [options.hostPageId] : [],
+    0
+  )
+}
+
+/**
  * The no-resolver default, built once at module scope for the callers that
  * have no living-page list to resolve against (file-note workspace, theme
  * showcase). Its resolver returns `undefined` for every id, so every
  * `[[<uuid>]]` renders as the unresolved literal inside the broken-link
- * span: it never emits an anchor and never throws.
+ * span: it never emits an anchor and never throws. Its content resolver
+ * likewise returns `undefined` for every id, so every `:::include`
+ * renders the missing placeholder — the default path embeds nothing.
  */
 const DEFAULT_MARKDOWN_OPTIONS = createMarkdownOptions()
 
@@ -456,10 +571,7 @@ export const MARKDOWN_SANITIZE_OPTIONS: Config = {
   ]
 }
 
-function renderWithOptions(
-  source: string,
-  options: ReturnType<typeof createMarkdownOptions>
-): string {
+function renderWithOptions(source: string, options: MarkdownOptions): string {
   const rawHtml = micromark(source, options)
   // DOMPurify's overloads return `TrustedHTML` when `RETURN_TRUSTED_TYPE` is on.
   // RTWiki does not enable that, and the value is injected as a string, so the
@@ -467,9 +579,6 @@ function renderWithOptions(
   // this would stop compiling instead of silently changing the injected value.
   return DOMPurify.sanitize(rawHtml, MARKDOWN_SANITIZE_OPTIONS) as unknown as string
 }
-
-/** The built extension set returned by {@link createMarkdownOptions}. */
-export type MarkdownOptions = ReturnType<typeof createMarkdownOptions>
 
 /**
  * Renders Markdown with an explicit title resolver for `[[page-id]]` links.

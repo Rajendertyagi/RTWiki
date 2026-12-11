@@ -375,6 +375,14 @@ export const UI_TEXT = {
   includeCycleLabel: 'Circular include — not shown',
   includeTooDeepLabel: 'Include nesting is too deep — not shown',
   includeExcludedLabel: 'Render Notes cannot be included',
+  // Markdown `:::include` placeholders (M7b). Distinct keys from the Rich
+  // Include labels above because these render inside Markdown preview HTML,
+  // where the placeholder also carries the target id or title as text.
+  includeMissing: 'Included page not found',
+  includeCycle: 'Circular include — not shown',
+  includeTooDeep: 'Include nesting is too deep — not shown',
+  includeUnsupported: 'Included page is not a Markdown page',
+  includeSectionMissing: 'Included section not found',
   convertToHtmlLabel: 'Convert to HTML page',
   convertFailedLabel: 'The page could not be converted.',
   openLabel: 'Open',
@@ -733,6 +741,8 @@ export const UI_TEXT = {
   markdownWorkspaceEditLabel: 'Edit source',
   markdownWorkspacePreviewLabel: 'Preview',
   markdownEditorLabel: 'Markdown source editor',
+  /** Heading of the read-only frontmatter properties panel (M7c1). */
+  markdownPropertiesLabel: 'Properties',
   diagramWorkspacePreviewLabel: 'Diagram preview',
   mindMapWorkspacePreviewLabel: 'Mind map preview',
   workspaceFullscreenLabel: 'Full screen',

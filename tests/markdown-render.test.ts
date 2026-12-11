@@ -4,6 +4,7 @@ import {
   isUuid,
   parseInternalLinkHref
 } from '../src/shared/schemas/page-links.js'
+import { UI_TEXT } from '../src/web/config/index.js'
 import { parseFragment, sharedDom } from './utils/dom-harness.js'
 
 /**
@@ -25,7 +26,11 @@ import { parseFragment, sharedDom } from './utils/dom-harness.js'
 let renderMarkdown: (source: string) => string
 let renderMarkdownWithOptions: (
   source: string,
-  options?: { resolvePageTitle?: (id: string) => string | undefined }
+  options?: {
+    resolvePageTitle?: (id: string) => string | undefined
+    resolvePageContent?: (id: string) => string | undefined
+    hostPageId?: string
+  }
 ) => string
 
 beforeAll(async () => {
@@ -1970,6 +1975,626 @@ describe('extended tables', () => {
       expect(spanned?.textContent).toBe('1')
       expect(spanned?.getAttribute('colspan')).toBe('2')
       expect(spanned?.getAttribute('rowspan')).toBe('2')
+    }
+  })
+})
+
+describe('%%comment%%', () => {
+  /**
+   * Inline `%%comment%%` hidden text → swallowed whole, nothing emitted.
+   * Hand-rolled in `comment-inline-rule.ts` (no clean standalone package
+   * exists); the serialiser buffers and discards, so preview, export and
+   * screen readers never see the content. The block form (M7a2) claims
+   * line-start `%%` lines first — see the block describe below; the cases
+   * here that start a line with `%%` pin that interaction. Every case
+   * asserts the rendered output on the parsed DOM, not substrings, except
+   * the sanitisation case where absence from the HTML string *is* the
+   * property (the comment is discarded, not escaped).
+   */
+
+  it('swallows a normal comment and keeps the surrounding text intact', () => {
+    const doc = parse(renderMarkdown('a %%hidden%% b'))
+    expect(doc.body.textContent).toBe('a  b')
+    expect(doc.body.textContent).not.toContain('hidden')
+  })
+
+  it('swallows an empty comment (%%%% renders nothing)', () => {
+    const doc = parse(renderMarkdown('a %%%% b'))
+    expect(doc.body.textContent).toBe('a  b')
+  })
+
+  it('keeps a single % inside the content: %%a%b%% is one comment', () => {
+    // A closing run must be exactly two; the single `%` is re-typed as
+    // content and the scan continues to the real closer.
+    const doc = parse(renderMarkdown('x %%a%b%% y'))
+    expect(doc.body.textContent).toBe('x  y')
+  })
+
+  it('swallows two comments on one line', () => {
+    // M7a2: a line starting with `%%` is now claimed by the block form, so
+    // the first comment closes the block and `and %%b%%` is trailing text
+    // (its own paragraph, second comment swallowed inline). The separator
+    // space after the closing `%%` is dropped with the paragraph opening,
+    // where the inline-only form preserved it (` and `).
+    const doc = parse(renderMarkdown('%%a%% and %%b%%'))
+    expect(doc.body.textContent).toBe('and ')
+  })
+
+  it('leaves %%x%% literal inside a code span', () => {
+    const doc = parse(renderMarkdown('`%%x%%`'))
+    expect(doc.querySelector('code')?.textContent).toBe('%%x%%')
+  })
+
+  it('leaves %%x%% literal inside a fenced code block', () => {
+    const doc = parse(renderMarkdown('```\n%%x%%\n```'))
+    expect(doc.querySelector('pre code')?.textContent).toContain('%%x%%')
+  })
+
+  it('leaves an escaped \\%%x%% as literal %%x%% text', () => {
+    // Pinned escape form: the character escape consumes `\` + the first
+    // `%`, leaving a lone `%` that cannot open — no special-casing.
+    const doc = parse(renderMarkdown('\\%%x%%'))
+    expect(doc.body.textContent).toBe('%%x%%')
+  })
+
+  // `%%x` alone is no longer in this list: at a block start it is an
+  // unclosed block comment and hides to EOF (see the block describe below).
+  // Mid-line, an unmatched opener still rewinds to literal text.
+  it.each([['%x%'], ['a %%x b']])('leaves the malformed %s as literal text', (source) => {
+    const doc = parse(renderMarkdown(source))
+    expect(doc.body.textContent).toBe(source)
+  })
+
+  it('renders %%%x%%% as %: at a block start the block form closes at the next %% substring', () => {
+    // Measured and pinned (M7a2): the inline form alone left this literal
+    // (its closing run is three long, so it never closes). At a block start
+    // the block form claims the line first and closes at the first `%%` of
+    // the trailing run, leaving the third `%` as trailing text.
+    const doc = parse(renderMarkdown('%%%x%%%'))
+    expect(doc.body.textContent).toBe('%')
+  })
+
+  it('does not consume a comment across a line ending', () => {
+    // Mid-line opener: the inline form cannot span lines, so both halves
+    // stay literal. (At a line start the block form hides across lines —
+    // see the block describe below.)
+    const doc = parse(renderMarkdown('a %%x\ny%% b'))
+    expect(doc.body.textContent).toBe('a %%x\ny%% b')
+  })
+
+  it('swallows a comment inside a heading', () => {
+    // Measured: the trailing space before the swallowed comment survives
+    // (`Q `), because core's trailing-whitespace trim only fires for a data
+    // token at the end of the text events — the same shape the heading-id
+    // construct documents. The comment itself is gone.
+    const doc = parse(renderMarkdown('## Q %%a%%'))
+    const heading = doc.querySelector('h2')
+    expect(heading?.textContent).toBe('Q ')
+    expect(heading?.textContent).not.toContain('%%')
+  })
+
+  it('swallows a comment inside a table cell', () => {
+    const doc = parse(renderMarkdown('| a %%x%% | b |\n| - | - |\n| 1 | 2 |'))
+    const cell = doc.querySelector('th')
+    expect(cell?.textContent).toBe('a ')
+    expect(cell?.textContent).not.toContain('%%')
+    expect(cell?.textContent).not.toContain('x')
+  })
+
+  it('swallows a comment inside a link label, keeping the link intact', () => {
+    // Measured: link text is ordinary inline text, so the comment construct
+    // fires there and is discarded; the anchor and href are unaffected.
+    const doc = parse(renderMarkdown('[a %%x%% b](https://example.com)'))
+    const link = doc.querySelector('a')
+    expect(link?.getAttribute('href')).toBe('https://example.com')
+    expect(link?.textContent).toBe('a  b')
+  })
+
+  it('emits nothing for a comment: raw HTML inside it never reaches the output', () => {
+    const html = renderMarkdown('a %%<script>alert(1)</script>%% b')
+    const doc = parse(html)
+    expect(doc.querySelectorAll('script')).toHaveLength(0)
+    expect(doc.body.textContent).toBe('a  b')
+    // Absence from the HTML string is the property here: the comment is
+    // discarded by the serialiser's buffer, not escaped into visible text.
+    expect(html).not.toContain('alert')
+    expect(html).not.toContain('%%')
+  })
+
+  it('round-trips: the source is stored verbatim and re-renders identically', () => {
+    const source = 'a %%hidden%% b'
+    const first = renderMarkdown(source)
+    const second = renderMarkdown(source)
+    expect(second).toBe(first)
+    expect(parse(first).body.textContent).toBe('a  b')
+    expect(parse(second).body.textContent).toBe('a  b')
+  })
+})
+
+describe('block comments (%% at line start)', () => {
+  /**
+   * Block form (M7a2): a line beginning with `%%` hides everything until
+   * the next `%%`, across blank lines and Markdown; text after the closing
+   * `%%` renders as a paragraph; unclosed hides to EOF. Hand-rolled flow
+   * construct in `comment-inline-rule.ts` — see that module for the spike
+   * findings behind the trailing-text paragraph (a naive mid-line `ok`
+   * eats the first trailing character), the paragraph-interruption guard
+   * and the substring closing rule. Every case asserts on the parsed DOM.
+   */
+
+  it('hides paragraphs, blank lines and Markdown until the closing %%', () => {
+    const doc = parse(renderMarkdown('before\n\n%%\n# hidden heading\n\n**hidden**\n%%\n\nafter'))
+    expect(doc.body.textContent).toContain('before')
+    expect(doc.body.textContent).toContain('after')
+    expect(doc.body.textContent).not.toContain('hidden')
+    expect(doc.querySelector('h1')).toBeNull()
+    expect(doc.querySelector('strong')).toBeNull()
+  })
+
+  it('renders text after the closing %% on its line as a paragraph', () => {
+    const doc = parse(renderMarkdown('%%\nhidden\n%% visible'))
+    expect(doc.querySelector('p')?.textContent).toBe('visible')
+    expect(doc.body.textContent).not.toContain('hidden')
+  })
+
+  it('renders Markdown in the trailing text', () => {
+    const doc = parse(renderMarkdown('%%\nhidden\n%% **bold** tail'))
+    expect(doc.querySelector('strong')?.textContent).toBe('bold')
+    expect(doc.body.textContent).not.toContain('hidden')
+  })
+
+  it('hides trailing text on the opening line', () => {
+    const doc = parse(renderMarkdown('%% hidden\nmore\n%%'))
+    expect(doc.body.textContent.trim()).toBe('')
+    expect(doc.querySelector('p')).toBeNull()
+  })
+
+  it('closes on the opening line itself: %%x%% tail leaves tail visible', () => {
+    const doc = parse(renderMarkdown('%%x%% tail'))
+    expect(doc.querySelector('p')?.textContent).toBe('tail')
+  })
+
+  it('closes on the opening line with no separator space: %%x%%tail', () => {
+    // The spike's corruption case for a naive mid-line exit (`tt<p>ail</p>`);
+    // the trailing-paragraph design renders the whole word.
+    const doc = parse(renderMarkdown('%%x%%tail'))
+    expect(doc.querySelector('p')?.textContent).toBe('tail')
+  })
+
+  it('hides to end of document when unclosed', () => {
+    const doc = parse(renderMarkdown('before\n\n%%\nhidden\nmore hidden'))
+    expect(doc.body.textContent).toContain('before')
+    expect(doc.body.textContent).not.toContain('hidden')
+  })
+
+  it('hides a lone unmatched %%x line (unclosed block, not literal)', () => {
+    const doc = parse(renderMarkdown('%%x'))
+    expect(doc.body.textContent).toBe('')
+  })
+
+  it('fires with up to three leading spaces', () => {
+    for (const indent of ['  ', '   ']) {
+      const doc = parse(renderMarkdown(`${indent}%%\nhidden\n%%\nvisible`))
+      expect(doc.body.textContent).toContain('visible')
+      expect(doc.body.textContent).not.toContain('hidden')
+    }
+  })
+
+  it('does not fire with four leading spaces: indented code stays literal', () => {
+    const doc = parse(renderMarkdown('    %%\nhidden\n%%\nvisible'))
+    expect(doc.querySelector('pre code')?.textContent).toContain('%%')
+    expect(doc.body.textContent).toContain('hidden')
+    expect(doc.body.textContent).toContain('visible')
+  })
+
+  it('fires inside a blockquote, including a lazy closing line', () => {
+    const doc = parse(renderMarkdown('> %%\n> hidden\n> %% visible'))
+    expect(doc.querySelector('blockquote p')?.textContent).toBe('visible')
+    expect(doc.body.textContent).not.toContain('hidden')
+
+    const lazy = parse(renderMarkdown('> %%\n> hidden\n%% visible'))
+    expect(lazy.querySelector('blockquote p')?.textContent).toBe('visible')
+    expect(lazy.body.textContent).not.toContain('hidden')
+  })
+
+  it('fires inside a list item', () => {
+    const doc = parse(renderMarkdown('- %%\n  hidden\n  %% visible'))
+    expect(doc.querySelector('li')?.textContent).toBe('visible')
+    expect(doc.body.textContent).not.toContain('hidden')
+  })
+
+  it('does not interrupt a paragraph: a mid-paragraph %% line is inline text', () => {
+    // Interrupt guard: the paragraph continues as one block, and the inline
+    // construct swallows %%hidden%% on that line.
+    const doc = parse(renderMarkdown('para text\n%%hidden%% more'))
+    expect(doc.querySelectorAll('p')).toHaveLength(1)
+    expect(doc.querySelector('p')?.textContent).toBe('para text\n more')
+    expect(doc.body.textContent).not.toContain('hidden')
+  })
+
+  it('does not interrupt a paragraph with a block-shaped opener either', () => {
+    // Measured: with no blank line before it, the %% lines are lazy
+    // paragraph continuation; the inline form cannot span lines, so they
+    // stay literal inside the one paragraph.
+    const doc = parse(renderMarkdown('para text\n%%\nhidden\n%%\nafter'))
+    expect(doc.querySelectorAll('p')).toHaveLength(1)
+    expect(doc.querySelector('p')?.textContent).toContain('hidden')
+  })
+
+  it('leaves %% lines literal inside a fenced code block', () => {
+    const doc = parse(renderMarkdown('```\n%%\nhidden\n%%\n```'))
+    expect(doc.querySelector('pre code')?.textContent).toContain('%%\nhidden\n%%')
+  })
+
+  it('still swallows inline comments mid-line (regression)', () => {
+    const doc = parse(renderMarkdown('a %%hidden%% b'))
+    expect(doc.body.textContent).toBe('a  b')
+  })
+
+  it('closes at the next %% substring: a run of three leaves the third % as trailing text', () => {
+    // Pinned divergence from the inline exactly-two run rule (see the
+    // module doc in `comment-inline-rule.ts`).
+    const doc = parse(renderMarkdown('%%\nhidden\n%%% tail'))
+    expect(doc.querySelector('p')?.textContent).toBe('% tail')
+    expect(doc.body.textContent).not.toContain('hidden')
+  })
+
+  it('emits nothing for a block comment: raw HTML inside never reaches the output', () => {
+    const html = renderMarkdown('%%\n<script>alert(1)</script>\n%%\nvisible')
+    const doc = parse(html)
+    expect(doc.querySelectorAll('script')).toHaveLength(0)
+    expect(doc.body.textContent).toContain('visible')
+    expect(html).not.toContain('alert')
+    expect(html).not.toContain('%%')
+  })
+
+  it('round-trips: the source is stored verbatim and re-renders identically', () => {
+    const source = 'before\n\n%%\nhidden\n%% visible\nafter'
+    const first = renderMarkdown(source)
+    const second = renderMarkdown(source)
+    expect(second).toBe(first)
+    expect(parse(first).body.textContent).not.toContain('hidden')
+    expect(parse(first).body.textContent).toContain('visible')
+  })
+})
+
+describe(':::include', () => {
+  /**
+   * `:::include` transclusion (M7b, plan F2): a container directive whose
+   * body is exactly one `[[<uuid>]]` embeds the target Markdown page's
+   * rendered content, read-only, with Rich Include's guards — depth cap 4,
+   * ancestor-chain cycle detection, and distinct missing / cycle /
+   * too-deep / unsupported placeholders. The handler lives in
+   * `markdown-include.ts`; these cases pin the wired behaviour through
+   * `renderMarkdownWithOptions` with fake resolvers, asserting on the
+   * parsed DOM. The compiled-body extraction itself is pinned separately
+   * in `tests/markdown-include.test.ts`.
+   */
+
+  const HOST_ID = '00000000-0000-4000-8000-000000000000'
+  const TARGET_ID = '11111111-1111-4111-8111-111111111111'
+  const NESTED_ID = '22222222-2222-4222-8222-222222222222'
+  const THIRD_ID = '33333333-3333-4333-8333-333333333333'
+  const RICH_ID = '77777777-7777-4777-8777-777777777777'
+  const DELETED_ID = '88888888-8888-4888-8888-888888888888'
+  const UNKNOWN_ID = '99999999-9999-4999-8999-999999999999'
+  const CHAIN_IDS = [
+    'a1111111-1111-4111-8111-111111111111',
+    'a2222222-2222-4222-8222-222222222222',
+    'a3333333-3333-4333-8333-333333333333',
+    'a4444444-4444-4444-8444-444444444444',
+    'a5555555-5555-4555-8555-555555555555'
+  ]
+
+  const contents = new Map<string, string>([
+    [TARGET_ID, '# Target Heading\n\nTarget paragraph with **bold**.'],
+    [NESTED_ID, `## Nested Heading\n\nNested body linking to [[${THIRD_ID}]].`],
+    [THIRD_ID, '# Third Heading'],
+    // A → B → A cycle pair, and a five-deep chain whose fifth hop is too deep.
+    [CHAIN_IDS[0], `level 1\n\n:::include\n[[${CHAIN_IDS[1]}]]\n:::`],
+    [CHAIN_IDS[1], `level 2\n\n:::include\n[[${CHAIN_IDS[2]}]]\n:::`],
+    [CHAIN_IDS[2], `level 3\n\n:::include\n[[${CHAIN_IDS[3]}]]\n:::`],
+    [CHAIN_IDS[3], `level 4\n\n:::include\n[[${CHAIN_IDS[4]}]]\n:::`],
+    [CHAIN_IDS[4], 'level 5 leaf']
+  ])
+  const titles = new Map<string, string>([
+    [TARGET_ID, 'Target Title'],
+    [NESTED_ID, 'Nested Title'],
+    [THIRD_ID, 'Third Title'],
+    [RICH_ID, 'Rich Target']
+  ])
+  for (const id of CHAIN_IDS) titles.set(id, 'Chain Page')
+
+  const resolvePageContent = (id: string): string | undefined => contents.get(id)
+  const resolvePageTitle = (id: string): string | undefined => titles.get(id)
+  const renderInclude = (source: string, extra: { hostPageId?: string } = {}): string =>
+    renderMarkdownWithOptions(source, { resolvePageContent, resolvePageTitle, ...extra })
+  const includeSource = (id: string): string => `:::include\n[[${id}]]\n:::`
+
+  it('renders a normal include: the target markdown, formatted, inside .rtwiki-include', () => {
+    const doc = parse(renderInclude(`before\n\n${includeSource(TARGET_ID)}\n\nafter`))
+    const box = doc.querySelector('.rtwiki-include')
+    expect(box, 'a normal include must render the embed box').not.toBeNull()
+    expect(box?.querySelector('h1')?.textContent).toBe('Target Heading')
+    expect(box?.querySelector('strong')?.textContent).toBe('bold')
+    expect(doc.body.textContent).toContain('before')
+    expect(doc.body.textContent).toContain('after')
+    // The successful embed carries no placeholder variant class.
+    expect(box?.className).toBe('rtwiki-include')
+  })
+
+  it('renders a nested include at depth 2, with the inner wiki link live', () => {
+    const nestedContents = new Map(contents)
+    nestedContents.set(TARGET_ID, `# Outer\n\n:::include\n[[${NESTED_ID}]]\n:::`)
+    const doc = parse(
+      renderMarkdownWithOptions(includeSource(TARGET_ID), {
+        resolvePageContent: (id) => nestedContents.get(id),
+        resolvePageTitle
+      })
+    )
+    const boxes = [...doc.querySelectorAll('.rtwiki-include')]
+    expect(boxes).toHaveLength(2)
+    const inner = boxes[1]
+    expect(inner?.querySelector('h2')?.textContent).toBe('Nested Heading')
+    const link = inner?.querySelector(`a[href="#/page/${THIRD_ID}"]`)
+    expect(link, 'a wiki link inside included content must render as an anchor').not.toBeNull()
+    expect(link?.textContent).toBe('Third Title')
+  })
+
+  it('renders a self-include as the cycle placeholder immediately (hostPageId seeding)', () => {
+    const doc = parse(renderInclude(includeSource(TARGET_ID), { hostPageId: TARGET_ID }))
+    const placeholder = doc.querySelector('.rtwiki-include--cycle')
+    expect(placeholder, 'a self-include must be a cycle at once').not.toBeNull()
+    expect(placeholder?.textContent).toContain(UI_TEXT.includeCycle)
+    expect(placeholder?.textContent).toContain(`[[${TARGET_ID}]]`)
+    // The target's own content is not embedded.
+    expect(doc.querySelector('h1'), 'the cycle must not embed the target').toBeNull()
+  })
+
+  it('renders the cycle placeholder at the repeat in an A → B → A chain', () => {
+    const cyclic = new Map<string, string>([
+      [TARGET_ID, `:::include\n[[${NESTED_ID}]]\n:::`],
+      [NESTED_ID, `:::include\n[[${TARGET_ID}]]\n:::`]
+    ])
+    const doc = parse(
+      renderMarkdownWithOptions(includeSource(TARGET_ID), {
+        resolvePageContent: (id) => cyclic.get(id),
+        resolvePageTitle,
+        hostPageId: HOST_ID
+      })
+    )
+    const placeholder = doc.querySelector('.rtwiki-include--cycle')
+    expect(placeholder, 'the repeat of A must be the cycle placeholder').not.toBeNull()
+    expect(placeholder?.textContent).toContain(UI_TEXT.includeCycle)
+    expect(placeholder?.textContent).toContain(`[[${TARGET_ID}]]`)
+    // Both legitimate hops rendered their boxes around it.
+    expect(doc.querySelectorAll('.rtwiki-include')).toHaveLength(3)
+  })
+
+  it('renders the too-deep placeholder at the fifth hop of a depth chain', () => {
+    const doc = parse(renderInclude(includeSource(CHAIN_IDS[0])))
+    const placeholder = doc.querySelector('.rtwiki-include--too-deep')
+    expect(placeholder, 'the fifth hop must be too deep').not.toBeNull()
+    expect(placeholder?.textContent).toContain(UI_TEXT.includeTooDeep)
+    expect(placeholder?.textContent).toContain(`[[${CHAIN_IDS[4]}]]`)
+    // Hops one to four rendered; the fifth page's own content did not.
+    expect(doc.body.textContent).toContain('level 4')
+    expect(doc.body.textContent).not.toContain('level 5 leaf')
+  })
+
+  it('renders the missing placeholder with the literal [[id]] for an unknown id', () => {
+    const doc = parse(renderInclude(includeSource(UNKNOWN_ID)))
+    const placeholder = doc.querySelector('.rtwiki-include--missing')
+    expect(placeholder, 'an unknown id must render the missing placeholder').not.toBeNull()
+    expect(placeholder?.textContent).toContain(UI_TEXT.includeMissing)
+    expect(placeholder?.textContent).toContain(`[[${UNKNOWN_ID}]]`)
+  })
+
+  it('renders a deleted id exactly like an unknown id: both resolvers undefined', () => {
+    // A deleted page is absent from both resolvers — one case, pinned
+    // separately from unknown so the equivalence stays a decision on record.
+    const doc = parse(renderInclude(includeSource(DELETED_ID)))
+    const placeholder = doc.querySelector('.rtwiki-include--missing')
+    expect(placeholder, 'a deleted id must render the missing placeholder').not.toBeNull()
+    expect(placeholder?.textContent).toContain(`[[${DELETED_ID}]]`)
+  })
+
+  it('renders the unsupported placeholder with a #/page/<id> anchor for a non-Markdown target', () => {
+    // RICH_ID has a title but no Markdown content: it exists, yet cannot be
+    // embedded, so the placeholder links to it by title.
+    const doc = parse(renderInclude(includeSource(RICH_ID)))
+    const placeholder = doc.querySelector('.rtwiki-include--unsupported')
+    expect(
+      placeholder,
+      'a non-Markdown target must render the unsupported placeholder'
+    ).not.toBeNull()
+    expect(placeholder?.textContent).toContain(UI_TEXT.includeUnsupported)
+    const anchor = placeholder?.querySelector('a')
+    expect(anchor?.getAttribute('href')).toBe(`#/page/${RICH_ID}`)
+    expect(anchor?.textContent).toBe('Rich Target')
+  })
+
+  it('with no resolvers, renders only the missing placeholder and never throws', () => {
+    // The module-level default path (file-note / theme callers): the content
+    // resolver returns undefined for every id, so nothing is embedded.
+    const doc = parse(renderMarkdown(includeSource(TARGET_ID)))
+    const placeholder = doc.querySelector('.rtwiki-include--missing')
+    expect(placeholder, 'the default path must render the missing placeholder').not.toBeNull()
+    expect(doc.querySelector('h1'), 'the default path must embed nothing').toBeNull()
+  })
+
+  it.each([
+    ['extra text beside the link', `:::include\nhello [[${TARGET_ID}]]\n:::`],
+    ['two links', `:::include\n[[${TARGET_ID}]] [[${NESTED_ID}]]\n:::`],
+    ['a non-UUID body', ':::include\n[[short]]\n:::']
+  ])('falls back visibly for a body with %s: no embed box, content preserved', (_label, source) => {
+    const doc = parse(renderInclude(source))
+    expect(doc.querySelector('.rtwiki-include'), 'a non-include body must not embed').toBeNull()
+    const fallback = doc.querySelector('.rt-unknown-directive')
+    expect(fallback, 'the fallback must render the directive visibly').not.toBeNull()
+    expect(fallback?.getAttribute('data-directive')).toBe('include')
+  })
+
+  it('keeps the fallback body text visible for extra-text and non-UUID bodies', () => {
+    const extra = parse(renderInclude(`:::include\nhello [[${TARGET_ID}]]\n:::`))
+    expect(extra.body.textContent).toContain('hello')
+    expect(extra.body.textContent).toContain('Target Title')
+    const nonUuid = parse(renderInclude(':::include\n[[short]]\n:::'))
+    expect(nonUuid.body.textContent).toContain('[[short]]')
+  })
+
+  it('does not embed for a leaf ::include: only the container form includes', () => {
+    const doc = parse(renderInclude(`::include\n[[${TARGET_ID}]]`))
+    expect(doc.querySelector('.rtwiki-include'), 'a leaf include must not embed').toBeNull()
+    expect(doc.querySelector('h1'), 'the target heading must not be embedded').toBeNull()
+  })
+
+  it('embeds only the named section for a fragment body [[<uuid>#slug]]', () => {
+    const sectioned = new Map(contents)
+    sectioned.set(
+      TARGET_ID,
+      [
+        '# Target Heading',
+        '',
+        '## One {#one}',
+        '',
+        'Section one unique text.',
+        '',
+        '## Two {#two}',
+        '',
+        'Section two unique text.'
+      ].join('\n')
+    )
+    const doc = parse(
+      renderMarkdownWithOptions(`:::include\n[[${TARGET_ID}#two]]\n:::`, {
+        resolvePageContent: (id) => sectioned.get(id),
+        resolvePageTitle
+      })
+    )
+    const box = doc.querySelector('.rtwiki-include')
+    expect(box, 'a fragment body must embed the named section').not.toBeNull()
+    expect(box?.className).toBe('rtwiki-include')
+    // The section heading is present, carrying its rendered id.
+    const heading = box?.querySelector('h2')
+    expect(heading?.textContent).toBe('Two')
+    expect(heading?.getAttribute('id')).toBe('two')
+    expect(box?.textContent).toContain('Section two unique text.')
+    // Everything outside the section is absent from the embed.
+    expect(box?.textContent).not.toContain('Section one unique text.')
+    expect(box?.querySelector('h1'), 'the page heading is outside the section').toBeNull()
+    expect(box?.querySelector('#one'), 'the other section heading must not embed').toBeNull()
+  })
+
+  it('includes the whole page, both sections, when the body has no fragment', () => {
+    const sectioned = new Map(contents)
+    sectioned.set(
+      TARGET_ID,
+      '## One {#one}\n\nSection one unique text.\n\n## Two {#two}\n\nSection two unique text.'
+    )
+    const doc = parse(
+      renderMarkdownWithOptions(includeSource(TARGET_ID), {
+        resolvePageContent: (id) => sectioned.get(id),
+        resolvePageTitle
+      })
+    )
+    const box = doc.querySelector('.rtwiki-include')
+    expect(box?.textContent).toContain('Section one unique text.')
+    expect(box?.textContent).toContain('Section two unique text.')
+    expect(box?.querySelector('#one')?.textContent).toBe('One')
+    expect(box?.querySelector('#two')?.textContent).toBe('Two')
+  })
+
+  it('renders the section-missing placeholder when the fragment names no heading', () => {
+    const doc = parse(renderInclude(`:::include\n[[${TARGET_ID}#no-such-section]]\n:::`))
+    const placeholder = doc.querySelector('.rtwiki-include--section-missing')
+    expect(
+      placeholder,
+      'an unknown slug must render the section-missing placeholder'
+    ).not.toBeNull()
+    expect(placeholder?.textContent).toContain(UI_TEXT.includeSectionMissing)
+    expect(placeholder?.textContent).toContain(`[[${TARGET_ID}#no-such-section]]`)
+    // The target page exists, so this is not the missing placeholder, and
+    // its content is not embedded as a fallback.
+    expect(doc.querySelector('.rtwiki-include--missing')).toBeNull()
+    expect(doc.querySelector('h1'), 'a missing section must not embed the whole page').toBeNull()
+  })
+
+  it('still bounds a nested include inside a section by the cycle guard', () => {
+    const sectioned = new Map(contents)
+    sectioned.set(TARGET_ID, `## Sec {#sec}\n\nSection body.\n\n:::include\n[[${NESTED_ID}]]\n:::`)
+    sectioned.set(NESTED_ID, `Nested body.\n\n:::include\n[[${TARGET_ID}]]\n:::`)
+    const doc = parse(
+      renderMarkdownWithOptions(`:::include\n[[${TARGET_ID}#sec]]\n:::`, {
+        resolvePageContent: (id) => sectioned.get(id),
+        resolvePageTitle
+      })
+    )
+    const boxes = [...doc.querySelectorAll('.rtwiki-include')]
+    // Outer section embed, nested embed, then the cycle placeholder where
+    // the chain repeats the target — the section slice does not bypass
+    // the ancestor guard.
+    expect(boxes).toHaveLength(3)
+    expect(boxes[0]?.querySelector('h2')?.getAttribute('id')).toBe('sec')
+    expect(boxes[0]?.textContent).toContain('Section body.')
+    expect(boxes[1]?.textContent).toContain('Nested body.')
+    const placeholder = doc.querySelector('.rtwiki-include--cycle')
+    expect(placeholder, 'the repeat of the target must be the cycle placeholder').not.toBeNull()
+    expect(placeholder?.textContent).toContain(UI_TEXT.includeCycle)
+    expect(placeholder?.textContent).toContain(`[[${TARGET_ID}]]`)
+  })
+
+  it('leaves :::include literal inside a fenced code block', () => {
+    const doc = parse(renderInclude(`\`\`\`\n:::include\n[[${TARGET_ID}]]\n:::\n\`\`\``))
+    expect(doc.querySelector('.rtwiki-include'), 'fenced include text must not embed').toBeNull()
+    expect(doc.querySelector('pre code')?.textContent).toContain(':::include')
+  })
+
+  it('excludes the target frontmatter from the embed', () => {
+    const withFrontmatter = (id: string): string | undefined =>
+      id === TARGET_ID ? '---\ntitle: SecretFM\n---\n\n# Target Heading' : contents.get(id)
+    const doc = parse(
+      renderMarkdownWithOptions(includeSource(TARGET_ID), {
+        resolvePageContent: withFrontmatter,
+        resolvePageTitle
+      })
+    )
+    const box = doc.querySelector('.rtwiki-include')
+    expect(box?.querySelector('h1')?.textContent).toBe('Target Heading')
+    expect(doc.body.textContent).not.toContain('SecretFM')
+    expect(doc.body.textContent).not.toContain('title:')
+  })
+
+  it('sanitizes hostile target content: no script element, no event handler survives', () => {
+    const hostile = (id: string): string | undefined =>
+      id === TARGET_ID
+        ? '<script>alert(1)</script>\n\n<img src=x onerror=alert(1)>\n\n# Target Heading'
+        : contents.get(id)
+    const doc = parse(
+      renderMarkdownWithOptions(includeSource(TARGET_ID), {
+        resolvePageContent: hostile,
+        resolvePageTitle
+      })
+    )
+    expect(doc.querySelector('.rtwiki-include h1')?.textContent).toBe('Target Heading')
+    expect(doc.querySelectorAll('script')).toHaveLength(0)
+    expect(doc.querySelectorAll('img')).toHaveLength(0)
+    for (const el of doc.querySelectorAll('*')) {
+      for (const attr of [...el.attributes]) {
+        expect(attr.name.toLowerCase(), `${el.tagName} kept ${attr.name}`).not.toMatch(/^on/)
+      }
+    }
+  })
+
+  it('round-trips: the host source is verbatim and re-renders identically', () => {
+    const source = `before\n\n${includeSource(TARGET_ID)}\n\nafter`
+    const first = renderInclude(source)
+    const second = renderInclude(source)
+    expect(second).toBe(first)
+    for (const html of [first, second]) {
+      const doc = parse(html)
+      expect(doc.querySelector('.rtwiki-include h1')?.textContent).toBe('Target Heading')
+      expect(doc.body.textContent).toContain('before')
+      expect(doc.body.textContent).toContain('after')
     }
   })
 })
