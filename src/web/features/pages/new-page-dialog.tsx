@@ -10,6 +10,7 @@ import {
   TextInput
 } from '@mantine/core'
 import type { Page, PageType } from '@rtwiki/shared/contracts/pages'
+import type { BlankOfficeKind } from '@rtwiki/shared/office/blank-office-file.js'
 import { IconAlertCircle } from '@tabler/icons-react'
 import { useEffect, useState } from 'react'
 import { UI_TEXT } from '../../config/index.js'
@@ -41,6 +42,13 @@ interface NewPageDialogProps {
     template?: RichTemplateKey,
     templateId?: string
   ) => Promise<void>
+  /**
+   * Creates a blank Office file note (Track B). Shown only when the File
+   * Note type is selected; receives the dialog's current trimmed title
+   * (empty when the field is blank, so the caller falls back to the blank
+   * display name).
+   */
+  onCreateBlank?: (kind: BlankOfficeKind, title: string) => Promise<void>
   initialType?: PageType
 }
 
@@ -48,6 +56,7 @@ export function NewPageDialog({
   opened,
   onClose,
   onCreate,
+  onCreateBlank,
   initialType = 'rich'
 }: NewPageDialogProps): JSX.Element {
   const [title, setTitle] = useState('')
@@ -110,6 +119,21 @@ export function NewPageDialog({
       } else {
         await onCreate(trimmed, pageType, pageType === 'rich' ? template : undefined)
       }
+      onClose()
+    } catch (err) {
+      const message = err instanceof Error ? err.message : UI_TEXT.errorCreatingPage
+      setError(message)
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  const handleCreateBlank = async (kind: BlankOfficeKind): Promise<void> => {
+    if (submitting || !onCreateBlank) return
+    setSubmitting(true)
+    setError(null)
+    try {
+      await onCreateBlank(kind, title.trim())
       onClose()
     } catch (err) {
       const message = err instanceof Error ? err.message : UI_TEXT.errorCreatingPage
@@ -265,6 +289,35 @@ export function NewPageDialog({
               })}
             </SimpleGrid>
           </Stack>
+        ) : null}
+
+        {pageType === 'file' && onCreateBlank ? (
+          <Group gap="sm" wrap="wrap">
+            <Button
+              variant="light"
+              disabled={submitting}
+              onClick={() => void handleCreateBlank('docx')}
+              data-testid="new-page-blank-docx"
+            >
+              {UI_TEXT.fileNoteNewDocument}
+            </Button>
+            <Button
+              variant="light"
+              disabled={submitting}
+              onClick={() => void handleCreateBlank('xlsx')}
+              data-testid="new-page-blank-xlsx"
+            >
+              {UI_TEXT.fileNoteNewSpreadsheet}
+            </Button>
+            <Button
+              variant="light"
+              disabled={submitting}
+              onClick={() => void handleCreateBlank('pptx')}
+              data-testid="new-page-blank-pptx"
+            >
+              {UI_TEXT.fileNoteNewPresentation}
+            </Button>
+          </Group>
         ) : null}
 
         <Group justify="flex-end" gap="sm">

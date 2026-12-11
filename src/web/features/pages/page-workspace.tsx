@@ -81,6 +81,8 @@ interface PageWorkspaceProps {
   onEditorStatusChange?: (status: EditorStatus) => void
   /** Lifts File Note format/size to the global status-bar badge. */
   onFileNoteStatusChange?: (status: FileNoteStatus | null) => void
+  /** Opens a just-created blank File Note straight into Edit mode (Track B). */
+  startEditing?: boolean
   /** All living pages for internal links and Render Note source resolution. */
   linkablePages?: Array<{ id: string; title: string; pageType: PageType; content: string }>
   /** Opens a page through the controller/tab flow. */
@@ -126,6 +128,7 @@ export function PageWorkspace({
   onSaveStateChange,
   onEditorStatusChange,
   onFileNoteStatusChange,
+  startEditing,
   linkablePages = EMPTY_LINKABLE_PAGES,
   onOpenPageLink,
   onQuickEditPage,
@@ -394,6 +397,7 @@ export function PageWorkspace({
           onQuickEditPage={onQuickEditPage}
           onEditorStatusChange={onEditorStatusChange}
           onFileNoteStatusChange={onFileNoteStatusChange}
+          startEditing={startEditing}
           onSaveContent={onSaveContent}
           onPageReplaced={onPageReplaced}
           onBack={onBack}
@@ -431,6 +435,7 @@ function PageEditors({
   onQuickEditPage,
   onEditorStatusChange,
   onFileNoteStatusChange,
+  startEditing,
   onSaveContent,
   onPageReplaced,
   onBack,
@@ -455,6 +460,7 @@ function PageEditors({
   onQuickEditPage?: (pageId: string) => void
   onEditorStatusChange?: (status: EditorStatus) => void
   onFileNoteStatusChange?: (status: FileNoteStatus | null) => void
+  startEditing?: boolean
   onSaveContent?: (id: string, content: string) => Promise<boolean>
   onPageReplaced?: (page: Page) => void
   onBack: () => void
@@ -606,6 +612,7 @@ function PageEditors({
           onSaveStateChange={onSaveStateChange}
           onToolbarTrailingReady={onFileToolbarTrailingReady}
           onFileNoteStatusChange={onFileNoteStatusChange}
+          startEditing={startEditing}
         />
       </Suspense>
     )

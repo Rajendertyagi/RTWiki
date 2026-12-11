@@ -3,6 +3,12 @@ import { Alert, Stack, Text } from '@mantine/core'
 import { notifications } from '@mantine/notifications'
 import type { PageType } from '@rtwiki/shared/contracts/pages'
 import { markdownNoteTitle } from '@rtwiki/shared/import/policy'
+import {
+  BLANK_OFFICE_MIME,
+  type BlankOfficeKind,
+  blankOfficeDisplayName,
+  buildBlankOfficeFile
+} from '@rtwiki/shared/office/blank-office-file.js'
 import type { ImportItemFields } from '@rtwiki/shared/schemas/import.js'
 import { parseMarkdownPageContent } from '@rtwiki/shared/schemas/markdown-content.js'
 import type { NoteColor, NoteIcon } from '@rtwiki/shared/schemas/note-identity.js'
@@ -541,6 +547,7 @@ export function App(): JSX.Element {
           if (await flushQuietly()) {
             setEditorStatus(null)
             setFileNoteStatus(null)
+            setBlankStartEditingId((prev) => (prev !== null && prev !== targetId ? null : prev))
             controller.selectPage(targetId)
             syncHistory(targetId, true, committedHistoryRef)
           } else {
@@ -577,6 +584,7 @@ export function App(): JSX.Element {
       if (!(await flushQuietly())) return false
       setEditorStatus(null)
       setFileNoteStatus(null)
+      setBlankStartEditingId((prev) => (prev !== null && prev !== id ? null : prev))
       controller.selectPage(id)
       if (id !== null) {
         // Genuinely-opened tracking for the Ctrl+K finder.
@@ -772,6 +780,7 @@ export function App(): JSX.Element {
     setTrashOpen(false)
     setEditorStatus(null)
     setFileNoteStatus(null)
+    setBlankStartEditingId(null)
     controller.selectPage(null)
     // The URL must follow the selection. Going Home without this left
     // `?page=<id>` in the address bar, and since a deep link is honoured on
@@ -794,6 +803,9 @@ export function App(): JSX.Element {
   const [pageSaveError, setPageSaveError] = useState<string | null>(null)
   const [editorStatus, setEditorStatus] = useState<EditorStatus | null>(null)
   const [fileNoteStatus, setFileNoteStatus] = useState<FileNoteStatus | null>(null)
+  // Page id whose File Note workspace should open straight into Edit mode
+  // (just-created blank, Track B). Cleared on any navigation elsewhere.
+  const [blankStartEditingId, setBlankStartEditingId] = useState<string | null>(null)
 
   // Global Ctrl+K page finder and ? Keyboard Shortcuts Modal listeners.
   const [finderOpen, setFinderOpen] = useState(false)
@@ -874,6 +886,41 @@ export function App(): JSX.Element {
     if (page) void handleSelectPage(page.id)
   }
 
+  /**
+   * Blank Office creation (Track B): build the blank file client-side, then
+   * run the existing import preview → confirm pipeline with intent
+   * `file-note` so page + attachment commit atomically (no orphan page on
+   * failure). The created page opens straight into Edit mode.
+   */
+  const handleCreateBlank = useCallback(
+    async (kind: BlankOfficeKind, title: string): Promise<void> => {
+      try {
+        const name = blankOfficeDisplayName(kind)
+        const file = new File([buildBlankOfficeFile(kind)], name, {
+          type: BLANK_OFFICE_MIME[kind]
+        })
+        const preview = await previewImport(file, {
+          intent: 'file-note',
+          ...(title.trim() !== '' ? { title: title.trim() } : {})
+        })
+        const result = await confirmImport(preview.previewId)
+        const first = result.pages[0]
+        if (!first) throw new Error(UI_TEXT.importPreviewConfirmFailed)
+        controller.insertPages(result.pages)
+        setBlankStartEditingId(first.id)
+        await handleSelectPage(first.id)
+      } catch (err) {
+        notifications.show({
+          title: UI_TEXT.importErrorTitle,
+          message: err instanceof Error ? err.message : UI_TEXT.importPreviewConfirmFailed,
+          color: 'red',
+          autoClose: 8000
+        })
+      }
+    },
+    [controller, handleSelectPage]
+  )
+
   const handleDeleteRequest = (id: string): void => {
     const page = controller.pages.find((p) => p.id === id)
     if (page) {
@@ -889,6 +936,9 @@ export function App(): JSX.Element {
     if (tabResult.activatePageId !== (controller.selectedPage?.id ?? null)) {
       setEditorStatus(null)
       setFileNoteStatus(null)
+      setBlankStartEditingId((prev) =>
+        prev !== null && prev !== tabResult.activatePageId ? null : prev
+      )
       controller.selectPage(tabResult.activatePageId)
       // Deleting the open page must not leave the address bar naming it.
       syncHistory(tabResult.activatePageId, isPopstateRef.current, committedHistoryRef)
@@ -905,6 +955,9 @@ export function App(): JSX.Element {
     if (isActive) {
       setEditorStatus(null)
       setFileNoteStatus(null)
+      setBlankStartEditingId((prev) =>
+        prev !== null && prev !== result.activatePageId ? null : prev
+      )
       controller.selectPage(result.activatePageId)
       // Closing a tab is a navigation and the URL must follow it. Without
       // this, closing the last tab left `?page=<id>` in the address bar and a
@@ -1199,6 +1252,9 @@ export function App(): JSX.Element {
               }}
               onEditorStatusChange={setEditorStatus}
               onFileNoteStatusChange={setFileNoteStatus}
+              startEditing={
+                blankStartEditingId !== null && blankStartEditingId === controller.selectedPage?.id
+              }
               onCreatePage={async (title) => {
                 const created = await controller.createPage(title, 'rich')
                 return created ? { id: created.id } : null
@@ -1223,6 +1279,7 @@ export function App(): JSX.Element {
         opened={newDialogOpen}
         onClose={() => setNewDialogOpen(false)}
         onCreate={handleCreatePage}
+        onCreateBlank={handleCreateBlank}
         initialType={newDialogType}
       />
 

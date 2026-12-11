@@ -11,6 +11,12 @@ import {
   useComputedColorScheme
 } from '@mantine/core'
 import type { Page } from '@rtwiki/shared/contracts/pages'
+import {
+  BLANK_OFFICE_MIME,
+  type BlankOfficeKind,
+  blankOfficeDisplayName,
+  buildBlankOfficeFile
+} from '@rtwiki/shared/office/blank-office-file.js'
 import { type FilePageContent, parseFileContent } from '@rtwiki/shared/schemas/file-content'
 import {
   HTML_CONTENT_VERSION_LATEST,
@@ -94,6 +100,8 @@ export interface FileNoteWorkspaceProps {
   onToolbarTrailingReady?: (node: ReactNode | null) => void
   /** Reports format + size for the global status-bar badge; null clears it. */
   onFileNoteStatusChange?: (status: FileNoteStatus | null) => void
+  /** Open straight into Edit mode once the viewer is ready (just-created blank). */
+  startEditing?: boolean
 }
 
 /** Status-bar badge payload: short format label plus size once bytes load. */
@@ -130,7 +138,8 @@ export default function FileNoteWorkspace({
   onFlushRef,
   onSaveStateChange,
   onToolbarTrailingReady,
-  onFileNoteStatusChange
+  onFileNoteStatusChange,
+  startEditing: startEditingOnMount
 }: FileNoteWorkspaceProps): JSX.Element {
   const initial = useMemo<InitialContent>(() => {
     if (storedContent.trim() === '') return { content: null, raw: '' }
@@ -160,6 +169,9 @@ export default function FileNoteWorkspace({
   const [diagramErrorDetail, setDiagramErrorDetail] = useState<string | null>(null)
   // Phase 2 editing state, reported by the viewer seam (ADR-038).
   const [editing, setEditing] = useState(false)
+  // One-shot open-in-Edit request (just-created blank): seeded from the prop
+  // on mount, cleared once edit mode is entered, on dirty, or on page change.
+  const [startEditing, setStartEditing] = useState(() => !!startEditingOnMount)
   const [dirty, setDirty] = useState(false)
   const [engineSaving, setEngineSaving] = useState(false)
   const [saveBusy, setSaveBusy] = useState(false)
@@ -331,6 +343,7 @@ export default function FileNoteWorkspace({
   /** Viewer state transitions: dirty/editing/saving drive badge, buttons and flush. */
   const handleViewerState = useCallback(
     (state: { dirty: boolean; editing: boolean; saving: boolean }) => {
+      if (state.editing || state.dirty) setStartEditing(false)
       const effectiveDirty = state.dirty || saveFailedRef.current
       dirtyRef.current = effectiveDirty
       const restoreEditing = restoreEditingRef.current && !state.saving
@@ -599,6 +612,41 @@ export default function FileNoteWorkspace({
     [pageId, version, onPageReplaced, onSaveStateChange]
   )
 
+  /**
+   * Blank quick-create on an empty File Note (Track B): build the blank
+   * client-side and commit it through the same atomic revision endpoint as
+   * an upload, then open straight into Edit mode.
+   */
+  const quickCreateBlank = useCallback(
+    async (kind: BlankOfficeKind): Promise<void> => {
+      if (savingRef.current) return
+      savingRef.current = true
+      setRevisionBusy(true)
+      setActionError(null)
+      try {
+        const name = blankOfficeDisplayName(kind)
+        const mime = BLANK_OFFICE_MIME[kind]
+        const file = new File([buildBlankOfficeFile(kind)], name, { type: mime })
+        const result = await replaceFileNoteRevision(
+          file,
+          pageId,
+          currentVersionRef.current,
+          name,
+          mime
+        )
+        onPageReplaced?.(result.page)
+        currentVersionRef.current = result.page.version
+        setStartEditing(true)
+      } catch (err) {
+        setActionError(err instanceof Error ? err.message : UI_TEXT.fileNoteUploadFailed)
+      } finally {
+        setRevisionBusy(false)
+        savingRef.current = false
+      }
+    },
+    [pageId, onPageReplaced]
+  )
+
   const openFilePicker = useCallback(() => {
     fileInputRef.current?.click()
   }, [])
@@ -679,6 +727,7 @@ export default function FileNoteWorkspace({
       editingRef.current = false
       setEditing(false)
       restoreEditingRef.current = false
+      setStartEditing(false)
     }
   }, [pageId, attachmentUrl])
 
@@ -856,6 +905,7 @@ export default function FileNoteWorkspace({
             theme={viewerTheme}
             name={content.displayName ?? `document.${strategy.docType}`}
             editable={canEdit}
+            startEditing={startEditing}
             onError={handleViewerError}
             onSave={handleEngineSave}
             onStateChange={handleViewerState}
@@ -1000,9 +1050,40 @@ export default function FileNoteWorkspace({
       ) : null}
 
       {content === null ? (
-        <Alert icon={<IconInfoCircle size={16} />} color="blue" variant="light">
-          {UI_TEXT.fileNoteNoAttachment}
-        </Alert>
+        <>
+          <Alert icon={<IconInfoCircle size={16} />} color="blue" variant="light">
+            {UI_TEXT.fileNoteNoAttachment}
+          </Alert>
+          <Group gap="sm" wrap="wrap">
+            <Button
+              size="compact-sm"
+              variant="light"
+              disabled={revisionBusy || saving}
+              onClick={() => void quickCreateBlank('docx')}
+              data-testid="file-note-new-docx"
+            >
+              {UI_TEXT.fileNoteNewDocument}
+            </Button>
+            <Button
+              size="compact-sm"
+              variant="light"
+              disabled={revisionBusy || saving}
+              onClick={() => void quickCreateBlank('xlsx')}
+              data-testid="file-note-new-xlsx"
+            >
+              {UI_TEXT.fileNoteNewSpreadsheet}
+            </Button>
+            <Button
+              size="compact-sm"
+              variant="light"
+              disabled={revisionBusy || saving}
+              onClick={() => void quickCreateBlank('pptx')}
+              data-testid="file-note-new-pptx"
+            >
+              {UI_TEXT.fileNoteNewPresentation}
+            </Button>
+          </Group>
+        </>
       ) : (
         <>
           {/* biome-ignore lint/a11y/useAriaPropsSupportedByRole: preview state; aria-readonly conveys edit mode to assistive tech */}

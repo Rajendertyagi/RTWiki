@@ -495,6 +495,103 @@ test.describe('File Note Phase 2 editing', () => {
     expect(await rootStyle()).toContain('var(--mantine-color-body)')
   })
 
+  test('New Page dialog blank Document opens in Edit mode and persists typed text', async ({
+    page
+  }) => {
+    test.setTimeout(180_000)
+    const title = uniqueTitle(`${SPEC_PREFIX}BlankDialog`)
+    await page.goto('/')
+    await page.locator('[aria-label="New page"]').first().click()
+    const dialog = page.getByRole('dialog')
+    await dialog.getByLabel('Title').fill(title)
+    await dialog.getByTestId('new-page-type-file').click()
+    await dialog.getByTestId('new-page-blank-docx').click()
+    await expect(page.getByTestId('file-note-workspace')).toBeVisible({ timeout: 20_000 })
+    await expect(page.getByTestId('file-note-viewer')).toBeVisible({ timeout: 20_000 })
+    // Opened straight into Edit mode.
+    await expect(page.locator('[aria-readonly="false"]')).toBeVisible({ timeout: 20_000 })
+    await page.getByTestId('file-note-viewer').click()
+    await page.keyboard.type('BlankDocxToken')
+    await expect(page.getByTestId('file-note-save-button')).toBeEnabled({ timeout: 15_000 })
+    await page.getByTestId('file-note-save-button').click()
+    await expect(page.getByTestId('file-note-save-button')).toBeDisabled({ timeout: 20_000 })
+    const pageId = await pageIdByTitle(page, title)
+    await expectSearchable(page, pageId, 'BlankDocxToken')
+    await page.reload()
+    await expect(page.getByTestId('file-note-viewer')).toContainText('BlankDocxToken', {
+      timeout: 20_000
+    })
+  })
+
+  test('empty File Note quick-create Spreadsheet opens in Edit mode and saves', async ({
+    page
+  }) => {
+    test.setTimeout(180_000)
+    const title = uniqueTitle(`${SPEC_PREFIX}BlankQuick`)
+    await createPageViaDialog(page, title, 'file')
+    await openViaFinder(page, title)
+    await expect(page.getByTestId('file-note-workspace')).toBeVisible()
+    await page.getByTestId('file-note-new-xlsx').click()
+    await expect(page.getByTestId('file-note-viewer')).toBeVisible({ timeout: 20_000 })
+    await expect(page.locator('[aria-readonly="false"]')).toBeVisible({ timeout: 20_000 })
+    await page.getByTestId('file-note-viewer').click()
+    await page.keyboard.type('BlankXlsxToken')
+    await page.keyboard.press('Enter')
+    await expect(page.getByTestId('file-note-save-button')).toBeEnabled({ timeout: 15_000 })
+    await page.getByTestId('file-note-save-button').click()
+    await expect(page.getByTestId('file-note-save-button')).toBeDisabled({ timeout: 20_000 })
+    const pageId = await pageIdByTitle(page, title)
+    await expectSearchable(page, pageId, 'BlankXlsxToken')
+  })
+
+  test('empty File Note quick-create Presentation opens in the engine and enters Edit mode', async ({
+    page
+  }) => {
+    test.setTimeout(180_000)
+    const title = uniqueTitle(`${SPEC_PREFIX}BlankPptx`)
+    await createPageViaDialog(page, title, 'file')
+    await openViaFinder(page, title)
+    await expect(page.getByTestId('file-note-workspace')).toBeVisible()
+    await page.getByTestId('file-note-new-pptx').click()
+    // Engine validity gate: the generated blank PPTX opens and renders a
+    // slide (no error alert), and start-editing enters Edit mode.
+    await expect(page.getByTestId('file-note-viewer')).toBeVisible({ timeout: 20_000 })
+    await expect(page.getByTestId('file-note-viewer').locator('svg').first()).toBeVisible({
+      timeout: 20_000
+    })
+    await expect(page.locator('[aria-readonly="false"]')).toBeVisible({ timeout: 20_000 })
+    await expect(page.getByTestId('file-note-diagram-error')).toHaveCount(0)
+  })
+
+  test('failed blank confirm creates no page', async ({ page, request }) => {
+    test.setTimeout(180_000)
+    const before = (
+      (await (await request.get('/api/pages?limit=100')).json()) as {
+        pages: unknown[]
+      }
+    ).pages.length
+    await page.route('**/api/import/confirm', async (route) => {
+      await route.fulfill({
+        status: 500,
+        contentType: 'application/json',
+        body: JSON.stringify({ error: 'boom-confirm-failed' })
+      })
+    })
+    await page.goto('/')
+    await page.locator('[aria-label="New page"]').first().click()
+    const dialog = page.getByRole('dialog')
+    await dialog.getByTestId('new-page-type-file').click()
+    await dialog.getByTestId('new-page-blank-docx').click()
+    await expect(page.getByText('boom-confirm-failed')).toBeVisible({ timeout: 15_000 })
+    const after = (
+      (await (await request.get('/api/pages?limit=100')).json()) as {
+        pages: unknown[]
+      }
+    ).pages.length
+    expect(after).toBe(before)
+    await page.unroute('**/api/import/confirm')
+  })
+
   test('hostile links stay neutralized after edit-mode toggles', async ({ page }) => {
     test.setTimeout(180_000)
     await uploadFixture(page, 'sample.docx', DOCX_MIME)

@@ -51,6 +51,12 @@ export interface DocumentViewerProps {
    * CSV stay strictly view-only: no Edit toggle, no save.
    */
   readonly editable: boolean
+  /**
+   * Open straight into Edit mode once the engine reports a loaded document
+   * (just-created blank, Track B). One-shot per mount: the workspace clears
+   * the flag after edit mode is entered.
+   */
+  readonly startEditing?: boolean
   /** Receives a fatal render error as a user-facing message. */
   readonly onError: (message: string) => void
   /**
@@ -86,7 +92,7 @@ async function loadPdfJs(): Promise<unknown> {
 
 export const DocumentViewer = forwardRef<DocumentViewerHandle, DocumentViewerProps>(
   function DocumentViewer(
-    { bytes, docType, theme, name, editable, onError, onSave, onStateChange },
+    { bytes, docType, theme, name, editable, startEditing, onError, onSave, onStateChange },
     ref
   ) {
     const hostRef = useRef<HTMLDivElement | null>(null)
@@ -110,6 +116,24 @@ export const DocumentViewer = forwardRef<DocumentViewerHandle, DocumentViewerPro
     useEffect(() => {
       stateRef.current({ dirty, editing, saving })
     }, [dirty, editing, saving])
+
+    // One-shot open-in-Edit for just-created blanks: enter edit mode exactly
+    // once, as soon as the engine reports a loaded, editable document.
+    const startEditingConsumedRef = useRef(false)
+    useEffect(() => {
+      if (!startEditing || !editable || startEditingConsumedRef.current) return
+      if (viewerState.kind !== null && !viewerState.loading && !viewerState.editing) {
+        startEditingConsumedRef.current = true
+        controller.setEditing(true)
+      }
+    }, [
+      startEditing,
+      editable,
+      viewerState.kind,
+      viewerState.loading,
+      viewerState.editing,
+      controller
+    ])
 
     // Hostile-link neutralization for the React lifecycle: engine re-renders can
     // reintroduce document-supplied hrefs, so reapply on DOM mutations. The

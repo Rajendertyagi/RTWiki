@@ -331,6 +331,9 @@ export const UI_TEXT = {
   fileNoteUnsavedPrompt: 'You have unsaved edits in this file. Save them before leaving?',
   fileNoteEditing: 'Editing file',
   fileNoteMoreActions: 'More actions',
+  fileNoteNewDocument: 'New Document',
+  fileNoteNewSpreadsheet: 'New Spreadsheet',
+  fileNoteNewPresentation: 'New Presentation',
   renderNote: 'Render Note',
   // JSX Note (Render Note) workspace. All user-facing strings live here, never in the feature.
   renderNoteSourceLabel: 'JSX source',
