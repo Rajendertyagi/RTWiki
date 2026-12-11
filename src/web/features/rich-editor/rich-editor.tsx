@@ -40,7 +40,7 @@ import {
   rtwikiBlockSchema
 } from './schema.js'
 import { RTSideMenu } from './side-menu.js'
-import { RTSuggestionMenu, RTWikiLinkMenu } from './slash-menu.js'
+import { RTSuggestionMenu, RTWikiLinkMenu, RTWikiSnippetMenu } from './slash-menu.js'
 import {
   createSpellcheckExtensionFactory,
   createSpellcheckHolder
@@ -716,6 +716,9 @@ function RichEditorInner(props: InnerProps): JSX.Element {
                   {linkablePages.length > 0 ? (
                     <RTWikiLinkMenu editor={editor} pages={linkablePages} />
                   ) : null}
+                  {/* Same pages source as the link menu above; the snippet
+                      menu mounts no controller when no rich snippet exists. */}
+                  <RTWikiSnippetMenu editor={editor} pages={linkablePages} />
                 </BlockNoteView>
               </IncludeContext.Provider>
             </LinkedPageContext.Provider>

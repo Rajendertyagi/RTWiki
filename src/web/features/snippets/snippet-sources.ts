@@ -1,12 +1,14 @@
 import { parseCodeContent } from '@rtwiki/shared/schemas/code-content'
 import { parseMarkdownPageContent } from '@rtwiki/shared/schemas/markdown-content'
 import { UI_TEXT } from '../../config/index.js'
+import type { BlockNoteDocument } from '../rich-editor/document.js'
 import type { LinkablePage } from '../rich-editor/wiki-link.js'
 
 /**
- * Text snippets shared by the Markdown completion (T2) and the Code editor
- * completion (T3): one definition of "which pages are snippets, and what text
- * does inserting one produce", so the two editors cannot drift apart.
+ * Snippets shared by the Markdown completion (T2), the Code editor
+ * completion (T3) and the Rich editor's `/snippet` menu (T3): one definition
+ * of "which pages are snippets, and what does inserting one produce", so the
+ * editors cannot drift apart.
  *
  * A snippet is an ordinary page carrying the `isSnippet` flag (T1). Only
  * living pages count — a trashed snippet is invisible, exactly like a trashed
@@ -47,6 +49,13 @@ export interface SnippetTextOption {
   title: string
   detail?: string
   text: string
+}
+
+/** One insertable rich snippet: the page it came from and the blocks it inserts. */
+export interface SnippetBlocksOption {
+  id: string
+  title: string
+  blocks: BlockNoteDocument
 }
 
 /**
@@ -116,6 +125,40 @@ export function listTextSnippets(
       title: page.title || UI_TEXT.untitledPage,
       detail,
       text
+    })
+  }
+  return options
+}
+
+/**
+ * The living rich snippet pages, as insertable block options (T3).
+ *
+ * Rich pages store canonical BlockNote JSON directly (no envelope), so the
+ * snippet's blocks are the parsed stored content. The parse guard is the
+ * whole contract: invalid JSON, a non-array document, and an empty array
+ * are all excluded — offering any of them would insert nothing (or throw in
+ * the editor), which reads as a broken option. Unflagged pages, pages of
+ * any other type, trashed pages, and pages with no stored content are
+ * excluded exactly as in {@link listTextSnippets}.
+ */
+export function listRichSnippets(pages: readonly LinkablePage[]): SnippetBlocksOption[] {
+  const options: SnippetBlocksOption[] = []
+  for (const page of pages) {
+    if (!page.isSnippet || page.pageType !== 'rich' || page.deletedAt) continue
+    if (page.content === undefined) continue
+
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(page.content)
+    } catch {
+      continue
+    }
+    if (!Array.isArray(parsed) || parsed.length === 0) continue
+
+    options.push({
+      id: page.id,
+      title: page.title || UI_TEXT.untitledPage,
+      blocks: parsed as BlockNoteDocument
     })
   }
   return options

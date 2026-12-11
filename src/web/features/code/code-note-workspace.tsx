@@ -27,6 +27,8 @@ import { formatSource, hasFormatter } from '../html-editor/format-source.js'
 import { createSourceCapabilities } from '../html-editor/source-capabilities.js'
 import type { EditorStatus, UseCodeMirrorResult } from '../html-editor/use-codemirror.js'
 import { useAutosave } from '../rich-editor/use-autosave.js'
+import type { LinkablePage } from '../rich-editor/wiki-link.js'
+import { listTextSnippets } from '../snippets/snippet-sources.js'
 import type { EditorCapabilities } from '../workspace/capabilities.js'
 import { setWordWrap, useEditorPreferences } from '../workspace/editor-preferences.js'
 import {
@@ -37,6 +39,7 @@ import {
 import { hasEditingGrammar, resolveEditorLanguage } from './code-editor-language.js'
 import classes from './code-note-workspace.module.css'
 import { CODE_LANGUAGES, type CodeColorScheme, resolveCodeLanguage } from './code-registry.js'
+import { codeSnippetCompletionExtension } from './code-snippet-completion.js'
 import { detectCodeLanguage, shouldApplyDetection } from './language-detection.js'
 import { highlightToTokens } from './shiki-service.js'
 
@@ -66,6 +69,12 @@ export interface CodeNoteWorkspaceProps {
   onCapabilitiesReady?: (capabilities: EditorCapabilities | null) => void
   /** Hands the Edit/Preview/Language/Indent controls to the toolbar trailing slot. */
   onViewSwitchReady?: (node: ReactNode | null) => void
+  /**
+   * Every living page, for `/snippet` code-snippet completion. The same list
+   * the rich and Markdown surfaces receive; optional so a workspace mounted
+   * without it simply offers no snippets.
+   */
+  linkablePages?: LinkablePage[]
 }
 
 interface InitialContent {
@@ -90,7 +99,8 @@ export default function CodeNoteWorkspace({
   onSaveStateChange,
   onEditorStatusChange,
   onCapabilitiesReady,
-  onViewSwitchReady
+  onViewSwitchReady,
+  linkablePages = []
 }: CodeNoteWorkspaceProps): JSX.Element {
   /*
    * A freshly created Code Note has empty content (the create dialog writes no
@@ -130,6 +140,34 @@ export default function CodeNoteWorkspace({
    */
   const getViewRef = useRef<UseCodeMirrorResult['getView'] | null>(null)
   const editorLanguage = resolveEditorLanguage(language)
+
+  /*
+   * The current linkable pages, mirrored into a ref for the snippet source —
+   * the same pattern the Markdown workspace uses for its wiki-link and
+   * snippet completions. The extension array below is memoized once (M0's
+   * contract keys the extra-extensions compartment on array identity), so
+   * it cannot close over the `linkablePages` prop without freezing the
+   * first render's list; reading through this ref keeps the extension
+   * identity stable while the source always offers the current snippets.
+   */
+  const linkablePagesRef = useRef(linkablePages)
+  useEffect(() => {
+    linkablePagesRef.current = linkablePages
+  }, [linkablePages])
+
+  /*
+   * `/snippet` completion for Code snippet pages (plan F2 / T3), registered
+   * through `CodeEditor`'s existing `extraExtensions` seam — the same seam
+   * the Markdown workspace uses. Memoized with `[]` for the identity
+   * contract above; the factory reads the snippet list from the ref on
+   * every invocation.
+   */
+  const extraExtensions = useMemo(
+    () => [
+      codeSnippetCompletionExtension(() => listTextSnippets(linkablePagesRef.current, 'code'))
+    ],
+    []
+  )
 
   const handleSave = useCallback(
     async (pid: string, content: string): Promise<void> => {
@@ -387,6 +425,7 @@ export default function CodeNoteWorkspace({
           onChange={(value) => commit(value, language)}
           language={editorLanguage ?? 'plaintext'}
           label={UI_TEXT.codeEditorLabel}
+          extraExtensions={extraExtensions}
           wordWrap={editorPrefs.wordWrap}
           fontSize={fontSize}
           indentUnit={indentUnit}
