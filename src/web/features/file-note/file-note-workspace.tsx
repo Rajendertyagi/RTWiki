@@ -304,10 +304,13 @@ export default function FileNoteWorkspace({
       saveResolverRef.current = null
       return false
     }
-    return Promise.race([
-      done,
-      new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 20_000))
-    ])
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const timeout = new Promise<boolean>((resolve) => {
+      timer = setTimeout(() => resolve(false), 20_000)
+    })
+    const result = await Promise.race([done, timeout])
+    if (timer !== undefined) clearTimeout(timer)
+    return result
   }, [])
 
   const handleToggleEditing = useCallback(() => {
@@ -431,6 +434,26 @@ export default function FileNoteWorkspace({
 
   const attachmentUrl = content?.attachmentUrl ?? ''
   const viewUrl = strategy === null ? '' : fileNoteOpenUrl(attachmentUrl, strategy)
+
+  // Reset edit/dirty state when the underlying file changes, so stale dirty
+  // or failure state from a previous attachment (or page) cannot bleed into
+  // this one. Editing itself only resets on a page change: after a save-back
+  // the attachment URL changes but the engine is still in edit mode.
+  const prevPageIdRef = useRef(pageId)
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `attachmentUrl` is a trigger, not a value read in the body — the reset must run when the underlying file changes.
+  useEffect(() => {
+    const pageChanged = prevPageIdRef.current !== pageId
+    prevPageIdRef.current = pageId
+    dirtyRef.current = false
+    saveFailedRef.current = false
+    setDirty(false)
+    setEngineSaving(false)
+    setSaveBusy(false)
+    if (pageChanged) {
+      editingRef.current = false
+      setEditing(false)
+    }
+  }, [pageId, attachmentUrl])
 
   const htmlContent = useMemo<HtmlPageContentV3 | null>(() => {
     if (strategy?.kind !== 'html' || text === null) return null
@@ -753,7 +776,7 @@ export default function FileNoteWorkspace({
         onClose={() => {
           if (!saving) resolveFlush('cancel')
         }}
-        title={UI_TEXT.fileNoteUnsavedPrompt}
+        title={UI_TEXT.fileNoteUnsavedTitle}
         data-testid="file-note-flush-prompt"
       >
         <Stack gap="md">

@@ -2,7 +2,7 @@ import { createViewerController, DocViewer, useViewerState } from '@p10node/offi
 import '@p10node/office-engine/styles.css'
 import officeWorkerUrl from '@p10node/office-engine/worker?url'
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
-import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef } from 'react'
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef } from 'react'
 import { neutraliseHostileLinks } from './neutralise-hostile-links.js'
 import type { ViewerDocType } from './preview-strategy.js'
 import { viewerPdfAssetsUrl } from './viewer-config.js'
@@ -103,6 +103,9 @@ export const DocumentViewer = forwardRef<DocumentViewerHandle, DocumentViewerPro
     useEffect(() => {
       const container = hostRef.current
       if (!container) return
+      // Close the initial-render window: content mounted before this effect
+      // ran is neutralized now, then the observer covers later re-renders.
+      neutraliseHostileLinks(container)
       let applying = false
       const observer = new MutationObserver(() => {
         if (applying) return
@@ -121,6 +124,8 @@ export const DocumentViewer = forwardRef<DocumentViewerHandle, DocumentViewerPro
       })
       return () => observer.disconnect()
     }, [])
+
+    const handleEngineError = useCallback((err: Error) => onError(err.message), [onError])
 
     const pdfAssetsUrl = viewerPdfAssetsUrl(docType)
     const pdfjs = useMemo(
@@ -147,7 +152,7 @@ export const DocumentViewer = forwardRef<DocumentViewerHandle, DocumentViewerPro
           pdfjs={pdfjs}
           controller={controller}
           onSave={onSave}
-          onError={(err) => onError(err.message)}
+          onError={handleEngineError}
         />
       </div>
     )

@@ -329,6 +329,7 @@ export const UI_TEXT = {
   fileNoteDone: 'Done',
   fileNoteSaveChanges: 'Save changes',
   fileNoteDiscardChanges: 'Discard changes',
+  fileNoteUnsavedTitle: 'Unsaved changes',
   fileNoteUnsavedPrompt: 'You have unsaved edits in this file. Save them before leaving?',
   fileNoteEditing: 'Editing file',
   renderNote: 'Render Note',

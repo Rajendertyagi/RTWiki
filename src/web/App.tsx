@@ -346,14 +346,7 @@ export function App(): JSX.Element {
 
   // Opens the Trash view, flushing pending edits first.
   const handleOpenTrash = async (): Promise<void> => {
-    if (flushRef.current) {
-      const ok = await flushRef.current()
-      if (!ok) {
-        setPendingFlushError(UI_TEXT.unsavedChangesWarning)
-        return
-      }
-      setPendingFlushError(null)
-    }
+    if (!(await flushQuietly())) return
     setTrashOpen(true)
     setSettingsOpen(false)
     setCalendarOpen(false)
@@ -362,14 +355,7 @@ export function App(): JSX.Element {
   // Opens the Settings workspace, flushing pending edits first so leaving a
   // page never silently drops unsaved work.
   const handleOpenSettings = async (): Promise<void> => {
-    if (flushRef.current) {
-      const ok = await flushRef.current()
-      if (!ok) {
-        setPendingFlushError(UI_TEXT.unsavedChangesWarning)
-        return
-      }
-      setPendingFlushError(null)
-    }
+    if (!(await flushQuietly())) return
     setSettingsOpen(true)
     setTrashOpen(false)
     setCalendarOpen(false)
@@ -382,14 +368,7 @@ export function App(): JSX.Element {
   // Opens the Calendar view, flushing pending edits first so leaving a page
   // never silently drops unsaved work.
   const handleOpenCalendar = async (): Promise<void> => {
-    if (flushRef.current) {
-      const ok = await flushRef.current()
-      if (!ok) {
-        setPendingFlushError(UI_TEXT.unsavedChangesWarning)
-        return
-      }
-      setPendingFlushError(null)
-    }
+    if (!(await flushQuietly())) return
     setCalendarOpen(true)
     setSettingsOpen(false)
     setTrashOpen(false)
@@ -419,6 +398,23 @@ export function App(): JSX.Element {
   // (File Note Save/Discard/Cancel prompt): navigation stops WITHOUT the
   // pending-flush error banner, which is reserved for genuine save failures.
   const flushRef = useRef<(() => Promise<boolean | 'cancelled'>) | null>(null)
+
+  /**
+   * The one flush gate for every navigation site. True only when leaving is
+   * allowed: a genuine save failure shows the pending-flush banner, while an
+   * explicit user cancel ('cancelled') stops navigation silently.
+   */
+  const flushQuietly = useCallback(async (): Promise<boolean> => {
+    if (!flushRef.current) return true
+    const ok = await flushRef.current()
+    if (ok === 'cancelled') return false
+    if (ok === false) {
+      setPendingFlushError(UI_TEXT.unsavedChangesWarning)
+      return false
+    }
+    setPendingFlushError(null)
+    return true
+  }, [])
 
   useEffect(() => {
     void fetchShutdownToken().then((token) => {
@@ -511,15 +507,7 @@ export function App(): JSX.Element {
 
   const handleSelectPage = useCallback(
     async (id: string | null): Promise<boolean> => {
-      if (flushRef.current) {
-        const ok = await flushRef.current()
-        if (ok === 'cancelled') return false
-        if (!ok) {
-          setPendingFlushError(UI_TEXT.unsavedChangesWarning)
-          return false
-        }
-        setPendingFlushError(null)
-      }
+      if (!(await flushQuietly())) return false
       controller.selectPage(id)
       if (id !== null) {
         // Genuinely-opened tracking for the Ctrl+K finder.
@@ -532,7 +520,7 @@ export function App(): JSX.Element {
       syncHistory(id, isPopstateRef.current)
       return true
     },
-    [controller]
+    [controller, flushQuietly]
   )
 
   /*
@@ -545,18 +533,10 @@ export function App(): JSX.Element {
    */
   const openQuickEdit = useCallback(
     async (id: string, backPageId?: string | null): Promise<void> => {
-      if (flushRef.current) {
-        const ok = await flushRef.current()
-        if (ok === 'cancelled') return
-        if (!ok) {
-          setPendingFlushError(UI_TEXT.unsavedChangesWarning)
-          return
-        }
-        setPendingFlushError(null)
-      }
+      if (!(await flushQuietly())) return
       setQuickEditStack(backPageId ? [backPageId, id] : [id])
     },
-    []
+    [flushQuietly]
   )
 
   /** The popup's maximize: navigate the main tab and report success. */
@@ -717,14 +697,7 @@ export function App(): JSX.Element {
   }
 
   const handleHome = async (): Promise<void> => {
-    if (flushRef.current) {
-      const ok = await flushRef.current()
-      if (!ok) {
-        setPendingFlushError(UI_TEXT.unsavedChangesWarning)
-        return
-      }
-      setPendingFlushError(null)
-    }
+    if (!(await flushQuietly())) return
     setSettingsOpen(false)
     setCalendarOpen(false)
     setTrashOpen(false)
@@ -808,14 +781,6 @@ export function App(): JSX.Element {
     debugLog('navigation', 'nav_session_state_stored', { pageId: selectedId ?? undefined })
   }, [openTabs, selectedId, controller.loading])
 
-  /** Flushes pending edits before switching the visible source/preview. */
-  const flushQuietly = async (): Promise<boolean> => {
-    if (!flushRef.current) return true
-    const ok = await flushRef.current()
-    if (ok === false) setPendingFlushError(UI_TEXT.unsavedChangesWarning)
-    return ok === true
-  }
-
   const handleCreatePage = async (
     title: string,
     pageType: PageType,
@@ -859,14 +824,7 @@ export function App(): JSX.Element {
 
   const handleTabClose = async (pageId: string): Promise<void> => {
     const isActive = controller.selectedPage?.id === pageId
-    if (isActive && flushRef.current) {
-      const ok = await flushRef.current()
-      if (!ok) {
-        setPendingFlushError(UI_TEXT.unsavedChangesWarning)
-        return
-      }
-      setPendingFlushError(null)
-    }
+    if (isActive && !(await flushQuietly())) return
     debugLog('navigation', 'nav_tab_closed', { pageId })
     const result = closeInTabs(openTabs, pageId, controller.selectedPage?.id ?? null)
     setOpenTabs(result.tabs)
@@ -885,27 +843,13 @@ export function App(): JSX.Element {
 
   const handleWorkspaceDuplicate = async (): Promise<void> => {
     if (!controller.selectedPage) return
-    if (flushRef.current) {
-      const ok = await flushRef.current()
-      if (!ok) {
-        setPendingFlushError(UI_TEXT.unsavedChangesWarning)
-        return
-      }
-      setPendingFlushError(null)
-    }
+    if (!(await flushQuietly())) return
     await controller.duplicatePage(controller.selectedPage.id)
   }
 
   const handleWorkspaceDelete = async (): Promise<void> => {
     if (!controller.selectedPage) return
-    if (flushRef.current) {
-      const ok = await flushRef.current()
-      if (!ok) {
-        setPendingFlushError(UI_TEXT.unsavedChangesWarning)
-        return
-      }
-      setPendingFlushError(null)
-    }
+    if (!(await flushQuietly())) return
     setDeleteTarget({
       id: controller.selectedPage.id,
       title: controller.selectedPage.title

@@ -40,7 +40,7 @@ async function uploadFixture(
 
 /** The flush prompt dialog (Mantine Modal root has no box; assert the dialog). */
 function flushDialog(page: Page) {
-  return page.getByRole('dialog', { name: /unsaved edits/i })
+  return page.getByRole('dialog', { name: /unsaved changes/i })
 }
 
 /** Navigates via the finder WITHOUT reloading (a reload would bypass the flush guard). */
@@ -190,6 +190,21 @@ test.describe('File Note Phase 2 editing', () => {
     await expect(page.getByTestId('file-note-edit-state')).toContainText('Editing')
     await expect(page.getByTestId('pending-flush-error')).toHaveCount(0)
     expect(title).toContain('Edit sample.docx')
+  })
+
+  test('guard Cancel on Settings navigation: stays on page, no banner (regression)', async ({
+    page
+  }) => {
+    test.setTimeout(180_000)
+    await uploadFixture(page, 'sample.docx', DOCX_MIME)
+    await editDocx(page, 'EDITED_TOKEN_GUARD_SETTINGS')
+    await page.getByRole('navigation', { name: 'RTWiki' }).getByLabel('Settings').click()
+    await expect(flushDialog(page)).toBeVisible({ timeout: 15_000 })
+    await page.getByTestId('file-note-flush-cancel').click()
+    await expect(flushDialog(page)).toBeHidden()
+    await expect(page.getByTestId('file-note-workspace')).toBeVisible()
+    await expect(page.getByTestId('file-note-viewer')).toBeVisible()
+    await expect(page.getByTestId('pending-flush-error')).toHaveCount(0)
   })
 
   test('guard Discard: navigates away without saving', async ({ page }) => {
