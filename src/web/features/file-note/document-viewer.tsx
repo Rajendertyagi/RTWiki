@@ -16,6 +16,19 @@ import { viewerPdfAssetsUrl } from './viewer-config.js'
  * talks to the viewer only through {@link DocumentViewerHandle} and the
  * state/save callbacks.
  *
+ * `allowSave` deliberately stays `{editable}`: in the engine chunk
+ * (`DocViewer-W8quoN2r.js`) the internal save `wt` no-ops unless
+ * `St = allowSave && (onSave || allowDownload) && !isPdf`, and
+ * `controller.save()` reaches `wt` via `attachViewer({ save: () => Y.current.save() })`
+ * with `U = () => wt()` — so `allowSave={false}` would break programmatic
+ * saving, which the workspace owns entirely (controller.save() + its
+ * capture-phase Ctrl+S). No engine Save affordance can render instead: the
+ * Save button (`P && St && … onClick: () => void It()`) lives in the `de-bar`
+ * top bar, rendered only when `toolbar ?? !headless` — we pass `headless`
+ * with no `toolbar`, so the bar is suppressed; the File-menu Save item is
+ * gated by the same `canSave: St` and `fileMenu` is off here; the engine's
+ * own Ctrl+S shortcuts are pre-empted by the workspace capture handler.
+ *
  * The bytes are passed straight in as a `Uint8Array` — no document fetch. The
  * engine worker is a same-origin Vite asset (no blob worker, which the CSP
  * would block), styles come from the packaged stylesheet

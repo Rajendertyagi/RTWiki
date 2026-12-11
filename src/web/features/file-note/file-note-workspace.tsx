@@ -304,6 +304,9 @@ export default function FileNoteWorkspace({
   const saveViaController = useCallback(async (): Promise<boolean> => {
     const handle = viewerHandleRef.current
     if (!handle) return false
+    // Bound the restore flag to this save attempt: a stale flag from an
+    // earlier failure must not survive into (or past) this save.
+    restoreEditingRef.current = false
     const done = new Promise<boolean>((resolve) => {
       saveResolverRef.current = resolve
     })
@@ -342,6 +345,8 @@ export default function FileNoteWorkspace({
       handle.setEditing(true)
       editingRef.current = true
       setEditing(true)
+    } else {
+      restoreEditingRef.current = false
     }
     return result
   }, [])
@@ -373,6 +378,7 @@ export default function FileNoteWorkspace({
     if (choice === 'discard') {
       dirtyRef.current = false
       saveFailedRef.current = false
+      restoreEditingRef.current = false
       setDirty(false)
       return true
     }
@@ -501,6 +507,7 @@ export default function FileNoteWorkspace({
     if (pageChanged) {
       editingRef.current = false
       setEditing(false)
+      restoreEditingRef.current = false
     }
   }, [pageId, attachmentUrl])
 

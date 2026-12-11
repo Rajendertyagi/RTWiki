@@ -269,6 +269,11 @@ test.describe('File Note Phase 2 editing', () => {
     await expect(page.getByTestId('file-note-viewer')).toContainText('EDITED_TOKEN_SAVEFLIGHT_A', {
       timeout: 20_000
     })
+    // B was never accepted into the document, not merely not persisted.
+    await expect(page.getByTestId('file-note-viewer')).not.toContainText(
+      'EDITED_TOKEN_SAVEFLIGHT_B',
+      { timeout: 15_000 }
+    )
     await editDocx(page, 'EDITED_TOKEN_AFTER_SAVE')
     await navigateViaFinder(page, otherTitle)
     await expect(flushDialog(page)).toBeVisible({ timeout: 15_000 })
