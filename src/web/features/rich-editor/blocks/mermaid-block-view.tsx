@@ -3,6 +3,7 @@ import {
   ActionIcon,
   Button,
   Group,
+  Select,
   Text,
   Textarea,
   Tooltip,
@@ -11,15 +12,16 @@ import {
 import { useDebouncedValue } from '@mantine/hooks'
 import { PREVIEW_REBUILD_DEBOUNCE_MS } from '@rtwiki/shared/constants'
 import { IconAspectRatio, IconPencil, IconPlayerPlay, IconRefresh } from '@tabler/icons-react'
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { UI_TEXT } from '../../../config/index.js'
 import { debugLog, safeHash } from '../../../diagnostics/debug-log.js'
 import { RTWIKI_SCROLL } from '../../../theme/registry.js'
 import { ResizableBlockContainer } from './block-resize.js'
+import { type DiagramLanguage, isDiagramLanguage, renderDiagramSvg } from './diagram-render.js'
 import { DiagramTemplateBar } from './diagram-template-bar.js'
 import { DiagramView } from './diagram-view.js'
 import classes from './mermaid-block.module.css'
-import { renderMermaidSvg } from './mermaid-render.js'
+import type { renderMermaidSvg } from './mermaid-render.js'
 
 /**
  * Shared preview-first view for Mermaid-backed blocks (Diagram, Mind Map).
@@ -52,9 +54,13 @@ export interface MermaidBlockViewProps {
   height?: string
   /** Persists new container dimensions without disturbing other props. */
   onCommitSize?: (width: string, height: string) => void
+  /** Diagram source language (stored block prop). Defaults to Mermaid. */
+  language?: DiagramLanguage
+  /** Persists a language switch without disturbing source or other props. */
+  onCommitLanguage?: (language: DiagramLanguage) => void
   /**
-   * The Mermaid renderer to use, defaulting to the editor's single
-   * `renderMermaidSvg`.
+   * The Mermaid renderer to use in tests. When absent, rendering goes
+   * through `renderDiagramSvg` for the block's `language`.
    *
    * This exists so a test can drive the block's render *states* - committed,
    * in flight, errored - without replacing the renderer module process-wide.
@@ -82,8 +88,15 @@ export function MermaidBlockView({
   width = '',
   height = '',
   onCommitSize,
-  render = renderMermaidSvg
+  language = 'mermaid',
+  onCommitLanguage,
+  render
 }: MermaidBlockViewProps): JSX.Element {
+  // Production renders dispatch on language; an injected test renderer wins.
+  const effectiveRender = useCallback<typeof renderMermaidSvg>(
+    (src, opts) => (render ? render(src, opts) : renderDiagramSvg(language, src, opts)),
+    [language, render]
+  )
   const colorScheme = useComputedColorScheme('light')
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState(source)
@@ -117,7 +130,7 @@ export function MermaidBlockView({
     const gen = ++committedGenRef.current
     const ac = new AbortController()
     setErrorCode(null)
-    void render(source, {
+    void effectiveRender(source, {
       theme: colorScheme === 'dark' ? 'dark' : 'default',
       blockId,
       blockType,
@@ -136,7 +149,7 @@ export function MermaidBlockView({
       }
     })
     return () => ac.abort()
-  }, [source, colorScheme, renderSeq, blockId, blockType, render])
+  }, [source, colorScheme, renderSeq, blockId, blockType, effectiveRender])
 
   // Live preview (edit view) — re-renders on debounced draft/theme/retry.
   // Only runs while editing: the live render uses the same deterministic
@@ -149,7 +162,7 @@ export function MermaidBlockView({
     const gen = ++liveGenRef.current
     const ac = new AbortController()
     setLiveError(null)
-    void render(debouncedDraft, {
+    void effectiveRender(debouncedDraft, {
       theme: colorScheme === 'dark' ? 'dark' : 'default',
       blockId,
       blockType,
@@ -167,7 +180,7 @@ export function MermaidBlockView({
       }
     })
     return () => ac.abort()
-  }, [editing, debouncedDraft, colorScheme, renderSeq, blockId, blockType])
+  }, [editing, debouncedDraft, colorScheme, renderSeq, blockId, blockType, effectiveRender])
 
   // Leaving edit mode: a live render may have removed the committed SVG from
   // the DOM (same deterministic Mermaid id). Force the committed host to
@@ -243,6 +256,20 @@ export function MermaidBlockView({
         {sourceHost}
         <div className={classes.editSplit}>
           <div className={classes.editSource}>
+            <Select
+              size="xs"
+              label={UI_TEXT.diagramLanguageLabel}
+              value={language}
+              onChange={(value) => {
+                if (isDiagramLanguage(value)) onCommitLanguage?.(value)
+              }}
+              data={[
+                { value: 'mermaid', label: UI_TEXT.diagramLanguageMermaid },
+                { value: 'plantuml', label: UI_TEXT.diagramLanguagePlantuml },
+                { value: 'graphviz', label: UI_TEXT.diagramLanguageGraphviz }
+              ]}
+              data-testid={`${blockType}-language-select`}
+            />
             <Textarea
               value={draft}
               onChange={(event) => setDraft(event.currentTarget.value)}
@@ -252,7 +279,7 @@ export function MermaidBlockView({
               aria-label={blockType === 'diagram' ? UI_TEXT.diagramLabel : UI_TEXT.mindMapLabel}
               data-testid={`${blockType}-source-input`}
             />
-            {blockType === 'diagram' ? (
+            {blockType === 'diagram' && language === 'mermaid' ? (
               /* The same bar the Diagram page uses, rather than a second,
                  different picker. Two ways to choose a template in one
                  application is the kind of inconsistency that has to be

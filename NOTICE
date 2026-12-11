@@ -1,7 +1,7 @@
 RTWiki — Third-Party Notices
 ============================
 
-This build includes @p10node/office-engine 0.21.0 (MIT), used by the File Note
+This build includes @p10node/office-engine 0.21.1 (MIT), used by the File Note
 viewer for PDF and Office rendering (ADR-038). It has no runtime dependencies;
 its bundled third-party notices ship in dist/THIRD_PARTY_LICENSES.txt and are
 copied into the portable build. The full licence texts of every dependency are
@@ -13,6 +13,13 @@ RTWiki does not use office-engine's Markdown or HTML renderers: Markdown file
 previews use RTWiki's Micromark + DOMPurify pipeline and raw HTML file previews
 use RTWiki's opaque-origin sandboxed iframe. The viewer's workers and pdf.js
 assets are resolved same-origin; no runtime network access is required.
+
+RTWiki also includes @p10node/plantuml 0.21.1 and @p10node/graphviz 0.21.0
+(both MIT, zero runtime dependencies): standalone diagram renderers used by
+the Rich diagram block for PlantUML and Graphviz DOT sources respectively.
+They are separate p10node packages, not part of @p10node/office-engine.
+Mermaid diagrams continue to use RTWiki's own mermaid dependency and its
+hardened rendering pipeline.
 
 --------------------------------------------------------------------------------
 

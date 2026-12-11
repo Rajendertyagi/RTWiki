@@ -367,6 +367,16 @@ export function useRichCapabilities(options: RichCapabilitiesOptions): EditorCap
        * chooser. Measured: the click inserted a diagram and the existing
        * `diagram-templates` spec failed waiting for `insert-diagram-submenu`.
        */
+      'insert.diagramPlantuml': insertCommand(
+        entriesByKey,
+        runInsertEntry,
+        'insert-diagram-plantuml'
+      ),
+      'insert.diagramGraphviz': insertCommand(
+        entriesByKey,
+        runInsertEntry,
+        'insert-diagram-graphviz'
+      ),
       'insert.image': insertCommand(entriesByKey, runInsertEntry, 'insert-image'),
       'insert.document': insertCommand(entriesByKey, runInsertEntry, 'insert-document'),
       'insert.include': insertCommand(entriesByKey, runInsertEntry, 'insert-include'),

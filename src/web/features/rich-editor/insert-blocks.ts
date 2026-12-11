@@ -271,6 +271,12 @@ export function diagramTemplateFor(id: string): { label: string; source: string 
 /** Starter LaTeX formula used by the Formula insertion. */
 export const FORMULA_STARTER = 'x^2 + y^2 = z^2'
 
+/** Starter PlantUML sequence diagram for the direct PlantUML insertion. */
+export const PLANTUML_STARTER = '@startuml\nAlice -> Bob: Hello\nBob --> Alice: Hi\n@enduml'
+
+/** Starter Graphviz DOT graph for the direct Graphviz insertion. */
+export const GRAPHVIZ_STARTER = 'digraph G {\n  A -> B\n  B -> C\n}'
+
 /** True for a bare empty paragraph, which an insertion replaces in place. */
 function isEmptyParagraph(block: { type: string; content?: unknown }): boolean {
   return block.type === 'paragraph' && JSON.stringify(block.content) === JSON.stringify('')
@@ -406,6 +412,50 @@ export function diagramEntry(): InsertEntry {
     submenu: diagramTemplateOptions(),
     insertSource: insertDiagram
   }
+}
+
+/**
+ * Direct PlantUML/Graphviz insertions, grouped with the Mermaid chooser:
+ * same `diagram` block, language carried by the block prop, starter source
+ * per language. No chooser — one starter each, edited in place afterwards.
+ */
+function diagramLanguageEntry(
+  key: 'insert-diagram-plantuml' | 'insert-diagram-graphviz',
+  label: string,
+  language: 'plantuml' | 'graphviz',
+  starter: string
+): InsertEntry {
+  return {
+    key,
+    label,
+    icon: 'diagram',
+    run: 'blocks',
+    surfaces: ['toolbar'],
+    insert: (editor) =>
+      insertOrReplace(editor, {
+        type: 'diagram',
+        props: { language },
+        content: starter
+      } as never)
+  }
+}
+
+function plantumlDiagramEntry(): InsertEntry {
+  return diagramLanguageEntry(
+    'insert-diagram-plantuml',
+    UI_TEXT.diagramInsertPlantuml,
+    'plantuml',
+    PLANTUML_STARTER
+  )
+}
+
+function graphvizDiagramEntry(): InsertEntry {
+  return diagramLanguageEntry(
+    'insert-diagram-graphviz',
+    UI_TEXT.diagramInsertGraphviz,
+    'graphviz',
+    GRAPHVIZ_STARTER
+  )
 }
 
 const CALLOUT_VARIANT_ENTRIES: Array<{
@@ -566,7 +616,7 @@ function baseEntries(editor: AnyEditor): InsertEntry[] {
   const entries: InsertEntry[] = [formulaEntry()]
   // The Mermaid chooser joins when its block is in the schema.
   if ('diagram' in editor.schema.blockSchema) {
-    entries.push(diagramEntry())
+    entries.push(diagramEntry(), plantumlDiagramEntry(), graphvizDiagramEntry())
   }
   if ('callout' in editor.schema.blockSchema) {
     entries.push(...calloutEntries())

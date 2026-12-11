@@ -1,0 +1,58 @@
+import { type MermaidRenderResult, type MermaidTheme, renderMermaidSvg } from './mermaid-render.js'
+import { sanitizeDiagramSvg } from './svg-sanitize.js'
+
+/**
+ * Language dispatcher for diagram blocks (ADR-038 follow-up).
+ *
+ * Mermaid keeps its own pipeline untouched (`renderMermaidSvg`: fixed strict
+ * config, serialized queue, sanitized output) — this module only routes to
+ * it. PlantUML and Graphviz render through their standalone packages
+ * (`@p10node/plantuml`, `@p10node/graphviz`: synchronous `render(source)`
+ * returning `{ svg, width, height }`, throwing on undrawable source) and
+ * their SVG goes through the same `sanitizeDiagramSvg` pass as Mermaid
+ * output before it reaches the document. Failures resolve to the same
+ * bounded result shape Mermaid uses — never thrown into the editor.
+ *
+ * The standalone packages are lazy-imported so neither lands in the initial
+ * application chunk; only a block actually using that language pays for it.
+ */
+
+export type DiagramLanguage = 'mermaid' | 'plantuml' | 'graphviz'
+
+/** The shared result shape: one failure vocabulary for every language. */
+export type DiagramRenderResult = MermaidRenderResult
+
+const DIAGRAM_LANGUAGES: ReadonlySet<string> = new Set(['mermaid', 'plantuml', 'graphviz'])
+
+/** Narrows an unknown stored prop value to a supported diagram language. */
+export function isDiagramLanguage(value: unknown): value is DiagramLanguage {
+  return typeof value === 'string' && DIAGRAM_LANGUAGES.has(value)
+}
+
+export async function renderDiagramSvg(
+  language: DiagramLanguage,
+  source: string,
+  opts: { blockId: string; theme: MermaidTheme; blockType: 'diagram' | 'mindMap' }
+): Promise<MermaidRenderResult> {
+  if (language === 'mermaid') {
+    return renderMermaidSvg(source, opts)
+  }
+  // Same empty-source contract as Mermaid: a cleared block is a legitimate
+  // in-progress state, not a render failure.
+  if (source.trim().length === 0) {
+    return { ok: false, code: 'empty_source' }
+  }
+  try {
+    const svg =
+      language === 'plantuml'
+        ? (await import('@p10node/plantuml')).render(source).svg
+        : (await import('@p10node/graphviz')).render(source).svg
+    const clean = sanitizeDiagramSvg(svg)
+    if (!clean) {
+      return { ok: false, code: 'render_error' }
+    }
+    return { ok: true, svg: clean }
+  } catch {
+    return { ok: false, code: 'render_error' }
+  }
+}

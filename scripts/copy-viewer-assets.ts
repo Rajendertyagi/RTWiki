@@ -33,7 +33,13 @@ console.log(`Copied pdf.js assets to ${destination}`)
 const webRoot = join(repoRoot, 'build', 'web')
 cpSync(join(repoRoot, 'NOTICE'), join(webRoot, 'NOTICE.txt'))
 
-const licencePackages = ['@p10node/office-engine', 'pdfjs-dist', 'dompurify'] as const
+const licencePackages = [
+  '@p10node/office-engine',
+  '@p10node/plantuml',
+  '@p10node/graphviz',
+  'pdfjs-dist',
+  'dompurify'
+] as const
 const licenceDestination = join(webRoot, 'licenses')
 mkdirSync(licenceDestination, { recursive: true })
 for (const name of licencePackages) {
