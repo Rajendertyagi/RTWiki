@@ -806,6 +806,9 @@ export function App(): JSX.Element {
   // Page id whose File Note workspace should open straight into Edit mode
   // (just-created blank, Track B). Cleared on any navigation elsewhere.
   const [blankStartEditingId, setBlankStartEditingId] = useState<string | null>(null)
+  const handleStartEditingHandled = useCallback((): void => {
+    setBlankStartEditingId(null)
+  }, [])
 
   // Global Ctrl+K page finder and ? Keyboard Shortcuts Modal listeners.
   const [finderOpen, setFinderOpen] = useState(false)
@@ -1255,6 +1258,7 @@ export function App(): JSX.Element {
               startEditing={
                 blankStartEditingId !== null && blankStartEditingId === controller.selectedPage?.id
               }
+              onStartEditingHandled={handleStartEditingHandled}
               onCreatePage={async (title) => {
                 const created = await controller.createPage(title, 'rich')
                 return created ? { id: created.id } : null

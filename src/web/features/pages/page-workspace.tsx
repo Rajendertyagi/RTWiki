@@ -83,6 +83,8 @@ interface PageWorkspaceProps {
   onFileNoteStatusChange?: (status: FileNoteStatus | null) => void
   /** Opens a just-created blank File Note straight into Edit mode (Track B). */
   startEditing?: boolean
+  /** Called once the start-editing request has taken effect (consumed). */
+  onStartEditingHandled?: () => void
   /** All living pages for internal links and Render Note source resolution. */
   linkablePages?: Array<{ id: string; title: string; pageType: PageType; content: string }>
   /** Opens a page through the controller/tab flow. */
@@ -129,6 +131,7 @@ export function PageWorkspace({
   onEditorStatusChange,
   onFileNoteStatusChange,
   startEditing,
+  onStartEditingHandled,
   linkablePages = EMPTY_LINKABLE_PAGES,
   onOpenPageLink,
   onQuickEditPage,
@@ -398,6 +401,7 @@ export function PageWorkspace({
           onEditorStatusChange={onEditorStatusChange}
           onFileNoteStatusChange={onFileNoteStatusChange}
           startEditing={startEditing}
+          onStartEditingHandled={onStartEditingHandled}
           onSaveContent={onSaveContent}
           onPageReplaced={onPageReplaced}
           onBack={onBack}
@@ -436,6 +440,7 @@ function PageEditors({
   onEditorStatusChange,
   onFileNoteStatusChange,
   startEditing,
+  onStartEditingHandled,
   onSaveContent,
   onPageReplaced,
   onBack,
@@ -461,6 +466,7 @@ function PageEditors({
   onEditorStatusChange?: (status: EditorStatus) => void
   onFileNoteStatusChange?: (status: FileNoteStatus | null) => void
   startEditing?: boolean
+  onStartEditingHandled?: () => void
   onSaveContent?: (id: string, content: string) => Promise<boolean>
   onPageReplaced?: (page: Page) => void
   onBack: () => void
@@ -613,6 +619,7 @@ function PageEditors({
           onToolbarTrailingReady={onFileToolbarTrailingReady}
           onFileNoteStatusChange={onFileNoteStatusChange}
           startEditing={startEditing}
+          onStartEditingHandled={onStartEditingHandled}
         />
       </Suspense>
     )

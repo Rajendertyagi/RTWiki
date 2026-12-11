@@ -521,6 +521,9 @@ test.describe('File Note Phase 2 editing', () => {
     await expect(page.getByTestId('file-note-viewer')).toContainText('BlankDocxToken', {
       timeout: 20_000
     })
+    // Start-editing was consumed on first entry: the remount after reload
+    // does not force Edit mode a second time.
+    await expect(page.locator('[aria-readonly="true"]')).toBeVisible({ timeout: 20_000 })
   })
 
   test('empty File Note quick-create Spreadsheet opens in Edit mode and saves', async ({
@@ -556,11 +559,11 @@ test.describe('File Note Phase 2 editing', () => {
     // Engine validity gate: the generated blank PPTX opens and renders a
     // slide (no error alert), and start-editing enters Edit mode.
     await expect(page.getByTestId('file-note-viewer')).toBeVisible({ timeout: 20_000 })
-    await expect(page.getByTestId('file-note-viewer').locator('svg').first()).toBeVisible({
+    await expect(page.getByTestId('file-note-viewer').locator('.de-slide').first()).toBeVisible({
       timeout: 20_000
     })
     await expect(page.locator('[aria-readonly="false"]')).toBeVisible({ timeout: 20_000 })
-    await expect(page.getByTestId('file-note-diagram-error')).toHaveCount(0)
+    await expect(page.getByTestId('file-note-viewer-error')).toHaveCount(0)
   })
 
   test('failed blank confirm creates no page', async ({ page, request }) => {

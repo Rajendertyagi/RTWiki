@@ -102,6 +102,8 @@ export interface FileNoteWorkspaceProps {
   onFileNoteStatusChange?: (status: FileNoteStatus | null) => void
   /** Open straight into Edit mode once the viewer is ready (just-created blank). */
   startEditing?: boolean
+  /** Called once start-editing has taken effect, so the owner can clear its one-shot id. */
+  onStartEditingHandled?: () => void
 }
 
 /** Status-bar badge payload: short format label plus size once bytes load. */
@@ -139,7 +141,8 @@ export default function FileNoteWorkspace({
   onSaveStateChange,
   onToolbarTrailingReady,
   onFileNoteStatusChange,
-  startEditing: startEditingOnMount
+  startEditing: startEditingOnMount,
+  onStartEditingHandled
 }: FileNoteWorkspaceProps): JSX.Element {
   const initial = useMemo<InitialContent>(() => {
     if (storedContent.trim() === '') return { content: null, raw: '' }
@@ -172,6 +175,10 @@ export default function FileNoteWorkspace({
   // One-shot open-in-Edit request (just-created blank): seeded from the prop
   // on mount, cleared once edit mode is entered, on dirty, or on page change.
   const [startEditing, setStartEditing] = useState(() => !!startEditingOnMount)
+  const startEditingRef = useRef(!!startEditingOnMount)
+  useEffect(() => {
+    startEditingRef.current = startEditing
+  }, [startEditing])
   const [dirty, setDirty] = useState(false)
   const [engineSaving, setEngineSaving] = useState(false)
   const [saveBusy, setSaveBusy] = useState(false)
@@ -343,7 +350,13 @@ export default function FileNoteWorkspace({
   /** Viewer state transitions: dirty/editing/saving drive badge, buttons and flush. */
   const handleViewerState = useCallback(
     (state: { dirty: boolean; editing: boolean; saving: boolean }) => {
-      if (state.editing || state.dirty) setStartEditing(false)
+      if (state.editing || state.dirty) {
+        if (startEditingRef.current) {
+          startEditingRef.current = false
+          onStartEditingHandled?.()
+        }
+        setStartEditing(false)
+      }
       const effectiveDirty = state.dirty || saveFailedRef.current
       dirtyRef.current = effectiveDirty
       const restoreEditing = restoreEditingRef.current && !state.saving
@@ -363,7 +376,7 @@ export default function FileNoteWorkspace({
         saveState: state.saving ? 'saving' : effectiveDirty ? 'pending' : 'clean'
       })
     },
-    [onSaveStateChange]
+    [onSaveStateChange, onStartEditingHandled]
   )
 
   /**
@@ -889,7 +902,12 @@ export default function FileNoteWorkspace({
     }
     if (loadError !== null) {
       return (
-        <Alert icon={<IconAlertCircle size={16} />} color="red" variant="light">
+        <Alert
+          icon={<IconAlertCircle size={16} />}
+          color="red"
+          variant="light"
+          data-testid="file-note-viewer-error"
+        >
           {loadError}
         </Alert>
       )
