@@ -44,12 +44,10 @@ The three keys `--mantine-color-default`, `--mantine-color-disabled` and `--mant
 
 ## 4. ADR-027 / plan stale `.xls` claim
 
-**Status:** pending owner correction via a superseding ADR. Do **not** edit [ADR-027](adr/ADR-027-file-note-and-document-viewer.md) in place and do **not** edit [PLAN_IMPORT_SEARCH_HTML_CODE_FILE.md](PLAN_IMPORT_SEARCH_HTML_CODE_FILE.md) as part of this task.
+**Status:** resolved by [ADR-038](adr/ADR-038-office-engine-file-note-viewer.md) (owner-authorized 2026-12-11). ADR-027 was not edited in place.
 
-- [ADR-027-file-note-and-document-viewer.md:36](adr/ADR-027-file-note-and-document-viewer.md) states "`.xls` works via SheetJS." This is stale relative to the current File Note behaviour and must be corrected by a superseding ADR, not by rewriting the accepted record in place.
-- [PLAN_IMPORT_SEARCH_HTML_CODE_FILE.md:209](PLAN_IMPORT_SEARCH_HTML_CODE_FILE.md) contains the same stale "`.xls` works via SheetJS" claim and should be corrected under the same owner-authorized documentation change.
-
-**Action:** owner to authorize a superseding ADR that records the corrected `.xls`/SheetJS status, then update the plan line in the same authorized change.
+- [ADR-027-file-note-and-document-viewer.md:36](adr/ADR-027-file-note-and-document-viewer.md) states "`.xls` works via SheetJS." This was stale relative to the shipped File Note behaviour (legacy `.doc`/`.xls`/`.ppt` are refused at ingest by byte detection). ADR-038 supersedes that clause and records the corrected status.
+- [PLAN_IMPORT_SEARCH_HTML_CODE_FILE.md](PLAN_IMPORT_SEARCH_HTML_CODE_FILE.md) §5.1 contained the same stale claim; corrected in the same authorized documentation change.
 
 ## Related proposed work (not part of this task)
 
