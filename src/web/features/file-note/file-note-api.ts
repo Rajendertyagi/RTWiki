@@ -39,6 +39,41 @@ export async function fetchAttachmentText(url: string, signal?: AbortSignal): Pr
   return typeof text === 'string' ? text : ''
 }
 
+/**
+ * MIME types by file extension for the Blob→File adapter. The engine's saved
+ * Blob usually carries its type; when it does not (empty type), the extension
+ * of the display name is the fallback. The server still decides the stored
+ * format from bytes — this type is advisory metadata only.
+ */
+const MIME_BY_EXTENSION: Readonly<Record<string, string>> = {
+  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  pdf: 'application/pdf',
+  csv: 'text/csv',
+  txt: 'text/plain',
+  md: 'text/markdown'
+}
+
+/** The advisory MIME type for a display name's extension, or octet-stream. */
+export function mimeFromExtension(displayName: string): string {
+  const dot = displayName.lastIndexOf('.')
+  if (dot < 0 || dot === displayName.length - 1) return 'application/octet-stream'
+  const extension = displayName.slice(dot + 1).toLowerCase()
+  return MIME_BY_EXTENSION[extension] ?? 'application/octet-stream'
+}
+
+/**
+ * Wraps an engine-saved Blob as a File for the atomic revision endpoint,
+ * preserving the display name and falling back to the extension MIME type
+ * when the Blob carries none.
+ */
+export function blobToFile(blob: Blob, displayName: string): File {
+  return new File([blob], displayName, {
+    type: blob.type || mimeFromExtension(displayName)
+  })
+}
+
 /** The server's atomic replacement result: the updated page and the new id. */
 export interface FileNoteRevisionResult {
   readonly page: Page

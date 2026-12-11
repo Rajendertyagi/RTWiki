@@ -1,19 +1,20 @@
-import { createViewerController, DocViewer } from '@p10node/office-engine'
+import { createViewerController, DocViewer, useViewerState } from '@p10node/office-engine'
 import '@p10node/office-engine/styles.css'
 import officeWorkerUrl from '@p10node/office-engine/worker?url'
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
-import { useEffect, useMemo, useRef } from 'react'
+import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef } from 'react'
 import { neutraliseHostileLinks } from './neutralise-hostile-links.js'
 import type { ViewerDocType } from './preview-strategy.js'
 import { viewerPdfAssetsUrl } from './viewer-config.js'
 
 /**
- * Thin React shell over office-engine's `<DocViewer>` (ADR-038), view-only in
- * Phase 1. RTWiki owns its own action row (Download / Open externally / Upload
+ * Thin React shell over office-engine's `<DocViewer>` (ADR-038). RTWiki owns
+ * its own action row (Edit toggle, Save, Download, Open externally, Upload
  * revision), so the engine runs `headless` with its File menu, Open and
- * Download controls disabled; `allowSave` stays true and a host controller is
- * passed so Phase 2 editing can save through `controller.save()` without
- * rewiring this seam. All engine-specific props stay inside this module.
+ * Download controls disabled; the formatting toolbar appears only while
+ * editing. All engine-specific props stay inside this module — the workspace
+ * talks to the viewer only through {@link DocumentViewerHandle} and the
+ * state/save callbacks.
  *
  * The bytes are passed straight in as a `Uint8Array` — no document fetch. The
  * engine worker is a same-origin Vite asset (no blob worker, which the CSP
@@ -29,8 +30,34 @@ export interface DocumentViewerProps {
   readonly docType: ViewerDocType
   /** Colour theme, following RTWiki's computed Mantine scheme. */
   readonly theme: 'light' | 'dark'
+  /** Display name handed to the engine (format detection + save name). */
+  readonly name: string
+  /**
+   * Whether this format may be edited (DOCX/XLSX/PPTX only, ADR-038). PDF and
+   * CSV stay strictly view-only: no Edit toggle, no save.
+   */
+  readonly editable: boolean
   /** Receives a fatal render error as a user-facing message. */
   readonly onError: (message: string) => void
+  /**
+   * Receives the engine-saved file. Rejecting the returned promise keeps the
+   * engine dirty, so a failed save (e.g. 409) never loses the user's edits.
+   */
+  readonly onSave: (blob: Blob, name: string) => void | Promise<void>
+  /** Reports dirty/editing/saving transitions to the workspace. */
+  readonly onStateChange: (state: {
+    readonly dirty: boolean
+    readonly editing: boolean
+    readonly saving: boolean
+  }) => void
+}
+
+/** Host commands the workspace drives through the viewer seam. */
+export interface DocumentViewerHandle {
+  /** Builds the edited file and hands it to `onSave` (the host Save path). */
+  save: () => Promise<void>
+  /** Enters or leaves edit mode. */
+  setEditing: (on: boolean) => void
 }
 
 function officeWorker(): Worker {
@@ -43,67 +70,86 @@ async function loadPdfJs(): Promise<unknown> {
   return pdfjs
 }
 
-export function DocumentViewer({
-  bytes,
-  docType,
-  theme,
-  onError
-}: DocumentViewerProps): JSX.Element {
-  const hostRef = useRef<HTMLDivElement | null>(null)
-  const controller = useMemo(() => createViewerController(), [])
+export const DocumentViewer = forwardRef<DocumentViewerHandle, DocumentViewerProps>(
+  function DocumentViewer(
+    { bytes, docType, theme, name, editable, onError, onSave, onStateChange },
+    ref
+  ) {
+    const hostRef = useRef<HTMLDivElement | null>(null)
+    const controller = useMemo(() => createViewerController(), [])
+    const viewerState = useViewerState(controller)
 
-  // Hostile-link neutralization for the React lifecycle: engine re-renders can
-  // reintroduce document-supplied hrefs, so reapply on DOM mutations. The
-  // engine's own filter allows tel:/sms:/ftp(s):/relative — RTWiki's stricter
-  // http/https/mailto/# policy must be enforced here (ADR-038 decision 5).
-  useEffect(() => {
-    const container = hostRef.current
-    if (!container) return
-    let applying = false
-    const observer = new MutationObserver(() => {
-      if (applying) return
-      applying = true
-      try {
-        neutraliseHostileLinks(container)
-      } finally {
-        applying = false
-      }
-    })
-    observer.observe(container, {
-      subtree: true,
-      childList: true,
-      attributes: true,
-      attributeFilter: ['href', 'xlink:href']
-    })
-    return () => observer.disconnect()
-  }, [])
+    useImperativeHandle(
+      ref,
+      () => ({
+        save: () => controller.save(),
+        setEditing: (on: boolean) => controller.setEditing(on)
+      }),
+      [controller]
+    )
 
-  const pdfAssetsUrl = viewerPdfAssetsUrl(docType)
-  const pdfjs = useMemo(
-    () => (pdfAssetsUrl === undefined ? undefined : { module: loadPdfJs, assets: pdfAssetsUrl }),
-    [pdfAssetsUrl]
-  )
+    // Report state transitions without letting callback identity retrigger.
+    const stateRef = useRef(onStateChange)
+    stateRef.current = onStateChange
+    const { dirty, editing, saving } = viewerState
+    useEffect(() => {
+      stateRef.current({ dirty, editing, saving })
+    }, [dirty, editing, saving])
 
-  return (
-    <div ref={hostRef} className="rtwiki-file-note-viewer" data-testid="file-note-viewer">
-      <DocViewer
-        src={bytes}
-        name={`document.${docType}`}
-        editable={false}
-        allowEdit={false}
-        allowSave={true}
-        allowDownload={false}
-        allowOpen={false}
-        fileMenu={false}
-        headless={true}
-        captureSelectAll={false}
-        injectStyles={false}
-        theme={theme}
-        worker={officeWorker}
-        pdfjs={pdfjs}
-        controller={controller}
-        onError={(err) => onError(err.message)}
-      />
-    </div>
-  )
-}
+    // Hostile-link neutralization for the React lifecycle: engine re-renders can
+    // reintroduce document-supplied hrefs, so reapply on DOM mutations. The
+    // engine's own filter allows tel:/sms:/ftp(s):/relative — RTWiki's stricter
+    // http/https/mailto/# policy must be enforced here (ADR-038 decision 5).
+    useEffect(() => {
+      const container = hostRef.current
+      if (!container) return
+      let applying = false
+      const observer = new MutationObserver(() => {
+        if (applying) return
+        applying = true
+        try {
+          neutraliseHostileLinks(container)
+        } finally {
+          applying = false
+        }
+      })
+      observer.observe(container, {
+        subtree: true,
+        childList: true,
+        attributes: true,
+        attributeFilter: ['href', 'xlink:href']
+      })
+      return () => observer.disconnect()
+    }, [])
+
+    const pdfAssetsUrl = viewerPdfAssetsUrl(docType)
+    const pdfjs = useMemo(
+      () => (pdfAssetsUrl === undefined ? undefined : { module: loadPdfJs, assets: pdfAssetsUrl }),
+      [pdfAssetsUrl]
+    )
+
+    return (
+      <div ref={hostRef} className="rtwiki-file-note-viewer" data-testid="file-note-viewer">
+        <DocViewer
+          src={bytes}
+          name={name}
+          editable={false}
+          allowEdit={editable}
+          allowSave={editable}
+          allowDownload={false}
+          allowOpen={false}
+          fileMenu={false}
+          headless={true}
+          captureSelectAll={false}
+          injectStyles={false}
+          theme={theme}
+          worker={officeWorker}
+          pdfjs={pdfjs}
+          controller={controller}
+          onSave={onSave}
+          onError={(err) => onError(err.message)}
+        />
+      </div>
+    )
+  }
+)

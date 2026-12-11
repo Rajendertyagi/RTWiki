@@ -1,4 +1,13 @@
-import { Alert, Badge, Button, Group, Stack, Text, useComputedColorScheme } from '@mantine/core'
+import {
+  Alert,
+  Badge,
+  Button,
+  Group,
+  Modal,
+  Stack,
+  Text,
+  useComputedColorScheme
+} from '@mantine/core'
 import type { Page } from '@rtwiki/shared/contracts/pages'
 import { type FilePageContent, parseFileContent } from '@rtwiki/shared/schemas/file-content'
 import {
@@ -7,7 +16,9 @@ import {
 } from '@rtwiki/shared/schemas/html-content'
 import {
   IconAlertCircle,
+  IconDeviceFloppy,
   IconDownload,
+  IconEdit,
   IconExternalLink,
   IconFileAlert,
   IconInfoCircle,
@@ -22,8 +33,9 @@ import { highlightToTokens } from '../code/shiki-service.js'
 import { PreviewFrame } from '../html/preview-frame.js'
 import { renderMarkdown } from '../markdown/markdown-render.js'
 import type { StatusSaveState } from '../workspace/save-state.js'
-import { DocumentViewer } from './document-viewer.js'
+import { DocumentViewer, type DocumentViewerHandle } from './document-viewer.js'
 import {
+  blobToFile,
   fetchAttachmentBytes,
   fetchAttachmentText,
   replaceFileNoteRevision
@@ -41,8 +53,9 @@ import {
  * The stored document is `{version:1, attachmentUrl, displayName?, detectedFormat}`.
  * It holds one canonical attachment reference and never a copy of the bytes.
  * The workspace fetches those bytes from the one attachment store and hands
- * them to the appropriate renderer; Download, Open externally and Upload new
- * revision are the only mutations. A revision is one atomic server request:
+ * them to the appropriate renderer; Download, Open externally, Upload new
+ * revision and (Phase 2, DOCX/XLSX/PPTX only) in-app editing are the only
+ * mutations. A revision is one atomic server request:
  * the new bytes and the version-checked page reference commit together, so a
  * stored attachment can never be orphaned by a failed page save.
  *
@@ -61,7 +74,7 @@ export interface FileNoteWorkspaceProps {
   updatedDate?: string
   /** Merges the server-returned page into controller state after a revision. */
   onPageReplaced?: (page: Page) => void
-  onFlushRef?: (fn: (() => Promise<boolean>) | null) => void
+  onFlushRef?: (fn: (() => Promise<boolean | 'cancelled'>) | null) => void
   onSaveStateChange?: (state: {
     isDirty: boolean
     saveState: StatusSaveState
@@ -132,15 +145,25 @@ export default function FileNoteWorkspace({
   const [actionError, setActionError] = useState<string | null>(null)
   const [conversionWarning, setConversionWarning] = useState<string | null>(null)
   const [highlighted, setHighlighted] = useState<HighlightedCode>({ html: null, plain: '' })
+  // Phase 2 editing state, reported by the viewer seam (ADR-038).
+  const [editing, setEditing] = useState(false)
+  const [dirty, setDirty] = useState(false)
+  const [engineSaving, setEngineSaving] = useState(false)
+  const [saveBusy, setSaveBusy] = useState(false)
+  const [flushPromptOpen, setFlushPromptOpen] = useState(false)
 
   const fileInputRef = useRef<HTMLInputElement | null>(null)
+  const viewerHandleRef = useRef<DocumentViewerHandle | null>(null)
+  const dirtyRef = useRef(false)
+  const editingRef = useRef(false)
+  const saveResolverRef = useRef<((ok: boolean) => void) | null>(null)
+  // A failed save (e.g. 409) must keep the workspace dirty even if the engine
+  // clears its own dirty flag after a save attempt, so edits are never lost.
+  const saveFailedRef = useRef(false)
+  const flushResolverRef = useRef<((choice: 'save' | 'discard' | 'cancel') => void) | null>(null)
   const colorScheme = useComputedColorScheme('light')
   const viewerTheme: 'light' | 'dark' = colorScheme === 'dark' ? 'dark' : 'light'
-
-  useEffect(() => {
-    onFlushRef?.(null)
-    onSaveStateChange?.({ isDirty: false, saveState: 'clean' })
-  }, [onFlushRef, onSaveStateChange])
+  const saving = engineSaving || saveBusy
 
   // One load per canonical reference. Aborting on change/unmount means a slow
   // document cannot overwrite the preview of a newer revision or a closed tab.
@@ -210,6 +233,136 @@ export default function FileNoteWorkspace({
   const handleViewerError = useCallback((message: string) => {
     setLoadError(message)
   }, [])
+
+  /** Viewer state transitions: dirty/editing/saving drive badge, buttons and flush. */
+  const handleViewerState = useCallback(
+    (state: { dirty: boolean; editing: boolean; saving: boolean }) => {
+      const effectiveDirty = state.dirty || saveFailedRef.current
+      dirtyRef.current = effectiveDirty
+      editingRef.current = state.editing
+      setDirty(effectiveDirty)
+      setEditing(state.editing)
+      // After a failed save the engine may leave its saving flag set; the
+      // workspace owns the failure state, so do not let it stick.
+      setEngineSaving(state.saving && !saveFailedRef.current)
+      onSaveStateChange?.({
+        isDirty: effectiveDirty || state.saving,
+        saveState: state.saving ? 'saving' : effectiveDirty ? 'pending' : 'clean'
+      })
+    },
+    [onSaveStateChange]
+  )
+
+  /**
+   * Engine save-back: wrap the Blob as a File and commit through the one
+   * atomic revision endpoint (version lock, revision history and search
+   * re-indexing ride the same transaction). A 409 surfaces the conflict
+   * message and rejects, so the engine stays dirty and no edit is lost.
+   */
+  const handleEngineSave = useCallback(
+    async (blob: Blob, name: string): Promise<void> => {
+      setSaveBusy(true)
+      setActionError(null)
+      try {
+        const displayName = name || content?.displayName || 'document'
+        const file = blobToFile(blob, displayName)
+        const result = await replaceFileNoteRevision(file, pageId, version, displayName, file.type)
+        onPageReplaced?.(result.page)
+        saveFailedRef.current = false
+        onSaveStateChange?.({ isDirty: false, saveState: 'saved' })
+        saveResolverRef.current?.(true)
+      } catch (err) {
+        const message = err instanceof Error ? err.message : UI_TEXT.fileNoteUploadFailed
+        saveFailedRef.current = true
+        dirtyRef.current = true
+        setDirty(true)
+        setEngineSaving(false)
+        setActionError(message)
+        onSaveStateChange?.({ isDirty: true, saveState: 'error', error: message })
+        saveResolverRef.current?.(false)
+        throw err
+      } finally {
+        setSaveBusy(false)
+        saveResolverRef.current = null
+      }
+    },
+    [pageId, version, content?.displayName, onPageReplaced, onSaveStateChange]
+  )
+
+  /** Saves through the host controller; resolves only when the endpoint answers. */
+  const saveViaController = useCallback(async (): Promise<boolean> => {
+    const handle = viewerHandleRef.current
+    if (!handle) return false
+    const done = new Promise<boolean>((resolve) => {
+      saveResolverRef.current = resolve
+    })
+    try {
+      await handle.save()
+    } catch {
+      setEngineSaving(false)
+      saveResolverRef.current?.(false)
+      saveResolverRef.current = null
+      return false
+    }
+    return Promise.race([
+      done,
+      new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 20_000))
+    ])
+  }, [])
+
+  const handleToggleEditing = useCallback(() => {
+    viewerHandleRef.current?.setEditing(!editingRef.current)
+  }, [])
+
+  const resolveFlush = useCallback((choice: 'save' | 'discard' | 'cancel') => {
+    setFlushPromptOpen(false)
+    const resolve = flushResolverRef.current
+    flushResolverRef.current = null
+    resolve?.(choice)
+  }, [])
+
+  /**
+   * Navigation guard: clean resolves immediately; dirty prompts
+   * Save/Discard/Cancel. Cancel resolves 'cancelled' so App stops navigation
+   * without showing the pending-flush error banner (genuine failures still do).
+   */
+  const flush = useCallback(async (): Promise<boolean | 'cancelled'> => {
+    if (!dirtyRef.current) return true
+    const choice = await new Promise<'save' | 'discard' | 'cancel'>((resolve) => {
+      flushResolverRef.current = resolve
+      setFlushPromptOpen(true)
+    })
+    if (choice === 'cancel') return 'cancelled'
+    if (choice === 'discard') {
+      dirtyRef.current = false
+      saveFailedRef.current = false
+      setDirty(false)
+      return true
+    }
+    return saveViaController()
+  }, [saveViaController])
+
+  useEffect(() => {
+    onFlushRef?.(flush)
+    return () => onFlushRef?.(null)
+  }, [flush, onFlushRef])
+
+  // Ctrl+S saves while editing (explicit save only — no binary autosave).
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (
+        (event.ctrlKey || event.metaKey) &&
+        event.key.toLowerCase() === 's' &&
+        editingRef.current
+      ) {
+        event.preventDefault()
+        if (dirtyRef.current) void saveViaController()
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [saveViaController])
+
   const handleFileChosen = useCallback(
     async (file: File | undefined): Promise<void> => {
       if (!file) return
@@ -296,6 +449,12 @@ export default function FileNoteWorkspace({
   const mediaPlayable =
     strategy?.kind === 'media' && canPlayMedia(strategy.mediaType, content?.detectedFormat ?? '')
 
+  // Phase 2 edit allowlist (ADR-038): DOCX/XLSX/PPTX only. PDF and CSV stay
+  // strictly view-only — no Edit toggle is rendered for them.
+  const canEdit =
+    strategy?.kind === 'viewer' &&
+    (strategy.docType === 'docx' || strategy.docType === 'xlsx' || strategy.docType === 'pptx')
+
   /*
    * The file actions are view-level operations, not formatting commands, so
    * they ride in the shared shell's trailing slot exactly like the HTML page's
@@ -306,6 +465,31 @@ export default function FileNoteWorkspace({
   const toolbarTrailing = useMemo<ReactNode>(
     () => (
       <Group gap="xs" wrap="nowrap">
+        {canEdit && content !== null ? (
+          <>
+            <Button
+              size="compact-xs"
+              variant="light"
+              leftSection={<IconEdit size={12} />}
+              onClick={handleToggleEditing}
+              aria-pressed={editing}
+              data-testid="file-note-edit-toggle"
+            >
+              {editing ? UI_TEXT.fileNoteDone : UI_TEXT.fileNoteEdit}
+            </Button>
+            <Button
+              size="compact-xs"
+              variant="filled"
+              leftSection={<IconDeviceFloppy size={12} />}
+              onClick={() => void saveViaController()}
+              loading={saving}
+              disabled={!dirty || saving}
+              data-testid="file-note-save-button"
+            >
+              {UI_TEXT.fileNoteSaveChanges}
+            </Button>
+          </>
+        ) : null}
         <Button
           size="compact-xs"
           variant="filled"
@@ -372,7 +556,13 @@ export default function FileNoteWorkspace({
       revisionBusy,
       openFilePicker,
       handleConvertToHtml,
-      onInputChange
+      onInputChange,
+      canEdit,
+      editing,
+      dirty,
+      saving,
+      handleToggleEditing,
+      saveViaController
     ]
   )
 
@@ -402,10 +592,15 @@ export default function FileNoteWorkspace({
       case 'viewer':
         return bytes === null ? null : (
           <DocumentViewer
+            ref={viewerHandleRef}
             bytes={bytes}
             docType={strategy.docType}
             theme={viewerTheme}
+            name={content.displayName ?? `document.${strategy.docType}`}
+            editable={canEdit}
             onError={handleViewerError}
+            onSave={handleEngineSave}
+            onStateChange={handleViewerState}
           />
         )
       case 'markdown':
@@ -538,20 +733,57 @@ export default function FileNoteWorkspace({
                 </Text>
               </>
             ) : null}
-            <Text size="xs" c="dimmed">
-              {UI_TEXT.fileNoteReadOnly}
+            <Text size="xs" c="dimmed" data-testid="file-note-edit-state">
+              {editing ? UI_TEXT.fileNoteEditing : UI_TEXT.fileNoteReadOnly}
             </Text>
           </Group>
-          {/* biome-ignore lint/a11y/useAriaPropsSupportedByRole: read-only preview; aria-readonly conveys the state to assistive tech */}
+          {/* biome-ignore lint/a11y/useAriaPropsSupportedByRole: preview state; aria-readonly conveys edit mode to assistive tech */}
           <div
             className={classes.preview}
-            aria-readonly="true"
-            aria-label={UI_TEXT.fileNoteReadOnly}
+            aria-readonly={!editing}
+            aria-label={editing ? UI_TEXT.fileNoteEditing : UI_TEXT.fileNoteReadOnly}
           >
             {renderPreview()}
           </div>
         </>
       )}
+
+      <Modal
+        opened={flushPromptOpen}
+        onClose={() => {
+          if (!saving) resolveFlush('cancel')
+        }}
+        title={UI_TEXT.fileNoteUnsavedPrompt}
+        data-testid="file-note-flush-prompt"
+      >
+        <Stack gap="md">
+          <Text size="sm">{UI_TEXT.fileNoteUnsavedPrompt}</Text>
+          <Group justify="flex-end">
+            <Button
+              variant="light"
+              onClick={() => resolveFlush('cancel')}
+              data-testid="file-note-flush-cancel"
+            >
+              {UI_TEXT.cancelButton}
+            </Button>
+            <Button
+              variant="light"
+              color="red"
+              onClick={() => resolveFlush('discard')}
+              data-testid="file-note-flush-discard"
+            >
+              {UI_TEXT.fileNoteDiscardChanges}
+            </Button>
+            <Button
+              onClick={() => resolveFlush('save')}
+              loading={saving}
+              data-testid="file-note-flush-save"
+            >
+              {UI_TEXT.fileNoteSaveChanges}
+            </Button>
+          </Group>
+        </Stack>
+      </Modal>
     </Stack>
   )
 }

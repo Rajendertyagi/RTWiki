@@ -415,7 +415,10 @@ export function App(): JSX.Element {
   const [shutdownError, setShutdownError] = useState<string | null>(null)
   const [pendingFlushError, setPendingFlushError] = useState<string | null>(null)
   const searchInputRef = useRef<HTMLInputElement | null>(null)
-  const flushRef = useRef<(() => Promise<boolean>) | null>(null)
+  // A flush may resolve 'cancelled' when the user explicitly cancels leaving
+  // (File Note Save/Discard/Cancel prompt): navigation stops WITHOUT the
+  // pending-flush error banner, which is reserved for genuine save failures.
+  const flushRef = useRef<(() => Promise<boolean | 'cancelled'>) | null>(null)
 
   useEffect(() => {
     void fetchShutdownToken().then((token) => {
@@ -510,6 +513,7 @@ export function App(): JSX.Element {
     async (id: string | null): Promise<boolean> => {
       if (flushRef.current) {
         const ok = await flushRef.current()
+        if (ok === 'cancelled') return false
         if (!ok) {
           setPendingFlushError(UI_TEXT.unsavedChangesWarning)
           return false
@@ -543,6 +547,7 @@ export function App(): JSX.Element {
     async (id: string, backPageId?: string | null): Promise<void> => {
       if (flushRef.current) {
         const ok = await flushRef.current()
+        if (ok === 'cancelled') return
         if (!ok) {
           setPendingFlushError(UI_TEXT.unsavedChangesWarning)
           return
@@ -807,8 +812,8 @@ export function App(): JSX.Element {
   const flushQuietly = async (): Promise<boolean> => {
     if (!flushRef.current) return true
     const ok = await flushRef.current()
-    if (!ok) setPendingFlushError(UI_TEXT.unsavedChangesWarning)
-    return ok
+    if (ok === false) setPendingFlushError(UI_TEXT.unsavedChangesWarning)
+    return ok === true
   }
 
   const handleCreatePage = async (

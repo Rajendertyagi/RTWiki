@@ -70,7 +70,7 @@ interface PageWorkspaceProps {
   onSaveIdentity: (id: string, icon: NoteIcon | null, color: NoteColor | null) => Promise<boolean>
   onDuplicate: () => void
   onDelete: () => void
-  onFlushRef: (fn: (() => Promise<boolean>) | null) => void
+  onFlushRef: (fn: (() => Promise<boolean | 'cancelled'>) | null) => void
   onSaveStateChange: (state: {
     isDirty: boolean
     saveState: StatusSaveState
@@ -451,7 +451,7 @@ function PageEditors({
   onSaveContent?: (id: string, content: string) => Promise<boolean>
   onPageReplaced?: (page: Page) => void
   onBack: () => void
-  onFlushRef: (fn: (() => Promise<boolean>) | null) => void
+  onFlushRef: (fn: (() => Promise<boolean | 'cancelled'>) | null) => void
   onSaveStateChange: (state: { isDirty: boolean; saveState: StatusSaveState }) => void
   onRichEditorReady: (editor: AnyRichEditor | null) => void
   onToolbarReady?: (node: ReactNode | null) => void
@@ -661,7 +661,7 @@ function HtmlEditorSurface({
   onEditorStatusChange?: (status: EditorStatus) => void
   onSaveContent?: (id: string, content: string) => Promise<boolean>
   onBack: () => void
-  onFlushRef: (fn: (() => Promise<boolean>) | null) => void
+  onFlushRef: (fn: (() => Promise<boolean | 'cancelled'>) | null) => void
   onSaveStateChange: (state: { isDirty: boolean; saveState: StatusSaveState }) => void
   onToolbarReady?: (node: ReactNode | null) => void
 }): JSX.Element {

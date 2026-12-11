@@ -1,0 +1,243 @@
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { expect, type Page, test } from '@playwright/test'
+import { createPageViaDialog, openViaFinder, uniqueTitle } from './audit-helpers.js'
+
+/**
+ * Phase 2 (ADR-038): in-app editing for DOCX/XLSX/PPTX only, atomic save-back
+ * through the real revision endpoint, and the Save/Discard/Cancel navigation
+ * guard. Fixtures are small synthetic files authored for this repo
+ * (tests/fixtures/office-spike/).
+ */
+const FIX = join(process.cwd(), 'tests', 'fixtures', 'office-spike')
+const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+const PPTX_MIME = 'application/vnd.openxmlformats-officedocument.presentationml.presentation'
+
+function fixture(name: string): Buffer {
+  return readFileSync(join(FIX, name))
+}
+
+async function uploadFixture(
+  page: Page,
+  file: string,
+  mime: string
+): Promise<{ title: string; pageId: string }> {
+  const title = uniqueTitle(`Edit ${file}`)
+  await createPageViaDialog(page, title, 'file')
+  await openViaFinder(page, title)
+  await expect(page.getByTestId('file-note-workspace')).toBeVisible()
+  await page.getByTestId('file-note-file-input').setInputFiles({
+    name: file,
+    mimeType: mime,
+    buffer: fixture(file)
+  })
+  await expect(page.getByTestId('file-note-download')).toBeVisible({ timeout: 20_000 })
+  await expect(page.getByTestId('file-note-viewer')).toBeVisible({ timeout: 20_000 })
+  await page.waitForTimeout(2500)
+  return { title, pageId: '' }
+}
+
+/** The flush prompt dialog (Mantine Modal root has no box; assert the dialog). */
+function flushDialog(page: Page) {
+  return page.getByRole('dialog', { name: /unsaved edits/i })
+}
+
+/** Navigates via the finder WITHOUT reloading (a reload would bypass the flush guard). */
+async function navigateViaFinder(page: Page, title: string): Promise<void> {
+  await page.keyboard.press('Control+k')
+  const input = page.getByTestId('quick-finder-input')
+  await expect(input).toBeVisible()
+  await input.fill(title)
+  await page.getByRole('option', { name: title, exact: true }).click()
+}
+
+async function pageIdByTitle(page: Page, title: string): Promise<string> {
+  const list = (await (await page.request.get('/api/pages?limit=100')).json()) as {
+    pages: Array<{ id: string; title: string }>
+  }
+  return list.pages.find((p) => p.title === title)?.id as string
+}
+
+async function expectSearchable(page: Page, pageId: string, token: string): Promise<void> {
+  await expect
+    .poll(
+      async () => {
+        const res = await page.request.get(`/api/pages?q=${encodeURIComponent(token)}`)
+        const body = await res.text()
+        return body.includes(pageId)
+      },
+      { timeout: 20_000, message: `edited token ${token} must be searchable` }
+    )
+    .toBe(true)
+}
+
+async function editDocx(page: Page, token: string): Promise<void> {
+  await page.getByTestId('file-note-edit-toggle').click()
+  await expect(page.getByTestId('file-note-edit-state')).toContainText('Editing')
+  await page.getByText('SPIKE_TOKEN_DOCX paragraph text for extraction.').click()
+  await page.keyboard.press('End')
+  await page.keyboard.type(` ${token}`)
+  await expect(page.getByTestId('file-note-save-button')).toBeEnabled({ timeout: 15_000 })
+}
+
+test.describe('File Note Phase 2 editing', () => {
+  test('DOCX: edit → Save → reload → edited token searchable', async ({ page }) => {
+    test.setTimeout(180_000)
+    const { title } = await uploadFixture(page, 'sample.docx', DOCX_MIME)
+    const pageId = await pageIdByTitle(page, title)
+    await editDocx(page, 'EDITED_TOKEN_DOCX_P2')
+    await page.getByTestId('file-note-save-button').click()
+    await expect(page.getByTestId('file-note-save-button')).toBeDisabled({ timeout: 20_000 })
+    await page.reload()
+    await expect(page.getByTestId('file-note-viewer')).toContainText('EDITED_TOKEN_DOCX_P2', {
+      timeout: 20_000
+    })
+    await expectSearchable(page, pageId, 'EDITED_TOKEN_DOCX_P2')
+  })
+
+  test('XLSX: edit → Save → reload → edited token searchable', async ({ page }) => {
+    test.setTimeout(180_000)
+    const { title } = await uploadFixture(page, 'sample.xlsx', XLSX_MIME)
+    const pageId = await pageIdByTitle(page, title)
+    await page.getByTestId('file-note-edit-toggle').click()
+    await expect(page.getByTestId('file-note-edit-state')).toContainText('Editing')
+    await page.getByText('SPIKE_TOKEN_XLSX').first().click()
+    await page.keyboard.type('EDITED_TOKEN_XLSX_P2')
+    await page.keyboard.press('Enter')
+    await expect(page.getByTestId('file-note-save-button')).toBeEnabled({ timeout: 15_000 })
+    await page.getByTestId('file-note-save-button').click()
+    await expect(page.getByTestId('file-note-save-button')).toBeDisabled({ timeout: 20_000 })
+    await page.reload()
+    await expect(page.getByTestId('file-note-viewer')).toContainText('EDITED_TOKEN_XLSX_P2', {
+      timeout: 20_000
+    })
+    await expectSearchable(page, pageId, 'EDITED_TOKEN_XLSX_P2')
+  })
+
+  test('PPTX: edit → Save → reload → edited token searchable', async ({ page }) => {
+    test.setTimeout(180_000)
+    const { title } = await uploadFixture(page, 'sample.pptx', PPTX_MIME)
+    const pageId = await pageIdByTitle(page, title)
+    await page.getByTestId('file-note-edit-toggle').click()
+    await expect(page.getByTestId('file-note-edit-state')).toContainText('Editing')
+    await page.getByText('Body text here.').click()
+    await page.keyboard.press('End')
+    await page.keyboard.type(' EDITED_TOKEN_PPTX_P2')
+    await expect(page.getByTestId('file-note-save-button')).toBeEnabled({ timeout: 15_000 })
+    await page.getByTestId('file-note-save-button').click()
+    await expect(page.getByTestId('file-note-save-button')).toBeDisabled({ timeout: 20_000 })
+    await page.reload()
+    await expect(page.getByTestId('file-note-viewer')).toContainText('EDITED_TOKEN_PPTX_P2', {
+      timeout: 20_000
+    })
+    await expectSearchable(page, pageId, 'EDITED_TOKEN_PPTX_P2')
+  })
+
+  test('PDF and CSV are strictly view-only (no Edit toggle)', async ({ page }) => {
+    test.setTimeout(180_000)
+    await uploadFixture(page, 'sample.pdf', 'application/pdf')
+    await expect(page.getByTestId('file-note-viewer')).toContainText('SPIKE_TOKEN_PDF')
+    await expect(page.getByTestId('file-note-edit-toggle')).toHaveCount(0)
+    await expect(page.getByTestId('file-note-save-button')).toHaveCount(0)
+    await expect(page.getByTestId('file-note-edit-state')).toContainText('Read-only')
+
+    await uploadFixture(page, 'sample.csv', 'text/csv')
+    await expect(page.getByTestId('file-note-viewer')).toContainText('SPIKE_TOKEN_CSV')
+    await expect(page.getByTestId('file-note-edit-toggle')).toHaveCount(0)
+    await expect(page.getByTestId('file-note-save-button')).toHaveCount(0)
+  })
+
+  test('409 stale-version conflict keeps edits and shows the conflict message', async ({
+    page
+  }) => {
+    test.setTimeout(180_000)
+    const { title } = await uploadFixture(page, 'sample.docx', DOCX_MIME)
+    const pageId = await pageIdByTitle(page, title)
+    await editDocx(page, 'EDITED_TOKEN_CONFLICT_P2')
+    // Bump the server version behind the editor's back.
+    const detail = (await (await page.request.get(`/api/pages/${pageId}`)).json()) as {
+      page?: { version?: number }
+      version?: number
+    }
+    const version = detail.page?.version ?? detail.version ?? 1
+    const form = new FormData()
+    form.append('file', new Blob([new Uint8Array(fixture('sample.docx'))]), 'sample.docx')
+    form.append('pageId', pageId)
+    form.append('expectedVersion', String(version))
+    form.append('displayName', 'sample.docx')
+    form.append('detectedFormat', DOCX_MIME)
+    const bump = await page.request.post('/api/import/file-note-revision', { multipart: form })
+    expect(bump.status()).toBe(200)
+    await page.getByTestId('file-note-save-button').click()
+    await expect(page.getByText(/changed elsewhere/).first()).toBeVisible({ timeout: 20_000 })
+    // Dirty retained: Save is still enabled and we are still editing.
+    await expect(page.getByTestId('file-note-save-button')).toBeEnabled()
+    await expect(page.getByTestId('file-note-edit-state')).toContainText('Editing')
+  })
+
+  test('guard Cancel: stays on page with no pending-flush banner', async ({ page }) => {
+    test.setTimeout(180_000)
+    const otherTitle = uniqueTitle('Guard Other')
+    await createPageViaDialog(page, otherTitle, 'rich')
+    const { title } = await uploadFixture(page, 'sample.docx', DOCX_MIME)
+    await editDocx(page, 'EDITED_TOKEN_GUARD_CANCEL')
+    await navigateViaFinder(page, otherTitle)
+    await expect(flushDialog(page)).toBeVisible({ timeout: 15_000 })
+    await page.getByTestId('file-note-flush-cancel').click()
+    await expect(flushDialog(page)).toBeHidden()
+    await expect(page.getByTestId('file-note-viewer')).toBeVisible()
+    await expect(page.getByTestId('file-note-edit-state')).toContainText('Editing')
+    await expect(page.getByTestId('pending-flush-error')).toHaveCount(0)
+    expect(title).toContain('Edit sample.docx')
+  })
+
+  test('guard Discard: navigates away without saving', async ({ page }) => {
+    test.setTimeout(180_000)
+    const otherTitle = uniqueTitle('Guard Discard Other')
+    await createPageViaDialog(page, otherTitle, 'rich')
+    const { title } = await uploadFixture(page, 'sample.docx', DOCX_MIME)
+    const pageId = await pageIdByTitle(page, title)
+    await editDocx(page, 'EDITED_TOKEN_GUARD_DISCARD')
+    await navigateViaFinder(page, otherTitle)
+    await expect(flushDialog(page)).toBeVisible({ timeout: 15_000 })
+    await page.getByTestId('file-note-flush-discard').click()
+    await expect(flushDialog(page)).toBeHidden({ timeout: 15_000 })
+    await expect(page.getByTestId('file-note-viewer')).toHaveCount(0)
+    const res = await page.request.get(
+      `/api/pages?q=${encodeURIComponent('EDITED_TOKEN_GUARD_DISCARD')}`
+    )
+    expect(await res.text()).not.toContain(pageId)
+  })
+
+  test('guard Save: saves, then navigates; token searchable', async ({ page }) => {
+    test.setTimeout(180_000)
+    const otherTitle = uniqueTitle('Guard Save Other')
+    await createPageViaDialog(page, otherTitle, 'rich')
+    const { title } = await uploadFixture(page, 'sample.docx', DOCX_MIME)
+    const pageId = await pageIdByTitle(page, title)
+    await editDocx(page, 'EDITED_TOKEN_GUARD_SAVE')
+    await navigateViaFinder(page, otherTitle)
+    await expect(flushDialog(page)).toBeVisible({ timeout: 15_000 })
+    await page.getByTestId('file-note-flush-save').click()
+    await expect(flushDialog(page)).toBeHidden({ timeout: 30_000 })
+    await expect(page.getByTestId('file-note-viewer')).toHaveCount(0)
+    await expectSearchable(page, pageId, 'EDITED_TOKEN_GUARD_SAVE')
+  })
+
+  test('hostile links stay neutralized after edit-mode toggles', async ({ page }) => {
+    test.setTimeout(180_000)
+    await uploadFixture(page, 'sample.docx', DOCX_MIME)
+    const viewer = page.getByTestId('file-note-viewer')
+    await page.getByTestId('file-note-edit-toggle').click()
+    await page.waitForTimeout(1500)
+    await page.getByTestId('file-note-edit-toggle').click()
+    await page.waitForTimeout(1500)
+    const hostile = await viewer.evaluate((el) =>
+      Array.from(el.querySelectorAll('[href]'))
+        .map((a) => a.getAttribute('href') ?? '')
+        .filter((h) => /^(javascript|data|vbscript|file|blob):/i.test(h))
+    )
+    expect(hostile).toEqual([])
+  })
+})
