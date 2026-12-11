@@ -219,4 +219,39 @@ test.describe('authored HTML preview execution (real Chromium)', () => {
     await frame.locator('#btn').click()
     await expect(frame.locator('#out')).toHaveText('clicked')
   })
+
+  test('diagram blocks hydrate in authored preview while user script runs; no external network', async ({
+    page,
+    request
+  }) => {
+    const title = uniqueTitle('Diagram Hydrate Authored')
+    const html = [
+      '<!DOCTYPE html><html><head><title>diagram authored</title></head><body>',
+      '<pre class="plantuml">@startuml\nAlice -> Bob: Hello\n@enduml</pre>',
+      '<p id="out">waiting</p>',
+      '<script>document.documentElement.setAttribute("data-script-ran", "yes");</script>',
+      '</body></html>'
+    ].join('\n')
+    const content = JSON.stringify({ version: 3, html, jsEnabled: true })
+    const res = await request.post('/api/pages', {
+      data: { title, pageType: 'html', content }
+    })
+    expect(res.status(), 'seed page should be created').toBe(201)
+
+    const external: string[] = []
+    page.on('request', (req) => {
+      const url = req.url()
+      if (!url.startsWith('http://127.0.0.1') && !url.startsWith('http://localhost')) {
+        external.push(url)
+      }
+    })
+
+    await openSeeded(page, title)
+    const frame = await previewFrame(page)
+    const plantuml = frame.locator('[data-rt-diagram-language="plantuml"]')
+    await expect(plantuml.locator('svg')).toBeVisible({ timeout: 15_000 })
+    await expect(plantuml).toContainText('Alice')
+    await expect.poll(() => frameAttr(page, 'data-script-ran')).toBe('yes')
+    expect(external).toEqual([])
+  })
 })

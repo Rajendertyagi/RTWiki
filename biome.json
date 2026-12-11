@@ -56,6 +56,7 @@
       "**/*.ts",
       "**/*.tsx",
       "!**/build",
+      "!src/web/features/html/diagram-runtime-source.ts",
       "**/*.js",
       "**/*.jsx",
       "**/*.mjs",

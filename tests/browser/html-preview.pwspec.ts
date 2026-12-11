@@ -258,7 +258,10 @@ test.describe('HTML preview security (real Chromium)', () => {
     expect(csp).toMatch(/script-src[^;]*'nonce-/)
     expect(csp).not.toMatch(/script-src[^;]*'unsafe-inline'/)
     expect(csp).not.toContain("'unsafe-eval'")
-    expect(csp).not.toContain('blob:')
+    // `blob:` is allowed only in img-src (office-engine embedded images,
+    // ADR-038 decision 2); script/worker blob: stays forbidden.
+    expect(csp).not.toMatch(/script-src[^;]*blob:/)
+    expect(csp).not.toMatch(/worker-src[^;]*blob:/)
     expect(csp).toContain("frame-ancestors 'none'")
   })
 
@@ -572,5 +575,52 @@ test.describe('HTML preview security (real Chromium)', () => {
     // Never the page title or content.
     expect(report).not.toContain(title)
     expect(report).not.toContain('seed body')
+  })
+
+  test('diagram blocks hydrate in inert preview; unknown fences untouched', async ({
+    page,
+    request
+  }) => {
+    const title = uniqueTitle('Diagram Hydrate Inert')
+    await seedHtmlPage(request, title, {
+      jsEnabled: false,
+      html: [
+        '<pre class="plantuml">@startuml\nAlice -> Bob: Hello\n@enduml</pre>',
+        '<pre><code class="language-dot">digraph G { Alpha -> Beta }</code></pre>',
+        '<pre class="mermaid">flowchart TD\n A[Start] --> B[End]</pre>',
+        '<pre><code class="language-js">const x = 1</code></pre>'
+      ].join('\n')
+    })
+    await openPlain(page, title)
+    const frame = await previewFrame(page)
+
+    const plantuml = frame.locator('[data-rt-diagram-language="plantuml"]')
+    await expect(plantuml.locator('svg')).toBeVisible({ timeout: 15_000 })
+    await expect(plantuml).toContainText('Alice')
+
+    const graphviz = frame.locator('[data-rt-diagram-language="graphviz"]')
+    await expect(graphviz.locator('svg')).toBeVisible({ timeout: 15_000 })
+    await expect(graphviz).toContainText('Alpha')
+
+    // Mermaid is not bundled into the frame runtime: untouched code block.
+    await expect(frame.locator('pre.mermaid')).toContainText('flowchart TD')
+    await expect(frame.locator('pre.mermaid svg')).toHaveCount(0)
+    // Unknown fence untouched.
+    await expect(frame.locator('pre > code.language-js')).toContainText('const x = 1')
+    // No script markup from diagram rendering.
+    await expect(frame.locator('[data-rt-diagram-language] script')).toHaveCount(0)
+  })
+
+  test('hostile DOT label leaves no script markup in inert preview', async ({ page, request }) => {
+    const title = uniqueTitle('Diagram Hostile Inert')
+    await seedHtmlPage(request, title, {
+      jsEnabled: false,
+      html: '<pre><code class="language-dot">digraph G { A [label="&lt;script&gt;alert(1)&lt;/script&gt;"] }</code></pre>'
+    })
+    await openPlain(page, title)
+    const frame = await previewFrame(page)
+    const wrapper = frame.locator('[data-rt-diagram-language="graphviz"]')
+    await expect(wrapper).toBeVisible({ timeout: 15_000 })
+    await expect(wrapper.locator('script')).toHaveCount(0)
   })
 })

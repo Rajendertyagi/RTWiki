@@ -5,9 +5,9 @@
   "type": "module",
   "scripts": {
     "dev": "bun run --hot src/server/index.ts",
-    "dev:web": "bun scripts/build-render-frame.ts && vite",
+    "dev:web": "bun scripts/build-diagram-runtime.ts && bun scripts/build-render-frame.ts && vite",
     "build": "bun run build:web && bun run build:server",
-    "build:web": "bun scripts/build-render-frame.ts && vite build && bun scripts/copy-themes.ts && bun scripts/copy-viewer-assets.ts",
+    "build:web": "bun scripts/build-diagram-runtime.ts && bun scripts/build-render-frame.ts && vite build && bun scripts/copy-themes.ts && bun scripts/copy-viewer-assets.ts",
     "build:server": "bun run scripts/build.ts",
     "build:desktop": "tauri build --no-bundle",
     "desktop:icons": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/generate-tauri-icons.ps1",

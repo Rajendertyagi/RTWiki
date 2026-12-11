@@ -1,5 +1,6 @@
 import { HTML_BRIDGE_REQUEST_TIMEOUT_MS, RENDER_CHANNEL_BYTES } from '@rtwiki/shared/constants'
 import { LAYOUT } from '../../config/index.js'
+import { DIAGRAM_RUNTIME_SOURCE } from './diagram-runtime-source.js'
 import { CHANNEL_ID_PATTERN } from './preview-messages.js'
 
 /**
@@ -247,9 +248,14 @@ export function buildBootstrapScript(
   channelId: string,
   options: { bridge?: boolean } = {}
 ): string {
-  return BOOTSTRAP_SCRIPT.replace('__CHANNEL_ID__', channelId)
+  const bootstrap = BOOTSTRAP_SCRIPT.replace('__CHANNEL_ID__', channelId)
     .replace('__BRIDGE_TIMEOUT_MS__', String(HTML_BRIDGE_REQUEST_TIMEOUT_MS))
     .replace('__BRIDGE_INSTALL__', options.bridge ? 'installBridge();' : '')
+  // Diagram hydration (E5, ADR-041) rides in the same nonce'd/inline script
+  // element: appended after the bootstrap IIFE so its storage shim and
+  // defenses install first. Escaped exactly like authored JS so a
+  // `</script` sequence in the bundle can never terminate the element.
+  return `${bootstrap}\n${escapeScriptContent(DIAGRAM_RUNTIME_SOURCE)}`
 }
 
 export class PreviewBuildError extends Error {}
