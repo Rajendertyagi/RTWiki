@@ -1,4 +1,5 @@
 import type { CompileContext, Handle, HtmlExtension } from 'micromark-util-types'
+import type { DiagramLanguage } from '../rich-editor/blocks/diagram-render.js'
 
 /**
  * ` ```mermaid ` fences in Markdown, as a **placeholder**.
@@ -110,7 +111,22 @@ import type { CompileContext, Handle, HtmlExtension } from 'micromark-util-types
  * does not appear. Asserted, so the boundary is a decision on record rather than
  * an accident.
  */
-const MERMAID_INFO = 'mermaid'
+/**
+ * Info strings that select a diagram, mapped to their canonical language.
+ * Aliases (`puml`, `dot`, `gv`) normalise to the language the dispatcher
+ * renders; matching stays exact and case-sensitive, as above.
+ */
+const DIAGRAM_INFO_LANGUAGES: Readonly<Record<string, DiagramLanguage>> = {
+  mermaid: 'mermaid',
+  plantuml: 'plantuml',
+  puml: 'plantuml',
+  graphviz: 'graphviz',
+  dot: 'graphviz',
+  gv: 'graphviz'
+}
+
+/** Attribute carrying the canonical language on non-Mermaid placeholders. */
+export const DIAGRAM_LANGUAGE_ATTRIBUTE = 'data-rt-diagram-language'
 
 /** Class on the placeholder element. Phase B fills this in; this phase only emits it. */
 export const MERMAID_CLASS = 'rt-mermaid'
@@ -139,8 +155,8 @@ const FENCE_OPENING = 'rtWikiFenceOpening'
 
 declare module 'micromark-util-types' {
   interface CompileData {
-    /** RTWiki: the info string of the fenced code block being serialised. */
-    rtWikiFenceInfo?: string | undefined
+    /** RTWiki: the canonical diagram language of the fence being serialised. */
+    rtWikiFenceInfo?: DiagramLanguage | undefined
     /** RTWiki: the opening tag already written for that block. */
     rtWikiFenceOpening?: string | undefined
   }
@@ -234,8 +250,12 @@ function diagramSource(context: CompileContext, html: string): string {
  * Assembled as one string and written with `this.tag`, so the sanitiser sees a
  * finished element rather than a half-open one.
  */
-function placeholder(source: string): string {
-  return `<div class="${MERMAID_CLASS}"><pre class="${MERMAID_SOURCE_CLASS}">${source}</pre></div>`
+function placeholder(source: string, language: DiagramLanguage): string {
+  // Mermaid placeholders stay byte-identical to before E3: no language
+  // attribute. Other languages carry it on the same wrapper element.
+  const languageAttribute =
+    language === 'mermaid' ? '' : ` ${DIAGRAM_LANGUAGE_ATTRIBUTE}="${language}"`
+  return `<div class="${MERMAID_CLASS}"${languageAttribute}><pre class="${MERMAID_SOURCE_CLASS}">${source}</pre></div>`
 }
 
 /**
@@ -269,8 +289,9 @@ const onexitCodeFencedFenceInfo: Handle = function () {
   const value = this.resume()
   const classAttribute = ` class="language-${value}"`
   this.tag(classAttribute)
-  if (value === MERMAID_INFO) {
-    this.setData(FENCE_INFO, value)
+  const language = DIAGRAM_INFO_LANGUAGES[value]
+  if (language !== undefined) {
+    this.setData(FENCE_INFO, language)
     this.setData(FENCE_OPENING, `${CODE_OPEN}${classAttribute}>`)
   }
 }
@@ -291,7 +312,8 @@ const onexitCodeFencedFenceInfo: Handle = function () {
  */
 const onexitCodeFenced: Handle = function () {
   const count = this.getData('fencesCount')
-  const isDiagram = this.getData(FENCE_INFO) === MERMAID_INFO
+  const language = this.getData(FENCE_INFO)
+  const isDiagram = language !== undefined
 
   if (!isDiagram) {
     // `onexitflowcode`, in order, against the same key/value store.
@@ -312,7 +334,7 @@ const onexitCodeFenced: Handle = function () {
   // `tag` rather than `raw`: it respects the image alt-text suppression exactly
   // as stock's `tag('</code></pre>')` did, and it records `lastWasTag`, which the
   // next fenced block reads.
-  this.tag(isDiagram ? placeholder(diagramSource(this, html)) : html)
+  this.tag(isDiagram ? placeholder(diagramSource(this, html), language) : html)
 
   // The tail that belongs to the *enclosing* buffer, then the three
   // `setData(key)` calls, which delete rather than assign.

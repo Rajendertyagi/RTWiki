@@ -1,6 +1,11 @@
 import { UI_TEXT } from '../../config/index.js'
+import { type DiagramLanguage, isDiagramLanguage } from '../rich-editor/blocks/diagram-render.js'
 import type { MermaidRenderResult, MermaidTheme } from '../rich-editor/blocks/mermaid-render.js'
-import { MERMAID_CLASS, MERMAID_SOURCE_CLASS } from './markdown-mermaid.js'
+import {
+  DIAGRAM_LANGUAGE_ATTRIBUTE,
+  MERMAID_CLASS,
+  MERMAID_SOURCE_CLASS
+} from './markdown-mermaid.js'
 
 /**
  * Fills the ` ```mermaid ` placeholders the Markdown parser emitted with actual
@@ -156,6 +161,24 @@ export function mermaidBlockId(pageId: string, index: number): string {
   return `${pageId}/mermaid/${index}`
 }
 
+/**
+ * The non-Mermaid dispatcher, also a **parameter**.
+ *
+ * PlantUML/Graphviz fences dispatch here with their canonical language;
+ * Mermaid fences never do — they always go through `render` above, exactly
+ * as before E3. The workspace wires this to `renderDiagramSvg`.
+ */
+export type DiagramRenderFn = (
+  language: DiagramLanguage,
+  source: string,
+  options: {
+    theme: MermaidTheme
+    blockId: string
+    blockType: 'diagram'
+    signal: AbortSignal
+  }
+) => Promise<MermaidRenderResult>
+
 export interface MermaidHydrationOptions {
   /** The page being previewed. Part of every fence's render identity. */
   pageId: string
@@ -163,6 +186,12 @@ export interface MermaidHydrationOptions {
   theme: MermaidTheme
   /** The one renderer. `renderMermaidSvg`, from the Rich editor. */
   render: MermaidDiagramRender
+  /**
+   * Dispatcher for PlantUML/Graphviz fences. Absent, a non-Mermaid fence
+   * resolves to the contained `render_error` state rather than a wrong
+   * renderer.
+   */
+  renderDiagram?: DiagramRenderFn
 }
 
 /**
@@ -198,7 +227,7 @@ export function attachMermaidDiagrams(
   container: HTMLElement,
   options: MermaidHydrationOptions
 ): () => void {
-  const { pageId, theme, render } = options
+  const { pageId, theme, render, renderDiagram } = options
 
   /**
    * Placeholders this attachment has given a render identity, mapped to it.
@@ -281,12 +310,24 @@ export function attachMermaidDiagrams(
     // this module did not write. It is rendered anyway, with the empty source:
     // Mermaid will refuse it, and the reader gets the message rather than a
     // placeholder stuck in `pending` with nothing to act on and no explanation.
-    void render(source?.textContent ?? '', {
+    const languageAttribute = element.getAttribute(DIAGRAM_LANGUAGE_ATTRIBUTE)
+    const language: DiagramLanguage = isDiagramLanguage(languageAttribute)
+      ? languageAttribute
+      : 'mermaid'
+    const sourceText = source?.textContent ?? ''
+    const renderOptions = {
       theme,
       blockId,
       blockType: BLOCK_TYPE,
       signal: current.controller.signal
-    }).then((result: MermaidRenderResult) => {
+    }
+    const renderPromise: Promise<MermaidRenderResult> =
+      language === 'mermaid'
+        ? render(sourceText, renderOptions)
+        : renderDiagram
+          ? renderDiagram(language, sourceText, renderOptions)
+          : Promise.resolve({ ok: false, code: 'render_error' })
+    void renderPromise.then((result: MermaidRenderResult) => {
       // Four ways this render can have stopped mattering, each a real event
       // rather than a defensive branch: the teardown ran, a newer render took
       // over for this element, a replacement detached it, or the renderer

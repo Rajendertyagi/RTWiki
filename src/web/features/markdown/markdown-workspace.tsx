@@ -46,6 +46,7 @@ import type {
   EditorStatus,
   UseCodeMirrorResult
 } from '../html-editor/use-codemirror.js'
+import { renderDiagramSvg } from '../rich-editor/blocks/diagram-render.js'
 import { renderMermaidSvg } from '../rich-editor/blocks/mermaid-render.js'
 import { useAutosave } from '../rich-editor/use-autosave.js'
 import type { LinkablePage } from '../rich-editor/wiki-link.js'
@@ -864,7 +865,8 @@ export default function MarkdownPageWorkspace({
     return attachMermaidDiagrams(preview, {
       pageId,
       theme: colorScheme === 'dark' ? 'dark' : 'default',
-      render: renderMermaidSvg
+      render: renderMermaidSvg,
+      renderDiagram: (language, source, opts) => renderDiagramSvg(language, source, opts)
     })
   }, [mode, colorScheme, pageId])
 
