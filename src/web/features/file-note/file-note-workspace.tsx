@@ -160,6 +160,11 @@ export default function FileNoteWorkspace({
   // A failed save (e.g. 409) must keep the workspace dirty even if the engine
   // clears its own dirty flag after a save attempt, so edits are never lost.
   const saveFailedRef = useRef(false)
+  // Set when a save fails after saveViaController exited edit mode for the
+  // snapshot: the first post-failure viewer report must restore edit mode
+  // (the engine's own late post-save report would otherwise win the race and
+  // leave the workspace read-only over preserved, still-editable edits).
+  const restoreEditingRef = useRef(false)
   const flushResolverRef = useRef<((choice: 'save' | 'discard' | 'cancel') => void) | null>(null)
   const colorScheme = useComputedColorScheme('light')
   const viewerTheme: 'light' | 'dark' = colorScheme === 'dark' ? 'dark' : 'light'
@@ -239,9 +244,15 @@ export default function FileNoteWorkspace({
     (state: { dirty: boolean; editing: boolean; saving: boolean }) => {
       const effectiveDirty = state.dirty || saveFailedRef.current
       dirtyRef.current = effectiveDirty
-      editingRef.current = state.editing
+      const restoreEditing = restoreEditingRef.current && !state.saving
+      if (restoreEditing) {
+        restoreEditingRef.current = false
+        if (!state.editing) viewerHandleRef.current?.setEditing(true)
+      }
+      const effectiveEditing = state.editing || restoreEditing
+      editingRef.current = effectiveEditing
       setDirty(effectiveDirty)
-      setEditing(state.editing)
+      setEditing(effectiveEditing)
       // After a failed save the engine may leave its saving flag set; the
       // workspace owns the failure state, so do not let it stick.
       setEngineSaving(state.saving && !saveFailedRef.current)
@@ -297,8 +308,20 @@ export default function FileNoteWorkspace({
       saveResolverRef.current = resolve
     })
     try {
+      // Exit edit mode BEFORE save() takes its snapshot, synchronously and
+      // with no await between the two calls. The snapshot is taken at save()
+      // time, so leaving edit mode first makes the save window deterministic:
+      // keystrokes after this point land in view mode and cannot be silently
+      // lost when the saved bytes reload. The user re-enters Edit mode after
+      // saving (explicit-save model). On failure, restore edit mode so the
+      // preserved edits stay editable for a retry.
+      handle.setEditing(false)
       await handle.save()
     } catch {
+      restoreEditingRef.current = true
+      handle.setEditing(true)
+      editingRef.current = true
+      setEditing(true)
       setEngineSaving(false)
       saveResolverRef.current?.(false)
       saveResolverRef.current = null
@@ -310,10 +333,21 @@ export default function FileNoteWorkspace({
     })
     const result = await Promise.race([done, timeout])
     if (timer !== undefined) clearTimeout(timer)
+    if (!result) {
+      // The engine swallows onSave failures (save() resolves, the resolver
+      // answers false), so failure also arrives here — restore edit mode on
+      // this path too, or a failed save would strand preserved edits in
+      // view mode.
+      restoreEditingRef.current = true
+      handle.setEditing(true)
+      editingRef.current = true
+      setEditing(true)
+    }
     return result
   }, [])
 
   const handleToggleEditing = useCallback(() => {
+    restoreEditingRef.current = false
     viewerHandleRef.current?.setEditing(!editingRef.current)
   }, [])
 
@@ -351,6 +385,9 @@ export default function FileNoteWorkspace({
   }, [flush, onFlushRef])
 
   // Ctrl+S saves while editing (explicit save only — no binary autosave).
+  // Capture phase + stopPropagation: the engine's own Ctrl+S handler must not
+  // start a competing save that bypasses saveViaController's
+  // exit-edit-mode-before-snapshot step.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent): void => {
       if (
@@ -359,11 +396,12 @@ export default function FileNoteWorkspace({
         editingRef.current
       ) {
         event.preventDefault()
+        event.stopPropagation()
         if (dirtyRef.current) void saveViaController()
       }
     }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
+    window.addEventListener('keydown', onKeyDown, true)
+    return () => window.removeEventListener('keydown', onKeyDown, true)
   }, [saveViaController])
 
   const handleFileChosen = useCallback(
@@ -386,6 +424,12 @@ export default function FileNoteWorkspace({
           file.type || 'application/octet-stream'
         )
         onPageReplaced?.(result.page)
+        // A fresh uploaded revision supersedes any failed-save state; clear it
+        // explicitly so the gated reset below cannot leave it stuck.
+        saveFailedRef.current = false
+        restoreEditingRef.current = false
+        dirtyRef.current = false
+        setDirty(false)
         onSaveStateChange?.({ isDirty: false, saveState: 'saved' })
       } catch (err) {
         const message = err instanceof Error ? err.message : UI_TEXT.fileNoteUploadFailed
@@ -438,12 +482,17 @@ export default function FileNoteWorkspace({
   // Reset edit/dirty state when the underlying file changes, so stale dirty
   // or failure state from a previous attachment (or page) cannot bleed into
   // this one. Editing itself only resets on a page change: after a save-back
-  // the attachment URL changes but the engine is still in edit mode.
+  // the attachment URL changes but the engine is still in edit mode. On the
+  // same page, skip the reset entirely while editing or dirty: edits typed
+  // during a save flight exist only in the engine, and clearing dirtyRef
+  // here would let a later navigation flush drop them silently. Only a
+  // clean, non-editing same-page change may clear stale state.
   const prevPageIdRef = useRef(pageId)
   // biome-ignore lint/correctness/useExhaustiveDependencies: `attachmentUrl` is a trigger, not a value read in the body — the reset must run when the underlying file changes.
   useEffect(() => {
     const pageChanged = prevPageIdRef.current !== pageId
     prevPageIdRef.current = pageId
+    if (!pageChanged && (editingRef.current || dirtyRef.current)) return
     dirtyRef.current = false
     saveFailedRef.current = false
     setDirty(false)

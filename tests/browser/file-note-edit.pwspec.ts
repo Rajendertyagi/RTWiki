@@ -240,6 +240,42 @@ test.describe('File Note Phase 2 editing', () => {
     await expectSearchable(page, pageId, 'EDITED_TOKEN_GUARD_SAVE')
   })
 
+  test('save exits edit mode so during-flight edits cannot be lost (reset-effect regression)', async ({
+    page
+  }) => {
+    test.setTimeout(180_000)
+    const otherTitle = uniqueTitle('Saveflight Other')
+    await createPageViaDialog(page, otherTitle, 'rich')
+    const { title } = await uploadFixture(page, 'sample.docx', DOCX_MIME)
+    const pageId = await pageIdByTitle(page, title)
+    await editDocx(page, 'EDITED_TOKEN_SAVEFLIGHT_A')
+    await page.getByTestId('file-note-save-button').click()
+    // Type token B immediately, during the save flight, without waiting. Save
+    // exits edit mode before its snapshot, so B lands in view mode and is
+    // never accepted — it cannot be silently lost when saved bytes reload.
+    await page.keyboard.type(' EDITED_TOKEN_SAVEFLIGHT_B')
+    await expect(page.getByTestId('file-note-save-button')).toBeDisabled({ timeout: 20_000 })
+    await expect(page.getByTestId('file-note-edit-state')).toContainText('Read-only', {
+      timeout: 15_000
+    })
+    // Token A (in the snapshot) is committed and searchable; B never was.
+    await expectSearchable(page, pageId, 'EDITED_TOKEN_SAVEFLIGHT_A')
+    const resB = await page.request.get(
+      `/api/pages?q=${encodeURIComponent('EDITED_TOKEN_SAVEFLIGHT_B')}`
+    )
+    expect(await resB.text()).not.toContain(pageId)
+    // Dirty tracking still works normally after the save-back reload:
+    // re-enter Edit, type more, and navigation must prompt.
+    await expect(page.getByTestId('file-note-viewer')).toContainText('EDITED_TOKEN_SAVEFLIGHT_A', {
+      timeout: 20_000
+    })
+    await editDocx(page, 'EDITED_TOKEN_AFTER_SAVE')
+    await navigateViaFinder(page, otherTitle)
+    await expect(flushDialog(page)).toBeVisible({ timeout: 15_000 })
+    await page.getByTestId('file-note-flush-discard').click()
+    await expect(flushDialog(page)).toBeHidden({ timeout: 15_000 })
+  })
+
   test('hostile links stay neutralized after edit-mode toggles', async ({ page }) => {
     test.setTimeout(180_000)
     await uploadFixture(page, 'sample.docx', DOCX_MIME)
