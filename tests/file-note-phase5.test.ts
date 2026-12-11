@@ -218,6 +218,33 @@ describe('File Note preview policy', () => {
     expect(fileNoteOpenUrl(url, resolvePreviewStrategy('text/plain', 'a.mmd'))).toBe('')
   })
 
+  it('sends ODT/ODS/ODP/RTF to the viewer (A1)', () => {
+    expect(resolvePreviewStrategy('application/vnd.oasis.opendocument.text', 'a.odt')).toEqual({
+      kind: 'viewer',
+      docType: 'odt'
+    })
+    expect(
+      resolvePreviewStrategy('application/vnd.oasis.opendocument.spreadsheet', 'a.ods')
+    ).toEqual({ kind: 'viewer', docType: 'ods' })
+    expect(
+      resolvePreviewStrategy('application/vnd.oasis.opendocument.presentation', 'a.odp')
+    ).toEqual({ kind: 'viewer', docType: 'odp' })
+    expect(resolvePreviewStrategy('application/rtf', 'a.rtf')).toEqual({
+      kind: 'viewer',
+      docType: 'rtf'
+    })
+  })
+
+  it('routes text/plain .tsv to the sheet viewer, never by TSV MIME', () => {
+    expect(resolvePreviewStrategy('text/plain', 'a.tsv')).toEqual({
+      kind: 'viewer',
+      docType: 'tsv'
+    })
+    // text/tab-separated-values is not an accepted detected format, so it
+    // can never be a stored detectedFormat — and must not route by MIME.
+    expect(resolvePreviewStrategy('text/tab-separated-values', 'a.tsv').kind).not.toBe('viewer')
+  })
+
   it('refuses legacy .doc/.ppt and unknown formats with a clear reason', () => {
     expect(resolvePreviewStrategy('application/msword', 'old.doc')).toEqual({
       kind: 'unsupported',
@@ -227,7 +254,7 @@ describe('File Note preview policy', () => {
       kind: 'unsupported',
       reason: 'legacy_office'
     })
-    expect(resolvePreviewStrategy('application/vnd.oasis.opendocument.text', 'a.odt')).toEqual({
+    expect(resolvePreviewStrategy('application/epub+zip', 'a.epub')).toEqual({
       kind: 'unsupported',
       reason: 'no_preview'
     })

@@ -12,7 +12,17 @@ import type { DiagramLanguage } from '../rich-editor/blocks/diagram-render.js'
  * particular that RTWiki's own Micromark/Shiki/sandbox win over the viewer's
  * Markdown/HTML renderers, and that legacy Office gets a clear refusal.
  */
-export type ViewerDocType = 'pdf' | 'docx' | 'xlsx' | 'pptx' | 'csv'
+export type ViewerDocType =
+  | 'pdf'
+  | 'docx'
+  | 'xlsx'
+  | 'pptx'
+  | 'csv'
+  | 'odt'
+  | 'ods'
+  | 'odp'
+  | 'rtf'
+  | 'tsv'
 
 export type FilePreviewStrategy =
   | { kind: 'viewer'; docType: ViewerDocType }
@@ -42,7 +52,11 @@ const VIEWER_MIME_TYPES: Readonly<Record<string, ViewerDocType>> = {
   'application/vnd.ms-powerpoint.template.macroEnabled.12': 'pptx',
   'application/vnd.openxmlformats-officedocument.presentationml.slideshow': 'pptx',
   'application/vnd.ms-powerpoint.slideshow.macroEnabled.12': 'pptx',
-  'text/csv': 'csv'
+  'text/csv': 'csv',
+  'application/vnd.oasis.opendocument.text': 'odt',
+  'application/vnd.oasis.opendocument.spreadsheet': 'ods',
+  'application/vnd.oasis.opendocument.presentation': 'odp',
+  'application/rtf': 'rtf'
 }
 
 /** Old OLE Office files RTWiki refuses at ingest and cannot preview here. */
@@ -53,11 +67,7 @@ const LEGACY_OFFICE_MIME_TYPES = new Set(['application/msword', 'application/vnd
  * downloadable; claiming a preview would be a lie.
  */
 const NO_PREVIEW_MIME_TYPES = new Set([
-  'application/vnd.oasis.opendocument.text',
-  'application/vnd.oasis.opendocument.presentation',
-  'application/vnd.oasis.opendocument.spreadsheet',
   'application/vnd.oasis.opendocument.graphics',
-  'application/rtf',
   'application/epub+zip',
   'application/x-tex'
 ])
@@ -129,6 +139,9 @@ export function resolvePreviewStrategy(
     if (extension === 'html' || extension === 'htm') return { kind: 'html' }
     const diagramLanguage = DIAGRAM_EXTENSION_LANGUAGES[extension]
     if (diagramLanguage !== undefined) return { kind: 'diagram', language: diagramLanguage }
+    // TSV is text/plain with a .tsv name (its MIME is never an accepted
+    // detected format): sheet preview through the viewer, view-only.
+    if (extension === 'tsv') return { kind: 'viewer', docType: 'tsv' }
     const language = resolveCodeLanguage(extension)
     if (language !== undefined && language !== 'markdown' && language !== 'html') {
       return { kind: 'code', language }

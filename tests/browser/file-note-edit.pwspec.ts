@@ -1,6 +1,18 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, type Page, test } from '@playwright/test'
+import {
+  buildOdpFixture,
+  buildOdsFixture,
+  buildOdtFixture,
+  ODP_TOKEN,
+  ODS_TOKEN,
+  ODT_TOKEN,
+  RTF_FIXTURE_TEXT,
+  RTF_TOKEN,
+  TSV_FIXTURE_TEXT,
+  TSV_TOKEN
+} from '../utils/office-fixtures.js'
 import { createPageViaDialog, openViaFinder, uniqueTitle } from './audit-helpers.js'
 
 /**
@@ -593,6 +605,114 @@ test.describe('File Note Phase 2 editing', () => {
     ).pages.length
     expect(after).toBe(before)
     await page.unroute('**/api/import/confirm')
+  })
+
+  async function uploadGeneratedFile(
+    page: Page,
+    name: string,
+    mimeType: string,
+    buffer: Buffer
+  ): Promise<void> {
+    const title = uniqueTitle(`${SPEC_PREFIX}Gen ${name}`)
+    await createPageViaDialog(page, title, 'file')
+    await openViaFinder(page, title)
+    await expect(page.getByTestId('file-note-workspace')).toBeVisible()
+    await page.getByTestId('file-note-file-input').setInputFiles({ name, mimeType, buffer })
+  }
+
+  test('File Note ODT renders in the viewer, view-only, and persists', async ({ page }) => {
+    test.setTimeout(180_000)
+    await uploadGeneratedFile(
+      page,
+      'sample.odt',
+      'application/vnd.oasis.opendocument.text',
+      Buffer.from(buildOdtFixture())
+    )
+    await expect(page.getByTestId('file-note-viewer')).toBeVisible({ timeout: 20_000 })
+    await expect(page.getByTestId('file-note-viewer')).toContainText(ODT_TOKEN, {
+      timeout: 20_000
+    })
+    await expect(page.getByTestId('file-note-edit-toggle')).toHaveCount(0)
+    await page.reload()
+    await expect(page.getByTestId('file-note-viewer')).toContainText(ODT_TOKEN, {
+      timeout: 20_000
+    })
+  })
+
+  test('File Note ODS renders in the viewer, view-only, and persists', async ({ page }) => {
+    test.setTimeout(180_000)
+    await uploadGeneratedFile(
+      page,
+      'sample.ods',
+      'application/vnd.oasis.opendocument.spreadsheet',
+      Buffer.from(buildOdsFixture())
+    )
+    await expect(page.getByTestId('file-note-viewer')).toBeVisible({ timeout: 20_000 })
+    await expect(page.getByTestId('file-note-viewer')).toContainText(ODS_TOKEN, {
+      timeout: 20_000
+    })
+    await expect(page.getByTestId('file-note-edit-toggle')).toHaveCount(0)
+    await page.reload()
+    await expect(page.getByTestId('file-note-viewer')).toContainText(ODS_TOKEN, {
+      timeout: 20_000
+    })
+  })
+
+  test('File Note ODP renders in the viewer, view-only, and persists', async ({ page }) => {
+    test.setTimeout(180_000)
+    await uploadGeneratedFile(
+      page,
+      'sample.odp',
+      'application/vnd.oasis.opendocument.presentation',
+      Buffer.from(buildOdpFixture())
+    )
+    await expect(page.getByTestId('file-note-viewer')).toBeVisible({ timeout: 20_000 })
+    await expect(page.getByTestId('file-note-viewer')).toContainText(ODP_TOKEN, {
+      timeout: 20_000
+    })
+    await expect(page.getByTestId('file-note-edit-toggle')).toHaveCount(0)
+    await page.reload()
+    await expect(page.getByTestId('file-note-viewer')).toContainText(ODP_TOKEN, {
+      timeout: 20_000
+    })
+  })
+
+  test('File Note RTF renders in the viewer, view-only, and persists', async ({ page }) => {
+    test.setTimeout(180_000)
+    await uploadGeneratedFile(
+      page,
+      'sample.rtf',
+      'application/rtf',
+      Buffer.from(RTF_FIXTURE_TEXT, 'utf8')
+    )
+    await expect(page.getByTestId('file-note-viewer')).toBeVisible({ timeout: 20_000 })
+    await expect(page.getByTestId('file-note-viewer')).toContainText(RTF_TOKEN, {
+      timeout: 20_000
+    })
+    await expect(page.getByTestId('file-note-edit-toggle')).toHaveCount(0)
+    await page.reload()
+    await expect(page.getByTestId('file-note-viewer')).toContainText(RTF_TOKEN, {
+      timeout: 20_000
+    })
+  })
+
+  test('File Note TSV renders the sheet preview, view-only, and persists', async ({ page }) => {
+    test.setTimeout(180_000)
+    await uploadGeneratedFile(
+      page,
+      'sample.tsv',
+      'text/plain',
+      Buffer.from(TSV_FIXTURE_TEXT, 'utf8')
+    )
+    await expect(page.getByTestId('file-note-viewer')).toBeVisible({ timeout: 20_000 })
+    await expect(page.getByTestId('file-note-viewer')).toContainText(TSV_TOKEN, {
+      timeout: 20_000
+    })
+    await expect(page.getByTestId('file-note-edit-toggle')).toHaveCount(0)
+    await page.reload()
+    await expect(page.getByTestId('file-note-viewer')).toContainText(TSV_TOKEN, {
+      timeout: 20_000
+    })
   })
 
   test('hostile links stay neutralized after edit-mode toggles', async ({ page }) => {

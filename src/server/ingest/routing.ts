@@ -129,10 +129,11 @@ export function sourceCodeLanguageFor(fileName: string): string | null {
  * Extensions are hints only: byte detection still decides what the file is.
  */
 /**
- * Diagram-source extensions (E4): signature-less text the File Note preview
- * routes by extension. Hinting `text/plain` here only lets the bytes reach
- * detection, which still decides — a binary Word `.dot` template is a CFB
- * container and is refused long before the signature-less branch.
+ * Diagram/TSV source extensions (E4/A1): signature-less text the File Note
+ * preview routes by extension. Hinting `text/plain` here only lets the
+ * bytes reach detection, which still decides — a binary Word `.dot`
+ * template is a CFB container and is refused long before the
+ * signature-less branch.
  */
 const DIAGRAM_TEXT_EXTENSIONS: ReadonlySet<string> = new Set([
   'mmd',
@@ -143,7 +144,8 @@ const DIAGRAM_TEXT_EXTENSIONS: ReadonlySet<string> = new Set([
   'wsd',
   'iuml',
   'dot',
-  'gv'
+  'gv',
+  'tsv'
 ])
 
 export function hintedTextTypeFor(fileName: string): string | null {
