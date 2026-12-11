@@ -16,6 +16,7 @@ import {
   DOCUMENT_SIZE_WARNING_BYTES,
   PROVISIONAL_MAX_ATTACHMENT_SIZE_BYTES
 } from '../src/shared/constants/index.js'
+import { buildCfbFixture } from './utils/office-fixtures.js'
 
 const enc = (s: string) => new TextEncoder().encode(s)
 
@@ -382,12 +383,24 @@ describe('document upload', () => {
     expect(payload.attachment.mimeType).toContain('wordprocessingml')
   })
 
-  it('refuses an old .doc with an actionable save-as message', async () => {
+  it('refuses an unreadable CFB container with an actionable save-as message', async () => {
+    // OLD_OFFICE is only the CFB signature over zeros: no readable directory,
+    // so no legacy format can be named and the refusal stands (Track A2).
     const response = await upload(OLD_OFFICE, 'old.doc', 'application/msword')
     expect(response.status).toBe(415)
     const payload = (await response.json()) as { error: string; code: string }
     expect(payload.code).toBe('legacy_office')
     expect(payload.error).toBe('Save as .docx, .xlsx or .pptx and try again.')
+  })
+
+  it('accepts a legacy .doc classified from its CFB stream names (A2)', async () => {
+    const response = await upload(buildCfbFixture(), 'old.doc', 'application/msword')
+    expect(response.status).toBe(201)
+    const payload = (await response.json()) as {
+      attachment: { kind: string; mimeType: string }
+    }
+    expect(payload.attachment.kind).toBe('document')
+    expect(payload.attachment.mimeType).toBe('application/msword')
   })
 
   it('refuses a password-protected .docx with its own message, not the save-as one', async () => {

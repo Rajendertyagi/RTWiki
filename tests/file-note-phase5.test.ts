@@ -154,11 +154,23 @@ describe('File Note preview policy', () => {
     }
   })
 
-  it('does not map legacy .xls to the viewer (B4: dead mapping removed)', () => {
-    // .xls is a CFB container refused at ingest as legacy_office; the viewer
-    // mapping was dead and overclaimed support. ADR-027 needs owner correction.
-    const strategy = resolvePreviewStrategy('application/vnd.ms-excel', 'old.xls')
-    expect(strategy.kind).toBe('unsupported')
+  it('sends legacy .doc/.xls/.ppt to the viewer, view-only (A2)', () => {
+    // Legacy binary Office is stored at ingest (classified from CFB stream
+    // names) and previewed by the viewer; ADR-044 supersedes ADR-038's
+    // deferred-legacy clause. canEdit stays DOCX/XLSX/PPTX-only, so no Edit
+    // toggle is ever offered for these.
+    expect(resolvePreviewStrategy('application/msword', 'old.doc')).toEqual({
+      kind: 'viewer',
+      docType: 'doc'
+    })
+    expect(resolvePreviewStrategy('application/vnd.ms-excel', 'old.xls')).toEqual({
+      kind: 'viewer',
+      docType: 'xls'
+    })
+    expect(resolvePreviewStrategy('application/vnd.ms-powerpoint', 'old.ppt')).toEqual({
+      kind: 'viewer',
+      docType: 'ppt'
+    })
   })
 
   it('keeps RTWiki renderers for Markdown, code/JSON and raw HTML', () => {
@@ -204,10 +216,10 @@ describe('File Note preview policy', () => {
 
   it('does not route a binary Word .dot template to Graphviz', () => {
     // Detected from bytes as msword: the .dot name is only a hint and the
-    // text-like branch is never reached.
+    // text-like branch is never reached — it previews as a legacy Word file.
     expect(resolvePreviewStrategy('application/msword', 'template.dot')).toEqual({
-      kind: 'unsupported',
-      reason: 'legacy_office'
+      kind: 'viewer',
+      docType: 'doc'
     })
   })
 
@@ -247,15 +259,7 @@ describe('File Note preview policy', () => {
     expect(resolvePreviewStrategy('text/tab-separated-values', 'a.tsv').kind).not.toBe('viewer')
   })
 
-  it('refuses legacy .doc/.ppt and unknown formats with a clear reason', () => {
-    expect(resolvePreviewStrategy('application/msword', 'old.doc')).toEqual({
-      kind: 'unsupported',
-      reason: 'legacy_office'
-    })
-    expect(resolvePreviewStrategy('application/vnd.ms-powerpoint', 'old.ppt')).toEqual({
-      kind: 'unsupported',
-      reason: 'legacy_office'
-    })
+  it('refuses unknown formats with a clear reason', () => {
     expect(resolvePreviewStrategy('application/epub+zip', 'a.epub')).toEqual({
       kind: 'unsupported',
       reason: 'no_preview'
@@ -274,9 +278,12 @@ describe('File Note preview policy', () => {
     expect(fileNoteOpenUrl('', resolvePreviewStrategy(PDF_MIME, 'a.pdf'))).toBe('')
   })
 
-  it('hides Open externally for legacy Office files (B5)', () => {
+  it('hides Open externally for legacy Office files (A2: /view excludes them)', () => {
     const url = '/api/attachments/abc'
     expect(fileNoteOpenUrl(url, resolvePreviewStrategy('application/msword', 'old.doc'))).toBe('')
+    expect(
+      fileNoteOpenUrl(url, resolvePreviewStrategy('application/vnd.ms-excel', 'old.xls'))
+    ).toBe('')
     expect(
       fileNoteOpenUrl(url, resolvePreviewStrategy('application/vnd.ms-powerpoint', 'old.ppt'))
     ).toBe('')

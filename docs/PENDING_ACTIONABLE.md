@@ -48,6 +48,7 @@ The three keys `--mantine-color-default`, `--mantine-color-disabled` and `--mant
 
 - [ADR-027-file-note-and-document-viewer.md:36](adr/ADR-027-file-note-and-document-viewer.md) states "`.xls` works via SheetJS." This was stale relative to the shipped File Note behaviour (legacy `.doc`/`.xls`/`.ppt` are refused at ingest by byte detection). ADR-038 supersedes that clause and records the corrected status.
 - [PLAN_IMPORT_SEARCH_HTML_CODE_FILE.md](PLAN_IMPORT_SEARCH_HTML_CODE_FILE.md) §5.1 contained the same stale claim; corrected in the same authorized documentation change.
+- [ADR-044](adr/ADR-044-legacy-office-view-only.md) supersedes ADR-038's deferred-legacy clause: legacy `.doc`/`.xls`/`.ppt` are now stored and previewed view-only in a File Note (no extracted text), classified from CFB stream names at ingest.
 
 ## Related proposed work (not part of this task)
 

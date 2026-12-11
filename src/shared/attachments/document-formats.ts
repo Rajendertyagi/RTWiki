@@ -147,6 +147,14 @@ export const ACCEPTED_DOCUMENT_FORMATS: readonly AcceptedDocumentFormat[] = [
     ext: 'xltm',
     signatureless: false
   },
+  // Legacy binary Office (OLE/CFB). officeparser does not parse these, so
+  // ingest classifies them from their CFB directory stream names and stores
+  // the bytes with no extracted text (Track A2, ADR-044). They are previewed
+  // view-only by the File Note viewer and are never served inline — see
+  // {@link isLegacyOfficeMimeType}.
+  { mime: 'application/msword', ext: 'doc', signatureless: false },
+  { mime: 'application/vnd.ms-excel', ext: 'xls', signatureless: false },
+  { mime: 'application/vnd.ms-powerpoint', ext: 'ppt', signatureless: false },
   // OpenDocument
   { mime: 'application/vnd.oasis.opendocument.text', ext: 'odt', signatureless: false },
   {
@@ -201,6 +209,24 @@ const ACCEPTED_BY_EXT: ReadonlyMap<string, AcceptedDocumentFormat> = new Map(
 export const SERVED_DOCUMENT_MIME_TYPES: readonly string[] = ACCEPTED_DOCUMENT_FORMATS.filter(
   (f) => !f.signatureless
 ).map((f) => f.mime)
+
+/**
+ * The legacy binary Office MIME types (Track A2): stored and previewed
+ * view-only in a File Note, but never served inline on `/view` — the one
+ * definition both the preview strategy and the attachment route consult, so
+ * the hidden UI button and the server refusal cannot drift apart.
+ */
+export const LEGACY_OFFICE_MIME_TYPES: ReadonlySet<string> = new Set([
+  'application/msword',
+  'application/vnd.ms-excel',
+  'application/vnd.ms-powerpoint'
+])
+
+/** Whether a MIME type is a legacy binary Office format. */
+export function isLegacyOfficeMimeType(mime: string | null | undefined): boolean {
+  const normalised = normaliseMimeType(mime)
+  return normalised !== null && LEGACY_OFFICE_MIME_TYPES.has(normalised)
+}
 
 /** Types the client may present in a file input's `accept`. */
 export const ACCEPTED_DOCUMENT_MIME_TYPES: readonly string[] = ACCEPTED_DOCUMENT_FORMATS.map(

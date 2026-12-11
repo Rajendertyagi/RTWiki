@@ -18,6 +18,7 @@ import {
   DOCUMENT_MAX_ZIP_ENTRIES,
   DOCUMENT_PARSE_TIMEOUT_MS
 } from '../../shared/constants/index.js'
+import { readCfbStreamNames } from './cfb-directory.js'
 
 /**
  * Identifies an uploaded document and extracts its text for the search index.
@@ -202,6 +203,11 @@ export async function inspectDocumentUpload(
   if (detected.kind === 'document') {
     return { ok: true, format: detected.format, text: detected.searchText }
   }
+  if (detected.kind === 'legacy-document') {
+    // Legacy binary Office: bytes are stored, but no text is extracted, so
+    // the search index gets nothing (ADR-044). The File Note notice says so.
+    return { ok: true, format: detected.format, text: '' }
+  }
   return {
     ok: true,
     format: detected.format,
@@ -371,6 +377,28 @@ async function detectContainerFormat(bytes: Uint8Array): Promise<string | null> 
 const PASSWORD_CODES = new Set(['PASSWORD_REQUIRED', 'PASSWORD_INCORRECT'])
 
 /**
+ * How a CFB container was classified. `null` (the function's return) means
+ * the bytes are not CFB at all; `legacy_office` is the refusal for a CFB
+ * container whose directory cannot be read or names no known legacy format.
+ */
+export type CfbClassification =
+  | { outcome: 'password_protected' }
+  | { outcome: 'legacy-document'; format: AcceptedDocumentFormat }
+  | { outcome: 'legacy_office' }
+
+/**
+ * Stream names that identify each legacy format — the same names
+ * office-engine's own CFB classifier uses. Excel's stream is `Workbook` in
+ * modern files and `Book` in the oldest ones.
+ */
+const LEGACY_STREAM_FORMATS: ReadonlyArray<readonly [string, string]> = [
+  ['WordDocument', 'application/msword'],
+  ['Workbook', 'application/vnd.ms-excel'],
+  ['Book', 'application/vnd.ms-excel'],
+  ['PowerPoint Document', 'application/vnd.ms-powerpoint']
+]
+
+/**
  * Classifies an OLE/CFB container, or returns `null` when the bytes are not CFB.
  *
  * A CFB container is ambiguous: it is either an old binary Office file
@@ -380,27 +408,47 @@ const PASSWORD_CODES = new Set(['PASSWORD_REQUIRED', 'PASSWORD_INCORRECT'])
  * refuses with `PASSWORD_REQUIRED` before doing any decryption work, while a
  * legacy binary is refused as an unsupported `cfb` type. Asking it is the
  * authoritative answer and avoids duplicating its container parsing here.
+ *
+ * When the parser's answer is "legacy" (Track A2, ADR-044), the bounded
+ * directory reader names the format from its stream names and the file is
+ * accepted as a view-only legacy document. An encrypted container is never
+ * reclassified that way: the parser's password answer stands, and the
+ * encryption stream names are checked again as a backstop.
  */
 export async function classifyCfbContainer(
   bytes: Uint8Array,
   limits: Readonly<DocumentResourceLimits>
-): Promise<'password_protected' | 'legacy_office' | null> {
+): Promise<CfbClassification | null> {
   if ((await detectBytesFormat(bytes)) !== 'cfb') return null
   const controller = new AbortController()
   const timeout = setTimeout(() => controller.abort(), limits.parseTimeoutMs)
+  let passwordProtected = false
   try {
     await parseOffice(bytes, parseOfficeOptions(limits, controller.signal) as never)
-    // A CFB container that actually parsed is not expected; treat it as legacy
-    // rather than accepting a format RTWiki has no allowlist entry for.
-    return 'legacy_office'
+    // A CFB container that actually parsed is not expected; fall through to
+    // the legacy stream-name classification rather than accepting a format
+    // RTWiki has no allowlist entry for.
   } catch (err) {
     const code = (err as { officeIssue?: { code?: unknown } })?.officeIssue?.code
-    return typeof code === 'string' && PASSWORD_CODES.has(code)
-      ? 'password_protected'
-      : 'legacy_office'
+    passwordProtected = typeof code === 'string' && PASSWORD_CODES.has(code)
   } finally {
     clearTimeout(timeout)
   }
+  if (passwordProtected) return { outcome: 'password_protected' }
+
+  const streamNames = readCfbStreamNames(bytes)
+  if (streamNames === null) return { outcome: 'legacy_office' }
+  // Backstop: an encrypted OOXML container carries these streams and stays
+  // refused even if the parser's answer ever changes.
+  if (streamNames.has('EncryptionInfo') || streamNames.has('EncryptedPackage')) {
+    return { outcome: 'password_protected' }
+  }
+  for (const [streamName, mime] of LEGACY_STREAM_FORMATS) {
+    if (!streamNames.has(streamName)) continue
+    const format = acceptedDocumentFormatFor(mime)
+    if (format) return { outcome: 'legacy-document', format }
+  }
+  return { outcome: 'legacy_office' }
 }
 
 /**

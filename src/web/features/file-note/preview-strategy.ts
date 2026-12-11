@@ -1,4 +1,7 @@
-import { normaliseMimeType } from '@rtwiki/shared/attachments/document-formats'
+import {
+  isLegacyOfficeMimeType,
+  normaliseMimeType
+} from '@rtwiki/shared/attachments/document-formats'
 import { resolveCodeLanguage } from '../code/code-registry.js'
 import type { DiagramLanguage } from '../rich-editor/blocks/diagram-render.js'
 
@@ -10,7 +13,7 @@ import type { DiagramLanguage } from '../rich-editor/blocks/diagram-render.js'
  * file, never renders anything. Keeping the decision separate from the React
  * surface makes the security-relevant choices testable without a DOM — in
  * particular that RTWiki's own Micromark/Shiki/sandbox win over the viewer's
- * Markdown/HTML renderers, and that legacy Office gets a clear refusal.
+ * Markdown/HTML renderers, and that legacy Office previews view-only.
  */
 export type ViewerDocType =
   | 'pdf'
@@ -23,6 +26,9 @@ export type ViewerDocType =
   | 'odp'
   | 'rtf'
   | 'tsv'
+  | 'doc'
+  | 'xls'
+  | 'ppt'
 
 export type FilePreviewStrategy =
   | { kind: 'viewer'; docType: ViewerDocType }
@@ -33,7 +39,7 @@ export type FilePreviewStrategy =
   | { kind: 'html' }
   | { kind: 'image' }
   | { kind: 'media'; mediaType: 'audio' | 'video' }
-  | { kind: 'unsupported'; reason: 'legacy_office' | 'no_preview' }
+  | { kind: 'unsupported'; reason: 'no_preview' }
 
 /** Formats the File Note viewer (office-engine, ADR-038) renders and RTWiki has no better own renderer for. */
 const VIEWER_MIME_TYPES: Readonly<Record<string, ViewerDocType>> = {
@@ -56,11 +62,24 @@ const VIEWER_MIME_TYPES: Readonly<Record<string, ViewerDocType>> = {
   'application/vnd.oasis.opendocument.text': 'odt',
   'application/vnd.oasis.opendocument.spreadsheet': 'ods',
   'application/vnd.oasis.opendocument.presentation': 'odp',
-  'application/rtf': 'rtf'
+  'application/rtf': 'rtf',
+  // Legacy binary Office (Track A2): stored view-only and rendered by the
+  // viewer. The viewer lookup runs before any refusal, so these win.
+  'application/msword': 'doc',
+  'application/vnd.ms-excel': 'xls',
+  'application/vnd.ms-powerpoint': 'ppt'
 }
 
-/** Old OLE Office files RTWiki refuses at ingest and cannot preview here. */
-const LEGACY_OFFICE_MIME_TYPES = new Set(['application/msword', 'application/vnd.ms-powerpoint'])
+/**
+ * The viewer docTypes that are legacy binary Office, derived from the one
+ * MIME definition in `document-formats.ts` so the Open-externally hiding
+ * below and the server's `/view` refusal cannot drift apart.
+ */
+const LEGACY_VIEWER_DOC_TYPES: ReadonlySet<ViewerDocType> = new Set(
+  Object.entries(VIEWER_MIME_TYPES)
+    .filter(([mime]) => isLegacyOfficeMimeType(mime))
+    .map(([, docType]) => docType)
+)
 
 /**
  * Containers RTWiki stores but the viewer has no renderer for. They stay
@@ -115,9 +134,6 @@ export function resolvePreviewStrategy(
   const viewerDocType = VIEWER_MIME_TYPES[mime]
   if (viewerDocType !== undefined) return { kind: 'viewer', docType: viewerDocType }
 
-  if (LEGACY_OFFICE_MIME_TYPES.has(mime)) {
-    return { kind: 'unsupported', reason: 'legacy_office' }
-  }
   if (NO_PREVIEW_MIME_TYPES.has(mime)) {
     return { kind: 'unsupported', reason: 'no_preview' }
   }
@@ -181,7 +197,10 @@ const OFFICE_FORMAT_EXTENSIONS: ReadonlySet<string> = new Set([
   'ods',
   'odp',
   'odg',
-  'rtf'
+  'rtf',
+  'doc',
+  'xls',
+  'ppt'
 ])
 
 export function fileNoteFormatLabel(detectedFormat: string, displayName?: string): string {
@@ -206,6 +225,12 @@ export function fileNoteFormatLabel(detectedFormat: string, displayName?: string
     case 'application/vnd.openxmlformats-officedocument.presentationml.slideshow':
     case 'application/vnd.ms-powerpoint.slideshow.macroEnabled.12':
       return 'PPTX'
+    case 'application/msword':
+      return 'DOC'
+    case 'application/vnd.ms-excel':
+      return 'XLS'
+    case 'application/vnd.ms-powerpoint':
+      return 'PPT'
     case 'application/pdf':
       return 'PDF'
     case 'text/csv':
@@ -227,9 +252,9 @@ export function fileNoteFormatLabel(detectedFormat: string, displayName?: string
  */
 export function fileNoteOpenUrl(attachmentUrl: string, strategy: FilePreviewStrategy): string {
   if (attachmentUrl === '') return ''
-  // Legacy Office files cannot be rendered by /view and are refused at ingest;
-  // hiding "Open externally" avoids a 404. Download remains available.
-  if (strategy.kind === 'unsupported' && strategy.reason === 'legacy_office') return ''
+  // Legacy binary Office is excluded from `/view` server-side (Track A2), so
+  // there is no inline external target to offer. Download remains available.
+  if (strategy.kind === 'viewer' && LEGACY_VIEWER_DOC_TYPES.has(strategy.docType)) return ''
   // Diagram sources are signature-less text, and `/view` refuses those with
   // a 404 (`isServableDocument` requires a non-signatureless format), so
   // there is no inline external target to offer. Download remains available.

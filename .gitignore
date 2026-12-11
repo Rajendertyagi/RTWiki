@@ -89,3 +89,7 @@ docs/plans/
 # Random document fuzz runner: failing files and reports are kept outside the
 # repo by default, but ignore a local copy if one is placed here.
 rtwiki-doc-fuzz-failures/
+
+# Owner-provided real legacy Office files for the manual rendering check
+# (Track A2, ADR-044). Automated tests use synthetic CFB fixtures instead.
+local-fixtures/

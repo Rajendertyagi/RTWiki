@@ -6,7 +6,10 @@ import {
 import { Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { describeRoute } from 'hono-openapi'
-import { acceptedDocumentFormatFor } from '../../shared/attachments/document-formats.js'
+import {
+  acceptedDocumentFormatFor,
+  isLegacyOfficeMimeType
+} from '../../shared/attachments/document-formats.js'
 import { DOCUMENT_CSP_KEY } from '../app.js'
 import type { getDb } from '../database/index.js'
 import { ingestFile } from '../ingest/ingest-file.js'
@@ -580,10 +583,18 @@ function rejectIngest(
   return c.json({ error: 'That file could not be added', code: 'invalid_field' }, 400)
 }
 
-/** Whether a document's bytes may be handed back to a browser. */
+/**
+ * Whether a document's bytes may be handed back to a browser inline.
+ *
+ * Legacy binary Office (.doc/.xls/.ppt) is excluded even though it is a
+ * served format: it is previewed view-only inside a File Note and never
+ * handed to a browser tab (Track A2, ADR-044). The exclusion is the shared
+ * predicate in `document-formats.ts`, the same one the preview strategy
+ * consults to hide "Open externally".
+ */
 function isServableDocument(mimeType: string): boolean {
   const format = acceptedDocumentFormatFor(mimeType)
-  return format !== null && !format.signatureless
+  return format !== null && !format.signatureless && !isLegacyOfficeMimeType(mimeType)
 }
 
 function reject(

@@ -308,8 +308,8 @@ export const UI_TEXT = {
   fileNoteOpenExternally: 'Open externally',
   fileNoteUnsupported:
     'This file type cannot be previewed here. Download it to open it in another application.',
-  fileNoteLegacyOffice:
-    'Old .doc and .ppt files cannot be previewed. Save them as .docx or .pptx and upload a new revision.',
+  fileNoteNoSearchableText:
+    'This old-format file is shown read-only. Its text could not be extracted, so it is not searchable — download it to read it in another application.',
   fileNoteParseError:
     'This File Note could not be read. The original content is shown below and has not been changed.',
   fileNoteLoading: 'Loading preview…',

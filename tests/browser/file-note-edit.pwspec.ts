@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, type Page, test } from '@playwright/test'
 import {
+  buildCfbFixture,
   buildOdpFixture,
   buildOdsFixture,
   buildOdtFixture,
@@ -715,6 +716,32 @@ test.describe('File Note Phase 2 editing', () => {
     await expect(page.getByTestId('file-note-edit-toggle')).toHaveCount(0)
     await page.reload()
     await expect(page.getByTestId('file-note-viewer')).toContainText(TSV_TOKEN, {
+      timeout: 20_000
+    })
+  })
+
+  test('File Note legacy .doc is stored view-only with the no-searchable-text notice', async ({
+    page
+  }) => {
+    test.setTimeout(180_000)
+    // A synthetic CFB is not a real document: ingest accepts it (classified
+    // from its WordDocument stream name), the notice shows, and the engine
+    // surfaces its contained error instead of rendering. Real-file rendering
+    // is the owner's manual check (local-fixtures/, ADR-044).
+    await uploadGeneratedFile(
+      page,
+      'sample.doc',
+      'application/msword',
+      Buffer.from(buildCfbFixture())
+    )
+    await expect(page.getByTestId('file-note-workspace')).toBeVisible({ timeout: 20_000 })
+    await expect(page.getByTestId('file-note-no-searchable-text')).toBeVisible({
+      timeout: 20_000
+    })
+    await expect(page.getByTestId('file-note-viewer-error')).toBeVisible({ timeout: 20_000 })
+    await expect(page.getByTestId('file-note-edit-toggle')).toHaveCount(0)
+    await page.reload()
+    await expect(page.getByTestId('file-note-no-searchable-text')).toBeVisible({
       timeout: 20_000
     })
   })

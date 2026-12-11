@@ -17,7 +17,7 @@ import type { IngestWarning } from './ingest-types.js'
  * Extensions are hints, never the authority: the detected format decides the
  * route, and a filename that disagrees with the bytes earns an
  * `extension_mismatch` warning while the original name is kept in provenance.
- * Every accepted format has a deliberate route; refusals (legacy Office, SVG,
+ * Every accepted format has a deliberate route; refusals (unreadable CFB, SVG,
  * TSV, password-protected, empty, undetectable bytes) are decided earlier by
  * detection and are never silently turned into an empty page here.
  */
@@ -218,6 +218,13 @@ export function routeImport(
   if (detected.kind === 'image' || detected.kind === 'media') {
     // Images and media cannot become a note on their own. They are stored as
     // attachments by default; File Note is the explicit way to give one a page.
+    defaultIntent = 'attach'
+    defaultTarget = null
+  } else if (detected.kind === 'legacy-document') {
+    // Legacy binary Office (.doc/.xls/.ppt): no text is extracted and there
+    // is nothing to convert, so the bytes are stored as an attachment by
+    // default. File Note is the explicit way to preview them view-only
+    // (Track A2, ADR-044); a convert request is refused in the ingest core.
     defaultIntent = 'attach'
     defaultTarget = null
   } else if (detected.kind === 'text') {

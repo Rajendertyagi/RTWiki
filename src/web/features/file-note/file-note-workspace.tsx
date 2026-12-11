@@ -914,8 +914,9 @@ export default function FileNoteWorkspace({
     }
 
     switch (strategy.kind) {
-      case 'viewer':
-        return bytes === null ? null : (
+      case 'viewer': {
+        if (bytes === null) return null
+        const viewer = (
           <DocumentViewer
             ref={viewerHandleRef}
             bytes={bytes}
@@ -929,6 +930,30 @@ export default function FileNoteWorkspace({
             onStateChange={handleViewerState}
           />
         )
+        // Legacy binary Office (.doc/.xls/.ppt) is stored view-only with no
+        // extracted text (Track A2): say so above the viewer rather than
+        // letting the file silently be unsearchable.
+        if (
+          strategy.docType === 'doc' ||
+          strategy.docType === 'xls' ||
+          strategy.docType === 'ppt'
+        ) {
+          return (
+            <Stack gap="sm">
+              <Alert
+                icon={<IconInfoCircle size={16} />}
+                color="blue"
+                variant="light"
+                data-testid="file-note-no-searchable-text"
+              >
+                {UI_TEXT.fileNoteNoSearchableText}
+              </Alert>
+              {viewer}
+            </Stack>
+          )
+        }
+        return viewer
+      }
       case 'diagram':
         if (diagramError !== null) {
           return (
@@ -1026,9 +1051,7 @@ export default function FileNoteWorkspace({
             variant="light"
             data-testid="file-note-unsupported"
           >
-            {strategy.reason === 'legacy_office'
-              ? UI_TEXT.fileNoteLegacyOffice
-              : UI_TEXT.fileNoteUnsupported}
+            {UI_TEXT.fileNoteUnsupported}
           </Alert>
         )
     }

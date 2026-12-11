@@ -295,6 +295,18 @@ export async function prepareImport(
       // browser converts an empty string and the imported note has no content.
       targetType === 'rich' ||
       ((targetType === 'html' || targetType === 'code') && detected.kind !== 'text'))
+  // A legacy binary Office file has no convertible AST (Track A2): refuse
+  // exactly when conversion would be needed, with the converter's own
+  // unsupported message. Keyed on needsMarkdown, not on the intent alone —
+  // an explicit convert with targetType 'file' is legitimate and stores the
+  // bytes as a File Note.
+  if (needsMarkdown && detected.kind === 'legacy-document') {
+    return reject(
+      'conversion_failed',
+      422,
+      'This document could not be converted into editable content.'
+    )
+  }
   if (needsMarkdown) {
     if (detected.kind === 'text' && detected.format.ext === 'csv') {
       const csv = csvToMarkdown(detected.rawText)
@@ -356,7 +368,11 @@ export async function prepareImport(
       ? detected.searchText
       : detected.kind === 'text'
         ? detected.rawText.replace(/\s+/g, ' ').trim().slice(0, DOCUMENT_TEXT_MAX_CHARS)
-        : null
+        : detected.kind === 'legacy-document'
+          ? // Stored view-only with no extracted text (Track A2): the File
+            // Note shows a notice that the file is not searchable.
+            ''
+          : null
 
   const images: Array<{
     id: string
