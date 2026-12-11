@@ -1,3 +1,5 @@
+import { render as renderGraphviz } from '@p10node/graphviz'
+import { render as renderPlantuml } from '@p10node/plantuml'
 import * as React from 'react'
 import * as jsxDevRuntime from 'react/jsx-dev-runtime'
 import * as jsxRuntime from 'react/jsx-runtime'
@@ -7,6 +9,7 @@ import {
   RENDER_MAX_PAYLOAD_BYTES,
   RENDER_REQUEST_TIMEOUT_MS
 } from '../../../shared/constants/index.js'
+import { sanitizeDiagramSvg } from '../rich-editor/blocks/svg-sanitize.js'
 
 /**
  * Standalone runtime for the isolated Render Note frame.
@@ -153,6 +156,10 @@ function runScript(): void {
 function destroy(): void {
   if (destroyed) return
   destroyed = true
+  if (diagramObserver !== null) {
+    diagramObserver.disconnect()
+    diagramObserver = null
+  }
   if (heartbeat !== null) {
     clearInterval(heartbeat)
     heartbeat = null
@@ -170,6 +177,90 @@ function destroy(): void {
     }
     root = null
   }
+}
+
+/**
+ * Diagram hydration inside the frame (E6, ADR-042).
+ *
+ * JSX output may contain `pre.plantuml` / `pre.graphviz` blocks (class on the
+ * `<pre>` itself, or `pre > code.language-*`). Those are replaced with a
+ * wrapper carrying `data-rt-diagram-language` and the sanitized SVG from the
+ * standalone renderers — statically bundled into this single IIFE, no
+ * dynamic import, no network. `pre.mermaid` is deliberately left alone:
+ * RTWiki's Mermaid pipeline is host-side, and bundling Mermaid here measured
+ * 5.3 MB in the HTML frame runtime (ADR-041). Unknown blocks are untouched.
+ *
+ * A MutationObserver scoped to the render container (not one-shot) hydrates
+ * diagrams that appear after React updates; it disconnects in `destroy()`.
+ * Replacement removes the `<pre>`, so the observer's own writes cannot loop.
+ */
+type FrameDiagramLanguage = 'plantuml' | 'graphviz'
+
+const LANGUAGE_BY_CODE_CLASS: Readonly<Record<string, FrameDiagramLanguage>> = {
+  'language-plantuml': 'plantuml',
+  'language-puml': 'plantuml',
+  'language-graphviz': 'graphviz',
+  'language-dot': 'graphviz',
+  'language-gv': 'graphviz'
+}
+
+function diagramLanguageForPre(pre: Element): FrameDiagramLanguage | null {
+  if (pre.classList.contains('plantuml')) return 'plantuml'
+  if (pre.classList.contains('graphviz')) return 'graphviz'
+  const code = pre.querySelector('code')
+  if (code === null) return null
+  for (const cls of Array.from(code.classList)) {
+    const language = LANGUAGE_BY_CODE_CLASS[cls]
+    if (language !== undefined) return language
+  }
+  return null
+}
+
+const hydratedPres = new WeakSet<Element>()
+
+function hydrateDiagramPre(pre: Element, language: FrameDiagramLanguage): void {
+  const source = pre.textContent ?? ''
+  const wrapper = document.createElement('div')
+  wrapper.setAttribute('data-rt-diagram-language', language)
+  try {
+    const svg = language === 'plantuml' ? renderPlantuml(source).svg : renderGraphviz(source).svg
+    const clean = sanitizeDiagramSvg(svg)
+    if (!clean) throw new Error('render_error')
+    wrapper.innerHTML = clean
+  } catch (err) {
+    const raw = err instanceof Error ? err.message.trim() : ''
+    const detail = raw.length > 0 ? raw.slice(0, 300) : ''
+    wrapper.textContent = detail ? `Diagram error: ${detail}` : 'Diagram error'
+    wrapper.setAttribute('role', 'alert')
+  }
+  pre.replaceWith(wrapper)
+}
+
+function hydrateDiagrams(container: Element): void {
+  const pres = new Set<Element>()
+  const matches = container.querySelectorAll(
+    'pre.plantuml, pre.graphviz, pre > code.language-plantuml, pre > code.language-puml, pre > code.language-graphviz, pre > code.language-dot, pre > code.language-gv'
+  )
+  matches.forEach((el) => {
+    const pre = el.tagName === 'PRE' ? el : el.closest('pre')
+    if (pre) pres.add(pre)
+  })
+  pres.forEach((pre) => {
+    if (hydratedPres.has(pre)) return
+    hydratedPres.add(pre)
+    const language = diagramLanguageForPre(pre)
+    if (language !== null) hydrateDiagramPre(pre, language)
+  })
+}
+
+let diagramObserver: MutationObserver | null = null
+
+function startDiagramObserver(): void {
+  const container = document.getElementById('root')
+  if (!container || diagramObserver !== null) return
+  diagramObserver = new MutationObserver(() => hydrateDiagrams(container))
+  diagramObserver.observe(container, { childList: true, subtree: true, characterData: true })
+  hydrateDiagrams(container)
 }
 
 const handle: RenderFrameHandle = {
@@ -258,3 +349,5 @@ document.addEventListener(
 if (CHANNEL.length > 0) {
   heartbeat = setInterval(() => post('rtwiki-render-heartbeat'), RENDER_HEARTBEAT_INTERVAL_MS)
 }
+
+startDiagramObserver()

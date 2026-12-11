@@ -47,6 +47,7 @@ Architecture Decision Records (ADRs) capture significant design decisions made d
 | [ADR-039](ADR-039-diagram-renderer-languages.md) | PlantUML and Graphviz Diagram Languages | **Accepted** (Rich diagram block only; Diagram page surfaces are Phase E2) |
 | [ADR-040](ADR-040-visual-page-diagram-languages.md) | Diagram Languages on Visual Pages | **Accepted** (optional `language` field, no migration; E2 scope only) |
 | [ADR-041](ADR-041-sandboxed-diagram-hydration.md) | Sandboxed Diagram Hydration in HTML Previews | **Accepted** (inline-bootstrap delivery; no CSP/sandbox change; E5 scope only) |
+| [ADR-042](ADR-042-render-note-diagram-hydration.md) | Render Note Diagram Hydration | **Accepted** (DOM-class contract, static bundling; E6 scope only) |
 
 ## How to Read an ADR
 
