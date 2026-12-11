@@ -129,13 +129,13 @@ export function sourceCodeLanguageFor(fileName: string): string | null {
  * Extensions are hints only: byte detection still decides what the file is.
  */
 /**
- * Diagram/TSV source extensions (E4/A1): signature-less text the File Note
- * preview routes by extension. Hinting `text/plain` here only lets the
+ * Text-hint extensions (E4/A1): signature-less diagram/TSV sources the File
+ * Note preview routes by extension. Hinting `text/plain` here only lets the
  * bytes reach detection, which still decides — a binary Word `.dot`
  * template is a CFB container and is refused long before the
  * signature-less branch.
  */
-const DIAGRAM_TEXT_EXTENSIONS: ReadonlySet<string> = new Set([
+const TEXT_HINT_EXTENSIONS: ReadonlySet<string> = new Set([
   'mmd',
   'mermaid',
   'puml',
@@ -151,7 +151,7 @@ const DIAGRAM_TEXT_EXTENSIONS: ReadonlySet<string> = new Set([
 export function hintedTextTypeFor(fileName: string): string | null {
   const ext = extensionOf(fileName)
   if (ext === null) return null
-  if (DIAGRAM_TEXT_EXTENSIONS.has(ext)) return 'text/plain'
+  if (TEXT_HINT_EXTENSIONS.has(ext)) return 'text/plain'
   if (SOURCE_CODE_LANGUAGES[ext] !== undefined) return 'text/plain'
   const format = acceptedFormatForExtension(ext)
   return format?.signatureless ? format.mime : null

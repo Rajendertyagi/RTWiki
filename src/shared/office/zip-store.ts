@@ -95,7 +95,7 @@ export function zipStoreFiles(files: ReadonlyArray<ZipStoreFile>): Uint8Array<Ar
   end.setUint16(8, entries.length, true)
   end.setUint16(10, entries.length, true)
   end.setUint32(12, centralSize, true)
-  end.setUint16(16, centralStart, true)
+  end.setUint32(16, centralStart, true)
   chunks.push(new Uint8Array(end.buffer))
 
   const out = new Uint8Array(offset + 22)

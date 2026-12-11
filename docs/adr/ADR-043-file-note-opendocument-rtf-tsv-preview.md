@@ -58,8 +58,9 @@ does).
 The OpenDocument/RTF conversions are engine conversions with fidelity limits
 (features the engine does not support); the original bytes are always kept as
 the attachment and in revision history. TSV mis-detection is bounded by the
-extension hint and the text-only branch. Password-protected files stay
-refused by the engine with a contained error.
+extension hint and the text-only branch. Encrypted OOXML/ODF files are
+refused at ingest (officeparser `PASSWORD_REQUIRED`); encrypted PDFs
+instead prompt for a password in the engine.
 
 ## Revisit Conditions
 

@@ -705,6 +705,10 @@ test.describe('File Note Phase 2 editing', () => {
       Buffer.from(TSV_FIXTURE_TEXT, 'utf8')
     )
     await expect(page.getByTestId('file-note-viewer')).toBeVisible({ timeout: 20_000 })
+    // Sheet structure, not just viewer text: the engine grid renders.
+    await expect(page.getByTestId('file-note-viewer').locator('.de-grid').first()).toBeVisible({
+      timeout: 20_000
+    })
     await expect(page.getByTestId('file-note-viewer')).toContainText(TSV_TOKEN, {
       timeout: 20_000
     })

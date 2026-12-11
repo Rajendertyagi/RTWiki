@@ -68,7 +68,8 @@ const EXTENSION_ALIASES: Readonly<Record<string, string>> = {
  *
  * - `.tsv` — **not supported.** Like CSV it has no magic bytes, but unlike CSV it is
  *   not on the allowlist. RTWiki's answer to tabular data is `.ods` and `.xlsx`, which
- *   are genuinely detectable.
+ *   are genuinely detectable. This is the Import flow only: a `.tsv` File Note is
+ *   accepted as signature-less `text/plain` and previewed as a sheet (Track A1).
  * - `.svg` — **not supported as a document.** Rejected as an image too, deliberately
  *   (`image-formats.ts`), because an SVG is an active document that can carry script.
  *   RTWiki's own HTML pages have a sandboxed renderer; an uploaded SVG has no equivalent.

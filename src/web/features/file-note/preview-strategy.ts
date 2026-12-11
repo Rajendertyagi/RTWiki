@@ -234,6 +234,8 @@ export function fileNoteOpenUrl(attachmentUrl: string, strategy: FilePreviewStra
   // a 404 (`isServableDocument` requires a non-signatureless format), so
   // there is no inline external target to offer. Download remains available.
   if (strategy.kind === 'diagram') return ''
+  // TSV is likewise signature-less text/plain: `/view` 404s it too.
+  if (strategy.kind === 'viewer' && strategy.docType === 'tsv') return ''
   const isDocument =
     strategy.kind === 'viewer' ||
     strategy.kind === 'unsupported' ||

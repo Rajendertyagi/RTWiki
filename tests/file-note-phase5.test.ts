@@ -216,6 +216,8 @@ describe('File Note preview policy', () => {
     expect(fileNoteOpenUrl(url, resolvePreviewStrategy('text/plain', 'a.puml'))).toBe('')
     expect(fileNoteOpenUrl(url, resolvePreviewStrategy('text/plain', 'a.dot'))).toBe('')
     expect(fileNoteOpenUrl(url, resolvePreviewStrategy('text/plain', 'a.mmd'))).toBe('')
+    // TSV is signature-less text/plain too: same hidden treatment.
+    expect(fileNoteOpenUrl(url, resolvePreviewStrategy('text/plain', 'a.tsv'))).toBe('')
   })
 
   it('sends ODT/ODS/ODP/RTF to the viewer (A1)', () => {
