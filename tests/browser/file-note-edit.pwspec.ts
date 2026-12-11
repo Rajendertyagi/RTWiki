@@ -331,6 +331,13 @@ test.describe('File Note Phase 2 editing', () => {
     await createPageViaDialog(page, otherTitle, 'rich')
     const { title } = await uploadFixture(page, 'sample.docx', DOCX_MIME)
     const pageId = await pageIdByTitle(page, title)
+    // Build a deterministic same-document history tail [..., other, file,
+    // other, file] via finder pushes (clean navigations). Earlier entries
+    // come from goto() helpers and are not relied on.
+    await navigateViaFinder(page, otherTitle)
+    await navigateViaFinder(page, title)
+    await navigateViaFinder(page, otherTitle)
+    await navigateViaFinder(page, title)
     await editDocx(page, 'EDITED_TOKEN_POPSTATE')
     // Browser Back must flush-gate like finder navigation: dirty prompts.
     await page.goBack()
@@ -340,12 +347,55 @@ test.describe('File Note Phase 2 editing', () => {
     // Cancel restores the file note's URL and keeps the viewer mounted.
     await expect(page.getByTestId('file-note-viewer')).toBeVisible()
     await expect.poll(() => page.url()).toContain(pageId)
-    // A second Back + Discard navigates away when chosen.
+    // Back to the previous file entry is a same-page no-op (no prompt);
+    // Back again reaches the rich entry and prompts.
+    await page.goBack()
+    await expect(page.getByTestId('file-note-viewer')).toBeVisible()
     await page.goBack()
     await expect(flushDialog(page)).toBeVisible({ timeout: 15_000 })
     await page.getByTestId('file-note-flush-discard').click()
     await expect(flushDialog(page)).toBeHidden({ timeout: 15_000 })
     await expect(page.getByTestId('file-note-viewer')).toHaveCount(0)
+    // Landed on the rich page, not merely away from the file note.
+    await expect(page.getByTestId('rich-editor')).toBeVisible({ timeout: 15_000 })
+  })
+
+  test('re-entrant popstate during flush dialog does not hang (popstate regression)', async ({
+    page
+  }) => {
+    test.setTimeout(180_000)
+    const otherTitle = uniqueTitle('Popstate Reentrant Other')
+    await createPageViaDialog(page, otherTitle, 'rich')
+    const { title } = await uploadFixture(page, 'sample.docx', DOCX_MIME)
+    const pageId = await pageIdByTitle(page, title)
+    // Deterministic same-document history tail [..., other, file, other,
+    // file] via finder pushes (clean navigations).
+    await navigateViaFinder(page, otherTitle)
+    await navigateViaFinder(page, title)
+    await navigateViaFinder(page, otherTitle)
+    await navigateViaFinder(page, title)
+    await editDocx(page, 'EDITED_TOKEN_POPSTATE_REENTRANT')
+    await page.goBack()
+    await expect(flushDialog(page)).toBeVisible({ timeout: 15_000 })
+    // Second Back while the flush dialog is open: queued as pending, not
+    // dropped and not allowed to orphan the first flush. Its target is the
+    // previous file entry, so after Cancel restores the file URL the
+    // pending processing correctly no-ops (same page) and clears the refs.
+    await page.goBack()
+    await page.getByTestId('file-note-flush-cancel').click()
+    await expect(flushDialog(page)).toBeHidden({ timeout: 15_000 })
+    await expect(page.getByTestId('file-note-viewer')).toBeVisible()
+    await expect.poll(() => page.url()).toContain(pageId)
+    // Popstate refs cleared: Back to the previous file entry is a same-page
+    // no-op; Back again still prompts.
+    await page.goBack()
+    await expect(page.getByTestId('file-note-viewer')).toBeVisible()
+    await page.goBack()
+    await expect(flushDialog(page)).toBeVisible({ timeout: 15_000 })
+    await page.getByTestId('file-note-flush-discard').click()
+    await expect(flushDialog(page)).toBeHidden({ timeout: 15_000 })
+    await expect(page.getByTestId('file-note-viewer')).toHaveCount(0)
+    await expect(page.getByTestId('rich-editor')).toBeVisible({ timeout: 15_000 })
   })
 
   test('hostile links stay neutralized after edit-mode toggles', async ({ page }) => {

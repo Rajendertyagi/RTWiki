@@ -190,8 +190,10 @@ export function App(): JSX.Element {
     }
   }
   // True while a popstate-triggered flush is in progress; rapid subsequent
-  // pops are ignored until it settles.
+  // pops are queued (latest target wins) and processed once it settles, so
+  // URL/history cannot stay desynced from the selection.
   const popstateFlushRef = useRef(false)
+  const pendingPopstateRef = useRef<{ targetId: string | null } | null>(null)
   const [seedExpandedIds, setSeedExpandedIds] = useState<ReadonlySet<string>>(new Set())
   // Live expansion mirror for persistence writes (avoids re-render coupling).
   const expandedIdsRef = useRef<ReadonlySet<string>>(new Set())
@@ -523,10 +525,7 @@ export function App(): JSX.Element {
   // genuine save failure already shows the pending-flush banner via
   // flushQuietly — it is not duplicated here).
   useEffect(() => {
-    const onPopState = (): void => {
-      if (popstateFlushRef.current) return
-      isPopstateRef.current = true
-      const targetId = new URLSearchParams(window.location.search).get('page') ?? null
+    const processPopState = (targetId: string | null): void => {
       const currentId = controller.selectedPage?.id ?? null
       if (targetId === currentId) {
         isPopstateRef.current = false
@@ -548,8 +547,23 @@ export function App(): JSX.Element {
         } finally {
           popstateFlushRef.current = false
           isPopstateRef.current = false
+          const pending = pendingPopstateRef.current
+          if (pending !== null) {
+            pendingPopstateRef.current = null
+            isPopstateRef.current = true
+            processPopState(pending.targetId)
+          }
         }
       })()
+    }
+    const onPopState = (): void => {
+      const targetId = new URLSearchParams(window.location.search).get('page') ?? null
+      if (popstateFlushRef.current) {
+        pendingPopstateRef.current = { targetId }
+        return
+      }
+      isPopstateRef.current = true
+      processPopState(targetId)
     }
     window.addEventListener('popstate', onPopState)
     return () => window.removeEventListener('popstate', onPopState)

@@ -169,6 +169,10 @@ export default function FileNoteWorkspace({
   // Ctrl+S path is not — a second save must never start over a running one.
   const savingRef = useRef(false)
   const flushResolverRef = useRef<((choice: 'save' | 'discard' | 'cancel') => void) | null>(null)
+  // Single-flight flush: concurrent navigation sources (e.g. a popstate
+  // flush plus a finder navigation) must share one dialog/promise instead
+  // of overwriting flushResolverRef and orphaning the first awaiter.
+  const flushPromiseRef = useRef<Promise<boolean | 'cancelled'> | null>(null)
   const colorScheme = useComputedColorScheme('light')
   const viewerTheme: 'light' | 'dark' = colorScheme === 'dark' ? 'dark' : 'light'
   const saving = engineSaving || saveBusy
@@ -382,21 +386,30 @@ export default function FileNoteWorkspace({
    * Save/Discard/Cancel. Cancel resolves 'cancelled' so App stops navigation
    * without showing the pending-flush error banner (genuine failures still do).
    */
-  const flush = useCallback(async (): Promise<boolean | 'cancelled'> => {
-    if (!dirtyRef.current) return true
-    const choice = await new Promise<'save' | 'discard' | 'cancel'>((resolve) => {
-      flushResolverRef.current = resolve
-      setFlushPromptOpen(true)
-    })
-    if (choice === 'cancel') return 'cancelled'
-    if (choice === 'discard') {
-      dirtyRef.current = false
-      saveFailedRef.current = false
-      restoreEditingRef.current = false
-      setDirty(false)
-      return true
+  const flush = useCallback((): Promise<boolean | 'cancelled'> => {
+    if (flushPromiseRef.current) return flushPromiseRef.current
+    if (!dirtyRef.current) return Promise.resolve(true)
+    const promise = (async (): Promise<boolean | 'cancelled'> => {
+      const choice = await new Promise<'save' | 'discard' | 'cancel'>((resolve) => {
+        flushResolverRef.current = resolve
+        setFlushPromptOpen(true)
+      })
+      if (choice === 'cancel') return 'cancelled'
+      if (choice === 'discard') {
+        dirtyRef.current = false
+        saveFailedRef.current = false
+        restoreEditingRef.current = false
+        setDirty(false)
+        return true
+      }
+      return saveViaController()
+    })()
+    flushPromiseRef.current = promise
+    const clear = (): void => {
+      if (flushPromiseRef.current === promise) flushPromiseRef.current = null
     }
-    return saveViaController()
+    void promise.then(clear, clear)
+    return promise
   }, [saveViaController])
 
   useEffect(() => {
