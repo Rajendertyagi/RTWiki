@@ -81,7 +81,11 @@ function readRevisionResult(payload: unknown): FileNoteRevisionResult | null {
     // Identity is additive: an older server response simply has no values, and
     // an unknown value is treated as unset rather than crashing the workspace.
     icon: isNoteIcon(candidate.icon) ? candidate.icon : null,
-    color: isNoteColor(candidate.color) ? candidate.color : null
+    color: isNoteColor(candidate.color) ? candidate.color : null,
+    // Template/snippet flags are additive like identity: an older server
+    // response has no values, and anything but literal true reads as false.
+    isTemplate: candidate.isTemplate === true,
+    isSnippet: candidate.isSnippet === true
   }
   return { page, attachmentId }
 }

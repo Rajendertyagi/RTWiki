@@ -24,6 +24,10 @@ interface SidebarProps {
   /** Hierarchy mutation hooks supplied by the page controller owner. */
   onRename: (id: string, title: string) => Promise<boolean>
   onDuplicate: (id: string) => void
+  /** Toggles template marking from the tree context menu. */
+  onToggleTemplate?: (id: string, next: boolean) => void
+  /** Toggles snippet marking from the tree context menu. */
+  onToggleSnippet?: (id: string, next: boolean) => void
   onDelete: (id: string) => void
   onCreateChild: (parentId: string) => void
   onCreateChildHtml?: (parentId: string) => void
@@ -67,6 +71,8 @@ export function Sidebar({
   searchInputRef,
   onRename,
   onDuplicate,
+  onToggleTemplate,
+  onToggleSnippet,
   onDelete,
   onCreateChild,
   onCreateChildHtml,
@@ -176,6 +182,8 @@ export function Sidebar({
               hooks={{
                 onRename,
                 onDuplicate,
+                onToggleTemplate,
+                onToggleSnippet,
                 onDelete,
                 onCreateChild,
                 onCreateChildHtml,

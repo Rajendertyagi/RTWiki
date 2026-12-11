@@ -314,7 +314,9 @@ export function App(): JSX.Element {
         pageType: p.pageType,
         preview: pagePreviewText(p),
         content: p.content,
-        deletedAt: p.deletedAt
+        deletedAt: p.deletedAt,
+        isTemplate: p.isTemplate,
+        isSnippet: p.isSnippet
       })),
     [controller.pages]
   )
@@ -812,10 +814,13 @@ export function App(): JSX.Element {
   const handleCreatePage = async (
     title: string,
     pageType: PageType,
-    template?: RichTemplateKey
+    template?: RichTemplateKey,
+    templateId?: string
   ): Promise<void> => {
+    // A user template is copied server-side verbatim (content, type, icon and
+    // colour); built-in rich presets keep the client-side content path.
     const content =
-      pageType === 'rich' && template && template !== 'blank'
+      templateId === undefined && pageType === 'rich' && template && template !== 'blank'
         ? buildTemplateContent(template)
         : undefined
     // Let a refused create reject all the way to NewPageDialog's `try/catch`:
@@ -823,7 +828,7 @@ export function App(): JSX.Element {
     // the server message. Swallowing it here used to close the dialog on failure
     // and silently lose the title. The controller still records `mutationError`,
     // so the shell's error banner is unchanged.
-    const page = await controller.createPage(title, pageType, content)
+    const page = await controller.createPage(title, pageType, content, templateId)
     if (page) void handleSelectPage(page.id)
   }
 
@@ -1045,6 +1050,8 @@ export function App(): JSX.Element {
             searchInputRef={searchInputRef}
             onRename={handleRenamePage}
             onDuplicate={(id) => void controller.duplicatePage(id)}
+            onToggleTemplate={(id, next) => void controller.savePageFlags(id, { isTemplate: next })}
+            onToggleSnippet={(id, next) => void controller.savePageFlags(id, { isSnippet: next })}
             onDelete={handleDeleteRequest}
             onCreateChild={(parentId) => void controller.createChild(parentId)}
             onCreateChildHtml={(parentId) => void controller.createChild(parentId, 'html')}

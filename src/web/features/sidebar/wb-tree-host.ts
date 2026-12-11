@@ -30,14 +30,17 @@ import type { Page, PageType } from '@rtwiki/shared/contracts/pages'
 import type { NoteColor, NoteIcon } from '@rtwiki/shared/schemas/note-identity'
 import { isNoteColor, isNoteIcon } from '@rtwiki/shared/schemas/note-identity'
 import { isPageType } from '@rtwiki/shared/schemas/pages'
+import { IconScissors, IconTemplate } from '@tabler/icons-react'
 import {
   noteIdentityColorVar,
   pageIdentityIconElement
 } from '../../components/page-identity-badge.js'
 import { pageTypeLabel } from '../../components/page-type-badge.js'
+import { UI_TEXT } from '../../config/index.js'
 // The library stylesheet ships the row/viewport geometry (absolute-positioned
 // rows inside a relative list container); without it rows never lay out.
 import 'wunderbaum/dist/wunderbaum.css'
+import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { Wunderbaum } from 'wunderbaum'
 import { buildForest, type DropMove, forestToNodeData, resolveDropMove } from './wb-adapter.js'
@@ -102,6 +105,8 @@ interface WbNodeData {
   field: null
   icon: NoteIcon | null
   color: NoteColor | null
+  isTemplate: boolean
+  isSnippet: boolean
 }
 interface WbNodeLike {
   key: string
@@ -144,6 +149,16 @@ export function nodeNoteIcon(node: WbNodeLike): NoteIcon | null {
 export function nodeNoteColor(node: WbNodeLike): NoteColor | null {
   const value: unknown = node.data?.data?.color
   return isNoteColor(value) ? value : null
+}
+
+/** Template marking carried on the node; anything but literal true is false. */
+export function nodeIsTemplate(node: WbNodeLike): boolean {
+  return node.data?.data?.isTemplate === true
+}
+
+/** Snippet marking carried on the node; anything but literal true is false. */
+export function nodeIsSnippet(node: WbNodeLike): boolean {
+  return node.data?.data?.isSnippet === true
 }
 
 export class PageTreeHost {
@@ -645,7 +660,16 @@ export class PageTreeHost {
           row.removeAttribute('aria-expanded')
         }
         const label = pageTypeLabel(nodePageType(node) ?? 'rich')
-        row.setAttribute('aria-label', `${node.title} ${label}`)
+        const flagLabels = [
+          ...(nodeIsTemplate(node) ? [UI_TEXT.templateBadge] : []),
+          ...(nodeIsSnippet(node) ? [UI_TEXT.snippetBadge] : [])
+        ]
+        row.setAttribute(
+          'aria-label',
+          flagLabels.length > 0
+            ? `${node.title} ${label} ${flagLabels.join(' ')}`
+            : `${node.title} ${label}`
+        )
         row.setAttribute('title', node.title)
         const titleSpan = nodeElem.querySelector('span.wb-title')
         if (titleSpan) {
@@ -663,6 +687,34 @@ export class PageTreeHost {
           const cssColor = noteIdentityColorVar(nodeNoteColor(node))
           if (cssColor !== undefined) icon.style.color = cssColor
           if (titleSpan) nodeElem.insertBefore(icon, titleSpan)
+          // Template/snippet badges: small Tabler glyphs after the title,
+          // labelled for assistive tech (the row aria-label above carries the
+          // same words). Inserted after the title span so the title keeps its
+          // truncation behaviour and the badge stays visible.
+          const flagBadges: Array<{ Icon: typeof IconTemplate; label: string; testId: string }> = [
+            ...(nodeIsTemplate(node)
+              ? [
+                  {
+                    Icon: IconTemplate,
+                    label: UI_TEXT.templateBadge,
+                    testId: 'tree-template-badge'
+                  }
+                ]
+              : []),
+            ...(nodeIsSnippet(node)
+              ? [{ Icon: IconScissors, label: UI_TEXT.snippetBadge, testId: 'tree-snippet-badge' }]
+              : [])
+          ]
+          for (const flag of flagBadges) {
+            const badge = document.createElement('span')
+            badge.className = 'rtw-flag-badge'
+            badge.setAttribute('role', 'img')
+            badge.setAttribute('aria-label', flag.label)
+            badge.setAttribute('title', flag.label)
+            badge.setAttribute('data-testid', flag.testId)
+            badge.innerHTML = renderToStaticMarkup(createElement(flag.Icon, { size: 12 }))
+            if (titleSpan) titleSpan.after(badge)
+          }
           const action = document.createElement('button')
           action.type = 'button'
           action.className = 'rtw-row-action'

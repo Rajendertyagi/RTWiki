@@ -123,7 +123,9 @@ export function captureRevisionCore(
     capturedAt: new Date().toISOString(),
     createdAt: page.createdAt,
     icon: page.icon,
-    color: page.color
+    color: page.color,
+    isTemplate: page.isTemplate,
+    isSnippet: page.isSnippet
   })
   return id
 }
@@ -386,12 +388,32 @@ export function reindexPagesReferencingAttachment(db: Database, attachmentId: st
  * caller so provenance can be written against it in the same transaction.
  */
 export function createPageCore(db: Database, id: string, input: CreatePageInput): Page {
-  let content = resolveCreatedContent(input.pageType, input.content)
+  // Create-from-template (ADR-037): the template wins over every client-sent
+  // field. Its stored content is copied verbatim — never re-resolved through
+  // starter-content rules — along with its type, icon and colour. An unknown,
+  // trashed or non-template id fails loudly here, before any row is written,
+  // so a refused create can never leave a silent blank page behind.
+  let pageType = input.pageType
+  let content: string
+  let icon = input.icon
+  let color = input.color
+  if (input.templateId !== undefined) {
+    const template = repo.getPage(db, input.templateId)
+    if (template === null || !template.isTemplate) {
+      throw new PageValidationError('The selected template is not available.')
+    }
+    pageType = template.pageType
+    content = template.content
+    icon = template.icon
+    color = template.color
+  } else {
+    content = resolveCreatedContent(input.pageType, input.content)
+  }
 
   // A Render Note is one page: its JSX lives in `content.source`. R-B removed
   // the companion Code Note, so creating one never writes a second tree row.
 
-  const searchContent = searchContentForPage(db, input.pageType, content)
+  const searchContent = searchContentForPage(db, pageType, content)
 
   if (input.parentId != null) {
     const parent = repo.getPage(db, input.parentId)
@@ -404,18 +426,18 @@ export function createPageCore(db: Database, id: string, input: CreatePageInput)
     db,
     id,
     input.title,
-    input.pageType,
+    pageType,
     content,
     searchContent,
     {
       parentId: input.parentId ?? null,
       position
     },
-    { icon: input.icon, color: input.color }
+    { icon, color, isTemplate: input.isTemplate, isSnippet: input.isSnippet }
   )
   // Maintain the internal-link index for the new page (rich pages only). The
   // core variant avoids a nested BEGIN IMMEDIATE when the caller owns the lock.
-  if (input.pageType === 'rich') {
+  if (pageType === 'rich') {
     repo.replaceOutgoingLinksCore(db, id, extractPageLinks(content))
   }
   return page
@@ -503,13 +525,16 @@ export function updatePage(
       return null
     }
     // A no-field write is a no-op in the repository; it is not an operation
-    // and must not produce a revision or a log row. Icon/colour count as fields
-    // here: setting or clearing either is a real, revision-captured change.
+    // and must not produce a revision or a log row. Icon/colour and the
+    // template/snippet flags count as fields here: setting or clearing any of
+    // them is a real, revision-captured change.
     if (
       input.title === undefined &&
       input.content === undefined &&
       input.icon === undefined &&
-      input.color === undefined
+      input.color === undefined &&
+      input.isTemplate === undefined &&
+      input.isSnippet === undefined
     ) {
       db.run('COMMIT')
       return existing
@@ -853,7 +878,13 @@ export function listOutgoingLinks(db: Database, sourceId: string): BacklinkEntry
 
 export function listPages(
   db: Database,
-  options: { search?: string; limit?: number; offset?: number } = {}
+  options: {
+    search?: string
+    limit?: number
+    offset?: number
+    template?: boolean
+    snippet?: boolean
+  } = {}
 ): { pages: Page[]; total: number } {
   return repo.listPages(db, options)
 }
@@ -880,7 +911,7 @@ export function restorePage(db: Database, id: string, input: RestorePageInput = 
   try {
     const existing = db
       .query(
-        'SELECT id, title, content, page_type, parent_id, position, created_at, updated_at, deleted_at, version, icon, color FROM pages WHERE id = ?'
+        'SELECT id, title, content, page_type, parent_id, position, created_at, updated_at, deleted_at, version, icon, color, is_template, is_snippet FROM pages WHERE id = ?'
       )
       .get(id) as Record<string, unknown> | undefined
     if (!existing) {
@@ -927,7 +958,9 @@ export function restorePage(db: Database, id: string, input: RestorePageInput = 
           deletedAt: null,
           version: Number(existing.version ?? 0),
           icon: (existing.icon as NoteIcon) ?? null,
-          color: (existing.color as NoteColor) ?? null
+          color: (existing.color as NoteColor) ?? null,
+          isTemplate: Number(existing.is_template ?? 0) !== 0,
+          isSnippet: Number(existing.is_snippet ?? 0) !== 0
         },
         searchContentForPage(db, pageType, currentContent),
         'before_restore',
@@ -1012,7 +1045,9 @@ export function restorePage(db: Database, id: string, input: RestorePageInput = 
         deletedAt: String(existing.deleted_at),
         version: Number(existing.version ?? 0),
         icon: (existing.icon as NoteIcon) ?? null,
-        color: (existing.color as NoteColor) ?? null
+        color: (existing.color as NoteColor) ?? null,
+        isTemplate: Number(existing.is_template ?? 0) !== 0,
+        isSnippet: Number(existing.is_snippet ?? 0) !== 0
       },
       searchContentForPage(db, pageType, currentContent),
       'before_restore',

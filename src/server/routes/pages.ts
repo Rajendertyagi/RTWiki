@@ -74,7 +74,9 @@ export function createPageRoutes(getDbFn: () => ReturnType<typeof getDb>): Hono 
       parameters: [
         { in: 'query', name: 'q', required: false, schema: { type: 'string' } },
         { in: 'query', name: 'limit', required: false, schema: { type: 'integer' } },
-        { in: 'query', name: 'offset', required: false, schema: { type: 'integer' } }
+        { in: 'query', name: 'offset', required: false, schema: { type: 'integer' } },
+        { in: 'query', name: 'template', required: false, schema: { type: 'string' } },
+        { in: 'query', name: 'snippet', required: false, schema: { type: 'string' } }
       ],
       responses: { 200: { description: 'Page list' }, 400: { description: 'Invalid query' } }
     }),
@@ -108,7 +110,24 @@ export function createPageRoutes(getDbFn: () => ReturnType<typeof getDb>): Hono 
             400
           )
         }
-        const result = service.listPages(db, { search, limit, offset })
+        // Template/snippet filters accept only the literal `true`, matching
+        // the refusal style above: an unrecognised value is a caller error,
+        // never a silently ignored filter that returns the wrong page set.
+        const templateRaw = c.req.query('template')
+        const snippetRaw = c.req.query('snippet')
+        if (
+          (templateRaw !== undefined && templateRaw !== 'true') ||
+          (snippetRaw !== undefined && snippetRaw !== 'true')
+        ) {
+          return c.json({ error: "Invalid filter: template and snippet accept only 'true'" }, 400)
+        }
+        const result = service.listPages(db, {
+          search,
+          limit,
+          offset,
+          template: templateRaw === 'true',
+          snippet: snippetRaw === 'true'
+        })
         return c.json(result)
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err)

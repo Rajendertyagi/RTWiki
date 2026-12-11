@@ -72,7 +72,12 @@ export interface PagesController {
   sidebarFilter: string
   setSidebarFilter: (value: string) => void
   selectPage: (id: string | null) => void
-  createPage: (title: string, pageType: PageType, content?: string) => Promise<Page | null>
+  createPage: (
+    title: string,
+    pageType: PageType,
+    content?: string,
+    templateId?: string
+  ) => Promise<Page | null>
   moveTo: (id: string, newParentId: string | null) => void
   moveRelative: (id: string, delta: number) => void
   moveToPosition: (id: string, newParentId: string | null, newPosition: number) => void
@@ -87,6 +92,14 @@ export interface PagesController {
    * and enforces the version guard identically for every field.
    */
   savePageIdentity: (id: string, icon: NoteIcon | null, color: NoteColor | null) => Promise<boolean>
+  /**
+   * Persists template/snippet marking through the same versioned `updatePage`
+   * path identity uses. Omitted flags are left untouched server-side.
+   */
+  savePageFlags: (
+    id: string,
+    flags: { isTemplate?: boolean; isSnippet?: boolean }
+  ) => Promise<boolean>
   /** Merges a page the server already saved through a dedicated atomic endpoint. */
   applyServerPage: (page: Page) => void
   /**
@@ -392,11 +405,21 @@ export function usePagesController(): PagesController {
   )
 
   const createPage = useCallback(
-    async (title: string, pageType: PageType, content?: string): Promise<Page | null> => {
+    async (
+      title: string,
+      pageType: PageType,
+      content?: string,
+      templateId?: string
+    ): Promise<Page | null> => {
       setMutationStatus('saving')
       setMutationError(null)
       try {
-        const page = await api.createPage({ title, pageType, content })
+        // With a templateId the server copies the template verbatim and
+        // ignores content, so none is sent; without one the caller's content
+        // (built-in rich presets) travels exactly as before.
+        const page = await api.createPage(
+          templateId !== undefined ? { title, pageType, templateId } : { title, pageType, content }
+        )
         // Insert into the local list BEFORE refreshing: the selection-sync
         // effect clears selectedPage whenever the list lacks its id, so a
         // bare refreshPages() would bounce the user back to the dashboard
@@ -481,6 +504,32 @@ export function usePagesController(): PagesController {
         return true
       } catch (err) {
         const message = err instanceof Error ? err.message : 'Failed to update page identity'
+        setMutationStatus('error')
+        setMutationError(message)
+        return false
+      }
+    },
+    [applyServerPage, scheduleReset]
+  )
+
+  /**
+   * Writes template/snippet marking through the one versioned update path,
+   * mirroring `savePageIdentity`: the server captures a revision and enforces
+   * the version guard identically, and the returned page is merged locally so
+   * the tree badge and menu check-state re-baseline from authoritative values.
+   */
+  const savePageFlags = useCallback(
+    async (id: string, flags: { isTemplate?: boolean; isSnippet?: boolean }): Promise<boolean> => {
+      setMutationStatus('saving')
+      setMutationError(null)
+      try {
+        const updated = await api.updatePage(id, flags)
+        applyServerPage(updated)
+        setMutationStatus('saved')
+        scheduleReset()
+        return true
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'Failed to update page flags'
         setMutationStatus('error')
         setMutationError(message)
         return false
@@ -596,6 +645,7 @@ export function usePagesController(): PagesController {
     createPage,
     savePageContent,
     savePageIdentity,
+    savePageFlags,
     applyServerPage,
     insertPages,
     moveTo,

@@ -143,7 +143,9 @@ function controllerPage(id: string, icon: NoteIcon | null, color: NoteColor | nu
     deletedAt: null,
     version: 1,
     icon,
-    color
+    color,
+    isTemplate: false,
+    isSnippet: false
   }
 }
 
