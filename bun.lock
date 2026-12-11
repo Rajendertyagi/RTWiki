@@ -30,7 +30,7 @@
         "@mantine/hooks": "9.8.2",
         "@mantine/notifications": "9.8.2",
         "@mantine/schedule": "9.8.2",
-        "@p10node/office-engine": "0.21.0",
+        "@p10node/office-engine": "0.21.1",
         "@shikijs/engine-javascript": "4.6.0",
         "@shikijs/langs": "4.6.0",
         "@shikijs/themes": "4.6.0",
@@ -259,7 +259,7 @@
 
     "@oxc-project/types": ["@oxc-project/types@0.160.0", "", {}, "sha512-gw4k9syEmnckbOgw2A2FU1TBDdX9hfwV9jEn/uio65pguPzwWiXQS3OIJDMEhv9m06tj9XiEe6RoD0YA+LgreA=="],
 
-    "@p10node/office-engine": ["@p10node/office-engine@0.21.0", "", { "peerDependencies": { "pdfjs-dist": ">=4", "react": ">=18", "react-dom": ">=18" }, "optionalPeers": ["pdfjs-dist"] }, "sha512-DAk3lK5Kha0PRfMUImZ7O5CQKrr6YkSnDgw/8FyHufJJB0oQF9O5eb4heXfaCsW/4hEsJDHzACWy9mHgJSWSmA=="],
+    "@p10node/office-engine": ["@p10node/office-engine@0.21.1", "", { "peerDependencies": { "pdfjs-dist": ">=4", "react": ">=18", "react-dom": ">=18" }, "optionalPeers": ["pdfjs-dist"] }, "sha512-c+4ztahzpGsMxXSY7GSFVtw5GURMBWoO+0uvivVVgqOhy0yHBcVVWrcDdNQsK8u3aNPrxb2nZjZkO8KMdWFKEQ=="],
 
     "@playwright/test": ["@playwright/test@1.65.1", "", { "dependencies": { "playwright": "1.65.1" }, "bin": { "playwright": "cli.js" } }, "sha512-y+NCIRm2LvY4slUVWvGh1nujJ8RF/hEisIsq2mtUPgdQC4L701bq5hZGMhrpeXjACvwvO9tj5dJqhvM6TP9lbw=="],
 
