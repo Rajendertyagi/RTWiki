@@ -1,5 +1,6 @@
 import { normaliseMimeType } from '@rtwiki/shared/attachments/document-formats'
 import { resolveCodeLanguage } from '../code/code-registry.js'
+import type { DiagramLanguage } from '../rich-editor/blocks/diagram-render.js'
 
 /**
  * The in-app preview policy for a File Note, derived from the byte-detected
@@ -15,6 +16,7 @@ export type ViewerDocType = 'pdf' | 'docx' | 'xlsx' | 'pptx' | 'csv'
 
 export type FilePreviewStrategy =
   | { kind: 'viewer'; docType: ViewerDocType }
+  | { kind: 'diagram'; language: DiagramLanguage }
   | { kind: 'markdown' }
   | { kind: 'code'; language: string }
   | { kind: 'text' }
@@ -59,6 +61,24 @@ const NO_PREVIEW_MIME_TYPES = new Set([
   'application/epub+zip',
   'application/x-tex'
 ])
+
+/**
+ * Diagram-source extensions for signature-less text, mapped to the host
+ * dispatcher's languages (E4). Checked only inside the text-like branch
+ * below, so a binary Word template named `.dot` (detected `application/msword`)
+ * can never be routed to Graphviz by its name.
+ */
+const DIAGRAM_EXTENSION_LANGUAGES: Readonly<Record<string, DiagramLanguage>> = {
+  mmd: 'mermaid',
+  mermaid: 'mermaid',
+  puml: 'plantuml',
+  plantuml: 'plantuml',
+  pu: 'plantuml',
+  wsd: 'plantuml',
+  iuml: 'plantuml',
+  dot: 'graphviz',
+  gv: 'graphviz'
+}
 
 /** Lower-cased final extension of a display name, or '' when there is none. */
 function extensionOf(displayName: string | undefined): string {
@@ -107,6 +127,8 @@ export function resolvePreviewStrategy(
     const extension = extensionOf(displayName)
     if (extension === 'md') return { kind: 'markdown' }
     if (extension === 'html' || extension === 'htm') return { kind: 'html' }
+    const diagramLanguage = DIAGRAM_EXTENSION_LANGUAGES[extension]
+    if (diagramLanguage !== undefined) return { kind: 'diagram', language: diagramLanguage }
     const language = resolveCodeLanguage(extension)
     if (language !== undefined && language !== 'markdown' && language !== 'html') {
       return { kind: 'code', language }
@@ -128,6 +150,10 @@ export function fileNoteOpenUrl(attachmentUrl: string, strategy: FilePreviewStra
   // Legacy Office files cannot be rendered by /view and are refused at ingest;
   // hiding "Open externally" avoids a 404. Download remains available.
   if (strategy.kind === 'unsupported' && strategy.reason === 'legacy_office') return ''
+  // Diagram sources are signature-less text, and `/view` refuses those with
+  // a 404 (`isServableDocument` requires a non-signatureless format), so
+  // there is no inline external target to offer. Download remains available.
+  if (strategy.kind === 'diagram') return ''
   const isDocument =
     strategy.kind === 'viewer' ||
     strategy.kind === 'unsupported' ||

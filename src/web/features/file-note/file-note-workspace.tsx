@@ -32,6 +32,8 @@ import { RTWIKI_SCROLL } from '../../theme/registry.js'
 import { highlightToTokens } from '../code/shiki-service.js'
 import { PreviewFrame } from '../html/preview-frame.js'
 import { renderMarkdown } from '../markdown/markdown-render.js'
+import { renderDiagramSvg } from '../rich-editor/blocks/diagram-render.js'
+import { DiagramView } from '../rich-editor/blocks/diagram-view.js'
 import type { StatusSaveState } from '../workspace/save-state.js'
 import { DocumentViewer, type DocumentViewerHandle } from './document-viewer.js'
 import {
@@ -145,6 +147,11 @@ export default function FileNoteWorkspace({
   const [actionError, setActionError] = useState<string | null>(null)
   const [conversionWarning, setConversionWarning] = useState<string | null>(null)
   const [highlighted, setHighlighted] = useState<HighlightedCode>({ html: null, plain: '' })
+  // Diagram-source preview (E4): sanitized SVG from the host dispatcher, or
+  // the contained generic error (+ bounded detail) when it cannot draw.
+  const [diagramSvg, setDiagramSvg] = useState<string | null>(null)
+  const [diagramError, setDiagramError] = useState<string | null>(null)
+  const [diagramErrorDetail, setDiagramErrorDetail] = useState<string | null>(null)
   // Phase 2 editing state, reported by the viewer seam (ADR-038).
   const [editing, setEditing] = useState(false)
   const [dirty, setDirty] = useState(false)
@@ -200,9 +207,17 @@ export default function FileNoteWorkspace({
     setLoadError(null)
     setBytes(null)
     setText(null)
+    setDiagramSvg(null)
+    setDiagramError(null)
+    setDiagramErrorDetail(null)
 
+    // Diagram sources read raw bytes, not extracted text: `/text` returns
+    // whitespace-flattened search text, which destroys diagram line breaks.
     const needsBytes =
-      strategy.kind === 'viewer' || strategy.kind === 'image' || strategy.kind === 'media'
+      strategy.kind === 'viewer' ||
+      strategy.kind === 'image' ||
+      strategy.kind === 'media' ||
+      strategy.kind === 'diagram'
     const needsText =
       strategy.kind === 'markdown' ||
       strategy.kind === 'code' ||
@@ -255,6 +270,38 @@ export default function FileNoteWorkspace({
       cancelled = true
     }
   }, [strategy, text, viewerTheme])
+
+  // Diagram sources render through the host dispatcher (E4), never the
+  // office-engine viewer: one diagram pipeline and one sanitizer. View-only;
+  // failures stay contained to this preview with the generic error + detail.
+  // Source text is decoded from the raw bytes fetched above.
+  const diagramText = useMemo(
+    () => (strategy?.kind === 'diagram' && bytes !== null ? new TextDecoder().decode(bytes) : null),
+    [strategy, bytes]
+  )
+  useEffect(() => {
+    if (strategy?.kind !== 'diagram' || diagramText === null) return
+    let cancelled = false
+    void renderDiagramSvg(strategy.language, diagramText, {
+      blockId: pageId,
+      theme: viewerTheme === 'dark' ? 'dark' : 'default',
+      blockType: 'diagram'
+    }).then((result) => {
+      if (cancelled) return
+      if (result.ok) {
+        setDiagramSvg(result.svg)
+        setDiagramError(null)
+        setDiagramErrorDetail(null)
+      } else if (result.code !== 'cancelled' && result.code !== 'empty_source') {
+        setDiagramSvg(null)
+        setDiagramError(result.code)
+        setDiagramErrorDetail(result.detail ?? null)
+      }
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [strategy, diagramText, viewerTheme, pageId])
 
   const handleViewerError = useCallback((message: string) => {
     setLoadError(message)
@@ -786,6 +833,37 @@ export default function FileNoteWorkspace({
             onSave={handleEngineSave}
             onStateChange={handleViewerState}
           />
+        )
+      case 'diagram':
+        if (diagramError !== null) {
+          return (
+            <Alert
+              icon={<IconAlertCircle size={16} />}
+              color="red"
+              variant="light"
+              data-testid="file-note-diagram-error"
+            >
+              <Text size="sm">{UI_TEXT.diagramErrorTitle}</Text>
+              {diagramErrorDetail !== null ? <Text size="xs">{diagramErrorDetail}</Text> : null}
+            </Alert>
+          )
+        }
+        return diagramSvg === null ? (
+          <pre
+            className={`${classes.document} ${RTWIKI_SCROLL}`}
+            data-testid="file-note-diagram-source"
+          >
+            {diagramText ?? ''}
+          </pre>
+        ) : (
+          <DiagramView testIdPrefix="file-note-diagram">
+            <div
+              data-testid="file-note-diagram-svg"
+              // Sanitized by the host dispatcher (sanitizeDiagramSvg) before it reaches this state.
+              // biome-ignore lint/security/noDangerouslySetInnerHtml: contained sanitized SVG rendering
+              dangerouslySetInnerHTML={{ __html: diagramSvg }}
+            />
+          </DiagramView>
         )
       case 'markdown':
         return markdownHtml === null ? null : (

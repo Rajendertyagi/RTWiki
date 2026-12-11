@@ -176,6 +176,48 @@ describe('File Note preview policy', () => {
     expect(resolvePreviewStrategy('text/plain', 'a.html')).toEqual({ kind: 'html' })
   })
 
+  it('routes diagram-source extensions to the host dispatcher by language', () => {
+    for (const ext of ['mmd', 'mermaid']) {
+      expect(resolvePreviewStrategy('text/plain', `a.${ext}`)).toEqual({
+        kind: 'diagram',
+        language: 'mermaid'
+      })
+    }
+    for (const ext of ['puml', 'plantuml', 'pu', 'wsd', 'iuml']) {
+      expect(resolvePreviewStrategy('text/plain', `a.${ext}`)).toEqual({
+        kind: 'diagram',
+        language: 'plantuml'
+      })
+    }
+    for (const ext of ['dot', 'gv']) {
+      expect(resolvePreviewStrategy('text/plain', `a.${ext}`)).toEqual({
+        kind: 'diagram',
+        language: 'graphviz'
+      })
+    }
+    // Empty mime (signature-less) takes the same extension path.
+    expect(resolvePreviewStrategy('', 'a.puml')).toEqual({
+      kind: 'diagram',
+      language: 'plantuml'
+    })
+  })
+
+  it('does not route a binary Word .dot template to Graphviz', () => {
+    // Detected from bytes as msword: the .dot name is only a hint and the
+    // text-like branch is never reached.
+    expect(resolvePreviewStrategy('application/msword', 'template.dot')).toEqual({
+      kind: 'unsupported',
+      reason: 'legacy_office'
+    })
+  })
+
+  it('hides Open externally for diagram sources (/view refuses signature-less text)', () => {
+    const url = '/api/attachments/abc'
+    expect(fileNoteOpenUrl(url, resolvePreviewStrategy('text/plain', 'a.puml'))).toBe('')
+    expect(fileNoteOpenUrl(url, resolvePreviewStrategy('text/plain', 'a.dot'))).toBe('')
+    expect(fileNoteOpenUrl(url, resolvePreviewStrategy('text/plain', 'a.mmd'))).toBe('')
+  })
+
   it('refuses legacy .doc/.ppt and unknown formats with a clear reason', () => {
     expect(resolvePreviewStrategy('application/msword', 'old.doc')).toEqual({
       kind: 'unsupported',

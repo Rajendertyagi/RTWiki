@@ -472,4 +472,75 @@ test.describe('File Note Phase 2 editing', () => {
     // selective, not absence of links.
     expect(hrefs).toContain('https://example.com/spike')
   })
+
+  async function uploadDiagramSource(page: Page, name: string, source: string): Promise<string> {
+    const title = uniqueTitle(`${SPEC_PREFIX}DiagramSrc ${name}`)
+    await createPageViaDialog(page, title, 'file')
+    await openViaFinder(page, title)
+    await expect(page.getByTestId('file-note-workspace')).toBeVisible()
+    await page.getByTestId('file-note-file-input').setInputFiles({
+      name,
+      mimeType: 'text/plain',
+      buffer: Buffer.from(source, 'utf8')
+    })
+    return title
+  }
+
+  test('File Note PlantUML source renders via host dispatcher and persists', async ({ page }) => {
+    test.setTimeout(180_000)
+    await uploadDiagramSource(
+      page,
+      'diagram.puml',
+      '@startuml\nAlice -> Bob: Hello\nBob --> Alice: Hi\n@enduml'
+    )
+    const svg = page.getByTestId('file-note-diagram-svg')
+    await expect(svg).toBeVisible({ timeout: 20_000 })
+    await expect(svg).toContainText('Alice')
+    await expect(svg).toContainText('Bob')
+    // /view refuses signature-less text, so Open externally is hidden;
+    // Download stays available.
+    await expect(page.getByTestId('file-note-open-externally')).toHaveCount(0)
+    await expect(page.getByTestId('file-note-download')).toBeVisible()
+
+    await page.reload()
+    await expect(page.getByTestId('file-note-diagram-svg')).toContainText('Alice', {
+      timeout: 20_000
+    })
+  })
+
+  test('File Note DOT source renders via host dispatcher and persists', async ({ page }) => {
+    test.setTimeout(180_000)
+    await uploadDiagramSource(page, 'graph.dot', 'digraph G {\n  Alpha -> Beta\n}')
+    const svg = page.getByTestId('file-note-diagram-svg')
+    await expect(svg).toBeVisible({ timeout: 20_000 })
+    await expect(svg).toContainText('Alpha')
+    await expect(svg).toContainText('Beta')
+
+    await page.reload()
+    await expect(page.getByTestId('file-note-diagram-svg')).toContainText('Alpha', {
+      timeout: 20_000
+    })
+  })
+
+  test('File Note Mermaid source renders via host dispatcher', async ({ page }) => {
+    test.setTimeout(180_000)
+    await uploadDiagramSource(page, 'chart.mmd', 'flowchart TD\n    A[Start] --> B[End]')
+    const svg = page.getByTestId('file-note-diagram-svg')
+    await expect(svg).toBeVisible({ timeout: 20_000 })
+    await expect(svg).toContainText('Start')
+  })
+
+  test('File Note hostile DOT label produces no script markup', async ({ page }) => {
+    test.setTimeout(180_000)
+    await uploadDiagramSource(
+      page,
+      'hostile.dot',
+      'digraph G {\n  A [label="<script>alert(1)</script>"]\n}'
+    )
+    // Either a sanitized diagram or the contained error state — never script.
+    await expect(
+      page.getByTestId('file-note-diagram-svg').or(page.getByTestId('file-note-diagram-error'))
+    ).toBeVisible({ timeout: 20_000 })
+    await expect(page.getByTestId('file-note-workspace').locator('script')).toHaveCount(0)
+  })
 })

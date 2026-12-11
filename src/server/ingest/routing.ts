@@ -128,9 +128,28 @@ export function sourceCodeLanguageFor(fileName: string): string | null {
  * case where a multipart parser drops a `text/plain` part's Content-Type.
  * Extensions are hints only: byte detection still decides what the file is.
  */
+/**
+ * Diagram-source extensions (E4): signature-less text the File Note preview
+ * routes by extension. Hinting `text/plain` here only lets the bytes reach
+ * detection, which still decides — a binary Word `.dot` template is a CFB
+ * container and is refused long before the signature-less branch.
+ */
+const DIAGRAM_TEXT_EXTENSIONS: ReadonlySet<string> = new Set([
+  'mmd',
+  'mermaid',
+  'puml',
+  'plantuml',
+  'pu',
+  'wsd',
+  'iuml',
+  'dot',
+  'gv'
+])
+
 export function hintedTextTypeFor(fileName: string): string | null {
   const ext = extensionOf(fileName)
   if (ext === null) return null
+  if (DIAGRAM_TEXT_EXTENSIONS.has(ext)) return 'text/plain'
   if (SOURCE_CODE_LANGUAGES[ext] !== undefined) return 'text/plain'
   const format = acceptedFormatForExtension(ext)
   return format?.signatureless ? format.mime : null
