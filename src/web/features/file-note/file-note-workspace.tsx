@@ -1,8 +1,10 @@
 import {
+  ActionIcon,
   Alert,
-  Badge,
   Button,
   Group,
+  Loader,
+  Menu,
   Modal,
   Stack,
   Text,
@@ -17,6 +19,7 @@ import {
 import {
   IconAlertCircle,
   IconDeviceFloppy,
+  IconDots,
   IconDownload,
   IconEdit,
   IconExternalLink,
@@ -45,6 +48,7 @@ import {
 import classes from './file-note-workspace.module.css'
 import {
   type FilePreviewStrategy,
+  fileNoteFormatLabel,
   fileNoteOpenUrl,
   resolvePreviewStrategy
 } from './preview-strategy.js'
@@ -88,6 +92,14 @@ export interface FileNoteWorkspaceProps {
    * other page type shows — with its own actions in the trailing slot.
    */
   onToolbarTrailingReady?: (node: ReactNode | null) => void
+  /** Reports format + size for the global status-bar badge; null clears it. */
+  onFileNoteStatusChange?: (status: FileNoteStatus | null) => void
+}
+
+/** Status-bar badge payload: short format label plus size once bytes load. */
+export interface FileNoteStatus {
+  format: string
+  sizeBytes: number | null
 }
 
 interface InitialContent {
@@ -108,13 +120,6 @@ function canPlayMedia(mediaType: 'audio' | 'video', mimeType: string): boolean {
   return typeof element.canPlayType === 'function' && element.canPlayType(mimeType) !== ''
 }
 
-/** Human-readable size, using binary units so the number matches the OS. */
-function formatSize(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
-}
-
 export default function FileNoteWorkspace({
   pageId,
   version,
@@ -124,7 +129,8 @@ export default function FileNoteWorkspace({
   onPageReplaced,
   onFlushRef,
   onSaveStateChange,
-  onToolbarTrailingReady
+  onToolbarTrailingReady,
+  onFileNoteStatusChange
 }: FileNoteWorkspaceProps): JSX.Element {
   const initial = useMemo<InitialContent>(() => {
     if (storedContent.trim() === '') return { content: null, raw: '' }
@@ -302,6 +308,21 @@ export default function FileNoteWorkspace({
       cancelled = true
     }
   }, [strategy, diagramText, viewerTheme, pageId])
+
+  // Status-bar badge (Track C3): format is known from the stored content,
+  // size joins once bytes load. Cleared on unmount so a stale badge cannot
+  // outlive this page.
+  useEffect(() => {
+    if (content === null) {
+      onFileNoteStatusChange?.(null)
+      return
+    }
+    onFileNoteStatusChange?.({
+      format: fileNoteFormatLabel(content.detectedFormat, content.displayName),
+      sizeBytes: bytes?.byteLength ?? null
+    })
+  }, [content, bytes, onFileNoteStatusChange])
+  useEffect(() => () => onFileNoteStatusChange?.(null), [onFileNoteStatusChange])
 
   const handleViewerError = useCallback((message: string) => {
     setLoadError(message)
@@ -719,57 +740,63 @@ export default function FileNoteWorkspace({
             </Button>
           </>
         ) : null}
-        <Button
-          size="compact-xs"
-          variant="filled"
-          leftSection={<IconUpload size={12} />}
-          onClick={openFilePicker}
-          loading={revisionBusy}
-          disabled={saving}
-          data-testid="file-note-revision-button"
-        >
-          {content === null ? UI_TEXT.fileNoteUpload : UI_TEXT.fileNoteReplace}
-        </Button>
-        {content !== null ? (
-          <>
-            <Button
-              component="a"
-              href={attachmentUrl}
-              download={content.displayName}
-              size="compact-xs"
+        <Menu trigger="click" position="bottom-end">
+          <Menu.Target>
+            <ActionIcon
+              size="sm"
               variant="light"
-              leftSection={<IconDownload size={12} />}
-              data-testid="file-note-download"
+              aria-label={UI_TEXT.fileNoteMoreActions}
+              data-testid="file-note-more-menu"
             >
-              {UI_TEXT.fileNoteDownload}
-            </Button>
-            {viewUrl !== '' ? (
-              <Button
-                component="a"
-                href={viewUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                size="compact-xs"
-                variant="light"
-                leftSection={<IconExternalLink size={12} />}
-                data-testid="file-note-open-externally"
-              >
-                {UI_TEXT.fileNoteOpenExternally}
-              </Button>
+              <IconDots size={16} />
+            </ActionIcon>
+          </Menu.Target>
+          <Menu.Dropdown>
+            <Menu.Item
+              leftSection={<IconUpload size={14} />}
+              rightSection={revisionBusy ? <Loader size="xs" /> : undefined}
+              onClick={openFilePicker}
+              disabled={saving}
+              data-testid="file-note-revision-button"
+            >
+              {content === null ? UI_TEXT.fileNoteUpload : UI_TEXT.fileNoteReplace}
+            </Menu.Item>
+            {content !== null ? (
+              <>
+                <Menu.Item
+                  component="a"
+                  href={attachmentUrl}
+                  download={content.displayName}
+                  leftSection={<IconDownload size={14} />}
+                  data-testid="file-note-download"
+                >
+                  {UI_TEXT.fileNoteDownload}
+                </Menu.Item>
+                {viewUrl !== '' ? (
+                  <Menu.Item
+                    component="a"
+                    href={viewUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    leftSection={<IconExternalLink size={14} />}
+                    data-testid="file-note-open-externally"
+                  >
+                    {UI_TEXT.fileNoteOpenExternally}
+                  </Menu.Item>
+                ) : null}
+                <Menu.Item
+                  leftSection={<IconWorld size={14} />}
+                  rightSection={revisionBusy ? <Loader size="xs" /> : undefined}
+                  onClick={() => void handleConvertToHtml()}
+                  disabled={saving || revisionBusy}
+                  data-testid="file-note-convert-html"
+                >
+                  {UI_TEXT.convertToHtmlLabel}
+                </Menu.Item>
+              </>
             ) : null}
-            <Button
-              size="compact-xs"
-              variant="light"
-              leftSection={<IconWorld size={12} />}
-              onClick={() => void handleConvertToHtml()}
-              loading={revisionBusy}
-              disabled={saving || revisionBusy}
-              data-testid="file-note-convert-html"
-            >
-              {UI_TEXT.convertToHtmlLabel}
-            </Button>
-          </>
-        ) : null}
+          </Menu.Dropdown>
+        </Menu>
         <input
           ref={fileInputRef}
           type="file"
@@ -978,27 +1005,6 @@ export default function FileNoteWorkspace({
         </Alert>
       ) : (
         <>
-          <Group gap="xs" wrap="wrap" aria-label={UI_TEXT.fileNoteMetadata}>
-            <Text size="xs" c="dimmed">
-              {UI_TEXT.fileNoteFormatLabel}:
-            </Text>
-            <Badge variant="light" data-testid="file-note-format">
-              {content.detectedFormat}
-            </Badge>
-            {bytes !== null ? (
-              <>
-                <Text size="xs" c="dimmed">
-                  {UI_TEXT.fileNoteSizeLabel}:
-                </Text>
-                <Text size="xs" c="dimmed" data-testid="file-note-size">
-                  {formatSize(bytes.byteLength)}
-                </Text>
-              </>
-            ) : null}
-            <Text size="xs" c="dimmed" data-testid="file-note-edit-state">
-              {editing ? UI_TEXT.fileNoteEditing : UI_TEXT.fileNoteReadOnly}
-            </Text>
-          </Group>
           {/* biome-ignore lint/a11y/useAriaPropsSupportedByRole: preview state; aria-readonly conveys edit mode to assistive tech */}
           <div
             className={classes.preview}

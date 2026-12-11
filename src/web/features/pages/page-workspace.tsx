@@ -3,6 +3,7 @@ import type { Page, PageType } from '@rtwiki/shared/contracts/pages'
 import { parseHtmlContent } from '@rtwiki/shared/schemas/html-content'
 import type { NoteColor, NoteIcon } from '@rtwiki/shared/schemas/note-identity'
 import { lazy, type ReactNode, Suspense, useEffect, useState } from 'react'
+import type { FileNoteStatus } from '../file-note/file-note-workspace.js'
 import { HtmlPlaceholder } from '../html/html-placeholder.js'
 import { HtmlEditorErrorBoundary } from '../html-editor/html-editor-error-boundary.js'
 import type { EditorStatus } from '../html-editor/use-codemirror.js'
@@ -78,6 +79,8 @@ interface PageWorkspaceProps {
   }) => void
   /** Lifts caret/selection + format error to the global status bar. */
   onEditorStatusChange?: (status: EditorStatus) => void
+  /** Lifts File Note format/size to the global status-bar badge. */
+  onFileNoteStatusChange?: (status: FileNoteStatus | null) => void
   /** All living pages for internal links and Render Note source resolution. */
   linkablePages?: Array<{ id: string; title: string; pageType: PageType; content: string }>
   /** Opens a page through the controller/tab flow. */
@@ -122,6 +125,7 @@ export function PageWorkspace({
   onFlushRef,
   onSaveStateChange,
   onEditorStatusChange,
+  onFileNoteStatusChange,
   linkablePages = EMPTY_LINKABLE_PAGES,
   onOpenPageLink,
   onQuickEditPage,
@@ -389,6 +393,7 @@ export function PageWorkspace({
           onOpenPageLink={onOpenPageLink}
           onQuickEditPage={onQuickEditPage}
           onEditorStatusChange={onEditorStatusChange}
+          onFileNoteStatusChange={onFileNoteStatusChange}
           onSaveContent={onSaveContent}
           onPageReplaced={onPageReplaced}
           onBack={onBack}
@@ -425,6 +430,7 @@ function PageEditors({
   onOpenPageLink,
   onQuickEditPage,
   onEditorStatusChange,
+  onFileNoteStatusChange,
   onSaveContent,
   onPageReplaced,
   onBack,
@@ -448,6 +454,7 @@ function PageEditors({
   onOpenPageLink?: (pageId: string) => void
   onQuickEditPage?: (pageId: string) => void
   onEditorStatusChange?: (status: EditorStatus) => void
+  onFileNoteStatusChange?: (status: FileNoteStatus | null) => void
   onSaveContent?: (id: string, content: string) => Promise<boolean>
   onPageReplaced?: (page: Page) => void
   onBack: () => void
@@ -598,6 +605,7 @@ function PageEditors({
           onFlushRef={onFlushRef}
           onSaveStateChange={onSaveStateChange}
           onToolbarTrailingReady={onFileToolbarTrailingReady}
+          onFileNoteStatusChange={onFileNoteStatusChange}
         />
       </Suspense>
     )

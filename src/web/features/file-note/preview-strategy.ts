@@ -140,6 +140,44 @@ export function resolvePreviewStrategy(
 }
 
 /**
+ * Short format label for the status-bar badge (Track C3): the familiar
+ * extension for known document types, extension fallback for signature-less
+ * text, then the MIME subtype. Pure, like the strategy itself.
+ */
+export function fileNoteFormatLabel(detectedFormat: string, displayName?: string): string {
+  const mime = normaliseMimeType(detectedFormat) ?? detectedFormat
+  switch (mime) {
+    case 'application/vnd.openxmlformats-officedocument.wordprocessingml.document':
+    case 'application/vnd.ms-word.document.macroEnabled.12':
+    case 'application/vnd.openxmlformats-officedocument.wordprocessingml.template':
+    case 'application/vnd.ms-word.template.macroEnabled.12':
+      return 'DOCX'
+    case 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet':
+    case 'application/vnd.ms-excel.sheet.macroEnabled.12':
+    case 'application/vnd.openxmlformats-officedocument.spreadsheetml.template':
+    case 'application/vnd.ms-excel.template.macroEnabled.12':
+      return 'XLSX'
+    case 'application/vnd.openxmlformats-officedocument.presentationml.presentation':
+    case 'application/vnd.ms-powerpoint.presentation.macroEnabled.12':
+    case 'application/vnd.openxmlformats-officedocument.presentationml.template':
+    case 'application/vnd.ms-powerpoint.template.macroEnabled.12':
+    case 'application/vnd.openxmlformats-officedocument.presentationml.slideshow':
+    case 'application/vnd.ms-powerpoint.slideshow.macroEnabled.12':
+      return 'PPTX'
+    case 'application/pdf':
+      return 'PDF'
+    case 'text/csv':
+      return 'CSV'
+    default: {
+      const ext = extensionOf(displayName)
+      if (ext !== '') return ext.toUpperCase()
+      const subtype = mime.split('/').pop() ?? mime
+      return subtype.toUpperCase()
+    }
+  }
+}
+
+/**
  * The "Open externally" target for a File Note. Documents use ADR-016's
  * separate inline `/view` route; images and media are already drawn inline by
  * the download route, so they use the canonical URL directly. Download always

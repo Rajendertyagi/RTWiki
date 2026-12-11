@@ -218,12 +218,15 @@ test.describe('Runtime audit — seven page types', () => {
       mimeType: 'application/pdf',
       buffer: pdfBuffer()
     })
+    await page.getByTestId('file-note-more-menu').click()
     await expect(
       page.getByTestId('file-note-download'),
       'J06 step 2: download control must appear'
     ).toBeVisible({ timeout: 15_000 })
+    await page.keyboard.press('Escape')
     await expectSaved(page, 'J06 step 3')
     await page.reload()
+    await page.getByTestId('file-note-more-menu').click()
     await expect(
       page.getByTestId('file-note-download'),
       'J06 step 4: file reference must survive reload'

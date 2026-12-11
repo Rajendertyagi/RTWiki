@@ -3,6 +3,7 @@ import '@p10node/office-engine/styles.css'
 import officeWorkerUrl from '@p10node/office-engine/worker?url'
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef } from 'react'
+import { fileNoteEngineTheme } from './file-note-engine-theme.js'
 import { neutraliseHostileLinks } from './neutralise-hostile-links.js'
 import type { ViewerDocType } from './preview-strategy.js'
 import { viewerPdfAssetsUrl } from './viewer-config.js'
@@ -160,7 +161,7 @@ export const DocumentViewer = forwardRef<DocumentViewerHandle, DocumentViewerPro
           headless={true}
           captureSelectAll={false}
           injectStyles={false}
-          theme={theme}
+          theme={fileNoteEngineTheme(theme)}
           worker={officeWorker}
           pdfjs={pdfjs}
           controller={controller}

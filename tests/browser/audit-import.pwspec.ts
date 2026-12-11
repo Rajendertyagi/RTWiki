@@ -249,6 +249,7 @@ test.describe('Runtime audit — import', () => {
     await setSelect(page, 'Import as', 'File Note')
     await confirm(page)
     await openViaFinder(page, 'audit-pdf-note')
+    await page.getByTestId('file-note-more-menu').click()
     await expect(page.getByTestId('file-note-download'), 'I11: download control').toBeVisible({
       timeout: 15_000
     })

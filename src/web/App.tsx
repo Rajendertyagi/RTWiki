@@ -17,6 +17,7 @@ import { debugLog } from './diagnostics/debug-log.js'
 import { Calendar } from './features/calendar/calendar.js'
 import { ScheduleNotifierHost } from './features/calendar/schedule-notifications.js'
 import { Dashboard } from './features/dashboard/dashboard.js'
+import type { FileNoteStatus } from './features/file-note/file-note-workspace.js'
 import { QuickFinder } from './features/finder/quick-finder.js'
 import {
   caretPositionLabel,
@@ -55,7 +56,6 @@ import {
 import { QuickEditDialog } from './features/workspace/quick-edit-dialog.js'
 import { StatusBar, type StatusSaveState } from './features/workspace/status-bar.js'
 import { useBuildUpdate } from './features/workspace/use-build-update.js'
-
 import {
   loadWorkspaceSession,
   resolveRestorableWorkspace,
@@ -74,6 +74,7 @@ import {
 } from './services/import-api.js'
 import { isNativeMode } from './services/native-bridge.js'
 import { downloadTextFile, sanitizeFileName } from './util/file-download.js'
+import { formatFileNoteStatus } from './util/format-size.js'
 import { pagePreviewText } from './util/page-preview-text.js'
 import { recordRecentPage } from './util/recent-pages.js'
 
@@ -538,6 +539,8 @@ export function App(): JSX.Element {
       void (async () => {
         try {
           if (await flushQuietly()) {
+            setEditorStatus(null)
+            setFileNoteStatus(null)
             controller.selectPage(targetId)
             syncHistory(targetId, true, committedHistoryRef)
           } else {
@@ -572,6 +575,8 @@ export function App(): JSX.Element {
   const handleSelectPage = useCallback(
     async (id: string | null): Promise<boolean> => {
       if (!(await flushQuietly())) return false
+      setEditorStatus(null)
+      setFileNoteStatus(null)
       controller.selectPage(id)
       if (id !== null) {
         // Genuinely-opened tracking for the Ctrl+K finder.
@@ -765,6 +770,8 @@ export function App(): JSX.Element {
     setSettingsOpen(false)
     setCalendarOpen(false)
     setTrashOpen(false)
+    setEditorStatus(null)
+    setFileNoteStatus(null)
     controller.selectPage(null)
     // The URL must follow the selection. Going Home without this left
     // `?page=<id>` in the address bar, and since a deep link is honoured on
@@ -786,6 +793,7 @@ export function App(): JSX.Element {
   const buildUpdateAvailable = useBuildUpdate()
   const [pageSaveError, setPageSaveError] = useState<string | null>(null)
   const [editorStatus, setEditorStatus] = useState<EditorStatus | null>(null)
+  const [fileNoteStatus, setFileNoteStatus] = useState<FileNoteStatus | null>(null)
 
   // Global Ctrl+K page finder and ? Keyboard Shortcuts Modal listeners.
   const [finderOpen, setFinderOpen] = useState(false)
@@ -879,6 +887,8 @@ export function App(): JSX.Element {
     const tabResult = closeInTabs(openTabs, deleteTarget.id, controller.selectedPage?.id ?? null)
     setOpenTabs(tabResult.tabs)
     if (tabResult.activatePageId !== (controller.selectedPage?.id ?? null)) {
+      setEditorStatus(null)
+      setFileNoteStatus(null)
       controller.selectPage(tabResult.activatePageId)
       // Deleting the open page must not leave the address bar naming it.
       syncHistory(tabResult.activatePageId, isPopstateRef.current, committedHistoryRef)
@@ -893,6 +903,8 @@ export function App(): JSX.Element {
     const result = closeInTabs(openTabs, pageId, controller.selectedPage?.id ?? null)
     setOpenTabs(result.tabs)
     if (isActive) {
+      setEditorStatus(null)
+      setFileNoteStatus(null)
       controller.selectPage(result.activatePageId)
       // Closing a tab is a navigation and the URL must follow it. Without
       // this, closing the last tab left `?page=<id>` in the address bar and a
@@ -972,7 +984,13 @@ export function App(): JSX.Element {
       saveError={pageSaveState === 'error' ? pageSaveError : null}
       onRetry={() => void flushQuietly()}
     >
-      {editorStatus ? (
+      {controller.selectedPage.pageType === 'file' ? (
+        fileNoteStatus ? (
+          <Text size="xs" c="dimmed" data-testid="status-file-badge">
+            {formatFileNoteStatus(fileNoteStatus)}
+          </Text>
+        ) : null
+      ) : editorStatus ? (
         <>
           <Text size="xs" c="dimmed" data-testid="status-caret-position">
             {caretPositionLabel(editorStatus)}
@@ -1180,6 +1198,7 @@ export function App(): JSX.Element {
                 setPageSaveError(state.error ?? null)
               }}
               onEditorStatusChange={setEditorStatus}
+              onFileNoteStatusChange={setFileNoteStatus}
               onCreatePage={async (title) => {
                 const created = await controller.createPage(title, 'rich')
                 return created ? { id: created.id } : null

@@ -43,6 +43,11 @@ function fixture(name: string): Buffer {
   return readFileSync(join(FIX, name))
 }
 
+/** Opens the File Note ••• actions menu (Track C1: secondary actions live there). */
+async function openFileNoteMenu(page: Page): Promise<void> {
+  await page.getByTestId('file-note-more-menu').click()
+}
+
 async function uploadFixture(
   page: Page,
   file: string,
@@ -57,7 +62,9 @@ async function uploadFixture(
     mimeType: mime,
     buffer: fixture(file)
   })
+  await openFileNoteMenu(page)
   await expect(page.getByTestId('file-note-download')).toBeVisible({ timeout: 20_000 })
+  await page.keyboard.press('Escape')
   await expect(page.getByTestId('file-note-viewer')).toBeVisible({ timeout: 20_000 })
   await page.waitForTimeout(2500)
   return { title, pageId: '' }
@@ -99,7 +106,7 @@ async function expectSearchable(page: Page, pageId: string, token: string): Prom
 
 async function editDocx(page: Page, token: string): Promise<void> {
   await page.getByTestId('file-note-edit-toggle').click()
-  await expect(page.getByTestId('file-note-edit-state')).toContainText('Editing')
+  await expect(page.locator('[aria-readonly="false"]')).toBeVisible()
   await page.getByText('SPIKE_TOKEN_DOCX paragraph text for extraction.').click()
   await page.keyboard.press('End')
   await page.keyboard.type(` ${token}`)
@@ -118,6 +125,7 @@ test.describe('File Note Phase 2 editing', () => {
     await expect(page.getByTestId('file-note-viewer')).toContainText('EDITED_TOKEN_DOCX_P2', {
       timeout: 20_000
     })
+    await expect(page.getByTestId('status-file-badge')).toContainText('DOCX')
     await expectSearchable(page, pageId, 'EDITED_TOKEN_DOCX_P2')
   })
 
@@ -126,7 +134,7 @@ test.describe('File Note Phase 2 editing', () => {
     const { title } = await uploadFixture(page, 'sample.xlsx', XLSX_MIME)
     const pageId = await pageIdByTitle(page, title)
     await page.getByTestId('file-note-edit-toggle').click()
-    await expect(page.getByTestId('file-note-edit-state')).toContainText('Editing')
+    await expect(page.locator('[aria-readonly="false"]')).toBeVisible()
     await page.getByText('SPIKE_TOKEN_XLSX').first().click()
     await page.keyboard.type('EDITED_TOKEN_XLSX_P2')
     await page.keyboard.press('Enter')
@@ -145,7 +153,7 @@ test.describe('File Note Phase 2 editing', () => {
     const { title } = await uploadFixture(page, 'sample.pptx', PPTX_MIME)
     const pageId = await pageIdByTitle(page, title)
     await page.getByTestId('file-note-edit-toggle').click()
-    await expect(page.getByTestId('file-note-edit-state')).toContainText('Editing')
+    await expect(page.locator('[aria-readonly="false"]')).toBeVisible()
     await page.getByText('Body text here.').click()
     await page.keyboard.press('End')
     await page.keyboard.type(' EDITED_TOKEN_PPTX_P2')
@@ -165,7 +173,7 @@ test.describe('File Note Phase 2 editing', () => {
     await expect(page.getByTestId('file-note-viewer')).toContainText('SPIKE_TOKEN_PDF')
     await expect(page.getByTestId('file-note-edit-toggle')).toHaveCount(0)
     await expect(page.getByTestId('file-note-save-button')).toHaveCount(0)
-    await expect(page.getByTestId('file-note-edit-state')).toContainText('Read-only')
+    await expect(page.locator('[aria-readonly="true"]')).toBeVisible()
 
     await uploadFixture(page, 'sample.csv', 'text/csv')
     await expect(page.getByTestId('file-note-viewer')).toContainText('SPIKE_TOKEN_CSV')
@@ -198,7 +206,7 @@ test.describe('File Note Phase 2 editing', () => {
     await expect(page.getByText(/changed elsewhere/).first()).toBeVisible({ timeout: 20_000 })
     // Dirty retained: Save is still enabled and we are still editing.
     await expect(page.getByTestId('file-note-save-button')).toBeEnabled()
-    await expect(page.getByTestId('file-note-edit-state')).toContainText('Editing')
+    await expect(page.locator('[aria-readonly="false"]')).toBeVisible()
   })
 
   test('guard Cancel: stays on page with no pending-flush banner', async ({ page }) => {
@@ -212,7 +220,7 @@ test.describe('File Note Phase 2 editing', () => {
     await page.getByTestId('file-note-flush-cancel').click()
     await expect(flushDialog(page)).toBeHidden()
     await expect(page.getByTestId('file-note-viewer')).toBeVisible()
-    await expect(page.getByTestId('file-note-edit-state')).toContainText('Editing')
+    await expect(page.locator('[aria-readonly="false"]')).toBeVisible()
     await expect(page.getByTestId('pending-flush-error')).toHaveCount(0)
     expect(title).toContain('Edit sample.docx')
   })
@@ -280,9 +288,7 @@ test.describe('File Note Phase 2 editing', () => {
     // never accepted — it cannot be silently lost when saved bytes reload.
     await page.keyboard.type(' EDITED_TOKEN_SAVEFLIGHT_B')
     await expect(page.getByTestId('file-note-save-button')).toBeDisabled({ timeout: 20_000 })
-    await expect(page.getByTestId('file-note-edit-state')).toContainText('Read-only', {
-      timeout: 15_000
-    })
+    await expect(page.locator('[aria-readonly="true"]')).toBeVisible({ timeout: 15_000 })
     // Token A (in the snapshot) is committed and searchable; B never was.
     await expectSearchable(page, pageId, 'EDITED_TOKEN_SAVEFLIGHT_A')
     const resB = await page.request.get(
@@ -342,9 +348,7 @@ test.describe('File Note Phase 2 editing', () => {
       { timeout: 20_000 }
     )
     await expect(page.getByText(/changed elsewhere/)).toHaveCount(0)
-    await expect(page.getByTestId('file-note-edit-state')).toContainText('Read-only', {
-      timeout: 15_000
-    })
+    await expect(page.locator('[aria-readonly="true"]')).toBeVisible({ timeout: 15_000 })
     expect(revisionRequests).toBe(1)
   })
 
@@ -352,6 +356,7 @@ test.describe('File Note Phase 2 editing', () => {
     test.setTimeout(180_000)
     await uploadFixture(page, 'sample.docx', DOCX_MIME)
     await editDocx(page, 'EDITED_TOKEN_CONVERT_CANCEL')
+    await openFileNoteMenu(page)
     await page.getByTestId('file-note-convert-html').click()
     await expect(flushDialog(page)).toBeVisible({ timeout: 15_000 })
     await page.getByTestId('file-note-flush-cancel').click()
@@ -359,13 +364,14 @@ test.describe('File Note Phase 2 editing', () => {
     // Still a file note, still editing: conversion did not happen.
     await expect(page.getByTestId('file-note-workspace')).toBeVisible()
     await expect(page.getByTestId('file-note-viewer')).toBeVisible()
-    await expect(page.getByTestId('file-note-edit-state')).toContainText('Editing')
+    await expect(page.locator('[aria-readonly="false"]')).toBeVisible()
   })
 
   test('convert after flush-save shows notice and stays a file note', async ({ page }) => {
     test.setTimeout(180_000)
     await uploadFixture(page, 'sample.docx', DOCX_MIME)
     await editDocx(page, 'EDITED_TOKEN_CONVERT_SAVE')
+    await openFileNoteMenu(page)
     await page.getByTestId('file-note-convert-html').click()
     await expect(flushDialog(page)).toBeVisible({ timeout: 15_000 })
     await page.getByTestId('file-note-flush-save').click()
@@ -377,7 +383,7 @@ test.describe('File Note Phase 2 editing', () => {
     })
     await expect(page.getByTestId('file-note-workspace')).toBeVisible()
     await expect(page.getByTestId('file-note-viewer')).toBeVisible()
-    await expect(page.getByTestId('file-note-edit-state')).toContainText('Read-only')
+    await expect(page.locator('[aria-readonly="true"]')).toBeVisible()
   })
 
   test('popstate back prompts flush and restores URL on Cancel (popstate regression)', async ({
@@ -498,9 +504,11 @@ test.describe('File Note Phase 2 editing', () => {
     await expect(svg).toContainText('Alice')
     await expect(svg).toContainText('Bob')
     // /view refuses signature-less text, so Open externally is hidden;
-    // Download stays available.
+    // Download stays available (inside the ••• menu).
+    await openFileNoteMenu(page)
     await expect(page.getByTestId('file-note-open-externally')).toHaveCount(0)
     await expect(page.getByTestId('file-note-download')).toBeVisible()
+    await page.keyboard.press('Escape')
 
     await page.reload()
     await expect(page.getByTestId('file-note-diagram-svg')).toContainText('Alice', {
