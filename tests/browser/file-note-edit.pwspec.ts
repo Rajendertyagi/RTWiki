@@ -289,11 +289,13 @@ test.describe('File Note Phase 2 editing', () => {
     await page.waitForTimeout(1500)
     await page.getByTestId('file-note-edit-toggle').click()
     await page.waitForTimeout(1500)
-    const hostile = await viewer.evaluate((el) =>
-      Array.from(el.querySelectorAll('[href]'))
-        .map((a) => a.getAttribute('href') ?? '')
-        .filter((h) => /^(javascript|data|vbscript|file|blob):/i.test(h))
+    const hrefs = await viewer.evaluate((el) =>
+      Array.from(el.querySelectorAll('[href]')).map((a) => a.getAttribute('href') ?? '')
     )
-    expect(hostile).toEqual([])
+    // (a) No hostile-scheme href survives in the host DOM after toggles.
+    expect(hrefs.filter((h) => /^(javascript|data|vbscript|file|blob):/i.test(h))).toEqual([])
+    // (b) The benign https link IS rendered with its href — filtering is
+    // selective, not absence of links.
+    expect(hrefs).toContain('https://example.com/spike')
   })
 })

@@ -165,6 +165,9 @@ export default function FileNoteWorkspace({
   // (the engine's own late post-save report would otherwise win the race and
   // leave the workspace read-only over preserved, still-editable edits).
   const restoreEditingRef = useRef(false)
+  // In-flight save guard: the Save button is disabled while saving, but the
+  // Ctrl+S path is not — a second save must never start over a running one.
+  const savingRef = useRef(false)
   const flushResolverRef = useRef<((choice: 'save' | 'discard' | 'cancel') => void) | null>(null)
   const colorScheme = useComputedColorScheme('light')
   const viewerTheme: 'light' | 'dark' = colorScheme === 'dark' ? 'dark' : 'light'
@@ -304,51 +307,57 @@ export default function FileNoteWorkspace({
   const saveViaController = useCallback(async (): Promise<boolean> => {
     const handle = viewerHandleRef.current
     if (!handle) return false
-    // Bound the restore flag to this save attempt: a stale flag from an
-    // earlier failure must not survive into (or past) this save.
-    restoreEditingRef.current = false
-    const done = new Promise<boolean>((resolve) => {
-      saveResolverRef.current = resolve
-    })
+    if (savingRef.current) return false
+    savingRef.current = true
     try {
-      // Exit edit mode BEFORE save() takes its snapshot, synchronously and
-      // with no await between the two calls. The snapshot is taken at save()
-      // time, so leaving edit mode first makes the save window deterministic:
-      // keystrokes after this point land in view mode and cannot be silently
-      // lost when the saved bytes reload. The user re-enters Edit mode after
-      // saving (explicit-save model). On failure, restore edit mode so the
-      // preserved edits stay editable for a retry.
-      handle.setEditing(false)
-      await handle.save()
-    } catch {
-      restoreEditingRef.current = true
-      handle.setEditing(true)
-      editingRef.current = true
-      setEditing(true)
-      setEngineSaving(false)
-      saveResolverRef.current?.(false)
-      saveResolverRef.current = null
-      return false
-    }
-    let timer: ReturnType<typeof setTimeout> | undefined
-    const timeout = new Promise<boolean>((resolve) => {
-      timer = setTimeout(() => resolve(false), 20_000)
-    })
-    const result = await Promise.race([done, timeout])
-    if (timer !== undefined) clearTimeout(timer)
-    if (!result) {
-      // The engine swallows onSave failures (save() resolves, the resolver
-      // answers false), so failure also arrives here — restore edit mode on
-      // this path too, or a failed save would strand preserved edits in
-      // view mode.
-      restoreEditingRef.current = true
-      handle.setEditing(true)
-      editingRef.current = true
-      setEditing(true)
-    } else {
+      // Bound the restore flag to this save attempt: a stale flag from an
+      // earlier failure must not survive into (or past) this save.
       restoreEditingRef.current = false
+      const done = new Promise<boolean>((resolve) => {
+        saveResolverRef.current = resolve
+      })
+      try {
+        // Exit edit mode BEFORE save() takes its snapshot, synchronously and
+        // with no await between the two calls. The snapshot is taken at save()
+        // time, so leaving edit mode first makes the save window deterministic:
+        // keystrokes after this point land in view mode and cannot be silently
+        // lost when the saved bytes reload. The user re-enters Edit mode after
+        // saving (explicit-save model). On failure, restore edit mode so the
+        // preserved edits stay editable for a retry.
+        handle.setEditing(false)
+        await handle.save()
+      } catch {
+        restoreEditingRef.current = true
+        handle.setEditing(true)
+        editingRef.current = true
+        setEditing(true)
+        setEngineSaving(false)
+        saveResolverRef.current?.(false)
+        saveResolverRef.current = null
+        return false
+      }
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const timeout = new Promise<boolean>((resolve) => {
+        timer = setTimeout(() => resolve(false), 20_000)
+      })
+      const result = await Promise.race([done, timeout])
+      if (timer !== undefined) clearTimeout(timer)
+      if (!result) {
+        // The engine swallows onSave failures (save() resolves, the resolver
+        // answers false), so failure also arrives here — restore edit mode on
+        // this path too, or a failed save would strand preserved edits in
+        // view mode.
+        restoreEditingRef.current = true
+        handle.setEditing(true)
+        editingRef.current = true
+        setEditing(true)
+      } else {
+        restoreEditingRef.current = false
+      }
+      return result
+    } finally {
+      savingRef.current = false
     }
-    return result
   }, [])
 
   const handleToggleEditing = useCallback(() => {
@@ -413,6 +422,14 @@ export default function FileNoteWorkspace({
   const handleFileChosen = useCallback(
     async (file: File | undefined): Promise<void> => {
       if (!file) return
+      // Exit edit mode synchronously BEFORE the upload request, for the same
+      // snapshot-determinism reason as save: otherwise the engine stays in
+      // edit mode over the new bytes while the success path below clears the
+      // dirty flags, desyncing editing/dirty state. On failure, restore edit
+      // mode (same restoreEditingRef pattern as save failure) for a retry.
+      const wasEditing = editingRef.current
+      viewerHandleRef.current?.setEditing(false)
+      restoreEditingRef.current = false
       setRevisionBusy(true)
       setActionError(null)
       onSaveStateChange?.({ isDirty: false, saveState: 'saving' })
@@ -438,6 +455,12 @@ export default function FileNoteWorkspace({
         setDirty(false)
         onSaveStateChange?.({ isDirty: false, saveState: 'saved' })
       } catch (err) {
+        if (wasEditing) {
+          restoreEditingRef.current = true
+          viewerHandleRef.current?.setEditing(true)
+          editingRef.current = true
+          setEditing(true)
+        }
         const message = err instanceof Error ? err.message : UI_TEXT.fileNoteUploadFailed
         setActionError(message)
         onSaveStateChange?.({ isDirty: false, saveState: 'error', error: message })
@@ -504,6 +527,9 @@ export default function FileNoteWorkspace({
     setDirty(false)
     setEngineSaving(false)
     setSaveBusy(false)
+    // Emit clean so a previous page's pending/error/saving status cannot
+    // linger in the shared status bar after mount or a page change.
+    onSaveStateChange?.({ isDirty: false, saveState: 'clean' })
     if (pageChanged) {
       editingRef.current = false
       setEditing(false)
