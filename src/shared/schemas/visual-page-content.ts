@@ -58,10 +58,25 @@ export const MAX_VISUAL_PAGE_BLOCKS = 50
 /** Per-block source ceiling, matching the v1 limit it replaces. */
 const MAX_VISUAL_SOURCE_LENGTH = 100_000
 
+/**
+ * Diagram languages a visual-page block may be written in (ADR-039/040).
+ * Mermaid is the default every existing page already uses.
+ */
+export const VISUAL_PAGE_DIAGRAM_LANGUAGES = ['mermaid', 'plantuml', 'graphviz'] as const
+
+export type VisualPageDiagramLanguage = (typeof VISUAL_PAGE_DIAGRAM_LANGUAGES)[number]
+
 /** One diagram or mind map on a page. */
 export const VisualPageBlockSchema = z.object({
   id: z.string().min(1).max(64),
   source: z.string().max(MAX_VISUAL_SOURCE_LENGTH),
+  /**
+   * The block's diagram language. Optional with **no zod default**, so a
+   * stored block without it stays absent on read and normalises to Mermaid
+   * in {@link parseVisualPageContent}; serialisation omits Mermaid again, so
+   * existing pages round-trip byte-identically and no migration is needed.
+   */
+  language: z.enum(VISUAL_PAGE_DIAGRAM_LANGUAGES).optional(),
   /**
    * The block's own box, as pixel strings. Both optional, and a block that has
    * neither is laid out by the workspace rather than by a stored size.
@@ -104,10 +119,15 @@ const VisualPageContentV1Schema = z.object({
  */
 const LEGACY_SINGLE_BLOCK_ID = 'main'
 
+/** A block as callers work with it: language always present (normalised on read). */
+export interface NormalisedVisualPageBlock extends VisualPageBlock {
+  language: VisualPageDiagramLanguage
+}
+
 /** The normalised shape every caller works with, whichever version was stored. */
 export interface NormalisedVisualPage {
   type: VisualPageType
-  blocks: VisualPageBlock[]
+  blocks: NormalisedVisualPageBlock[]
 }
 
 export type ParseVisualPageResult =
@@ -149,7 +169,10 @@ export function parseVisualPageContent(stored: string): ParseVisualPageResult {
       ok: true,
       value: {
         type: toCanonicalVisualPageType(asV2.data.type),
-        blocks: asV2.data.blocks
+        blocks: asV2.data.blocks.map((block) => ({
+          ...block,
+          language: block.language ?? 'mermaid'
+        }))
       }
     }
   }
@@ -159,14 +182,19 @@ export function parseVisualPageContent(stored: string): ParseVisualPageResult {
       ok: true,
       value: {
         type: toCanonicalVisualPageType(asV1.data.type),
-        blocks: [{ id: LEGACY_SINGLE_BLOCK_ID, source: asV1.data.source }]
+        blocks: [{ id: LEGACY_SINGLE_BLOCK_ID, source: asV1.data.source, language: 'mermaid' }]
       }
     }
   }
   return { ok: false, error: 'Stored content is not a valid visual page document.' }
 }
 
-/** Serialises a block list as v2. This is the only version written from now on. */
+/**
+ * Serialises a block list as v2. This is the only version written from now on.
+ *
+ * `language` is omitted when Mermaid (the default), so existing Mermaid
+ * pages serialise byte-identically; PlantUML/Graphviz are written explicitly.
+ */
 export function serializeVisualPageBlocks(
   type: VisualPageType,
   blocks: readonly VisualPageBlock[]
@@ -174,7 +202,10 @@ export function serializeVisualPageBlocks(
   return JSON.stringify({
     version: 2,
     type,
-    blocks: blocks.slice(0, MAX_VISUAL_PAGE_BLOCKS)
+    blocks: blocks.slice(0, MAX_VISUAL_PAGE_BLOCKS).map((block) => {
+      const { language, ...rest } = block
+      return language && language !== 'mermaid' ? { ...rest, language } : rest
+    })
   })
 }
 

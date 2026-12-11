@@ -322,6 +322,21 @@
   margin: 0 auto;
 }
 
+/* PlantUML/Graphviz draw dark-on-transparent for a light surface (neither
+ * package has a dark theme): in dark mode their hosts sit on white so the
+ * drawing stays readable. Scoped to non-Mermaid renderings only — Mermaid
+ * keeps its own theming. The svg cap keeps fixed-dimension renderer output
+ * from overflowing its container; declared after `.actual` so it wins at
+ * equal specificity for these hosts. */
+.lightSurface {
+  background: var(--mantine-color-white);
+}
+
+.svgHost.lightSurface :global(svg) {
+  max-width: 100%;
+  height: auto;
+}
+
 /* `.zoomControls` and `.zoomLabel` are gone with the legacy zoom they styled. */
 
 .editPane {

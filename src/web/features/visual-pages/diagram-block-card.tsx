@@ -1,7 +1,7 @@
 import { useSortable } from '@dnd-kit/sortable'
 import { CSS } from '@dnd-kit/utilities'
 import { ActionIcon, Group, Text, Tooltip } from '@mantine/core'
-import type { VisualPageBlock } from '@rtwiki/shared/schemas/visual-page-content'
+import type { NormalisedVisualPageBlock } from '@rtwiki/shared/schemas/visual-page-content'
 import {
   IconChevronDown,
   IconChevronUp,
@@ -14,8 +14,10 @@ import { useCallback, useRef } from 'react'
 import { LAYOUT, UI_TEXT } from '../../config/index.js'
 import type { CSSVars } from '../../style-props.js'
 import { ResizableBlockContainer } from '../rich-editor/blocks/block-resize.js'
+import type { DiagramLanguage } from '../rich-editor/blocks/diagram-render.js'
 import { DiagramView } from '../rich-editor/blocks/diagram-view.js'
 import { DiagramCanvas } from './diagram-canvas.js'
+import { DiagramLanguageSelect } from './diagram-toolbar.js'
 import classes from './mermaid-workspace.module.css'
 
 /**
@@ -40,18 +42,19 @@ import classes from './mermaid-workspace.module.css'
  * when the user meant to resize, or swallowing a click on "delete".
  */
 export interface DiagramBlockCardProps {
-  block: VisualPageBlock
+  block: NormalisedVisualPageBlock
   /** Position in the page's block list, used for testids and the visible label. */
   index: number
   total: number
   pageType: 'diagram'
   pageId: string
-  mermaidBlockType: 'diagram' | 'mindMap'
   colorScheme: string
   fit: boolean
   renderSeq: number
   /** Persists a new stored size for this block. */
   onResize: (blockId: string, width: string, height: string) => void
+  /** Persists a language switch for this block (source text is kept). */
+  onLanguageChange: (blockId: string, language: DiagramLanguage) => void
   onEdit: (index: number) => void
   onMove: (index: number, delta: -1 | 1) => void
   onRemove: (index: number) => void
@@ -68,11 +71,11 @@ export function DiagramBlockCard({
   total,
   pageType,
   pageId,
-  mermaidBlockType,
   colorScheme,
   fit,
   renderSeq,
   onResize,
+  onLanguageChange,
   onEdit,
   onMove,
   onRemove
@@ -150,6 +153,11 @@ export function DiagramBlockCard({
               <Text size="xs" c="dimmed" data-testid={`${pageType}-block-title-${index}`}>
                 {blockLabel(index + 1, total)}
               </Text>
+              <DiagramLanguageSelect
+                language={block.language}
+                onChange={(language) => onLanguageChange(block.id, language)}
+                testId={`${pageType}-block-language-${index}`}
+              />
             </Group>
             <Group gap={2} wrap="nowrap">
               <Tooltip label={UI_TEXT.diagramEditBlockLabel}>
@@ -228,7 +236,7 @@ export function DiagramBlockCard({
               <DiagramCanvas
                 source={block.source}
                 renderKey={`${pageId}-${block.id}`}
-                mermaidBlockType={mermaidBlockType}
+                language={block.language}
                 colorScheme={colorScheme}
                 fit={fit}
                 renderSeq={renderSeq}

@@ -45,6 +45,7 @@ Architecture Decision Records (ADRs) capture significant design decisions made d
 | [ADR-037](ADR-037-user-templates-and-snippets.md) | User Templates and Snippets | **Accepted** (implemented and audited on `feature/templates-snippets`; owner sign-off pending) |
 | [ADR-038](ADR-038-office-engine-file-note-viewer.md) | Office Engine as the File Note Viewer | **Accepted** (supersedes only ADR-027's viewer-library choice, its stale `.xls` clause, and narrowly its CSP sentence for `img-src`) |
 | [ADR-039](ADR-039-diagram-renderer-languages.md) | PlantUML and Graphviz Diagram Languages | **Accepted** (Rich diagram block only; Diagram page surfaces are Phase E2) |
+| [ADR-040](ADR-040-visual-page-diagram-languages.md) | Diagram Languages on Visual Pages | **Accepted** (optional `language` field, no migration; E2 scope only) |
 
 ## How to Read an ADR
 

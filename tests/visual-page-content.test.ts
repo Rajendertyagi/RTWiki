@@ -60,7 +60,9 @@ describe('visual page content', () => {
     expect(parsed.ok).toBe(true)
     if (!parsed.ok) return
     expect(parsed.value.type).toBe('diagram')
-    expect(parsed.value.blocks).toEqual([{ id: 'main', source: 'mindmap\n  root((Old))' }])
+    expect(parsed.value.blocks).toEqual([
+      { id: 'main', source: 'mindmap\n  root((Old))', language: 'mermaid' }
+    ])
   })
 
   it('still rejects an unknown type marker', () => {
@@ -78,7 +80,9 @@ describe('visual page content', () => {
     const stored = serializeVisualPageBlocks('diagram', blocks)
     expect(JSON.parse(stored).version).toBe(2)
     const parsed = parseVisualPageContent(stored)
-    expect(parsed.ok && parsed.value.blocks).toEqual(blocks)
+    expect(parsed.ok && parsed.value.blocks).toEqual([
+      { id: 'x', source: 'graph TD\n A-->B', language: 'mermaid' }
+    ])
   })
 
   it('starts a new page with one block, already in v2', () => {
@@ -121,6 +125,50 @@ describe('visual page content', () => {
     expect(parseVisualPageContent('null').ok).toBe(false)
     expect(parseVisualPageContent('[]').ok).toBe(false)
     expect(parseVisualPageContent(JSON.stringify({ version: 9, type: 'diagram' })).ok).toBe(false)
+  })
+
+  it('normalises a missing language to mermaid on read', () => {
+    const stored = JSON.stringify({
+      version: 2,
+      type: 'diagram',
+      blocks: [{ id: 'a', source: 'flowchart TD' }]
+    })
+    const parsed = parseVisualPageContent(stored)
+    expect(parsed.ok).toBe(true)
+    if (!parsed.ok) return
+    expect(parsed.value.blocks[0].language).toBe('mermaid')
+  })
+
+  it('omits mermaid on write so old pages stay byte-identical', () => {
+    const stored = '{"version":2,"type":"diagram","blocks":[{"id":"a","source":"flowchart TD"}]}'
+    const parsed = parseVisualPageContent(stored)
+    expect(parsed.ok).toBe(true)
+    if (!parsed.ok) return
+    expect(serializeVisualPageBlocks('diagram', parsed.value.blocks)).toBe(stored)
+  })
+
+  it('writes plantuml/graphviz explicitly and reads them back', () => {
+    const stored = serializeVisualPageBlocks('diagram', [
+      { id: 'p', source: '@startuml\nA->B\n@enduml', language: 'plantuml' },
+      { id: 'g', source: 'digraph G { A->B }', language: 'graphviz' },
+      { id: 'm', source: 'flowchart TD', language: 'mermaid' }
+    ])
+    expect(stored).toContain('"language":"plantuml"')
+    expect(stored).toContain('"language":"graphviz"')
+    expect(stored).not.toContain('"language":"mermaid"')
+    const parsed = parseVisualPageContent(stored)
+    expect(parsed.ok).toBe(true)
+    if (!parsed.ok) return
+    expect(parsed.value.blocks.map((b) => b.language)).toEqual(['plantuml', 'graphviz', 'mermaid'])
+  })
+
+  it('rejects an unknown language', () => {
+    const stored = JSON.stringify({
+      version: 2,
+      type: 'diagram',
+      blocks: [{ id: 'a', source: 'x', language: 'dot' }]
+    })
+    expect(parseVisualPageContent(stored).ok).toBe(false)
   })
 
   it('rejects a block with no id, which would be unkeyable', () => {

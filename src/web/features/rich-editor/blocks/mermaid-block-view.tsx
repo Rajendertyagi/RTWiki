@@ -102,9 +102,11 @@ export function MermaidBlockView({
   const [draft, setDraft] = useState(source)
   const [committedSvg, setCommittedSvg] = useState<string | null>(null)
   const [errorCode, setErrorCode] = useState<RenderErrorCode | null>(null)
+  const [errorDetail, setErrorDetail] = useState<string | null>(null)
   const [renderSeq, setRenderSeq] = useState(0)
   const [liveSvg, setLiveSvg] = useState<string | null>(null)
   const [liveError, setLiveError] = useState<RenderErrorCode | null>(null)
+  const [liveErrorDetail, setLiveErrorDetail] = useState<string | null>(null)
   const [debouncedDraft] = useDebouncedValue(draft, PREVIEW_REBUILD_DEBOUNCE_MS)
   const [fit, setFit] = useState(true)
   // Bumped on every committed render so React remounts the SVG host and
@@ -130,6 +132,7 @@ export function MermaidBlockView({
     const gen = ++committedGenRef.current
     const ac = new AbortController()
     setErrorCode(null)
+    setErrorDetail(null)
     void effectiveRender(source, {
       theme: colorScheme === 'dark' ? 'dark' : 'default',
       blockId,
@@ -146,6 +149,7 @@ export function MermaidBlockView({
         if (result.code === 'cancelled' || result.code === 'empty_source') return
         setCommittedSvg(null)
         setErrorCode(result.code)
+        setErrorDetail(result.detail ?? null)
       }
     })
     return () => ac.abort()
@@ -162,6 +166,7 @@ export function MermaidBlockView({
     const gen = ++liveGenRef.current
     const ac = new AbortController()
     setLiveError(null)
+    setLiveErrorDetail(null)
     void effectiveRender(debouncedDraft, {
       theme: colorScheme === 'dark' ? 'dark' : 'default',
       blockId,
@@ -177,6 +182,7 @@ export function MermaidBlockView({
         if (result.code === 'cancelled' || result.code === 'empty_source') return
         setLiveSvg(null)
         setLiveError(result.code)
+        setLiveErrorDetail(result.detail ?? null)
       }
     })
     return () => ac.abort()
@@ -241,7 +247,9 @@ export function MermaidBlockView({
       // only one whose overflow is reachable (see `diagram-view.module.css`). Two
       // zoom mechanisms on one block meant the block's scale depended on which
       // controls the reader happened to press.
-      className={`${classes.svgHost} ${fit ? classes.fit : classes.actual}`}
+      className={`${classes.svgHost} ${fit ? classes.fit : classes.actual}${
+        language !== 'mermaid' && colorScheme === 'dark' ? ` ${classes.lightSurface}` : ''
+      }`}
       data-testid={`${blockType}-svg`}
       // Sanitized by svg-sanitize.ts (script/handler/external-ref removal)
       // and Mermaid strict-mode DOMPurify before it reaches this state.
@@ -320,9 +328,16 @@ export function MermaidBlockView({
               {fitToggle}
             </Group>
             {liveError !== null ? (
-              <Text size="sm" c="red" className={classes.previewError} role="alert">
-                {ERROR_MESSAGES[liveError]}
-              </Text>
+              <>
+                <Text size="sm" c="red" className={classes.previewError} role="alert">
+                  {ERROR_MESSAGES[liveError]}
+                </Text>
+                {liveErrorDetail !== null ? (
+                  <Text size="xs" c="red" mt={4}>
+                    {liveErrorDetail}
+                  </Text>
+                ) : null}
+              </>
             ) : liveSvg !== null ? (
               <div className={`${classes.previewScroll} ${RTWIKI_SCROLL}`}>
                 {renderSvg(liveSvg, liveRenderKey)}
@@ -345,6 +360,11 @@ export function MermaidBlockView({
         <Text size="sm" c="red">
           {ERROR_MESSAGES[errorCode]}
         </Text>
+        {errorDetail !== null ? (
+          <Text size="xs" c="red">
+            {errorDetail}
+          </Text>
+        ) : null}
         <div className={classes.editActions}>
           <Button
             size="compact-xs"

@@ -427,8 +427,8 @@ describe('inline style objects', () => {
     // CSS/custom properties alone. Each entry is keyed by "relative/path:line"
     // and carries a reason so the allowlist is auditable.
     const ALLOWED_RUNTIME_STYLES: Record<string, string> = {
-      'src/web/features/visual-pages/diagram-block-card.tsx:116':
-        'dnd-kit sortable transform/transition/zIndex plus runtime block width/height custom properties (definition at :102-108)',
+      'src/web/features/visual-pages/diagram-block-card.tsx:119':
+        'dnd-kit sortable transform/transition/zIndex plus runtime block width/height custom properties (definition at :105-111)',
       'src/web/features/tabs/tab-strip.tsx:164':
         'dnd-kit sortable transform/transition/zIndex (definition at :147-151)',
       'src/web/features/sidebar/tree-context-menu.tsx:365':

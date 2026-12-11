@@ -125,6 +125,12 @@ export interface MermaidRenderFailure {
   ok: false
   /** Bounded machine-readable failure code (never raw error text). */
   code: 'parse_error' | 'render_error' | 'cancelled' | 'empty_source'
+  /**
+   * Optional bounded renderer detail for display as escaped text. The
+   * Mermaid path never sets it; PlantUML/Graphviz failures may carry the
+   * renderer's own message, trimmed by the dispatcher.
+   */
+  detail?: string
 }
 
 export type MermaidRenderResult = MermaidRenderSuccess | MermaidRenderFailure

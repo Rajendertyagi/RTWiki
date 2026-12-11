@@ -2,7 +2,7 @@ import { Button, Text } from '@mantine/core'
 import { IconRefresh } from '@tabler/icons-react'
 import { useEffect, useRef, useState } from 'react'
 import { UI_TEXT } from '../../config/index.js'
-import { renderMermaidSvg } from '../rich-editor/blocks/mermaid-render.js'
+import { type DiagramLanguage, renderDiagramSvg } from '../rich-editor/blocks/diagram-render.js'
 import classes from './mermaid-workspace.module.css'
 
 /** Why a diagram failed to draw. Owned here because this is where it is produced. */
@@ -22,14 +22,15 @@ export type RenderErrorCode = 'parse_error' | 'render_error'
  * sanitisation changed; it was moved, not rewritten.
  */
 export interface DiagramCanvasProps {
-  /** Mermaid source for this block. */
+  /** Diagram source for this block, in `language`. */
   source: string
   /**
    * Unique per block on the page. Becomes the pipeline's render id, so two blocks
    * cannot collide on one document.
    */
   renderKey: string
-  mermaidBlockType: 'diagram' | 'mindMap'
+  /** The block's diagram language. The Diagram page itself is always `diagram`. */
+  language: DiagramLanguage
   colorScheme: string
   fit: boolean
   /**
@@ -44,7 +45,7 @@ export interface DiagramCanvasProps {
 export function DiagramCanvas({
   source,
   renderKey,
-  mermaidBlockType,
+  language,
   colorScheme,
   fit,
   renderSeq,
@@ -52,6 +53,7 @@ export function DiagramCanvas({
 }: DiagramCanvasProps): JSX.Element {
   const [svg, setSvg] = useState<string | null>(null)
   const [errorCode, setErrorCode] = useState<RenderErrorCode | null>(null)
+  const [errorDetail, setErrorDetail] = useState<string | null>(null)
   // The block's own retry counter, separate from the page-level `renderSeq`. The
   // page's Refresh reaches every block; this one re-renders only the block whose
   // Retry was pressed, which is the point of having it on that block.
@@ -69,11 +71,11 @@ export function DiagramCanvas({
     const gen = ++genRef.current
     const ac = new AbortController()
     setErrorCode(null)
-    void renderMermaidSvg(source, {
+    setErrorDetail(null)
+    void renderDiagramSvg(language, source, {
       theme: colorScheme === 'dark' ? 'dark' : 'default',
       blockId: renderKey,
-      blockType: mermaidBlockType,
-      signal: ac.signal
+      blockType: 'diagram'
     }).then((result) => {
       if (gen !== genRef.current) return
       if (result.ok) {
@@ -84,10 +86,11 @@ export function DiagramCanvas({
         if (result.code === 'cancelled' || result.code === 'empty_source') return
         setSvg(null)
         setErrorCode(result.code)
+        setErrorDetail(result.detail ?? null)
       }
     })
     return () => ac.abort()
-  }, [source, colorScheme, renderSeq, localSeq, renderKey, mermaidBlockType])
+  }, [source, colorScheme, renderSeq, localSeq, renderKey, language])
 
   if (errorCode !== null) {
     return (
@@ -95,6 +98,11 @@ export function DiagramCanvas({
         <Text size="sm" c="red">
           {UI_TEXT.diagramErrorTitle}
         </Text>
+        {errorDetail !== null ? (
+          <Text size="xs" c="red" mt={4}>
+            {errorDetail}
+          </Text>
+        ) : null}
         <Button
           size="compact-xs"
           variant="light"
@@ -123,7 +131,9 @@ export function DiagramCanvas({
     // surfaces cannot drift apart again. See the comment there for why the wrapper
     // does not sit inside the element carrying `data-testid="diagram-rendered"`.
     <div
-      className={`${classes.svgHost} ${fit ? classes.fit : classes.actual}`}
+      className={`${classes.svgHost} ${fit ? classes.fit : classes.actual}${
+        language !== 'mermaid' && colorScheme === 'dark' ? ` ${classes.lightSurface}` : ''
+      }`}
       // Named so a test can address *this* diagram. Without it the only svgs
       // inside a block card are the action icons in its toolbar, and a locator
       // scoped to the card finds a 24x24 icon and reads it as the diagram.

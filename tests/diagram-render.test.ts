@@ -101,9 +101,23 @@ describe('renderDiagramSvg plantuml/graphviz', () => {
     }
   })
 
-  it('reports render_error for undrawable PlantUML source', async () => {
+  it('reports render_error with bounded detail for undrawable PlantUML source', async () => {
     const result = await renderDiagramSvg('plantuml', 'this is not plantuml at all {{{', opts)
     expect(result.ok).toBe(false)
-    if (!result.ok) expect(result.code).toBe('render_error')
+    if (!result.ok) {
+      expect(result.code).toBe('render_error')
+      expect(result.detail).toBeTruthy()
+      expect(result.detail?.length).toBeLessThanOrEqual(300)
+    }
+  })
+
+  it('reports render_error with bounded detail for undrawable Graphviz source', async () => {
+    const result = await renderDiagramSvg('graphviz', 'digraph { A -> } {{{', opts)
+    expect(result.ok).toBe(false)
+    if (!result.ok) {
+      expect(result.code).toBe('render_error')
+      expect(result.detail).toBeTruthy()
+      expect(result.detail?.length).toBeLessThanOrEqual(300)
+    }
   })
 })

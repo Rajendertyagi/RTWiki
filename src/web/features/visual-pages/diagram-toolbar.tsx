@@ -1,7 +1,8 @@
-import { Button, Group } from '@mantine/core'
+import { Button, Group, Select } from '@mantine/core'
 import { IconPlus } from '@tabler/icons-react'
 
 import { UI_TEXT } from '../../config/index.js'
+import { type DiagramLanguage, isDiagramLanguage } from '../rich-editor/blocks/diagram-render.js'
 import { DiagramTemplateBar } from '../rich-editor/blocks/diagram-template-bar.js'
 import type { EditorCapabilities } from '../workspace/capabilities.js'
 import { DocumentToolbar } from '../workspace/document-toolbar.js'
@@ -18,6 +19,38 @@ import type { DiagramCreateActions } from './mermaid-workspace.js'
  * keeps its own measured overflow inside that slot.
  */
 const DIAGRAM_CAPABILITIES: EditorCapabilities = { commands: {}, state: () => ({}) }
+
+/**
+ * The one per-block language selector, used in the block card's bar.
+ * Switching keeps the block's source text verbatim; the caller persists the
+ * new language and the canvas re-renders in it.
+ */
+export function DiagramLanguageSelect({
+  language,
+  onChange,
+  testId
+}: {
+  language: DiagramLanguage
+  onChange: (language: DiagramLanguage) => void
+  testId: string
+}): JSX.Element {
+  return (
+    <Select
+      size="xs"
+      label={UI_TEXT.diagramLanguageLabel}
+      value={language}
+      onChange={(value) => {
+        if (isDiagramLanguage(value)) onChange(value)
+      }}
+      data={[
+        { value: 'mermaid', label: UI_TEXT.diagramLanguageMermaid },
+        { value: 'plantuml', label: UI_TEXT.diagramLanguagePlantuml },
+        { value: 'graphviz', label: UI_TEXT.diagramLanguageGraphviz }
+      ]}
+      data-testid={testId}
+    />
+  )
+}
 
 export function DiagramToolbar({ actions }: { actions: DiagramCreateActions }): JSX.Element {
   return (

@@ -15,6 +15,11 @@ import { sanitizeDiagramSvg } from './svg-sanitize.js'
  *
  * The standalone packages are lazy-imported so neither lands in the initial
  * application chunk; only a block actually using that language pays for it.
+ *
+ * One drawing per block: `render()` (the first drawing) is used deliberately.
+ * Both packages also export `renderEach` for sources holding several
+ * `@startuml` blocks/graphs, and `toPng` for PNG export — noted as future
+ * options, not wired in E2.
  */
 
 export type DiagramLanguage = 'mermaid' | 'plantuml' | 'graphviz'
@@ -52,7 +57,14 @@ export async function renderDiagramSvg(
       return { ok: false, code: 'render_error' }
     }
     return { ok: true, svg: clean }
-  } catch {
-    return { ok: false, code: 'render_error' }
+  } catch (err) {
+    // Surface the renderer's own message as bounded, escaped display text
+    // (callers render it as text, never HTML). Mermaid failures carry no
+    // detail; this path is PlantUML/Graphviz only.
+    const raw = err instanceof Error ? err.message.trim() : ''
+    const detail = raw.length > 0 ? raw.slice(0, 300) : undefined
+    return detail
+      ? { ok: false, code: 'render_error', detail }
+      : { ok: false, code: 'render_error' }
   }
 }
