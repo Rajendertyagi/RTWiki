@@ -110,6 +110,10 @@ The localhost import API (`POST /api/v1/import/pages`) must be bound to the loop
 - Import is idempotent per client-supplied request id; duplicate submissions do not create duplicate pages.
 - Custom JavaScript inside an imported package is confined to the sandbox (§2.4) and has no database, filesystem, or network access. The sandbox itself is built and enforced by the app-wide CSP, so this requirement is satisfiable — but the import route that would carry package JavaScript into it does not exist.
 
+### 2.6 Office-engine File Note viewer
+
+File Note PDF/Office/CSV bytes render in the host DOM through office-engine with bytes-in rendering and no network egress ([ADR-038](adr/ADR-038-office-engine-file-note-viewer.md)): the engine worker is a same-origin Vite asset (no blob workers, which the CSP would block), and pdf.js is host-provided with a same-origin worker plus same-origin `/pdf-assets/` (cmaps, fonts, wasm) — no CDN fallback exists anywhere in this wiring. The one narrow CSP widening for the viewer is `img-src 'self' data: blob:`, for embedded images/charts only (ADR-038 decision 2); no other directive is widened. Because rendered document links land in the host DOM, a `MutationObserver` plus `neutraliseHostileLinks` (`src/web/features/file-note/neutralise-hostile-links.ts`) enforce the `http:`/`https:`/`mailto:`/fragment-only href policy on `href`/`xlink:href`, removing executable schemes from engine output.
+
 ## 3. Attachment Safety
 
 Implemented by `src/server/attachments/`, `src/shared/attachments/image-formats.ts` and `src/shared/attachments/document-formats.ts`; the contract is recorded in [ADR-013](adr/ADR-013-image-attachments.md) and inline viewing in [ADR-016](adr/ADR-016-inline-document-viewing.md).
@@ -213,7 +217,7 @@ The Hono backend sets the following headers on every response via the official
 |--------|-------|---------|
 | `X-Content-Type-Options` | `nosniff` | Prevent MIME-type sniffing |
 | `X-Frame-Options` | `DENY` | Prevent clickjacking (internal app, not framed) |
-| `Content-Security-Policy` | `default-src 'self'; script-src 'self' 'nonce-<per-response>'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'` | Restrict resource loading to local assets; allowlist nonce'd scripts |
+| `Content-Security-Policy` | `default-src 'self'; script-src 'self' 'nonce-<per-response>'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'` | Restrict resource loading to local assets; allowlist nonce'd scripts; `blob:` images only for office-engine embedded images/charts (§2.6) |
 | `Referrer-Policy` | `no-referrer` | Prevent leaking internal paths |
 | `Permissions-Policy` | `geolocation=(), microphone=(), camera=()` | Deny powerful web platform features |
 

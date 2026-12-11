@@ -14,6 +14,31 @@ const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingm
 const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
 const PPTX_MIME = 'application/vnd.openxmlformats-officedocument.presentationml.presentation'
 
+/**
+ * Every page this spec creates carries this prefix (uniqueTitle suffixes
+ * appended). The shared throwaway DB accumulates pages across specs, and
+ * ~15-20 pages per run here push tree rows outside the virtualized window
+ * for later specs — so afterEach deletes exactly this spec's pages.
+ */
+const SPEC_PREFIX = 'FileNoteEdit '
+
+test.afterEach(async ({ request }) => {
+  const ids: string[] = []
+  for (let offset = 0; ; offset += 100) {
+    const res = await request.get(`/api/pages?limit=100&offset=${offset}`)
+    if (!res.ok()) return
+    const body = (await res.json()) as { pages: Array<{ id: string; title: string }> }
+    for (const p of body.pages) {
+      if (p.title.startsWith(SPEC_PREFIX)) ids.push(p.id)
+    }
+    if (body.pages.length < 100) break
+  }
+  for (const id of ids) {
+    // Tolerant: a page may already be gone; non-ok responses are ignored.
+    await request.delete(`/api/pages/${id}`).catch(() => undefined)
+  }
+})
+
 function fixture(name: string): Buffer {
   return readFileSync(join(FIX, name))
 }
@@ -23,7 +48,7 @@ async function uploadFixture(
   file: string,
   mime: string
 ): Promise<{ title: string; pageId: string }> {
-  const title = uniqueTitle(`Edit ${file}`)
+  const title = uniqueTitle(`${SPEC_PREFIX}${file}`)
   await createPageViaDialog(page, title, 'file')
   await openViaFinder(page, title)
   await expect(page.getByTestId('file-note-workspace')).toBeVisible()
@@ -178,7 +203,7 @@ test.describe('File Note Phase 2 editing', () => {
 
   test('guard Cancel: stays on page with no pending-flush banner', async ({ page }) => {
     test.setTimeout(180_000)
-    const otherTitle = uniqueTitle('Guard Other')
+    const otherTitle = uniqueTitle(`${SPEC_PREFIX}Guard Other`)
     await createPageViaDialog(page, otherTitle, 'rich')
     const { title } = await uploadFixture(page, 'sample.docx', DOCX_MIME)
     await editDocx(page, 'EDITED_TOKEN_GUARD_CANCEL')
@@ -209,7 +234,7 @@ test.describe('File Note Phase 2 editing', () => {
 
   test('guard Discard: navigates away without saving', async ({ page }) => {
     test.setTimeout(180_000)
-    const otherTitle = uniqueTitle('Guard Discard Other')
+    const otherTitle = uniqueTitle(`${SPEC_PREFIX}Guard Discard Other`)
     await createPageViaDialog(page, otherTitle, 'rich')
     const { title } = await uploadFixture(page, 'sample.docx', DOCX_MIME)
     const pageId = await pageIdByTitle(page, title)
@@ -227,7 +252,7 @@ test.describe('File Note Phase 2 editing', () => {
 
   test('guard Save: saves, then navigates; token searchable', async ({ page }) => {
     test.setTimeout(180_000)
-    const otherTitle = uniqueTitle('Guard Save Other')
+    const otherTitle = uniqueTitle(`${SPEC_PREFIX}Guard Save Other`)
     await createPageViaDialog(page, otherTitle, 'rich')
     const { title } = await uploadFixture(page, 'sample.docx', DOCX_MIME)
     const pageId = await pageIdByTitle(page, title)
@@ -244,7 +269,7 @@ test.describe('File Note Phase 2 editing', () => {
     page
   }) => {
     test.setTimeout(180_000)
-    const otherTitle = uniqueTitle('Saveflight Other')
+    const otherTitle = uniqueTitle(`${SPEC_PREFIX}Saveflight Other`)
     await createPageViaDialog(page, otherTitle, 'rich')
     const { title } = await uploadFixture(page, 'sample.docx', DOCX_MIME)
     const pageId = await pageIdByTitle(page, title)
@@ -359,7 +384,7 @@ test.describe('File Note Phase 2 editing', () => {
     page
   }) => {
     test.setTimeout(180_000)
-    const otherTitle = uniqueTitle('Popstate Other')
+    const otherTitle = uniqueTitle(`${SPEC_PREFIX}Popstate Other`)
     await createPageViaDialog(page, otherTitle, 'rich')
     const { title } = await uploadFixture(page, 'sample.docx', DOCX_MIME)
     const pageId = await pageIdByTitle(page, title)
@@ -396,7 +421,7 @@ test.describe('File Note Phase 2 editing', () => {
     page
   }) => {
     test.setTimeout(180_000)
-    const otherTitle = uniqueTitle('Popstate Reentrant Other')
+    const otherTitle = uniqueTitle(`${SPEC_PREFIX}Popstate Reentrant Other`)
     await createPageViaDialog(page, otherTitle, 'rich')
     const { title } = await uploadFixture(page, 'sample.docx', DOCX_MIME)
     const pageId = await pageIdByTitle(page, title)

@@ -168,6 +168,9 @@ export default function FileNoteWorkspace({
   // In-flight save guard: the Save button is disabled while saving, but the
   // Ctrl+S path is not — a second save must never start over a running one.
   const savingRef = useRef(false)
+  // Convert-to-HTML single-flight guard, mutually exclusive with save/upload
+  // via savingRef: a second convert (or one during a save/upload) is ignored.
+  const convertingRef = useRef(false)
   // Latest known server version: prop-synced below and updated synchronously
   // on every successful revision (save/upload/convert) so the convert guard
   // can tell whether a flush-triggered save moved the version. The sync
@@ -539,6 +542,8 @@ export default function FileNoteWorkspace({
    * dropped. A stale version is refused with no mutation.
    */
   const handleConvertToHtml = useCallback(async (): Promise<void> => {
+    if (convertingRef.current || savingRef.current) return
+    convertingRef.current = true
     setRevisionBusy(true)
     setActionError(null)
     setConversionWarning(null)
@@ -564,6 +569,7 @@ export default function FileNoteWorkspace({
       setActionError(err instanceof Error ? err.message : UI_TEXT.convertFailedLabel)
     } finally {
       setRevisionBusy(false)
+      convertingRef.current = false
     }
   }, [pageId, flush, onPageReplaced])
 
@@ -710,6 +716,7 @@ export default function FileNoteWorkspace({
               leftSection={<IconWorld size={12} />}
               onClick={() => void handleConvertToHtml()}
               loading={revisionBusy}
+              disabled={saving || revisionBusy}
               data-testid="file-note-convert-html"
             >
               {UI_TEXT.convertToHtmlLabel}
