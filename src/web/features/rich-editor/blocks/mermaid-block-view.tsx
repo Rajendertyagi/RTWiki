@@ -248,8 +248,8 @@ export function MermaidBlockView({
       // zoom mechanisms on one block meant the block's scale depended on which
       // controls the reader happened to press.
       className={`${classes.svgHost} ${fit ? classes.fit : classes.actual}${
-        language !== 'mermaid' && colorScheme === 'dark' ? ` ${classes.lightSurface}` : ''
-      }`}
+        language !== 'mermaid' ? ` ${classes.fitRenderer}` : ''
+      }${language !== 'mermaid' && colorScheme === 'dark' ? ` ${classes.lightSurface}` : ''}`}
       data-testid={`${blockType}-svg`}
       // Sanitized by svg-sanitize.ts (script/handler/external-ref removal)
       // and Mermaid strict-mode DOMPurify before it reaches this state.

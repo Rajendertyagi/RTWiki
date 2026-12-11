@@ -75,7 +75,8 @@ export function DiagramCanvas({
     void renderDiagramSvg(language, source, {
       theme: colorScheme === 'dark' ? 'dark' : 'default',
       blockId: renderKey,
-      blockType: 'diagram'
+      blockType: 'diagram',
+      signal: ac.signal
     }).then((result) => {
       if (gen !== genRef.current) return
       if (result.ok) {
@@ -132,8 +133,8 @@ export function DiagramCanvas({
     // does not sit inside the element carrying `data-testid="diagram-rendered"`.
     <div
       className={`${classes.svgHost} ${fit ? classes.fit : classes.actual}${
-        language !== 'mermaid' && colorScheme === 'dark' ? ` ${classes.lightSurface}` : ''
-      }`}
+        language !== 'mermaid' ? ` ${classes.fitRenderer}` : ''
+      }${language !== 'mermaid' && colorScheme === 'dark' ? ` ${classes.lightSurface}` : ''}`}
       // Named so a test can address *this* diagram. Without it the only svgs
       // inside a block card are the action icons in its toolbar, and a locator
       // scoped to the card finds a 24x24 icon and reads it as the diagram.

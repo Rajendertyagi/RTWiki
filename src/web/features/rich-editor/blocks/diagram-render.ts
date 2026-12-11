@@ -37,7 +37,13 @@ export function isDiagramLanguage(value: unknown): value is DiagramLanguage {
 export async function renderDiagramSvg(
   language: DiagramLanguage,
   source: string,
-  opts: { blockId: string; theme: MermaidTheme; blockType: 'diagram' | 'mindMap' }
+  opts: {
+    blockId: string
+    theme: MermaidTheme
+    blockType: 'diagram' | 'mindMap'
+    /** Aborts a queued or in-flight render whose caller no longer wants it. */
+    signal?: AbortSignal
+  }
 ): Promise<MermaidRenderResult> {
   if (language === 'mermaid') {
     return renderMermaidSvg(source, opts)
@@ -47,11 +53,19 @@ export async function renderDiagramSvg(
   if (source.trim().length === 0) {
     return { ok: false, code: 'empty_source' }
   }
+  // The standalone renderers are synchronous and cannot abort mid-render;
+  // honour the signal at the two points where it can still save the work.
+  if (opts.signal?.aborted) {
+    return { ok: false, code: 'cancelled' }
+  }
   try {
     const svg =
       language === 'plantuml'
         ? (await import('@p10node/plantuml')).render(source).svg
         : (await import('@p10node/graphviz')).render(source).svg
+    if (opts.signal?.aborted) {
+      return { ok: false, code: 'cancelled' }
+    }
     const clean = sanitizeDiagramSvg(svg)
     if (!clean) {
       return { ok: false, code: 'render_error' }

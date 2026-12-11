@@ -299,7 +299,8 @@ export default function MermaidPageWorkspace({
     void renderDiagramSvg(liveLanguage, debouncedDraft, {
       theme: colorScheme === 'dark' ? 'dark' : 'default',
       blockId: liveRenderId,
-      blockType: MERMAID_BLOCK_TYPE
+      blockType: MERMAID_BLOCK_TYPE,
+      signal: ac.signal
     }).then((result) => {
       if (gen !== liveGenRef.current) return
       if (result.ok) {
@@ -604,8 +605,8 @@ export default function MermaidPageWorkspace({
   const renderSvgArea = (currentSvg: string): JSX.Element => (
     <div
       className={`${classes.svgHost} ${fit ? classes.fit : classes.actual}${
-        liveLanguage !== 'mermaid' && colorScheme === 'dark' ? ` ${classes.lightSurface}` : ''
-      }`}
+        liveLanguage !== 'mermaid' ? ` ${classes.fitRenderer}` : ''
+      }${liveLanguage !== 'mermaid' && colorScheme === 'dark' ? ` ${classes.lightSurface}` : ''}`}
     >
       {/* Sanitized by svg-sanitize.ts + Mermaid strict-mode DOMPurify. */}
       <div

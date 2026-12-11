@@ -111,6 +111,25 @@ describe('renderDiagramSvg plantuml/graphviz', () => {
     }
   })
 
+  it('returns cancelled for an already-aborted signal (plantuml)', async () => {
+    const ac = new AbortController()
+    ac.abort()
+    expect(
+      await renderDiagramSvg('plantuml', '@startuml\nA->B\n@enduml', {
+        ...opts,
+        signal: ac.signal
+      })
+    ).toEqual({ ok: false, code: 'cancelled' })
+  })
+
+  it('returns cancelled for an already-aborted signal (graphviz)', async () => {
+    const ac = new AbortController()
+    ac.abort()
+    expect(
+      await renderDiagramSvg('graphviz', 'digraph G { A->B }', { ...opts, signal: ac.signal })
+    ).toEqual({ ok: false, code: 'cancelled' })
+  })
+
   it('reports render_error with bounded detail for undrawable Graphviz source', async () => {
     const result = await renderDiagramSvg('graphviz', 'digraph { A -> } {{{', opts)
     expect(result.ok).toBe(false)

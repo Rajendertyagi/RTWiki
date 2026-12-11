@@ -195,11 +195,19 @@ test.describe('Diagram page languages', () => {
       })
       .toBe(true)
 
+    // The fit cap is scheme-independent: in light mode (no light surface)
+    // the fixed-dimension PlantUML SVG is still capped to its container.
+    await page.emulateMedia({ colorScheme: 'light' })
     await page.reload()
     await expect(page.getByTestId('diagram-workspace')).toBeVisible({ timeout: 20_000 })
     await expect(page.getByTestId('diagram-block-0-svg')).toContainText('Carol', {
       timeout: 20_000
     })
+    const lightMaxWidth = await page.getByTestId('diagram-block-0-svg').evaluate((el) => {
+      const inner = el.querySelector('svg')
+      return inner ? getComputedStyle(inner).maxWidth : null
+    })
+    expect(lightMaxWidth).toBe('100%')
     await expect(page.getByTestId('diagram-block-language-0')).toHaveValue('PlantUML')
   })
 

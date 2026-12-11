@@ -388,14 +388,17 @@
 /* PlantUML/Graphviz draw dark-on-transparent for a light surface (neither
  * package has a dark theme): in dark mode their hosts sit on white so the
  * drawing stays readable. Scoped to non-Mermaid renderings only — Mermaid
- * keeps its own theming. The svg cap keeps fixed-dimension renderer output
- * from overflowing its container; declared after `.actual` so it wins at
- * equal specificity for these hosts. */
+ * keeps its own theming. */
 .lightSurface {
   background: var(--mantine-color-white);
 }
 
-.lightSurface :global(svg) {
+/* Fit is separate from contrast: both standalone renderers emit fixed
+ * width/height attributes, so non-Mermaid hosts carry `.fitRenderer` in
+ * EVERY colour scheme and their SVG is capped to the container. Scoped to
+ * `.fit` so Actual-size mode keeps natural dimensions and scrolls, exactly
+ * as `.actual` above defines it. */
+.fitRenderer.fit :global(svg) {
   max-width: 100%;
   height: auto;
 }
