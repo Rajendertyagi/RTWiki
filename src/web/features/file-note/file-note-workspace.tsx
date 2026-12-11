@@ -756,7 +756,7 @@ export default function FileNoteWorkspace({
               leftSection={<IconUpload size={14} />}
               rightSection={revisionBusy ? <Loader size="xs" /> : undefined}
               onClick={openFilePicker}
-              disabled={saving}
+              disabled={saving || revisionBusy}
               data-testid="file-note-revision-button"
             >
               {content === null ? UI_TEXT.fileNoteUpload : UI_TEXT.fileNoteReplace}

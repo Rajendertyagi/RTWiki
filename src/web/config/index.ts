@@ -316,9 +316,6 @@ export const UI_TEXT = {
   fileNotePreviewError: 'The preview could not be displayed. You can still download the file.',
   fileNoteMediaUnsupported:
     'This browser cannot play this media. Download it or open it externally.',
-  fileNoteMetadata: 'File information',
-  fileNoteFormatLabel: 'Format',
-  fileNoteSizeLabel: 'Size',
   fileNoteRevisionFailed:
     'The new file was stored, but the note could not be updated. Reload and try again.',
   fileNoteRevisionConflict:

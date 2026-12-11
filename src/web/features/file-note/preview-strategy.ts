@@ -144,8 +144,37 @@ export function resolvePreviewStrategy(
  * extension for known document types, extension fallback for signature-less
  * text, then the MIME subtype. Pure, like the strategy itself.
  */
+/**
+ * Office/ODF/RTF extensions whose own spelling is the better label: a
+ * macro-enabled or template variant detected as its base MIME still reads
+ * as itself (DOCM, DOTX, XLSM, PPTM, POTX, PPSX, ODT, RTF…).
+ */
+const OFFICE_FORMAT_EXTENSIONS: ReadonlySet<string> = new Set([
+  'docx',
+  'docm',
+  'dotx',
+  'dotm',
+  'xlsx',
+  'xlsm',
+  'xltx',
+  'xltm',
+  'pptx',
+  'pptm',
+  'potx',
+  'potm',
+  'ppsx',
+  'ppsm',
+  'odt',
+  'ods',
+  'odp',
+  'odg',
+  'rtf'
+])
+
 export function fileNoteFormatLabel(detectedFormat: string, displayName?: string): string {
   const mime = normaliseMimeType(detectedFormat) ?? detectedFormat
+  const ext = extensionOf(displayName)
+  if (OFFICE_FORMAT_EXTENSIONS.has(ext)) return ext.toUpperCase()
   switch (mime) {
     case 'application/vnd.openxmlformats-officedocument.wordprocessingml.document':
     case 'application/vnd.ms-word.document.macroEnabled.12':

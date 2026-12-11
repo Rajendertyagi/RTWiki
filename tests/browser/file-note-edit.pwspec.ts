@@ -461,6 +461,40 @@ test.describe('File Note Phase 2 editing', () => {
     await expect(page.getByTestId('rich-editor')).toBeVisible({ timeout: 15_000 })
   })
 
+  test('status badge clears on File Note to Code Note transition (caret shows instead)', async ({
+    page
+  }) => {
+    test.setTimeout(180_000)
+    await uploadFixture(page, 'sample.docx', DOCX_MIME)
+    await expect(page.getByTestId('status-file-badge')).toContainText('DOCX')
+    const codeTitle = uniqueTitle(`${SPEC_PREFIX}CodeTransition`)
+    await createPageViaDialog(page, codeTitle, 'code')
+    await openViaFinder(page, codeTitle)
+    await expect(page.locator('.cm-editor')).toBeVisible({ timeout: 20_000 })
+    await page.locator('.cm-content').click()
+    await page.keyboard.type('hello')
+    await expect(page.getByTestId('status-file-badge')).toHaveCount(0)
+    await expect(page.getByTestId('status-caret-position')).toBeVisible({ timeout: 15_000 })
+  })
+
+  test('engine theme tokens reach the viewer root in light and dark', async ({ page }) => {
+    test.setTimeout(180_000)
+    await uploadFixture(page, 'sample.docx', DOCX_MIME)
+    const rootStyle = (): Promise<string> =>
+      page
+        .locator('.de-root')
+        .first()
+        .evaluate((el) => el.getAttribute('style') ?? '')
+    await expect.poll(rootStyle).toContain('--de-bg')
+    expect(await rootStyle()).toContain('var(--mantine-color-body)')
+
+    await page.emulateMedia({ colorScheme: 'dark' })
+    await page.reload()
+    await expect(page.getByTestId('file-note-viewer')).toBeVisible({ timeout: 20_000 })
+    await expect.poll(rootStyle).toContain('--de-bg')
+    expect(await rootStyle()).toContain('var(--mantine-color-body)')
+  })
+
   test('hostile links stay neutralized after edit-mode toggles', async ({ page }) => {
     test.setTimeout(180_000)
     await uploadFixture(page, 'sample.docx', DOCX_MIME)

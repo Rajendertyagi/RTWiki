@@ -91,6 +91,7 @@ export const DocumentViewer = forwardRef<DocumentViewerHandle, DocumentViewerPro
   ) {
     const hostRef = useRef<HTMLDivElement | null>(null)
     const controller = useMemo(() => createViewerController(), [])
+    const engineTheme = useMemo(() => fileNoteEngineTheme(theme), [theme])
     const viewerState = useViewerState(controller)
 
     useImperativeHandle(
@@ -161,7 +162,7 @@ export const DocumentViewer = forwardRef<DocumentViewerHandle, DocumentViewerPro
           headless={true}
           captureSelectAll={false}
           injectStyles={false}
-          theme={fileNoteEngineTheme(theme)}
+          theme={engineTheme}
           worker={officeWorker}
           pdfjs={pdfjs}
           controller={controller}

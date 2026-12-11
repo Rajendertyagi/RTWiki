@@ -22,6 +22,13 @@ describe('formatSize', () => {
     expect(formatSize(2 * 1024 * 1024)).toBe('2.0 MB')
     expect(formatSize(2 * 1024 * 1024 * 1024)).toBe('2.0 GB')
   })
+
+  it('pins the unified display where backup/restore formatting changed', () => {
+    // Previously rounded to integers at >= 10 KB ('20 KB'); the shared
+    // helper always shows one decimal.
+    expect(formatSize(20480)).toBe('20.0 KB')
+    expect(formatSize(Math.round(1.5 * 1024 * 1024 * 1024))).toBe('1.5 GB')
+  })
 })
 
 describe('formatFileNoteStatus', () => {
@@ -50,6 +57,26 @@ describe('fileNoteFormatLabel', () => {
     ).toBe('XLSX')
     expect(fileNoteFormatLabel('application/pdf', 'a.pdf')).toBe('PDF')
     expect(fileNoteFormatLabel('text/csv', 'a.csv')).toBe('CSV')
+  })
+
+  it('prefers the display-name extension for office/ODF/RTF variants', () => {
+    const docxMime = 'application/vnd.ms-word.document.macroEnabled.12'
+    expect(fileNoteFormatLabel(docxMime, 'a.docm')).toBe('DOCM')
+    expect(fileNoteFormatLabel(docxMime, 'a.dotx')).toBe('DOTX')
+    expect(fileNoteFormatLabel('application/vnd.ms-excel.sheet.macroEnabled.12', 'a.xlsm')).toBe(
+      'XLSM'
+    )
+    expect(
+      fileNoteFormatLabel('application/vnd.ms-powerpoint.presentation.macroEnabled.12', 'a.pptm')
+    ).toBe('PPTM')
+    expect(
+      fileNoteFormatLabel('application/vnd.ms-powerpoint.template.macroEnabled.12', 'a.potx')
+    ).toBe('POTX')
+    expect(
+      fileNoteFormatLabel('application/vnd.ms-powerpoint.slideshow.macroEnabled.12', 'a.ppsx')
+    ).toBe('PPSX')
+    expect(fileNoteFormatLabel('application/vnd.oasis.opendocument.text', 'a.odt')).toBe('ODT')
+    expect(fileNoteFormatLabel('application/rtf', 'a.rtf')).toBe('RTF')
   })
 
   it('falls back to the display-name extension for signature-less text', () => {
