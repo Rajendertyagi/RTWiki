@@ -1,7 +1,7 @@
 import { Menu, ScrollArea } from '@mantine/core'
 import { type JSX, useEffect, useRef } from 'react'
 import { LAYOUT } from '../../../config/index.js'
-import { diagramTemplateFor } from '../insert-blocks.js'
+import { type DiagramTemplateLanguage, diagramTemplateForLanguage } from '../insert-blocks.js'
 import { TemplateFamilyIcon } from './diagram-template-bar.js'
 import {
   diagramTemplateOptions,
@@ -40,8 +40,14 @@ import classes from './diagram-template-menu.module.css'
  * to `DIAGRAM_TEMPLATES` appears here without this file being edited.
  */
 export interface DiagramTemplateMenuProps {
-  /** Called with the Mermaid source to load. */
+  /** Called with the chosen template's source to load. */
   onPick: (source: string) => void
+  /**
+   * Which language's templates to offer. Defaults to Mermaid; the PlantUML
+   * and Graphviz toolbar choosers pass their own language, so each menu
+   * offers exactly its language's set from the one catalogue.
+   */
+  language?: DiagramTemplateLanguage
   /** `data-testid` for each template row: `${prefix}-<templateId>`. */
   optionTestIdPrefix: string
   /** `data-testid` for the container the rows live in. */
@@ -53,9 +59,10 @@ export function DiagramTemplateMenu({
   onPick,
   optionTestIdPrefix,
   containerTestId,
-  label
+  label,
+  language = 'mermaid'
 }: DiagramTemplateMenuProps): JSX.Element {
-  const ordered = diagramTemplateOptions().map((option) => option.id)
+  const ordered = diagramTemplateOptions(language).map((option) => option.id)
   const panelRef = useRef<HTMLDivElement>(null)
 
   /*
@@ -164,8 +171,8 @@ export function DiagramTemplateMenu({
           ref={panelRef}
         >
           {ordered.map((id) => {
-            const def = diagramTemplateFor(id)
-            const { Icon, family } = presentationFor(id)
+            const def = diagramTemplateForLanguage(language, id)
+            const { Icon, family } = presentationFor(id, language)
             // The same coloured glyph the bar shows, at text scale. A bare
             // `<Icon size={18} />` would be painted in the default text colour, so
             // every template would look alike and unlike itself on the bar.

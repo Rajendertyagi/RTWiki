@@ -55,7 +55,13 @@ import {
   IconTrain,
   type Icon as TablerIcon
 } from '@tabler/icons-react'
-import { DIAGRAM_TEMPLATES, type DiagramTemplateId } from '../insert-blocks.js'
+import {
+  type DiagramTemplateId,
+  type DiagramTemplateLanguage,
+  diagramTemplatesFor,
+  type GraphvizTemplateId,
+  type PlantumlTemplateId
+} from '../insert-blocks.js'
 
 /**
  * Flat diagram-template bar.
@@ -210,6 +216,35 @@ const PRESENTATION: Record<DiagramTemplateId, Presentation> = {
 }
 
 /**
+ * The icon and family every PlantUML template is shown with.
+ *
+ * Typed as a total map on `PlantumlTemplateId` for the same reason as
+ * {@link PRESENTATION}: a template added to `PLANTUML_TEMPLATES` without an
+ * icon here is a compile error, not a silent shared glyph. Icons are drawn
+ * from the same already-imported set, and are distinct within the PlantUML
+ * set so no two buttons in the filtered bar look alike.
+ */
+const PLANTUML_PRESENTATION: Record<PlantumlTemplateId, Presentation> = {
+  'plantuml-sequence': { Icon: IconArrowsExchange, family: 'timing' },
+  'plantuml-class': { Icon: IconStack2Filled, family: 'structures' },
+  'plantuml-activity': { Icon: IconPlayerPlayFilled, family: 'flow' },
+  'plantuml-gantt': { Icon: IconCalendarEventFilled, family: 'timing' },
+  'plantuml-state': { Icon: IconGitBranch, family: 'flow' }
+}
+
+/**
+ * The icon and family every Graphviz template is shown with. Total on
+ * `GraphvizTemplateId`, distinct within the Graphviz set, for the same
+ * reasons as {@link PLANTUML_PRESENTATION}.
+ */
+const GRAPHVIZ_PRESENTATION: Record<GraphvizTemplateId, Presentation> = {
+  'graphviz-flowchart': { Icon: IconSitemapFilled, family: 'flow' },
+  'graphviz-cluster': { Icon: IconLayoutGridFilled, family: 'structures' },
+  'graphviz-neato': { Icon: IconCirclesRelation, family: 'flow' },
+  'graphviz-record': { Icon: IconTableFilled, family: 'data' }
+}
+
+/**
  * The presentation for a template id.
  *
  * No fallback, deliberately. The type signature is what guarantees an entry
@@ -223,16 +258,28 @@ const PRESENTATION: Record<DiagramTemplateId, Presentation> = {
  * measurement it shares. Exported because the component needs it; it is not part
  * of the catalogue's public surface.
  */
-export const presentationFor = (id: string): Presentation =>
-  PRESENTATION[id as DiagramTemplateId] satisfies Presentation
+export const presentationFor = (
+  id: string,
+  language: DiagramTemplateLanguage = 'mermaid'
+): Presentation => {
+  switch (language) {
+    case 'plantuml':
+      return PLANTUML_PRESENTATION[id as PlantumlTemplateId] satisfies Presentation
+    case 'graphviz':
+      return GRAPHVIZ_PRESENTATION[id as GraphvizTemplateId] satisfies Presentation
+    case 'mermaid':
+      return PRESENTATION[id as DiagramTemplateId] satisfies Presentation
+  }
+}
 /** @see presentationFor */
-export const hasVariants = (id: string): boolean => (presentationFor(id).variants?.length ?? 0) > 1
+export const hasVariants = (id: string, language: DiagramTemplateLanguage = 'mermaid'): boolean =>
+  (presentationFor(id, language).variants?.length ?? 0) > 1
 
 /** One template with the presentation the bar gives it, for any surface. */
 export interface DiagramTemplateOption {
   id: string
   label: string
-  /** The Mermaid source inserted when this template is chosen. */
+  /** The source inserted when this template is chosen, in its language. */
   source: string
   Icon: TablerIcon
   family: Family
@@ -258,8 +305,17 @@ export const DIAGRAM_TEMPLATE_FAMILIES: readonly Family[] = FAMILY_ORDER
  * a future refactor could widen the annotation back to `Record<string, …>` and
  * only this would notice.
  */
-export function diagramTemplatePresentationIds(): string[] {
-  return Object.keys(PRESENTATION)
+export function diagramTemplatePresentationIds(
+  language: DiagramTemplateLanguage = 'mermaid'
+): string[] {
+  switch (language) {
+    case 'plantuml':
+      return Object.keys(PLANTUML_PRESENTATION)
+    case 'graphviz':
+      return Object.keys(GRAPHVIZ_PRESENTATION)
+    case 'mermaid':
+      return Object.keys(PRESENTATION)
+  }
 }
 
 /**
@@ -276,10 +332,12 @@ export function diagramTemplatePresentationIds(): string[] {
  * compile error rather than a silent generic icon, so the list and what is
  * offered cannot disagree about what exists.
  */
-export function diagramTemplateOptions(): DiagramTemplateOption[] {
-  return Object.entries(DIAGRAM_TEMPLATES)
+export function diagramTemplateOptions(
+  language: DiagramTemplateLanguage = 'mermaid'
+): DiagramTemplateOption[] {
+  return Object.entries(diagramTemplatesFor(language))
     .map(([id, def]) => {
-      const { Icon, family } = presentationFor(id)
+      const { Icon, family } = presentationFor(id, language)
       return { id, label: def.label, source: def.source, Icon, family }
     })
     .sort((a, b) => FAMILY_ORDER.indexOf(a.family) - FAMILY_ORDER.indexOf(b.family))

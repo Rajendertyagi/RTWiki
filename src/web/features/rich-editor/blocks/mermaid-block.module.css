@@ -391,6 +391,36 @@
   background: color-mix(in srgb, var(--mantine-color-red-filled) 8%, transparent);
 }
 
+/*
+ * The below-fold placeholder, shown until the committed render starts.
+ *
+ * A real height — the same floor the rendered host carries
+ * (`--rtwiki-block-controls-min-height`, published from `LAYOUT`) — so the
+ * block does not jump when the SVG lands. It is deliberately outside
+ * `DiagramView`: the placeholder must never feed zoom measurement, and
+ * `DiagramView` wraps only rendered content.
+ */
+.pendingPlaceholder {
+  min-height: var(--rtwiki-block-controls-min-height);
+}
+
+/*
+ * A retained last-valid diagram, shown dimmed while the current source
+ * fails to render. Dimmed rather than hidden: the reader keeps their
+ * bearings on what they were editing, and the error note underneath says
+ * the picture is stale.
+ */
+.retainedSvg {
+  opacity: 0.45;
+}
+
+.retainedError {
+  display: flex;
+  flex-direction: column;
+  gap: var(--mantine-spacing-xxs);
+  padding: var(--mantine-spacing-xs) 0 0;
+}
+
 .errorPane {
   display: flex;
   flex-direction: column;

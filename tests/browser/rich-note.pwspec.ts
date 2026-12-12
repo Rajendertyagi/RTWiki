@@ -251,15 +251,18 @@ test.describe('Rich Note lifecycle (real application)', () => {
     await page.getByRole('button', { name: 'Theme', exact: true }).click()
   })
 
-  test('HTML pages show their sandboxed preview and never mount BlockNote', async ({
+  test('HTML pages show their authored preview and never mount BlockNote', async ({
     page,
     request
   }) => {
     const title = uniqueTitle('Static HTML page')
     // Empty content leniently becomes the canonical empty HTML document
-    // (v3, preview-only by default) — never the Rich editor. The sandbox
-    // frame itself is covered by the dedicated preview suites; here the
-    // contract is that an HTML page opens its own workspace and preview.
+    // (v3, jsEnabled on by default) — never the Rich editor. Under the
+    // own-code trust model (ADR-048) an in-app authored page previews
+    // unsandboxed in a same-origin frame; script execution and the inert
+    // (jsEnabled off) path are covered by the dedicated preview suites.
+    // Here the contract is that an HTML page opens its own workspace and
+    // preview, with no sandbox attribute by default.
     await seedPage(request, title, 'html', '')
     await page.goto('/')
     await openNote(page, title)
@@ -267,7 +270,7 @@ test.describe('Rich Note lifecycle (real application)', () => {
     await expect(page.getByTestId('html-preview-pane')).toBeVisible()
     const frame = page.getByTestId('preview-iframe')
     await expect(frame).toBeVisible()
-    await expect(frame).toHaveAttribute('sandbox', 'allow-scripts')
+    expect(await frame.getAttribute('sandbox')).toBeNull()
     await expect(page.locator(editorRoot)).toHaveCount(0)
     await expect(page.locator('.bn-editor')).toHaveCount(0)
   })

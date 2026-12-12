@@ -1,5 +1,9 @@
 import { expect, type Page, test } from '@playwright/test'
-import { createPageViaDialog, openViaFinder, uniqueTitle } from './audit-helpers.js'
+import {
+  GRAPHVIZ_TEMPLATES,
+  PLANTUML_TEMPLATES
+} from '../../src/web/features/rich-editor/insert-blocks.js'
+import { createPageViaDialog, openViaFinder, seedPage, uniqueTitle } from './audit-helpers.js'
 
 /**
  * Diagram block languages (Track E1): PlantUML and Graphviz insert directly
@@ -57,13 +61,47 @@ test.describe('Diagram languages (PlantUML/Graphviz)', () => {
     await trigger.click()
   }
 
+  /**
+   * Inserts a PlantUML/Graphviz diagram by picking a template from its
+   * chooser, and waits for the starter to render. The wait matters beyond
+   * convenience: several tests then edit to a bad source, and last-valid
+   * retention (the previous diagram stays visible, dimmed) is only
+   * deterministic once a valid SVG has actually landed.
+   */
+  async function insertPlantuml(page: Page, optionId = 'plantuml-sequence'): Promise<void> {
+    await clickInsert(page, 'insert-diagram-plantuml')
+    await page.getByTestId(`insert-diagram-plantuml-option-${optionId}`).click()
+    await expect(page.getByTestId('diagram-svg')).toBeVisible({ timeout: 20_000 })
+  }
+
+  async function insertGraphviz(page: Page, optionId = 'graphviz-flowchart'): Promise<void> {
+    await clickInsert(page, 'insert-diagram-graphviz')
+    await page.getByTestId(`insert-diagram-graphviz-option-${optionId}`).click()
+    await expect(page.getByTestId('diagram-svg')).toBeVisible({ timeout: 20_000 })
+  }
+
+  /** The retained last-valid diagram is dimmed while its source errors. */
+  async function expectDimmed(page: Page): Promise<void> {
+    const opacity = await page
+      .getByTestId('diagram-svg')
+      .evaluate((el) => getComputedStyle(el).opacity)
+    expect(Number(opacity), 'the retained diagram must be dimmed').toBeLessThan(1)
+  }
+
+  async function expectNotDimmed(page: Page): Promise<void> {
+    const opacity = await page
+      .getByTestId('diagram-svg')
+      .evaluate((el) => getComputedStyle(el).opacity)
+    expect(Number(opacity), 'a healthy diagram must not be dimmed').toBe(1)
+  }
+
   test('PlantUML: insert from toolbar, edit, reload persists language and source', async ({
     page
   }) => {
     test.setTimeout(180_000)
     const title = await openRichPage(page, 'Plantuml')
     const pageId = await pageIdByTitle(page, title)
-    await clickInsert(page, 'insert-diagram-plantuml')
+    await insertPlantuml(page)
     const svg = page.getByTestId('diagram-svg')
     await expect(svg).toBeVisible({ timeout: 20_000 })
     await expect(svg).toContainText('Alice')
@@ -101,7 +139,7 @@ test.describe('Diagram languages (PlantUML/Graphviz)', () => {
     test.setTimeout(180_000)
     const title = await openRichPage(page, 'Graphviz')
     const pageId = await pageIdByTitle(page, title)
-    await clickInsert(page, 'insert-diagram-graphviz')
+    await insertGraphviz(page)
     const svg = page.getByTestId('diagram-svg')
     await expect(svg).toBeVisible({ timeout: 20_000 })
 
@@ -146,7 +184,7 @@ test.describe('Diagram languages (PlantUML/Graphviz)', () => {
   // the pathological complete-50 timeout/terminate/respawn path.
 
   async function setGraphvizSource(page: Page, source: string): Promise<void> {
-    await clickInsert(page, 'insert-diagram-graphviz')
+    await insertGraphviz(page)
     await page.getByTestId('diagram-edit-button').click()
     const input = page.getByTestId('diagram-source-input')
     await expect(input).toBeVisible()
@@ -232,9 +270,13 @@ test.describe('Diagram languages (PlantUML/Graphviz)', () => {
     test.setTimeout(180_000)
     await openRichPage(page, 'GvBogusLayout')
     await setGraphvizSource(page, 'digraph G {\n  layout=bogus\n  A -> B\n}')
-    const error = page.getByTestId('diagram-error')
+    // The starter rendered validly first, so it is retained (dimmed) with
+    // the error note under it rather than replaced by the full error box.
+    const error = page.getByTestId('diagram-error-note')
     await expect(error).toBeVisible({ timeout: 20_000 })
     await expect(error).toContainText('not recognized')
+    await expect(page.getByTestId('diagram-svg')).toBeVisible()
+    await expectDimmed(page)
   })
 
   test('Graphviz: hostile label script is stripped', async ({ page }) => {
@@ -255,9 +297,11 @@ test.describe('Diagram languages (PlantUML/Graphviz)', () => {
     test.setTimeout(180_000)
     await openRichPage(page, 'GvBadSyntax')
     await setGraphvizSource(page, 'digraph { A -> } {{{')
-    const error = page.getByTestId('diagram-error')
+    const error = page.getByTestId('diagram-error-note')
     await expect(error).toBeVisible({ timeout: 20_000 })
     await expect(error).toContainText(/syntax error/i)
+    await expect(page.getByTestId('diagram-svg')).toBeVisible()
+    await expectDimmed(page)
   })
 
   test('Graphviz: pathological complete-50 times out, then a simple diagram renders', async ({
@@ -269,16 +313,20 @@ test.describe('Diagram languages (PlantUML/Graphviz)', () => {
     const edges = nodes.flatMap((i) => nodes.slice(i + 1).map((j) => `  ${i} -> ${j}`))
     const source = `digraph G {\n${edges.join('\n')}\n}`
     await setGraphvizSource(page, source)
-    // The 10 s host timeout terminates the worker and surfaces render_error.
-    const error = page.getByTestId('diagram-error')
+    // The 10 s host timeout terminates the worker and surfaces render_error;
+    // the valid starter diagram is retained, dimmed, with the error note.
+    const error = page.getByTestId('diagram-error-note')
     await expect(error).toBeVisible({ timeout: 30_000 })
     await expect(error).toContainText('timed out')
-    // A fresh worker serves the next render.
+    await expectDimmed(page)
+    // A fresh worker serves the next render, and the error clears.
     await editBlockSource(page, 'digraph G {\n  Alpha -> Beta\n}')
     const svg = page.getByTestId('diagram-svg')
     await expect(svg).toBeVisible({ timeout: 20_000 })
     await expect(svg).toContainText('Alpha')
     await expect(svg).toContainText('Beta')
+    await expect(page.getByTestId('diagram-error-note')).toHaveCount(0)
+    await expectNotDimmed(page)
   })
 
   // --- PlantUML official engine (@plantuml/core, Option B Phase 2) ---
@@ -289,7 +337,7 @@ test.describe('Diagram languages (PlantUML/Graphviz)', () => {
   // limitation via the Viz hand-over).
 
   async function setPlantumlSource(page: Page, source: string): Promise<void> {
-    await clickInsert(page, 'insert-diagram-plantuml')
+    await insertPlantuml(page)
     await page.getByTestId('diagram-edit-button').click()
     const input = page.getByTestId('diagram-source-input')
     await expect(input).toBeVisible()
@@ -337,10 +385,12 @@ test.describe('Diagram languages (PlantUML/Graphviz)', () => {
     test.setTimeout(180_000)
     await openRichPage(page, 'PuStartdot')
     await setPlantumlSource(page, '@startdot\ndigraph G { A -> B }\n@enddot')
-    const error = page.getByTestId('diagram-error')
+    const error = page.getByTestId('diagram-error-note')
     await expect(error).toBeVisible({ timeout: 20_000 })
     await expect(error).toContainText(/not supported/i)
-    await expect(page.getByTestId('diagram-svg')).toHaveCount(0)
+    // The valid starter is retained, dimmed, under the error note.
+    await expect(page.getByTestId('diagram-svg')).toBeVisible()
+    await expectDimmed(page)
   })
 
   test('PlantUML: bare snippet without markers renders (auto-wrap)', async ({ page }) => {
@@ -367,10 +417,11 @@ test.describe('Diagram languages (PlantUML/Graphviz)', () => {
     test.setTimeout(180_000)
     await openRichPage(page, 'PuInclude')
     await setPlantumlSource(page, '@startuml\n!include <C4/C4_Context>\n@enduml')
-    const error = page.getByTestId('diagram-error')
+    const error = page.getByTestId('diagram-error-note')
     await expect(error).toBeVisible({ timeout: 20_000 })
     await expect(error).toContainText('cannot include')
-    await expect(page.getByTestId('diagram-svg')).toHaveCount(0)
+    await expect(page.getByTestId('diagram-svg')).toBeVisible()
+    await expectDimmed(page)
   })
 
   test('PlantUML: dense tall class diagram renders (maxSvgSize disabled)', async ({ page }) => {
@@ -398,13 +449,216 @@ test.describe('Diagram languages (PlantUML/Graphviz)', () => {
       page,
       '@startuml\nAlice -> Bob: Hello\n@@@ not a diagram line @@@\n@enduml'
     )
-    const error = page.getByTestId('diagram-error')
+    const error = page.getByTestId('diagram-error-note')
     await expect(error).toBeVisible({ timeout: 20_000 })
-    await expect(page.getByTestId('diagram-svg')).toHaveCount(0)
+    await expect(page.getByTestId('diagram-svg')).toBeVisible()
+    await expectDimmed(page)
     // The official error picture (with literal $version$ placeholders) must
     // never reach the DOM.
     const bodyText = (await page.locator('body').textContent()) ?? ''
     expect(bodyText).not.toContain('$version$')
+  })
+
+  // --- Starter templates per language (follow-up polish) ---
+  // Every offered template must render through the real pipeline, and each
+  // chooser must offer exactly its own language's set.
+
+  test('PlantUML/Graphviz choosers offer exactly their template sets', async ({ page }) => {
+    test.setTimeout(180_000)
+    await openRichPage(page, 'Choosers')
+    await clickInsert(page, 'insert-diagram-plantuml')
+    await expect(page.getByTestId('insert-diagram-plantuml-submenu')).toBeVisible({
+      timeout: 10_000
+    })
+    for (const id of Object.keys(PLANTUML_TEMPLATES)) {
+      await expect(
+        page.getByTestId(`insert-diagram-plantuml-option-${id}`),
+        `${id} must be offered by the PlantUML chooser`
+      ).toHaveCount(1)
+    }
+    await page.keyboard.press('Escape')
+    await expect(page.getByTestId('insert-diagram-plantuml-submenu')).toBeHidden()
+
+    await clickInsert(page, 'insert-diagram-graphviz')
+    await expect(page.getByTestId('insert-diagram-graphviz-submenu')).toBeVisible({
+      timeout: 10_000
+    })
+    for (const id of Object.keys(GRAPHVIZ_TEMPLATES)) {
+      await expect(
+        page.getByTestId(`insert-diagram-graphviz-option-${id}`),
+        `${id} must be offered by the Graphviz chooser`
+      ).toHaveCount(1)
+    }
+  })
+
+  test('PlantUML: every starter template renders', async ({ page }) => {
+    test.setTimeout(180_000)
+    await openRichPage(page, 'PuTemplates')
+    await insertPlantuml(page)
+    const expected: Record<string, string> = {
+      'plantuml-sequence': 'Alice',
+      'plantuml-class': 'Animal',
+      'plantuml-activity': 'Do thing',
+      'plantuml-gantt': 'Prototype design',
+      'plantuml-state': 'Idle'
+    }
+    for (const [id, def] of Object.entries(PLANTUML_TEMPLATES)) {
+      await editBlockSource(page, def.source)
+      const svg = page.getByTestId('diagram-svg')
+      await expect(svg, `${id} must render`).toBeVisible({ timeout: 20_000 })
+      await expect(svg, `${id} must draw its content`).toContainText(expected[id] as string, {
+        timeout: 20_000
+      })
+      await expect(page.getByTestId('diagram-error-note'), `${id} must not error`).toHaveCount(0)
+      await expect(page.getByTestId('diagram-error'), `${id} must not error`).toHaveCount(0)
+    }
+  })
+
+  test('Graphviz: every starter template renders', async ({ page }) => {
+    test.setTimeout(180_000)
+    await openRichPage(page, 'GvTemplates')
+    await insertGraphviz(page)
+    const expected: Record<string, string> = {
+      'graphviz-flowchart': 'A',
+      'graphviz-cluster': 'Cluster A',
+      'graphviz-neato': 'A',
+      'graphviz-record': 'mid'
+    }
+    for (const [id, def] of Object.entries(GRAPHVIZ_TEMPLATES)) {
+      await editBlockSource(page, def.source)
+      const svg = page.getByTestId('diagram-svg')
+      await expect(svg, `${id} must render`).toBeVisible({ timeout: 20_000 })
+      await expect(svg, `${id} must draw its content`).toContainText(expected[id] as string, {
+        timeout: 20_000
+      })
+      await expect(page.getByTestId('diagram-error-note'), `${id} must not error`).toHaveCount(0)
+      await expect(page.getByTestId('diagram-error'), `${id} must not error`).toHaveCount(0)
+    }
+  })
+
+  test('PlantUML: Gantt template inserts from the chooser and renders', async ({ page }) => {
+    test.setTimeout(180_000)
+    await openRichPage(page, 'PuChooserGantt')
+    await insertPlantuml(page, 'plantuml-gantt')
+    await expect(page.getByTestId('diagram-svg')).toContainText('Prototype design', {
+      timeout: 20_000
+    })
+  })
+
+  test('Graphviz: neato template inserts from the chooser and renders', async ({ page }) => {
+    test.setTimeout(180_000)
+    await openRichPage(page, 'GvChooserNeato')
+    await insertGraphviz(page, 'graphviz-neato')
+    await expect(page.getByTestId('diagram-svg')).toBeVisible({ timeout: 20_000 })
+    await expect(page.getByTestId('diagram-error-note')).toHaveCount(0)
+  })
+
+  // --- Copy SVG / Download PNG ---
+
+  test('Copy SVG and Download PNG act on the rendered diagram', async ({ page }) => {
+    test.setTimeout(180_000)
+    await page.context().grantPermissions(['clipboard-read', 'clipboard-write'])
+    await openRichPage(page, 'Export')
+    await clickInsert(page, 'insert-diagram')
+    await page.getByTestId('insert-diagram-option-flowchart').click()
+    const svg = page.getByTestId('diagram-svg')
+    await expect(svg).toBeVisible({ timeout: 20_000 })
+    await expect(svg).toContainText('Start')
+
+    const copy = page.getByTestId('diagram-copy-svg')
+    const download = page.getByTestId('diagram-download-png')
+    await expect(copy, 'Copy SVG must be enabled with an SVG showing').toBeEnabled()
+    await expect(download, 'Download PNG must be enabled with an SVG showing').toBeEnabled()
+
+    await copy.click()
+    await expect(page.getByText('SVG copied to clipboard')).toBeVisible({ timeout: 10_000 })
+    const clipboard = await page.evaluate(() => navigator.clipboard.readText())
+    expect(clipboard, 'the clipboard must hold the sanitized SVG').toContain('<svg')
+
+    const [downloadEvent] = await Promise.all([
+      page.waitForEvent('download', { timeout: 15_000 }),
+      download.click()
+    ])
+    expect(downloadEvent.suggestedFilename()).toBe('diagram.png')
+  })
+
+  // --- Keep last valid diagram visible while typing ---
+
+  test('live preview keeps the last valid diagram while typing an invalid line', async ({
+    page
+  }) => {
+    test.setTimeout(180_000)
+    await openRichPage(page, 'Retention')
+    await clickInsert(page, 'insert-diagram')
+    await page.getByTestId('insert-diagram-option-flowchart').click()
+    await expect(page.getByTestId('diagram-svg')).toContainText('Start', { timeout: 20_000 })
+
+    await page.getByTestId('diagram-edit-button').click()
+    const input = page.getByTestId('diagram-source-input')
+    await expect(input).toBeVisible()
+    await expect(page.getByTestId('diagram-svg')).toContainText('Start', { timeout: 20_000 })
+
+    await input.fill('flowchart TD\n  A[Start] -->\n  @@@broken')
+    const note = page.getByTestId('diagram-error-note')
+    await expect(note, 'the error note must appear under the retained diagram').toBeVisible({
+      timeout: 20_000
+    })
+    await expect(note).toContainText('Diagram error')
+    const liveSvg = page.getByTestId('diagram-svg')
+    await expect(liveSvg, 'the previous diagram must still be visible').toBeVisible()
+    await expect(liveSvg).toContainText('Start')
+    await expectDimmed(page)
+
+    await input.fill('flowchart TD\n  A[Fixed] --> B[Ok]')
+    await expect(page.getByTestId('diagram-error-note')).toHaveCount(0)
+    await expect(liveSvg).toContainText('Fixed', { timeout: 20_000 })
+    await expectNotDimmed(page)
+  })
+
+  // --- Near-viewport lazy rendering ---
+
+  test('below-fold diagram shows a placeholder, then renders on scroll', async ({
+    page,
+    request
+  }) => {
+    test.setTimeout(180_000)
+    const title = uniqueTitle(`${SPEC_PREFIX}BelowFold`)
+    const fillers = Array.from({ length: 80 }, (_, i) => ({
+      id: `filler-${i}`,
+      type: 'paragraph',
+      content: [{ type: 'text', text: `Filler paragraph ${i}`, styles: {} }]
+    }))
+    await seedPage(
+      request,
+      title,
+      'rich',
+      JSON.stringify([
+        ...fillers,
+        { id: 'below-fold', type: 'diagram', content: 'flowchart TD\n  A[Start] --> B[End]' }
+      ])
+    )
+    await openViaFinder(page, title)
+    await expect(page.getByTestId('rich-editor')).toBeVisible({ timeout: 20_000 })
+
+    const preview = page.getByTestId('diagram-preview')
+    await expect(preview).toBeVisible()
+    await expect(
+      page.getByTestId('diagram-pending'),
+      'a below-fold block must show its placeholder'
+    ).toBeVisible()
+    await expect(
+      page.getByTestId('diagram-svg'),
+      'a below-fold block must not render on open'
+    ).toHaveCount(0)
+    const placeholderBox = await page.getByTestId('diagram-pending').boundingBox()
+    expect(
+      placeholderBox?.height ?? 0,
+      'the placeholder must carry a real height so layout does not jump'
+    ).toBeGreaterThan(50)
+
+    await preview.scrollIntoViewIfNeeded()
+    await expect(page.getByTestId('diagram-svg')).toBeVisible({ timeout: 20_000 })
+    await expect(page.getByTestId('diagram-svg')).toContainText('Start')
   })
 })
 

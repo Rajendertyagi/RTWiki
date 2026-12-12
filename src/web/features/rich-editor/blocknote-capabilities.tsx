@@ -208,6 +208,13 @@ export interface RichCapabilitiesOptions {
    * binds the entry's own `insertSource` and hands it over.
    */
   insertDiagramSource: (source: string) => void
+  /**
+   * Inserts a diagram block holding the given PlantUML/Graphviz source, in
+   * that language. Separate for the same reason as `insertDiagramSource`:
+   * those capabilities are choosers over their own template sets, and the
+   * registry entries' `insertSource` already carries the language.
+   */
+  insertDiagramLanguageSource: (language: 'plantuml' | 'graphviz', source: string) => void
   /** Hides the linked-page control when there is nothing to link to. */
   hasLinkTarget: boolean
 }
@@ -233,6 +240,7 @@ export function useRichCapabilities(options: RichCapabilitiesOptions): EditorCap
     insertEntries,
     runInsertEntry,
     insertDiagramSource,
+    insertDiagramLanguageSource,
     hasLinkTarget
   } = options
   const state = useRichState(editor)
@@ -367,16 +375,11 @@ export function useRichCapabilities(options: RichCapabilitiesOptions): EditorCap
        * chooser. Measured: the click inserted a diagram and the existing
        * `diagram-templates` spec failed waiting for `insert-diagram-submenu`.
        */
-      'insert.diagramPlantuml': insertCommand(
-        entriesByKey,
-        runInsertEntry,
-        'insert-diagram-plantuml'
-      ),
-      'insert.diagramGraphviz': insertCommand(
-        entriesByKey,
-        runInsertEntry,
-        'insert-diagram-graphviz'
-      ),
+      /*
+       * `insert.diagramPlantuml` / `insert.diagramGraphviz` have no command:
+       * like `insert.diagram` they are panels (choosers over their own
+       * template sets), and the panels below own the choice. See `menus`.
+       */
       'insert.image': insertCommand(entriesByKey, runInsertEntry, 'insert-image'),
       'insert.document': insertCommand(entriesByKey, runInsertEntry, 'insert-document'),
       'insert.include': insertCommand(entriesByKey, runInsertEntry, 'insert-include'),
@@ -429,6 +432,43 @@ export function useRichCapabilities(options: RichCapabilitiesOptions): EditorCap
               // the source, and `insertDiagramSource` is the registry's own
               // `insertSource` for that entry, bound to the editor by the bridge.
               insertDiagramSource(source)
+              close()
+            }}
+          />
+        )
+      },
+      /*
+       * The PlantUML and Graphviz template choosers.
+       *
+       * The same `DiagramTemplateMenu`, filtered to each language's own set,
+       * and the same registry `insertSource` path as the Mermaid chooser —
+       * the entry carries the language, so picking a template inserts a
+       * block in that language with that template's source. Test ids follow
+       * the Mermaid chooser's shape under each entry's own key.
+       */
+      'insert.diagramPlantuml': {
+        content: (close) => (
+          <DiagramTemplateMenu
+            label={UI_TEXT.diagramInsertPlantuml}
+            language="plantuml"
+            containerTestId="insert-diagram-plantuml-submenu"
+            optionTestIdPrefix="insert-diagram-plantuml-option"
+            onPick={(source) => {
+              insertDiagramLanguageSource('plantuml', source)
+              close()
+            }}
+          />
+        )
+      },
+      'insert.diagramGraphviz': {
+        content: (close) => (
+          <DiagramTemplateMenu
+            label={UI_TEXT.diagramInsertGraphviz}
+            language="graphviz"
+            containerTestId="insert-diagram-graphviz-submenu"
+            optionTestIdPrefix="insert-diagram-graphviz-option"
+            onPick={(source) => {
+              insertDiagramLanguageSource('graphviz', source)
               close()
             }}
           />
@@ -508,8 +548,9 @@ export function useRichCapabilities(options: RichCapabilitiesOptions): EditorCap
     applyColor,
     applyLink,
     editor,
-    // The diagram chooser calls it, so a change here has to rebuild the panel.
+    // The diagram choosers call them, so a change here has to rebuild the panels.
     insertDiagramSource,
+    insertDiagramLanguageSource,
     linkablePages,
     linkUrl,
     state.backgroundColor,

@@ -220,6 +220,19 @@ async function waitForAllDiagrams(
     where === 'note'
       ? '[data-testid="diagram-error"]'
       : '[data-testid^="diagram-block-"][data-testid$="-error"]'
+  // Rich-note blocks render lazily near the viewport now: a block below the
+  // fold stays a placeholder until approached. Scrolling each preview into
+  // view releases every render (once active, a block stays rendered), so
+  // the settle poll below measures rendering rather than scroll position.
+  if (where === 'note') {
+    const previews = page.getByTestId('diagram-preview')
+    for (let i = 0; i < count; i += 1) {
+      await previews
+        .nth(i)
+        .scrollIntoViewIfNeeded()
+        .catch(() => undefined)
+    }
+  }
   await expect
     .poll(
       async () => (await page.locator(rendered).count()) + (await page.locator(errored).count()),
