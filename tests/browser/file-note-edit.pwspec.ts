@@ -840,6 +840,159 @@ test.describe('File Note Phase 2 editing', () => {
     await page.unroute('**/api/import/confirm')
   })
 
+  /** Opens the New Page dialog with the File Note type selected (Track F). */
+  async function openNewPageDialogFile(page: Page) {
+    await page.goto('/')
+    await page.locator('[aria-label="New page"]').first().click()
+    const dialog = page.getByRole('dialog')
+    await expect(dialog).toBeVisible()
+    await dialog.getByTestId('new-page-type-file').click()
+    return dialog
+  }
+
+  test('New Page dialog upload creates the File Note directly with the filename title (Track F)', async ({
+    page
+  }) => {
+    test.setTimeout(180_000)
+    const stem = uniqueTitle(`${SPEC_PREFIX}DialogUpload`)
+    const dialog = await openNewPageDialogFile(page)
+    await expect(dialog.getByTestId('new-page-upload-hint')).toBeVisible()
+    await expect(dialog.getByTestId('new-page-upload-file')).toBeVisible()
+    // The picker offers documents, images and media (FILE_NOTE_UPLOAD_ACCEPT_ATTRIBUTE).
+    const accept = await dialog.getByTestId('new-page-upload-input').getAttribute('accept')
+    expect(accept).toContain('application/pdf')
+    expect(accept).toContain('image/png')
+    expect(accept).toContain('audio/mpeg')
+    expect(accept).toContain('video/mp4')
+    await dialog.getByTestId('new-page-upload-input').setInputFiles({
+      name: `${stem}.docx`,
+      mimeType: DOCX_MIME,
+      buffer: fixture('sample.docx')
+    })
+    // One-step: no import preview modal — the new page opens directly.
+    await expect(page.getByTestId('file-note-workspace')).toBeVisible({ timeout: 20_000 })
+    await expect(page.getByTestId('file-note-viewer')).toBeVisible({ timeout: 20_000 })
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    expect(await pageIdByTitle(page, stem)).toBeTruthy()
+  })
+
+  test('New Page dialog upload: typed title wins over the filename stem (Track F)', async ({
+    page
+  }) => {
+    test.setTimeout(180_000)
+    const title = uniqueTitle(`${SPEC_PREFIX}TypedTitle`)
+    const dialog = await openNewPageDialogFile(page)
+    await dialog.getByLabel('Title').fill(title)
+    await dialog.getByTestId('new-page-upload-input').setInputFiles({
+      name: 'sample.docx',
+      mimeType: DOCX_MIME,
+      buffer: fixture('sample.docx')
+    })
+    await expect(page.getByTestId('file-note-workspace')).toBeVisible({ timeout: 20_000 })
+    expect(await pageIdByTitle(page, title)).toBeTruthy()
+  })
+
+  test('New Page dialog upload: unsupported file shows an in-dialog error and creates nothing (Track F)', async ({
+    page,
+    request
+  }) => {
+    test.setTimeout(180_000)
+    const stem = uniqueTitle(`${SPEC_PREFIX}Bogus`)
+    const dialog = await openNewPageDialogFile(page)
+    await dialog.getByTestId('new-page-upload-input').setInputFiles({
+      name: `${stem}.xyz`,
+      mimeType: 'application/octet-stream',
+      buffer: Buffer.from('this is not a real document at all')
+    })
+    // The error renders inside the dialog, which stays open.
+    await expect(dialog.locator('[role="alert"]')).toBeVisible({ timeout: 20_000 })
+    await expect(dialog).toBeVisible()
+    const res = await request.get(`/api/pages?q=${encodeURIComponent(stem)}&limit=100`)
+    const body = (await res.json()) as { pages: unknown[] }
+    expect(body.pages).toHaveLength(0)
+    // Dismissal works again once the failed upload has settled.
+    await page.keyboard.press('Escape')
+    await expect(dialog).toBeHidden()
+  })
+
+  test('New Page dialog upload: legacy .doc still creates and opens with the no-searchable-text notice (Track F)', async ({
+    page
+  }) => {
+    test.setTimeout(180_000)
+    // Preview warnings never block confirm: the synthetic CFB is classified
+    // legacy, stored, and opened with the workspace notice (ADR-044).
+    const stem = uniqueTitle(`${SPEC_PREFIX}DialogLegacy`)
+    const dialog = await openNewPageDialogFile(page)
+    await dialog.getByTestId('new-page-upload-input').setInputFiles({
+      name: `${stem}.doc`,
+      mimeType: 'application/msword',
+      buffer: Buffer.from(buildCfbFixture())
+    })
+    await expect(page.getByTestId('file-note-workspace')).toBeVisible({ timeout: 20_000 })
+    await expect(page.getByTestId('file-note-no-searchable-text')).toBeVisible({ timeout: 20_000 })
+    expect(await pageIdByTitle(page, stem)).toBeTruthy()
+  })
+
+  test('File Note ••• menu: empty note offers Upload file, attached note offers Replace file (Track F)', async ({
+    page
+  }) => {
+    test.setTimeout(180_000)
+    const title = uniqueTitle(`${SPEC_PREFIX}Labels`)
+    await createPageViaDialog(page, title, 'file')
+    await openViaFinder(page, title)
+    await expect(page.getByTestId('file-note-workspace')).toBeVisible()
+    await openFileNoteMenu(page)
+    await expect(page.getByTestId('file-note-revision-button')).toHaveText('Upload file')
+    await page.keyboard.press('Escape')
+    await page.getByTestId('file-note-file-input').setInputFiles({
+      name: 'sample.docx',
+      mimeType: DOCX_MIME,
+      buffer: fixture('sample.docx')
+    })
+    await expect(page.getByTestId('file-note-viewer')).toBeVisible({ timeout: 20_000 })
+    await openFileNoteMenu(page)
+    await expect(page.getByTestId('file-note-revision-button')).toHaveText('Replace file')
+    await expect(page.getByText('Upload new revision')).toHaveCount(0)
+  })
+
+  test('New Page dialog cannot be dismissed while an upload is in flight (Track F)', async ({
+    page
+  }) => {
+    test.setTimeout(180_000)
+    const stem = uniqueTitle(`${SPEC_PREFIX}Held`)
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    let previewHeld = false
+    let previewContinued = false
+    await page.route('**/api/import/preview', async (route) => {
+      previewHeld = true
+      await gate
+      await route.continue()
+      previewContinued = true
+    })
+    const dialog = await openNewPageDialogFile(page)
+    await dialog.getByTestId('new-page-upload-input').setInputFiles({
+      name: `${stem}.docx`,
+      mimeType: DOCX_MIME,
+      buffer: fixture('sample.docx')
+    })
+    await expect.poll(() => previewHeld, { timeout: 15_000 }).toBe(true)
+    await page.keyboard.press('Escape')
+    await expect(dialog, 'Escape must not dismiss mid-upload').toBeVisible()
+    await dialog.getByRole('button', { name: 'Close' }).click()
+    await expect(dialog, 'the X button must not dismiss mid-upload').toBeVisible()
+    release()
+    // Unroute only after the held handler has continued the request —
+    // unrouting mid-gate makes Playwright handle the route itself and the
+    // handler's continue() then throws "Route is already handled".
+    await expect.poll(() => previewContinued, { timeout: 15_000 }).toBe(true)
+    await page.unroute('**/api/import/preview')
+    await expect(page.getByTestId('file-note-workspace')).toBeVisible({ timeout: 20_000 })
+    expect(await pageIdByTitle(page, stem)).toBeTruthy()
+  })
+
   async function uploadGeneratedFile(
     page: Page,
     name: string,

@@ -33,6 +33,9 @@
  * detected and stored as a PDF.
  */
 
+import { ACCEPTED_IMAGE_FORMATS } from './image-formats.js'
+import { ACCEPTED_MEDIA_FORMATS } from './media-formats.js'
+
 /** A document format RTWiki accepts. */
 export interface AcceptedDocumentFormat {
   /**
@@ -248,6 +251,21 @@ export const ACCEPTED_DOCUMENT_EXTENSIONS: readonly string[] = ACCEPTED_DOCUMENT
 export const DOCUMENT_FILE_ACCEPT_ATTRIBUTE = [
   ...ACCEPTED_DOCUMENT_MIME_TYPES,
   ...ACCEPTED_DOCUMENT_EXTENSIONS
+].join(',')
+
+/**
+ * The `accept` attribute for the File Note upload picker (Track F): every
+ * document format above plus the image and media formats the File Note
+ * workspace previews. Defined once here, beside the document list it extends,
+ * so the New Page dialog picker and the workspace cannot drift apart. Server
+ * detection stays authoritative — this only steers the picker.
+ */
+export const FILE_NOTE_UPLOAD_ACCEPT_ATTRIBUTE = [
+  DOCUMENT_FILE_ACCEPT_ATTRIBUTE,
+  ...ACCEPTED_IMAGE_FORMATS.map((f) => f.mime),
+  ...ACCEPTED_IMAGE_FORMATS.map((f) => `.${f.ext}`),
+  ...ACCEPTED_MEDIA_FORMATS.map((f) => f.mime),
+  ...ACCEPTED_MEDIA_FORMATS.map((f) => `.${f.ext}`)
 ].join(',')
 
 /** A type RTWiki will accept, or `null` if it is not on the list. */

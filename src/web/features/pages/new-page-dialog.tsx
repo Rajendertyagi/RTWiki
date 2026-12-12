@@ -9,10 +9,11 @@ import {
   Text,
   TextInput
 } from '@mantine/core'
+import { FILE_NOTE_UPLOAD_ACCEPT_ATTRIBUTE } from '@rtwiki/shared/attachments/document-formats.js'
 import type { Page, PageType } from '@rtwiki/shared/contracts/pages'
 import type { BlankOfficeKind } from '@rtwiki/shared/office/blank-office-file.js'
 import { IconAlertCircle } from '@tabler/icons-react'
-import { useEffect, useState } from 'react'
+import { type ChangeEvent, useEffect, useRef, useState } from 'react'
 import { UI_TEXT } from '../../config/index.js'
 import { useMediaQueryBelow } from '../../hooks/use-media-query.js'
 import { listPages } from '../../services/pages-api.js'
@@ -49,6 +50,14 @@ interface NewPageDialogProps {
    * display name).
    */
   onCreateBlank?: (kind: BlankOfficeKind, title: string) => Promise<void>
+  /**
+   * One-step upload (Track F): stores the picked file as a new File Note in a
+   * single preview → confirm run, with no second question. Shown only when the
+   * File Note type is selected; receives the dialog's current trimmed title
+   * (empty when blank, so the caller falls back to the filename stem). Must
+   * reject on failure so the dialog can show the error in place and stay open.
+   */
+  onUploadFile?: (file: File, title: string) => Promise<void>
   initialType?: PageType
 }
 
@@ -57,6 +66,7 @@ export function NewPageDialog({
   onClose,
   onCreate,
   onCreateBlank,
+  onUploadFile,
   initialType = 'rich'
 }: NewPageDialogProps): JSX.Element {
   const [title, setTitle] = useState('')
@@ -66,6 +76,7 @@ export function NewPageDialog({
   const [userTemplateId, setUserTemplateId] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const fileInputRef = useRef<HTMLInputElement>(null)
   const isNarrow = useMediaQueryBelow(FULL_SCREEN_BREAKPOINT_PX)
 
   useEffect(() => {
@@ -143,10 +154,40 @@ export function NewPageDialog({
     }
   }
 
+  const handleUploadFile = async (file: File): Promise<void> => {
+    if (submitting || !onUploadFile) return
+    setSubmitting(true)
+    setError(null)
+    try {
+      await onUploadFile(file, title.trim())
+      onClose()
+    } catch (err) {
+      const message = err instanceof Error ? err.message : UI_TEXT.errorCreatingPage
+      setError(message)
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  const handleFileInputChange = (event: ChangeEvent<HTMLInputElement>): void => {
+    const file = event.currentTarget.files?.[0]
+    // Reset so picking the same file again after an error re-fires `change`.
+    event.currentTarget.value = ''
+    if (file) void handleUploadFile(file)
+  }
+
   return (
     <Modal
       opened={opened}
-      onClose={onClose}
+      // Dismissal (X, Escape, overlay) is disabled while a create/upload is in
+      // flight (Track F decision): closing mid-flight would strand the result
+      // behind a closed dialog. The guarded onClose covers the X button, which
+      // Mantine routes through the same prop; Cancel is disabled separately.
+      onClose={() => {
+        if (!submitting) onClose()
+      }}
+      closeOnEscape={!submitting}
+      closeOnClickOutside={!submitting}
       title={UI_TEXT.newPageTitle}
       centered
       size="md"
@@ -318,6 +359,33 @@ export function NewPageDialog({
               {UI_TEXT.fileNoteNewPresentation}
             </Button>
           </Group>
+        ) : null}
+
+        {pageType === 'file' && onUploadFile ? (
+          <Stack gap={4}>
+            <Group gap="sm" wrap="wrap">
+              <Button
+                variant="light"
+                disabled={submitting}
+                onClick={() => fileInputRef.current?.click()}
+                data-testid="new-page-upload-file"
+              >
+                {UI_TEXT.fileNoteUploadFile}
+              </Button>
+            </Group>
+            <Text size="xs" c="dimmed" data-testid="new-page-upload-hint">
+              {UI_TEXT.fileNoteUploadHint}
+            </Text>
+            <input
+              ref={fileInputRef}
+              type="file"
+              hidden
+              accept={FILE_NOTE_UPLOAD_ACCEPT_ATTRIBUTE}
+              onChange={handleFileInputChange}
+              data-testid="new-page-upload-input"
+              aria-label={UI_TEXT.fileNoteUpload}
+            />
+          </Stack>
         ) : null}
 
         <Group justify="flex-end" gap="sm">

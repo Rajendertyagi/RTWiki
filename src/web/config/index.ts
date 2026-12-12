@@ -303,7 +303,9 @@ export const UI_TEXT = {
   // File Note workspace. All user-facing strings live here, never in the feature.
   fileNoteNoAttachment: 'This File Note has no file yet. Upload one to preview it here.',
   fileNoteUpload: 'Upload file',
-  fileNoteReplace: 'Upload new revision',
+  // Track F rename: an attached File Note's ••• action replaces its file; only
+  // an empty File Note offers "Upload file".
+  fileNoteReplace: 'Replace file',
   fileNoteDownload: 'Download',
   fileNoteOpenExternally: 'Open externally',
   fileNoteUnsupported:
@@ -332,6 +334,13 @@ export const UI_TEXT = {
   fileNoteNewDocument: 'New Document',
   fileNoteNewSpreadsheet: 'New Spreadsheet',
   fileNoteNewPresentation: 'New Presentation',
+  fileNoteUploadFile: 'Upload file…',
+  // Curated one-line hint for the New Page dialog upload picker (Track F). The
+  // format registry (AcceptedDocumentFormat) carries only mime/ext — no family
+  // label — so this is hand-written to name the families
+  // FILE_NOTE_UPLOAD_ACCEPT_ATTRIBUTE offers. Update it when that union changes;
+  // it is not generated and must not be described as drift-proof.
+  fileNoteUploadHint: 'Documents, images, audio and video — stored as-is in a new File Note.',
   renderNote: 'Render Note',
   // JSX Note (Render Note) workspace. All user-facing strings live here, never in the feature.
   renderNoteSourceLabel: 'JSX source',

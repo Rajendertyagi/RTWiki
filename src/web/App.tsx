@@ -2,7 +2,7 @@ import { BlockNoteEditor, markdownToBlocks } from '@blocknote/core'
 import { Alert, Stack, Text } from '@mantine/core'
 import { notifications } from '@mantine/notifications'
 import type { PageType } from '@rtwiki/shared/contracts/pages'
-import { markdownNoteTitle } from '@rtwiki/shared/import/policy'
+import { importedNoteTitle, markdownNoteTitle } from '@rtwiki/shared/import/policy'
 import {
   BLANK_OFFICE_MIME,
   type BlankOfficeKind,
@@ -914,6 +914,28 @@ export function App(): JSX.Element {
     [controller, handleSelectPage]
   )
 
+  /**
+   * One-step File Note upload (Track F): the same atomic preview → confirm
+   * pipeline as {@link handleCreateBlank}, but errors reject to the dialog
+   * (which renders them in place and stays open) instead of a notification.
+   * Title: the dialog's trimmed title when non-empty, else the filename stem,
+   * clamped to the 200-character page-title limit the dialog enforces.
+   * Duplicate titles are allowed — there is no uniqueness pre-check.
+   */
+  const handleUploadFile = useCallback(
+    async (file: File, title: string): Promise<void> => {
+      const trimmed = title.trim()
+      const resolvedTitle = (trimmed !== '' ? trimmed : importedNoteTitle(file.name)).slice(0, 200)
+      const preview = await previewImport(file, { intent: 'file-note', title: resolvedTitle })
+      const result = await confirmImport(preview.previewId)
+      const first = result.pages[0]
+      if (!first) throw new Error(UI_TEXT.importPreviewConfirmFailed)
+      controller.insertPages(result.pages)
+      await handleSelectPage(first.id)
+    },
+    [controller, handleSelectPage]
+  )
+
   const handleDeleteRequest = (id: string): void => {
     const page = controller.pages.find((p) => p.id === id)
     if (page) {
@@ -1264,6 +1286,7 @@ export function App(): JSX.Element {
         onClose={() => setNewDialogOpen(false)}
         onCreate={handleCreatePage}
         onCreateBlank={handleCreateBlank}
+        onUploadFile={handleUploadFile}
         initialType={newDialogType}
       />
 

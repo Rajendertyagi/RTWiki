@@ -17,9 +17,12 @@ import {
   acceptedDocumentFormatByExt,
   acceptedDocumentFormatFor,
   DOCUMENT_FILE_ACCEPT_ATTRIBUTE,
+  FILE_NOTE_UPLOAD_ACCEPT_ATTRIBUTE,
   SERVED_DOCUMENT_MIME_TYPES,
   signaturelessDocumentFormatFor
 } from '../src/shared/attachments/document-formats.js'
+import { ACCEPTED_IMAGE_FORMATS } from '../src/shared/attachments/image-formats.js'
+import { ACCEPTED_MEDIA_FORMATS } from '../src/shared/attachments/media-formats.js'
 import {
   DOCUMENT_MAX_TABLE_CELLS,
   DOCUMENT_MAX_UNCOMPRESSED_BYTES,
@@ -277,6 +280,20 @@ describe('accepted document formats', () => {
     }
     for (const ext of ACCEPTED_DOCUMENT_EXTENSIONS) {
       expect(DOCUMENT_FILE_ACCEPT_ATTRIBUTE).toContain(ext)
+    }
+  })
+
+  it('File Note upload accept unions documents with image and media formats (Track F)', () => {
+    // The dialog picker offers everything the File Note workspace previews:
+    // the full document list plus every accepted image and media format.
+    expect(FILE_NOTE_UPLOAD_ACCEPT_ATTRIBUTE).toContain(DOCUMENT_FILE_ACCEPT_ATTRIBUTE)
+    for (const format of ACCEPTED_IMAGE_FORMATS) {
+      expect(FILE_NOTE_UPLOAD_ACCEPT_ATTRIBUTE).toContain(format.mime)
+      expect(FILE_NOTE_UPLOAD_ACCEPT_ATTRIBUTE).toContain(`.${format.ext}`)
+    }
+    for (const format of ACCEPTED_MEDIA_FORMATS) {
+      expect(FILE_NOTE_UPLOAD_ACCEPT_ATTRIBUTE).toContain(format.mime)
+      expect(FILE_NOTE_UPLOAD_ACCEPT_ATTRIBUTE).toContain(`.${format.ext}`)
     }
   })
 })
