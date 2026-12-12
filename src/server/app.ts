@@ -41,9 +41,9 @@ export const DOCUMENT_CSP_KEY = 'rtwikiDocumentCsp' as const
 
 export type AppVariables = SecureHeadersVariables & {
   /**
-   * A per-response Content-Security-Policy for a route that needs one stricter
-   * than the app-wide policy — currently only a document download, which must not
-   * be able to run anything even if a browser renders it despite the disposition.
+   * A per-response Content-Security-Policy for a route that needs one — the
+   * main app sends none (ADR-046). Currently document downloads, which must not
+   * be able to run anything even if a browser renders them despite the disposition.
    *
    * Set by the route; applied by a middleware registered *before*
    * `securityHeaders`, so it wins. See the note where that middleware is added.
@@ -53,42 +53,25 @@ export type AppVariables = SecureHeadersVariables & {
 }
 
 /**
- * The app's Content-Security-Policy, exported so it can be asserted directly.
+ * The main app sends no Content-Security-Policy header (ADR-046, owner
+ * decision 2026-12-12 — the Trilium `contentSecurityPolicy: false` posture
+ * for a local desktop app). Per-route policies still exist where a response
+ * needs one (document downloads, the authored HTML preview route, the Render
+ * Note compiler worker) and are applied through DOCUMENT_CSP_KEY below.
  *
- * `styleSrc` carries `'unsafe-inline'` because Mermaid injects a `<style>`
- * element into the SVG of every diagram it renders. That is a real dependency,
- * not a leftover: drop `'unsafe-inline'` and every diagram silently loses its
- * styling, with nothing failing and no error on the page. `tests/security-headers.test.ts`
- * pins it so that regression cannot land unnoticed.
- *
- * The per-request CSP nonce (NONCE) is generated with crypto.getRandomValues
- * inside the middleware before handlers run and is exposed to HTML-serving
- * handlers through the context (`secureHeadersNonce`), so the header value
- * and the value injected into served HTML always originate from the same
- * request. Preview bootstrap/user scripts inside sandboxed srcdoc frames
- * inherit this policy and therefore must carry this exact nonce.
+ * The per-request nonce is still generated (see the nonce middleware in
+ * createApp) because the sandboxed preview frames carry their own nonce-only
+ * CSP meta and their scripts must carry that nonce; it is no longer paired
+ * with a main-app CSP header. The later sandbox phase retires it with the
+ * frames.
  */
-export const APP_CONTENT_SECURITY_POLICY = {
-  defaultSrc: ["'self'"],
-  scriptSrc: ["'self'", NONCE],
-  styleSrc: ["'self'", "'unsafe-inline'"],
-  // `blob:` is for office-engine's embedded images/charts only (ADR-038
-  // decision 2); no other directive is widened for the File Note viewer.
-  imgSrc: ["'self'", 'data:', 'blob:'],
-  // KaTeX (official math integration) ships its fonts inline as data: URIs;
-  // data: fonts are inert content and cannot execute.
-  fontSrc: ["'self'", 'data:'],
-  objectSrc: ["'none'"],
-  baseUri: ["'self'"],
-  frameAncestors: ["'none'"]
-}
 
 /**
  * Narrow CSP for the dedicated Render Note compiler worker.
  *
  * The worker runs oxbox (WASM) to compile JSX off the main thread. WASM
  * compilation requires `wasm-unsafe-eval` in CSP3; granting it here, on this
- * one same-origin worker response only, keeps the app-wide CSP unchanged.
+ * one same-origin worker response only, keeps it off every other response.
  * The worker has no DOM, no network, and no access to app state.
  */
 export const RENDER_COMPILER_WORKER_CSP = [
@@ -98,9 +81,14 @@ export const RENDER_COMPILER_WORKER_CSP = [
   "worker-src 'none'"
 ].join('; ')
 
-/** Security headers via Hono's official secureHeaders middleware. */
+/**
+ * Security headers via Hono's official secureHeaders middleware. No
+ * `contentSecurityPolicy` option is passed — Hono adds the header only when
+ * one is given, so omitting it is the `contentSecurityPolicy: false`
+ * equivalent (ADR-046). The other headers are Hono's defaults plus the
+ * overrides below.
+ */
 const securityHeaders = secureHeaders({
-  contentSecurityPolicy: APP_CONTENT_SECURITY_POLICY,
   xFrameOptions: 'DENY',
   referrerPolicy: 'no-referrer',
   permissionsPolicy: {
@@ -148,19 +136,20 @@ export interface AppDependencies {
 export function createApp(deps: AppDependencies): Hono<{ Variables: AppVariables }> {
   const app = new Hono<{ Variables: AppVariables }>()
 
-  // A route that must serve a *stricter* policy than the app-wide one cannot set
-  // the header itself: `secureHeaders` calls `setHeaders` after `await next()`, so
-  // it overwrites whatever a handler wrote. That is not theoretical — a document
-  // response asking for `default-src 'none'` was silently replaced by the
-  // app-wide policy, leaving `script-src 'self'` in force while serving a PDF.
+  // A route that must serve its own Content-Security-Policy (the main app
+  // sends none — ADR-046) cannot set the header itself: `secureHeaders` calls
+  // `setHeaders` after `await next()`, so it overwrites whatever a handler
+  // wrote. That is not theoretical — a document response asking for
+  // `default-src 'none'` was silently replaced by the then app-wide policy,
+  // leaving `script-src 'self'` in force while serving a PDF.
   //
   // The ordering below is therefore load-bearing, and was established by
   // measurement rather than by reading Hono's source: of the four arrangements
-  // tried, only *this* one lets the stricter policy reach the client. Hono unwinds
+  // tried, only *this* one lets the route's policy reach the client. Hono unwinds
   // middleware in reverse registration order, so registering this first makes its
-  // post-handler code run after `secureHeaders` has set the app-wide policy, and
-  // the document's policy overwrites it. The route records what it needs in the
-  // context; nothing outside this module knows the key.
+  // post-handler code run after `secureHeaders`, and the route's policy is the
+  // one that survives. The route records what it needs in the context; nothing
+  // outside this module knows the key.
   app.use('*', async (c, next) => {
     await next()
     const override = c.get(DOCUMENT_CSP_KEY)
@@ -178,8 +167,19 @@ export function createApp(deps: AppDependencies): Hono<{ Variables: AppVariables
     c.header('Cross-Origin-Resource-Policy', 'cross-origin')
   })
 
+  // Per-request nonce for the sandboxed preview frames (ADR-046): the main
+  // app sends no CSP header, but the frames' own nonce-only CSP meta still
+  // requires every frame script to carry this request's nonce, which
+  // static.ts injects into the served document as a meta tag. Hono's NONCE
+  // generator sets `secureHeadersNonce` in context as a side effect; its
+  // quoted return value was the CSP header fragment and is discarded.
   // Registered before all routes so the nonce exists in context by the time
   // HTML-serving handlers execute.
+  app.use('*', async (c, next) => {
+    NONCE(c, 'scriptSrc')
+    await next()
+  })
+
   app.use('*', securityHeaders)
 
   // `Cache-Control` for the JSON API, which otherwise set none at all.
@@ -292,7 +292,7 @@ export function createApp(deps: AppDependencies): Hono<{ Variables: AppVariables
 
   app.route('/api/pages', createPageRoutes(deps.getDb))
   // Transient authored-preview documents (Phase 2): served under their own
-  // CSP via the DOCUMENT_CSP_KEY override, never the app-wide policy.
+  // CSP via the DOCUMENT_CSP_KEY override (the main app sends none — ADR-046).
   app.route('/api/html-preview', createHtmlPreviewRoutes())
   app.route('/api/recovery', createRecoveryRoutes(deps.getDb))
   // Full ingest: page + attachment + provenance in one transaction (ADR-024).
@@ -396,9 +396,10 @@ export function createApp(deps: AppDependencies): Hono<{ Variables: AppVariables
   })
 
   // The Render Note compiler worker needs `wasm-unsafe-eval` for oxbox WASM
-  // compilation. Serve it with a narrow CSP on this response only; the
-  // app-wide CSP remains unchanged. The DOCUMENT_CSP_KEY post-middleware above
-  // applies this override after secureHeaders.
+  // compilation. Serve it with a narrow CSP on this response only; the main
+  // app sends no CSP (ADR-046), so this per-response policy is the only one on
+  // this route. The DOCUMENT_CSP_KEY post-middleware above applies it after
+  // the handler runs.
   app.use(RENDER_COMPILER_WORKER_PATH, async (c, next) => {
     c.set(DOCUMENT_CSP_KEY, RENDER_COMPILER_WORKER_CSP)
     await next()

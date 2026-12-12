@@ -187,7 +187,8 @@ describe('app health and security', () => {
 
   it('sets security headers on responses', async () => {
     const res = await app.request('/health')
-    expect(res.headers.get('Content-Security-Policy')).toContain("default-src 'self'")
+    // No main-app CSP header (ADR-046); the other security headers remain.
+    expect(res.headers.get('Content-Security-Policy')).toBeNull()
     expect(res.headers.get('X-Content-Type-Options')).toBe('nosniff')
     expect(res.headers.get('X-Frame-Options')).toBe('DENY')
     expect(res.headers.get('Referrer-Policy')).toBe('no-referrer')

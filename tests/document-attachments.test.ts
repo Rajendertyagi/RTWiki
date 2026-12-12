@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Hono } from 'hono'
 import { secureHeaders } from 'hono/secure-headers'
-import { APP_CONTENT_SECURITY_POLICY, DOCUMENT_CSP_KEY } from '../src/server/app.js'
+import { DOCUMENT_CSP_KEY } from '../src/server/app.js'
 import { getAttachment, listAttachments } from '../src/server/attachments/attachment-repository.js'
 import { createAttachmentRoutes } from '../src/server/attachments/attachment-routes.js'
 import { contentDisposition } from '../src/server/attachments/content-disposition.js'
@@ -19,6 +19,16 @@ import {
 import { buildCfbFixture } from './utils/office-fixtures.js'
 
 const enc = (s: string) => new TextEncoder().encode(s)
+
+/**
+ * Stand-in app-wide policy for the harness apps below. The main app sends no
+ * CSP header (ADR-046); these tests mount their own `secureHeaders` with this
+ * policy purely to prove the DOCUMENT_CSP_KEY override still wins over it.
+ */
+const HARNESS_APP_POLICY = {
+  defaultSrc: ["'self'"],
+  scriptSrc: ["'self'"]
+}
 
 const CRC_TABLE = (() => {
   const table: number[] = []
@@ -571,7 +581,7 @@ describe('the inline view route serves a document for the browser to draw', () =
     }
   })
 
-  it('does not touch the app-wide policy', async () => {
+  it('does not touch the harness app policy', async () => {
     const created = (await (await upload(REAL_PDF, 'app-wide.pdf', 'application/pdf')).json()) as {
       attachment: { id: string }
     }
@@ -583,7 +593,7 @@ describe('the inline view route serves a document for the browser to draw', () =
       const override = c.get(DOCUMENT_CSP_KEY)
       if (typeof override === 'string') c.header('Content-Security-Policy', override)
     })
-    mounted.use('*', secureHeaders({ contentSecurityPolicy: APP_CONTENT_SECURITY_POLICY }))
+    mounted.use('*', secureHeaders({ contentSecurityPolicy: HARNESS_APP_POLICY }))
     mounted.route(
       '/api/attachments',
       createAttachmentRoutes({ getDb: () => db, logger: null as unknown as Logger })
@@ -591,12 +601,12 @@ describe('the inline view route serves a document for the browser to draw', () =
 
     const viewed = await mounted.request(viewUrl(created.attachment.id))
     // The view response carries its own policy, applied per response. It is the same
-    // value the download route sends, and it is neither the app-wide policy nor a
+    // value the download route sends, and it is neither the harness policy nor a
     // widened version of it.
     expect(viewed.headers.get('content-security-policy')).toBe("default-src 'none'; sandbox")
 
-    // And an ordinary page still gets the app-wide policy, untouched. This is the
-    // half that matters: widening the app-wide CSP to make the view work was
+    // And an ordinary page still gets the harness policy, untouched. This is the
+    // half that matters: widening an app-wide CSP to make the view work was
     // explicitly rejected, and this is what proves it was not done.
     const root = await mounted.request('/')
     expect(root.headers.get('content-security-policy')).toContain("script-src 'self'")
@@ -692,14 +702,15 @@ describe('document serving is never inline on the download route', () => {
     expect(received.every((byte, index) => byte === REAL_PDF[index])).toBe(true)
   })
 
-  it('keeps its own policy even when the app-wide security headers are applied', async () => {
+  it('keeps its own policy even when app-wide security headers are applied', async () => {
     // The bug this guards against: `secureHeaders` is registered app-wide and
     // runs *after* the route handler, so a document that set its own policy had it
-    // silently replaced by the app-wide one - which permits `script-src 'self'`
-    // because the application itself is a scripted page. Found by an end-to-end
-    // test against the compiled executable, not by any unit test, because the
-    // route is mounted on its own Hono instance in unit tests and the app-wide
-    // middleware only exists once everything is mounted together.
+    // silently replaced by the harness app policy - which permits
+    // `script-src 'self'` because the application itself is a scripted page.
+    // Found by an end-to-end test against the compiled executable, not by any
+    // unit test, because the route is mounted on its own Hono instance in unit
+    // tests and the app-wide middleware only exists once everything is mounted
+    // together.
     //
     // The ordering below mirrors `createApp`: the override middleware is
     // registered *before* `secureHeaders`, so Hono unwinds it afterwards and the
@@ -710,7 +721,7 @@ describe('document serving is never inline on the download route', () => {
       const override = c.get(DOCUMENT_CSP_KEY)
       if (typeof override === 'string') c.header('Content-Security-Policy', override)
     })
-    app.use('*', secureHeaders({ contentSecurityPolicy: APP_CONTENT_SECURITY_POLICY }))
+    app.use('*', secureHeaders({ contentSecurityPolicy: HARNESS_APP_POLICY }))
     app.route(
       '/api/attachments',
       createAttachmentRoutes({ getDb: () => db, logger: new MemoryLogger() })

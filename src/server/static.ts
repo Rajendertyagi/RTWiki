@@ -139,7 +139,7 @@ async function htmlResponse(
     headers: {
       'content-type': CONTENT_TYPES['.html'],
       // no-store: a cached body must never be paired with a later response's
-      // nonce-bearing CSP header.
+      // meta nonce.
       'cache-control': 'no-store'
     }
   })

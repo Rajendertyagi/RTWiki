@@ -8,15 +8,19 @@ import { readJson } from '../utils/read-json.js'
  *
  * Why this route exists: an authored HTML Note with `jsEnabled: true` must be
  * able to run its own `<script>` tags and inline event handlers *literally*.
- * A `srcdoc` frame cannot do that — it inherits the app CSP
- * (`script-src 'self' 'nonce-…'`, which blocks both), and a child
- * `<meta>` policy can only tighten an inherited one, never loosen it.
+ * A `srcdoc` frame cannot do that — its own nonce-only CSP meta (see
+ * `preview-document.ts`) blocks both, and a child `<meta>` policy can only
+ * tighten an inherited one, never loosen it. The main app sends no CSP
+ * header (ADR-046), so that frame meta — not a parent header — is the
+ * control here.
  *
  * So the client builds the complete preview document, POSTs it here, and the
  * iframe navigates to the stored copy. That response carries this route's own
  * CSP through the `DOCUMENT_CSP_KEY` override — the same mechanism the
- * attachment document routes use — while the app-wide CSP stays exactly as
- * pinned by `tests/security-headers.test.ts`. The iframe remains
+ * attachment document routes use. The main app itself sends no
+ * Content-Security-Policy header (ADR-046, pinned by
+ * `tests/security-headers.test.ts`); this route's per-response policy is
+ * unaffected. The iframe remains
  * `sandbox="allow-scripts"` without `allow-same-origin`, so the document
  * still runs at an opaque origin: no parent DOM, storage, cookies, or network
  * (`connect-src 'none'`), whatever its scripts do.

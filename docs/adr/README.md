@@ -51,6 +51,7 @@ Architecture Decision Records (ADRs) capture significant design decisions made d
 | [ADR-043](ADR-043-file-note-opendocument-rtf-tsv-preview.md) | File Note Previews for OpenDocument, Rich Text and TSV | **Accepted** (supersedes only ADR-038 decision 4's format scope) |
 | [ADR-044](ADR-044-legacy-office-view-only.md) | Legacy Binary Office Stored and Previewed View-Only | **Accepted** (supersedes only ADR-038 decision 4's deferred-legacy clause) |
 | [ADR-045](ADR-045-file-note-chrome-ownership.md) | File Note Chrome Ownership — Engine Toolbar + Host Action Strip | **Accepted** (supersedes only ADR-038's placement clauses for File Notes) |
+| [ADR-046](ADR-046-main-app-csp-removal.md) | Main-App CSP Removal | **Accepted** (owner decision 2026-12-12; supersedes ADR-038 decision 2's CSP record and ADR-041/042's no-CSP-change clauses for the main app only) |
 
 ## How to Read an ADR
 

@@ -13,7 +13,7 @@ This table states a mitigation per threat. **Where the mitigation is not impleme
 | Malicious HTML in pasted content | User pastes from a compromised website or AI response | DOMPurify sanitization before conversion to blocks | **Partly — there is no paste handler.** 0 matches for `handlePaste` / `transformPasted` / `clipboard` in `src/`, and the full import pipeline is unbuilt (a narrower ingest foundation exists — §2.3). Recorded as unbuilt work in §2.3 |
 | Malicious JavaScript in Markdown | User renders a Markdown note containing `<script>` tags | The parser escapes raw HTML, then DOMPurify sanitizes; a parser bug is not the only barrier | **Built** — `src/web/features/markdown/markdown-render.ts:1,136` |
 | Malicious script in the raw-HTML page | User authors a page with a `<script>` or an inline `on*` handler | Sandboxed `<iframe>` (`allow-scripts`, opaque origin) in both modes. Inert previews (the default) normalize scripts/handlers out and deliver under a nonce-only CSP meta; enabled previews serve the authored document from a transient route under a preview-only CSP (ADR-032) — never in the app document | **Built** — `src/web/features/html/preview-document.ts`, `src/server/routes/html-preview.ts`, §2.4 and §5.2 |
-| Malicious Mermaid / diagram SVG | Diagram text carries HTML tags, click callbacks or a `foreignObject` | `securityLevel: 'strict'`, `htmlLabels: false`, `svg-sanitize.ts`, CSP | **Built** — `src/web/features/rich-editor/blocks/mermaid-render.ts:80,90`, [ADR-012](adr/ADR-012-diagram-rendering-and-sanitisation.md) |
+| Malicious Mermaid / diagram SVG | Diagram text carries HTML tags, click callbacks or a `foreignObject` | `securityLevel: 'strict'`, `htmlLabels: false`, `svg-sanitize.ts` | **Built** — `src/web/features/rich-editor/blocks/mermaid-render.ts:80,90`, [ADR-012](adr/ADR-012-diagram-rendering-and-sanitisation.md) |
 | Path traversal via attachment upload | User uploads a file with a crafted filename | Id-addressed serving: the request names an opaque `id`, the server serves the `stored_name` it generated | **Built** — `src/server/attachments/attachment-routes.ts`, §3 |
 | Database corruption | Power loss, crash, concurrent writes | SQLite WAL + `foreign_keys = ON` + transactions + startup `integrity_check` | **Partly** — WAL, foreign keys and transactions are **Built** (`src/server/database/index.ts:97,98`); the startup check **throws instead of reporting failure on severe corruption** as of `476de71`, so its rejection path is unreachable for that class. §7 |
 | Accidental data loss | User deletes a page | Soft delete + recycle bin | **Built** — `migrations.ts:24,64,70,74` |
@@ -43,7 +43,7 @@ All HTML input must be sanitized before any part of it reaches the editor or the
 
 ### 2.2 Mermaid Security Mode
 
-Mermaid diagrams use the documented default `securityLevel: "strict"`, which encodes HTML tags in diagram text and disables click functionality. RTWiki separately blocks unauthorized external-resource loading through its CSP, sanitization, asset, and network policies.
+Mermaid diagrams use the documented default `securityLevel: "strict"`, which encodes HTML tags in diagram text and disables click functionality. RTWiki separately blocks unauthorized external-resource loading through sanitization, asset, and network policies; the main app sends no CSP header ([ADR-046](adr/ADR-046-main-app-csp-removal.md)), so sanitization is the control on host surfaces.
 
 **These are the controls, and they are verified in code:**
 
@@ -108,11 +108,11 @@ The localhost import API (`POST /api/v1/import/pages`) must be bound to the loop
 - Request and package size limits are enforced before parsing (ZIP-bomb protection). No import-package size cap is configured today, and **no global request ceiling exists** — the former `MAX_REQUEST_SIZE` was deleted in `138aa62` because no request path read it, and an uncapped route is a real gap that only a `bodyLimit` in `createApp()` can close. The per-route caps in §6 are not a substitute for a package cap.
 - Incoming packages are validated against the manifest schema; entry names are checked for path traversal.
 - Import is idempotent per client-supplied request id; duplicate submissions do not create duplicate pages.
-- Custom JavaScript inside an imported package is confined to the sandbox (§2.4) and has no database, filesystem, or network access. The sandbox itself is built and enforced by the app-wide CSP, so this requirement is satisfiable — but the import route that would carry package JavaScript into it does not exist.
+- Custom JavaScript inside an imported package is confined to the sandbox (§2.4) and has no database, filesystem, or network access. The sandbox itself is built and enforced by the frame's own CSP meta and sandbox attribute (§5.2), so this requirement is satisfiable — but the import route that would carry package JavaScript into it does not exist.
 
 ### 2.6 Office-engine File Note viewer
 
-File Note PDF/Office/CSV bytes render in the host DOM through office-engine with bytes-in rendering and no network egress ([ADR-038](adr/ADR-038-office-engine-file-note-viewer.md)): the engine worker is a same-origin Vite asset (no blob workers, which the CSP would block), and pdf.js is host-provided with a same-origin worker plus same-origin `/pdf-assets/` (cmaps, fonts, wasm) — no CDN fallback exists anywhere in this wiring. The one narrow CSP widening for the viewer is `img-src 'self' data: blob:`, for embedded images/charts only (ADR-038 decision 2); no other directive is widened. Because rendered document links land in the host DOM, a `MutationObserver` plus `neutraliseHostileLinks` (`src/web/features/file-note/neutralise-hostile-links.ts`) enforce the `http:`/`https:`/`mailto:`/fragment-only href policy on `href`/`xlink:href`, removing executable schemes from engine output.
+File Note PDF/Office/CSV bytes render in the host DOM through office-engine with bytes-in rendering and no network egress ([ADR-038](adr/ADR-038-office-engine-file-note-viewer.md)): the engine worker is a same-origin Vite asset (no blob workers), and pdf.js is host-provided with a same-origin worker plus same-origin `/pdf-assets/` (cmaps, fonts, wasm) — no CDN fallback exists anywhere in this wiring. The main app sends no CSP header ([ADR-046](adr/ADR-046-main-app-csp-removal.md), superseding ADR-038 decision 2's CSP record), so no directive widening is needed for the viewer's `blob:` images. Because rendered document links land in the host DOM, a `MutationObserver` plus `neutraliseHostileLinks` (`src/web/features/file-note/neutralise-hostile-links.ts`) enforce the `http:`/`https:`/`mailto:`/fragment-only href policy on `href`/`xlink:href`, removing executable schemes from engine output.
 
 ## 3. Attachment Safety
 
@@ -132,9 +132,9 @@ Implemented by `src/server/attachments/`, `src/shared/attachments/image-formats.
 | **No execution** | Uploaded files are stored and served as static content only. No script interpretation occurs |
 | **Cross-origin uploads** | `POST` and `DELETE` require a same-origin request (`isSameOrigin`, `src/server/utils/request-origin.ts`); `GET` does not, because an `<img>` tag sends no `Origin` header |
 | **View is a separate route from download** | `GET /api/attachments/:id/view` serves inline; the download route is unchanged. They are two routes rather than one route with a parameter **so the default cannot become inline by accident** ([ADR-016](adr/ADR-016-inline-document-viewing.md)) |
-| **View sends the stricter policy** | The view route sends `default-src 'none'; sandbox` on top of the app policy. `Content-Disposition` is the control; the CSP is defence in depth, in that order — see `src/server/attachments/content-disposition.ts`. Owner-authorised inline viewing, recorded 2026-09-27 |
+| **View sends the stricter policy** | The view route sends `default-src 'none'; sandbox` as a per-response policy (the main app sends none — [ADR-046](adr/ADR-046-main-app-csp-removal.md)). `Content-Disposition` is the control; the CSP is defence in depth, in that order — see `src/server/attachments/content-disposition.ts`. Owner-authorised inline viewing, recorded 2026-09-27 |
 
-The CSP already allows these images: `img-src 'self' data:` permits a same-origin `/api/attachments/...` URL.
+These images need no CSP allowance: the main app sends no CSP header (ADR-046), and the URL is same-origin.
 
 **Legacy binary Office (DOC/XLS/PPT, ADR-044).** These OLE/CFB files are classified at ingest from their directory stream names by a bounded reader (`src/server/attachments/cfb-directory.ts`: header validation, DIFAT walk, visited-set chain following, entry caps, `null` on malformed input) and stored with no extracted text. They preview view-only inside a File Note — no macro execution, no editing, no bridge — and are excluded from inline `/view` serving by the same shared predicate the UI consults. Encrypted OOXML (`EncryptionInfo`/`EncryptedPackage`) stays refused at ingest; a password-protected *legacy* file is accepted and the viewer shows a contained error saying password-protected legacy documents are not supported.
 
@@ -219,7 +219,7 @@ The Hono backend sets the following headers on every response via the official
 |--------|-------|---------|
 | `X-Content-Type-Options` | `nosniff` | Prevent MIME-type sniffing |
 | `X-Frame-Options` | `DENY` | Prevent clickjacking (internal app, not framed) |
-| `Content-Security-Policy` | `default-src 'self'; script-src 'self' 'nonce-<per-response>'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'` | Restrict resource loading to local assets; allowlist nonce'd scripts; `blob:` images only for office-engine embedded images/charts (§2.6) |
+| `Content-Security-Policy` | — (none on main-app responses) | Removed by owner decision 2026-12-12 ([ADR-046](adr/ADR-046-main-app-csp-removal.md)); per-route CSPs on document downloads, the authored preview route, and the compiler worker remain (§5.1–§5.2) |
 | `Referrer-Policy` | `no-referrer` | Prevent leaking internal paths |
 | `Permissions-Policy` | `geolocation=(), microphone=(), camera=()` | Deny powerful web platform features |
 
@@ -231,7 +231,7 @@ The table above lists what `secureHeaders` sets. **`Cache-Control` is not among 
 
 | Site | Value | Why |
 |------|-------|-----|
-| `src/server/static.ts:113` | `no-store` | The SPA document. This is what stops a stored copy being paired with a later response's CSP nonce — see §5.1 |
+| `src/server/static.ts:113` | `no-store` | The SPA document. This is what stops a stored copy being paired with a later response's preview nonce — see §5.1 |
 | `src/server/static.ts:204` | `public, max-age=31536000, immutable` | Hashed asset filenames, so the bytes at a URL cannot change |
 | `src/server/attachments/attachment-routes.ts:214` | `private, no-cache` | Attachments are addressed by id, so a shared cache must never hand one attachment's bytes to another URL |
 | `src/server/attachments/attachment-routes.ts:282` | `private, no-cache` | As above, for the second serving route |
@@ -248,25 +248,30 @@ Three properties of it are load-bearing, and each was got wrong on the first att
 
 **The risk this closed was latent in the default configuration,** because the server binds loopback only (§4) and so has no shared cache to leak into — but it becomes live the moment LAN binding is authorized ([ADR-001](adr/ADR-001-browser-first-local-application.md)). It is now closed ahead of that phase rather than during it.
 
-### 5.1 Per-Response CSP Nonce (Phase 4A)
+### 5.1 Per-Response Preview Nonce (Phase 4A, as amended by ADR-046)
 
 Inert HTML previews are delivered as `srcdoc` documents, and **srcdoc
 frames inherit the parent document's CSP** (HTML Standard policy-container
 model; see [webappsec-csp#700](https://github.com/w3c/webappsec-csp/issues/700)
 — a child policy can never relax the parent's). The inert preview bootstrap
-must therefore carry exactly the nonce that appears in
-the serving response's CSP header. Enabled previews do not use srcdoc: the
-authored document is served by the transient `/api/html-preview` route under
-its own response CSP, so no parent nonce is involved (ADR-032).
+must therefore carry exactly the per-request nonce generated for the serving
+response. Since [ADR-046](adr/ADR-046-main-app-csp-removal.md) the main app
+sends no CSP header, so the nonce is no longer paired with a header: it is
+generated per request, injected into the served document (below), and the
+frame's own CSP meta (§5.2) is the operative policy inside the frame.
+Enabled previews do not use srcdoc: the authored document is served by the
+transient `/api/html-preview` route under its own response CSP, so no parent
+nonce is involved (ADR-032).
 
 - The nonce is generated by Hono's official `NONCE` handler: 16 random bytes
   from `crypto.getRandomValues()`, base64-encoded, fresh per request.
 - The same nonce is injected into the served SPA document as a
   non-executable `<meta name="rtwiki-preview-nonce">` tag; the preview builder
   reads it and stamps it on every script inside the sandbox.
-- Header and body always originate from the same request context.
+- The nonce originates from the serving request's context; there is no
+  header pairing since ADR-046.
 - HTML responses use `Cache-Control: no-store`, so a stored copy of the page
-  can never be paired with a later response's nonce-bearing header.
+  can never be paired with a later response's preview nonce.
 - If an HTML response ever lacks a nonce, it is served without the meta tag
   and previews fail closed with a recoverable UI; basic serving is unaffected.
 
@@ -274,8 +279,9 @@ its own response CSP, so no parent nonce is involved (ADR-032).
 
 The preview iframe uses `sandbox="allow-scripts"` — never `allow-same-origin`,
 `allow-top-navigation`, `allow-popups`, or `allow-forms — giving it an opaque
-origin. In inert mode, its own stricter meta CSP is applied *in addition to* the inherited
-parent policy (policies intersect):
+origin. In inert mode, its own stricter meta CSP is the operative policy
+inside the frame (the main app sends no parent CSP since ADR-046; before
+that, the two policies intersected):
 
 ```text
 default-src 'none'; script-src 'unsafe-inline' https:; script-src-attr 'unsafe-inline';
@@ -641,11 +647,12 @@ rules keep the web content untrusted even inside the native window:
 - Autostart registers the current executable path. Moving the application
   folder after enabling autostart leaves a stale entry until the toggle is
   reset; the Settings/tray toggle rewrites the entry on change.
-- The strict Content-Security-Policy (§5) applies unchanged in the desktop
-  window. If the Tauri IPC bootstrap ever proves incompatible with it, a
-  desktop-scoped CSP accommodation requires a dedicated security review
-  (ADR-011 revisit condition) — it must never be weakened silently. The
-  frontend bridge degrades to browser APIs in the meantime.
+- The main app sends no Content-Security-Policy header in the desktop window
+  either ([ADR-046](adr/ADR-046-main-app-csp-removal.md)); the retained
+  headers and cross-origin guards apply unchanged. If the Tauri IPC bootstrap
+  ever needs a desktop-scoped CSP, that requires a dedicated security review
+  (ADR-011 revisit condition) — it must never be added silently. The frontend
+  bridge degrades to browser APIs in the meantime.
 
 ## 11. Cross-References
 

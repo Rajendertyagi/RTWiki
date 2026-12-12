@@ -92,7 +92,7 @@ Confidence labels: **VERIFIED** (read from code/config/tests) · **DOCUMENTED** 
 | WebView | Tauri default (WebView2 on Windows) |
 | Rust source | `src-tauri/src/`: `main.rs` 18.6 KB, `sidecar.rs` 8.9 KB, `geom.rs` 2.9 KB |
 | Capabilities | `default.json` (autostart + notification plugins, window controls); `remote-loopback.json` (window controls for the loopback origin — required because Tauri treats `127.0.0.1:<port>` as remote) |
-| CSP | `"csp": null` in `tauri.conf.json` — the webview relies on the app-served CSP header instead |
+| CSP | `"csp": null` in `tauri.conf.json` — the webview likewise sends no CSP (main app sends no CSP header, ADR-046) |
 | Packaging | `tauri build --no-bundle`; CI packages a portable ZIP |
 | **Status** | **Never built or run on this machine** — no Rust toolchain. CI-only. |
 
@@ -245,7 +245,7 @@ Confidence labels: **VERIFIED** (read from code/config/tests) · **DOCUMENTED** 
 1. **Host header allowlist on every request.** `src/server/utils/request-host.ts`, registered at `app.ts:163-167`. Stops DNS rebinding, where the browser sends no `Origin` and no `Sec-Fetch-Site` so `isSameOrigin` would otherwise accept. Cites CVE-2024-28224 (Ollama) and CERT/CC VU#652514. Deliberately permissive: a check that blocks a real user is treated as the worse bug.
 2. **`isSameOrigin()` on unsafe methods only.** `utils/request-origin.ts`, `app.ts:170`. GET is exempt so health checks and the desktop shell keep working.
 3. **Per-process shutdown token.** Header `x-rtwiki-shutdown-token`, compared with `timingSafeEqual`. Required by `POST /api/shutdown` and `POST /api/backup/restore`.
-4. **Security headers.** Hono `secureHeaders` at `app.ts:144`, CSP at `:53-64`.
+4. **Security headers.** Hono `secureHeaders` at `app.ts:91` (no `contentSecurityPolicy` option — the main app sends no CSP header, ADR-046).
 
 **Known gaps, all documented in `AGENTS.md` �9:**
 

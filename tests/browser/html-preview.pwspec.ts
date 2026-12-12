@@ -209,60 +209,56 @@ test.describe('HTML preview security (real Chromium)', () => {
 
   // --- Nonce infrastructure ---
 
-  test('parent CSP header and served HTML carry the same per-response nonce', async ({
+  test('main app sends no CSP header; served HTML carries the per-response meta nonce', async ({
     request
   }) => {
     const res = await request.get('/')
     expect(res.status()).toBe(200)
-    const csp = res.headers()['content-security-policy'] ?? ''
-    const headerNonce = /script-src[^;]*'nonce-([A-Za-z0-9+/=]+)'/.exec(csp)?.[1] ?? null
-    expect(headerNonce).not.toBeNull()
+    // ADR-046: no main-app Content-Security-Policy header. The per-request
+    // nonce still arrives via the meta tag, because the sandboxed preview
+    // frames carry their own nonce-only CSP meta and their scripts must
+    // carry this request's nonce (pairing with frame scripts is exercised
+    // by the frame tests below).
+    expect(res.headers()['content-security-policy']).toBeUndefined()
 
     const html = await res.text()
     const metaNonce =
       /<meta name="rtwiki-preview-nonce" content="([A-Za-z0-9+/=]+)">/.exec(html)?.[1] ?? null
-    expect(metaNonce).toBe(headerNonce)
+    expect(metaNonce).not.toBeNull()
   })
 
-  test('separate HTML responses receive different nonces', async ({ request }) => {
+  test('separate HTML responses receive different meta nonces', async ({ request }) => {
     const first = await request.get('/')
     const second = await request.get('/')
-    const nonceA = /'nonce-([A-Za-z0-9+/=]+)'/.exec(
-      first.headers()['content-security-policy'] ?? ''
-    )?.[1]
-    const nonceB = /'nonce-([A-Za-z0-9+/=]+)'/.exec(
-      second.headers()['content-security-policy'] ?? ''
-    )?.[1]
-    expect(nonceA).toBeTruthy()
-    expect(nonceB).toBeTruthy()
+    expect(first.headers()['content-security-policy']).toBeUndefined()
+    expect(second.headers()['content-security-policy']).toBeUndefined()
+    const nonceA =
+      /<meta name="rtwiki-preview-nonce" content="([A-Za-z0-9+/=]+)">/.exec(
+        await first.text()
+      )?.[1] ?? null
+    const nonceB =
+      /<meta name="rtwiki-preview-nonce" content="([A-Za-z0-9+/=]+)">/.exec(
+        await second.text()
+      )?.[1] ?? null
+    expect(nonceA).not.toBeNull()
+    expect(nonceB).not.toBeNull()
     expect(nonceA).not.toBe(nonceB)
   })
 
-  test('SPA fallback responses also pair header and meta nonce', async ({ request }) => {
+  test('SPA fallback responses carry a meta nonce and no CSP header', async ({ request }) => {
     const res = await request.get('/pages/some/route')
     expect(res.status()).toBe(200)
-    const csp = res.headers()['content-security-policy'] ?? ''
-    const headerNonce = /'nonce-([A-Za-z0-9+/=]+)'/.exec(csp)?.[1] ?? null
+    expect(res.headers()['content-security-policy']).toBeUndefined()
     const html = await res.text()
     const metaNonce =
       /<meta name="rtwiki-preview-nonce" content="([A-Za-z0-9+/=]+)">/.exec(html)?.[1] ?? null
-    expect(metaNonce).toBe(headerNonce)
+    expect(metaNonce).not.toBeNull()
   })
 
-  test('application CSP never introduces unsafe-inline scripts, unsafe-eval or blob:', async ({
-    request
-  }) => {
+  test('main app sends no Content-Security-Policy header (ADR-046)', async ({ request }) => {
     const res = await request.get('/')
-    const csp = res.headers()['content-security-policy'] ?? ''
-    expect(csp).toContain("default-src 'self'")
-    expect(csp).toMatch(/script-src[^;]*'nonce-/)
-    expect(csp).not.toMatch(/script-src[^;]*'unsafe-inline'/)
-    expect(csp).not.toContain("'unsafe-eval'")
-    // `blob:` is allowed only in img-src (office-engine embedded images,
-    // ADR-038 decision 2); script/worker blob: stays forbidden.
-    expect(csp).not.toMatch(/script-src[^;]*blob:/)
-    expect(csp).not.toMatch(/worker-src[^;]*blob:/)
-    expect(csp).toContain("frame-ancestors 'none'")
+    expect(res.status()).toBe(200)
+    expect(res.headers()['content-security-policy']).toBeUndefined()
   })
 
   // --- Execution and normalization ---
