@@ -139,6 +139,147 @@ test.describe('Diagram languages (PlantUML/Graphviz)', () => {
     await page.getByTestId('diagram-edit-button').click()
     await expect(page.getByTestId('diagram-language-select')).toHaveValue('Mermaid')
   })
+
+  // --- Graphviz official engine (viz-js worker, Option B Phase 1) ---
+  // Real-render coverage for the worker host swap: record+ports, HTML-table
+  // labels, `layout=` handling by Graphviz core, hostile/bad sources, and
+  // the pathological complete-50 timeout/terminate/respawn path.
+
+  async function setGraphvizSource(page: Page, source: string): Promise<void> {
+    await clickInsert(page, 'insert-diagram-graphviz')
+    await page.getByTestId('diagram-edit-button').click()
+    const input = page.getByTestId('diagram-source-input')
+    await expect(input).toBeVisible()
+    await input.fill(source)
+    await page.getByTestId('diagram-apply').click()
+  }
+
+  async function editBlockSource(page: Page, source: string): Promise<void> {
+    await page.getByTestId('diagram-edit-button').click()
+    const input = page.getByTestId('diagram-source-input')
+    await expect(input).toBeVisible()
+    await input.fill(source)
+    await page.getByTestId('diagram-apply').click()
+  }
+
+  test('Graphviz: record shape with ports renders', async ({ page }) => {
+    test.setTimeout(180_000)
+    await openRichPage(page, 'GvRecord')
+    await setGraphvizSource(
+      page,
+      'digraph G {\n  r [shape=record, label="L|{<p1>mid|<p2>right}"]\n  x -> r:p1\n  y -> r:p2\n}'
+    )
+    const svg = page.getByTestId('diagram-svg')
+    await expect(svg).toBeVisible({ timeout: 20_000 })
+    await expect(svg).toContainText('mid')
+    await expect(svg).toContainText('right')
+  })
+
+  test('Graphviz: HTML-table label renders', async ({ page }) => {
+    test.setTimeout(180_000)
+    await openRichPage(page, 'GvHtmlTable')
+    await setGraphvizSource(
+      page,
+      'digraph G {\n  a [label=< <TABLE><TR><TD>Head</TD></TR><TR><TD PORT="p">Cell</TD></TR></TABLE> >]\n  b -> a:p\n}'
+    )
+    const svg = page.getByTestId('diagram-svg')
+    await expect(svg).toBeVisible({ timeout: 20_000 })
+    await expect(svg).toContainText('Head')
+    await expect(svg).toContainText('Cell')
+  })
+
+  test('Graphviz: layout=neato lays out differently from layout=dot', async ({ page }) => {
+    test.setTimeout(180_000)
+    await openRichPage(page, 'GvLayout')
+    const cycle = (layout: string): string =>
+      `digraph G {\n  layout=${layout}\n  A -> B\n  B -> C\n  C -> A\n}`
+    await setGraphvizSource(page, cycle('dot'))
+    const svg = page.getByTestId('diagram-svg')
+    await expect(svg).toBeVisible({ timeout: 20_000 })
+    await expect(svg).toContainText('A')
+
+    // Node A's geometry signature: ellipse centre for the default shape,
+    // polygon points when the shape has them.
+    const nodeAGeometry = async (): Promise<string> => {
+      const host = page.getByTestId('diagram-svg')
+      if ((await host.count()) === 0) return ''
+      return host.evaluate((el) => {
+        const groups = Array.from(el.querySelectorAll('g.node'))
+        const group = groups.find((g) => g.querySelector('title')?.textContent === 'A')
+        if (!group) return ''
+        const ellipse = group.querySelector('ellipse')
+        if (ellipse) return `ellipse:${ellipse.getAttribute('cx')},${ellipse.getAttribute('cy')}`
+        return `polygon:${group.querySelector('polygon')?.getAttribute('points') ?? ''}`
+      })
+    }
+    const viewBox = async (): Promise<string | null> =>
+      svg.evaluate((host) => host.querySelector('svg')?.getAttribute('viewBox') ?? null)
+    const dotGeometry = await nodeAGeometry()
+    const dotViewBox = await viewBox()
+    expect(dotGeometry).not.toBe('')
+
+    await editBlockSource(page, cycle('neato'))
+    // Wait for a rendered geometry, then for it to differ from the dot layout
+    // (the first poll may still observe the pre-edit dot SVG).
+    await expect.poll(nodeAGeometry, { timeout: 20_000 }).not.toBe('')
+    await expect.poll(nodeAGeometry, { timeout: 20_000 }).not.toBe(dotGeometry)
+    const neatoViewBox = await viewBox()
+    // Coordinates/layout must actually differ from the dot output.
+    expect(neatoViewBox !== dotViewBox || (await nodeAGeometry()) !== dotGeometry).toBe(true)
+  })
+
+  test('Graphviz: layout=bogus surfaces the not-recognized error', async ({ page }) => {
+    test.setTimeout(180_000)
+    await openRichPage(page, 'GvBogusLayout')
+    await setGraphvizSource(page, 'digraph G {\n  layout=bogus\n  A -> B\n}')
+    const error = page.getByTestId('diagram-error')
+    await expect(error).toBeVisible({ timeout: 20_000 })
+    await expect(error).toContainText('not recognized')
+  })
+
+  test('Graphviz: hostile label script is stripped', async ({ page }) => {
+    test.setTimeout(180_000)
+    await openRichPage(page, 'GvHostile')
+    await setGraphvizSource(
+      page,
+      'digraph G {\n  A [label="<script>alert(1)</script>"]\n  A -> B\n}'
+    )
+    const svg = page.getByTestId('diagram-svg')
+    await expect(svg).toBeVisible({ timeout: 20_000 })
+    expect(await svg.locator('script').count()).toBe(0)
+    const html = await svg.evaluate((el) => el.innerHTML)
+    expect(html.toLowerCase()).not.toContain('<script')
+  })
+
+  test('Graphviz: bad syntax surfaces a bounded render error', async ({ page }) => {
+    test.setTimeout(180_000)
+    await openRichPage(page, 'GvBadSyntax')
+    await setGraphvizSource(page, 'digraph { A -> } {{{')
+    const error = page.getByTestId('diagram-error')
+    await expect(error).toBeVisible({ timeout: 20_000 })
+    await expect(error).toContainText(/syntax error/i)
+  })
+
+  test('Graphviz: pathological complete-50 times out, then a simple diagram renders', async ({
+    page
+  }) => {
+    test.setTimeout(60_000)
+    await openRichPage(page, 'GvTimeout')
+    const nodes = Array.from({ length: 50 }, (_, i) => i)
+    const edges = nodes.flatMap((i) => nodes.slice(i + 1).map((j) => `  ${i} -> ${j}`))
+    const source = `digraph G {\n${edges.join('\n')}\n}`
+    await setGraphvizSource(page, source)
+    // The 10 s host timeout terminates the worker and surfaces render_error.
+    const error = page.getByTestId('diagram-error')
+    await expect(error).toBeVisible({ timeout: 30_000 })
+    await expect(error).toContainText('timed out')
+    // A fresh worker serves the next render.
+    await editBlockSource(page, 'digraph G {\n  Alpha -> Beta\n}')
+    const svg = page.getByTestId('diagram-svg')
+    await expect(svg).toBeVisible({ timeout: 20_000 })
+    await expect(svg).toContainText('Alpha')
+    await expect(svg).toContainText('Beta')
+  })
 })
 
 test.describe('Diagram page languages', () => {

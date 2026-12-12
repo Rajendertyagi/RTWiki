@@ -46,7 +46,7 @@ import type {
   EditorStatus,
   UseCodeMirrorResult
 } from '../html-editor/use-codemirror.js'
-import { renderDiagramSvg } from '../rich-editor/blocks/diagram-render.js'
+import { renderDiagramSvg, warmGraphvizWorker } from '../rich-editor/blocks/diagram-render.js'
 import { renderMermaidSvg } from '../rich-editor/blocks/mermaid-render.js'
 import { useAutosave } from '../rich-editor/use-autosave.js'
 import type { LinkablePage } from '../rich-editor/wiki-link.js'
@@ -72,6 +72,7 @@ import {
   splitMarkdownFrontmatter
 } from './markdown-frontmatter.js'
 import { markdownImagePasteExtension } from './markdown-image-paste.js'
+import { markdownSourceHasGraphvizFence } from './markdown-mermaid.js'
 import { attachMermaidDiagrams } from './markdown-mermaid-hydrate.js'
 import { extractMarkdownOutline, MARKDOWN_HEADING_SELECTOR } from './markdown-outline.js'
 import { createMarkdownOptions, renderMarkdownWithBuiltOptions } from './markdown-render.js'
@@ -869,6 +870,32 @@ export default function MarkdownPageWorkspace({
       renderDiagram: (language, source, opts) => renderDiagramSvg(language, source, opts)
     })
   }, [mode, colorScheme, pageId])
+
+  /*
+   * Warms the Graphviz worker during idle time when this page contains a
+   * graphviz/dot/gv fence, so the first real render is not a cold WASM load
+   * mid-read. A cheap scan of the committed source at page load; no fences,
+   * no warm-up (zero startup cost preserved), and failure is silent — the
+   * lazy render path still applies. Keyed on `pageId` only: the scan reads
+   * the source as loaded, and `warmGraphvizWorker` is an at-most-once spawn.
+   */
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `committedSource` is read once at page load by design — see the note above; re-scanning on every save would only re-schedule a no-op warm.
+  useEffect(() => {
+    if (!markdownSourceHasGraphvizFence(committedSource)) return
+    const warm = (): void => {
+      warmGraphvizWorker()
+    }
+    if (typeof requestIdleCallback === 'function') {
+      const handle = requestIdleCallback(warm, { timeout: 2000 })
+      return () => {
+        cancelIdleCallback(handle)
+      }
+    }
+    const timer = setTimeout(warm, 0)
+    return () => {
+      clearTimeout(timer)
+    }
+  }, [pageId])
 
   /*
    * Syntax-highlights every fenced code block in the preview.

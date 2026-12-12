@@ -125,6 +125,24 @@ const DIAGRAM_INFO_LANGUAGES: Readonly<Record<string, DiagramLanguage>> = {
   gv: 'graphviz'
 }
 
+/**
+ * Cheap scan for a Graphviz fence (` ```graphviz ` / ` ```dot ` / ` ```gv `,
+ * backtick or tilde), derived from `DIAGRAM_INFO_LANGUAGES` so the alias list
+ * stays defined once. Used only to warm the Graphviz worker during idle time
+ * on Markdown page load — a false positive costs one idle worker spawn, a
+ * false negative merely loses the optimization.
+ */
+const GRAPHVIZ_FENCE_PATTERN = new RegExp(
+  `(?:\`\`\`|~~~)[ \\t]*(?:${Object.keys(DIAGRAM_INFO_LANGUAGES)
+    .filter((info) => DIAGRAM_INFO_LANGUAGES[info] === 'graphviz')
+    .join('|')})\\b`
+)
+
+/** Whether `source` contains a fence that selects the Graphviz language. */
+export function markdownSourceHasGraphvizFence(source: string): boolean {
+  return GRAPHVIZ_FENCE_PATTERN.test(source)
+}
+
 /** Attribute carrying the canonical language on non-Mermaid placeholders. */
 export const DIAGRAM_LANGUAGE_ATTRIBUTE = 'data-rt-diagram-language'
 

@@ -1,5 +1,6 @@
 import { beforeAll, describe, expect, it } from 'bun:test'
 import { micromark } from 'micromark'
+import { markdownSourceHasGraphvizFence } from '../src/web/features/markdown/markdown-mermaid.js'
 import { parseFragment, sharedDom } from './utils/dom-harness.js'
 
 /**
@@ -307,4 +308,60 @@ describe('a mermaid fence body cannot introduce live markup', () => {
     const pre = doc.querySelector('.rt-mermaid-source')
     expect(pre?.textContent).toContain('alert(1)')
   })
+})
+
+describe('markdownSourceHasGraphvizFence', () => {
+  /**
+   * The cheap fence scan the Markdown workspace uses to decide whether to warm
+   * the Graphviz worker at idle time on page load. A false positive costs one
+   * idle worker spawn and a false negative merely loses the optimisation, so
+   * this pins the scan's actual contract — the `graphviz`/`dot`/`gv` aliases
+   * (derived from `DIAGRAM_INFO_LANGUAGES`), backtick and tilde fences, and a
+   * word boundary after the info string — rather than a Markdown parse. The
+   * no-fence/no-warm composition with `warmGraphvizWorker` is asserted in
+   * `tests/diagram-render.test.ts` via the fake-worker seam.
+   */
+  const graphvizSources: Array<[string, string]> = [
+    ['a backtick graphviz fence', '```graphviz\ndigraph G { A -> B }\n```'],
+    ['a backtick dot fence', '```dot\ndigraph G { A -> B }\n```'],
+    ['a backtick gv fence', '```gv\ndigraph G { A -> B }\n```'],
+    ['a tilde graphviz fence', '~~~graphviz\ndigraph G { A -> B }\n~~~'],
+    ['a tilde dot fence', '~~~dot\ndigraph G { A -> B }\n~~~'],
+    ['a tilde gv fence', '~~~gv\ndigraph G { A -> B }\n~~~'],
+    ['a fence with a space before the info string', '``` graphviz\ndigraph G { A -> B }\n```'],
+    ['a fence with trailing text after the info string', '```graphviz title\ndigraph G {}\n```'],
+    [
+      'a graphviz fence after other content',
+      '# Title\n\nBefore.\n\n```dot\ndigraph G {}\n```\n\nAfter.'
+    ]
+  ]
+
+  for (const [label, source] of graphvizSources) {
+    it(`returns true for ${label}`, () => {
+      expect(markdownSourceHasGraphvizFence(source), label).toBe(true)
+    })
+  }
+
+  const nonGraphvizSources: Array<[string, string]> = [
+    ['a mermaid fence', '```mermaid\ngraph TD; A-->B;\n```'],
+    ['a plantuml fence', '```plantuml\n@startuml\nA -> B\n@enduml\n```'],
+    ['a puml fence', '```puml\n@startuml\nA -> B\n@enduml\n```'],
+    ['a tilde mermaid fence', '~~~mermaid\ngraph TD; A-->B;\n~~~'],
+    ['a tilde plantuml fence', '~~~plantuml\n@startuml\nA -> B\n@enduml\n~~~'],
+    ['an inline code mention of graphviz', 'Use the `graphviz` fence for DOT diagrams.'],
+    ['an inline code mention of dot', 'Write `dot` in a fence.'],
+    ['plain text naming graphviz without a fence', 'This note is about graphviz and dot files.'],
+    ['a DOT source with no fence', 'digraph G { A -> B }'],
+    ['a js fence mentioning graphviz in its body', '```js\n// graphviz\nconst a = 1\n```'],
+    ['a fence whose info merely starts with graphviz', '```graphvizish\ndigraph G {}\n```'],
+    ['a fence whose info merely starts with gv', '```gvx\ndigraph G {}\n```'],
+    ['a capitalised Graphviz fence', '```Graphviz\ndigraph G {}\n```'],
+    ['an empty source', '']
+  ]
+
+  for (const [label, source] of nonGraphvizSources) {
+    it(`returns false for ${label}`, () => {
+      expect(markdownSourceHasGraphvizFence(source), label).toBe(false)
+    })
+  }
 })
