@@ -26,6 +26,7 @@ import { debugLog, safeHash } from '../../../diagnostics/debug-log.js'
 import { useNearViewport } from '../../../hooks/use-near-viewport.js'
 import { RTWIKI_SCROLL } from '../../../theme/registry.js'
 import { ResizableBlockContainer } from './block-resize.js'
+import { svgHasWhiteFullCanvasBackground } from './diagram-dark-adapt.js'
 import { copySvgToClipboard, downloadSvgAsPng } from './diagram-export.js'
 import { type DiagramLanguage, isDiagramLanguage, renderDiagramSvg } from './diagram-render.js'
 import { DiagramTemplateBar } from './diagram-template-bar.js'
@@ -340,9 +341,11 @@ export function MermaidBlockView({
       // controls the reader happened to press.
       className={`${classes.svgHost} ${fit ? classes.fit : classes.actual}${
         language !== 'mermaid' ? ` ${classes.fitRenderer}` : ''
-      }${language !== 'mermaid' && colorScheme === 'dark' ? ` ${classes.lightSurface}` : ''}${
-        dimmed ? ` ${classes.retainedSvg}` : ''
-      }`}
+      }${
+        language !== 'mermaid' && colorScheme === 'dark' && svgHasWhiteFullCanvasBackground(svg)
+          ? ` ${classes.lightSurface}`
+          : ''
+      }${dimmed ? ` ${classes.retainedSvg}` : ''}`}
       data-testid={`${blockType}-svg`}
       // Sanitized by svg-sanitize.ts (script/handler/external-ref removal)
       // and Mermaid strict-mode DOMPurify before it reaches this state.

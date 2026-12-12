@@ -21,7 +21,7 @@ import type { DiagramCreateActions } from './mermaid-workspace.js'
 const DIAGRAM_CAPABILITIES: EditorCapabilities = { commands: {}, state: () => ({}) }
 
 /**
- * The one per-block language selector, used in the block card's bar.
+ * The one per-block language selector, used in the workspace edit bar (edit mode only).
  * Switching keeps the block's source text verbatim; the caller persists the
  * new language and the canvas re-renders in it.
  */

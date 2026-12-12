@@ -671,12 +671,19 @@ test.describe('Diagram page languages', () => {
     return title
   }
 
+  /**
+   * ADR-051 bar polish: the language selector lives on the edit bar only,
+   * never in the preview card bar. Switching therefore enters edit mode
+   * first and leaves it open — callers fill the source input next.
+   */
   async function switchBlockLanguage(page: Page, index: number, label: string): Promise<void> {
-    await page.getByTestId(`diagram-block-language-${index}`).click()
+    await expect(page.getByTestId(`diagram-block-language-${index}`)).toHaveCount(0)
+    await page.getByTestId(`diagram-block-edit-${index}`).click()
+    await page.getByTestId('diagram-language-select').click()
     await page.getByRole('option', { name: label }).click()
   }
 
-  test('PlantUML on Diagram page: switch, edit, reload persists; dark light surface', async ({
+  test('PlantUML on Diagram page: switch, edit, reload persists; dark adapted surface', async ({
     page
   }) => {
     test.setTimeout(180_000)
@@ -692,7 +699,6 @@ test.describe('Diagram page languages', () => {
     )
 
     await switchBlockLanguage(page, 0, 'PlantUML')
-    await page.getByTestId('diagram-block-edit-0').click()
     const input = page.getByTestId('diagram-source-input')
     await expect(input).toBeVisible()
     await input.fill(
@@ -700,10 +706,25 @@ test.describe('Diagram page languages', () => {
     )
     await page.getByTestId('diagram-apply').click()
     await expect(svg).toContainText('Carol', { timeout: 20_000 })
-    // Non-Mermaid host sits on a light surface in dark mode; SVG fits width.
-    expect(await svg.evaluate((el) => getComputedStyle(el).backgroundColor)).toBe(
+    // ADR-051: dark PlantUML is adapted (engine dark palette + remap), so
+    // the host carries no white card and no white full-canvas surface.
+    expect(await svg.evaluate((el) => getComputedStyle(el).backgroundColor)).not.toBe(
       'rgb(255, 255, 255)'
     )
+    const hasWhiteCanvas = await svg.evaluate((el) => {
+      const shapes = el.querySelectorAll('rect, polygon')
+      return [...shapes].some((s) => {
+        const fill = (s.getAttribute('fill') ?? '').toLowerCase()
+        return fill === 'white' || fill === '#ffffff'
+      })
+    })
+    expect(hasWhiteCanvas).toBe(false)
+    // Key text is light on the dark surface, not dark-on-dark.
+    const textFill = await svg.evaluate((el) => {
+      const t = el.querySelector('text')
+      return t ? getComputedStyle(t).fill : null
+    })
+    expect(textFill).toBe('rgb(255, 255, 255)')
     const maxWidth = await svg.evaluate((el) => {
       const inner = el.querySelector('svg')
       return inner ? getComputedStyle(inner).maxWidth : null
@@ -716,8 +737,8 @@ test.describe('Diagram page languages', () => {
       })
       .toBe(true)
 
-    // The fit cap is scheme-independent: in light mode (no light surface)
-    // the fixed-dimension PlantUML SVG is still capped to its container.
+    // The fit cap is scheme-independent: in light mode the fixed-dimension
+    // PlantUML SVG is still capped to its container.
     await page.emulateMedia({ colorScheme: 'light' })
     await page.reload()
     await expect(page.getByTestId('diagram-workspace')).toBeVisible({ timeout: 20_000 })
@@ -729,7 +750,11 @@ test.describe('Diagram page languages', () => {
       return inner ? getComputedStyle(inner).maxWidth : null
     })
     expect(lightMaxWidth).toBe('100%')
-    await expect(page.getByTestId('diagram-block-language-0')).toHaveValue('PlantUML')
+    // Selector hidden in preview; present (with the persisted value) in edit.
+    await expect(page.getByTestId('diagram-block-language-0')).toHaveCount(0)
+    await page.getByTestId('diagram-block-edit-0').click()
+    await expect(page.getByTestId('diagram-language-select')).toHaveValue('PlantUML')
+    await page.getByTestId('diagram-cancel').click()
   })
 
   test('Graphviz on Diagram page: switch, edit, reload persists language and source', async ({
@@ -743,7 +768,6 @@ test.describe('Diagram page languages', () => {
     await expect(svg).toContainText('Start')
 
     await switchBlockLanguage(page, 0, 'Graphviz')
-    await page.getByTestId('diagram-block-edit-0').click()
     const input = page.getByTestId('diagram-source-input')
     await expect(input).toBeVisible()
     await input.fill('digraph G {\n  Alpha -> Beta\n}')
@@ -762,7 +786,10 @@ test.describe('Diagram page languages', () => {
     await expect(page.getByTestId('diagram-block-0-svg')).toContainText('Alpha', {
       timeout: 20_000
     })
-    await expect(page.getByTestId('diagram-block-language-0')).toHaveValue('Graphviz')
+    await expect(page.getByTestId('diagram-block-language-0')).toHaveCount(0)
+    await page.getByTestId('diagram-block-edit-0').click()
+    await expect(page.getByTestId('diagram-language-select')).toHaveValue('Graphviz')
+    await page.getByTestId('diagram-cancel').click()
   })
 
   test('Mermaid on Diagram page renders unchanged', async ({ page }) => {
@@ -771,6 +798,9 @@ test.describe('Diagram page languages', () => {
     const svg = page.getByTestId('diagram-block-0-svg')
     await expect(svg).toBeVisible({ timeout: 20_000 })
     await expect(svg).toContainText('Start')
-    await expect(page.getByTestId('diagram-block-language-0')).toHaveValue('Mermaid')
+    await expect(page.getByTestId('diagram-block-language-0')).toHaveCount(0)
+    await page.getByTestId('diagram-block-edit-0').click()
+    await expect(page.getByTestId('diagram-language-select')).toHaveValue('Mermaid')
+    await page.getByTestId('diagram-cancel').click()
   })
 })

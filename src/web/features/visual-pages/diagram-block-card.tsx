@@ -14,10 +14,8 @@ import { useCallback, useRef } from 'react'
 import { LAYOUT, UI_TEXT } from '../../config/index.js'
 import type { CSSVars } from '../../style-props.js'
 import { ResizableBlockContainer } from '../rich-editor/blocks/block-resize.js'
-import type { DiagramLanguage } from '../rich-editor/blocks/diagram-render.js'
 import { DiagramView } from '../rich-editor/blocks/diagram-view.js'
 import { DiagramCanvas } from './diagram-canvas.js'
-import { DiagramLanguageSelect } from './diagram-toolbar.js'
 import classes from './mermaid-workspace.module.css'
 
 /**
@@ -53,8 +51,6 @@ export interface DiagramBlockCardProps {
   renderSeq: number
   /** Persists a new stored size for this block. */
   onResize: (blockId: string, width: string, height: string) => void
-  /** Persists a language switch for this block (source text is kept). */
-  onLanguageChange: (blockId: string, language: DiagramLanguage) => void
   onEdit: (index: number) => void
   onMove: (index: number, delta: -1 | 1) => void
   onRemove: (index: number) => void
@@ -75,7 +71,6 @@ export function DiagramBlockCard({
   fit,
   renderSeq,
   onResize,
-  onLanguageChange,
   onEdit,
   onMove,
   onRemove
@@ -153,11 +148,9 @@ export function DiagramBlockCard({
               <Text size="xs" c="dimmed" data-testid={`${pageType}-block-title-${index}`}>
                 {blockLabel(index + 1, total)}
               </Text>
-              <DiagramLanguageSelect
-                language={block.language}
-                onChange={(language) => onLanguageChange(block.id, language)}
-                testId={`${pageType}-block-language-${index}`}
-              />
+              {/* No language selector here (ADR-051 bar polish): the preview
+                  bar is one compact row of title + icons. The selector lives
+                  on the workspace's edit bar, beside Apply/Cancel. */}
             </Group>
             <Group gap={2} wrap="nowrap">
               <Tooltip label={UI_TEXT.diagramEditBlockLabel}>

@@ -38,13 +38,14 @@ import { debugLog, safeHash } from '../../diagnostics/debug-log.js'
 import { updatePage } from '../../services/pages-api.js'
 import { RTWIKI_SCROLL } from '../../theme/registry.js'
 import { reorderByIds } from '../../util/reorder.js'
-import { renderDiagramSvg } from '../rich-editor/blocks/diagram-render.js'
+import { svgHasWhiteFullCanvasBackground } from '../rich-editor/blocks/diagram-dark-adapt.js'
+import { type DiagramLanguage, renderDiagramSvg } from '../rich-editor/blocks/diagram-render.js'
 import { useAutosave } from '../rich-editor/use-autosave.js'
 import { RightSidebarRegion } from '../workspace/right-sidebar-region.js'
 import { mapAutosaveStatus, type StatusSaveState } from '../workspace/save-state.js'
 import { DiagramBlockCard } from './diagram-block-card.js'
 import type { RenderErrorCode } from './diagram-canvas.js'
-import { DiagramToolbar } from './diagram-toolbar.js'
+import { DiagramLanguageSelect, DiagramToolbar } from './diagram-toolbar.js'
 import classes from './mermaid-workspace.module.css'
 import { starterSourceFor } from './starter-source.js'
 
@@ -378,6 +379,20 @@ export default function MermaidPageWorkspace({
   }
 
   /**
+   * Switches the language of the block being edited (source text kept
+   * verbatim). The selector lives here on the edit bar — never in the
+   * preview card bar (ADR-051 bar polish) — and the live preview follows
+   * because it renders `editingBlock.language`.
+   */
+  const changeEditingLanguage = (language: DiagramLanguage): void => {
+    if (editingIndex === null) return
+    commitBlocks(
+      blocks.map((candidate, i) => (i === editingIndex ? { ...candidate, language } : candidate)),
+      `${pageType}-block-language`
+    )
+  }
+
+  /**
    * Commits a structural change to the block list - add, remove or reorder.
    *
    * Every one of these writes the whole list, so there is a single write path for
@@ -606,7 +621,13 @@ export default function MermaidPageWorkspace({
     <div
       className={`${classes.svgHost} ${fit ? classes.fit : classes.actual}${
         liveLanguage !== 'mermaid' ? ` ${classes.fitRenderer}` : ''
-      }${liveLanguage !== 'mermaid' && colorScheme === 'dark' ? ` ${classes.lightSurface}` : ''}`}
+      }${
+        liveLanguage !== 'mermaid' &&
+        colorScheme === 'dark' &&
+        svgHasWhiteFullCanvasBackground(currentSvg)
+          ? ` ${classes.lightSurface}`
+          : ''
+      }`}
     >
       {/* Sanitized by svg-sanitize.ts + Mermaid strict-mode DOMPurify. */}
       <div
@@ -661,14 +682,6 @@ export default function MermaidPageWorkspace({
             candidate.id === blockId ? { ...candidate, width, height } : candidate
           ),
           `${pageType}-block-resize`
-        )
-      }}
-      onLanguageChange={(blockId, language) => {
-        commitBlocks(
-          blocks.map((candidate) =>
-            candidate.id === blockId ? { ...candidate, language } : candidate
-          ),
-          `${pageType}-block-language`
         )
       }}
       onEdit={startEditing}
@@ -750,6 +763,13 @@ export default function MermaidPageWorkspace({
               >
                 {UI_TEXT.cancelButton}
               </Button>
+              {editingBlock ? (
+                <DiagramLanguageSelect
+                  language={editingBlock.language}
+                  onChange={changeEditingLanguage}
+                  testId={`${pageType}-language-select`}
+                />
+              ) : null}
             </Group>
             <Group gap={4} wrap="nowrap">
               {refreshButton}

@@ -2,6 +2,7 @@ import { Button, Text } from '@mantine/core'
 import { IconRefresh } from '@tabler/icons-react'
 import { useEffect, useRef, useState } from 'react'
 import { UI_TEXT } from '../../config/index.js'
+import { svgHasWhiteFullCanvasBackground } from '../rich-editor/blocks/diagram-dark-adapt.js'
 import { type DiagramLanguage, renderDiagramSvg } from '../rich-editor/blocks/diagram-render.js'
 import classes from './mermaid-workspace.module.css'
 
@@ -134,7 +135,11 @@ export function DiagramCanvas({
     <div
       className={`${classes.svgHost} ${fit ? classes.fit : classes.actual}${
         language !== 'mermaid' ? ` ${classes.fitRenderer}` : ''
-      }${language !== 'mermaid' && colorScheme === 'dark' ? ` ${classes.lightSurface}` : ''}`}
+      }${
+        language !== 'mermaid' && colorScheme === 'dark' && svgHasWhiteFullCanvasBackground(svg)
+          ? ` ${classes.lightSurface}`
+          : ''
+      }`}
       // Named so a test can address *this* diagram. Without it the only svgs
       // inside a block card are the action icons in its toolbar, and a locator
       // scoped to the card finds a 24x24 icon and reads it as the diagram.

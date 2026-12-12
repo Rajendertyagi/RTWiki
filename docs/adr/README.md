@@ -56,6 +56,7 @@ Architecture Decision Records (ADRs) capture significant design decisions made d
 | [ADR-048](ADR-048-sandbox-own-code-trust-model.md) | Sandbox — Own-Code Trust Model (Trilium-style) | **Accepted** (owner decision 2026-12-12; supersedes the sandbox/frame clauses of ADR-007, ADR-028, ADR-032, ADR-035 and the delivery clauses of ADR-041/042; inert outside-code path unchanged) |
 | [ADR-049](ADR-049-preview-diagram-dispatcher.md) | Official Diagram Dispatcher for Render Note and Authored HTML Preview Hydration | **Accepted** (owner decision 2026-12-12; partially supersedes ADR-047's hybrid preview limitation and ADR-042's hydration delivery; inert File Note preview unchanged) |
 | [ADR-050](ADR-050-file-note-three-action-ux.md) | File Note Three-Action UX (New / Add / Import) | **Accepted** (owner decision 2026-12-12; label/UX only, no data-model change; records the Replace-file rename against ADR-038/ADR-044 without editing them) |
+| [ADR-051](ADR-051-diagram-dark-adaptation.md) | Diagram Dark-Mode Adaptation (Display-Only SVG Recolour) | **Accepted** (owner decision 2026-12-12; measured-palette remap after sanitize for host PlantUML/Graphviz only; Mermaid and inert frame previews unchanged; language selector edit-only) |
 
 ## How to Read an ADR
 

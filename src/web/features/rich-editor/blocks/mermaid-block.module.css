@@ -322,10 +322,12 @@
   margin: 0 auto;
 }
 
-/* PlantUML/Graphviz draw dark-on-transparent for a light surface (neither
- * package has a dark theme): in dark mode their hosts sit on white so the
- * drawing stays readable. Scoped to non-Mermaid renderings only — Mermaid
- * keeps its own theming. */
+/* Fallback white card (ADR-051): in dark mode the dispatcher recolours
+ * PlantUML/Graphviz SVG for the dark surface and removes its white canvas,
+ * so this class now applies only when adaptation could not run (the SVG
+ * still carries a white full-canvas background) — the drawing then stays
+ * readable on white instead of dark-on-dark. Scoped to non-Mermaid
+ * renderings only; Mermaid keeps its own theming. */
 .lightSurface {
   background: var(--mantine-color-white);
 }

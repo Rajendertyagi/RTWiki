@@ -1,3 +1,4 @@
+import { adaptDiagramSvgForDark } from './diagram-dark-adapt.js'
 import type { GraphvizWorkerRequest } from './graphviz-worker.js'
 import { type MermaidRenderResult, type MermaidTheme, renderMermaidSvg } from './mermaid-render.js'
 import { sanitizeDiagramSvg } from './svg-sanitize.js'
@@ -35,6 +36,13 @@ import { sanitizeDiagramSvg } from './svg-sanitize.js'
  * `@p10node/graphviz` copies; host surfaces render through this dispatcher
  * (hybrid, ADR-039 host clauses superseded by the Option B ADR; Render
  * Note + authored-preview hydration moved here by ADR-049).
+ *
+ * Dark mode (ADR-051): PlantUML/Graphviz output is recoloured for display
+ * by `adaptDiagramSvgForDark` AFTER sanitization when the theme is dark.
+ * The cache stores the sanitized pre-remap SVG (keyed by
+ * `(language, theme, source)`); the remap runs on return, hit or miss, so
+ * remapped output is never cached under a theme-less key. Mermaid is
+ * untouched — it has its own dark theme.
  */
 
 export type DiagramLanguage = 'mermaid' | 'plantuml' | 'graphviz'
@@ -360,10 +368,11 @@ const utf8Encoder = new TextEncoder()
  * `(language, theme, source)`.
  *
  * Theme is part of the key even for Graphviz, whose viz output is
- * theme-independent today: the key is the dispatcher's contract, and a
- * later theme remap applies after retrieval. Stores the SANITIZED svg, so a
- * hit never re-runs the sanitizer. Errors and empty results are never
- * stored (the dispatcher only calls `set` on a non-empty sanitized
+ * theme-independent today: the key is the dispatcher's contract, and the
+ * ADR-051 dark remap applies after retrieval. Stores the SANITIZED,
+ * PRE-REMAP svg, so a hit never re-runs the sanitizer and remapped output
+ * is never cached under a theme-less key. Errors and empty results are
+ * never stored (the dispatcher only calls `set` on a non-empty sanitized
  * success). A single entry larger than the byte cap is not stored and
  * evicts nothing. A hit refreshes recency (LRU ordering on hit).
  */
@@ -431,6 +440,15 @@ function diagramSvgCacheKey(
   return JSON.stringify([language, theme, source])
 }
 
+/**
+ * The ADR-051 dark remap, applied to sanitized output on its way out —
+ * cache hit or miss — never before caching. Light theme returns the
+ * sanitized SVG byte-for-byte.
+ */
+function forTheme(svg: string, theme: MermaidTheme): string {
+  return theme === 'dark' ? adaptDiagramSvgForDark(svg) : svg
+}
+
 // ---------------------------------------------------------------------------
 // Graphviz dispatcher branch
 // ---------------------------------------------------------------------------
@@ -480,7 +498,7 @@ async function renderGraphvizSvg(
   const key = diagramSvgCacheKey('graphviz', opts.theme, source)
   const cached = diagramSvgCache.get(key)
   if (cached !== undefined) {
-    return { ok: true, svg: cached }
+    return { ok: true, svg: forTheme(cached, opts.theme) }
   }
   const outcome = await raceWithAbort(graphvizHost.render(key, source), opts.signal)
   if (outcome === ABORTED || opts.signal?.aborted) {
@@ -512,7 +530,7 @@ async function renderGraphvizSvg(
         return { ok: false, code: 'render_error' }
       }
       diagramSvgCache.set(key, clean)
-      return { ok: true, svg: clean }
+      return { ok: true, svg: forTheme(clean, opts.theme) }
     }
   }
 }
@@ -884,7 +902,7 @@ async function renderPlantumlSvg(
   const key = diagramSvgCacheKey('plantuml', opts.theme, source)
   const cached = diagramSvgCache.get(key)
   if (cached !== undefined) {
-    return { ok: true, svg: cached }
+    return { ok: true, svg: forTheme(cached, opts.theme) }
   }
   const outcome = await plantumlHost.render(source, {
     dark: opts.theme === 'dark',
@@ -918,7 +936,7 @@ async function renderPlantumlSvg(
         return { ok: false, code: 'render_error' }
       }
       diagramSvgCache.set(key, clean)
-      return { ok: true, svg: clean }
+      return { ok: true, svg: forTheme(clean, opts.theme) }
     }
   }
 }
