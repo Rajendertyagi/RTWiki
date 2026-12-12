@@ -845,6 +845,38 @@ test.describe('File Note Phase 2 editing', () => {
     await expect(page.getByTestId('file-note-viewer-error')).toBeVisible({ timeout: 20_000 })
   })
 
+  test('File Note .docm is view-only: no Save button, read-only viewer (macro guard)', async ({
+    page
+  }) => {
+    test.setTimeout(180_000)
+    // The sample DOCX package under a .docm name + macro MIME: ingest
+    // stores it under its base DOCX format (macro files collapse to the
+    // base parser server-side), so the display-name extension is what
+    // carries the macro variant — exactly the production shape the
+    // canEdit guard must catch. The MIME path is covered by unit tests
+    // for isMacroOrTemplateFormat.
+    await uploadGeneratedFile(
+      page,
+      'sample.docm',
+      'application/vnd.ms-word.document.macroEnabled.12',
+      fixture('sample.docx')
+    )
+    await expect(page.getByTestId('file-note-viewer')).toBeVisible({ timeout: 20_000 })
+    await expect(page.getByTestId('file-note-viewer')).toContainText('SPIKE_TOKEN_DOCX', {
+      timeout: 20_000
+    })
+    // View-only: no Save button in the host action strip, and the preview
+    // reports read-only (the engine was handed editable=false).
+    await expect(page.getByTestId('file-note-save-button')).toHaveCount(0)
+    await expect(page.locator('[aria-readonly="true"]')).toBeVisible()
+    await expect(page.getByTestId('status-file-badge')).toContainText('DOCM')
+    await page.reload()
+    await expect(page.getByTestId('file-note-viewer')).toContainText('SPIKE_TOKEN_DOCX', {
+      timeout: 20_000
+    })
+    await expect(page.getByTestId('file-note-save-button')).toHaveCount(0)
+  })
+
   test('hostile links stay neutralized in the always-editable viewer', async ({ page }) => {
     test.setTimeout(180_000)
     await uploadFixture(page, 'sample.docx', DOCX_MIME)

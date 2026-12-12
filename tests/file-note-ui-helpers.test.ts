@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'bun:test'
 import { THEME_TOKENS } from '@p10node/office-engine'
 import { fileNoteEngineTheme } from '../src/web/features/file-note/file-note-engine-theme.js'
-import { fileNoteFormatLabel } from '../src/web/features/file-note/preview-strategy.js'
+import {
+  fileNoteFormatLabel,
+  isMacroOrTemplateFormat
+} from '../src/web/features/file-note/preview-strategy.js'
 import { formatFileNoteStatus, formatSize } from '../src/web/util/format-size.js'
 
 /**
@@ -83,6 +86,124 @@ describe('fileNoteFormatLabel', () => {
     expect(fileNoteFormatLabel('text/plain', 'diagram.puml')).toBe('PUML')
     expect(fileNoteFormatLabel('text/plain', 'notes.md')).toBe('MD')
     expect(fileNoteFormatLabel('', 'chart.mmd')).toBe('MMD')
+  })
+
+  it('lets a recognised MIME win over a cross-family extension', () => {
+    const wordMime = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+    // The mismatch case: a Word document carrying a spreadsheet name.
+    expect(fileNoteFormatLabel(wordMime, 'report.xlsx')).toBe('DOCX')
+    expect(fileNoteFormatLabel(wordMime, 'report.pptx')).toBe('DOCX')
+    expect(
+      fileNoteFormatLabel(
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        'report.docx'
+      )
+    ).toBe('XLSX')
+    expect(fileNoteFormatLabel('application/pdf', 'report.docx')).toBe('PDF')
+    expect(fileNoteFormatLabel('application/msword', 'report.xlsx')).toBe('DOC')
+    expect(fileNoteFormatLabel('application/vnd.oasis.opendocument.text', 'report.docx')).toBe(
+      'ODT'
+    )
+    // A macro MIME with a plain name still labels by its family.
+    expect(fileNoteFormatLabel('application/vnd.ms-word.document.macroEnabled.12', 'a.docx')).toBe(
+      'DOCX'
+    )
+    expect(fileNoteFormatLabel('application/vnd.ms-word.document.macroEnabled.12')).toBe('DOCX')
+  })
+
+  it('keeps same-family variant spellings under a recognised MIME', () => {
+    const wordMime = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+    expect(fileNoteFormatLabel(wordMime, 'a.docm')).toBe('DOCM')
+    expect(fileNoteFormatLabel(wordMime, 'a.dotx')).toBe('DOTX')
+    expect(fileNoteFormatLabel('text/csv', 'a.csv')).toBe('CSV')
+    // Generic/unrecognised MIME: the extension is the only signal.
+    expect(fileNoteFormatLabel('application/octet-stream', 'a.xlsx')).toBe('XLSX')
+    expect(fileNoteFormatLabel('text/plain', 'a.docx')).toBe('DOCX')
+  })
+})
+
+describe('isMacroOrTemplateFormat', () => {
+  it('detects macro/template variants by extension under a base MIME', () => {
+    const docxMime = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+    const xlsxMime = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    const pptxMime = 'application/vnd.openxmlformats-officedocument.presentationml.presentation'
+    expect(isMacroOrTemplateFormat(docxMime, 'a.docm')).toBe(true)
+    expect(isMacroOrTemplateFormat(docxMime, 'a.dotx')).toBe(true)
+    expect(isMacroOrTemplateFormat(docxMime, 'a.dotm')).toBe(true)
+    expect(isMacroOrTemplateFormat(xlsxMime, 'a.xlsm')).toBe(true)
+    expect(isMacroOrTemplateFormat(xlsxMime, 'a.xltx')).toBe(true)
+    expect(isMacroOrTemplateFormat(xlsxMime, 'a.xltm')).toBe(true)
+    expect(isMacroOrTemplateFormat(pptxMime, 'a.pptm')).toBe(true)
+    expect(isMacroOrTemplateFormat(pptxMime, 'a.potx')).toBe(true)
+    expect(isMacroOrTemplateFormat(pptxMime, 'a.potm')).toBe(true)
+    expect(isMacroOrTemplateFormat(pptxMime, 'a.ppsm')).toBe(true)
+  })
+
+  it('detects macro/template variants by MIME under a plain name', () => {
+    expect(
+      isMacroOrTemplateFormat('application/vnd.ms-word.document.macroEnabled.12', 'a.docx')
+    ).toBe(true)
+    expect(
+      isMacroOrTemplateFormat(
+        'application/vnd.openxmlformats-officedocument.wordprocessingml.template',
+        'a.docx'
+      )
+    ).toBe(true)
+    expect(
+      isMacroOrTemplateFormat('application/vnd.ms-excel.sheet.macroEnabled.12', 'a.xlsx')
+    ).toBe(true)
+    expect(
+      isMacroOrTemplateFormat(
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.template',
+        'a.xlsx'
+      )
+    ).toBe(true)
+    expect(
+      isMacroOrTemplateFormat(
+        'application/vnd.ms-powerpoint.presentation.macroEnabled.12',
+        'a.pptx'
+      )
+    ).toBe(true)
+    expect(
+      isMacroOrTemplateFormat(
+        'application/vnd.openxmlformats-officedocument.presentationml.template',
+        'a.pptx'
+      )
+    ).toBe(true)
+    // Case-insensitive MIME spelling (normalisation lower-cases).
+    expect(
+      isMacroOrTemplateFormat('Application/Vnd.Ms-Word.Document.MacroEnabled.12', 'a.docx')
+    ).toBe(true)
+  })
+
+  it('leaves normal docx/xlsx/pptx (and slideshow) editable', () => {
+    expect(
+      isMacroOrTemplateFormat(
+        'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        'a.docx'
+      )
+    ).toBe(false)
+    expect(
+      isMacroOrTemplateFormat(
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        'a.xlsx'
+      )
+    ).toBe(false)
+    expect(
+      isMacroOrTemplateFormat(
+        'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+        'a.pptx'
+      )
+    ).toBe(false)
+    expect(
+      isMacroOrTemplateFormat(
+        'application/vnd.openxmlformats-officedocument.presentationml.slideshow',
+        'a.ppsx'
+      )
+    ).toBe(false)
+    expect(isMacroOrTemplateFormat('application/pdf', 'a.pdf')).toBe(false)
+    expect(isMacroOrTemplateFormat('text/plain', 'notes.md')).toBe(false)
+    expect(isMacroOrTemplateFormat('', undefined)).toBe(false)
   })
 })
 

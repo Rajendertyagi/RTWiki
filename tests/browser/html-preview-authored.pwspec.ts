@@ -245,7 +245,7 @@ test.describe('authored HTML preview execution (real Chromium)', () => {
     await expect(frame.locator('#out')).toHaveText('clicked')
   })
 
-  test('diagram blocks hydrate in authored preview while user script runs; no external network', async ({
+  test('diagram blocks hydrate parent-side in authored preview while user script runs; no external network', async ({
     page,
     request
   }) => {
@@ -253,8 +253,20 @@ test.describe('authored HTML preview execution (real Chromium)', () => {
     const html = [
       '<!DOCTYPE html><html><head><title>diagram authored</title></head><body>',
       '<pre class="plantuml">@startuml\nAlice -> Bob: Hello\n@enduml</pre>',
+      '<pre><code class="language-dot">digraph G { Alpha -> Beta }</code></pre>',
+      '<pre class="mermaid">flowchart TD\n A[Start] --> B[End]</pre>',
       '<p id="out">waiting</p>',
-      '<script>document.documentElement.setAttribute("data-script-ran", "yes");</script>',
+      '<script>',
+      'document.documentElement.setAttribute("data-script-ran", "yes");',
+      // A diagram added after load: the parent MutationObserver on the
+      // frame document must hydrate it too (ADR-049).
+      'setTimeout(function () {',
+      '  var pre = document.createElement("pre");',
+      '  pre.className = "graphviz";',
+      '  pre.textContent = "digraph G { Gamma -> Delta }";',
+      '  document.body.appendChild(pre);',
+      '}, 100);',
+      '</script>',
       '</body></html>'
     ].join('\n')
     const content = JSON.stringify({ version: 3, html, jsEnabled: true })
@@ -272,10 +284,40 @@ test.describe('authored HTML preview execution (real Chromium)', () => {
     })
 
     await openSeeded(page, title)
+
+    // ADR-049: no inline diagram runtime in the authored srcdoc — the
+    // parent hydrates host-side instead. The runtime bundle alone is
+    // >100 KB and carries the wrapper attribute literal; a small authored
+    // document must contain neither.
+    const srcdoc = await page.locator(PREVIEW_FRAME).getAttribute('srcdoc')
+    expect(srcdoc).toBeTruthy()
+    expect(srcdoc).not.toContain('data-rt-diagram-language')
+    expect((srcdoc ?? '').length).toBeLessThan(20_000)
+
     const frame = await previewFrame(page)
     const plantuml = frame.locator('[data-rt-diagram-language="plantuml"]')
-    await expect(plantuml.locator('svg')).toBeVisible({ timeout: 15_000 })
+    await expect(plantuml.locator('svg')).toBeVisible({ timeout: 30_000 })
     await expect(plantuml).toContainText('Alice')
+
+    const graphviz = frame.locator('[data-rt-diagram-language="graphviz"]').first()
+    await expect(graphviz.locator('svg')).toBeVisible({ timeout: 30_000 })
+    await expect(graphviz).toContainText('Alpha')
+
+    // Mermaid fences render in authored previews now (host dispatcher);
+    // the inert path still leaves them as code (html-preview.pwspec.ts).
+    const mermaid = frame.locator('[data-rt-diagram-language="mermaid"]')
+    await expect(mermaid.locator('svg')).toBeVisible({ timeout: 30_000 })
+    await expect(mermaid).toContainText('Start')
+    await expect(frame.locator('pre.mermaid')).toHaveCount(0)
+
+    // Dynamically appended after load (authored setTimeout above).
+    await expect(frame.locator('[data-rt-diagram-language="graphviz"]')).toHaveCount(2, {
+      timeout: 30_000
+    })
+    await expect(frame.locator('[data-rt-diagram-language="graphviz"]').last()).toContainText(
+      'Gamma'
+    )
+
     await expect.poll(() => frameAttr(page, 'data-script-ran')).toBe('yes')
     expect(external).toEqual([])
   })

@@ -173,6 +173,33 @@ describe('File Note preview policy', () => {
     })
   })
 
+  it('collapses macro/template MIMEs to their base viewer docType', () => {
+    // The docType mapping collapses variants to docx/xlsx/pptx; staying
+    // view-only for them is `isMacroOrTemplateFormat`'s job in the
+    // workspace's canEdit, not the strategy's.
+    expect(
+      resolvePreviewStrategy('application/vnd.ms-word.document.macroEnabled.12', 'a.docm')
+    ).toEqual({ kind: 'viewer', docType: 'docx' })
+    expect(
+      resolvePreviewStrategy(
+        'application/vnd.openxmlformats-officedocument.wordprocessingml.template',
+        'a.dotx'
+      )
+    ).toEqual({ kind: 'viewer', docType: 'docx' })
+    expect(
+      resolvePreviewStrategy('application/vnd.ms-excel.sheet.macroEnabled.12', 'a.xlsm')
+    ).toEqual({ kind: 'viewer', docType: 'xlsx' })
+    expect(
+      resolvePreviewStrategy('application/vnd.ms-powerpoint.presentation.macroEnabled.12', 'a.pptm')
+    ).toEqual({ kind: 'viewer', docType: 'pptx' })
+    expect(
+      resolvePreviewStrategy(
+        'application/vnd.openxmlformats-officedocument.presentationml.template',
+        'a.potx'
+      )
+    ).toEqual({ kind: 'viewer', docType: 'pptx' })
+  })
+
   it('keeps RTWiki renderers for Markdown, code/JSON and raw HTML', () => {
     expect(resolvePreviewStrategy('text/markdown', 'a.md')).toEqual({ kind: 'markdown' })
     expect(resolvePreviewStrategy('text/plain', 'a.md')).toEqual({ kind: 'markdown' })

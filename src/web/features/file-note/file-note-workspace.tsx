@@ -55,6 +55,7 @@ import {
   type FilePreviewStrategy,
   fileNoteFormatLabel,
   fileNoteOpenUrl,
+  isMacroOrTemplateFormat,
   resolvePreviewStrategy
 } from './preview-strategy.js'
 
@@ -689,10 +690,15 @@ export default function FileNoteWorkspace({
     strategy?.kind === 'media' && canPlayMedia(strategy.mediaType, content?.detectedFormat ?? '')
 
   // Phase 2 edit allowlist (ADR-038): DOCX/XLSX/PPTX only. PDF and CSV stay
-  // strictly view-only — no Edit toggle is rendered for them.
+  // strictly view-only — no Edit toggle is rendered for them. Macro-enabled
+  // and template variants (.docm/.xlsm/.pptm/.dotx/.xltx/.potx, by MIME or
+  // extension) collapse to those docTypes in the strategy but must stay
+  // view-only: editing them in-app would strip macros/templates on save.
   const canEdit =
     strategy?.kind === 'viewer' &&
-    (strategy.docType === 'docx' || strategy.docType === 'xlsx' || strategy.docType === 'pptx')
+    (strategy.docType === 'docx' || strategy.docType === 'xlsx' || strategy.docType === 'pptx') &&
+    content !== null &&
+    !isMacroOrTemplateFormat(content.detectedFormat, content.displayName)
 
   /*
    * The host file action strip (Track H, ADR-045): Save (explicit) and the

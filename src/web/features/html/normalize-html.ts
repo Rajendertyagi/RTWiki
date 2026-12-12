@@ -72,13 +72,6 @@ export function normalizePreviewHtml(sourceHtml: string): NormalizedHtml {
 export interface UnsandboxedAuthoredPreviewBuildInput {
   /** The authored single HTML document, verbatim from the draft. */
   sourceHtml: string
-  /**
-   * RTWiki's diagram-hydration runtime source, inlined as a plain script so
-   * `pre.plantuml`/`pre.graphviz` blocks still render in authored previews
-   * (ADR-041). It is our own code, not the preview bridge bootstrap: no
-   * channel, no postMessage contract, no navigation defense.
-   */
-  diagramScript: string
   /** Theme canvas + scrollbar CSS, emitted before authored styles. */
   themeStyleText: string
 }
@@ -96,11 +89,12 @@ export interface UnsandboxedAuthoredPreviewBuildInput {
  * links, and `meta[http-equiv]` (CSP/refresh overrides must never survive
  * into a preview document).
  *
- * The diagram runtime is prepended to `<head>` so it registers its
- * hydration before authored scripts run, and the theme style comes next so
- * authored CSS wins over it. The result is serialized text; scripts in it
- * are inert in this DOMParser copy and execute when the frame document is
- * parsed for real.
+ * No diagram runtime is inlined (ADR-049): the parent hydrates diagram
+ * blocks host-side through the official dispatcher after the frame loads,
+ * so this document carries only the theme style (prepended to `<head>` so
+ * authored CSS wins over it) plus the authored content itself. The result
+ * is serialized text; scripts in it are inert in this DOMParser copy and
+ * execute when the frame document is parsed for real.
  */
 export function buildUnsandboxedAuthoredPreviewDocument(
   input: UnsandboxedAuthoredPreviewBuildInput
@@ -119,12 +113,6 @@ export function buildUnsandboxedAuthoredPreviewDocument(
     const themeStyle = parsed.createElement('style')
     themeStyle.textContent = input.themeStyleText
     head.prepend(themeStyle)
-    const diagram = parsed.createElement('script')
-    diagram.textContent = input.diagramScript.replace(
-      /<\/(script)/gi,
-      (_match, tag: string) => `<\\/${tag}`
-    )
-    head.prepend(diagram)
   }
 
   return `<!DOCTYPE html>\n${parsed.documentElement.outerHTML}`

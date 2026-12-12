@@ -21,18 +21,20 @@ import { sanitizeDiagramSvg } from './svg-sanitize.js'
  * The host adapter below owns the worker lifecycle — lazy spawn, request-id
  * correlation, a 10 s timeout with terminate/respawn, a depth-1 latest-wins
  * queue, in-flight dedup, and stale-reply discard — and the dispatcher owns
- * sanitization and the in-memory SVG cache. The frame runtimes (HTML
- * preview, Render Note) keep their own `@p10node/graphviz` copies; only
- * this host seam changed.
+ * sanitization and the in-memory SVG cache. The inert frame runtime keeps
+ * its own `@p10node/graphviz` copy (ADR-047/ADR-049); host surfaces —
+ * including Render Notes and authored HTML previews since ADR-049 — render
+ * through this dispatcher.
  *
  * The PlantUML engine is lazy-imported so it never lands in the initial
  * application chunk; only a block actually using that language pays for it.
  * The Graphviz worker chunk likewise loads only on first use (or during the
  * idle warm-up in `warmGraphvizWorker` / `warmPlantumlEngine`).
  *
- * The frame runtimes (HTML preview, Render Note) keep their own
- * `@p10node/plantuml` / `@p10node/graphviz` copies; only this host seam
- * changed (hybrid, ADR-039 host clauses superseded by the Option B ADR).
+ * The inert frame runtime keeps its own `@p10node/plantuml` /
+ * `@p10node/graphviz` copies; host surfaces render through this dispatcher
+ * (hybrid, ADR-039 host clauses superseded by the Option B ADR; Render
+ * Note + authored-preview hydration moved here by ADR-049).
  */
 
 export type DiagramLanguage = 'mermaid' | 'plantuml' | 'graphviz'

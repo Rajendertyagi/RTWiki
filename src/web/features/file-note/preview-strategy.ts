@@ -41,23 +41,29 @@ export type FilePreviewStrategy =
   | { kind: 'media'; mediaType: 'audio' | 'video' }
   | { kind: 'unsupported'; reason: 'no_preview' }
 
-/** Formats the File Note viewer (office-engine, ADR-038) renders and RTWiki has no better own renderer for. */
+/**
+ * Formats the File Note viewer (office-engine, ADR-038) renders and RTWiki has no better own renderer for.
+ *
+ * Keys are lower-case because lookups go through `normaliseMimeType`, which
+ * lower-cases: the canonical `macroEnabled` spelling would never match
+ * (the same trap `document-formats.ts` normalises its keys for).
+ */
 const VIEWER_MIME_TYPES: Readonly<Record<string, ViewerDocType>> = {
   'application/pdf': 'pdf',
   'application/vnd.openxmlformats-officedocument.wordprocessingml.document': 'docx',
-  'application/vnd.ms-word.document.macroEnabled.12': 'docx',
+  'application/vnd.ms-word.document.macroenabled.12': 'docx',
   'application/vnd.openxmlformats-officedocument.wordprocessingml.template': 'docx',
-  'application/vnd.ms-word.template.macroEnabled.12': 'docx',
+  'application/vnd.ms-word.template.macroenabled.12': 'docx',
   'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': 'xlsx',
-  'application/vnd.ms-excel.sheet.macroEnabled.12': 'xlsx',
+  'application/vnd.ms-excel.sheet.macroenabled.12': 'xlsx',
   'application/vnd.openxmlformats-officedocument.spreadsheetml.template': 'xlsx',
-  'application/vnd.ms-excel.template.macroEnabled.12': 'xlsx',
+  'application/vnd.ms-excel.template.macroenabled.12': 'xlsx',
   'application/vnd.openxmlformats-officedocument.presentationml.presentation': 'pptx',
-  'application/vnd.ms-powerpoint.presentation.macroEnabled.12': 'pptx',
+  'application/vnd.ms-powerpoint.presentation.macroenabled.12': 'pptx',
   'application/vnd.openxmlformats-officedocument.presentationml.template': 'pptx',
-  'application/vnd.ms-powerpoint.template.macroEnabled.12': 'pptx',
+  'application/vnd.ms-powerpoint.template.macroenabled.12': 'pptx',
   'application/vnd.openxmlformats-officedocument.presentationml.slideshow': 'pptx',
-  'application/vnd.ms-powerpoint.slideshow.macroEnabled.12': 'pptx',
+  'application/vnd.ms-powerpoint.slideshow.macroenabled.12': 'pptx',
   'text/csv': 'csv',
   'application/vnd.oasis.opendocument.text': 'odt',
   'application/vnd.oasis.opendocument.spreadsheet': 'ods',
@@ -169,79 +175,170 @@ export function resolvePreviewStrategy(
 }
 
 /**
- * Short format label for the status-bar badge (Track C3): the familiar
- * extension for known document types, extension fallback for signature-less
- * text, then the MIME subtype. Pure, like the strategy itself.
+ * Short format label for the status-bar badge (Track C3). Pure, like the
+ * strategy itself.
+ *
+ * MIME-first: a recognised detected MIME decides the label, so a Word
+ * document named `report.xlsx` reads DOCX, not XLSX. The one refinement is
+ * *within* a family: a macro-enabled/template variant of the same family
+ * the MIME names keeps its own spelling (DOCM, DOTX, XLSM, PPTM, POTX,
+ * PPSX…), because the base MIME alone cannot distinguish them — the server
+ * stores macro files under their base MIME, so the display-name extension
+ * is the only place the variant survives. The extension is the fallback
+ * only when the MIME is unrecognised or generic (`text/plain`, ``,
+ * `application/octet-stream`, …), which preserves the signature-less
+ * txt/md/html/csv naming behaviour.
+ *
+ * Keys are lower-case for the same reason as `VIEWER_MIME_TYPES`:
+ * `normaliseMimeType` lower-cases its input.
  */
-/**
- * Office/ODF/RTF extensions whose own spelling is the better label: a
- * macro-enabled or template variant detected as its base MIME still reads
- * as itself (DOCM, DOTX, XLSM, PPTM, POTX, PPSX, ODT, RTF…).
- */
-const OFFICE_FORMAT_EXTENSIONS: ReadonlySet<string> = new Set([
-  'docx',
-  'docm',
-  'dotx',
-  'dotm',
-  'xlsx',
-  'xlsm',
-  'xltx',
-  'xltm',
-  'pptx',
-  'pptm',
-  'potx',
-  'potm',
-  'ppsx',
-  'ppsm',
-  'odt',
-  'ods',
-  'odp',
-  'odg',
-  'rtf',
-  'doc',
-  'xls',
-  'ppt'
-])
+const MIME_FORMAT_LABELS: Readonly<Record<string, string>> = {
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document': 'DOCX',
+  'application/vnd.ms-word.document.macroenabled.12': 'DOCX',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.template': 'DOCX',
+  'application/vnd.ms-word.template.macroenabled.12': 'DOCX',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': 'XLSX',
+  'application/vnd.ms-excel.sheet.macroenabled.12': 'XLSX',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.template': 'XLSX',
+  'application/vnd.ms-excel.template.macroenabled.12': 'XLSX',
+  'application/vnd.openxmlformats-officedocument.presentationml.presentation': 'PPTX',
+  'application/vnd.ms-powerpoint.presentation.macroenabled.12': 'PPTX',
+  'application/vnd.openxmlformats-officedocument.presentationml.template': 'PPTX',
+  'application/vnd.ms-powerpoint.template.macroenabled.12': 'PPTX',
+  'application/vnd.openxmlformats-officedocument.presentationml.slideshow': 'PPTX',
+  'application/vnd.ms-powerpoint.slideshow.macroenabled.12': 'PPTX',
+  'application/msword': 'DOC',
+  'application/vnd.ms-excel': 'XLS',
+  'application/vnd.ms-powerpoint': 'PPT',
+  'application/pdf': 'PDF',
+  'text/csv': 'CSV',
+  'application/vnd.oasis.opendocument.text': 'ODT',
+  'application/vnd.oasis.opendocument.spreadsheet': 'ODS',
+  'application/vnd.oasis.opendocument.presentation': 'ODP',
+  'application/vnd.oasis.opendocument.graphics': 'ODG',
+  'application/rtf': 'RTF'
+}
+
+/** The format family each recognised MIME belongs to (for variant labels). */
+const MIME_FORMAT_FAMILIES: Readonly<Record<string, string>> = {
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document': 'word',
+  'application/vnd.ms-word.document.macroenabled.12': 'word',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.template': 'word',
+  'application/vnd.ms-word.template.macroenabled.12': 'word',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': 'excel',
+  'application/vnd.ms-excel.sheet.macroenabled.12': 'excel',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.template': 'excel',
+  'application/vnd.ms-excel.template.macroenabled.12': 'excel',
+  'application/vnd.openxmlformats-officedocument.presentationml.presentation': 'powerpoint',
+  'application/vnd.ms-powerpoint.presentation.macroenabled.12': 'powerpoint',
+  'application/vnd.openxmlformats-officedocument.presentationml.template': 'powerpoint',
+  'application/vnd.ms-powerpoint.template.macroenabled.12': 'powerpoint',
+  'application/vnd.openxmlformats-officedocument.presentationml.slideshow': 'powerpoint',
+  'application/vnd.ms-powerpoint.slideshow.macroenabled.12': 'powerpoint',
+  'application/msword': 'word-legacy',
+  'application/vnd.ms-excel': 'excel-legacy',
+  'application/vnd.ms-powerpoint': 'powerpoint-legacy',
+  'application/pdf': 'pdf',
+  'text/csv': 'csv',
+  'application/vnd.oasis.opendocument.text': 'odt',
+  'application/vnd.oasis.opendocument.spreadsheet': 'ods',
+  'application/vnd.oasis.opendocument.presentation': 'odp',
+  'application/vnd.oasis.opendocument.graphics': 'odg',
+  'application/rtf': 'rtf'
+}
+
+/** The format family each office/ODF/RTF extension belongs to. */
+const EXTENSION_FORMAT_FAMILIES: Readonly<Record<string, string>> = {
+  docx: 'word',
+  docm: 'word',
+  dotx: 'word',
+  dotm: 'word',
+  xlsx: 'excel',
+  xlsm: 'excel',
+  xltx: 'excel',
+  xltm: 'excel',
+  pptx: 'powerpoint',
+  pptm: 'powerpoint',
+  potx: 'powerpoint',
+  potm: 'powerpoint',
+  ppsx: 'powerpoint',
+  ppsm: 'powerpoint',
+  doc: 'word-legacy',
+  xls: 'excel-legacy',
+  ppt: 'powerpoint-legacy',
+  odt: 'odt',
+  ods: 'ods',
+  odp: 'odp',
+  odg: 'odg',
+  rtf: 'rtf',
+  pdf: 'pdf',
+  csv: 'csv'
+}
 
 export function fileNoteFormatLabel(detectedFormat: string, displayName?: string): string {
-  const mime = normaliseMimeType(detectedFormat) ?? detectedFormat
+  const mime = normaliseMimeType(detectedFormat) ?? detectedFormat.trim().toLowerCase()
   const ext = extensionOf(displayName)
-  if (OFFICE_FORMAT_EXTENSIONS.has(ext)) return ext.toUpperCase()
-  switch (mime) {
-    case 'application/vnd.openxmlformats-officedocument.wordprocessingml.document':
-    case 'application/vnd.ms-word.document.macroEnabled.12':
-    case 'application/vnd.openxmlformats-officedocument.wordprocessingml.template':
-    case 'application/vnd.ms-word.template.macroEnabled.12':
-      return 'DOCX'
-    case 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet':
-    case 'application/vnd.ms-excel.sheet.macroEnabled.12':
-    case 'application/vnd.openxmlformats-officedocument.spreadsheetml.template':
-    case 'application/vnd.ms-excel.template.macroEnabled.12':
-      return 'XLSX'
-    case 'application/vnd.openxmlformats-officedocument.presentationml.presentation':
-    case 'application/vnd.ms-powerpoint.presentation.macroEnabled.12':
-    case 'application/vnd.openxmlformats-officedocument.presentationml.template':
-    case 'application/vnd.ms-powerpoint.template.macroEnabled.12':
-    case 'application/vnd.openxmlformats-officedocument.presentationml.slideshow':
-    case 'application/vnd.ms-powerpoint.slideshow.macroEnabled.12':
-      return 'PPTX'
-    case 'application/msword':
-      return 'DOC'
-    case 'application/vnd.ms-excel':
-      return 'XLS'
-    case 'application/vnd.ms-powerpoint':
-      return 'PPT'
-    case 'application/pdf':
-      return 'PDF'
-    case 'text/csv':
-      return 'CSV'
-    default: {
-      const ext = extensionOf(displayName)
-      if (ext !== '') return ext.toUpperCase()
-      const subtype = mime.split('/').pop() ?? mime
-      return subtype.toUpperCase()
+  const mimeLabel = MIME_FORMAT_LABELS[mime]
+  if (mimeLabel !== undefined) {
+    // Same-family variant (DOCM/DOTX/XLSM/…): the extension's own spelling
+    // is the better label. A cross-family extension loses to the MIME.
+    if (ext !== '' && EXTENSION_FORMAT_FAMILIES[ext] === MIME_FORMAT_FAMILIES[mime]) {
+      return ext.toUpperCase()
     }
+    return mimeLabel
   }
+  if (ext !== '') return ext.toUpperCase()
+  const subtype = mime.split('/').pop() ?? mime
+  return subtype.toUpperCase()
+}
+
+/**
+ * Macro-enabled and template Office variants (`.docm`/`.xlsm`/`.pptm`/
+ * `.dotx`/`.xltx`/`.potx` and their macro-template counterparts), by MIME
+ * or by extension. Keys are lower-case (`normaliseMimeType` lower-cases).
+ *
+ * Either signal triggers: the server stores a macro file under its base
+ * MIME, so in practice the extension carries the variant, while a stored
+ * macro MIME with a plain name must still be caught. Normal
+ * `.docx`/`.xlsx`/`.pptx` (and slideshow `.ppsx`) are not macro/template
+ * formats and stay editable.
+ */
+const MACRO_OR_TEMPLATE_MIME_TYPES: ReadonlySet<string> = new Set([
+  'application/vnd.ms-word.document.macroenabled.12',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.template',
+  'application/vnd.ms-word.template.macroenabled.12',
+  'application/vnd.ms-excel.sheet.macroenabled.12',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.template',
+  'application/vnd.ms-excel.template.macroenabled.12',
+  'application/vnd.ms-powerpoint.presentation.macroenabled.12',
+  'application/vnd.openxmlformats-officedocument.presentationml.template',
+  'application/vnd.ms-powerpoint.template.macroenabled.12',
+  'application/vnd.ms-powerpoint.slideshow.macroenabled.12'
+])
+
+const MACRO_OR_TEMPLATE_EXTENSIONS: ReadonlySet<string> = new Set([
+  'docm',
+  'dotm',
+  'dotx',
+  'xlsm',
+  'xltm',
+  'xltx',
+  'pptm',
+  'potm',
+  'potx',
+  'ppsm'
+])
+
+/**
+ * Whether a File Note is a macro-enabled or template Office variant and
+ * must therefore stay view-only (no in-app editing/save-back). The single
+ * source for that decision; `file-note-workspace.tsx`'s `canEdit` consults
+ * it alongside the docType allowlist.
+ */
+export function isMacroOrTemplateFormat(detectedFormat: string, displayName?: string): boolean {
+  const mime = normaliseMimeType(detectedFormat)
+  if (mime !== null && MACRO_OR_TEMPLATE_MIME_TYPES.has(mime)) return true
+  return MACRO_OR_TEMPLATE_EXTENSIONS.has(extensionOf(displayName))
 }
 
 /**

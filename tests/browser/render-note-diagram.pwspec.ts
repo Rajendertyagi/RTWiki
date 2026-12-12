@@ -1,10 +1,11 @@
 import { type APIRequestContext, expect, type Page, test } from '@playwright/test'
 
 /**
- * E6 (ADR-042) under ADR-048: PlantUML/Graphviz hydration in the Render
- * Note main-app mount. JSX output blocks are replaced by the host-side
- * MutationObserver with sanitized SVG; Mermaid blocks stay untouched code.
- * There is no iframe — output mounts directly in the app.
+ * E6 (ADR-042) under ADR-048/ADR-049: PlantUML/Graphviz/Mermaid hydration
+ * in the Render Note main-app mount through the official dispatcher
+ * (`renderDiagramSvg`). JSX output blocks are replaced by the host-side
+ * MutationObserver with sanitized SVG. There is no iframe — output mounts
+ * directly in the app.
  */
 
 const seededIds: string[] = []
@@ -76,7 +77,10 @@ test.describe('Render Note diagram hydration', () => {
     await expect(wrapper).toContainText('Beta')
   })
 
-  test('Mermaid pre is left untouched in the mount', async ({ page, request }) => {
+  test('Mermaid pre renders via the dispatcher in the mount (ADR-049)', async ({
+    page,
+    request
+  }) => {
     test.setTimeout(180_000)
     const id = await seedRender(
       request,
@@ -85,10 +89,31 @@ test.describe('Render Note diagram hydration', () => {
     )
     await openRender(page, id)
     const frame = page.getByTestId('render-note-mount')
-    await expect(frame.locator('pre.mermaid')).toBeVisible({ timeout: 20_000 })
-    await expect(frame.locator('pre.mermaid')).toContainText('flowchart TD')
-    await expect(frame.locator('pre.mermaid svg')).toHaveCount(0)
-    await expect(frame.locator('[data-rt-diagram-language]')).toHaveCount(0)
+    const wrapper = frame.locator('[data-rt-diagram-language="mermaid"]')
+    await expect(wrapper.locator('svg')).toBeVisible({ timeout: 20_000 })
+    await expect(wrapper).toContainText('Start')
+    await expect(wrapper).toContainText('End')
+    await expect(frame.locator('pre.mermaid')).toHaveCount(0)
+  })
+
+  test('PlantUML Gantt renders in JSX (official-engine fidelity, ADR-049)', async ({
+    page,
+    request
+  }) => {
+    test.setTimeout(180_000)
+    // The lightweight @p10node renderer failed Gantt with "not supported
+    // yet"; the official PlantUML engine draws it. This is the fidelity
+    // case ADR-047 recorded as the hybrid preview limitation.
+    const source =
+      'export default function Note(){ return <pre className="plantuml">{"@startgantt\\n[Design] lasts 5 days\\n[Build] lasts 10 days\\n[Design] -> [Build]\\n@endgantt"}</pre>; }'
+    const id = await seedRender(request, uniqueTitle('Render Diagram Gantt'), source)
+    await openRender(page, id)
+    const frame = page.getByTestId('render-note-mount')
+    const wrapper = frame.locator('[data-rt-diagram-language="plantuml"]')
+    await expect(wrapper.locator('svg')).toBeVisible({ timeout: 30_000 })
+    await expect(wrapper).toContainText('Design')
+    await expect(wrapper).toContainText('Build')
+    await expect(wrapper).not.toContainText('Diagram error')
   })
 
   test('hostile DOT label leaves no script markup in the mount', async ({ page, request }) => {

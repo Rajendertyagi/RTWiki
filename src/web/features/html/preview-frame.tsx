@@ -6,7 +6,7 @@ import { UI_TEXT } from '../../config/index.js'
 import { debugLog, safeHash } from '../../diagnostics/debug-log.js'
 import { reportClientError } from '../../diagnostics/error-reporter.js'
 import { getTheme } from '../../theme/registry.js'
-import { DIAGRAM_RUNTIME_SOURCE } from './diagram-runtime-source.js'
+import { startDiagramHydrationObserver } from '../render-note/render-diagram-hydrate.js'
 import classes from './html-preview.module.css'
 import { buildUnsandboxedAuthoredPreviewDocument, normalizePreviewHtml } from './normalize-html.js'
 import { buildPreviewDocument, generateChannelId, previewThemeCss } from './preview-document.js'
@@ -27,6 +27,9 @@ import { isValidPreviewMessage, type PreviewMessage } from './preview-messages.j
  *   and no bridge bootstrap: authored scripts execute naturally with
  *   app-origin privileges, exactly like the user's own code in Trilium's
  *   model. Readiness is the iframe `load` event, not a bridge message.
+ *   Diagram blocks hydrate host-side after load through the official
+ *   dispatcher (ADR-049) — no diagram runtime is inlined into the authored
+ *   srcdoc; the inert mode below keeps its inline runtime byte-identical.
  *   This mode is used only by the HTML editor for authored pages; callers
  *   that must never execute authored code (File Notes) pass `'inert'`
  *   explicitly so the decision is structural.
@@ -204,10 +207,12 @@ export function PreviewFrame({
   }, [unsandboxed, buildPreview, commitPreview])
 
   // Authored-unsandboxed mode: build the complete document (author scripts/
-  // handlers preserved, diagram runtime inlined, no CSP meta, no bridge
+  // handlers preserved, no diagram runtime inlined, no CSP meta, no bridge
   // bootstrap) and hand it to the frame as `srcdoc`. No nonce, channel or
   // store round-trip is involved — the document is the user's own code
   // running at app origin (ADR-048). Readiness is the iframe load event.
+  // Diagrams hydrate parent-side after load via the official dispatcher
+  // (ADR-049); see `hydrateAuthoredDiagrams` below.
   const [unsandboxedRetry, setUnsandboxedRetry] = useState(0)
   // biome-ignore lint/correctness/useExhaustiveDependencies: unsandboxedRetry is the manual-retry retrigger token
   const unsandboxedBuild = useMemo<BuildResult>(() => {
@@ -222,7 +227,6 @@ export function PreviewFrame({
       return {
         srcdoc: buildUnsandboxedAuthoredPreviewDocument({
           sourceHtml: content.html,
-          diagramScript: DIAGRAM_RUNTIME_SOURCE,
           themeStyleText: previewThemeCss(canvasColor, textColor)
         })
       }
@@ -243,11 +247,55 @@ export function PreviewFrame({
     if (unsandboxed) setStatus({ kind: 'idle' })
   }, [unsandboxed, unsandboxedBuild.srcdoc])
 
+  // Authored-preview diagram hydration (ADR-049): the parent renders
+  // `pre.plantuml`/`pre.graphviz`/`pre.mermaid` blocks in the frame document
+  // through the official dispatcher and replaces them with the same wrapper
+  // contract as Render Notes. A MutationObserver on the frame document
+  // catches blocks authored scripts add later; it is disconnected on
+  // unmount, on switching to inert mode, and before each new load's
+  // hydration (navigation replaces the document). All parent DOM access is
+  // best-effort: authored code may navigate the frame cross-origin, in
+  // which case `contentDocument` is null or access throws — skip silently.
+  const diagramTheme = colorScheme === 'dark' ? 'dark' : 'default'
+  const authoredDiagramCleanupRef = useRef<(() => void) | null>(null)
+  const hydrateAuthoredDiagrams = useCallback((): void => {
+    try {
+      const iframe = iframeRef.current
+      if (iframe === null) return
+      const doc = iframe.contentDocument
+      if (doc === null) return
+      const container = doc.body ?? doc.documentElement
+      if (container === null) return
+      authoredDiagramCleanupRef.current?.()
+      authoredDiagramCleanupRef.current = null
+      authoredDiagramCleanupRef.current = startDiagramHydrationObserver(container, {
+        theme: diagramTheme
+      })
+    } catch {
+      authoredDiagramCleanupRef.current = null
+    }
+  }, [diagramTheme])
+
+  useEffect(() => {
+    if (!unsandboxed) {
+      authoredDiagramCleanupRef.current?.()
+      authoredDiagramCleanupRef.current = null
+    }
+  }, [unsandboxed])
+  useEffect(
+    () => () => {
+      authoredDiagramCleanupRef.current?.()
+      authoredDiagramCleanupRef.current = null
+    },
+    []
+  )
+
   const handleUnsandboxedLoad = useCallback((): void => {
     debugLog('preview', 'preview_iframe_ready', { gen: generationRef.current })
+    hydrateAuthoredDiagrams()
     setStatus({ kind: 'ready' })
     onReady?.()
-  }, [onReady])
+  }, [onReady, hydrateAuthoredDiagrams])
 
   const retry = useCallback((): void => {
     setStatus({ kind: 'idle' })

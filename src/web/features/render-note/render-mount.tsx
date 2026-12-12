@@ -1,4 +1,4 @@
-import { Alert, Stack, Text } from '@mantine/core'
+import { Alert, Stack, Text, useComputedColorScheme } from '@mantine/core'
 import { RENDER_MAX_PAYLOAD_BYTES } from '@rtwiki/shared/constants'
 import type { RenderMode } from '@rtwiki/shared/schemas/render-content'
 import { IconAlertCircle, IconPlayerPlay } from '@tabler/icons-react'
@@ -36,7 +36,8 @@ import classes from './render-note.module.css'
  * the accepted ADR-048 posture (the per-note `enabled` switch is the
  * revocation path — disabling unmounts the component and restores the
  * globals). Diagram blocks in the output hydrate host-side via
- * `render-diagram-hydrate.ts` (ADR-042 contract preserved).
+ * `render-diagram-hydrate.ts` through the official dispatcher (ADR-042
+ * contract preserved, ADR-049).
  */
 
 /** The only operations a Render Note may ask the host to perform. */
@@ -254,11 +255,16 @@ export function RenderMount({
 
   // Diagram hydration for whatever the mounted component renders (and for
   // later React updates inside it). Scoped to the mount container only.
+  // The colour scheme threads into the official dispatcher (ADR-049);
+  // a theme change restarts the observer, whose first scan re-renders
+  // wrappers recorded under the old theme from their retained source.
+  const colorScheme = useComputedColorScheme('light')
+  const diagramTheme = colorScheme === 'dark' ? 'dark' : 'default'
   useEffect(() => {
     const container = containerRef.current
     if (!enabled || container === null) return
-    return startRenderDiagramObserver(container)
-  }, [enabled])
+    return startRenderDiagramObserver(container, diagramTheme)
+  }, [enabled, diagramTheme])
 
   if (!enabled) {
     return (
