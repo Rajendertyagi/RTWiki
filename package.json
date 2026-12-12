@@ -54,6 +54,7 @@
     "@p10node/graphviz": "0.21.0",
     "@p10node/office-engine": "0.21.1",
     "@p10node/plantuml": "0.21.1",
+    "@plantuml/core": "1.2026.10",
     "@shikijs/engine-javascript": "4.6.0",
     "@shikijs/langs": "4.6.0",
     "@shikijs/themes": "4.6.0",

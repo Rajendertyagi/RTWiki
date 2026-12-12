@@ -1,13 +1,21 @@
 import { beforeAll, beforeEach, describe, expect, it } from 'bun:test'
-import { markdownSourceHasGraphvizFence } from '../src/web/features/markdown/markdown-mermaid.js'
+import {
+  markdownSourceHasGraphvizFence,
+  markdownSourceHasPlantumlFence
+} from '../src/web/features/markdown/markdown-mermaid.js'
 import {
   __resetDiagramSvgCacheForTests,
   __setGraphvizWorkerHostForTests,
+  __setPlantumlEngineHostForTests,
+  createPlantumlSupportFileLoader,
   GraphvizWorkerHost,
   type GraphvizWorkerLike,
   isDiagramLanguage,
+  PlantumlEngineHost,
+  type PlantumlEngineLike,
   renderDiagramSvg,
-  warmGraphvizWorker
+  warmGraphvizWorker,
+  warmPlantumlEngine
 } from '../src/web/features/rich-editor/blocks/diagram-render.js'
 import type { GraphvizWorkerRequest } from '../src/web/features/rich-editor/blocks/graphviz-worker.js'
 import { sharedDom } from './utils/dom-harness.js'
@@ -23,6 +31,14 @@ import { sharedDom } from './utils/dom-harness.js'
  * supersede, dedup, and the dispatcher SVG cache are all asserted by
  * counting fake worker calls. Real Graphviz rendering is covered in
  * `tests/browser/diagram-languages.pwspec.ts`.
+ *
+ * PlantUML renders through the Option B Phase 2 official-engine host, so
+ * its cases run against a scriptable fake `renderToString` engine (the real
+ * TeaVM build cannot run in Bun): queue serialization, abort-before-start,
+ * the 15 s watchdog, auto-wrap, dark/`maxSvgSize` mapping, Phase 0
+ * error-picture detection, the support-file loader hook, failed-load
+ * retry, and cache hit/miss are all asserted by counting fake engine
+ * calls. Real PlantUML rendering is covered in the same Playwright spec.
  */
 
 beforeAll(() => {
@@ -77,7 +93,153 @@ describe('renderDiagramSvg mermaid delegation', () => {
   })
 })
 
-describe('renderDiagramSvg plantuml', () => {
+// ---------------------------------------------------------------------------
+// Fake PlantUML engine (host adapter tests)
+//
+// The host adapter is driven against a scriptable fake implementing the
+// minimal PlantumlEngineLike surface. The fake records every call (lines +
+// options) so tests can assert auto-wrap, dark/`maxSvgSize` mapping, queue
+// serialization (max concurrent calls), and cache hit/miss by counting
+// engine calls, and script replies by source content — including the
+// Phase 0 error-picture shapes (kind-1 source-echo, kind-2 unsupported).
+// ---------------------------------------------------------------------------
+
+const PLANTUML_SIMPLE_SVG =
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 40"><text x="5" y="20">Alice</text></svg>'
+const PLANTUML_KIND1_SVG =
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 40"><text x="5" y="20">PlantUML version $version$</text><text x="5" y="35">cannot include &lt;C4/C4_Context&gt;</text></svg>'
+const PLANTUML_KIND2_SVG =
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 40"><text x="5" y="20">Diagram not supported by this release of PlantUML</text><text x="5" y="35">@startdot is not recognized</text></svg>'
+const PLANTUML_HOSTILE_SVG =
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 40" onload="alert(1)"><script>alert(1)</script><foreignObject><body xmlns="http://www.w3.org/1999/xhtml">x</body></foreignObject><a href="javascript:alert(1)"><text x="5" y="20" onclick="alert(1)">Alice</text></a></svg>'
+
+type FakePlantumlResponse =
+  | { type: 'svg'; svg: string; delayMs?: number }
+  | { type: 'error'; message: string; delayMs?: number }
+  | { type: 'hang' }
+
+type FakePlantumlResponder = (lines: string[]) => FakePlantumlResponse
+
+function defaultPlantumlResponder(lines: string[]): FakePlantumlResponse {
+  const joined = lines.join('\n')
+  if (joined.includes('KIND1')) {
+    return { type: 'svg', svg: PLANTUML_KIND1_SVG }
+  }
+  if (joined.includes('@startdot')) {
+    return { type: 'svg', svg: PLANTUML_KIND2_SVG }
+  }
+  if (joined.includes('ERRCB')) {
+    return { type: 'error', message: 'engine exploded' }
+  }
+  if (joined.includes('HANG')) {
+    return { type: 'hang' }
+  }
+  if (joined.includes('SLOW')) {
+    return { type: 'svg', svg: PLANTUML_SIMPLE_SVG, delayMs: 120 }
+  }
+  return { type: 'svg', svg: PLANTUML_SIMPLE_SVG }
+}
+
+interface FakePlantumlCall {
+  lines: string[]
+  options?: { dark?: boolean; maxSvgSize?: number }
+}
+
+class FakePlantumlEngine implements PlantumlEngineLike {
+  readonly calls: FakePlantumlCall[] = []
+  /** Joined lines of each completed call, in callback order. */
+  readonly completions: string[] = []
+  active = 0
+  maxActive = 0
+  private hung: Array<{ succeed: (svg: string) => void }> = []
+
+  constructor(private readonly respond: FakePlantumlResponder = defaultPlantumlResponder) {}
+
+  renderToString(
+    lines: string[],
+    onSuccess: (svg: string) => void,
+    onError: (message: string) => void,
+    options?: { dark?: boolean; maxSvgSize?: number }
+  ): void {
+    this.calls.push({ lines, options })
+    this.active += 1
+    this.maxActive = Math.max(this.maxActive, this.active)
+    const response = this.respond(lines)
+    const finish = (callback: () => void): void => {
+      this.active -= 1
+      this.completions.push(lines.join('\n'))
+      callback()
+    }
+    switch (response.type) {
+      case 'hang':
+        this.hung.push({ succeed: (svg) => finish(() => onSuccess(svg)) })
+        return
+      case 'svg': {
+        const send = (): void => finish(() => onSuccess(response.svg))
+        if (response.delayMs !== undefined && response.delayMs > 0) {
+          setTimeout(send, response.delayMs)
+        } else {
+          queueMicrotask(send)
+        }
+        return
+      }
+      case 'error': {
+        const send = (): void => finish(() => onError(response.message))
+        if (response.delayMs !== undefined && response.delayMs > 0) {
+          setTimeout(send, response.delayMs)
+        } else {
+          queueMicrotask(send)
+        }
+        return
+      }
+    }
+  }
+
+  /** Settles the oldest hung call with a success SVG. */
+  releaseHung(svg: string = PLANTUML_SIMPLE_SVG): void {
+    this.hung.shift()?.succeed(svg)
+  }
+
+  callsFor(marker: string): number {
+    return this.calls.filter((call) => call.lines.join('\n').includes(marker)).length
+  }
+}
+
+interface FakePlantumlHarness {
+  engine: FakePlantumlEngine
+  host: PlantumlEngineHost
+  loads(): number
+}
+
+function installFakePlantumlHost(
+  respond?: FakePlantumlResponder,
+  options: {
+    timeoutMs?: number
+    failFirstLoads?: number
+    supportFileLoader?: (file: string, ok: () => void, fail: (m: string) => void) => boolean
+  } = {}
+): FakePlantumlHarness {
+  const engine = new FakePlantumlEngine(respond)
+  let loads = 0
+  const host = new PlantumlEngineHost({
+    loadEngine: async () => {
+      loads += 1
+      if (loads <= (options.failFirstLoads ?? 0)) throw new Error('engine load failed')
+      return engine
+    },
+    timeoutMs: options.timeoutMs ?? 1000,
+    supportFileLoader: options.supportFileLoader ?? (() => true)
+  })
+  __setPlantumlEngineHostForTests(host)
+  __resetDiagramSvgCacheForTests()
+  return { engine, host, loads: () => loads }
+}
+
+describe('renderDiagramSvg plantuml (official engine host adapter)', () => {
+  beforeEach(() => {
+    installFakePlantumlHost()
+  })
+
   it('renders a PlantUML sequence diagram to sanitized SVG', async () => {
     const result = await renderDiagramSvg(
       'plantuml',
@@ -88,21 +250,57 @@ describe('renderDiagramSvg plantuml', () => {
     if (result.ok) {
       expect(result.svg.startsWith('<svg')).toBe(true)
       expect(result.svg).toContain('Alice')
-      expect(result.svg).toContain('Bob')
     }
   })
 
-  it('reports render_error with bounded detail for undrawable PlantUML source', async () => {
-    const result = await renderDiagramSvg('plantuml', 'this is not plantuml at all {{{', opts)
-    expect(result.ok).toBe(false)
-    if (!result.ok) {
-      expect(result.code).toBe('render_error')
-      expect(result.detail).toBeTruthy()
-      expect(result.detail?.length).toBeLessThanOrEqual(300)
-    }
+  it('auto-wraps a bare snippet without markers', async () => {
+    const harness = installFakePlantumlHost()
+    const result = await renderDiagramSvg('plantuml', 'Alice -> Bob: Hello', opts)
+    expect(result.ok).toBe(true)
+    const lines = harness.engine.calls[0].lines
+    expect(lines[0]).toBe('@startuml')
+    expect(lines[lines.length - 1]).toBe('@enduml')
+    expect(lines.join('\n')).toContain('Alice -> Bob: Hello')
   })
 
-  it('returns cancelled for an already-aborted signal (plantuml)', async () => {
+  it('leaves @startmindmap source untouched', async () => {
+    const harness = installFakePlantumlHost()
+    const source = '@startmindmap\n* Root\n** Branch\n@endmindmap'
+    const result = await renderDiagramSvg('plantuml', source, opts)
+    expect(result.ok).toBe(true)
+    expect(harness.engine.calls[0].lines).toEqual(source.split('\n'))
+  })
+
+  it('passes dark mapping and maxSvgSize 0 to the engine', async () => {
+    const harness = installFakePlantumlHost()
+    await renderDiagramSvg('plantuml', '@startuml\nA->B\n@enduml', {
+      ...opts,
+      theme: 'dark' as const
+    })
+    expect(harness.engine.calls[0].options).toEqual({ dark: true, maxSvgSize: 0 })
+    await renderDiagramSvg('plantuml', '@startuml\nC->D\n@enduml', opts)
+    expect(harness.engine.calls[1].options).toEqual({ dark: false, maxSvgSize: 0 })
+  })
+
+  it('serializes concurrent renders (never overlaps, callbacks in order)', async () => {
+    const harness = installFakePlantumlHost(() => ({
+      type: 'svg',
+      svg: PLANTUML_SIMPLE_SVG,
+      delayMs: 30
+    }))
+    const sources = [
+      '@startuml\nAAA\n@enduml',
+      '@startuml\nBBB\n@enduml',
+      '@startuml\nCCC\n@enduml'
+    ]
+    const results = await Promise.all(sources.map((s) => renderDiagramSvg('plantuml', s, opts)))
+    for (const result of results) expect(result.ok).toBe(true)
+    expect(harness.engine.maxActive).toBe(1)
+    expect(harness.engine.completions).toEqual(sources)
+  })
+
+  it('returns cancelled for an already-aborted signal without calling the engine', async () => {
+    const harness = installFakePlantumlHost()
     const ac = new AbortController()
     ac.abort()
     expect(
@@ -111,6 +309,250 @@ describe('renderDiagramSvg plantuml', () => {
         signal: ac.signal
       })
     ).toEqual({ ok: false, code: 'cancelled' })
+    expect(harness.engine.calls).toHaveLength(0)
+  })
+
+  it('settles cancelled without calling the engine when aborted while queued', async () => {
+    const harness = installFakePlantumlHost()
+    const first = renderDiagramSvg('plantuml', '@startuml\nHANG\n@enduml', opts)
+    const ac = new AbortController()
+    const second = renderDiagramSvg('plantuml', '@startuml\nQUEUED\n@enduml', {
+      ...opts,
+      signal: ac.signal
+    })
+    ac.abort()
+    expect(await second).toEqual({ ok: false, code: 'cancelled' })
+    harness.engine.releaseHung()
+    expect((await first).ok).toBe(true)
+    // The queued render was aborted before its turn: the engine never saw it.
+    expect(harness.engine.calls).toHaveLength(1)
+    expect(harness.engine.callsFor('QUEUED')).toBe(0)
+  })
+
+  it('settles cancelled when aborted during flight and discards the result', async () => {
+    const harness = installFakePlantumlHost()
+    const ac = new AbortController()
+    const source = '@startuml\nSLOW\n@enduml'
+    const pending = renderDiagramSvg('plantuml', source, { ...opts, signal: ac.signal })
+    setTimeout(() => {
+      ac.abort()
+    }, 10)
+    expect(await pending).toEqual({ ok: false, code: 'cancelled' })
+    // Let the underlying render settle; its result must have been discarded
+    // (not cached), so an identical later render calls the engine again.
+    await new Promise((resolve) => setTimeout(resolve, 160))
+    const again = await renderDiagramSvg('plantuml', source, opts)
+    expect(again.ok).toBe(true)
+    expect(harness.engine.callsFor('SLOW')).toBe(2)
+  })
+
+  it('times out a hung render and does not start the next until the stale one settles', async () => {
+    const harness = installFakePlantumlHost(undefined, { timeoutMs: 40 })
+    const hung = renderDiagramSvg('plantuml', '@startuml\nHANG\n@enduml', opts)
+    const next = renderDiagramSvg('plantuml', '@startuml\nNEXT\n@enduml', opts)
+    const hungResult = await hung
+    expect(hungResult.ok).toBe(false)
+    if (!hungResult.ok) {
+      expect(hungResult.code).toBe('render_error')
+      expect(hungResult.detail).toContain('timed out')
+    }
+    expect(harness.host.engineSuspect).toBe(true)
+    // The stale render is still in flight: the queued render must not have
+    // started a concurrent engine call.
+    expect(harness.engine.calls).toHaveLength(1)
+    harness.engine.releaseHung()
+    const nextResult = await next
+    expect(nextResult.ok).toBe(true)
+    expect(harness.engine.calls).toHaveLength(2)
+    // A later successful render clears the suspect flag set by the watchdog.
+    expect(harness.host.engineSuspect).toBe(false)
+  })
+
+  it('converts a kind-1 error picture to render_error with bounded detail', async () => {
+    const harness = installFakePlantumlHost()
+    const source = '@startuml\n!include <C4/C4_Context>\nKIND1\n@enduml'
+    const result = await renderDiagramSvg('plantuml', source, opts)
+    expect(result.ok).toBe(false)
+    if (!result.ok) {
+      expect(result.code).toBe('render_error')
+      expect(result.detail).toContain('cannot include')
+      expect(result.detail).not.toContain('$version$')
+      expect(result.detail?.length).toBeLessThanOrEqual(300)
+    }
+    // Detected errors are never cached.
+    await renderDiagramSvg('plantuml', source, opts)
+    expect(harness.engine.calls).toHaveLength(2)
+  })
+
+  it('converts a kind-2 unsupported-directive picture (@startdot) to render_error', async () => {
+    installFakePlantumlHost()
+    const result = await renderDiagramSvg(
+      'plantuml',
+      '@startdot\ndigraph G { A -> B }\n@enddot',
+      opts
+    )
+    expect(result.ok).toBe(false)
+    if (!result.ok) {
+      expect(result.code).toBe('render_error')
+      expect(result.detail).toContain('Diagram not supported by this release')
+    }
+  })
+
+  it('passes a kind-3 marker-less SVG through as ok (documented limitation)', async () => {
+    installFakePlantumlHost(() => ({ type: 'svg', svg: PLANTUML_SIMPLE_SVG }))
+    const result = await renderDiagramSvg('plantuml', '@startuml\nAlice -> \n@enduml', opts)
+    expect(result.ok).toBe(true)
+    if (result.ok) {
+      expect(result.svg).toContain('Alice')
+    }
+  })
+
+  it('strips hostile markup from a hostile PlantUML engine SVG', async () => {
+    installFakePlantumlHost(() => ({ type: 'svg', svg: PLANTUML_HOSTILE_SVG }))
+    const result = await renderDiagramSvg('plantuml', '@startuml\nAlice -> Bob\n@enduml', opts)
+    expect(result.ok).toBe(true)
+    if (result.ok) {
+      const lower = result.svg.toLowerCase()
+      expect(lower).not.toContain('<script')
+      expect(lower).not.toContain('foreignobject')
+      expect(lower).not.toContain('javascript:')
+      expect(lower).not.toContain('alert(1)')
+      expect(result.svg).not.toMatch(/\son\w+\s*=/i)
+      expect(result.svg).toContain('Alice')
+    }
+  })
+
+  it('maps an engine error callback to render_error with bounded detail', async () => {
+    installFakePlantumlHost()
+    const result = await renderDiagramSvg('plantuml', '@startuml\nERRCB\n@enduml', opts)
+    expect(result.ok).toBe(false)
+    if (!result.ok) {
+      expect(result.code).toBe('render_error')
+      expect(result.detail).toContain('engine exploded')
+      expect(result.detail?.length).toBeLessThanOrEqual(300)
+    }
+  })
+
+  it('serves a second identical render from cache without a new engine call', async () => {
+    const harness = installFakePlantumlHost()
+    const source = '@startuml\nA->B\n@enduml'
+    const first = await renderDiagramSvg('plantuml', source, opts)
+    const second = await renderDiagramSvg('plantuml', source, opts)
+    expect(first.ok).toBe(true)
+    expect(second.ok).toBe(true)
+    expect(harness.engine.calls).toHaveLength(1)
+  })
+
+  it('misses the cache when the theme changes', async () => {
+    const harness = installFakePlantumlHost()
+    const source = '@startuml\nA->B\n@enduml'
+    await renderDiagramSvg('plantuml', source, opts)
+    await renderDiagramSvg('plantuml', source, { ...opts, theme: 'dark' as const })
+    expect(harness.engine.calls).toHaveLength(2)
+  })
+
+  it('forgets a failed load so the next render retries', async () => {
+    const harness = installFakePlantumlHost(undefined, { failFirstLoads: 1 })
+    const source = '@startuml\nA->B\n@enduml'
+    const failed = await renderDiagramSvg('plantuml', source, opts)
+    expect(failed).toEqual({ ok: false, code: 'render_error', detail: 'engine load failed' })
+    const retried = await renderDiagramSvg('plantuml', source, opts)
+    expect(retried.ok).toBe(true)
+    expect(harness.loads()).toBe(2)
+  })
+})
+
+describe('plantuml support-file loader hook', () => {
+  it('imports a known support file and calls ok', async () => {
+    const imported: string[] = []
+    const loader = createPlantumlSupportFileLoader(
+      new Map([
+        [
+          'themes.js',
+          async () => {
+            imported.push('themes.js')
+          }
+        ]
+      ])
+    )
+    const outcome = await new Promise<string>((resolve) => {
+      const handled = loader(
+        'themes.js',
+        () => resolve('ok'),
+        (message) => resolve(`fail:${message}`)
+      )
+      expect(handled).toBe(true)
+    })
+    expect(outcome).toBe('ok')
+    expect(imported).toEqual(['themes.js'])
+  })
+
+  it('fails an unknown support file with a message', async () => {
+    const loader = createPlantumlSupportFileLoader(new Map())
+    const outcome = await new Promise<string>((resolve) => {
+      const handled = loader(
+        'bogus.js',
+        () => resolve('ok'),
+        (message) => resolve(message)
+      )
+      expect(handled).toBe(true)
+    })
+    expect(outcome).toContain('bogus.js')
+  })
+
+  it('registers the support loader on globalThis before the first render', async () => {
+    const supportFileLoader = (): boolean => true
+    installFakePlantumlHost(undefined, { supportFileLoader })
+    await renderDiagramSvg('plantuml', '@startuml\nA->B\n@enduml', opts)
+    const host = globalThis as { PLANTUML_STDLIB_LOADER?: unknown }
+    expect(host.PLANTUML_STDLIB_LOADER).toBe(supportFileLoader)
+  })
+})
+
+describe('warmPlantumlEngine idle warm-up', () => {
+  /**
+   * The Markdown workspace warms the PlantUML engine at idle time only when
+   * the loaded source contains a plantuml/puml fence: its effect guards on
+   * `markdownSourceHasPlantumlFence(source)` and calls `warmPlantumlEngine()`
+   * (import + Viz hand-over, no render). As with the Graphviz warm-up below,
+   * this pins the two production primitives the effect composes — the fence
+   * scan and the at-most-once engine load — against the fake-engine seam.
+   * The scan's own true/false cases are covered in
+   * `tests/markdown-mermaid.test.ts`.
+   */
+  it('loads the engine exactly once on warm and sends no render', async () => {
+    const harness = installFakePlantumlHost()
+    warmPlantumlEngine()
+    warmPlantumlEngine()
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(harness.loads()).toBe(1)
+    expect(harness.engine.calls).toHaveLength(0)
+  })
+
+  it('does not load the engine when the source has no plantuml fence', async () => {
+    const harness = installFakePlantumlHost()
+    const sourcesWithoutPlantumlFence = [
+      '# Plain note\n\nNo diagrams here.',
+      '```mermaid\ngraph TD; A-->B;\n```',
+      '```dot\ndigraph G { A -> B }\n```',
+      'Use the `plantuml` fence for UML diagrams.',
+      '@startuml\nA -> B\n@enduml'
+    ]
+    for (const source of sourcesWithoutPlantumlFence) {
+      // The workspace guard, verbatim: no fence, no warm-up.
+      if (markdownSourceHasPlantumlFence(source)) warmPlantumlEngine()
+    }
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(harness.loads()).toBe(0)
+  })
+
+  it('loads the engine when the source has a plantuml fence', async () => {
+    const harness = installFakePlantumlHost()
+    const source = '```puml\n@startuml\nA -> B\n@enduml\n```'
+    if (markdownSourceHasPlantumlFence(source)) warmPlantumlEngine()
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(harness.loads()).toBe(1)
+    expect(harness.engine.calls).toHaveLength(0)
   })
 })
 

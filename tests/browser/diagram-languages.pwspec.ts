@@ -280,6 +280,132 @@ test.describe('Diagram languages (PlantUML/Graphviz)', () => {
     await expect(svg).toContainText('Alpha')
     await expect(svg).toContainText('Beta')
   })
+
+  // --- PlantUML official engine (@plantuml/core, Option B Phase 2) ---
+  // Real-render coverage for the host swap: diagram types the lightweight
+  // p10node renderer could not draw (Gantt, timing), mindmap, bare-snippet
+  // auto-wrap, `!theme`, and the Phase 0 error-picture conversions
+  // (kind-1/kind-2 → RTWiki error text; `@startdot` is an accepted
+  // limitation via the Viz hand-over).
+
+  async function setPlantumlSource(page: Page, source: string): Promise<void> {
+    await clickInsert(page, 'insert-diagram-plantuml')
+    await page.getByTestId('diagram-edit-button').click()
+    const input = page.getByTestId('diagram-source-input')
+    await expect(input).toBeVisible()
+    await input.fill(source)
+    await page.getByTestId('diagram-apply').click()
+  }
+
+  test('PlantUML: Gantt renders', async ({ page }) => {
+    test.setTimeout(180_000)
+    await openRichPage(page, 'PuGantt')
+    await setPlantumlSource(
+      page,
+      "@startgantt\nProject starts 2026-01-01\n[Prototype design] requires 15 days\n[Test prototype] requires 10 days\n[Test prototype] starts at [Prototype design]'s end\n@endgantt"
+    )
+    const svg = page.getByTestId('diagram-svg')
+    await expect(svg).toBeVisible({ timeout: 20_000 })
+    await expect(svg).toContainText('Prototype design')
+    await expect(svg).toContainText('Test prototype')
+  })
+
+  test('PlantUML: timing diagram renders', async ({ page }) => {
+    test.setTimeout(180_000)
+    await openRichPage(page, 'PuTiming')
+    await setPlantumlSource(
+      page,
+      '@startuml\nrobust "Clock" as Clock\nconcise "Data" as Data\n@0\nClock is HIGH\nData is LOW\n@10\nClock is LOW\n@20\nData is HIGH\n@30\nData is LOW\n@enduml'
+    )
+    const svg = page.getByTestId('diagram-svg')
+    await expect(svg).toBeVisible({ timeout: 20_000 })
+    await expect(svg).toContainText('Clock')
+    await expect(svg).toContainText('Data')
+  })
+
+  test('PlantUML: mindmap renders', async ({ page }) => {
+    test.setTimeout(180_000)
+    await openRichPage(page, 'PuMindmap')
+    await setPlantumlSource(page, '@startmindmap\n* Root\n** Branch\n*** Leaf\n@endmindmap')
+    const svg = page.getByTestId('diagram-svg')
+    await expect(svg).toBeVisible({ timeout: 20_000 })
+    await expect(svg).toContainText('Root')
+    await expect(svg).toContainText('Leaf')
+  })
+
+  test('PlantUML: @startdot surfaces the accepted unsupported error', async ({ page }) => {
+    test.setTimeout(180_000)
+    await openRichPage(page, 'PuStartdot')
+    await setPlantumlSource(page, '@startdot\ndigraph G { A -> B }\n@enddot')
+    const error = page.getByTestId('diagram-error')
+    await expect(error).toBeVisible({ timeout: 20_000 })
+    await expect(error).toContainText(/not supported/i)
+    await expect(page.getByTestId('diagram-svg')).toHaveCount(0)
+  })
+
+  test('PlantUML: bare snippet without markers renders (auto-wrap)', async ({ page }) => {
+    test.setTimeout(180_000)
+    await openRichPage(page, 'PuBare')
+    await setPlantumlSource(page, 'Alice -> Bob: Hello')
+    const svg = page.getByTestId('diagram-svg')
+    await expect(svg).toBeVisible({ timeout: 20_000 })
+    await expect(svg).toContainText('Alice')
+    await expect(svg).toContainText('Bob')
+  })
+
+  test('PlantUML: !theme plain renders', async ({ page }) => {
+    test.setTimeout(180_000)
+    await openRichPage(page, 'PuTheme')
+    await setPlantumlSource(page, '@startuml\n!theme plain\nAlice -> Bob: Hello\n@enduml')
+    const svg = page.getByTestId('diagram-svg')
+    await expect(svg).toBeVisible({ timeout: 20_000 })
+    await expect(svg).toContainText('Alice')
+    await expect(svg).toContainText('Bob')
+  })
+
+  test('PlantUML: stdlib !include surfaces cannot-include error text', async ({ page }) => {
+    test.setTimeout(180_000)
+    await openRichPage(page, 'PuInclude')
+    await setPlantumlSource(page, '@startuml\n!include <C4/C4_Context>\n@enduml')
+    const error = page.getByTestId('diagram-error')
+    await expect(error).toBeVisible({ timeout: 20_000 })
+    await expect(error).toContainText('cannot include')
+    await expect(page.getByTestId('diagram-svg')).toHaveCount(0)
+  })
+
+  test('PlantUML: dense tall class diagram renders (maxSvgSize disabled)', async ({ page }) => {
+    test.setTimeout(180_000)
+    await openRichPage(page, 'PuDense')
+    const classes = Array.from({ length: 200 }, (_, i) => `class C${i}`)
+    const relations = Array.from({ length: 199 }, (_, i) => `C${i} -- C${i + 1}`)
+    await setPlantumlSource(page, `@startuml\n${[...classes, ...relations].join('\n')}\n@enduml`)
+    const svg = page.getByTestId('diagram-svg')
+    await expect(svg).toBeVisible({ timeout: 60_000 })
+    await expect(svg).toContainText('C199')
+    // The upstream default cap (8192) would have failed this diagram via the
+    // error callback; with maxSvgSize disabled the full height renders.
+    const height = await svg.evaluate((el) => {
+      const viewBox = el.querySelector('svg')?.getAttribute('viewBox')
+      return viewBox ? Number(viewBox.split(' ')[3]) : 0
+    })
+    expect(height).toBeGreaterThan(8192)
+  })
+
+  test('PlantUML: bad syntax surfaces error text, never the error picture', async ({ page }) => {
+    test.setTimeout(180_000)
+    await openRichPage(page, 'PuBadSyntax')
+    await setPlantumlSource(
+      page,
+      '@startuml\nAlice -> Bob: Hello\n@@@ not a diagram line @@@\n@enduml'
+    )
+    const error = page.getByTestId('diagram-error')
+    await expect(error).toBeVisible({ timeout: 20_000 })
+    await expect(page.getByTestId('diagram-svg')).toHaveCount(0)
+    // The official error picture (with literal $version$ placeholders) must
+    // never reach the DOM.
+    const bodyText = (await page.locator('body').textContent()) ?? ''
+    expect(bodyText).not.toContain('$version$')
+  })
 })
 
 test.describe('Diagram page languages', () => {

@@ -7,9 +7,9 @@ import { sanitizeDiagramSvg } from './svg-sanitize.js'
  *
  * Mermaid keeps its own pipeline untouched (`renderMermaidSvg`: fixed strict
  * config, serialized queue, sanitized output) — this module only routes to
- * it. PlantUML renders through its standalone package (`@p10node/plantuml`:
- * synchronous `render(source)` returning `{ svg, width, height }`, throwing
- * on undrawable source) and its SVG goes through the same
+ * it. PlantUML renders through the official `@plantuml/core` engine (Option
+ * B Phase 2, adapter below): callback `renderToString`, serialized through a
+ * single-slot queue with a 15 s watchdog, and its SVG goes through the same
  * `sanitizeDiagramSvg` pass as Mermaid output before it reaches the
  * document. Failures resolve to the same bounded result shape Mermaid uses
  * — never thrown into the editor.
@@ -25,15 +25,14 @@ import { sanitizeDiagramSvg } from './svg-sanitize.js'
  * preview, Render Note) keep their own `@p10node/graphviz` copies; only
  * this host seam changed.
  *
- * The standalone PlantUML package is lazy-imported so it never lands in the
- * initial application chunk; only a block actually using that language pays
- * for it. The Graphviz worker chunk likewise loads only on first use (or
- * during the idle warm-up in `warmGraphvizWorker`).
+ * The PlantUML engine is lazy-imported so it never lands in the initial
+ * application chunk; only a block actually using that language pays for it.
+ * The Graphviz worker chunk likewise loads only on first use (or during the
+ * idle warm-up in `warmGraphvizWorker` / `warmPlantumlEngine`).
  *
- * One drawing per block: `render()` (the first drawing) is used deliberately
- * for PlantUML. Both standalone packages also export `renderEach` for
- * sources holding several `@startuml` blocks/graphs, and `toPng` for PNG
- * export — noted as future options, not wired in E2.
+ * The frame runtimes (HTML preview, Render Note) keep their own
+ * `@p10node/plantuml` / `@p10node/graphviz` copies; only this host seam
+ * changed (hybrid, ADR-039 host clauses superseded by the Option B ADR).
  */
 
 export type DiagramLanguage = 'mermaid' | 'plantuml' | 'graphviz'
@@ -76,32 +75,7 @@ export async function renderDiagramSvg(
   if (language === 'graphviz') {
     return renderGraphvizSvg(source, opts)
   }
-  // The standalone PlantUML renderer is synchronous and cannot abort
-  // mid-render; honour the signal at the two points where it can still save
-  // the work.
-  if (opts.signal?.aborted) {
-    return { ok: false, code: 'cancelled' }
-  }
-  try {
-    const svg = (await import('@p10node/plantuml')).render(source).svg
-    if (opts.signal?.aborted) {
-      return { ok: false, code: 'cancelled' }
-    }
-    const clean = sanitizeDiagramSvg(svg)
-    if (!clean) {
-      return { ok: false, code: 'render_error' }
-    }
-    return { ok: true, svg: clean }
-  } catch (err) {
-    // Surface the renderer's own message as bounded, escaped display text
-    // (callers render it as text, never HTML). Mermaid failures carry no
-    // detail; this path is PlantUML only.
-    const raw = err instanceof Error ? err.message : ''
-    const detail = boundedDetail(raw)
-    return detail
-      ? { ok: false, code: 'render_error', detail }
-      : { ok: false, code: 'render_error' }
-  }
+  return renderPlantumlSvg(source, opts)
 }
 
 // ---------------------------------------------------------------------------
@@ -526,6 +500,412 @@ async function renderGraphvizSvg(
     case 'svg': {
       // Same containment as the pre-worker path: a sanitizer throw is a
       // render_error, never a rejection into the editor.
+      let clean: string
+      try {
+        clean = sanitizeDiagramSvg(outcome.svg)
+      } catch {
+        return { ok: false, code: 'render_error' }
+      }
+      if (!clean) {
+        return { ok: false, code: 'render_error' }
+      }
+      diagramSvgCache.set(key, clean)
+      return { ok: true, svg: clean }
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// PlantUML host adapter (Option B Phase 2)
+// ---------------------------------------------------------------------------
+
+/** Deadline for one started PlantUML render before its caller times out. */
+export const PLANTUML_RENDER_TIMEOUT_MS = 15_000
+
+/** Bounded detail shown when a PlantUML render exceeds its deadline. */
+const PLANTUML_TIMEOUT_DETAIL = 'PlantUML render timed out.'
+
+/**
+ * The minimal engine surface the host adapter drives: the callback form of
+ * `@plantuml/core`'s `renderToString`. Deliberately narrower than the real
+ * module type so unit tests can inject a fake engine without the TeaVM
+ * build (which cannot run outside a browser).
+ */
+export interface PlantumlEngineLike {
+  renderToString(
+    lines: string[],
+    onSuccess: (svg: string) => void,
+    onError: (message: string) => void,
+    options?: { dark?: boolean; maxSvgSize?: number }
+  ): void
+}
+
+/** Loads the real engine. May reject; the host forgets a failed load. */
+export type PlantumlEngineLoader = () => Promise<PlantumlEngineLike>
+
+/**
+ * The engine's `PLANTUML_STDLIB_LOADER` hook signature: asked for a support
+ * file the first time a diagram needs one (`!theme`, emoji, OpenIconic).
+ * Returning `true` means the hook handled the request (via `ok`/`fail`).
+ */
+export type PlantumlSupportFileLoader = (
+  file: string,
+  ok: () => void,
+  fail: (message: string) => void
+) => boolean
+
+/** The outcome of one host render, before dispatcher mapping/sanitization. */
+export type PlantumlRenderOutcome =
+  | { kind: 'svg'; svg: string }
+  | { kind: 'error'; message: string }
+  | { kind: 'cancelled' }
+  | { kind: 'timeout' }
+
+/**
+ * The source the way the engine wants it: inside `@start…` / `@end…` lines.
+ *
+ * Bare snippets (pasted from notes or AI chats, or left marker-less in a
+ * fence) otherwise fail "Diagram not supported". If the trimmed source does
+ * not start with `@start`, wrap it in `@startuml` / `@enduml`;
+ * `@startgantt` / `@startmindmap` / … already start with `@start` and pass
+ * through untouched.
+ */
+export function withPlantumlMarkers(source: string): string {
+  return source.trimStart().startsWith('@start') ? source : `@startuml\n${source}\n@enduml`
+}
+
+/**
+ * Builds the `PLANTUML_STDLIB_LOADER` hook from a file→importer map.
+ *
+ * Left to itself, the engine appends `<script src="themes.js">` resolved
+ * against the page, and this app has no such file next to its pages.
+ * Importing the package's own copy runs the same script as part of this
+ * build, which registers the global the engine then reads
+ * (`PLANTUML_THEMES`, …) — lazy, first-need only, no network. Anything else
+ * (stdlib `!include <C4/…>` bundles, local files) is not shipped in the npm
+ * package, so it fails in-diagram and the dispatcher surfaces RTWiki error
+ * text for it.
+ */
+export function createPlantumlSupportFileLoader(
+  importers: ReadonlyMap<string, () => Promise<unknown>>
+): PlantumlSupportFileLoader {
+  return (file, ok, fail) => {
+    const load = importers.get(file)
+    if (!load) {
+      fail(`${file} is not available`)
+      return true
+    }
+    load().then(
+      () => ok(),
+      (err: unknown) => fail(err instanceof Error ? err.message : String(err))
+    )
+    return true
+  }
+}
+
+/** The production support-file importers: the package's own bundled copies. */
+const PLANTUML_SUPPORT_IMPORTERS: ReadonlyMap<string, () => Promise<unknown>> = new Map([
+  ['themes.js', () => import('@plantuml/core/themes.js')],
+  ['emoji.js', () => import('@plantuml/core/emoji.js')],
+  ['openiconic.js', () => import('@plantuml/core/openiconic.js')]
+])
+
+/** The production `PLANTUML_STDLIB_LOADER` hook. */
+export const plantumlSupportFileLoader: PlantumlSupportFileLoader = createPlantumlSupportFileLoader(
+  PLANTUML_SUPPORT_IMPORTERS
+)
+
+/**
+ * Owns the PlantUML engine lifecycle behind the dispatcher seam.
+ *
+ * - Lazy singleton: the engine (and its `@viz-js/viz` hand-over) loads on
+ *   the first render (or `warm()`), never at module load. A failed load is
+ *   forgotten, so the next render retries — the block's Retry button
+ *   re-attempts through here.
+ * - Serialization queue: the TeaVM engine is single-slot (a call made while
+ *   another is running steals its module state and one callback never
+ *   fires), so renders run one at a time, in order. The queue is chained on
+ *   the underlying engine promise; each caller races that promise against
+ *   its AbortSignal and the watchdog.
+ * - Abort: checked before the engine is called (a queued render whose
+ *   caller aborted settles `cancelled` without touching the engine) and
+ *   raced during flight (the caller settles `cancelled` immediately, the
+ *   underlying render continues, and its result is discarded).
+ * - Watchdog: 15 s per started render. On expiry the caller settles
+ *   `timeout` and the engine is marked suspect, but the queue does NOT
+ *   start a concurrent render — the next run waits for the stale render to
+ *   settle, because JS module caching means forgetting the singleton does
+ *   not unload a hung engine. Fresh-instance recovery applies only on an
+ *   actual engine crash (upstream semantics) and on failed load.
+ */
+export class PlantumlEngineHost {
+  private readonly loadEngine: PlantumlEngineLoader
+  private readonly supportFileLoader: PlantumlSupportFileLoader
+  private readonly timeoutMs: number
+  private enginePromise: Promise<PlantumlEngineLike> | null = null
+  private queue: Promise<unknown> = Promise.resolve()
+  private suspect = false
+
+  constructor(deps: {
+    loadEngine: PlantumlEngineLoader
+    supportFileLoader?: PlantumlSupportFileLoader
+    timeoutMs?: number
+  }) {
+    this.loadEngine = deps.loadEngine
+    this.supportFileLoader = deps.supportFileLoader ?? plantumlSupportFileLoader
+    this.timeoutMs = deps.timeoutMs ?? PLANTUML_RENDER_TIMEOUT_MS
+  }
+
+  /**
+   * Loads the engine (and thereby starts its parse) if it is not already
+   * loaded. Silent on failure: the lazy render path retries.
+   */
+  warm(): Promise<void> {
+    return this.loadEngineOnce().then(
+      () => undefined,
+      () => undefined
+    )
+  }
+
+  /** True after a watchdog expiry marked the engine suspect. */
+  get engineSuspect(): boolean {
+    return this.suspect
+  }
+
+  /**
+   * Renders `source` on the engine, serialized behind earlier renders.
+   * `dark` maps the RTWiki theme; `maxSvgSize: 0` disables the upstream
+   * size cap, which Phase 0 proved fails legitimately tall diagrams
+   * (RTWiki's own bounds are the page-JSON cap and this watchdog).
+   */
+  render(
+    source: string,
+    opts: { dark: boolean; signal?: AbortSignal }
+  ): Promise<PlantumlRenderOutcome> {
+    const { signal } = opts
+    if (signal?.aborted) {
+      return Promise.resolve({ kind: 'cancelled' })
+    }
+    let settleTimeout!: (outcome: PlantumlRenderOutcome) => void
+    const timeoutPromise = new Promise<PlantumlRenderOutcome>((resolve) => {
+      settleTimeout = resolve
+    })
+    const run = async (): Promise<PlantumlRenderOutcome> => {
+      if (signal?.aborted) {
+        return { kind: 'cancelled' }
+      }
+      let engine: PlantumlEngineLike
+      try {
+        engine = await this.loadEngineOnce()
+      } catch (err) {
+        return { kind: 'error', message: err instanceof Error ? err.message : '' }
+      }
+      if (signal?.aborted) {
+        return { kind: 'cancelled' }
+      }
+      const timer = setTimeout(() => {
+        this.suspect = true
+        settleTimeout({ kind: 'timeout' })
+      }, this.timeoutMs)
+      try {
+        return await new Promise<PlantumlRenderOutcome>((resolve) => {
+          try {
+            engine.renderToString(
+              withPlantumlMarkers(source).split(/\r\n|\r|\n/),
+              (svg) => {
+                this.suspect = false
+                resolve({ kind: 'svg', svg })
+              },
+              (message) => resolve({ kind: 'error', message }),
+              { dark: opts.dark, maxSvgSize: 0 }
+            )
+          } catch (err) {
+            resolve({ kind: 'error', message: err instanceof Error ? err.message : '' })
+          }
+        })
+      } finally {
+        clearTimeout(timer)
+      }
+    }
+    // The queue chains on the underlying render: the next run starts only
+    // once this one has settled, even if this caller already timed out or
+    // aborted (its result is then discarded).
+    const underlying = this.queue.then(run, run)
+    this.queue = underlying.then(
+      () => undefined,
+      () => undefined
+    )
+    if (signal === undefined) {
+      return Promise.race([underlying, timeoutPromise])
+    }
+    let resolveAbort!: (outcome: PlantumlRenderOutcome) => void
+    const onAbort = (): void => {
+      resolveAbort({ kind: 'cancelled' })
+    }
+    const abortPromise = new Promise<PlantumlRenderOutcome>((resolve) => {
+      resolveAbort = resolve
+      signal.addEventListener('abort', onAbort, { once: true })
+    })
+    return Promise.race([underlying, timeoutPromise, abortPromise]).finally(() => {
+      signal.removeEventListener('abort', onAbort)
+    })
+  }
+
+  private loadEngineOnce(): Promise<PlantumlEngineLike> {
+    if (this.enginePromise !== null) return this.enginePromise
+    // Register the support-file hook before the engine's first render, so
+    // `!theme`/emoji/icon diagrams load the bundled copies offline.
+    const host = globalThis as { PLANTUML_STDLIB_LOADER?: PlantumlSupportFileLoader }
+    host.PLANTUML_STDLIB_LOADER = this.supportFileLoader
+    const loading = this.loadEngine()
+    this.enginePromise = loading
+    // Forget a failed load, so the next render (a Retry, another block) can
+    // try again instead of failing forever.
+    loading.catch(() => {
+      if (this.enginePromise === loading) this.enginePromise = null
+    })
+    return loading
+  }
+}
+
+/**
+ * The production engine loader: hand the `@viz-js/viz` **module namespace**
+ * to the engine as `globalThis.PLANTUML_VIZ` (and `globalThis.Viz`), then
+ * dynamic-import `@plantuml/core`. The namespace — not an instantiated Viz —
+ * is required: the engine calls `.instance()` itself and keeps its own
+ * instance (Phase 0 correction). The support-file hook is registered by the
+ * host before this runs.
+ */
+async function loadPlantumlEngine(): Promise<PlantumlEngineLike> {
+  const host = globalThis as { PLANTUML_VIZ?: unknown; Viz?: unknown }
+  const viz = await import('@viz-js/viz')
+  host.PLANTUML_VIZ = viz
+  host.Viz = viz
+  return import('@plantuml/core')
+}
+
+let plantumlHost = new PlantumlEngineHost({ loadEngine: loadPlantumlEngine })
+
+/**
+ * Warms the PlantUML engine during idle time (import + Viz hand-over, no
+ * render), so the first real render is not a cold multi-MB parse mid-edit.
+ * Silent on failure — the lazy render path applies.
+ */
+export function warmPlantumlEngine(): void {
+  void plantumlHost.warm()
+}
+
+/** Test seam: replaces the module host. `null` restores the production host. */
+export function __setPlantumlEngineHostForTests(host: PlantumlEngineHost | null): void {
+  plantumlHost = host ?? new PlantumlEngineHost({ loadEngine: loadPlantumlEngine })
+}
+
+// ---------------------------------------------------------------------------
+// PlantUML error-picture detection (Phase 0 markers)
+// ---------------------------------------------------------------------------
+
+/**
+ * Markers that identify an official PlantUML error picture in a
+ * success-callback SVG (Phase 0): kind-1 source-echo pictures carry literal
+ * `$version$` placeholders plus a final `cannot include …` / `Syntax Error?`
+ * message; kind-2 unsupported-directive pictures carry `Diagram not
+ * supported by this release` (including `@startdot` via the Viz hand-over —
+ * an accepted limitation; direct DOT stays available via the Graphviz
+ * worker). Kind-3 recoverable syntax produces a marker-less valid-looking
+ * SVG and passes through as a success — a documented limitation, not
+ * detected here.
+ */
+const PLANTUML_ERROR_MARKERS = [
+  '$version$',
+  'cannot include',
+  'Syntax Error?',
+  'Diagram not supported by this release'
+] as const
+
+/** Extracts the text content of every `<text>` element, tags stripped. */
+function extractSvgTextContents(svg: string): string[] {
+  const texts: string[] = []
+  for (const match of svg.matchAll(/<text[^>]*>([\s\S]*?)<\/text>/g)) {
+    const inner = match[1].replace(/<[^>]*>/g, '')
+    const decoded = inner
+      .replace(/&lt;/g, '<')
+      .replace(/&gt;/g, '>')
+      .replace(/&quot;/g, '"')
+      .replace(/&apos;/g, "'")
+      .replace(/&#39;/g, "'")
+      .replace(/&amp;/g, '&')
+    const trimmed = decoded.trim()
+    if (trimmed.length > 0) texts.push(trimmed)
+  }
+  return texts
+}
+
+/**
+ * Returns the bounded detail for an error picture, or `undefined` when the
+ * SVG carries no error marker. Prefers the final message text (the
+ * `cannot include …` / `Syntax Error?` line), then the kind-2 unsupported
+ * line, then any marker-bearing text.
+ */
+function plantumlErrorDetail(svg: string): string | undefined {
+  if (!PLANTUML_ERROR_MARKERS.some((marker) => svg.includes(marker))) {
+    return undefined
+  }
+  const texts = extractSvgTextContents(svg)
+  const preferred = [...texts]
+    .reverse()
+    .find((text) => text.includes('cannot include') || text.includes('Syntax Error?'))
+  const unsupported = texts.find((text) => text.includes('Diagram not supported by this release'))
+  const anyMarker = texts.find((text) =>
+    PLANTUML_ERROR_MARKERS.some((marker) => text.includes(marker))
+  )
+  return boundedDetail(preferred ?? unsupported ?? anyMarker ?? 'PlantUML render error.')
+}
+
+// ---------------------------------------------------------------------------
+// PlantUML dispatcher branch
+// ---------------------------------------------------------------------------
+
+async function renderPlantumlSvg(
+  source: string,
+  opts: {
+    blockId: string
+    theme: MermaidTheme
+    blockType: 'diagram' | 'mindMap'
+    signal?: AbortSignal
+  }
+): Promise<MermaidRenderResult> {
+  // Abort is checked before the cache lookup, preserving the existing
+  // `cancelled` contract: an aborted caller never receives a cached SVG.
+  if (opts.signal?.aborted) {
+    return { ok: false, code: 'cancelled' }
+  }
+  const key = diagramSvgCacheKey('plantuml', opts.theme, source)
+  const cached = diagramSvgCache.get(key)
+  if (cached !== undefined) {
+    return { ok: true, svg: cached }
+  }
+  const outcome = await plantumlHost.render(source, {
+    dark: opts.theme === 'dark',
+    signal: opts.signal
+  })
+  switch (outcome.kind) {
+    case 'cancelled':
+      return { ok: false, code: 'cancelled' }
+    case 'timeout':
+      return { ok: false, code: 'render_error', detail: PLANTUML_TIMEOUT_DETAIL }
+    case 'error': {
+      const detail = boundedDetail(outcome.message)
+      return detail
+        ? { ok: false, code: 'render_error', detail }
+        : { ok: false, code: 'render_error' }
+    }
+    case 'svg': {
+      // Official error pictures arrive via the success callback; convert
+      // them to RTWiki error text (never cached, never inserted).
+      const errorDetail = plantumlErrorDetail(outcome.svg)
+      if (errorDetail !== undefined) {
+        return { ok: false, code: 'render_error', detail: errorDetail }
+      }
       let clean: string
       try {
         clean = sanitizeDiagramSvg(outcome.svg)

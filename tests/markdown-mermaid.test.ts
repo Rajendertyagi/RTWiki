@@ -1,6 +1,9 @@
 import { beforeAll, describe, expect, it } from 'bun:test'
 import { micromark } from 'micromark'
-import { markdownSourceHasGraphvizFence } from '../src/web/features/markdown/markdown-mermaid.js'
+import {
+  markdownSourceHasGraphvizFence,
+  markdownSourceHasPlantumlFence
+} from '../src/web/features/markdown/markdown-mermaid.js'
 import { parseFragment, sharedDom } from './utils/dom-harness.js'
 
 /**
@@ -362,6 +365,66 @@ describe('markdownSourceHasGraphvizFence', () => {
   for (const [label, source] of nonGraphvizSources) {
     it(`returns false for ${label}`, () => {
       expect(markdownSourceHasGraphvizFence(source), label).toBe(false)
+    })
+  }
+})
+
+describe('markdownSourceHasPlantumlFence', () => {
+  /**
+   * The cheap fence scan the Markdown workspace uses to decide whether to
+   * warm the PlantUML engine at idle time on page load (Option B Phase 2).
+   * Same contract as the Graphviz scan above: the `plantuml`/`puml` aliases
+   * (derived from `DIAGRAM_INFO_LANGUAGES`), backtick and tilde fences, and
+   * a word boundary after the info string. The no-fence/no-warm composition
+   * with `warmPlantumlEngine` is asserted in `tests/diagram-render.test.ts`
+   * via the fake-engine seam.
+   */
+  const plantumlSources: Array<[string, string]> = [
+    ['a backtick plantuml fence', '```plantuml\n@startuml\nA -> B\n@enduml\n```'],
+    ['a backtick puml fence', '```puml\n@startuml\nA -> B\n@enduml\n```'],
+    ['a tilde plantuml fence', '~~~plantuml\n@startuml\nA -> B\n@enduml\n~~~'],
+    ['a tilde puml fence', '~~~puml\n@startuml\nA -> B\n@enduml\n~~~'],
+    [
+      'a fence with a space before the info string',
+      '``` plantuml\n@startuml\nA -> B\n@enduml\n```'
+    ],
+    [
+      'a fence with trailing text after the info string',
+      '```plantuml title\n@startuml\nA -> B\n@enduml\n```'
+    ],
+    [
+      'a plantuml fence after other content',
+      '# Title\n\nBefore.\n\n```puml\n@startuml\nA -> B\n@enduml\n```\n\nAfter.'
+    ]
+  ]
+
+  for (const [label, source] of plantumlSources) {
+    it(`returns true for ${label}`, () => {
+      expect(markdownSourceHasPlantumlFence(source), label).toBe(true)
+    })
+  }
+
+  const nonPlantumlSources: Array<[string, string]> = [
+    ['a mermaid fence', '```mermaid\ngraph TD; A-->B;\n```'],
+    ['a graphviz fence', '```graphviz\ndigraph G { A -> B }\n```'],
+    ['a dot fence', '```dot\ndigraph G { A -> B }\n```'],
+    ['a tilde mermaid fence', '~~~mermaid\ngraph TD; A-->B;\n~~~'],
+    ['an inline code mention of plantuml', 'Use the `plantuml` fence for UML diagrams.'],
+    ['plain text naming plantuml without a fence', 'This note is about plantuml files.'],
+    ['a PlantUML source with no fence', '@startuml\nA -> B\n@enduml'],
+    ['a js fence mentioning plantuml in its body', '```js\n// plantuml\nconst a = 1\n```'],
+    [
+      'a fence whose info merely starts with plantuml',
+      '```plantumlx\n@startuml\nA -> B\n@enduml\n```'
+    ],
+    ['a fence whose info merely starts with puml', '```pumlx\n@startuml\nA -> B\n@enduml\n```'],
+    ['a capitalised PlantUML fence', '```PlantUML\n@startuml\nA -> B\n@enduml\n```'],
+    ['an empty source', '']
+  ]
+
+  for (const [label, source] of nonPlantumlSources) {
+    it(`returns false for ${label}`, () => {
+      expect(markdownSourceHasPlantumlFence(source), label).toBe(false)
     })
   }
 })
