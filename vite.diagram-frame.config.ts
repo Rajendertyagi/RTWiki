@@ -1,7 +1,6 @@
 /*
  * biome-ignore-all lint/correctness/noNodejsModules: this config runs in Node,
- * not the browser. Node built-ins resolve the repo root deterministically, the
- * same way vite.render-frame.config.ts does.
+ * not the browser. Node built-ins resolve the repo root deterministically.
  */
 import { existsSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
@@ -11,8 +10,8 @@ import { defineConfig } from 'vite'
 /**
  * Dedicated build for the sandboxed-preview diagram runtime (E5, ADR-041).
  *
- * A standalone IIFE written to `public/diagram-runtime.js`, mirroring the
- * Render Note frame runtime build. The preview bootstrap inlines this
+ * A standalone IIFE written to `public/diagram-runtime.js`. The preview
+ * bootstrap inlines this
  * artifact (via the generated `diagram-runtime-source.ts`), so it must be a
  * single self-contained file with no chunk URLs the frame could never load
  * under either preview CSP. Mermaid is deliberately not bundled (measured

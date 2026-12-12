@@ -1,7 +1,6 @@
 /*
  * biome-ignore-all lint/correctness/noNodejsModules: this config runs in Node,
- * not the browser. Node built-ins resolve the repo root deterministically, the
- * same way vite.render-frame.config.ts does.
+ * not the browser. Node built-ins resolve the repo root deterministically.
  */
 import { existsSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
@@ -13,7 +12,7 @@ import { defineConfig } from 'vite'
  *
  * The worker runs oxbox (WASM) off the main thread. It is served as a same-origin
  * script with a narrow CSP that grants `wasm-unsafe-eval`, so the app-wide CSP
- * does not need to change. Output goes to `public/` like the frame runtime.
+ * does not need to change. Output goes to `public/`.
  */
 
 function findRepoRoot(start: string): string {

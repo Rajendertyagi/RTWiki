@@ -1,8 +1,10 @@
 import type { RenderMode } from '../../../shared/schemas/render-content.js'
 
 /**
- * Pure adaptation of oxbox's deterministic ESM output into a classic script the
- * isolated frame can run under `script-src 'nonce-…'` with no module fetches.
+ * Pure adaptation of oxbox's deterministic ESM output into a classic script
+ * the main-app mount can execute with no module fetches (ADR-048): imports
+ * are rewritten to reads from the host-provided `__rtwikiModules` table and
+ * the finish line calls the host-provided `__rtwikiRender` handle.
  *
  * Shared by the host compiler and the dedicated compiler worker so the module
  * allowlist and rewrite rules have one source of truth.

@@ -53,6 +53,7 @@ Architecture Decision Records (ADRs) capture significant design decisions made d
 | [ADR-045](ADR-045-file-note-chrome-ownership.md) | File Note Chrome Ownership — Engine Toolbar + Host Action Strip | **Accepted** (supersedes only ADR-038's placement clauses for File Notes) |
 | [ADR-046](ADR-046-main-app-csp-removal.md) | Main-App CSP Removal | **Accepted** (owner decision 2026-12-12; supersedes ADR-038 decision 2's CSP record and ADR-041/042's no-CSP-change clauses for the main app only) |
 | [ADR-047](ADR-047-diagram-official-engines.md) | Official Graphviz and PlantUML Engines on Host Surfaces | **Accepted** (owner decisions 2026-12-12; supersedes ADR-039's renderer-choice clauses for host surfaces only; ADR-041/042 frames unchanged) |
+| [ADR-048](ADR-048-sandbox-own-code-trust-model.md) | Sandbox — Own-Code Trust Model (Trilium-style) | **Accepted** (owner decision 2026-12-12; supersedes the sandbox/frame clauses of ADR-007, ADR-028, ADR-032, ADR-035 and the delivery clauses of ADR-041/042; inert outside-code path unchanged) |
 
 ## How to Read an ADR
 

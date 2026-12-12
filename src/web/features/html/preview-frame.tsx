@@ -1,10 +1,4 @@
 import { Alert, Box, Button, Stack, Text, useComputedColorScheme } from '@mantine/core'
-import {
-  HTML_BRIDGE_MAX_CONTENT_BYTES,
-  HTML_BRIDGE_RATE_LIMIT_MAX,
-  HTML_BRIDGE_RATE_WINDOW_MS,
-  HTML_BRIDGE_VERSION
-} from '@rtwiki/shared/constants'
 import type { HtmlPageContentV3 } from '@rtwiki/shared/schemas/html-content'
 import { IconAlertCircle } from '@tabler/icons-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -12,47 +6,52 @@ import { UI_TEXT } from '../../config/index.js'
 import { debugLog, safeHash } from '../../diagnostics/debug-log.js'
 import { reportClientError } from '../../diagnostics/error-reporter.js'
 import { getTheme } from '../../theme/registry.js'
-import {
-  capUtf8Bytes,
-  type HtmlBridgeRequestOp,
-  isValidHtmlBridgeRequest,
-  validateBridgeArgs
-} from './html-bridge-messages.js'
+import { DIAGRAM_RUNTIME_SOURCE } from './diagram-runtime-source.js'
 import classes from './html-preview.module.css'
-import { buildAuthoredPreviewDocument, normalizePreviewHtml } from './normalize-html.js'
-import {
-  buildBootstrapScript,
-  buildPreviewDocument,
-  generateChannelId,
-  previewThemeCss
-} from './preview-document.js'
+import { buildUnsandboxedAuthoredPreviewDocument, normalizePreviewHtml } from './normalize-html.js'
+import { buildPreviewDocument, generateChannelId, previewThemeCss } from './preview-document.js'
 import { isValidPreviewMessage, type PreviewMessage } from './preview-messages.js'
 
 /**
- * Sandboxed HTML preview.
+ * HTML preview frame, in the two modes of the own-code trust model (ADR-048):
  *
- * Security model:
- * - `<iframe sandbox="allow-scripts" srcdoc="...">` — never allow-same-origin,
- *   allow-top-navigation, allow-popups or allow-forms.
- * - Opaque origin forces `targetOrigin="*"` on postMessage, so every inbound
- *   message must pass three independent checks before it is acted upon:
- *   source identity, strict schema, and the exact per-preview channel ID.
- *   Anything else is silently ignored — never logged, never surfaced.
+ * - `inert` — outside code (File Note `.html` previews, and authored pages
+ *   whose `jsEnabled` switch is off). `<iframe sandbox="allow-scripts"
+ *   srcdoc="...">` at an opaque origin, scripts/handlers normalized out,
+ *   nonce-only CSP meta, bootstrap reporting readiness/errors over a
+ *   per-preview channel. Every inbound message must pass three independent
+ *   checks before it is acted upon: source identity, strict schema, and the
+ *   exact per-preview channel ID. Anything else is silently ignored.
+ * - `authored-unsandboxed` — in-app authored pages with `jsEnabled` on.
+ *   A same-origin `srcdoc` iframe with NO `sandbox` attribute, no CSP meta
+ *   and no bridge bootstrap: authored scripts execute naturally with
+ *   app-origin privileges, exactly like the user's own code in Trilium's
+ *   model. Readiness is the iframe `load` event, not a bridge message.
+ *   This mode is used only by the HTML editor for authored pages; callers
+ *   that must never execute authored code (File Notes) pass `'inert'`
+ *   explicitly so the decision is structural.
  */
 
 export interface PreviewFrameProps {
   /** Current (already validated) page content. */
   content: HtmlPageContentV3
   /**
-   * Whether authored scripts/handlers may execute in this frame. Defaults to
-   * the content's own `jsEnabled` flag; callers that must never execute
-   * authored code (File Notes) pass `'inert'` explicitly so the decision is
-   * structural, not a field they could accidentally set.
+   * Whether authored scripts/handlers may execute in this frame. Structural
+   * by design (ADR-048): the caller decides, never stored content. When
+   * omitted the frame is `'inert'` — the safe default — so omitting the prop
+   * can never execute authored code. Callers that must never execute
+   * authored code (File Notes) pass `'inert'` explicitly; the HTML editor
+   * passes `'authored-unsandboxed'` only while the page's `jsEnabled`
+   * disable switch is on.
    */
-  execution?: 'inert' | 'authored'
+  execution?: 'inert' | 'authored-unsandboxed'
   /** Per-response parent CSP nonce read from the served document's meta tag. */
   nonce?: string
-  /** Notifies the parent when the sandboxed frame reports readiness. */
+  /**
+   * Notifies the parent when the frame reports readiness: the bootstrap's
+   * ready message in inert mode, the iframe `load` event in
+   * authored-unsandboxed mode.
+   */
   onReady?: () => void
 }
 
@@ -82,19 +81,15 @@ export function PreviewFrame({
   // component usable in isolation. Hooks stay unconditional.
   const nonceFromDocument = useMemo(readParentNonce, [])
   const nonce = nonceProp ?? nonceFromDocument
-  const authored = (executionProp ?? (content.jsEnabled ? 'authored' : 'inert')) === 'authored'
+  const unsandboxed = (executionProp ?? 'inert') === 'authored-unsandboxed'
 
   const [status, setStatus] = useState<PreviewStatus>({ kind: 'idle' })
-  // Message surfaced by authored HTML through the bridge's showMessage op.
-  const [bridgeNotice, setBridgeNotice] = useState<string | null>(null)
-  // Sliding window of accepted bridge requests (rate limit).
-  const bridgeRequestTimesRef = useRef<number[]>([])
   const iframeRef = useRef<HTMLIFrameElement | null>(null)
   const channelIdRef = useRef<string>('')
   // Monotonic render generation: incremented on every srcdoc rebuild so
   // Debug Mode can correlate ready/runtime messages with a specific build.
   const generationRef = useRef(0)
-  // The sandboxed document cannot read the app's theme, so the shell resolves
+  // The inert document cannot read the app's theme, so the shell resolves
   // the document canvas colour from the active theme registry and states it in
   // the generated document. Reading it from the registry rather than measuring
   // the DOM keeps one source of truth for every surface colour.
@@ -103,7 +98,7 @@ export function PreviewFrame({
   const activeVariant = getTheme(themeId).variants[colorScheme]
   const canvasColor = activeVariant.canvas
   const textColor = activeVariant.text
-  // Builds (or rebuilds) the srcdoc document. Every call regenerates the
+  // Builds (or rebuilds) the inert srcdoc document. Every call regenerates the
   // channel ID so stale messages from a previous preview can never be
   // accepted by the listener; failures are reported and rendered as a
   // recoverable error instead of crashing the workspace.
@@ -118,7 +113,7 @@ export function PreviewFrame({
     try {
       if (!nonce) {
         // Fail closed AND report: a served document without its nonce means
-        // previews cannot run safely anywhere on this page load.
+        // inert previews cannot run safely anywhere on this page load.
         reportClientError('html_preview_error', {
           pageType: 'html',
           component: 'PreviewFrame.nonce'
@@ -177,7 +172,7 @@ export function PreviewFrame({
   // then — the mount-skip below cannot assume the initial state did it.
   const inertBuiltRef = useRef(false)
   const [result, setResult] = useState<BuildResult>(() => {
-    if (authored) return {}
+    if (unsandboxed) return {}
     if (initialBuildRef.current) {
       return initialBuildRef.current
     }
@@ -194,7 +189,7 @@ export function PreviewFrame({
   // previous srcdoc, causing the parent to reject the ready message.
   const hasMountedRef = useRef(false)
   useEffect(() => {
-    if (authored) return
+    if (unsandboxed) return
     if (!hasMountedRef.current) {
       hasMountedRef.current = true
       // Inert-first mount: the initial state already built the document, and
@@ -206,151 +201,62 @@ export function PreviewFrame({
     inertBuiltRef.current = true
     setStatus({ kind: 'idle' })
     setResult(commitPreview(buildPreview()))
-  }, [authored, buildPreview, commitPreview])
+  }, [unsandboxed, buildPreview, commitPreview])
 
-  // Authored mode: build the complete document (author scripts/handlers
-  // preserved), hand it to the transient preview route, and point the frame
-  // at the stored copy served under the preview-only CSP. Runs on mount too:
-  // there is no inert initial build to skip. A cancellation flag drops stale
-  // responses when typing outruns the round-trip.
-  //
-  // Stored URLs are scoped to an authored *session*: each entry into authored
-  // mode opens a new session in the render-phase transition below, before
-  // anything commits, so the first committed frame of a re-entry can never
-  // load (or accept messages from) the previous session's document.
-  const [authoredStore, setAuthoredStore] = useState<{ session: number; url: string } | undefined>(
-    undefined
-  )
-  const [authoredError, setAuthoredError] = useState<string | undefined>(undefined)
-  const [authoredRetry, setAuthoredRetry] = useState(0)
-  const [authoredSession, setAuthoredSession] = useState(0)
-  const [prevAuthored, setPrevAuthored] = useState(authored)
-  if (prevAuthored !== authored) {
-    setPrevAuthored(authored)
-    if (authored) {
-      setAuthoredSession((n) => n + 1)
-      channelIdRef.current = ''
-    }
-  }
-  // biome-ignore lint/correctness/useExhaustiveDependencies: authoredRetry is the manual-retry retrigger token
-  useEffect(() => {
-    if (!authored) return
-    setStatus({ kind: 'idle' })
-    // Until the new store commits its channel, no message is accepted — the
-    // previous document's bootstrap cannot mark this frame ready.
-    channelIdRef.current = ''
-    let cancelled = false
-    const controller = new AbortController()
-    const timeout = window.setTimeout(() => controller.abort(), 15_000)
-    void (async (): Promise<void> => {
-      try {
-        const channelId = generateChannelId()
-        const generation = generationRef.current + 1
-        debugLog('preview', 'preview_render_built', {
-          gen: generation,
-          len: content.html.length,
-          hash: safeHash(content.html)
-        })
-        const document = buildAuthoredPreviewDocument({
+  // Authored-unsandboxed mode: build the complete document (author scripts/
+  // handlers preserved, diagram runtime inlined, no CSP meta, no bridge
+  // bootstrap) and hand it to the frame as `srcdoc`. No nonce, channel or
+  // store round-trip is involved — the document is the user's own code
+  // running at app origin (ADR-048). Readiness is the iframe load event.
+  const [unsandboxedRetry, setUnsandboxedRetry] = useState(0)
+  // biome-ignore lint/correctness/useExhaustiveDependencies: unsandboxedRetry is the manual-retry retrigger token
+  const unsandboxedBuild = useMemo<BuildResult>(() => {
+    if (!unsandboxed) return {}
+    try {
+      const generation = generationRef.current + 1
+      debugLog('preview', 'preview_render_built', {
+        gen: generation,
+        len: content.html.length,
+        hash: safeHash(content.html)
+      })
+      return {
+        srcdoc: buildUnsandboxedAuthoredPreviewDocument({
           sourceHtml: content.html,
-          bootstrapScript: buildBootstrapScript(channelId, { bridge: true }),
+          diagramScript: DIAGRAM_RUNTIME_SOURCE,
           themeStyleText: previewThemeCss(canvasColor, textColor)
         })
-        const res = await fetch('/api/html-preview', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ document }),
-          signal: controller.signal
-        })
-        if (!res.ok) throw new Error(`preview store failed: ${res.status}`)
-        const data = (await res.json()) as { url: string }
-        if (cancelled) return
-        channelIdRef.current = channelId
-        generationRef.current = generation
-        setAuthoredError(undefined)
-        setAuthoredStore({ session: authoredSession, url: data.url })
-      } catch {
-        if (cancelled) return
-        reportClientError('html_preview_error', {
-          pageType: 'html',
-          component: 'PreviewFrame.authored'
-        })
-        setAuthoredError(UI_TEXT.htmlPreviewBuildFailed)
-      } finally {
-        window.clearTimeout(timeout)
       }
-    })()
-    return () => {
-      cancelled = true
-      controller.abort()
+    } catch (error) {
+      reportClientError('html_preview_error', {
+        pageType: 'html',
+        component: 'PreviewFrame.authored',
+        error
+      })
+      return { error: UI_TEXT.htmlPreviewBuildFailed }
     }
-  }, [authored, authoredSession, content.html, canvasColor, textColor, authoredRetry])
+    // unsandboxedRetry is the manual-retry retrigger token.
+  }, [unsandboxed, content.html, canvasColor, textColor, unsandboxedRetry])
+
+  // A new unsandboxed document is not ready until its load event fires.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: unsandboxedBuild.srcdoc is the retrigger token for a rebuilt document
+  useEffect(() => {
+    if (unsandboxed) setStatus({ kind: 'idle' })
+  }, [unsandboxed, unsandboxedBuild.srcdoc])
+
+  const handleUnsandboxedLoad = useCallback((): void => {
+    debugLog('preview', 'preview_iframe_ready', { gen: generationRef.current })
+    setStatus({ kind: 'ready' })
+    onReady?.()
+  }, [onReady])
 
   const retry = useCallback((): void => {
     setStatus({ kind: 'idle' })
-    if (authored) {
-      setAuthoredError(undefined)
-      setAuthoredStore(undefined)
-      channelIdRef.current = ''
-      setAuthoredRetry((n) => n + 1)
+    if (unsandboxed) {
+      setUnsandboxedRetry((n) => n + 1)
       return
     }
     setResult(commitPreview(buildPreview()))
-  }, [authored, buildPreview, commitPreview])
-
-  /**
-   * Answers one validated bridge request from the preview frame.
-   *
-   * The frame is opaque-origin and holds no app data except what this returns,
-   * so the parent fetches from its own same-origin API rather than exposing a
-   * database handle or an arbitrary request function to the frame. Accepted
-   * risk (owner sign-off 2026-12-08): because the preview may also make HTTPS
-   * requests, authored HTML is trusted like a local script (ADR-035).
-   */
-  const handleBridgeRequest = useCallback(
-    async (
-      op: HtmlBridgeRequestOp,
-      args: Record<string, unknown>
-    ): Promise<{ ok: boolean; value?: unknown; code?: string }> => {
-      if (op === 'showMessage') {
-        setBridgeNotice(String(args.message ?? '').slice(0, 2000))
-        return { ok: true }
-      }
-      if (op === 'readNote') {
-        const id = String(args.id ?? '')
-        const res = await fetch(`/api/pages/${encodeURIComponent(id)}`, { cache: 'no-store' })
-        if (!res.ok) return { ok: false, code: res.status === 404 ? 'not_found' : 'read_failed' }
-        const body = (await res.json()) as {
-          page: { id: string; title: string; pageType: string; content: string }
-        }
-        return {
-          ok: true,
-          value: {
-            id: body.page.id,
-            title: body.page.title,
-            pageType: body.page.pageType,
-            // The bridge never returns more than its documented byte cap.
-            content: capUtf8Bytes(body.page.content, HTML_BRIDGE_MAX_CONTENT_BYTES)
-          }
-        }
-      }
-      if (op === 'listPages') {
-        const res = await fetch('/api/pages?limit=100', { cache: 'no-store' })
-        if (!res.ok) return { ok: false, code: 'read_failed' }
-        const body = (await res.json()) as {
-          pages: Array<{ id: string; title: string; pageType: string }>
-        }
-        return {
-          ok: true,
-          value: body.pages
-            .slice(0, 100)
-            .map((entry) => ({ id: entry.id, title: entry.title, pageType: entry.pageType }))
-        }
-      }
-      return { ok: false, code: 'unknown_op' }
-    },
-    []
-  )
+  }, [unsandboxed, buildPreview, commitPreview])
 
   const handleMessage = useCallback(
     (event: MessageEvent): void => {
@@ -358,71 +264,13 @@ export function PreviewFrame({
       if (!iframeRef.current || event.source !== iframeRef.current.contentWindow) {
         return
       }
-      // Authored-HTML bridge requests (ADR-035): after the identical source
-      // check, the strict schema, the exact channel and a rate limit decide.
-      if (isValidHtmlBridgeRequest(event.data)) {
-        const request = event.data
-        if (request.channel !== channelIdRef.current) {
-          return
-        }
-        const now = Date.now()
-        const recent = bridgeRequestTimesRef.current.filter(
-          (time) => now - time < HTML_BRIDGE_RATE_WINDOW_MS
-        )
-        // Prune expired entries on every request, including rate-limited ones.
-        bridgeRequestTimesRef.current = recent
-        if (recent.length >= HTML_BRIDGE_RATE_LIMIT_MAX) {
-          // Answer with a bounded error instead of silence, so authored code
-          // can diagnose the limit rather than waiting for its timeout.
-          debugLog('preview', 'preview_runtime_error', { code: 'rate_limited' })
-          iframeRef.current?.contentWindow?.postMessage(
-            {
-              v: HTML_BRIDGE_VERSION,
-              channel: request.channel,
-              type: 'rtwiki-bridge-response',
-              requestId: request.requestId,
-              ok: false,
-              code: 'rate_limited'
-            },
-            '*'
-          )
-          return
-        }
-        recent.push(now)
-        bridgeRequestTimesRef.current = recent
-        const args = request.args ?? {}
-        const argsError = validateBridgeArgs(request.op, args)
-        void (async (): Promise<void> => {
-          let response: { ok: boolean; value?: unknown; code?: string }
-          if (argsError !== null) {
-            response = { ok: false, code: argsError }
-          } else {
-            try {
-              response = await handleBridgeRequest(request.op, args)
-            } catch {
-              response = { ok: false, code: 'internal' }
-            }
-          }
-          const frame = iframeRef.current
-          if (!frame) return
-          frame.contentWindow?.postMessage(
-            {
-              v: HTML_BRIDGE_VERSION,
-              channel: request.channel,
-              type: 'rtwiki-bridge-response',
-              requestId: request.requestId,
-              ...response
-            },
-            '*'
-          )
-        })()
-        return
-      }
       // Check 2: strict schema (unknown fields rejected).
       if (!isValidPreviewMessage(event.data)) {
         return
       }
       // Check 3: exact current channel ID — wrong/stale channels are ignored.
+      // In authored-unsandboxed mode no channel is ever committed, so every
+      // message is ignored here by construction.
       const message = event.data as PreviewMessage
       if (message.channel !== channelIdRef.current) {
         return
@@ -448,7 +296,7 @@ export function PreviewFrame({
         errorName: message.errorName
       })
     },
-    [handleBridgeRequest, onReady]
+    [onReady]
   )
 
   useEffect(() => {
@@ -458,7 +306,7 @@ export function PreviewFrame({
     }
   }, [handleMessage])
 
-  const buildError = authored ? authoredError : result.error
+  const buildError = unsandboxed ? unsandboxedBuild.error : result.error
   if (buildError) {
     return (
       <Stack gap="md" p="md">
@@ -495,31 +343,19 @@ export function PreviewFrame({
           <Text size="sm">{UI_TEXT.htmlPreviewRuntimeMessage}</Text>
         </Alert>
       ) : null}
-      {bridgeNotice !== null ? (
-        <Alert
-          color="blue"
-          variant="light"
-          withCloseButton
-          onClose={() => setBridgeNotice(null)}
-          data-testid="preview-bridge-notice"
-        >
-          <Text size="sm">{bridgeNotice}</Text>
-        </Alert>
-      ) : null}
       {/*
        * Keyed by mode, deliberately: React otherwise reuses the same iframe
-       * DOM node across the src -> srcDoc switch, and removing the src
-       * attribute in the same commit strands the frame at about:blank with
-       * the new srcdoc never loaded. A fresh node per mode loads cleanly.
+       * DOM node across the sandbox-attribute switch, and removing/adding
+       * `sandbox` on a live node does not reliably re-scope the document.
+       * A fresh node per mode loads cleanly under the new mode's rules.
        */}
       <iframe
-        key={authored ? `authored-${authoredSession}` : 'inert'}
+        key={unsandboxed ? 'authored-unsandboxed' : 'inert'}
         ref={iframeRef}
         title={UI_TEXT.htmlPreviewIframeTitle}
-        sandbox="allow-scripts"
-        {...(authored
-          ? { src: authoredStore?.session === authoredSession ? authoredStore.url : undefined }
-          : { srcDoc: result.srcdoc })}
+        sandbox={unsandboxed ? undefined : 'allow-scripts'}
+        srcDoc={unsandboxed ? unsandboxedBuild.srcdoc : result.srcdoc}
+        onLoad={unsandboxed ? handleUnsandboxedLoad : undefined}
         className={classes.frame}
         data-testid="preview-iframe"
       />

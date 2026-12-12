@@ -39,7 +39,7 @@
         "tests/**",
         "scripts/**",
         "vite.config.ts",
-        "vite.render-frame.config.ts"
+        "vite.render-compiler-worker.config.ts"
       ],
       "linter": {
         "rules": {

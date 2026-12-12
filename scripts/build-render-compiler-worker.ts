@@ -4,12 +4,15 @@ import { fileURLToPath } from 'node:url'
 import { build } from 'vite'
 
 /**
- * Builds the standalone Render Note frame runtime and compiler worker into
- * `public/`.
+ * Builds the dedicated Render Note compiler worker into `public/`.
  *
  * Run before `vite build` (which copies public/ into build/web/) and before the
- * dev server (which serves public/ directly). The outputs are generated assets,
- * not source files, and are gitignored.
+ * dev server (which serves public/ directly). The output is a generated asset,
+ * not a source file, and is gitignored.
+ *
+ * The standalone Render Note frame runtime this script used to build was
+ * retired by ADR-048: compiled JSX now mounts in the main app, so only the
+ * compiler worker remains as a separate build.
  */
 
 function findRepoRoot(start: string): string {
@@ -25,13 +28,10 @@ function findRepoRoot(start: string): string {
 
 const repoRoot = findRepoRoot(dirname(fileURLToPath(import.meta.url)))
 
-await build({ configFile: resolve(repoRoot, 'vite.render-frame.config.ts') })
 await build({ configFile: resolve(repoRoot, 'vite.render-compiler-worker.config.ts') })
 
-for (const name of ['render-frame-runtime.js', 'render-compiler-worker.js']) {
-  const output = resolve(repoRoot, 'public', name)
-  if (!existsSync(output)) {
-    throw new Error(`Render frame build did not produce ${name}`)
-  }
-  console.log(`Built public/${name}`)
+const output = resolve(repoRoot, 'public', 'render-compiler-worker.js')
+if (!existsSync(output)) {
+  throw new Error('Render compiler worker build did not produce render-compiler-worker.js')
 }
+console.log('Built public/render-compiler-worker.js')

@@ -314,7 +314,8 @@ describe('HTML-page canonical content lifecycle', () => {
     expect(page.pageType).toBe('html')
     const parsed = JSON.parse(page.content) as { version: number; html: string; jsEnabled: boolean }
     expect(parsed.version).toBe(3)
-    expect(parsed.jsEnabled).toBe(false)
+    // ADR-048: new HTML pages start enabled; jsEnabled is the disable switch.
+    expect(parsed.jsEnabled).toBe(true)
     expect(parsed.html).toContain('<!DOCTYPE html>')
     expect(parsed.html).toContain('</html>')
   })
@@ -440,7 +441,8 @@ describe('HTML-page canonical content lifecycle', () => {
     }
     expect(parsed.version).toBe(2)
     expect(parsed.mode).toBe('component')
-    expect(parsed.enabled).toBe(false)
+    // ADR-048: new Render Notes start enabled; enabled is the disable switch.
+    expect(parsed.enabled).toBe(true)
     expect(parsed.source).toBe('')
     expect(parsed.language).toBe('jsx')
     expect(service.listPages(db).pages.some((p) => p.title === 'Render (source)')).toBe(false)

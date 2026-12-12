@@ -305,7 +305,8 @@ describe('HTML-page content API validation', () => {
     expect(page.pageType).toBe('html')
     const parsed = JSON.parse(page.content) as { version: number; html: string; jsEnabled: boolean }
     expect(parsed.version).toBe(3)
-    expect(parsed.jsEnabled).toBe(false)
+    // ADR-048: new HTML pages start enabled; jsEnabled is the disable switch.
+    expect(parsed.jsEnabled).toBe(true)
     expect(parsed.html).toContain('<!DOCTYPE html>')
     expect(parsed.html).toContain('</html>')
   })

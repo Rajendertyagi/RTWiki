@@ -131,54 +131,30 @@ export const BUILD_UPDATE_CHECK_INTERVAL_MS = 5 * 60 * 1000
 export const PROVISIONAL_MAX_ATTACHMENT_SIZE_BYTES = 100 * 1024 * 1024
 
 /**
- * Render Note isolated-runtime contract (Phase 10). These are defined once here
- * so the host bridge, the frame runtime and the tests cannot drift apart. None
- * of them is a new global request ceiling — they bound only the render bridge.
+ * Render Note main-app mount contract (ADR-048). These are defined once here
+ * so the compiler, the host mount and the tests cannot drift apart. None of
+ * them is a new global request ceiling — they bound only Render Note code
+ * and its direct `api` calls.
  */
-/** Version stamped on every bridge message; a mismatch is rejected. */
-export const RENDER_BRIDGE_VERSION = 1 as const
 /** Per-instance channel: 16 cryptographically random bytes, hex-encoded. */
 export const RENDER_CHANNEL_BYTES = 16 as const
-/** Largest compiled script injected into the isolated frame. */
+/** Largest compiled script executed by the main-app mount. */
 export const RENDER_MAX_CODE_BYTES = 1024 * 1024
 
 /** Debounce between a JSX edit and its automatic recompile (R-B). */
 export const RENDER_COMPILE_DEBOUNCE_MS = 250 as const
-/** Largest single bridge payload (requests and responses). */
+/** Largest single `api` payload (requests and responses). */
 export const RENDER_MAX_PAYLOAD_BYTES = 8 * 1024
-/** Deadline for a frame request to receive its response. */
-export const RENDER_REQUEST_TIMEOUT_MS = 5000 as const
-/** Deadline for the frame to report ready after a rebuild. */
-export const RENDER_READY_TIMEOUT_MS = 10000 as const
-/** Frame heartbeat cadence; the host treats a missed heartbeat as runaway code. */
-export const RENDER_HEARTBEAT_INTERVAL_MS = 1000 as const
-/** Host watchdog window: no heartbeat for this long destroys the frame. */
-export const RENDER_HEARTBEAT_TIMEOUT_MS = 4000 as const
-/** Maximum bridge requests accepted per sliding window. */
-export const RENDER_RATE_LIMIT_MAX = 20 as const
-/** Sliding window for the bridge request rate limit. */
-export const RENDER_RATE_WINDOW_MS = 1000 as const
-/** Local, same-origin path of the standalone frame runtime bundle. */
-export const RENDER_FRAME_RUNTIME_PATH = '/render-frame-runtime.js' as const
 /** Local, same-origin path of the dedicated Render Note compiler worker. */
 export const RENDER_COMPILER_WORKER_PATH = '/render-compiler-worker.js' as const
 
 /**
- * Authored-HTML bridge contract (ADR-035). Bounds only this bridge; the
- * opaque-origin sandbox and the message validation rules are unchanged.
+ * Inert-preview bootstrap timeout (ADR-048: the authored-HTML bridge itself
+ * is retired; the inert bootstrap template still carries the substituted
+ * value for its dormant bridge installer).
  */
-/** Version stamped on every HTML bridge message; a mismatch is rejected. */
-export const HTML_BRIDGE_VERSION = 1 as const
-/** Largest argument payload the frame may send in one request. */
-export const HTML_BRIDGE_MAX_PAYLOAD_BYTES = 8 * 1024
-/** Largest note content returned by readNote (the rest is never sent). */
-export const HTML_BRIDGE_MAX_CONTENT_BYTES = 256 * 1024
 /** Deadline for a bridge request to receive its response. */
 export const HTML_BRIDGE_REQUEST_TIMEOUT_MS = 10_000 as const
-/** Maximum bridge requests accepted per sliding window. */
-export const HTML_BRIDGE_RATE_LIMIT_MAX = 20 as const
-/** Sliding window for the bridge request rate limit. */
-export const HTML_BRIDGE_RATE_WINDOW_MS = 1000 as const
 
 /**
  * Size above which an accepted document is flagged with a warning.

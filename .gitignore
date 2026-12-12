@@ -10,9 +10,9 @@ test-results/
 dist/
 build/
 out/
-# Generated standalone runtime for the isolated Render Note frame (built by
-# scripts/build-render-frame.ts into public/, then copied into build/web/).
-public/render-frame-runtime.js
+# Generated Render Note compiler worker (built by
+# scripts/build-render-compiler-worker.ts into public/, then copied into
+# build/web/).
 public/render-compiler-worker.js
 public/diagram-runtime.js
 .target/

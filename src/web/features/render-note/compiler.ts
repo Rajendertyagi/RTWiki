@@ -9,11 +9,13 @@ export { type AdaptResult, adaptCompiledModule } from './compiler-adapt.js'
 /**
  * JSX compilation for Render Notes.
  *
- * oxbox is a TRANSFORMATION, not a safety boundary — the isolated frame is the
- * boundary. In a browser the compilation runs in a dedicated Web Worker whose
- * HTTP response carries a narrow CSP granting `wasm-unsafe-eval`, so the
- * app-wide CSP stays unchanged. In non-browser environments (tests, Bun) the
- * compiler falls back to direct in-process oxbox.
+ * oxbox is a TRANSFORMATION, not a safety boundary — under the own-code
+ * trust model (ADR-048) the compiled output runs in the main app by design,
+ * gated only by the note's `enabled` switch. In a browser the compilation
+ * runs in a dedicated Web Worker whose HTTP response carries a narrow CSP
+ * granting `wasm-unsafe-eval`, so the app-wide CSP stays unchanged. In
+ * non-browser environments (tests, Bun) the compiler falls back to direct
+ * in-process oxbox.
  */
 
 let initPromise: Promise<void> | null = null
@@ -32,7 +34,7 @@ function ensureInit(): Promise<void> {
 
 export interface CompileSuccess {
   ok: true
-  /** Classic script ready to inject into the isolated frame. */
+  /** Classic script ready to execute in the main-app mount. */
   code: string
 }
 
@@ -177,7 +179,7 @@ async function compileDirect(
   return { ok: true, code: adapted.code }
 }
 
-/** Compiles a Render Note source for the isolated frame. Never throws. */
+/** Compiles a Render Note source for the main-app mount. Never throws. */
 export async function compileRenderSource(
   source: string,
   mode: RenderMode,

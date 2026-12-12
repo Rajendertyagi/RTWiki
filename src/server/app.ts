@@ -5,8 +5,7 @@ import {
   DEFAULT_HOST,
   DEFAULT_PORT,
   HEALTH_PATH,
-  RENDER_COMPILER_WORKER_PATH,
-  RENDER_FRAME_RUNTIME_PATH
+  RENDER_COMPILER_WORKER_PATH
 } from '@rtwiki/shared/constants'
 import { Hono } from 'hono'
 import { NONCE, type SecureHeadersVariables, secureHeaders } from 'hono/secure-headers'
@@ -18,7 +17,6 @@ import { deriveAiTools, OPENAPI_DOCUMENTATION, type OpenApiSpec } from './openap
 import { createBackupRoutes } from './routes/backup.js'
 import { createClientDebugEventRoutes, type DebugEventSink } from './routes/client-debug-events.js'
 import { createClientErrorRoutes } from './routes/client-errors.js'
-import { createHtmlPreviewRoutes } from './routes/html-preview.js'
 import { createImportRoutes } from './routes/import.js'
 import { createPageRoutes } from './routes/pages.js'
 import { createRecoveryRoutes } from './routes/recovery.js'
@@ -56,14 +54,14 @@ export type AppVariables = SecureHeadersVariables & {
  * The main app sends no Content-Security-Policy header (ADR-046, owner
  * decision 2026-12-12 — the Trilium `contentSecurityPolicy: false` posture
  * for a local desktop app). Per-route policies still exist where a response
- * needs one (document downloads, the authored HTML preview route, the Render
- * Note compiler worker) and are applied through DOCUMENT_CSP_KEY below.
+ * needs one (document downloads, the Render Note compiler worker) and are
+ * applied through DOCUMENT_CSP_KEY below.
  *
  * The per-request nonce is still generated (see the nonce middleware in
- * createApp) because the sandboxed preview frames carry their own nonce-only
+ * createApp) because the inert preview frames carry their own nonce-only
  * CSP meta and their scripts must carry that nonce; it is no longer paired
- * with a main-app CSP header. The later sandbox phase retires it with the
- * frames.
+ * with a main-app CSP header. Authored own-code previews run unsandboxed
+ * and need no nonce (ADR-048).
  */
 
 /**
@@ -154,17 +152,6 @@ export function createApp(deps: AppDependencies): Hono<{ Variables: AppVariables
     await next()
     const override = c.get(DOCUMENT_CSP_KEY)
     if (typeof override === 'string') c.header('Content-Security-Policy', override)
-  })
-
-  // The Render Note frame runtime is loaded by an opaque-origin sandboxed iframe
-  // (sandbox without allow-same-origin). From that origin, a same-origin script
-  // fetch is cross-origin and would be blocked without CORS. The runtime is a
-  // public, inert JS asset; allowing any origin is safe. Registered before
-  // securityHeaders so its post-next header wins over secureHeaders' CORP default.
-  app.use(RENDER_FRAME_RUNTIME_PATH, async (c, next) => {
-    await next()
-    c.header('Access-Control-Allow-Origin', '*')
-    c.header('Cross-Origin-Resource-Policy', 'cross-origin')
   })
 
   // Per-request nonce for the sandboxed preview frames (ADR-046): the main
@@ -291,9 +278,6 @@ export function createApp(deps: AppDependencies): Hono<{ Variables: AppVariables
   })
 
   app.route('/api/pages', createPageRoutes(deps.getDb))
-  // Transient authored-preview documents (Phase 2): served under their own
-  // CSP via the DOCUMENT_CSP_KEY override (the main app sends none — ADR-046).
-  app.route('/api/html-preview', createHtmlPreviewRoutes())
   app.route('/api/recovery', createRecoveryRoutes(deps.getDb))
   // Full ingest: page + attachment + provenance in one transaction (ADR-024).
   // The attachment route below is the other consumer of the same ingest core.

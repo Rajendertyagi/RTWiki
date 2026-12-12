@@ -663,7 +663,9 @@ function buildConvertedContent(
     const href = escapeHtmlText(`${parsed.content.attachmentUrl}/view`)
     const html = `<p>Converted from the File Note <strong>${label}</strong>. <a href="${href}">Open the original file</a>.</p>`
     return {
-      content: serializeHtmlContent({ ...createEmptyHtmlContent(), html }),
+      // Outside-derived content never starts enabled (ADR-048 trust boundary),
+      // even though new in-app-authored pages default to jsEnabled: true.
+      content: serializeHtmlContent({ ...createEmptyHtmlContent(), html, jsEnabled: false }),
       lossy: true
     }
   }

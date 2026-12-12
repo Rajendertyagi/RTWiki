@@ -1,13 +1,15 @@
 import { type APIRequestContext, expect, type Frame, type Page, test } from '@playwright/test'
 
 /**
- * Real-Chromium proof for authored preview execution (Phase 2).
+ * Real-Chromium proof for authored preview execution (ADR-048 own-code trust).
  *
  * With `jsEnabled: true` the authored document's own `<script>` and inline
- * `onclick=` must run inside the sandboxed preview frame — and nowhere else:
- * parent DOM, storage, and network stay blocked. With `jsEnabled: false`
- * both stay inert. No test-injected script bypasses the preview policies;
- * every probe is authored content.
+ * `onclick=` run in an unsandboxed same-origin frame with app-origin
+ * privileges — parent DOM, storage and same-origin network are reachable BY
+ * DESIGN, because in-app authored code is the user's own code. With
+ * `jsEnabled: false` both stay inert in the sandboxed preview. No
+ * test-injected script bypasses the preview policies; every probe is
+ * authored content.
  */
 
 const PREVIEW_FRAME = '[data-testid="preview-iframe"]'
@@ -30,6 +32,7 @@ const AUTHORED_HTML = [
   "try { void parent.document; document.documentElement.setAttribute('data-parent', 'allowed'); }",
   "catch (e) { document.documentElement.setAttribute('data-parent', 'blocked'); }",
   "fetch('/api/pages').then(function () { document.documentElement.setAttribute('data-fetch', 'allowed'); }, function () { document.documentElement.setAttribute('data-fetch', 'blocked'); });",
+  'try { parent.__pwnedFrame = true; } catch (e) {}',
   'window.__pwnedFrame = true;',
   '</script>',
   '<p id="listener">waiting-listener</p>',
@@ -65,9 +68,7 @@ async function previewFrame(page: Page): Promise<Frame> {
   const deadline = Date.now() + 15_000
   while (Date.now() < deadline) {
     const frames = page.frames()
-    const frame =
-      frames.find((f) => f.url().includes('/api/html-preview/')) ??
-      frames.find((f) => f.url() === 'about:srcdoc')
+    const frame = frames.find((f) => f.url() === 'about:srcdoc')
     if (frame) return frame
     await page.waitForTimeout(100)
   }
@@ -82,7 +83,7 @@ async function frameAttr(page: Page, name: string): Promise<string | null> {
 }
 
 test.describe('authored HTML preview execution (real Chromium)', () => {
-  test('jsEnabled true: authored script and onclick execute only inside the frame', async ({
+  test('jsEnabled true: authored script and onclick execute unsandboxed with app-origin access', async ({
     page,
     request
   }) => {
@@ -90,45 +91,69 @@ test.describe('authored HTML preview execution (real Chromium)', () => {
     await seedHtmlPage(request, title, true)
     await openSeeded(page, title)
 
+    // ADR-048: no sandbox attribute, no CSP meta in the authored srcdoc.
+    const iframe = page.locator(PREVIEW_FRAME)
+    const sandboxAttr = await iframe.getAttribute('sandbox')
+    expect(sandboxAttr).toBeNull()
+    const srcdoc = await iframe.getAttribute('srcdoc')
+    expect(srcdoc).toBeTruthy()
+    expect(srcdoc).not.toContain('Content-Security-Policy')
+
     const frame = await previewFrame(page)
     await expect(frame.locator('#out')).toBeVisible()
     await expect.poll(() => frameAttr(page, 'data-script-ran'), { timeout: 15_000 }).toBe('yes')
     expect(await frameAttr(page, 'data-storage')).toBe('allowed:kept:kept:empty')
-    expect(await frameAttr(page, 'data-parent')).toBe('blocked')
-    await expect.poll(() => frameAttr(page, 'data-fetch'), { timeout: 15_000 }).toBe('blocked')
+    // Same-origin srcdoc: parent DOM and same-origin fetch are reachable by design.
+    expect(await frameAttr(page, 'data-parent')).toBe('allowed')
+    await expect.poll(() => frameAttr(page, 'data-fetch'), { timeout: 15_000 }).toBe('allowed')
 
     await frame.locator('#btn').click()
     await expect(frame.locator('#out')).toHaveText('clicked')
     await expect(frame.locator('#listener')).toHaveText('listener-ran')
 
-    // Nothing leaked into the host page.
-    const leaked = await page.evaluate(
+    // The authored script reached the parent window — own-code trust, by design.
+    const reached = await page.evaluate(
       () => (window as unknown as { __pwnedFrame?: unknown }).__pwnedFrame
     )
-    expect(leaked).toBeUndefined()
+    expect(reached).toBe(true)
+    await page.evaluate(() => {
+      delete (window as unknown as { __pwnedFrame?: unknown }).__pwnedFrame
+    })
   })
 
-  test('in-memory storage stays inside the frame and resets on reload', async ({
+  test('authored storage is the app-origin storage and persists across reload', async ({
     page,
     request
   }) => {
     const title = uniqueTitle('Authored Storage')
     await seedHtmlPage(request, title, true)
-    await openSeeded(page, title)
+    // Start from a clean origin storage so the first-load probe is exact.
+    await page.goto('/')
+    await page.evaluate(() => {
+      window.localStorage.removeItem('rt-probe')
+      window.sessionStorage.removeItem('rt-session')
+    })
+    await page.getByRole('button', { name: `Open ${title}`, exact: true }).click()
+    await expect(page.locator(PREVIEW_FRAME)).toBeVisible()
 
     await expect
       .poll(() => frameAttr(page, 'data-storage'), { timeout: 15_000 })
       .toBe('allowed:kept:kept:empty')
-    // The compatibility layer is frame-local: the host's real storage is untouched.
+    // Same-origin srcdoc shares the app's real storage — by design (ADR-048).
     const hostStored = await page.evaluate(() => window.localStorage.getItem('rt-probe'))
-    expect(hostStored).toBeNull()
+    expect(hostStored).toBe('kept')
 
     await page.reload()
     await expect(page.getByTestId('html-editor-workspace')).toBeVisible({ timeout: 20_000 })
-    // A fresh preview document starts with empty storage, proving nothing persisted.
+    // Real storage persists: the reloaded preview sees the earlier value.
     await expect
       .poll(() => frameAttr(page, 'data-storage'), { timeout: 20_000 })
-      .toBe('allowed:kept:kept:empty')
+      .toBe('allowed:kept:kept:kept')
+
+    await page.evaluate(() => {
+      window.localStorage.removeItem('rt-probe')
+      window.sessionStorage.removeItem('rt-session')
+    })
   })
 
   test('jsEnabled false: authored script and onclick stay inert', async ({ page, request }) => {

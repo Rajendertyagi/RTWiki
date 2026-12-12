@@ -348,14 +348,9 @@ export const UI_TEXT = {
   renderNoteActiveOff: 'Rendering off',
   renderNoteCreateConfirm:
     'A Render Note has asked to create a new page. Allow this? The new page will be created in your notebook.',
-  renderFrameIframeTitle: 'Sandboxed Render Note frame',
-  renderFrameDisabled:
-    'Rendering is off. Turn on “Enable rendering” to run this JSX in the isolated frame.',
+  renderFrameDisabled: 'Rendering is off. Turn on “Enable rendering” to run this JSX in RTWiki.',
   renderFrameErrorTitle: 'The Render Note reported a problem',
-  renderFrameRuntimeError:
-    'Code inside the isolated frame stopped unexpectedly. The rest of RTWiki is unaffected.',
-  renderFrameTimeout: 'The Render Note did not start in time and was stopped.',
-  renderFrameRunaway: 'The Render Note stopped responding and was stopped.',
+  renderFrameRuntimeError: 'Code in this Render Note stopped unexpectedly.',
   pageTypeEditorPending:
     'This page type is not editable yet. Its editor will be available in a future update.',
   searchPlaceholder: 'Search pages...',
@@ -464,7 +459,7 @@ export const UI_TEXT = {
   htmlPlaceholderMessage:
     'The HTML/CSS/JS editor is coming in the next phase. Your HTML pages are safely stored and will be editable soon.',
   htmlPlaceholderHint: 'HTML pages remain viewable as stored content.',
-  htmlPreviewIframeTitle: 'Sandboxed HTML page preview',
+  htmlPreviewIframeTitle: 'HTML page preview',
   htmlPreviewErrorTitle: 'Preview unavailable',
   htmlPreviewNonceMissing:
     'The preview could not start because this document was served without a security nonce. Reload the application and try again.',
@@ -933,10 +928,11 @@ export const UI_TEXT = {
   refreshPreviewLabel: 'Refresh preview',
   previewRefreshingLabel: 'Refreshing preview…',
   jsSandboxHint:
-    'Scripts run only inside an isolated sandboxed frame. They cannot access RTWiki data or the network.',
-  // Active-content badge: a status/control surface shared by HTML pages now and
-  // Render Notes later. It reports and toggles the SAME state the owning editor
-  // already holds; the iframe sandbox and CSP remain the real boundary.
+    'Your own code runs in RTWiki itself, like any other part of the app. Turn it off here to preview without executing it.',
+  // Active-content badge: a status/control surface shared by HTML pages and
+  // Render Notes. It reports and toggles the SAME state the owning editor
+  // already holds; under ADR-048 that flag is the per-note disable switch for
+  // own-code execution in the main app.
   activeContentBadgeLabel: 'Active content',
   activeContentJsItem: 'JavaScript',
   activeContentJsOn: 'JavaScript on',

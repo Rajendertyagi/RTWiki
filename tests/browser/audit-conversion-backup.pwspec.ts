@@ -187,16 +187,15 @@ test.describe('Runtime audit — conversion, backup, include', () => {
     await editor.click()
     await page.keyboard.press('Control+a')
     await page.keyboard.insertText('export default () => <div data-testid="d3-out">D3</div>')
-    await page.getByTestId('render-active-content-badge').click()
-    await page.getByTestId('render-active-content-badge-render').click()
+    // ADR-048: enabled by default — no badge click needed.
     // R-B: no manual Refresh — the edit recompiles automatically.
     await expect(page.getByTestId('render-frame')).toHaveAttribute('data-render-status', 'ready', {
       timeout: 20_000
     })
-    const frame = page.frameLocator('[data-testid="render-frame-iframe"]')
-    await expect(frame.getByTestId('d3-out'), 'D03: JSX output must render').toContainText('D3', {
-      timeout: 20_000
-    })
+    await expect(
+      page.getByTestId('render-note-mount').getByTestId('d3-out'),
+      'D03: JSX output must render'
+    ).toContainText('D3', { timeout: 20_000 })
   })
 })
 
