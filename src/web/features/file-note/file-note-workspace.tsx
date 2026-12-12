@@ -27,14 +27,13 @@ import {
   IconDeviceFloppy,
   IconDots,
   IconDownload,
-  IconEdit,
   IconExternalLink,
   IconFileAlert,
   IconInfoCircle,
   IconUpload,
   IconWorld
 } from '@tabler/icons-react'
-import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { UI_TEXT } from '../../config/index.js'
 import { convertPage } from '../../services/pages-api.js'
 import { RTWIKI_SCROLL } from '../../theme/registry.js'
@@ -92,18 +91,8 @@ export interface FileNoteWorkspaceProps {
     saveState: StatusSaveState
     error?: string | null
   }) => void
-  /**
-   * Publishes this page's file actions into the shared toolbar shell. A File
-   * Note has no formatting commands, but it must still show the one bar every
-   * other page type shows — with its own actions in the trailing slot.
-   */
-  onToolbarTrailingReady?: (node: ReactNode | null) => void
   /** Reports format + size for the global status-bar badge; null clears it. */
   onFileNoteStatusChange?: (status: FileNoteStatus | null) => void
-  /** Open straight into Edit mode once the viewer is ready (just-created blank). */
-  startEditing?: boolean
-  /** Called once start-editing has taken effect, so the owner can clear its one-shot id. */
-  onStartEditingHandled?: () => void
 }
 
 /** Status-bar badge payload: short format label plus size once bytes load. */
@@ -139,10 +128,7 @@ export default function FileNoteWorkspace({
   onPageReplaced,
   onFlushRef,
   onSaveStateChange,
-  onToolbarTrailingReady,
-  onFileNoteStatusChange,
-  startEditing: startEditingOnMount,
-  onStartEditingHandled
+  onFileNoteStatusChange
 }: FileNoteWorkspaceProps): JSX.Element {
   const initial = useMemo<InitialContent>(() => {
     if (storedContent.trim() === '') return { content: null, raw: '' }
@@ -170,15 +156,13 @@ export default function FileNoteWorkspace({
   const [diagramSvg, setDiagramSvg] = useState<string | null>(null)
   const [diagramError, setDiagramError] = useState<string | null>(null)
   const [diagramErrorDetail, setDiagramErrorDetail] = useState<string | null>(null)
-  // Phase 2 editing state, reported by the viewer seam (ADR-038).
+  // Phase 2 editing state, reported by the viewer seam (ADR-038). Office
+  // documents are always editable (Track H): the engine reports editing from
+  // load, and there is no toggle to change it.
   const [editing, setEditing] = useState(false)
-  // One-shot open-in-Edit request (just-created blank): seeded from the prop
-  // on mount, cleared once edit mode is entered, on dirty, or on page change.
-  const [startEditing, setStartEditing] = useState(() => !!startEditingOnMount)
-  const startEditingRef = useRef(!!startEditingOnMount)
-  useEffect(() => {
-    startEditingRef.current = startEditing
-  }, [startEditing])
+  // True from the moment saveViaController starts until it settles: drives
+  // the viewer's inert input-blocking overlay for the whole flight (ADR-045).
+  const [saveInFlight, setSaveInFlight] = useState(false)
   const [dirty, setDirty] = useState(false)
   const [engineSaving, setEngineSaving] = useState(false)
   const [saveBusy, setSaveBusy] = useState(false)
@@ -192,11 +176,6 @@ export default function FileNoteWorkspace({
   // A failed save (e.g. 409) must keep the workspace dirty even if the engine
   // clears its own dirty flag after a save attempt, so edits are never lost.
   const saveFailedRef = useRef(false)
-  // Set when a save fails after saveViaController exited edit mode for the
-  // snapshot: the first post-failure viewer report must restore edit mode
-  // (the engine's own late post-save report would otherwise win the race and
-  // leave the workspace read-only over preserved, still-editable edits).
-  const restoreEditingRef = useRef(false)
   // In-flight save guard: the Save button is disabled while saving, but the
   // Ctrl+S path is not — a second save must never start over a running one.
   const savingRef = useRef(false)
@@ -350,24 +329,11 @@ export default function FileNoteWorkspace({
   /** Viewer state transitions: dirty/editing/saving drive badge, buttons and flush. */
   const handleViewerState = useCallback(
     (state: { dirty: boolean; editing: boolean; saving: boolean }) => {
-      if (state.editing || state.dirty) {
-        if (startEditingRef.current) {
-          startEditingRef.current = false
-          onStartEditingHandled?.()
-        }
-        setStartEditing(false)
-      }
       const effectiveDirty = state.dirty || saveFailedRef.current
       dirtyRef.current = effectiveDirty
-      const restoreEditing = restoreEditingRef.current && !state.saving
-      if (restoreEditing) {
-        restoreEditingRef.current = false
-        if (!state.editing) viewerHandleRef.current?.setEditing(true)
-      }
-      const effectiveEditing = state.editing || restoreEditing
-      editingRef.current = effectiveEditing
+      editingRef.current = state.editing
       setDirty(effectiveDirty)
-      setEditing(effectiveEditing)
+      setEditing(state.editing)
       // After a failed save the engine may leave its saving flag set; the
       // workspace owns the failure state, so do not let it stick.
       setEngineSaving(state.saving && !saveFailedRef.current)
@@ -376,7 +342,7 @@ export default function FileNoteWorkspace({
         saveState: state.saving ? 'saving' : effectiveDirty ? 'pending' : 'clean'
       })
     },
-    [onSaveStateChange, onStartEditingHandled]
+    [onSaveStateChange]
   )
 
   /**
@@ -416,36 +382,33 @@ export default function FileNoteWorkspace({
     [pageId, version, content?.displayName, onPageReplaced, onSaveStateChange]
   )
 
-  /** Saves through the host controller; resolves only when the endpoint answers. */
+  /**
+   * Saves through the host controller; resolves only when the endpoint answers.
+   *
+   * Track H: office documents are always editable, so the snapshot is taken
+   * from the live document — no exit-edit-mode-before-save dance and no
+   * restore on failure (a failed save simply stays editable and dirty). For
+   * the whole flight `saveInFlight` makes the viewer inert, so keystrokes
+   * cannot land in the engine and then be lost when the saved bytes reload.
+   * After a successful save the attachment URL changes, the viewer reloads
+   * the saved bytes, and edit mode is re-entered automatically from the
+   * `editable` initial state (caret position is not preserved — accepted).
+   */
   const saveViaController = useCallback(async (): Promise<boolean> => {
     const handle = viewerHandleRef.current
     if (!handle) return false
     if (savingRef.current) return false
     savingRef.current = true
+    setSaveInFlight(true)
     try {
-      // Bound the restore flag to this save attempt: a stale flag from an
-      // earlier failure must not survive into (or past) this save.
-      restoreEditingRef.current = false
       let resolveSave: ((ok: boolean) => void) | null = null
       const done = new Promise<boolean>((resolve) => {
         resolveSave = resolve
         saveResolverRef.current = resolve
       })
       try {
-        // Exit edit mode BEFORE save() takes its snapshot, synchronously and
-        // with no await between the two calls. The snapshot is taken at save()
-        // time, so leaving edit mode first makes the save window deterministic:
-        // keystrokes after this point land in view mode and cannot be silently
-        // lost when the saved bytes reload. The user re-enters Edit mode after
-        // saving (explicit-save model). On failure, restore edit mode so the
-        // preserved edits stay editable for a retry.
-        handle.setEditing(false)
         await handle.save()
       } catch {
-        restoreEditingRef.current = true
-        handle.setEditing(true)
-        editingRef.current = true
-        setEditing(true)
         setEngineSaving(false)
         saveResolverRef.current?.(false)
         saveResolverRef.current = null
@@ -460,27 +423,11 @@ export default function FileNoteWorkspace({
       if (resolveSave !== null && saveResolverRef.current === resolveSave) {
         saveResolverRef.current = null
       }
-      if (!result) {
-        // The engine swallows onSave failures (save() resolves, the resolver
-        // answers false), so failure also arrives here — restore edit mode on
-        // this path too, or a failed save would strand preserved edits in
-        // view mode.
-        restoreEditingRef.current = true
-        handle.setEditing(true)
-        editingRef.current = true
-        setEditing(true)
-      } else {
-        restoreEditingRef.current = false
-      }
       return result
     } finally {
       savingRef.current = false
+      setSaveInFlight(false)
     }
-  }, [])
-
-  const handleToggleEditing = useCallback(() => {
-    restoreEditingRef.current = false
-    viewerHandleRef.current?.setEditing(!editingRef.current)
   }, [])
 
   const resolveFlush = useCallback((choice: 'save' | 'discard' | 'cancel') => {
@@ -507,7 +454,6 @@ export default function FileNoteWorkspace({
       if (choice === 'discard') {
         dirtyRef.current = false
         saveFailedRef.current = false
-        restoreEditingRef.current = false
         setDirty(false)
         return true
       }
@@ -539,21 +485,18 @@ export default function FileNoteWorkspace({
     }
   }, [])
 
-  // Ctrl+S saves while editing (explicit save only — no binary autosave).
-  // Capture phase + stopPropagation: the engine's own Ctrl+S handler must not
-  // start a competing save that bypasses saveViaController's
-  // exit-edit-mode-before-snapshot step.
+  // Ctrl+S saves when dirty (explicit save only — no binary autosave).
+  // Capture phase + stopPropagation while a save could start: the engine's
+  // own Ctrl+S handler must not start a competing save that bypasses
+  // saveViaController's in-flight guard and inert overlay. Office documents
+  // are always editable (Track H), so dirty alone gates the save.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent): void => {
-      if (
-        (event.ctrlKey || event.metaKey) &&
-        event.key.toLowerCase() === 's' &&
-        editingRef.current
-      ) {
-        event.preventDefault()
-        event.stopPropagation()
-        if (dirtyRef.current) void saveViaController()
-      }
+      if (!((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's')) return
+      if (!dirtyRef.current) return
+      event.preventDefault()
+      event.stopPropagation()
+      void saveViaController()
     }
     window.addEventListener('keydown', onKeyDown, true)
     return () => window.removeEventListener('keydown', onKeyDown, true)
@@ -567,17 +510,11 @@ export default function FileNoteWorkspace({
       // revision requests for the same page/version would conflict.
       if (savingRef.current) return
       savingRef.current = true
-      // Exit edit mode synchronously BEFORE the upload request, for the same
-      // snapshot-determinism reason as save: otherwise the engine stays in
-      // edit mode over the new bytes while the success path below clears the
-      // dirty flags, desyncing editing/dirty state. On failure, restore edit
-      // mode (same restoreEditingRef pattern as save failure) for a retry.
-      const wasEditing = editingRef.current
+      // The viewer goes inert for the upload flight (revisionBusy drives the
+      // overlay), so keystrokes cannot land in the engine over bytes that
+      // are about to be replaced. On success the new bytes reload editable;
+      // on failure the live document is untouched and stays editable.
       const wasDirty = dirtyRef.current
-      viewerHandleRef.current?.setEditing(false)
-      editingRef.current = false
-      setEditing(false)
-      restoreEditingRef.current = false
       setRevisionBusy(true)
       setActionError(null)
       onSaveStateChange?.({ isDirty: false, saveState: 'saving' })
@@ -599,17 +536,10 @@ export default function FileNoteWorkspace({
         // A fresh uploaded revision supersedes any failed-save state; clear it
         // explicitly so the gated reset below cannot leave it stuck.
         saveFailedRef.current = false
-        restoreEditingRef.current = false
         dirtyRef.current = false
         setDirty(false)
         onSaveStateChange?.({ isDirty: false, saveState: 'saved' })
       } catch (err) {
-        if (wasEditing) {
-          restoreEditingRef.current = true
-          viewerHandleRef.current?.setEditing(true)
-          editingRef.current = true
-          setEditing(true)
-        }
         if (wasDirty) {
           dirtyRef.current = true
           setDirty(true)
@@ -628,7 +558,7 @@ export default function FileNoteWorkspace({
   /**
    * Blank quick-create on an empty File Note (Track B): build the blank
    * client-side and commit it through the same atomic revision endpoint as
-   * an upload, then open straight into Edit mode.
+   * an upload. The blank opens editable by construction (Track H).
    */
   const quickCreateBlank = useCallback(
     async (kind: BlankOfficeKind): Promise<void> => {
@@ -649,7 +579,6 @@ export default function FileNoteWorkspace({
         )
         onPageReplaced?.(result.page)
         currentVersionRef.current = result.page.version
-        setStartEditing(true)
       } catch (err) {
         setActionError(err instanceof Error ? err.message : UI_TEXT.fileNoteUploadFailed)
       } finally {
@@ -739,8 +668,6 @@ export default function FileNoteWorkspace({
     if (pageChanged) {
       editingRef.current = false
       setEditing(false)
-      restoreEditingRef.current = false
-      setStartEditing(false)
     }
   }, [pageId, attachmentUrl])
 
@@ -768,39 +695,28 @@ export default function FileNoteWorkspace({
     (strategy.docType === 'docx' || strategy.docType === 'xlsx' || strategy.docType === 'pptx')
 
   /*
-   * The file actions are view-level operations, not formatting commands, so
-   * they ride in the shared shell's trailing slot exactly like the HTML page's
-   * back arrow and the JSX Note's enable toggle. Built here because every
-   * value they need (the canonical reference, the preview URL, the busy flag)
-   * lives in this component; the parent only hosts the node.
+   * The host file action strip (Track H, ADR-045): Save (explicit) and the
+   * ••• menu (Replace file, Download, Open externally, Convert to HTML),
+   * rendered above the viewer at a fixed height so view-only formats do not
+   * jump. There is no Edit/Done toggle — office documents are always
+   * editable, and the engine's own toolbar is the page toolbar. Back/title
+   * stay in the shared EditorHeader directly above this strip.
    */
-  const toolbarTrailing = useMemo<ReactNode>(
-    () => (
-      <Group gap="xs" wrap="nowrap">
+  const actionStrip = (
+    <div className={classes.actionStrip} data-testid="file-note-action-strip">
+      <Group gap="xs" wrap="nowrap" justify="flex-end">
         {canEdit && content !== null ? (
-          <>
-            <Button
-              size="compact-xs"
-              variant="light"
-              leftSection={<IconEdit size={12} />}
-              onClick={handleToggleEditing}
-              aria-pressed={editing}
-              data-testid="file-note-edit-toggle"
-            >
-              {editing ? UI_TEXT.fileNoteDone : UI_TEXT.fileNoteEdit}
-            </Button>
-            <Button
-              size="compact-xs"
-              variant="filled"
-              leftSection={<IconDeviceFloppy size={12} />}
-              onClick={() => void saveViaController()}
-              loading={saving}
-              disabled={!dirty || saving}
-              data-testid="file-note-save-button"
-            >
-              {UI_TEXT.fileNoteSaveChanges}
-            </Button>
-          </>
+          <Button
+            size="compact-xs"
+            variant="filled"
+            leftSection={<IconDeviceFloppy size={12} />}
+            onClick={() => void saveViaController()}
+            loading={saving}
+            disabled={!dirty || saving}
+            data-testid="file-note-save-button"
+          >
+            {UI_TEXT.fileNoteSaveChanges}
+          </Button>
         ) : null}
         <Menu trigger="click" position="bottom-end">
           <Menu.Target>
@@ -868,28 +784,8 @@ export default function FileNoteWorkspace({
           aria-label={UI_TEXT.fileNoteUpload}
         />
       </Group>
-    ),
-    [
-      content,
-      attachmentUrl,
-      viewUrl,
-      revisionBusy,
-      openFilePicker,
-      handleConvertToHtml,
-      onInputChange,
-      canEdit,
-      editing,
-      dirty,
-      saving,
-      handleToggleEditing,
-      saveViaController
-    ]
+    </div>
   )
-
-  useEffect(() => {
-    onToolbarTrailingReady?.(toolbarTrailing)
-  }, [toolbarTrailing, onToolbarTrailingReady])
-  useEffect(() => () => onToolbarTrailingReady?.(null), [onToolbarTrailingReady])
 
   const renderPreview = (): JSX.Element | null => {
     if (content === null || strategy === null) return null
@@ -924,7 +820,7 @@ export default function FileNoteWorkspace({
             theme={viewerTheme}
             name={content.displayName ?? `document.${strategy.docType}`}
             editable={canEdit}
-            startEditing={startEditing}
+            inputBlocked={saveInFlight || revisionBusy}
             onError={handleViewerError}
             onSave={handleEngineSave}
             onStateChange={handleViewerState}
@@ -1073,10 +969,12 @@ export default function FileNoteWorkspace({
   return (
     <Stack gap="xs" p="md" className={classes.root} data-testid="file-note-workspace">
       {/*
-       * The file actions live in the shared toolbar shell now, not in a second
-       * row here. Every page type shows the same bar; only the controls slotted
-       * into it differ.
+       * Track H (ADR-045): the host file action strip sits above the viewer
+       * at a fixed height. The engine's own toolbar inside the viewer is the
+       * page toolbar; RTWiki's shared rich-text row is not rendered for File
+       * Notes. Back/title stay in the shared EditorHeader above this strip.
        */}
+      {actionStrip}
 
       {actionError !== null ? (
         <Alert icon={<IconAlertCircle size={16} />} color="red" variant="light">

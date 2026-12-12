@@ -9,13 +9,19 @@ import type { ViewerDocType } from './preview-strategy.js'
 import { viewerPdfAssetsUrl } from './viewer-config.js'
 
 /**
- * Thin React shell over office-engine's `<DocViewer>` (ADR-038). RTWiki owns
- * its own action row (Edit toggle, Save, Download, Open externally, Upload
- * revision), so the engine runs `headless` with its File menu, Open and
- * Download controls disabled; the formatting toolbar appears only while
- * editing. All engine-specific props stay inside this module — the workspace
- * talks to the viewer only through {@link DocumentViewerHandle} and the
- * state/save callbacks.
+ * Thin React shell over office-engine's `<DocViewer>` (ADR-038, ADR-045).
+ * The engine's own in-viewer formatting toolbar (`de-ebar`) IS the page
+ * toolbar for File Notes, so the engine runs `headless` only to suppress its
+ * top bar/File menu/Open/Download chrome — the formatting toolbar stays.
+ * RTWiki owns the file action strip above the viewer (Save, ••• menu); all
+ * engine-specific props stay inside this module — the workspace talks to the
+ * viewer only through {@link DocumentViewerHandle} and the state/save
+ * callbacks.
+ *
+ * Office documents are always editable (Track H): `editable` is the initial
+ * edit state, so DOCX/XLSX/PPTX open in edit mode with no toggle, and after
+ * a save-back reload the saved bytes reopen editable. `allowEdit={false}`
+ * hides the engine's own edit-mode switch; there is no View/Edit toggle.
  *
  * `allowSave` deliberately stays `{editable}`: in the engine chunk
  * (`DocViewer-W8quoN2r.js`) the internal save `wt` no-ops unless
@@ -29,6 +35,12 @@ import { viewerPdfAssetsUrl } from './viewer-config.js'
  * with no `toolbar`, so the bar is suppressed; the File-menu Save item is
  * gated by the same `canSave: St` and `fileMenu` is off here; the engine's
  * own Ctrl+S shortcuts are pre-empted by the workspace capture handler.
+ *
+ * While a save is in flight the host container is `inert` with
+ * `pointer-events: none` and `aria-busy`: the engine does not block editing
+ * while saving, so keystrokes typed during the flight would be accepted and
+ * then lost when the saved bytes reload. The overlay makes them simply not
+ * land (ADR-045).
  *
  * The bytes are passed straight in as a `Uint8Array` — no document fetch. The
  * engine worker is a same-origin Vite asset (no blob worker, which the CSP
@@ -47,16 +59,17 @@ export interface DocumentViewerProps {
   /** Display name handed to the engine (format detection + save name). */
   readonly name: string
   /**
-   * Whether this format may be edited (DOCX/XLSX/PPTX only, ADR-038). PDF and
-   * CSV stay strictly view-only: no Edit toggle, no save.
+   * Whether this format opens editable (DOCX/XLSX/PPTX only, ADR-038/045).
+   * PDF, CSV and every other format stay strictly view-only: no editing, no
+   * save. Passed to the engine as its initial edit state.
    */
   readonly editable: boolean
   /**
-   * Open straight into Edit mode once the engine reports a loaded document
-   * (just-created blank, Track B). One-shot per mount: the workspace clears
-   * the flag after edit mode is entered.
+   * True while a host save (or revision upload) is in flight: the container
+   * goes inert so no keystroke or click can reach the engine until the save
+   * settles (ADR-045 during-flight window).
    */
-  readonly startEditing?: boolean
+  readonly inputBlocked?: boolean
   /** Receives a fatal render error as a user-facing message. */
   readonly onError: (message: string) => void
   /**
@@ -76,8 +89,6 @@ export interface DocumentViewerProps {
 export interface DocumentViewerHandle {
   /** Builds the edited file and hands it to `onSave` (the host Save path). */
   save: () => Promise<void>
-  /** Enters or leaves edit mode. */
-  setEditing: (on: boolean) => void
 }
 
 function officeWorker(): Worker {
@@ -92,7 +103,7 @@ async function loadPdfJs(): Promise<unknown> {
 
 export const DocumentViewer = forwardRef<DocumentViewerHandle, DocumentViewerProps>(
   function DocumentViewer(
-    { bytes, docType, theme, name, editable, startEditing, onError, onSave, onStateChange },
+    { bytes, docType, theme, name, editable, inputBlocked, onError, onSave, onStateChange },
     ref
   ) {
     const hostRef = useRef<HTMLDivElement | null>(null)
@@ -103,8 +114,7 @@ export const DocumentViewer = forwardRef<DocumentViewerHandle, DocumentViewerPro
     useImperativeHandle(
       ref,
       () => ({
-        save: () => controller.save(),
-        setEditing: (on: boolean) => controller.setEditing(on)
+        save: () => controller.save()
       }),
       [controller]
     )
@@ -116,24 +126,6 @@ export const DocumentViewer = forwardRef<DocumentViewerHandle, DocumentViewerPro
     useEffect(() => {
       stateRef.current({ dirty, editing, saving })
     }, [dirty, editing, saving])
-
-    // One-shot open-in-Edit for just-created blanks: enter edit mode exactly
-    // once, as soon as the engine reports a loaded, editable document.
-    const startEditingConsumedRef = useRef(false)
-    useEffect(() => {
-      if (!startEditing || !editable || startEditingConsumedRef.current) return
-      if (viewerState.kind !== null && !viewerState.loading && !viewerState.editing) {
-        startEditingConsumedRef.current = true
-        controller.setEditing(true)
-      }
-    }, [
-      startEditing,
-      editable,
-      viewerState.kind,
-      viewerState.loading,
-      viewerState.editing,
-      controller
-    ])
 
     // Hostile-link neutralization for the React lifecycle: engine re-renders can
     // reintroduce document-supplied hrefs, so reapply on DOM mutations. The
@@ -173,12 +165,18 @@ export const DocumentViewer = forwardRef<DocumentViewerHandle, DocumentViewerPro
     )
 
     return (
-      <div ref={hostRef} className="rtwiki-file-note-viewer" data-testid="file-note-viewer">
+      <div
+        ref={hostRef}
+        className="rtwiki-file-note-viewer"
+        data-testid="file-note-viewer"
+        inert={inputBlocked === true}
+        aria-busy={inputBlocked === true || undefined}
+      >
         <DocViewer
           src={bytes}
           name={name}
-          editable={false}
-          allowEdit={editable}
+          editable={editable}
+          allowEdit={false}
           allowSave={editable}
           allowDownload={false}
           allowOpen={false}

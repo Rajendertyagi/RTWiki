@@ -118,8 +118,9 @@ async function expectSearchable(page: Page, pageId: string, token: string): Prom
 }
 
 async function editDocx(page: Page, token: string): Promise<void> {
-  await page.getByTestId('file-note-edit-toggle').click()
-  await expect(page.locator('[aria-readonly="false"]')).toBeVisible()
+  // Always-editable (Track H, ADR-045): office documents open in edit mode —
+  // there is no Edit toggle to click.
+  await expect(page.locator('[aria-readonly="false"]')).toBeVisible({ timeout: 20_000 })
   await page.getByText('SPIKE_TOKEN_DOCX paragraph text for extraction.').click()
   await page.keyboard.press('End')
   await page.keyboard.type(` ${token}`)
@@ -131,6 +132,13 @@ test.describe('File Note Phase 2 editing', () => {
     test.setTimeout(180_000)
     const { title } = await uploadFixture(page, 'sample.docx', DOCX_MIME)
     const pageId = await pageIdByTitle(page, title)
+    // Track H chrome: no RTWiki rich-text toolbar row on a File Note page;
+    // the engine's own toolbar is present, and the host action strip shows.
+    await expect(page.getByTestId('rich-toolbar-row')).toHaveCount(0)
+    await expect(page.getByTestId('file-note-action-strip')).toBeVisible()
+    await expect(page.getByTestId('file-note-viewer').locator('.de-ebar').first()).toBeVisible({
+      timeout: 20_000
+    })
     await editDocx(page, 'EDITED_TOKEN_DOCX_P2')
     await page.getByTestId('file-note-save-button').click()
     await expect(page.getByTestId('file-note-save-button')).toBeDisabled({ timeout: 20_000 })
@@ -138,6 +146,8 @@ test.describe('File Note Phase 2 editing', () => {
     await expect(page.getByTestId('file-note-viewer')).toContainText('EDITED_TOKEN_DOCX_P2', {
       timeout: 20_000
     })
+    // Post-reload the document reopens editable (editable initial state).
+    await expect(page.locator('[aria-readonly="false"]')).toBeVisible({ timeout: 20_000 })
     await expect(page.getByTestId('status-file-badge')).toContainText('DOCX')
     await expectSearchable(page, pageId, 'EDITED_TOKEN_DOCX_P2')
   })
@@ -146,8 +156,7 @@ test.describe('File Note Phase 2 editing', () => {
     test.setTimeout(180_000)
     const { title } = await uploadFixture(page, 'sample.xlsx', XLSX_MIME)
     const pageId = await pageIdByTitle(page, title)
-    await page.getByTestId('file-note-edit-toggle').click()
-    await expect(page.locator('[aria-readonly="false"]')).toBeVisible()
+    await expect(page.locator('[aria-readonly="false"]')).toBeVisible({ timeout: 20_000 })
     await page.getByText('SPIKE_TOKEN_XLSX').first().click()
     await page.keyboard.type('EDITED_TOKEN_XLSX_P2')
     await page.keyboard.press('Enter')
@@ -165,8 +174,7 @@ test.describe('File Note Phase 2 editing', () => {
     test.setTimeout(180_000)
     const { title } = await uploadFixture(page, 'sample.pptx', PPTX_MIME)
     const pageId = await pageIdByTitle(page, title)
-    await page.getByTestId('file-note-edit-toggle').click()
-    await expect(page.locator('[aria-readonly="false"]')).toBeVisible()
+    await expect(page.locator('[aria-readonly="false"]')).toBeVisible({ timeout: 20_000 })
     await page.getByText('Body text here.').click()
     await page.keyboard.press('End')
     await page.keyboard.type(' EDITED_TOKEN_PPTX_P2')
@@ -180,18 +188,24 @@ test.describe('File Note Phase 2 editing', () => {
     await expectSearchable(page, pageId, 'EDITED_TOKEN_PPTX_P2')
   })
 
-  test('PDF and CSV are strictly view-only (no Edit toggle)', async ({ page }) => {
+  test('PDF and CSV are strictly view-only (no engine toolbar, fixed strip)', async ({ page }) => {
     test.setTimeout(180_000)
     await uploadFixture(page, 'sample.pdf', 'application/pdf')
     await expect(page.getByTestId('file-note-viewer')).toContainText('SPIKE_TOKEN_PDF')
-    await expect(page.getByTestId('file-note-edit-toggle')).toHaveCount(0)
     await expect(page.getByTestId('file-note-save-button')).toHaveCount(0)
     await expect(page.locator('[aria-readonly="true"]')).toBeVisible()
+    // View-only formats show no engine toolbar controls, but the host action
+    // strip keeps its fixed height so the layout does not jump.
+    await expect(page.getByTestId('file-note-viewer').locator('.de-ebar')).toHaveCount(0)
+    await expect(page.getByTestId('file-note-action-strip')).toBeVisible()
+    const pdfStripHeight = (await page.getByTestId('file-note-action-strip').boundingBox())?.height
 
     await uploadFixture(page, 'sample.csv', 'text/csv')
     await expect(page.getByTestId('file-note-viewer')).toContainText('SPIKE_TOKEN_CSV')
-    await expect(page.getByTestId('file-note-edit-toggle')).toHaveCount(0)
     await expect(page.getByTestId('file-note-save-button')).toHaveCount(0)
+    await expect(page.getByTestId('file-note-viewer').locator('.de-ebar')).toHaveCount(0)
+    const csvStripHeight = (await page.getByTestId('file-note-action-strip').boundingBox())?.height
+    expect(csvStripHeight).toBe(pdfStripHeight)
   })
 
   test('409 stale-version conflict keeps edits and shows the conflict message', async ({
@@ -286,7 +300,7 @@ test.describe('File Note Phase 2 editing', () => {
     await expectSearchable(page, pageId, 'EDITED_TOKEN_GUARD_SAVE')
   })
 
-  test('save exits edit mode so during-flight edits cannot be lost (reset-effect regression)', async ({
+  test('typing during a held save flight does not land (inert overlay, Track H)', async ({
     page
   }) => {
     test.setTimeout(180_000)
@@ -295,34 +309,112 @@ test.describe('File Note Phase 2 editing', () => {
     const { title } = await uploadFixture(page, 'sample.docx', DOCX_MIME)
     const pageId = await pageIdByTitle(page, title)
     await editDocx(page, 'EDITED_TOKEN_SAVEFLIGHT_A')
-    await page.getByTestId('file-note-save-button').click()
-    // Type token B immediately, during the save flight, without waiting. Save
-    // exits edit mode before its snapshot, so B lands in view mode and is
-    // never accepted — it cannot be silently lost when saved bytes reload.
+    // Hold the revision endpoint so the save flight stays open
+    // deterministically while we type into the (inert) viewer.
+    let releaseSave: () => void = () => {}
+    const saveGate = new Promise<void>((resolve) => {
+      releaseSave = resolve
+    })
+    let revisionRequests = 0
+    await page.route('**/api/import/file-note-revision', async (route) => {
+      revisionRequests++
+      await saveGate
+      await route.continue()
+    })
+    // Focus the editor, then save with Ctrl+S while it keeps focus: if the
+    // inert overlay were absent, the token typed below would reach the
+    // editor — its absence after the flight proves the overlay, not merely
+    // that focus sat on the Save button.
+    await page.locator('[contenteditable="true"]').first().click()
+    await page.keyboard.press('End')
+    await page.keyboard.press('Control+s')
+    await expect.poll(() => revisionRequests).toBe(1)
+    // The viewer container is inert for the whole flight (ADR-045).
+    await expect
+      .poll(async () =>
+        page.getByTestId('file-note-viewer').evaluate((el) => (el as HTMLElement).inert)
+      )
+      .toBe(true)
     await page.keyboard.type(' EDITED_TOKEN_SAVEFLIGHT_B')
+    releaseSave()
     await expect(page.getByTestId('file-note-save-button')).toBeDisabled({ timeout: 20_000 })
-    await expect(page.locator('[aria-readonly="true"]')).toBeVisible({ timeout: 15_000 })
-    // Token A (in the snapshot) is committed and searchable; B never was.
+    await page.unroute('**/api/import/file-note-revision')
+    // Token A (in the snapshot) is committed and searchable; B never landed —
+    // not in the document, not searchable, and no error surfaced.
     await expectSearchable(page, pageId, 'EDITED_TOKEN_SAVEFLIGHT_A')
     const resB = await page.request.get(
       `/api/pages?q=${encodeURIComponent('EDITED_TOKEN_SAVEFLIGHT_B')}`
     )
     expect(await resB.text()).not.toContain(pageId)
-    // Dirty tracking still works normally after the save-back reload:
-    // re-enter Edit, type more, and navigation must prompt.
     await expect(page.getByTestId('file-note-viewer')).toContainText('EDITED_TOKEN_SAVEFLIGHT_A', {
       timeout: 20_000
     })
-    // B was never accepted into the document, not merely not persisted.
     await expect(page.getByTestId('file-note-viewer')).not.toContainText(
       'EDITED_TOKEN_SAVEFLIGHT_B',
       { timeout: 15_000 }
     )
+    await expect(page.getByTestId('file-note-viewer-error')).toHaveCount(0)
+    // Post-save reload re-enters edit mode automatically (editable initial
+    // state) — no toggle click needed.
+    await expect(page.locator('[aria-readonly="false"]')).toBeVisible({ timeout: 20_000 })
+    // Dirty tracking still works normally after the save-back reload: type
+    // more, and navigation must prompt.
     await editDocx(page, 'EDITED_TOKEN_AFTER_SAVE')
     await navigateViaFinder(page, otherTitle)
     await expect(flushDialog(page)).toBeVisible({ timeout: 15_000 })
     await page.getByTestId('file-note-flush-discard').click()
     await expect(flushDialog(page)).toBeHidden({ timeout: 15_000 })
+  })
+
+  test('engine formatting persists after save', async ({ page }) => {
+    test.setTimeout(180_000)
+    await uploadFixture(page, 'sample.docx', DOCX_MIME)
+    // The engine toolbar is the page toolbar for File Notes (Track H).
+    await expect(page.getByTestId('file-note-viewer').locator('.de-ebar').first()).toBeVisible({
+      timeout: 20_000
+    })
+    const token = 'BOLD_TOKEN_FORMAT'
+    await page.getByText('SPIKE_TOKEN_DOCX paragraph text for extraction.').click()
+    await page.keyboard.press('End')
+    await page.keyboard.type(` ${token}`)
+    // Select exactly the typed token and apply the engine's bold command
+    // (Ctrl+B → formatBold). Keyboard selection avoids depending on the
+    // toolbar's overflow layout, which collapses buttons into a More menu
+    // at narrow widths.
+    for (let i = 0; i < token.length; i++) {
+      await page.keyboard.press('Shift+ArrowLeft')
+    }
+    await page.keyboard.press('Control+b')
+    await expect(page.getByTestId('file-note-save-button')).toBeEnabled({ timeout: 15_000 })
+    await page.getByTestId('file-note-save-button').click()
+    await expect(page.getByTestId('file-note-save-button')).toBeDisabled({ timeout: 20_000 })
+    await page.reload()
+    await expect(page.getByTestId('file-note-viewer')).toContainText(token, { timeout: 20_000 })
+    // The reloaded document renders the token bold: some ancestor of its
+    // text node is <strong>/<b> or carries a bold computed weight.
+    const tokenIsBold = await page.getByTestId('file-note-viewer').evaluate((root, text) => {
+      const isBoldWeight = (weight: string): boolean => {
+        if (weight === 'bold' || weight === 'bolder') return true
+        const numeric = Number.parseInt(weight, 10)
+        return !Number.isNaN(numeric) && numeric >= 600
+      }
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
+      let node: Node | null = walker.nextNode()
+      while (node !== null) {
+        const nodeText = node.textContent ?? ''
+        if (nodeText.trim() !== '' && (nodeText.includes(text) || text.includes(nodeText.trim()))) {
+          let el: HTMLElement | null = node.parentElement
+          while (el !== null && el !== root) {
+            if (el.tagName === 'STRONG' || el.tagName === 'B') return true
+            if (isBoldWeight(window.getComputedStyle(el).fontWeight)) return true
+            el = el.parentElement
+          }
+        }
+        node = walker.nextNode()
+      }
+      return false
+    }, token)
+    expect(tokenIsBold).toBe(true)
   })
 
   test('save during an upload revision is ignored (no second revision)', async ({ page }) => {
@@ -361,7 +453,8 @@ test.describe('File Note Phase 2 editing', () => {
       { timeout: 20_000 }
     )
     await expect(page.getByText(/changed elsewhere/)).toHaveCount(0)
-    await expect(page.locator('[aria-readonly="true"]')).toBeVisible({ timeout: 15_000 })
+    // The uploaded revision reloads editable (always-editable model).
+    await expect(page.locator('[aria-readonly="false"]')).toBeVisible({ timeout: 15_000 })
     expect(revisionRequests).toBe(1)
   })
 
@@ -396,7 +489,8 @@ test.describe('File Note Phase 2 editing', () => {
     })
     await expect(page.getByTestId('file-note-workspace')).toBeVisible()
     await expect(page.getByTestId('file-note-viewer')).toBeVisible()
-    await expect(page.locator('[aria-readonly="true"]')).toBeVisible()
+    // Editable again after the flush save-back reload (Track H).
+    await expect(page.locator('[aria-readonly="false"]')).toBeVisible({ timeout: 15_000 })
   })
 
   test('popstate back prompts flush and restores URL on Cancel (popstate regression)', async ({
@@ -523,7 +617,9 @@ test.describe('File Note Phase 2 editing', () => {
     await expect(page.getByTestId('file-note-viewer')).toBeVisible({ timeout: 20_000 })
     // Opened straight into Edit mode.
     await expect(page.locator('[aria-readonly="false"]')).toBeVisible({ timeout: 20_000 })
-    await page.getByTestId('file-note-viewer').click()
+    // Click the editable surface itself (the blank page's only paragraph);
+    // clicking the viewer centre can miss the caret line entirely.
+    await page.locator('[contenteditable="true"]').first().click()
     await page.keyboard.type('BlankDocxToken')
     await expect(page.getByTestId('file-note-save-button')).toBeEnabled({ timeout: 15_000 })
     await page.getByTestId('file-note-save-button').click()
@@ -534,9 +630,9 @@ test.describe('File Note Phase 2 editing', () => {
     await expect(page.getByTestId('file-note-viewer')).toContainText('BlankDocxToken', {
       timeout: 20_000
     })
-    // Start-editing was consumed on first entry: the remount after reload
-    // does not force Edit mode a second time.
-    await expect(page.locator('[aria-readonly="true"]')).toBeVisible({ timeout: 20_000 })
+    // Always-editable (Track H): the remount after reload opens editable
+    // again by construction — no one-shot start-editing flag exists.
+    await expect(page.locator('[aria-readonly="false"]')).toBeVisible({ timeout: 20_000 })
   })
 
   test('empty File Note quick-create Spreadsheet opens in Edit mode and saves', async ({
@@ -550,7 +646,9 @@ test.describe('File Note Phase 2 editing', () => {
     await page.getByTestId('file-note-new-xlsx').click()
     await expect(page.getByTestId('file-note-viewer')).toBeVisible({ timeout: 20_000 })
     await expect(page.locator('[aria-readonly="false"]')).toBeVisible({ timeout: 20_000 })
-    await page.getByTestId('file-note-viewer').click()
+    // Type into the formula bar ("Cell content"): a blank sheet has no
+    // rendered cell elements to click, and the bar commits on Enter.
+    await page.getByRole('textbox', { name: 'Cell content' }).click()
     await page.keyboard.type('BlankXlsxToken')
     await page.keyboard.press('Enter')
     await expect(page.getByTestId('file-note-save-button')).toBeEnabled({ timeout: 15_000 })
@@ -570,7 +668,7 @@ test.describe('File Note Phase 2 editing', () => {
     await expect(page.getByTestId('file-note-workspace')).toBeVisible()
     await page.getByTestId('file-note-new-pptx').click()
     // Engine validity gate: the generated blank PPTX opens and renders a
-    // slide (no error alert), and start-editing enters Edit mode.
+    // slide (no error alert), editable by construction (Track H).
     await expect(page.getByTestId('file-note-viewer')).toBeVisible({ timeout: 20_000 })
     await expect(page.getByTestId('file-note-viewer').locator('.de-slide').first()).toBeVisible({
       timeout: 20_000
@@ -741,27 +839,48 @@ test.describe('File Note Phase 2 editing', () => {
     await expect(page.getByTestId('file-note-viewer-error')).toBeVisible({ timeout: 20_000 })
     await expect(page.getByTestId('file-note-edit-toggle')).toHaveCount(0)
     await page.reload()
-    await expect(page.getByTestId('file-note-no-searchable-text')).toBeVisible({
-      timeout: 20_000
-    })
+    // Settled state after reload is the contained engine error, which
+    // unmounts the transient no-searchable-text notice — wait for the
+    // error itself instead of racing the notice (audit de-flake).
+    await expect(page.getByTestId('file-note-viewer-error')).toBeVisible({ timeout: 20_000 })
   })
 
-  test('hostile links stay neutralized after edit-mode toggles', async ({ page }) => {
+  test('hostile links stay neutralized in the always-editable viewer', async ({ page }) => {
     test.setTimeout(180_000)
     await uploadFixture(page, 'sample.docx', DOCX_MIME)
     const viewer = page.getByTestId('file-note-viewer')
-    await page.getByTestId('file-note-edit-toggle').click()
-    await page.waitForTimeout(1500)
-    await page.getByTestId('file-note-edit-toggle').click()
-    await page.waitForTimeout(1500)
-    const hrefs = await viewer.evaluate((el) =>
-      Array.from(el.querySelectorAll('[href]')).map((a) => a.getAttribute('href') ?? '')
-    )
-    // (a) No hostile-scheme href survives in the host DOM after toggles.
-    expect(hrefs.filter((h) => /^(javascript|data|vbscript|file|blob):/i.test(h))).toEqual([])
-    // (b) The benign https link IS rendered with its href — filtering is
-    // selective, not absence of links.
-    expect(hrefs).toContain('https://example.com/spike')
+    // Hostile link targets on the neutralizer's surface: href/xlink:href
+    // attributes carrying an executable or non-allowlisted scheme. (Other
+    // attributes are out of scope — the engine legitimately uses blob: URLs
+    // for rendered images.)
+    const readHostileTargets = async (): Promise<string[]> =>
+      viewer.evaluate((el) => {
+        const found: string[] = []
+        for (const node of el.querySelectorAll('*')) {
+          for (const name of ['href', 'xlink:href']) {
+            const value = node.getAttribute(name)?.trim() ?? ''
+            if (/^(javascript|data|vbscript|file|blob):/i.test(value)) {
+              found.push(`${name}=${value}`)
+            }
+          }
+        }
+        return found
+      })
+    // Initial render (always-editable, no toggle): the benign link text
+    // renders, and no hostile-scheme target survives anywhere in the host
+    // DOM. (Edit-mode rendering carries links as spans without href
+    // attributes; the neutralizer still guards every re-render.)
+    await expect(viewer).toContainText('good link', { timeout: 20_000 })
+    await expect(viewer).toContainText('hostile link', { timeout: 20_000 })
+    expect(await readHostileTargets()).toEqual([])
+    // Edit and save: the save-back reload re-renders the document, and the
+    // host neutralization must hold across that re-render too (Track H has
+    // no edit-mode toggle to flip).
+    await editDocx(page, 'EDITED_TOKEN_LINKS')
+    await page.getByTestId('file-note-save-button').click()
+    await expect(page.getByTestId('file-note-save-button')).toBeDisabled({ timeout: 20_000 })
+    await expect(viewer).toContainText('EDITED_TOKEN_LINKS', { timeout: 20_000 })
+    expect(await readHostileTargets()).toEqual([])
   })
 
   async function uploadDiagramSource(page: Page, name: string, source: string): Promise<string> {

@@ -322,8 +322,6 @@ export const UI_TEXT = {
     'This File Note changed elsewhere, so the new file was not saved. Reload and try again.',
   fileNoteUploadFailed: 'The file could not be uploaded.',
   fileNoteReadOnly: 'Read-only file preview',
-  fileNoteEdit: 'Edit',
-  fileNoteDone: 'Done',
   fileNoteSaveChanges: 'Save changes',
   fileNoteDiscardChanges: 'Discard changes',
   fileNoteConvertAfterSave: 'Changes saved. Click "Convert to HTML page" again to convert.',

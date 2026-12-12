@@ -50,6 +50,7 @@ Architecture Decision Records (ADRs) capture significant design decisions made d
 | [ADR-042](ADR-042-render-note-diagram-hydration.md) | Render Note Diagram Hydration | **Accepted** (DOM-class contract, static bundling; E6 scope only) |
 | [ADR-043](ADR-043-file-note-opendocument-rtf-tsv-preview.md) | File Note Previews for OpenDocument, Rich Text and TSV | **Accepted** (supersedes only ADR-038 decision 4's format scope) |
 | [ADR-044](ADR-044-legacy-office-view-only.md) | Legacy Binary Office Stored and Previewed View-Only | **Accepted** (supersedes only ADR-038 decision 4's deferred-legacy clause) |
+| [ADR-045](ADR-045-file-note-chrome-ownership.md) | File Note Chrome Ownership — Engine Toolbar + Host Action Strip | **Accepted** (supersedes only ADR-038's placement clauses for File Notes) |
 
 ## How to Read an ADR
 

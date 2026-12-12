@@ -81,10 +81,6 @@ interface PageWorkspaceProps {
   onEditorStatusChange?: (status: EditorStatus) => void
   /** Lifts File Note format/size to the global status-bar badge. */
   onFileNoteStatusChange?: (status: FileNoteStatus | null) => void
-  /** Opens a just-created blank File Note straight into Edit mode (Track B). */
-  startEditing?: boolean
-  /** Called once the start-editing request has taken effect (consumed). */
-  onStartEditingHandled?: () => void
   /** All living pages for internal links and Render Note source resolution. */
   linkablePages?: Array<{ id: string; title: string; pageType: PageType; content: string }>
   /** Opens a page through the controller/tab flow. */
@@ -108,15 +104,6 @@ const EMPTY_LINKABLE_PAGES: Array<{
   content: string
 }> = []
 
-/**
- * The File Note has no editor and therefore no formatting commands: its page
- * actions (upload, download, open externally, convert) ride in the trailing
- * slot. An empty capability record is the honest answer for that surface —
- * the shared shell still renders the identical bar. (Render Notes publish
- * real source-editor capabilities; they no longer use this.)
- */
-const EMPTY_CAPABILITIES: EditorCapabilities = { commands: {}, state: () => ({}) }
-
 export function PageWorkspace({
   page,
   onSaveContent,
@@ -130,8 +117,6 @@ export function PageWorkspace({
   onSaveStateChange,
   onEditorStatusChange,
   onFileNoteStatusChange,
-  startEditing,
-  onStartEditingHandled,
   linkablePages = EMPTY_LINKABLE_PAGES,
   onOpenPageLink,
   onQuickEditPage,
@@ -199,23 +184,18 @@ export function PageWorkspace({
   const [renderCapabilities, setRenderCapabilities] = useState<EditorCapabilities | null>(null)
 
   /*
-   * The File Note's actions (upload revision, download, open externally,
-   * convert) published into the same shell. It has no formatting commands, but
-   * R-A gives every page type the identical bar — the controls vary, the shell
-   * does not.
-   */
-  const [fileToolbarTrailing, setFileToolbarTrailing] = useState<ReactNode | null>(null)
-
-  /*
    * While the Diagram page's full-screen overlay is up it renders the same
    * shell itself. The normal row must stand down so there is exactly one
    * `[role="toolbar"]` in the DOM (R-A).
    */
   const [diagramFullscreen, setDiagramFullscreen] = useState(false)
 
-  // R-A: every page type gets the shell — including File Notes, which used to
-  // have no row at all. Kept as a named value so the intent is visible here.
-  const hasToolbarRow = true
+  // R-A: every page type gets the shell — except File Notes (Track H,
+  // ADR-045): their page toolbar is the engine's own in-viewer toolbar, and
+  // their file actions live in the workspace's own strip above the viewer.
+  // Rendering the shared rich-text row there would show controls that do
+  // nothing to an office document.
+  const hasToolbarRow = page.pageType !== 'file'
 
   return (
     <div className={classes.workspace}>
@@ -352,24 +332,6 @@ export function PageWorkspace({
                 <span />
               </div>
             )
-          ) : page.pageType === 'file' ? (
-            // The File Note publishes its actions into the same shell. No
-            // formatting commands, but the bar is identical to every other page.
-            fileToolbarTrailing ? (
-              <Suspense
-                fallback={
-                  <div className={classes.toolbarSkeleton} aria-hidden="true">
-                    <span />
-                  </div>
-                }
-              >
-                <DocumentToolbar capabilities={EMPTY_CAPABILITIES} trailing={fileToolbarTrailing} />
-              </Suspense>
-            ) : (
-              <div className={classes.toolbarSkeleton} aria-hidden="true">
-                <span />
-              </div>
-            )
           ) : (
             <div className={classes.toolbarSkeleton} aria-hidden="true">
               <span />
@@ -400,8 +362,6 @@ export function PageWorkspace({
           onQuickEditPage={onQuickEditPage}
           onEditorStatusChange={onEditorStatusChange}
           onFileNoteStatusChange={onFileNoteStatusChange}
-          startEditing={startEditing}
-          onStartEditingHandled={onStartEditingHandled}
           onSaveContent={onSaveContent}
           onPageReplaced={onPageReplaced}
           onBack={onBack}
@@ -416,7 +376,6 @@ export function PageWorkspace({
           onCodeViewSwitchReady={setCodeViewSwitch}
           onRenderToolbarTrailingReady={setRenderToolbarTrailing}
           onRenderCapabilitiesReady={setRenderCapabilities}
-          onFileToolbarTrailingReady={setFileToolbarTrailing}
           onDiagramFullscreenChange={setDiagramFullscreen}
           onCreatePage={onCreatePage}
         />
@@ -439,8 +398,6 @@ function PageEditors({
   onQuickEditPage,
   onEditorStatusChange,
   onFileNoteStatusChange,
-  startEditing,
-  onStartEditingHandled,
   onSaveContent,
   onPageReplaced,
   onBack,
@@ -455,7 +412,6 @@ function PageEditors({
   onCodeViewSwitchReady,
   onRenderToolbarTrailingReady,
   onRenderCapabilitiesReady,
-  onFileToolbarTrailingReady,
   onDiagramFullscreenChange,
   onCreatePage
 }: {
@@ -465,8 +421,6 @@ function PageEditors({
   onQuickEditPage?: (pageId: string) => void
   onEditorStatusChange?: (status: EditorStatus) => void
   onFileNoteStatusChange?: (status: FileNoteStatus | null) => void
-  startEditing?: boolean
-  onStartEditingHandled?: () => void
   onSaveContent?: (id: string, content: string) => Promise<boolean>
   onPageReplaced?: (page: Page) => void
   onBack: () => void
@@ -498,8 +452,6 @@ function PageEditors({
   onRenderToolbarTrailingReady?: (node: ReactNode | null) => void
   /** Receives the JSX Note's source-editor capabilities for the shared row. */
   onRenderCapabilitiesReady?: (capabilities: EditorCapabilities | null) => void
-  /** Receives the File Note's actions for the trailing slot. */
-  onFileToolbarTrailingReady?: (node: ReactNode | null) => void
   /** Reports the Diagram page's fullscreen overlay so the host hides its row. */
   onDiagramFullscreenChange?: (fullscreen: boolean) => void
   /** Creates a page through the controller so the tree refreshes (Render Note bridge). */
@@ -616,10 +568,7 @@ function PageEditors({
           onPageReplaced={onPageReplaced}
           onFlushRef={onFlushRef}
           onSaveStateChange={onSaveStateChange}
-          onToolbarTrailingReady={onFileToolbarTrailingReady}
           onFileNoteStatusChange={onFileNoteStatusChange}
-          startEditing={startEditing}
-          onStartEditingHandled={onStartEditingHandled}
         />
       </Suspense>
     )

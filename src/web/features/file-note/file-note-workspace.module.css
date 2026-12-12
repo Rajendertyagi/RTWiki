@@ -14,6 +14,17 @@
   flex: 0 0 auto;
 }
 
+/* Host file action strip (Track H, ADR-045): Save + ••• above the viewer.
+   Fixed height from the shared toolbar token so view-only formats (no Save
+   button, no engine toolbar) do not jump. */
+.actionStrip {
+  height: var(--rtwiki-toolbar-height);
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+}
+
 .hiddenInput {
   display: none;
 }
@@ -58,6 +69,12 @@
 :global(.rtwiki-file-note-viewer) > * {
   height: 100%;
   width: 100%;
+}
+
+/* Save-flight input blocking (ADR-045): while the host marks the viewer
+   inert, clicks pass through and no keystroke reaches the engine. */
+:global(.rtwiki-file-note-viewer[inert]) {
+  pointer-events: none;
 }
 
 .imagePane {

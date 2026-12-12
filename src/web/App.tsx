@@ -547,7 +547,6 @@ export function App(): JSX.Element {
           if (await flushQuietly()) {
             setEditorStatus(null)
             setFileNoteStatus(null)
-            setBlankStartEditingId((prev) => (prev !== null && prev !== targetId ? null : prev))
             controller.selectPage(targetId)
             syncHistory(targetId, true, committedHistoryRef)
           } else {
@@ -584,7 +583,6 @@ export function App(): JSX.Element {
       if (!(await flushQuietly())) return false
       setEditorStatus(null)
       setFileNoteStatus(null)
-      setBlankStartEditingId((prev) => (prev !== null && prev !== id ? null : prev))
       controller.selectPage(id)
       if (id !== null) {
         // Genuinely-opened tracking for the Ctrl+K finder.
@@ -780,7 +778,6 @@ export function App(): JSX.Element {
     setTrashOpen(false)
     setEditorStatus(null)
     setFileNoteStatus(null)
-    setBlankStartEditingId(null)
     controller.selectPage(null)
     // The URL must follow the selection. Going Home without this left
     // `?page=<id>` in the address bar, and since a deep link is honoured on
@@ -803,12 +800,6 @@ export function App(): JSX.Element {
   const [pageSaveError, setPageSaveError] = useState<string | null>(null)
   const [editorStatus, setEditorStatus] = useState<EditorStatus | null>(null)
   const [fileNoteStatus, setFileNoteStatus] = useState<FileNoteStatus | null>(null)
-  // Page id whose File Note workspace should open straight into Edit mode
-  // (just-created blank, Track B). Cleared on any navigation elsewhere.
-  const [blankStartEditingId, setBlankStartEditingId] = useState<string | null>(null)
-  const handleStartEditingHandled = useCallback((): void => {
-    setBlankStartEditingId(null)
-  }, [])
 
   // Global Ctrl+K page finder and ? Keyboard Shortcuts Modal listeners.
   const [finderOpen, setFinderOpen] = useState(false)
@@ -893,7 +884,7 @@ export function App(): JSX.Element {
    * Blank Office creation (Track B): build the blank file client-side, then
    * run the existing import preview → confirm pipeline with intent
    * `file-note` so page + attachment commit atomically (no orphan page on
-   * failure). The created page opens straight into Edit mode.
+   * failure). The created page opens editable by construction (Track H).
    */
   const handleCreateBlank = useCallback(
     async (kind: BlankOfficeKind, title: string): Promise<void> => {
@@ -910,7 +901,6 @@ export function App(): JSX.Element {
         const first = result.pages[0]
         if (!first) throw new Error(UI_TEXT.importPreviewConfirmFailed)
         controller.insertPages(result.pages)
-        setBlankStartEditingId(first.id)
         await handleSelectPage(first.id)
       } catch (err) {
         notifications.show({
@@ -939,9 +929,6 @@ export function App(): JSX.Element {
     if (tabResult.activatePageId !== (controller.selectedPage?.id ?? null)) {
       setEditorStatus(null)
       setFileNoteStatus(null)
-      setBlankStartEditingId((prev) =>
-        prev !== null && prev !== tabResult.activatePageId ? null : prev
-      )
       controller.selectPage(tabResult.activatePageId)
       // Deleting the open page must not leave the address bar naming it.
       syncHistory(tabResult.activatePageId, isPopstateRef.current, committedHistoryRef)
@@ -958,9 +945,6 @@ export function App(): JSX.Element {
     if (isActive) {
       setEditorStatus(null)
       setFileNoteStatus(null)
-      setBlankStartEditingId((prev) =>
-        prev !== null && prev !== result.activatePageId ? null : prev
-      )
       controller.selectPage(result.activatePageId)
       // Closing a tab is a navigation and the URL must follow it. Without
       // this, closing the last tab left `?page=<id>` in the address bar and a
@@ -1255,10 +1239,6 @@ export function App(): JSX.Element {
               }}
               onEditorStatusChange={setEditorStatus}
               onFileNoteStatusChange={setFileNoteStatus}
-              startEditing={
-                blankStartEditingId !== null && blankStartEditingId === controller.selectedPage?.id
-              }
-              onStartEditingHandled={handleStartEditingHandled}
               onCreatePage={async (title) => {
                 const created = await controller.createPage(title, 'rich')
                 return created ? { id: created.id } : null
