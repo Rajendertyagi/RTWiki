@@ -16,10 +16,19 @@ assets are resolved same-origin; no runtime network access is required.
 
 RTWiki also includes @p10node/plantuml 0.21.1 and @p10node/graphviz 0.21.0
 (both MIT, zero runtime dependencies): standalone diagram renderers used by
-the Rich diagram block for PlantUML and Graphviz DOT sources respectively.
-They are separate p10node packages, not part of @p10node/office-engine.
-Mermaid diagrams continue to use RTWiki's own mermaid dependency and its
-hardened rendering pipeline.
+the HTML-preview and Render Note frame runtimes for PlantUML and Graphviz
+DOT sources respectively. They are separate p10node packages, not part of
+@p10node/office-engine.
+
+RTWiki also includes @viz-js/viz 3.32.0 (MIT, zero runtime dependencies) and
+@plantuml/core 1.2026.10 (MIT, zero runtime dependencies): the official
+Graphviz and PlantUML engines used by the host diagram surfaces (Rich
+diagram block, Diagram page, Markdown fences and File Note diagram sources)
+for Graphviz DOT and PlantUML sources respectively (ADR-047). @viz-js/viz
+ships no licence file in its npm tarball; its MIT licence text is checked in
+at licenses/@viz-js--viz/LICENSE and copied into the portable build like the
+other licence files. Mermaid diagrams continue to use RTWiki's own mermaid
+dependency and its hardened rendering pipeline.
 
 --------------------------------------------------------------------------------
 

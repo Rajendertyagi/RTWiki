@@ -49,11 +49,11 @@ Mermaid diagrams use the documented default `securityLevel: "strict"`, which enc
 
 | Control | Setting | Where |
 |---------|---------|-------|
-| Mermaid security level | `securityLevel: 'strict'` | `src/web/features/rich-editor/blocks/mermaid-render.ts:81` |
-| HTML labels | `htmlLabels: false` — mandatory, and RTWiki's rather than Mermaid 12's default | `src/web/features/rich-editor/blocks/mermaid-render.ts:90` |
-| Autostart | `startOnLoad: false` | `src/web/features/rich-editor/blocks/mermaid-render.ts:80` |
+| Mermaid security level | `securityLevel: 'strict'` | `src/web/features/rich-editor/blocks/mermaid-render.ts:95` |
+| HTML labels | `htmlLabels: false` — mandatory, and RTWiki's rather than Mermaid 12's default | `src/web/features/rich-editor/blocks/mermaid-render.ts:113` |
+| Autostart | `startOnLoad: false` | `src/web/features/rich-editor/blocks/mermaid-render.ts:94` |
 | Structural SVG pass | Strips `foreignObject` and event attributes, guaranteeing removal without relying on DOMPurify's profile | `src/web/features/rich-editor/blocks/svg-sanitize.ts` |
-| Resource restriction | `img-src 'self' data:`, `object-src 'none'`, `font-src 'self' data:` | `src/server/app.ts:53-64` |
+| Resource restriction | No main-app CSP header ([ADR-046](adr/ADR-046-main-app-csp-removal.md)); external-resource loading is blocked by sanitization — `svg-sanitize.ts` strips non-fragment `href`/`xlink:href`/`src` and external style URLs — not by a CSP directive | `src/server/app.ts` (no `contentSecurityPolicy` option); [ADR-047](adr/ADR-047-diagram-official-engines.md) |
 
 **The diagram template list is not a security control, and an earlier version of this document was wrong to imply it was.** It previously read: *"Only the subset of Mermaid syntax supported by `@blocknote/diagram-block` is allowed."* Two things are wrong with that sentence:
 

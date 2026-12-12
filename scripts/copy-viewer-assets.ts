@@ -37,6 +37,8 @@ const licencePackages = [
   '@p10node/office-engine',
   '@p10node/plantuml',
   '@p10node/graphviz',
+  '@viz-js/viz',
+  '@plantuml/core',
   'pdfjs-dist',
   'dompurify'
 ] as const
