@@ -123,7 +123,7 @@ test.describe('Runtime audit — import', () => {
       { name: 'audit-file-note.md', mimeType: 'text/markdown', buffer: MD }
     ])
     await previewModal(page)
-    await setSelect(page, 'Import as', 'File Note')
+    await setSelect(page, 'Import as', 'Document')
     await confirm(page)
     await expect
       .poll(
@@ -246,7 +246,7 @@ test.describe('Runtime audit — import', () => {
       { name: 'audit-pdf-note.pdf', mimeType: 'application/pdf', buffer: PDF }
     ])
     await previewModal(page)
-    await setSelect(page, 'Import as', 'File Note')
+    await setSelect(page, 'Import as', 'Document')
     await confirm(page)
     await openViaFinder(page, 'audit-pdf-note')
     await page.getByTestId('file-note-more-menu').click()

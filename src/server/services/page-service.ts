@@ -645,23 +645,23 @@ function buildConvertedContent(
 ): BuiltConversion {
   if (from === 'file' && to === 'html') {
     const parsed = parseFileContent(storedContent)
-    if (!parsed.ok) throw new PageValidationError(`Source File Note is invalid: ${parsed.error}`)
+    if (!parsed.ok) throw new PageValidationError(`Source Document is invalid: ${parsed.error}`)
     const attachmentId = attachmentIdFromUrl(parsed.content.attachmentUrl)
     if (attachmentId === null) {
-      throw new PageValidationError('This File Note does not reference a valid attachment.')
+      throw new PageValidationError('This Document does not reference a valid attachment.')
     }
     // The safety condition for "Convert to HTML page": the referenced file must
     // still exist as a living attachment. We never delete or rewrite it, so the
     // original bytes stay available through the new page's link.
     const attachment = getAttachment(db, attachmentId)
     if (attachment === null) {
-      throw new PageValidationError('The file for this File Note is no longer available.')
+      throw new PageValidationError('The file for this Document is no longer available.')
     }
     const label = escapeHtmlText(
       parsed.content.displayName ?? attachment.originalName ?? 'Attached file'
     )
     const href = escapeHtmlText(`${parsed.content.attachmentUrl}/view`)
-    const html = `<p>Converted from the File Note <strong>${label}</strong>. <a href="${href}">Open the original file</a>.</p>`
+    const html = `<p>Converted from the Document <strong>${label}</strong>. <a href="${href}">Open the original file</a>.</p>`
     return {
       // Outside-derived content never starts enabled (ADR-048 trust boundary),
       // even though new in-app-authored pages default to jsEnabled: true.

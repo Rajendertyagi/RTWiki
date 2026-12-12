@@ -21,6 +21,14 @@ import { sanitizeDiagramSvg } from '../rich-editor/blocks/svg-sanitize.js'
  * bounded renderer detail). Unknown blocks are left untouched, and authored
  * scripts/handlers are never modified.
  *
+ * A MutationObserver scoped to `document.body` re-scans after the initial
+ * hydration, so diagram blocks injected later (for example by a script that
+ * runs in this frame) hydrate too. A WeakSet claims each `<pre>` before its
+ * async render starts, so a rescan cannot double-process an entry already
+ * in flight (the same guard as the host runtime's `handledPres`). The
+ * observer disconnects on page hide/unload; replacement removes the
+ * `<pre>`, so the observer's own writes cannot loop.
+ *
  * Mermaid is deliberately **not** bundled here: inlining the full Mermaid
  * package measured 5.3 MB raw, which would blow the authored-preview stored
  * size cap and tax every inert rebuild. `pre.mermaid` blocks therefore stay
@@ -79,6 +87,11 @@ async function hydrateOne(pre: Element, language: FrameLanguage): Promise<void> 
   pre.replaceWith(wrapper)
 }
 
+/** `<pre>` elements already claimed by a hydration (pending or replaced). */
+const handledPres = new WeakSet<Element>()
+
+let observer: MutationObserver | null = null
+
 function hydrate(): void {
   const pres = new Set<Element>()
   const matches = document.querySelectorAll(
@@ -89,13 +102,29 @@ function hydrate(): void {
     if (pre) pres.add(pre)
   })
   pres.forEach((pre) => {
+    if (handledPres.has(pre)) return
+    handledPres.add(pre)
     const language = languageForPre(pre)
     if (language !== null) void hydrateOne(pre, language)
   })
 }
 
-if (document.readyState === 'loading') {
-  document.addEventListener('DOMContentLoaded', hydrate)
-} else {
+function startObserving(): void {
   hydrate()
+  const root = document.body ?? document.documentElement
+  if (root === null || typeof MutationObserver === 'undefined') return
+  observer = new MutationObserver(() => hydrate())
+  observer.observe(root, { childList: true, subtree: true, characterData: true })
+  const disconnect = (): void => {
+    observer?.disconnect()
+    observer = null
+  }
+  window.addEventListener('pagehide', disconnect)
+  window.addEventListener('beforeunload', disconnect)
+}
+
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', startObserving)
+} else {
+  startObserving()
 }

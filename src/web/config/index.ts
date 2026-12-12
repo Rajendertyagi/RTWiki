@@ -299,9 +299,9 @@ export const UI_TEXT = {
   codePreviewPlainHint: 'No highlighting is available for this language.',
   codeParseError:
     'This Code Note could not be read. The original text is shown below and has not been changed.',
-  fileNote: 'File Note',
+  fileNote: 'Document',
   // File Note workspace. All user-facing strings live here, never in the feature.
-  fileNoteNoAttachment: 'This File Note has no file yet. Upload one to preview it here.',
+  fileNoteNoAttachment: 'This Document has no file yet. Upload one to preview it here.',
   fileNoteUpload: 'Upload file',
   // Track F rename: an attached File Note's ••• action replaces its file; only
   // an empty File Note offers "Upload file".
@@ -313,7 +313,7 @@ export const UI_TEXT = {
   fileNoteNoSearchableText:
     'This old-format file is shown read-only. Its text could not be extracted, so it is not searchable — download it to read it in another application.',
   fileNoteParseError:
-    'This File Note could not be read. The original content is shown below and has not been changed.',
+    'This Document could not be read. The original content is shown below and has not been changed.',
   fileNoteLoading: 'Loading preview…',
   fileNotePreviewError: 'The preview could not be displayed. You can still download the file.',
   fileNoteMediaUnsupported:
@@ -321,7 +321,7 @@ export const UI_TEXT = {
   fileNoteRevisionFailed:
     'The new file was stored, but the note could not be updated. Reload and try again.',
   fileNoteRevisionConflict:
-    'This File Note changed elsewhere, so the new file was not saved. Reload and try again.',
+    'This Document changed elsewhere, so the new file was not saved. Reload and try again.',
   fileNoteUploadFailed: 'The file could not be uploaded.',
   fileNoteReadOnly: 'Read-only file preview',
   fileNoteSaveChanges: 'Save changes',
@@ -340,7 +340,7 @@ export const UI_TEXT = {
   // label — so this is hand-written to name the families
   // FILE_NOTE_UPLOAD_ACCEPT_ATTRIBUTE offers. Update it when that union changes;
   // it is not generated and must not be described as drift-proof.
-  fileNoteUploadHint: 'Documents, images, audio and video — stored as-is in a new File Note.',
+  fileNoteUploadHint: 'Documents, images, audio and video — stored as-is in a new Document.',
   renderNote: 'Render Note',
   // JSX Note (Render Note) workspace. All user-facing strings live here, never in the feature.
   renderNoteSourceLabel: 'JSX source',
@@ -525,14 +525,14 @@ export const UI_TEXT = {
   newChildHtmlPage: 'New child HTML Page',
   newChildMarkdownPage: 'New child Markdown Page',
   newChildCodePage: 'New child Code Note',
-  newChildFilePage: 'New child File Note',
+  newChildFilePage: 'New child Document',
   newChildRenderPage: 'New child Render Note',
   newAfterRichPage: 'New Rich Note after',
   newAfterHtmlPage: 'New HTML Page after',
   newAfterMarkdownPage: 'New Markdown Page after',
   newAfterDiagramPage: 'New Diagram Page after',
   newAfterCodePage: 'New Code Note after',
-  newAfterFilePage: 'New File Note after',
+  newAfterFilePage: 'New Document after',
   newAfterRenderPage: 'New Render Note after',
   newAfterMindMapPage: 'New Mind Map Page after',
   newRichPage: 'New Rich Note',
@@ -566,7 +566,7 @@ export const UI_TEXT = {
   importPreviewRenameInvalid: 'A page title must be between 1 and 200 characters.',
   importPreviewIntentConvert: 'Convert to note',
   importPreviewIntentAttach: 'Attachment only',
-  importPreviewIntentFileNote: 'File Note',
+  importPreviewIntentFileNote: 'Document',
   importPreviewIntentLabel: 'Import as',
   importPreviewTargetLabel: 'Target type',
   importPreviewRepreviewing: 'Updating preview…',

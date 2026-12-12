@@ -28,7 +28,7 @@ export async function fetchAttachmentBytes(url: string, signal?: AbortSignal): P
  */
 export async function fetchAttachmentText(url: string, signal?: AbortSignal): Promise<string> {
   const id = attachmentIdFromUrl(url)
-  if (id === null) throw new Error('This File Note does not reference a valid attachment.')
+  if (id === null) throw new Error('This Document does not reference a valid attachment.')
   const response = await fetch(`/api/attachments/${encodeURIComponent(id)}/text`, { signal })
   if (!response.ok) {
     throw new Error(`The file's text could not be loaded (${response.status}).`)

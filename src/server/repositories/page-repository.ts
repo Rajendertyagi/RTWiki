@@ -248,7 +248,7 @@ export function listRevisions(db: Database, pageId: string, limit: number): Revi
   return (
     db
       .query(
-        'SELECT * FROM page_revisions WHERE page_id = ? ORDER BY captured_at DESC, id DESC LIMIT ?'
+        'SELECT * FROM page_revisions WHERE page_id = ? ORDER BY captured_at DESC, rowid DESC LIMIT ?'
       )
       .all(pageId, limit) as Array<Record<string, unknown>>
   ).map(revisionRowToSnapshot)
@@ -278,7 +278,7 @@ export function findLatestPreDeleteRevision(db: Database, pageId: string): Revis
          AND search_content IS NOT NULL
          AND children_snapshot IS NOT NULL
          AND links_snapshot IS NOT NULL
-       ORDER BY captured_at DESC, id DESC
+       ORDER BY captured_at DESC, rowid DESC
        LIMIT 1`
     )
     .get(pageId, cutoff) as Record<string, unknown> | undefined
@@ -343,7 +343,7 @@ export function pruneRecoveryDataCore(
      WHERE id IN (
        SELECT ranked.id FROM (
          SELECT id, captured_at,
-                ROW_NUMBER() OVER (PARTITION BY page_id ORDER BY captured_at DESC, id DESC) AS rn
+                ROW_NUMBER() OVER (PARTITION BY page_id ORDER BY captured_at DESC, rowid DESC) AS rn
          FROM page_revisions
        ) ranked
        WHERE ranked.rn > 1 AND (ranked.rn > ? OR ranked.captured_at < ?)

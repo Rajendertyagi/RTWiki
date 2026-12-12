@@ -569,6 +569,34 @@ test.describe('HTML preview security (real Chromium)', () => {
     await expect(wrapper.locator('script')).toHaveCount(0)
   })
 
+  test('diagram block injected after load hydrates in inert preview (observer)', async ({
+    page,
+    request
+  }) => {
+    const title = uniqueTitle('Diagram Late Inject Inert')
+    await seedHtmlPage(request, title, {
+      jsEnabled: false,
+      html: '<p id="late-host">host</p>'
+    })
+    await openPlain(page, title)
+    const frame = await previewFrame(page)
+    await expect(frame.locator('#late-host')).toBeVisible()
+
+    // A script running in the frame after load injects a diagram block; the
+    // frame runtime's MutationObserver must hydrate it like an initial one.
+    await frame.evaluate(() => {
+      const pre = document.createElement('pre')
+      pre.className = 'plantuml'
+      pre.textContent = '@startuml\nAlice -> Bob: Late\n@enduml'
+      document.body.appendChild(pre)
+    })
+
+    const plantuml = frame.locator('[data-rt-diagram-language="plantuml"]')
+    await expect(plantuml.locator('svg')).toBeVisible({ timeout: 15_000 })
+    await expect(plantuml).toContainText('Alice')
+    await expect(frame.locator('pre.plantuml')).toHaveCount(0)
+  })
+
   test('File Note .html preview stays sandboxed and inert (outside code)', async ({ page }) => {
     const title = uniqueTitle('File Note Html Inert')
     await createPageViaDialog(page, title, 'file')

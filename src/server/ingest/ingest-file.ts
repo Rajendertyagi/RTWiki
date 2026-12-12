@@ -248,7 +248,7 @@ export async function prepareImport(
     return reject(
       'conversion_failed',
       422,
-      'Images and media cannot become a note. Choose File Note or attachment instead.'
+      'Images and media cannot become a note. Choose Document or attachment instead.'
     )
   }
 
@@ -453,7 +453,7 @@ export async function prepareImport(
       return reject(
         'conversion_failed',
         422,
-        `Files cannot be converted to ${targetType} notes. Choose Markdown, Rich Note, HTML, Code Note, or File Note instead.`
+        `Files cannot be converted to ${targetType} notes. Choose Markdown, Rich Note, HTML, Code Note, or Document instead.`
       )
     }
     page = {
@@ -763,9 +763,9 @@ export function commitFileNoteRevisionCore(
   // Read the target under the write lock and refuse anything that is not a
   // File Note, so a stray id cannot overwrite an unrelated page's content.
   const target = getPage(db, input.pageId)
-  if (!target) throw new HierarchyError('File Note not found', 404)
+  if (!target) throw new HierarchyError('Document not found', 404)
   if (target.pageType !== 'file') {
-    throw new Error('A new revision can only be uploaded to a File Note.')
+    throw new Error('A new revision can only be uploaded to a Document.')
   }
 
   // The shared serializer is the one definition of this shape, so the writer
@@ -794,7 +794,7 @@ export function commitFileNoteRevisionCore(
     version: input.expectedVersion,
     searchContent
   })
-  if (updated === null) throw new HierarchyError('File Note not found', 404)
+  if (updated === null) throw new HierarchyError('Document not found', 404)
   logOperationCore(db, 'page.update', target.id, beforeRevisionId, 'local-client')
   return { page: updated, attachmentId: prepared.attachment.id }
 }

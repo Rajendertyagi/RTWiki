@@ -86,6 +86,7 @@ describe('fileNoteFormatLabel', () => {
     expect(fileNoteFormatLabel('text/plain', 'diagram.puml')).toBe('PUML')
     expect(fileNoteFormatLabel('text/plain', 'notes.md')).toBe('MD')
     expect(fileNoteFormatLabel('', 'chart.mmd')).toBe('MMD')
+    expect(fileNoteFormatLabel('text/plain', 'graph.dot')).toBe('DOT')
   })
 
   it('lets a recognised MIME win over a cross-family extension', () => {

@@ -13,6 +13,7 @@
     "desktop:icons": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/generate-tauri-icons.ps1",
     "start": "bun run src/server/index.ts",
     "typecheck": "tsc --noEmit",
+    "check:diagram-runtime": "bun scripts/check-diagram-runtime-drift.ts",
     "format:check": "biome check --linter-enabled=false .",
     "format:fix": "biome check --write .",
     "format:write": "biome format --write .",

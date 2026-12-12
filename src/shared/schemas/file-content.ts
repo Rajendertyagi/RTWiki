@@ -55,7 +55,7 @@ export const FileContentSchema = z.strictObject({
   version: z.literal(FILE_CONTENT_VERSION_LATEST),
   attachmentUrl: z
     .string()
-    .regex(ATTACHMENT_URL_PATTERN, 'A File Note must reference one canonical attachment URL.'),
+    .regex(ATTACHMENT_URL_PATTERN, 'A Document must reference one canonical attachment URL.'),
   displayName: z.string().optional(),
   detectedFormat: z.string().min(1)
 })
@@ -80,14 +80,14 @@ export function parseFileContent(raw: string): ParsedFileContent {
   try {
     parsedJson = JSON.parse(raw)
   } catch {
-    return { ok: false, error: 'File Note content must be canonical JSON.' }
+    return { ok: false, error: 'Document content must be canonical JSON.' }
   }
 
   const parsed = FileContentSchema.safeParse(parsedJson)
   if (!parsed.success) {
     return {
       ok: false,
-      error: parsed.error.issues[0]?.message ?? 'File Note content is invalid.'
+      error: parsed.error.issues[0]?.message ?? 'Document content is invalid.'
     }
   }
   return { ok: true, content: parsed.data }
