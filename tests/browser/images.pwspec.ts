@@ -1,6 +1,8 @@
 import type { APIRequestContext, Page } from '@playwright/test'
 import { expect, test } from '@playwright/test'
 
+import { clickControl } from './utils/toolbar.js'
+
 /**
  * Images in the Rich editor.
  *
@@ -192,13 +194,26 @@ test.describe('images', () => {
     await seedRich(request, title)
     await openNote(page, title)
 
-    const control = page.getByTestId('insert-image')
-    await expect(control, 'the toolbar must offer an image insertion control').toBeVisible()
-    await expect(control).toHaveAttribute('aria-label', 'Image')
+    // The image control may sit on the bar or in the "More formatting
+    // options" panel — at the default viewport it overflows into the panel
+    // (see utils/toolbar.ts), where it is portalled outside the toolbar and
+    // unmounted while the panel is closed. Assert its name wherever it
+    // lives, then click it through the shared helper, which opens the panel
+    // only when the control is not already on the bar.
+    const onBar = page.getByRole('toolbar').getByTestId('insert-image')
+    if ((await onBar.count()) > 0) {
+      await expect(onBar, 'the toolbar must offer an image insertion control').toBeVisible()
+      await expect(onBar).toHaveAttribute('aria-label', 'Image')
+    } else {
+      await page.getByTestId('toolbar-more').click()
+      const inMenu = page.getByTestId('insert-image')
+      await expect(inMenu, 'the toolbar must offer an image insertion control').toBeVisible()
+      await expect(inMenu).toHaveAttribute('aria-label', 'Image')
+    }
 
     // The control opens the OS file dialog; Playwright stands in for the user.
     const chooser = page.waitForEvent('filechooser')
-    await control.click()
+    await clickControl(page, 'insert-image')
     const fileChooser = await chooser
     await fileChooser.setFiles({
       name: 'chosen.png',
