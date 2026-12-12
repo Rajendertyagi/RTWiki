@@ -57,6 +57,7 @@ Architecture Decision Records (ADRs) capture significant design decisions made d
 | [ADR-049](ADR-049-preview-diagram-dispatcher.md) | Official Diagram Dispatcher for Render Note and Authored HTML Preview Hydration | **Accepted** (owner decision 2026-12-12; partially supersedes ADR-047's hybrid preview limitation and ADR-042's hydration delivery; inert File Note preview unchanged) |
 | [ADR-050](ADR-050-file-note-three-action-ux.md) | File Note Three-Action UX (New / Add / Import) | **Accepted** (owner decision 2026-12-12; label/UX only, no data-model change; records the Replace-file rename against ADR-038/ADR-044 without editing them) |
 | [ADR-051](ADR-051-diagram-dark-adaptation.md) | Diagram Dark-Mode Adaptation (Display-Only SVG Recolour) | **Accepted** (owner decision 2026-12-12; measured-palette remap after sanitize for host PlantUML/Graphviz only; Mermaid and inert frame previews unchanged; language selector edit-only) |
+| [ADR-052](ADR-052-file-note-chrome-homogeneity.md) | File Note Chrome Homogeneity — Shared Toolbar Row, Flush Viewer | **Accepted** (owner decision 2026-12-12; supersedes ADR-045 decision 2 and decision 1's shared-row sentence, ebar clauses preserved; `.preview` framing removal is a new decision; demo top bar not adopted) |
 
 ## How to Read an ADR
 

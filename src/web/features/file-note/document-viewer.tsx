@@ -20,8 +20,8 @@ import { viewerPdfAssetsUrl } from './viewer-config.js'
  * The engine's own in-viewer formatting toolbar (`de-ebar`) IS the page
  * toolbar for File Notes, so the engine runs `headless` only to suppress its
  * top bar/File menu/Open/Download chrome — the formatting toolbar stays.
- * RTWiki owns the file action strip above the viewer (Save, ••• menu); all
- * engine-specific props stay inside this module — the workspace talks to the
+ * RTWiki owns the file actions in the shared toolbar row (Save, ••• menu;
+ * ADR-052); engine props stay in this module — the workspace talks to the
  * viewer only through {@link DocumentViewerHandle} and the state/save
  * callbacks.
  *
@@ -57,7 +57,7 @@ import { viewerPdfAssetsUrl } from './viewer-config.js'
  * `<ZoomBar>` floating at the bottom-right of the document area (where the
  * built-in zoom pill sits; the control renders nothing for spreadsheets,
  * which have no zoom state, so the two never show together and neither
- * displaces the fixed-height host action strip above the viewer). Both sit
+ * displaces the fixed-height shared toolbar row above the title). Both sit
  * inside the inert host container, so they are blocked during a save flight
  * like the document itself. They render outside `<DocViewer>`'s own
  * `.de-root`, so each is wrapped in a `useThemeRoot(..., { host: true })`

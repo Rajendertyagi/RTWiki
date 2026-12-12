@@ -33,7 +33,7 @@ import {
   IconUpload,
   IconWorld
 } from '@tabler/icons-react'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { UI_TEXT } from '../../config/index.js'
 import { convertPage } from '../../services/pages-api.js'
 import { RTWIKI_SCROLL } from '../../theme/registry.js'
@@ -94,6 +94,13 @@ export interface FileNoteWorkspaceProps {
   }) => void
   /** Reports format + size for the global status-bar badge; null clears it. */
   onFileNoteStatusChange?: (status: FileNoteStatus | null) => void
+  /**
+   * Publishes the Save + ••• node into the shared toolbar row above the
+   * title row (ADR-052), following the HTML page's onToolbarReady precedent.
+   * Null withdraws it (unmount), so a stale bar can never act on a detached
+   * workspace.
+   */
+  onToolbarReady?: (node: ReactNode | null) => void
 }
 
 /** Status-bar badge payload: short format label plus size once bytes load. */
@@ -129,7 +136,8 @@ export default function FileNoteWorkspace({
   onPageReplaced,
   onFlushRef,
   onSaveStateChange,
-  onFileNoteStatusChange
+  onFileNoteStatusChange,
+  onToolbarReady
 }: FileNoteWorkspaceProps): JSX.Element {
   const initial = useMemo<InitialContent>(() => {
     if (storedContent.trim() === '') return { content: null, raw: '' }
@@ -701,16 +709,19 @@ export default function FileNoteWorkspace({
     !isMacroOrTemplateFormat(content.detectedFormat, content.displayName)
 
   /*
-   * The host file action strip (Track H, ADR-045): Save (explicit) and the
-   * ••• menu (Replace file, Download, Open externally, Convert to HTML),
-   * rendered above the viewer at a fixed height so view-only formats do not
-   * jump. There is no Edit/Done toggle — office documents are always
-   * editable, and the engine's own toolbar is the page toolbar. Back/title
-   * stay in the shared EditorHeader directly above this strip.
+   * Host file actions (ADR-052): Save (explicit) and the ••• menu (Replace
+   * file, Download, Open externally, Convert to HTML), published into the
+   * shared toolbar row above the title row — the same placement every other
+   * page type uses. There is no Edit/Done toggle — office documents are
+   * always editable, and the engine's own full toolbar inside the viewer is
+   * the formatting toolbar (ADR-045 decision 1, preserved). Memoized so the
+   * publish effect below does not re-render the parent on every workspace
+   * render; the hidden file input rides along so the ••• menu's Replace
+   * action keeps working from the published node.
    */
-  const actionStrip = (
-    <div className={classes.actionStrip} data-testid="file-note-action-strip">
-      <Group gap="xs" wrap="nowrap" justify="flex-end">
+  const toolbarNode = useMemo(
+    () => (
+      <Group gap="xs" wrap="nowrap" justify="flex-end" className={classes.toolbarActions}>
         {canEdit && content !== null ? (
           <Button
             size="compact-xs"
@@ -790,8 +801,29 @@ export default function FileNoteWorkspace({
           aria-label={UI_TEXT.fileNoteUpload}
         />
       </Group>
-    </div>
+    ),
+    [
+      canEdit,
+      content,
+      saving,
+      dirty,
+      revisionBusy,
+      attachmentUrl,
+      viewUrl,
+      saveViaController,
+      openFilePicker,
+      handleConvertToHtml,
+      onInputChange
+    ]
   )
+
+  // Publish into the shared toolbar row (HTML page precedent): withdraw only
+  // on unmount, never on node identity change, so the row cannot flash empty
+  // while the workspace re-renders.
+  useEffect(() => {
+    onToolbarReady?.(toolbarNode)
+  }, [toolbarNode, onToolbarReady])
+  useEffect(() => () => onToolbarReady?.(null), [onToolbarReady])
 
   const renderPreview = (): JSX.Element | null => {
     if (content === null || strategy === null) return null
@@ -973,15 +1005,15 @@ export default function FileNoteWorkspace({
   }
 
   return (
-    <Stack gap="xs" p="md" className={classes.root} data-testid="file-note-workspace">
-      {/*
-       * Track H (ADR-045): the host file action strip sits above the viewer
-       * at a fixed height. The engine's own toolbar inside the viewer is the
-       * page toolbar; RTWiki's shared rich-text row is not rendered for File
-       * Notes. Back/title stay in the shared EditorHeader above this strip.
-       */}
-      {actionStrip}
-
+    // ADR-052: the office viewer sits flush edge-to-edge on the canvas (no
+    // page padding, no card framing); text-kind previews keep their padded
+    // document inset unchanged.
+    <Stack
+      gap="xs"
+      p={strategy?.kind === 'viewer' ? 0 : 'md'}
+      className={classes.root}
+      data-testid="file-note-workspace"
+    >
       {actionError !== null ? (
         <Alert icon={<IconAlertCircle size={16} />} color="red" variant="light">
           {actionError}
@@ -1033,7 +1065,11 @@ export default function FileNoteWorkspace({
         <>
           {/* biome-ignore lint/a11y/useAriaPropsSupportedByRole: preview state; aria-readonly conveys edit mode to assistive tech */}
           <div
-            className={classes.preview}
+            className={
+              strategy?.kind === 'viewer'
+                ? `${classes.preview} ${classes.previewFlush}`
+                : classes.preview
+            }
             aria-readonly={!editing}
             aria-label={editing ? UI_TEXT.fileNoteEditing : UI_TEXT.fileNoteReadOnly}
           >

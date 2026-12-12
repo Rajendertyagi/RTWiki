@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs'
+import { mkdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, type Page, test } from '@playwright/test'
 import {
@@ -28,6 +28,8 @@ import { createPageViaDialog, openViaFinder, uniqueTitle } from './audit-helpers
  * (tests/fixtures/office-spike/).
  */
 const FIX = join(process.cwd(), 'tests', 'fixtures', 'office-spike')
+/** §13 chrome-homogeneity screenshots (light + dark), inspected by the author. */
+const CHROME13_OUT = 'D:/Coding/OpenCode/user/tmp/opencode/chrome13'
 const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
 const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
 const PPTX_MIME = 'application/vnd.openxmlformats-officedocument.presentationml.presentation'
@@ -157,10 +159,17 @@ test.describe('File Note Phase 2 editing', () => {
     test.setTimeout(180_000)
     const { title } = await uploadFixture(page, 'sample.docx', DOCX_MIME)
     const pageId = await pageIdByTitle(page, title)
-    // Track H chrome: no RTWiki rich-text toolbar row on a File Note page;
-    // the engine's own toolbar is present, and the host action strip shows.
+    // ADR-052 chrome homogeneity: File Notes share the default page
+    // structure — the host Save + ••• actions publish into the shared
+    // toolbar row above the title row (file-toolbar-row, never the rich
+    // row), the retired action strip is gone, and the engine's full ebar
+    // stays inside the viewer.
     await expect(page.getByTestId('rich-toolbar-row')).toHaveCount(0)
-    await expect(page.getByTestId('file-note-action-strip')).toBeVisible()
+    await expect(page.getByTestId('file-note-action-strip')).toHaveCount(0)
+    const toolbarRow = page.getByTestId('file-toolbar-row')
+    await expect(toolbarRow).toBeVisible()
+    await expect(toolbarRow.getByTestId('file-note-save-button')).toBeVisible()
+    await expect(toolbarRow.getByTestId('file-note-more-menu')).toBeVisible()
     await expect(page.getByTestId('file-note-viewer').locator('.de-ebar').first()).toBeVisible({
       timeout: 20_000
     })
@@ -316,30 +325,53 @@ test.describe('File Note Phase 2 editing', () => {
     await expectSearchable(page, pageId, 'EDITED_TOKEN_PPTX_P2')
   })
 
-  test('PDF and CSV are strictly view-only (no engine toolbar, fixed strip)', async ({ page }) => {
+  test('PDF and CSV are strictly view-only (no engine toolbar, fixed toolbar row)', async ({
+    page
+  }) => {
     test.setTimeout(180_000)
     await uploadFixture(page, 'sample.pdf', 'application/pdf')
     await expect(page.getByTestId('file-note-viewer')).toContainText('SPIKE_TOKEN_PDF')
     await expect(page.getByTestId('file-note-save-button')).toHaveCount(0)
     await expect(page.locator('[aria-readonly="true"]')).toBeVisible()
-    // View-only formats show no engine toolbar controls, but the host action
-    // strip keeps its fixed height so the layout does not jump.
+    // View-only formats show no engine toolbar controls, but the shared
+    // toolbar row (ADR-052) keeps its fixed height so the layout does not
+    // jump — the row is present even though it carries no Save button.
     await expect(page.getByTestId('file-note-viewer').locator('.de-ebar')).toHaveCount(0)
-    await expect(page.getByTestId('file-note-action-strip')).toBeVisible()
+    await expect(page.getByTestId('file-toolbar-row')).toBeVisible()
+    await expect(page.getByTestId('file-note-action-strip')).toHaveCount(0)
     // Host chrome: PDF has zoom state, so the floating ZoomBar shows; it is
-    // not a workbook, so no sheet tabs. Neither displaces the action strip.
+    // not a workbook, so no sheet tabs. Neither displaces the toolbar row.
     await expect(page.getByTestId('file-note-viewer').locator('.de-ctl-zoom')).toBeVisible({
       timeout: 20_000
     })
     await expect(page.getByTestId('file-note-viewer').locator('.de-tabs')).toHaveCount(0)
-    const pdfStripHeight = (await page.getByTestId('file-note-action-strip').boundingBox())?.height
+    const pdfRowHeight = (await page.getByTestId('file-toolbar-row').boundingBox())?.height
 
     await uploadFixture(page, 'sample.csv', 'text/csv')
     await expect(page.getByTestId('file-note-viewer')).toContainText('SPIKE_TOKEN_CSV')
     await expect(page.getByTestId('file-note-save-button')).toHaveCount(0)
     await expect(page.getByTestId('file-note-viewer').locator('.de-ebar')).toHaveCount(0)
-    const csvStripHeight = (await page.getByTestId('file-note-action-strip').boundingBox())?.height
-    expect(csvStripHeight).toBe(pdfStripHeight)
+    const csvRowHeight = (await page.getByTestId('file-toolbar-row').boundingBox())?.height
+    expect(csvRowHeight).toBe(pdfRowHeight)
+
+    // Legacy binary Office is view-only too: same fixed-height row, no Save,
+    // no ebar (the synthetic CFB may not mount the engine at all).
+    const legacyTitle = uniqueTitle(`${SPEC_PREFIX}LegacyRow`)
+    await createPageViaDialog(page, legacyTitle, 'file')
+    await openViaFinder(page, legacyTitle)
+    await expect(page.getByTestId('file-note-workspace')).toBeVisible()
+    await page.getByTestId('file-note-file-input').setInputFiles({
+      name: 'legacy.doc',
+      mimeType: 'application/msword',
+      buffer: Buffer.from(buildCfbFixture())
+    })
+    await expect(page.getByTestId('file-note-no-searchable-text')).toBeVisible({
+      timeout: 20_000
+    })
+    await expect(page.getByTestId('file-note-save-button')).toHaveCount(0)
+    await expect(page.locator('.de-ebar')).toHaveCount(0)
+    const legacyRowHeight = (await page.getByTestId('file-toolbar-row').boundingBox())?.height
+    expect(legacyRowHeight).toBe(pdfRowHeight)
   })
 
   test('409 stale-version conflict keeps edits and shows the conflict message', async ({
@@ -503,7 +535,9 @@ test.describe('File Note Phase 2 editing', () => {
   test('engine formatting persists after save', async ({ page }) => {
     test.setTimeout(180_000)
     await uploadFixture(page, 'sample.docx', DOCX_MIME)
-    // The engine toolbar is the page toolbar for File Notes (Track H).
+    // The engine toolbar is the formatting toolbar for File Notes (ADR-045
+    // decision 1, preserved by ADR-052); the host Save button now lives in
+    // the shared toolbar row above the title.
     await expect(page.getByTestId('file-note-viewer').locator('.de-ebar').first()).toBeVisible({
       timeout: 20_000
     })
@@ -549,6 +583,106 @@ test.describe('File Note Phase 2 editing', () => {
       return false
     }, token)
     expect(tokenIsBold).toBe(true)
+  })
+
+  test('§13 chrome homogeneity: row order, full ebar, flush styles (light+dark)', async ({
+    page
+  }) => {
+    test.setTimeout(180_000)
+    mkdirSync(CHROME13_OUT, { recursive: true })
+    // Wide viewport so the engine ebar shows its full control set instead
+    // of collapsing the tail into its More popover.
+    await page.setViewportSize({ width: 1920, height: 1080 })
+    await uploadFixture(page, 'sample.docx', DOCX_MIME)
+    await expect(page.getByTestId('file-note-viewer').locator('.de-ebar').first()).toBeVisible({
+      timeout: 20_000
+    })
+
+    // Default page structure: tabs < toolbar row < title row < viewer <
+    // bottom info strip.
+    const boxY = async (testid: string): Promise<number> => {
+      const box = await page.getByTestId(testid).boundingBox()
+      expect(box, `${testid} must have a box`).not.toBeNull()
+      return box?.y ?? -1
+    }
+    const tabsY = await boxY('tab-strip')
+    const toolbarY = await boxY('file-toolbar-row')
+    const titleY = await boxY('editor-title')
+    const viewerY = await boxY('file-note-viewer')
+    const statusY = await boxY('workspace-status-bar')
+    expect(tabsY).toBeLessThan(toolbarY)
+    expect(toolbarY).toBeLessThan(titleY)
+    expect(titleY).toBeLessThan(viewerY)
+    expect(viewerY).toBeLessThan(statusY)
+
+    // Save + ••• live inside the shared toolbar row; the retired action
+    // strip and the rich row are absent.
+    const row = page.getByTestId('file-toolbar-row')
+    await expect(row.getByTestId('file-note-save-button')).toBeVisible()
+    await expect(row.getByTestId('file-note-more-menu')).toBeVisible()
+    await expect(page.getByTestId('file-note-action-strip')).toHaveCount(0)
+    await expect(page.getByTestId('rich-toolbar-row')).toHaveCount(0)
+
+    // Full engine ebar control set — style picker, font picker and table
+    // button are exactly what the FormatBar subset lacks, so their
+    // presence proves no substitution happened (ADR-045 decision 1).
+    const ebar = page.getByTestId('file-note-viewer').locator('.de-ebar').first()
+    await expect(ebar.locator('[title="Paragraph style"]')).toBeVisible()
+    await expect(ebar.locator('[title="Font"]')).toBeVisible()
+    await expect(ebar.locator('[title="Insert table"]')).toBeVisible()
+
+    // Flush presentation: ebar host shares the toolbar row's chrome surface
+    // and single bottom border; the ebar pill has no radius; the preview
+    // container has no card border/radius. No boxed seams.
+    const flushStyles = (): Promise<{
+      hostBg: string
+      rowBg: string
+      hostBorder: string
+      rowBorder: string
+      ebarRadius: string
+      previewBorderTopWidth: string
+      previewRadius: string
+    }> =>
+      page.getByTestId('file-note-viewer').evaluate((root) => {
+        const host = root.querySelector('.de-ebar-host')
+        const ebarEl = root.querySelector('.de-ebar')
+        const toolbarRow = document.querySelector('[data-testid="file-toolbar-row"]')
+        const preview = root.parentElement
+        const hs = host ? getComputedStyle(host) : null
+        const es = ebarEl ? getComputedStyle(ebarEl) : null
+        const rs = toolbarRow ? getComputedStyle(toolbarRow) : null
+        const ps = preview ? getComputedStyle(preview) : null
+        return {
+          hostBg: hs?.backgroundColor ?? '',
+          rowBg: rs?.backgroundColor ?? '',
+          hostBorder: hs?.borderBottomColor ?? '',
+          rowBorder: rs?.borderBottomColor ?? '',
+          ebarRadius: es?.borderRadius ?? '',
+          previewBorderTopWidth: ps?.borderTopWidth ?? '',
+          previewRadius: ps?.borderRadius ?? ''
+        }
+      })
+    const light = await flushStyles()
+    expect(light.hostBg).toBe(light.rowBg)
+    expect(light.hostBorder).toBe(light.rowBorder)
+    expect(light.ebarRadius).toBe('0px')
+    expect(light.previewBorderTopWidth).toBe('0px')
+    expect(light.previewRadius).toBe('0px')
+    await page.screenshot({ path: `${CHROME13_OUT}/docx-light.png` })
+
+    // Dark scheme: same flush equalities, no boxed seams.
+    await page.emulateMedia({ colorScheme: 'dark' })
+    await page.reload()
+    await expect(page.getByTestId('file-note-viewer').locator('.de-ebar').first()).toBeVisible({
+      timeout: 20_000
+    })
+    const dark = await flushStyles()
+    expect(dark.hostBg).toBe(dark.rowBg)
+    expect(dark.hostBorder).toBe(dark.rowBorder)
+    expect(dark.ebarRadius).toBe('0px')
+    expect(dark.previewBorderTopWidth).toBe('0px')
+    expect(dark.previewRadius).toBe('0px')
+    await page.screenshot({ path: `${CHROME13_OUT}/docx-dark.png` })
   })
 
   test('save during an upload revision is ignored (no second revision)', async ({ page }) => {

@@ -131,6 +131,12 @@ export function PageWorkspace({
   // their toolbar through onToolbarReady into the same row (see below).
   const [richEditor, setRichEditor] = useState<AnyRichEditor | null>(null)
   const [htmlToolbar, setHtmlToolbar] = useState<ReactNode | null>(null)
+  // The File Note's Save + ••• actions, published by its workspace through the
+  // same onToolbarReady callback the HTML page uses (ADR-052). The engine's
+  // formatting controls stay inside the viewer (ADR-045 decision 1); only the
+  // host file actions ride in this shared row, above the title row like every
+  // other page type.
+  const [fileToolbar, setFileToolbar] = useState<ReactNode | null>(null)
   // The Diagram page's creation controls. Handed up by the workspace rather than
   // rendered inside it, so the row is the same one the Rich Note and HTML page
   // use and the three toolbars sit at the same height on every page type. Null
@@ -190,12 +196,14 @@ export function PageWorkspace({
    */
   const [diagramFullscreen, setDiagramFullscreen] = useState(false)
 
-  // R-A: every page type gets the shell — except File Notes (Track H,
-  // ADR-045): their page toolbar is the engine's own in-viewer toolbar, and
-  // their file actions live in the workspace's own strip above the viewer.
-  // Rendering the shared rich-text row there would show controls that do
-  // nothing to an office document.
-  const hasToolbarRow = page.pageType !== 'file'
+  // R-A + ADR-052: every page type gets the shared toolbar row, File Notes
+  // included. A File Note publishes only its host file actions (Save + •••)
+  // into the row; the engine's full formatting toolbar stays inside the
+  // viewer (ADR-045 decision 1, preserved by ADR-052), so no control in the
+  // shared row pretends to act on an office document. The row keeps its
+  // fixed height while the workspace mounts, so view-only formats do not
+  // jump when the published node arrives.
+  const hasToolbarRow = true
 
   return (
     <div className={classes.workspace}>
@@ -209,7 +217,9 @@ export function PageWorkspace({
                 ? 'markdown-toolbar-row'
                 : page.pageType === 'code'
                   ? 'code-toolbar-row'
-                  : 'rich-toolbar-row'
+                  : page.pageType === 'file'
+                    ? 'file-toolbar-row'
+                    : 'rich-toolbar-row'
           }
           aria-busy={page.pageType === 'rich' && !richEditor}
         >
@@ -332,6 +342,17 @@ export function PageWorkspace({
                 <span />
               </div>
             )
+          ) : page.pageType === 'file' ? (
+            // The File Note workspace publishes its Save + ••• node here
+            // (ADR-052). Until it mounts the skeleton holds the fixed row
+            // height, so the title and viewer never shift.
+            (fileToolbar ?? (
+              <div className={classes.toolbarSkeleton} aria-hidden="true">
+                <span />
+                <span />
+                <span />
+              </div>
+            ))
           ) : (
             <div className={classes.toolbarSkeleton} aria-hidden="true">
               <span />
@@ -369,6 +390,7 @@ export function PageWorkspace({
           onSaveStateChange={onSaveStateChange}
           onRichEditorReady={setRichEditor}
           onToolbarReady={setHtmlToolbar}
+          onFileToolbarReady={setFileToolbar}
           onDiagramCreateActionsReady={setDiagramActions}
           onMarkdownCapabilitiesReady={setMarkdownCapabilities}
           onMarkdownViewSwitchReady={setMarkdownViewSwitch}
@@ -405,6 +427,7 @@ function PageEditors({
   onSaveStateChange,
   onRichEditorReady,
   onToolbarReady,
+  onFileToolbarReady,
   onDiagramCreateActionsReady,
   onMarkdownCapabilitiesReady,
   onMarkdownViewSwitchReady,
@@ -428,6 +451,8 @@ function PageEditors({
   onSaveStateChange: (state: { isDirty: boolean; saveState: StatusSaveState }) => void
   onRichEditorReady: (editor: AnyRichEditor | null) => void
   onToolbarReady?: (node: ReactNode | null) => void
+  /** Receives the File Note's published Save + ••• node for the shared row (ADR-052). */
+  onFileToolbarReady?: (node: ReactNode | null) => void
   onDiagramCreateActionsReady?: (actions: DiagramCreateActions | null) => void
   /**
    * Receives the Markdown page's editing capabilities.
@@ -569,6 +594,7 @@ function PageEditors({
           onFlushRef={onFlushRef}
           onSaveStateChange={onSaveStateChange}
           onFileNoteStatusChange={onFileNoteStatusChange}
+          onToolbarReady={onFileToolbarReady}
         />
       </Suspense>
     )
