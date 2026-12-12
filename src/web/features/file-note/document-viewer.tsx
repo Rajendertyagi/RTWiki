@@ -1,4 +1,11 @@
-import { createViewerController, DocViewer, useViewerState } from '@p10node/office-engine'
+import {
+  createViewerController,
+  DocViewer,
+  SheetTabs,
+  useThemeRoot,
+  useViewerState,
+  ZoomBar
+} from '@p10node/office-engine'
 import '@p10node/office-engine/styles.css'
 import officeWorkerUrl from '@p10node/office-engine/worker?url'
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
@@ -41,6 +48,22 @@ import { viewerPdfAssetsUrl } from './viewer-config.js'
  * while saving, so keystrokes typed during the flight would be accepted and
  * then lost when the saved bytes reload. The overlay makes them simply not
  * land (ADR-045).
+ *
+ * Headless chrome the engine suppresses with `headless` is restored here as
+ * host controls driven by the same controller (the engine's `chrome.tsx`
+ * controls for a headless viewer): `<SheetTabs>` as a full-width strip below
+ * the document area (the built-in workbook tabs sit at the bottom of the
+ * sheet view; the control renders nothing for non-workbooks) and
+ * `<ZoomBar>` floating at the bottom-right of the document area (where the
+ * built-in zoom pill sits; the control renders nothing for spreadsheets,
+ * which have no zoom state, so the two never show together and neither
+ * displaces the fixed-height host action strip above the viewer). Both sit
+ * inside the inert host container, so they are blocked during a save flight
+ * like the document itself. They render outside `<DocViewer>`'s own
+ * `.de-root`, so each is wrapped in a `useThemeRoot(..., { host: true })`
+ * root carrying the same RTWiki-mapped engine theme tokens the viewer root
+ * carries; the engine controller remains the only state — no RTWiki-side
+ * sheet or zoom state is duplicated.
  *
  * The bytes are passed straight in as a `Uint8Array` — no document fetch. The
  * engine worker is a same-origin Vite asset (no blob worker, which the CSP
@@ -110,6 +133,13 @@ export const DocumentViewer = forwardRef<DocumentViewerHandle, DocumentViewerPro
     const controller = useMemo(() => createViewerController(), [])
     const engineTheme = useMemo(() => fileNoteEngineTheme(theme), [theme])
     const viewerState = useViewerState(controller)
+    // Theme root for the host chrome controls below: same tokens as the
+    // viewer's own root, sized by content (`host`) rather than by the viewer.
+    const { className: chromeRootClassName, style: chromeRootStyle } = useThemeRoot(
+      engineTheme,
+      undefined,
+      { host: true }
+    )
 
     useImperativeHandle(
       ref,
@@ -172,25 +202,41 @@ export const DocumentViewer = forwardRef<DocumentViewerHandle, DocumentViewerPro
         inert={inputBlocked === true}
         aria-busy={inputBlocked === true || undefined}
       >
-        <DocViewer
-          src={bytes}
-          name={name}
-          editable={editable}
-          allowEdit={false}
-          allowSave={editable}
-          allowDownload={false}
-          allowOpen={false}
-          fileMenu={false}
-          headless={true}
-          captureSelectAll={false}
-          injectStyles={false}
-          theme={engineTheme}
-          worker={officeWorker}
-          pdfjs={pdfjs}
-          controller={controller}
-          onSave={onSave}
-          onError={handleEngineError}
-        />
+        <div className="rtwiki-file-note-viewer-main">
+          <DocViewer
+            src={bytes}
+            name={name}
+            editable={editable}
+            allowEdit={false}
+            allowSave={editable}
+            allowDownload={false}
+            allowOpen={false}
+            fileMenu={false}
+            headless={true}
+            captureSelectAll={false}
+            injectStyles={false}
+            theme={engineTheme}
+            worker={officeWorker}
+            pdfjs={pdfjs}
+            controller={controller}
+            onSave={onSave}
+            onError={handleEngineError}
+          />
+          <div
+            className={`${chromeRootClassName} rtwiki-file-note-zoom`}
+            style={chromeRootStyle}
+            data-testid="file-note-zoom"
+          >
+            <ZoomBar controller={controller} />
+          </div>
+        </div>
+        <div
+          className={`${chromeRootClassName} rtwiki-file-note-sheet-tabs`}
+          style={chromeRootStyle}
+          data-testid="file-note-sheet-tabs"
+        >
+          <SheetTabs controller={controller} />
+        </div>
       </div>
     )
   }

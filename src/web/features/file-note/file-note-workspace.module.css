@@ -57,17 +57,62 @@
   overflow-wrap: anywhere;
 }
 
-/* The viewer injects its own themed tokens; the host only supplies the box. */
+/* The viewer injects its own themed tokens; the host only supplies the box.
+   Column layout: the document area grows, the sheet-tab strip below it keeps
+   its engine height, and the strip collapses to nothing for formats whose
+   SheetTabs renders null (no layout jump). */
 :global(.rtwiki-file-note-viewer) {
   flex: 1;
   min-height: 0;
   overflow: auto;
   width: 100%;
+  display: flex;
+  flex-direction: column;
 }
 
-/* office-engine needs an explicit height; the host box above supplies it. */
-:global(.rtwiki-file-note-viewer) > * {
-  height: 100%;
+/* Document area: office-engine needs an explicit height; this box supplies
+   it. The viewer's own root is the first child and fills the area; the
+   floating zoom host after it is absolutely positioned, out of flow. */
+:global(.rtwiki-file-note-viewer-main) {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+}
+
+:global(.rtwiki-file-note-viewer-main) > :first-child {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+}
+
+/* Floating zoom (bottom-right of the document area, where the engine's
+   built-in zoom pill sits): a content-sized pill on Mantine tokens. The
+   two-class selector outranks `.de-root`'s relative positioning and full
+   width from the host theme root. */
+:global(.rtwiki-file-note-viewer) :global(.rtwiki-file-note-zoom) {
+  position: absolute;
+  right: var(--mantine-spacing-sm);
+  bottom: var(--mantine-spacing-sm);
+  width: auto;
+  padding: 2px;
+  background: var(--mantine-color-body);
+  border: 1px solid var(--mantine-color-default-border);
+  border-radius: var(--mantine-radius-md);
+  box-shadow: var(--mantine-shadow-sm);
+}
+
+/* ZoomBar renders nothing for spreadsheets (no zoom state), leaving this
+   host wrapper empty; collapse it so its pill chrome does not show. */
+:global(.rtwiki-file-note-viewer) :global(.rtwiki-file-note-zoom:empty) {
+  display: none;
+}
+
+/* Sheet-tab strip below the document area: full width, never shrinks; the
+   engine's `.de-tabs` inside supplies its own height and styling. */
+:global(.rtwiki-file-note-viewer) :global(.rtwiki-file-note-sheet-tabs) {
+  flex: none;
   width: 100%;
 }
 

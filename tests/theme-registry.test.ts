@@ -432,7 +432,11 @@ describe('inline style objects', () => {
       'src/web/features/tabs/tab-strip.tsx:164':
         'dnd-kit sortable transform/transition/zIndex (definition at :147-151)',
       'src/web/features/sidebar/tree-context-menu.tsx:365':
-        'context-menu anchor positioned at runtime pointer coordinates (definition at :145-151)'
+        'context-menu anchor positioned at runtime pointer coordinates (definition at :145-151)',
+      'src/web/features/file-note/document-viewer.tsx:227':
+        'office-engine useThemeRoot host style for the floating ZoomBar: carries only --de-* custom properties from fileNoteEngineTheme (themeStyle output), no layout or paint literals (definition at :138-142)',
+      'src/web/features/file-note/document-viewer.tsx:235':
+        'office-engine useThemeRoot host style for the SheetTabs strip: carries only --de-* custom properties from fileNoteEngineTheme (themeStyle output), no layout or paint literals (definition at :138-142)'
     }
 
     /** Every `style={...}` JSX expression, brace-matched from the outer `{`. */

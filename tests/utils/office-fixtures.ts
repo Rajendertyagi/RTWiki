@@ -126,6 +126,58 @@ export function buildCfbFixture(options: CfbFixtureOptions = {}): Uint8Array {
   return bytes
 }
 
+export const XLSX_ALPHA_SHEET = 'Alpha'
+export const XLSX_BETA_SHEET = 'Beta'
+export const XLSX_ALPHA_TOKEN = 'SPIKE_TOKEN_XLSX_ALPHA'
+export const XLSX_BETA_TOKEN = 'SPIKE_TOKEN_XLSX_BETA'
+
+function xlsxSheetXml(token: string): string {
+  return (
+    `${XML_DECLARATION}<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">` +
+    `<sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>${token}</t></is></c></row></sheetData></worksheet>`
+  )
+}
+
+/**
+ * Minimal two-sheet XLSX (Alpha/Beta, one inline-string cell each), built
+ * with the shared store-only ZIP writer like the blank generator's parts —
+ * no binary fixture committed. Proves SheetTabs switching: the second
+ * sheet's cell is only reachable through its tab.
+ */
+export function buildTwoSheetXlsxFixture(): Uint8Array {
+  const contentTypes =
+    `${XML_DECLARATION}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">` +
+    '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
+    '<Default Extension="xml" ContentType="application/xml"/>' +
+    '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>' +
+    '<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>' +
+    '<Override PartName="/xl/worksheets/sheet2.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>' +
+    '</Types>'
+  const workbook =
+    `${XML_DECLARATION}<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">` +
+    `<bookViews><workbookView activeTab="0"/></bookViews><sheets>` +
+    `<sheet name="${XLSX_ALPHA_SHEET}" sheetId="1" r:id="rId1"/>` +
+    `<sheet name="${XLSX_BETA_SHEET}" sheetId="2" r:id="rId2"/>` +
+    '</sheets></workbook>'
+  const workbookRels =
+    `${XML_DECLARATION}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">` +
+    '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>' +
+    '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/>' +
+    '</Relationships>'
+  const packageRels =
+    `${XML_DECLARATION}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">` +
+    '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>' +
+    '</Relationships>'
+  return zipStoreFiles([
+    { name: '[Content_Types].xml', data: contentTypes },
+    { name: '_rels/.rels', data: packageRels },
+    { name: 'xl/workbook.xml', data: workbook },
+    { name: 'xl/_rels/workbook.xml.rels', data: workbookRels },
+    { name: 'xl/worksheets/sheet1.xml', data: xlsxSheetXml(XLSX_ALPHA_TOKEN) },
+    { name: 'xl/worksheets/sheet2.xml', data: xlsxSheetXml(XLSX_BETA_TOKEN) }
+  ])
+}
+
 export const RTF_FIXTURE_TEXT = '{\\rtf1\\ansi SPIKE_TOKEN_RTF}'
 
 export const TSV_FIXTURE_TEXT = 'name\tvalue\nSPIKE_TOKEN_TSV\t42\n'
