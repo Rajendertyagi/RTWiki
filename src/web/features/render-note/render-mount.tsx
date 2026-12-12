@@ -8,6 +8,7 @@ import * as jsxDevRuntime from 'react/jsx-dev-runtime'
 import * as jsxRuntime from 'react/jsx-runtime'
 import { UI_TEXT } from '../../config/index.js'
 import { debugLog } from '../../diagnostics/debug-log.js'
+import { markHandled, reportClientError } from '../../diagnostics/error-reporter.js'
 import { startRenderDiagramObserver } from './render-diagram-hydrate.js'
 import classes from './render-note.module.css'
 
@@ -240,7 +241,12 @@ export function RenderMount({
         api: RenderApi
       ) => void
       execute(handle.modules, handle, api)
-    } catch {
+    } catch (e) {
+      // Report sanitized diagnostics (name/message/location only, same as
+      // RenderErrorBoundary) so execution failures are diagnosable from
+      // logs instead of failing silently into the generic runtime error.
+      markHandled(e)
+      reportClientError('render_mount_execute', { component: 'RenderMount', error: e })
       fail()
     }
 
