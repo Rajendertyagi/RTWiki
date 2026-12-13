@@ -132,11 +132,10 @@ export function PageWorkspace({
   // their toolbar through onToolbarReady into the same row (see below).
   const [richEditor, setRichEditor] = useState<AnyRichEditor | null>(null)
   const [htmlToolbar, setHtmlToolbar] = useState<ReactNode | null>(null)
-  // The File Note's Save + ••• actions, published by its workspace through the
-  // same onToolbarReady callback the HTML page uses (ADR-052). The engine's
-  // formatting controls stay inside the viewer (ADR-045 decision 1); only the
-  // host file actions ride in this shared row, above the title row like every
-  // other page type.
+  // The File Note's shared-row node (ebar slot + Save + •••), published by
+  // its workspace through the same onToolbarReady callback the HTML page
+  // uses (ADR-052; ADR-053 relocates the engine's full formatting bar into
+  // the slot). The row sits above the title row like every other page type.
   const [fileToolbar, setFileToolbar] = useState<ReactNode | null>(null)
   // The Diagram page's creation controls. Handed up by the workspace rather than
   // rendered inside it, so the row is the same one the Rich Note and HTML page
@@ -197,13 +196,13 @@ export function PageWorkspace({
    */
   const [diagramFullscreen, setDiagramFullscreen] = useState(false)
 
-  // R-A + ADR-052: every page type gets the shared toolbar row, File Notes
-  // included. A File Note publishes only its host file actions (Save + •••)
-  // into the row; the engine's full formatting toolbar stays inside the
-  // viewer (ADR-045 decision 1, preserved by ADR-052), so no control in the
-  // shared row pretends to act on an office document. The row keeps its
-  // fixed height while the workspace mounts, so view-only formats do not
-  // jump when the published node arrives.
+  // R-A + ADR-052 + ADR-053: every page type gets the shared toolbar row,
+  // File Notes included. A File Note publishes its ebar slot + host file
+  // actions (Save + •••) into the row; the engine's full formatting bar
+  // relocates into the slot (ADR-053), so the row's controls are the real
+  // engine controls, not a subset. The row keeps its fixed 40px height
+  // while the workspace mounts, so view-only formats (empty slot, no Save)
+  // do not jump when the published node arrives.
   const hasToolbarRow = true
 
   return (
@@ -344,9 +343,9 @@ export function PageWorkspace({
               </div>
             )
           ) : page.pageType === 'file' ? (
-            // The File Note workspace publishes its Save + ••• node here
-            // (ADR-052). Until it mounts the skeleton holds the fixed row
-            // height, so the title and viewer never shift.
+            // The File Note workspace publishes its ebar slot + Save + •••
+            // node here (ADR-052/053). Until it mounts the skeleton holds
+            // the fixed row height, so the title and viewer never shift.
             (fileToolbar ?? (
               <div className={classes.toolbarSkeleton} aria-hidden="true">
                 <span />

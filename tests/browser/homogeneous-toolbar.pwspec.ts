@@ -143,6 +143,36 @@ test.describe('homogeneous toolbar on every CodeMirror surface', () => {
     await expect(bar.getByRole('button', { name: 'Bold' })).toBeVisible()
   })
 
+  test('File Note: shared row above title carries the ebar slot + ••• (ADR-053)', async ({
+    page,
+    request
+  }) => {
+    await page.setViewportSize(WIDE)
+    // An empty File Note has no document yet: the shared row still renders
+    // at the fixed height with an empty ebar slot and the ••• menu, in the
+    // same tabs → toolbar → title position as every other page type. The
+    // full editable-bar assertions live in file-note-edit.pwspec.ts.
+    const id = await seedPage(request, 'file', '')
+    await openById(page, id)
+    await expect(page.getByTestId('file-note-workspace')).toBeVisible({ timeout: 20_000 })
+    const row = page.getByTestId('file-toolbar-row')
+    await expect(row).toBeVisible()
+    // Empty slot: attached and flexing to the row width, but zero-height
+    // until an editable document's bar relocates into it.
+    await expect(row.getByTestId('file-note-ebar-slot')).toBeAttached()
+    await expect(row.getByTestId('file-note-more-menu')).toBeVisible()
+    await expect(row.locator('.de-ebar')).toHaveCount(0)
+    await expect(page.getByTestId('rich-toolbar-row')).toHaveCount(0)
+    const boxY = async (testid: string): Promise<number> => {
+      const box = await page.getByTestId(testid).boundingBox()
+      expect(box, `${testid} must have a box`).not.toBeNull()
+      return box?.y ?? -1
+    }
+    expect(await boxY('tab-strip')).toBeLessThan(await boxY('file-toolbar-row'))
+    expect(await boxY('file-toolbar-row')).toBeLessThan(await boxY('editor-title'))
+    expect((await row.boundingBox())?.height).toBe(40)
+  })
+
   test('Render Note: a format failure surfaces in the global status bar', async ({
     page,
     request
