@@ -1145,6 +1145,71 @@ test.describe('Diagram page layout', () => {
     const after = await container.evaluate((el) => el.getBoundingClientRect().width)
     expect(after, 'the Small preset narrows the block').toBeLessThan(before)
   })
+
+  test('an unparseable diagram page offers no creation actions and is never overwritten', async ({
+    page,
+    request
+  }) => {
+    // The server refuses malformed diagram content on create/update, so a
+    // corrupt stored document can only arrive from outside those paths
+    // (legacy bytes, a damaged database). The list response is mutated
+    // in-flight to deliver exactly that to the workspace: the same bytes
+    // the parse-failure branch exists for.
+    const title = `ParseFail ${Date.now()}`
+    const validContent = JSON.stringify({
+      version: 2,
+      type: 'diagram',
+      blocks: [{ id: 'main', source: 'flowchart TD\n    A[Start] --> B[End]' }]
+    })
+    const malformed = '{"version":2,"type":"diagram","blocks":"corrupt-not-a-list"}'
+    const res = await request.post('/api/pages', {
+      data: { title, pageType: 'diagram', content: validContent }
+    })
+    expect(res.status(), 'the seeded diagram page should be created').toBe(201)
+    const seededId = ((await res.json()) as { page: { id: string } }).page.id
+
+    await page.route('**/api/pages**', async (route) => {
+      const req = route.request()
+      if (req.method() !== 'GET' || !req.url().includes('/api/pages?')) {
+        await route.continue()
+        return
+      }
+      const upstream = await route.fetch()
+      const body = (await upstream.json()) as {
+        pages?: Array<{ id: string; content?: string }>
+      }
+      for (const candidate of body.pages ?? []) {
+        if (candidate.id === seededId) candidate.content = malformed
+      }
+      await route.fulfill({
+        status: upstream.status(),
+        contentType: 'application/json',
+        body: JSON.stringify(body)
+      })
+    })
+
+    try {
+      await page.goto('/')
+      await page.getByRole('button', { name: `Open ${title}`, exact: true }).click()
+
+      await expect(page.getByTestId('diagram-workspace')).toBeVisible({ timeout: 20_000 })
+      await expect(page.getByTestId('diagram-parse-error')).toBeVisible()
+      // The stored bytes are shown verbatim, read-only.
+      await expect(page.getByTestId('diagram-parse-raw')).toContainText('corrupt-not-a-list')
+
+      // No creation controls: registering them would let one click serialize
+      // a fresh block list over the document the workspace cannot read.
+      await expect(page.getByTestId('diagram-add-block')).toHaveCount(0)
+      await expect(page.getByTestId('template-bar')).toHaveCount(0)
+
+      // Past the autosave debounce, nothing may have been written: the
+      // stored content (read unmutated, straight from the API) is intact.
+      await page.waitForTimeout(2600)
+      expect(await storedContent(request, title)).toBe(validContent)
+    } finally {
+      await page.unrouteAll({ behavior: 'wait' })
+    }
+  })
 })
 
 test.describe('Rich Document Mermaid blocks', () => {

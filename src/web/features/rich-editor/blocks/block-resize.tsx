@@ -474,6 +474,32 @@ export function ResizableBlockContainer({
     setDragSize(null)
   }
 
+  /**
+   * Ends a drag the browser interrupted — `pointercancel` (touch scroll,
+   * gesture takeover) or `lostpointercapture` — without committing.
+   *
+   * Mirrors `pane-divider.tsx`, which binds its end handler to all three of
+   * pointerup / pointercancel / lostpointercapture, with one deliberate
+   * difference: a cancelled resize commits nothing. The size was never
+   * confirmed by a release, so the box returns to its stored size.
+   *
+   * Clearing the live properties here is safe in a way it is not on the
+   * pointerup path (see the note above `clearLive`): there is no commit for
+   * React to publish first, so removing the live size cannot leave the
+   * target with neither size. The layout effect on `dragSize` clears again
+   * after the state update, which is idempotent.
+   *
+   * The origin guard makes the lost-capture event that follows a normal
+   * pointerup a no-op: `onPointerUp` has already nulled the origin, so this
+   * cannot clear the live size ahead of the committed one on that path.
+   */
+  const onPointerCancel = (): void => {
+    if (dragOriginRef.current === null) return
+    dragOriginRef.current = null
+    setDragSize(null)
+    clearLive()
+  }
+
   /*
    * The width this container can actually occupy: the same single boundary the drag and
    * the keyboard use — see `blockWidthBoundary`. A preset therefore stores the width it
@@ -539,6 +565,8 @@ export function ResizableBlockContainer({
           onPointerDown={onPointerDown}
           onPointerMove={onPointerMove}
           onPointerUp={onPointerUp}
+          onPointerCancel={onPointerCancel}
+          onLostPointerCapture={onPointerCancel}
           onKeyDown={(event) => {
             // Keyboard-equivalent resizing in 40px steps.
             const step = 40

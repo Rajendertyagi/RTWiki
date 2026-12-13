@@ -709,4 +709,90 @@ test.describe('diagram block resize geometry', () => {
       'and it must be the size that was drawn at release'
     ).toEqual(released)
   })
+
+  test('a pointercancel mid-drag clears the live size and commits nothing', async ({
+    page,
+    request
+  }) => {
+    // The browser interrupts a drag with pointercancel (touch scroll,
+    // gesture takeover) instead of pointerup. The resize handle used to
+    // bind only down/move/up, so the drag state and the `--block-*-live`
+    // properties written straight onto the item were left behind — the box
+    // stayed painted at the in-flight size with no release ever coming.
+    const title = `PtrCancel ${Date.now()}`
+    await seedDiagramPage(request, title, {})
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await openSurface(page, title, `${DIAGRAM_PAGE.blockSvg} svg`)
+
+    const container = page.locator(DIAGRAM_PAGE.container)
+    const item = page.locator(DIAGRAM_PAGE.item)
+    await expect(container).toHaveAttribute('data-width', '')
+
+    const handle = page.getByTestId(DIAGRAM_PAGE.handle)
+    await handle.scrollIntoViewIfNeeded()
+    const box = await handle.boundingBox()
+    if (box === null) throw new Error('resize handle not visible')
+    const from = { x: box.x + box.width / 2, y: box.y + box.height / 2 }
+
+    await page.mouse.move(from.x, from.y)
+    await page.mouse.down()
+    await page.mouse.move(from.x - 140, from.y - 40, { steps: 8 })
+
+    // The drag is live: the in-flight size is published on the item.
+    await expect
+      .poll(
+        async () =>
+          item.evaluate((el) => ({
+            live: (el as HTMLElement).style.getPropertyValue('--block-width-live').trim(),
+            attr: el.getAttribute('data-live')
+          })),
+        { timeout: 10_000, message: 'the live size must be published mid-drag' }
+      )
+      .toEqual({ live: expect.stringMatching(/^\d+px$/), attr: 'true' })
+
+    // The browser cancels the drag instead of releasing it.
+    await handle.evaluate((el) => {
+      el.dispatchEvent(
+        new PointerEvent('pointercancel', {
+          bubbles: true,
+          cancelable: true,
+          pointerId: 1,
+          clientX: 0,
+          clientY: 0
+        })
+      )
+    })
+
+    await expect
+      .poll(
+        async () =>
+          item.evaluate((el) => ({
+            live: (el as HTMLElement).style.getPropertyValue('--block-width-live').trim(),
+            liveH: (el as HTMLElement).style.getPropertyValue('--block-height-live').trim(),
+            attr: el.getAttribute('data-live')
+          })),
+        { timeout: 10_000, message: 'the live size must be cleared on cancel' }
+      )
+      .toEqual({ live: '', liveH: '', attr: null })
+
+    // The real release still arrives afterwards; with the drag already
+    // cancelled it must not commit the in-flight size.
+    await page.mouse.up()
+    await page.waitForTimeout(800)
+    await expect(container, 'no size was committed').toHaveAttribute('data-width', '')
+    await expect(container).toHaveAttribute('data-height', '')
+
+    // And nothing reached the stored document either.
+    const list = await request.get('/api/pages')
+    const pages = ((await list.json()) as { pages: Array<{ title: string; content: string }> })
+      .pages
+    const stored = pages.find((p) => p.title === title)
+    const blocks = (
+      JSON.parse(stored?.content ?? '{}') as {
+        blocks?: Array<{ width?: string; height?: string }>
+      }
+    ).blocks
+    expect(blocks?.[0]?.width, 'no width in the stored block').toBeUndefined()
+    expect(blocks?.[0]?.height, 'no height in the stored block').toBeUndefined()
+  })
 })

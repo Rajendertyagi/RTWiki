@@ -39,6 +39,11 @@ export function EditorHeader({
   const [editing, setEditing] = useState(false)
   const [historyOpened, setHistoryOpened] = useState(false)
   const inputRef = useRef<HTMLInputElement | null>(null)
+  // Set by Escape before it blurs the input, so the blur handler that the
+  // blur() call runs synchronously (with the pre-update `title` closure)
+  // restores instead of committing the rename. Cleared by that handler, and
+  // again after blur() returns in case no blur handler ran at all.
+  const cancellingRef = useRef(false)
 
   useEffect(() => {
     setTitle(page.title)
@@ -49,6 +54,12 @@ export function EditorHeader({
   }, [editing])
 
   const handleBlur = async (): Promise<void> => {
+    if (cancellingRef.current) {
+      cancellingRef.current = false
+      setEditing(false)
+      setTitle(page.title)
+      return
+    }
     setEditing(false)
     const trimmed = title.trim()
     if (!trimmed || trimmed === page.title) {
@@ -58,16 +69,21 @@ export function EditorHeader({
     await onRename(trimmed)
   }
 
-  // Enter commits via blur (handleBlur performs the rename); Escape restores
-  // the original title before blurring so handleBlur sees no change to save.
+  // Enter commits via blur (handleBlur performs the rename); Escape cancels.
+  // Restoring the title state alone is not enough: blur() runs handleBlur
+  // synchronously with the pre-update closure, so it would still see the
+  // typed title and commit it. The cancelling flag is what tells that
+  // synchronous handler to restore instead.
   const handleKeyDown = getHotkeyHandler([
     ['Enter', (event) => (event.target as HTMLInputElement).blur()],
     [
       'Escape',
       (event) => {
+        cancellingRef.current = true
         setTitle(page.title)
         setEditing(false)
         ;(event.target as HTMLInputElement).blur()
+        cancellingRef.current = false
       }
     ]
   ])

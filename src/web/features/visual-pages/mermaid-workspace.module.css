@@ -461,6 +461,22 @@
   max-height: 100%;
 }
 
+/* The unparseable document's stored bytes, shown read-only under the parse
+   error. Wraps rather than scrolling the page sideways; the workspace root
+   is the scroll owner above it. */
+.parseRaw {
+  margin: 0;
+  padding: var(--mantine-spacing-sm);
+  border: 1px solid var(--rtwiki-border, var(--mantine-color-default-border));
+  border-radius: var(--mantine-radius-sm);
+  background: var(--rtwiki-pane, var(--mantine-color-body));
+  font-family: var(--mantine-font-family-monospace);
+  font-size: var(--mantine-font-size-sm);
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+
 .statusRow {
   display: flex;
   align-items: center;

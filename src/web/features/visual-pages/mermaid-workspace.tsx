@@ -340,6 +340,13 @@ export default function MermaidPageWorkspace({
    * `storedContent` against, so recording it here is part of the same invariant.
    */
   const adoptBlocks = (next: NormalisedVisualPageBlock[]): void => {
+    // An unparseable stored document reads as an empty block list above, so
+    // serializing `next` here would write a fresh list over content this
+    // workspace could not read — one click on Add discarding the malformed
+    // document. Every write path (add, template, apply, remove, move,
+    // resize, language) funnels through this one function, so gating it
+    // here makes the stored bytes unreachable from any of them.
+    if (parseFailed) return
     const content = serializeVisualPageBlocks(pageType, next)
     localContentRef.current = content
     setBlocks(next)
@@ -469,7 +476,7 @@ export default function MermaidPageWorkspace({
    * that lives here. Carrying it means the button is genuinely disabled at the
    * cap and says so, instead of being clickable and silently doing nothing.
    */
-  const canAddBlock = blocks.length < MAX_VISUAL_PAGE_BLOCKS
+  const canAddBlock = !parseFailed && blocks.length < MAX_VISUAL_PAGE_BLOCKS
   const readCreateActions = (): DiagramCreateActions => ({
     pickTemplate: (source: string) => addBlockWithSourceRef.current(source),
     // Both actions call *through* their ref rather than storing what it holds.
@@ -504,15 +511,25 @@ export default function MermaidPageWorkspace({
   // biome-ignore lint/correctness/useExhaustiveDependencies: see above - readCreateActions is a per-render closure and listing it would re-register on every render.
   useEffect(() => {
     if (!onCreateActionsReady) return
+    // While the stored document is unparseable there is nothing safe to add
+    // to: registering the actions would put Add/template controls on a page
+    // whose only possible write discards the stored content. The cleanup
+    // above has already handed `null` up when this flips, so the toolbar
+    // row renders no creation controls at all.
+    if (parseFailed) return
     onCreateActionsReady(readCreateActions())
     return () => onCreateActionsReady(null)
-  }, [onCreateActionsReady])
+  }, [onCreateActionsReady, parseFailed])
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: as above - only canAddBlock can change the handed-up value without a remount.
   useEffect(() => {
     if (!onCreateActionsReady) return
+    // Same gate as registration: without it this refresh effect would
+    // re-register the actions (with `canAdd: false`, but the template bar
+    // still callable) right after the registration effect nulled them.
+    if (parseFailed) return
     onCreateActionsReady(readCreateActions())
-  }, [onCreateActionsReady, canAddBlock])
+  }, [onCreateActionsReady, canAddBlock, parseFailed])
 
   const removeBlock = (index: number): void => {
     // The schema requires at least one block, so the last one cannot be removed.
@@ -735,13 +752,21 @@ export default function MermaidPageWorkspace({
               {isDirty ? UI_TEXT.saveStatusPending : UI_TEXT.saveStatusSaved}
             </Text>
           </Group>
-          <DiagramToolbar actions={readCreateActions()} />
+          {parseFailed ? null : <DiagramToolbar actions={readCreateActions()} />}
         </div>
       ) : null}
       {parseFailed ? (
-        <Text size="sm" c="red" role="alert" data-testid={`${pageType}-parse-error`}>
-          {parsed.error}
-        </Text>
+        <>
+          <Text size="sm" c="red" role="alert" data-testid={`${pageType}-parse-error`}>
+            {parsed.error}
+          </Text>
+          {/* The stored bytes, verbatim and read-only: the document could not
+              be parsed into blocks, so this is the only view of it the user
+              gets — and the evidence that nothing here overwrote it. */}
+          <pre className={classes.parseRaw} data-testid={`${pageType}-parse-raw`}>
+            {storedContent}
+          </pre>
+        </>
       ) : editingIndex !== null ? (
         <>
           <Group justify="space-between" wrap="nowrap" className={classes.editBar}>
