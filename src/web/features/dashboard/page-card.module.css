@@ -9,8 +9,8 @@
   --page-card-type-pad-inline: 7px;
   --page-card-menu-offset: var(--mantine-spacing-sm);
   --page-card-menu-z-index: 2;
-  background: var(--rtwiki-pane, var(--mantine-color-body));
-  border: 1px solid var(--rtwiki-border, var(--mantine-color-default-border));
+  background: var(--rtwiki-surface-chrome, var(--mantine-color-body));
+  border: 1px solid var(--mantine-color-default-border, var(--mantine-color-default-border));
   border-radius: var(--mantine-radius-md);
   transition:
     box-shadow var(--rtwiki-motion-card-hover) ease,
@@ -79,7 +79,7 @@
 }
 
 .cardOpen:focus-visible {
-  outline: var(--rtwiki-focus-ring-width) solid var(--mantine-color-blue-filled);
+  outline: var(--rtwiki-focus-ring-width) solid var(--mantine-primary-color-filled);
   outline-offset: var(--rtwiki-focus-ring-offset);
 }
 
@@ -115,7 +115,7 @@
   font-weight: 700;
   line-height: var(--page-card-title-row-size);
   letter-spacing: -0.01em;
-  color: var(--rtwiki-text, var(--mantine-color-text));
+  color: var(--mantine-color-text, var(--mantine-color-text));
 }
 
 /* Larger preview: type + date moved to a corner, so the body gets the room. */
@@ -142,7 +142,7 @@
   justify-content: center;
   gap: var(--mantine-spacing-xs);
   flex: 1;
-  color: var(--rtwiki-text-muted, var(--mantine-color-dimmed));
+  color: var(--mantine-color-dimmed, var(--mantine-color-dimmed));
   font-size: var(--mantine-font-size-sm);
 }
 

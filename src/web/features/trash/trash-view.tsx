@@ -286,7 +286,6 @@ export function TrashView({ onRestorePage }: TrashViewProps): JSX.Element {
                               <ActionIcon
                                 className={classes.actionButton}
                                 variant="light"
-                                color="blue"
                                 size="sm"
                                 aria-label={UI_TEXT.restoreAction}
                                 onClick={() => void handleRestore(page.id)}
@@ -386,7 +385,6 @@ export function TrashView({ onRestorePage }: TrashViewProps): JSX.Element {
                               <ActionIcon
                                 className={classes.actionButton}
                                 variant="light"
-                                color="blue"
                                 size="sm"
                                 aria-label={UI_TEXT.attachmentRestoreLabel}
                                 onClick={() => void handleRestoreAttachment(attachment.id)}

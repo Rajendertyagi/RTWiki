@@ -303,12 +303,12 @@ test.describe('C8/C10 — third-party and pseudo surfaces', () => {
         true
       )
 
-      // customization.css maps --bn-colors-editor-text to --rtwiki-text on
+      // customization.css maps --bn-colors-editor-text to --mantine-color-text on
       // .bn-editor, so the painted text must equal the resolved theme token.
-      const expectedText = await resolveToken(page, '--rtwiki-text')
+      const expectedText = await resolveToken(page, '--mantine-color-text')
       expect(
         colorsClose(editor.color, expectedText, 3),
-        `${label} editor text must match the resolved --rtwiki-text token`
+        `${label} editor text must match the resolved --mantine-color-text token`
       ).toBe(true)
       readings.push({ label, color: editor.color })
     }
@@ -431,8 +431,8 @@ test.describe('D5 — pre-paint bootstrap', () => {
           // The <style> is emitted by the server, so it is present even with no
           // JavaScript at all. Both the RTWiki tokens and the Mantine surface
           // overrides must be there for the active theme.
-          expect(html, `${themeId}/${scheme} pre-paint canvas`).toContain('--rtwiki-canvas:')
-          expect(html, `${themeId}/${scheme} pre-paint text`).toContain('--rtwiki-text:')
+          expect(html, `${themeId}/${scheme} pre-paint canvas`).toContain('--mantine-color-body:')
+          expect(html, `${themeId}/${scheme} pre-paint text`).toContain('--mantine-color-text:')
           expect(html, `${themeId}/${scheme} Mantine text override`).toContain(
             '--mantine-color-text:'
           )
@@ -496,11 +496,11 @@ test.describe('D5 — pre-paint bootstrap', () => {
           expect(attrs.glass, `${themeId}/${scheme} retired glass dataset`).toBeNull()
 
           // A computed-style read of the canvas token: resolve the oklch token
-          // and compare it with a probe painted from `var(--rtwiki-canvas)`.
-          const expected = await resolveToken(page, '--rtwiki-canvas')
+          // and compare it with a probe painted from `var(--mantine-color-body)`.
+          const expected = await resolveToken(page, '--mantine-color-body')
           const painted = await page.evaluate(() => {
             const probe = document.createElement('div')
-            probe.style.background = 'var(--rtwiki-canvas)'
+            probe.style.background = 'var(--mantine-color-body)'
             document.body.appendChild(probe)
             const bg = getComputedStyle(probe).backgroundColor
             probe.remove()
@@ -584,8 +584,8 @@ test.describe('D4 — sandboxed preview document', () => {
       expect(surface.csp, `${label} CSP meta must exist`).not.toBe('')
       expect(surface.csp, `${label} CSP must carry a nonce`).toContain("'nonce-")
 
-      const expectedCanvas = await resolveToken(page, '--rtwiki-canvas')
-      const expectedText = await resolveToken(page, '--rtwiki-text')
+      const expectedCanvas = await resolveToken(page, '--mantine-color-body')
+      const expectedText = await resolveToken(page, '--mantine-color-text')
       expect(
         colorsClose(surface.background, expectedCanvas, 3),
         `${label} iframe background must match the theme canvas`
@@ -621,7 +621,7 @@ test.describe('P2 — colour scheme', () => {
     expect(
       await page.evaluate(() => document.documentElement.getAttribute('data-mantine-color-scheme'))
     ).toBe('dark')
-    const darkCanvas = await resolveToken(page, '--rtwiki-canvas')
+    const darkCanvas = await resolveToken(page, '--mantine-color-body')
 
     await page.emulateMedia({ colorScheme: 'light' })
     await expect
@@ -631,7 +631,7 @@ test.describe('P2 — colour scheme', () => {
         { timeout: 5_000 }
       )
       .toBe('light')
-    const lightCanvas = await resolveToken(page, '--rtwiki-canvas')
+    const lightCanvas = await resolveToken(page, '--mantine-color-body')
     expect(distinct(darkCanvas, lightCanvas), 'canvas must change with the OS scheme').toBe(true)
   })
 

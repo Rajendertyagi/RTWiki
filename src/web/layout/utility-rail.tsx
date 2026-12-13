@@ -78,7 +78,7 @@ export function UtilityRail({
         <Tooltip label={UI_TEXT.utilityRailHome} position="right">
           <ActionIcon
             variant={activeHome ? 'filled' : 'subtle'}
-            color={activeHome ? 'blue' : 'gray'}
+            color={activeHome ? undefined : 'gray'}
             size="lg"
             onClick={onHome}
             aria-label={UI_TEXT.utilityRailHome}
@@ -124,7 +124,6 @@ export function UtilityRail({
         <Tooltip label={UI_TEXT.utilityRailNewPage} position="right">
           <ActionIcon
             variant="light"
-            color="blue"
             size="lg"
             onClick={onNewPage}
             aria-label={UI_TEXT.utilityRailNewPage}
@@ -138,7 +137,7 @@ export function UtilityRail({
           <Tooltip label={UI_TEXT.scheduleOpen} position="right">
             <ActionIcon
               variant={calendarOpen ? 'filled' : 'subtle'}
-              color={calendarOpen ? 'blue' : 'gray'}
+              color={calendarOpen ? undefined : 'gray'}
               size="lg"
               onClick={onOpenCalendar}
               aria-label={UI_TEXT.scheduleOpen}
@@ -155,7 +154,7 @@ export function UtilityRail({
           <Tooltip label={UI_TEXT.utilityRailTrash} position="right">
             <ActionIcon
               variant={trashOpen ? 'filled' : 'subtle'}
-              color={trashOpen ? 'blue' : 'gray'}
+              color={trashOpen ? undefined : 'gray'}
               size="lg"
               onClick={onOpenTrash}
               aria-label={UI_TEXT.utilityRailTrash}
@@ -202,7 +201,7 @@ export function UtilityRail({
         <Tooltip label={UI_TEXT.settingsLabel} position="right">
           <ActionIcon
             variant={settingsOpen ? 'filled' : 'subtle'}
-            color={settingsOpen ? 'blue' : 'gray'}
+            color={settingsOpen ? undefined : 'gray'}
             size="lg"
             onClick={onOpenSettings}
             aria-label={UI_TEXT.settingsLabel}

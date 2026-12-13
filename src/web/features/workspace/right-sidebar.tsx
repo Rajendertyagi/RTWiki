@@ -1,4 +1,12 @@
-import { ActionIcon, Divider, ScrollArea, Stack, Text, Tooltip } from '@mantine/core'
+import {
+  ActionIcon,
+  Divider,
+  ScrollArea,
+  Stack,
+  Text,
+  Tooltip,
+  UnstyledButton
+} from '@mantine/core'
 import type { PageType } from '@rtwiki/shared/contracts/pages'
 import type { NoteColor, NoteIcon } from '@rtwiki/shared/schemas/note-identity'
 import { IconLayoutSidebar } from '@tabler/icons-react'
@@ -115,7 +123,7 @@ export function RightSidebar({
             ) : (
               <Stack gap={2}>
                 {outline.map((entry) => (
-                  <button
+                  <UnstyledButton
                     key={entry.blockId}
                     type="button"
                     className={classes.outlineEntry}
@@ -125,7 +133,7 @@ export function RightSidebar({
                     onClick={() => onNavigateToHeading?.(entry.blockId)}
                   >
                     {entry.text || UI_TEXT.untitledPage}
-                  </button>
+                  </UnstyledButton>
                 ))}
               </Stack>
             )}
@@ -140,7 +148,7 @@ export function RightSidebar({
           {backlinks !== null && backlinks.length > 0 ? (
             <Stack gap={2} data-testid="backlinks-list">
               {backlinks.map((entry) => (
-                <button
+                <UnstyledButton
                   key={entry.id}
                   type="button"
                   className={classes.outlineEntry}
@@ -149,7 +157,7 @@ export function RightSidebar({
                   title={entry.snippet ?? undefined}
                 >
                   {entry.title || UI_TEXT.untitledPage}
-                </button>
+                </UnstyledButton>
               ))}
             </Stack>
           ) : (

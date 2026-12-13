@@ -398,7 +398,7 @@ const SHELL_CHROME: readonly ConformanceCase[] = [
     id: 'page-tree/bg',
     selector: '[data-testid="page-tree"]',
     property: 'background-color',
-    token: '--rtwiki-pane',
+    token: '--rtwiki-surface-chrome',
     valueClass: 'color',
     source: 'src/web/layout/sidebar.module.css:5 (.sidebarRoot)'
   },
@@ -406,7 +406,7 @@ const SHELL_CHROME: readonly ConformanceCase[] = [
     id: 'tree-home/text',
     selector: '[data-testid="tree-root-entry"]',
     property: 'color',
-    token: '--rtwiki-text',
+    token: '--mantine-color-text',
     valueClass: 'color',
     source: 'src/web/layout/sidebar.module.css:73 (.navItem)'
   },
@@ -430,7 +430,7 @@ const SHELL_CHROME: readonly ConformanceCase[] = [
     id: 'status-bar/border-top',
     selector: '[data-testid="workspace-status-bar"]',
     property: 'border-top-color',
-    token: '--rtwiki-chrome-border',
+    token: '--mantine-color-default-border',
     valueClass: 'color',
     source: 'src/web/features/workspace/status-bar.module.css:11 (.bar)'
   },
@@ -438,7 +438,7 @@ const SHELL_CHROME: readonly ConformanceCase[] = [
     id: 'utility-rail/bg',
     selector: 'nav[aria-label="RTWiki"]',
     property: 'background-color',
-    token: '--rtwiki-rail',
+    token: '--rtwiki-surface-rail',
     valueClass: 'color',
     source: 'src/web/layout/utility-rail.module.css:12 (.rail)'
   }
@@ -473,7 +473,7 @@ const SETTINGS_CASES: readonly ConformanceCase[] = [
     id: 'settings-workspace/bg',
     selector: '[data-testid="settings-workspace"]',
     property: 'background-color',
-    token: '--rtwiki-pane',
+    token: '--rtwiki-surface-chrome',
     valueClass: 'color',
     source: 'src/web/features/settings/settings.module.css:11 (.workspace)'
   },
@@ -489,7 +489,7 @@ const SETTINGS_CASES: readonly ConformanceCase[] = [
     id: 'settings-nav-item/text',
     selector: '[data-testid="settings-workspace"] nav button:not([aria-current])',
     property: 'color',
-    token: '--rtwiki-text',
+    token: '--mantine-color-text',
     valueClass: 'color',
     source: 'src/web/features/settings/settings.module.css:66 (.navItem)'
   },
@@ -497,17 +497,17 @@ const SETTINGS_CASES: readonly ConformanceCase[] = [
     id: 'settings-filter-input/text',
     selector: 'input[placeholder="Filter settings"]',
     property: 'color',
-    token: '--rtwiki-text',
+    token: '--mantine-color-text',
     valueClass: 'color',
-    source: 'src/web/theme/css-variables.ts:48 (--mantine-color-text -> text)'
+    source: 'src/web/theme/css-variables.ts:52 (--mantine-color-text -> text)'
   },
   {
     id: 'settings-filter-input/border',
     selector: 'input[placeholder="Filter settings"]',
     property: 'border-top-color',
-    token: '--rtwiki-border',
+    token: '--mantine-color-default-border',
     valueClass: 'color',
-    source: 'src/web/theme/css-variables.ts:49 (--mantine-color-default-border -> border)'
+    source: 'src/web/theme/css-variables.ts:51 (--mantine-color-default-border -> border)'
   },
   {
     id: 'settings-reset-layout/text',
@@ -521,20 +521,20 @@ const SETTINGS_CASES: readonly ConformanceCase[] = [
     id: 'appearance-segmented/text',
     selector: '[data-testid="appearance-control"]',
     property: 'color',
-    token: '--rtwiki-text',
+    token: '--mantine-color-text',
     valueClass: 'color',
-    source: 'src/web/theme/css-variables.ts:48 (--mantine-color-text -> text)'
+    source: 'src/web/theme/css-variables.ts:52 (--mantine-color-text -> text)'
   },
   {
     id: 'editor-switch/text',
     // The testid sits on Mantine's visually hidden <input class="mantine-Switch-input">,
     // whose color is the UA default black. The visible label/body is the control
-    // that paints --rtwiki-text, so select it via :has() on the testid'd input.
+    // that paints --mantine-color-text, so select it via :has() on the testid'd input.
     selector: '.mantine-Switch-body:has([data-testid="settings-word-wrap"])',
     property: 'color',
-    token: '--rtwiki-text',
+    token: '--mantine-color-text',
     valueClass: 'color',
-    source: 'src/web/theme/css-variables.ts:48 (--mantine-color-text -> text)'
+    source: 'src/web/theme/css-variables.ts:52 (--mantine-color-text -> text)'
   }
 ]
 
@@ -631,7 +631,7 @@ const DASHBOARD_CASES: readonly ConformanceCase[] = [
     id: 'page-card/bg',
     selector: '[data-page-type]',
     property: 'background-color',
-    token: '--rtwiki-pane',
+    token: '--rtwiki-surface-chrome',
     valueClass: 'color',
     source: 'src/web/features/dashboard/page-card.module.css:12 (.card)'
   },
@@ -639,7 +639,7 @@ const DASHBOARD_CASES: readonly ConformanceCase[] = [
     id: 'page-card/border',
     selector: '[data-page-type]',
     property: 'border-top-color',
-    token: '--rtwiki-border',
+    token: '--mantine-color-default-border',
     valueClass: 'color',
     source: 'src/web/features/dashboard/page-card.module.css:13 (.card)'
   }
@@ -719,7 +719,7 @@ const DOCUMENT_CASES: readonly ConformanceCase[] = [
     id: 'active-tab/bg',
     selector: '[role="tab"][data-page-id]',
     property: 'background-color',
-    token: '--rtwiki-pane',
+    token: '--rtwiki-surface-chrome',
     valueClass: 'color',
     source: 'src/web/features/tabs/tab-strip.module.css:152 (.tabActive)'
   },
@@ -727,7 +727,7 @@ const DOCUMENT_CASES: readonly ConformanceCase[] = [
     id: 'active-tab/text',
     selector: '[role="tab"][data-page-id]',
     property: 'color',
-    token: '--rtwiki-text',
+    token: '--mantine-color-text',
     valueClass: 'color',
     source: 'src/web/features/tabs/tab-strip.module.css:153 (.tabActive, via --mantine-color-text)'
   },
@@ -759,15 +759,15 @@ const DOCUMENT_CASES: readonly ConformanceCase[] = [
     id: 'rich-editor/text',
     selector: '.bn-editor.ProseMirror',
     property: 'color',
-    token: '--rtwiki-text',
+    token: '--mantine-color-text',
     valueClass: 'color',
-    source: 'src/web/theme/customization.css:331 (--bn-colors-editor-text -> --rtwiki-text)'
+    source: 'src/web/theme/customization.css:413 (--bn-colors-editor-text -> --mantine-color-text)'
   },
   {
     id: 'rich-editor/bg',
     selector: '.bn-editor.ProseMirror',
     property: 'background-color',
-    token: '--rtwiki-canvas',
+    token: '--mantine-color-body',
     valueClass: 'color',
     source: 'src/web/features/rich-editor/rich-editor.module.css:89 (.blockNoteWrapper .bn-editor)'
   },
@@ -775,7 +775,7 @@ const DOCUMENT_CASES: readonly ConformanceCase[] = [
     id: 'markdown-preview/bg',
     selector: '[data-testid="markdown-rendered"]',
     property: 'background-color',
-    token: '--rtwiki-canvas',
+    token: '--mantine-color-body',
     valueClass: 'color',
     source: 'src/web/features/markdown/markdown-workspace.module.css:63 (.previewPane)'
   },

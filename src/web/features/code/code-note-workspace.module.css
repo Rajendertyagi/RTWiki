@@ -19,10 +19,10 @@
   min-height: 0;
   display: flex;
   flex-direction: column;
-  border: 1px solid var(--rtwiki-border, var(--mantine-color-default-border));
+  border: 1px solid var(--mantine-color-default-border, var(--mantine-color-default-border));
   border-radius: var(--mantine-radius-md);
   overflow: hidden;
-  background: var(--rtwiki-pane, var(--mantine-color-body));
+  background: var(--rtwiki-surface-chrome, var(--mantine-color-body));
 }
 
 .previewPane {
@@ -30,8 +30,8 @@
   min-height: 0;
   overflow: auto;
   padding: var(--mantine-spacing-md);
-  background: var(--rtwiki-pane, var(--mantine-color-body));
-  border: 1px solid var(--rtwiki-border, var(--mantine-color-default-border));
+  background: var(--rtwiki-surface-chrome, var(--mantine-color-body));
+  border: 1px solid var(--mantine-color-default-border, var(--mantine-color-default-border));
   border-radius: var(--mantine-radius-md);
 }
 

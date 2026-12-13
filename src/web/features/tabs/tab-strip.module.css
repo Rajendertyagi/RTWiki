@@ -25,15 +25,15 @@
  */
 .scrollButton {
   flex: 0 0 auto;
-  color: var(--rtwiki-text-muted, var(--mantine-color-dimmed));
+  color: var(--mantine-color-dimmed, var(--mantine-color-dimmed));
 }
 
 .scrollButton[data-direction="prev"] {
-  box-shadow: inset -1px 0 0 0 var(--rtwiki-chrome-border);
+  box-shadow: inset -1px 0 0 0 var(--mantine-color-default-border);
 }
 
 .scrollButton[data-direction="next"] {
-  box-shadow: inset 1px 0 0 0 var(--rtwiki-chrome-border);
+  box-shadow: inset 1px 0 0 0 var(--mantine-color-default-border);
 }
 
 .scrollButton:disabled {
@@ -89,7 +89,7 @@
   transition:
     background-color var(--rtwiki-motion-tab) ease,
     color var(--rtwiki-motion-tab) ease;
-  color: var(--rtwiki-text-muted, var(--mantine-color-dimmed));
+  color: var(--mantine-color-dimmed, var(--mantine-color-dimmed));
   background: transparent;
 }
 
@@ -101,7 +101,7 @@
   top: var(--rtwiki-tab-separator-inset);
   bottom: var(--rtwiki-tab-separator-inset);
   width: 1px;
-  background: var(--rtwiki-chrome-border);
+  background: var(--mantine-color-default-border);
   transition: opacity var(--rtwiki-motion-tab) ease;
 }
 
@@ -133,14 +133,14 @@
   opacity: 0.95;
   cursor: grabbing !important;
   box-shadow: var(--rtwiki-tab-drag-shadow);
-  background: var(--rtwiki-elevated, var(--mantine-color-default-hover)) !important;
+  background: var(--rtwiki-surface-floating, var(--mantine-color-default-hover)) !important;
   border-radius: var(--mantine-radius-md) var(--mantine-radius-md) 0 0 !important;
   z-index: var(--rtwiki-z-tab-drag) !important;
   transition: none !important;
 }
 
 .tab:hover {
-  background: var(--rtwiki-elevated, var(--mantine-color-default-hover));
+  background: var(--rtwiki-surface-floating, var(--mantine-color-default-hover));
   color: var(--mantine-color-text);
 }
 
@@ -149,7 +149,7 @@
  * No top accent line. No bottom border line.
  */
 .tabActive {
-  background: var(--rtwiki-pane, var(--mantine-color-body));
+  background: var(--rtwiki-surface-chrome, var(--mantine-color-body));
   color: var(--mantine-color-text);
   font-weight: 500;
   height: var(--rtwiki-tab-height);
@@ -164,7 +164,7 @@
 }
 
 .tab:focus-visible {
-  outline: var(--rtwiki-focus-ring-width) solid var(--mantine-color-blue-outline);
+  outline: var(--rtwiki-focus-ring-width) solid var(--mantine-primary-color-filled);
   outline-offset: var(--rtwiki-focus-ring-offset);
 }
 
@@ -191,7 +191,7 @@
   min-width: var(--rtwiki-tab-close-size);
   min-height: var(--rtwiki-tab-close-size);
   border-radius: var(--mantine-radius-sm);
-  color: var(--rtwiki-text-muted, var(--mantine-color-dimmed));
+  color: var(--mantine-color-dimmed, var(--mantine-color-dimmed));
   opacity: var(--rtwiki-tab-close-opacity);
   transition: all var(--rtwiki-motion-fast) ease;
 }

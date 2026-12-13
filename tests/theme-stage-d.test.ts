@@ -116,7 +116,7 @@ describe('pre-paint bootstrap', () => {
     expect(result.style).toContain(
       ':root[data-mantine-color-scheme="dark"],:host([data-mantine-color-scheme="dark"]){'
     )
-    expect(result.style).toContain('--rtwiki-canvas:')
+    expect(result.style).toContain('--mantine-color-body:')
     expect(result.style).toContain('--rtwiki-rail-width:')
   })
 

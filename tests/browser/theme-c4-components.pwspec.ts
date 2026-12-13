@@ -513,8 +513,8 @@ const STATIC_CASES: readonly C4Case[] = [
     'normal',
     '[data-testid="c4-button-default"]',
     'border-top-color',
-    root('--rtwiki-border'),
-    'css-variables.ts:49 (default-border -> border)'
+    root('--mantine-color-default-border'),
+    'css-variables.ts:51 (default-border -> border)'
   ),
   // Button — disabled (decision 3: disabled surface preserved)
   c(
@@ -723,7 +723,7 @@ const STATIC_CASES: readonly C4Case[] = [
     '[data-testid="c4-textinput-default"]',
     'color',
     root('--mantine-color-text'),
-    'css-variables.ts:47 (text -> --rtwiki-text)'
+    'css-variables.ts:52 (text -> --mantine-color-text)'
   ),
   c(
     'textinput/default/bg',
@@ -742,7 +742,7 @@ const STATIC_CASES: readonly C4Case[] = [
     'normal',
     '[data-testid="c4-textinput-default"]',
     'border-top-color',
-    root('--rtwiki-border'),
+    root('--mantine-color-default-border'),
     'theme-factory.ts:47-66 (--input-bd override)'
   ),
   c(
@@ -783,7 +783,7 @@ const STATIC_CASES: readonly C4Case[] = [
     'normal',
     '[data-testid="c4-textarea-default"]',
     'border-top-color',
-    root('--rtwiki-border'),
+    root('--mantine-color-default-border'),
     'theme-factory.ts:47-66'
   ),
   c(
@@ -803,7 +803,7 @@ const STATIC_CASES: readonly C4Case[] = [
     'normal',
     '[data-testid="c4-select-default"]',
     'border-top-color',
-    root('--rtwiki-border'),
+    root('--mantine-color-default-border'),
     'theme-factory.ts:47-66'
   ),
 
@@ -845,7 +845,7 @@ const STATIC_CASES: readonly C4Case[] = [
     'off',
     '.c4-checkbox-input-off',
     'background-color',
-    root('--rtwiki-pane'),
+    root('--rtwiki-surface-chrome'),
     'customization.css (resting box -> raised control surface)'
   ),
   c(
@@ -875,7 +875,7 @@ const STATIC_CASES: readonly C4Case[] = [
     'off',
     '.c4-radio-input-off',
     'background-color',
-    root('--rtwiki-pane'),
+    root('--rtwiki-surface-chrome'),
     'customization.css (resting box -> raised control surface)'
   ),
   c(
@@ -959,7 +959,7 @@ const STATIC_CASES: readonly C4Case[] = [
     'normal',
     '[data-testid="c4-segmented"]',
     'background-color',
-    root('--rtwiki-pane'),
+    root('--rtwiki-surface-chrome'),
     'theme-factory.ts HARDCODED_SURFACE_SLOTS.SegmentedControl'
   ),
 
@@ -971,7 +971,7 @@ const STATIC_CASES: readonly C4Case[] = [
     'normal',
     '[data-testid="c4-kbd"]',
     'background-color',
-    root('--rtwiki-pane'),
+    root('--rtwiki-surface-chrome'),
     'theme-factory.ts HARDCODED_SURFACE_SLOTS.Kbd'
   ),
 
@@ -984,7 +984,7 @@ const STATIC_CASES: readonly C4Case[] = [
     '[data-testid="c4-table-th"]',
     'color',
     root('--mantine-color-text'),
-    'css-variables.ts:47 (text -> --rtwiki-text)'
+    'css-variables.ts:52 (text -> --mantine-color-text)'
   ),
   c(
     'paper/bg',
@@ -994,7 +994,7 @@ const STATIC_CASES: readonly C4Case[] = [
     '[data-testid="c4-paper"]',
     'background-color',
     root('--mantine-color-body'),
-    'css-variables.ts:48 (body -> canvas)'
+    'css-variables.ts:47 (body -> canvas)'
   ),
   c(
     'card/bg',
@@ -1004,7 +1004,7 @@ const STATIC_CASES: readonly C4Case[] = [
     '[data-testid="c4-card"]',
     'background-color',
     root('--mantine-color-body'),
-    'css-variables.ts:48 (body -> canvas)'
+    'css-variables.ts:47 (body -> canvas)'
   )
 ]
 

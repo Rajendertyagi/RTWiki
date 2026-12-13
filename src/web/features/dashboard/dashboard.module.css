@@ -16,7 +16,7 @@
   padding: var(--mantine-spacing-xs) var(--rtwiki-chrome-pad-x);
   margin-bottom: var(--mantine-spacing-md);
   border-bottom: none;
-  background: var(--rtwiki-pane, var(--mantine-color-body));
+  background: var(--rtwiki-surface-chrome, var(--mantine-color-body));
 }
 
 /* Dashboard scroll owner (Slice 1: scroll ownership). The only vertically

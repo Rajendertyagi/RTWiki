@@ -199,15 +199,15 @@ const FIXED_STATUS_COLORS = ['red', 'teal', 'orange', 'green', 'yellow', 'amber'
 function cssVarForRole(role: ColorRole): string {
   switch (role) {
     case 'foreground':
-      return 'var(--rtwiki-text)'
+      return 'var(--mantine-color-text)'
     case 'muted':
-      return 'var(--rtwiki-text-muted)'
+      return 'var(--mantine-color-dimmed)'
     case 'surface-hover':
-      return 'var(--rtwiki-hover)'
+      return 'var(--mantine-color-default-hover)'
     case 'surface-selected':
-      return 'var(--rtwiki-selected)'
+      return 'var(--mantine-primary-color-light)'
     case 'border':
-      return 'var(--rtwiki-border)'
+      return 'var(--mantine-color-default-border)'
     default:
       return 'transparent'
   }

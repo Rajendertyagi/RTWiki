@@ -41,7 +41,7 @@
   --rtwiki-tree-row-padding-left: 0px;
   /* Reserved trailing space so the hover action button never overlaps titles. */
   --rtwiki-tree-action-reserve: 24px;
-  --rtwiki-drop-target-border: var(--mantine-color-blue-6);
+  --rtwiki-drop-target-border: var(--mantine-primary-color-filled);
   /* Pill radius for circular indicators. */
   --rtwiki-radius-pill: 50%;
   /* Tab close button resting opacity. */
@@ -95,9 +95,7 @@
  */
 :root {
   /* Surfaces and separators. */
-  --rtwiki-chrome-bg: var(--rtwiki-canvas, var(--mantine-color-body));
-  --rtwiki-chrome-surface: var(--rtwiki-pane, var(--mantine-color-body));
-  --rtwiki-chrome-border: var(--rtwiki-chrome-hairline);
+  --rtwiki-chrome-bg: var(--mantine-color-body);
   /* Shared horizontal chrome padding (left/right of each row). */
   --rtwiki-chrome-pad-x: var(--mantine-spacing-sm);
   /* The document text inset: how far a note's text sits from the edge of its
@@ -157,8 +155,8 @@
   /* Compact divider between toolbar groups. */
   --rtwiki-chrome-divider: var(--mantine-color-default-border);
 
-  --rtwiki-tree-hover: var(--rtwiki-hover, var(--mantine-color-default-hover));
-  --rtwiki-active-accent: var(--mantine-color-blue-filled);
+  --rtwiki-tree-hover: var(--mantine-color-default-hover);
+  --rtwiki-active-accent: var(--mantine-primary-color-filled);
 }
 
 /*
@@ -235,7 +233,7 @@
  * :not([data-indeterminate]) preserves the indeterminate fill. The error rule
  * only sets border-color, so it is unaffected.
  *
- * --rtwiki-pane is the raised control surface, consistent with Kbd and
+ * --rtwiki-surface-chrome is the raised control surface, consistent with Kbd and
  * SegmentedControl; Mantine's own border still outlines the box.
  */
 .mantine-Checkbox-input:not(:checked):not(:disabled):not([data-indeterminate]),
@@ -409,9 +407,12 @@ body,
  * variables.
  */
 .bn-editor {
-  /* --rtwiki-text (dual-emitted alias) rather than --mantine-color-text:
-     BlockNote redefines --mantine-color-text inside .bn-root. */
-  --bn-colors-editor-text: var(--rtwiki-text);
+  /* Bridge var defined at :root (css-variables.ts) as
+     var(--mantine-color-text): substitution happens at :root before
+     inheritance into .bn-mantine, where BlockNote redefines
+     --mantine-color-text, so the editor text follows the RTWiki theme
+     rather than BlockNote's palette. */
+  --bn-colors-editor-text: var(--rtwiki-editor-text);
 }
 
 /*

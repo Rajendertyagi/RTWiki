@@ -14,6 +14,7 @@ import {
   Text,
   TextInput,
   Title,
+  UnstyledButton,
   useMantineColorScheme
 } from '@mantine/core'
 import { TimeInput } from '@mantine/dates'
@@ -451,7 +452,7 @@ export function SettingsWorkspace({
             {visibleSections.map((item) => {
               const active = section === item.id
               return (
-                <button
+                <UnstyledButton
                   key={item.id}
                   type="button"
                   className={
@@ -462,7 +463,7 @@ export function SettingsWorkspace({
                 >
                   <item.icon size={15} />
                   <span className={classes.navItemLabel}>{item.label}</span>
-                </button>
+                </UnstyledButton>
               )
             })}
             {visibleSections.length === 0 && (

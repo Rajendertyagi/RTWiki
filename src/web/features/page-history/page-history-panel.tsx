@@ -219,7 +219,6 @@ export function PageHistoryPanel({
                           <ActionIcon
                             className={classes.actionButton}
                             variant="light"
-                            color="blue"
                             size="sm"
                             aria-label={UI_TEXT.historyPreviewAction}
                             onClick={() => setPreviewRevision(revision)}

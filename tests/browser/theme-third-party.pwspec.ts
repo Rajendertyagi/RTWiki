@@ -294,7 +294,7 @@ test.describe('C8 — third-party computed-style conformance', () => {
  * (a) Unlayered RTWiki beats Mantine layered — carrier: the resting
  *     (unchecked, enabled) showcase checkbox. customization.css paints
  *     `.mantine-Checkbox-input:not(:checked):not(:disabled):not([data-indeterminate])`
- *     with `background-color: var(--rtwiki-pane)` unlayered; Mantine's
+ *     with `background-color: var(--rtwiki-surface-chrome)` unlayered; Mantine's
  *     layered Checkbox.css paints the same property on the same element.
  *     Caveat: the RTWiki selector's specificity (0,4,0) would win on
  *     specificity alone, so this probe proves the outcome; the layer
@@ -340,7 +340,7 @@ test.describe('CSS layer precedence', () => {
       }
       return {
         actual: getComputedStyle(input).backgroundColor,
-        pane: resolve('--rtwiki-pane'),
+        pane: resolve('--rtwiki-surface-chrome'),
         mantineResting: resolve('--mantine-color-white')
       }
     })
@@ -350,12 +350,12 @@ test.describe('CSS layer precedence', () => {
     // cannot distinguish which layer won.
     expect(
       compareColor(reading.pane, reading.mantineResting).ok,
-      `layer (a): precondition — --rtwiki-pane (${reading.pane}) must differ from Mantine resting white (${reading.mantineResting})`
+      `layer (a): precondition — --rtwiki-surface-chrome (${reading.pane}) must differ from Mantine resting white (${reading.mantineResting})`
     ).toBe(false)
     const paneResult = compareColor(reading.actual, reading.pane)
     expect(
       paneResult.ok,
-      `layer (a): unlayered RTWiki rule must win — actual ${reading.actual} must equal resolved --rtwiki-pane ${reading.pane} (Δ ${paneResult.delta})`
+      `layer (a): unlayered RTWiki rule must win — actual ${reading.actual} must equal resolved --rtwiki-surface-chrome ${reading.pane} (Δ ${paneResult.delta})`
     ).toBe(true)
     const mantineResult = compareColor(reading.actual, reading.mantineResting)
     expect(

@@ -384,7 +384,7 @@ export default function RenderNoteWorkspace({
           ) : null}
 
           {notice !== null ? (
-            <Alert color="blue" variant="light" data-testid="render-note-notice">
+            <Alert variant="light" data-testid="render-note-notice">
               {notice}
             </Alert>
           ) : null}

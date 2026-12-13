@@ -22,8 +22,8 @@
 }
 
 .toolbarArea {
-  background: var(--rtwiki-pane, var(--mantine-color-body));
-  border-bottom: 1px solid var(--rtwiki-border, var(--mantine-color-default-border));
+  background: var(--rtwiki-surface-chrome, var(--mantine-color-body));
+  border-bottom: 1px solid var(--mantine-color-default-border, var(--mantine-color-default-border));
   padding: var(--mantine-spacing-xs) var(--mantine-spacing-sm);
 }
 
@@ -41,7 +41,7 @@
    * a widget embedded in a page and matched the sidebar tone exactly. Border
    * and radius are absent for that same reason. */
   padding: var(--mantine-spacing-sm);
-  background: var(--rtwiki-canvas, var(--mantine-color-body));
+  background: var(--mantine-color-body, var(--mantine-color-body));
   /*
    * RTWiki's shared scrollbar, applied as a class from `rich-editor.tsx`.
    *
@@ -86,12 +86,12 @@
  * to override BlockNote's own `padding-inline` declaration, and it must not disturb
  * the vertical padding on the same element. */
 .blockNoteWrapper :global(.bn-editor) {
-  background: var(--rtwiki-canvas, var(--mantine-color-body));
+  background: var(--rtwiki-editor-canvas);
   padding-inline: var(--rtwiki-document-inset);
 }
 
 .blockNoteWrapper :global(.bn-container) {
-  background: var(--rtwiki-canvas, var(--mantine-color-body));
+  background: var(--rtwiki-editor-canvas);
 }
 
 /* Display formulas must never overflow a narrow document; scroll the block

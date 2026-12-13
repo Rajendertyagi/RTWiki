@@ -47,7 +47,7 @@
 .host :global(.tok-null),
 .host :global(.tok-atom),
 .host :global(.tok-literal) {
-  color: var(--mantine-color-blue-7);
+  color: var(--mantine-primary-color-filled);
 }
 .host :global(.tok-comment),
 .host :global(.tok-meta) {
@@ -64,7 +64,7 @@
   color: var(--mantine-color-orange-7);
 }
 .host :global(.tok-propertyName) {
-  color: var(--mantine-color-blue-7);
+  color: var(--mantine-primary-color-filled);
 }
 .host :global(.tok-definitionKeyword),
 .host :global(.tok-operator) {
@@ -94,7 +94,7 @@
 [data-mantine-color-scheme="dark"] .host :global(.tok-null),
 [data-mantine-color-scheme="dark"] .host :global(.tok-atom),
 [data-mantine-color-scheme="dark"] .host :global(.tok-literal) {
-  color: var(--mantine-color-blue-4);
+  color: var(--mantine-primary-color-filled);
 }
 [data-mantine-color-scheme="dark"] .host :global(.tok-comment),
 [data-mantine-color-scheme="dark"] .host :global(.tok-meta) {
@@ -110,7 +110,7 @@
   color: var(--mantine-color-orange-4);
 }
 [data-mantine-color-scheme="dark"] .host :global(.tok-propertyName) {
-  color: var(--mantine-color-blue-4);
+  color: var(--mantine-primary-color-filled);
 }
 [data-mantine-color-scheme="dark"] .host :global(.tok-definitionKeyword),
 [data-mantine-color-scheme="dark"] .host :global(.tok-operator) {

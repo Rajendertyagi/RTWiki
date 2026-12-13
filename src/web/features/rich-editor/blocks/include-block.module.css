@@ -6,7 +6,7 @@
   gap: var(--mantine-spacing-sm);
   padding: var(--mantine-spacing-sm);
   border: 1px solid var(--mantine-color-default-border);
-  border-left: 3px solid var(--mantine-color-blue-5);
+  border-left: 3px solid var(--mantine-primary-color-filled);
   border-radius: var(--mantine-radius-md);
   background: var(--mantine-color-default-subtle);
   margin: var(--mantine-spacing-xxs2) 0;

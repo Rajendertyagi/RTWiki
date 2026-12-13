@@ -331,7 +331,7 @@ test.describe('Rich document surface', () => {
     for (const scheme of ['light', 'dark'] as const) {
       await setScheme(page, scheme)
       const surfaces = await page.evaluate((sentinel) => {
-        document.documentElement.style.setProperty('--rtwiki-canvas', sentinel)
+        document.documentElement.style.setProperty('--mantine-color-body', sentinel)
         const content = document.querySelector('.bn-editor') as HTMLElement
         const scrollOwner = content?.closest('[class*="blockNoteWrapper"]') as HTMLElement | null
         const bg = (el: HTMLElement | null) => (el ? getComputedStyle(el).backgroundColor : null)

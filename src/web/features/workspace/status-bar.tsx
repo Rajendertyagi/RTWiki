@@ -34,7 +34,7 @@ interface StatusBarProps {
   /** Navigates to the dashboard / home (Trilium's root breadcrumb icon). */
   onHome?: () => void
   /** True when the dashboard is the active view; colours the home icon like
-   *  the utility rail / sidebar (blue when active, gray otherwise). */
+   *  the utility rail / sidebar (primary when active, gray otherwise). */
   activeHome?: boolean
   saveState: StatusSaveState
   /** Underlying error detail shown only on failure (avoids duplicate text). */
@@ -157,7 +157,7 @@ export function StatusBar({
         <nav className={classes.breadcrumb} aria-label={UI_TEXT.pageLocationLabel}>
           <ActionIcon
             variant={activeHome ? 'filled' : 'subtle'}
-            color={activeHome ? 'blue' : 'gray'}
+            color={activeHome ? undefined : 'gray'}
             size="sm"
             onClick={() => onHome?.()}
             aria-label={UI_TEXT.utilityRailHome}

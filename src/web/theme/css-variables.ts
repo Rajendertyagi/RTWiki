@@ -24,21 +24,6 @@ export interface ThemeCssVariablesInput extends ThemeSurfaceInput {
   accent?: { light: string; dark: string }
 }
 
-/**
- * Legacy `--rtwiki-*` surface aliases renamed once to their canonical vars
- * (ADR-054 decision 7). Phase 2 dual-emits the legacy names as aliases of the
- * canonical vars until the Phase 3 sweep removes them.
- */
-export const THEME_TOKEN_RENAME_MAP = {
-  '--rtwiki-canvas': '--mantine-color-body',
-  '--rtwiki-pane': '--rtwiki-surface-chrome',
-  '--rtwiki-chrome-surface': '--rtwiki-surface-chrome',
-  '--rtwiki-rail': '--rtwiki-surface-rail',
-  '--rtwiki-elevated': '--rtwiki-surface-floating',
-  '--rtwiki-border': '--mantine-color-default-border',
-  '--rtwiki-chrome-border': '--mantine-color-default-border'
-} as const
-
 function schemeVariables(
   input: ThemeCssVariablesInput,
   scheme: 'light' | 'dark'
@@ -76,19 +61,7 @@ function schemeVariables(
     '--mantine-color-disabled': surfaces.disabled,
     '--mantine-color-disabled-border': surfaces.disabledBorder,
     '--mantine-primary-color-filled': filled,
-    '--mantine-color-anchor': filled,
-    // Legacy aliases dual-emitted until Phase 3 (no-fallback consumers).
-    '--rtwiki-canvas': surfaces.canvas,
-    '--rtwiki-pane': surfaces.chrome,
-    '--rtwiki-chrome-surface': surfaces.chrome,
-    '--rtwiki-rail': surfaces.rail,
-    '--rtwiki-elevated': surfaces.floating,
-    '--rtwiki-border': surfaces.border,
-    '--rtwiki-chrome-border': surfaces.border,
-    '--rtwiki-text': surfaces.text,
-    '--rtwiki-text-muted': surfaces.textMuted,
-    '--rtwiki-hover': hover,
-    '--rtwiki-selected': selected
+    '--mantine-color-anchor': filled
   }
 }
 
@@ -103,6 +76,13 @@ export function buildPrePaintSurfaceVariables(input: ThemeCssVariablesInput): Th
       // Shared overlay stacking level for every floating layer.
       '--rtwiki-overlay-z-index': String(LAYOUT.overlayZIndex),
       '--rtwiki-update-banner-z-index': String(LAYOUT.updateBannerZIndex),
+      // Editor bridge vars: defined here at :root as references to the
+      // canonical text/body vars, so substitution happens at :root before
+      // inheritance into .bn-mantine, where BlockNote redefines
+      // --mantine-color-text/--mantine-color-body. The editor subtree reads
+      // these bridges instead of the shadowed canonical vars.
+      '--rtwiki-editor-text': 'var(--mantine-color-text)',
+      '--rtwiki-editor-canvas': 'var(--mantine-color-body)',
       // Layout dimensions, published as custom properties so CSS can own layout.
       '--rtwiki-rail-width': `${LAYOUT.railWidth}px`,
       '--rtwiki-divider-hit-width': `${LAYOUT.dividerHitWidth}px`,

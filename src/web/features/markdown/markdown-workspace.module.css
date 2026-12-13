@@ -47,10 +47,10 @@
   min-width: 0;
   display: flex;
   flex-direction: column;
-  border: 1px solid var(--rtwiki-border, var(--mantine-color-default-border));
+  border: 1px solid var(--mantine-color-default-border, var(--mantine-color-default-border));
   border-radius: var(--mantine-radius-md);
   overflow: hidden;
-  background: var(--rtwiki-pane, var(--mantine-color-body));
+  background: var(--rtwiki-surface-chrome, var(--mantine-color-body));
 }
 
 @media (max-width: 63.99em) {
@@ -102,7 +102,7 @@
    * canvas tone and carries no frame. It was previously bordered, rounded and
    * painted with the panel tone, so in dark mode the rendered page was darker
    * than its surroundings and read as a hole. */
-  background: var(--rtwiki-canvas, var(--mantine-color-body));
+  background: var(--mantine-color-body, var(--mantine-color-body));
   /* Rendered Markdown: readable line length, native block styling. */
   line-height: 1.6;
   font-size: var(--mantine-font-size-sm);
@@ -163,7 +163,7 @@
 }
 
 .previewPane :global(a) {
-  color: var(--mantine-color-blue-filled);
+  color: var(--mantine-primary-color-filled);
 }
 
 /*
@@ -239,5 +239,5 @@
 }
 
 .propertiesValue a {
-  color: var(--mantine-color-blue-filled);
+  color: var(--mantine-primary-color-filled);
 }

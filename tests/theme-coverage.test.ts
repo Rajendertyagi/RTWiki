@@ -2,10 +2,7 @@ import { describe, expect, it } from 'bun:test'
 import { DEFAULT_THEME } from '@mantine/core'
 import { buildThemeBootstrap } from '../src/server/theme/bootstrap.js'
 import { contrastRatioForColors } from '../src/web/theme/contrast.js'
-import {
-  buildPrePaintSurfaceVariables,
-  THEME_TOKEN_RENAME_MAP
-} from '../src/web/theme/css-variables.js'
+import { buildPrePaintSurfaceVariables } from '../src/web/theme/css-variables.js'
 import { parseThemeDefinition } from '../src/web/theme/theme-definition.js'
 import {
   BUILTIN_DARK_TUPLE,
@@ -22,22 +19,39 @@ import { loadThemesFromDisk, THEMES_DIR } from './helpers/theme-files.js'
  * The web resolver and the server pre-paint bootstrap both call
  * `buildPrePaintSurfaceVariables`, so asserting that function here covers both
  * paths. Also pins: built-in tuple parity (no-colors fallback), default vs
- * disabled distinctness (W-006 build half), and the token rename map.
+ * disabled distinctness (W-006 build half), and canonical-only emission
+ * (Phase 3 retired the legacy `--rtwiki-*` surface aliases).
  */
 const themes = loadThemesFromDisk()
 const themeIds = Object.keys(themes).sort()
 
-const SAFE_MAPPINGS: Record<string, string> = {
-  '--mantine-color-text': '--rtwiki-text',
-  '--mantine-color-body': '--rtwiki-canvas',
-  '--mantine-color-default-border': '--rtwiki-border',
-  '--mantine-color-dimmed': '--rtwiki-text-muted',
-  '--mantine-color-placeholder': '--rtwiki-text-muted',
-  '--mantine-color-default-hover': '--rtwiki-hover',
-  '--mantine-color-default-color': '--rtwiki-text',
-  '--mantine-color-bright': '--rtwiki-text',
-  '--mantine-color-disabled-color': '--rtwiki-text-muted'
-}
+/** Canonical vars emitted since the Phase 3 legacy-alias sweep. */
+const CANONICAL_KEYS = [
+  '--mantine-color-text',
+  '--mantine-color-body',
+  '--mantine-color-default-border',
+  '--mantine-color-dimmed',
+  '--mantine-color-placeholder',
+  '--mantine-color-default-hover',
+  '--mantine-color-default-color',
+  '--mantine-color-bright',
+  '--mantine-color-disabled-color'
+] as const
+
+/** Legacy aliases retired in Phase 3; must never be emitted again. */
+const LEGACY_ALIASES = [
+  '--rtwiki-canvas',
+  '--rtwiki-pane',
+  '--rtwiki-chrome-surface',
+  '--rtwiki-rail',
+  '--rtwiki-elevated',
+  '--rtwiki-border',
+  '--rtwiki-chrome-border',
+  '--rtwiki-text',
+  '--rtwiki-text-muted',
+  '--rtwiki-hover',
+  '--rtwiki-selected'
+] as const
 
 type Scheme = 'light' | 'dark'
 
@@ -48,13 +62,13 @@ describe('Phase 2: pre-paint surface variables', () => {
 
   for (const id of themeIds) {
     for (const scheme of ['light', 'dark'] as const) {
-      it(`${id}/${scheme}: safe overrides present and match the legacy alias family`, () => {
+      it(`${id}/${scheme}: canonical overrides present, legacy aliases absent`, () => {
         const map = buildPrePaintSurfaceVariables(themes[id])[scheme]
-        for (const key of Object.keys(SAFE_MAPPINGS)) {
+        for (const key of CANONICAL_KEYS) {
           expect(map[key], `${key} is present`).toBeDefined()
         }
-        for (const [mantineKey, rtwikiKey] of Object.entries(SAFE_MAPPINGS)) {
-          expect(map[mantineKey], `${mantineKey} === ${rtwikiKey}`).toBe(map[rtwikiKey])
+        for (const legacy of LEGACY_ALIASES) {
+          expect(map[legacy], `${legacy} must not be emitted`).toBeUndefined()
         }
         expect(map['--mantine-color-anchor']).toBe(map['--mantine-primary-color-filled'])
         expect(map['--mantine-primary-color-filled']).toMatch(/^#[0-9a-fA-F]{6}$/)
@@ -137,17 +151,35 @@ describe('Phase 2: built-in tuple parity (no-colors fallback)', () => {
   })
 })
 
-describe('Phase 2: token rename map', () => {
-  it('renames each legacy surface alias once', () => {
-    expect(THEME_TOKEN_RENAME_MAP).toEqual({
-      '--rtwiki-canvas': '--mantine-color-body',
-      '--rtwiki-pane': '--rtwiki-surface-chrome',
-      '--rtwiki-chrome-surface': '--rtwiki-surface-chrome',
-      '--rtwiki-rail': '--rtwiki-surface-rail',
-      '--rtwiki-elevated': '--rtwiki-surface-floating',
-      '--rtwiki-border': '--mantine-color-default-border',
-      '--rtwiki-chrome-border': '--mantine-color-default-border'
-    })
+describe('Phase 3: legacy alias retirement', () => {
+  it('emits canonical surface vars only, in both schemes', () => {
+    for (const id of themeIds) {
+      const built = buildPrePaintSurfaceVariables(themes[id])
+      for (const scheme of ['light', 'dark'] as const) {
+        const map = built[scheme]
+        expect(map['--mantine-color-body'], `${id}/${scheme} body`).toBeDefined()
+        expect(map['--rtwiki-surface-chrome'], `${id}/${scheme} chrome`).toBeDefined()
+        expect(map['--rtwiki-surface-rail'], `${id}/${scheme} rail`).toBeDefined()
+        expect(map['--rtwiki-surface-floating'], `${id}/${scheme} floating`).toBeDefined()
+        expect(map['--mantine-color-default-border'], `${id}/${scheme} border`).toBeDefined()
+        for (const legacy of LEGACY_ALIASES) {
+          expect(map[legacy], `${id}/${scheme} ${legacy} retired`).toBeUndefined()
+        }
+      }
+    }
+  })
+
+  it('emits editor bridge vars referencing the canonical text/body vars', () => {
+    for (const id of themeIds) {
+      const built = buildPrePaintSurfaceVariables(themes[id])
+      expect(built.variables['--rtwiki-editor-text']).toBe('var(--mantine-color-text)')
+      expect(built.variables['--rtwiki-editor-canvas']).toBe('var(--mantine-color-body)')
+      const surfaces = resolveThemeSurfaces(themes[id])
+      for (const scheme of ['light', 'dark'] as const) {
+        expect(built[scheme]['--mantine-color-text']).toBe(surfaces[scheme].text)
+        expect(built[scheme]['--mantine-color-body']).toBe(surfaces[scheme].canvas)
+      }
+    }
   })
 })
 

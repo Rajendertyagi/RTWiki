@@ -223,7 +223,6 @@ export class ScheduleNotifier {
       notifications.show({
         title,
         message: body || undefined,
-        color: 'blue',
         autoClose: 8000
       })
     }

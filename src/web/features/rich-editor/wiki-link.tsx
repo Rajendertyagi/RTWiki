@@ -1,4 +1,4 @@
-import { Box, TextInput } from '@mantine/core'
+import { Box, TextInput, UnstyledButton } from '@mantine/core'
 import { DEFAULT_IMPORTED_PAGE_TITLE } from '@rtwiki/shared/constants'
 import type { PageType } from '@rtwiki/shared/contracts/pages'
 import { buildInternalLinkHref } from '@rtwiki/shared/schemas/page-links'
@@ -154,7 +154,7 @@ export function WikiLinkPanel({
       ) : (
         <div role="listbox" aria-label={UI_TEXT.wikiLinkLabel}>
           {results.map((page, index) => (
-            <button
+            <UnstyledButton
               key={page.id}
               type="button"
               role="option"
@@ -167,7 +167,7 @@ export function WikiLinkPanel({
               onClick={() => pick(page)}
             >
               {page.title || UI_TEXT.untitledPage}
-            </button>
+            </UnstyledButton>
           ))}
         </div>
       )}

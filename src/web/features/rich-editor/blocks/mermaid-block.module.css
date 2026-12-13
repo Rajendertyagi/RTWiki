@@ -1,7 +1,7 @@
 /*
  * The diagram block's surface.
  *
- * These are the Diagram page's own tokens (`--rtwiki-pane`, `--rtwiki-border`), not
+ * These are the Diagram page's own tokens (`--rtwiki-surface-chrome`, `--mantine-color-default-border`), not
  * Mantine's. The two surfaces that show a diagram had drifted apart: this block was
  * `var(--mantine-color-body)` with a `var(--mantine-color-default-border)` edge, which
  * in light mode is a **white block on a white canvas** separated only by a hairline,
@@ -62,12 +62,16 @@
   z-index: var(--mermaid-z-raised);
   padding: 2px var(--mantine-spacing-xxs);
   border-radius: var(--mantine-radius-sm);
-  background: color-mix(in srgb, var(--rtwiki-pane, var(--mantine-color-body)) 88%, transparent);
+  background: color-mix(
+    in srgb,
+    var(--rtwiki-surface-chrome, var(--mantine-color-body)) 88%,
+    transparent
+  );
 }
 
 .previewPane:hover .previewToolbar,
 .previewToolbar:focus-within {
-  background: var(--rtwiki-pane, var(--mantine-color-body));
+  background: var(--rtwiki-surface-chrome, var(--mantine-color-body));
 }
 
 /*
@@ -80,7 +84,7 @@
   top: 6px;
   left: 8px;
   z-index: var(--mermaid-z-raised);
-  color: var(--rtwiki-text-muted, var(--mantine-color-dimmed));
+  color: var(--mantine-color-dimmed, var(--mantine-color-dimmed));
   pointer-events: none;
 }
 
@@ -193,15 +197,15 @@
   /*
    * A real surface, opaque, with an edge and a shadow.
    *
-   * This chip used to be `--rtwiki-pane` at 80% opacity — a tint of the very
+   * This chip used to be `--rtwiki-surface-chrome` at 80% opacity — a tint of the very
    * background it sits on. It was therefore invisible as a *button row*: measured on
    * screen, five bar glyphs floating on the block with nothing behind them, reading as
    * stray marks rather than as controls. A control you cannot tell is a control, does
-   * not get used. `--rtwiki-elevated` plus a hairline is the same treatment the
+   * not get used. `--rtwiki-surface-floating` plus a hairline is the same treatment the
    * Diagram page's own action bar uses.
    */
-  background: var(--rtwiki-elevated, var(--mantine-color-body));
-  border: 1px solid var(--rtwiki-border, var(--mantine-color-default-border));
+  background: var(--rtwiki-surface-floating, var(--mantine-color-body));
+  border: 1px solid var(--mantine-color-default-border, var(--mantine-color-default-border));
   box-shadow: var(--rtwiki-shadow-chip);
   opacity: 0;
 }
@@ -231,7 +235,7 @@
   width: 18px;
   height: 18px;
   cursor: nwse-resize;
-  color: var(--rtwiki-text-muted, var(--mantine-color-dimmed));
+  color: var(--mantine-color-dimmed, var(--mantine-color-dimmed));
   border-radius: var(--mantine-radius-xs) 0 0 0;
   touch-action: none;
   opacity: 0.6;
