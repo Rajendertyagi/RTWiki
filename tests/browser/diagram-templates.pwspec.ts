@@ -292,15 +292,35 @@ test.describe('diagram templates', () => {
       // not asserted from the box: the starter is a single `A --> B` node, so a
       // top-to-bottom one is as wide as it is tall and the comparison would fail
       // on a correct result.
+      // The new block renders only once near the viewport (`useNearViewport`):
+      // the second variant lands below the fold (measured top=870 in a 720px
+      // viewport) and stays a placeholder — no `-svg` host, no viewBox —
+      // until scrolled to, however long the poll waits. Appending at the end
+      // of the page without auto-scrolling is the product's by-design
+      // behaviour (`addBlockWithSource` has no scroll intent, and the gate is
+      // documented in `diagram-block-card.tsx`), so the scroll belongs here
+      // in the test, as in `mermaid-fixture-audit`: each poll scrolls the
+      // block into view, which latches its render on, and the predicate
+      // itself is unchanged. The read must be an `evaluate`, not
+      // `locator.getAttribute`: getAttribute auto-waits for the absent svg,
+      // so the callback blocks inside it and the scroll never runs before
+      // the poll deadline — measured: the placeholder was still standing at
+      // timeout with the scroll in the callback.
       await expect
         .poll(
           async () => {
-            const viewBox = await page
-              .getByTestId(`diagram-block-${index}-svg`)
-              .locator('svg')
-              .first()
-              .getAttribute('viewBox')
-              .catch(() => null)
+            const viewBox = await page.evaluate((idx) => {
+              const svg = document
+                .querySelector(`[data-testid="diagram-block-${idx}-svg"]`)
+                ?.querySelector('svg')
+              if (!svg) {
+                document
+                  .querySelector(`section[data-testid="diagram-block-${idx}"]`)
+                  ?.scrollIntoView({ block: 'center' })
+                return null
+              }
+              return svg.getAttribute('viewBox')
+            }, index)
             if (viewBox === null) return false
             const parts = viewBox.split(/\s+/).map(Number)
             return (parts[2] ?? 0) > 40 && (parts[3] ?? 0) > 40
