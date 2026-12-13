@@ -46,26 +46,6 @@
    * selects grew it to 58px/123px and pushed it above the tab strip (F1).
    */
   height: var(--rtwiki-toolbar-height);
-  /*
-   * A known, measured limitation, left visible rather than half-fixed.
-   *
-   * The bar measures **683px inside a 1600px row** on the HTML page, because that row
-   * wraps the bar in a `Group` with `justify="space-between"` alongside the breadcrumb
-   * and the field switcher, so the bar takes only its own content's width instead of the
-   * leftover space.
-   *
-   * Two fixes were tried. `flex: 1 1 auto` alongside `width: 100%` changed nothing,
-   * because `width: 100%` sets the flex basis to the parent's full width and so leaves
-   * no free space to grow into. `flex: 1 1 0%` with `width: 100%` removed made it
-   * *worse* — 530px, narrower than its own content.
-   *
-   * Both were reverted. The correct fix is structural rather than cosmetic: the HTML
-   * page's row should hold the bar directly, the way Rich Note and Markdown do, with
-   * the breadcrumb and the field switcher belonging to the editor header below rather
-   * than to the toolbar row. That is a change to how `html-editor.tsx` publishes its
-   * row, and it wants doing as one deliberate edit with its own verification rather
-   * than as a property tweak guessed at from a screenshot.
-   */
   flex-wrap: nowrap;
   overflow: hidden;
   /*
@@ -182,12 +162,16 @@
  * obvious, and it costs no contrast budget on the enabled controls.
  */
 .bar [data-disabled],
-.bar :disabled {
+.bar :disabled,
+.moreMenu [data-disabled],
+.moreMenu :disabled {
   opacity: 0.35;
 }
 
 .bar [data-disabled]:hover,
-.bar :disabled:hover {
+.bar :disabled:hover,
+.moreMenu [data-disabled]:hover,
+.moreMenu :disabled:hover {
   /* No hover affordance on a control that will not act. */
   background: transparent;
 }
@@ -203,8 +187,13 @@
  * `background-color: rgb(46, 46, 46)` against `rgb(201, 201, 201)` for every
  * other control. These two declarations restore it to the same resting
  * appearance, leaving the dim above as the only signal.
+ *
+ * The overflow panel needs the same rules under `.moreMenu`: its Popover is
+ * `withinPortal`, so it mounts under `body` outside `.bar` and the `.bar`
+ * selectors above never reach a moved control.
  */
-.bar [data-disabled] {
+.bar [data-disabled],
+.moreMenu [data-disabled] {
   background: transparent;
   color: var(--mantine-color-text);
 }

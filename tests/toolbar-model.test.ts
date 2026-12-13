@@ -142,7 +142,8 @@ describe('toolbar model invariants', () => {
       'link.insert',
       'insert.diagram',
       'insert.diagramPlantuml',
-      'insert.diagramGraphviz'
+      'insert.diagramGraphviz',
+      'insert.linkedPage'
     ] as const) {
       expect(byKey.get(key), key).toBe('menu')
     }

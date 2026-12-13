@@ -207,6 +207,39 @@ describe('schedule and preset request-body limits', () => {
     expect(payload.preset?.name).toBe('Autumn term')
   })
 
+  it('answers a generic 500 (no internal detail) when the schedule store throws', async () => {
+    // A throwing getDb stands in for any unexpected store failure. The
+    // catch-all must log the detail and answer generically — raw
+    // `err.message` text can carry SQLite fragments of user content.
+    const secret = 'secret-db-detail-xyz'
+    const failing = new Hono()
+      .route(
+        '/api/schedule',
+        createScheduleRoutes(() => {
+          throw new Error(secret)
+        })
+      )
+      .route(
+        '/api/schedule/presets',
+        createSchedulePresetRoutes(() => {
+          throw new Error(secret)
+        })
+      )
+    const realConsoleError = console.error
+    console.error = () => {}
+    try {
+      for (const path of ['/api/schedule/entries', '/api/schedule/presets']) {
+        const res = await failing.request(path)
+        expect(res.status).toBe(500)
+        const payload = (await res.json()) as { error?: string }
+        expect(payload.error).toBe('Internal server error')
+        expect(JSON.stringify(payload)).not.toContain(secret)
+      }
+    } finally {
+      console.error = realConsoleError
+    }
+  })
+
   it('rejects a malformed body as invalid JSON, not as oversized', async () => {
     // The size check must not swallow the parse error, or a client sending bad
     // JSON would be told it sent too much and go looking in the wrong place.

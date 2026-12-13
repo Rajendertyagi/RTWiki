@@ -241,7 +241,7 @@ export const TOOLBAR_GROUPS: readonly ToolbarGroup[] = [
         'insert-diagram-graphviz',
         'menu'
       ),
-      control('insert.linkedPage', UI_TEXT.linkedPageLabel, IconLink, 'wiki-link-button'),
+      control('insert.linkedPage', UI_TEXT.linkedPageLabel, IconLink, 'wiki-link-button', 'menu'),
       control('insert.include', UI_TEXT.includeNoteLabel, IconFileImport, 'insert-include'),
       control('insert.image', UI_TEXT.imageLabel, IconPhoto, 'insert-image'),
       control('insert.document', UI_TEXT.documentLabel, IconFileText, 'insert-document')

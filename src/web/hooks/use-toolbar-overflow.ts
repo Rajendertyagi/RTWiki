@@ -25,6 +25,9 @@ import {
  *                   on every render, so it is read through a ref rather than
  *                   captured: depending on it directly would give `measure` a
  *                   new identity each render and re-run the observer every pass.
+ *                   Only its stable key signature (`itemsKey` below) is a
+ *                   dependency, so an in-place list change re-measures and
+ *                   re-observes while an ordinary re-render does not.
  * @param options    `isDivider` identifies separator nodes so the split never
  *                   strands one at the end; `moreButtonWidth` is the room
  *                   reserved for the trailing button; `reservedWidth` is the
@@ -254,7 +257,16 @@ export function useToolbarOverflow(
     applySplit(fit >= list.length ? null : Math.max(fit, 0))
   }, [applySplit, cacheKey, isDivider, moreButtonWidth, reservedWidth])
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `split` is a trigger, not a dependency — the observer must re-attach after a split so it can measure the controls that just moved out of the bar. Reading it here would be exactly the loop the width cache exists to prevent.
+  // Stable signature of the item list's identities. `measure` reads the list
+  // through `itemsRef`, so it never needs `items` itself as a dependency —
+  // but an in-place control-list change (a diagram language switch, an
+  // optional action appearing) must still re-run `measure` and re-observe
+  // the new slot spans, or the split stays stuck until the next resize.
+  // Same keys on every keystroke render produce the same string, so this
+  // adds no extra runs for the common case.
+  const itemsKey = items.map((node, index) => itemKey(node, index)).join('\0')
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `split` is a trigger, not a dependency — the observer must re-attach after a split so it can measure the controls that just moved out of the bar. Reading it here would be exactly the loop the width cache exists to prevent. `itemsKey` is likewise a trigger: it carries the item identities `measure` reads through the ref.
   useEffect(() => {
     const bar = barRef.current
     if (!bar) return
@@ -263,7 +275,7 @@ export function useToolbarOverflow(
     observer.observe(bar)
     for (const node of slots.current.values()) observer.observe(node)
     return () => observer.disconnect()
-  }, [measure, split])
+  }, [measure, split, itemsKey])
 
   const slotProps = useCallback(
     (index: number) => ({
