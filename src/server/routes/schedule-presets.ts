@@ -7,7 +7,7 @@ import type { Context } from 'hono'
 import { Hono } from 'hono'
 import type { getDb } from '../database/index.js'
 import * as service from '../services/schedule-service.js'
-import { errorMessage } from '../utils/shared.js'
+import { internalErrorResponse } from '../utils/shared.js'
 import { readJson } from './schedule.js'
 
 function badRequest(c: Context, message: string): Response {
@@ -22,7 +22,7 @@ export function createSchedulePresetRoutes(getDbFn: () => ReturnType<typeof getD
       const db = getDbFn()
       return c.json({ presets: service.listPresets(db) })
     } catch (err) {
-      return c.json({ error: errorMessage(err) }, 500)
+      return internalErrorResponse(c, err)
     }
   })
 
@@ -41,7 +41,7 @@ export function createSchedulePresetRoutes(getDbFn: () => ReturnType<typeof getD
       if (err instanceof service.ScheduleValidationError) {
         return badRequest(c, err.message)
       }
-      return c.json({ error: errorMessage(err) }, 500)
+      return internalErrorResponse(c, err)
     }
   })
 
@@ -61,7 +61,7 @@ export function createSchedulePresetRoutes(getDbFn: () => ReturnType<typeof getD
       if (err instanceof service.ScheduleValidationError) {
         return badRequest(c, err.message)
       }
-      return c.json({ error: errorMessage(err) }, 500)
+      return internalErrorResponse(c, err)
     }
   })
 
@@ -72,7 +72,7 @@ export function createSchedulePresetRoutes(getDbFn: () => ReturnType<typeof getD
       if (!ok) return c.json({ error: 'Preset not found' }, 404)
       return c.json({ ok: true })
     } catch (err) {
-      return c.json({ error: errorMessage(err) }, 500)
+      return internalErrorResponse(c, err)
     }
   })
 
@@ -104,7 +104,7 @@ export function createSchedulePresetRoutes(getDbFn: () => ReturnType<typeof getD
       if (err instanceof service.ScheduleValidationError) {
         return badRequest(c, err.message)
       }
-      return c.json({ error: errorMessage(err) }, 500)
+      return internalErrorResponse(c, err)
     }
   })
 

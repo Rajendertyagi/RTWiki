@@ -598,6 +598,19 @@ export function DocumentToolbar({
             onChange={(open) => setMenuCapability(open ? control.key : null)}
             withinPortal
             zIndex={LAYOUT.overlayZIndex}
+            /*
+             * `trapFocus`, as on the overflow popover below.
+             *
+             * The panel is portalled to the end of `body`; without trapping,
+             * opening it (ArrowDown on the trigger, or a click whose
+             * `mousedown` deliberately does not steal focus) leaves focus on
+             * the trigger, so Tab and the arrows walk the page instead of
+             * the panel the user just opened. Trapping moves focus to the
+             * panel's first focusable item — the swatch grid's roving stop,
+             * or the wiki-link search input (which also `autoFocus`es) —
+             * and keeps Tab inside until the panel closes.
+             */
+            trapFocus
           >
             <Popover.Target
               popupType="menu"
@@ -829,7 +842,7 @@ export function DocumentToolbar({
   // renders; when it changes the hook clears the cache and lifts any split
   // so the whole run re-measures once.
   const theme = useMantineTheme()
-  const overflowCacheKey = `${theme.primaryColor}|${theme.fontFamily}`
+  const overflowCacheKey = `${theme.primaryColor}|${theme.fontFamily}|${theme.scale}|${theme.fontSizes.sm}`
   const { split, barRef, slotProps } = useToolbarOverflow(measurementKeyed, {
     isDivider,
     moreButtonWidth: OVERFLOW_CONTROL_WIDTH,

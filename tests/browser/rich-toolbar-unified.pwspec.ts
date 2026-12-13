@@ -351,12 +351,25 @@ test.describe('the menu seam, proven on the real surface', () => {
     const panel = page.getByTestId('text-color-grid')
     await expect(panel).toBeVisible({ timeout: 5_000 })
     await expect(trigger).toHaveAttribute('aria-expanded', 'true')
-    // Focus did not rove to the next toolbar control: it is still on the
-    // trigger (or has moved into the panel it opened), never on Highlight.
-    const focusedLabel = await page.evaluate(
-      () => (document.activeElement as HTMLElement | null)?.getAttribute('aria-label') ?? null
-    )
-    expect(focusedLabel).not.toBe('Highlight')
+    // Focus moved INTO the panel the trigger opened (the popover traps
+    // focus, as the overflow popover does): the active element is a swatch
+    // inside the grid, not the trigger and not the next toolbar control.
+    const focusedIndex = () =>
+      page.evaluate(() => {
+        const all = Array.from(document.querySelectorAll<HTMLElement>('[role="menuitemradio"]'))
+        return all.indexOf(document.activeElement as HTMLElement)
+      })
+    await expect.poll(focusedIndex, { timeout: 5_000 }).toBeGreaterThanOrEqual(0)
+    const firstIndex = await focusedIndex()
+    expect(firstIndex).toBe(0)
+    // And the panel's own arrow navigation works from there: ArrowDown
+    // advances to the next swatch rather than roving the toolbar.
+    await page.keyboard.press('ArrowDown')
+    await page.waitForTimeout(200)
+    expect(await focusedIndex()).toBe(firstIndex + 1)
+    await page.keyboard.press('ArrowRight')
+    await page.waitForTimeout(200)
+    expect(await focusedIndex()).toBe(firstIndex + 2)
   })
 
   test('the colour panel is one tab stop with arrow and Home/End navigation', async ({

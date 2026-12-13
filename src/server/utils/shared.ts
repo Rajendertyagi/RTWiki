@@ -8,9 +8,9 @@ import type { Logger } from '../logging/index.js'
  * client-error/client-debug-events rate limiters).
  */
 
-/** True when `value` is a non-null object (a JSON record shape). */
+/** True when `value` is a non-null, non-array object (a JSON record shape). */
 export function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
 /** The message of an unknown thrown value, for logging and typed errors. */

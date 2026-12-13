@@ -164,7 +164,7 @@ export function DiagramTemplateBar({
     // still opens. (These buttons previously used a native `title` when
     // they were menu targets, because a bare Tooltip took the ref.)
     return (
-      <Tooltip key={id} label={def.label} position="bottom" openDelay={200}>
+      <Tooltip key={id} label={def.label} position="bottom">
         {button}
       </Tooltip>
     )
@@ -274,7 +274,7 @@ export function DiagramTemplateBar({
     // Without this the split can land immediately after a separator, and the
     // dropdown then opens on a divider with no family above it.
     isDivider: isTemplateSeparator,
-    cacheKey: `${theme.primaryColor}|${theme.fontFamily}`
+    cacheKey: `${theme.primaryColor}|${theme.fontFamily}|${theme.scale}|${theme.fontSizes.sm}`
   })
 
   const visible = split === null ? items : items.slice(0, split)
@@ -290,38 +290,41 @@ export function DiagramTemplateBar({
     isValidElement(item) && item.key !== null ? String(item.key) : ''
 
   return (
-    <div
-      className={classes.templateBar}
-      ref={barRef}
-      {...(embedded ? {} : { role: 'toolbar', 'aria-label': UI_TEXT.diagramTemplateLabel })}
-      data-testid="template-bar"
-    >
-      {visible.map((item, index) => (
-        <span className={classes.templateSlot} key={keyFor(item)} {...slotProps(index)}>
-          {item}
-        </span>
-      ))}
-      {overflowedSlots.length > 0 ? (
-        <Menu
-          position="bottom-end"
-          withinPortal
-          opened={moreOpen}
-          onChange={setMoreOpen}
-          returnFocus={false}
-        >
-          <Menu.Target>
-            <ActionIcon
-              variant="subtle"
-              size={BUTTON_SIZE}
-              className={classes.moreButton}
-              data-testid="template-more"
-              aria-label={UI_TEXT.toolbarMoreLabel}
-              onClick={() => setMoreOpen((v) => !v)}
-            >
-              <IconDotsVertical size={ICON_SIZE} />
-            </ActionIcon>
-          </Menu.Target>
-          {/* Real Menu.Items and Menu.Subs rather than the nodes that overflowed.
+    <Tooltip.Group openDelay={400} closeDelay={100}>
+      <div
+        className={classes.templateBar}
+        ref={barRef}
+        {...(embedded ? {} : { role: 'toolbar', 'aria-label': UI_TEXT.diagramTemplateLabel })}
+        data-testid="template-bar"
+      >
+        {visible.map((item, index) => (
+          <span className={classes.templateSlot} key={keyFor(item)} {...slotProps(index)}>
+            {item}
+          </span>
+        ))}
+        {overflowedSlots.length > 0 ? (
+          <Menu
+            position="bottom-end"
+            withinPortal
+            opened={moreOpen}
+            onChange={setMoreOpen}
+            returnFocus={false}
+          >
+            <Menu.Target>
+              <Tooltip label={UI_TEXT.toolbarMoreLabel} position="bottom">
+                <RefActionIcon
+                  variant="subtle"
+                  size={BUTTON_SIZE}
+                  className={classes.moreButton}
+                  data-testid="template-more"
+                  aria-label={UI_TEXT.toolbarMoreLabel}
+                  onClick={() => setMoreOpen((v) => !v)}
+                >
+                  <IconDotsVertical size={ICON_SIZE} />
+                </RefActionIcon>
+              </Tooltip>
+            </Menu.Target>
+            {/* Real Menu.Items and Menu.Subs rather than the nodes that overflowed.
               As well as making the submenus open, this is what makes the
               dropdown reachable by keyboard: Mantine moves focus with the arrow
               keys and gives each row role="menuitem".
@@ -330,21 +333,22 @@ export function DiagramTemplateBar({
               scrollbar like every other floating list. The class on the dropdown
               keeps the single-column shape and the padding; the cap and the
               scrolling are the component's, read from `LAYOUT.panelMaxHeight`. */}
-          <Menu.Dropdown className={classes.moreMenu}>
-            <ScrollArea.Autosize mah={LAYOUT.panelMaxHeight} type="always" scrollbars="y">
-              {overflowedSlots.map((slot) =>
-                slot.kind === 'separator' ? (
-                  // Each family appears once in the ordered list, so the family
-                  // names the separator uniquely - no array index needed.
-                  <Menu.Divider key={`sep-${slot.family}`} />
-                ) : (
-                  menuRow(slot.id)
-                )
-              )}
-            </ScrollArea.Autosize>
-          </Menu.Dropdown>
-        </Menu>
-      ) : null}
-    </div>
+            <Menu.Dropdown className={classes.moreMenu}>
+              <ScrollArea.Autosize mah={LAYOUT.panelMaxHeight} type="always" scrollbars="y">
+                {overflowedSlots.map((slot) =>
+                  slot.kind === 'separator' ? (
+                    // Each family appears once in the ordered list, so the family
+                    // names the separator uniquely - no array index needed.
+                    <Menu.Divider key={`sep-${slot.family}`} />
+                  ) : (
+                    menuRow(slot.id)
+                  )
+                )}
+              </ScrollArea.Autosize>
+            </Menu.Dropdown>
+          </Menu>
+        ) : null}
+      </div>
+    </Tooltip.Group>
   )
 }
