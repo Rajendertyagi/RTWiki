@@ -82,18 +82,27 @@ export function pageIdsReferencingAttachment(db: Database, attachmentId: string)
  * trash. The URL stays in the page content so a restore can bring the text back
  * by reindexing; only the index changes.
  */
+/** Ceiling on bound variables per query (SQLite's default variable limit is 999). */
+const MAX_VARS_PER_QUERY = 500
+
 export function attachmentTextForContent(db: Database, content: string): string[] {
   const ids = attachmentIdsInContent(content)
   if (ids.length === 0) return []
-  const placeholders = ids.map(() => '?').join(', ')
-  const rows = db
-    .query(
-      `SELECT id, extracted_text FROM attachments
-       WHERE id IN (${placeholders}) AND deleted_at IS NULL
-         AND extracted_text IS NOT NULL AND extracted_text <> ''`
-    )
-    .all(...ids) as Array<{ id: string; extracted_text: string | null }>
-  const byId = new Map(rows.map((row) => [row.id, row.extracted_text ?? '']))
+  // Chunked so a page referencing very many attachments cannot exceed
+  // SQLite's bound-variable limit with one giant IN list.
+  const byId = new Map<string, string>()
+  for (let offset = 0; offset < ids.length; offset += MAX_VARS_PER_QUERY) {
+    const chunk = ids.slice(offset, offset + MAX_VARS_PER_QUERY)
+    const placeholders = chunk.map(() => '?').join(', ')
+    const rows = db
+      .query(
+        `SELECT id, extracted_text FROM attachments
+         WHERE id IN (${placeholders}) AND deleted_at IS NULL
+           AND extracted_text IS NOT NULL AND extracted_text <> ''`
+      )
+      .all(...chunk) as Array<{ id: string; extracted_text: string | null }>
+    for (const row of rows) byId.set(row.id, row.extracted_text ?? '')
+  }
   const out: string[] = []
   for (const id of ids) {
     const text = byId.get(id)

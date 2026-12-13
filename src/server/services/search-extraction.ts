@@ -1,4 +1,4 @@
-import { UNSUPPORTED_BLOCK_MARKER } from '@rtwiki/shared/constants'
+import { MAX_TEXT_SOURCE_CHARS, UNSUPPORTED_BLOCK_MARKER } from '@rtwiki/shared/constants'
 import type { PageType } from '@rtwiki/shared/contracts/pages'
 import { stripInlineComments } from '@rtwiki/shared/markdown/inline-comments'
 import { type DefaultTreeAdapterTypes, parse } from 'parse5'
@@ -23,7 +23,7 @@ import { type DefaultTreeAdapterTypes, parse } from 'parse5'
  * stay far below this; the cap bounds search_index row size and keeps LIKE
  * scans fast even for pathological documents.
  */
-export const SEARCH_EXTRACTION_MAX_CHARS = 100_000 as const
+export const SEARCH_EXTRACTION_MAX_CHARS = MAX_TEXT_SOURCE_CHARS
 
 /**
  * Ceiling on a page's **whole** searchable representation, page text plus the text of

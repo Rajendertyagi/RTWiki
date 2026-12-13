@@ -65,6 +65,10 @@ export function listScheduleEntries(db: Database): ScheduleEntry[] {
   return repo.listScheduleEntries(db)
 }
 
+export function getScheduleEntry(db: Database, id: string): ScheduleEntry | null {
+  return repo.getScheduleEntry(db, id)
+}
+
 export function createScheduleEntry(db: Database, input: ScheduleEntryInput): ScheduleEntry {
   const id = crypto.randomUUID()
   const createdAt = nowIso()
@@ -92,6 +96,10 @@ export function deleteScheduleEntry(db: Database, id: string): boolean {
 
 export function listReminders(db: Database): Reminder[] {
   return repo.listReminders(db)
+}
+
+export function getReminder(db: Database, id: string): Reminder | null {
+  return repo.getReminder(db, id)
 }
 
 export function createReminder(db: Database, input: ReminderInput): Reminder {

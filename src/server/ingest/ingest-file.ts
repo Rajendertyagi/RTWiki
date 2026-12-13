@@ -92,6 +92,15 @@ import {
 
 type IngestStatus = 400 | 404 | 409 | 413 | 415 | 422
 
+/**
+ * A caller error detected inside the write transaction (attaching to a
+ * page type that cannot hold attachments, revising a page that is not a
+ * Document). Typed so the commit wrappers and the import routes map it to
+ * a 400 `invalid_field` answer instead of a 500 — the transaction still
+ * rolls back exactly as it did when these were plain `Error`s.
+ */
+export class IngestValidationError extends Error {}
+
 function reject(
   reason: IngestRejectionReason,
   status: IngestStatus,
@@ -576,7 +585,7 @@ function commitPreparedImportCore(db: Database, prepared: PreparedImport): Commi
       throw new HierarchyError('Target page not found', 404)
     }
     if (target.pageType !== 'rich' && target.pageType !== 'markdown') {
-      throw new Error('Attachments can only be added to notes and Markdown pages.')
+      throw new IngestValidationError('Attachments can only be added to notes and Markdown pages.')
     }
     const newContent = appendAttachmentReference(
       target.content,
@@ -648,6 +657,9 @@ export function commitPreparedImport(db: Database, prepared: PreparedImport): In
         'That page changed since you opened it. Reload it and try again.'
       )
     }
+    if (err instanceof IngestValidationError) {
+      return reject('invalid_field', 400, err.message)
+    }
     if (err instanceof PageValidationError) {
       return reject('conversion_failed', 422, err.message)
     }
@@ -681,6 +693,9 @@ export function commitPreparedImports(
         409,
         'That page changed since you opened it. Reload it and try again.'
       )
+    }
+    if (err instanceof IngestValidationError) {
+      return reject('invalid_field', 400, err.message)
     }
     if (err instanceof PageValidationError) {
       return reject('conversion_failed', 422, err.message)
@@ -725,8 +740,8 @@ export type FileNoteRevisionResult =
   | { readonly ok: true; readonly page: Page; readonly attachmentId: string }
   | {
       readonly ok: false
-      readonly status: 404 | 409
-      readonly code: 'not_found' | 'version_conflict'
+      readonly status: 400 | 404 | 409
+      readonly code: 'not_found' | 'version_conflict' | 'invalid_field'
       readonly message: string
     }
 
@@ -765,7 +780,7 @@ export function commitFileNoteRevisionCore(
   const target = getPage(db, input.pageId)
   if (!target) throw new HierarchyError('Document not found', 404)
   if (target.pageType !== 'file') {
-    throw new Error('A new revision can only be uploaded to a Document.')
+    throw new IngestValidationError('A new revision can only be uploaded to a Document.')
   }
 
   // The shared serializer is the one definition of this shape, so the writer
@@ -822,6 +837,9 @@ export function replaceFileNoteAttachment(
     }
     if (err instanceof HierarchyError) {
       return { ok: false, status: 404, code: 'not_found', message: err.message }
+    }
+    if (err instanceof IngestValidationError) {
+      return { ok: false, status: 400, code: 'invalid_field', message: err.message }
     }
     throw err
   }

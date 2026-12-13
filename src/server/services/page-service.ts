@@ -818,11 +818,9 @@ export function duplicatePage(db: Database, id: string): Page | null {
   const source = repo.getPage(db, id)
   if (!source) return null
   const searchContent = searchContentForPage(db, source.pageType, source.content)
-  const copy = repo.duplicatePage(db, id, searchContent)
-  if (copy !== null && source.pageType === 'rich') {
-    repo.copyOutgoingLinks(db, id, copy.id)
-  }
-  return copy
+  // The repository copies outgoing links inside the duplicate's own
+  // transaction, so a link-copy failure rolls the copy back entirely.
+  return repo.duplicatePage(db, id, searchContent)
 }
 
 export function softDeletePage(db: Database, id: string, actor?: RecoveryActor): boolean {

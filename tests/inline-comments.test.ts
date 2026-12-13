@@ -278,6 +278,18 @@ describe('block spans (blockComments: true)', () => {
     expect(findInlineCommentSpans('    %%\nhidden', block)).toEqual([])
   })
 
+  it('does not treat a 4-space indented %% at a mid-line range start as a block comment', () => {
+    // Range starts at the %% after four leading spaces: the look-back
+    // over spaces must find the line start and count all four, so the
+    // >3-space rule refuses the block form.
+    const text = '    %%\nhidden\nvisible'
+    expect(findInlineCommentSpans(text, { ...block, from: 4 })).toEqual([])
+    // The same range start after two spaces *is* a block opener — the
+    // look-back must not walk forwards past the opener.
+    const indented = '  %%\nhidden\n%% visible'
+    expect(findInlineCommentSpans(indented, { ...block, from: 2 })).toEqual([{ from: 2, to: 14 }])
+  })
+
   it('does not open a block span mid-line', () => {
     expect(findInlineCommentSpans('a %%\nhidden', block)).toEqual([])
   })

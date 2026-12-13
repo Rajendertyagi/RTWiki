@@ -50,13 +50,24 @@ export interface UnreferencedAttachment {
   originalName: string | null
   byteSize: number
   createdAt: string
-  /** How long the row has been unreferenced, or null when that cannot be known. */
-  unreferencedForMs: number | null
+  /**
+   * Age since upload (`now - createdAt`), or null when `createdAt` cannot
+   * be parsed. There is no last-referenced timestamp in the schema, so
+   * this is deliberately *not* "how long unreferenced": an attachment
+   * referenced until yesterday but uploaded a year ago reports a year.
+   * The sweep's threshold is therefore an age-since-upload threshold —
+   * generous, and safe in the direction that matters (a young upload is
+   * never reclaimed), at the cost of reclaiming some long-uploaded rows
+   * sooner after their last reference dropped than a true
+   * unreferenced-duration rule would.
+   */
+  ageSinceUploadMs: number | null
 }
 
 export interface RetentionOptions {
   /**
-   * How old an attachment must be before it may be reclaimed.
+   * How old (since upload — see `ageSinceUploadMs`) an attachment must be
+   * before it may be reclaimed.
    *
    * Generous on purpose. It exists to bound a leak, not to tidy up, and every
    * day of extra caution costs disk that the user can see and nothing else.
@@ -110,7 +121,7 @@ function referencedIds(db: Database): Set<string> {
 }
 
 /**
- * Every attachment no document refers to, with how long it has been that way.
+ * Every attachment no document refers to, with its age since upload.
  *
  * Read-only. A caller can show the result, log it, or count it without anything
  * being at risk, which is what makes the destructive half below safe to expose.
@@ -130,13 +141,13 @@ export function findUnreferencedAttachments(
     // `null` rather than zero for a timestamp that will not parse. "Unknown age"
     // and "brand new" are different facts, and collapsing them to zero would let a
     // caller with a zero threshold delete a row whose age nobody can establish.
-    const unreferencedForMs = Number.isNaN(createdAt) ? null : Math.max(0, now - createdAt)
+    const ageSinceUploadMs = Number.isNaN(createdAt) ? null : Math.max(0, now - createdAt)
     orphans.push({
       id: attachment.id,
       originalName: attachment.originalName,
       byteSize: attachment.byteSize,
       createdAt: attachment.createdAt,
-      unreferencedForMs
+      ageSinceUploadMs
     })
   }
   return orphans
@@ -170,7 +181,7 @@ export function reclaimUnreferencedAttachments(
   for (const orphan of findUnreferencedAttachments(db, now)) {
     // An unknown age is never old enough. That holds even at `minAgeMs: 0`,
     // because "zero" means "no waiting", not "delete a row we know nothing about".
-    if (orphan.unreferencedForMs === null || orphan.unreferencedForMs < minAgeMs) {
+    if (orphan.ageSinceUploadMs === null || orphan.ageSinceUploadMs < minAgeMs) {
       result.tooYoung.push(orphan)
       continue
     }

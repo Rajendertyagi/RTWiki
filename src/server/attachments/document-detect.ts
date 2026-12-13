@@ -16,7 +16,8 @@ import {
   DOCUMENT_MAX_TABLE_CELLS,
   DOCUMENT_MAX_UNCOMPRESSED_BYTES,
   DOCUMENT_MAX_ZIP_ENTRIES,
-  DOCUMENT_PARSE_TIMEOUT_MS
+  DOCUMENT_PARSE_TIMEOUT_MS,
+  MAX_TEXT_SOURCE_CHARS
 } from '../../shared/constants/index.js'
 import { readCfbStreamNames } from './cfb-directory.js'
 
@@ -86,7 +87,7 @@ export type ContainerParse =
   | { outcome: 'refused'; detail: DocumentRefusalDetail }
 
 /** Provisional cap on extracted text per document, mirroring the page cap. */
-export const DOCUMENT_TEXT_MAX_CHARS = 100_000 as const
+export const DOCUMENT_TEXT_MAX_CHARS = MAX_TEXT_SOURCE_CHARS
 
 /**
  * Resource ceilings applied to a document parse.

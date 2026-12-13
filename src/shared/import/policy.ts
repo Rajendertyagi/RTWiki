@@ -3,7 +3,7 @@ import {
   type AcceptedDocumentFormat,
   normaliseMimeType
 } from '@rtwiki/shared/attachments/document-formats'
-import { MARKDOWN_IMPORT_MAX_FILE_BYTES } from '@rtwiki/shared/constants'
+import { MARKDOWN_IMPORT_MAX_FILE_BYTES, MAX_PAGE_TITLE_LENGTH } from '@rtwiki/shared/constants'
 import { markdownSourceExceedsLimit } from '@rtwiki/shared/schemas/markdown-content'
 
 /**
@@ -160,7 +160,12 @@ export function markdownNoteTitle(fileName: string): string {
 export function importedNoteTitle(fileName: string): string {
   const trimmed = fileName.trim()
   const withoutExt = trimmed.replace(/\.[^.]+$/, '').trim()
-  return withoutExt.length > 0 ? withoutExt : trimmed
+  const title = withoutExt.length > 0 ? withoutExt : trimmed
+  // Clamp to the page-title ceiling (the one shared constant the page
+  // schemas enforce) so a long file name can never derive a title the
+  // create-page schema would refuse — preview, confirm and the stored
+  // page all read this same derivation.
+  return title.slice(0, MAX_PAGE_TITLE_LENGTH)
 }
 
 /** The largest file that will be read into memory before the content is measured. */

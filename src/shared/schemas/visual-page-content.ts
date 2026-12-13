@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { DIAGRAM_STARTER_SOURCE } from '../constants/index.js'
+import { DIAGRAM_STARTER_SOURCE, MAX_TEXT_SOURCE_CHARS } from '../constants/index.js'
 
 /**
  * Canonical stored content for the dedicated Diagram and Mind Map page types.
@@ -56,7 +56,7 @@ const STORED_VISUAL_PAGE_TYPES = [...VISUAL_PAGE_TYPES, ...LEGACY_VISUAL_PAGE_TY
 export const MAX_VISUAL_PAGE_BLOCKS = 50
 
 /** Per-block source ceiling, matching the v1 limit it replaces. */
-const MAX_VISUAL_SOURCE_LENGTH = 100_000
+const MAX_VISUAL_SOURCE_LENGTH = MAX_TEXT_SOURCE_CHARS
 
 /**
  * Diagram languages a visual-page block may be written in (ADR-039/040).

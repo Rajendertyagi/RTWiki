@@ -14,8 +14,30 @@ export const MIN_USER_PORT = 1024 as const
 export const MAX_USER_PORT = 65535 as const
 // Ceiling for page create/update JSON bodies: accommodates the worst-case
 // JSON encoding overhead of a fully populated canonical HTML-page content
-// document (2 MiB HTML + 2 x 512 KiB CSS/JS) with generous headroom.
+// document (v3: a single `html` field capped at 2 MiB — see
+// `MAX_HTML_BYTES` in `shared/schemas/html-content.ts`; there are no
+// separate CSS/JS fields in v3) with generous headroom.
 export const MAX_PAGE_JSON_BODY_BYTES = 4 * 1024 * 1024
+
+/**
+ * Largest page title, in characters. The one number the page schemas and
+ * the import-title derivation agree on, so an imported file name can never
+ * derive a title the create-page schema would refuse.
+ */
+export const MAX_PAGE_TITLE_LENGTH = 200 as const
+
+/**
+ * The one shared 100,000-character text cap.
+ *
+ * Several surfaces cap a single text source at the same figure — Markdown
+ * page source, extracted document text, search-extraction input and a
+ * visual-page block source. Defined once here so the surfaces cannot drift
+ * apart by editing one literal; each surface keeps its own named alias
+ * (`MAX_MARKDOWN_SOURCE_CHARS`, `DOCUMENT_TEXT_MAX_CHARS`,
+ * `SEARCH_EXTRACTION_MAX_CHARS`, `MAX_VISUAL_SOURCE_LENGTH`) pointing at
+ * this value.
+ */
+export const MAX_TEXT_SOURCE_CHARS = 100_000 as const
 
 /**
  * Largest number of pages `POST /api/pages/batch` may create in one transaction.
@@ -56,7 +78,7 @@ export const MAX_SCHEDULE_JSON_BODY_BYTES = 1024 * 1024
  * create only, so autosave could push a note past the point its own editor could read
  * it back.
  */
-export const MAX_MARKDOWN_SOURCE_CHARS = 100_000
+export const MAX_MARKDOWN_SOURCE_CHARS = MAX_TEXT_SOURCE_CHARS
 
 /**
  * Title given to an imported page when the source file name yields none.

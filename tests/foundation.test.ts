@@ -410,6 +410,20 @@ describe('launcher', () => {
     await expect(launchBrowser('http://example.com/')).rejects.toThrow()
   })
 
+  it('rejects a loopback-looking userinfo URL whose host is remote', async () => {
+    let opened = ''
+    const fakeLauncher: Launcher = (url) => {
+      opened = url
+    }
+    await expect(launchBrowser('http://127.0.0.1:80@evil.example/', fakeLauncher)).rejects.toThrow()
+    expect(opened).toBe('')
+    // Genuine loopback forms still open.
+    await launchBrowser('http://localhost:8080/', fakeLauncher)
+    expect(opened).toBe('http://localhost:8080/')
+    await launchBrowser('http://[::1]:8080/', fakeLauncher)
+    expect(opened).toBe('http://[::1]:8080/')
+  })
+
   it('rejects non-loopback even with injected opener', async () => {
     const noop: Launcher = () => {}
     await expect(launchBrowser('http://192.168.0.1/', noop)).rejects.toThrow()

@@ -11,7 +11,7 @@ import { Hono } from 'hono'
 import { NONCE, type SecureHeadersVariables, secureHeaders } from 'hono/secure-headers'
 import { generateSpecs } from 'hono-openapi'
 import { createAttachmentRoutes } from './attachments/attachment-routes.js'
-import { checkIntegrity, getDb } from './database/index.js'
+import { getDb } from './database/index.js'
 import { createConsoleLogger, type Logger } from './logging/index.js'
 import { deriveAiTools, OPENAPI_DOCUMENTATION, type OpenApiSpec } from './openapi/index.js'
 import { createBackupRoutes } from './routes/backup.js'
@@ -27,15 +27,17 @@ import { createShutdownRoutes } from './routes/shutdown.js'
 import { readAiToolsSettings, readAppearanceSettings } from './settings/index.js'
 import type { ShutdownCoordinator } from './shutdown-coordinator.js'
 import { serveStatic } from './static.js'
+import { DOCUMENT_CSP_KEY } from './utils/document-csp.js'
 import { isAllowedHost, isUnsafeMethod } from './utils/request-host.js'
 import { isSameOrigin } from './utils/request-origin.js'
 
 /**
  * Context key a route uses to ask for a stricter Content-Security-Policy than the
- * app-wide one. Declared here, where the middleware that reads it lives, and
- * imported by the attachment routes that need it — so the key has one owner.
+ * app-wide one. Defined in the leaf module `utils/document-csp.ts` so the
+ * attachment routes can import it without importing this module (which
+ * mounts them — a cycle); re-exported here for existing importers.
  */
-export const DOCUMENT_CSP_KEY = 'rtwikiDocumentCsp' as const
+export { DOCUMENT_CSP_KEY }
 
 export type AppVariables = SecureHeadersVariables & {
   /**
@@ -239,23 +241,15 @@ export function createApp(deps: AppDependencies): Hono<{ Variables: AppVariables
     await next()
   })
 
+  // Cheap liveness only: a `SELECT 1` round-trip. The full
+  // `PRAGMA integrity_check` runs once at startup in `bootstrap.ts` —
+  // running it per request would block the event loop on a large
+  // database and any loopback page could poll it into doing so.
   app.get(HEALTH_PATH, (c) => {
     const timestamp = new Date().toISOString()
     try {
       const db = deps.getDb()
       db.query('SELECT 1').get()
-      if (!checkIntegrity()) {
-        return c.json(
-          {
-            status: 'error',
-            app: APP_NAME,
-            version: APP_VERSION,
-            db: { ready: false },
-            time: timestamp
-          },
-          503
-        )
-      }
       return c.json({
         status: 'ok',
         app: APP_NAME,
@@ -277,8 +271,8 @@ export function createApp(deps: AppDependencies): Hono<{ Variables: AppVariables
     }
   })
 
-  app.route('/api/pages', createPageRoutes(deps.getDb))
-  app.route('/api/recovery', createRecoveryRoutes(deps.getDb))
+  app.route('/api/pages', createPageRoutes(deps.getDb, deps.logger))
+  app.route('/api/recovery', createRecoveryRoutes(deps.getDb, deps.logger))
   // Full ingest: page + attachment + provenance in one transaction (ADR-024).
   // The attachment route below is the other consumer of the same ingest core.
   app.route('/api/import', createImportRoutes(deps.getDb))
@@ -322,7 +316,8 @@ export function createApp(deps: AppDependencies): Hono<{ Variables: AppVariables
       getDb: deps.getDb,
       dataDir: deps.dataDir ?? '',
       getCurrentPort: deps.getCurrentPort ?? (() => DEFAULT_PORT),
-      themesDir: deps.themesDir ?? join(deps.frontendDistDir, 'themes')
+      themesDir: deps.themesDir ?? join(deps.frontendDistDir, 'themes'),
+      logger: deps.logger
     })
   )
   // Sanitized frontend-error reports. The shutdown token is scrubbed from any

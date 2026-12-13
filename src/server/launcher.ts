@@ -8,14 +8,23 @@
  *   fired inside tests or CI (callers pass `openBrowser: false` there).
  */
 
-import { DEFAULT_HOST } from '@rtwiki/shared/constants'
+import { isLoopbackHostname } from './utils/request-host.js'
 
 export type Launcher = (url: string) => Promise<void> | void
 
-const LOOPBACK_PREFIXES = [`http://${DEFAULT_HOST}:`, 'http://localhost:']
-
 function isLoopback(url: string): boolean {
-  return LOOPBACK_PREFIXES.some((prefix) => url.startsWith(prefix))
+  // Parse, don't prefix-match: `http://127.0.0.1:80@evil.example/` starts
+  // with a loopback prefix but its host is `evil.example` (the loopback
+  // text is userinfo). The parsed hostname is the authority, judged by
+  // the one shared loopback definition in `request-host.ts`.
+  let parsed: URL
+  try {
+    parsed = new URL(url)
+  } catch {
+    return false
+  }
+  if (parsed.protocol !== 'http:') return false
+  return isLoopbackHostname(parsed.hostname)
 }
 
 function defaultOpen(url: string): void {

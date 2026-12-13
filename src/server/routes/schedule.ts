@@ -6,6 +6,7 @@ import type { getDb } from '../database/index.js'
 import { AI_SAFE_TAG } from '../openapi/index.js'
 import * as service from '../services/schedule-service.js'
 import { type JsonBodyResult, readJson } from '../utils/read-json.js'
+import { errorMessage } from '../utils/shared.js'
 
 export type { JsonBodyResult }
 // Re-exported so `schedule-presets.ts` keeps importing the reader from here,
@@ -67,7 +68,7 @@ export function createScheduleRoutes(getDbFn: () => ReturnType<typeof getDb>): H
     (c) => {
       try {
         const db = getDbFn()
-        const found = service.listScheduleEntries(db).find((e) => e.id === c.req.param('id'))
+        const found = service.getScheduleEntry(db, c.req.param('id'))
         if (!found) return c.json({ error: 'Entry not found' }, 404)
         return c.json({ entry: found })
       } catch (err) {
@@ -154,7 +155,7 @@ export function createScheduleRoutes(getDbFn: () => ReturnType<typeof getDb>): H
     (c) => {
       try {
         const db = getDbFn()
-        const found = service.listReminders(db).find((r) => r.id === c.req.param('id'))
+        const found = service.getReminder(db, c.req.param('id'))
         if (!found) return c.json({ error: 'Reminder not found' }, 404)
         return c.json({ reminder: found })
       } catch (err) {
@@ -195,8 +196,4 @@ export function createScheduleRoutes(getDbFn: () => ReturnType<typeof getDb>): H
   })
 
   return routes
-}
-
-function errorMessage(err: unknown): string {
-  return err instanceof Error ? err.message : String(err)
 }

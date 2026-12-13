@@ -10,19 +10,20 @@ import {
   acceptedDocumentFormatFor,
   isLegacyOfficeMimeType
 } from '../../shared/attachments/document-formats.js'
-import { DOCUMENT_CSP_KEY } from '../app.js'
 import type { getDb } from '../database/index.js'
 import { ingestFile } from '../ingest/ingest-file.js'
 import type { IngestRejectionReason, IngestResult } from '../ingest/ingest-types.js'
 import type { Logger } from '../logging/index.js'
 import { AI_SAFE_TAG, MULTIPART_FILE_REQUEST_BODY } from '../openapi/index.js'
 import { reindexPagesReferencingAttachment } from '../services/page-service.js'
+import { DOCUMENT_CSP_KEY } from '../utils/document-csp.js'
 import { isSameOrigin } from '../utils/request-origin.js'
 import { LOCAL_CLIENT_ACTOR, logAttachmentOperation } from './attachment-operations.js'
 import {
   type AttachmentRecord,
   deleteAttachment,
   getAttachment,
+  getAttachmentByteSize,
   listAttachments,
   restoreAttachment,
   softDeleteAttachment,
@@ -176,8 +177,9 @@ const INGEST_REJECTION_MAP: Partial<Record<IngestRejectionReason, RejectionReaso
 /**
  * The context this route's own Hono instance carries.
  *
- * Declared here rather than imported from `app.ts` because that module mounts
- * these routes, and importing it back would be a cycle.
+ * The key itself lives in the leaf module `utils/document-csp.ts`, which
+ * both this module and `app.ts` import — importing it from `app.ts` here
+ * would be a cycle, since `app.ts` mounts these routes.
  */
 interface AttachmentRouteVariables {
   [DOCUMENT_CSP_KEY]?: string
@@ -332,9 +334,11 @@ export function createAttachmentRoutes(opts: AttachmentRouteOptions) {
         // must never hand one attachment's bytes to another URL.
         'cache-control': 'private, no-cache',
         etag: `"${record.id}"`,
-        // Declared from the stored length so the browser can show progress and
-        // refuse a truncated file rather than saving half of it.
-        'content-length': String(record.byteSize)
+        // Declared from the blob's actual length (`length(data)`, the same
+        // size the stream is built from) rather than the `byteSize`
+        // metadata column, so the header can never disagree with the
+        // bytes sent. The stream check above guarantees a size exists.
+        'content-length': String(getAttachmentByteSize(db, id) ?? record.byteSize)
       }
 
       if (record.kind === 'document') {
@@ -403,7 +407,9 @@ export function createAttachmentRoutes(opts: AttachmentRouteOptions) {
       'x-content-type-options': 'nosniff',
       'cache-control': 'private, no-cache',
       etag: `"${record.id}"`,
-      'content-length': String(record.byteSize),
+      // From the blob length, as on the download route — never the
+      // metadata column the stream does not read.
+      'content-length': String(getAttachmentByteSize(db, id) ?? record.byteSize),
       'content-disposition': contentDisposition(
         'inline',
         record.originalName,

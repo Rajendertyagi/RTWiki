@@ -267,6 +267,38 @@ describe('POST /api/import', () => {
     expect(afterPages).toBe(beforePages)
   })
 
+  it('clamps a long file name to the title ceiling, consistently in preview and confirm', async () => {
+    const longName = `${'a'.repeat(250)}.md`
+    const previewRes = await app.request(`${BASE}/api/import/preview`, {
+      method: 'POST',
+      body: formWith(mdFile('# Long name\n\nBody', longName))
+    })
+    expect(previewRes.status).toBe(200)
+    const preview = (await previewRes.json()) as {
+      previewId: string
+      pages: Array<{ title: string }>
+    }
+    expect(preview.pages[0]?.title.length).toBeLessThanOrEqual(200)
+
+    const confirmRes = await app.request(`${BASE}/api/import/confirm`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ previewId: preview.previewId })
+    })
+    expect(confirmRes.status).toBe(201)
+    const confirmed = (await confirmRes.json()) as {
+      pages: Array<{ id: string; title: string }>
+    }
+    expect(confirmed.pages[0]?.title).toBe(preview.pages[0]?.title)
+    expect(confirmed.pages[0]?.title.length).toBeLessThanOrEqual(200)
+
+    const stored = db.query('SELECT title FROM pages WHERE id = ?').get(confirmed.pages[0]?.id) as {
+      title: string
+    }
+    expect(stored.title.length).toBeLessThanOrEqual(200)
+    expect(stored.title).toBe(preview.pages[0]?.title)
+  })
+
   it('converts PDF on explicit convert intent and surfaces lossy_conversion warning', async () => {
     const pdf = makePdf('Quarterly report')
     const file = new File([pdf as BlobPart], 'report.pdf', { type: 'application/pdf' })

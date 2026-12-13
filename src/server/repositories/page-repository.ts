@@ -652,6 +652,12 @@ export function duplicatePage(db: Database, id: string, searchContent?: string):
       `${source.title} - Copy`,
       searchContent ?? source.content
     ])
+    // Outgoing links are copied inside this same transaction, so a failed
+    // link copy rolls the whole duplicate back instead of leaving a
+    // committed copy behind.
+    if (source.pageType === 'rich') {
+      copyOutgoingLinks(db, id, newId)
+    }
     db.run('COMMIT')
   } catch (err) {
     db.run('ROLLBACK')
