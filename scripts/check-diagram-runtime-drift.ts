@@ -4,6 +4,7 @@ import { dirname, resolve } from 'node:path'
 import { exit } from 'node:process'
 import { fileURLToPath } from 'node:url'
 import { build } from 'vite'
+import { findRepoRoot } from './lib/repo-root.ts'
 
 /**
  * Drift check for the generated diagram frame runtime (E5, ADR-041).
@@ -20,17 +21,6 @@ import { build } from 'vite'
  *
  * Usage: bun scripts/check-diagram-runtime-drift.ts
  */
-
-function findRepoRoot(start: string): string {
-  let dir = start
-  while (true) {
-    if (existsSync(resolve(dir, 'package.json'))) return dir
-    const parent = dirname(dir)
-    if (parent === dir) break
-    dir = parent
-  }
-  return start
-}
 
 const repoRoot = findRepoRoot(dirname(fileURLToPath(import.meta.url)))
 const committedPath = resolve(repoRoot, 'src/web/features/html/diagram-runtime-source.ts')

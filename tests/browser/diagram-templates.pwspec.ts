@@ -98,10 +98,8 @@ test.describe('diagram templates', () => {
       }
     }
 
-    // eslint-disable-next-line no-console
     console.log(`TMPL total=${Object.keys(DIAGRAM_TEMPLATES).length} failures=${failures.length}`)
     for (const f of failures) {
-      // eslint-disable-next-line no-console
       console.log(`TMPL FAIL ${f}`)
     }
     expect(failures, `templates that did not render: ${failures.join('; ')}`).toEqual([])

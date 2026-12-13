@@ -142,6 +142,7 @@ describe('page API integration', () => {
   let tempDir: string
   let db: ReturnType<typeof getDb>
   let serverPort: number
+  let server: ReturnType<typeof Bun.serve>
 
   beforeAll(async () => {
     tempDir = makeTempDir()
@@ -149,7 +150,7 @@ describe('page API integration', () => {
     await runMigrations(db)
 
     // Start the real app on a random port for integration testing.
-    const server = Bun.serve({
+    server = Bun.serve({
       fetch: app.fetch,
       port: 0,
       hostname: '127.0.0.1'
@@ -158,6 +159,7 @@ describe('page API integration', () => {
   })
 
   afterAll(async () => {
+    server.stop()
     await closeDatabase()
     cleanup(tempDir)
   })
@@ -261,13 +263,14 @@ describe('HTML-page content API validation', () => {
   let tempDir: string
   let db: ReturnType<typeof getDb>
   let serverPort: number
+  let server: ReturnType<typeof Bun.serve>
 
   beforeAll(async () => {
     tempDir = makeTempDir()
     db = initDatabase(tempDir)
     await runMigrations(db)
 
-    const server = Bun.serve({
+    server = Bun.serve({
       fetch: app.fetch,
       port: 0,
       hostname: '127.0.0.1'
@@ -276,6 +279,7 @@ describe('HTML-page content API validation', () => {
   })
 
   afterAll(async () => {
+    server.stop()
     await closeDatabase()
     cleanup(tempDir)
   })

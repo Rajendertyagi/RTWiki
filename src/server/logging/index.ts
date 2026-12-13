@@ -84,7 +84,6 @@ export class FileLogger implements Logger {
       message,
       ...(context ?? {})
     })
-    // eslint-disable-next-line no-console
     console.log(line)
     // File failures degrade to a terminal warning inside the shared sink.
     this.sink.appendLine(line)
@@ -119,7 +118,6 @@ export class ConsoleLogger implements Logger {
       message,
       ...(context ?? {})
     })
-    // eslint-disable-next-line no-console
     console.log(line)
   }
 }

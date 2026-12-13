@@ -135,13 +135,47 @@ async function seedAndRead(
   expect(res.status(), 'the fixture page must be created').toBe(201)
 
   await page.goto('/')
-  await page.waitForTimeout(2000)
-  await page.getByText(title, { exact: false }).first().click()
+  const titleRow = page.getByText(title, { exact: false }).first()
+  await expect(titleRow, 'the fixture page must appear in the tree').toBeVisible({
+    timeout: 20_000
+  })
+  await titleRow.click()
   await expect(page.getByTestId('diagram-workspace')).toBeVisible({ timeout: 20_000 })
-  // Long enough for the lazily-registered chunks to resolve; several fixtures are
-  // chunk-backed and would otherwise be measured mid-load.
-  await page.waitForTimeout(12_000)
 
+  // Poll until every fixture has resolved: several are chunk-backed and would
+  // otherwise be measured mid-load. A fixture is resolved when it shows an
+  // SVG or an error; the EMPTY fixtures legitimately show neither, so they
+  // stay pending by design and the settled state is exactly EMPTY.length
+  // pending out of ALL.length blocks.
+  //
+  // Blocks render only once near the viewport (useNearViewport), so polling
+  // alone never resolves below-fold fixtures — the old fixed 12 s wait
+  // stopped working when that gate landed. Each poll therefore scrolls the
+  // first still-pending block into view, which latches its render on; the
+  // EMPTY fixtures are last in DOM order, so they are only scrolled to once
+  // everything before them has resolved.
+  await expect
+    .poll(
+      async () => {
+        const verdicts = await readVerdicts(page)
+        if (verdicts.length !== ALL.length) return -1
+        const firstPending = verdicts.find((v) => v.pending)
+        if (firstPending) {
+          await page.evaluate((index) => {
+            const sections = document.querySelectorAll('section[data-testid^="diagram-block-"]')
+            sections[index]?.scrollIntoView({ block: 'center' })
+          }, firstPending.index)
+        }
+        return verdicts.filter((v) => v.pending).length
+      },
+      { timeout: 90_000 }
+    )
+    .toBe(EMPTY.length)
+
+  return readVerdicts(page)
+}
+
+async function readVerdicts(page: import('@playwright/test').Page): Promise<Verdict[]> {
   return page.evaluate(() =>
     Array.from(document.querySelectorAll('section[data-testid^="diagram-block-"]')).map(
       (el, index) => {
@@ -164,6 +198,9 @@ test.describe('Mermaid fixture audit', () => {
     page,
     request
   }) => {
+    // 29 fixtures render sequentially as each is scrolled into view; the
+    // default 30 s test timeout is not enough on a cold chunk cache.
+    test.setTimeout(120_000)
     const verdicts = await seedAndRead(request, page)
     expect(verdicts.length, 'every fixture must produce a block').toBe(ALL.length)
 

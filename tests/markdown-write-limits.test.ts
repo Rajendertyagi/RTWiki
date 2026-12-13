@@ -3,7 +3,7 @@ import { describe, expect, it } from 'bun:test'
 import { mkdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { initDatabase } from '../src/server/database/index.js'
+import { closeDatabase, initDatabase } from '../src/server/database/index.js'
 import { runMigrations } from '../src/server/database/migrations.js'
 import { createPage, PageValidationError, updatePage } from '../src/server/services/page-service.js'
 import { MAX_MARKDOWN_SOURCE_CHARS } from '../src/shared/constants/index.js'
@@ -25,6 +25,10 @@ import { serializeMarkdownContent } from '../src/shared/schemas/markdown-content
 async function newDb(): Promise<Database> {
   const dir = join(tmpdir(), `rtwiki-mdlimit-${Date.now()}-${Math.random().toString(36).slice(2)}`)
   mkdirSync(dir, { recursive: true })
+  // Close any previous test's handle first: `initDatabase` replaces the
+  // process-wide handle, and closing explicitly keeps each test on its own
+  // fresh file rather than whichever database the process opened first.
+  await closeDatabase()
   const db = initDatabase(dir)
   await runMigrations(db)
   return db

@@ -1,25 +1,14 @@
-import { existsSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import react from '@vitejs/plugin-react'
 import { defineConfig } from 'vite'
+import { findRepoRoot } from './scripts/lib/repo-root.ts'
 
 // Vite bundles this config into node_modules/.vite-temp at load time, so
-// import.meta.url does not point at the repository root. Walk up from the
-// config's location to the directory that owns package.json (the repo root).
-// This mirrors the app's own findProjectRoot() so web root and build output
-// resolve deterministically regardless of where Vite stages the temp bundle.
-function findRepoRoot(start: string): string {
-  let dir = start
-  while (true) {
-    if (existsSync(resolve(dir, 'package.json'))) return dir
-    const parent = dirname(dir)
-    if (parent === dir) break
-    dir = parent
-  }
-  return start
-}
-
+// import.meta.url does not point at the repository root. `findRepoRoot`
+// walks up from the config's location to the directory that owns
+// package.json, so web root and build output resolve deterministically
+// regardless of where Vite stages the temp bundle.
 const repoRoot = findRepoRoot(dirname(fileURLToPath(import.meta.url)))
 
 export default defineConfig({

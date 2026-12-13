@@ -15,9 +15,6 @@ const editorRoot = '[data-testid="rich-editor"]'
 // a compound selector, not a descendant combinator.
 const editable = '.bn-editor.ProseMirror'
 
-// Shared across the ordered scenarios: the note created through the UI flow.
-let _savedTitle = ''
-
 let titleSeq = 0
 
 function uniqueTitle(base: string): string {
@@ -183,7 +180,6 @@ test.describe('Rich Note lifecycle (real application)', () => {
     const statusBar = page.getByTestId('workspace-status-bar')
     await expect(statusBar).toContainText('Unsaved changes')
     await expect(statusBar).toContainText('Saved', { timeout: 10_000 })
-    _savedTitle = title
   })
 
   test('autosave persists typed content without a manual save', async ({ page, request }) => {

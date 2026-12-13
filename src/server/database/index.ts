@@ -7,7 +7,6 @@ import { joinPaths } from '../config/index.js'
 import { createConsoleLogger, type Logger } from '../logging/index.js'
 
 let dbInstance: Database | null = null
-let dbPath: string | null = null
 
 // Database events are logged through an explicitly injected logger. The
 // default console logger keeps module imports side-effect free: importing
@@ -78,13 +77,35 @@ export function ensureStoragePragmas(db: Database): string[] {
 }
 
 export function getDatabasePath(dataDir: string): string {
-  if (dbPath) return dbPath
-  dbPath = joinPaths(dataDir, DATABASE_FILENAME)
-  return dbPath
+  // Always resolve from the caller's directory. The previous implementation
+  // memoised the first path process-wide, so a second `initDatabase(otherDir)`
+  // in one process silently reopened the *first* directory's file — every
+  // later test in the process shared one database while believing it had a
+  // fresh one (measured: a paired run applied 15 migrations fresh and 105
+  // already-applied, i.e. one DB total).
+  return joinPaths(dataDir, DATABASE_FILENAME)
 }
 
 export function initDatabase(dataDir: string): Database {
+  // Re-initialising replaces the previous handle: close it first so no
+  // connection is leaked pointing at a file the caller has moved on from,
+  // and honour this call's `dataDir` (see `getDatabasePath`). Production
+  // calls this once at startup and the restore path closes before
+  // reopening, so replacing only changes behaviour for repeated in-process
+  // initialisation (tests). Callers must not keep using a handle after
+  // re-initialising — pass the one handle around instead (the deps-factory
+  // pattern in tests/destructive-confirmation.test.ts).
   const path = getDatabasePath(dataDir)
+  if (dbInstance) {
+    try {
+      dbInstance.close()
+    } catch {
+      // Already closed (e.g. a simulated crash closed it directly) —
+      // replacing it below is still correct; there is nothing to salvage
+      // from a connection that refuses to close cleanly.
+    }
+    dbInstance = null
+  }
   const sqlite = new Database(path)
 
   // BEFORE journal_mode = WAL, and before any table. See STORAGE_PRAGMAS: in WAL
@@ -237,14 +258,9 @@ export function fullSaveToMainFile(timeoutMs: number): FullSaveResult {
 }
 
 export async function closeDatabase(): Promise<void> {
-  // `dbPath` is cleared whether or not a handle was open. It is only reachable
-  // from inside the `if` when there is a handle, which is the case this feature
-  // creates: a restore closes the connection before swapping the file, so
-  // `dbInstance` is already null on a second call and the cached path would
-  // survive it -- leaving the module reporting the path of a database it no
-  // longer has open, and pointing a later `initDatabase` at a file another
-  // test (or another restore) has moved away.
-  dbPath = null
+  // Closes the open handle (if any) and clears the instance. No path is
+  // cached, so the next `initDatabase` resolves its path from its own
+  // `dataDir` argument via `getDatabasePath`.
   if (dbInstance) {
     dbInstance.close()
     dbInstance = null

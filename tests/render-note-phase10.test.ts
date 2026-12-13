@@ -284,6 +284,71 @@ describe('compiler worker fallback and init retry (obs 1)', () => {
     }
   })
 
+  it('times out a hung worker, surfaces the error, and retries with a fresh worker', async () => {
+    // Fresh module state: no live worker, workerBroken=false. The first fake
+    // worker never replies (a hung compile); the deadline must settle the
+    // pending request instead of leaving the note pending forever, terminate
+    // the hung worker, and let the next compile spawn a fresh one — without
+    // ever compiling on the UI thread as a fallback.
+    const mod = await import(
+      `../src/web/features/render-note/compiler.js?obs1-worker-timeout=${Date.now()}`
+    )
+    const prevWindow = (globalThis as unknown as { window?: unknown }).window
+    const prevWorker = (globalThis as unknown as { Worker?: unknown }).Worker
+    let workerConstructed = 0
+    const terminated: boolean[] = []
+    try {
+      ;(globalThis as unknown as { window: unknown }).window = globalThis
+      ;(globalThis as unknown as { Worker: unknown }).Worker = class FakeWorker {
+        onmessage: ((event: { data: unknown }) => void) | null = null
+        onerror: ((event: unknown) => void) | null = null
+        constructor() {
+          workerConstructed += 1
+          terminated.push(false)
+        }
+        postMessage(message: { id: number }): void {
+          // Only the second worker ever answers; the first hangs.
+          if (workerConstructed < 2) return
+          this.onmessage?.({ data: { id: message.id, ok: true, code: 'fresh-worker-code' } })
+        }
+        terminate(): void {
+          terminated[workerConstructed - 1] = true
+        }
+      }
+      mod.__setRenderCompilerWorkerTimeoutMsForTests(50)
+      const hung = await mod.compileRenderSource(
+        'export default function Note(){ return <div>Hello</div>; }',
+        'component',
+        'jsx'
+      )
+      expect(hung.ok).toBe(false)
+      if (!hung.ok) expect(hung.error).toContain('timed out')
+      expect(workerConstructed).toBe(1)
+      expect(terminated[0], 'the hung worker must be terminated on timeout').toBe(true)
+
+      const retried = await mod.compileRenderSource(
+        'export default function Note(){ return <div>Again</div>; }',
+        'component',
+        'jsx'
+      )
+      expect(workerConstructed, 'the next compile must spawn a fresh worker').toBe(2)
+      expect(retried.ok).toBe(true)
+      if (retried.ok) expect(retried.code).toBe('fresh-worker-code')
+    } finally {
+      mod.__setRenderCompilerWorkerTimeoutMsForTests(null)
+      if (prevWorker === undefined) {
+        delete (globalThis as unknown as { Worker?: unknown }).Worker
+      } else {
+        ;(globalThis as unknown as { Worker: unknown }).Worker = prevWorker
+      }
+      if (prevWindow === undefined) {
+        delete (globalThis as unknown as { window?: unknown }).window
+      } else {
+        ;(globalThis as unknown as { window: unknown }).window = prevWindow
+      }
+    }
+  })
+
   it('retries init after a rejected init() (initPromise cleared on rejection)', async () => {
     // Force the direct path: the worker path has its own test above, and this
     // one is about oxbox init retry. Ambient jsdom/window globals must not

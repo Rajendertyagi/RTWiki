@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { build } from 'vite'
+import { findRepoRoot } from './lib/repo-root.ts'
 
 /**
  * Builds the dedicated Render Note compiler worker into `public/`.
@@ -14,17 +15,6 @@ import { build } from 'vite'
  * retired by ADR-048: compiled JSX now mounts in the main app, so only the
  * compiler worker remains as a separate build.
  */
-
-function findRepoRoot(start: string): string {
-  let dir = start
-  while (true) {
-    if (existsSync(resolve(dir, 'package.json'))) return dir
-    const parent = dirname(dir)
-    if (parent === dir) break
-    dir = parent
-  }
-  return start
-}
 
 const repoRoot = findRepoRoot(dirname(fileURLToPath(import.meta.url)))
 

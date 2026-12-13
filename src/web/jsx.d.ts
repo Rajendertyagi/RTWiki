@@ -5,7 +5,6 @@
 import type { JSX as _JSX } from 'react'
 
 declare global {
-  // eslint-disable-next-line @typescript-eslint/no-namespace
   namespace JSX {
     type Element = _JSX.Element
     type ElementClass = _JSX.ElementClass

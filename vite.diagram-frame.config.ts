@@ -2,10 +2,10 @@
  * biome-ignore-all lint/correctness/noNodejsModules: this config runs in Node,
  * not the browser. Node built-ins resolve the repo root deterministically.
  */
-import { existsSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { defineConfig } from 'vite'
+import { findRepoRoot } from './scripts/lib/repo-root.ts'
 
 /**
  * Dedicated build for the sandboxed-preview diagram runtime (E5, ADR-041).
@@ -17,17 +17,6 @@ import { defineConfig } from 'vite'
  * under either preview CSP. Mermaid is deliberately not bundled (measured
  * 5.3 MB raw with it — see diagram-frame-runtime.ts).
  */
-
-function findRepoRoot(start: string): string {
-  let dir = start
-  while (true) {
-    if (existsSync(resolve(dir, 'package.json'))) return dir
-    const parent = dirname(dir)
-    if (parent === dir) break
-    dir = parent
-  }
-  return start
-}
 
 const repoRoot = findRepoRoot(dirname(fileURLToPath(import.meta.url)))
 

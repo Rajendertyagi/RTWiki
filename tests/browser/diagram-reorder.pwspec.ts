@@ -190,13 +190,11 @@ test.describe('Mermaid block reorder', () => {
     await addTemplates(page, SEEDS)
     const cal = await calibrate(page, title, SEEDS)
     const before = cal.map((c) => c.name)
-    // eslint-disable-next-line no-console
     console.log(`    row before=${before.join(',')}`)
 
     await drag(page, page.getByTestId('diagram-block-drag-0'), page.getByTestId('diagram-block-1'))
 
     const after = await visualOrder(page, cal)
-    // eslint-disable-next-line no-console
     console.log(`    row after=${after.join(',')}`)
     expect(after[0], 'the first two diagrams swapped').toBe(before[1])
     expect(after[1]).toBe(before[0])
@@ -210,7 +208,6 @@ test.describe('Mermaid block reorder', () => {
     await addTemplates(page, SEEDS)
     const cal = await calibrate(page, title, SEEDS)
     const before = cal.map((c) => c.name)
-    // eslint-disable-next-line no-console
     console.log(`    across before=${before.join(',')}`)
 
     await drag(
@@ -221,7 +218,6 @@ test.describe('Mermaid block reorder', () => {
     )
 
     const after = await visualOrder(page, cal)
-    // eslint-disable-next-line no-console
     console.log(`    across after=${after.join(',')}`)
     expect(after, 'a cross-row drag must change the order').not.toEqual(before)
     await expectOrdersAgree(page, title, cal)
@@ -242,7 +238,6 @@ test.describe('Mermaid block reorder', () => {
     })
     await page.waitForTimeout(900)
     const reloaded = await visualOrder(page, cal)
-    // eslint-disable-next-line no-console
     console.log(`    persist agreed=${agreed.join(',')} reloaded=${reloaded.join(',')}`)
     expect(reloaded, 'a reload must not rearrange the page').toEqual(agreed)
   })
@@ -264,7 +259,6 @@ test.describe('Mermaid block reorder', () => {
       0.5
     )
     const after = await visualOrder(page, cal)
-    // eslint-disable-next-line no-console
     console.log(`    narrow before=${before.join(',')} after=${after.join(',')}`)
     expect(after).not.toEqual(before)
     await expectOrdersAgree(page, title, cal)
@@ -284,7 +278,6 @@ test.describe('Mermaid block reorder', () => {
         return { w: Math.round(r.width), h: Math.round(r.height) }
       })
     )
-    // eslint-disable-next-line no-console
     console.log(`    mixed sizes=${JSON.stringify(sizes)}`)
     expect(
       new Set(sizes.map((s) => s.h)).size,
@@ -295,7 +288,6 @@ test.describe('Mermaid block reorder', () => {
     const before = cal.map((c) => c.name)
     await drag(page, page.getByTestId('diagram-block-drag-0'), page.getByTestId('diagram-block-2'))
     const after = await visualOrder(page, cal)
-    // eslint-disable-next-line no-console
     console.log(`    mixed before=${before.join(',')} after=${after.join(',')}`)
     expect(after).not.toEqual(before)
     await expectOrdersAgree(page, title, cal)

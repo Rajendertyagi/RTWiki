@@ -34,8 +34,7 @@ function cleanup(dir: string): void {
   }
 }
 
-function makeDeps(tempDir: string): AppDependencies {
-  const db = initDatabase(tempDir)
+function makeDeps(db: ReturnType<typeof initDatabase>): AppDependencies {
   return {
     coordinator: new ShutdownCoordinator({
       stopGracefully: async () => {},
@@ -74,7 +73,7 @@ describe('page write concurrency control', () => {
     tempDir = makeTempDir()
     db = initDatabase(tempDir)
     await runMigrations(db)
-    app = createApp(makeDeps(tempDir))
+    app = createApp(makeDeps(db))
   })
 
   afterAll(async () => {
@@ -305,7 +304,7 @@ describe('search query bound', () => {
     tempDir = makeTempDir()
     db = initDatabase(tempDir)
     await runMigrations(db)
-    app = createApp(makeDeps(tempDir))
+    app = createApp(makeDeps(db))
     repo.createPage(db, crypto.randomUUID(), 'Searchable Bound', 'rich', 'needle', 'needle')
   })
 

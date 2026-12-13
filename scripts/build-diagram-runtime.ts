@@ -2,6 +2,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { build } from 'vite'
+import { findRepoRoot } from './lib/repo-root.ts'
 
 /**
  * Builds the sandboxed-preview diagram runtime IIFE and regenerates the
@@ -12,17 +13,6 @@ import { build } from 'vite'
  * `diagram-runtime-source.ts` beside `preview-document.ts` is committed so
  * typecheck and unit tests pass on a fresh checkout before any build runs.
  */
-
-function findRepoRoot(start: string): string {
-  let dir = start
-  while (true) {
-    if (existsSync(resolve(dir, 'package.json'))) return dir
-    const parent = dirname(dir)
-    if (parent === dir) break
-    dir = parent
-  }
-  return start
-}
 
 const repoRoot = findRepoRoot(dirname(fileURLToPath(import.meta.url)))
 

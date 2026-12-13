@@ -95,6 +95,27 @@ function chunksPresent(): boolean {
   return existsSync(ASSETS) && readdirSync(ASSETS).some((f) => f.endsWith('.js'))
 }
 
+/**
+ * Heavy feature chunks that must stay lazy: Mermaid (diagram rendering),
+ * the office-engine worker (document conversion) and pdf.js (file viewer).
+ * None of them may be in the entry chunk's static import graph, or every
+ * page load pays for features most pages never use. Matched by prefix
+ * because Vite appends a content hash to every chunk name.
+ */
+const HEAVY_CHUNK_PREFIXES = ['mermaid', 'office-engine', 'pdf-'] as const
+
+function isHeavyChunk(name: string): boolean {
+  return HEAVY_CHUNK_PREFIXES.some((prefix) => name.startsWith(prefix))
+}
+
+if (!chunksPresent()) {
+  // Explicit, not silent: a fresh checkout has no build output, and a skip
+  // nobody notices is indistinguishable from a pass.
+  console.warn(
+    '[code-highlighting-bundle] skipping bundle assertions: build/web/assets is absent or empty — run `bun run build:web` first'
+  )
+}
+
 /** The static `import ... from "./x.js"` specifiers of one chunk. */
 function staticImportsOf(source: string): string[] {
   const found: string[] = []
@@ -179,6 +200,33 @@ describe.skipIf(!chunksPresent())('syntax highlighting is lazy in the built bund
       [...eager].some((n) => n.startsWith('shiki-service')),
       'the Markdown workspace must reach the shiki service statically'
     ).toBe(true)
+  })
+
+  it('pulls no mermaid, office-engine or pdfjs chunk on application startup', () => {
+    // The same eager-graph claim as the grammar check above, for the other
+    // heavy features: each is its own chunk precisely so startup does not
+    // pay for it. First assert the chunks exist at all, so this cannot pass
+    // vacuously if a rename ever makes the prefix stop matching.
+    const heavyPresent = names.filter((n) => n.endsWith('.js') && isHeavyChunk(n))
+    expect(
+      heavyPresent.some((n) => n.startsWith('mermaid')),
+      'expected a mermaid chunk in the build output'
+    ).toBe(true)
+    expect(
+      heavyPresent.some((n) => n.startsWith('office-engine')),
+      'expected an office-engine chunk in the build output'
+    ).toBe(true)
+    expect(
+      heavyPresent.some((n) => n.startsWith('pdf-')),
+      'expected a pdfjs chunk in the build output'
+    ).toBe(true)
+
+    const eager = eagerGraph(entryName, read)
+    const leaked = [...eager].filter((n) => isHeavyChunk(n))
+    expect(
+      leaked,
+      `startup eagerly loads ${leaked.length} heavy chunk(s): ${leaked.join(', ')}`
+    ).toEqual([])
   })
 
   it('keeps the service chunk small, so the static import is cheap', () => {

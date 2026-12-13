@@ -52,9 +52,9 @@ export async function waitForRow(page: Page, pageId: string, timeoutMs = 20_000)
       // Page may have been closed during reload — give up gracefully.
       return
     }
-    // Yield three event-loop ticks: one for the browser to process the DOM
-    // mutation, one for Playwright's assertion engine to settle, and one
-    // extra buffer for the virtualiser to attach new rows.
+    // Yield briefly (one 200 ms wait) so the browser can process the scroll
+    // and Wunderbaum's mutation observer can attach the new rows before the
+    // `row.waitFor` below checks for the target.
     await page.waitForTimeout(200)
 
     try {

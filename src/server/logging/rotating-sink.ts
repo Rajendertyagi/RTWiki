@@ -101,7 +101,6 @@ export class RotatingJsonlSink {
     } catch {
       if (!this.warningEmitted) {
         this.warningEmitted = true
-        // eslint-disable-next-line no-console
         console.warn('RTWiki logging warning: could not rotate log file; continuing to append')
       }
     }
@@ -115,7 +114,6 @@ export class RotatingJsonlSink {
     this.enabled = false
     if (!this.warningEmitted) {
       this.warningEmitted = true
-      // eslint-disable-next-line no-console
       console.warn(
         `RTWiki logging warning: could not ${operation}; file logging is disabled for this session`
       )

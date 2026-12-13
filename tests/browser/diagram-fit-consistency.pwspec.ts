@@ -204,6 +204,7 @@ test.describe('the Diagram page fits a diagram the same way a note does', () => 
 
     expect(inNote).toHaveLength(3)
     expect(onPage).toHaveLength(3)
+    let skippedWide = 0
     for (const [index, key] of KEYS.entries()) {
       const inNoteRow = inNote[index]
       const onPageRow = onPage[index]
@@ -213,9 +214,17 @@ test.describe('the Diagram page fits a diagram the same way a note does', () => 
       // A diagram wider than the column is shrunk on one surface and not the other
       // depending on the column widths, which is legitimate. A diagram *narrower*
       // than its box must be identical on both, and that is the case that broke.
-      if (inNoteRow.natural.w > 800) continue
+      if (inNoteRow.natural.w > 800) {
+        skippedWide += 1
+        continue
+      }
       expect(onPageRow.drawn, `${key} must be drawn the same size on both surfaces`).toEqual(
         inNoteRow.drawn
+      )
+    }
+    if (skippedWide > 0) {
+      console.warn(
+        `[diagram-fit-consistency] skipped ${skippedWide} diagram(s) wider than 800px (legitimately shrunk on one surface); size equality not asserted for them`
       )
     }
   })
