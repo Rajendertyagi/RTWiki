@@ -36,7 +36,7 @@
   - `radius: { xs: '4px', sm: '6px', md: '8px', lg: '10px', xl: '14px' }`
   - `spacing: { xxs: '4px', xxs2: '6px', xs: '8px', sm: '10px', md: '14px', lg: '18px', xl: '24px' }` (`xxs2` retained for existing consumers)
   - `fontWeights: { regular: '400', medium: '500', bold: '600' }`
-  - `autoContrast: true`, `luminanceThreshold: 0.3`, `focusRing: 'auto'` (recommended default, never `'never'`), `cursorType` per Phase 0 decision (`'default'` vs `'pointer'`)
+  - `autoContrast: true`, `luminanceThreshold: 0.3`, `focusRing: 'auto'` (recommended default, never `'never'`), `cursorType: 'pointer'` (owner-picked Phase 0, 2026-12-13)
   - `shadows: { xs: '0 1px 2px rgba(0, 0, 0, 0.04)', sm: '0 2px 8px rgba(0, 0, 0, 0.07)', md: '0 6px 20px rgba(0, 0, 0, 0.10)', lg: '0 10px 28px rgba(0, 0, 0, 0.14)' }` (scheme shadows emitted via `--rtwiki-floating-shadow` and `--rtwiki-dialog-shadow`)
 
 ### 2.3 Canonical 5-Level Surface Elevation Ladder
