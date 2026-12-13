@@ -1,4 +1,6 @@
 import { describe, expect, test } from 'bun:test'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 
 import {
   AVAILABLE,
@@ -75,6 +77,98 @@ describe('toolbar model invariants', () => {
     for (const group of TOOLBAR_GROUPS) {
       expect(group.key).not.toMatch(/^\d+$/)
     }
+  })
+
+  test('every control declares a kind, and the overflow control is a menu kind', () => {
+    // `kind` is the single source for `aria-pressed` eligibility in the
+    // shell: toggles carry it, push actions and menu triggers never do.
+    for (const control of TOOLBAR_CONTROLS) {
+      expect(['toggle', 'push', 'menu']).toContain(control.kind)
+    }
+    expect(OVERFLOW_CONTROL.kind).toBe('menu')
+  })
+
+  test('true toggles are declared toggle', () => {
+    const byKey = new Map(TOOLBAR_CONTROLS.map((c) => [c.key, c.kind]))
+    for (const key of [
+      'block.paragraph',
+      'block.heading1',
+      'block.heading2',
+      'block.heading3',
+      'mark.bold',
+      'mark.italic',
+      'mark.underline',
+      'mark.strikethrough',
+      'list.bullet',
+      'list.numbered',
+      'list.checklist',
+      'align.left',
+      'align.center',
+      'align.right',
+      'ide.wordWrap',
+      'ide.fullscreen'
+    ] as const) {
+      expect(byKey.get(key), key).toBe('toggle')
+    }
+  })
+
+  test('push actions are declared push, never toggle', () => {
+    // These act once and have no caret state to announce; an `aria-pressed`
+    // on any of them would announce a toggle that does not exist.
+    const byKey = new Map(TOOLBAR_CONTROLS.map((c) => [c.key, c.kind]))
+    for (const key of [
+      'history.undo',
+      'history.redo',
+      'indent.outdent',
+      'indent.increase',
+      'format.clear',
+      'insert.table',
+      'insert.codeBlock',
+      'insert.quote',
+      'ide.saveNow',
+      'ide.find',
+      'ide.format',
+      'html.refreshPreview'
+    ] as const) {
+      expect(byKey.get(key), key).toBe('push')
+    }
+  })
+
+  test('panel-opening controls are declared menu', () => {
+    const byKey = new Map(TOOLBAR_CONTROLS.map((c) => [c.key, c.kind]))
+    for (const key of [
+      'color.text',
+      'color.highlight',
+      'link.insert',
+      'insert.diagram',
+      'insert.diagramPlantuml',
+      'insert.diagramGraphviz'
+    ] as const) {
+      expect(byKey.get(key), key).toBe('menu')
+    }
+  })
+})
+
+describe('toolbar files carry no hardcoded blue', () => {
+  // The theme-consumers gate allows `blue` as a semantic Mantine colour name
+  // and does not flag `--mantine-color-blue-*` variables, so it does not
+  // cover this: the toolbar must follow `theme.primaryColor` (no `color`
+  // prop on active controls) and the primary token in CSS. Other files'
+  // blue is separate, tracked work and deliberately not asserted here.
+  const read = (rel: string): string =>
+    readFileSync(join(import.meta.dir, '..', 'src/web/features/workspace', rel), 'utf8')
+
+  test('document-toolbar.tsx sets no explicit blue colour', () => {
+    const source = read('document-toolbar.tsx')
+    expect(source).not.toContain(`'blue'`)
+    expect(source).not.toContain('"blue"')
+    expect(source).not.toContain('mantine-color-blue')
+  })
+
+  test('document-toolbar.module.css uses the primary token, not blue', () => {
+    const css = read('document-toolbar.module.css')
+    expect(css).not.toContain('--mantine-color-blue')
+    expect(css).toContain('--mantine-primary-color-filled')
   })
 })
 

@@ -1,4 +1,12 @@
-import { type ReactNode, type RefObject, useCallback, useEffect, useRef, useState } from 'react'
+import {
+  isValidElement,
+  type ReactNode,
+  type RefObject,
+  useCallback,
+  useEffect,
+  useRef,
+  useState
+} from 'react'
 
 /**
  * Measures a single-row toolbar and decides how many of its controls fit.
@@ -24,10 +32,44 @@ import { type ReactNode, type RefObject, useCallback, useEffect, useRef, useStat
  * @returns `split` is the number of leading items that fit, or `null` when they
  *          all do. `barRef` goes on the row; `slotProps(index)` goes on the
  *          wrapper around item `index` so its width can be measured.
+ *
+ * ## Why not Mantine's `OverflowList` (evaluated against pinned 9.8.2)
+ *
+ * `OverflowList` was considered as a replacement and rejected as not
+ * drop-in equivalent, on evidence from its pinned types and source:
+ *
+ * - It has no `reservedWidth`: nothing reserves room for flex siblings
+ *   rendered after the measured run (the shell's trailing view controls),
+ *   which this hook must budget before deciding the split.
+ * - It has no divider handling: separators are ordinary data items, so a
+ *   split can strand one at the end of the bar, and `renderOverflow`
+ *   receives raw items rather than this shell's rebuilt labelled controls
+ *   with dividers stripped and dismissal wired in.
+ * - Its measurement is a render-all measuring phase keyed by a data
+ *   signature, with the overflow indicator measured in a second phase —
+ *   there is no equivalent of the shell's measurement pass (placeholder
+ *   entries that decide the split without mounting the tail) or of the
+ *   explicit `moreButtonWidth` budget.
+ * - Both callers render slot wrappers carrying pinned-end margins and
+ *   roving tab indices keyed to the split; `OverflowList` owns its
+ *   children's rendering outright.
+ *
+ * Adopting it would mean reworking both callers around those gaps for no
+ * behavioural gain, so the hand-rolled cache is fixed instead (stable
+ * keys, pruning, theme invalidation above).
  */
 export interface ToolbarOverflowOptions {
   isDivider?: (node: ReactNode) => boolean
   moreButtonWidth?: number
+  /**
+   * Identity of everything outside the item list that can change a control's
+   * width — in practice the active theme's font/primary tokens. When it
+   * changes, the width cache is cleared and any applied split is lifted so
+   * every control renders once and is re-measured at its new width (see the
+   * cache note in the hook body). Callers pass a string built from theme
+   * values, so an unchanged theme is a stable value across renders.
+   */
+  cacheKey?: string
   /**
    * Width already spoken for by controls rendered *after* the measured run —
    * the shell's trailing view controls. They are flex siblings of the measured
@@ -45,15 +87,42 @@ export interface ToolbarOverflow {
 
 const DEFAULT_MORE_BUTTON_WIDTH = 28
 
+/**
+ * The stable cache key for one item: its React `key` when it has one, else
+ * its position.
+ *
+ * Both callers key every item by a stable control identity (the toolbar
+ * shell by capability key, the diagram template bar by template id), so the
+ * width cache follows the control when the list changes around it. The
+ * previous index-keyed cache assigned the width measured for the control
+ * that *was* at an index to whatever control moved into that index when the
+ * list changed (a page-type switch, a language switch), and was never
+ * cleared, so the split was computed from another control's width.
+ *
+ * The index fallback keeps an unkeyed caller working exactly as before;
+ * it is a fallback, not the contract.
+ */
+function itemKey(node: ReactNode, index: number): string {
+  return isValidElement(node) && node.key !== null ? String(node.key) : `index:${index}`
+}
+
 export function useToolbarOverflow(
   items: ReactNode[],
   options: ToolbarOverflowOptions = {}
 ): ToolbarOverflow {
-  const { isDivider, moreButtonWidth = DEFAULT_MORE_BUTTON_WIDTH, reservedWidth = 0 } = options
+  const {
+    isDivider,
+    moreButtonWidth = DEFAULT_MORE_BUTTON_WIDTH,
+    reservedWidth = 0,
+    cacheKey
+  } = options
 
   const barRef = useRef<HTMLDivElement | null>(null)
   const slots = useRef<Map<number, HTMLSpanElement>>(new Map())
-  const widths = useRef<Map<number, number>>(new Map())
+  // Keyed by stable control key (see `itemKey`), never by index, and pruned
+  // to the current item list on every measure — so a control-list change
+  // cannot leave one control's width standing in for another's.
+  const widths = useRef<Map<string, number>>(new Map())
   const itemsRef = useRef<ReactNode[]>(items)
   itemsRef.current = items
   const [split, setSplit] = useState<number | null>(null)
@@ -84,25 +153,63 @@ export function useToolbarOverflow(
     setSplit(next)
   }, [])
 
+  // The last `cacheKey` a measure ran under. A change means the widths
+  // outside the item list changed (a theme switch), so every cached width
+  // is suspect — including the tail's, which cannot be re-measured while it
+  // is unmounted. Clearing and lifting any split forces one full render in
+  // which the whole run is measured again; see the missing-width branch
+  // below for why that cannot loop.
+  const cacheKeyRef = useRef(cacheKey)
+
   const measure = useCallback(() => {
     const bar = barRef.current
     if (!bar) return
     const total = itemsRef.current.length
     if (total === 0) return
 
-    // Cache the natural width of every control currently rendered. Widths are
-    // cached rather than read live because once a split is applied the tail is
-    // no longer in the bar: measuring only what is visible would report "it
-    // fits", clear the split, re-overflow, and loop forever.
+    if (cacheKeyRef.current !== cacheKey) {
+      cacheKeyRef.current = cacheKey
+      widths.current.clear()
+      if (splitRef.current !== null) {
+        applySplit(null)
+        return
+      }
+    }
+
+    // Cache the natural width of every control currently rendered, under its
+    // stable key. Widths are cached rather than read live because once a
+    // split is applied the tail is no longer in the bar: measuring only what
+    // is visible would report "it fits", clear the split, re-overflow, and
+    // loop forever.
     for (const [index, node] of slots.current) {
-      widths.current.set(index, node.offsetWidth)
+      widths.current.set(itemKey(itemsRef.current[index], index), node.offsetWidth)
+    }
+    // Prune widths for controls that are no longer in the list. The tail's
+    // widths survive a split because the tail is still in `items` — only
+    // controls that left the list entirely are dropped, which is what makes
+    // a control-list change safe instead of stale.
+    const currentKeys = new Set<string>()
+    for (let i = 0; i < total; i += 1) currentKeys.add(itemKey(itemsRef.current[i], i))
+    for (const key of widths.current.keys()) {
+      if (!currentKeys.has(key)) widths.current.delete(key)
     }
     const list: number[] = []
     for (let i = 0; i < total; i += 1) {
-      const w = widths.current.get(i)
+      const w = widths.current.get(itemKey(itemsRef.current[i], i))
       // Not every control has been seen at a real width yet; wait rather than
-      // guess, or the first pass would strand the row.
-      if (w === undefined) return
+      // guess, or the first pass would strand the row. The one exception is
+      // a split already applied with a width missing — a control that joined
+      // the list beyond the split, or a cache cleared by a theme change.
+      // Its width can only be measured by rendering it, so lift the split
+      // (rendering the whole run) and let the next pass measure and
+      // re-split. `applySplit` dispatches only on a real change, so this
+      // cannot reintroduce the measure loop the cache exists to prevent:
+      // after the lift every width is measured, and the recomputed split is
+      // either the same (no dispatch) or a genuine new one.
+      if (w === undefined) {
+        if (splitRef.current !== null) applySplit(null)
+        return
+      }
       list.push(w)
     }
 
@@ -145,7 +252,7 @@ export function useToolbarOverflow(
       while (fit > 0 && isDivider(itemsRef.current[fit - 1])) fit -= 1
     }
     applySplit(fit >= list.length ? null : Math.max(fit, 0))
-  }, [applySplit, isDivider, moreButtonWidth, reservedWidth])
+  }, [applySplit, cacheKey, isDivider, moreButtonWidth, reservedWidth])
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: `split` is a trigger, not a dependency — the observer must re-attach after a split so it can measure the controls that just moved out of the bar. Reading it here would be exactly the loop the width cache exists to prevent.
   useEffect(() => {

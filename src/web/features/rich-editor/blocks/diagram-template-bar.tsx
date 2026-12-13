@@ -1,6 +1,14 @@
-import { ActionIcon, Menu, ScrollArea, Tooltip } from '@mantine/core'
+import {
+  ActionIcon,
+  type ActionIconProps,
+  Menu,
+  type PolymorphicComponentProps,
+  ScrollArea,
+  Tooltip,
+  useMantineTheme
+} from '@mantine/core'
 import { IconDotsVertical } from '@tabler/icons-react'
-import { isValidElement, type ReactNode, useState } from 'react'
+import { forwardRef, isValidElement, type ReactNode, useState } from 'react'
 import { LAYOUT, UI_TEXT } from '../../../config/index.js'
 import { useToolbarOverflow } from '../../../hooks/use-toolbar-overflow.js'
 import { type DiagramTemplateLanguage, diagramTemplateForLanguage } from '../insert-blocks.js'
@@ -71,6 +79,26 @@ export function TemplateFamilyIcon({
  * measure effect on the predicate — so the bar tore down and re-measured on
  * every render.
  */
+/**
+ * `forwardRef` trigger wrapper for template buttons that are both a
+ * `Menu.Target` and a `Tooltip` child.
+ *
+ * A `Tooltip` between the menu target and the DOM node takes the ref, so
+ * the menu's wiring lands on the wrong element and the menu never opens —
+ * the reason variant buttons used a native `title` instead of a tooltip.
+ * The wrapper forwards the merged ref (menu target + tooltip reference) to
+ * the `ActionIcon`, so both anchors are the same DOM node and the tooltip
+ * works beside the menu. Module-level so a button keeps its identity
+ * across renders. The same composition as the document toolbar's menu
+ * triggers (`document-toolbar.tsx`).
+ */
+const RefActionIcon = forwardRef<
+  HTMLButtonElement,
+  PolymorphicComponentProps<'button', ActionIconProps>
+>(function RefActionIcon(props, ref) {
+  return <ActionIcon ref={ref} {...props} />
+})
+
 function isTemplateSeparator(node: ReactNode): boolean {
   return (
     isValidElement(node) && (node.props as { className?: string }).className === classes.templateSep
@@ -110,7 +138,7 @@ export function DiagramTemplateBar({
     const def = diagramTemplateForLanguage(language, id)
     const { Icon, family } = presentationFor(id, language)
     const button = (
-      <ActionIcon
+      <RefActionIcon
         variant="subtle"
         size={BUTTON_SIZE}
         // `familyIcon` on the button itself, not on the icon inside it, so the
@@ -119,17 +147,22 @@ export function DiagramTemplateBar({
         className={`${classes.templateButton} ${classes.familyIcon}`}
         data-family={family}
         aria-label={def.label}
-        // A native title rather than a Mantine Tooltip when this button is a
-        // Menu.Target: the Tooltip sits between the target and the DOM node and
-        // takes the ref, so the menu never opened. `title` needs no ref.
-        title={hasVariants(id, language) ? def.label : undefined}
         data-testid={`template-${id}`}
-        onClick={hasVariants(id, language) ? undefined : () => pickDefault(id)}
+        // Omit `onClick` entirely for a variant button, rather than setting
+        // it undefined: `Menu.Target` composes its toggle onto the Tooltip,
+        // and Tooltip clones this button spreading its own props after its
+        // reference props — an explicit `onClick: undefined` here would
+        // overwrite the menu's toggle and the menu would never open.
+        {...(hasVariants(id, language) ? {} : { onClick: () => pickDefault(id) })}
       >
         <Icon size={ICON_SIZE} />
-      </ActionIcon>
+      </RefActionIcon>
     )
-    if (hasVariants(id, language)) return button
+    // Every template button gets a hover tooltip, including the variant
+    // buttons that are `Menu.Target`s: the `forwardRef` wrapper above keeps
+    // the menu anchor and the tooltip anchor on the same node, so the menu
+    // still opens. (These buttons previously used a native `title` when
+    // they were menu targets, because a bare Tooltip took the ref.)
     return (
       <Tooltip key={id} label={def.label} position="bottom" openDelay={200}>
         {button}
@@ -231,13 +264,17 @@ export function DiagramTemplateBar({
     }
   }
 
+  // Same theme cache key as the document toolbar: a theme switch does not
+  // remount the app, so cached widths must not survive it.
+  const theme = useMantineTheme()
   const { split, barRef, slotProps } = useToolbarOverflow(items, {
     // The trailing button is the same width as every other control in the bar, so
     // the fit calculation budgets exactly the row it will actually occupy.
     moreButtonWidth: BUTTON_SIZE,
     // Without this the split can land immediately after a separator, and the
     // dropdown then opens on a divider with no family above it.
-    isDivider: isTemplateSeparator
+    isDivider: isTemplateSeparator,
+    cacheKey: `${theme.primaryColor}|${theme.fontFamily}`
   })
 
   const visible = split === null ? items : items.slice(0, split)

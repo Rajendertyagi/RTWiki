@@ -126,6 +126,29 @@ describe('useRovingFocus (DOM)', () => {
     }
   })
 
+  it('does not rove on ArrowDown/ArrowUp — those keys belong to menu buttons', async () => {
+    const probe = await mountProbe(5)
+    try {
+      probe.buttons()[0]?.focus()
+      probe.keydown('ArrowDown')
+      // Focus stayed put and the tab stop did not move: the handler must not
+      // claim ArrowDown, so a menu trigger can use it to open its panel.
+      expect(dom.window.document.activeElement).toBe(probe.buttons()[0])
+      expect(probe.tabIndexes()).toEqual([0, -1, -1, -1, -1])
+
+      probe.keydown('ArrowUp')
+      expect(dom.window.document.activeElement).toBe(probe.buttons()[0])
+      expect(probe.tabIndexes()).toEqual([0, -1, -1, -1, -1])
+
+      // Horizontal navigation is unaffected.
+      probe.keydown('ArrowRight')
+      expect(dom.window.document.activeElement).toBe(probe.buttons()[1])
+      expect(probe.tabIndexes()).toEqual([-1, 0, -1, -1, -1])
+    } finally {
+      probe.cleanup()
+    }
+  })
+
   it('keeps a tab stop when the rendered set shrinks below the tracked index', async () => {
     const probe = await mountProbe(5)
     try {

@@ -29,9 +29,21 @@ import { useCallback, useEffect, useRef, useState } from 'react'
  * worth a cross-feature import.
  */
 
-/** The keys that move focus within a toolbar, per the APG toolbar pattern. */
-const NEXT_KEYS = new Set(['ArrowRight', 'ArrowDown'])
-const PREVIOUS_KEYS = new Set(['ArrowLeft', 'ArrowUp'])
+/**
+ * The keys that move focus within a toolbar, per the APG toolbar pattern.
+ *
+ * Horizontal only: `ArrowRight`/`ArrowLeft`/`Home`/`End`. `ArrowDown` and
+ * `ArrowUp` are deliberately absent — in a horizontal toolbar the APG
+ * reserves `ArrowDown` for opening a menu button, so roving on it would
+ * steal the keypress that is meant to open the panel the button announces.
+ * The shell's menu triggers handle `ArrowDown` themselves (see
+ * `document-toolbar.tsx`); this handler simply does not claim the key.
+ *
+ * This hook is the toolbar's only: the tab strip has its own handler and is
+ * not affected by this set.
+ */
+const NEXT_KEYS = new Set(['ArrowRight'])
+const PREVIOUS_KEYS = new Set(['ArrowLeft'])
 const FIRST_KEY = 'Home'
 const LAST_KEY = 'End'
 
@@ -91,9 +103,14 @@ export function useRovingFocus(itemCount: number): RovingFocus {
     return Array.from(root.querySelectorAll<HTMLElement>('[data-toolbar-item]')).filter(
       // A disabled control is skipped rather than focused, per the APG: arrowing
       // onto a control that cannot act wastes the keypress and hides the fact
-      // that it is unavailable. `data-disabled` counts as disabled here for the
-      // same reason the native attribute does.
-      (el) => !el.hasAttribute('disabled') && !el.hasAttribute('data-disabled')
+      // that it is unavailable. `data-disabled` and `aria-disabled` count as
+      // disabled here for the same reason the native attribute does — the
+      // shell's unavailable pattern is `aria-disabled` + `data-disabled` with
+      // no native `disabled`, so all three are checked.
+      (el) =>
+        !el.hasAttribute('disabled') &&
+        !el.hasAttribute('data-disabled') &&
+        el.getAttribute('aria-disabled') !== 'true'
     )
   }, [])
 
