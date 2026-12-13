@@ -174,6 +174,28 @@ test.describe('Rich Note commands reach BlockNote', () => {
     await expect(bold).toHaveAttribute('aria-pressed', 'true')
   })
 
+  test('pressing Bold with the mouse keeps focus (and the selection) in the editor', async ({
+    page,
+    request
+  }) => {
+    await page.setViewportSize(WIDE)
+    await openRichNote(page, request, ONE_PARAGRAPH)
+    await selectAllInDocument(page)
+
+    const bold = control(page, 'Bold')
+    await bold.hover()
+    // Mouse-down only: the shell prevents the button taking focus, so the
+    // editor keeps DOM focus and its selection before the click even fires.
+    await page.mouse.down()
+    const focusedInEditor = await page.evaluate(() => {
+      const el = document.activeElement as HTMLElement | null
+      return el?.closest('.bn-editor') !== null
+    })
+    expect(focusedInEditor).toBe(true)
+    await page.mouse.up()
+    await expect(page.locator(`${EDITABLE} strong`)).toBeVisible()
+  })
+
   test('a heading control changes the block type', async ({ page, request }) => {
     await page.setViewportSize(WIDE)
     await openRichNote(page, request, ONE_PARAGRAPH)
@@ -253,7 +275,20 @@ test.describe('the menu seam, proven on the real surface', () => {
     // callback the seam hands it.
     await expect(panel).toBeHidden()
     await expect(trigger).toHaveAttribute('aria-expanded', 'false')
-    await expect(trigger).toHaveAttribute('aria-pressed', 'true')
+    // A menu trigger never carries `aria-pressed` — toggles only. Its panel
+    // state is announced by `aria-haspopup`/`aria-expanded` instead.
+    expect(await trigger.evaluate((el) => el.getAttribute('aria-pressed'))).toBeNull()
+
+    // And the colour really reached BlockNote: reopening the panel shows red
+    // as the checked swatch.
+    await trigger.click()
+    await expect(panel).toBeVisible()
+    await expect(panel.getByRole('menuitemradio', { name: 'Text colour: red' })).toHaveAttribute(
+      'aria-checked',
+      'true'
+    )
+    await trigger.click()
+    await expect(panel).toBeHidden()
   })
 
   test('highlight opens its own panel with a distinct set of swatches', async ({
@@ -287,6 +322,41 @@ test.describe('the menu seam, proven on the real surface', () => {
     // The link is in the document, and the panel closed after applying.
     await expect(page.locator(`${EDITABLE} a[href="https://example.com"]`)).toHaveCount(1)
     await expect(input).toBeHidden()
+  })
+
+  test('a menu trigger shows a tooltip on hover', async ({ page, request }) => {
+    await page.setViewportSize(WIDE)
+    await openRichNote(page, request, ONE_PARAGRAPH)
+    await selectAllInDocument(page)
+
+    const trigger = control(page, 'Text colour')
+    await trigger.hover()
+    const tooltip = page.getByRole('tooltip').first()
+    await expect(tooltip).toBeVisible({ timeout: 5_000 })
+    expect(await tooltip.textContent()).toContain('Text colour')
+  })
+
+  test('ArrowDown on a menu trigger opens its panel instead of roving', async ({
+    page,
+    request
+  }) => {
+    await page.setViewportSize(WIDE)
+    await openRichNote(page, request, ONE_PARAGRAPH)
+    await selectAllInDocument(page)
+
+    const trigger = control(page, 'Text colour')
+    await trigger.focus()
+    await page.keyboard.press('ArrowDown')
+
+    const panel = page.getByTestId('text-color-grid')
+    await expect(panel).toBeVisible({ timeout: 5_000 })
+    await expect(trigger).toHaveAttribute('aria-expanded', 'true')
+    // Focus did not rove to the next toolbar control: it is still on the
+    // trigger (or has moved into the panel it opened), never on Highlight.
+    const focusedLabel = await page.evaluate(
+      () => (document.activeElement as HTMLElement | null)?.getAttribute('aria-label') ?? null
+    )
+    expect(focusedLabel).not.toBe('Highlight')
   })
 
   test('the colour panel is one tab stop with arrow and Home/End navigation', async ({

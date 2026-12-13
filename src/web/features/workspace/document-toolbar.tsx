@@ -1,7 +1,20 @@
-import { ActionIcon, Button, Popover, ScrollArea, Tooltip } from '@mantine/core'
+import {
+  ActionIcon,
+  type ActionIconProps,
+  Button,
+  type ButtonProps,
+  type PolymorphicComponentProps,
+  Popover,
+  ScrollArea,
+  Tooltip,
+  useMantineTheme
+} from '@mantine/core'
 import {
   Children,
+  forwardRef,
   isValidElement,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
   type ReactNode,
   useCallback,
   useEffect,
@@ -41,6 +54,28 @@ import { useRovingFocus } from './use-roving-focus.js'
  * renders `TOOLBAR_CONTROLS` filtered to what that record implements. Every
  * editor-specific decision belongs in an adapter, not here -- that is the whole
  * reason the model in `toolbar-model.ts` is data.
+ *
+ * ## Why not Mantine's `Toolbar` primitive (evaluated against pinned 9.8.2)
+ *
+ * Mantine's `Toolbar`/`Toolbar.Toggle` was considered and rejected as not
+ * equivalent to the hand-rolled roving focus here, on evidence from its
+ * pinned source:
+ *
+ * - Its navigation queries `[data-toolbar-toggle]:not([data-disabled])`
+ *   only, so every control would have to become a `Toolbar.Toggle` —
+ *   replacing the `ActionIcon`/`Button` + `Popover.Target` composition the
+ *   menu triggers and overflow trigger depend on, and losing the labelled
+ *   overflow twins.
+ * - It wraps by default (`loop: true`); this bar must not wrap focus from
+ *   the last control to the first, and its shrink clamp is driven by the
+ *   rendered count the split decides, which `Toolbar`'s MutationObserver
+ *   sync does not know about.
+ * - The overflow trigger's tab stop is the next index after the controls
+ *   the split left on the bar — a value only this shell computes.
+ * - Its root carries border/size/radius variables that conflict with this
+ *   bar's fixed-height token row.
+ *
+ * `useRovingFocus` stays, with the APG horizontal key set.
  */
 export interface DocumentToolbarProps {
   /** What the active editor can do. See `capabilities.ts` for the contract. */
@@ -102,6 +137,52 @@ interface BarEntry {
  * the same entries with them.
  */
 const NO_TAB_INDEX = (): -1 => -1
+
+/**
+ * `forwardRef` trigger wrappers for controls that are both a `Popover.Target`
+ * and a `Tooltip` child.
+ *
+ * The ref clash, measured twice before this shell existed: `Popover.Target`
+ * clones its child with a merged ref, and a `Tooltip` between the target and
+ * the DOM node must pass that ref through to the node or the popover anchors
+ * to nothing and never opens. A plain component in that position breaks the
+ * chain; these wrappers exist so the chain is explicit — Tooltip merges its
+ * reference ref into the wrapper, the wrapper forwards it to the Mantine
+ * button, and the popover's merged ref (which arrives on the Tooltip) lands
+ * on the same DOM node. Module-level, so a trigger keeps its identity (and
+ * its focus) across renders instead of remounting as a new component type.
+ */
+const RefActionIcon = forwardRef<
+  HTMLButtonElement,
+  PolymorphicComponentProps<'button', ActionIconProps>
+>(function RefActionIcon(props, ref) {
+  return <ActionIcon ref={ref} {...props} />
+})
+
+const RefButton = forwardRef<HTMLButtonElement, PolymorphicComponentProps<'button', ButtonProps>>(
+  function RefButton(props, ref) {
+    return <Button ref={ref} {...props} />
+  }
+)
+
+/**
+ * Keeps DOM focus (and therefore the editor selection) where it is when a
+ * toolbar button is pressed with the mouse.
+ *
+ * `preventDefault` on `mousedown` stops the button taking focus, but the
+ * `click` still fires, so the command runs against the selection the user
+ * actually made. Without it, pressing Bold moved focus to the button first
+ * and the adapters had to refocus the editor inside every command to
+ * recover the caret — which worked, but only after the selection had been
+ * disturbed. Panel choices are a different path (focus legitimately moves
+ * into the panel) and keep their own refocus where they need it.
+ */
+function preventFocusTheft(event: ReactMouseEvent): void {
+  event.preventDefault()
+}
+
+/** The click handler of an unavailable control: present, and does nothing. */
+const noopClick = (): void => undefined
 
 /** One resolved control: the declared control plus this editor's answer. */
 interface ResolvedControl {
@@ -303,8 +384,38 @@ export function DocumentToolbar({
        * A panel-backed control does not run a command, so it does not take this
        * path -- it opens its own panel, and the shell's `onChange` handles the rest.
        */
-      const onClick =
-        !isAvailable || menu
+      /*
+       * `aria-pressed` belongs to true toggles only (see `ToolbarControlKind`
+       * in the model): a toggle announces its caret state, a push action has
+       * no state to announce, and a menu trigger announces its panel through
+       * `aria-haspopup`/`aria-expanded` instead. A surface-supplied menu
+       * suppresses it too, whatever the declared kind.
+       */
+      const pressed = control.kind === 'toggle' && !menu ? active : undefined
+
+      /*
+       * `ArrowDown` opens a menu button, per the APG toolbar pattern. The
+       * roving handler no longer claims `ArrowDown` (horizontal keys only),
+       * so the trigger itself handles it here: open this control's panel
+       * without toggling, and keep the keypress from scrolling the page.
+       */
+      const onMenuKeyDown = menu
+        ? (event: ReactKeyboardEvent<HTMLElement>): void => {
+            if (event.key !== 'ArrowDown') return
+            event.preventDefault()
+            if (isAvailable) setMenuCapability(control.key)
+          }
+        : undefined
+
+      /*
+       * An unavailable control's click is a no-op handler, not an absent one:
+       * the `aria-disabled` pattern (below) keeps the control in the tab
+       * order's reach and hoverable, so a press must land somewhere harmless
+       * rather than fall through to whatever is behind the button.
+       */
+      const onClick = !isAvailable
+        ? noopClick
+        : menu
           ? undefined
           : close
             ? () => {
@@ -323,23 +434,27 @@ export function DocumentToolbar({
        * label, the same availability treatment, the same icon, the same size.
        */
       const menuButton = (
-        <ActionIcon
+        <RefActionIcon
           variant={active ? 'light' : 'subtle'}
-          color={active ? 'blue' : undefined}
           aria-label={label}
-          aria-pressed={active}
+          aria-pressed={pressed}
           aria-haspopup="menu"
           // The shell owns this panel, so the expanded state is known here rather
           // than inferred. Without it a screen reader announces a trigger with no
           // way to tell whether its panel is open.
           aria-expanded={isOpen}
+          aria-disabled={isAvailable ? undefined : true}
+          data-disabled={isAvailable ? undefined : true}
+          data-unavailable-reason={reason ?? undefined}
           data-toolbar-item=""
           data-testid={control.testId}
           tabIndex={tabIndex}
-          onClick={() => setMenuCapability(isOpen ? null : control.key)}
+          onClick={isAvailable ? () => setMenuCapability(isOpen ? null : control.key) : noopClick}
+          onMouseDown={preventFocusTheft}
+          onKeyDown={onMenuKeyDown}
         >
           <control.Icon size={ICON_SIZE} />
-        </ActionIcon>
+        </RefActionIcon>
       )
 
       // The button. One element, built once, in every state apart from the
@@ -348,9 +463,6 @@ export function DocumentToolbar({
       const button = (
         <ActionIcon
           variant={active ? 'light' : 'subtle'}
-          color={active ? 'blue' : undefined}
-          // The label says it cannot be used, so a screen reader user is not told
-          // only that the control exists.
           /*
            * The name is the control's name, unchanged, whether or not it can act.
            *
@@ -358,16 +470,11 @@ export function DocumentToolbar({
            * was wrong twice over: it renamed the control, so anything matching on
            * its accessible name stopped finding it -- measured, the existing suite's
            * `Outdent` locator timed out against a working toolbar -- and it said
-           * something the `disabled` attribute already says, in the part of the
+           * something the availability attributes already say, in the part of the
            * interface that is meant to be the name.
-           *
-           * Unavailability is carried by three things that each do a distinct job:
-           * the native `disabled` for the platform and assistive technology,
-           * `data-disabled` for the CSS and for keeping the tooltip alive, and
-           * `title` for a reason a user can reach by hovering.
            */
           aria-label={label}
-          aria-pressed={active}
+          aria-pressed={pressed}
           // `aria-expanded` alongside `aria-haspopup` because the panel is
           // controlled state: without it a screen reader announces the control as
           // a trigger with no way to tell whether its panel is open.
@@ -387,41 +494,32 @@ export function DocumentToolbar({
            */
           data-testid={control.testId}
           tabIndex={tabIndex}
-          // `data-disabled` and not `disabled`: a natively disabled button does
-          // not fire `onMouseLeave` in every engine, and that is what kills the
-          // tooltip -- so a greyed control could not say why it was greyed. Mantine
-          // matches `[data-disabled]` in its own stylesheet and paints a filled box
-          // for it, which the module resets; both halves were measured, see there.
+          /*
+           * The unavailable pattern: `aria-disabled` + `data-disabled` + a no-op
+           * click, and deliberately no native `disabled` and no `title`.
+           *
+           * This replaces an earlier belt-and-braces combination (native
+           * `disabled`, `data-disabled` and a `title` fallback) that measurement
+           * showed fighting itself: a natively disabled button does not fire
+           * `onMouseLeave` in every engine, which kills the Mantine tooltip --
+           * so the control that most needed to explain itself could not -- and
+           * the native `title` then showed a second, competing tooltip beside
+           * it. With `aria-disabled` the control stays hoverable and
+           * discoverable (the roving handler skips it via `data-disabled`, and
+           * its `tabIndex` is -1), assistive technology announces it as
+           * disabled, the Mantine tooltip carries the reason, and a press is a
+           * harmless no-op. Mantine matches `[data-disabled]` in its own
+           * stylesheet and paints a filled box for it, which the module resets;
+           * both halves were measured, see there.
+           */
+          aria-disabled={isAvailable ? undefined : true}
           data-disabled={isAvailable ? undefined : true}
           // The reason as an attribute too, so a test can assert every greyed
           // control explains itself without hovering thirty-five tooltips.
           data-unavailable-reason={reason ?? undefined}
-          /*
-           * A native `title` on an unavailable control.
-           *
-           * Both attributes are present on purpose, because each answers something
-           * the other cannot, and both were established by measurement:
-           *
-           * - `disabled` (native) is what assistive technology and the platform
-           *   read, and the existing suite asserts it. A `data-` attribute is not
-           *   exposed to either.
-           * - `data-disabled` is what keeps a Mantine `Tooltip` open, because a
-           *   natively disabled button does not fire `onMouseLeave` -- measured, the
-           *   tooltip opened on a `data-disabled` control and did not on a natively
-           *   disabled one.
-           * - `title` is the browser's own tooltip, and it *does* appear on a
-           *   disabled element, which is the gap the Mantine tooltip leaves.
-           *
-           * So an unavailable control carries the platform semantics, the CSS hook
-           * that keeps the dim consistent, and a reason a user can reach by
-           * hovering without any of it depending on JavaScript events firing.
-           */
-          disabled={isAvailable ? undefined : true}
-          title={reason ? `${control.label} -- ${reason}` : undefined}
           onClick={onClick}
-          // The tooltip still needs mouseenter not to be cancelled, hence
-          // preventDefault rather than stopPropagation.
-          onMouseEnter={isAvailable ? undefined : (event) => event.preventDefault()}
+          onMouseDown={preventFocusTheft}
+          onKeyDown={onMenuKeyDown}
         >
           <control.Icon size={ICON_SIZE} />
         </ActionIcon>
@@ -435,27 +533,33 @@ export function DocumentToolbar({
        * availability, test id and dismissal — just a wider rendering of it.
        */
       const labelledButton = (
-        <Button
+        <RefButton
           variant={active ? 'light' : 'subtle'}
-          color={active ? 'blue' : undefined}
           size="compact-xs"
           justify="flex-start"
           leftSection={<control.Icon size={ICON_SIZE} />}
           aria-label={label}
-          aria-pressed={active}
+          aria-pressed={pressed}
           aria-haspopup={menu ? 'menu' : undefined}
           aria-expanded={menu ? isOpen : undefined}
+          aria-disabled={isAvailable ? undefined : true}
           data-toolbar-item=""
           data-testid={control.testId}
           tabIndex={tabIndex}
           data-disabled={isAvailable ? undefined : true}
           data-unavailable-reason={reason ?? undefined}
-          disabled={isAvailable ? undefined : true}
-          title={reason ? `${control.label} -- ${reason}` : undefined}
-          onClick={menu ? () => setMenuCapability(isOpen ? null : control.key) : onClick}
+          onClick={
+            !isAvailable
+              ? noopClick
+              : menu
+                ? () => setMenuCapability(isOpen ? null : control.key)
+                : onClick
+          }
+          onMouseDown={preventFocusTheft}
+          onKeyDown={onMenuKeyDown}
         >
           {label}
-        </Button>
+        </RefButton>
       )
 
       if (!isAvailable && reason) {
@@ -519,7 +623,7 @@ export function DocumentToolbar({
                */
             >
               {/*
-               * The button is the target directly, and it carries the toggle itself.
+               * The trigger carries the toggle itself, inside a `Tooltip`.
                *
                * Two Mantine behaviours make both of those necessary, and both were
                * found by measurement rather than by reading:
@@ -539,14 +643,19 @@ export function DocumentToolbar({
                *    so the popover's own wiring lands on the wrong element. The
                *    repository has already paid for this twice, in
                *    `diagram-template-bar.tsx` and in the old rich toolbar; this shell
-               *    walked into it a third time before being caught. Hence the
-               *    button, not a wrapped one.
+               *    walked into it a third time before being caught. The fix is the
+               *    `forwardRef` wrappers above (`RefActionIcon`/`RefButton`): the
+               *    Tooltip merges its reference ref into the wrapper and the
+               *    wrapper forwards it to the DOM node, so the popover anchor and
+               *    the tooltip anchor are the same element and both work.
                *
                * The accessible name is not lost: the trigger keeps `aria-label`,
                * which is what a screen reader reads and what the tests address it
                * by.
                */}
-              {labelled ? labelledButton : menuButton}
+              <Tooltip label={label} position="bottom">
+                {labelled ? labelledButton : menuButton}
+              </Tooltip>
             </Popover.Target>
             <Popover.Dropdown>{menu.content(() => setMenuCapability(null))}</Popover.Dropdown>
           </Popover>
@@ -607,7 +716,19 @@ export function DocumentToolbar({
     (
       close: (() => void) | undefined,
       labelled: boolean,
-      tabIndexFor: (index: number) => 0 | -1
+      tabIndexFor: (index: number) => 0 | -1,
+      /*
+       * Entries before this index are built as keyed placeholders instead of
+       * real controls. The measurement pass needs only each entry's key, its
+       * divider identity and its focusable metadata — the overflow hook
+       * reads widths from the rendered slot wrappers, never from these
+       * nodes — and the overflow pass discards everything before the split
+       * anyway. Building real elements for entries nobody renders was the
+       * double/triple-build cost this removes; the passes that do render
+       * (the bar, and the overflow tail) still build every control they
+       * show, through the same `renderOne`.
+       */
+      placeholderBefore = -1
     ): BarEntry[] => {
       const entries: BarEntry[] = []
       // `push` returns a number, so this must not be an arrow returning the push
@@ -672,7 +793,11 @@ export function DocumentToolbar({
               : -1
           if (isFocusableControl) focusableIndex += 1
           push(
-            renderOne(item, close, labelled, tabIndex),
+            entries.length < placeholderBefore ? (
+              <span key={item.control.key} />
+            ) : (
+              renderOne(item, close, labelled, tabIndex)
+            ),
             group.align === 'end' && index === 0,
             assignedIndex,
             true
@@ -684,15 +809,32 @@ export function DocumentToolbar({
     [renderOne, resolved]
   )
 
-  // Measurement pass: the same entries with placeholder tab indices, used
-  // only to decide the overflow split. `tabIndex` does not affect widths, so
-  // the split measured here is the split the rendered pass below applies.
-  const measurementEntries = useMemo(() => buildItems(undefined, false, NO_TAB_INDEX), [buildItems])
+  // Measurement pass: the same entries as keyed placeholders, used only to
+  // decide the overflow split. The hook reads the entry count, the stable
+  // keys and the divider predicate from these nodes, and widths from the
+  // rendered slot wrappers — so no real control element is built for a pass
+  // that mounts nothing. `tabIndex` does not affect widths either, so the
+  // split measured here is the split the rendered pass below applies. This
+  // pass is intentional and load-bearing (Batch 1): the split must be known
+  // before the rendered pass can assign roving indices, and the placeholder
+  // form is what keeps it cheap.
+  const measurementEntries = useMemo(
+    () => buildItems(undefined, false, NO_TAB_INDEX, Number.POSITIVE_INFINITY),
+    [buildItems]
+  )
   const measurementKeyed = Children.toArray(measurementEntries.map((entry) => entry.node))
+  // A theme switch does not remount the app, so the overflow hook's width
+  // cache would otherwise keep widths measured under the old theme. The
+  // cache key is built from theme values that are stable strings across
+  // renders; when it changes the hook clears the cache and lifts any split
+  // so the whole run re-measures once.
+  const theme = useMantineTheme()
+  const overflowCacheKey = `${theme.primaryColor}|${theme.fontFamily}`
   const { split, barRef, slotProps } = useToolbarOverflow(measurementKeyed, {
     isDivider,
     moreButtonWidth: OVERFLOW_CONTROL_WIDTH,
-    reservedWidth: trailingWidth
+    reservedWidth: trailingWidth,
+    cacheKey: overflowCacheKey
   })
 
   // Focusable controls the split leaves on the bar, and whether the overflow
@@ -756,162 +898,182 @@ export function DocumentToolbar({
     if (split === null) return []
     const close = (): void => setMoreOpen(false)
     // Rebuilt with the same function, then sliced at the same measured index.
+    // Entries before the split are placeholders: they are sliced away below,
+    // so building real labelled controls for them would be pure waste.
     return withoutDividers(
-      Children.toArray(buildItems(close, true, NO_TAB_INDEX).map((entry) => entry.node)).slice(
-        split
-      )
+      Children.toArray(
+        buildItems(close, true, NO_TAB_INDEX, split).map((entry) => entry.node)
+      ).slice(split)
     )
   }, [buildItems, split])
 
   const keyFor = (item: ReactNode): string =>
     isValidElement(item) && item.key !== null ? String(item.key) : ''
 
+  // One `Tooltip.Group` for the whole bar: a single open/close delay pair
+  // (400ms/100ms) instead of every tooltip inventing its own, so sweeping
+  // across the bar does not flicker a tooltip per control. Portalled panels
+  // stay inside the group through the React tree.
   return (
-    <div
-      className={classes.bar}
-      role="toolbar"
-      aria-label={TOOLBAR_LABEL}
-      data-testid={testId}
-      ref={(node) => {
-        barRef.current = node
-        roving.setContainer(node)
-      }}
-      onKeyDown={roving.onKeyDown}
-    >
-      {visible.map((item, index) => (
-        <span
-          className={entries[index]?.pinned ? `${classes.slot} ${classes.pinnedEnd}` : classes.slot}
-          key={keyFor(item)}
-          {...slotProps(index)}
-          // Measurement only: the roving tab stop lives on the control
-          // button inside (see `buildItems`), so Tab reaches an activatable
-          // element — never this wrapper, which has nothing to activate.
-        >
-          {item}
-        </span>
-      ))}
-      {overflowed.length > 0 ? (
-        <Popover
-          opened={moreOpen}
-          onChange={setMoreOpen}
-          withinPortal
-          position="bottom-start"
-          zIndex={LAYOUT.overlayZIndex}
-          /*
-           * `trapFocus`, because the panel is portalled and Mantine leaves trapping
-           * off by default.
-           *
-           * Without it the trigger keeps focus after the panel opens, so Tab moves
-           * on down the page rather than into the panel -- and the controls the user
-           * opened it to reach are unreachable by keyboard. Trapping also gives
-           * Escape and Tab-outside a place to go, so the panel closes the way a
-           * dialog is expected to.
-           */
-          trapFocus
-        >
-          <Popover.Target>
-            {/*
-             * No `Tooltip` here either, for the same reason as on a control's own
-             * panel: a `Tooltip` between the target and the DOM node takes the ref
-             * and the panel never opens. The button's own `aria-label` carries the
-             * name, and the panel is reachable by keyboard through the roving
-             * focus, so nothing is lost.
-             */}
-            <ActionIcon
-              variant="subtle"
-              aria-label={OVERFLOW_CONTROL.label}
-              /*
-               * `aria-expanded` because this is a controlled trigger, exactly as on
-               * a control that opens its own panel. Without it a screen reader
-               * announces a button that reveals something with no way to tell
-               * whether the panel is currently open -- and the existing suite asserts
-               * this attribute, which is how its absence was found.
-               */
-              aria-expanded={moreOpen}
-              /*
-               * `dialog`, not `menu`.
-               *
-               * The overflow used to be a Mantine `Menu` and was changed to a
-               * `Popover` because a `Menu` moves focus by querying
-               * `[data-menu-item]`, which the bare `ActionIcon`s it held did not
-               * carry -- so a keyboard user could not get into it at all. The panel
-               * now renders `role="dialog"`, and this says so. Claiming `menu`
-               * would promise arrow-key navigation between menu items that do not
-               * exist as menu items.
-               */
-              aria-haspopup="dialog"
-              // The toggle, because this popover is controlled and a controlled
-              // Mantine popover attaches no click handler to its target. Same
-              // reason, same fix as on a control's own panel.
-              onClick={() => setMoreOpen((open) => !open)}
-              className={classes.moreButton}
-              data-toolbar-item=""
-              // The next roving index after the enabled controls left on the
-              // bar, so the trigger shares the bar's single tab stop instead
-              // of adding a second, native one beside it.
-              tabIndex={roving.tabIndexAt(visibleFocusableCount)}
-              // Both ids predate this shell: `toolbar-more` and
-              // `toolbar-overflow-panel` are used by eighteen assertions across six
-              // existing specs, so they are the shell's contract, not a detail to be
-              // tidied away.
-              data-testid="toolbar-more"
-            >
-              <OVERFLOW_CONTROL.Icon size={ICON_SIZE} />
-            </ActionIcon>
-          </Popover.Target>
-          {/*
-           * The panel IS the Popover dropdown, not a wrapper inside it.
-           *
-           * That is what makes it a `dialog` rather than a group of loose buttons:
-           * Mantine puts `role="dialog"` on the dropdown itself, and the test suite
-           * asserts `toolbar-overflow-panel` carries that role. An inner div would
-           * have had no role of its own, so the panel would have claimed a
-           * relationship it did not have.
-           *
-           * The controls are moved in, not reimplemented: same props, same command,
-           * same identity as the on-bar control. The only difference is the
-           * `close` threaded through `buildItems`, so using one dismisses the panel.
-           */}
-          <Popover.Dropdown className={classes.moreMenu} data-testid="toolbar-overflow-panel">
-            {/*
-             * `ScrollArea` inside the dropdown, so this panel carries RTWiki's
-             * scrollbar like every other floating list. At the narrowest window
-             * twenty-odd controls overflow into here and the panel is taller than
-             * an ordinary screen.
+    <Tooltip.Group openDelay={400} closeDelay={100}>
+      <div
+        className={classes.bar}
+        role="toolbar"
+        aria-label={TOOLBAR_LABEL}
+        data-testid={testId}
+        ref={(node) => {
+          barRef.current = node
+          roving.setContainer(node)
+        }}
+        onKeyDown={roving.onKeyDown}
+      >
+        {visible.map((item, index) => (
+          <span
+            className={
+              entries[index]?.pinned ? `${classes.slot} ${classes.pinnedEnd}` : classes.slot
+            }
+            key={keyFor(item)}
+            {...slotProps(index)}
+            // Measurement only: the roving tab stop lives on the control
+            // button inside (see `buildItems`), so Tab reaches an activatable
+            // element — never this wrapper, which has nothing to activate.
+          >
+            {item}
+          </span>
+        ))}
+        {overflowed.length > 0 ? (
+          <Popover
+            opened={moreOpen}
+            onChange={setMoreOpen}
+            withinPortal
+            position="bottom-start"
+            zIndex={LAYOUT.overlayZIndex}
+            /*
+             * `trapFocus`, because the panel is portalled and Mantine leaves trapping
+             * off by default.
              *
-             * The class that carries the cap and the wrap stays on the dropdown,
-             * which is the element the test suite addresses by
-             * `data-testid="toolbar-overflow-panel"`, so the measured panel and the
-             * visible panel are the same box. The scrollbar lives one level in,
-             * around the items only.
+             * Without it the trigger keeps focus after the panel opens, so Tab moves
+             * on down the page rather than into the panel -- and the controls the user
+             * opened it to reach are unreachable by keyboard. Trapping also gives
+             * Escape and Tab-outside a place to go, so the panel closes the way a
+             * dialog is expected to.
+             */
+            trapFocus
+          >
+            <Popover.Target>
+              {/*
+               * The `Tooltip` sits between the target and the DOM node, through
+               * the `forwardRef` wrapper above — the same composition as a
+               * control's own panel, so the popover anchor and the tooltip
+               * anchor are the same node and both work. The button's own
+               * `aria-label` still carries the accessible name.
+               */}
+              <Tooltip label={OVERFLOW_CONTROL.label} position="bottom">
+                <RefActionIcon
+                  variant="subtle"
+                  aria-label={OVERFLOW_CONTROL.label}
+                  /*
+                   * `aria-expanded` because this is a controlled trigger, exactly as on
+                   * a control that opens its own panel. Without it a screen reader
+                   * announces a button that reveals something with no way to tell
+                   * whether the panel is currently open -- and the existing suite asserts
+                   * this attribute, which is how its absence was found.
+                   */
+                  aria-expanded={moreOpen}
+                  /*
+                   * `dialog`, not `menu`.
+                   *
+                   * The overflow used to be a Mantine `Menu` and was changed to a
+                   * `Popover` because a `Menu` moves focus by querying
+                   * `[data-menu-item]`, which the bare `ActionIcon`s it held did not
+                   * carry -- so a keyboard user could not get into it at all. The panel
+                   * now renders `role="dialog"`, and this says so. Claiming `menu`
+                   * would promise arrow-key navigation between menu items that do not
+                   * exist as menu items.
+                   */
+                  aria-haspopup="dialog"
+                  // The toggle, because this popover is controlled and a controlled
+                  // Mantine popover attaches no click handler to its target. Same
+                  // reason, same fix as on a control's own panel.
+                  onClick={() => setMoreOpen((open) => !open)}
+                  onMouseDown={preventFocusTheft}
+                  // `ArrowDown` opens the panel, as on a menu trigger: the roving
+                  // handler no longer claims the key, so the trigger does.
+                  onKeyDown={(event) => {
+                    if (event.key !== 'ArrowDown') return
+                    event.preventDefault()
+                    setMoreOpen(true)
+                  }}
+                  className={classes.moreButton}
+                  data-toolbar-item=""
+                  // The next roving index after the enabled controls left on the
+                  // bar, so the trigger shares the bar's single tab stop instead
+                  // of adding a second, native one beside it.
+                  tabIndex={roving.tabIndexAt(visibleFocusableCount)}
+                  // Both ids predate this shell: `toolbar-more` and
+                  // `toolbar-overflow-panel` are used by eighteen assertions across six
+                  // existing specs, so they are the shell's contract, not a detail to be
+                  // tidied away.
+                  data-testid="toolbar-more"
+                >
+                  <OVERFLOW_CONTROL.Icon size={ICON_SIZE} />
+                </RefActionIcon>
+              </Tooltip>
+            </Popover.Target>
+            {/*
+             * The panel IS the Popover dropdown, not a wrapper inside it.
+             *
+             * That is what makes it a `dialog` rather than a group of loose buttons:
+             * Mantine puts `role="dialog"` on the dropdown itself, and the test suite
+             * asserts `toolbar-overflow-panel` carries that role. An inner div would
+             * have had no role of its own, so the panel would have claimed a
+             * relationship it did not have.
+             *
+             * The controls are moved in, not reimplemented: same props, same command,
+             * same identity as the on-bar control. The only difference is the
+             * `close` threaded through `buildItems`, so using one dismisses the panel.
              */}
-            <ScrollArea.Autosize
-              mah={LAYOUT.panelMaxHeight}
-              type="always"
-              scrollbars="y"
-              className={classes.moreScroll}
-              classNames={{ viewport: classes.moreViewport }}
-            >
-              {overflowed.map((item) => (
-                <span className={classes.moreItem} key={keyFor(item)}>
-                  {item}
-                </span>
-              ))}
-            </ScrollArea.Autosize>
-          </Popover.Dropdown>
-        </Popover>
-      ) : null}
-      {trailing ? (
-        <span
-          ref={trailingRef}
-          className={
-            trailingFill ? `${classes.trailing} ${classes.trailingFill}` : classes.trailing
-          }
-        >
-          {trailing}
-        </span>
-      ) : null}
-    </div>
+            <Popover.Dropdown className={classes.moreMenu} data-testid="toolbar-overflow-panel">
+              {/*
+               * `ScrollArea` inside the dropdown, so this panel carries RTWiki's
+               * scrollbar like every other floating list. At the narrowest window
+               * twenty-odd controls overflow into here and the panel is taller than
+               * an ordinary screen.
+               *
+               * The class that carries the cap and the wrap stays on the dropdown,
+               * which is the element the test suite addresses by
+               * `data-testid="toolbar-overflow-panel"`, so the measured panel and the
+               * visible panel are the same box. The scrollbar lives one level in,
+               * around the items only.
+               */}
+              <ScrollArea.Autosize
+                mah={LAYOUT.panelMaxHeight}
+                type="always"
+                scrollbars="y"
+                className={classes.moreScroll}
+                classNames={{ viewport: classes.moreViewport }}
+              >
+                {overflowed.map((item) => (
+                  <span className={classes.moreItem} key={keyFor(item)}>
+                    {item}
+                  </span>
+                ))}
+              </ScrollArea.Autosize>
+            </Popover.Dropdown>
+          </Popover>
+        ) : null}
+        {trailing ? (
+          <span
+            ref={trailingRef}
+            className={
+              trailingFill ? `${classes.trailing} ${classes.trailingFill}` : classes.trailing
+            }
+          >
+            {trailing}
+          </span>
+        ) : null}
+      </div>
+    </Tooltip.Group>
   )
 }
 

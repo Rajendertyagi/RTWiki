@@ -261,15 +261,28 @@ test.describe('a greyed control explains itself', () => {
     await page.setViewportSize(WIDE)
     await openMarkdownNote(page, request, 'text')
 
-    const reasons = await page
+    const greyed = await page
       .getByRole('toolbar')
       .locator('button[data-disabled]')
-      .evaluateAll((els) => els.map((el) => el.getAttribute('data-unavailable-reason')))
+      .evaluateAll((els) =>
+        els.map((el) => ({
+          reason: el.getAttribute('data-unavailable-reason'),
+          ariaDisabled: el.getAttribute('aria-disabled'),
+          nativeDisabled: el.hasAttribute('disabled'),
+          title: el.getAttribute('title')
+        }))
+      )
     // Markdown genuinely lacks several of these, so there must be some.
-    expect(reasons.length).toBeGreaterThan(0)
-    for (const reason of reasons) {
-      expect(reason).toBeTruthy()
-      expect((reason ?? '').length).toBeGreaterThan(0)
+    expect(greyed.length).toBeGreaterThan(0)
+    for (const control of greyed) {
+      expect(control.reason).toBeTruthy()
+      expect((control.reason ?? '').length).toBeGreaterThan(0)
+      // The APG/Mantine unavailable pattern: `aria-disabled` + `data-disabled`
+      // with a no-op click — no native `disabled` (which kills the tooltip's
+      // mouse-leave) and no competing native `title` tooltip.
+      expect(control.ariaDisabled).toBe('true')
+      expect(control.nativeDisabled).toBe(false)
+      expect(control.title).toBeNull()
     }
   })
 
@@ -293,11 +306,51 @@ test.describe('a greyed control explains itself', () => {
     await openMarkdownNote(page, request, 'text')
     const before = await docText(page)
     const target = page.getByRole('toolbar').locator('button[data-disabled]').first()
-    // Force the click: a disabled control swallows a real one, and this asserts
-    // there is no handler behind it either.
+    // A dispatched click, not a real one: Playwright's hover-first click
+    // opens the reason tooltip over the target and its actionability checks
+    // never settle. The dispatched click still reaches the handler through
+    // React's root listener, so this asserts the handler behind it is a
+    // no-op rather than merely unreachable behind a native `disabled`.
     await target.dispatchEvent('click')
     await page.waitForTimeout(150)
     expect(await docText(page)).toBe(before)
+  })
+})
+
+test.describe('aria-pressed belongs to toggles only', () => {
+  test('push actions carry no aria-pressed, a toggle does', async ({ page, request }) => {
+    await page.setViewportSize(WIDE)
+    await openMarkdownNote(page, request, 'text')
+
+    const bar = page.getByRole('toolbar')
+    // Bold is a true toggle: it announces its state even when off.
+    await expect(bar.getByRole('button', { name: 'Bold' })).toHaveAttribute('aria-pressed', 'false')
+    // Undo is a push action: it acts once and has no state to announce.
+    const undoPressed = await bar
+      .getByRole('button', { name: 'Undo' })
+      .evaluate((el) => el.getAttribute('aria-pressed'))
+    expect(undoPressed).toBeNull()
+
+    // Insert Table is a push action too, wherever the split puts it.
+    let table = bar.getByTestId('insert-table')
+    if ((await table.count()) === 0) {
+      await bar.getByRole('button', { name: /More formatting/i }).click()
+      table = page.getByRole('dialog').getByTestId('insert-table')
+    }
+    const tablePressed = await table.evaluate((el) => el.getAttribute('aria-pressed'))
+    expect(tablePressed).toBeNull()
+  })
+
+  test('the overflow trigger shows a tooltip on hover', async ({ page, request }) => {
+    await page.setViewportSize({ width: 900, height: 800 })
+    await openMarkdownNote(page, request, 'text')
+
+    const more = page.getByTestId('toolbar-more')
+    await expect(more).toBeVisible({ timeout: 5_000 })
+    await more.hover()
+    const tooltip = page.getByRole('tooltip').first()
+    await expect(tooltip).toBeVisible({ timeout: 5_000 })
+    expect(await tooltip.textContent()).toContain('More formatting options')
   })
 })
 
