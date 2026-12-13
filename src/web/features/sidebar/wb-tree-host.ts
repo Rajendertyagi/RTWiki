@@ -239,6 +239,13 @@ export class PageTreeHost {
 
     this.pagesRef = options.pages
     const expanded = this.resolveExpandedForReload(options)
+    // Capture the viewport position before load(): Wunderbaum's clear()
+    // removes all row markup, the list height collapses, and the browser
+    // clamps scrollTop to 0 — so the immediate update below would render
+    // the TOP virtual window while the container later returns to the old
+    // scrollTop (scroll anchoring / applyActive), leaving blank rows.
+    const scroller = (tree as unknown as { element?: HTMLElement }).element
+    const savedScrollTop = scroller?.scrollTop ?? 0
     tree.load({
       children: forestToNodeData(
         buildForest(options.pages),
@@ -253,6 +260,18 @@ export class PageTreeHost {
     // while load() ran asynchronously.
     if (this.tree !== tree) return
     this.tree.update('any' as never, { immediate: true } as never)
+    // Resync the virtualizer to the pre-reload scroll position: restore
+    // scrollTop (the browser clamps it to the new maximum if rows were
+    // removed) and force an immediate scroll update — the same path a
+    // native scroll event takes — so the rendered window matches the
+    // viewport instead of the top window load() clamped us to. Position
+    // is preserved (consistent with applyActive's keepScroll intent);
+    // applyActive below may still scroll to an off-screen active node.
+    if (this.tree !== tree) return
+    if (scroller && savedScrollTop !== 0) {
+      scroller.scrollTop = savedScrollTop
+      this.tree.update('scroll' as never, { immediate: true } as never)
+    }
     this.applyActive(options.activePageId)
     this.observeExpansion(true)
   }
