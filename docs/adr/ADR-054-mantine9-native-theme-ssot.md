@@ -57,7 +57,7 @@ Part 2 (Phases 5–7) of the plan.
    derived `dark` tuple (Stone shades + custom darkest steps per the
    `default` pattern) with Mantine built-in `teal` accent
    (`primaryShade: { light: 9, dark: 5 }` starting values, gate-verified);
-   `mono-zinc` (`primaryColor: 'zinc'`, `primaryShade: { light: 8, dark: 1 }`)
+   `mono-zinc` (`primaryColor: 'zinc'`, `primaryShade: { light: 8, dark: 1 }` starting values, gate-verified)
    uses official Tailwind Zinc surfaces + zinc accent per plan Phase 5.
    Every shade comes from Mantine built-in or official Tailwind scales only,
    except custom darkest steps `dark[6..9]` following the `default` pattern.
@@ -94,9 +94,11 @@ Part 2 (Phases 5–7) of the plan.
    Combobox, Input, Menu, Popover, Modal, Tooltip, CloseButton, ScrollArea)
    move into `BASE_THEME_OVERRIDES.components` as official `*.extend(...)`
    calls, plus additions (`Select`, `Notification`, `Drawer`, Dates
-   popovers) and the global Checkbox/Radio/NavLink patches migrated into
-   `Checkbox.extend`/`Radio.extend`/`NavLink.extend`. No global class hacks
-   remain in `customization.css` for these components.
+   popovers). **Exception:** the global Checkbox/Radio/NavLink rules stay in
+   `customization.css` as scoped unlayered CSS — they are scheme-scoped/
+   pseudo-state rules the pinned Styles API cannot express (`styles` become
+   inline `CSSProperties`; no `:hover`/`:not(:checked)` encoding, and
+   props-conditional functions cannot see uncontrolled checked state).
 7. **Five-level surface ladder and token rename map.** L0 rail
    `--rtwiki-surface-rail` (`gray[2]` / `dark[9]`), L1 chrome
    `--rtwiki-surface-chrome` (`gray[1]` / `dark[8]`), L2 canvas
