@@ -68,7 +68,7 @@ Declared once at the top of `src/web/theme/layers.css` (imported first in [src/w
 RTWiki uses official Mantine 9 primitives cleanly rather than reimplementing Mantine's color engine:
 - [ThemeProvider](../src/web/theme/theme-provider.tsx) builds a memoized (`useMemo`) Mantine theme via `createTheme({ ...BASE_THEME_OVERRIDES, ...parsedMantine })` using official **`virtualColor`**, **`defaultVariantColorsResolver`** (`component-roles.ts` deleted), **`autoContrast: true`**, and official **`Checkbox`/`Radio`/`NavLink` `components.*.extend`** Styles API (replacing global class patches in `customization.css`). Theme override stored at module scope (never inline `createTheme` in render); Mantine deep-merges overrides over `DEFAULT_THEME` (unspecified keys inherit defaults); client full-theme resolution outside components via `mergeMantineTheme(DEFAULT_THEME, override)`.
 - Client `cssVariablesResolver` spreads Mantine 9's **default** CSS-variables resolver output (zero duplicated Mantine palette/RGBA tables in `tokens.ts`; do NOT adopt `v8CssVariablesResolver` — Mantine's migration guide defines it as an 8.x shim only, and v9 `light` variants are solid by design) merged with `buildPrePaintSurfaceVariables(theme)`. Scheme rule: never branch on scheme in JS for colors — `light`/`dark` variable groups or `light-dark()` via `data-mantine-color-scheme`; JS reads scheme only via `useComputedColorScheme` for props requiring a concrete scheme value (BlockNote `theme`, Mermaid scheme-matched). Client contrast checks may use Mantine `luminance()`/`alpha()`; server-safe `css-variables.ts` keeps hand-rolled equivalents (no Mantine import server-side).
-- Server [bootstrap.ts](../src/server/theme/bootstrap.ts) calls only pure Mantine-free `buildPrePaintSurfaceVariables` from [css-variables.ts](../src/web/theme/css-variables.ts) for flash-free initial paint (`data-mantine-color-scheme`, 10-shade custom `gray`/`dark`, 5-level surface ladder, text/border, and distinct `--mantine-color-default` (`gray[0]` / `dark[6]`) vs `--mantine-color-disabled` (`gray[2]` / `dark[5]`) + `--mantine-color-disabled-border` (`gray[2]` / `dark[6]`); `W-006` itself retires in Phase 5 after 4-theme × 2-scheme validation OR is kept as a waiver with evidence recorded in `ADR-054` + [PENDING_ACTIONABLE.md](PENDING_ACTIONABLE.md) §3). All values pass `UNSAFE_CSS = /[<>{};`'"\\]/`.
+- Server [bootstrap.ts](../src/server/theme/bootstrap.ts) calls only pure Mantine-free `buildPrePaintSurfaceVariables` from [css-variables.ts](../src/web/theme/css-variables.ts) for flash-free initial paint (`data-mantine-color-scheme`, 10-shade custom `gray`/`dark`, 5-level surface ladder, text/border, and distinct `--mantine-color-default` (`gray[0]` / `dark[6]`) vs `--mantine-color-disabled` (`gray[2]` / `dark[5]`) + `--mantine-color-disabled-border` (`gray[2]` / `dark[6]`); `W-006` itself retires in Phase 5 after 4-theme × 2-scheme validation OR is kept as a waiver with evidence recorded in `ADR-054` + [PENDING_ACTIONABLE.md](PENDING_ACTIONABLE.md) §3). All values pass `UNSAFE_CSS = /[<>{};`'"\\]/`. For no-`colors` themes (`classic-indigo`), the server derivation uses hand-rolled built-in `gray`/`dark` tuples in server-safe `css-variables.ts` (copied from Mantine `DEFAULT_THEME` values as constants, parity-tested against the client resolved theme) so pre-paint and hydrated surfaces cannot diverge.
 - Static app-chrome, tree/tab selection, diagram family palette (`--rtwiki-tpl-flow..data`), and spellcheck variables live once in unlayered [customization.css](../src/web/theme/customization.css) via **standard CSS `light-dark(...)`** and official `--mantine-primary-color-*` / `--mantine-shadow-*` variables (`REQUIRED_INTERACTION_TOKENS` retired from `tokens.ts`).
 - `adjustments.ts` (`Glass Opacity` & `Contrast` sliders + `--rtwiki-floating-bg` / `--rtwiki-glass-blur`) is **retired** (Phase 0 Decision #4, Option 1), removing runtime OKLCH slider rewrites and keeping all floating menus solid `--rtwiki-surface-floating`.
 - Moves `theme-factory.ts`'s 12 component overrides into `BASE_THEME_OVERRIDES.components` (`mantine-base.ts`), pins `MIN_LADDER_STEP = 0.03` via `parseColor`/`hexToOklch`, updates `preview-frame.tsx` in Phase 2 to drop `.variants`, fixes server `listThemes()` to read JSON `name`, and exports `LAYOUT`/`MOTION`/`Z_INDEX` tokens from [src/web/config/index.ts](../src/web/config/index.ts).
@@ -79,22 +79,18 @@ Replaces legacy 280-line DTCG/TweakCN JSONs with compact Mantine-native JSON fil
 ```json
 {
   "schemaVersion": 1,
-  "id": "slate-indigo",
-  "name": "Slate Indigo",
+  "id": "classic-indigo",
+  "name": "Classic Indigo",
   "primaryColor": "accent",
-  "primaryShade": { "light": 6, "dark": 4 },
-  "accent": { "light": "indigo", "dark": "sky" },
-  "colors": {
-    "gray": ["#f8fafc", "#f1f5f9", "#e2e8f0", "#cbd5e1", "#94a3b8", "#64748b", "#475569", "#334155", "#1e293b", "#0f172a"],
-    "dark": ["#f1f5f9", "#cbd5e1", "#94a3b8", "#64748b", "#475569", "#334155", "#27303f", "#1a202c", "#131822", "#0d1118"]
-  }
+  "primaryShade": { "light": 7, "dark": 6 },
+  "accent": { "light": "indigo", "dark": "cyan" }
 }
 ```
 
-- **Minimal theme (5 lines):** `schemaVersion`, `id`, `name`, `primaryColor` — automatically inherits `default.json`'s cool-neutral `gray` and `dark` scales (and `"Studio Blue"` / JSON `"name"` via `listThemes()` in `settings.ts`).
+- **Minimal theme (5 lines):** `schemaVersion`, `id`, `name`, `primaryColor` — no `colors` override; surfaces resolve from Mantine `DEFAULT_THEME` built-in `gray`/`dark` scales via deep merge (the `classic-indigo` pattern above; themes wanting `default.json` surfaces must declare `colors` explicitly — `default.json` itself does). Display name comes from JSON `"name"` via `listThemes()` in `settings.ts`.
 - **Custom palettes:** Optional `colors.gray`, `colors.dark`, `colors.<brand>` (exact 10-element tuples from `mantine.dev/colors-generator/`) and optional `accent: { light, dark }` (`virtualColor`).
 - **Validation:** Strict Zod schema (`id` validated by server `THEME_ID_PATTERN` verbatim — `/^[a-z0-9][a-z0-9-]*$/`, no length cap — safe CSS colors only). Unknown or retired DB theme IDs fall back to `'default'`.
-- **Built-in Catalog (Phase 2 + Phase 5):** `default` ("Studio Blue"), `slate-indigo` ("Slate Indigo"), `sage-neutral` ("Sage Neutral"), `mono-zinc` ("Mono Zinc"). *(Runtime `data/themes/` loader is deferred to its own future ADR/plan so portable SQLite backup and security boundaries stay separate.)*
+- **Built-in Catalog (Phase 2 + Phase 5):** `default` ("Studio Blue" — official Tailwind Slate + Blue), `classic-indigo` ("Classic Indigo" — Mantine built-in Open Color surfaces + built-in `indigo`/`cyan` accent, zero custom hexes), `warm-stone` ("Warm Stone" — official Tailwind Stone surfaces + Mantine built-in `teal` accent), `mono-zinc` ("Mono Zinc" — official Tailwind Zinc surfaces + zinc accent). Roster updated by owner decision 2026-12-14 (replaces `slate-indigo`/`sage-neutral`): every shade comes from Mantine built-in or official Tailwind scales only, except custom darkest steps `dark[6..9]` following the `default` derivation pattern. *(Runtime `data/themes/` loader is deferred to its own future ADR/plan so portable SQLite backup and security boundaries stay separate.)*
 
 ---
 

@@ -48,13 +48,20 @@ Part 2 (Phases 5–7) of the plan.
    primary `'blue'`
    `['#eff6ff', '#dbeafe', '#bfdbfe', '#93c5fd', '#60a5fa', '#3b82f6', '#2563eb', '#1d4ed8', '#1e40af', '#1e3a8a']`
    with `primaryShade: { light: 6, dark: 4 }`. Phase 5 palettes are confirmed
-   as written in the plan: `slate-indigo` uses custom Tailwind `indigo` +
-   `sky` tuples confirmed over Mantine's built-in `indigo`
-   (`accent: { light: 'indigo', dark: 'sky' }`, `primaryShade: { light: 6, dark: 4 }`);
-   `sage-neutral` (`primaryColor: 'sage'`, `primaryShade: { light: 7, dark: 4 }`)
-   and `mono-zinc` (`primaryColor: 'zinc'`, `primaryShade: { light: 8, dark: 1 }`)
-   carry their own 10-shade `gray`/`dark`/brand tuples per plan Phase 5.
-   Contrast verification alone is not approval — the 2026-12-13 confirmation is.
+   as written in the plan (roster updated by owner decision 2026-12-14,
+   replacing `slate-indigo`/`sage-neutral`): `classic-indigo` uses Mantine
+   built-in Open Color surfaces (no `colors` override) with built-in
+   `indigo` (light) / `cyan` (dark) accent via `virtualColor`
+   (`primaryShade: { light: 7, dark: 6 }` starting values, gate-verified);
+   `warm-stone` uses official Tailwind Stone `gray` tuple verbatim plus a
+   derived `dark` tuple (Stone shades + custom darkest steps per the
+   `default` pattern) with Mantine built-in `teal` accent
+   (`primaryShade: { light: 9, dark: 5 }` starting values, gate-verified);
+   `mono-zinc` (`primaryColor: 'zinc'`, `primaryShade: { light: 8, dark: 1 }`)
+   uses official Tailwind Zinc surfaces + zinc accent per plan Phase 5.
+   Every shade comes from Mantine built-in or official Tailwind scales only,
+   except custom darkest steps `dark[6..9]` following the `default` pattern.
+   Contrast verification alone is not approval — the owner confirmation is.
 3. **Compact geometry (Phase 0 item 2).** `defaultRadius: 'sm'`;
    `radius: { xs: '4px', sm: '6px', md: '8px', lg: '10px', xl: '14px' }`;
    `spacing: { xxs: '4px', xxs2: '6px', xs: '8px', sm: '10px', md: '14px', lg: '18px', xl: '24px' }`
