@@ -117,6 +117,14 @@ export default function HtmlEditorWorkspace({
   const handleSave = useCallback(
     async (pid: string, serialized: string): Promise<void> => {
       if (!onSaveContent) {
+        // Unreachable through PageWorkspace (which always passes a handler),
+        // but a save with nowhere to go must not fail silently if a future
+        // host mounts this workspace without one.
+        debugLog('autosave', 'autosave_failure', {
+          pageId: pid,
+          result: 'error',
+          code: 'missing_save_handler'
+        })
         return
       }
       const ok = await onSaveContent(pid, serialized)
@@ -559,12 +567,15 @@ export default function HtmlEditorWorkspace({
        * Key = render generation: every manual refresh rebuilds the frame.
        * Execution is stated explicitly (ADR-048): this editor is the one
        * caller allowed the authored-unsandboxed mode, and only while the
-       * page's own `jsEnabled` disable switch is on.
+       * page's own `jsEnabled` disable switch is on. The mode follows the
+       * immediate draft (`content`), not the debounced preview content, so
+       * toggling JavaScript off switches the preview inert at once rather
+       * than after the rebuild debounce.
        */}
       <PreviewFrame
         key={previewNonce}
         content={previewContent}
-        execution={previewContent.jsEnabled ? 'authored-unsandboxed' : 'inert'}
+        execution={content.jsEnabled ? 'authored-unsandboxed' : 'inert'}
         onReady={handleFrameReady}
       />
     </>

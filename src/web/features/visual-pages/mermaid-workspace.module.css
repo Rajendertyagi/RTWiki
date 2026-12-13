@@ -282,6 +282,18 @@
   padding: var(--mantine-spacing-sm);
 }
 
+/*
+ * The below-fold placeholder, shown until the block comes near the viewport
+ * and its canvas mounts. A real height — the same floor the rendered host
+ * carries (`--rtwiki-block-controls-min-height`, published from `LAYOUT`) —
+ * so the card does not jump when the SVG lands. It is deliberately outside
+ * `DiagramView`: the placeholder must never feed zoom measurement, and
+ * `DiagramView` wraps only rendered content.
+ */
+.pendingPlaceholder {
+  min-height: var(--rtwiki-block-controls-min-height);
+}
+
 .editSplit {
   display: flex;
   flex-direction: row;

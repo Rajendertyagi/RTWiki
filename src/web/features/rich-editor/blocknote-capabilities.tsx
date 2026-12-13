@@ -568,8 +568,8 @@ export function useRichCapabilities(options: RichCapabilitiesOptions): EditorCap
     const headingLevel = state.headingLevel
 
     /** Nesting is genuinely per-selection, so it reports a reason rather than a lie. */
-    const nestingAvailability = (can: boolean, what: string): Availability =>
-      can ? AVAILABLE : unavailable(`nothing to ${what} here`)
+    const nestingAvailability = (can: boolean, reason: string): Availability =>
+      can ? AVAILABLE : unavailable(reason)
 
     return {
       'history.undo': { available: AVAILABLE },
@@ -600,12 +600,16 @@ export function useRichCapabilities(options: RichCapabilitiesOptions): EditorCap
       'align.center': { active: state.textAlignment === 'center' },
       'align.right': { active: state.textAlignment === 'right' },
 
-      'indent.outdent': { available: nestingAvailability(state.canUnnest, 'outdent') },
-      'indent.increase': { available: nestingAvailability(state.canNest, 'indent') },
+      'indent.outdent': {
+        available: nestingAvailability(state.canUnnest, UI_TEXT.capabilityNothingToOutdent)
+      },
+      'indent.increase': {
+        available: nestingAvailability(state.canNest, UI_TEXT.capabilityNothingToIndent)
+      },
 
       'insert.linkedPage': hasLinkTarget
         ? { available: AVAILABLE }
-        : { available: unavailable('no other page to link to') }
+        : { available: unavailable(UI_TEXT.capabilityNoOtherPageToLink) }
     }
   }, [hasLinkTarget, state, styleActive])
 

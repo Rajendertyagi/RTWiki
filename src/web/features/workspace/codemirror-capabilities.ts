@@ -2,6 +2,7 @@ import { redo, redoDepth, undo, undoDepth } from '@codemirror/commands'
 import type { EditorView } from '@codemirror/view'
 
 import { insertImagesFromFiles } from '../markdown/markdown-image-paste.js'
+import { CANCEL_GRACE_MS } from '../rich-editor/blocks/file-picker.js'
 import {
   AVAILABLE,
   type Availability,
@@ -117,13 +118,11 @@ const CALLOUT_DIRECTIVES = {
   'insert.calloutDanger': 'danger'
 } as const satisfies Partial<Record<Capability, string>>
 
-/**
- * How long after the window regains focus to conclude the image picker was
- * dismissed. The same grace the rich editor's image/document pickers use:
- * deferred so it cannot win the race against `change`, which is dispatched
- * before focus returns.
+/*
+ * The cancel grace for the image picker below is the one shared definition
+ * in `file-picker.ts` (`CANCEL_GRACE_MS`): deferred so it cannot win the
+ * race against `change`, which is dispatched before focus returns.
  */
-const IMAGE_PICKER_CANCEL_GRACE_MS = 500
 
 /** The selection as whole lines, or null when it starts or ends mid-line. */
 function wholeLineSelection(view: EditorView): LineSelection | null {
@@ -289,7 +288,7 @@ export function createMarkdownCapabilities(getView: LiveView): EditorCapabilitie
     const onFocusBack = (): void => {
       window.setTimeout(() => {
         if (input.files === null || input.files.length === 0) cleanup()
-      }, IMAGE_PICKER_CANCEL_GRACE_MS)
+      }, CANCEL_GRACE_MS)
     }
 
     function cleanup(): void {

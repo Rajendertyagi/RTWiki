@@ -236,11 +236,6 @@ export function startDiagramHydrationObserver(
   }
 }
 
-/** Render Note entry point (ADR-042 contract, ADR-049 dispatcher). */
-export function hydrateRenderDiagrams(container: Element, theme: MermaidTheme = 'default'): void {
-  hydrateDiagrams(container, { theme })
-}
-
 /** Render Note observer entry point; disconnect on unmount/theme change. */
 export function startRenderDiagramObserver(
   container: Element,

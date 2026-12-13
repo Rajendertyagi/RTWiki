@@ -11,10 +11,11 @@ import { MermaidBlockView } from './mermaid-block-view.js'
  * it. Both names resolve to the same block — same plain-text source, same props,
  * same secure render pipeline — which is why there is one file and one view.
  *
- * The distinction that survives is behavioural, not structural: the view shows
- * zoom controls for `mindMap` and not for `diagram`
- * (blocks/mermaid-block-view.tsx). Keeping the alias keeps that behaviour
- * attached to the documents that already have it.
+ * The distinction that survives is presentational only: the caption (and the
+ * edit field's label) reads "Mind Map" for `mindMap` and "Diagram" for
+ * `diagram`. Both render through the same `MermaidBlockView`, zoom controls
+ * included (`DiagramView` wraps the committed preview for either type).
+ * Keeping the alias keeps those documents rendering under their own name.
  */
 export type MermaidBlockType = 'diagram' | 'mindMap'
 

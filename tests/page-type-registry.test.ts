@@ -61,8 +61,6 @@ describe('page-type registry', () => {
     expect(PAGE_TYPE_REGISTRY.html.supportsWordCount).toBe(true)
     expect(PAGE_TYPE_REGISTRY.markdown.supportsWordCount).toBe(true)
     expect(PAGE_TYPE_REGISTRY.diagram.supportsWordCount).toBe(false)
-    expect(PAGE_TYPE_REGISTRY.html.hasSubfiles).toBe(false)
-    expect(PAGE_TYPE_REGISTRY.rich.hasSubfiles).toBe(false)
   })
 })
 

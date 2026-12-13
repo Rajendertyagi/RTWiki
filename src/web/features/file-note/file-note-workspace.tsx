@@ -10,6 +10,7 @@ import {
   Text,
   useComputedColorScheme
 } from '@mantine/core'
+import { FILE_NOTE_SAVE_TIMEOUT_MS } from '@rtwiki/shared/constants'
 import type { Page } from '@rtwiki/shared/contracts/pages'
 import {
   BLANK_OFFICE_MIME,
@@ -425,7 +426,7 @@ export default function FileNoteWorkspace({
       }
       let timer: ReturnType<typeof setTimeout> | undefined
       const timeout = new Promise<boolean>((resolve) => {
-        timer = setTimeout(() => resolve(false), 20_000)
+        timer = setTimeout(() => resolve(false), FILE_NOTE_SAVE_TIMEOUT_MS)
       })
       const result = await Promise.race([done, timeout])
       if (timer !== undefined) clearTimeout(timer)

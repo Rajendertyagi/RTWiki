@@ -3,6 +3,7 @@ import type { Page, PageType } from '@rtwiki/shared/contracts/pages'
 import { parseHtmlContent } from '@rtwiki/shared/schemas/html-content'
 import type { NoteColor, NoteIcon } from '@rtwiki/shared/schemas/note-identity'
 import { lazy, type ReactNode, Suspense, useEffect, useState } from 'react'
+import { UI_TEXT } from '../../config/index.js'
 import type { FileNoteStatus } from '../file-note/file-note-workspace.js'
 import { HtmlPlaceholder } from '../html/html-placeholder.js'
 import { HtmlEditorErrorBoundary } from '../html-editor/html-editor-error-boundary.js'
@@ -688,7 +689,7 @@ function HtmlEditorSurface({
 
 function HtmlEditorSkeleton(): JSX.Element {
   return (
-    <Stack gap="sm" p="md" aria-busy="true" aria-label="Loading the HTML editor…">
+    <Stack gap="sm" p="md" aria-busy="true" aria-label={UI_TEXT.htmlEditorLoadingLabel}>
       <Box w="100%" h={22}>
         <Skeleton height={22} radius="sm" />
       </Box>
@@ -701,7 +702,7 @@ function HtmlEditorSkeleton(): JSX.Element {
 
 function RichEditorSkeleton(): JSX.Element {
   return (
-    <Stack gap="sm" p="md" aria-busy="true" aria-label="Loading the editor…">
+    <Stack gap="sm" p="md" aria-busy="true" aria-label={UI_TEXT.richEditorLoadingLabel}>
       <Box w="100%" h={22}>
         <Skeleton height={22} radius="sm" />
       </Box>
@@ -714,7 +715,7 @@ function RichEditorSkeleton(): JSX.Element {
 
 function VisualWorkspaceSkeleton(): JSX.Element {
   return (
-    <Stack gap="sm" p="md" aria-busy="true" aria-label="Loading the workspace…">
+    <Stack gap="sm" p="md" aria-busy="true" aria-label={UI_TEXT.workspaceLoadingLabel}>
       <Box w="100%" h={22}>
         <Skeleton height={22} radius="sm" />
       </Box>

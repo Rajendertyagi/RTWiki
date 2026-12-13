@@ -2,6 +2,8 @@ import { afterAll, beforeAll, describe, expect, it, mock } from 'bun:test'
 import { fileURLToPath } from 'node:url'
 import * as oxboxModule from 'oxbox'
 import { RENDER_MAX_CODE_BYTES, RENDER_MAX_PAYLOAD_BYTES } from '../src/shared/constants/index.js'
+import type { PageType } from '../src/shared/contracts/pages.js'
+import { parseCodeContent } from '../src/shared/schemas/code-content.js'
 import {
   createEmptyRenderContent,
   parseRenderContent,
@@ -18,8 +20,40 @@ import {
   RENDER_REQUEST_OPS,
   type RenderRequestOp
 } from '../src/web/features/render-note/render-mount.js'
-import { resolveLinkedSource } from '../src/web/features/render-note/render-source.js'
 import { sharedDom } from './utils/dom-harness.js'
+
+/**
+ * Pure resolution of a Render Note's linked source record.
+ *
+ * Only a living Code Note is accepted. A missing, deleted or retyped target
+ * resolves to null so the caller reports it instead of executing stale bytes.
+ * This lived in `src/web/features/render-note/render-source.ts` until the
+ * deep audit found no production importer — only this test — so the helper
+ * moved here with its tests rather than keeping a production module alive
+ * for a test-only consumer.
+ */
+interface LinkablePage {
+  id: string
+  title: string
+  pageType: PageType
+  content: string
+}
+
+interface ResolvedRenderSource {
+  title: string
+  source: string
+}
+
+function resolveLinkedSource(
+  sourceId: string,
+  linkablePages: readonly LinkablePage[]
+): ResolvedRenderSource | null {
+  if (sourceId.length === 0) return null
+  const page = linkablePages.find((entry) => entry.id === sourceId)
+  if (page?.pageType !== 'code') return null
+  const parsed = parseCodeContent(page.content)
+  return parsed.ok ? { title: page.title, source: parsed.content.source } : null
+}
 
 /**
  * Phase 10 — Render Note. These tests exercise the pure contract of the

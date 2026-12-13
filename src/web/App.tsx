@@ -1184,7 +1184,12 @@ export function App(): JSX.Element {
           the per-page-type editor surfaces. */}
         <Stack gap={0} flex={1} mih={0} miw={0}>
           {controller.mutationError ? (
-            <Alert icon={<IconAlertCircle size={16} />} color="red" variant="light" title="Error">
+            <Alert
+              icon={<IconAlertCircle size={16} />}
+              color="red"
+              variant="light"
+              title={UI_TEXT.errorTitle}
+            >
               {controller.mutationError}
             </Alert>
           ) : null}
@@ -1194,7 +1199,7 @@ export function App(): JSX.Element {
               icon={<IconAlertCircle size={16} />}
               color="red"
               variant="light"
-              title="Error"
+              title={UI_TEXT.errorTitle}
               withCloseButton
               onClose={() => setPendingFlushError(null)}
               data-testid="pending-flush-error"
@@ -1208,14 +1213,19 @@ export function App(): JSX.Element {
               icon={<IconAlertCircle size={16} />}
               color="yellow"
               variant="light"
-              title="Stopping"
+              title={UI_TEXT.stoppingTitle}
             >
               {UI_TEXT.stopConfirmMessage}
             </Alert>
           ) : null}
 
           {shutdownStatus === 'error' ? (
-            <Alert icon={<IconAlertCircle size={16} />} color="red" variant="light" title="Error">
+            <Alert
+              icon={<IconAlertCircle size={16} />}
+              color="red"
+              variant="light"
+              title={UI_TEXT.errorTitle}
+            >
               {shutdownError ?? UI_TEXT.stopError}
             </Alert>
           ) : null}

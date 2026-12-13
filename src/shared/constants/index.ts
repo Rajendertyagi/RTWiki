@@ -157,6 +157,13 @@ export const RENDER_COMPILER_WORKER_PATH = '/render-compiler-worker.js' as const
 export const HTML_BRIDGE_REQUEST_TIMEOUT_MS = 10_000 as const
 
 /**
+ * How long a File Note save may take to report completion before the flush
+ * path treats it as failed. Bounds the save-completion race in
+ * `file-note-workspace.tsx` so a wedged engine save cannot hang a flush.
+ */
+export const FILE_NOTE_SAVE_TIMEOUT_MS = 20_000 as const
+
+/**
  * Size above which an accepted document is flagged with a warning.
  *
  * This is advisory, not a limit: a document over it is still stored and indexed.

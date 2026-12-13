@@ -154,7 +154,12 @@ export function Sidebar({
             </Text>
           </Stack>
         ) : error && pages.length === 0 ? (
-          <Alert icon={<IconAlertCircle size={16} />} color="red" variant="light" title="Error">
+          <Alert
+            icon={<IconAlertCircle size={16} />}
+            color="red"
+            variant="light"
+            title={UI_TEXT.errorTitle}
+          >
             {error}
           </Alert>
         ) : (
@@ -165,7 +170,7 @@ export function Sidebar({
                   icon={<IconAlertCircle size={16} />}
                   color="red"
                   variant="light"
-                  title="Error"
+                  title={UI_TEXT.errorTitle}
                 >
                   {error}
                 </Alert>

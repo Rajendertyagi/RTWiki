@@ -160,7 +160,7 @@ export function SourceFindDialog({ getView, mode, onClose }: SourceFindDialogPro
         <Tooltip label={UI_TEXT.findDialogFindTitle}>
           <ActionIcon
             variant="subtle"
-            aria-label="Close"
+            aria-label={UI_TEXT.closeLabel}
             onClick={handleClose}
             data-testid="find-close"
             {...stopEscape}

@@ -64,6 +64,19 @@ export function TemplateFamilyIcon({
   )
 }
 
+/**
+ * Whether a bar node is a family separator. Module-level, like the
+ * `DocumentToolbar` predicate it mirrors: an inline arrow here would be a
+ * new function identity on every render, and `useToolbarOverflow` keys its
+ * measure effect on the predicate — so the bar tore down and re-measured on
+ * every render.
+ */
+function isTemplateSeparator(node: ReactNode): boolean {
+  return (
+    isValidElement(node) && (node.props as { className?: string }).className === classes.templateSep
+  )
+}
+
 export function DiagramTemplateBar({
   onPick,
   embedded = false,
@@ -224,9 +237,7 @@ export function DiagramTemplateBar({
     moreButtonWidth: BUTTON_SIZE,
     // Without this the split can land immediately after a separator, and the
     // dropdown then opens on a divider with no family above it.
-    isDivider: (node) =>
-      isValidElement(node) &&
-      (node.props as { className?: string }).className === classes.templateSep
+    isDivider: isTemplateSeparator
   })
 
   const visible = split === null ? items : items.slice(0, split)

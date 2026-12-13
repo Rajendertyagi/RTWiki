@@ -3,7 +3,7 @@ import type { Page, PageType } from '@rtwiki/shared/contracts/pages'
 import type { NoteColor, NoteIcon } from '@rtwiki/shared/schemas/note-identity'
 import { IconArrowBackUp, IconArrowUpRight, IconHome, IconInfoCircle } from '@tabler/icons-react'
 import type { ReactNode } from 'react'
-import { Fragment } from 'react'
+import { Fragment, useMemo } from 'react'
 import { PageIdentityBadge } from '../../components/page-identity-badge.js'
 import { UI_TEXT } from '../../config/index.js'
 import { RTWIKI_SCROLL } from '../../theme/registry.js'
@@ -104,7 +104,10 @@ export function StatusBar({
           ? UI_TEXT.saveStatusPending
           : UI_TEXT.saveStatusSaved
 
-  const text = page ? pagePlainText(page) : ''
+  // Memoized on the page: the plain-text reduction walks the whole stored
+  // document, and the bar re-renders on caret/selection changes that do not
+  // touch it. The word/character counts below derive from this one text.
+  const text = useMemo(() => (page ? pagePlainText(page) : ''), [page])
   const showWordCount =
     page != null && PAGE_TYPE_REGISTRY[page.pageType].supportsWordCount && text.length > 0
   const wordCount = showWordCount ? text.trim().split(/\s+/).filter(Boolean).length : 0
@@ -130,12 +133,7 @@ export function StatusBar({
     : undefined
 
   return (
-    <div
-      className={`${classes.bar} ${RTWIKI_SCROLL}`}
-      role="status"
-      aria-live="polite"
-      data-testid="workspace-status-bar"
-    >
+    <div className={`${classes.bar} ${RTWIKI_SCROLL}`} data-testid="workspace-status-bar">
       <div className={classes.left}>
         {page ? (
           <PageIdentityBadge
@@ -335,7 +333,7 @@ export function StatusBar({
 
         {saveState === 'error' ? (
           <>
-            <Text size="xs" c="red">
+            <Text size="xs" c="red" role="status" aria-live="polite">
               {saveError ? `${saveLabel}: ${saveError}` : saveLabel}
             </Text>
             {onRetry ? (
@@ -350,7 +348,7 @@ export function StatusBar({
             ) : null}
           </>
         ) : (
-          <Text size="xs" c="dimmed" className={classes.saveState}>
+          <Text size="xs" c="dimmed" className={classes.saveState} role="status" aria-live="polite">
             {saveLabel}
           </Text>
         )}
