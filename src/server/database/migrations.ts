@@ -307,60 +307,43 @@ export async function runMigrations(
     // Existing rows are backfilled to 1, because every row that exists today has its
     // bytes: nothing wrote a signature-less upload without them.
     //
-    // ## Why this must not run on an unfinished ADR-014 database
+    // ## Why this must not finish on an unfinished ADR-014 database
     //
     // `008_drop_stored_name` deliberately does nothing while any row still holds its
     // bytes on disk, leaving `stored_name` in place for the next boot to finish from. A
-    // rebuild here would drop that column — and `stored_name` is the only record of
-    // where a row's bytes are. Losing it would strand a half-migrated database with
-    // no way back: the bytes exist, nothing knows their filenames, and
+    // rebuild here that dropped that column would strand a half-migrated database:
+    // the bytes exist, nothing knows their filenames, and
     // `migrateAttachmentBytesToBlobs` has nothing to read.
     //
-    // So this migration stands down on exactly the condition 008 stands down on, and
-    // lets ADR-014 finish first. It returns without recording, exactly as 008 does when
-    // it cannot finish: a thrown error would roll back the whole transaction, including
-    // the 007 blob column 008 depends on, and would take the application down over a
-    // database it had already decided to leave alone.
-    const stillHasStoredName = (
-      db.query('PRAGMA table_info(attachments)').all() as Array<{ name: string }>
-    ).some((c) => c.name === 'stored_name')
-    if (stillHasStoredName) {
-      return
+    // So the *settling* rebuild below stands down while `stored_name` exists, and
+    // `applyMigration` must not record this migration for a stand-down (returning
+    // `false`): the next boot retries it, by which time 008's retry has either
+    // dropped `stored_name` or is still pending. Recording a stand-down was the
+    // bug that permanently disabled uploads: `bytes_stored` was absent, yet 011
+    // was marked applied and never ran again.
+    //
+    // Standing down must not strand inserts either. `bytes_stored` is therefore
+    // added unconditionally and idempotently *before* the stand-down check, and
+    // `stored_name` is made nullable (preserving its values) so an insert that
+    // omits it can succeed while the backfill is still pending. The column add
+    // does not depend on the drop; only the final settling does.
+    ensureBytesStoredColumn(db)
+    const storedNameColumn = attachmentColumns(db).find((c) => c.name === 'stored_name')
+    if (storedNameColumn) {
+      if (storedNameColumn.notnull === 1) {
+        rebuildAttachments(db, { nullableColumns: ['stored_name'] })
+      }
+      return false
     }
 
-    db.run(`
-      CREATE TABLE attachments_with_optional_bytes (
-        id TEXT PRIMARY KEY,
-        mime_type TEXT NOT NULL,
-        byte_size INTEGER NOT NULL,
-        original_name TEXT,
-        checksum TEXT,
-        created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
-        kind TEXT NOT NULL DEFAULT 'image',
-        extracted_text TEXT,
-        data BLOB,
-        bytes_stored INTEGER NOT NULL DEFAULT 1
-      )
-    `)
-    db.run(`
-      INSERT INTO attachments_with_optional_bytes
-        (id, mime_type, byte_size, original_name, checksum, created_at, kind, extracted_text, data, bytes_stored)
-      SELECT id, mime_type, byte_size, original_name, checksum, created_at, kind, extracted_text, data,
-             CASE WHEN data IS NULL THEN 0 ELSE 1 END
-      FROM attachments
-    `)
-    // Verified before the old table is dropped: a changed row count means the copy lost
-    // something, and the original is still there to fall back on.
-    const moved = db.query('SELECT count(*) AS n FROM attachments_with_optional_bytes').get() as {
-      n: number
+    // `stored_name` is gone. The remaining work is making `data` nullable when
+    // 008 left it NOT NULL. The rebuild preserves every column present now
+    // (kind, extracted_text, bytes_stored, and deleted_at on a retry after
+    // 014 has run), rather than an explicit list that would drop later ones.
+    const dataColumn = attachmentColumns(db).find((c) => c.name === 'data')
+    if (dataColumn?.notnull === 1) {
+      rebuildAttachments(db, { nullableColumns: ['data'] })
     }
-    const before = db.query('SELECT count(*) AS n FROM attachments').get() as { n: number }
-    if (moved.n !== before.n) {
-      throw new Error(`row count changed during the copy: ${before.n} became ${moved.n}`)
-    }
-    db.run('DROP TABLE attachments')
-    db.run('ALTER TABLE attachments_with_optional_bytes RENAME TO attachments')
-    db.run('CREATE INDEX idx_attachments_created_at ON attachments(created_at)')
   })
 
   await applyMigration(db, '012_create_settings', (db) => {
@@ -513,6 +496,117 @@ export async function runMigrations(
   })
 }
 
+interface AttachmentColumn {
+  name: string
+  type: string
+  notnull: number
+  dflt_value: string | null
+  pk: number
+}
+
+function attachmentColumns(db: ReturnType<typeof getDb>): AttachmentColumn[] {
+  return db.query('PRAGMA table_info(attachments)').all() as AttachmentColumn[]
+}
+
+function hasAttachmentColumn(db: ReturnType<typeof getDb>, name: string): boolean {
+  return attachmentColumns(db).some((c) => c.name === name)
+}
+
+/**
+ * Adds `bytes_stored` when it is absent, idempotently.
+ *
+ * This runs on every boot (via the backfill retry) as well as inside 011, so a
+ * database the old code left with 011 recorded but the column absent heals on
+ * the next boot instead of staying broken forever. Existing rows get the
+ * DEFAULT 1: before this column existed no deliberate signature-less row could
+ * have been written (inserts naming the column failed), so a NULL `data` row
+ * with a `stored_name` is awaiting bytes and must read as 1. A NULL-data row
+ * with no `stored_name` can only be a deliberate absence, so it reads as 0.
+ */
+function ensureBytesStoredColumn(db: ReturnType<typeof getDb>): void {
+  const columns = attachmentColumns(db)
+  if (columns.length === 0 || columns.some((c) => c.name === 'bytes_stored')) return
+  db.run('ALTER TABLE attachments ADD COLUMN bytes_stored INTEGER NOT NULL DEFAULT 1')
+  if (columns.some((c) => c.name === 'data') && columns.some((c) => c.name === 'stored_name')) {
+    db.run('UPDATE attachments SET bytes_stored = 0 WHERE data IS NULL AND stored_name IS NULL')
+  }
+}
+
+/**
+ * Rebuilds `attachments` preserving every column present now, optionally
+ * dropping one column or relaxing NOT NULL on named columns.
+ *
+ * The caller owns the transaction. A dynamic column list is required, not a
+ * convenience: a retry on a later boot runs after 009/011/014 have added
+ * `kind`, `extracted_text`, `bytes_stored` and `deleted_at`, and an explicit
+ * list from an earlier shape would silently drop those columns and their data.
+ * Row count is verified before the old table is dropped.
+ *
+ * Implicit UNIQUE constraints are not preserved. The rebuilt definition is
+ * derived from `PRAGMA table_info`, which carries no UNIQUE information, and
+ * the index recreation below only replays indexes whose `sql` is not NULL --
+ * `sqlite_autoindex_*` entries (sql NULL) backing a UNIQUE column such as
+ * `stored_name` are therefore lost while `stored_name` is pending. That is
+ * acceptable: no code outside migrations reads `stored_name`, and the column
+ * is dropped shortly after by 008, so the window without its UNIQUE
+ * enforcement has no observable effect.
+ */
+function rebuildAttachments(
+  db: ReturnType<typeof getDb>,
+  options: { dropColumn?: string; nullableColumns?: string[] } = {}
+): void {
+  const columns = attachmentColumns(db)
+  if (columns.length === 0) throw new Error('attachments table does not exist')
+  const kept = columns.filter((c) => c.name !== options.dropColumn)
+  const nullable = new Set(options.nullableColumns ?? [])
+  const definitions = kept.map((c) => {
+    const parts = [c.name, c.type || 'TEXT']
+    if (c.pk) parts.push('PRIMARY KEY')
+    else if (c.notnull === 1 && !nullable.has(c.name)) parts.push('NOT NULL')
+    if (c.dflt_value !== null) {
+      // PRAGMA strips the parentheses around an expression default such as
+      // `(strftime(...))`, and a bare function call is not a valid DEFAULT.
+      // Re-wrap expressions; literals ('image', 1) stay as they are.
+      const isExpression = /^[A-Za-z_][\w]*\s*\(/.test(c.dflt_value)
+      parts.push(`DEFAULT ${isExpression ? `(${c.dflt_value})` : c.dflt_value}`)
+    }
+    return parts.join(' ')
+  })
+  const indexes = db
+    .query(
+      "SELECT sql FROM sqlite_master WHERE type = 'index' AND tbl_name = 'attachments' AND sql IS NOT NULL"
+    )
+    .all() as Array<{ sql: string }>
+  const columnList = kept.map((c) => c.name).join(', ')
+  db.run(`CREATE TABLE attachments_rebuilt (${definitions.join(', ')})`)
+  db.run(`INSERT INTO attachments_rebuilt (${columnList}) SELECT ${columnList} FROM attachments`)
+  const moved = db.query('SELECT count(*) AS n FROM attachments_rebuilt').get() as { n: number }
+  const before = db.query('SELECT count(*) AS n FROM attachments').get() as { n: number }
+  if (moved.n !== before.n) {
+    throw new Error(`row count changed during the copy: ${before.n} became ${moved.n}`)
+  }
+  db.run('DROP TABLE attachments')
+  db.run('ALTER TABLE attachments_rebuilt RENAME TO attachments')
+  for (const index of indexes) {
+    db.run(index.sql)
+  }
+}
+
+/**
+ * Makes `stored_name` nullable (preserving its values) when it still exists.
+ *
+ * While the backfill is pending, new inserts omit `stored_name`; with the
+ * original NOT NULL they all failed, which is what permanently disabled
+ * uploads on an interrupted database. Pending legacy rows keep their
+ * `stored_name` values, so the next boot can still find their files. The
+ * caller owns the transaction.
+ */
+function ensureStoredNameNullable(db: ReturnType<typeof getDb>): void {
+  const column = attachmentColumns(db).find((c) => c.name === 'stored_name')
+  if (!column || column.notnull === 0) return
+  rebuildAttachments(db, { nullableColumns: ['stored_name'] })
+}
+
 /**
  * Moves image bytes out of files and into the `attachments` row (ADR-014).
  *
@@ -550,37 +644,58 @@ async function migrateAttachmentBytesToBlobs(
   // restore validation compares that table against the build's required set, so
   // it must not be spelled two ways.
   const name = '007_attachment_blobs'
-  // Both migrations this function owns are recorded at entry, unconditionally.
-  // They are required by this build whether or not they are still outstanding,
-  // and every path below applies or confirms them.
-  //
-  // 008 is recorded HERE as well as inside `dropStoredName` because that
-  // function is only reached when 007 still has work to do. Without this line,
-  // a database where 007 was applied on an earlier run would return from the
-  // `if` below without ever entering `dropStoredName`, leaving 008 out of the
-  // required set while its `_migrations` row is present -- and every backup of
-  // that database would be refused as `schema-too-new`.
+  // Both migrations this function owns are added to the required set at
+  // entry, unconditionally: they are required whether or not still
+  // outstanding. They are recorded in `_migrations` only when their work is
+  // done (007 when the `data` column exists, 008 when `stored_name` is
+  // dropped), so a mid-migration database is refused by backup validation
+  // and retried on the next boot. The retry below keys off `stored_name`
+  // still existing, not off 007 being unrecorded.
   const dropName = '008_drop_stored_name'
   requiredMigrations.add(name)
   requiredMigrations.add(dropName)
-  if (db.query('SELECT id FROM _migrations WHERE name = ?').get(name)) {
-    // Already applied, but auto_vacuum may still need converting on a database
-    // created before ADR-014, so the check below runs regardless.
-    ensureAutoVacuum(db, logger)
+
+  // Step 1: the pragma, then the VACUUM that makes it stick. Runs on every
+  // boot, including when 007 is already recorded.
+  ensureAutoVacuum(db, logger)
+
+  if (attachmentColumns(db).length === 0) return
+
+  // `bytes_stored` must exist before any insert can run, on every boot and
+  // regardless of what `_migrations` claims. Idempotent; see the helper.
+  ensureBytesStoredColumn(db)
+
+  if (!hasAttachmentColumn(db, 'stored_name')) {
+    // The backfill already finished on an earlier boot. Confirm both
+    // migrations are recorded (they are, on every healthy path) so the
+    // required set and `_migrations` agree, and make sure `data` exists.
+    if (!hasAttachmentColumn(db, 'data')) {
+      db.run('ALTER TABLE attachments ADD COLUMN data BLOB')
+    }
+    db.run('INSERT OR IGNORE INTO _migrations (name) VALUES (?)', [name])
+    db.run('INSERT OR IGNORE INTO _migrations (name) VALUES (?)', [dropName])
     return
   }
 
-  // Step 1: the pragma, then the VACUUM that makes it stick.
-  ensureAutoVacuum(db, logger)
-
-  // Step 2: add the column. Existing rows stay fully readable.
-  db.run('ALTER TABLE attachments ADD COLUMN data BLOB')
-  db.run(`INSERT INTO _migrations (name) VALUES ('${name}')`)
-  logger.info('Attachment blob column added', { event: 'migration', name })
+  // `stored_name` still exists: the backfill is outstanding and must be
+  // retried on this boot, even when 007 is already recorded. Returning early
+  // on 007's record was the bug that made the retry unreachable. The retry
+  // is idempotent: only rows still awaiting bytes are copied.
+  if (!hasAttachmentColumn(db, 'data')) {
+    // Step 2: add the column. Existing rows stay fully readable.
+    db.run('ALTER TABLE attachments ADD COLUMN data BLOB')
+    logger.info('Attachment blob column added', { event: 'migration', name })
+  }
+  db.run('INSERT OR IGNORE INTO _migrations (name) VALUES (?)', [name])
 
   // Step 3: copy the bytes, checking each against what the catalogue recorded.
+  // Pending means a legacy row still pointing at a file: `stored_name` present
+  // and no bytes yet. A new signature-less row has no `stored_name` and NULL
+  // data deliberately, and must not be counted here.
   const pending = db
-    .query('SELECT id, stored_name, byte_size FROM attachments WHERE data IS NULL')
+    .query(
+      'SELECT id, stored_name, byte_size FROM attachments WHERE data IS NULL AND stored_name IS NOT NULL'
+    )
     .all() as Array<{ id: string; stored_name: string; byte_size: number }>
 
   if (pending.length === 0) {
@@ -607,15 +722,18 @@ async function migrateAttachmentBytesToBlobs(
     }
   }
 
-  // Step 4: verify from the database, not from the loop's own count.
+  // Step 4: verify from the database, not from the loop's own count. Only
+  // rows still pointing at a file count as missing; a deliberate
+  // signature-less row (no `stored_name`, NULL data) does not.
   const stillMissing = db
-    .query('SELECT count(*) AS n FROM attachments WHERE data IS NULL')
+    .query('SELECT count(*) AS n FROM attachments WHERE data IS NULL AND stored_name IS NOT NULL')
     .get() as { n: number }
 
   if (stillMissing.n > 0) {
     // Deliberately does not throw. The application still works - every row kept
     // its file and its `stored_name` - and the problem is reported rather than
-    // discovered later as a broken image.
+    // discovered later as a broken image. 008 is not recorded, so the next
+    // boot retries this copy.
     logger.error('Attachment backfill incomplete; no files were removed', {
       event: 'attachment_backfill_incomplete',
       migrated: String(copied),
@@ -623,6 +741,25 @@ async function migrateAttachmentBytesToBlobs(
       // Ids and reasons only: no filenames, no paths, no user content.
       failures: failures.slice(0, 10).join('; ')
     })
+    // Uploads must work while incomplete: make `stored_name` nullable
+    // (values preserved) so an insert omitting it succeeds. `bytes_stored`
+    // was already ensured above. A failure here is logged, not thrown, for
+    // the same reason the incomplete backfill itself is not thrown.
+    try {
+      db.run('BEGIN IMMEDIATE')
+      ensureStoredNameNullable(db)
+      db.run('COMMIT')
+    } catch (err) {
+      try {
+        db.run('ROLLBACK')
+      } catch {
+        // No transaction to roll back; the log below is the report.
+      }
+      logger.error('Could not relax stored_name while the backfill is incomplete', {
+        event: 'attachment_backfill_incomplete',
+        error: err instanceof Error ? err.message : String(err)
+      })
+    }
     return
   }
   const total = db
@@ -639,98 +776,75 @@ async function migrateAttachmentBytesToBlobs(
 }
 
 /**
- * Drops `stored_name` once every row is known to hold its bytes.
+ * Drops `stored_name` once every legacy row is known to hold its bytes.
  *
- * A separate step, and deliberately the last one. `stored_name` is `NOT NULL`, so
- * until it goes an insert that omits it fails - which is a useful property
- * during the backfill, because it means a partially-migrated database refuses
- * new uploads rather than accepting rows with no way to find their file. It also
- * means this cannot be folded into the backfill: the column has to survive until
- * the copy is verified, and only then become redundant.
+ * A separate step, and deliberately the last one: the column has to survive
+ * until the copy is verified, and only then become redundant. While it
+ * survives an incomplete backfill it is made nullable (see
+ * `ensureStoredNameNullable`), so new inserts that omit it succeed; pending
+ * is therefore "stored_name present and data NULL", not merely "data NULL" —
+ * a signature-less row inserted meanwhile has NULL data deliberately.
  *
- * The rebuild is the documented way to drop a column in SQLite, which has no
- * `DROP COLUMN` before 3.35. The new table is built from an explicit column list
- * so it cannot silently pick up a column added later.
+ * The rebuild preserves every other column present now. On a first boot
+ * that is the pre-009 shape; on a retry after an incomplete boot it also
+ * includes `kind`, `extracted_text`, `bytes_stored` and `deleted_at`, which
+ * an explicit early-shape list would silently drop. `data` keeps its
+ * current nullability: 011 settles it to nullable, and forcing NOT NULL
+ * here would reject the signature-less rows inserted while incomplete.
+ *
+ * Recorded in `_migrations` only when the drop actually commits. The
+ * required set is populated at entry regardless, so a backup of a database
+ * still mid-migration is refused by the schema check.
  */
 function dropStoredName(db: ReturnType<typeof getDb>): void {
   const logger = getDatabaseLogger()
   const name = '008_drop_stored_name'
-  // Recorded here, on the path that owns this migration, and only when it is
-  // genuinely reached.
-  //
-  // `dropStoredName` is called from `migrateAttachmentBytesToBlobs`, which
-  // returns early when 007 is already applied -- so on every database that has
-  // run 007 before, this function is never entered and `008` would go
-  // unrecorded. The required set would then hold 8 names while `_migrations`
-  // holds 9, and every backup of a healthy existing database would be refused
-  // as `schema-too-new`. That is the bug this call is the fix for; the caller
-  // records 008 on its early-return path for exactly that reason.
   requiredMigrations.add(name)
-  if (db.query('SELECT id FROM _migrations WHERE name = ?').get(name)) {
+  if (!hasAttachmentColumn(db, 'stored_name')) {
+    db.run('INSERT OR IGNORE INTO _migrations (name) VALUES (?)', [name])
     return
   }
+  if (db.query('SELECT id FROM _migrations WHERE name = ?').get(name)) {
+    // Recorded only on a committed drop, so this means the column should
+    // already be gone. If it is somehow present, fall through and drop it
+    // rather than trusting the record over the schema.
+    if (!hasAttachmentColumn(db, 'stored_name')) return
+  }
 
-  const stillMissing = db
-    .query('SELECT count(*) AS n FROM attachments WHERE data IS NULL')
-    .get() as { n: number }
-  if (stillMissing.n > 0) {
-    // The column stays. The application keeps working, because every row still
-    // has a file on disk to be served from.
-    //
-    // 008 is still recorded as required above, and that is deliberate: this
-    // build will keep trying to apply it, so a restore must be compared against
-    // a required set that includes it. A backup of a database in this state is
-    // refused by the schema check, and independently by the attachment-byte
-    // check in `createBackup` -- two independent refusals pointing the same way,
-    // which is the correct outcome for a database that is mid-migration.
+  const stillMissing = hasAttachmentColumn(db, 'data')
+    ? (
+        db
+          .query(
+            'SELECT count(*) AS n FROM attachments WHERE data IS NULL AND stored_name IS NOT NULL'
+          )
+          .get() as { n: number }
+      ).n
+    : 0
+  if (stillMissing > 0) {
     logger.warn('stored_name retained: some attachments have no bytes yet', {
       event: 'attachment_backfill_incomplete',
-      pending: String(stillMissing.n)
+      pending: String(stillMissing)
     })
     return
   }
 
   db.run('BEGIN IMMEDIATE')
   try {
-    db.run(`
-      CREATE TABLE attachments_migrated (
-        id TEXT PRIMARY KEY,
-        mime_type TEXT NOT NULL,
-        byte_size INTEGER NOT NULL,
-        original_name TEXT,
-        checksum TEXT,
-        created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
-        data BLOB NOT NULL
-      )
-    `)
-    db.run(`
-      INSERT INTO attachments_migrated (id, mime_type, byte_size, original_name, checksum, created_at, data)
-      SELECT id, mime_type, byte_size, original_name, checksum, created_at, data FROM attachments
-    `)
-    // Verified before the old table goes: a row count that changed means the copy
-    // lost something, and the old table is still there to fall back to.
-    const moved = db.query('SELECT count(*) AS n FROM attachments_migrated').get() as { n: number }
     const before = db.query('SELECT count(*) AS n FROM attachments').get() as { n: number }
-    if (moved.n !== before.n) {
-      throw new Error(`row count changed during the copy: ${before.n} became ${moved.n}`)
-    }
-    db.run('DROP TABLE attachments')
-    db.run('ALTER TABLE attachments_migrated RENAME TO attachments')
-    db.run('CREATE INDEX idx_attachments_created_at ON attachments(created_at)')
-    db.run('INSERT INTO _migrations (name) VALUES (?)', [name])
+    rebuildAttachments(db, { dropColumn: 'stored_name' })
+    db.run('INSERT OR IGNORE INTO _migrations (name) VALUES (?)', [name])
     db.run('COMMIT')
-    // No recording needed here: `name` was already added to the required set
-    // when `migrateAttachmentBytesToBlobs` was entered, before this function
-    // was called. Recording on the commit path only would be the original bug,
-    // in miniature -- a name that is required by the build but recorded only
-    // when it happens to succeed.
     logger.info('Attachment filename column removed', {
       event: 'migration',
       name,
-      rows: String(moved.n)
+      rows: String(before.n)
     })
   } catch (err) {
-    db.run('ROLLBACK')
+    try {
+      db.run('ROLLBACK')
+    } catch {
+      // No transaction to roll back; the log below is the report.
+    }
     logger.error('Could not remove the attachment filename column', {
       event: 'migration',
       name,
@@ -776,10 +890,17 @@ function ensureAutoVacuum(
   }
 }
 
+/**
+ * Applies one migration in a transaction and records it only when its work
+ * is done. An `up` returning `false` stands down: any idempotent work it did
+ * before standing down commits, but no `_migrations` row is written, so the
+ * next boot retries it. Recording a stand-down would mark unfinished work
+ * applied forever — the interrupted-backfill bug.
+ */
 async function applyMigration(
   db: ReturnType<typeof getDb>,
   name: string,
-  up: (db: ReturnType<typeof getDb>) => void
+  up: (db: ReturnType<typeof getDb>) => boolean | undefined
 ): Promise<void> {
   db.run('BEGIN IMMEDIATE')
   try {
@@ -805,7 +926,16 @@ async function applyMigration(
       })
       return
     }
-    up(db)
+    const completed = up(db)
+    if (completed === false) {
+      db.run('COMMIT')
+      getDatabaseLogger().warn('Migration stood down; will retry on next boot', {
+        event: 'migration',
+        name,
+        stoodDown: true
+      })
+      return
+    }
     db.run('INSERT INTO _migrations (name) VALUES (?)', [name])
     db.run('COMMIT')
     getDatabaseLogger().info('Migration applied', { event: 'migration', name })
