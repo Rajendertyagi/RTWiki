@@ -2,16 +2,15 @@
  * Centralized contrast rule book for RTWiki.
  *
  * ONE source of truth for WCAG thresholds and token-role classification. Gates
- * (Phase 3 pure logic, Phase 4 browser computed styles, status colours) query
- * this module instead of hardcoding numbers or deciding per token what needs a
- * contrast check. No theme JSON is edited to satisfy a gate: a waiver is a
- * first-class, documented, reviewable decision that lives here.
+ * query this module instead of hardcoding numbers or deciding per token what
+ * needs a contrast check. No theme JSON is edited to satisfy a gate: a waiver
+ * is a first-class, documented, reviewable decision that lives here.
  *
  * Pure and typed. The only import is a type from the server-safe token-name
  * module, so this file has no runtime dependency on browser-only code.
  */
 
-import type { RequiredVariantToken } from './tokens.js'
+import type { ResolvedSurfaceSet } from './tokens.js'
 
 /** WCAG 2.1 AA minimum for normal-size text (success criterion 1.4.3). */
 export const TEXT_CONTRAST_MIN = 4.5
@@ -19,7 +18,11 @@ export const TEXT_CONTRAST_MIN = 4.5
 /** WCAG 2.1 AA minimum for non-text UI components and graphical objects (1.4.11). */
 export const UI_CONTRAST_MIN = 3.0
 
-/** Reduced-contrast slider floor: text must stay legible even at contrast 50. */
+/**
+ * Readability floor: text must stay legible at 3.0:1 even on the weakest
+ * surface pairing. Asserted by theme-contrast.test.ts (the former Contrast
+ * slider reader was retired with the sliders in Phase 2).
+ */
 export const READABILITY_FLOOR = 3.0
 
 /** Why a token is classified the way it is. Every role carries a rationale. */
@@ -34,22 +37,23 @@ const ROLE_RATIONALES: Record<ContrastRole, string> = {
   text: 'Foreground text must meet WCAG 2.1 AA 4.5:1 (1.4.3) on every surface it is drawn over.',
   ui: 'Non-text UI components must meet WCAG 2.1 AA 3:1 (1.4.11) so controls stay identifiable.',
   decorative:
-    "Subtle divider by design; interactive controls are distinguished by background fill and focus rings, so WCAG 1.4.11's 3:1 requirement for identifying UI components does not apply to purely decorative separation. Measured 1.00–2.33:1 at contrast 150.",
+    "Subtle divider by design; interactive controls are distinguished by background fill and focus rings, so WCAG 1.4.11's 3:1 requirement for identifying UI components does not apply to purely decorative separation.",
   surface:
     'A background/surface, not a foreground. It is the thing text is measured against, so it has no foreground contrast requirement of its own.'
 }
 
-/** Explicit role for every variant token; adding a token forces a decision here. */
-const TOKEN_ROLES: Record<RequiredVariantToken, ContrastRole> = {
+/** Explicit role for every resolved surface; adding a surface forces a decision here. */
+const TOKEN_ROLES: Record<keyof ResolvedSurfaceSet, ContrastRole> = {
   canvas: 'surface',
-  pane: 'surface',
+  chrome: 'surface',
   rail: 'surface',
-  elevated: 'surface',
+  floating: 'surface',
   border: 'decorative',
   text: 'text',
   textMuted: 'text',
-  hover: 'surface',
-  selected: 'surface'
+  defaultSurface: 'surface',
+  disabled: 'surface',
+  disabledBorder: 'decorative'
 }
 
 /** Only foreground roles carry a numeric threshold; the rest are exempt. */
@@ -58,9 +62,9 @@ const ROLE_THRESHOLDS: Record<Extract<ContrastRole, 'text' | 'ui'>, number> = {
   ui: UI_CONTRAST_MIN
 }
 
-/** The role assigned to a variant token, or null for an unknown token. */
+/** The role assigned to a surface token, or null for an unknown token. */
 export function contrastRoleFor(token: string): ContrastRole | null {
-  return Object.hasOwn(TOKEN_ROLES, token) ? TOKEN_ROLES[token as RequiredVariantToken] : null
+  return Object.hasOwn(TOKEN_ROLES, token) ? TOKEN_ROLES[token as keyof ResolvedSurfaceSet] : null
 }
 
 /** The documented rationale for a token's role, or null for an unknown token. */

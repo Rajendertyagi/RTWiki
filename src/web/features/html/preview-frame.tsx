@@ -6,6 +6,7 @@ import { UI_TEXT } from '../../config/index.js'
 import { debugLog, safeHash } from '../../diagnostics/debug-log.js'
 import { reportClientError } from '../../diagnostics/error-reporter.js'
 import { getTheme } from '../../theme/registry.js'
+import { resolveThemeSurfaces } from '../../theme/tokens.js'
 import { startDiagramHydrationObserver } from '../render-note/render-diagram-hydrate.js'
 import classes from './html-preview.module.css'
 import { buildUnsandboxedAuthoredPreviewDocument, normalizePreviewHtml } from './normalize-html.js'
@@ -98,9 +99,9 @@ export function PreviewFrame({
   // the DOM keeps one source of truth for every surface colour.
   const colorScheme = useComputedColorScheme('light')
   const themeId = document.documentElement.getAttribute('data-rtwiki-theme') ?? 'default'
-  const activeVariant = getTheme(themeId).variants[colorScheme]
-  const canvasColor = activeVariant.canvas
-  const textColor = activeVariant.text
+  const activeSurfaces = resolveThemeSurfaces(getTheme(themeId))[colorScheme]
+  const canvasColor = activeSurfaces.canvas
+  const textColor = activeSurfaces.text
   // Builds (or rebuilds) the inert srcdoc document. Every call regenerates the
   // channel ID so stale messages from a previous preview can never be
   // accepted by the listener; failures are reported and rendered as a

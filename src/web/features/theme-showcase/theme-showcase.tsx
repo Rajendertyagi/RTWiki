@@ -13,9 +13,9 @@
  * theme + cssVariablesResolver + variantColorResolver). Computed styles read
  * here are therefore the same pixels a user sees, not a re-creation.
  *
- * The page also publishes the authoritative role table from component-roles.ts
- * on `window.__C4_ROLE_TOKENS__` so the Playwright spec derives its oracle from
- * the SAME module the app uses, rather than a parallel copy that could drift.
+ * The page also publishes the C4 role-oracle fixture tables (showcase-local
+ * constants below) on `window.__C4_ROLE_TOKENS__` so the Playwright spec keeps
+ * its oracle contract after component-roles.ts was deleted in Phase 2.
  */
 
 import {
@@ -58,12 +58,160 @@ import {
   type MermaidTheme,
   renderMermaidSvg
 } from '../../features/rich-editor/blocks/mermaid-render.js'
-import {
-  cssVarForRole,
-  FIXED_STATUS_COLORS,
-  INTERACTION_ROLES,
-  VARIANT_ROLES
-} from '../../theme/component-roles.js'
+
+/*
+ * C4 role-oracle fixture (showcase-local test data, NOT production code).
+ * The production variant resolver is Mantine's defaultVariantColorsResolver
+ * (ADR-054); these tables exist only so the c4 spec's
+ * `window.__C4_ROLE_TOKENS__` / `__C4_FIXED_STATUS_COLORS__` contracts stay
+ * unchanged after component-roles.ts was deleted in Phase 2.
+ */
+type ColorRole =
+  | 'foreground'
+  | 'muted'
+  | 'surface-canvas'
+  | 'surface-pane'
+  | 'surface-elevated'
+  | 'surface-hover'
+  | 'surface-selected'
+  | 'border'
+  | 'accent'
+  | 'accent-contrast'
+  | 'status-fixed'
+  | 'neutral-default'
+  | 'none'
+
+type ColorSource = 'rtwiki' | 'mantine-default' | 'fixed-status' | 'neutral-default'
+
+interface ColorAssignment {
+  role: ColorRole
+  source: ColorSource
+  overridden: boolean
+}
+
+interface VariantRole {
+  text: ColorAssignment
+  background: ColorAssignment
+  border: ColorAssignment
+  hover: ColorAssignment
+}
+
+function mantine(role: ColorRole): ColorAssignment {
+  return { role, source: 'mantine-default', overridden: false }
+}
+
+function rtwiki(role: ColorRole): ColorAssignment {
+  return { role, source: 'rtwiki', overridden: true }
+}
+
+const VARIANT_ROLES = {
+  filled: {
+    text: mantine('accent-contrast'),
+    background: mantine('accent'),
+    border: mantine('none'),
+    hover: mantine('accent')
+  },
+  light: {
+    text: rtwiki('foreground'),
+    background: mantine('accent'),
+    border: mantine('none'),
+    hover: rtwiki('surface-hover')
+  },
+  subtle: {
+    text: rtwiki('foreground'),
+    background: mantine('none'),
+    border: mantine('none'),
+    hover: rtwiki('surface-hover')
+  },
+  transparent: {
+    text: rtwiki('foreground'),
+    background: mantine('none'),
+    border: mantine('none'),
+    hover: rtwiki('none')
+  },
+  outline: {
+    text: rtwiki('foreground'),
+    background: mantine('none'),
+    border: rtwiki('foreground'),
+    hover: rtwiki('surface-hover')
+  },
+  default: {
+    text: { role: 'neutral-default', source: 'neutral-default', overridden: false },
+    background: { role: 'neutral-default', source: 'neutral-default', overridden: false },
+    border: { role: 'neutral-default', source: 'neutral-default', overridden: false },
+    hover: { role: 'neutral-default', source: 'neutral-default', overridden: false }
+  },
+  white: {
+    text: mantine('accent'),
+    background: mantine('surface-elevated'),
+    border: mantine('none'),
+    hover: mantine('surface-elevated')
+  },
+  gradient: {
+    text: mantine('accent-contrast'),
+    background: mantine('accent'),
+    border: mantine('none'),
+    hover: mantine('accent')
+  },
+  none: {
+    text: mantine('foreground'),
+    background: mantine('none'),
+    border: mantine('none'),
+    hover: mantine('none')
+  }
+} as const satisfies Record<string, VariantRole>
+
+const INTERACTION_ROLES = {
+  default: {
+    text: { role: 'neutral-default', source: 'neutral-default', overridden: false },
+    background: { role: 'neutral-default', source: 'neutral-default', overridden: false },
+    border: { role: 'neutral-default', source: 'neutral-default', overridden: false },
+    hover: { role: 'neutral-default', source: 'neutral-default', overridden: false }
+  },
+  disabled: {
+    text: { role: 'muted', source: 'neutral-default', overridden: false },
+    background: { role: 'neutral-default', source: 'neutral-default', overridden: false },
+    border: { role: 'neutral-default', source: 'neutral-default', overridden: false },
+    hover: { role: 'neutral-default', source: 'neutral-default', overridden: false }
+  },
+  hover: {
+    text: { role: 'foreground', source: 'rtwiki', overridden: false },
+    background: { role: 'surface-hover', source: 'rtwiki', overridden: false },
+    border: { role: 'none', source: 'mantine-default', overridden: false },
+    hover: { role: 'surface-hover', source: 'rtwiki', overridden: false }
+  },
+  focus: {
+    text: { role: 'foreground', source: 'mantine-default', overridden: false },
+    background: { role: 'none', source: 'mantine-default', overridden: false },
+    border: { role: 'accent', source: 'mantine-default', overridden: false },
+    hover: { role: 'none', source: 'mantine-default', overridden: false }
+  },
+  selected: {
+    text: { role: 'foreground', source: 'rtwiki', overridden: false },
+    background: { role: 'surface-selected', source: 'rtwiki', overridden: false },
+    border: { role: 'none', source: 'mantine-default', overridden: false },
+    hover: { role: 'surface-hover', source: 'rtwiki', overridden: false }
+  }
+} as const satisfies Record<string, VariantRole>
+
+const FIXED_STATUS_COLORS = ['red', 'teal', 'orange', 'green', 'yellow', 'amber'] as const
+
+function cssVarForRole(role: ColorRole): string {
+  switch (role) {
+    case 'foreground':
+      return 'var(--rtwiki-text)'
+    case 'muted':
+      return 'var(--rtwiki-text-muted)'
+    case 'surface-hover':
+      return 'var(--rtwiki-hover)'
+    case 'surface-selected':
+      return 'var(--rtwiki-selected)'
+    case 'border':
+      return 'var(--rtwiki-border)'
+    default:
+      return 'transparent'
+  }
+}
 
 /** The hidden, dev-only path. No extension so the SPA fallback serves index.html. */
 export const THEME_SHOWCASE_PATH = '/__theme_showcase'
@@ -73,9 +221,9 @@ type TokenTable = Record<string, Record<string, Record<string, string | null>>>
 
 declare global {
   interface Window {
-    /** Role -> resolved SSoT custom-property name, derived from component-roles.ts. */
+    /** Role -> resolved SSoT custom-property name, from the showcase fixture. */
     __C4_ROLE_TOKENS__?: TokenTable
-    /** The fixed status palette from component-roles.ts (owner decision 1). */
+    /** The fixed status palette fixture (owner decision 1). */
     __C4_FIXED_STATUS_COLORS__?: readonly string[]
     /**
      * The Mermaid theme selected for the current colour scheme (owner decision

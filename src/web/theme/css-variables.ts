@@ -1,15 +1,14 @@
 import { LAYOUT, MOTION, Z_INDEX } from '../config/index.js'
-import { type Adjustments, applyContrast, applyGlass } from './adjustments.js'
-import { buildVariantVariables, type ThemeVariants } from './tokens.js'
+import { resolvePrimaryFilledHex, resolveThemeSurfaces, type ThemeSurfaceInput } from './tokens.js'
 
 /**
- * Server-safe CSS variable construction.
+ * Server-safe CSS variable construction (ADR-054 decision 5).
  *
  * This module deliberately imports only config and token definitions — never
  * the registry (which uses Vite's import.meta.glob) or Mantine runtime code.
- * Both the web app's cssVariablesResolver and the server's pre-paint bootstrap
- * call this same function, so the first screen and the final screen cannot
- * disagree about a value.
+ * The server pre-paint bootstrap calls `buildPrePaintSurfaceVariables`
+ * directly; the client resolver spreads Mantine's default resolver output
+ * merged with the same function, so first paint and hydrated paint agree.
  */
 export interface ThemeCssVariables {
   variables: Record<string, string>
@@ -17,138 +16,88 @@ export interface ThemeCssVariables {
   dark: Record<string, string>
 }
 
-/**
- * The narrow theme shape both callers can supply. The web `AppTheme` and the
- * server's `ParsedTheme` both satisfy it. `id` and `mantine` are optional so a
- * caller holding only variants still works, but both real callers pass them.
- */
-export interface ThemeCssVariablesInput {
+/** The narrow theme shape both callers can supply (parsed definition or AppTheme). */
+export interface ThemeCssVariablesInput extends ThemeSurfaceInput {
   id?: string
-  variants: ThemeVariants
-  mantine?: {
-    primaryColor?: string
-    primaryShade?: number | { light?: number; dark?: number }
-  }
+  primaryColor?: string
+  primaryShade?: number | { light?: number; dark?: number }
+  accent?: { light: string; dark: string }
 }
-
-/** A surface mapping we deliberately did not apply, reported to the caller. */
-export interface CssVariableFallback {
-  themeId: string
-  scheme: 'light' | 'dark'
-  variable: string
-  mappedValue: string
-  reason: string
-}
-
-export type CssVariableFallbackHandler = (fallback: CssVariableFallback) => void
-
-/** Mantine surface variables that safely follow an RTWiki region token. */
-const SAFE_SURFACE_MAPPINGS = {
-  '--mantine-color-text': 'text',
-  '--mantine-color-body': 'canvas',
-  '--mantine-color-default-border': 'border',
-  '--mantine-color-dimmed': 'textMuted',
-  '--mantine-color-placeholder': 'textMuted',
-  '--mantine-color-default-hover': 'hover',
-  '--mantine-color-default-color': 'text',
-  '--mantine-color-bright': 'text',
-  '--mantine-color-disabled-color': 'textMuted'
-} as const
 
 /**
- * Mantine surface variables we do NOT override. Each would map to `pane` or
- * `border`, which can flatten default buttons and disabled controls. Owner
- * decision 3: keep Mantine's original value until visual validation exists.
+ * Legacy `--rtwiki-*` surface aliases renamed once to their canonical vars
+ * (ADR-054 decision 7). Phase 2 dual-emits the legacy names as aliases of the
+ * canonical vars until the Phase 3 sweep removes them.
  */
-const RISKY_SURFACE_MAPPINGS = {
-  '--mantine-color-default': 'pane',
-  '--mantine-color-disabled': 'pane',
-  '--mantine-color-disabled-border': 'border'
+export const THEME_TOKEN_RENAME_MAP = {
+  '--rtwiki-canvas': '--mantine-color-body',
+  '--rtwiki-pane': '--rtwiki-surface-chrome',
+  '--rtwiki-chrome-surface': '--rtwiki-surface-chrome',
+  '--rtwiki-rail': '--rtwiki-surface-rail',
+  '--rtwiki-elevated': '--rtwiki-surface-floating',
+  '--rtwiki-border': '--mantine-color-default-border',
+  '--rtwiki-chrome-border': '--mantine-color-default-border'
 } as const
 
-const RISKY_FALLBACK_REASON =
-  'Kept Mantine default: overriding this surface can flatten default or disabled controls; visual validation pending (owner decision 3)'
-
-/** Mantine's own anchor convention, used when a theme supplies no mantine data. */
-const DEFAULT_PRIMARY_COLOR = 'blue'
-const DEFAULT_PRIMARY_SHADE = { light: 6, dark: 8 } as const
-
-/** The primary palette shade for a scheme, as a Mantine CSS variable reference. */
-function resolveAnchor(
-  mantine: ThemeCssVariablesInput['mantine'],
+function schemeVariables(
+  input: ThemeCssVariablesInput,
   scheme: 'light' | 'dark'
-): string {
-  const primaryColor = mantine?.primaryColor ?? DEFAULT_PRIMARY_COLOR
-  const shade =
-    typeof mantine?.primaryShade === 'number'
-      ? mantine.primaryShade
-      : (mantine?.primaryShade?.[scheme] ?? DEFAULT_PRIMARY_SHADE[scheme])
-  return `var(--mantine-color-${primaryColor}-${shade})`
-}
-
-function applySurfaceOverrides(
-  target: Record<string, string>,
-  variant: ThemeVariants['light'],
-  scheme: 'light' | 'dark',
-  themeId: string,
-  mantine: ThemeCssVariablesInput['mantine'],
-  onFallback?: CssVariableFallbackHandler
-): void {
-  for (const [variable, token] of Object.entries(SAFE_SURFACE_MAPPINGS)) {
-    target[variable] = variant[token]
-  }
-  target['--mantine-color-anchor'] = resolveAnchor(mantine, scheme)
-  for (const [variable, token] of Object.entries(RISKY_SURFACE_MAPPINGS)) {
-    onFallback?.({
-      themeId,
-      scheme,
-      variable,
-      mappedValue: variant[token],
-      reason: RISKY_FALLBACK_REASON
-    })
-  }
-}
-
-/** Formats a fallback for a structured log line shared by both callers. */
-export function formatFallbackMessage(fallback: CssVariableFallback): string {
-  return (
-    `[RTWiki] theme=${fallback.themeId} scheme=${fallback.scheme} ` +
-    `variable=${fallback.variable} mappedValue=${fallback.mappedValue} ` +
-    `reason=${fallback.reason}`
+): Record<string, string> {
+  const surfaces = resolveThemeSurfaces(input)[scheme]
+  const filled = resolvePrimaryFilledHex(
+    {
+      primaryColor: input.primaryColor ?? input.definition?.primaryColor,
+      primaryShade: input.primaryShade ?? input.definition?.primaryShade,
+      accent: input.accent ?? input.definition?.accent,
+      colors: input.colors ?? input.definition?.colors
+    },
+    scheme
   )
+  const hover =
+    scheme === 'light'
+      ? 'color-mix(in srgb, var(--mantine-color-text) 4%, transparent)'
+      : 'color-mix(in srgb, var(--mantine-color-text) 6%, transparent)'
+  const selected = `color-mix(in srgb, var(--mantine-primary-color-filled) ${scheme === 'light' ? '12%' : '18%'}, transparent)`
+  return {
+    '--mantine-color-body': surfaces.canvas,
+    '--rtwiki-surface-chrome': surfaces.chrome,
+    '--rtwiki-surface-rail': surfaces.rail,
+    '--rtwiki-surface-floating': surfaces.floating,
+    '--mantine-color-default-border': surfaces.border,
+    '--mantine-color-text': surfaces.text,
+    '--mantine-color-default-color': surfaces.text,
+    '--mantine-color-bright': surfaces.text,
+    '--mantine-color-dimmed': surfaces.textMuted,
+    '--mantine-color-placeholder': surfaces.textMuted,
+    '--mantine-color-disabled-color': surfaces.textMuted,
+    '--mantine-color-default-hover': hover,
+    '--rtwiki-surface-selected': selected,
+    '--mantine-color-default': surfaces.defaultSurface,
+    '--mantine-color-disabled': surfaces.disabled,
+    '--mantine-color-disabled-border': surfaces.disabledBorder,
+    '--mantine-primary-color-filled': filled,
+    '--mantine-color-anchor': filled,
+    // Legacy aliases dual-emitted until Phase 3 (no-fallback consumers).
+    '--rtwiki-canvas': surfaces.canvas,
+    '--rtwiki-pane': surfaces.chrome,
+    '--rtwiki-chrome-surface': surfaces.chrome,
+    '--rtwiki-rail': surfaces.rail,
+    '--rtwiki-elevated': surfaces.floating,
+    '--rtwiki-border': surfaces.border,
+    '--rtwiki-chrome-border': surfaces.border,
+    '--rtwiki-text': surfaces.text,
+    '--rtwiki-text-muted': surfaces.textMuted,
+    '--rtwiki-hover': hover,
+    '--rtwiki-selected': selected
+  }
 }
 
-/** Accepts the narrow shape so server code need not construct a full AppTheme. */
-export function buildThemeCssVariables(
-  theme: ThemeCssVariablesInput,
-  adjustments?: Adjustments,
-  onFallback?: CssVariableFallbackHandler
-): ThemeCssVariables {
-  const light = adjustments
-    ? applyContrast(theme.variants.light, 'light', adjustments.contrast)
-    : theme.variants.light
-  const dark = adjustments
-    ? applyContrast(theme.variants.dark, 'dark', adjustments.contrast)
-    : theme.variants.dark
-  const themeId = theme.id ?? 'unknown'
-
-  const lightVariables: Record<string, string> = {
-    ...buildVariantVariables(light),
-    // Each scheme floats its own elevated surface; glass scales its alpha.
-    '--rtwiki-floating-bg': adjustments
-      ? applyGlass(light.elevated, adjustments.glassOpacity)
-      : light.elevated
-  }
-  const darkVariables: Record<string, string> = {
-    ...buildVariantVariables(dark),
-    '--rtwiki-floating-bg': adjustments
-      ? applyGlass(dark.elevated, adjustments.glassOpacity)
-      : dark.elevated
-  }
-
-  applySurfaceOverrides(lightVariables, light, 'light', themeId, theme.mantine, onFallback)
-  applySurfaceOverrides(darkVariables, dark, 'dark', themeId, theme.mantine, onFallback)
-
+/**
+ * Builds the pre-paint surface variables emitted identically server- and
+ * client-side: the 5-level ladder, text/border/control surfaces, distinct
+ * default-vs-disabled surfaces, and the single-hex primary fill.
+ */
+export function buildPrePaintSurfaceVariables(input: ThemeCssVariablesInput): ThemeCssVariables {
   return {
     variables: {
       // Shared overlay stacking level for every floating layer.
@@ -214,7 +163,7 @@ export function buildThemeCssVariables(
       '--rtwiki-z-tab-active': String(Z_INDEX.tabActive),
       '--rtwiki-z-tab-drag': String(Z_INDEX.tabDrag)
     },
-    light: lightVariables,
-    dark: darkVariables
+    light: schemeVariables(input, 'light'),
+    dark: schemeVariables(input, 'dark')
   }
 }

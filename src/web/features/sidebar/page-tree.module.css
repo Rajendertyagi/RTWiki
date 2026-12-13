@@ -128,7 +128,9 @@
 
   height: 100%;
   font-size: var(--mantine-font-size-sm);
-  background: transparent;
+  /* No background here: Wunderbaum paints --wb-background-color (bridged to
+     the pane token above) from its own stylesheet. An unlayered transparent
+     here would outrank that layered rule and leave the host unpainted. */
   color: var(--rtwiki-text, var(--mantine-color-text));
   outline: none;
   /* The library draws a 2px border and paints it blue on :focus. Previously

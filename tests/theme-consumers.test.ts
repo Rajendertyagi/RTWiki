@@ -230,24 +230,31 @@ const C9_BASELINE: readonly BaselineEntry[] = [
   },
   {
     file: 'src/web/theme/mantine-base.ts',
-    line: 19,
-    value: 'rgba(0,0,0,0.05)',
+    line: 64,
+    value: 'rgba(0, 0, 0, 0.04)',
     disposition: 'allowlist',
-    note: 'fixed Mantine xs shadow'
+    note: 'fixed Mantine xs shadow (Phase 0 approved)'
   },
   {
     file: 'src/web/theme/mantine-base.ts',
-    line: 20,
-    value: 'rgba(0,0,0,0.08)',
+    line: 65,
+    value: 'rgba(0, 0, 0, 0.07)',
     disposition: 'allowlist',
-    note: 'fixed Mantine sm shadow'
+    note: 'fixed Mantine sm shadow (Phase 0 approved)'
   },
   {
     file: 'src/web/theme/mantine-base.ts',
-    line: 21,
-    value: 'rgba(0,0,0,0.12)',
+    line: 66,
+    value: 'rgba(0, 0, 0, 0.10)',
     disposition: 'allowlist',
-    note: 'fixed Mantine md shadow'
+    note: 'fixed Mantine md shadow (Phase 0 approved)'
+  },
+  {
+    file: 'src/web/theme/mantine-base.ts',
+    line: 67,
+    value: 'rgba(0, 0, 0, 0.14)',
+    disposition: 'allowlist',
+    note: 'fixed Mantine lg shadow (Phase 0 approved)'
   }
 ]
 

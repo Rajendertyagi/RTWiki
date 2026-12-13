@@ -167,7 +167,59 @@
  */
 .rtwiki-floating {
   box-shadow: var(--rtwiki-floating-shadow);
-  background: var(--rtwiki-floating-bg);
+  background: var(--rtwiki-surface-floating);
+}
+
+/*
+ * Theme-invariant interaction tokens (ADR-054 decision 7). Defined once here
+ * via standard CSS light-dark()/color-mix() and Mantine shadow/primary vars —
+ * never branched on scheme in JS, never literal rgba() emission.
+ */
+:root {
+  --rtwiki-chrome-hairline: light-dark(
+    color-mix(in srgb, var(--mantine-color-black) 9%, transparent),
+    color-mix(in srgb, var(--mantine-color-white) 9%, transparent)
+  );
+  --rtwiki-floating-shadow:
+    inset 0 1px 0 0 color-mix(in srgb, var(--mantine-color-white) 80%, transparent),
+    inset 0 0 0 1px color-mix(in srgb, var(--mantine-color-black) 4%, transparent),
+    0 0 0 1px color-mix(in srgb, var(--mantine-color-black) 10%, transparent),
+    0 1px 2px -0.5px color-mix(in srgb, var(--mantine-color-black) 8%, transparent),
+    0 4px 8px -2px color-mix(in srgb, var(--mantine-color-black) 8%, transparent),
+    0 12px 20px -4px color-mix(in srgb, var(--mantine-color-black) 8%, transparent);
+  --rtwiki-active-fill: color-mix(in srgb, var(--mantine-primary-color-filled) 22%, transparent);
+  --rtwiki-tree-selected: color-mix(in srgb, var(--mantine-primary-color-filled) 18%, transparent);
+  --rtwiki-tree-selected-hover: color-mix(
+    in srgb,
+    var(--mantine-primary-color-filled) 26%,
+    transparent
+  );
+  --rtwiki-tab-drag-shadow: var(--mantine-shadow-lg);
+  --rtwiki-tab-close-hover-bg: color-mix(in srgb, var(--mantine-color-text) 10%, transparent);
+  --rtwiki-spellcheck-underline: light-dark(var(--mantine-color-red-6), var(--mantine-color-red-4));
+  --rtwiki-tpl-flow: light-dark(var(--mantine-color-violet-6), var(--mantine-color-violet-4));
+  --rtwiki-tpl-structures: light-dark(var(--mantine-color-grape-6), var(--mantine-color-grape-4));
+  --rtwiki-tpl-timing: light-dark(var(--mantine-color-teal-6), var(--mantine-color-teal-4));
+  --rtwiki-tpl-thinking: light-dark(var(--mantine-color-yellow-6), var(--mantine-color-yellow-4));
+  --rtwiki-tpl-analysis: light-dark(var(--mantine-color-red-6), var(--mantine-color-red-4));
+  --rtwiki-tpl-data: light-dark(var(--mantine-color-cyan-6), var(--mantine-color-cyan-4));
+  --rtwiki-shadow-chip: var(--mantine-shadow-xs);
+  --rtwiki-dialog-shadow: var(--mantine-shadow-lg);
+}
+
+:root[data-mantine-color-scheme="dark"] {
+  --rtwiki-floating-shadow:
+    inset 0 1px 0 0 color-mix(in srgb, var(--mantine-color-white) 12%, transparent),
+    inset 0 0 0 1px color-mix(in srgb, var(--mantine-color-white) 8%, transparent),
+    0 0 0 1px color-mix(in srgb, var(--mantine-color-black) 36%, transparent),
+    0 1px 1px -0.5px color-mix(in srgb, var(--mantine-color-black) 22%, transparent),
+    0 3px 3px -1.5px color-mix(in srgb, var(--mantine-color-black) 20%, transparent),
+    0 6px 6px -3px color-mix(in srgb, var(--mantine-color-black) 16%, transparent);
+}
+
+/* Tabler icons render at a lighter stroke weight (ADR-054 geometry). */
+:where(.tabler-icon[stroke-width="2"]) {
+  stroke-width: 1.75;
 }
 
 /*
@@ -188,32 +240,27 @@
  */
 .mantine-Checkbox-input:not(:checked):not(:disabled):not([data-indeterminate]),
 .mantine-Radio-radio:not(:checked):not(:disabled) {
-  background-color: var(--rtwiki-pane);
+  background-color: var(--rtwiki-surface-chrome);
 }
 
 /*
  * NavLink's default hover/active background is hardcoded to gray-0 (light)
  * and dark-6 (dark) on the root class (NavLink.css:15-29). The active and
  * active+hover states are already owned by --nl-bg / --nl-hover
- * (NavLink.css:39,46,53), so they are excluded here. --rtwiki-hover is the
- * semantic hover surface (component-roles.ts INTERACTION_ROLES.hover).
+ * (NavLink.css:39,46,53), so they are excluded here. The semantic hover
+ * surface is Mantine's --mantine-color-default-hover.
  */
 @media (hover: hover) {
   .mantine-NavLink-root:not([data-active]):not([aria-current="page"]):not([data-disabled]):hover {
-    background-color: var(--rtwiki-hover);
+    background-color: var(--mantine-color-default-hover);
   }
 }
 
 @media (hover: none) {
   .mantine-NavLink-root:not([data-active]):not([aria-current="page"]):not([data-disabled]):active {
-    background-color: var(--rtwiki-hover);
+    background-color: var(--mantine-color-default-hover);
   }
 }
-
-/* Interface adjustments (Contrast / Glass opacity) are applied by the theme
- * resolver and by inline styles on <html>, not here. Mantine injects its
- * resolver style tag after this stylesheet, so a rule here would be
- * overridden. See src/web/theme/adjustments.ts. */
 
 /*
  * The toast's auto-close countdown.
@@ -362,6 +409,8 @@ body,
  * variables.
  */
 .bn-editor {
+  /* --rtwiki-text (dual-emitted alias) rather than --mantine-color-text:
+     BlockNote redefines --mantine-color-text inside .bn-root. */
   --bn-colors-editor-text: var(--rtwiki-text);
 }
 

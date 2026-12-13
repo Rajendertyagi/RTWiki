@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'bun:test'
-import { FIXED_MANTINE_BASE } from '../src/web/theme/mantine-base.js'
+import { BASE_THEME_OVERRIDES } from '../src/web/theme/mantine-base.js'
 import { parseThemeDefinition } from '../src/web/theme/theme-definition.js'
-import { REQUIRED_INTERACTION_TOKENS, REQUIRED_VARIANT_TOKENS } from '../src/web/theme/tokens.js'
 import { loadThemesFromDisk } from './helpers/theme-files.js'
 
 const themesFromDisk = loadThemesFromDisk()
@@ -10,27 +9,56 @@ const getTheme = (id: string) => themesFromDisk[id]
 import defaultThemeJson from '../src/web/themes/default.json'
 
 /**
- * Losslessness gate for the JSON theme format. The default theme JSON must
- * reproduce every value the registry currently publishes, byte for byte.
- * If this passes, the registry can be switched to the JSON source with no
- * visual change.
+ * Compact schemaVersion:1 gate (ADR-054 decision 8). The default theme JSON
+ * must parse to the Studio Blue palettes and reproduce the fixed geometry.
  */
-const parsed = parseThemeDefinition(defaultThemeJson, {
-  variantTokens: REQUIRED_VARIANT_TOKENS,
-  interactionTokens: REQUIRED_INTERACTION_TOKENS
-})
+const parsed = parseThemeDefinition(defaultThemeJson)
 
 describe('default theme JSON', () => {
   it('declares the expected identity', () => {
     expect(parsed.id).toBe('default')
-    expect(parsed.name).toBe('Default')
+    expect(parsed.name).toBe('Studio Blue')
+    expect(parsed.primaryColor).toBe('blue')
+    expect(parsed.primaryShade).toEqual({ light: 6, dark: 4 })
   })
 
-  it.each(['light', 'dark'] as const)('%s variant matches the registry exactly', (scheme) => {
-    const registryVariant = getTheme('default').variants[scheme]
-    for (const name of [...REQUIRED_VARIANT_TOKENS, ...REQUIRED_INTERACTION_TOKENS]) {
-      expect(parsed.variants[scheme][name], `${scheme}/${name}`).toBe(registryVariant[name])
-    }
+  it('carries the Phase 0 approved tuples verbatim', () => {
+    expect(parsed.colors?.gray).toEqual([
+      '#f8fafc',
+      '#f1f5f9',
+      '#e2e8f0',
+      '#cbd5e1',
+      '#94a3b8',
+      '#64748b',
+      '#475569',
+      '#334155',
+      '#1e293b',
+      '#0f172a'
+    ])
+    expect(parsed.colors?.dark).toEqual([
+      '#f1f5f9',
+      '#cbd5e1',
+      '#94a3b8',
+      '#64748b',
+      '#475569',
+      '#334155',
+      '#27303f',
+      '#1a202c',
+      '#131822',
+      '#0d1118'
+    ])
+    expect(parsed.colors?.blue).toEqual([
+      '#eff6ff',
+      '#dbeafe',
+      '#bfdbfe',
+      '#93c5fd',
+      '#60a5fa',
+      '#3b82f6',
+      '#2563eb',
+      '#1d4ed8',
+      '#1e40af',
+      '#1e3a8a'
+    ])
   })
 
   it('reproduces the colour-only Mantine theme data exactly', () => {
@@ -39,68 +67,66 @@ describe('default theme JSON', () => {
       primaryShade: { light: number; dark: number }
       colors: Record<string, string[]>
     }
-    expect(parsed.mantine.primaryColor).toBe(mantine.primaryColor)
-    expect(parsed.mantine.primaryShade as unknown).toEqual(mantine.primaryShade)
-    expect(parsed.mantine.colors.blue as unknown).toEqual(mantine.colors.blue)
+    expect(parsed.primaryColor).toBe(mantine.primaryColor)
+    expect(parsed.primaryShade as unknown).toEqual(mantine.primaryShade)
+    expect(parsed.colors?.blue as unknown).toEqual(mantine.colors.blue)
   })
 
   it('supplies the fixed non-colour Mantine values unchanged', () => {
     const mantine = getTheme('default').mantine as unknown as Record<string, unknown>
-    expect(mantine.fontFamily).toBe(FIXED_MANTINE_BASE.fontFamily)
-    expect(mantine.fontFamilyMonospace).toBe(FIXED_MANTINE_BASE.fontFamilyMonospace)
-    expect(mantine.respectReducedMotion).toBe(FIXED_MANTINE_BASE.respectReducedMotion)
-    expect(mantine.defaultRadius).toBe(FIXED_MANTINE_BASE.defaultRadius)
-    expect(mantine.radius).toEqual(FIXED_MANTINE_BASE.radius)
-    expect(mantine.spacing).toEqual(FIXED_MANTINE_BASE.spacing)
-    expect(mantine.fontSizes).toEqual(FIXED_MANTINE_BASE.fontSizes)
-    expect(mantine.shadows).toEqual(FIXED_MANTINE_BASE.shadows)
-    expect(mantine.focusRing).toBe(FIXED_MANTINE_BASE.focusRing)
+    expect(mantine.fontFamily).toBe(BASE_THEME_OVERRIDES.fontFamily)
+    expect(mantine.fontFamilyMonospace).toBe(BASE_THEME_OVERRIDES.fontFamilyMonospace)
+    expect(mantine.respectReducedMotion).toBe(BASE_THEME_OVERRIDES.respectReducedMotion)
+    expect(mantine.defaultRadius).toBe(BASE_THEME_OVERRIDES.defaultRadius)
+    expect(mantine.radius).toEqual(BASE_THEME_OVERRIDES.radius)
+    expect(mantine.spacing).toEqual(BASE_THEME_OVERRIDES.spacing)
+    expect(mantine.fontSizes).toEqual(BASE_THEME_OVERRIDES.fontSizes)
+    expect(mantine.shadows).toEqual(BASE_THEME_OVERRIDES.shadows)
+    expect(mantine.focusRing).toBe(BASE_THEME_OVERRIDES.focusRing)
+    expect(mantine.fontWeights).toEqual(BASE_THEME_OVERRIDES.fontWeights)
+    expect(mantine.autoContrast).toBe(BASE_THEME_OVERRIDES.autoContrast)
+    expect(mantine.luminanceThreshold).toBe(BASE_THEME_OVERRIDES.luminanceThreshold)
+    expect(mantine.cursorType).toBe(BASE_THEME_OVERRIDES.cursorType)
   })
 })
 
-/** Mutable view used only by the negative tests below. */
-type MutableTheme = {
-  tokens: {
-    semantic: {
-      light: Record<string, { $value: string }>
-      dark: Record<string, { $value: string }>
-    }
-    primitives: { color: { accent: { blue: Record<string, unknown> } } }
-  }
-}
-
 describe('theme definition validation', () => {
-  it('rejects an unresolved alias', () => {
-    const broken = structuredClone(defaultThemeJson) as unknown as MutableTheme
-    broken.tokens.semantic.light.canvas.$value = '{primitives.color.neutral.light.missing}'
-    expect(() =>
-      parseThemeDefinition(broken, {
-        variantTokens: REQUIRED_VARIANT_TOKENS,
-        interactionTokens: REQUIRED_INTERACTION_TOKENS
-      })
-    ).toThrow(/Unresolved token alias/)
-  })
-
-  it('rejects a circular alias', () => {
-    const broken = structuredClone(defaultThemeJson) as unknown as MutableTheme
-    broken.tokens.semantic.light.canvas.$value = '{semantic.light.pane}'
-    broken.tokens.semantic.light.pane.$value = '{semantic.light.canvas}'
-    expect(() =>
-      parseThemeDefinition(broken, {
-        variantTokens: REQUIRED_VARIANT_TOKENS,
-        interactionTokens: REQUIRED_INTERACTION_TOKENS
-      })
-    ).toThrow(/Circular token alias/)
-  })
-
   it('rejects a palette that is not 10 shades', () => {
-    const broken = structuredClone(defaultThemeJson) as unknown as MutableTheme
-    delete broken.tokens.primitives.color.accent.blue['9']
-    expect(() =>
-      parseThemeDefinition(broken, {
-        variantTokens: REQUIRED_VARIANT_TOKENS,
-        interactionTokens: REQUIRED_INTERACTION_TOKENS
-      })
-    ).toThrow(/exactly 10 shades/)
+    const broken = structuredClone(defaultThemeJson) as {
+      colors: { gray: string[] }
+    }
+    broken.colors.gray = broken.colors.gray.slice(0, 9)
+    expect(() => parseThemeDefinition(broken)).toThrow()
+  })
+
+  it('rejects an invalid theme id', () => {
+    const broken = structuredClone(defaultThemeJson) as { id: string }
+    broken.id = 'Bad Id'
+    expect(() => parseThemeDefinition(broken)).toThrow()
+  })
+
+  it('rejects a non-hex colour', () => {
+    const broken = structuredClone(defaultThemeJson) as {
+      colors: { gray: string[] }
+    }
+    broken.colors.gray[0] = 'red'
+    expect(() => parseThemeDefinition(broken)).toThrow()
+  })
+
+  it('rejects the retired DTCG shape', () => {
+    expect(() => parseThemeDefinition({ id: 'x', version: 1, tokens: {} })).toThrow()
+  })
+
+  it('accepts a minimal no-colors theme with an accent', () => {
+    const minimal = parseThemeDefinition({
+      schemaVersion: 1,
+      id: 'classic-indigo',
+      name: 'Classic Indigo',
+      primaryColor: 'accent',
+      primaryShade: { light: 7, dark: 6 },
+      accent: { light: 'indigo', dark: 'cyan' }
+    })
+    expect(minimal.colors).toBeUndefined()
+    expect(minimal.accent).toEqual({ light: 'indigo', dark: 'cyan' })
   })
 })

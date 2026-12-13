@@ -16,7 +16,7 @@ import { type APIRequestContext, expect, type Page, test } from '@playwright/tes
  * application source is changed to make a check pass; a genuine mismatch fails.
  */
 
-const THEMES = ['default', 'pastel-dreams', 'catppuccin', 'vercel'] as const
+const THEMES = ['default'] as const
 const COMBOS = THEMES.flatMap((themeId) =>
   (['light', 'dark'] as const).map((scheme) => ({ themeId, scheme }))
 )
@@ -35,8 +35,6 @@ const TRANSPARENT_BACKGROUND = 'rgba(0, 0, 0, 0)'
 interface Appearance {
   themeId: string
   colorScheme: 'auto' | 'light' | 'dark'
-  contrast: number
-  glassOpacity: number
 }
 
 interface Rgb {
@@ -192,7 +190,7 @@ async function openShowcase(page: Page): Promise<void> {
 }
 
 test.describe('C8 — third-party computed-style conformance', () => {
-  test('CodeMirror, KaTeX and Mermaid follow the theme across all 8 theme × scheme combinations', async ({
+  test('CodeMirror, KaTeX and Mermaid follow the theme across both schemes of the default theme', async ({
     page,
     request
   }) => {
@@ -201,9 +199,7 @@ test.describe('C8 — third-party computed-style conformance', () => {
     for (const { themeId, scheme } of COMBOS) {
       await setAppearance(request, {
         themeId,
-        colorScheme: scheme,
-        contrast: 100,
-        glassOpacity: 100
+        colorScheme: scheme
       })
       await openShowcase(page)
       const label = `${themeId}/${scheme}`
@@ -324,9 +320,7 @@ test.describe('CSS layer precedence', () => {
     test.setTimeout(120_000)
     await setAppearance(request, {
       themeId: 'default',
-      colorScheme: 'light',
-      contrast: 100,
-      glassOpacity: 100
+      colorScheme: 'light'
     })
     await openShowcase(page)
 
@@ -377,9 +371,7 @@ test.describe('CSS layer precedence', () => {
     test.setTimeout(240_000)
     await setAppearance(request, {
       themeId: 'default',
-      colorScheme: 'light',
-      contrast: 100,
-      glassOpacity: 100
+      colorScheme: 'light'
     })
 
     // Borrow a real filled Badge's class list + Mantine-layered computed

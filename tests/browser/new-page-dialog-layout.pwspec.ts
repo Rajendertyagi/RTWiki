@@ -64,13 +64,11 @@ const TEMPLATE_LABELS = {
   revision: 'Revision Sheet'
 } as const
 
-const THEMES = ['default', 'pastel-dreams', 'catppuccin', 'vercel'] as const
+const THEMES = ['default'] as const
 
 interface Appearance {
   themeId: string
   colorScheme: 'auto' | 'light' | 'dark'
-  contrast: number
-  glassOpacity: number
 }
 
 interface FocusInfo {
@@ -446,9 +444,7 @@ test.describe('New Page dialog redesign', () => {
 
       await setAppearance(request, {
         themeId: 'default',
-        colorScheme: 'light',
-        contrast: 100,
-        glassOpacity: 100
+        colorScheme: 'light'
       })
       await openApp(page, viewport.width, viewport.height)
 
@@ -501,9 +497,9 @@ test.describe('New Page dialog redesign', () => {
     })
   }
 
-  test('all four themes at 390x844', async ({ page, request }) => {
+  test('default theme at 390x844', async ({ page, request }) => {
     test.setTimeout(120_000)
-    await setAppearance(request, { colorScheme: 'light', contrast: 100, glassOpacity: 100 })
+    await setAppearance(request, { colorScheme: 'light' })
     for (const themeId of THEMES) {
       await setAppearance(request, { themeId })
       await openApp(page, 390, 844)

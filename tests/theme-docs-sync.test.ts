@@ -154,8 +154,8 @@ describe('theme docs sync', () => {
     expect(row, 'W-013 must carry the 2026-11-25 date').toContain('2026-11-25')
   })
 
-  it('the four theme ids and three risky Mantine keys appear in the coverage doc', () => {
-    for (const id of ['default', 'pastel-dreams', 'catppuccin', 'vercel']) {
+  it('the theme id and three risky Mantine keys appear in the coverage doc', () => {
+    for (const id of ['default']) {
       expect(coverage.includes(id), `coverage doc must mention theme "${id}"`).toBe(true)
     }
     for (const key of [

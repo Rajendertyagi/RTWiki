@@ -1,3 +1,5 @@
+import { THEME_ID_PATTERN } from '@rtwiki/shared/constants'
+
 import { updateAppearance } from '../services/server-settings-api.js'
 
 /**
@@ -26,7 +28,7 @@ export async function migrateLocalStorageToDatabase(): Promise<void> {
   }
 
   const input: { themeId?: string; colorScheme?: 'auto' | 'light' | 'dark' } = {}
-  if (themeId && /^[a-z0-9][a-z0-9-]*$/.test(themeId)) input.themeId = themeId
+  if (themeId && THEME_ID_PATTERN.test(themeId)) input.themeId = themeId
   if (isScheme(colorScheme)) input.colorScheme = colorScheme
 
   if (Object.keys(input).length > 0) {
