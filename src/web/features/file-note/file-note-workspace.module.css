@@ -21,6 +21,34 @@
   width: 100%;
 }
 
+/* ADR-053 ebar slot: the first item in the shared row, flexing to take the
+   leftover width so the engine bar's own measured overflow (ToolbarRow)
+   collapses its tail into its More popover at narrow widths while Save +
+   ••• (flex-none siblings) stay reachable. `min-width: 0` is load-bearing:
+   without it the slot refuses to shrink below the bar's content width and
+   pushes Save/••• out of the row. */
+.ebarSlot {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+}
+
+/* The slot also carries the engine's `de-root` host class, which lays its
+   children out in a column; in a column, `align-items: center` sizes the
+   relocated host to its content width (1451px) instead of the slot width,
+   defeating the engine bar's measured overflow. Row direction restores
+   the intended shrink-to-fit-slot behaviour. */
+.ebarSlot:global(.rtwiki-file-note-ebar-slot) {
+  flex-direction: row;
+}
+
+/* Save-flight input blocking for the relocated bar (ADR-053): the workspace
+   marks the slot inert for the whole flight, like the viewer container. */
+.ebarSlot[inert] {
+  pointer-events: none;
+}
+
 .hiddenInput {
   display: none;
 }
@@ -92,13 +120,14 @@
   width: 100%;
 }
 
-/* Engine ebar, flush (ADR-052): the host row takes the shared chrome
-   surface + single bottom border and the pill loses its radius/background,
-   so the full engine toolbar reads as one flat bar on the viewer surface
-   instead of a floating pill inside a bordered host. Presentation only —
-   the engine's fixed ebar height and item measurement are untouched, and
-   every control stays exactly where the engine renders it. Scoped to the
-   File Note viewer so no other engine surface changes. */
+/* Engine ebar, flush (ADR-052, relocated by ADR-053): the host row takes
+   the shared chrome surface and the pill loses its radius/background, so
+   the full engine toolbar reads as one flat bar. Presentation only — the
+   engine's fixed ebar height (40px) and item measurement are untouched,
+   and every control stays exactly where the engine renders it. The viewer
+   scope covers the brief pre-relocation moment; the slot scope is the
+   steady state. Scoped to the File Note surfaces so no other engine
+   surface changes. */
 :global(.rtwiki-file-note-viewer) :global(.de-ebar-host) {
   background: var(--rtwiki-chrome-surface);
   border-bottom: 1px solid var(--rtwiki-chrome-border);
@@ -108,6 +137,32 @@
 }
 
 :global(.rtwiki-file-note-viewer) :global(.de-ebar) {
+  background: transparent;
+  border-radius: 0;
+  box-shadow: none;
+  padding-inline: 0;
+}
+
+/* ADR-053 slot fit: the shared row is the fixed 40px toolbar height and
+   already owns the surface + bottom border, so the relocated host drops
+   its engine padding (6px block) and bottom border — the 40px ebar then
+   fills the row exactly, with no clipping (controls are 28px) and no
+   layout jump for view-only formats, whose row stays the same 40px with
+   an empty slot. The host flexes within the slot so the engine's measured
+   overflow sees the slot's real width. Popups are absolutely positioned
+   below their triggers; the row has no overflow clipping, so they paint
+   over the title row/document instead of being cut off. */
+:global(.rtwiki-file-note-ebar-slot) :global(.de-ebar-host) {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 0;
+  border-bottom: none;
+  background: var(--rtwiki-chrome-surface);
+  border-radius: 0;
+  box-shadow: none;
+}
+
+:global(.rtwiki-file-note-ebar-slot) :global(.de-ebar) {
   background: transparent;
   border-radius: 0;
   box-shadow: none;

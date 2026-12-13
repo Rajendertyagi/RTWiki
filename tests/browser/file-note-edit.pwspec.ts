@@ -159,20 +159,23 @@ test.describe('File Note Phase 2 editing', () => {
     test.setTimeout(180_000)
     const { title } = await uploadFixture(page, 'sample.docx', DOCX_MIME)
     const pageId = await pageIdByTitle(page, title)
-    // ADR-052 chrome homogeneity: File Notes share the default page
-    // structure — the host Save + ••• actions publish into the shared
-    // toolbar row above the title row (file-toolbar-row, never the rich
-    // row), the retired action strip is gone, and the engine's full ebar
-    // stays inside the viewer.
+    // ADR-052/053 chrome homogeneity: File Notes share the default page
+    // structure — the engine's full ebar relocates into the shared toolbar
+    // row's slot above the title row (file-toolbar-row, never the rich
+    // row) alongside Save + •••, the retired action strip is gone, and the
+    // viewer itself is flush document-only (no ebar inside it).
     await expect(page.getByTestId('rich-toolbar-row')).toHaveCount(0)
     await expect(page.getByTestId('file-note-action-strip')).toHaveCount(0)
     const toolbarRow = page.getByTestId('file-toolbar-row')
     await expect(toolbarRow).toBeVisible()
     await expect(toolbarRow.getByTestId('file-note-save-button')).toBeVisible()
     await expect(toolbarRow.getByTestId('file-note-more-menu')).toBeVisible()
-    await expect(page.getByTestId('file-note-viewer').locator('.de-ebar').first()).toBeVisible({
+    await expect(
+      toolbarRow.getByTestId('file-note-ebar-slot').locator('.de-ebar').first()
+    ).toBeVisible({
       timeout: 20_000
     })
+    await expect(page.getByTestId('file-note-viewer').locator('.de-ebar')).toHaveCount(0)
     await editDocx(page, 'EDITED_TOKEN_DOCX_P2')
     await page.getByTestId('file-note-save-button').click()
     await expect(page.getByTestId('file-note-save-button')).toBeDisabled({ timeout: 20_000 })
@@ -333,10 +336,13 @@ test.describe('File Note Phase 2 editing', () => {
     await expect(page.getByTestId('file-note-viewer')).toContainText('SPIKE_TOKEN_PDF')
     await expect(page.getByTestId('file-note-save-button')).toHaveCount(0)
     await expect(page.locator('[aria-readonly="true"]')).toBeVisible()
-    // View-only formats show no engine toolbar controls, but the shared
-    // toolbar row (ADR-052) keeps its fixed height so the layout does not
-    // jump — the row is present even though it carries no Save button.
+    // View-only formats show no engine toolbar controls anywhere (neither
+    // in the viewer nor relocated into the shared-row slot, ADR-053), but
+    // the shared toolbar row keeps its fixed 40px height so the layout
+    // does not jump — the row is present even though it carries no Save
+    // button and its ebar slot is empty.
     await expect(page.getByTestId('file-note-viewer').locator('.de-ebar')).toHaveCount(0)
+    await expect(page.getByTestId('file-note-ebar-slot').locator('.de-ebar-host')).toHaveCount(0)
     await expect(page.getByTestId('file-toolbar-row')).toBeVisible()
     await expect(page.getByTestId('file-note-action-strip')).toHaveCount(0)
     // Host chrome: PDF has zoom state, so the floating ZoomBar shows; it is
@@ -495,10 +501,17 @@ test.describe('File Note Phase 2 editing', () => {
     await page.keyboard.press('End')
     await page.keyboard.press('Control+s')
     await expect.poll(() => revisionRequests).toBe(1)
-    // The viewer container is inert for the whole flight (ADR-045).
+    // The viewer container is inert for the whole flight (ADR-045), and
+    // the relocated ebar slot in the shared row is inert with it (ADR-053:
+    // the workspace owns saveInFlight for both).
     await expect
       .poll(async () =>
         page.getByTestId('file-note-viewer').evaluate((el) => (el as HTMLElement).inert)
+      )
+      .toBe(true)
+    await expect
+      .poll(async () =>
+        page.getByTestId('file-note-ebar-slot').evaluate((el) => (el as HTMLElement).inert)
       )
       .toBe(true)
     await page.keyboard.type(' EDITED_TOKEN_SAVEFLIGHT_B')
@@ -536,9 +549,9 @@ test.describe('File Note Phase 2 editing', () => {
     test.setTimeout(180_000)
     await uploadFixture(page, 'sample.docx', DOCX_MIME)
     // The engine toolbar is the formatting toolbar for File Notes (ADR-045
-    // decision 1, preserved by ADR-052); the host Save button now lives in
-    // the shared toolbar row above the title.
-    await expect(page.getByTestId('file-note-viewer').locator('.de-ebar').first()).toBeVisible({
+    // decision 1, relocated by ADR-053); it now lives in the shared toolbar
+    // row's slot above the title, alongside the host Save button.
+    await expect(page.getByTestId('file-note-ebar-slot').locator('.de-ebar').first()).toBeVisible({
       timeout: 20_000
     })
     const token = 'BOLD_TOKEN_FORMAT'
@@ -594,9 +607,11 @@ test.describe('File Note Phase 2 editing', () => {
     // of collapsing the tail into its More popover.
     await page.setViewportSize({ width: 1920, height: 1080 })
     await uploadFixture(page, 'sample.docx', DOCX_MIME)
-    await expect(page.getByTestId('file-note-viewer').locator('.de-ebar').first()).toBeVisible({
+    // ADR-053: the full ebar lives in the shared row's slot, not the viewer.
+    await expect(page.getByTestId('file-note-ebar-slot').locator('.de-ebar').first()).toBeVisible({
       timeout: 20_000
     })
+    await expect(page.getByTestId('file-note-viewer').locator('.de-ebar')).toHaveCount(0)
 
     // Default page structure: tabs < toolbar row < title row < viewer <
     // bottom info strip.
@@ -615,37 +630,60 @@ test.describe('File Note Phase 2 editing', () => {
     expect(titleY).toBeLessThan(viewerY)
     expect(viewerY).toBeLessThan(statusY)
 
-    // Save + ••• live inside the shared toolbar row; the retired action
-    // strip and the rich row are absent.
+    // The relocated ebar sits inside the toolbar row's own band (ADR-053):
+    // its box is within the row's Y range, above the title row, and the
+    // row keeps the fixed 40px height (host padding restyled to fit).
     const row = page.getByTestId('file-toolbar-row')
+    const rowBox = await row.boundingBox()
+    const ebarBox = await page
+      .getByTestId('file-note-ebar-slot')
+      .locator('.de-ebar')
+      .first()
+      .boundingBox()
+    expect(rowBox?.height).toBe(40)
+    expect(ebarBox).not.toBeNull()
+    // 1px tolerance: the row's content box is 39px (40px border-box minus
+    // its bottom border) and the 40px ebar centers in it, spilling a
+    // transparent-background half pixel above/below — invisible, and the
+    // controls themselves sit well inside the row.
+    expect(ebarBox?.y ?? -1).toBeGreaterThanOrEqual((rowBox?.y ?? 999) - 1)
+    expect((ebarBox?.y ?? 999) + (ebarBox?.height ?? 999)).toBeLessThanOrEqual(
+      (rowBox?.y ?? -1) + 40 + 1
+    )
+
+    // Save + ••• live inside the shared toolbar row beside the ebar slot;
+    // the retired action strip and the rich row are absent.
     await expect(row.getByTestId('file-note-save-button')).toBeVisible()
     await expect(row.getByTestId('file-note-more-menu')).toBeVisible()
     await expect(page.getByTestId('file-note-action-strip')).toHaveCount(0)
     await expect(page.getByTestId('rich-toolbar-row')).toHaveCount(0)
 
-    // Full engine ebar control set — style picker, font picker and table
-    // button are exactly what the FormatBar subset lacks, so their
-    // presence proves no substitution happened (ADR-045 decision 1).
-    const ebar = page.getByTestId('file-note-viewer').locator('.de-ebar').first()
+    // Full engine ebar control set in the slot — style picker, font picker
+    // and table button are exactly what the FormatBar subset lacks, so
+    // their presence proves no substitution happened (ADR-045 decision 1,
+    // relocated whole by ADR-053).
+    const ebar = page.getByTestId('file-note-ebar-slot').locator('.de-ebar').first()
     await expect(ebar.locator('[title="Paragraph style"]')).toBeVisible()
     await expect(ebar.locator('[title="Font"]')).toBeVisible()
     await expect(ebar.locator('[title="Insert table"]')).toBeVisible()
 
-    // Flush presentation: ebar host shares the toolbar row's chrome surface
-    // and single bottom border; the ebar pill has no radius; the preview
+    // Flush presentation: the relocated ebar host shares the toolbar row's
+    // chrome surface and carries no bottom border of its own (the row owns
+    // the single border); the ebar pill has no radius; the preview
     // container has no card border/radius. No boxed seams.
     const flushStyles = (): Promise<{
       hostBg: string
       rowBg: string
-      hostBorder: string
-      rowBorder: string
+      hostBorderBottomWidth: string
+      rowBorderBottomWidth: string
       ebarRadius: string
       previewBorderTopWidth: string
       previewRadius: string
     }> =>
       page.getByTestId('file-note-viewer').evaluate((root) => {
-        const host = root.querySelector('.de-ebar-host')
-        const ebarEl = root.querySelector('.de-ebar')
+        const slotEl = document.querySelector('[data-testid="file-note-ebar-slot"]')
+        const host = slotEl?.querySelector('.de-ebar-host')
+        const ebarEl = slotEl?.querySelector('.de-ebar')
         const toolbarRow = document.querySelector('[data-testid="file-toolbar-row"]')
         const preview = root.parentElement
         const hs = host ? getComputedStyle(host) : null
@@ -655,8 +693,8 @@ test.describe('File Note Phase 2 editing', () => {
         return {
           hostBg: hs?.backgroundColor ?? '',
           rowBg: rs?.backgroundColor ?? '',
-          hostBorder: hs?.borderBottomColor ?? '',
-          rowBorder: rs?.borderBottomColor ?? '',
+          hostBorderBottomWidth: hs?.borderBottomWidth ?? '',
+          rowBorderBottomWidth: rs?.borderBottomWidth ?? '',
           ebarRadius: es?.borderRadius ?? '',
           previewBorderTopWidth: ps?.borderTopWidth ?? '',
           previewRadius: ps?.borderRadius ?? ''
@@ -664,7 +702,8 @@ test.describe('File Note Phase 2 editing', () => {
       })
     const light = await flushStyles()
     expect(light.hostBg).toBe(light.rowBg)
-    expect(light.hostBorder).toBe(light.rowBorder)
+    expect(light.hostBorderBottomWidth).toBe('0px')
+    expect(light.rowBorderBottomWidth).toBe('1px')
     expect(light.ebarRadius).toBe('0px')
     expect(light.previewBorderTopWidth).toBe('0px')
     expect(light.previewRadius).toBe('0px')
@@ -673,16 +712,185 @@ test.describe('File Note Phase 2 editing', () => {
     // Dark scheme: same flush equalities, no boxed seams.
     await page.emulateMedia({ colorScheme: 'dark' })
     await page.reload()
-    await expect(page.getByTestId('file-note-viewer').locator('.de-ebar').first()).toBeVisible({
+    await expect(page.getByTestId('file-note-ebar-slot').locator('.de-ebar').first()).toBeVisible({
       timeout: 20_000
     })
     const dark = await flushStyles()
     expect(dark.hostBg).toBe(dark.rowBg)
-    expect(dark.hostBorder).toBe(dark.rowBorder)
+    expect(dark.hostBorderBottomWidth).toBe('0px')
+    expect(dark.rowBorderBottomWidth).toBe('1px')
     expect(dark.ebarRadius).toBe('0px')
     expect(dark.previewBorderTopWidth).toBe('0px')
     expect(dark.previewRadius).toBe('0px')
     await page.screenshot({ path: `${CHROME13_OUT}/docx-dark.png` })
+  })
+
+  test('ADR-053 relocated ebar: Bold click keeps document selection (focus retention)', async ({
+    page
+  }) => {
+    test.setTimeout(180_000)
+    await page.setViewportSize({ width: 1920, height: 1080 })
+    await uploadFixture(page, 'sample.docx', DOCX_MIME)
+    const slot = page.getByTestId('file-note-ebar-slot')
+    await expect(slot.locator('.de-ebar').first()).toBeVisible({ timeout: 20_000 })
+    const token = 'FOCUSTOKEN_RELOC'
+    await page.getByText('SPIKE_TOKEN_DOCX paragraph text for extraction.').click()
+    await page.keyboard.press('End')
+    await page.keyboard.type(` ${token}`)
+    for (let i = 0; i < token.length; i++) {
+      await page.keyboard.press('Shift+ArrowLeft')
+    }
+    // Click the relocated bar's Bold button with the mouse: the engine
+    // button's onMouseDown contract (ui.d.ts) prevents default, so the
+    // document selection must survive the click and Bold must apply.
+    await slot.locator('[title*="Bold"]').first().click()
+    const selection = await page.evaluate(() => window.getSelection()?.toString() ?? '')
+    expect(selection).toContain(token)
+    const tokenIsBold = await page.getByTestId('file-note-viewer').evaluate((root, text) => {
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
+      let node: Node | null = walker.nextNode()
+      while (node !== null) {
+        if ((node.textContent ?? '').includes(text)) {
+          let el: HTMLElement | null = node.parentElement
+          while (el !== null && el !== root) {
+            if (el.tagName === 'STRONG' || el.tagName === 'B') return true
+            const weight = getComputedStyle(el).fontWeight
+            if (weight === 'bold' || weight === 'bolder' || Number.parseInt(weight, 10) >= 600) {
+              return true
+            }
+            el = el.parentElement
+          }
+        }
+        node = walker.nextNode()
+      }
+      return false
+    }, token)
+    expect(tokenIsBold).toBe(true)
+  })
+
+  test('ADR-053 relocated ebar: dropdown popup is not clipped by the 40px row', async ({
+    page
+  }) => {
+    test.setTimeout(180_000)
+    await page.setViewportSize({ width: 1920, height: 1080 })
+    await uploadFixture(page, 'sample.docx', DOCX_MIME)
+    const slot = page.getByTestId('file-note-ebar-slot')
+    await expect(slot.locator('.de-ebar').first()).toBeVisible({ timeout: 20_000 })
+    // Font is disabled without a document selection; select text first.
+    await page.getByText('SPIKE_TOKEN_DOCX paragraph text for extraction.').click()
+    await page.keyboard.press('End')
+    for (let i = 0; i < 5; i++) {
+      await page.keyboard.press('Shift+ArrowLeft')
+    }
+    await slot.locator('[title="Font"]').click({ timeout: 10_000 })
+    const pop = slot.locator('.de-dd-pop').first()
+    await expect(pop).toBeVisible({ timeout: 10_000 })
+    const rowBox = await page.getByTestId('file-toolbar-row').boundingBox()
+    const popBox = await pop.boundingBox()
+    expect(popBox).not.toBeNull()
+    // The popup extends below the fixed-height row (over the title row /
+    // document) instead of being clipped by it.
+    expect((popBox?.y ?? 0) + (popBox?.height ?? 0)).toBeGreaterThan((rowBox?.y ?? 0) + 40)
+    const hit = await page.evaluate(
+      (pt) => {
+        const el = document.elementFromPoint(pt.x, pt.y)
+        return el ? `${el.tagName}.${el.className}` : 'none'
+      },
+      { x: (popBox?.x ?? 0) + 10, y: (popBox?.y ?? 0) + 10 }
+    )
+    expect(hit).toContain('de-dd')
+    await page.keyboard.press('Escape')
+  })
+
+  test('ADR-053 relocated ebar at 390px: Save + ••• reachable, engine More popover works', async ({
+    page
+  }) => {
+    test.setTimeout(180_000)
+    await uploadFixture(page, 'sample.docx', DOCX_MIME)
+    await expect(page.getByTestId('file-note-ebar-slot').locator('.de-ebar').first()).toBeVisible({
+      timeout: 20_000
+    })
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.waitForTimeout(800)
+    // Save + ••• stay inside the viewport (the slot flexes and the engine
+    // bar collapses its tail into its own More popover).
+    const saveBox = await page.getByTestId('file-note-save-button').boundingBox()
+    const moreBox = await page.getByTestId('file-note-more-menu').boundingBox()
+    expect(saveBox).not.toBeNull()
+    expect(moreBox).not.toBeNull()
+    expect((saveBox?.x ?? 999) + (saveBox?.width ?? 999)).toBeLessThanOrEqual(390)
+    expect((moreBox?.x ?? 999) + (moreBox?.width ?? 999)).toBeLessThanOrEqual(390)
+    await expect(page.getByTestId('file-note-save-button')).toBeVisible()
+    await expect(page.getByTestId('file-note-more-menu')).toBeVisible()
+    const moreTools = page
+      .getByTestId('file-note-ebar-slot')
+      .locator('[title="More tools"]')
+      .first()
+    await expect(moreTools).toBeVisible({ timeout: 10_000 })
+    await moreTools.click()
+    await expect(
+      page.getByTestId('file-note-ebar-slot').locator('.de-ebar-more').first()
+    ).toBeVisible({ timeout: 10_000 })
+    await page.keyboard.press('Escape')
+    // The ••• menu still opens above the ebar layer at this width.
+    await page.getByTestId('file-note-more-menu').click()
+    await expect(page.getByTestId('file-note-download')).toBeVisible({ timeout: 10_000 })
+    await page.keyboard.press('Escape')
+  })
+
+  test('ADR-053 relocation survives format switches with no leaked ebar or page errors', async ({
+    page
+  }) => {
+    test.setTimeout(240_000)
+    await page.setViewportSize({ width: 1920, height: 1080 })
+    const pageErrors: string[] = []
+    page.on('pageerror', (e) => pageErrors.push(e.message))
+    await uploadFixture(page, 'sample.docx', DOCX_MIME)
+    const slot = page.getByTestId('file-note-ebar-slot')
+    await expect(slot.locator('.de-ebar').first()).toBeVisible({ timeout: 20_000 })
+
+    // Editable → editable (different engine toolbar): xlsx.
+    await page.getByTestId('file-note-file-input').setInputFiles({
+      name: 'sample.xlsx',
+      mimeType: XLSX_MIME,
+      buffer: fixture('sample.xlsx')
+    })
+    await expect(page.getByTestId('file-note-viewer')).toContainText('SPIKE_TOKEN_XLSX', {
+      timeout: 20_000
+    })
+    await expect(slot.locator('.de-ebar').first()).toBeVisible({ timeout: 20_000 })
+    await expect(page.getByTestId('file-note-viewer').locator('.de-ebar')).toHaveCount(0)
+
+    // Editable → view-only: pdf (no ebar anywhere, slot empty, row 40px).
+    await page.getByTestId('file-note-file-input').setInputFiles({
+      name: 'sample.pdf',
+      mimeType: 'application/pdf',
+      buffer: fixture('sample.pdf')
+    })
+    await expect(page.getByTestId('file-note-viewer')).toContainText('SPIKE_TOKEN_PDF', {
+      timeout: 20_000
+    })
+    await expect(page.locator('.de-ebar')).toHaveCount(0)
+    await expect(slot.locator('.de-ebar-host')).toHaveCount(0)
+    expect((await page.getByTestId('file-toolbar-row').boundingBox())?.height).toBe(40)
+
+    // View-only → editable again: docx.
+    await page.getByTestId('file-note-file-input').setInputFiles({
+      name: 'sample.docx',
+      mimeType: DOCX_MIME,
+      buffer: fixture('sample.docx')
+    })
+    await expect(slot.locator('.de-ebar').first()).toBeVisible({ timeout: 20_000 })
+
+    // Unmount (navigate to a rich page): no leaked host/bar nodes, and no
+    // React removeChild crash from the engine-owned node.
+    const otherTitle = uniqueTitle(`${SPEC_PREFIX}RelocOther`)
+    await createPageViaDialog(page, otherTitle, 'rich')
+    await openViaFinder(page, otherTitle)
+    await expect(page.getByTestId('rich-editor')).toBeVisible({ timeout: 20_000 })
+    await expect(page.locator('.de-ebar')).toHaveCount(0)
+    await expect(page.locator('.de-ebar-host')).toHaveCount(0)
+    expect(pageErrors.filter((e) => /removeChild|NotFoundError/i.test(e))).toEqual([])
   })
 
   test('save during an upload revision is ignored (no second revision)', async ({ page }) => {
@@ -711,6 +919,20 @@ test.describe('File Note Phase 2 editing', () => {
     })
     // Poll until the held upload request is actually in flight, then try Save.
     await expect.poll(() => revisionRequests).toBe(1)
+    // ADR-053 revisionBusy branch: the upload flight drives revisionBusy,
+    // and inputBlocked (saveInFlight || revisionBusy) must inert the
+    // relocated ebar slot in the shared row exactly like the viewer, so
+    // no formatting click can land over bytes about to be replaced.
+    await expect
+      .poll(async () =>
+        page.getByTestId('file-note-ebar-slot').evaluate((el) => (el as HTMLElement).inert)
+      )
+      .toBe(true)
+    await expect
+      .poll(async () =>
+        page.getByTestId('file-note-viewer').evaluate((el) => (el as HTMLElement).inert)
+      )
+      .toBe(true)
     await page.getByTestId('file-note-save-button').click()
     await page.waitForTimeout(500)
     expect(revisionRequests).toBe(1)
@@ -1334,6 +1556,54 @@ test.describe('File Note Phase 2 editing', () => {
     await expect(page.getByTestId('file-note-save-button')).toBeDisabled({ timeout: 20_000 })
     await expect(viewer).toContainText('EDITED_TOKEN_LINKS', { timeout: 20_000 })
     expect(await readHostileTargets()).toEqual([])
+  })
+
+  test('ADR-053 hostile links are neutralized in the relocated ebar slot', async ({ page }) => {
+    test.setTimeout(180_000)
+    await uploadFixture(page, 'sample.docx', DOCX_MIME)
+    const slot = page.getByTestId('file-note-ebar-slot')
+    await expect(slot.locator('.de-ebar').first()).toBeVisible({ timeout: 20_000 })
+    // The relocated bar sits outside the viewer container, so the viewer's
+    // observer cannot see it: document-viewer.tsx attaches a second
+    // MutationObserver to the slot subtree running the same
+    // neutraliseHostileLinks policy (ADR-053 decision 6). The ebar renders
+    // toolbar controls, not document links, so no document-supplied href
+    // can be seeded through a fixture — instead dispatch hostile anchors
+    // into the engine-owned slot host and assert the slot observer strips
+    // their targets in place. If the slot observer is removed, the
+    // javascript:/data: targets below survive and this test fails.
+    await slot.evaluate((el) => {
+      const host = el.querySelector('.de-ebar-host') ?? el
+      const anchor = document.createElement('a')
+      anchor.setAttribute('href', 'javascript:alert(1)')
+      anchor.setAttribute('data-testid', 'hostile-slot-probe')
+      anchor.textContent = 'probe'
+      host.appendChild(anchor)
+      const svgAnchor = document.createElementNS('http://www.w3.org/2000/svg', 'a')
+      svgAnchor.setAttributeNS(
+        'http://www.w3.org/1999/xlink',
+        'xlink:href',
+        'data:text/html,<script>alert(1)</script>'
+      )
+      svgAnchor.setAttribute('data-testid', 'hostile-slot-probe-svg')
+      host.appendChild(svgAnchor)
+    })
+    await expect
+      .poll(async () =>
+        slot.locator('[data-testid="hostile-slot-probe"]').evaluate((el) => el.getAttribute('href'))
+      )
+      .toBeNull()
+    await expect
+      .poll(async () =>
+        slot
+          .locator('[data-testid="hostile-slot-probe-svg"]')
+          .evaluate((el) => el.getAttribute('xlink:href'))
+      )
+      .toBeNull()
+    // Neutralized in place, not removed: the probe nodes survive with
+    // their hostile targets stripped by the slot observer.
+    await expect(slot.locator('[data-testid="hostile-slot-probe"]')).toHaveCount(1)
+    await expect(slot.locator('[data-testid="hostile-slot-probe-svg"]')).toHaveCount(1)
   })
 
   async function uploadDiagramSource(page: Page, name: string, source: string): Promise<string> {
