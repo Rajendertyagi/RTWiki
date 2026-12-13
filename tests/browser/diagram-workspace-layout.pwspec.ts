@@ -796,6 +796,29 @@ test.describe('Diagram page layout', () => {
       )
       .toBe(true)
 
+    // Poll the fit assertion itself: under full-suite load the settle check
+    // above can pass during a Motion animation pause while the SVG is still
+    // scaling into its box, so a one-shot measurement can catch the overflow
+    // mid-animation. Re-measure until the SVG actually sits inside the box.
+    await expect
+      .poll(
+        async () =>
+          await page.evaluate(() => {
+            const box = (sel: string) => {
+              const el = document.querySelector(sel)
+              if (!el) return null
+              const r = el.getBoundingClientRect()
+              return { height: r.height, bottom: r.bottom }
+            }
+            const container = box('[data-testid="diagram-block-1-container"]')
+            const svg = box('[data-testid="diagram-block-1-svg"] svg')
+            if (container === null || svg === null) return false
+            return svg.height <= container.height && svg.bottom <= container.bottom
+          }),
+        { timeout: 10_000, message: 'the diagram must settle inside its stored-height box' }
+      )
+      .toBe(true)
+
     const measured = await page.evaluate(() => {
       const box = (sel: string) => {
         const el = document.querySelector(sel)

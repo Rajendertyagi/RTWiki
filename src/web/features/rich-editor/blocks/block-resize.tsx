@@ -416,9 +416,23 @@ export function ResizableBlockContainer({
     if (origin === null) return
     event.currentTarget.releasePointerCapture(event.pointerId)
     dragOriginRef.current = null
-    if (dragSize !== null) {
-      const requestedWidth = Math.round(dragSize.width)
-      const requestedHeight = Math.round(dragSize.height)
+    // Bare click (no movement): never commit. Computing from the up event
+    // would clamp a stored sub-minimum width up to the floor on a click
+    // that asked for nothing.
+    const moved = event.clientX !== origin.pointerX || event.clientY !== origin.pointerY
+    if (dragSize !== null && moved) {
+      // Final size from THIS event's coordinates, not the last pointermove
+      // state: under load the browser coalesces/drops moves and React state
+      // lags the pointer, so dragSize can stop well short of where the
+      // pointer actually released (measured: a boundary drag committing
+      // ~246px instead of the boundary). The up event always carries the
+      // true final position.
+      const requestedWidth = Math.round(
+        clampWidth(origin.startWidth + (event.clientX - origin.pointerX), origin.maxWidth)
+      )
+      const requestedHeight = Math.round(
+        clampHeight(origin.startHeight + (event.clientY - origin.pointerY), minHeight)
+      )
       // Republished so the box holds the requested size while the commit travels, and
       // deliberately NOT cleared here. Clearing from this handler is what made the
       // Diagram page jump to the full column width for ~280ms on release; the layout

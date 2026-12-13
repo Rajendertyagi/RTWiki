@@ -434,9 +434,19 @@ test.describe('diagram block resize geometry', () => {
     ).toBeGreaterThanOrEqual(169)
 
     // The keyboard cannot go below the floor, and the floor is honoured in the store.
+    // Poll for the commit instead of a fixed wait: under full-suite load ten
+    // rapid presses commit asynchronously and a fixed 900ms can expire first.
     await page.getByTestId(DIAGRAM_PAGE.handle).focus()
     for (let i = 0; i < 10; i++) await page.keyboard.press('ArrowDown')
-    await page.waitForTimeout(900)
+    await expect
+      .poll(
+        async () => {
+          const g = await geometry()
+          return g.dataHeight !== null && Number(g.dataHeight) >= 169 && g.height >= 169
+        },
+        { timeout: 10_000, message: 'the floor must commit within the poll window' }
+      )
+      .toBe(true)
     const atFloor = await geometry()
     expect(atFloor.dataHeight, 'the floor must be committed, not merely painted').not.toBeNull()
     expect(
@@ -446,6 +456,21 @@ test.describe('diagram block resize geometry', () => {
     expect(atFloor.height).toBeGreaterThanOrEqual(169)
 
     // And at the floor, all eight controls are inside the card that clips them.
+    // Poll: the card can still be animating to the floor when first measured.
+    await expect
+      .poll(
+        async () => {
+          const p = await controlPlacement(
+            page,
+            DIAGRAM_PAGE.container,
+            'section[data-testid="diagram-block-0"]',
+            'diagram-block-0'
+          )
+          return p.outside.length === 0 && p.padInside && p.controlsInside
+        },
+        { timeout: 10_000, message: 'controls must settle inside the card at the floor' }
+      )
+      .toBe(true)
     const placement = await controlPlacement(
       page,
       DIAGRAM_PAGE.container,
@@ -487,13 +512,28 @@ test.describe('diagram block resize geometry', () => {
     await seedDiagramPage(request, title, { height: '140', width: '700' })
     await page.setViewportSize({ width: 1440, height: 900 })
     await openSurface(page, title, `${DIAGRAM_PAGE.blockSvg} svg`)
-    await page.waitForTimeout(100)
 
     expect(
       await page.locator(DIAGRAM_PAGE.container).getAttribute('data-height'),
       'the stored value is left alone'
     ).toBe('140')
 
+    // Poll placement instead of a fixed wait: under load the card layout can
+    // still be settling when first measured.
+    await expect
+      .poll(
+        async () => {
+          const p = await controlPlacement(
+            page,
+            DIAGRAM_PAGE.container,
+            'section[data-testid="diagram-block-0"]',
+            'diagram-block-0'
+          )
+          return p.outside.length === 0 && p.padInside
+        },
+        { timeout: 10_000, message: 'controls must settle inside the legacy short card' }
+      )
+      .toBe(true)
     const placement = await controlPlacement(
       page,
       DIAGRAM_PAGE.container,
