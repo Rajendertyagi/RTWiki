@@ -657,6 +657,14 @@ export const plantumlSupportFileLoader: PlantumlSupportFileLoader = createPlantu
  *   settle, because JS module caching means forgetting the singleton does
  *   not unload a hung engine. Fresh-instance recovery applies only on an
  *   actual engine crash (upstream semantics) and on failed load.
+ * - Queued-caller watchdog: a caller still waiting behind a hung render
+ *   must not pend forever. When the engine is marked suspect, every queued
+ *   caller arms a timer of one watchdog duration; if its run has not
+ *   started by then it settles `timeout` without ever touching the engine
+ *   (single-slot serialization is preserved — no concurrent render ever
+ *   starts). A caller enqueued while the engine is already suspect arms
+ *   immediately. If the stale render settles within the grace window, the
+ *   queued run starts normally and its own per-render watchdog governs.
  */
 export class PlantumlEngineHost {
   private readonly loadEngine: PlantumlEngineLoader
@@ -665,6 +673,8 @@ export class PlantumlEngineHost {
   private enginePromise: Promise<PlantumlEngineLike> | null = null
   private queue: Promise<unknown> = Promise.resolve()
   private suspect = false
+  /** Armers for callers still queued behind an in-flight render. */
+  private queuedArmers = new Set<() => void>()
 
   constructor(deps: {
     loadEngine: PlantumlEngineLoader
@@ -710,7 +720,38 @@ export class PlantumlEngineHost {
     const timeoutPromise = new Promise<PlantumlRenderOutcome>((resolve) => {
       settleTimeout = resolve
     })
+    // Queued-caller watchdog (see class doc): armed when the engine is
+    // marked suspect — or immediately when enqueued behind an already
+    // suspect engine — and disarmed the moment this caller's run starts.
+    // Firing settles this caller `timeout` without touching the engine, so
+    // a hung render can never wedge the queue behind it forever.
+    let queueTimer: ReturnType<typeof setTimeout> | null = null
+    let started = false
+    let queueTimedOut = false
+    const armQueueTimer = (): void => {
+      if (started || queueTimer !== null) return
+      queueTimer = setTimeout(() => {
+        queueTimer = null
+        queueTimedOut = true
+        this.queuedArmers.delete(armQueueTimer)
+        settleTimeout({ kind: 'timeout' })
+      }, this.timeoutMs)
+    }
+    const disarmQueueTimer = (): void => {
+      if (queueTimer !== null) {
+        clearTimeout(queueTimer)
+        queueTimer = null
+      }
+    }
+    this.queuedArmers.add(armQueueTimer)
+    if (this.suspect) armQueueTimer()
     const run = async (): Promise<PlantumlRenderOutcome> => {
+      started = true
+      disarmQueueTimer()
+      this.queuedArmers.delete(armQueueTimer)
+      if (queueTimedOut) {
+        return { kind: 'timeout' }
+      }
       if (signal?.aborted) {
         return { kind: 'cancelled' }
       }
@@ -725,6 +766,9 @@ export class PlantumlEngineHost {
       }
       const timer = setTimeout(() => {
         this.suspect = true
+        // Wake every caller still queued behind this hung render: each arms
+        // its one-watchdog grace timer (see class doc).
+        for (const arm of [...this.queuedArmers]) arm()
         settleTimeout({ kind: 'timeout' })
       }, this.timeoutMs)
       try {
@@ -760,6 +804,8 @@ export class PlantumlEngineHost {
     }
     let resolveAbort!: (outcome: PlantumlRenderOutcome) => void
     const onAbort = (): void => {
+      disarmQueueTimer()
+      this.queuedArmers.delete(armQueueTimer)
       resolveAbort({ kind: 'cancelled' })
     }
     const abortPromise = new Promise<PlantumlRenderOutcome>((resolve) => {

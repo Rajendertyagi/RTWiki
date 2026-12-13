@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { type APIRequestContext, expect, type Page, test } from '@playwright/test'
 import { purgeUntitledPages } from './utils/cleanup.js'
+import { waitForRow } from './utils/row-visibility.js'
 import { railHome } from './utils/shell.js'
 
 /** Shared `railHome` lives in ./utils/shell.js; this adds the editor assertion. */
@@ -234,6 +235,60 @@ test.describe('Rich Note lifecycle (real application)', () => {
     await expect(page.getByText('unsaved changes')).toHaveCount(0)
     await openNote(page, title)
     await expect(page.locator(editable)).toContainText('Pending flush line.')
+  })
+
+  test('creating a child while a save is pending flushes without data loss', async ({
+    page,
+    request
+  }) => {
+    // Regression: tree create-child called `setSelectedPage` directly,
+    // unmounting the editor and disposing its autosave debounce — edits
+    // typed inside the 2000 ms window were silently lost. The controller
+    // now flushes through the same gate as `handleSelectPage` before it
+    // selects the new child.
+    const title = uniqueTitle('CreateChildFlush probe')
+    const parentId = await seedPage(request, title, 'rich', '')
+    await page.goto('/')
+    await openNote(page, title)
+    await page.locator(editable).click()
+    await page.keyboard.type(' Child-create flush marker.')
+    // Prove the edit is still pending before navigating, so this test cannot
+    // pass vacuously on a slow machine where the natural 2000 ms autosave
+    // debounce fired during the menu waits below and saved the marker without
+    // the create-child flush. Both signals the app already exposes must hold
+    // at this instant: the status bar still reports the edit unsaved, and the
+    // stored parent content does not yet contain the marker.
+    await expect(page.getByTestId('workspace-status-bar')).toContainText('Unsaved changes')
+    const storedBefore = await request.get(`/api/pages/${parentId}`)
+    expect(JSON.stringify((await storedBefore.json()) as unknown)).not.toContain(
+      'Child-create flush marker'
+    )
+    // Act immediately — still inside the autosave debounce window.
+    await waitForRow(page, parentId)
+    const row = page.locator('[role="treeitem"]').filter({ hasText: title })
+    await row.click({ button: 'right' })
+    await expect(page.getByTestId('tree-context-menu')).toBeVisible()
+    await page.getByRole('menuitem', { name: 'Insert child note' }).hover()
+    await page.getByRole('menuitem', { name: 'New child Rich Note' }).click()
+
+    // The new child opened...
+    await expect(page.getByRole('tab', { name: /Untitled/i })).toHaveAttribute(
+      'aria-selected',
+      'true'
+    )
+    // ...and the parent's typed-but-undebounced edit reached the server.
+    await expect
+      .poll(
+        async () => {
+          const res = await request.get(`/api/pages/${parentId}`)
+          return JSON.stringify((await res.json()) as unknown)
+        },
+        { timeout: 15_000 }
+      )
+      .toContain('Child-create flush marker')
+    await openNote(page, title)
+    await expect(page.locator(editable)).toContainText('Child-create flush marker.')
+    await purgeUntitledPages(request)
   })
 
   test('dark theme restyles the editor surface', async ({ page, request }) => {

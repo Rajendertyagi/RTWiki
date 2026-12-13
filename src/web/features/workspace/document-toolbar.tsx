@@ -84,7 +84,24 @@ export interface DocumentToolbarProps {
 interface BarEntry {
   readonly node: ReactNode
   readonly pinned: boolean
+  /**
+   * The roving index this entry's control was assigned, or `null` for a
+   * divider or a disabled control (which consumes no index). Recorded so the
+   * shell can count how many focusable controls a measured split leaves on
+   * the bar — the overflow trigger's index is that count.
+   */
+  readonly focusableIndex: number | null
+  /** True for a control entry, false for a divider. */
+  readonly isControl: boolean
 }
+
+/**
+ * Placeholder tab index for the measurement pass. The overflow split is
+ * decided from control widths, which `tabIndex` does not affect, so the pass
+ * that only measures needs no real roving indices; the rendered pass rebuilds
+ * the same entries with them.
+ */
+const NO_TAB_INDEX = (): -1 => -1
 
 /** One resolved control: the declared control plus this editor's answer. */
 interface ResolvedControl {
@@ -243,8 +260,15 @@ export function DocumentToolbar({
     return out
   }, [capabilities, state])
 
+  // Enabled controls, in bar order. This — not `resolved.length` — is the
+  // population the roving indices count: disabled controls consume no index
+  // and are skipped by the arrow-key handler, so bounding the tracked index
+  // by the resolved length left it pointing past the enabled set whenever
+  // availability shrank without the resolved list changing length.
+  const enabledCount = resolved.filter((item) => item.availability.available).length
+
   const renderOne = useCallback(
-    (item: ResolvedControl, close?: () => void, labelled = false): ReactNode => {
+    (item: ResolvedControl, close?: () => void, labelled = false, tabIndex?: number): ReactNode => {
       const { control, label, availability, active, menu, run } = item
 
       // Narrowed once, at the top, so the reason is reachable below without
@@ -311,6 +335,7 @@ export function DocumentToolbar({
           aria-expanded={isOpen}
           data-toolbar-item=""
           data-testid={control.testId}
+          tabIndex={tabIndex}
           onClick={() => setMenuCapability(isOpen ? null : control.key)}
         >
           <control.Icon size={ICON_SIZE} />
@@ -361,6 +386,7 @@ export function DocumentToolbar({
            * which would have silently renamed all of them.
            */
           data-testid={control.testId}
+          tabIndex={tabIndex}
           // `data-disabled` and not `disabled`: a natively disabled button does
           // not fire `onMouseLeave` in every engine, and that is what kills the
           // tooltip -- so a greyed control could not say why it was greyed. Mantine
@@ -421,6 +447,7 @@ export function DocumentToolbar({
           aria-expanded={menu ? isOpen : undefined}
           data-toolbar-item=""
           data-testid={control.testId}
+          tabIndex={tabIndex}
           data-disabled={isAvailable ? undefined : true}
           data-unavailable-reason={reason ?? undefined}
           disabled={isAvailable ? undefined : true}
@@ -577,13 +604,30 @@ export function DocumentToolbar({
    * second implementation, which is the whole fault this migration exists to fix.
    */
   const buildItems = useCallback(
-    (close?: () => void, labelled = false): BarEntry[] => {
+    (
+      close: (() => void) | undefined,
+      labelled: boolean,
+      tabIndexFor: (index: number) => 0 | -1
+    ): BarEntry[] => {
       const entries: BarEntry[] = []
       // `push` returns a number, so this must not be an arrow returning the push
       // result: biome's `useIterableCallbackReturn` catches exactly that.
-      const push = (node: ReactNode, pinned = false): void => {
-        entries.push({ node, pinned })
+      const push = (
+        node: ReactNode,
+        pinned: boolean,
+        focusableIndex: number | null,
+        isControl: boolean
+      ): void => {
+        entries.push({ node, pinned, focusableIndex, isControl })
       }
+      // Roving index over the controls `focusable()` can actually land on:
+      // enabled controls only, in bar order — the same list the arrow-key
+      // handler walks. Disabled controls get tabIndex -1 and do not consume
+      // an index. Overflow (labelled) twins get no tabIndex: they live in a
+      // portalled dialog whose own Tab order is natural. The overflow
+      // trigger is not built here; it takes the next index after the enabled
+      // controls left on the bar, assigned where it is rendered below.
+      let focusableIndex = 0
       TOOLBAR_GROUPS.forEach((group, groupIndex) => {
         const inGroup = resolved.filter((item) =>
           group.controls.some((c) => c.key === item.control.key)
@@ -592,7 +636,12 @@ export function DocumentToolbar({
         // The divider belongs to the group it precedes, keyed by the group's own
         // name. A positional key would move the rule when a group emptied.
         if (groupIndex > 0) {
-          push(<span key={`${group.key}-divider`} className={classes.divider} />)
+          push(
+            <span key={`${group.key}-divider`} className={classes.divider} />,
+            false,
+            null,
+            false
+          )
         }
         for (const [index, item] of inGroup.entries()) {
           /*
@@ -614,7 +663,20 @@ export function DocumentToolbar({
            * zero-width spacer would measure as a unit and a real one would swallow
            * the whole bar.
            */
-          push(renderOne(item, close, labelled), group.align === 'end' && index === 0)
+          const isFocusableControl = item.availability.available
+          const assignedIndex = isFocusableControl ? focusableIndex : null
+          const tabIndex = labelled
+            ? undefined
+            : isFocusableControl
+              ? tabIndexFor(focusableIndex)
+              : -1
+          if (isFocusableControl) focusableIndex += 1
+          push(
+            renderOne(item, close, labelled, tabIndex),
+            group.align === 'end' && index === 0,
+            assignedIndex,
+            true
+          )
         }
       })
       return entries
@@ -622,17 +684,49 @@ export function DocumentToolbar({
     [renderOne, resolved]
   )
 
-  const entries = useMemo(() => buildItems(), [buildItems])
+  // Measurement pass: the same entries with placeholder tab indices, used
+  // only to decide the overflow split. `tabIndex` does not affect widths, so
+  // the split measured here is the split the rendered pass below applies.
+  const measurementEntries = useMemo(() => buildItems(undefined, false, NO_TAB_INDEX), [buildItems])
+  const measurementKeyed = Children.toArray(measurementEntries.map((entry) => entry.node))
+  const { split, barRef, slotProps } = useToolbarOverflow(measurementKeyed, {
+    isDivider,
+    moreButtonWidth: OVERFLOW_CONTROL_WIDTH,
+    reservedWidth: trailingWidth
+  })
+
+  // Focusable controls the split leaves on the bar, and whether the overflow
+  // trigger is among the rendered controls. The trigger takes the next index
+  // after the visible enabled controls — its place in the DOM order the
+  // arrow-key handler walks — so the bar keeps exactly one tab stop in the
+  // overflow state instead of the trigger's native tabbability adding a
+  // second one beside the roving stop.
+  const visibleFocusableCount =
+    split === null
+      ? enabledCount
+      : measurementEntries.slice(0, split).filter((entry) => entry.focusableIndex !== null).length
+  const overflowPresent =
+    split !== null && measurementEntries.slice(split).some((entry) => entry.isControl)
+
+  // Roving focus over the controls actually rendered on the bar: visible
+  // enabled controls plus the overflow trigger when present. Bounding the
+  // tracked index by this rendered count — rather than the resolved or total
+  // enabled length — is what keeps a shrink (a control becoming unavailable,
+  // or moving into the overflow panel) from stranding the bar without a tab
+  // stop. Created after the split is known because the split decides the
+  // count; `buildItems` receives `tabIndexAt` as an argument for the same
+  // reason.
+  const roving = useRovingFocus(visibleFocusableCount + (overflowPresent ? 1 : 0))
+
+  const entries = useMemo(
+    () => buildItems(undefined, false, roving.tabIndexAt),
+    [buildItems, roving.tabIndexAt]
+  )
   const items = useMemo(() => entries.map((entry) => entry.node), [entries])
 
   // `Children.toArray` assigns a key to every child, which the slot wrappers key
   // off so a control keeps its node across a re-render among its siblings.
   const keyed = Children.toArray(items)
-  const { split, barRef, slotProps } = useToolbarOverflow(keyed, {
-    isDivider,
-    moreButtonWidth: OVERFLOW_CONTROL_WIDTH,
-    reservedWidth: trailingWidth
-  })
 
   const visible = split === null ? keyed : keyed.slice(0, split)
 
@@ -663,11 +757,11 @@ export function DocumentToolbar({
     const close = (): void => setMoreOpen(false)
     // Rebuilt with the same function, then sliced at the same measured index.
     return withoutDividers(
-      Children.toArray(buildItems(close, true).map((entry) => entry.node)).slice(split)
+      Children.toArray(buildItems(close, true, NO_TAB_INDEX).map((entry) => entry.node)).slice(
+        split
+      )
     )
   }, [buildItems, split])
-
-  const roving = useRovingFocus(keyed.length)
 
   const keyFor = (item: ReactNode): string =>
     isValidElement(item) && item.key !== null ? String(item.key) : ''
@@ -689,10 +783,9 @@ export function DocumentToolbar({
           className={entries[index]?.pinned ? `${classes.slot} ${classes.pinnedEnd}` : classes.slot}
           key={keyFor(item)}
           {...slotProps(index)}
-          // The wrapper carries the roving tabindex rather than the button, so
-          // the measured box and the focusable box are the same box. Splitting
-          // them is how a control ends up focusable somewhere it is not drawn.
-          tabIndex={roving.tabIndexAt(index)}
+          // Measurement only: the roving tab stop lives on the control
+          // button inside (see `buildItems`), so Tab reaches an activatable
+          // element — never this wrapper, which has nothing to activate.
         >
           {item}
         </span>
@@ -753,6 +846,10 @@ export function DocumentToolbar({
               onClick={() => setMoreOpen((open) => !open)}
               className={classes.moreButton}
               data-toolbar-item=""
+              // The next roving index after the enabled controls left on the
+              // bar, so the trigger shares the bar's single tab stop instead
+              // of adding a second, native one beside it.
+              tabIndex={roving.tabIndexAt(visibleFocusableCount)}
               // Both ids predate this shell: `toolbar-more` and
               // `toolbar-overflow-panel` are used by eighteen assertions across six
               // existing specs, so they are the shell's contract, not a detail to be

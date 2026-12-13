@@ -119,7 +119,30 @@ export interface PagesController {
 
 const SEARCH_DEBOUNCE_MS = 300
 
-export function usePagesController(): PagesController {
+export interface PagesControllerOptions {
+  /**
+   * Flush gate run immediately before any selection change this controller
+   * makes itself (`createChild`, `createSiblingAfter`, `createPage`,
+   * `duplicatePage` each end in `setSelectedPage(newPage)`). Resolves true
+   * only when leaving the current page is safe — i.e. its pending autosave
+   * has drained. App supplies its one flush gate (`flushQuietly`, the same
+   * gate `handleSelectPage` uses); on false the controller does not select
+   * the new page, mirroring `handleSelectPage`'s refusal, and the gate has
+   * already surfaced the pending-flush error. Absent (tests, headless
+   * harnesses) navigation is ungated.
+   *
+   * Why inside the controller rather than at each call site: the selection
+   * change happens here, after an `await`ed API call, and the mounted
+   * editor unmounts the moment it lands — disposing its autosave debounce
+   * and silently dropping typed-but-undebounced edits. Gating at the call
+   * sites in App would leave every other caller (dashboard, dialogs,
+   * workspace `onCreatePage`) one forgotten wrapper away from the same
+   * loss. One gate, at the one place selection actually changes.
+   */
+  flushBeforeNavigate?: () => Promise<boolean>
+}
+
+export function usePagesController(options: PagesControllerOptions = {}): PagesController {
   const [pages, setPages] = useState<Page[]>([])
   const [selectedPage, setSelectedPage] = useState<Page | null>(null)
   const [loading, setLoading] = useState(true)
@@ -128,6 +151,16 @@ export function usePagesController(): PagesController {
   const [sidebarFilter, setSidebarFilter] = useState('')
   const [mutationStatus, setMutationStatus] = useState<MutationStatus>('idle')
   const [mutationError, setMutationError] = useState<string | null>(null)
+
+  // The flush gate is read through a ref so an inline callback from the
+  // caller cannot churn the memoised mutations below (the same reason
+  // `useAutosave` routes `onSave` through a ref).
+  const flushBeforeNavigateRef = useRef(options.flushBeforeNavigate)
+  flushBeforeNavigateRef.current = options.flushBeforeNavigate
+  const flushGate = useCallback(async (): Promise<boolean> => {
+    const gate = flushBeforeNavigateRef.current
+    return gate ? gate() : true
+  }, [])
 
   const searchSeqRef = useRef(0)
   const searchAbortRef = useRef<AbortController | null>(null)
@@ -360,6 +393,11 @@ export function usePagesController(): PagesController {
           parentId
         })
         setPages((prev) => [...prev, page])
+        // Flush-before-navigate: selecting the child unmounts the current
+        // editor and disposes its pending debounce. On refusal the child
+        // stays in the tree unselected and the user stays put, exactly as
+        // `handleSelectPage` behaves on a failed flush.
+        if (!(await flushGate())) return
         setSelectedPage(page)
       } catch (err) {
         const message = err instanceof Error ? err.message : 'Failed to create page'
@@ -367,7 +405,7 @@ export function usePagesController(): PagesController {
         setMutationError(message)
       }
     },
-    []
+    [flushGate]
   )
 
   /**
@@ -394,6 +432,8 @@ export function usePagesController(): PagesController {
           newPosition: reference.position + 1
         })
         applyMoveReconciliation(reconciliation)
+        // Flush-before-navigate, as in `createChild`.
+        if (!(await flushGate())) return
         setSelectedPage(page)
       } catch (err) {
         const message = err instanceof Error ? err.message : 'Failed to create page'
@@ -401,7 +441,7 @@ export function usePagesController(): PagesController {
         setMutationError(message)
       }
     },
-    [pages, applyMoveReconciliation]
+    [pages, applyMoveReconciliation, flushGate]
   )
 
   const createPage = useCallback(
@@ -425,6 +465,14 @@ export function usePagesController(): PagesController {
         // bare refreshPages() would bounce the user back to the dashboard
         // while the refetch is in flight.
         setPages((prev) => [page, ...prev.filter((p) => p.id !== page.id)])
+        // Flush-before-navigate, as in `createChild`. On refusal the page
+        // exists in the tree but is not selected, and the caller is told so
+        // by the returned page going unselected — `handleSelectPage`'s
+        // failure behaviour (stay, banner already shown by the gate).
+        if (!(await flushGate())) {
+          setMutationStatus('idle')
+          return page
+        }
         setSelectedPage(page)
         setMutationStatus('saved')
         scheduleReset()
@@ -444,7 +492,7 @@ export function usePagesController(): PagesController {
         throw err instanceof Error ? err : new Error(message)
       }
     },
-    [scheduleReset]
+    [scheduleReset, flushGate]
   )
 
   /**
@@ -584,6 +632,13 @@ export function usePagesController(): PagesController {
       try {
         const page = await api.duplicatePage(id)
         setPages((prev) => [page, ...prev.filter((p) => p.id !== page.id)])
+        // Flush-before-navigate, as in `createChild`: duplicating the open
+        // page from the tree used to navigate away from its unflushed edits.
+        if (!(await flushGate())) {
+          setMutationStatus('idle')
+          refreshPages()
+          return page
+        }
         setSelectedPage(page)
         setMutationStatus('saved')
         scheduleReset()
@@ -596,7 +651,7 @@ export function usePagesController(): PagesController {
         return null
       }
     },
-    [refreshPages, scheduleReset]
+    [refreshPages, scheduleReset, flushGate]
   )
 
   /**

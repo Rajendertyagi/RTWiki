@@ -368,6 +368,44 @@ describe('renderDiagramSvg plantuml (official engine host adapter)', () => {
     expect(harness.host.engineSuspect).toBe(false)
   })
 
+  it('settles a queued caller with render_error when the hung engine never settles', async () => {
+    // Regression: the watchdog timer was armed only inside `run()`, so a
+    // caller queued behind a hung render never armed a timer and pended
+    // forever. The queued caller must now settle `timeout` (mapped to
+    // `render_error` by the dispatcher) within a bounded grace — one
+    // watchdog duration after the engine is marked suspect — without the
+    // hung render ever being released, and without a concurrent engine
+    // call ever starting.
+    const harness = installFakePlantumlHost(undefined, { timeoutMs: 40 })
+    const hung = renderDiagramSvg('plantuml', '@startuml\nHANG\n@enduml', opts)
+    const queued = renderDiagramSvg('plantuml', '@startuml\nQUEUED\n@enduml', opts)
+    const hungResult = await hung
+    expect(hungResult.ok).toBe(false)
+    if (!hungResult.ok) {
+      expect(hungResult.code).toBe('render_error')
+      expect(hungResult.detail).toContain('timed out')
+    }
+    expect(harness.host.engineSuspect).toBe(true)
+    // No release of the hung render: the queued caller settles on its own.
+    const queuedResult = await queued
+    expect(queuedResult.ok).toBe(false)
+    if (!queuedResult.ok) {
+      expect(queuedResult.code).toBe('render_error')
+      expect(queuedResult.detail).toContain('timed out')
+    }
+    // Single-slot preserved: the queued render never reached the engine.
+    expect(harness.engine.calls).toHaveLength(1)
+    expect(harness.engine.callsFor('QUEUED')).toBe(0)
+    expect(harness.engine.maxActive).toBe(1)
+    // Cleanup: releasing the stale render drains the queue (the timed-out
+    // queued run settles without an engine call) and a fresh render works.
+    harness.engine.releaseHung()
+    const after = await renderDiagramSvg('plantuml', '@startuml\nAFTER\n@enduml', opts)
+    expect(after.ok).toBe(true)
+    expect(harness.engine.callsFor('QUEUED')).toBe(0)
+    expect(harness.host.engineSuspect).toBe(false)
+  })
+
   it('converts a kind-1 error picture to render_error with bounded detail', async () => {
     const harness = installFakePlantumlHost()
     const source = '@startuml\n!include <C4/C4_Context>\nKIND1\n@enduml'

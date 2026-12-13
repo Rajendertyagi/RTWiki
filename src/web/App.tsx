@@ -149,7 +149,37 @@ export function App(): JSX.Element {
     })
   }, [])
 
-  const controller = usePagesController()
+  const [pendingFlushError, setPendingFlushError] = useState<string | null>(null)
+  // A flush may resolve 'cancelled' when the user explicitly cancels leaving
+  // (File Note Save/Discard/Cancel prompt): navigation stops WITHOUT the
+  // pending-flush error banner, which is reserved for genuine save failures.
+  const flushRef = useRef<(() => Promise<boolean | 'cancelled'>) | null>(null)
+
+  /**
+   * The one flush gate for every navigation site. True only when leaving is
+   * allowed: a genuine save failure shows the pending-flush banner, while an
+   * explicit user cancel ('cancelled') stops navigation silently.
+   *
+   * Declared before the pages controller because the controller's own
+   * selection changes (create child/sibling/root, duplicate) must pass
+   * through this same gate before they call `setSelectedPage` — see
+   * `flushBeforeNavigate` in `use-pages-controller.ts`. Those paths used to
+   * navigate straight from the tree, unmounting the editor and disposing
+   * its pending autosave debounce with the user's last edits in it.
+   */
+  const flushQuietly = useCallback(async (): Promise<boolean> => {
+    if (!flushRef.current) return true
+    const ok = await flushRef.current()
+    if (ok === 'cancelled') return false
+    if (ok === false) {
+      setPendingFlushError(UI_TEXT.unsavedChangesWarning)
+      return false
+    }
+    setPendingFlushError(null)
+    return true
+  }, [])
+
+  const controller = usePagesController({ flushBeforeNavigate: flushQuietly })
   const [openTabs, setOpenTabs] = useState<OpenTab[]>([])
   // Pane geometry preferences (Slice 2): explicit user widths and collapse
   // flags, persisted to a versioned localStorage store. Never tabs, page
@@ -425,29 +455,7 @@ export function App(): JSX.Element {
     'idle'
   )
   const [shutdownError, setShutdownError] = useState<string | null>(null)
-  const [pendingFlushError, setPendingFlushError] = useState<string | null>(null)
   const searchInputRef = useRef<HTMLInputElement | null>(null)
-  // A flush may resolve 'cancelled' when the user explicitly cancels leaving
-  // (File Note Save/Discard/Cancel prompt): navigation stops WITHOUT the
-  // pending-flush error banner, which is reserved for genuine save failures.
-  const flushRef = useRef<(() => Promise<boolean | 'cancelled'>) | null>(null)
-
-  /**
-   * The one flush gate for every navigation site. True only when leaving is
-   * allowed: a genuine save failure shows the pending-flush banner, while an
-   * explicit user cancel ('cancelled') stops navigation silently.
-   */
-  const flushQuietly = useCallback(async (): Promise<boolean> => {
-    if (!flushRef.current) return true
-    const ok = await flushRef.current()
-    if (ok === 'cancelled') return false
-    if (ok === false) {
-      setPendingFlushError(UI_TEXT.unsavedChangesWarning)
-      return false
-    }
-    setPendingFlushError(null)
-    return true
-  }, [])
 
   useEffect(() => {
     void fetchShutdownToken().then((token) => {
