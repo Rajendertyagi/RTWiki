@@ -16,10 +16,11 @@ import type { PageType } from '../../src/shared/contracts/pages.js'
  * Isolated fixture for the Phase 1 recovery behaviour tests.
  *
  * Every fixture owns a fresh temp data directory and a fresh database
- * connection. `initDatabase` caches its path process-wide, so a fixture must be
- * torn down (which calls `closeDatabase`, clearing that cache) before the next
- * one is set up. Tests therefore use `beforeEach`/`afterEach`, never a shared
- * singleton database.
+ * connection. The database handle is process-wide (`getDb()`), so a fixture
+ * must be torn down (`closeDatabase`) before the next one is set up, even
+ * though `initDatabase` now honours each caller's directory and closes the
+ * previous handle. Tests therefore use `beforeEach`/`afterEach`, never a
+ * shared singleton database.
  */
 
 const BASE = 'http://localhost'

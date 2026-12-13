@@ -470,6 +470,32 @@ describe('Phase 2 import HTTP flow', () => {
     expect(counts(db).attachments).toBe(before.attachments + 1)
   })
 
+  it('attach to an HTML page is a 400 validation error, not a 500, and rolls back', async () => {
+    const target = createPage(db, {
+      title: 'HTML target',
+      pageType: 'html',
+      content: JSON.stringify({
+        version: 3,
+        html: '<!DOCTYPE html><html><body>hi</body></html>',
+        jsEnabled: true
+      }),
+      parentId: null
+    })
+    const before = counts(db)
+
+    const previewRes = await preview([file('attached text', 'note.txt', 'text/plain')], {
+      items: JSON.stringify([
+        { intent: 'attach', targetPageId: target.id, expectedVersion: target.version }
+      ])
+    })
+    const result = await confirm(previewIdOf(previewRes))
+    expect(result.status).toBe(400)
+    expect(result.body.code).toBe('invalid_field')
+    expect(result.body.error).toContain('notes and Markdown pages')
+    // Rollback: no attachment (or anything else) was left behind.
+    expect(counts(db)).toEqual(before)
+  })
+
   it('attach to an existing page captures a revision and can be undone', async () => {
     const originalContent = JSON.stringify([
       {

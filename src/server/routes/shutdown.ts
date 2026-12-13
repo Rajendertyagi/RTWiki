@@ -10,6 +10,9 @@ export interface ShutdownRouteOptions {
 }
 
 export function timingSafeEqualStrings(a: string, b: string): boolean {
+  // Fail closed on empty: an absent header and an unconfigured (empty)
+  // token must never compare equal. Production always configures a UUID.
+  if (a === '' || b === '') return false
   const aBytes = Buffer.from(a, 'utf8')
   const bBytes = Buffer.from(b, 'utf8')
   if (aBytes.byteLength !== bBytes.byteLength) return false

@@ -205,13 +205,19 @@ function pushDisplay(entry: DebugLogEntry): void {
   if (displayBuffer.length > DISPLAY_BUFFER_MAX) {
     displayBuffer.splice(0, displayBuffer.length - DISPLAY_BUFFER_MAX)
   }
-  for (const listener of displayListeners) listener(displayBuffer)
+  // Immutable snapshot per emission: handing out the live array meant every
+  // notification carried the identical reference, so a React subscriber's
+  // `setEntries(next)` bailed out on Object.is and the viewer froze at its
+  // first render. A fresh array per push is the whole fix — the buffer
+  // itself stays the single mutable store.
+  const snapshot = [...displayBuffer]
+  for (const listener of displayListeners) listener(snapshot)
 }
 
 /** Subscribes to live log updates; immediately receives the current buffer. */
 export function subscribeDebugLog(listener: (entries: DebugLogEntry[]) => void): () => void {
   displayListeners.add(listener)
-  listener(displayBuffer)
+  listener([...displayBuffer])
   return () => {
     displayListeners.delete(listener)
   }
@@ -219,7 +225,7 @@ export function subscribeDebugLog(listener: (entries: DebugLogEntry[]) => void):
 
 /** Snapshot of the current in-memory buffer (read-only use). */
 export function getDebugLogEntries(): readonly DebugLogEntry[] {
-  return displayBuffer
+  return [...displayBuffer]
 }
 
 /**
@@ -229,7 +235,8 @@ export function getDebugLogEntries(): readonly DebugLogEntry[] {
  */
 export function clearDebugLogView(): void {
   displayBuffer = []
-  for (const listener of displayListeners) listener(displayBuffer)
+  const snapshot = [...displayBuffer]
+  for (const listener of displayListeners) listener(snapshot)
 }
 
 /**

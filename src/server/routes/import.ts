@@ -1,5 +1,6 @@
 import {
   IMPORT_PREVIEW_MAX_FILES_PER_PREVIEW,
+  MAX_PAGE_JSON_BODY_BYTES,
   PROVISIONAL_MAX_ATTACHMENT_SIZE_BYTES
 } from '@rtwiki/shared/constants'
 import type { PageType } from '@rtwiki/shared/contracts/pages'
@@ -24,6 +25,7 @@ import { getAttachment } from '../attachments/attachment-repository.js'
 import type { getDb } from '../database/index.js'
 import {
   commitPreparedImports,
+  IngestValidationError,
   ingestFile,
   prepareImport,
   replaceFileNoteAttachment
@@ -293,7 +295,10 @@ export function createImportRoutes(
           },
           deps
         )
-      } catch {
+      } catch (err) {
+        if (err instanceof IngestValidationError) {
+          return c.json({ error: err.message, code: 'invalid_field' }, 400)
+        }
         return c.json({ error: 'The import could not be completed.', code: 'internal' }, 500)
       }
 
@@ -486,7 +491,7 @@ export function createImportRoutes(
   routes.post('/confirm', async (c) => {
     if (!isSameOrigin(c.req.raw)) return c.json({ error: 'Forbidden', code: 'forbidden' }, 403)
 
-    const read = await readJson(c)
+    const read = await readJson(c, MAX_PAGE_JSON_BODY_BYTES)
     if (!read.ok) return read.response
     const parsed = ConfirmImportSchema.safeParse(read.body)
     if (!parsed.success) {
@@ -611,7 +616,10 @@ export function createImportRoutes(
     let result: ReturnType<typeof commitPreparedImports>
     try {
       result = commitPreparedImports(db, toCommit)
-    } catch {
+    } catch (err) {
+      if (err instanceof IngestValidationError) {
+        return c.json({ error: err.message, code: 'invalid_field' }, 400)
+      }
       return c.json({ error: 'The import could not be completed.', code: 'internal' }, 500)
     }
     if (!result.ok) {
@@ -704,7 +712,10 @@ export function createImportRoutes(
     let result: ReturnType<typeof replaceFileNoteAttachment>
     try {
       result = replaceFileNoteAttachment(db, prepared, fields.data)
-    } catch {
+    } catch (err) {
+      if (err instanceof IngestValidationError) {
+        return c.json({ error: err.message, code: 'invalid_field' }, 400)
+      }
       return c.json({ error: 'The revision could not be completed.', code: 'internal' }, 500)
     }
     if (!result.ok) {

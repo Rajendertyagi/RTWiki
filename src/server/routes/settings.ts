@@ -7,10 +7,10 @@ import {
   GLASS_OPACITY_MAX,
   GLASS_OPACITY_MIN
 } from '@rtwiki/shared/constants'
-import type { Context } from 'hono'
 import { Hono } from 'hono'
 import { describeRoute } from 'hono-openapi'
 import type { Database } from '../database/index.js'
+import type { Logger } from '../logging/index.js'
 import { AI_SAFE_TAG } from '../openapi/index.js'
 import {
   isCloseBehavior,
@@ -26,7 +26,9 @@ import {
   writeDesktopSettings,
   writeServerPort
 } from '../settings/index.js'
+import { readJson } from '../utils/read-json.js'
 import { isSameOrigin } from '../utils/request-origin.js'
+import { internalErrorResponse, isRecord } from '../utils/shared.js'
 
 // Small bodies only: a port number and a close-behavior string never need
 // more than a few bytes; anything larger is rejected before parsing.
@@ -40,6 +42,8 @@ export interface SettingsRouteOptions {
   getCurrentPort: () => number
   /** Directory containing theme JSON files, for the appearance picker. */
   themesDir: string
+  /** Logs 500 detail; the client only ever sees a generic message. */
+  logger?: Logger
 }
 
 /**
@@ -48,8 +52,6 @@ export interface SettingsRouteOptions {
  * - GET  /server          → running port, configured port, default port
  * - PUT  /server          → validates + persists { port }; changing the port
  *                           takes effect on restart (restartRequired: true)
- * - POST /server/restart  → records a restart request for the desktop shell,
- *                           which respawns the sidecar after shutdown
  * - GET  /desktop         → desktop shell preferences { closeBehavior }
  * - PUT  /desktop         → validates + persists { closeBehavior }
  *
@@ -59,18 +61,6 @@ export interface SettingsRouteOptions {
  */
 export function createSettingsRoutes(opts: SettingsRouteOptions): Hono {
   const routes = new Hono()
-
-  async function readBody(c: Context): Promise<unknown> {
-    const contentLength = Number(c.req.header('content-length') ?? '0')
-    if (Number.isFinite(contentLength) && contentLength > MAX_SETTINGS_BODY_BYTES) {
-      return { tooLarge: true }
-    }
-    try {
-      return await c.req.json()
-    } catch {
-      return { invalid: true }
-    }
-  }
 
   routes.get(
     '/server',
@@ -88,22 +78,19 @@ export function createSettingsRoutes(opts: SettingsRouteOptions): Hono {
           restartRequired: false
         })
       } catch (err) {
-        const message = err instanceof Error ? err.message : String(err)
-        return c.json({ error: message }, 500)
+        return internalErrorResponse(c, err, opts.logger)
       }
     }
   )
 
   routes.put('/server', async (c) => {
     if (!isSameOrigin(c.req.raw)) return c.json({ error: 'Forbidden' }, 403)
-    const body = (await readBody(c)) as
-      | Record<string, unknown>
-      | { tooLarge: boolean }
-      | { invalid: boolean }
-    if ('tooLarge' in body) return c.json({ error: 'Request body too large' }, 413)
-    if ('invalid' in body || typeof body !== 'object' || body === null) {
+    const read = await readJson(c, MAX_SETTINGS_BODY_BYTES)
+    if (!read.ok) return read.response
+    if (!isRecord(read.body)) {
       return c.json({ error: 'Invalid JSON' }, 400)
     }
+    const body = read.body
     const port = (body as Record<string, unknown>).port
     if (!isValidUserPort(port)) {
       return c.json({ error: 'Port must be an integer between 1024 and 65535' }, 400)
@@ -112,8 +99,7 @@ export function createSettingsRoutes(opts: SettingsRouteOptions): Hono {
       const saved = writeServerPort(opts.getDb, port)
       return c.json({ port: saved.port, restartRequired: saved.port !== opts.getCurrentPort() })
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err)
-      return c.json({ error: message }, 500)
+      return internalErrorResponse(c, err, opts.logger)
     }
   })
 
@@ -128,22 +114,19 @@ export function createSettingsRoutes(opts: SettingsRouteOptions): Hono {
       try {
         return c.json(readDesktopSettings(opts.getDb))
       } catch (err) {
-        const message = err instanceof Error ? err.message : String(err)
-        return c.json({ error: message }, 500)
+        return internalErrorResponse(c, err, opts.logger)
       }
     }
   )
 
   routes.put('/desktop', async (c) => {
     if (!isSameOrigin(c.req.raw)) return c.json({ error: 'Forbidden' }, 403)
-    const body = (await readBody(c)) as
-      | Record<string, unknown>
-      | { tooLarge: boolean }
-      | { invalid: boolean }
-    if ('tooLarge' in body) return c.json({ error: 'Request body too large' }, 413)
-    if ('invalid' in body || typeof body !== 'object' || body === null) {
+    const read = await readJson(c, MAX_SETTINGS_BODY_BYTES)
+    if (!read.ok) return read.response
+    if (!isRecord(read.body)) {
       return c.json({ error: 'Invalid JSON' }, 400)
     }
+    const body = read.body
     const closeBehavior = (body as Record<string, unknown>).closeBehavior
     if (closeBehavior !== undefined && !isCloseBehavior(closeBehavior)) {
       return c.json({ error: 'closeBehavior must be one of: ask, minimize, quit' }, 400)
@@ -163,8 +146,7 @@ export function createSettingsRoutes(opts: SettingsRouteOptions): Hono {
         })
       )
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err)
-      return c.json({ error: message }, 500)
+      return internalErrorResponse(c, err, opts.logger)
     }
   })
 
@@ -203,22 +185,19 @@ export function createSettingsRoutes(opts: SettingsRouteOptions): Hono {
           themes
         })
       } catch (err) {
-        const message = err instanceof Error ? err.message : String(err)
-        return c.json({ error: message }, 500)
+        return internalErrorResponse(c, err, opts.logger)
       }
     }
   )
 
   routes.put('/appearance', async (c) => {
     if (!isSameOrigin(c.req.raw)) return c.json({ error: 'Forbidden' }, 403)
-    const body = (await readBody(c)) as
-      | Record<string, unknown>
-      | { tooLarge: boolean }
-      | { invalid: boolean }
-    if ('tooLarge' in body) return c.json({ error: 'Request body too large' }, 413)
-    if ('invalid' in body || typeof body !== 'object' || body === null) {
+    const read = await readJson(c, MAX_SETTINGS_BODY_BYTES)
+    if (!read.ok) return read.response
+    if (!isRecord(read.body)) {
       return c.json({ error: 'Invalid JSON' }, 400)
     }
+    const body = read.body
     const input = body as Record<string, unknown>
     if (input.themeId !== undefined && !isValidThemeId(input.themeId)) {
       return c.json({ error: 'Invalid theme id' }, 400)
@@ -250,8 +229,7 @@ export function createSettingsRoutes(opts: SettingsRouteOptions): Hono {
         })
       )
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err)
-      return c.json({ error: message }, 500)
+      return internalErrorResponse(c, err, opts.logger)
     }
   })
 
@@ -266,22 +244,19 @@ export function createSettingsRoutes(opts: SettingsRouteOptions): Hono {
       try {
         return c.json(readAiToolsSettings(opts.getDb))
       } catch (err) {
-        const message = err instanceof Error ? err.message : String(err)
-        return c.json({ error: message }, 500)
+        return internalErrorResponse(c, err, opts.logger)
       }
     }
   )
 
   routes.put('/ai-tools', async (c) => {
     if (!isSameOrigin(c.req.raw)) return c.json({ error: 'Forbidden' }, 403)
-    const body = (await readBody(c)) as
-      | Record<string, unknown>
-      | { tooLarge: boolean }
-      | { invalid: boolean }
-    if ('tooLarge' in body) return c.json({ error: 'Request body too large' }, 413)
-    if ('invalid' in body || typeof body !== 'object' || body === null) {
+    const read = await readJson(c, MAX_SETTINGS_BODY_BYTES)
+    if (!read.ok) return read.response
+    if (!isRecord(read.body)) {
       return c.json({ error: 'Invalid JSON' }, 400)
     }
+    const body = read.body
     const input = body as Record<string, unknown>
     const current = readAiToolsSettings(opts.getDb)
     const enabled = input.enabled ?? current.enabled
@@ -307,8 +282,7 @@ export function createSettingsRoutes(opts: SettingsRouteOptions): Hono {
     try {
       return c.json(writeAiToolsSettings(opts.getDb, { enabled, groups }))
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err)
-      return c.json({ error: message }, 500)
+      return internalErrorResponse(c, err, opts.logger)
     }
   })
 

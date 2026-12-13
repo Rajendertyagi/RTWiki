@@ -8,6 +8,7 @@ import {
   uniqueTitle
 } from './audit-helpers.js'
 import { railHome, railSettings } from './utils/shell.js'
+import { clickControl } from './utils/toolbar.js'
 
 /** Runtime audit — search, identity, history, trash, settings, AI surface, D2/D5. */
 
@@ -411,7 +412,11 @@ test.describe('Runtime audit — systems', () => {
     await seedPage(request, uniqueTitle('Include Target'), 'rich', '[]')
     await createPageViaDialog(page, uniqueTitle('Include Host'), 'rich')
     await page.locator('.bn-editor').click()
-    await page.getByRole('toolbar').getByTestId('insert-include').click()
+    // `clickControl`, not a bare toolbar-scoped lookup: at the default
+    // viewport the insert controls legitimately sit in the "More formatting
+    // options" panel (see utils/toolbar.ts), portalled outside the toolbar
+    // and unmounted while closed, so a bar-only locator never finds them.
+    await clickControl(page, 'insert-include')
     await expect(page.getByTestId('include-picker'), 'K01: include picker must open').toBeVisible({
       timeout: 15_000
     })

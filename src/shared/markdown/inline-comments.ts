@@ -138,7 +138,7 @@ export function findInlineCommentSpans(
   let spacesAtLineStart = 0
   if (!atLineStart) {
     let k = start
-    while (k > 0 && text[k - 1] === ' ') k++
+    while (k > 0 && text[k - 1] === ' ') k--
     if (k === 0 || text[k - 1] === '\n' || text[k - 1] === '\r') {
       atLineStart = true
       spacesAtLineStart = start - k

@@ -137,71 +137,107 @@ export function Sidebar({
         former ScrollArea wrapper is a plain flex region here.
       */}
       <div className={classes.listSection}>
-        {loading ? (
+        {/*
+          The tree stays mounted across a refresh. Swapping it for the loader
+          while `loading` unmounted PageTree, and its expansion lived only in
+          the Wunderbaum host — the session seed is applied once at restore
+          and never re-seeded — so every delete/duplicate/restore refresh
+          collapsed the user's expanded nodes. A refresh now overlays the
+          loader on the mounted tree (below); the bare loader / alert are
+          only for the initial load, when there is no tree to preserve.
+        */}
+        {loading && pages.length === 0 ? (
           <Stack align="center" gap="sm" py="md">
             <Loader size="sm" />
             <Text size="sm" c="dimmed">
               {UI_TEXT.loadingPages}
             </Text>
           </Stack>
-        ) : error ? (
-          <Alert icon={<IconAlertCircle size={16} />} color="red" variant="light" title="Error">
+        ) : error && pages.length === 0 ? (
+          <Alert
+            icon={<IconAlertCircle size={16} />}
+            color="red"
+            variant="light"
+            title={UI_TEXT.errorTitle}
+          >
             {error}
           </Alert>
         ) : (
-          <Stack gap={0} className={classes.treeStack}>
-            {/* Home / Dashboard entry - always visible, outside role=tree.
+          <>
+            <Stack gap={0} className={classes.treeStack}>
+              {error ? (
+                <Alert
+                  icon={<IconAlertCircle size={16} />}
+                  color="red"
+                  variant="light"
+                  title={UI_TEXT.errorTitle}
+                >
+                  {error}
+                </Alert>
+              ) : null}
+              {/* Home / Dashboard entry - always visible, outside role=tree.
                 Styled as a tree row rather than a Mantine NavLink so its
                 height, padding, icon size and selected/hover treatment are
                 identical to the rows below it. Two components with two sets of
                 metrics is what made the gap above the first page look wrong. */}
-            <button
-              type="button"
-              className={classes.navItem}
-              data-active={selectedId === null}
-              aria-current={selectedId === null ? 'page' : undefined}
-              onClick={() => onSelect(null)}
-              data-testid="tree-root-entry"
-            >
-              <span className={classes.navExpander} aria-hidden="true" />
-              <span className={classes.navIcon} aria-hidden="true">
-                <IconHome size={18} />
-              </span>
-              <span className={classes.navLabel}>{UI_TEXT.rootEntryLabel}</span>
-            </button>
+              <button
+                type="button"
+                className={classes.navItem}
+                data-active={selectedId === null}
+                aria-current={selectedId === null ? 'page' : undefined}
+                onClick={() => onSelect(null)}
+                data-testid="tree-root-entry"
+              >
+                <span className={classes.navExpander} aria-hidden="true" />
+                <span className={classes.navIcon} aria-hidden="true">
+                  <IconHome size={18} />
+                </span>
+                <span className={classes.navLabel}>{UI_TEXT.rootEntryLabel}</span>
+              </button>
 
-            {visiblePages.length === 0 ? (
-              <Text size="sm" c="dimmed" ta="center" className={classes.listEmpty}>
-                {filter.trim() ? UI_TEXT.noResults : UI_TEXT.emptyDescription}
-              </Text>
+              {visiblePages.length === 0 ? (
+                <Text size="sm" c="dimmed" ta="center" className={classes.listEmpty}>
+                  {filter.trim() ? UI_TEXT.noResults : UI_TEXT.emptyDescription}
+                </Text>
+              ) : null}
+              <PageTree
+                pages={visiblePages}
+                activePageId={selectedId}
+                onOpen={(id) => onSelect(id)}
+                hooks={{
+                  onRename,
+                  onDuplicate,
+                  onToggleTemplate,
+                  onToggleSnippet,
+                  onDelete,
+                  onCreateChild,
+                  onCreateChildHtml,
+                  onCreateChildOfType,
+                  onCreateAfterOfType,
+                  onMoveTo,
+                  onMoveRelative,
+                  onDropMove,
+                  onRequestImport: requestImport,
+                  onExportPage,
+                  onQuickEdit
+                }}
+                onCreateRoot={onCreateRoot}
+                seedExpandedIds={seedExpandedIds}
+                onExpandedChange={onExpandedChange}
+                filterExpandedIds={filterExpandedIds}
+              />
+            </Stack>
+            {loading ? (
+              <div className={classes.loadingOverlay} data-testid="sidebar-loading-overlay">
+                <Stack align="center" gap="sm">
+                  <Loader size="sm" />
+                  <Text size="sm" c="dimmed">
+                    {UI_TEXT.loadingPages}
+                  </Text>
+                </Stack>
+              </div>
             ) : null}
-            <PageTree
-              pages={visiblePages}
-              activePageId={selectedId}
-              onOpen={(id) => onSelect(id)}
-              hooks={{
-                onRename,
-                onDuplicate,
-                onToggleTemplate,
-                onToggleSnippet,
-                onDelete,
-                onCreateChild,
-                onCreateChildHtml,
-                onCreateChildOfType,
-                onCreateAfterOfType,
-                onMoveTo,
-                onMoveRelative,
-                onDropMove,
-                onRequestImport: requestImport,
-                onExportPage,
-                onQuickEdit
-              }}
-              onCreateRoot={onCreateRoot}
-              seedExpandedIds={seedExpandedIds}
-              onExpandedChange={onExpandedChange}
-              filterExpandedIds={filterExpandedIds}
-            />
-          </Stack>
+          </>
         )}
       </div>
 

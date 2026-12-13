@@ -28,12 +28,27 @@
 }
 
 .listSection {
+  /* Relative so the refresh overlay anchors to the tree region without
+     unmounting the tree beneath it. */
+  position: relative;
   flex: 1;
   min-height: 0;
   display: flex;
   flex-direction: column;
   overflow: hidden;
   background: var(--rtwiki-pane, var(--mantine-color-body));
+}
+
+/* Refresh indicator over the still-mounted tree. Translucent pane colour so
+   the expanded shape stays visible while the new list loads. */
+.loadingOverlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  padding-top: var(--mantine-spacing-md);
+  background: color-mix(in srgb, var(--rtwiki-pane, var(--mantine-color-body)) 70%, transparent);
 }
 
 /* Tree column. Static presentational rule extracted from TSX (inventory

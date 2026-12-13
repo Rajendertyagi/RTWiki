@@ -76,6 +76,15 @@ export type DetectedUpload =
       searchText: string
     }
   | {
+      /**
+       * A legacy binary Office file (.doc/.xls/.ppt), classified from its CFB
+       * directory stream names. No AST and no extracted text exist for it:
+       * the bytes are stored and previewed view-only (Track A2, ADR-044).
+       */
+      kind: 'legacy-document'
+      format: AcceptedDocumentFormat
+    }
+  | {
       kind: 'image'
       format: AcceptedImageFormat
       width: number | null
@@ -116,6 +125,11 @@ export type DocumentDetectResult =
       ast: unknown
       searchText: string
     }
+  | {
+      ok: true
+      kind: 'legacy-document'
+      format: AcceptedDocumentFormat
+    }
   | { ok: false; reason: DocumentRejectionReason; detail?: DocumentRefusalDetail }
 
 /** Image-only detection, used by `inspectImageUpload`. */
@@ -149,11 +163,17 @@ export async function detectDocumentUpload(
 ): Promise<DocumentDetectResult> {
   if (bytes.length === 0) return { ok: false, reason: 'empty' }
 
-  // OLE/CFB is ambiguous: a legacy binary needs a save-as, a password-protected
-  // modern file needs its password removed. Both are refused before any other
-  // detection, exactly as in the original implementation.
-  const cfbKind = await classifyCfbContainer(bytes, limits)
-  if (cfbKind) return { ok: false, reason: cfbKind }
+  // OLE/CFB is ambiguous: a legacy binary is stored view-only (Track A2), a
+  // password-protected modern file needs its password removed, and an
+  // unreadable CFB container is refused. All three are decided before any
+  // other detection, exactly as in the original implementation.
+  const cfb = await classifyCfbContainer(bytes, limits)
+  if (cfb) {
+    if (cfb.outcome === 'legacy-document') {
+      return { ok: true, kind: 'legacy-document', format: cfb.format }
+    }
+    return { ok: false, reason: cfb.outcome }
+  }
 
   // Bytes first. The reported type is not consulted until the bytes have been
   // shown not to be a recognisable container — that is what stops a PDF renamed

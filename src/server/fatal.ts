@@ -30,7 +30,6 @@ export async function reportFatalStartupError(
 ): Promise<void> {
   const message = error instanceof Error ? error.message : String(error)
 
-  // eslint-disable-next-line no-console
   console.error(['', '*** RTWiki could not start. ***', '', message, ''].join('\n'))
 
   const logger = createLogger(logPath)

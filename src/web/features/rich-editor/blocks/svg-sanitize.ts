@@ -70,7 +70,12 @@ export function sanitizeDiagramSvg(svg: string): string {
    * size. Writing them onto `width`/`height` gives the element a genuine intrinsic size,
    * and the stylesheet's "shrink to fit, never grow" rule then behaves.
    */
-  if (root.style.maxWidth !== '') {
+  // `root.style` is absent when the parsed root is in no namespace — viz-js
+  // `svg_inline` output carries no `xmlns`, so DOMParser yields a plain
+  // Element there (measured in Chromium and jsdom). Guarded access keeps the
+  // max-width removal for namespaced roots and skips it harmlessly otherwise
+  // (such output has no inline style to remove).
+  if (root.style?.maxWidth) {
     root.style.removeProperty('max-width')
   }
   const viewBox = root.getAttribute('viewBox')

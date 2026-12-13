@@ -84,7 +84,8 @@ describe('createApp factory', () => {
   it('returns security headers on every response', async () => {
     const app = createApp(deps)
     const res = await app.fetch(new Request('http://127.0.0.1:8080/health'))
-    expect(res.headers.get('Content-Security-Policy')).toBeTruthy()
+    // No main-app CSP header (ADR-046); the other security headers remain.
+    expect(res.headers.get('Content-Security-Policy')).toBeNull()
     expect(res.headers.get('X-Content-Type-Options')).toBe('nosniff')
     expect(res.headers.get('X-Frame-Options')).toBe('DENY')
     expect(res.headers.get('Referrer-Policy')).toBe('no-referrer')

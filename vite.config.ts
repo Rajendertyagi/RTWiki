@@ -1,25 +1,14 @@
-import { existsSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import react from '@vitejs/plugin-react'
 import { defineConfig } from 'vite'
+import { findRepoRoot } from './scripts/lib/repo-root.ts'
 
 // Vite bundles this config into node_modules/.vite-temp at load time, so
-// import.meta.url does not point at the repository root. Walk up from the
-// config's location to the directory that owns package.json (the repo root).
-// This mirrors the app's own findProjectRoot() so web root and build output
-// resolve deterministically regardless of where Vite stages the temp bundle.
-function findRepoRoot(start: string): string {
-  let dir = start
-  while (true) {
-    if (existsSync(resolve(dir, 'package.json'))) return dir
-    const parent = dirname(dir)
-    if (parent === dir) break
-    dir = parent
-  }
-  return start
-}
-
+// import.meta.url does not point at the repository root. `findRepoRoot`
+// walks up from the config's location to the directory that owns
+// package.json, so web root and build output resolve deterministically
+// regardless of where Vite stages the temp bundle.
 const repoRoot = findRepoRoot(dirname(fileURLToPath(import.meta.url)))
 
 export default defineConfig({
@@ -84,13 +73,10 @@ export default defineConfig({
   resolve: {
     alias: {
       '@rtwiki/shared': resolve(repoRoot, 'src/shared'),
-      '@rtwiki/web': resolve(repoRoot, 'src/web'),
-      // @napi-rs/canvas is a Node-only optional peer of pdfjs-dist and
-      // emf-converter. Both reference it only in a fallback branch guarded by
-      // "no document / no OffscreenCanvas", which is unreachable in the browser.
-      // Without this alias the bundler tries to inline a native .node binary and
-      // the web build fails (measured in the Phase 0 viewer proof).
-      '@napi-rs/canvas': resolve(repoRoot, 'src/web/shims/canvas-stub.ts')
+      '@rtwiki/web': resolve(repoRoot, 'src/web')
+      // No @napi-rs/canvas stub (ADR-038): with pdfjs-dist as a direct
+      // dependency the web build succeeds without aliasing its Node-only
+      // optional peer (verified in the Phase 0 spike).
     }
   },
   server: {

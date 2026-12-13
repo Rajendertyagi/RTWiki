@@ -53,7 +53,12 @@ function DashboardContent({
 
   if (error) {
     return (
-      <Alert icon={<IconAlertCircle size={16} />} color="red" variant="light" title="Error">
+      <Alert
+        icon={<IconAlertCircle size={16} />}
+        color="red"
+        variant="light"
+        title={UI_TEXT.errorTitle}
+      >
         {error}
       </Alert>
     )

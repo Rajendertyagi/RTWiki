@@ -50,6 +50,21 @@
 const LOOPBACK_HOSTNAMES = new Set(['localhost', '::1', '0:0:0:0:0:0:0:1'])
 
 /**
+ * True when a hostname is loopback by the one definition above: a named
+ * loopback host, or any address in `127.0.0.0/8`. Brackets around an IPv6
+ * literal are stripped. Shared so the browser launcher's URL check and
+ * the Host allowlist cannot drift into two different loopback rules.
+ */
+export function isLoopbackHostname(hostname: string): boolean {
+  const candidate = hostname
+    .trim()
+    .toLowerCase()
+    .replace(/^\[(.*)\]$/, '$1')
+  if (LOOPBACK_HOSTNAMES.has(candidate)) return true
+  return /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(candidate)
+}
+
+/**
  * HTTP methods that change state. `isSameOrigin()` is applied to these only.
  *
  * `GET`/`HEAD`/`OPTIONS` are excluded deliberately: they must stay reachable so
@@ -73,9 +88,7 @@ export function isAllowedHost(hostHeader: string | null, configuredHost: string)
   if (hostname === null) return true
 
   const candidate = hostname.toLowerCase()
-  if (LOOPBACK_HOSTNAMES.has(candidate)) return true
-  // The whole 127.0.0/8 block is loopback.
-  if (/^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(candidate)) return true
+  if (isLoopbackHostname(candidate)) return true
   // The host the server was actually configured to bind, so an authorised LAN
   // phase keeps working without revisiting this check.
   if (candidate === configuredHost.toLowerCase()) return true

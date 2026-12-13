@@ -2,7 +2,13 @@ import { BlockNoteEditor, markdownToBlocks } from '@blocknote/core'
 import { Alert, Stack, Text } from '@mantine/core'
 import { notifications } from '@mantine/notifications'
 import type { PageType } from '@rtwiki/shared/contracts/pages'
-import { markdownNoteTitle } from '@rtwiki/shared/import/policy'
+import { importedNoteTitle, markdownNoteTitle } from '@rtwiki/shared/import/policy'
+import {
+  BLANK_OFFICE_MIME,
+  type BlankOfficeKind,
+  blankOfficeDisplayName,
+  buildBlankOfficeFile
+} from '@rtwiki/shared/office/blank-office-file.js'
 import type { ImportItemFields } from '@rtwiki/shared/schemas/import.js'
 import { parseMarkdownPageContent } from '@rtwiki/shared/schemas/markdown-content.js'
 import type { NoteColor, NoteIcon } from '@rtwiki/shared/schemas/note-identity.js'
@@ -17,6 +23,7 @@ import { debugLog } from './diagnostics/debug-log.js'
 import { Calendar } from './features/calendar/calendar.js'
 import { ScheduleNotifierHost } from './features/calendar/schedule-notifications.js'
 import { Dashboard } from './features/dashboard/dashboard.js'
+import type { FileNoteStatus } from './features/file-note/file-note-workspace.js'
 import { QuickFinder } from './features/finder/quick-finder.js'
 import {
   caretPositionLabel,
@@ -55,7 +62,6 @@ import {
 import { QuickEditDialog } from './features/workspace/quick-edit-dialog.js'
 import { StatusBar, type StatusSaveState } from './features/workspace/status-bar.js'
 import { useBuildUpdate } from './features/workspace/use-build-update.js'
-
 import {
   loadWorkspaceSession,
   resolveRestorableWorkspace,
@@ -74,6 +80,7 @@ import {
 } from './services/import-api.js'
 import { isNativeMode } from './services/native-bridge.js'
 import { downloadTextFile, sanitizeFileName } from './util/file-download.js'
+import { formatFileNoteStatus } from './util/format-size.js'
 import { pagePreviewText } from './util/page-preview-text.js'
 import { recordRecentPage } from './util/recent-pages.js'
 
@@ -101,13 +108,25 @@ function buildPageUrl(id: string | null): string {
 
 /** Mirrors the active page into the URL. Skipped when the URL already matches
  * (avoids duplicate history entries); during a popstate we replace rather than
- * push so the browser's own history entry is authoritative. */
-function syncHistory(id: string | null, isPopstate: boolean): void {
+ * push so the browser's own history entry is authoritative. When a committed
+ * ref is passed it is updated to the synced id/URL — the popstate handler
+ * restores that URL when a back/forward flush is cancelled. */
+function syncHistory(
+  id: string | null,
+  isPopstate: boolean,
+  committed?: { current: { id: string | null; url: string } | null }
+): void {
   const current = new URLSearchParams(window.location.search).get('page') ?? null
-  if (current === id) return
+  if (current === id) {
+    if (committed) {
+      committed.current = { id, url: `${window.location.pathname}${window.location.search}` }
+    }
+    return
+  }
   const url = buildPageUrl(id)
   if (isPopstate) window.history.replaceState({ pageId: id }, '', url)
   else window.history.pushState({ pageId: id }, '', url)
+  if (committed) committed.current = { id, url }
 }
 
 /**
@@ -130,7 +149,37 @@ export function App(): JSX.Element {
     })
   }, [])
 
-  const controller = usePagesController()
+  const [pendingFlushError, setPendingFlushError] = useState<string | null>(null)
+  // A flush may resolve 'cancelled' when the user explicitly cancels leaving
+  // (File Note Save/Discard/Cancel prompt): navigation stops WITHOUT the
+  // pending-flush error banner, which is reserved for genuine save failures.
+  const flushRef = useRef<(() => Promise<boolean | 'cancelled'>) | null>(null)
+
+  /**
+   * The one flush gate for every navigation site. True only when leaving is
+   * allowed: a genuine save failure shows the pending-flush banner, while an
+   * explicit user cancel ('cancelled') stops navigation silently.
+   *
+   * Declared before the pages controller because the controller's own
+   * selection changes (create child/sibling/root, duplicate) must pass
+   * through this same gate before they call `setSelectedPage` — see
+   * `flushBeforeNavigate` in `use-pages-controller.ts`. Those paths used to
+   * navigate straight from the tree, unmounting the editor and disposing
+   * its pending autosave debounce with the user's last edits in it.
+   */
+  const flushQuietly = useCallback(async (): Promise<boolean> => {
+    if (!flushRef.current) return true
+    const ok = await flushRef.current()
+    if (ok === 'cancelled') return false
+    if (ok === false) {
+      setPendingFlushError(UI_TEXT.unsavedChangesWarning)
+      return false
+    }
+    setPendingFlushError(null)
+    return true
+  }, [])
+
+  const controller = usePagesController({ flushBeforeNavigate: flushQuietly })
   const [openTabs, setOpenTabs] = useState<OpenTab[]>([])
   // Pane geometry preferences (Slice 2): explicit user widths and collapse
   // flags, persisted to a versioned localStorage store. Never tabs, page
@@ -168,6 +217,20 @@ export function App(): JSX.Element {
   // resulting selection does not push a fresh history entry (that would trap
   // the user in a loop).
   const isPopstateRef = useRef(false)
+  // Last committed page id/URL (updated by syncHistory): the popstate
+  // handler restores this URL when a back/forward flush is cancelled.
+  const committedHistoryRef = useRef<{ id: string | null; url: string } | null>(null)
+  if (committedHistoryRef.current === null) {
+    committedHistoryRef.current = {
+      id: new URLSearchParams(window.location.search).get('page') ?? null,
+      url: `${window.location.pathname}${window.location.search}`
+    }
+  }
+  // True while a popstate-triggered flush is in progress; rapid subsequent
+  // pops are queued (latest target wins) and processed once it settles, so
+  // URL/history cannot stay desynced from the selection.
+  const popstateFlushRef = useRef(false)
+  const pendingPopstateRef = useRef<{ targetId: string | null } | null>(null)
   const [seedExpandedIds, setSeedExpandedIds] = useState<ReadonlySet<string>>(new Set())
   // Live expansion mirror for persistence writes (avoids re-render coupling).
   const expandedIdsRef = useRef<ReadonlySet<string>>(new Set())
@@ -346,14 +409,7 @@ export function App(): JSX.Element {
 
   // Opens the Trash view, flushing pending edits first.
   const handleOpenTrash = async (): Promise<void> => {
-    if (flushRef.current) {
-      const ok = await flushRef.current()
-      if (!ok) {
-        setPendingFlushError(UI_TEXT.unsavedChangesWarning)
-        return
-      }
-      setPendingFlushError(null)
-    }
+    if (!(await flushQuietly())) return
     setTrashOpen(true)
     setSettingsOpen(false)
     setCalendarOpen(false)
@@ -362,14 +418,7 @@ export function App(): JSX.Element {
   // Opens the Settings workspace, flushing pending edits first so leaving a
   // page never silently drops unsaved work.
   const handleOpenSettings = async (): Promise<void> => {
-    if (flushRef.current) {
-      const ok = await flushRef.current()
-      if (!ok) {
-        setPendingFlushError(UI_TEXT.unsavedChangesWarning)
-        return
-      }
-      setPendingFlushError(null)
-    }
+    if (!(await flushQuietly())) return
     setSettingsOpen(true)
     setTrashOpen(false)
     setCalendarOpen(false)
@@ -382,14 +431,7 @@ export function App(): JSX.Element {
   // Opens the Calendar view, flushing pending edits first so leaving a page
   // never silently drops unsaved work.
   const handleOpenCalendar = async (): Promise<void> => {
-    if (flushRef.current) {
-      const ok = await flushRef.current()
-      if (!ok) {
-        setPendingFlushError(UI_TEXT.unsavedChangesWarning)
-        return
-      }
-      setPendingFlushError(null)
-    }
+    if (!(await flushQuietly())) return
     setCalendarOpen(true)
     setSettingsOpen(false)
     setTrashOpen(false)
@@ -413,9 +455,7 @@ export function App(): JSX.Element {
     'idle'
   )
   const [shutdownError, setShutdownError] = useState<string | null>(null)
-  const [pendingFlushError, setPendingFlushError] = useState<string | null>(null)
   const searchInputRef = useRef<HTMLInputElement | null>(null)
-  const flushRef = useRef<(() => Promise<boolean>) | null>(null)
 
   useEffect(() => {
     void fetchShutdownToken().then((token) => {
@@ -494,28 +534,63 @@ export function App(): JSX.Element {
     setNewDialogOpen(true)
   }
 
-  // Browser back/forward support: read the deep-link param and select that page.
+  // Browser back/forward support: flush-gated like every other navigation.
+  // The browser has already moved the URL, so a cancelled/failed flush
+  // restores the last committed URL instead of selecting the target (a
+  // genuine save failure already shows the pending-flush banner via
+  // flushQuietly — it is not duplicated here).
   useEffect(() => {
+    const processPopState = (targetId: string | null): void => {
+      const currentId = controller.selectedPage?.id ?? null
+      if (targetId === currentId) {
+        isPopstateRef.current = false
+        return
+      }
+      const committed = committedHistoryRef.current
+      let previous = { id: currentId, url: buildPageUrl(currentId) }
+      if (committed !== null && committed.id === currentId) previous = committed
+      popstateFlushRef.current = true
+      void (async () => {
+        try {
+          if (await flushQuietly()) {
+            setEditorStatus(null)
+            setFileNoteStatus(null)
+            controller.selectPage(targetId)
+            syncHistory(targetId, true, committedHistoryRef)
+          } else {
+            committedHistoryRef.current = previous
+            window.history.pushState({ pageId: previous.id }, '', previous.url)
+          }
+        } finally {
+          popstateFlushRef.current = false
+          isPopstateRef.current = false
+          const pending = pendingPopstateRef.current
+          if (pending !== null) {
+            pendingPopstateRef.current = null
+            isPopstateRef.current = true
+            processPopState(pending.targetId)
+          }
+        }
+      })()
+    }
     const onPopState = (): void => {
+      const targetId = new URLSearchParams(window.location.search).get('page') ?? null
+      if (popstateFlushRef.current) {
+        pendingPopstateRef.current = { targetId }
+        return
+      }
       isPopstateRef.current = true
-      const id = new URLSearchParams(window.location.search).get('page') ?? null
-      controller.selectPage(id)
-      isPopstateRef.current = false
+      processPopState(targetId)
     }
     window.addEventListener('popstate', onPopState)
     return () => window.removeEventListener('popstate', onPopState)
-  }, [controller])
+  }, [controller, flushQuietly])
 
   const handleSelectPage = useCallback(
     async (id: string | null): Promise<boolean> => {
-      if (flushRef.current) {
-        const ok = await flushRef.current()
-        if (!ok) {
-          setPendingFlushError(UI_TEXT.unsavedChangesWarning)
-          return false
-        }
-        setPendingFlushError(null)
-      }
+      if (!(await flushQuietly())) return false
+      setEditorStatus(null)
+      setFileNoteStatus(null)
       controller.selectPage(id)
       if (id !== null) {
         // Genuinely-opened tracking for the Ctrl+K finder.
@@ -525,10 +600,10 @@ export function App(): JSX.Element {
       setSettingsOpen(false)
       setCalendarOpen(false)
       setTrashOpen(false)
-      syncHistory(id, isPopstateRef.current)
+      syncHistory(id, isPopstateRef.current, committedHistoryRef)
       return true
     },
-    [controller]
+    [controller, flushQuietly]
   )
 
   /*
@@ -541,17 +616,10 @@ export function App(): JSX.Element {
    */
   const openQuickEdit = useCallback(
     async (id: string, backPageId?: string | null): Promise<void> => {
-      if (flushRef.current) {
-        const ok = await flushRef.current()
-        if (!ok) {
-          setPendingFlushError(UI_TEXT.unsavedChangesWarning)
-          return
-        }
-        setPendingFlushError(null)
-      }
+      if (!(await flushQuietly())) return
       setQuickEditStack(backPageId ? [backPageId, id] : [id])
     },
-    []
+    [flushQuietly]
   )
 
   /** The popup's maximize: navigate the main tab and report success. */
@@ -712,22 +780,17 @@ export function App(): JSX.Element {
   }
 
   const handleHome = async (): Promise<void> => {
-    if (flushRef.current) {
-      const ok = await flushRef.current()
-      if (!ok) {
-        setPendingFlushError(UI_TEXT.unsavedChangesWarning)
-        return
-      }
-      setPendingFlushError(null)
-    }
+    if (!(await flushQuietly())) return
     setSettingsOpen(false)
     setCalendarOpen(false)
     setTrashOpen(false)
+    setEditorStatus(null)
+    setFileNoteStatus(null)
     controller.selectPage(null)
     // The URL must follow the selection. Going Home without this left
     // `?page=<id>` in the address bar, and since a deep link is honoured on
     // load, reloading then brought the page you had left back again.
-    syncHistory(null, isPopstateRef.current)
+    syncHistory(null, isPopstateRef.current, committedHistoryRef)
   }
 
   // Resets persisted layout preferences and re-applies the defaults live.
@@ -744,6 +807,7 @@ export function App(): JSX.Element {
   const buildUpdateAvailable = useBuildUpdate()
   const [pageSaveError, setPageSaveError] = useState<string | null>(null)
   const [editorStatus, setEditorStatus] = useState<EditorStatus | null>(null)
+  const [fileNoteStatus, setFileNoteStatus] = useState<FileNoteStatus | null>(null)
 
   // Global Ctrl+K page finder and ? Keyboard Shortcuts Modal listeners.
   const [finderOpen, setFinderOpen] = useState(false)
@@ -803,14 +867,6 @@ export function App(): JSX.Element {
     debugLog('navigation', 'nav_session_state_stored', { pageId: selectedId ?? undefined })
   }, [openTabs, selectedId, controller.loading])
 
-  /** Flushes pending edits before switching the visible source/preview. */
-  const flushQuietly = async (): Promise<boolean> => {
-    if (!flushRef.current) return true
-    const ok = await flushRef.current()
-    if (!ok) setPendingFlushError(UI_TEXT.unsavedChangesWarning)
-    return ok
-  }
-
   const handleCreatePage = async (
     title: string,
     pageType: PageType,
@@ -832,6 +888,62 @@ export function App(): JSX.Element {
     if (page) void handleSelectPage(page.id)
   }
 
+  /**
+   * Blank Office creation (Track B): build the blank file client-side, then
+   * run the existing import preview → confirm pipeline with intent
+   * `file-note` so page + attachment commit atomically (no orphan page on
+   * failure). The created page opens editable by construction (Track H).
+   */
+  const handleCreateBlank = useCallback(
+    async (kind: BlankOfficeKind, title: string): Promise<void> => {
+      try {
+        const name = blankOfficeDisplayName(kind)
+        const file = new File([buildBlankOfficeFile(kind)], name, {
+          type: BLANK_OFFICE_MIME[kind]
+        })
+        const preview = await previewImport(file, {
+          intent: 'file-note',
+          ...(title.trim() !== '' ? { title: title.trim() } : {})
+        })
+        const result = await confirmImport(preview.previewId)
+        const first = result.pages[0]
+        if (!first) throw new Error(UI_TEXT.importPreviewConfirmFailed)
+        controller.insertPages(result.pages)
+        await handleSelectPage(first.id)
+      } catch (err) {
+        notifications.show({
+          title: UI_TEXT.importErrorTitle,
+          message: err instanceof Error ? err.message : UI_TEXT.importPreviewConfirmFailed,
+          color: 'red',
+          autoClose: 8000
+        })
+      }
+    },
+    [controller, handleSelectPage]
+  )
+
+  /**
+   * One-step File Note upload (Track F): the same atomic preview → confirm
+   * pipeline as {@link handleCreateBlank}, but errors reject to the dialog
+   * (which renders them in place and stays open) instead of a notification.
+   * Title: the dialog's trimmed title when non-empty, else the filename stem,
+   * clamped to the 200-character page-title limit the dialog enforces.
+   * Duplicate titles are allowed — there is no uniqueness pre-check.
+   */
+  const handleUploadFile = useCallback(
+    async (file: File, title: string): Promise<void> => {
+      const trimmed = title.trim()
+      const resolvedTitle = (trimmed !== '' ? trimmed : importedNoteTitle(file.name)).slice(0, 200)
+      const preview = await previewImport(file, { intent: 'file-note', title: resolvedTitle })
+      const result = await confirmImport(preview.previewId)
+      const first = result.pages[0]
+      if (!first) throw new Error(UI_TEXT.importPreviewConfirmFailed)
+      controller.insertPages(result.pages)
+      await handleSelectPage(first.id)
+    },
+    [controller, handleSelectPage]
+  )
+
   const handleDeleteRequest = (id: string): void => {
     const page = controller.pages.find((p) => p.id === id)
     if (page) {
@@ -845,32 +957,29 @@ export function App(): JSX.Element {
     const tabResult = closeInTabs(openTabs, deleteTarget.id, controller.selectedPage?.id ?? null)
     setOpenTabs(tabResult.tabs)
     if (tabResult.activatePageId !== (controller.selectedPage?.id ?? null)) {
+      setEditorStatus(null)
+      setFileNoteStatus(null)
       controller.selectPage(tabResult.activatePageId)
       // Deleting the open page must not leave the address bar naming it.
-      syncHistory(tabResult.activatePageId, isPopstateRef.current)
+      syncHistory(tabResult.activatePageId, isPopstateRef.current, committedHistoryRef)
     }
     setDeleteTarget(null)
   }
 
   const handleTabClose = async (pageId: string): Promise<void> => {
     const isActive = controller.selectedPage?.id === pageId
-    if (isActive && flushRef.current) {
-      const ok = await flushRef.current()
-      if (!ok) {
-        setPendingFlushError(UI_TEXT.unsavedChangesWarning)
-        return
-      }
-      setPendingFlushError(null)
-    }
+    if (isActive && !(await flushQuietly())) return
     debugLog('navigation', 'nav_tab_closed', { pageId })
     const result = closeInTabs(openTabs, pageId, controller.selectedPage?.id ?? null)
     setOpenTabs(result.tabs)
     if (isActive) {
+      setEditorStatus(null)
+      setFileNoteStatus(null)
       controller.selectPage(result.activatePageId)
       // Closing a tab is a navigation and the URL must follow it. Without
       // this, closing the last tab left `?page=<id>` in the address bar and a
       // reload brought the closed page straight back.
-      syncHistory(result.activatePageId, isPopstateRef.current)
+      syncHistory(result.activatePageId, isPopstateRef.current, committedHistoryRef)
     }
   }
 
@@ -880,27 +989,13 @@ export function App(): JSX.Element {
 
   const handleWorkspaceDuplicate = async (): Promise<void> => {
     if (!controller.selectedPage) return
-    if (flushRef.current) {
-      const ok = await flushRef.current()
-      if (!ok) {
-        setPendingFlushError(UI_TEXT.unsavedChangesWarning)
-        return
-      }
-      setPendingFlushError(null)
-    }
+    if (!(await flushQuietly())) return
     await controller.duplicatePage(controller.selectedPage.id)
   }
 
   const handleWorkspaceDelete = async (): Promise<void> => {
     if (!controller.selectedPage) return
-    if (flushRef.current) {
-      const ok = await flushRef.current()
-      if (!ok) {
-        setPendingFlushError(UI_TEXT.unsavedChangesWarning)
-        return
-      }
-      setPendingFlushError(null)
-    }
+    if (!(await flushQuietly())) return
     setDeleteTarget({
       id: controller.selectedPage.id,
       title: controller.selectedPage.title
@@ -959,7 +1054,13 @@ export function App(): JSX.Element {
       saveError={pageSaveState === 'error' ? pageSaveError : null}
       onRetry={() => void flushQuietly()}
     >
-      {editorStatus ? (
+      {controller.selectedPage.pageType === 'file' ? (
+        fileNoteStatus ? (
+          <Text size="xs" c="dimmed" data-testid="status-file-badge">
+            {formatFileNoteStatus(fileNoteStatus)}
+          </Text>
+        ) : null
+      ) : editorStatus ? (
         <>
           <Text size="xs" c="dimmed" data-testid="status-caret-position">
             {caretPositionLabel(editorStatus)}
@@ -1083,7 +1184,12 @@ export function App(): JSX.Element {
           the per-page-type editor surfaces. */}
         <Stack gap={0} flex={1} mih={0} miw={0}>
           {controller.mutationError ? (
-            <Alert icon={<IconAlertCircle size={16} />} color="red" variant="light" title="Error">
+            <Alert
+              icon={<IconAlertCircle size={16} />}
+              color="red"
+              variant="light"
+              title={UI_TEXT.errorTitle}
+            >
               {controller.mutationError}
             </Alert>
           ) : null}
@@ -1093,7 +1199,7 @@ export function App(): JSX.Element {
               icon={<IconAlertCircle size={16} />}
               color="red"
               variant="light"
-              title="Error"
+              title={UI_TEXT.errorTitle}
               withCloseButton
               onClose={() => setPendingFlushError(null)}
               data-testid="pending-flush-error"
@@ -1107,14 +1213,19 @@ export function App(): JSX.Element {
               icon={<IconAlertCircle size={16} />}
               color="yellow"
               variant="light"
-              title="Stopping"
+              title={UI_TEXT.stoppingTitle}
             >
               {UI_TEXT.stopConfirmMessage}
             </Alert>
           ) : null}
 
           {shutdownStatus === 'error' ? (
-            <Alert icon={<IconAlertCircle size={16} />} color="red" variant="light" title="Error">
+            <Alert
+              icon={<IconAlertCircle size={16} />}
+              color="red"
+              variant="light"
+              title={UI_TEXT.errorTitle}
+            >
               {shutdownError ?? UI_TEXT.stopError}
             </Alert>
           ) : null}
@@ -1167,6 +1278,7 @@ export function App(): JSX.Element {
                 setPageSaveError(state.error ?? null)
               }}
               onEditorStatusChange={setEditorStatus}
+              onFileNoteStatusChange={setFileNoteStatus}
               onCreatePage={async (title) => {
                 const created = await controller.createPage(title, 'rich')
                 return created ? { id: created.id } : null
@@ -1191,6 +1303,8 @@ export function App(): JSX.Element {
         opened={newDialogOpen}
         onClose={() => setNewDialogOpen(false)}
         onCreate={handleCreatePage}
+        onCreateBlank={handleCreateBlank}
+        onUploadFile={handleUploadFile}
         initialType={newDialogType}
       />
 

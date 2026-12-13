@@ -1,17 +1,17 @@
 import { expect, test } from '@playwright/test'
 
 /**
- * F1 regression: Render Note compilation must work under the real shipped CSP.
+ * Render Note compiler worker CSP (ADR-048 keeps the worker pipeline).
  *
- * The app-wide CSP intentionally omits `wasm-unsafe-eval`. oxbox compiles JSX
- * via WebAssembly, so compilation runs in a dedicated same-origin worker whose
- * HTTP response carries a narrow CSP granting `wasm-unsafe-eval` only for that
- * worker. This test fails if the worker is blocked by CSP or if the app-wide
- * CSP is widened.
+ * The main app sends no CSP header (ADR-046). oxbox compiles JSX via
+ * WebAssembly in a dedicated same-origin worker whose HTTP response carries
+ * a narrow CSP granting `wasm-unsafe-eval` only for that worker. This test
+ * fails if the worker is blocked by CSP or if the narrow grant leaks onto
+ * the main document.
  */
 
 test.describe('Render Note compiler CSP', () => {
-  test('compiler worker response has narrow wasm CSP and app CSP stays strict', async ({
+  test('compiler worker response has narrow wasm CSP and main app sends none', async ({
     page,
     request
   }) => {
@@ -23,24 +23,11 @@ test.describe('Render Note compiler CSP', () => {
     expect(workerCsp).not.toContain("'unsafe-inline'")
 
     await page.goto('/')
-    const appCsp = await page.evaluate(() => {
-      const meta = document.querySelector('meta[http-equiv="Content-Security-Policy"]')
-      return meta?.getAttribute('content') ?? ''
-    })
-    // The app CSP is delivered as a response header by secureHeaders; the meta
-    // tag may be absent. Check the document response header via request too.
     const docResponse = await request.get('/')
-    const docCsp = docResponse.headers()['content-security-policy'] ?? ''
-    expect(docCsp).toContain("script-src 'self'")
-    expect(docCsp).not.toContain('wasm-unsafe-eval')
-    expect(docCsp).not.toContain("'unsafe-eval'")
-    // Sanity: appCsp from meta is either empty or also strict.
-    if (appCsp.length > 0) {
-      expect(appCsp).not.toContain('wasm-unsafe-eval')
-    }
+    expect(docResponse.headers()['content-security-policy']).toBeUndefined()
   })
 
-  test('compiles JSX in the dedicated worker under the real app CSP', async ({ page }) => {
+  test('compiles JSX in the dedicated worker', async ({ page }) => {
     await page.goto('/')
     await page.waitForLoadState('domcontentloaded')
 
@@ -65,7 +52,8 @@ test.describe('Render Note compiler CSP', () => {
           id: 1,
           source:
             'export default function Note(){ return <div data-testid="render-ok">Hello</div>; }',
-          mode: 'component'
+          mode: 'component',
+          language: 'jsx'
         })
       })
     })

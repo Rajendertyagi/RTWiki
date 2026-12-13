@@ -2,12 +2,15 @@ import { afterEach, beforeEach, describe, expect, it } from 'bun:test'
 import { DEBUG_LOG_MAX_QUEUE } from '../src/shared/constants/index.js'
 import {
   __resetDebugLogForTests,
+  clearDebugLogView,
   createThrottledEmitter,
   debugLog,
+  getDebugLogEntries,
   isDebugLoggingEnabled,
   safeHash,
   setDebugLoggingEnabled,
-  setDebugLogStorageForTests
+  setDebugLogStorageForTests,
+  subscribeDebugLog
 } from '../src/web/diagnostics/debug-log.js'
 
 type FetchCall = { input: string; body: string }
@@ -156,6 +159,42 @@ describe('debug logging service', () => {
         resolve()
       }, 60)
     })
+  })
+
+  it('emits a fresh array identity per entry so React subscribers re-render', () => {
+    // Regression: pushDisplay handed listeners the same mutable
+    // `displayBuffer` reference on every push, so the viewer's
+    // `setEntries(next)` bailed out on Object.is and the live viewer froze
+    // at its first render. Each emission must be a new array carrying the
+    // new entry, and earlier snapshots must not mutate retroactively.
+    clearDebugLogView()
+    setDebugLoggingEnabled(true)
+    const seen: Array<readonly unknown[]> = []
+    const unsubscribe = subscribeDebugLog((entries) => {
+      seen.push(entries)
+    })
+    try {
+      const initial = seen[0]
+      expect(initial).toBeDefined()
+      const initialLength = initial?.length ?? -1
+      debugLog('ui', 'ui_tree_row_open', { pageId: '0f0a7c1e-8d21-4c9a-b2e3-5f6a7b8c9d01' })
+      expect(seen.length).toBe(2)
+      const afterFirst = seen[1]
+      expect(afterFirst).not.toBe(initial)
+      expect(afterFirst?.length).toBe(initialLength + 1)
+      // The earlier snapshot is immutable: it did not grow with the buffer.
+      expect(initial?.length).toBe(initialLength)
+      debugLog('ui', 'ui_tree_row_open', { pageId: '0f0a7c1e-8d21-4c9a-b2e3-5f6a7b8c9d01' })
+      expect(seen.length).toBe(3)
+      expect(seen[2]).not.toBe(afterFirst)
+      expect(seen[2]?.length).toBe((afterFirst?.length ?? 0) + 1)
+      // getDebugLogEntries follows the same snapshot contract.
+      const snapshot = getDebugLogEntries()
+      expect(snapshot).not.toBe(seen[2])
+      expect(snapshot.length).toBe(seen[2]?.length)
+    } finally {
+      unsubscribe()
+    }
   })
 
   it('safeHash is deterministic, hex-bounded and content-hiding', () => {

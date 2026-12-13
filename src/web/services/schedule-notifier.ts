@@ -150,10 +150,14 @@ function computeMoments(
   return out
 }
 
-class ScheduleNotifier {
+export class ScheduleNotifier {
   private prefs: SchedulerPreferences = defaultSchedulerPreferences()
   private timer: ReturnType<typeof setInterval> | null = null
-  private fired = new Set<string>()
+  // Key -> the moment it first fired. The timestamp is written once, when the
+  // key first fires, and never refreshed: `persistFired` used to stamp
+  // `Date.now()` on every key on every tick, so the 8-day cutoff in
+  // `loadFired` could never expire anything and the ledger grew forever.
+  private fired = new Map<string, number>()
   private started = false
 
   applyPreferences(prefs: SchedulerPreferences): void {
@@ -206,7 +210,9 @@ class ScheduleNotifier {
       if (this.fired.has(m.key)) continue
       if (quiet) continue
       this.emit(m.title, m.body, m.linkedPageId)
-      this.fired.add(m.key)
+      // Only reached when the key has not fired before (the `has` check
+      // above), so this is the one write of its timestamp.
+      this.fired.set(m.key, Date.now())
     }
 
     this.persistFired()
@@ -235,7 +241,9 @@ class ScheduleNotifier {
       const parsed = JSON.parse(raw) as FiredRecord[]
       const cutoff = Date.now() - FIRED_MAX_AGE_MS
       for (const rec of parsed) {
-        if (typeof rec?.key === 'string' && rec.at >= cutoff) this.fired.add(rec.key)
+        if (typeof rec?.key === 'string' && typeof rec.at === 'number' && rec.at >= cutoff) {
+          this.fired.set(rec.key, rec.at)
+        }
       }
     } catch {
       this.fired.clear()
@@ -246,10 +254,15 @@ class ScheduleNotifier {
     try {
       if (typeof window === 'undefined' || !window.localStorage) return
       const cutoff = Date.now() - FIRED_MAX_AGE_MS
+      // Prune the in-memory ledger as well as the stored one, and write each
+      // key's original timestamp — never a fresh one. Refreshing it here is
+      // what kept every key permanently younger than the cutoff.
+      for (const [key, at] of this.fired) {
+        if (at < cutoff) this.fired.delete(key)
+      }
       const records: FiredRecord[] = []
-      for (const key of this.fired) records.push({ key, at: Date.now() })
-      const pruned = records.filter((r) => r.at >= cutoff)
-      window.localStorage.setItem(FIRED_KEY, JSON.stringify(pruned))
+      for (const [key, at] of this.fired) records.push({ key, at })
+      window.localStorage.setItem(FIRED_KEY, JSON.stringify(records))
     } catch {
       // Privacy modes can throw; the in-memory ledger still prevents duplicates
       // for this session.

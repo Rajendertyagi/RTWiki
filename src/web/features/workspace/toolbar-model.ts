@@ -201,6 +201,18 @@ export const TOOLBAR_GROUPS: readonly ToolbarGroup[] = [
     controls: [
       control('insert.formula', UI_TEXT.formulaLabel, IconLetterA, 'insert-formula'),
       control('insert.diagram', UI_TEXT.diagramLabel, IconSitemap, 'insert-diagram'),
+      control(
+        'insert.diagramPlantuml',
+        UI_TEXT.diagramInsertPlantuml,
+        IconSitemap,
+        'insert-diagram-plantuml'
+      ),
+      control(
+        'insert.diagramGraphviz',
+        UI_TEXT.diagramInsertGraphviz,
+        IconSitemap,
+        'insert-diagram-graphviz'
+      ),
       control('insert.linkedPage', UI_TEXT.linkedPageLabel, IconLink, 'wiki-link-button'),
       control('insert.include', UI_TEXT.includeNoteLabel, IconFileImport, 'insert-include'),
       control('insert.image', UI_TEXT.imageLabel, IconPhoto, 'insert-image'),

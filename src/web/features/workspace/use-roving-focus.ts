@@ -65,6 +65,14 @@ export interface RovingFocus {
   setContainer: (node: HTMLElement | null) => void
 }
 
+/**
+ * @param itemCount The number of focusable controls *rendered on the bar right
+ *   now* — enabled controls on the bar, plus the overflow trigger when it is
+ *   present. Not the total declared or resolved control count: a control that
+ *   becomes unavailable, or moves into the overflow panel, stops being
+ *   rendered on the bar, and the tracked index must be clamped against the
+ *   smaller rendered set or it can point past every control the bar shows.
+ */
 export function useRovingFocus(itemCount: number): RovingFocus {
   const [activeIndex, setActiveIndex] = useState(-1)
   const containerRef = useRef<HTMLElement | null>(null)
@@ -161,18 +169,29 @@ export function useRovingFocus(itemCount: number): RovingFocus {
 
   const tabIndexAt = useCallback(
     (index: number): 0 | -1 => {
-      // Before the bar has been focused, nothing is a tab stop, so Tab reaches
-      // the bar from the page and the first arrow press lands on a control
-      // rather than skipping the first one.
-      if (activeIndex === -1) return index === 0 ? 0 : -1
-      return index === activeIndex ? 0 : -1
+      if (itemCount <= 0) return -1
+      // Before the bar has been focused, the first control is the tab stop, so
+      // Tab reaches the bar from the page and the first arrow press lands on a
+      // control rather than skipping the first one.
+      //
+      // If the tracked index points past the end of the rendered focusable set
+      // — a control became unavailable, or moved into the overflow panel, so
+      // the set shrank under the tracked index — fall back to the last rendered
+      // control rather than leaving every control at -1 and stranding the bar
+      // without a tab stop. The clamp effect below then moves the tracked
+      // index to the same place, so the fallback and the settled state agree.
+      const effectiveIndex =
+        activeIndex < 0 ? 0 : activeIndex >= itemCount ? itemCount - 1 : activeIndex
+      return index === effectiveIndex ? 0 : -1
     },
-    [activeIndex]
+    [activeIndex, itemCount]
   )
 
-  // A bar whose control set shrinks must not leave its index pointing past the
-  // end, which would leave every control at tabIndex -1 and make the bar
-  // unreachable by keyboard.
+  // A bar whose rendered control set shrinks must not leave its index pointing
+  // past the end, which would leave every control at tabIndex -1 and make the
+  // bar unreachable by keyboard. `itemCount` is that rendered count (see the
+  // parameter note), so this fires on availability and overflow shrinks alike,
+  // not only when the resolved control list itself changes length.
   useEffect(() => {
     setActiveIndex((current) => (current >= itemCount ? itemCount - 1 : current))
   }, [itemCount])

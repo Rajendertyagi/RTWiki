@@ -6,6 +6,7 @@ import {
 } from '../../shared/constants/index.js'
 import { DebugEventBatchSchema } from '../../shared/schemas/debug-events.js'
 import { isSameOrigin } from '../utils/request-origin.js'
+import { createRateLimiter } from '../utils/shared.js'
 
 /**
  * Where validated debug events are persisted. Implemented by the rotating
@@ -22,20 +23,6 @@ export interface ClientDebugEventRouteOptions {
    * (currently the per-process shutdown token).
    */
   scrubValues?: string[]
-}
-
-/**
- * Bounded rolling-window rate limiter (same shape as the client-error route).
- */
-function createRateLimiter(maxBatches: number, windowMs: number): () => boolean {
-  let hits: number[] = []
-  return (): boolean => {
-    const now = Date.now()
-    hits = hits.filter((timestamp) => now - timestamp < windowMs)
-    if (hits.length >= maxBatches) return false
-    hits.push(now)
-    return true
-  }
 }
 
 /** Scrubs known secrets from an optional bounded token field. */

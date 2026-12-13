@@ -24,6 +24,7 @@ import {
 } from '../settings/index.js'
 import type { ShutdownCoordinator } from '../shutdown-coordinator.js'
 import { readJson } from '../utils/read-json.js'
+import { isRecord } from '../utils/shared.js'
 import { timingSafeEqualStrings } from './shutdown.js'
 
 export interface BackupRouteOptions {
@@ -36,10 +37,6 @@ export interface BackupRouteOptions {
 
 function isBackupSlot(value: unknown): value is BackupSlot {
   return typeof value === 'string' && (BACKUP_SLOTS as readonly string[]).includes(value)
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null
 }
 
 export function createBackupRoutes(opts: BackupRouteOptions): Hono {

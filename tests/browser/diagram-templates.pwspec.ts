@@ -98,10 +98,8 @@ test.describe('diagram templates', () => {
       }
     }
 
-    // eslint-disable-next-line no-console
     console.log(`TMPL total=${Object.keys(DIAGRAM_TEMPLATES).length} failures=${failures.length}`)
     for (const f of failures) {
-      // eslint-disable-next-line no-console
       console.log(`TMPL FAIL ${f}`)
     }
     expect(failures, `templates that did not render: ${failures.join('; ')}`).toEqual([])
@@ -294,15 +292,35 @@ test.describe('diagram templates', () => {
       // not asserted from the box: the starter is a single `A --> B` node, so a
       // top-to-bottom one is as wide as it is tall and the comparison would fail
       // on a correct result.
+      // The new block renders only once near the viewport (`useNearViewport`):
+      // the second variant lands below the fold (measured top=870 in a 720px
+      // viewport) and stays a placeholder — no `-svg` host, no viewBox —
+      // until scrolled to, however long the poll waits. Appending at the end
+      // of the page without auto-scrolling is the product's by-design
+      // behaviour (`addBlockWithSource` has no scroll intent, and the gate is
+      // documented in `diagram-block-card.tsx`), so the scroll belongs here
+      // in the test, as in `mermaid-fixture-audit`: each poll scrolls the
+      // block into view, which latches its render on, and the predicate
+      // itself is unchanged. The read must be an `evaluate`, not
+      // `locator.getAttribute`: getAttribute auto-waits for the absent svg,
+      // so the callback blocks inside it and the scroll never runs before
+      // the poll deadline — measured: the placeholder was still standing at
+      // timeout with the scroll in the callback.
       await expect
         .poll(
           async () => {
-            const viewBox = await page
-              .getByTestId(`diagram-block-${index}-svg`)
-              .locator('svg')
-              .first()
-              .getAttribute('viewBox')
-              .catch(() => null)
+            const viewBox = await page.evaluate((idx) => {
+              const svg = document
+                .querySelector(`[data-testid="diagram-block-${idx}-svg"]`)
+                ?.querySelector('svg')
+              if (!svg) {
+                document
+                  .querySelector(`section[data-testid="diagram-block-${idx}"]`)
+                  ?.scrollIntoView({ block: 'center' })
+                return null
+              }
+              return svg.getAttribute('viewBox')
+            }, index)
             if (viewBox === null) return false
             const parts = viewBox.split(/\s+/).map(Number)
             return (parts[2] ?? 0) > 40 && (parts[3] ?? 0) > 40
@@ -409,10 +427,19 @@ test.describe('diagram templates', () => {
     // Force the overflow by constraining the bar itself. Shrinking the window
     // does not do it: the page layout clamps its own minimum, so the bar keeps
     // its width and no trailing button ever appears. Same approach, and the same
-    // reasoning, as the submenu test above.
-    await page.getByTestId('template-bar').evaluate((el) => {
-      el.style.width = '300px'
+    // reasoning, as the submenu test above: `flex`, not `width`, because
+    // `.templateBar` is `flex: 1 1 auto` and flex-grow overrides a `width`
+    // assignment — measured there, the bar kept the full row width and the
+    // constraint silently did nothing. Poll `clientWidth` until the
+    // constraint is in force, since the ResizeObserver applies the split a
+    // frame or two after the layout changes.
+    const bar = page.getByTestId('template-bar')
+    await bar.evaluate((el) => {
+      el.style.flex = '0 0 300px'
     })
+    await expect
+      .poll(async () => bar.evaluate((el) => el.clientWidth), { timeout: 10_000 })
+      .toBe(300)
     const more = page.getByTestId('template-more')
     // `toBeVisible` polls until the ResizeObserver has applied the overflow, so no
     // fixed sleep is needed here -- the wait is bounded by the assertion's timeout.
@@ -421,12 +448,35 @@ test.describe('diagram templates', () => {
     await page.keyboard.press('Enter')
     await expect(more).toHaveAttribute('aria-expanded', 'true')
 
-    // Arrow down must move focus into the dropdown rather than leaving it on the
+    // Mantine moves focus into the dropdown through its autofocus placeholder
+    // in an effect after open, and its ArrowDown handler lives on the
+    // dropdown itself — an ArrowDown pressed while focus is still on the
+    // trigger reaches no handler and does nothing. That race is the flake:
+    // `aria-expanded` flips on the same render that mounts the dropdown,
+    // before the focus effect runs. Poll for focus inside the dropdown
+    // first (the pattern toolbar-controls' overflow keyboard test uses),
+    // rather than pressing ArrowDown blind.
+    await expect
+      .poll(
+        async () =>
+          page.evaluate(() => {
+            const active = document.activeElement
+            const dropdown = document.querySelector('[data-menu-dropdown]')
+            return Boolean(active && dropdown?.contains(active))
+          }),
+        { message: 'focus must move into the dropdown when it opens' }
+      )
+      .toBe(true)
+
+    // Arrow down must move focus onto a menu row rather than leaving it on the
     // trigger. Mantine does that by querying `[data-menu-item]`, which only real
     // Menu.Items carry - the loose ActionIcons it used to hold carried neither.
     await page.keyboard.press('ArrowDown')
-    const focused = await page.evaluate(() => document.activeElement?.getAttribute('data-testid'))
-    expect(focused, 'focus must land on a menu row').toMatch(/^template-(row|variant)-/)
+    await expect
+      .poll(async () => page.evaluate(() => document.activeElement?.getAttribute('data-testid')), {
+        message: 'focus must land on a menu row'
+      })
+      .toMatch(/^template-(row|variant)-/)
   })
 
   test('diagram types that used to render empty now render', async ({ page }) => {

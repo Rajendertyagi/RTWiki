@@ -3,16 +3,16 @@ import type { Page, PageType } from '@rtwiki/shared/contracts/pages'
 import type { NoteColor, NoteIcon } from '@rtwiki/shared/schemas/note-identity'
 import { IconArrowBackUp, IconArrowUpRight, IconHome, IconInfoCircle } from '@tabler/icons-react'
 import type { ReactNode } from 'react'
-import { Fragment, useEffect, useState } from 'react'
+import { Fragment, useMemo } from 'react'
 import { PageIdentityBadge } from '../../components/page-identity-badge.js'
 import { UI_TEXT } from '../../config/index.js'
-import { getBacklinks, getOutgoingLinks } from '../../services/pages-api.js'
 import { RTWIKI_SCROLL } from '../../theme/registry.js'
 import { formatDate, formatRelativeTime } from '../../util/format-date.js'
 import { pagePlainText } from '../../util/page-preview-text.js'
 import { PAGE_TYPE_REGISTRY } from '../pages/page-type-registry.js'
 import type { StatusSaveState } from './save-state.js'
 import classes from './status-bar.module.css'
+import { useBacklinks, useOutgoingLinks } from './use-page-links.js'
 
 // The save states and the mapping onto them live in ./save-state.ts, shared by
 // every editor. Re-exported so existing importers keep one obvious entry point.
@@ -104,65 +104,26 @@ export function StatusBar({
           ? UI_TEXT.saveStatusPending
           : UI_TEXT.saveStatusSaved
 
-  const text = page ? pagePlainText(page) : ''
+  // Memoized on the page: the plain-text reduction walks the whole stored
+  // document, and the bar re-renders on caret/selection changes that do not
+  // touch it. The word/character counts below derive from this one text.
+  const text = useMemo(() => (page ? pagePlainText(page) : ''), [page])
   const showWordCount =
     page != null && PAGE_TYPE_REGISTRY[page.pageType].supportsWordCount && text.length > 0
   const wordCount = showWordCount ? text.trim().split(/\s+/).filter(Boolean).length : 0
   const charCount = text.length
 
-  // Backlinks: fetched per open page, surfaced as a clickable dropdown that
-  // lists the pages linking here (Trilium's BacklinksBadge pattern).
-  const [backlinks, setBacklinks] = useState<Array<{ id: string; title: string }> | null>(null)
-  useEffect(() => {
-    if (!page) {
-      setBacklinks(null)
-      return
-    }
-    const controller = new AbortController()
-    let cancelled = false
-    setBacklinks(null)
-    getBacklinks(page.id, controller.signal)
-      .then((entries) => {
-        if (!cancelled) {
-          setBacklinks(entries.map((e) => ({ id: e.id, title: e.title })))
-        }
-      })
-      .catch(() => {
-        if (!cancelled) setBacklinks([])
-      })
-    return () => {
-      cancelled = true
-      controller.abort()
-    }
-  }, [page])
-
+  // Backlinks and outgoing links come from the shared page-links store
+  // (also used by the right sidebar): one flight per page+updatedAt shared
+  // by both surfaces, cached only on success, so a failed fetch retries on
+  // the next mount/refresh instead of sticking empty. The dropdowns below
+  // read only id/title, as before.
+  const backlinks = useBacklinks(page?.id, page?.updatedAt)
   const backlinkCount = backlinks?.length ?? 0
 
   // Outgoing links: pages this page points to (Trilium's link relationships),
   // surfaced as a clickable dropdown like the backlinks one.
-  const [outgoing, setOutgoing] = useState<Array<{ id: string; title: string }> | null>(null)
-  useEffect(() => {
-    if (!page) {
-      setOutgoing(null)
-      return
-    }
-    const controller = new AbortController()
-    let cancelled = false
-    setOutgoing(null)
-    getOutgoingLinks(page.id, controller.signal)
-      .then((entries) => {
-        if (!cancelled) {
-          setOutgoing(entries.map((e) => ({ id: e.id, title: e.title })))
-        }
-      })
-      .catch(() => {
-        if (!cancelled) setOutgoing([])
-      })
-    return () => {
-      cancelled = true
-      controller.abort()
-    }
-  }, [page])
+  const outgoing = useOutgoingLinks(page?.id, page?.updatedAt)
 
   const outgoingCount = outgoing?.length ?? 0
   const modifiedRelative = page ? formatRelativeTime(page.updatedAt) : ''
@@ -172,12 +133,7 @@ export function StatusBar({
     : undefined
 
   return (
-    <div
-      className={`${classes.bar} ${RTWIKI_SCROLL}`}
-      role="status"
-      aria-live="polite"
-      data-testid="workspace-status-bar"
-    >
+    <div className={`${classes.bar} ${RTWIKI_SCROLL}`} data-testid="workspace-status-bar">
       <div className={classes.left}>
         {page ? (
           <PageIdentityBadge
@@ -377,7 +333,7 @@ export function StatusBar({
 
         {saveState === 'error' ? (
           <>
-            <Text size="xs" c="red">
+            <Text size="xs" c="red" role="status" aria-live="polite">
               {saveError ? `${saveLabel}: ${saveError}` : saveLabel}
             </Text>
             {onRetry ? (
@@ -392,7 +348,7 @@ export function StatusBar({
             ) : null}
           </>
         ) : (
-          <Text size="xs" c="dimmed" className={classes.saveState}>
+          <Text size="xs" c="dimmed" className={classes.saveState} role="status" aria-live="polite">
             {saveLabel}
           </Text>
         )}

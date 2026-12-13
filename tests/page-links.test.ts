@@ -170,6 +170,39 @@ describe('page_links index maintenance', () => {
     expect(repo.listBacklinks(db, target.id).map((r) => r.id)).toEqual([source.id])
   })
 
+  it('a forced link-copy failure rolls the whole duplicate back', () => {
+    const target = service.createPage(db, {
+      title: 'Rollback Target',
+      pageType: 'rich',
+      content: ''
+    })
+    const source = service.createPage(db, {
+      title: 'Rollback Source',
+      pageType: 'rich',
+      content: JSON.stringify([paragraphWithLink('p', target.id)])
+    })
+    const pagesBefore = (db.query('SELECT count(*) AS n FROM pages').get() as { n: number }).n
+
+    db.run(
+      `CREATE TRIGGER fail_link_copy BEFORE INSERT ON page_links
+       BEGIN SELECT RAISE(ABORT, 'forced link-copy failure'); END`
+    )
+    try {
+      expect(() => service.duplicatePage(db, source.id)).toThrow()
+    } finally {
+      db.run('DROP TRIGGER IF EXISTS fail_link_copy')
+    }
+
+    // No duplicate page remains: the copy and its search row rolled back
+    // with the failed link copy.
+    const pagesAfter = (db.query('SELECT count(*) AS n FROM pages').get() as { n: number }).n
+    expect(pagesAfter).toBe(pagesBefore)
+    const copies = db
+      .query('SELECT count(*) AS n FROM pages WHERE title = ?')
+      .get('Rollback Source - Copy') as { n: number }
+    expect(copies.n).toBe(0)
+  })
+
   it('keeps incoming links when the target is deleted (broken links)', () => {
     const target = service.createPage(db, { title: 'Doomed Target', pageType: 'rich', content: '' })
     const source = service.createPage(db, {

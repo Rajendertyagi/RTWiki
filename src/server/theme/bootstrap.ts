@@ -141,6 +141,11 @@ export function buildThemeBootstrap(options: {
     css.dark
   )
   if (!shared || !light || !dark) {
+    // Never recurse into the default theme from itself: if the default
+    // theme is the unsafe one, there is no safer fallback left to try.
+    if (themeId === DEFAULT_THEME_ID) {
+      throw new Error('[RTWiki] Default theme contains an unsafe CSS value')
+    }
     warn(`[RTWiki] Theme "${themeId}" contains an unsafe CSS value; using default`)
     return buildThemeBootstrap({ ...options, themeId: DEFAULT_THEME_ID, warn })
   }

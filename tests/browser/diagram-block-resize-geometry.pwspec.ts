@@ -434,9 +434,19 @@ test.describe('diagram block resize geometry', () => {
     ).toBeGreaterThanOrEqual(169)
 
     // The keyboard cannot go below the floor, and the floor is honoured in the store.
+    // Poll for the commit instead of a fixed wait: under full-suite load ten
+    // rapid presses commit asynchronously and a fixed 900ms can expire first.
     await page.getByTestId(DIAGRAM_PAGE.handle).focus()
     for (let i = 0; i < 10; i++) await page.keyboard.press('ArrowDown')
-    await page.waitForTimeout(900)
+    await expect
+      .poll(
+        async () => {
+          const g = await geometry()
+          return g.dataHeight !== null && Number(g.dataHeight) >= 169 && g.height >= 169
+        },
+        { timeout: 10_000, message: 'the floor must commit within the poll window' }
+      )
+      .toBe(true)
     const atFloor = await geometry()
     expect(atFloor.dataHeight, 'the floor must be committed, not merely painted').not.toBeNull()
     expect(
@@ -446,6 +456,21 @@ test.describe('diagram block resize geometry', () => {
     expect(atFloor.height).toBeGreaterThanOrEqual(169)
 
     // And at the floor, all eight controls are inside the card that clips them.
+    // Poll: the card can still be animating to the floor when first measured.
+    await expect
+      .poll(
+        async () => {
+          const p = await controlPlacement(
+            page,
+            DIAGRAM_PAGE.container,
+            'section[data-testid="diagram-block-0"]',
+            'diagram-block-0'
+          )
+          return p.outside.length === 0 && p.padInside && p.controlsInside
+        },
+        { timeout: 10_000, message: 'controls must settle inside the card at the floor' }
+      )
+      .toBe(true)
     const placement = await controlPlacement(
       page,
       DIAGRAM_PAGE.container,
@@ -487,13 +512,28 @@ test.describe('diagram block resize geometry', () => {
     await seedDiagramPage(request, title, { height: '140', width: '700' })
     await page.setViewportSize({ width: 1440, height: 900 })
     await openSurface(page, title, `${DIAGRAM_PAGE.blockSvg} svg`)
-    await page.waitForTimeout(100)
 
     expect(
       await page.locator(DIAGRAM_PAGE.container).getAttribute('data-height'),
       'the stored value is left alone'
     ).toBe('140')
 
+    // Poll placement instead of a fixed wait: under load the card layout can
+    // still be settling when first measured.
+    await expect
+      .poll(
+        async () => {
+          const p = await controlPlacement(
+            page,
+            DIAGRAM_PAGE.container,
+            'section[data-testid="diagram-block-0"]',
+            'diagram-block-0'
+          )
+          return p.outside.length === 0 && p.padInside
+        },
+        { timeout: 10_000, message: 'controls must settle inside the legacy short card' }
+      )
+      .toBe(true)
     const placement = await controlPlacement(
       page,
       DIAGRAM_PAGE.container,
@@ -668,5 +708,91 @@ test.describe('diagram block resize geometry', () => {
       ]),
       'and it must be the size that was drawn at release'
     ).toEqual(released)
+  })
+
+  test('a pointercancel mid-drag clears the live size and commits nothing', async ({
+    page,
+    request
+  }) => {
+    // The browser interrupts a drag with pointercancel (touch scroll,
+    // gesture takeover) instead of pointerup. The resize handle used to
+    // bind only down/move/up, so the drag state and the `--block-*-live`
+    // properties written straight onto the item were left behind — the box
+    // stayed painted at the in-flight size with no release ever coming.
+    const title = `PtrCancel ${Date.now()}`
+    await seedDiagramPage(request, title, {})
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await openSurface(page, title, `${DIAGRAM_PAGE.blockSvg} svg`)
+
+    const container = page.locator(DIAGRAM_PAGE.container)
+    const item = page.locator(DIAGRAM_PAGE.item)
+    await expect(container).toHaveAttribute('data-width', '')
+
+    const handle = page.getByTestId(DIAGRAM_PAGE.handle)
+    await handle.scrollIntoViewIfNeeded()
+    const box = await handle.boundingBox()
+    if (box === null) throw new Error('resize handle not visible')
+    const from = { x: box.x + box.width / 2, y: box.y + box.height / 2 }
+
+    await page.mouse.move(from.x, from.y)
+    await page.mouse.down()
+    await page.mouse.move(from.x - 140, from.y - 40, { steps: 8 })
+
+    // The drag is live: the in-flight size is published on the item.
+    await expect
+      .poll(
+        async () =>
+          item.evaluate((el) => ({
+            live: (el as HTMLElement).style.getPropertyValue('--block-width-live').trim(),
+            attr: el.getAttribute('data-live')
+          })),
+        { timeout: 10_000, message: 'the live size must be published mid-drag' }
+      )
+      .toEqual({ live: expect.stringMatching(/^\d+px$/), attr: 'true' })
+
+    // The browser cancels the drag instead of releasing it.
+    await handle.evaluate((el) => {
+      el.dispatchEvent(
+        new PointerEvent('pointercancel', {
+          bubbles: true,
+          cancelable: true,
+          pointerId: 1,
+          clientX: 0,
+          clientY: 0
+        })
+      )
+    })
+
+    await expect
+      .poll(
+        async () =>
+          item.evaluate((el) => ({
+            live: (el as HTMLElement).style.getPropertyValue('--block-width-live').trim(),
+            liveH: (el as HTMLElement).style.getPropertyValue('--block-height-live').trim(),
+            attr: el.getAttribute('data-live')
+          })),
+        { timeout: 10_000, message: 'the live size must be cleared on cancel' }
+      )
+      .toEqual({ live: '', liveH: '', attr: null })
+
+    // The real release still arrives afterwards; with the drag already
+    // cancelled it must not commit the in-flight size.
+    await page.mouse.up()
+    await page.waitForTimeout(800)
+    await expect(container, 'no size was committed').toHaveAttribute('data-width', '')
+    await expect(container).toHaveAttribute('data-height', '')
+
+    // And nothing reached the stored document either.
+    const list = await request.get('/api/pages')
+    const pages = ((await list.json()) as { pages: Array<{ title: string; content: string }> })
+      .pages
+    const stored = pages.find((p) => p.title === title)
+    const blocks = (
+      JSON.parse(stored?.content ?? '{}') as {
+        blocks?: Array<{ width?: string; height?: string }>
+      }
+    ).blocks
+    expect(blocks?.[0]?.width, 'no width in the stored block').toBeUndefined()
+    expect(blocks?.[0]?.height, 'no height in the stored block').toBeUndefined()
   })
 })

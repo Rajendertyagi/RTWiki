@@ -1,13 +1,15 @@
 import { notifications } from '@mantine/notifications'
-import { PROVISIONAL_MAX_ATTACHMENT_SIZE_BYTES } from '@rtwiki/shared/constants'
 import { UI_TEXT } from '../../../config/index.js'
+import { postAttachment, readAttachment, readAttachmentUrl } from './attachment-upload.js'
 
 /**
  * Uploads one document and returns the URL the browser should offer it from.
  *
  * Mirrors `uploadImage` on purpose: one request shape, one set of failure
  * messages, and no second code path for a paste or a drop to diverge from. The
- * two differ only in what they are called and what the user is told.
+ * two differ only in what they are called and what the user is told. The
+ * request itself is the shared `postAttachment`; this module owns only the
+ * document wording and the richer read of the response.
  *
  * ## What it deliberately does not do
  *
@@ -64,30 +66,13 @@ export async function uploadDocumentRecord(file: File): Promise<UploadedAttachme
 }
 
 async function postDocumentRecord(file: File): Promise<UploadedAttachmentRecord> {
-  if (file.size > PROVISIONAL_MAX_ATTACHMENT_SIZE_BYTES) {
-    throw new Error(UI_TEXT.documentTooLarge)
-  }
-
-  const body = new FormData()
-  // The field name is the server's contract.
-  body.append('file', file, file.name)
-
-  let response: Response
-  try {
-    response = await fetch('/api/attachments', { method: 'POST', body })
-  } catch {
-    // A network-level failure says nothing about the file, so it gets the same
-    // plain message as a rejection rather than a technical one.
-    throw new Error(UI_TEXT.documentUploadFailed)
-  }
-
-  if (!response.ok) {
-    throw new Error(messageForStatus(response.status, await readErrorCode(response)))
-  }
-
-  // The response shape is the server's, so it is checked rather than assumed: an
-  // unreadable reply must not become a broken link in the document.
-  const payload: unknown = await response.json().catch(() => null)
+  const payload = await postAttachment(file, {
+    tooLarge: UI_TEXT.documentTooLarge,
+    failed: UI_TEXT.documentUploadFailed,
+    messageForStatus
+  })
+  // `postAttachment` has already refused a reply with no stored URL; this
+  // re-read is the same check at the point the URL is handed back.
   const url = readAttachmentUrl(payload)
   if (!url) throw new Error(UI_TEXT.documentUploadFailed)
   // A large document is still stored; the server's advisory warning is shown
@@ -122,14 +107,6 @@ function readAttachmentOriginalName(payload: unknown): string | null {
   return typeof originalName === 'string' && originalName.length > 0 ? originalName : null
 }
 
-function readAttachment(payload: unknown): { mimeType?: unknown; originalName?: unknown } | null {
-  if (typeof payload !== 'object' || payload === null) return null
-  const attachment = (payload as { attachment?: unknown }).attachment
-  return typeof attachment === 'object' && attachment !== null
-    ? (attachment as { mimeType?: unknown; originalName?: unknown })
-    : null
-}
-
 /** The advisory message from a successful upload, if the server sent one. */
 function readWarning(payload: unknown): string | null {
   if (typeof payload !== 'object' || payload === null) return null
@@ -142,8 +119,8 @@ function readWarning(payload: unknown): string | null {
 /**
  * Picks the message for a failed upload, from the server's reason code.
  *
- * Only codes a document can actually produce are handled. `svg_not_supported` and
- * `too_many_pixels` are image verdicts: a document is identified from a real
+ * Only codes a document can actually produce are handled. The image-only
+ * verdicts are not mapped here: a document is identified from a real
  * container, so it is never refused for either. They were mapped here, which
  * meant a user attaching a document could in principle have been told an image
  * was too large. An unmapped code falls through to the generic document message.
@@ -154,25 +131,4 @@ function messageForStatus(status: number, code: string | null): string {
   if (code === 'password_protected') return UI_TEXT.passwordProtectedFormat
   if (status === 413) return UI_TEXT.documentTooLarge
   return UI_TEXT.documentUploadFailed
-}
-
-/**
- * Reads the server's reason code, if it sent one.
- *
- * The body is consumed here so the caller does not read it twice; a body that is
- * absent or unreadable simply yields `null`, which falls back to the status.
- */
-async function readErrorCode(response: Response): Promise<string | null> {
-  const payload: unknown = await response.json().catch(() => null)
-  if (typeof payload !== 'object' || payload === null) return null
-  const code = (payload as { code?: unknown }).code
-  return typeof code === 'string' ? code : null
-}
-
-/** Pulls the stored URL out of the upload response, or null if it is not there. */
-function readAttachmentUrl(payload: unknown): string | null {
-  const attachment = readAttachment(payload)
-  if (attachment === null) return null
-  const url = (attachment as { url?: unknown }).url
-  return typeof url === 'string' && url.length > 0 ? url : null
 }

@@ -3,7 +3,7 @@ import {
   type AcceptedDocumentFormat,
   normaliseMimeType
 } from '@rtwiki/shared/attachments/document-formats'
-import { MARKDOWN_IMPORT_MAX_FILE_BYTES } from '@rtwiki/shared/constants'
+import { MARKDOWN_IMPORT_MAX_FILE_BYTES, MAX_PAGE_TITLE_LENGTH } from '@rtwiki/shared/constants'
 import { markdownSourceExceedsLimit } from '@rtwiki/shared/schemas/markdown-content'
 
 /**
@@ -68,7 +68,8 @@ const EXTENSION_ALIASES: Readonly<Record<string, string>> = {
  *
  * - `.tsv` — **not supported.** Like CSV it has no magic bytes, but unlike CSV it is
  *   not on the allowlist. RTWiki's answer to tabular data is `.ods` and `.xlsx`, which
- *   are genuinely detectable.
+ *   are genuinely detectable. This is the Import flow only: a `.tsv` File Note is
+ *   accepted as signature-less `text/plain` and previewed as a sheet (Track A1).
  * - `.svg` — **not supported as a document.** Rejected as an image too, deliberately
  *   (`image-formats.ts`), because an SVG is an active document that can carry script.
  *   RTWiki's own HTML pages have a sandboxed renderer; an uploaded SVG has no equivalent.
@@ -159,7 +160,12 @@ export function markdownNoteTitle(fileName: string): string {
 export function importedNoteTitle(fileName: string): string {
   const trimmed = fileName.trim()
   const withoutExt = trimmed.replace(/\.[^.]+$/, '').trim()
-  return withoutExt.length > 0 ? withoutExt : trimmed
+  const title = withoutExt.length > 0 ? withoutExt : trimmed
+  // Clamp to the page-title ceiling (the one shared constant the page
+  // schemas enforce) so a long file name can never derive a title the
+  // create-page schema would refuse — preview, confirm and the stored
+  // page all read this same derivation.
+  return title.slice(0, MAX_PAGE_TITLE_LENGTH)
 }
 
 /** The largest file that will be read into memory before the content is measured. */

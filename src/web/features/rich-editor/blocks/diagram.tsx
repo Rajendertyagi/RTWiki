@@ -1,5 +1,6 @@
 import { plainContentToString } from '@blocknote/core'
 import { createReactBlockSpec } from '@blocknote/react'
+import { type DiagramLanguage, isDiagramLanguage } from './diagram-render.js'
 import { MermaidBlockView } from './mermaid-block-view.js'
 
 /**
@@ -10,19 +11,26 @@ import { MermaidBlockView } from './mermaid-block-view.js'
  * it. Both names resolve to the same block — same plain-text source, same props,
  * same secure render pipeline — which is why there is one file and one view.
  *
- * The distinction that survives is behavioural, not structural: the view shows
- * zoom controls for `mindMap` and not for `diagram`
- * (blocks/mermaid-block-view.tsx). Keeping the alias keeps that behaviour
- * attached to the documents that already have it.
+ * The distinction that survives is presentational only: the caption (and the
+ * edit field's label) reads "Mind Map" for `mindMap` and "Diagram" for
+ * `diagram`. Both render through the same `MermaidBlockView`, zoom controls
+ * included (`DiagramView` wraps the committed preview for either type).
+ * Keeping the alias keeps those documents rendering under their own name.
  */
 export type MermaidBlockType = 'diagram' | 'mindMap'
 
 /**
  * Container dimensions persist as pixel strings ('' = auto) so reload and
  * duplicate preserve sizes; existing documents without these props fall back to
- * the defaults — no migration, fully compatible.
+ * the defaults — no migration, fully compatible. `language` defaults to
+ * Mermaid, so documents written before PlantUML/Graphviz existed render
+ * exactly as they did.
  */
-const SIZE_PROPS = { width: { default: '' }, height: { default: '' } } as const
+const SIZE_PROPS = {
+  width: { default: '' },
+  height: { default: '' },
+  language: { default: 'mermaid' }
+} as const
 
 /**
  * The view both specs render, so the two cannot drift apart.
@@ -42,15 +50,17 @@ function MermaidBlockSurface({
   blockType,
   editor,
   contentRef,
-  onCommitSize
+  onCommitSize,
+  onCommitLanguage
 }: {
   blockId: string
   content: unknown
-  props: { width: string; height: string }
+  props: { width: string; height: string; language: string }
   blockType: MermaidBlockType
   editor: unknown
   contentRef: (element: HTMLElement | null) => void
   onCommitSize: (width: string, height: string) => void
+  onCommitLanguage: (language: DiagramLanguage) => void
 }) {
   return (
     <MermaidBlockView
@@ -62,6 +72,8 @@ function MermaidBlockSurface({
       width={props.width}
       height={props.height}
       onCommitSize={onCommitSize}
+      language={isDiagramLanguage(props.language) ? props.language : 'mermaid'}
+      onCommitLanguage={onCommitLanguage}
     />
   )
 }
@@ -80,12 +92,15 @@ export const createReactDiagramSpec = () =>
         <MermaidBlockSurface
           blockId={block.id}
           content={block.content}
-          props={block.props as { width: string; height: string }}
+          props={block.props as { width: string; height: string; language: string }}
           blockType="diagram"
           editor={editor}
           contentRef={contentRef}
           onCommitSize={(width, height) =>
             editor.updateBlock(block, { props: { ...block.props, width, height } })
+          }
+          onCommitLanguage={(language) =>
+            editor.updateBlock(block, { props: { ...block.props, language } })
           }
         />
       )
@@ -105,12 +120,15 @@ export const createReactMindMapSpec = () =>
         <MermaidBlockSurface
           blockId={block.id}
           content={block.content}
-          props={block.props as { width: string; height: string }}
+          props={block.props as { width: string; height: string; language: string }}
           blockType="mindMap"
           editor={editor}
           contentRef={contentRef}
           onCommitSize={(width, height) =>
             editor.updateBlock(block, { props: { ...block.props, width, height } })
+          }
+          onCommitLanguage={(language) =>
+            editor.updateBlock(block, { props: { ...block.props, language } })
           }
         />
       )

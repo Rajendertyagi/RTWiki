@@ -117,6 +117,14 @@ export default function HtmlEditorWorkspace({
   const handleSave = useCallback(
     async (pid: string, serialized: string): Promise<void> => {
       if (!onSaveContent) {
+        // Unreachable through PageWorkspace (which always passes a handler),
+        // but a save with nowhere to go must not fail silently if a future
+        // host mounts this workspace without one.
+        debugLog('autosave', 'autosave_failure', {
+          pageId: pid,
+          result: 'error',
+          code: 'missing_save_handler'
+        })
         return
       }
       const ok = await onSaveContent(pid, serialized)
@@ -224,8 +232,9 @@ export default function HtmlEditorWorkspace({
   // The active-content badge is a second VIEW of the one flag above, not a
   // second flag. It reads `content.jsEnabled` and calls `toggleJs`, so the
   // Switch, the badge and the preview can never disagree about whether
-  // scripts run. The iframe sandbox and CSP stay the actual boundary; this is
-  // only a status/control surface.
+  // scripts run. Under the own-code trust model (ADR-048) this flag is the
+  // per-note disable switch: on means the authored page runs unsandboxed in
+  // its own same-origin frame; off means the inert sandboxed preview.
   const activeContentBadge = useMemo(
     () => (
       <ActiveContentBadge
@@ -244,8 +253,9 @@ export default function HtmlEditorWorkspace({
     [content.jsEnabled, toggleJs]
   )
 
-  // Manual Refresh Preview: rebuilds the sandboxed iframe from the CURRENT
-  // draft by regenerating the frame key (new channel ID, fresh document).
+  // Manual Refresh Preview: rebuilds the preview iframe from the CURRENT
+  // draft by regenerating the frame key (fresh document; new channel ID in
+  // inert mode).
   // This is an explicit user action, never a workaround -- the debounced
   // preview rebuild commits the draft on its own while typing.
   const [previewNonce, setPreviewNonce] = useState(0)
@@ -553,8 +563,21 @@ export default function HtmlEditorWorkspace({
           {UI_TEXT.previewRefreshingLabel}
         </Text>
       ) : null}
-      {/* Key = render generation: every manual refresh rebuilds the frame. */}
-      <PreviewFrame key={previewNonce} content={previewContent} onReady={handleFrameReady} />
+      {/*
+       * Key = render generation: every manual refresh rebuilds the frame.
+       * Execution is stated explicitly (ADR-048): this editor is the one
+       * caller allowed the authored-unsandboxed mode, and only while the
+       * page's own `jsEnabled` disable switch is on. The mode follows the
+       * immediate draft (`content`), not the debounced preview content, so
+       * toggling JavaScript off switches the preview inert at once rather
+       * than after the rebuild debounce.
+       */}
+      <PreviewFrame
+        key={previewNonce}
+        content={previewContent}
+        execution={content.jsEnabled ? 'authored-unsandboxed' : 'inert'}
+        onReady={handleFrameReady}
+      />
     </>
   )
 

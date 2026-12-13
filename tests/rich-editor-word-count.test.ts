@@ -3,15 +3,13 @@ import { extractSearchableRich } from '../src/server/services/search-extraction.
 import { pagePreviewText } from '../src/web/util/page-preview-text.js'
 
 /**
- * The Rich Note's own word count (`countBlockWords`, private to
- * `rich-editor.tsx`) is the third consumer of "what words does this page
- * contain". It is not exported, so these tests pin the reduction it delegates
- * to -- `richBlocksPlainText` -- and, critically, assert that the delegated
- * reduction is the *same* one the other two consumers use. If someone later
- * re-inlines a cheaper walk here, the equality below is what fails.
- *
- * The performance decision behind that delegation is recorded in the
- * `countBlockWords` doc comment, with the measurement it was based on.
+ * The Rich Note's word count is the third consumer of "what words does this
+ * page contain". The former `countBlockWords` helper that lived in
+ * `rich-editor.tsx` was deleted in Batch 4b; the counting now lives only in
+ * the shared reduction — `richBlocksPlainText` in `page-preview-text.ts` —
+ * which these tests pin. Critically, they assert that reduction is the
+ * *same* one the other two consumers use. If someone later re-inlines a
+ * cheaper walk, the equality below is what fails.
  */
 
 const textNode = (text: string): unknown => ({ type: 'text', text, styles: {} })

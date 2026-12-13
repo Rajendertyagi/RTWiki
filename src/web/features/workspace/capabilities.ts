@@ -54,6 +54,8 @@ export type Capability =
   | 'format.clear'
   | 'insert.formula'
   | 'insert.diagram'
+  | 'insert.diagramPlantuml'
+  | 'insert.diagramGraphviz'
   | 'insert.linkedPage'
   | 'insert.include'
   | 'insert.image'

@@ -282,6 +282,18 @@
   padding: var(--mantine-spacing-sm);
 }
 
+/*
+ * The below-fold placeholder, shown until the block comes near the viewport
+ * and its canvas mounts. A real height — the same floor the rendered host
+ * carries (`--rtwiki-block-controls-min-height`, published from `LAYOUT`) —
+ * so the card does not jump when the SVG lands. It is deliberately outside
+ * `DiagramView`: the placeholder must never feed zoom measurement, and
+ * `DiagramView` wraps only rendered content.
+ */
+.pendingPlaceholder {
+  min-height: var(--rtwiki-block-controls-min-height);
+}
+
 .editSplit {
   display: flex;
   flex-direction: row;
@@ -385,6 +397,26 @@
   height: auto;
 }
 
+/* Fallback white card (ADR-051): in dark mode the dispatcher recolours
+ * PlantUML/Graphviz SVG for the dark surface and removes its white canvas,
+ * so this class now applies only when adaptation could not run (the SVG
+ * still carries a white full-canvas background) — the drawing then stays
+ * readable on white instead of dark-on-dark. Scoped to non-Mermaid
+ * renderings only; Mermaid keeps its own theming. */
+.lightSurface {
+  background: var(--mantine-color-white);
+}
+
+/* Fit is separate from contrast: both standalone renderers emit fixed
+ * width/height attributes, so non-Mermaid hosts carry `.fitRenderer` in
+ * EVERY colour scheme and their SVG is capped to the container. Scoped to
+ * `.fit` so Actual-size mode keeps natural dimensions and scrolls, exactly
+ * as `.actual` above defines it. */
+.fitRenderer.fit :global(svg) {
+  max-width: 100%;
+  height: auto;
+}
+
 /*
  * A block the user has given a height: the diagram is fitted to that box.
  *
@@ -439,6 +471,22 @@
   height: auto;
   max-width: 100%;
   max-height: 100%;
+}
+
+/* The unparseable document's stored bytes, shown read-only under the parse
+   error. Wraps rather than scrolling the page sideways; the workspace root
+   is the scroll owner above it. */
+.parseRaw {
+  margin: 0;
+  padding: var(--mantine-spacing-sm);
+  border: 1px solid var(--rtwiki-border, var(--mantine-color-default-border));
+  border-radius: var(--mantine-radius-sm);
+  background: var(--rtwiki-pane, var(--mantine-color-body));
+  font-family: var(--mantine-font-family-monospace);
+  font-size: var(--mantine-font-size-sm);
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-wrap: anywhere;
 }
 
 .statusRow {

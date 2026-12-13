@@ -539,6 +539,110 @@ describe('cancellation and supersession', () => {
   })
 })
 
+describe('the near-viewport gate', () => {
+  /**
+   * A fence below the fold must not render on open; it renders when it
+   * approaches the viewport, once. jsdom has no `IntersectionObserver`, so
+   * the gate is driven here with a fake that records observations and lets
+   * the test fire intersections deliberately. The no-observer path (every
+   * other test in this file) must keep hydrating immediately.
+   */
+  class FakeObserver {
+    static instances: FakeObserver[] = []
+    callback: IntersectionObserverCallback
+    observed = new Set<Element>()
+    disconnected = false
+    rootMargin: string | undefined
+    constructor(callback: IntersectionObserverCallback, options?: IntersectionObserverInit) {
+      this.callback = callback
+      this.rootMargin = options?.rootMargin
+      FakeObserver.instances.push(this)
+    }
+    observe(element: Element): void {
+      this.observed.add(element)
+    }
+    unobserve(element: Element): void {
+      this.observed.delete(element)
+    }
+    disconnect(): void {
+      this.disconnected = true
+      this.observed.clear()
+    }
+    fire(element: Element, isIntersecting: boolean): void {
+      this.callback(
+        [{ target: element, isIntersecting } as IntersectionObserverEntry],
+        this as unknown as IntersectionObserver
+      )
+    }
+  }
+
+  const globals = globalThis as unknown as Record<string, unknown>
+  const realObserver = globals.IntersectionObserver
+
+  beforeEach(() => {
+    FakeObserver.instances = []
+    globals.IntersectionObserver = FakeObserver
+  })
+
+  const restore = (): void => {
+    if (realObserver === undefined) delete globals.IntersectionObserver
+    else globals.IntersectionObserver = realObserver
+  }
+
+  it('does not render a below-fold fence until it intersects, then renders once', async () => {
+    const container = preview(['graph TD; A-->B;'])
+    const fake = succeeding()
+    const detach = attachMermaidDiagrams(container, {
+      pageId: PAGE,
+      theme: 'default',
+      render: fake.render
+    })
+    await flush()
+
+    const element = placeholdersIn(container)[0] as HTMLElement
+    expect(fake.calls, 'a below-fold fence rendered on open').toHaveLength(0)
+    expect(svgIn(element)).toBeNull()
+
+    const observer = FakeObserver.instances.find((o) => o.observed.has(element))
+    expect(observer, 'the placeholder was never observed').toBeDefined()
+    expect(observer?.rootMargin).toBe('400px')
+
+    // Approaching but not intersecting is not enough.
+    observer?.fire(element, false)
+    await flush()
+    expect(fake.calls).toHaveLength(0)
+
+    observer?.fire(element, true)
+    await flush()
+    expect(fake.calls).toHaveLength(1)
+    expect(svgIn(element)).not.toBeNull()
+    expect(observer?.observed.has(element), 'a released fence stayed observed').toBe(false)
+
+    // Once active it stays rendered: a second intersection renders nothing new.
+    observer?.fire(element, true)
+    await flush()
+    expect(fake.calls).toHaveLength(1)
+
+    detach()
+    restore()
+  })
+
+  it('disconnects the viewport observer on teardown', async () => {
+    const container = preview(['graph TD; A-->B;'])
+    const fake = succeeding()
+    const detach = attachMermaidDiagrams(container, {
+      pageId: PAGE,
+      theme: 'default',
+      render: fake.render
+    })
+    await flush()
+    const observer = FakeObserver.instances[0] as FakeObserver
+    detach()
+    expect(observer.disconnected).toBe(true)
+    restore()
+  })
+})
+
 describe('what this module is forbidden from doing', () => {
   /**
    * The single Mermaid configuration lives in

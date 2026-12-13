@@ -23,8 +23,8 @@ import { setWordWrap, useEditorPreferences } from '../workspace/editor-preferenc
 import type { StatusSaveState } from '../workspace/save-state.js'
 import { isAutosaveDirty, mapAutosaveStatus } from '../workspace/save-state.js'
 import { compileRenderSource } from './compiler.js'
-import { RenderFrame } from './render-frame.js'
-import type { RenderRequestOp } from './render-messages.js'
+import { RenderErrorBoundary } from './render-error-boundary.js'
+import { RenderMount, type RenderRequestOp } from './render-mount.js'
 import classes from './render-note.module.css'
 
 /**
@@ -34,8 +34,9 @@ import classes from './render-note.module.css'
  * companion Code Note, no link/source dropdown, no "Run as" selector and no
  * manual Refresh. One "Enable rendering" toggle is published to the shared
  * toolbar; source edits recompile automatically after a short debounce and the
- * isolated frame updates without any further click. The compiler, sandbox,
- * CSP and versioned bridge are unchanged (ADR-028).
+ * main-app mount updates without any further click. Own-code trust
+ * (ADR-048): the compiled JSX runs in the main app, enabled by default, with
+ * `content.enabled` as the per-note disable switch.
  */
 
 export interface RenderNoteWorkspaceProps {
@@ -179,8 +180,8 @@ export default function RenderNoteWorkspace({
     [commit, content]
   )
 
-  // Automatic, debounced recompilation. The frame rebuilds from `code`, so no
-  // Refresh control is needed: a valid edit reaches the sandbox on its own.
+  // Automatic, debounced recompilation. The mount rebuilds from `code`, so no
+  // Refresh control is needed: a valid edit reaches the preview on its own.
   useEffect(() => {
     if (content.source.trim() === '') {
       setCompiled({ code: '', error: null })
@@ -402,12 +403,14 @@ export default function RenderNoteWorkspace({
               {UI_TEXT.renderNoteEmptyPreview}
             </Alert>
           ) : (
-            <RenderFrame
-              code={compiled.code}
-              mode={content.mode}
-              enabled={content.enabled}
-              onRequest={handleRequest}
-            />
+            <RenderErrorBoundary key={compiled.code}>
+              <RenderMount
+                code={compiled.code}
+                mode={content.mode}
+                enabled={content.enabled}
+                onRequest={handleRequest}
+              />
+            </RenderErrorBoundary>
           )}
         </div>
       </div>

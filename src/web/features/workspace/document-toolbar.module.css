@@ -148,9 +148,10 @@
  * The measured box around a control.
  *
  * It must be a real box: `display: contents` has no layout box of its own, so
- * `offsetWidth` would read 0 and every control would measure as zero-width. It
- * also carries the roving `tabIndex`, so the box that is measured and the box
- * that takes focus are the same box.
+ * `offsetWidth` would read 0 and every control would measure as zero-width.
+ * Measurement only — the roving `tabIndex` lives on the control button
+ * inside, so Tab reaches an activatable element; `:focus-within` below is
+ * what still outlines this box when that button holds focus.
  */
 .slot {
   display: inline-flex;

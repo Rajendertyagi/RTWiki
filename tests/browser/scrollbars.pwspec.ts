@@ -64,7 +64,10 @@ const newPageOfType = async (
   await dialog.getByLabel('Title').fill(title)
   await dialog.locator('input[type="radio"]').nth(radio).check()
   await dialog.getByRole('button', { name: /create/i }).click()
-  await page.waitForTimeout(2500)
+  // Poll the conditions that mean creation finished — dialog closed and the
+  // app navigated to the new page — instead of sleeping a fixed 2.5 s.
+  await expect(dialog, 'the create dialog must close').toBeHidden({ timeout: 10_000 })
+  await expect.poll(() => page.url(), { timeout: 10_000 }).toContain('?page=')
 }
 
 test.describe('scrollbar tokens are published once and resolve', () => {

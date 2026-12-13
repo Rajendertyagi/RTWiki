@@ -416,9 +416,23 @@ export function ResizableBlockContainer({
     if (origin === null) return
     event.currentTarget.releasePointerCapture(event.pointerId)
     dragOriginRef.current = null
-    if (dragSize !== null) {
-      const requestedWidth = Math.round(dragSize.width)
-      const requestedHeight = Math.round(dragSize.height)
+    // Bare click (no movement): never commit. Computing from the up event
+    // would clamp a stored sub-minimum width up to the floor on a click
+    // that asked for nothing.
+    const moved = event.clientX !== origin.pointerX || event.clientY !== origin.pointerY
+    if (dragSize !== null && moved) {
+      // Final size from THIS event's coordinates, not the last pointermove
+      // state: under load the browser coalesces/drops moves and React state
+      // lags the pointer, so dragSize can stop well short of where the
+      // pointer actually released (measured: a boundary drag committing
+      // ~246px instead of the boundary). The up event always carries the
+      // true final position.
+      const requestedWidth = Math.round(
+        clampWidth(origin.startWidth + (event.clientX - origin.pointerX), origin.maxWidth)
+      )
+      const requestedHeight = Math.round(
+        clampHeight(origin.startHeight + (event.clientY - origin.pointerY), minHeight)
+      )
       // Republished so the box holds the requested size while the commit travels, and
       // deliberately NOT cleared here. Clearing from this handler is what made the
       // Diagram page jump to the full column width for ~280ms on release; the layout
@@ -458,6 +472,32 @@ export function ResizableBlockContainer({
       }
     }
     setDragSize(null)
+  }
+
+  /**
+   * Ends a drag the browser interrupted — `pointercancel` (touch scroll,
+   * gesture takeover) or `lostpointercapture` — without committing.
+   *
+   * Mirrors `pane-divider.tsx`, which binds its end handler to all three of
+   * pointerup / pointercancel / lostpointercapture, with one deliberate
+   * difference: a cancelled resize commits nothing. The size was never
+   * confirmed by a release, so the box returns to its stored size.
+   *
+   * Clearing the live properties here is safe in a way it is not on the
+   * pointerup path (see the note above `clearLive`): there is no commit for
+   * React to publish first, so removing the live size cannot leave the
+   * target with neither size. The layout effect on `dragSize` clears again
+   * after the state update, which is idempotent.
+   *
+   * The origin guard makes the lost-capture event that follows a normal
+   * pointerup a no-op: `onPointerUp` has already nulled the origin, so this
+   * cannot clear the live size ahead of the committed one on that path.
+   */
+  const onPointerCancel = (): void => {
+    if (dragOriginRef.current === null) return
+    dragOriginRef.current = null
+    setDragSize(null)
+    clearLive()
   }
 
   /*
@@ -525,6 +565,8 @@ export function ResizableBlockContainer({
           onPointerDown={onPointerDown}
           onPointerMove={onPointerMove}
           onPointerUp={onPointerUp}
+          onPointerCancel={onPointerCancel}
+          onLostPointerCapture={onPointerCancel}
           onKeyDown={(event) => {
             // Keyboard-equivalent resizing in 40px steps.
             const step = 40

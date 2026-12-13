@@ -155,6 +155,21 @@ describe('File Note revision replacement is atomic', () => {
     expect(stored.version).toBe(page.version)
   })
 
+  it('a revision on a non-Document page is a 400 validation error, not a 500, and rolls back', async () => {
+    const page = createPage(db, {
+      title: 'Not a document',
+      pageType: 'markdown',
+      content: JSON.stringify({ version: 1, markdown: '# hi' })
+    })
+    const before = counts(db)
+
+    const result = await replace(page.id, page.version)
+    expect(result.status).toBe(400)
+    expect(result.body.code).toBe('invalid_field')
+    expect(result.body.error).toContain('Document')
+    expect(counts(db)).toEqual(before)
+  })
+
   it('a success commits one attachment, one revision and one operation, and protects the old bytes', async () => {
     addAttachment('protected-old-id', 'unique old phrase')
     const page = createPage(db, {

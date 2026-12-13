@@ -14,6 +14,13 @@
   flex: 0 0 auto;
 }
 
+/* Host file actions published into the shared toolbar row (ADR-052): the
+   group fills the row so Save + ••• stay right-aligned exactly as they did
+   in the retired action strip. */
+.toolbarActions {
+  width: 100%;
+}
+
 .hiddenInput {
   display: none;
 }
@@ -27,6 +34,15 @@
   border: 1px solid var(--rtwiki-border, var(--mantine-color-default-border));
   border-radius: var(--mantine-radius-md);
   background: var(--rtwiki-pane, var(--mantine-color-body));
+}
+
+/* ADR-052: the office viewer is flush edge-to-edge on the canvas — no card
+   border, radius or pane background framing it. The document's own paper
+   background inside the engine is unchanged. */
+.previewFlush {
+  border: none;
+  border-radius: 0;
+  background: var(--rtwiki-canvas, var(--mantine-color-body));
 }
 
 .document {
@@ -46,12 +62,99 @@
   overflow-wrap: anywhere;
 }
 
-/* The viewer injects its own themed tokens; the host only supplies the box. */
+/* The viewer injects its own themed tokens; the host only supplies the box.
+   Column layout: the document area grows, the sheet-tab strip below it keeps
+   its engine height, and the strip collapses to nothing for formats whose
+   SheetTabs renders null (no layout jump). */
 :global(.rtwiki-file-note-viewer) {
   flex: 1;
   min-height: 0;
   overflow: auto;
   width: 100%;
+  display: flex;
+  flex-direction: column;
+}
+
+/* Document area: office-engine needs an explicit height; this box supplies
+   it. The viewer's own root is the first child and fills the area; the
+   floating zoom host after it is absolutely positioned, out of flow. */
+:global(.rtwiki-file-note-viewer-main) {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+}
+
+:global(.rtwiki-file-note-viewer-main) > :first-child {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+}
+
+/* Engine ebar, flush (ADR-052): the host row takes the shared chrome
+   surface + single bottom border and the pill loses its radius/background,
+   so the full engine toolbar reads as one flat bar on the viewer surface
+   instead of a floating pill inside a bordered host. Presentation only —
+   the engine's fixed ebar height and item measurement are untouched, and
+   every control stays exactly where the engine renders it. Scoped to the
+   File Note viewer so no other engine surface changes. */
+:global(.rtwiki-file-note-viewer) :global(.de-ebar-host) {
+  background: var(--rtwiki-chrome-surface);
+  border-bottom: 1px solid var(--rtwiki-chrome-border);
+  padding-inline: var(--rtwiki-chrome-pad-x);
+  border-radius: 0;
+  box-shadow: none;
+}
+
+:global(.rtwiki-file-note-viewer) :global(.de-ebar) {
+  background: transparent;
+  border-radius: 0;
+  box-shadow: none;
+  padding-inline: 0;
+}
+
+/* Floating zoom (bottom-right of the document area, where the engine's
+   built-in zoom pill sits): a content-sized pill anchored to the chrome
+   surface tokens so it sits on the viewer surface rather than floating on
+   generic Mantine colours. The two-class selector outranks `.de-root`'s
+   relative positioning and full width from the host theme root. */
+:global(.rtwiki-file-note-viewer) :global(.rtwiki-file-note-zoom) {
+  position: absolute;
+  right: var(--mantine-spacing-sm);
+  bottom: var(--mantine-spacing-sm);
+  width: auto;
+  padding: 2px;
+  background: var(--rtwiki-chrome-surface);
+  border: 1px solid var(--rtwiki-chrome-border);
+  border-radius: var(--mantine-radius-md);
+  box-shadow: var(--mantine-shadow-sm);
+}
+
+/* ZoomBar renders nothing for spreadsheets (no zoom state), leaving this
+   host wrapper empty; collapse it so its pill chrome does not show. */
+:global(.rtwiki-file-note-viewer) :global(.rtwiki-file-note-zoom:empty) {
+  display: none;
+}
+
+/* Sheet-tab strip below the document area: full width, never shrinks; the
+   engine's `.de-tabs` inside supplies its own height. Its surface/border
+   are re-anchored to the chrome tokens (ADR-052) so the strip sits flush
+   on the viewer surface with a single top border. */
+:global(.rtwiki-file-note-viewer) :global(.rtwiki-file-note-sheet-tabs) {
+  flex: none;
+  width: 100%;
+}
+
+:global(.rtwiki-file-note-viewer) :global(.de-tabs) {
+  background: var(--rtwiki-chrome-surface);
+  border-top-color: var(--rtwiki-chrome-border);
+}
+
+/* Save-flight input blocking (ADR-045): while the host marks the viewer
+   inert, clicks pass through and no keystroke reaches the engine. */
+:global(.rtwiki-file-note-viewer[inert]) {
+  pointer-events: none;
 }
 
 .imagePane {

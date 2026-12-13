@@ -92,6 +92,15 @@ import {
 
 type IngestStatus = 400 | 404 | 409 | 413 | 415 | 422
 
+/**
+ * A caller error detected inside the write transaction (attaching to a
+ * page type that cannot hold attachments, revising a page that is not a
+ * Document). Typed so the commit wrappers and the import routes map it to
+ * a 400 `invalid_field` answer instead of a 500 — the transaction still
+ * rolls back exactly as it did when these were plain `Error`s.
+ */
+export class IngestValidationError extends Error {}
+
 function reject(
   reason: IngestRejectionReason,
   status: IngestStatus,
@@ -248,7 +257,7 @@ export async function prepareImport(
     return reject(
       'conversion_failed',
       422,
-      'Images and media cannot become a note. Choose File Note or attachment instead.'
+      'Images and media cannot become a note. Choose Document or attachment instead.'
     )
   }
 
@@ -295,6 +304,18 @@ export async function prepareImport(
       // browser converts an empty string and the imported note has no content.
       targetType === 'rich' ||
       ((targetType === 'html' || targetType === 'code') && detected.kind !== 'text'))
+  // A legacy binary Office file has no convertible AST (Track A2): refuse
+  // exactly when conversion would be needed, with the converter's own
+  // unsupported message. Keyed on needsMarkdown, not on the intent alone —
+  // an explicit convert with targetType 'file' is legitimate and stores the
+  // bytes as a File Note.
+  if (needsMarkdown && detected.kind === 'legacy-document') {
+    return reject(
+      'conversion_failed',
+      422,
+      'This document could not be converted into editable content.'
+    )
+  }
   if (needsMarkdown) {
     if (detected.kind === 'text' && detected.format.ext === 'csv') {
       const csv = csvToMarkdown(detected.rawText)
@@ -356,7 +377,11 @@ export async function prepareImport(
       ? detected.searchText
       : detected.kind === 'text'
         ? detected.rawText.replace(/\s+/g, ' ').trim().slice(0, DOCUMENT_TEXT_MAX_CHARS)
-        : null
+        : detected.kind === 'legacy-document'
+          ? // Stored view-only with no extracted text (Track A2): the File
+            // Note shows a notice that the file is not searchable.
+            ''
+          : null
 
   const images: Array<{
     id: string
@@ -437,7 +462,7 @@ export async function prepareImport(
       return reject(
         'conversion_failed',
         422,
-        `Files cannot be converted to ${targetType} notes. Choose Markdown, Rich Note, HTML, Code Note, or File Note instead.`
+        `Files cannot be converted to ${targetType} notes. Choose Markdown, Rich Note, HTML, Code Note, or Document instead.`
       )
     }
     page = {
@@ -560,7 +585,7 @@ function commitPreparedImportCore(db: Database, prepared: PreparedImport): Commi
       throw new HierarchyError('Target page not found', 404)
     }
     if (target.pageType !== 'rich' && target.pageType !== 'markdown') {
-      throw new Error('Attachments can only be added to notes and Markdown pages.')
+      throw new IngestValidationError('Attachments can only be added to notes and Markdown pages.')
     }
     const newContent = appendAttachmentReference(
       target.content,
@@ -632,6 +657,9 @@ export function commitPreparedImport(db: Database, prepared: PreparedImport): In
         'That page changed since you opened it. Reload it and try again.'
       )
     }
+    if (err instanceof IngestValidationError) {
+      return reject('invalid_field', 400, err.message)
+    }
     if (err instanceof PageValidationError) {
       return reject('conversion_failed', 422, err.message)
     }
@@ -665,6 +693,9 @@ export function commitPreparedImports(
         409,
         'That page changed since you opened it. Reload it and try again.'
       )
+    }
+    if (err instanceof IngestValidationError) {
+      return reject('invalid_field', 400, err.message)
     }
     if (err instanceof PageValidationError) {
       return reject('conversion_failed', 422, err.message)
@@ -709,8 +740,8 @@ export type FileNoteRevisionResult =
   | { readonly ok: true; readonly page: Page; readonly attachmentId: string }
   | {
       readonly ok: false
-      readonly status: 404 | 409
-      readonly code: 'not_found' | 'version_conflict'
+      readonly status: 400 | 404 | 409
+      readonly code: 'not_found' | 'version_conflict' | 'invalid_field'
       readonly message: string
     }
 
@@ -747,9 +778,9 @@ export function commitFileNoteRevisionCore(
   // Read the target under the write lock and refuse anything that is not a
   // File Note, so a stray id cannot overwrite an unrelated page's content.
   const target = getPage(db, input.pageId)
-  if (!target) throw new HierarchyError('File Note not found', 404)
+  if (!target) throw new HierarchyError('Document not found', 404)
   if (target.pageType !== 'file') {
-    throw new Error('A new revision can only be uploaded to a File Note.')
+    throw new IngestValidationError('A new revision can only be uploaded to a Document.')
   }
 
   // The shared serializer is the one definition of this shape, so the writer
@@ -778,7 +809,7 @@ export function commitFileNoteRevisionCore(
     version: input.expectedVersion,
     searchContent
   })
-  if (updated === null) throw new HierarchyError('File Note not found', 404)
+  if (updated === null) throw new HierarchyError('Document not found', 404)
   logOperationCore(db, 'page.update', target.id, beforeRevisionId, 'local-client')
   return { page: updated, attachmentId: prepared.attachment.id }
 }
@@ -806,6 +837,9 @@ export function replaceFileNoteAttachment(
     }
     if (err instanceof HierarchyError) {
       return { ok: false, status: 404, code: 'not_found', message: err.message }
+    }
+    if (err instanceof IngestValidationError) {
+      return { ok: false, status: 400, code: 'invalid_field', message: err.message }
     }
     throw err
   }

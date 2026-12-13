@@ -7,10 +7,10 @@ import classes from './active-content-badge.module.css'
  * One kind of active content the badge reports and controls.
  *
  * The owning editor supplies the state and the toggle; this component holds no
- * state of its own. That is deliberate: the HTML page's JavaScript gate already
- * lives in `content.jsEnabled` / `toggleJs`, and a Render Note will own its own
- * equivalent later. A second copy of the flag here would drift from the one the
- * preview actually reads.
+ * state of its own. That is deliberate: the HTML page's JavaScript gate lives
+ * in `content.jsEnabled` / `toggleJs`, and a Render Note's gate lives in its
+ * content `enabled` flag. A second copy of either flag here would drift from
+ * the one the preview actually reads.
  */
 export interface ActiveContentEntry {
   /** Stable id, used as the React key and as a test-id suffix. */
@@ -48,8 +48,9 @@ export function deriveActiveContentState(entries: ActiveContentEntry[]): { activ
  * Visible status/control for active content on a page.
  *
  * The badge reports the current state at a glance and the menu lets the user
- * change it. It is a user-facing surface only: the sandboxed iframe and its CSP
- * are the actual security boundary, and this component never touches either.
+ * change it. It is a user-facing surface only: the owning editor's flag is
+ * what actually gates execution (ADR-048), and this component never touches
+ * either preview.
  */
 export function ActiveContentBadge({
   entries,

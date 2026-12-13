@@ -3,11 +3,12 @@ import {
   ACCEPTED_DOCUMENT_FORMATS,
   acceptedDocumentFormatFor
 } from '../src/shared/attachments/document-formats'
-import { MAX_MARKDOWN_SOURCE_CHARS } from '../src/shared/constants/index.js'
+import { MAX_MARKDOWN_SOURCE_CHARS, MAX_PAGE_TITLE_LENGTH } from '../src/shared/constants/index.js'
 import {
   acceptedFormatForExtension,
   classifyMarkdownImport,
   IMPORT_ACCEPT_ATTRIBUTE,
+  importedNoteTitle,
   isMarkdownFile,
   isSignaturelessDocumentMime,
   MARKDOWN_IMPORT_ACCEPT_ATTRIBUTE,
@@ -70,6 +71,20 @@ describe('Markdown import limits', () => {
 
   it('accepts starter content, so a new note is never over the limit', () => {
     expect(markdownSourceExceedsLimit(createStarterMarkdownContent())).toBe(false)
+  })
+})
+
+describe('imported titles', () => {
+  it('clamps a long file name to the page-title ceiling', () => {
+    const longName = `${'a'.repeat(250)}.md`
+    const title = importedNoteTitle(longName)
+    expect(title.length).toBe(MAX_PAGE_TITLE_LENGTH)
+    expect(title.length).toBeLessThanOrEqual(200)
+  })
+
+  it('leaves ordinary names untouched apart from the extension', () => {
+    expect(importedNoteTitle('notes.md')).toBe('notes')
+    expect(importedNoteTitle('report.pdf')).toBe('report')
   })
 })
 

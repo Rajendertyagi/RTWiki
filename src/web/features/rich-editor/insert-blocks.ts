@@ -271,6 +271,120 @@ export function diagramTemplateFor(id: string): { label: string; source: string 
 /** Starter LaTeX formula used by the Formula insertion. */
 export const FORMULA_STARTER = 'x^2 + y^2 = z^2'
 
+/** Starter PlantUML sequence diagram for the direct PlantUML insertion. */
+export const PLANTUML_STARTER = '@startuml\nAlice -> Bob: Hello\nBob --> Alice: Hi\n@enduml'
+
+/** Starter Graphviz DOT graph for the direct Graphviz insertion. */
+export const GRAPHVIZ_STARTER = 'digraph G {\n  A -> B\n  B -> C\n}'
+
+/**
+ * PlantUML starter templates, offered by the PlantUML chooser and by the
+ * Diagram block's template bar when the block's language is PlantUML.
+ *
+ * The same single-source rule as {@link DIAGRAM_TEMPLATES}: this list is the
+ * only definition of these templates, and every surface reads it through
+ * `diagramTemplateOptions('plantuml')`. The sequence entry reuses
+ * {@link PLANTUML_STARTER} rather than restating it, so the starter a Diagram
+ * page block begins from and the chooser's first template cannot drift apart.
+ * Every entry must render through the real pipeline — the Gantt entry depends
+ * on the official PlantUML engine (Option B Phase 2) and is pinned by
+ * `tests/browser/diagram-languages.pwspec.ts`.
+ */
+export const PLANTUML_TEMPLATES = {
+  'plantuml-sequence': {
+    label: 'Sequence',
+    source: PLANTUML_STARTER
+  },
+  'plantuml-class': {
+    label: 'Class',
+    source:
+      '@startuml\nclass Animal {\n  +name: string\n  +speak(): void\n}\nclass Dog\nAnimal <|-- Dog\n@enduml'
+  },
+  'plantuml-activity': {
+    label: 'Activity',
+    source:
+      '@startuml\nstart\n:Do thing;\nif (Decision?) then (yes)\n  :Yes path;\nelse (no)\n  :No path;\nendif\nstop\n@enduml'
+  },
+  'plantuml-gantt': {
+    label: 'Gantt',
+    source:
+      "@startgantt\nProject starts 2026-01-01\n[Prototype design] requires 15 days\n[Test prototype] requires 10 days\n[Test prototype] starts at [Prototype design]'s end\n@endgantt"
+  },
+  'plantuml-state': {
+    label: 'State',
+    source:
+      '@startuml\n[*] --> Idle\nIdle --> Active: start\nActive --> Idle: stop\nActive --> [*]\n@enduml'
+  }
+} satisfies Record<string, { label: string; source: string }>
+
+/** A PlantUML template's id, as a compile-time-checked union. */
+export type PlantumlTemplateId = keyof typeof PLANTUML_TEMPLATES
+
+/**
+ * Graphviz starter templates, offered by the Graphviz chooser and by the
+ * Diagram block's template bar when the block's language is Graphviz.
+ *
+ * Same single-source rule as {@link PLANTUML_TEMPLATES}: the flowchart entry
+ * reuses {@link GRAPHVIZ_STARTER}, and every entry must render through the
+ * real pipeline (the `layout=neato` entry relies on Graphviz core honouring
+ * the graph attribute, pinned in `tests/browser/diagram-languages.pwspec.ts`).
+ */
+export const GRAPHVIZ_TEMPLATES = {
+  'graphviz-flowchart': {
+    label: 'Flowchart',
+    source: GRAPHVIZ_STARTER
+  },
+  'graphviz-cluster': {
+    label: 'Cluster',
+    source:
+      'digraph G {\n  subgraph cluster_0 {\n    label="Cluster A"\n    A -> B\n  }\n  C -> A\n}'
+  },
+  'graphviz-neato': {
+    label: 'Neato network',
+    source: 'digraph G {\n  layout=neato\n  A -> B\n  B -> C\n  C -> A\n  A -> C\n}'
+  },
+  'graphviz-record': {
+    label: 'Record table',
+    source:
+      'digraph G {\n  r [shape=record, label="L|{<p1>mid|<p2>right}"]\n  x -> r:p1\n  y -> r:p2\n}'
+  }
+} satisfies Record<string, { label: string; source: string }>
+
+/** A Graphviz template's id, as a compile-time-checked union. */
+export type GraphvizTemplateId = keyof typeof GRAPHVIZ_TEMPLATES
+
+/** The diagram languages that carry a template set. */
+export type DiagramTemplateLanguage = 'mermaid' | 'plantuml' | 'graphviz'
+
+/**
+ * The template set for a language: the one lookup every chooser and bar uses,
+ * so a surface cannot offer another language's templates by reading the wrong
+ * list. Mermaid keeps {@link DIAGRAM_TEMPLATES} itself, unchanged.
+ */
+export function diagramTemplatesFor(
+  language: DiagramTemplateLanguage
+): Record<string, { label: string; source: string }> {
+  switch (language) {
+    case 'plantuml':
+      return PLANTUML_TEMPLATES
+    case 'graphviz':
+      return GRAPHVIZ_TEMPLATES
+    case 'mermaid':
+      return DIAGRAM_TEMPLATES
+  }
+}
+
+/**
+ * Looks a template up by language and id, for callers that hold plain strings.
+ * The per-language counterpart of {@link diagramTemplateFor}.
+ */
+export function diagramTemplateForLanguage(
+  language: DiagramTemplateLanguage,
+  id: string
+): { label: string; source: string } {
+  return diagramTemplatesFor(language)[id] as { label: string; source: string }
+}
+
 /** True for a bare empty paragraph, which an insertion replaces in place. */
 function isEmptyParagraph(block: { type: string; content?: unknown }): boolean {
   return block.type === 'paragraph' && JSON.stringify(block.content) === JSON.stringify('')
@@ -406,6 +520,51 @@ export function diagramEntry(): InsertEntry {
     submenu: diagramTemplateOptions(),
     insertSource: insertDiagram
   }
+}
+
+/**
+ * The PlantUML/Graphviz entries: choosers over their own template sets,
+ * following the Mermaid chooser pattern exactly.
+ *
+ * Same `diagram` block, language carried by the block prop, and the chosen
+ * template's source as content. The options come from
+ * `diagramTemplateOptions(language)`, which reads {@link PLANTUML_TEMPLATES}
+ * or {@link GRAPHVIZ_TEMPLATES} — the same lists the Diagram block's template
+ * bar offers for those languages — so the surfaces cannot offer different
+ * diagrams. Like the Mermaid entry there is no no-choice insertion: a fixed
+ * starter behind a button that only opens a menu would insert a template the
+ * user did not pick. The starters themselves survive as the first template of
+ * each set (and as the Diagram page's per-language starter source).
+ */
+function diagramLanguageEntry(
+  key: 'insert-diagram-plantuml' | 'insert-diagram-graphviz',
+  label: string,
+  language: 'plantuml' | 'graphviz'
+): InsertEntry {
+  const insertDiagram = (editor: AnyEditor, content: string): void => {
+    insertOrReplace(editor, {
+      type: 'diagram',
+      props: { language },
+      content
+    } as never)
+  }
+  return {
+    key,
+    label,
+    icon: 'diagram',
+    run: 'blocks',
+    surfaces: ['toolbar'],
+    submenu: diagramTemplateOptions(language),
+    insertSource: insertDiagram
+  }
+}
+
+function plantumlDiagramEntry(): InsertEntry {
+  return diagramLanguageEntry('insert-diagram-plantuml', UI_TEXT.diagramInsertPlantuml, 'plantuml')
+}
+
+function graphvizDiagramEntry(): InsertEntry {
+  return diagramLanguageEntry('insert-diagram-graphviz', UI_TEXT.diagramInsertGraphviz, 'graphviz')
 }
 
 const CALLOUT_VARIANT_ENTRIES: Array<{
@@ -566,7 +725,7 @@ function baseEntries(editor: AnyEditor): InsertEntry[] {
   const entries: InsertEntry[] = [formulaEntry()]
   // The Mermaid chooser joins when its block is in the schema.
   if ('diagram' in editor.schema.blockSchema) {
-    entries.push(diagramEntry())
+    entries.push(diagramEntry(), plantumlDiagramEntry(), graphvizDiagramEntry())
   }
   if ('callout' in editor.schema.blockSchema) {
     entries.push(...calloutEntries())

@@ -206,7 +206,8 @@ interface Frame {
 /** Records, every animation frame, what was asked for and what was drawn. */
 async function startSampling(page: Page, surface: Surface): Promise<void> {
   await page.evaluate((sel) => {
-    const w = window as unknown as { __frames?: Frame[] }
+    const w = window as unknown as { __frames?: Frame[]; __stopSampling?: boolean }
+    w.__stopSampling = false
     const rows: Frame[] = []
     w.__frames = rows
     const container = document.querySelector(sel)
@@ -227,14 +228,22 @@ async function startSampling(page: Page, surface: Surface): Promise<void> {
         node = node.parentElement
       }
       rows.push({ rendered: Math.round(container.getBoundingClientRect().width), reported })
-      if (performance.now() - t0 < 3200) requestAnimationFrame(tick)
+      // Stop on demand (collectFrames sets the flag), not on a fixed window:
+      // under full-suite load a drag can outlast any fixed sampling window,
+      // which truncated the recorded frames before the final width.
+      const stop = (window as unknown as { __stopSampling?: boolean }).__stopSampling
+      if (!stop && performance.now() - t0 < 30_000) requestAnimationFrame(tick)
     }
     requestAnimationFrame(tick)
   }, surface.container)
 }
 
 async function collectFrames(page: Page): Promise<Frame[]> {
-  return await page.evaluate(() => (window as unknown as { __frames?: Frame[] }).__frames ?? [])
+  return await page.evaluate(() => {
+    const w = window as unknown as { __frames?: Frame[]; __stopSampling?: boolean }
+    w.__stopSampling = true
+    return w.__frames ?? []
+  })
 }
 
 async function hoverHost(page: Page, surface: Surface): Promise<void> {
@@ -371,6 +380,15 @@ for (const surface of SURFACES) {
         await startSampling(page, surface)
         await hoverHost(page, surface)
         await dragHandle(page, surface, 2400, 12, 30)
+        // Poll for the commit to land before collecting frames: under load
+        // the final pointermove/up processing can lag the CDP drag, and a
+        // one-shot read then measures a width the drag has already passed.
+        await expect
+          .poll(async () => Math.abs((await widthOf(page, surface)) - boundary), {
+            timeout: 10_000,
+            message: 'the drag commit must land on the boundary'
+          })
+          .toBeLessThanOrEqual(1)
         const frames = await collectFrames(page)
 
         expect(frames.length, 'the sampler must have recorded frames').toBeGreaterThan(10)

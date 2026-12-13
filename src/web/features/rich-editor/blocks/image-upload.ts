@@ -1,6 +1,6 @@
 import { notifications } from '@mantine/notifications'
-import { PROVISIONAL_MAX_ATTACHMENT_SIZE_BYTES } from '@rtwiki/shared/constants'
 import { UI_TEXT } from '../../../config/index.js'
+import { postAttachment, readAttachmentUrl } from './attachment-upload.js'
 
 /**
  * Uploads one image and returns the URL to store in the block.
@@ -24,7 +24,8 @@ import { UI_TEXT } from '../../../config/index.js'
  * server already enforces from the file's actual bytes: the browser only knows
  * the declared type, which is the very thing that cannot be trusted. The one
  * check kept here is the size limit, and only to spare the user a pointless wait
- * - the server rejects it regardless.
+ * - the server rejects it regardless. The request itself is the shared
+ * {@link postAttachment}; this module owns only the image wording.
  */
 export async function uploadImage(file: File): Promise<string> {
   try {
@@ -42,32 +43,13 @@ export async function uploadImage(file: File): Promise<string> {
 }
 
 async function postImage(file: File): Promise<string> {
-  // Reported locally for a fast, friendly failure. The authoritative limit lives
-  // in the shared constants, so the two cannot drift apart.
-  if (file.size > PROVISIONAL_MAX_ATTACHMENT_SIZE_BYTES) {
-    throw new Error(UI_TEXT.imageTooLarge)
-  }
-
-  const body = new FormData()
-  // The field name is the server's contract.
-  body.append('file', file, file.name)
-
-  let response: Response
-  try {
-    response = await fetch('/api/attachments', { method: 'POST', body })
-  } catch {
-    // A network-level failure says nothing about the image, so it gets the same
-    // plain message as a rejection rather than a technical one.
-    throw new Error(UI_TEXT.imageUploadFailed)
-  }
-
-  if (!response.ok) {
-    throw new Error(messageForStatus(response.status, await readErrorCode(response)))
-  }
-
-  // The response shape is the server's, so it is checked rather than assumed: an
-  // unreadable reply must not become an `<img src="undefined">` in the document.
-  const payload: unknown = await response.json().catch(() => null)
+  const payload = await postAttachment(file, {
+    tooLarge: UI_TEXT.imageTooLarge,
+    failed: UI_TEXT.imageUploadFailed,
+    messageForStatus
+  })
+  // `postAttachment` has already refused a reply with no stored URL; this
+  // re-read is the same check at the point the URL is handed back.
   const url = readAttachmentUrl(payload)
   if (!url) throw new Error(UI_TEXT.imageUploadFailed)
   return url
@@ -87,27 +69,4 @@ function messageForStatus(status: number, code: string | null): string {
   if (code === 'unsupported_type') return UI_TEXT.attachmentUnsupportedType
   if (status === 413) return UI_TEXT.imageTooLarge
   return UI_TEXT.imageUploadFailed
-}
-
-/**
- * Reads the server's reason code, if it sent one.
- *
- * The body is consumed here so the caller does not read it twice; a body that is
- * absent or unreadable simply yields `null`, which falls back to the status.
- */
-async function readErrorCode(response: Response): Promise<string | null> {
-  const payload: unknown = await response.json().catch(() => null)
-  if (typeof payload !== 'object' || payload === null) return null
-  const code = (payload as { code?: unknown }).code
-  return typeof code === 'string' ? code : null
-}
-
-/** Pulls the stored URL out of the upload response, or null if it is not there. */
-function readAttachmentUrl(payload: unknown): string | null {
-  if (typeof payload !== 'object' || payload === null) return null
-  const attachment = (payload as { attachment?: unknown }).attachment
-  if (typeof attachment !== 'object' || attachment === null) return null
-  const url = (attachment as { url?: unknown }).url
-  if (typeof url !== 'string' || url.length === 0) return null
-  return url
 }

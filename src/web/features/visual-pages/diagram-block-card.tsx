@@ -1,7 +1,7 @@
 import { useSortable } from '@dnd-kit/sortable'
 import { CSS } from '@dnd-kit/utilities'
 import { ActionIcon, Group, Text, Tooltip } from '@mantine/core'
-import type { VisualPageBlock } from '@rtwiki/shared/schemas/visual-page-content'
+import type { NormalisedVisualPageBlock } from '@rtwiki/shared/schemas/visual-page-content'
 import {
   IconChevronDown,
   IconChevronUp,
@@ -12,6 +12,7 @@ import {
 import type { JSX } from 'react'
 import { useCallback, useRef } from 'react'
 import { LAYOUT, UI_TEXT } from '../../config/index.js'
+import { useNearViewport } from '../../hooks/use-near-viewport.js'
 import type { CSSVars } from '../../style-props.js'
 import { ResizableBlockContainer } from '../rich-editor/blocks/block-resize.js'
 import { DiagramView } from '../rich-editor/blocks/diagram-view.js'
@@ -40,13 +41,12 @@ import classes from './mermaid-workspace.module.css'
  * when the user meant to resize, or swallowing a click on "delete".
  */
 export interface DiagramBlockCardProps {
-  block: VisualPageBlock
+  block: NormalisedVisualPageBlock
   /** Position in the page's block list, used for testids and the visible label. */
   index: number
   total: number
   pageType: 'diagram'
   pageId: string
-  mermaidBlockType: 'diagram' | 'mindMap'
   colorScheme: string
   fit: boolean
   renderSeq: number
@@ -68,7 +68,6 @@ export function DiagramBlockCard({
   total,
   pageType,
   pageId,
-  mermaidBlockType,
   colorScheme,
   fit,
   renderSeq,
@@ -85,6 +84,15 @@ export function DiagramBlockCard({
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
     id: block.id
   })
+
+  // Near-viewport gate for the render: a Diagram page can hold dozens of
+  // blocks, and mounting every canvas eagerly serializes them all through
+  // the render queue for diagrams nobody is looking at. Below the fold the
+  // placeholder stands in (outside `DiagramView`, so it never feeds zoom
+  // measurement — the same rule as the Rich Note's pending placeholder);
+  // the first approach to the viewport mounts the canvas, and once active
+  // the block stays rendered.
+  const { ref: nearViewportRef, nearViewport } = useNearViewport<HTMLElement>()
 
   // Ref merger: supplies @dnd-kit's setNodeRef while keeping itemRef for the live resize target.
   // Stable identity: React detaches and re-attaches a callback ref when its identity changes,
@@ -129,6 +137,7 @@ export function DiagramBlockCard({
         testIdPrefix={`${pageType}-block-${index}`}
       >
         <section
+          ref={nearViewportRef}
           className={classes.blockCard}
           aria-label={blockLabel(index + 1, total)}
           data-testid={`${pageType}-block-${index}`}
@@ -150,6 +159,9 @@ export function DiagramBlockCard({
               <Text size="xs" c="dimmed" data-testid={`${pageType}-block-title-${index}`}>
                 {blockLabel(index + 1, total)}
               </Text>
+              {/* No language selector here (ADR-051 bar polish): the preview
+                  bar is one compact row of title + icons. The selector lives
+                  on the workspace's edit bar, beside Apply/Cancel. */}
             </Group>
             <Group gap={2} wrap="nowrap">
               <Tooltip label={UI_TEXT.diagramEditBlockLabel}>
@@ -212,30 +224,54 @@ export function DiagramBlockCard({
            * element: the controls are inline SVG icons, and inside the canvas that
            * selector matched nine — the diagram plus eight icons — which broke every
            * test that reaches for the diagram by that path. */}
-          <DiagramView testIdPrefix={`${pageType}-block-${index}`}>
+          {nearViewport ? (
+            <DiagramView testIdPrefix={`${pageType}-block-${index}`}>
+              <div
+                // **Both** classes when a height is stored: `.blockCanvasSized` only adds
+                // the scale-to-fit rules, while `.blockCanvas` still supplies the flex
+                // column and the padding. An earlier version applied `blockCanvasSized`
+                // *instead of* `blockCanvas`, which quietly cost the canvas
+                // `display: flex` and `flex: 1` — so its height went back to being
+                // content-driven and the diagram overflowed its box by 6.77px. Measured
+                // in the browser; the two classes are not interchangeable.
+                className={`${classes.blockCanvas}${height === '' ? '' : ` ${classes.blockCanvasSized}`}`}
+                data-testid={`${pageType}-rendered`}
+                data-sized={height === '' ? undefined : 'true'}
+              >
+                <DiagramCanvas
+                  source={block.source}
+                  renderKey={`${pageId}-${block.id}`}
+                  language={block.language}
+                  colorScheme={colorScheme}
+                  fit={fit}
+                  renderSeq={renderSeq}
+                  testId={`${pageType}-block-${index}`}
+                />
+              </div>
+            </DiagramView>
+          ) : (
+            /* Below-fold placeholder: the same canvas box and test id, but
+               outside `DiagramView` — the placeholder must never feed zoom
+               measurement, and `DiagramView` wraps only rendered content.
+               The pending text carries the controls floor as its min-height
+               (`.pendingPlaceholder`), so the card does not jump when the
+               render lands. */
             <div
-              // **Both** classes when a height is stored: `.blockCanvasSized` only adds
-              // the scale-to-fit rules, while `.blockCanvas` still supplies the flex
-              // column and the padding. An earlier version applied `blockCanvasSized`
-              // *instead of* `blockCanvas`, which quietly cost the canvas
-              // `display: flex` and `flex: 1` — so its height went back to being
-              // content-driven and the diagram overflowed its box by 6.77px. Measured
-              // in the browser; the two classes are not interchangeable.
               className={`${classes.blockCanvas}${height === '' ? '' : ` ${classes.blockCanvasSized}`}`}
               data-testid={`${pageType}-rendered`}
               data-sized={height === '' ? undefined : 'true'}
             >
-              <DiagramCanvas
-                source={block.source}
-                renderKey={`${pageId}-${block.id}`}
-                mermaidBlockType={mermaidBlockType}
-                colorScheme={colorScheme}
-                fit={fit}
-                renderSeq={renderSeq}
-                testId={`${pageType}-block-${index}`}
-              />
+              <Text
+                size="xs"
+                c="dimmed"
+                role="status"
+                className={classes.pendingPlaceholder}
+                data-testid={`${pageType}-block-${index}-pending`}
+              >
+                {UI_TEXT.diagramRenderingLabel}
+              </Text>
             </div>
-          </DiagramView>
+          )}
         </section>
       </ResizableBlockContainer>
     </div>

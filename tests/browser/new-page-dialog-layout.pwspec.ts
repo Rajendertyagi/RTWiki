@@ -49,7 +49,7 @@ const PAGE_TYPE_LABELS = {
   diagram: 'Diagram',
   markdown: 'Markdown Note',
   code: 'Code Note',
-  file: 'File Note',
+  file: 'Document',
   render: 'Render Note'
 } as const
 

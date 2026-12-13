@@ -645,25 +645,27 @@ function buildConvertedContent(
 ): BuiltConversion {
   if (from === 'file' && to === 'html') {
     const parsed = parseFileContent(storedContent)
-    if (!parsed.ok) throw new PageValidationError(`Source File Note is invalid: ${parsed.error}`)
+    if (!parsed.ok) throw new PageValidationError(`Source Document is invalid: ${parsed.error}`)
     const attachmentId = attachmentIdFromUrl(parsed.content.attachmentUrl)
     if (attachmentId === null) {
-      throw new PageValidationError('This File Note does not reference a valid attachment.')
+      throw new PageValidationError('This Document does not reference a valid attachment.')
     }
     // The safety condition for "Convert to HTML page": the referenced file must
     // still exist as a living attachment. We never delete or rewrite it, so the
     // original bytes stay available through the new page's link.
     const attachment = getAttachment(db, attachmentId)
     if (attachment === null) {
-      throw new PageValidationError('The file for this File Note is no longer available.')
+      throw new PageValidationError('The file for this Document is no longer available.')
     }
     const label = escapeHtmlText(
       parsed.content.displayName ?? attachment.originalName ?? 'Attached file'
     )
     const href = escapeHtmlText(`${parsed.content.attachmentUrl}/view`)
-    const html = `<p>Converted from the File Note <strong>${label}</strong>. <a href="${href}">Open the original file</a>.</p>`
+    const html = `<p>Converted from the Document <strong>${label}</strong>. <a href="${href}">Open the original file</a>.</p>`
     return {
-      content: serializeHtmlContent({ ...createEmptyHtmlContent(), html }),
+      // Outside-derived content never starts enabled (ADR-048 trust boundary),
+      // even though new in-app-authored pages default to jsEnabled: true.
+      content: serializeHtmlContent({ ...createEmptyHtmlContent(), html, jsEnabled: false }),
       lossy: true
     }
   }
@@ -816,11 +818,9 @@ export function duplicatePage(db: Database, id: string): Page | null {
   const source = repo.getPage(db, id)
   if (!source) return null
   const searchContent = searchContentForPage(db, source.pageType, source.content)
-  const copy = repo.duplicatePage(db, id, searchContent)
-  if (copy !== null && source.pageType === 'rich') {
-    repo.copyOutgoingLinks(db, id, copy.id)
-  }
-  return copy
+  // The repository copies outgoing links inside the duplicate's own
+  // transaction, so a link-copy failure rolls the copy back entirely.
+  return repo.duplicatePage(db, id, searchContent)
 }
 
 export function softDeletePage(db: Database, id: string, actor?: RecoveryActor): boolean {

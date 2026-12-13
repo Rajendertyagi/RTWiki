@@ -60,8 +60,6 @@ export interface PageTypeMetadata {
   readonly editor: PageTypeEditor | null
   /** Whether the status bar shows word/character counts for this type. */
   readonly supportsWordCount: boolean
-  /** Whether the tree shows virtual source subfiles under this type. */
-  readonly hasSubfiles: boolean
   /** Whether the context menu offers "create child" for this type. */
   readonly supportsCreateChild: boolean
   /** Type-specific plain-text reduction used by cards, status bar and previews. */
@@ -88,7 +86,6 @@ export const PAGE_TYPE_REGISTRY: Readonly<Record<PageType, PageTypeMetadata>> = 
     iconKey: 'document',
     editor: RichEditorWorkspace,
     supportsWordCount: true,
-    hasSubfiles: false,
     supportsCreateChild: true,
     extractPlainText: richPlainText
   },
@@ -98,7 +95,6 @@ export const PAGE_TYPE_REGISTRY: Readonly<Record<PageType, PageTypeMetadata>> = 
     iconKey: 'html',
     editor: HtmlEditorWorkspace,
     supportsWordCount: true,
-    hasSubfiles: false,
     supportsCreateChild: true,
     extractPlainText: htmlPlainText
   },
@@ -108,7 +104,6 @@ export const PAGE_TYPE_REGISTRY: Readonly<Record<PageType, PageTypeMetadata>> = 
     iconKey: 'diagram',
     editor: MermaidPageWorkspace,
     supportsWordCount: false,
-    hasSubfiles: false,
     supportsCreateChild: true,
     extractPlainText: emptyPlainText
   },
@@ -118,7 +113,6 @@ export const PAGE_TYPE_REGISTRY: Readonly<Record<PageType, PageTypeMetadata>> = 
     iconKey: 'markdown',
     editor: MarkdownPageWorkspace,
     supportsWordCount: true,
-    hasSubfiles: false,
     supportsCreateChild: true,
     extractPlainText: markdownPlainText
   },
@@ -128,7 +122,6 @@ export const PAGE_TYPE_REGISTRY: Readonly<Record<PageType, PageTypeMetadata>> = 
     iconKey: 'code',
     editor: CodeNoteWorkspace,
     supportsWordCount: false,
-    hasSubfiles: false,
     supportsCreateChild: false,
     extractPlainText: codePlainText
   },
@@ -138,7 +131,6 @@ export const PAGE_TYPE_REGISTRY: Readonly<Record<PageType, PageTypeMetadata>> = 
     iconKey: 'file',
     editor: FileNoteWorkspace,
     supportsWordCount: false,
-    hasSubfiles: false,
     supportsCreateChild: false,
     extractPlainText: filePlainText
   },
@@ -148,7 +140,6 @@ export const PAGE_TYPE_REGISTRY: Readonly<Record<PageType, PageTypeMetadata>> = 
     iconKey: 'render',
     editor: RenderNoteWorkspace,
     supportsWordCount: false,
-    hasSubfiles: false,
     supportsCreateChild: false,
     extractPlainText: renderPlainText
   }

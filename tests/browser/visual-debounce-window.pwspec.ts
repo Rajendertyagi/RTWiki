@@ -1,5 +1,6 @@
 import type { APIRequestContext, Page } from '@playwright/test'
 import { expect, test } from '@playwright/test'
+import { PROVISIONAL_AUTOSAVE_DEBOUNCE_MS } from '../../src/shared/constants/index.js'
 import { MAX_VISUAL_PAGE_BLOCKS } from '../../src/shared/schemas/visual-page-content.js'
 import { starterSourceFor } from '../../src/web/features/visual-pages/starter-source.js'
 import { openPageViaFinder } from './utils/open-page.js'
@@ -50,6 +51,14 @@ import { openPageViaFinder } from './utils/open-page.js'
  * between the fixed and unfixed code, and is why the two presses are not fired
  * from a single `page.evaluate`.
  */
+
+/**
+ * One full debounce window plus a margin, derived from the constant the app
+ * actually uses. The waits below exist to prove a *negative* (no second
+ * write started), so they must outlast a whole window — deriving the length
+ * keeps that true if the provisional debounce value ever changes.
+ */
+const DEBOUNCE_PLUS_MARGIN_MS = PROVISIONAL_AUTOSAVE_DEBOUNCE_MS + 500
 
 let titleSeq = 0
 
@@ -180,7 +189,7 @@ test.describe('diagram edits inside one autosave debounce window', () => {
       .toEqual([ONE, STARTER, STARTER])
 
     // Past a whole debounce window, so a second write could have started.
-    await page.waitForTimeout(2500)
+    await page.waitForTimeout(DEBOUNCE_PLUS_MARGIN_MS)
     // Exactly one write, and it carried all three blocks. Two writes would mean
     // the presses fell outside the window and this test is no longer covering the
     // defect it exists to cover.
@@ -209,7 +218,7 @@ test.describe('diagram edits inside one autosave debounce window', () => {
       .poll(async () => sourcesOf(await storedBlocks(request, id)), { timeout: 20_000 })
       .toEqual([ONE, THREE, STARTER])
 
-    await page.waitForTimeout(2500)
+    await page.waitForTimeout(DEBOUNCE_PLUS_MARGIN_MS)
     expect(writes.bodies.map(blocksInWrite).map(sourcesOf)).toEqual([[ONE, THREE, STARTER]])
   })
 
@@ -233,7 +242,7 @@ test.describe('diagram edits inside one autosave debounce window', () => {
       .poll(async () => sourcesOf(await storedBlocks(request, id)), { timeout: 20_000 })
       .toEqual([TWO, ONE, STARTER])
 
-    await page.waitForTimeout(2500)
+    await page.waitForTimeout(DEBOUNCE_PLUS_MARGIN_MS)
     expect(writes.bodies.map(blocksInWrite).map(sourcesOf)).toEqual([[TWO, ONE, STARTER]])
   })
 
@@ -292,7 +301,7 @@ test.describe('diagram edits inside one autosave debounce window', () => {
     await expect(statusBar).toContainText('Saved')
 
     await page.getByTestId('diagram-add-block').dispatchEvent('click')
-    // Inside the 2000 ms window, so the honest answer is "Unsaved changes".
+    // Inside the PROVISIONAL_AUTOSAVE_DEBOUNCE_MS window, so the honest answer is "Unsaved changes".
     await expect(statusBar).toContainText('Unsaved changes', { timeout: 1_200 })
     await expect(statusBar).not.toContainText('Saved')
 
@@ -331,7 +340,7 @@ test.describe('diagram edits inside one autosave debounce window', () => {
       .poll(async () => (await storedBlocks(request, id)).length, { timeout: 30_000 })
       .toBe(MAX_VISUAL_PAGE_BLOCKS)
 
-    await page.waitForTimeout(2500)
+    await page.waitForTimeout(DEBOUNCE_PLUS_MARGIN_MS)
     const written = writes.bodies.map((body) => blocksInWrite(body))
     // The written document is the capped one, and it is capped exactly.
     expect(written).toHaveLength(1)

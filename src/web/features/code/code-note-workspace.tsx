@@ -89,6 +89,16 @@ const INDENT_OPTIONS = [
   { value: '\t', label: UI_TEXT.codeIndentTab }
 ] as const
 
+/*
+ * Module-level so the toolbar node below is keyed only on the values it
+ * displays (mode/language/indentUnit): a per-render options array would be
+ * a new identity on every keystroke and re-publish the node with it.
+ */
+const LANGUAGE_OPTIONS = [
+  { value: CODE_PLAIN_TEXT_LANGUAGE, label: UI_TEXT.codePlainTextOption },
+  ...CODE_LANGUAGES.map((entry) => ({ value: entry.id, label: entry.label }))
+]
+
 export default function CodeNoteWorkspace({
   pageId,
   storedContent,
@@ -299,13 +309,23 @@ export default function CodeNoteWorkspace({
   }, [capabilities, onCapabilitiesReady])
   useEffect(() => () => onCapabilitiesReady?.(null), [onCapabilitiesReady])
 
-  const languageOptions = useMemo(
-    () => [
-      { value: CODE_PLAIN_TEXT_LANGUAGE, label: UI_TEXT.codePlainTextOption },
-      ...CODE_LANGUAGES.map((entry) => ({ value: entry.id, label: entry.label }))
-    ],
-    []
-  )
+  /*
+   * The current source and commit path, mirrored into refs for the toolbar
+   * node below. The sync runs in an effect — the same pattern the Markdown
+   * workspace uses for its `modeRef` view switch — so no ref is written
+   * during render. The node is keyed on mode/language/indentUnit only;
+   * reading the source through a ref means a keystroke no longer
+   * re-publishes the node (and re-renders the shared toolbar row in
+   * PageWorkspace) on every edit.
+   */
+  const sourceRef = useRef(source)
+  useEffect(() => {
+    sourceRef.current = source
+  }, [source])
+  const commitRef = useRef(commit)
+  useEffect(() => {
+    commitRef.current = commit
+  }, [commit])
 
   /*
    * Compact view controls for the shared toolbar's trailing slot.
@@ -327,11 +347,11 @@ export default function CodeNoteWorkspace({
           <Select
             size="xs"
             aria-label={UI_TEXT.codeLanguageLabel}
-            data={languageOptions}
+            data={LANGUAGE_OPTIONS}
             value={language}
             onChange={(value) => {
               languageTouchedRef.current = true
-              commit(source, value ?? CODE_PLAIN_TEXT_LANGUAGE)
+              commitRef.current(sourceRef.current, value ?? CODE_PLAIN_TEXT_LANGUAGE)
             }}
             allowDeselect={false}
             data-testid="code-note-language"
@@ -360,7 +380,7 @@ export default function CodeNoteWorkspace({
         </Tooltip>
       </Group>
     )
-  }, [commit, indentUnit, language, languageOptions, mode, onViewSwitchReady, source])
+  }, [indentUnit, language, mode, onViewSwitchReady])
   useEffect(() => () => onViewSwitchReady?.(null), [onViewSwitchReady])
 
   /*

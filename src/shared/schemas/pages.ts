@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { MAX_BATCH_PAGES } from '../constants/index.js'
+import { MAX_BATCH_PAGES, MAX_PAGE_TITLE_LENGTH } from '../constants/index.js'
 import type { PageType } from '../contracts/pages.js'
 import { NoteColorSchema, NoteIconSchema } from './note-identity.js'
 
@@ -21,7 +21,7 @@ export function isPageType(value: unknown): value is PageType {
 }
 
 export const CreatePageSchema = z.object({
-  title: z.string().min(1).max(200),
+  title: z.string().min(1).max(MAX_PAGE_TITLE_LENGTH),
   pageType: z.enum(PAGE_TYPES).default('rich'),
   content: z.string().default(''),
   // Optional parent: omitted/NULL creates a root page. Validated against a
@@ -56,7 +56,7 @@ export const CreatePageSchema = z.object({
  * newer save. Omitting it must be a validation error, never a wildcard.
  */
 export const UpdatePageSchema = z.object({
-  title: z.string().min(1).max(200).optional(),
+  title: z.string().min(1).max(MAX_PAGE_TITLE_LENGTH).optional(),
   content: z.string().optional(),
   version: z
     .number({ error: 'A page version is required: reload the page and try again' })

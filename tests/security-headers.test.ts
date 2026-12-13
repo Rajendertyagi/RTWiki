@@ -1,50 +1,92 @@
-import { describe, expect, it } from 'bun:test'
-import { APP_CONTENT_SECURITY_POLICY } from '../src/server/app.js'
+import { afterAll, beforeAll, describe, expect, it } from 'bun:test'
+import { randomUUID } from 'node:crypto'
+import { mkdirSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { type AppDependencies, createApp } from '../src/server/app.js'
+import { closeDatabase, initDatabase } from '../src/server/database/index.js'
+import { runMigrations } from '../src/server/database/migrations.js'
+import { ShutdownCoordinator } from '../src/server/shutdown-coordinator.js'
 
 /**
- * The app's Content-Security-Policy is load-bearing for features that are easy
- * to break silently, so the directives they depend on are pinned here.
+ * Main-app security headers (ADR-046).
  *
- * Nothing in the suite caught the absence of these assertions: removing
- * `'unsafe-inline'` from `styleSrc` makes Mermaid drop the `<style>` element it
- * injects into every diagram, and the result is a page full of unstyled diagrams
- * with no error anywhere. That is the failure this file exists to prevent.
+ * The main app sends no Content-Security-Policy header — owner decision
+ * 2026-12-12, the Trilium `contentSecurityPolicy: false` posture for a local
+ * desktop app. This file pins that absence explicitly so a CSP cannot creep
+ * back unnoticed, and pins the headers that remain: Hono's `secureHeaders`
+ * defaults plus the `/api/*` `Cache-Control: no-store` gap-filler. Per-route
+ * CSPs (document downloads, the authored HTML preview route, the Render Note
+ * compiler worker) are asserted in their own suites and are unaffected.
  */
-describe('app content security policy', () => {
-  it('allows inline styles, which Mermaid needs for every diagram it renders', () => {
-    // Mermaid emits a <style> block inside the SVG it produces. Without
-    // 'unsafe-inline' the browser drops it and the diagram renders unstyled.
-    expect(APP_CONTENT_SECURITY_POLICY.styleSrc).toContain("'unsafe-inline'")
-  })
+describe('main-app security headers', () => {
+  let tempDir: string
+  let app: ReturnType<typeof createApp>
 
-  it('still restricts styles to this origin', () => {
-    // 'unsafe-inline' relaxes style injection, not style sourcing. Remote
-    // stylesheets stay blocked.
-    expect(APP_CONTENT_SECURITY_POLICY.styleSrc).toContain("'self'")
-  })
+  beforeAll(async () => {
+    tempDir = join(tmpdir(), `rtwiki-security-headers-${Date.now()}-${randomUUID().slice(0, 8)}`)
+    mkdirSync(tempDir, { recursive: true })
+    const db = initDatabase(tempDir)
+    await runMigrations(db)
 
-  it('scopes scripts to this origin plus the per-request nonce', () => {
-    expect(APP_CONTENT_SECURITY_POLICY.scriptSrc).toContain("'self'")
-    expect(APP_CONTENT_SECURITY_POLICY.scriptSrc).not.toContain("'unsafe-inline'")
-    expect(APP_CONTENT_SECURITY_POLICY.scriptSrc).not.toContain("'unsafe-eval'")
-  })
-
-  it('blocks plugins and network origins outright', () => {
-    expect(APP_CONTENT_SECURITY_POLICY.objectSrc).toEqual(["'none'"])
-    expect(APP_CONTENT_SECURITY_POLICY.defaultSrc).toEqual(["'self'"])
-    expect(APP_CONTENT_SECURITY_POLICY.frameAncestors).toEqual(["'none'"])
-  })
-
-  it('never widens any directive to a bare wildcard', () => {
-    // A wildcard in a CSP is a blanket permission grant. None of our features
-    // need one, so any appearance of it is a mistake worth failing on.
-    // NONCE is a placeholder Hono substitutes per request, not a source string,
-    // so only literal sources are checked.
-    for (const [directive, sources] of Object.entries(APP_CONTENT_SECURITY_POLICY)) {
-      for (const source of sources) {
-        if (typeof source !== 'string') continue
-        expect(source, `${directive} must not contain a wildcard`).not.toContain('*')
-      }
+    const deps: AppDependencies = {
+      coordinator: new ShutdownCoordinator({
+        stopGracefully: async () => {},
+        closeDatabase: async () => {},
+        logInfo: () => {},
+        logWarn: () => {},
+        logError: () => {},
+        closeLogger: async () => {}
+      }),
+      token: randomUUID(),
+      getDb: () => db,
+      logger: {
+        info: () => {},
+        warn: () => {},
+        error: () => {},
+        close: async () => {}
+      } as unknown as import('../src/server/logging/index.js').Logger,
+      frontendDistDir: '',
+      debugEventSink: { append: () => {} }
     }
+    app = createApp(deps)
+  })
+
+  afterAll(async () => {
+    await closeDatabase()
+    rmSync(tempDir, { recursive: true, force: true })
+  })
+
+  it('sends no Content-Security-Policy on the health response', async () => {
+    const res = await app.fetch(new Request('http://127.0.0.1:8080/health'))
+    expect(res.status).toBe(200)
+    expect(res.headers.get('Content-Security-Policy')).toBeNull()
+  })
+
+  it('sends no Content-Security-Policy on API responses', async () => {
+    const res = await app.fetch(new Request('http://127.0.0.1:8080/api/pages'))
+    expect(res.status).toBe(200)
+    expect(res.headers.get('Content-Security-Policy')).toBeNull()
+  })
+
+  it('sends no Content-Security-Policy on error responses', async () => {
+    const res = await app.fetch(new Request('http://127.0.0.1:8080/api/pages/does-not-exist'))
+    expect(res.status).toBe(404)
+    expect(res.headers.get('Content-Security-Policy')).toBeNull()
+  })
+
+  it('keeps the retained security headers on every response', async () => {
+    const res = await app.fetch(new Request('http://127.0.0.1:8080/health'))
+    expect(res.headers.get('X-Content-Type-Options')).toBe('nosniff')
+    expect(res.headers.get('X-Frame-Options')).toBe('DENY')
+    expect(res.headers.get('Referrer-Policy')).toBe('no-referrer')
+    expect(res.headers.get('Permissions-Policy')).toContain('geolocation=()')
+    expect(res.headers.get('Permissions-Policy')).toContain('microphone=()')
+    expect(res.headers.get('Permissions-Policy')).toContain('camera=()')
+  })
+
+  it('keeps the /api/* Cache-Control no-store gap-filler', async () => {
+    const res = await app.fetch(new Request('http://127.0.0.1:8080/api/pages'))
+    expect(res.headers.get('Cache-Control')).toBe('no-store')
   })
 })

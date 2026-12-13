@@ -81,10 +81,10 @@ describe('canonical HTML-page content schema (clean-break v3)', () => {
 })
 
 describe('HTML-page content serialization helpers (v3)', () => {
-  it('creates a complete starter document with JavaScript disabled', () => {
+  it('creates a complete starter document with JavaScript enabled (ADR-048)', () => {
     const empty = createEmptyHtmlContent()
     expect(empty.version).toBe(3)
-    expect(empty.jsEnabled).toBe(false)
+    expect(empty.jsEnabled).toBe(true)
     expect(empty.html).toContain('<!DOCTYPE html>')
     expect(empty.html).toContain('<html')
     expect(empty.html).toContain('</html>')
