@@ -9,7 +9,16 @@ import {
 import '@p10node/office-engine/styles.css'
 import officeWorkerUrl from '@p10node/office-engine/worker?url'
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
-import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef } from 'react'
+import {
+  forwardRef,
+  type RefObject,
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useLayoutEffect,
+  useMemo,
+  useRef
+} from 'react'
 import { fileNoteEngineTheme } from './file-note-engine-theme.js'
 import { neutraliseHostileLinks } from './neutralise-hostile-links.js'
 import type { ViewerDocType } from './preview-strategy.js'
@@ -17,13 +26,37 @@ import { viewerPdfAssetsUrl } from './viewer-config.js'
 
 /**
  * Thin React shell over office-engine's `<DocViewer>` (ADR-038, ADR-045).
- * The engine's own in-viewer formatting toolbar (`de-ebar`) IS the page
- * toolbar for File Notes, so the engine runs `headless` only to suppress its
+ * The engine's own formatting toolbar (`de-ebar`) IS the page toolbar for
+ * File Notes, so the engine runs `headless` only to suppress its
  * top bar/File menu/Open/Download chrome — the formatting toolbar stays.
  * RTWiki owns the file actions in the shared toolbar row (Save, ••• menu;
  * ADR-052); engine props stay in this module — the workspace talks to the
  * viewer only through {@link DocumentViewerHandle} and the state/save
  * callbacks.
+ *
+ * ADR-053 relocation: the engine mounts its full formatting bar into a
+ * `.de-ebar-host` div it owns inside `<DocViewer>` (per-kind toolbars portal
+ * into it; no public prop renders the bar externally — the exported
+ * `FormatBar` is a ~13-control subset). This shell moves that host node into
+ * the workspace's shared-row slot (`ebarSlotRef`, published in the toolbar
+ * node above the title row), so the row order is tabs → toolbar (ebar +
+ * Save + •••) → title → document → info strip and the viewer is flush
+ * document-only. The move is DOM-only: the host node keeps its React portal
+ * children wherever it sits. Two guards keep React's deletion of the
+ * engine-owned node safe — React removes a deleted host via
+ * `originalParent.removeChild(host)`, which throws (and crashes the root)
+ * if the node sits in the slot at deletion time:
+ *  - a layout effect keyed on the format-driving props (`bytes`, `docType`,
+ *    `editable`, `name`) moves the host back to its engine parent after the
+ *    props-change commit, while the engine still shows the old client; the
+ *    engine's later client-null commit then deletes it from home. The moved
+ *    node's identity is remembered (`retiredHostRef`) so the relocation
+ *    observer does not immediately move it back.
+ *  - this component's layout-effect cleanup moves the host back on unmount;
+ *    a parent's layout cleanups run before its children's DOM removal.
+ * The slot itself is inert during a save flight (workspace-owned, ADR-053),
+ * and the hostile-link observer below is extended to the slot subtree
+ * because the relocated bar sits outside this viewer's container.
  *
  * Office documents are always editable (Track H): `editable` is the initial
  * edit state, so DOCX/XLSX/PPTX open in edit mode with no toggle, and after
@@ -93,6 +126,12 @@ export interface DocumentViewerProps {
    * settles (ADR-045 during-flight window).
    */
   readonly inputBlocked?: boolean
+  /**
+   * Shared-row slot element (workspace-owned, ADR-053) the engine's
+   * `.de-ebar-host` node is relocated into. Absent: the bar stays in the
+   * viewer (standalone use).
+   */
+  readonly ebarSlotRef?: RefObject<HTMLDivElement | null>
   /** Receives a fatal render error as a user-facing message. */
   readonly onError: (message: string) => void
   /**
@@ -126,7 +165,18 @@ async function loadPdfJs(): Promise<unknown> {
 
 export const DocumentViewer = forwardRef<DocumentViewerHandle, DocumentViewerProps>(
   function DocumentViewer(
-    { bytes, docType, theme, name, editable, inputBlocked, onError, onSave, onStateChange },
+    {
+      bytes,
+      docType,
+      theme,
+      name,
+      editable,
+      inputBlocked,
+      ebarSlotRef,
+      onError,
+      onSave,
+      onStateChange
+    },
     ref
   ) {
     const hostRef = useRef<HTMLDivElement | null>(null)
@@ -140,6 +190,81 @@ export const DocumentViewer = forwardRef<DocumentViewerHandle, DocumentViewerPro
       undefined,
       { host: true }
     )
+
+    // ADR-053 ebar relocation (see header): move the engine-owned
+    // `.de-ebar-host` node into the workspace's shared-row slot, with
+    // move-back guards so React can delete the node from its home parent.
+    const slotRefProp = useRef(ebarSlotRef)
+    slotRefProp.current = ebarSlotRef
+    const movedHostRef = useRef<{
+      host: HTMLElement
+      parent: Node
+      nextSibling: ChildNode | null
+    } | null>(null)
+    const retiredHostRef = useRef<HTMLElement | null>(null)
+    const slotObserverRef = useRef<MutationObserver | null>(null)
+
+    const moveHostToSlot = useCallback(() => {
+      const container = hostRef.current
+      const slot = slotRefProp.current?.current
+      if (!container || !slot) return
+      const host = container.querySelector<HTMLElement>('.de-ebar-host')
+      if (!host || host === retiredHostRef.current) return
+      if (host.parentElement === slot) return
+      const parent = host.parentNode
+      if (!parent) return
+      movedHostRef.current = { host, parent, nextSibling: host.nextSibling }
+      slot.appendChild(host)
+      neutraliseHostileLinks(slot)
+    }, [])
+
+    const moveHostBack = useCallback(() => {
+      const moved = movedHostRef.current
+      if (!moved) return
+      movedHostRef.current = null
+      const { host, parent, nextSibling } = moved
+      if (host.parentNode === parent) return
+      // Retire this node identity: the relocation observer must not move it
+      // straight back to the slot before the engine deletes it from home.
+      retiredHostRef.current = host
+      if (nextSibling && nextSibling.parentNode === parent) {
+        parent.insertBefore(host, nextSibling)
+      } else {
+        parent.appendChild(host)
+      }
+    }, [])
+
+    // After every commit: relocate a host that appeared in this commit (the
+    // engine's client arriving is internal state, so this component may not
+    // re-render) and attach the hostile-link observer to the slot once the
+    // workspace has published it.
+    useLayoutEffect(() => {
+      moveHostToSlot()
+      const slot = slotRefProp.current?.current
+      if (slot && !slotObserverRef.current) {
+        neutraliseHostileLinks(slot)
+        const observer = new MutationObserver(() => neutraliseHostileLinks(slot))
+        observer.observe(slot, {
+          subtree: true,
+          childList: true,
+          attributes: true,
+          attributeFilter: ['href', 'xlink:href']
+        })
+        slotObserverRef.current = observer
+      }
+    })
+
+    // Format-driving props changed (or unmount): return the host home while
+    // the engine still shows the old client, so its later deletion commit
+    // removes the node from the parent React expects. Declared after the
+    // relocation effect above so a props-change commit moves back last.
+    // biome-ignore lint/correctness/useExhaustiveDependencies: the props are triggers, not values read in the body — the move-back must run when the format-driving props change, before the engine's later deletion commit
+    useLayoutEffect(() => {
+      moveHostBack()
+      return () => moveHostBack()
+    }, [bytes, docType, editable, name, moveHostBack])
+
+    useEffect(() => () => slotObserverRef.current?.disconnect(), [])
 
     useImperativeHandle(
       ref,
@@ -173,6 +298,13 @@ export const DocumentViewer = forwardRef<DocumentViewerHandle, DocumentViewerPro
         applying = true
         try {
           neutraliseHostileLinks(container)
+          // ADR-053: a retired host deleted from its home clears the guard;
+          // a newly appearing host relocates into the shared-row slot. The
+          // move itself mutates this container, hence the `applying` guard.
+          if (retiredHostRef.current && !retiredHostRef.current.isConnected) {
+            retiredHostRef.current = null
+          }
+          moveHostToSlot()
         } finally {
           applying = false
         }
@@ -184,7 +316,7 @@ export const DocumentViewer = forwardRef<DocumentViewerHandle, DocumentViewerPro
         attributeFilter: ['href', 'xlink:href']
       })
       return () => observer.disconnect()
-    }, [])
+    }, [moveHostToSlot])
 
     const handleEngineError = useCallback((err: Error) => onError(err.message), [onError])
 

@@ -10,6 +10,7 @@ import {
   Text,
   useComputedColorScheme
 } from '@mantine/core'
+import { themeStyle, useThemeRoot } from '@p10node/office-engine'
 import { FILE_NOTE_SAVE_TIMEOUT_MS } from '@rtwiki/shared/constants'
 import type { Page } from '@rtwiki/shared/contracts/pages'
 import {
@@ -51,6 +52,7 @@ import {
   fetchAttachmentText,
   replaceFileNoteRevision
 } from './file-note-api.js'
+import { fileNoteEngineTheme } from './file-note-engine-theme.js'
 import classes from './file-note-workspace.module.css'
 import {
   type FilePreviewStrategy,
@@ -96,10 +98,10 @@ export interface FileNoteWorkspaceProps {
   /** Reports format + size for the global status-bar badge; null clears it. */
   onFileNoteStatusChange?: (status: FileNoteStatus | null) => void
   /**
-   * Publishes the Save + ••• node into the shared toolbar row above the
-   * title row (ADR-052), following the HTML page's onToolbarReady precedent.
-   * Null withdraws it (unmount), so a stale bar can never act on a detached
-   * workspace.
+   * Publishes the shared-row node (ebar slot + Save + •••, ADR-053) into the
+   * shared toolbar row above the title row (ADR-052), following the HTML
+   * page's onToolbarReady precedent. Null withdraws it (unmount), so a stale
+   * bar can never act on a detached workspace.
    */
   onToolbarReady?: (node: ReactNode | null) => void
 }
@@ -211,6 +213,28 @@ export default function FileNoteWorkspace({
   const colorScheme = useComputedColorScheme('light')
   const viewerTheme: 'light' | 'dark' = colorScheme === 'dark' ? 'dark' : 'light'
   const saving = engineSaving || saveBusy
+  // ADR-053: the shared-row slot the engine's `.de-ebar-host` node relocates
+  // into (rendered inside the published toolbar node below, passed down to
+  // the viewer descendant by ref). Wrapped in a `useThemeRoot(..., {host:true})`
+  // root like the viewer's ZoomBar/SheetTabs hosts, so the relocated bar
+  // carries the same RTWiki-mapped `--de-*` tokens it had inside `.de-root`
+  // and its popups show beyond the slot box.
+  const ebarSlotRef = useRef<HTMLDivElement | null>(null)
+  const ebarEngineTheme = useMemo(() => fileNoteEngineTheme(viewerTheme), [viewerTheme])
+  const { className: ebarSlotClassName } = useThemeRoot(ebarEngineTheme, undefined, {
+    host: true
+  })
+  // The engine's useThemeRoot returns a fresh style object every render;
+  // in the published toolbar node's deps that would re-publish on every
+  // render and loop (React #185). Memoize the equivalent themeStyle output
+  // on the theme inputs instead.
+  const ebarSlotStyle = useMemo(
+    () => themeStyle(ebarEngineTheme, viewerTheme === 'dark'),
+    [ebarEngineTheme, viewerTheme]
+  )
+  // The workspace owns the save flight (ADR-045/053): the relocated bar in
+  // the shared row goes inert with the viewer for the whole flight.
+  const inputBlocked = saveInFlight || revisionBusy
 
   // One load per canonical reference. Aborting on change/unmount means a slow
   // document cannot overwrite the preview of a newer revision or a closed tab.
@@ -710,19 +734,32 @@ export default function FileNoteWorkspace({
     !isMacroOrTemplateFormat(content.detectedFormat, content.displayName)
 
   /*
-   * Host file actions (ADR-052): Save (explicit) and the ••• menu (Replace
-   * file, Download, Open externally, Convert to HTML), published into the
-   * shared toolbar row above the title row — the same placement every other
-   * page type uses. There is no Edit/Done toggle — office documents are
-   * always editable, and the engine's own full toolbar inside the viewer is
-   * the formatting toolbar (ADR-045 decision 1, preserved). Memoized so the
-   * publish effect below does not re-render the parent on every workspace
-   * render; the hidden file input rides along so the ••• menu's Replace
-   * action keeps working from the published node.
+   * Shared toolbar row content (ADR-052 + ADR-053): the engine's full
+   * formatting bar relocates into the slot at the row's start (the viewer
+   * moves its `.de-ebar-host` node there — see document-viewer.tsx), then
+   * the host file actions: Save (explicit) and the ••• menu (Replace file,
+   * Download, Open externally, Convert to HTML). Published into the shared
+   * toolbar row above the title row — the same placement every other page
+   * type uses, giving tabs → toolbar → title → document → info strip.
+   * There is no Edit/Done toggle — office documents are always editable.
+   * The slot flexes (`flex: 1`, min-width 0) so the engine bar's own
+   * measured overflow collapses its tail into its More popover at narrow
+   * widths while Save + ••• stay reachable. Memoized so the publish effect
+   * below does not re-render the parent on every workspace render; the
+   * hidden file input rides along so the ••• menu's Replace action keeps
+   * working from the published node.
    */
   const toolbarNode = useMemo(
     () => (
-      <Group gap="xs" wrap="nowrap" justify="flex-end" className={classes.toolbarActions}>
+      <Group gap="xs" wrap="nowrap" className={classes.toolbarActions}>
+        <div
+          ref={ebarSlotRef}
+          className={`${ebarSlotClassName} rtwiki-file-note-ebar-slot ${classes.ebarSlot}`}
+          style={ebarSlotStyle}
+          data-testid="file-note-ebar-slot"
+          inert={inputBlocked}
+          aria-busy={inputBlocked || undefined}
+        />
         {canEdit && content !== null ? (
           <Button
             size="compact-xs"
@@ -814,7 +851,10 @@ export default function FileNoteWorkspace({
       saveViaController,
       openFilePicker,
       handleConvertToHtml,
-      onInputChange
+      onInputChange,
+      ebarSlotClassName,
+      ebarSlotStyle,
+      inputBlocked
     ]
   )
 
@@ -859,7 +899,8 @@ export default function FileNoteWorkspace({
             theme={viewerTheme}
             name={content.displayName ?? `document.${strategy.docType}`}
             editable={canEdit}
-            inputBlocked={saveInFlight || revisionBusy}
+            inputBlocked={inputBlocked}
+            ebarSlotRef={ebarSlotRef}
             onError={handleViewerError}
             onSave={handleEngineSave}
             onStateChange={handleViewerState}
