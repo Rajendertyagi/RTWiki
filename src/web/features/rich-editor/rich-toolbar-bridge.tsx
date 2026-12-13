@@ -76,6 +76,13 @@ export function RichToolbarBridge({
        *
        * Refocusing is not a workaround. Every other toolbar action in the adapter
        * already focuses before it acts, for the same reason.
+       *
+       * The toolbar shell's `onMouseDown` focus-theft prevention does not
+       * replace this: it preserves the selection for buttons pressed directly
+       * on the bar, but choosing a template happens inside a panel, where
+       * focus has legitimately moved into the panel and the editor may have
+       * no cursor at all. This `editor.focus()` is therefore kept — verified
+       * still needed for the panel path, not redundant with the shell fix.
        */
       editor.focus()
       insertSource(editor, source)

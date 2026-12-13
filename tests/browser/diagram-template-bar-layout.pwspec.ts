@@ -142,6 +142,30 @@ test.describe('the diagram template bar follows the window', () => {
   })
 })
 
+test.describe('a variant template button has both a tooltip and a working menu', () => {
+  test('hovering Flowchart shows its tooltip, and clicking still opens the variants', async ({
+    page
+  }) => {
+    // Flowchart has variants, so its button is a Menu.Target — the
+    // composition where a Tooltip between the target and the node used to
+    // take the ref and the menu never opened (hence the old native `title`).
+    await page.setViewportSize({ width: 1900, height: 900 })
+    await openDiagramPage(page, 'VariantTooltip')
+
+    const flowchart = page.getByTestId('template-flowchart')
+    await expect(flowchart).toBeVisible()
+    await flowchart.hover()
+    const tooltip = page.getByRole('tooltip').first()
+    await expect(tooltip).toBeVisible({ timeout: 5_000 })
+    expect(await tooltip.textContent()).toContain('Flowchart')
+
+    await flowchart.click()
+    await expect(page.getByTestId('template-variant-flowchart-Top-to-bottom')).toBeVisible({
+      timeout: 5_000
+    })
+  })
+})
+
 test.describe('a template looks the same wherever it is shown', () => {
   test('the overflow dropdown colours its icons by family, like the bar does', async ({ page }) => {
     // The palette is read from a window wide enough to show every template, so it is

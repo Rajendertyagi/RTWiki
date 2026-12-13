@@ -73,6 +73,25 @@ import type { Capability } from './capabilities.js'
 /** The icon size every control on this bar uses, matching the existing toolbar. */
 const ICON_SIZE = 16
 
+/**
+ * What kind of control this is, for the shell's ARIA decisions.
+ *
+ * `toggle` controls carry `aria-pressed` (Bold, a heading, alignment, word
+ * wrap): they have an on/off state at the caret. `push` controls act once and
+ * have no state to announce (Undo, Insert Table, Save Now, Refresh Preview),
+ * so they never carry `aria-pressed`. `menu` controls open a panel (Text
+ * Colour, Highlight, Link, the diagram choosers): they carry
+ * `aria-haspopup`/`aria-expanded` instead, and never `aria-pressed` either.
+ *
+ * This is about pressed-state eligibility only. Whether a surface actually
+ * supplies a panel for a control remains that surface's `menus` record — a
+ * `menu`-kind control on a surface with no panel (Markdown's Link is a plain
+ * command there) still correctly gets no `aria-pressed`, because a push
+ * action must not announce one either. The shell additionally suppresses
+ * `aria-pressed` whenever a surface does supply a menu, whatever the kind.
+ */
+export type ToolbarControlKind = 'toggle' | 'push' | 'menu'
+
 export interface ToolbarControl {
   /**
    * Stable machine identity.
@@ -101,6 +120,12 @@ export interface ToolbarControl {
    * a control with a unique label.
    */
   readonly testId?: string
+  /**
+   * The control's kind. See {@link ToolbarControlKind}. Defaults to `push` in
+   * the `control()` helper below, so only toggles and menu triggers declare
+   * themselves — the push actions are the long tail and the safe default.
+   */
+  readonly kind: ToolbarControlKind
 }
 
 /** One run of related controls. Runs become groups, separated by a divider. */
@@ -128,8 +153,9 @@ const control = (
   key: Capability,
   label: string,
   Icon: ToolbarControl['Icon'],
-  testId?: string
-): ToolbarControl => ({ key, label, Icon, testId })
+  testId?: string,
+  kind: ToolbarControlKind = 'push'
+): ToolbarControl => ({ key, label, Icon, testId, kind })
 
 /**
  * The toolbar, as data.
@@ -150,41 +176,41 @@ export const TOOLBAR_GROUPS: readonly ToolbarGroup[] = [
   {
     key: 'block',
     controls: [
-      control('block.paragraph', UI_TEXT.paragraphLabel, IconPilcrow),
-      control('block.heading1', `${UI_TEXT.headingLabel} 1`, IconH1),
-      control('block.heading2', `${UI_TEXT.headingLabel} 2`, IconH2),
-      control('block.heading3', `${UI_TEXT.headingLabel} 3`, IconH3)
+      control('block.paragraph', UI_TEXT.paragraphLabel, IconPilcrow, undefined, 'toggle'),
+      control('block.heading1', `${UI_TEXT.headingLabel} 1`, IconH1, undefined, 'toggle'),
+      control('block.heading2', `${UI_TEXT.headingLabel} 2`, IconH2, undefined, 'toggle'),
+      control('block.heading3', `${UI_TEXT.headingLabel} 3`, IconH3, undefined, 'toggle')
     ]
   },
   {
     key: 'inline',
     controls: [
-      control('mark.bold', UI_TEXT.boldLabel, IconBold),
-      control('mark.italic', UI_TEXT.italicLabel, IconItalic),
-      control('mark.underline', UI_TEXT.underlineLabel, IconUnderline),
-      control('mark.strikethrough', UI_TEXT.strikeLabel, IconStrikethrough),
-      control('color.text', UI_TEXT.textColorLabel, IconLetterA),
-      control('color.highlight', UI_TEXT.highlightLabel, IconHighlight)
+      control('mark.bold', UI_TEXT.boldLabel, IconBold, undefined, 'toggle'),
+      control('mark.italic', UI_TEXT.italicLabel, IconItalic, undefined, 'toggle'),
+      control('mark.underline', UI_TEXT.underlineLabel, IconUnderline, undefined, 'toggle'),
+      control('mark.strikethrough', UI_TEXT.strikeLabel, IconStrikethrough, undefined, 'toggle'),
+      control('color.text', UI_TEXT.textColorLabel, IconLetterA, undefined, 'menu'),
+      control('color.highlight', UI_TEXT.highlightLabel, IconHighlight, undefined, 'menu')
     ]
   },
   {
     key: 'link',
-    controls: [control('link.insert', UI_TEXT.linkLabel, IconLink)]
+    controls: [control('link.insert', UI_TEXT.linkLabel, IconLink, undefined, 'menu')]
   },
   {
     key: 'list',
     controls: [
-      control('list.bullet', UI_TEXT.bulletListLabel, IconList),
-      control('list.numbered', UI_TEXT.numberedListLabel, IconListNumbers),
-      control('list.checklist', UI_TEXT.checklistLabel, IconListCheck)
+      control('list.bullet', UI_TEXT.bulletListLabel, IconList, undefined, 'toggle'),
+      control('list.numbered', UI_TEXT.numberedListLabel, IconListNumbers, undefined, 'toggle'),
+      control('list.checklist', UI_TEXT.checklistLabel, IconListCheck, undefined, 'toggle')
     ]
   },
   {
     key: 'align',
     controls: [
-      control('align.left', UI_TEXT.alignLeft, IconAlignLeft),
-      control('align.center', UI_TEXT.alignCenter, IconAlignCenter),
-      control('align.right', UI_TEXT.alignRight, IconAlignRight)
+      control('align.left', UI_TEXT.alignLeft, IconAlignLeft, undefined, 'toggle'),
+      control('align.center', UI_TEXT.alignCenter, IconAlignCenter, undefined, 'toggle'),
+      control('align.right', UI_TEXT.alignRight, IconAlignRight, undefined, 'toggle')
     ]
   },
   {
@@ -200,18 +226,20 @@ export const TOOLBAR_GROUPS: readonly ToolbarGroup[] = [
     key: 'insert-blocks',
     controls: [
       control('insert.formula', UI_TEXT.formulaLabel, IconLetterA, 'insert-formula'),
-      control('insert.diagram', UI_TEXT.diagramLabel, IconSitemap, 'insert-diagram'),
+      control('insert.diagram', UI_TEXT.diagramLabel, IconSitemap, 'insert-diagram', 'menu'),
       control(
         'insert.diagramPlantuml',
         UI_TEXT.diagramInsertPlantuml,
         IconSitemap,
-        'insert-diagram-plantuml'
+        'insert-diagram-plantuml',
+        'menu'
       ),
       control(
         'insert.diagramGraphviz',
         UI_TEXT.diagramInsertGraphviz,
         IconSitemap,
-        'insert-diagram-graphviz'
+        'insert-diagram-graphviz',
+        'menu'
       ),
       control('insert.linkedPage', UI_TEXT.linkedPageLabel, IconLink, 'wiki-link-button'),
       control('insert.include', UI_TEXT.includeNoteLabel, IconFileImport, 'insert-include'),
@@ -313,7 +341,7 @@ export const TOOLBAR_GROUPS: readonly ToolbarGroup[] = [
       control('ide.comment', UI_TEXT.ideCommentLabel, IconCode, 'ide-comment'),
       control('ide.foldAll', UI_TEXT.ideFoldAllLabel, IconFoldDown, 'ide-fold-all'),
       control('ide.unfoldAll', UI_TEXT.ideUnfoldAllLabel, IconFoldUp, 'ide-unfold-all'),
-      control('ide.wordWrap', UI_TEXT.ideWordWrapLabel, IconTextWrap, 'ide-word-wrap'),
+      control('ide.wordWrap', UI_TEXT.ideWordWrapLabel, IconTextWrap, 'ide-word-wrap', 'toggle'),
       control('ide.fontSmaller', UI_TEXT.ideFontSmallerLabel, IconZoomOut, 'ide-font-decrease'),
       control('ide.fontReset', UI_TEXT.ideFontResetLabel, IconZoomReset, 'ide-font-reset'),
       control('ide.fontLarger', UI_TEXT.ideFontLargerLabel, IconZoomIn, 'ide-font-increase'),
@@ -322,7 +350,8 @@ export const TOOLBAR_GROUPS: readonly ToolbarGroup[] = [
         'ide.fullscreen',
         UI_TEXT.workspaceFullscreenLabel,
         IconArrowsDiagonal,
-        'ide-fullscreen'
+        'ide-fullscreen',
+        'toggle'
       )
     ]
   },
@@ -354,7 +383,10 @@ export const TOOLBAR_CONTROLS: readonly ToolbarControl[] = TOOLBAR_GROUPS.flatMa
 export const OVERFLOW_CONTROL: ToolbarControl = {
   key: 'overflow' as Capability,
   label: UI_TEXT.toolbarMoreLabel,
-  Icon: IconDots
+  Icon: IconDots,
+  // It opens the overflow panel: a menu-kind trigger, so it never carries
+  // `aria-pressed` (it carries `aria-haspopup`/`aria-expanded` instead).
+  kind: 'menu'
 }
 
 /** The label for the whole bar, for `role="toolbar"`. */
