@@ -1,0 +1,2 @@
+/* KaTeX stylesheet in the lowest cascade layer (see theme/layers.css). */
+@import "katex/dist/katex.min.css" layer(third-party);

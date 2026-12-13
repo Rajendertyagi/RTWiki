@@ -467,8 +467,8 @@ const THIRD_PARTY_SURFACES: readonly ThirdPartySurface[] = [
     name: 'KaTeX stylesheet',
     file: 'main.tsx',
     disposition: 'accepted-static',
-    pattern: ['katex/dist/katex.min.css'],
-    note: 'static third-party stylesheet, accepted as-is (main.tsx:46)'
+    pattern: ['features/markdown/katex-layered.css'],
+    note: 'static third-party stylesheet in @layer third-party via the katex-layered.css wrapper, eagerly imported from the entry so .katex-mathml stays hidden on first paint (main.tsx:48)'
   },
   {
     name: 'Mermaid renderer',
@@ -487,11 +487,11 @@ const THIRD_PARTY_SURFACES: readonly ThirdPartySurface[] = [
     file: 'main.tsx',
     disposition: 'bridged-to-theme',
     pattern: [
-      '@mantine/dates/styles.css',
-      '@mantine/notifications/styles.css',
-      '@mantine/schedule/styles.css'
+      '@mantine/dates/styles.layer.css',
+      '@mantine/notifications/styles.layer.css',
+      '@mantine/schedule/styles.layer.css'
     ],
-    note: 'Mantine stylesheets bridged to theme (main.tsx:5-8)'
+    note: 'Mantine layered stylesheets (@layer mantine) bridged to theme (main.tsx:4-7)'
   }
 ]
 

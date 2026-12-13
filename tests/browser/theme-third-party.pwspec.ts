@@ -286,3 +286,184 @@ test.describe('C8 — third-party computed-style conformance', () => {
     }
   })
 })
+
+/**
+ * CSS layer precedence (Phase 1, docs/PLAN_UI_UX_OVERHAUL.md §Phase 1).
+ *
+ * Layer order is `@layer third-party, mantine;` with RTWiki CSS unlayered
+ * above both (src/web/theme/layers.css). These probes read computed styles
+ * in a real browser so the precedence is proven, not assumed from source
+ * order:
+ *
+ * (a) Unlayered RTWiki beats Mantine layered — carrier: the resting
+ *     (unchecked, enabled) showcase checkbox. customization.css paints
+ *     `.mantine-Checkbox-input:not(:checked):not(:disabled):not([data-indeterminate])`
+ *     with `background-color: var(--rtwiki-pane)` unlayered; Mantine's
+ *     layered Checkbox.css paints the same property on the same element.
+ *     Caveat: the RTWiki selector's specificity (0,4,0) would win on
+ *     specificity alone, so this probe proves the outcome; the layer
+ *     mechanism itself is proven by probe (b) plus the built-CSS layer-order
+ *     assertion in tests/code-highlighting-bundle.test.ts.
+ * (b) Mantine layered beats third-party layered — carrier: a Badge inside
+ *     BlockNote's `.bn-mantine` root on a Rich Note. BlockNote's layered
+ *     stylesheet paints `.bn-mantine .mantine-Badge-root` with
+ *     `background-color: var(--bn-colors-tooltip-background)` (higher
+ *     specificity, lower layer); Mantine's layered Badge rules paint the
+ *     same property via `--badge-bg`. The showcase KaTeX element has no
+ *     Mantine-layered same-property declaration, and no Badge mounts
+ *     naturally inside the editor, so the probe mounts a span carrying a
+ *     real rendered Badge's exact class list (hashed Mantine 9 classes
+ *     included) inside the live `.bn-mantine` root — both production
+ *     stylesheets then genuinely compete on one element.
+ */
+test.describe('CSS layer precedence', () => {
+  test('(a) unlayered RTWiki checkbox rule beats the Mantine layered rule', async ({
+    page,
+    request
+  }) => {
+    test.setTimeout(120_000)
+    await setAppearance(request, {
+      themeId: 'default',
+      colorScheme: 'light',
+      contrast: 100,
+      glassOpacity: 100
+    })
+    await openShowcase(page)
+
+    const reading = await page.evaluate(() => {
+      // Mantine puts data-testid on the input itself; the showcase also adds
+      // an explicit input class (classNames.input) that selects it directly.
+      const input = document.querySelector('input.c4-checkbox-input-off') as HTMLElement | null
+      if (!input) return null
+      const resolve = (token: string): string => {
+        const probe = document.createElement('span')
+        probe.style.setProperty('background-color', `var(${token})`)
+        probe.style.position = 'absolute'
+        document.body.appendChild(probe)
+        const value = getComputedStyle(probe).backgroundColor
+        probe.remove()
+        return value
+      }
+      return {
+        actual: getComputedStyle(input).backgroundColor,
+        pane: resolve('--rtwiki-pane'),
+        mantineResting: resolve('--mantine-color-white')
+      }
+    })
+    expect(reading, 'layer (a): showcase checkbox input must exist').not.toBeNull()
+    if (!reading) return
+    // Precondition: the two candidate values must differ, or this probe
+    // cannot distinguish which layer won.
+    expect(
+      compareColor(reading.pane, reading.mantineResting).ok,
+      `layer (a): precondition — --rtwiki-pane (${reading.pane}) must differ from Mantine resting white (${reading.mantineResting})`
+    ).toBe(false)
+    const paneResult = compareColor(reading.actual, reading.pane)
+    expect(
+      paneResult.ok,
+      `layer (a): unlayered RTWiki rule must win — actual ${reading.actual} must equal resolved --rtwiki-pane ${reading.pane} (Δ ${paneResult.delta})`
+    ).toBe(true)
+    const mantineResult = compareColor(reading.actual, reading.mantineResting)
+    expect(
+      mantineResult.ok,
+      `layer (a): Mantine layered resting background must lose — actual ${reading.actual} must differ from ${reading.mantineResting}`
+    ).toBe(false)
+  })
+
+  test('(b) Mantine layered Badge rule beats the third-party BlockNote rule', async ({
+    page,
+    request
+  }) => {
+    test.setTimeout(240_000)
+    await setAppearance(request, {
+      themeId: 'default',
+      colorScheme: 'light',
+      contrast: 100,
+      glassOpacity: 100
+    })
+
+    // Borrow a real filled Badge's class list + Mantine-layered computed
+    // background from the showcase (same build, so the hashed Mantine 9
+    // classes match the rules loaded on the Rich Note).
+    await openShowcase(page)
+    const badgeCarrier = await page.evaluate(() => {
+      const badge = document.querySelector('[data-testid="c4-badge-filled"]') as HTMLElement | null
+      if (!badge) return null
+      return { className: badge.className, background: getComputedStyle(badge).backgroundColor }
+    })
+    expect(badgeCarrier, 'layer (b): showcase filled Badge must exist').not.toBeNull()
+    if (!badgeCarrier) return
+
+    // Open a real Rich Note so BlockNote's layered stylesheet is loaded.
+    const title = `Layer probe ${Date.now()}`
+    const content = JSON.stringify([
+      { type: 'paragraph', content: [{ type: 'text', text: 'Layer probe body', styles: {} }] }
+    ])
+    const created = await request.post('/api/pages', {
+      data: { title, pageType: 'rich', content }
+    })
+    expect(created.status(), 'layer (b): seed Rich Note should be created').toBe(201)
+    await page.goto('/')
+    await page.getByRole('button', { name: `Open ${title}`, exact: true }).click()
+    await expect(page.locator('.bn-editor'), 'layer (b): Rich Note editor must mount').toBeVisible({
+      timeout: 30_000
+    })
+    // The lazy `@blocknote/core/fonts/inter.css` import (kept in
+    // rich-editor.tsx; only the eager duplicate in main.tsx was removed)
+    // must still supply BlockNote's Inter stack to the editor.
+    const editorFontFamily = await page.evaluate(() => {
+      const editor = document.querySelector('.bn-editor') as HTMLElement | null
+      return editor ? getComputedStyle(editor).fontFamily : null
+    })
+    expect(
+      editorFontFamily,
+      'layer (b): editor font-family must resolve the Inter stack from the lazy inter.css'
+    ).toContain('Inter')
+
+    const reading = await page.evaluate((className: string) => {
+      const host = document.querySelector('.bn-mantine') as HTMLElement | null
+      if (!host) return null
+      const badge = document.createElement('span')
+      badge.className = className
+      badge.textContent = 'probe'
+      host.appendChild(badge)
+      const actual = getComputedStyle(badge).backgroundColor
+      // Resolve both candidate tokens INSIDE the host: BlockNote scopes its
+      // own --mantine-* defaults on .bn-mantine, so the filled Badge's
+      // --badge-bg (= var(--mantine-primary-color-filled)) resolves through
+      // the scoped value here, not the showcase's :root value.
+      const resolveInHost = (token: string): string => {
+        const probe = document.createElement('span')
+        probe.style.setProperty('background-color', `var(${token})`)
+        probe.style.position = 'absolute'
+        host.appendChild(probe)
+        const value = getComputedStyle(probe).backgroundColor
+        probe.remove()
+        return value
+      }
+      const mantineBackground = resolveInHost('--mantine-primary-color-filled')
+      const bnBackground = resolveInHost('--bn-colors-tooltip-background')
+      badge.remove()
+      return { actual, mantineBackground, bnBackground }
+    }, badgeCarrier.className)
+    expect(reading, 'layer (b): .bn-mantine host must exist in the Rich Note').not.toBeNull()
+    if (!reading) return
+
+    // Precondition: the two candidate values must differ, or this probe
+    // cannot distinguish which layer won.
+    expect(
+      compareColor(reading.mantineBackground, reading.bnBackground).ok,
+      `layer (b): precondition — Mantine filled background (${reading.mantineBackground}) must differ from BlockNote tooltip background (${reading.bnBackground})`
+    ).toBe(false)
+    const mantineResult = compareColor(reading.actual, reading.mantineBackground)
+    expect(
+      mantineResult.ok,
+      `layer (b): Mantine layered rule must win — actual ${reading.actual} must equal the in-host resolved --mantine-primary-color-filled ${reading.mantineBackground} (Δ ${mantineResult.delta})`
+    ).toBe(true)
+    const bnResult = compareColor(reading.actual, reading.bnBackground)
+    expect(
+      bnResult.ok,
+      `layer (b): BlockNote third-party token must lose — actual ${reading.actual} must differ from ${reading.bnBackground}`
+    ).toBe(false)
+  })
+})

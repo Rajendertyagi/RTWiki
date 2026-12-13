@@ -1,0 +1,7 @@
+/*
+ * Cascade layer order, declared once and imported first in main.tsx so it
+ * precedes every other stylesheet: third-party (lowest) < mantine <
+ * RTWiki unlayered (customization.css and CSS Modules stay unlayered and
+ * therefore outrank both layers — CSS Cascade Level 5).
+ */
+@layer third-party, mantine;

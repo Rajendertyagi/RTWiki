@@ -67,22 +67,12 @@
   --rtwiki-tree-subfile-pad-left: var(--mantine-spacing-xxs2);
   --rtwiki-tree-menu-pad-inline: 14px;
   --rtwiki-tree-menu-section-gap: var(--mantine-spacing-sm);
-  /* Rich editor semantic colours. These are theme tokens, not hardcoded
-     fallbacks: the resolver emits each value in a scheme-scoped rule
-     (:root[data-mantine-color-scheme=...]) that outranks this :root declaration,
-     so the active theme always supplies the colour. The references below keep
-     the inventory of editor colour tokens in one place. */
-  --rtwiki-spellcheck-underline: var(--rtwiki-spellcheck-underline);
-  /* Diagram template family palette — six theme tokens, one per family. */
-  --rtwiki-tpl-flow: var(--rtwiki-tpl-flow);
-  --rtwiki-tpl-structures: var(--rtwiki-tpl-structures);
-  --rtwiki-tpl-timing: var(--rtwiki-tpl-timing);
-  --rtwiki-tpl-thinking: var(--rtwiki-tpl-thinking);
-  --rtwiki-tpl-analysis: var(--rtwiki-tpl-analysis);
-  --rtwiki-tpl-data: var(--rtwiki-tpl-data);
-  /* Small elevation for control chips (a theme token), and the compact
-     monospace text size shared by document and linked-page previews. */
-  --rtwiki-shadow-chip: var(--rtwiki-shadow-chip);
+  /* Rich editor semantic colours, the diagram template family palette and
+     the chip shadow are theme tokens emitted by the resolver in
+     scheme-scoped rules (:root[data-mantine-color-scheme=...]); they are
+     deliberately not redeclared here (a self-referential declaration would
+     be an invalid cycle). */
+  /* Compact monospace text size shared by document and linked-page previews. */
   --rtwiki-code-compact-font-size: 13px;
   /* Editor and placeholder minimum heights. */
   --rtwiki-editor-min-height: 320px;
@@ -127,8 +117,9 @@
      `markdown-content.css` for that measurement. */
   --rtwiki-document-inset: 54px;
   /* Row heights — tab strip, toolbars and the page header share one equal,
-     compact height so the chrome reads as a single stacked bar. */
-  --rtwiki-row-height: 40px;
+     compact height so the chrome reads as a single stacked bar.
+     `--rtwiki-row-height` itself is published from `LAYOUT.tabStripHeight`
+     by the theme resolver, so the derived heights below read one number. */
   --rtwiki-tab-height: var(--rtwiki-row-height);
   --rtwiki-toolbar-height: var(--rtwiki-row-height);
   --rtwiki-header-height: var(--rtwiki-row-height);
@@ -137,7 +128,6 @@
      stylesheets that set `max-height` and the `ScrollArea` call sites that set
      `mah` are reading one number. It used to be a `320px` literal restated in
      four stylesheets. */
-  --rtwiki-panel-max-height: 320px;
   /* ---------------------------------------------------------------
      Scrollbars. Two mechanisms, one set of values.
 
@@ -358,16 +348,18 @@ body,
  * Cascade reasoning (measured, not assumed): BlockNote declares
  * `--bn-colors-editor-text: #3f3f3f` on `.bn-root` and `#cfcfcf` on
  * `.bn-root[data-color-scheme="dark"]` (in `@blocknote/mantine/style.css`,
- * bundled into `diagram-template-bar-*.css`, linked before this file's
- * `index-*.css`). `.bn-editor` then paints `color: var(--bn-colors-editor-text)`.
+ * now bundled into the lazy rich-editor chunk inside `@layer third-party`
+ * via `blocknote-layered.css`). `.bn-editor` then paints
+ * `color: var(--bn-colors-editor-text)`.
  *
  * Declaring the variable on `.bn-editor` itself wins over the value inherited
  * from `.bn-root` regardless of the ancestor rule's higher specificity: a
  * custom property's computed value is decided by the cascade on the element
  * itself, and inheritance only applies when the element has no declaration.
- * This file also loads after BlockNote's stylesheet, so no `!important` is
- * needed. Scoping to `.bn-editor` keeps menus, tooltips and other BlockNote UI
- * on their own variables.
+ * This file is unlayered, so it also outranks BlockNote's layered stylesheet
+ * regardless of load order, and no `!important` is needed. Scoping to
+ * `.bn-editor` keeps menus, tooltips and other BlockNote UI on their own
+ * variables.
  */
 .bn-editor {
   --bn-colors-editor-text: var(--rtwiki-text);

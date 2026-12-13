@@ -1,4 +1,3 @@
-import { BlockNoteEditor, markdownToBlocks } from '@blocknote/core'
 import { Alert, Stack, Text } from '@mantine/core'
 import { notifications } from '@mantine/notifications'
 import type { PageType } from '@rtwiki/shared/contracts/pages'
@@ -38,7 +37,6 @@ import {
   buildTemplateContent,
   type RichTemplateKey
 } from './features/rich-editor/rich-templates.js'
-import { rtwikiBlockSchema } from './features/rich-editor/schema.js'
 import { SettingsWorkspace } from './features/settings/settings-workspace.js'
 import { ShortcutHelpModal } from './features/shortcuts/shortcut-help.js'
 import { fetchShutdownToken, requestShutdown } from './features/shutdown/shutdown-client.js'
@@ -707,6 +705,14 @@ export function App(): JSX.Element {
 
         let confirmItems: ImportItemFields[] = baseItems
         if (needsRichConversion) {
+          // Loaded on demand only: `@blocknote/core` and the RTWiki schema
+          // must stay out of the entry chunk (see
+          // tests/code-highlighting-bundle.test.ts). A load failure lands in
+          // the catch below like any other confirm failure.
+          const [{ BlockNoteEditor, markdownToBlocks }, { rtwikiBlockSchema }] = await Promise.all([
+            import('@blocknote/core'),
+            import('./features/rich-editor/schema.js')
+          ])
           const editor = BlockNoteEditor.create({ schema: rtwikiBlockSchema })
           try {
             confirmItems = baseItems.map((item, index) => {

@@ -161,6 +161,7 @@ export function buildThemeCssVariables(
       '--rtwiki-mobile-drawer-width': `${LAYOUT.mobileDrawerWidth}px`,
       '--rtwiki-status-bar-height': `${LAYOUT.statusBarHeight}px`,
       '--rtwiki-scrollbar-size': `${LAYOUT.scrollbar.size}px`,
+      '--rtwiki-row-height': `${LAYOUT.tabStripHeight}px`,
       '--rtwiki-panel-max-height': `${LAYOUT.panelMaxHeight}px`,
       '--rtwiki-panel-max-width': `${LAYOUT.panelMaxWidth}px`,
       '--rtwiki-workspace-min-width': `${LAYOUT.workspaceMinWidth}px`,

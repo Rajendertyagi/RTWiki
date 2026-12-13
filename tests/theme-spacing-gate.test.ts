@@ -1026,7 +1026,7 @@ const CLASS_BASELINE: readonly ClassBaselineEntry[] = [
     class: 'size',
     file: 'src/web/theme/customization.css',
     value: '320px',
-    count: 2,
+    count: 1,
     disposition: 'tracked-debt',
     note: 'size literal with no shared token; accepted in the reviewed baseline'
   },
@@ -1043,14 +1043,6 @@ const CLASS_BASELINE: readonly ClassBaselineEntry[] = [
     file: 'src/web/theme/customization.css',
     value: '3px',
     count: 2,
-    disposition: 'tracked-debt',
-    note: 'size literal with no shared token; accepted in the reviewed baseline'
-  },
-  {
-    class: 'size',
-    file: 'src/web/theme/customization.css',
-    value: '40px',
-    count: 1,
     disposition: 'tracked-debt',
     note: 'size literal with no shared token; accepted in the reviewed baseline'
   },

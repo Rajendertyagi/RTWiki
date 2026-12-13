@@ -6,7 +6,7 @@ import {
   useViewerState,
   ZoomBar
 } from '@p10node/office-engine'
-import '@p10node/office-engine/styles.css'
+import './office-engine-layered.css'
 import officeWorkerUrl from '@p10node/office-engine/worker?url'
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
 import {
