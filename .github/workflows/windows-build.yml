@@ -6,10 +6,12 @@ on:
   workflow_dispatch:
 
 # Least privilege: the workflow reads the repo, builds the portable Windows
-# application, and uploads the artifact. It intentionally runs no format, lint,
-# typecheck, unit, browser, or smoke tests so a failing test suite can never
-# block the Windows build artifact. Kept independent of every other workflow:
-# no `needs:`, no concurrency group, no auto-cancel of manual runs.
+# application, verifies the packaged artifact (portable smoke test plus the
+# compiled-executable checks), and only then uploads the artifact. It runs no
+# format, lint, typecheck, unit, or browser tests — those live in build.yml —
+# but a packaged artifact that fails smoke/compiled verification is never
+# uploaded. Kept independent of every other workflow: no `needs:`, no
+# concurrency group, no auto-cancel of manual runs.
 permissions:
   contents: read
 
@@ -17,6 +19,7 @@ jobs:
   windows-build:
     name: Build portable Windows application
     runs-on: windows-latest
+    timeout-minutes: 60
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -35,6 +38,44 @@ jobs:
       - name: Package portable Windows build
         shell: pwsh
         run: ./scripts/ci/package-windows.ps1 -SourceDir build -DestDir package/RTWiki
+
+      # Launch the packaged application and verify it end to end, against the
+      # staged package (not the build tree), before anything is uploaded.
+      - name: Windows portable smoke test
+        shell: pwsh
+        run: >
+          ./scripts/ci/windows-smoke.ps1
+          -PackageDir package/RTWiki
+          -BuildExe build/server/RTWiki.exe
+          -RunDir "${{ runner.temp }}/rtwiki-run"
+          -DiagDir "${{ runner.temp }}/rtwiki-diag"
+
+      - name: Upload smoke diagnostics on failure
+        if: failure()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: rtwiki-smoke-diagnostics
+          path: ${{ runner.temp }}/rtwiki-diag/
+          if-no-files-found: ignore
+          retention-days: 7
+
+      # Compiled-executable checks against the built exe (build/server, whose
+      # web/ tree build:server staged beside RTWiki.exe). Each script stages
+      # its own throwaway copy, binds its own port (8199 / 8201) with
+      # --no-open, and exits non-zero on failure; RTWiki_E2E_BUILD_DIR is the
+      # env override both server scripts read.
+      - name: Verify compiled executable end to end
+        run: bun scripts/verify-compiled-e2e.ts
+        env:
+          RTWiki_E2E_BUILD_DIR: ${{ github.workspace }}/build/server
+
+      - name: Verify compiled OpenAPI surface
+        run: bun scripts/verify-compiled-openapi.ts
+        env:
+          RTWiki_E2E_BUILD_DIR: ${{ github.workspace }}/build/server
+
+      - name: Verify compiled image/document detection
+        run: bun run test:compiled-images
 
       - name: Report artifact hash
         shell: pwsh

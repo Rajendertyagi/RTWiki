@@ -47,7 +47,7 @@ const BASE = `http://127.0.0.1:${PORT}`
 // Overridable for the same reason PORT is: so this can be pointed at a build
 // staged elsewhere, which is what lets it run while `build/server/RTWiki.exe` is
 // in use by a running application and therefore cannot be rebuilt over.
-const BUILD_DIR = process.env.RTWiki_E2E_BUILD_DIR ?? 'D:/Temp/RTWiki/build/server'
+const BUILD_DIR = process.env.RTWiki_E2E_BUILD_DIR ?? join(import.meta.dir, '..', 'build', 'server')
 const ORIGIN = BASE
 
 let passed = 0
@@ -240,7 +240,8 @@ async function main(): Promise<void> {
   // verified against an executable compiled *before* it, which made a correct
   // change look broken.
   const exeAge = Date.now() - statSync(join(stage, 'RTWiki.exe')).mtimeMs
-  const appAge = Date.now() - statSync('D:/Temp/RTWiki/src/server/app.ts').mtimeMs
+  const appAge =
+    Date.now() - statSync(join(import.meta.dir, '..', 'src', 'server', 'app.ts')).mtimeMs
   console.log(
     `  exe is ${Math.round(exeAge / 1000)}s old; src/server/app.ts changed ${Math.round(appAge / 1000)}s ago` +
       (appAge < exeAge ? '  <-- SOURCE IS NEWER THAN THE BUILD' : '')
@@ -339,11 +340,16 @@ async function main(): Promise<void> {
     bytes: Uint8Array,
     name: string,
     type: string,
-    source = '{"kind":"file"}'
+    source = '{"kind":"file"}',
+    intent?: string
   ): Promise<{ status: number; body: Record<string, unknown> | null }> => {
     const form = new FormData()
     form.append('file', new File([bytes as unknown as BlobPart], name, { type }))
     form.append('source', source)
+    // Container documents (DOCX/PDF/…) default to attachment-only routing
+    // (src/server/ingest/routing.ts); a page is created only on an explicit
+    // convert intent, which is the contract tests/import-api.test.ts asserts.
+    if (intent) form.append('intent', intent)
     const res = await fetch(`${BASE}/api/import`, {
       method: 'POST',
       body: form,
@@ -583,7 +589,9 @@ async function main(): Promise<void> {
     const docxImport = await importViaApi(
       REAL_DOCX,
       'imported-notes.docx',
-      'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+      'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      '{"kind":"file"}',
+      'convert'
     )
     check('DOCX import accepted (201)', docxImport.status === 201, `status ${docxImport.status}`)
     const imported = docxImport.body
@@ -630,7 +638,9 @@ async function main(): Promise<void> {
     const imageImport = await importViaApi(
       DOCX_WITH_IMAGE,
       'with-image.docx',
-      'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+      'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      '{"kind":"file"}',
+      'convert'
     )
     check(
       'DOCX with image import accepted (201)',
