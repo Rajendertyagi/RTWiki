@@ -27,8 +27,8 @@ import { sharedDom } from './utils/dom-harness.js'
  *
  * Graphviz now renders through the Option B Phase 1 worker host, so its
  * cases run against a scriptable fake worker (no real Worker exists in
- * Bun): success/error mapping, timeout terminate/respawn, latest-wins
- * supersede, dedup, and the dispatcher SVG cache are all asserted by
+ * Bun): success/error mapping, timeout terminate/respawn, FIFO queueing,
+ * dedup, and the dispatcher SVG cache are all asserted by
  * counting fake worker calls. Real Graphviz rendering is covered in
  * `tests/browser/diagram-languages.pwspec.ts`.
  *
@@ -817,7 +817,79 @@ describe('renderDiagramSvg graphviz (worker host adapter)', () => {
     expect(harness.requestsFor(source)).toBe(1)
   })
 
-  it('settles a superseded queued request as cancelled (latest-wins)', async () => {
+  it('runs concurrent distinct diagrams FIFO, none cancelled', async () => {
+    const harness = installFakeGraphvizHost(() => ({
+      type: 'svg',
+      svg: SIMPLE_SVG,
+      delayMs: 60
+    }))
+    const resolutionOrder: string[] = []
+    const track = <T>(label: string, promise: Promise<T>): Promise<T> =>
+      promise.then((result) => {
+        resolutionOrder.push(label)
+        return result
+      })
+    const a = track('A', renderDiagramSvg('graphviz', 'digraph { A }', opts))
+    const b = track('B', renderDiagramSvg('graphviz', 'digraph { B }', opts))
+    const c = track('C', renderDiagramSvg('graphviz', 'digraph { C }', opts))
+    const [ra, rb, rc] = await Promise.all([a, b, c])
+    expect(ra.ok).toBe(true)
+    expect(rb.ok).toBe(true)
+    expect(rc.ok).toBe(true)
+    // Every distinct diagram reached the worker, in arrival order.
+    expect(harness.totalRequests()).toBe(3)
+    expect(harness.workers[0].requests.map((r) => r.source)).toEqual([
+      'digraph { A }',
+      'digraph { B }',
+      'digraph { C }'
+    ])
+    expect(resolutionOrder).toEqual(['A', 'B', 'C'])
+  })
+
+  it('dedups a concurrent render that matches a queued request', async () => {
+    const harness = installFakeGraphvizHost(() => ({
+      type: 'svg',
+      svg: SIMPLE_SVG,
+      delayMs: 40
+    }))
+    const a = renderDiagramSvg('graphviz', 'digraph { A }', opts)
+    const b1 = renderDiagramSvg('graphviz', 'digraph { B }', opts)
+    const b2 = renderDiagramSvg('graphviz', 'digraph { B }', opts)
+    const [ra, rb1, rb2] = await Promise.all([a, b1, b2])
+    expect(ra.ok).toBe(true)
+    expect(rb1.ok).toBe(true)
+    expect(rb2.ok).toBe(true)
+    // B was queued behind A and shared by both callers: one worker call.
+    expect(harness.requestsFor('digraph { B }')).toBe(1)
+    expect(harness.totalRequests()).toBe(2)
+  })
+
+  it('times out the hung render; queued requests proceed on a fresh worker', async () => {
+    const harness = installFakeGraphvizHost(defaultGraphvizResponder, { timeoutMs: 40 })
+    const hung = renderDiagramSvg('graphviz', 'digraph { HANG }', opts)
+    const queuedB = renderDiagramSvg('graphviz', 'digraph { B }', opts)
+    const queuedC = renderDiagramSvg('graphviz', 'digraph { C }', opts)
+    const [rh, rb, rc] = await Promise.all([hung, queuedB, queuedC])
+    expect(rh.ok).toBe(false)
+    if (!rh.ok) {
+      expect(rh.code).toBe('render_error')
+      expect(rh.detail).toContain('timed out')
+    }
+    // B and C never started, so they did not time out: they ran FIFO on
+    // the respawned worker.
+    expect(rb.ok).toBe(true)
+    expect(rc.ok).toBe(true)
+    expect(harness.requestsFor('digraph { B }')).toBe(1)
+    expect(harness.requestsFor('digraph { C }')).toBe(1)
+    expect(harness.workers).toHaveLength(2)
+    expect(harness.workers[0].terminated).toBe(true)
+    expect(harness.workers[1].requests.map((r) => r.source)).toEqual([
+      'digraph { B }',
+      'digraph { C }'
+    ])
+  })
+
+  it('rejects only the in-flight render when the worker errors; queued proceed', async () => {
     const harness = installFakeGraphvizHost(() => ({
       type: 'svg',
       svg: SIMPLE_SVG,
@@ -826,13 +898,19 @@ describe('renderDiagramSvg graphviz (worker host adapter)', () => {
     const a = renderDiagramSvg('graphviz', 'digraph { A }', opts)
     const b = renderDiagramSvg('graphviz', 'digraph { B }', opts)
     const c = renderDiagramSvg('graphviz', 'digraph { C }', opts)
+    expect(harness.workers).toHaveLength(1)
+    harness.workers[0].emitError()
     const [ra, rb, rc] = await Promise.all([a, b, c])
-    expect(ra.ok).toBe(true)
-    expect(rb).toEqual({ ok: false, code: 'cancelled' })
+    expect(ra).toEqual({ ok: false, code: 'render_error' })
+    expect(rb.ok).toBe(true)
     expect(rc.ok).toBe(true)
-    // B was superseded before it ever reached the worker.
-    expect(harness.requestsFor('digraph { B }')).toBe(0)
-    expect(harness.totalRequests()).toBe(2)
+    expect(harness.requestsFor('digraph { B }')).toBe(1)
+    expect(harness.requestsFor('digraph { C }')).toBe(1)
+    expect(harness.workers).toHaveLength(2)
+    expect(harness.workers[1].requests.map((r) => r.source)).toEqual([
+      'digraph { B }',
+      'digraph { C }'
+    ])
   })
 
   it('times out a hung render, terminates and respawns the worker', async () => {
