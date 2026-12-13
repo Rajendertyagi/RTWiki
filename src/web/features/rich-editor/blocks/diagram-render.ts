@@ -20,8 +20,8 @@ import { sanitizeDiagramSvg } from './svg-sanitize.js'
  * synchronous CPU work that can run for tens of seconds, so it must never
  * block the main thread, and only a worker can be terminated on timeout.
  * The host adapter below owns the worker lifecycle — lazy spawn, request-id
- * correlation, a 10 s timeout with terminate/respawn, a depth-1 latest-wins
- * queue, in-flight dedup, and stale-reply discard — and the dispatcher owns
+ * correlation, a 10 s timeout with terminate/respawn, a FIFO queue,
+ * in-flight dedup, and stale-reply discard — and the dispatcher owns
  * sanitization and the in-memory SVG cache. The inert frame runtime keeps
  * its own `@p10node/graphviz` copy (ADR-047/ADR-049); host surfaces —
  * including Render Notes and authored HTML previews since ADR-049 — render
@@ -140,17 +140,21 @@ interface PendingGraphvizRequest {
  * - Lazy singleton: the worker spawns on the first render (or `warm()`),
  *   never at module load. A failed spawn forgets the singleton so the next
  *   render retries — the block's Retry button re-attempts through here.
- * - One in-flight render plus a depth-1 queue, latest-wins: a third
- *   distinct request supersedes the queued one, which settles `cancelled`
- *   rather than being silently dropped. The in-flight render is never
- *   superseded (it is already running inside the worker); it can only end
- *   by reply, timeout, or worker error.
+ * - One in-flight render plus a FIFO queue: requests run one at a time in
+ *   arrival order, each settling with its own result. Distinct diagrams
+ *   never cancel each other. Superseding a re-rendered diagram is the
+ *   caller's concern (the dispatcher's AbortSignal race and the view's
+ *   generation tokens), not the host's — an aborted caller's queued
+ *   request still runs to completion for any deduped callers, and its
+ *   result is discarded by the aborted caller.
  * - In-flight dedup: a concurrent render with the same key as the in-flight
- *   or queued request shares that request's promise — one worker call.
+ *   or any queued request shares that request's promise — one worker call.
  * - Timeout: 10 s per started render. On expiry the worker is terminated
  *   and forgotten (the next render respawns a fresh one), the in-flight
- *   caller settles `timeout`, and the queued request starts on the fresh
- *   worker. Worker `onerror` does the same with `worker_error`.
+ *   caller settles `timeout`, and queued requests proceed in FIFO order
+ *   on the fresh worker — they never started, so they did not time out.
+ *   Worker `onerror` (and an unusable reply payload) does the same with
+ *   `worker_error` for the in-flight caller only.
  * - Replies are correlated by request id; a reply whose id does not match
  *   the in-flight request (a stale worker answering late, a duplicate) is
  *   discarded.
@@ -164,7 +168,7 @@ export class GraphvizWorkerHost {
   private readonly timeoutMs: number
   private worker: GraphvizWorkerLike | null = null
   private inFlight: PendingGraphvizRequest | null = null
-  private queued: PendingGraphvizRequest | null = null
+  private queue: PendingGraphvizRequest[] = []
   private nextRequestId = 0
 
   constructor(deps: { createWorker: GraphvizWorkerFactory; timeoutMs?: number }) {
@@ -184,10 +188,11 @@ export class GraphvizWorkerHost {
     }
   }
 
-  /** Renders `source` on the worker, applying dedup and the depth-1 queue. */
+  /** Renders `source` on the worker, applying dedup and the FIFO queue. */
   render(key: string, source: string): Promise<GraphvizWorkerOutcome> {
     if (this.inFlight?.key === key) return this.inFlight.promise
-    if (this.queued?.key === key) return this.queued.promise
+    const queuedMatch = this.queue.find((request) => request.key === key)
+    if (queuedMatch !== undefined) return queuedMatch.promise
     let resolveRequest!: (outcome: GraphvizWorkerOutcome) => void
     const promise = new Promise<GraphvizWorkerOutcome>((resolve) => {
       resolveRequest = resolve
@@ -200,16 +205,8 @@ export class GraphvizWorkerHost {
       resolve: resolveRequest,
       timer: null
     }
-    if (this.inFlight === null) {
-      this.start(request)
-    } else if (this.queued === null) {
-      this.queued = request
-    } else {
-      // Latest-wins: the queued request is superseded, never dropped silently.
-      const superseded = this.queued
-      this.queued = request
-      this.settleRequest(superseded, { kind: 'cancelled' })
-    }
+    this.queue.push(request)
+    this.pumpQueue()
     return promise
   }
 
@@ -296,7 +293,7 @@ export class GraphvizWorkerHost {
 
   private handleTimeout(request: PendingGraphvizRequest): void {
     if (this.inFlight !== request) return
-    // Terminate + forget: the next render (including the queued one, via
+    // Terminate + forget: the next render (including queued ones, via
     // `completeInFlight` → `pumpQueue`) respawns a fresh worker.
     this.resetWorker()
     this.completeInFlight(request, { kind: 'timeout' })
@@ -309,9 +306,9 @@ export class GraphvizWorkerHost {
   }
 
   private pumpQueue(): void {
-    if (this.inFlight !== null || this.queued === null) return
-    const next = this.queued
-    this.queued = null
+    if (this.inFlight !== null) return
+    const next = this.queue.shift()
+    if (next === undefined) return
     this.start(next)
   }
 
@@ -325,12 +322,15 @@ export class GraphvizWorkerHost {
 }
 
 /**
- * The production worker factory: a same-origin Vite worker chunk. The
- * `?worker` URL is transformed by Vite at build time; in Bun unit tests this
- * factory is never invoked (tests inject a fake host instead).
+ * The production worker factory: a same-origin Vite worker chunk. Uses
+ * Vite's standard `new URL(..., import.meta.url)` worker form — the same
+ * `new Worker(url, { type: 'module' })` construction as the office-engine
+ * and render-compiler workers — so Vite bundles `graphviz-worker.ts` (and
+ * its `@viz-js/viz` import) as a worker entry at build time. In Bun unit
+ * tests this factory is never invoked (tests inject a fake host instead).
  */
 function createGraphvizWorker(): GraphvizWorkerLike {
-  const worker = new Worker(new URL('./graphviz-worker.ts?worker', import.meta.url), {
+  const worker = new Worker(new URL('./graphviz-worker.ts', import.meta.url), {
     type: 'module'
   })
   return worker as unknown as GraphvizWorkerLike

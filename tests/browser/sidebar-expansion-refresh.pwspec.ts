@@ -15,6 +15,16 @@ import { waitForRow } from './utils/row-visibility.js'
  * parent, duplicates another page (which ends in `refreshPages`), slows the
  * refresh's list request so the loading state is observable, and asserts
  * the parent is still expanded — during the refresh and after it.
+ *
+ * The tree is seeded deep (120 filler pages before the parent/victim) so
+ * it virtualises and the reload happens with the viewport scrolled to the
+ * bottom. That is the condition that exposed the virtualizer desync:
+ * `tree.load()` clamps scrollTop to 0 while clearing, so the reload
+ * rendered the top window while the container returned to the old
+ * scrollTop — blank rows until the next scroll. The host now restores
+ * the pre-reload scrollTop and forces an immediate scroll update
+ * (`wb-tree-host.ts` reload), so no test-side scroll reset is needed:
+ * `waitForRow` finds the parent in the correctly rendered bottom window.
  */
 
 let titleSeq = 0
@@ -50,6 +60,12 @@ test.describe('Sidebar expansion across a refresh', () => {
     page,
     request
   }) => {
+    test.setTimeout(120_000)
+    // Deep-tree condition (see header): fillers first so the parent and
+    // victim land at the bottom, outside the top virtual window.
+    for (let i = 0; i < 120; i += 1) {
+      await seedPage(request, uniqueTitle(`ExpandFiller${i}`))
+    }
     const parentTitle = uniqueTitle('ExpandParent')
     const childTitle = uniqueTitle('ExpandChild')
     const victimTitle = uniqueTitle('ExpandVictim')
@@ -97,30 +113,13 @@ test.describe('Sidebar expansion across a refresh', () => {
         'the parent row stays mounted and expanded during the refresh'
       ).toHaveAttribute('aria-expanded', 'true')
 
-      // And once the refresh lands, the expansion is still there.
+      // And once the refresh lands, the expansion is still there. No
+      // test-side scroll reset: the host's reload resyncs the virtualizer
+      // to the preserved scroll position (see header), so the parent row
+      // materialises in the rendered bottom window and `waitForRow`'s
+      // fast path finds it.
       await expect(page.getByTestId('sidebar-loading-overlay')).toHaveCount(0, {
         timeout: 20_000
-      })
-      // The parent row may no longer exist in the DOM at this point, and that
-      // is virtualisation, not collapsed expansion. Measured with a tree
-      // deep enough to virtualise (120 seeded pages): the reload retains the
-      // container's scrollTop (at its maximum, 3360 of 3968) while the
-      // virtualiser re-renders its first window, so the parent row is simply
-      // not materialised — and `waitForRow` alone cannot recover it, because
-      // it only scrolls down and scrolling down from the maximum is a no-op
-      // that never re-renders the parent's window. Resetting scrollTop to 0
-      // resynchronises the virtualiser (a real scroll event), after which
-      // `waitForRow`'s progressive downward scroll materialises the row
-      // again. The assertion below is unchanged: expansion is tree-model
-      // state, and it must still read `true` once the row exists.
-      await page.evaluate(() => {
-        const tree = document.querySelector('[data-testid="page-tree"]') as HTMLElement | null
-        const wb = tree?.querySelector('.wunderbaum') as HTMLElement | null
-        if (wb) {
-          wb.scrollTop = 0
-        } else if (tree) {
-          tree.scrollTop = 0
-        }
       })
       await waitForRow(page, parent.id)
       await rowById(page, parent.id).scrollIntoViewIfNeeded()
