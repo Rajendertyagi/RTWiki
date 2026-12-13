@@ -70,12 +70,14 @@ function Probe({ items, barWidth, cacheKey }: ProbeProps): JSX.Element {
 interface ProbeMount {
   split: () => string
   visibleKeys: () => string[]
+  observedKeys: () => string[]
   rerender: (props: ProbeProps) => Promise<void>
   fireResize: () => Promise<void>
   cleanup: () => void
 }
 
 const resizeCallbacks: Array<() => void> = []
+const observedElements: HTMLElement[] = []
 
 async function mountProbe(initial: ProbeProps): Promise<ProbeMount> {
   const React = reactModule
@@ -87,6 +89,7 @@ async function mountProbe(initial: ProbeProps): Promise<ProbeMount> {
   const container = dom.window.document.createElement('div')
   dom.window.document.body.appendChild(container)
   const root = createRoot(container)
+  const observedStart = observedElements.length
 
   const render = async (props: ProbeProps): Promise<void> => {
     await act(async () => {
@@ -103,6 +106,7 @@ async function mountProbe(initial: ProbeProps): Promise<ProbeMount> {
       Array.from(container.querySelectorAll<HTMLElement>('[data-w]')).map(
         (el) => el.textContent ?? ''
       ),
+    observedKeys: () => observedElements.slice(observedStart).map((el) => el.textContent ?? ''),
     rerender: render,
     fireResize: async () => {
       await act(async () => {
@@ -129,7 +133,9 @@ beforeAll(async () => {
     constructor(cb: () => void) {
       resizeCallbacks.push(cb)
     }
-    observe(): void {}
+    observe(el: HTMLElement): void {
+      observedElements.push(el)
+    }
     unobserve(): void {}
     disconnect(): void {}
   }
@@ -204,9 +210,13 @@ describe('useToolbarOverflow width cache (DOM)', () => {
         ],
         barWidth: 100
       })
-      await probe.fireResize()
+      // No manual resize: the changed item list alone must re-run measure
+      // and re-observe the new slot spans. Pre-fix this stayed split at 1
+      // (and `c` was never observed) until a resize happened to fire.
       expect(probe.split()).toBe('null')
       expect(probe.visibleKeys()).toEqual(['b', 'c'])
+      expect(probe.observedKeys()).toContain('b')
+      expect(probe.observedKeys()).toContain('c')
     } finally {
       probe.cleanup()
     }

@@ -6,7 +6,7 @@ import type { getDb } from '../database/index.js'
 import { AI_SAFE_TAG } from '../openapi/index.js'
 import * as service from '../services/schedule-service.js'
 import { type JsonBodyResult, readJson } from '../utils/read-json.js'
-import { errorMessage } from '../utils/shared.js'
+import { internalErrorResponse } from '../utils/shared.js'
 
 export type { JsonBodyResult }
 // Re-exported so `schedule-presets.ts` keeps importing the reader from here,
@@ -34,7 +34,7 @@ export function createScheduleRoutes(getDbFn: () => ReturnType<typeof getDb>): H
         const db = getDbFn()
         return c.json({ entries: service.listScheduleEntries(db) })
       } catch (err) {
-        return c.json({ error: errorMessage(err) }, 500)
+        return internalErrorResponse(c, err)
       }
     }
   )
@@ -54,7 +54,7 @@ export function createScheduleRoutes(getDbFn: () => ReturnType<typeof getDb>): H
       if (err instanceof service.ScheduleValidationError) {
         return badRequest(c, err.message)
       }
-      return c.json({ error: errorMessage(err) }, 500)
+      return internalErrorResponse(c, err)
     }
   })
 
@@ -72,7 +72,7 @@ export function createScheduleRoutes(getDbFn: () => ReturnType<typeof getDb>): H
         if (!found) return c.json({ error: 'Entry not found' }, 404)
         return c.json({ entry: found })
       } catch (err) {
-        return c.json({ error: errorMessage(err) }, 500)
+        return internalErrorResponse(c, err)
       }
     }
   )
@@ -93,7 +93,7 @@ export function createScheduleRoutes(getDbFn: () => ReturnType<typeof getDb>): H
       if (err instanceof service.ScheduleValidationError) {
         return badRequest(c, err.message)
       }
-      return c.json({ error: errorMessage(err) }, 500)
+      return internalErrorResponse(c, err)
     }
   })
 
@@ -104,7 +104,7 @@ export function createScheduleRoutes(getDbFn: () => ReturnType<typeof getDb>): H
       if (!ok) return c.json({ error: 'Entry not found' }, 404)
       return c.json({ ok: true })
     } catch (err) {
-      return c.json({ error: errorMessage(err) }, 500)
+      return internalErrorResponse(c, err)
     }
   })
 
@@ -121,7 +121,7 @@ export function createScheduleRoutes(getDbFn: () => ReturnType<typeof getDb>): H
         const db = getDbFn()
         return c.json({ reminders: service.listReminders(db) })
       } catch (err) {
-        return c.json({ error: errorMessage(err) }, 500)
+        return internalErrorResponse(c, err)
       }
     }
   )
@@ -141,7 +141,7 @@ export function createScheduleRoutes(getDbFn: () => ReturnType<typeof getDb>): H
       if (err instanceof service.ScheduleValidationError) {
         return badRequest(c, err.message)
       }
-      return c.json({ error: errorMessage(err) }, 500)
+      return internalErrorResponse(c, err)
     }
   })
 
@@ -159,7 +159,7 @@ export function createScheduleRoutes(getDbFn: () => ReturnType<typeof getDb>): H
         if (!found) return c.json({ error: 'Reminder not found' }, 404)
         return c.json({ reminder: found })
       } catch (err) {
-        return c.json({ error: errorMessage(err) }, 500)
+        return internalErrorResponse(c, err)
       }
     }
   )
@@ -180,7 +180,7 @@ export function createScheduleRoutes(getDbFn: () => ReturnType<typeof getDb>): H
       if (err instanceof service.ScheduleValidationError) {
         return badRequest(c, err.message)
       }
-      return c.json({ error: errorMessage(err) }, 500)
+      return internalErrorResponse(c, err)
     }
   })
 
@@ -191,7 +191,7 @@ export function createScheduleRoutes(getDbFn: () => ReturnType<typeof getDb>): H
       if (!ok) return c.json({ error: 'Reminder not found' }, 404)
       return c.json({ ok: true })
     } catch (err) {
-      return c.json({ error: errorMessage(err) }, 500)
+      return internalErrorResponse(c, err)
     }
   })
 

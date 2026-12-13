@@ -230,6 +230,35 @@ describe('usePageLinks shared store', () => {
     }
   })
 
+  it('evicts least-recently-used entries beyond the cache bound', async () => {
+    // Each page caches two entries (backlinks + outgoing). Visit enough
+    // distinct pages to overflow the bound, then prove the oldest page
+    // refetches while the most recent is still served from cache.
+    const bound = linksModule.MAX_PAGE_LINK_CACHE_ENTRIES
+    const pageCount = Math.ceil(bound / 2) + 5
+    const pageId = (i: number): string => `page-evict-${i}`
+    for (let i = 0; i < pageCount; i += 1) {
+      const mounted = await mountProbes(pageId(i), 'v1', ['a'])
+      expect(mounted.text('a-backlinks')).toBe('Linking Page')
+      mounted.cleanup()
+    }
+
+    // Most recent page: still cached, no refetch.
+    const last = await mountProbes(pageId(pageCount - 1), 'v1', ['a'])
+    expect(last.text('a-backlinks')).toBe('Linking Page')
+    last.cleanup()
+    expect(fetchCounts[`/api/pages/${pageId(pageCount - 1)}/backlinks`]).toBe(1)
+
+    // Oldest page: evicted, so a remount refetches.
+    const first = await mountProbes(pageId(0), 'v1', ['a'])
+    try {
+      expect(first.text('a-backlinks')).toBe('Linking Page')
+      expect(fetchCounts[`/api/pages/${pageId(0)}/backlinks`]).toBe(2)
+    } finally {
+      first.cleanup()
+    }
+  })
+
   it('retries on a refresh-key change while still mounted', async () => {
     backlinksShouldFail = true
     const mounted = await mountProbes('page-refresh', 'v1', ['a'])

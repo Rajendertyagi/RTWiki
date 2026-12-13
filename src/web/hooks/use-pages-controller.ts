@@ -138,6 +138,12 @@ export interface PagesControllerOptions {
    * sites in App would leave every other caller (dashboard, dialogs,
    * workspace `onCreatePage`) one forgotten wrapper away from the same
    * loss. One gate, at the one place selection actually changes.
+   *
+   * Ordering: the gate runs *before* the creation API call as well as
+   * before `setSelectedPage`. A refusal at the first gate creates nothing,
+   * so no orphan page is left in the tree unselected. The second gate is
+   * still needed: the user can type while the creation `await` is pending,
+   * so edits can become pending again after the first flush drained.
    */
   flushBeforeNavigate?: () => Promise<boolean>
 }
@@ -386,6 +392,9 @@ export function usePagesController(options: PagesControllerOptions = {}): PagesC
   const createChild = useCallback(
     async (parentId: string, pageType: PageType = 'rich'): Promise<void> => {
       try {
+        // Flush BEFORE creating: on refusal nothing is created and the
+        // user stays put, instead of an orphan child left unselected.
+        if (!(await flushGate())) return
         const page = await api.createPage({
           title: UI_TEXT.untitledPage,
           pageType,
@@ -393,10 +402,10 @@ export function usePagesController(options: PagesControllerOptions = {}): PagesC
           parentId
         })
         setPages((prev) => [...prev, page])
-        // Flush-before-navigate: selecting the child unmounts the current
-        // editor and disposes its pending debounce. On refusal the child
-        // stays in the tree unselected and the user stays put, exactly as
-        // `handleSelectPage` behaves on a failed flush.
+        // Flush again before navigating: edits typed while the create
+        // `await` was pending are pending again. On this refusal the
+        // child exists in the tree unselected and the user stays put,
+        // exactly as `handleSelectPage` behaves on a failed flush.
         if (!(await flushGate())) return
         setSelectedPage(page)
       } catch (err) {
@@ -420,6 +429,9 @@ export function usePagesController(options: PagesControllerOptions = {}): PagesC
       if (!reference) return
       const parentId = reference.parentId ?? null
       try {
+        // Flush BEFORE creating, as in `createChild`: refusal creates
+        // nothing, so no orphan sibling is left behind.
+        if (!(await flushGate())) return
         const page = await api.createPage({
           title: UI_TEXT.untitledPage,
           pageType,
@@ -432,7 +444,8 @@ export function usePagesController(options: PagesControllerOptions = {}): PagesC
           newPosition: reference.position + 1
         })
         applyMoveReconciliation(reconciliation)
-        // Flush-before-navigate, as in `createChild`.
+        // Flush again before navigating, as in `createChild` (edits typed
+        // during the awaits above are pending again).
         if (!(await flushGate())) return
         setSelectedPage(page)
       } catch (err) {
@@ -454,6 +467,12 @@ export function usePagesController(options: PagesControllerOptions = {}): PagesC
       setMutationStatus('saving')
       setMutationError(null)
       try {
+        // Flush BEFORE creating, as in `createChild`: on refusal nothing
+        // is created, the caller gets `null`, and the user stays put.
+        if (!(await flushGate())) {
+          setMutationStatus('idle')
+          return null
+        }
         // With a templateId the server copies the template verbatim and
         // ignores content, so none is sent; without one the caller's content
         // (built-in rich presets) travels exactly as before.
@@ -465,10 +484,12 @@ export function usePagesController(options: PagesControllerOptions = {}): PagesC
         // bare refreshPages() would bounce the user back to the dashboard
         // while the refetch is in flight.
         setPages((prev) => [page, ...prev.filter((p) => p.id !== page.id)])
-        // Flush-before-navigate, as in `createChild`. On refusal the page
-        // exists in the tree but is not selected, and the caller is told so
-        // by the returned page going unselected — `handleSelectPage`'s
-        // failure behaviour (stay, banner already shown by the gate).
+        // Flush again before navigating, as in `createChild` (edits typed
+        // during the create `await` are pending again). On this refusal
+        // the page exists in the tree but is not selected, and the caller
+        // is told so by the returned page going unselected —
+        // `handleSelectPage`'s failure behaviour (stay, banner already
+        // shown by the gate).
         if (!(await flushGate())) {
           setMutationStatus('idle')
           return page
@@ -630,10 +651,17 @@ export function usePagesController(options: PagesControllerOptions = {}): PagesC
       setMutationStatus('saving')
       setMutationError(null)
       try {
+        // Flush BEFORE duplicating, as in `createChild`: on refusal
+        // nothing is duplicated and the caller gets `null`.
+        if (!(await flushGate())) {
+          setMutationStatus('idle')
+          return null
+        }
         const page = await api.duplicatePage(id)
         setPages((prev) => [page, ...prev.filter((p) => p.id !== page.id)])
-        // Flush-before-navigate, as in `createChild`: duplicating the open
-        // page from the tree used to navigate away from its unflushed edits.
+        // Flush again before navigating, as in `createChild`: duplicating
+        // the open page from the tree used to navigate away from its
+        // unflushed edits, including any typed during the duplicate await.
         if (!(await flushGate())) {
           setMutationStatus('idle')
           refreshPages()

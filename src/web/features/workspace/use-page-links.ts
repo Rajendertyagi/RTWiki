@@ -15,6 +15,16 @@ import { getBacklinks, getOutgoingLinks } from '../../services/pages-api.js'
  * the next mount (or the next `refreshKey` change) retries. Consumers keep
  * their previous rendering contract — `null` while loading / not applicable,
  * `[]` on failure — so neither surface changes visually.
+ *
+ * ## Bound and staleness (known limitations, deliberately not "fixed" here)
+ *
+ * The cache is capped at {@link MAX_PAGE_LINK_CACHE_ENTRIES} entries with
+ * least-recently-used eviction, so a long session visiting many pages
+ * cannot grow it without bound. Entries are keyed by the page's own
+ * `refreshKey` (its `updatedAt`): another page linking *to* the open page
+ * does not change the open page's `updatedAt`, so its backlinks stay stale
+ * until its own `refreshKey` changes, it remounts after eviction, or the
+ * session reloads. No invalidation event is invented for that case.
  */
 
 export interface PageLinkEntry {
@@ -25,8 +35,35 @@ export interface PageLinkEntry {
 
 type LinkKind = 'backlinks' | 'outgoing'
 
+/**
+ * Maximum cached link lists. Each visited page caches two entries
+ * (backlinks + outgoing), so 100 entries covers roughly the last 50 pages
+ * a session opened — far beyond a working set, small enough to bound.
+ */
+export const MAX_PAGE_LINK_CACHE_ENTRIES = 100
+
 const cache = new Map<string, PageLinkEntry[]>()
 const inFlight = new Map<string, Promise<PageLinkEntry[]>>()
+
+/** Cache read that refreshes recency, so eviction drops the least-recently-used. */
+function getCached(key: string): PageLinkEntry[] | undefined {
+  const entries = cache.get(key)
+  if (entries === undefined) return undefined
+  cache.delete(key)
+  cache.set(key, entries)
+  return entries
+}
+
+/** Cache write that evicts least-recently-used entries beyond the bound. */
+function setCached(key: string, entries: PageLinkEntry[]): void {
+  cache.delete(key)
+  cache.set(key, entries)
+  while (cache.size > MAX_PAGE_LINK_CACHE_ENTRIES) {
+    const oldest = cache.keys().next().value
+    if (oldest === undefined) break
+    cache.delete(oldest)
+  }
+}
 
 function cacheKey(kind: LinkKind, pageId: string, refreshKey: string | undefined): string {
   return `${kind}:${pageId}:${refreshKey ?? ''}`
@@ -53,14 +90,14 @@ function loadLinks(
   refreshKey: string | undefined
 ): Promise<PageLinkEntry[]> {
   const key = cacheKey(kind, pageId, refreshKey)
-  const cached = cache.get(key)
+  const cached = getCached(key)
   if (cached !== undefined) return Promise.resolve(cached)
   const pending = inFlight.get(key)
   if (pending !== undefined) return pending
 
   const flight = fetchLinks(kind, pageId)
     .then((entries) => {
-      cache.set(key, entries)
+      setCached(key, entries)
       return entries
     })
     .finally(() => {
@@ -77,7 +114,7 @@ function useLinkList(
 ): PageLinkEntry[] | null {
   const [entries, setEntries] = useState<PageLinkEntry[] | null>(() => {
     if (!pageId) return null
-    return cache.get(cacheKey(kind, pageId, refreshKey)) ?? null
+    return getCached(cacheKey(kind, pageId, refreshKey)) ?? null
   })
 
   useEffect(() => {
@@ -86,7 +123,7 @@ function useLinkList(
       return
     }
     const key = cacheKey(kind, pageId, refreshKey)
-    const cached = cache.get(key)
+    const cached = getCached(key)
     if (cached !== undefined) {
       setEntries(cached)
       return

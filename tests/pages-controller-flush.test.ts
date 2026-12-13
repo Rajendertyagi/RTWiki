@@ -1,0 +1,280 @@
+import { afterAll, beforeAll, describe, expect, it } from 'bun:test'
+import type { Page } from '../src/shared/contracts/pages.js'
+import type { PagesController } from '../src/web/hooks/use-pages-controller.js'
+import { usePagesController } from '../src/web/hooks/use-pages-controller.js'
+import { sharedDom } from './utils/dom-harness.js'
+
+/**
+ * Flush-gate ordering in `usePagesController`.
+ *
+ * The gate must run BEFORE the creation API call, not only before
+ * `setSelectedPage`: a refusal after the API call left an orphan page in
+ * the tree, created but never selected, while the user stayed put. These
+ * tests mount the real hook with a refusing gate and a counting `fetch`,
+ * and assert no creation request is issued at all. A positive control
+ * (gate passes) proves the harness can create and select, so the refusal
+ * assertions cannot pass vacuously.
+ */
+
+let dom: ReturnType<typeof sharedDom>
+const globals = globalThis as unknown as Record<string, unknown>
+const realFetch = globalThis.fetch
+const realEvent = globalThis.Event
+const realMouseEvent = globalThis.MouseEvent
+const realNavigator = globalThis.navigator
+const realActEnvironment = globals.IS_REACT_ACT_ENVIRONMENT
+const realConsoleError = console.error
+
+const now = new Date().toISOString()
+
+function page(id: string, title: string, parentId: string | null): Page {
+  return {
+    id,
+    title,
+    content: '',
+    pageType: 'rich',
+    parentId,
+    position: 0,
+    createdAt: now,
+    updatedAt: now,
+    deletedAt: null,
+    version: 1,
+    icon: null,
+    color: null,
+    isTemplate: false,
+    isSnippet: false
+  }
+}
+
+const PARENT = page('parent', 'Parent', null)
+const CREATED = page('created', 'Created', 'parent')
+
+function jsonResponse(body: unknown): Response {
+  return new Response(JSON.stringify(body), {
+    status: 200,
+    headers: { 'Content-Type': 'application/json' }
+  })
+}
+
+let reactModule: typeof import('react') | null = null
+let capturedController: PagesController | null = null
+let gateAllows = false
+let createPosts = 0
+let duplicatePosts = 0
+
+/** Module-level so React never remounts it between renders. */
+function Harness(): JSX.Element {
+  const React = reactModule
+  if (!React) throw new Error('React module not loaded')
+  const controller = usePagesController({
+    flushBeforeNavigate: () => Promise.resolve(gateAllows)
+  })
+  capturedController = controller
+  return React.createElement(
+    'div',
+    null,
+    React.createElement(
+      'span',
+      { 'data-testid': 'titles' },
+      controller.pages.map((p) => p.title).join('|')
+    ),
+    React.createElement(
+      'span',
+      { 'data-testid': 'selected' },
+      controller.selectedPage?.id ?? 'none'
+    )
+  )
+}
+
+interface Mounted {
+  titles: () => string
+  selected: () => string
+  controller: () => PagesController
+  cleanup: () => void
+}
+
+async function settle(): Promise<void> {
+  const React = reactModule
+  if (!React) throw new Error('React not loaded')
+  const { act } = React as unknown as {
+    act: (cb: () => void | Promise<void>) => Promise<void>
+  }
+  await act(async () => {
+    await new Promise<void>((resolve) => setTimeout(resolve, 0))
+  })
+}
+
+async function mount(): Promise<Mounted> {
+  const React = await import('react')
+  reactModule = React
+  const { act } = React as unknown as {
+    act: (cb: () => void | Promise<void>) => Promise<void>
+  }
+  const { createRoot } = await import('react-dom/client')
+
+  const container = dom.window.document.createElement('div')
+  dom.window.document.body.appendChild(container)
+  const root = createRoot(container)
+  await act(async () => {
+    root.render(React.createElement(Harness))
+  })
+  await settle()
+
+  const byTestId = (id: string): string =>
+    dom.window.document.querySelector(`[data-testid="${id}"]`)?.textContent ?? '(missing)'
+
+  return {
+    titles: () => byTestId('titles'),
+    selected: () => byTestId('selected'),
+    controller: () => {
+      if (!capturedController) throw new Error('controller not captured')
+      return capturedController
+    },
+    cleanup: () => {
+      act(() => {
+        root.unmount()
+      })
+      container.remove()
+    }
+  }
+}
+
+async function call<T>(fn: () => Promise<T>): Promise<T> {
+  const React = reactModule
+  if (!React) throw new Error('React not loaded')
+  const { act } = React as unknown as {
+    act: (cb: () => void | Promise<void>) => Promise<void>
+  }
+  let result: T | undefined
+  await act(async () => {
+    result = await fn()
+  })
+  await settle()
+  return result as T
+}
+
+beforeAll(() => {
+  dom = sharedDom()
+  globals.Event = dom.window.Event
+  globals.MouseEvent = dom.window.MouseEvent
+  globals.navigator = dom.window.navigator
+  globals.IS_REACT_ACT_ENVIRONMENT = true
+  console.error = () => {}
+})
+
+afterAll(() => {
+  globalThis.fetch = realFetch
+  globalThis.Event = realEvent
+  globalThis.MouseEvent = realMouseEvent
+  globalThis.navigator = realNavigator
+  globals.IS_REACT_ACT_ENVIRONMENT = realActEnvironment
+  console.error = realConsoleError
+})
+
+describe('flush gate runs before creation (no orphan on refusal)', () => {
+  it('refusing gate: createChild issues no create request and selects nothing', async () => {
+    gateAllows = false
+    createPosts = 0
+    duplicatePosts = 0
+    globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (init?.method === 'POST' && url === '/api/pages') {
+        createPosts += 1
+        return Promise.resolve(jsonResponse({ page: CREATED }))
+      }
+      if (url.startsWith('/api/pages')) {
+        return Promise.resolve(jsonResponse({ pages: [PARENT], total: 1 }))
+      }
+      return Promise.reject(new Error(`unexpected fetch: ${url}`))
+    }) as typeof fetch
+
+    const mounted = await mount()
+    try {
+      expect(mounted.titles()).toBe('Parent')
+      await call(() => mounted.controller().createChild('parent'))
+      expect(createPosts).toBe(0)
+      expect(mounted.titles()).toBe('Parent')
+      expect(mounted.selected()).toBe('none')
+    } finally {
+      mounted.cleanup()
+    }
+  })
+
+  it('refusing gate: createPage returns null and issues no create request', async () => {
+    gateAllows = false
+    createPosts = 0
+    globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (init?.method === 'POST' && url === '/api/pages') {
+        createPosts += 1
+        return Promise.resolve(jsonResponse({ page: CREATED }))
+      }
+      if (url.startsWith('/api/pages')) {
+        return Promise.resolve(jsonResponse({ pages: [PARENT], total: 1 }))
+      }
+      return Promise.reject(new Error(`unexpected fetch: ${url}`))
+    }) as typeof fetch
+
+    const mounted = await mount()
+    try {
+      const result = await call(() => mounted.controller().createPage('New', 'rich'))
+      expect(result).toBeNull()
+      expect(createPosts).toBe(0)
+      expect(mounted.titles()).toBe('Parent')
+    } finally {
+      mounted.cleanup()
+    }
+  })
+
+  it('refusing gate: duplicatePage returns null and issues no duplicate request', async () => {
+    gateAllows = false
+    duplicatePosts = 0
+    globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (init?.method === 'POST' && url.includes('/duplicate')) {
+        duplicatePosts += 1
+        return Promise.resolve(jsonResponse({ page: CREATED }))
+      }
+      if (url.startsWith('/api/pages')) {
+        return Promise.resolve(jsonResponse({ pages: [PARENT], total: 1 }))
+      }
+      return Promise.reject(new Error(`unexpected fetch: ${url}`))
+    }) as typeof fetch
+
+    const mounted = await mount()
+    try {
+      const result = await call(() => mounted.controller().duplicatePage('parent'))
+      expect(result).toBeNull()
+      expect(duplicatePosts).toBe(0)
+      expect(mounted.titles()).toBe('Parent')
+    } finally {
+      mounted.cleanup()
+    }
+  })
+
+  it('passing gate: createChild creates and selects (positive control)', async () => {
+    gateAllows = true
+    createPosts = 0
+    globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (init?.method === 'POST' && url === '/api/pages') {
+        createPosts += 1
+        return Promise.resolve(jsonResponse({ page: CREATED }))
+      }
+      if (url.startsWith('/api/pages')) {
+        return Promise.resolve(jsonResponse({ pages: [PARENT], total: 1 }))
+      }
+      return Promise.reject(new Error(`unexpected fetch: ${url}`))
+    }) as typeof fetch
+
+    const mounted = await mount()
+    try {
+      await call(() => mounted.controller().createChild('parent'))
+      expect(createPosts).toBe(1)
+      expect(mounted.titles()).toContain('Created')
+      expect(mounted.selected()).toBe('created')
+    } finally {
+      mounted.cleanup()
+    }
+  })
+})
