@@ -24,7 +24,8 @@ import {
   closeDatabase,
   type Database,
   getDatabaseLogger,
-  getDatabasePath
+  getDatabasePath,
+  initDatabase
 } from '../database/index.js'
 import { backupsDirFor } from './backup-service.js'
 import { type ValidationOutcome, validateBackupFile } from './validation.js'
@@ -49,7 +50,7 @@ export type RestoreFailure =
   | { kind: 'unavailable' }
   | { kind: 'invalid'; outcome: Extract<ValidationOutcome, { ok: false }> }
   | { kind: 'path-outside-backups'; filename: string }
-  | { kind: 'swap-failed'; detail: string }
+  | { kind: 'swap-failed'; detail: string; reopenError?: string }
 
 export type RestoreOutcome =
   | { ok: true; preRestorePath: string }
@@ -122,9 +123,14 @@ export function inspectBackup(
  * Performs the swap. Assumes the candidate has already been confirmed.
  *
  * Does not shut the process down; the route that calls this does that
- * afterwards, so a failed swap can still be reported to the user with the wiki
- * intact. The database connection *is* closed here, before anything moves --
- * see the note on `closeDatabase` below.
+ * afterwards on success, so a failed swap can still be reported to the user
+ * with the wiki intact. The database connection *is* closed here, before
+ * anything moves -- see the note on `closeDatabase` below. On failure with
+ * a successful rollback the database is reopened before returning, so the
+ * still-running server stays usable; if the rollback itself failed the
+ * database is deliberately left closed (reopening could create an empty
+ * database over the preserved pre-restore copy) and the returned detail
+ * says so. On success it stays closed for the shutdown that follows.
  */
 export async function performRestore(
   dataDir: string,
@@ -178,6 +184,8 @@ export async function performRestore(
     // Whether `live` currently exists says nothing about whether it is valid;
     // whether the pre-restore copy exists says whether there is something to
     // roll back to.
+    let rollbackFailed = false
+    let rollbackErrorDetail: string | undefined
     if (existsSync(preRestore)) {
       try {
         // The partial `live` goes first. On Windows a rename over an existing
@@ -194,13 +202,56 @@ export async function performRestore(
           event: 'restore_rollback'
         })
       } catch (rollbackError) {
+        rollbackFailed = true
+        rollbackErrorDetail =
+          rollbackError instanceof Error ? rollbackError.message : String(rollbackError)
         getDatabaseLogger().error(
           'Restore rollback failed; the previous database is at the pre-restore path',
           {
             event: 'restore_rollback_failed',
-            detail: rollbackError instanceof Error ? rollbackError.message : String(rollbackError)
+            detail: rollbackErrorDetail
           }
         )
+      }
+    }
+
+    // The connection was closed before the swap and the route does not shut
+    // the process down on failure, so reopen the rolled-back database before
+    // returning. Without this the running server is left with no usable
+    // handle (`getDb` throws) even though the wiki on disk is intact. A
+    // reopen failure is surfaced distinctly, never swallowed: the swap
+    // detail alone would claim a rollback the server cannot actually serve.
+    //
+    // Reopen is gated on rollback success. If the rollback itself failed --
+    // after `rmSync(live)` may already have removed the main database file --
+    // `initDatabase` would create a NEW EMPTY database at `live` and the
+    // server would continue on it while the previous wiki sits at the
+    // pre-restore path. Leave the connection closed instead and say so in
+    // the detail, so the failure cannot be mistaken for a served rollback.
+    let reopenError: string | undefined
+    let effectiveDetail = detail
+    if (rollbackFailed) {
+      effectiveDetail = `${detail} Rollback failed (${rollbackErrorDetail ?? 'unknown error'}); previous database preserved at pre-restore path: ${preRestore}. Database left closed; restart RTWiki after manual recovery.`
+    } else {
+      try {
+        const reopened = initDatabase(dataDir)
+        // Opening is lazy in SQLite, so a truncated live file can pass the
+        // constructor and fail on first use. Probe a required table rather
+        // than `sqlite_master`: an empty freshly-created database still has
+        // a catalog, so the old probe succeeded on it, but it has no
+        // `_migrations` and this query throws -- taking the reopen-failure
+        // path instead of silently serving an empty wiki.
+        reopened.query('SELECT 1 FROM _migrations LIMIT 1').get()
+      } catch (reopenErr) {
+        reopenError = reopenErr instanceof Error ? reopenErr.message : String(reopenErr)
+        getDatabaseLogger().error(
+          'Restore failed and the database could not be reopened; the previous database may be at the pre-restore path',
+          {
+            event: 'restore_reopen_failed',
+            detail: reopenError
+          }
+        )
+        await closeDatabase().catch(() => undefined)
       }
     }
 
@@ -209,7 +260,14 @@ export async function performRestore(
     // one intact copy of their data would be gone with nothing to retry from.
     // The module's invariant is that nothing is deleted during a restore, and
     // the rollback is part of the restore.
-    return { ok: false, reason: { kind: 'swap-failed', detail } }
+    return {
+      ok: false,
+      reason: {
+        kind: 'swap-failed',
+        detail: effectiveDetail,
+        ...(reopenError ? { reopenError } : {})
+      }
+    }
   }
 
   getDatabaseLogger().info('Database replaced from backup', {

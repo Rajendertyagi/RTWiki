@@ -19,19 +19,21 @@ RTWiki's Markdown page type supports four constructs that CommonMark and GFM do 
 | `::page-break` | Leaf directive; a page break in print and a dashed hint on screen | M1c |
 | `* (x)` / `* ( )` | Radio list items for multiple-choice study notes | M5 |
 | `Term` + `: definition` | Definition lists, rendered as `<dl>`/`<dt>`/`<dd>` | M6a |
-| `---` / `+++` fence at document start | YAML/TOML frontmatter; consumed by the renderer, never rendered | M6b |
+| `---` / `+++` fence at document start | YAML/TOML frontmatter; consumed by the renderer, never rendered; parsed for a read-only properties panel | M6b, M7c1 |
 | `## Title {#my-id}` | Stable heading id on ATX headings; `[[<uuid>#my-id]]` links to it | M6c |
 | `>` / `^` table-cell markers | Extended tables: `>` widens the next cell (`colspan`), `^` widens the cell above (`rowspan`) | M6d |
+| `%%...%%` inline / block | Hidden comments: swallowed in preview, export, outline, and search; dimmed in the editor | M7a, M7a2 |
+| `:::include` + `[[<uuid>]]` | Transclusion: embeds another Markdown note live (or one `{#section}` of it), read-only, depth-capped with cycle detection | M7b |
 
 These are not presentation hints: they change what a **stored document means**. A Markdown page's envelope stores the source verbatim, so a dialect construct is persisted as typed and re-interpreted on every render. ADR-004 establishes BlockNote JSON as canonical for Rich Notes; this ADR is the Markdown counterpart for the dialect layer.
 
-The implementation needed a consistent policy for three recurring questions: whether to adopt a package or hand-roll a construct, how ids are validated, and how a reader can tell that a construct did not resolve. The Markdown parity plan (owner-approved) required an ADR for each dialect extension; this single record covers all eight so the policy is written once.
+The implementation needed a consistent policy for three recurring questions: whether to adopt a package or hand-roll a construct, how ids are validated, and how a reader can tell that a construct did not resolve. The Markdown parity plan (owner-approved) required an ADR for each dialect extension; this single record covers them all so the policy is written once.
 
 ## Decision
 
 1. **The source is canonical and verbatim.** Dialect syntax is stored in the Markdown envelope exactly as typed and exported unchanged. Rendering is a pure function of the source: the same source always produces the same HTML, and no renderer-generated markup is written back. A title is never baked into a link's source — `[[<uuid>]]` carries only the id, so renaming the target cannot break the link.
 
-2. **Dialect constructs are micromark extensions composed in one factory.** `createMarkdownOptions()` in `markdown-render.ts` builds the full extension set once per resolver; a module-level no-resolver default serves callers that have no page list. Every construct has a syntax half and an HTML half, registered together. The wiki-link serialiser is the only stateful half (it receives a title resolver), which is why the options are a factory rather than a constant.
+2. **Dialect constructs are micromark extensions composed in one factory.** `createMarkdownOptions()` in `markdown-render.ts` builds the full extension set once per resolver; a module-level no-resolver default serves callers that have no page list. Every construct has a syntax half and an HTML half, registered together. The wiki-link and include serialisers are stateful halves (title/content resolvers, include ancestor chain), which is why the options are a factory rather than a constant.
 
 3. **Package fit check before adoption.** A package is adopted only if its runtime entry is clean: no test framework or other development-only dependency in the shipped path, a small dependency surface, an MIT-compatible licence, and compatibility with the pinned micromark version. Two packages failed this check and were hand-rolled as self-contained text constructs following the `math-inline-github-rule.ts` precedent:
    - `micromark-extension-wiki-link@0.0.4` targets micromark ^2 and dates from 2021.
@@ -42,6 +44,10 @@ The implementation needed a consistent policy for three recurring questions: whe
    - **Adopted pinned:** `micromark-extension-definition-list@2.0.2` (seven small dependencies, no test framework in the runtime path) and the official `micromark-extension-frontmatter@2.0.0` (four small dependencies; its HTML half buffers and discards the block, so frontmatter is consumed and never rendered).
    - **Syntax adopted, HTML hand-rolled:** `micromark-extension-extended-table@2.0.3` tokenizes `>`/`^` cell markers but generates no span HTML (its README states this; its HTML half writes the markers back as text). RTWiki adopts its syntax half pinned at exactly `2.0.3` and hand-rolls the HTML assembly (whole-table buffering with grid placement), because spans mutate cells whose tags a streaming serialiser has already emitted. Marker semantics follow the upstream references (crossnote and mdast-util-extended-table): `>` widens the next cell to its right, `^` widens the cell above.
    - **Hand-rolled entirely:** `micromark-heading-id@2.0.0` is syntax-only with no HTML serializer, so it cannot emit `id` attributes in a micromark-compile pipeline. Heading ids are therefore a hand-rolled construct plus serialiser (ATX headings only; setext headings keep the marker literal). One measured limitation: DOMPurify's anti-clobbering check drops ids colliding with document/form built-ins (such as `target`) in real browsers; the marker is still swallowed and no sanitiser weakening was made for it.
+
+   The extensions constructs (M7) applied the same check:
+   - **Hand-rolled:** `%%comment%%` (no clean standalone micromark package exists) and `:::include` (a directive handler over the existing wiki-link shapes, with Rich Include's depth/cycle guards). Comments emit no HTML at all, so preview, export, outline, and search cannot leak hidden text; the one backend change is a narrow, owner-authorized strip in search extraction.
+   - **Adopted pinned, lazy:** frontmatter parsers `yaml@2.9.1` (ISC) and `smol-toml@1.9.1` (BSD-3-Clause), zero runtime dependencies, loaded only via dynamic import when a fence is present and capped at 16 KiB. Metadata is display-only in this phase: values are atomic text (no Markdown rendering inside properties, following Obsidian's deliberate limitation), with `[[uuid]]` link segments clickable. Editable write-back and property search/sync remain deferred decisions.
 
 4. **Ids are UUID-only for new note links.** A new canonical `isUuid` predicate gates the `[[ ]]` construct. `parseInternalLinkHref` deliberately stays loose (any id of 8+ characters) because stored Rich Note links depend on that tolerance; tightening it would break links that already exist. The two predicates are not interchangeable.
 

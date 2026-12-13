@@ -12,8 +12,8 @@ This table states a mitigation per threat. **Where the mitigation is not impleme
 |--------|--------|------------|--------|
 | Malicious HTML in pasted content | User pastes from a compromised website or AI response | DOMPurify sanitization before conversion to blocks | **Partly — there is no paste handler.** 0 matches for `handlePaste` / `transformPasted` / `clipboard` in `src/`, and the full import pipeline is unbuilt (a narrower ingest foundation exists — §2.3). Recorded as unbuilt work in §2.3 |
 | Malicious JavaScript in Markdown | User renders a Markdown note containing `<script>` tags | The parser escapes raw HTML, then DOMPurify sanitizes; a parser bug is not the only barrier | **Built** — `src/web/features/markdown/markdown-render.ts:1,136` |
-| Malicious script in the raw-HTML page | User authors a page with a `<script>` or an inline `on*` handler | Sandboxed `<iframe>` (`allow-scripts`, opaque origin) in both modes. Inert previews (the default) normalize scripts/handlers out and deliver under a nonce-only CSP meta; enabled previews serve the authored document from a transient route under a preview-only CSP (ADR-032) — never in the app document | **Built** — `src/web/features/html/preview-document.ts`, `src/server/routes/html-preview.ts`, §2.4 and §5.2 |
-| Malicious Mermaid / diagram SVG | Diagram text carries HTML tags, click callbacks or a `foreignObject` | `securityLevel: 'strict'`, `htmlLabels: false`, `svg-sanitize.ts`, CSP | **Built** — `src/web/features/rich-editor/blocks/mermaid-render.ts:80,90`, [ADR-012](adr/ADR-012-diagram-rendering-and-sanitisation.md) |
+| Malicious script in the raw-HTML page | User authors a page with a `<script>` or an inline `on*` handler | Own-code trust (ADR-048): in-app authored pages run **unsandboxed** in a same-origin frame with app-origin privileges, enabled by default with a per-note disable switch — by design, the author's own code. Outside code (Document `.html` previews, file-imported/package executable content (HTML pasted into an authored page becomes part of that page and runs under its switch)) stays in the sandboxed inert preview: scripts/handlers normalized out, nonce-only CSP meta, opaque origin | **Built** — `src/web/features/html/preview-frame.tsx`, `src/web/features/html/preview-document.ts`, §2.4 and §5.2 |
+| Malicious Mermaid / diagram SVG | Diagram text carries HTML tags, click callbacks or a `foreignObject` | `securityLevel: 'strict'`, `htmlLabels: false`, `svg-sanitize.ts` | **Built** — `src/web/features/rich-editor/blocks/mermaid-render.ts:80,90`, [ADR-012](adr/ADR-012-diagram-rendering-and-sanitisation.md) |
 | Path traversal via attachment upload | User uploads a file with a crafted filename | Id-addressed serving: the request names an opaque `id`, the server serves the `stored_name` it generated | **Built** — `src/server/attachments/attachment-routes.ts`, §3 |
 | Database corruption | Power loss, crash, concurrent writes | SQLite WAL + `foreign_keys = ON` + transactions + startup `integrity_check` | **Partly** — WAL, foreign keys and transactions are **Built** (`src/server/database/index.ts:97,98`); the startup check **throws instead of reporting failure on severe corruption** as of `476de71`, so its rejection path is unreachable for that class. §7 |
 | Accidental data loss | User deletes a page | Soft delete + recycle bin | **Built** — `migrations.ts:24,64,70,74` |
@@ -30,7 +30,7 @@ All HTML input must be sanitized before any part of it reaches the editor or the
 | Path | Control | Enforced by |
 |------|---------|-------------|
 | **Markdown render** | micromark escapes raw HTML at the parser, then DOMPurify sanitizes the output string | `src/web/features/markdown/markdown-render.ts:1,136` |
-| **Raw-HTML page** | Sandboxed `<iframe>` with an opaque origin. Inert mode: stricter CSP meta + normalization stripping `script`, `iframe`, `object`, `embed`, `base`, external stylesheets, `meta[http-equiv]` and inline `on*`. Enabled mode: authored document served by the transient preview route under its own preview-only CSP (ADR-032) | `src/web/features/html/preview-document.ts`, `src/server/routes/html-preview.ts`; §2.4, §5.2 |
+| **Raw-HTML page** | Two modes (ADR-048). Inert mode (outside code; authored pages with `jsEnabled` off): sandboxed `<iframe>` with an opaque origin, stricter CSP meta + normalization stripping `script`, `iframe`, `object`, `embed`, `base`, external stylesheets, `meta[http-equiv]` and inline `on*`. Authored-unsandboxed mode (in-app authored pages, `jsEnabled` on): same-origin `srcdoc` with no sandbox attribute, no CSP meta and no bridge bootstrap — the author's own code at app origin | `src/web/features/html/preview-frame.tsx`, `src/web/features/html/preview-document.ts`, `src/web/features/html/normalize-html.ts`; §2.4, §5.2 |
 | **Diagram output** | `securityLevel: 'strict'` + `htmlLabels: false`, then `svg-sanitize.ts` strips `foreignObject` and event attributes; Mermaid's internal sanitiser also runs | `src/web/features/rich-editor/blocks/mermaid-render.ts:80,90`; [ADR-012](adr/ADR-012-diagram-rendering-and-sanitisation.md) |
 | **Pasted HTML** | *No control — the path does not exist* | §2.3 |
 | **Imported HTML** | *Not DOMPurify-sanitized.* Imported HTML is converted to Markdown and its original bytes are served only as forced downloads under a per-response `default-src 'none'; sandbox` CSP | §2.3, [ADR-023](adr/ADR-023-signatureless-bytes-and-forced-download.md) |
@@ -39,21 +39,21 @@ All HTML input must be sanitized before any part of it reaches the editor or the
 
 **The Markdown sanitiser profile is `{ html: true }`.** Tags and attributes outside that profile are dropped. Script elements, event-handler attributes and `<style>` are refused, and the profile was deliberately widened to `{ html, mathMl, svg, svgFilters }` so that KaTeX's MathML and its SVG overlay survive — `MARKDOWN_SANITIZE_OPTIONS` in the same file, with a test asserting both that MathML/SVG are kept and that `script` and `on*` are still removed. **`SAFE_FOR_XML` is never disabled**: DOMPurify strips any attribute whose value contains `-->`, `]>`, or `</script`, so untrusted source text is carried as element text content, never in an attribute.
 
-**Stored authored HTML may contain `<script>` and inline `on*` markup.** It never executes in the main application document: inert previews strip it during normalization, and enabled previews execute it only inside the isolated sandbox described in §2.4 (ADR-032). Author-supplied custom HTML/CSS/JS is permitted only inside that sandbox, never in the main application document.
+**Stored authored HTML may contain `<script>` and inline `on*` markup.** Under the own-code trust model (ADR-048), HTML authored in-app executes in a same-origin unsandboxed preview frame with app-origin privileges when the page's `jsEnabled` switch is on (the default for new pages), and is stripped to the inert sandboxed preview when it is off. Outside code — Document `.html` previews and file-imported/package executable content (HTML pasted into an authored page becomes part of that page and runs under its switch) — never executes in the app origin: it uses only the inert sandbox described in §2.4.
 
 ### 2.2 Mermaid Security Mode
 
-Mermaid diagrams use the documented default `securityLevel: "strict"`, which encodes HTML tags in diagram text and disables click functionality. RTWiki separately blocks unauthorized external-resource loading through its CSP, sanitization, asset, and network policies.
+Mermaid diagrams use the documented default `securityLevel: "strict"`, which encodes HTML tags in diagram text and disables click functionality. RTWiki separately blocks unauthorized external-resource loading through sanitization, asset, and network policies; the main app sends no CSP header ([ADR-046](adr/ADR-046-main-app-csp-removal.md)), so sanitization is the control on host surfaces.
 
 **These are the controls, and they are verified in code:**
 
 | Control | Setting | Where |
 |---------|---------|-------|
-| Mermaid security level | `securityLevel: 'strict'` | `src/web/features/rich-editor/blocks/mermaid-render.ts:81` |
-| HTML labels | `htmlLabels: false` — mandatory, and RTWiki's rather than Mermaid 12's default | `src/web/features/rich-editor/blocks/mermaid-render.ts:90` |
-| Autostart | `startOnLoad: false` | `src/web/features/rich-editor/blocks/mermaid-render.ts:80` |
+| Mermaid security level | `securityLevel: 'strict'` | `src/web/features/rich-editor/blocks/mermaid-render.ts:95` |
+| HTML labels | `htmlLabels: false` — mandatory, and RTWiki's rather than Mermaid 12's default | `src/web/features/rich-editor/blocks/mermaid-render.ts:113` |
+| Autostart | `startOnLoad: false` | `src/web/features/rich-editor/blocks/mermaid-render.ts:94` |
 | Structural SVG pass | Strips `foreignObject` and event attributes, guaranteeing removal without relying on DOMPurify's profile | `src/web/features/rich-editor/blocks/svg-sanitize.ts` |
-| Resource restriction | `img-src 'self' data:`, `object-src 'none'`, `font-src 'self' data:` | `src/server/app.ts:53-64` |
+| Resource restriction | No main-app CSP header ([ADR-046](adr/ADR-046-main-app-csp-removal.md)); external-resource loading is blocked by sanitization — `svg-sanitize.ts` strips non-fragment `href`/`xlink:href`/`src` and external style URLs — not by a CSP directive | `src/server/app.ts` (no `contentSecurityPolicy` option); [ADR-047](adr/ADR-047-diagram-official-engines.md) |
 
 **The diagram template list is not a security control, and an earlier version of this document was wrong to imply it was.** It previously read: *"Only the subset of Mermaid syntax supported by `@blocknote/diagram-block` is allowed."* Two things are wrong with that sentence:
 
@@ -85,17 +85,20 @@ has no corresponding code. Unbuilt security work, to be built before any import 
 3. The loopback-only import API of §2.5, with CORS disabled, request and package size limits applied **before** parsing (ZIP-bomb protection), manifest validation, and entry-name path-traversal checks.
 4. Warnings surfaced rather than silent content loss; unknown blocks preserved by `containUnknownBlocks()`, which rewrites each into a `codeBlock` holding its exact JSON behind `UNSUPPORTED_BLOCK_MARKER` (`src/web/features/rich-editor/document.ts:273`, `src/shared/constants/index.ts:76`).
 
-**Interim risk, stated plainly:** until the full pipeline exists, any HTML that enters the application by a path other than the Markdown renderer, the raw-HTML page sandbox or the diagram pipeline is unsanitized by RTWiki. The file-import path is now exposed, but it converts HTML to Markdown rather than rendering it, and serves the original bytes only as forced downloads under a per-response CSP — it does not execute imported HTML in RTWiki's origin. Paste and note-package paths remain unexposed. The requirement must not be treated as satisfied.
+**Interim risk, stated plainly:** until the full pipeline exists, any HTML that enters the application by a path other than the Markdown renderer, the inert raw-HTML preview or the diagram pipeline is unsanitized by RTWiki. The file-import path is now exposed, but it converts HTML to Markdown rather than rendering it, and serves the original bytes only as forced downloads under a per-response CSP — it does not execute imported HTML in RTWiki's origin. Paste and note-package paths remain unexposed. The requirement must not be treated as satisfied.
 
-### 2.4 Custom Content Sandbox
+### 2.4 Custom Content — Own-Code Trust Model (ADR-048)
 
-When a page supplies optional custom HTML/CSS/JS (L3), it is rendered only inside an isolated sandbox:
+RTWiki distinguishes **own code** from **outside code** by authorship inside the app ([ADR-048](adr/ADR-048-sandbox-own-code-trust-model.md)):
 
-- The sandbox is an `<iframe>` with `sandbox` attributes that **deny same-origin access** (`sandbox="allow-scripts"` without `allow-same-origin`), disable forms where unsafe, and allow only HTTPS resources and HTTPS API requests (owner decision 2026-12-07); HTTP, WebSockets and other schemes remain blocked (`connect-src https:`).
-- The sandboxed content has **no access** to the application's database, filesystem, cookies or the host's `localStorage`, or the parent DOM. It cannot read or modify other pages. An **in-memory** `localStorage`/`sessionStorage` compatibility layer exists inside the frame only (reset whenever the preview reloads); it is not the host's storage.
-- A strict **Content-Security-Policy** is applied to the sandbox: `default-src 'none'; script-src 'unsafe-inline' https:; script-src-attr 'unsafe-inline'; style-src 'unsafe-inline' https:; img-src data: https:; font-src https: data:; media-src https: data:; connect-src https:; object-src 'none'; frame-src 'none'; worker-src 'none'; base-uri 'none'; form-action 'none'; sandbox allow-scripts` (ADR-032).
-- **Active content (scripts) is off by default** and toggleable by a user setting. When disabled, only scoped CSS renders; JavaScript does not execute.
-- Any page using custom content shows a clear visual indicator that active content is present.
+- **Own code** — HTML pages edited in the HTML editor and Render Notes (JSX authored in-app) — runs **unsandboxed in the main app context**, enabled by default, with a per-note disable switch (`jsEnabled` for HTML pages, `enabled` for Render Notes). Own code has full app-origin privileges by design: it can reach the same-origin API, the parent DOM and host storage. This is the accepted posture for a local desktop app (owner decision 2026-12-12), recorded with its risks in ADR-048.
+- **Outside code** — Document `.html` previews, file-imported/package executable content (HTML pasted into an authored page becomes part of that page and runs under its switch), and any future note-package code — runs only inside the isolated inert sandbox:
+  - The sandbox is an `<iframe>` with `sandbox="allow-scripts"` without `allow-same-origin` (opaque origin), so the content has no access to the application's database, filesystem, cookies, host `localStorage`, or the parent DOM, and cannot read or modify other pages.
+  - A strict nonce-only **Content-Security-Policy** meta is applied inside the frame (§5.2), and authored scripts/handlers are normalized out before the document is built.
+  - Diagram blocks in the inert frame — including blocks injected into the frame document after load — are hydrated by the in-frame runtime under a `MutationObserver` scoped to the frame body, through the same `sanitizeDiagramSvg` pass and in-frame limits as initial blocks (`src/web/features/html/diagram-frame-runtime.ts`); the observer adds no bridge, network, or host access, and disconnects on frame unload.
+  - An **in-memory** `localStorage`/`sessionStorage` compatibility layer exists inside the inert frame only (reset whenever the preview reloads); it is not the host's storage.
+- **Disable switches:** when an own-code note's switch is off, HTML pages fall back to the inert preview above and Render Notes show a disabled placeholder with an enable action; no code executes. Stored switch values are never rewritten by a default change.
+- Any page using custom content shows a clear visual indicator that active content is present (the shared active-content badge).
 - Trusted-global customization (site-wide custom CSS/JS) is a future, disabled-by-default capability and is not part of the MVP.
 
 ### 2.5 AI Import API
@@ -108,7 +111,11 @@ The localhost import API (`POST /api/v1/import/pages`) must be bound to the loop
 - Request and package size limits are enforced before parsing (ZIP-bomb protection). No import-package size cap is configured today, and **no global request ceiling exists** — the former `MAX_REQUEST_SIZE` was deleted in `138aa62` because no request path read it, and an uncapped route is a real gap that only a `bodyLimit` in `createApp()` can close. The per-route caps in §6 are not a substitute for a package cap.
 - Incoming packages are validated against the manifest schema; entry names are checked for path traversal.
 - Import is idempotent per client-supplied request id; duplicate submissions do not create duplicate pages.
-- Custom JavaScript inside an imported package is confined to the sandbox (§2.4) and has no database, filesystem, or network access. The sandbox itself is built and enforced by the app-wide CSP, so this requirement is satisfiable — but the import route that would carry package JavaScript into it does not exist.
+- Custom JavaScript inside an imported package is outside code (ADR-048) and must be confined to the inert sandbox (§2.4) with no database, filesystem, or network access — never the authored-unsandboxed mode. The inert sandbox is built and enforced by the frame's own CSP meta and sandbox attribute (§5.2), so this requirement is satisfiable — but the import route that would carry package JavaScript into it does not exist.
+
+### 2.6 Office-engine Document viewer
+
+Document PDF/Office/CSV bytes render in the host DOM through office-engine with bytes-in rendering and no network egress ([ADR-038](adr/ADR-038-office-engine-file-note-viewer.md)): the engine worker is a same-origin Vite asset (no blob workers), and pdf.js is host-provided with a same-origin worker plus same-origin `/pdf-assets/` (cmaps, fonts, wasm) — no CDN fallback exists anywhere in this wiring. The main app sends no CSP header ([ADR-046](adr/ADR-046-main-app-csp-removal.md), superseding ADR-038 decision 2's CSP record), so no directive widening is needed for the viewer's `blob:` images. Because rendered document links land in the host DOM, a `MutationObserver` plus `neutraliseHostileLinks` (`src/web/features/file-note/neutralise-hostile-links.ts`) enforce the `http:`/`https:`/`mailto:`/fragment-only href policy on `href`/`xlink:href`, removing executable schemes from engine output.
 
 ## 3. Attachment Safety
 
@@ -118,7 +125,7 @@ Implemented by `src/server/attachments/`, `src/shared/attachments/image-formats.
 |-------|---------------|
 | **Content-based type detection** | The type is decided by the file's leading bytes. The declared `Content-Type` is never consulted — it is attacker-controlled, and trusting it is how an image endpoint becomes an XSS vector. A file whose bytes look like a document container is parsed by `officeparser` **before** any reported type is consulted, so a PDF renamed `.txt` is caught and stored as a PDF. Only files with no container signature fall back to RTWiki's own text reader for `.txt`, `.md`, `.html` and `.csv` (`src/server/attachments/document-detect.ts`) |
 | **Image format allowlist** | PNG, JPEG, GIF, WebP, **AVIF**, BMP — `image-formats.ts:72-77`. Anything else is rejected, including a RIFF container that is not WEBP. AVIF is stored untouched; it decodes in every current browser and is markedly smaller than JPEG at equal quality. TIFF, HEIC and JPEG XL are **deliberately absent** even though `file-type` detects them: TIFF and HEIC have no dependable browser decode, and JPEG XL is unsupported by Chrome, Edge and Firefox |
-| **Document format allowlist** | PDF; DOCX/DOCM/DOTX/DOTM; PPTX/PPTM/POTX/POTM/PPSX/PPSM; XLSX/XLSM/XLTX/XLTM; ODT/ODP/ODS/ODG; RTF; EPUB; TeX; and the signature-less text formats TXT/MD/HTML/CSV — `document-formats.ts:69-168`. Plain ZIP archives and Overleaf projects are not supported |
+| **Document format allowlist** | PDF; DOCX/DOCM/DOTX/DOTM; PPTX/PPTM/POTX/POTM/PPSX/PPSM; XLSX/XLSM/XLTX/XLTM; ODT/ODP/ODS/ODG; RTF; EPUB; TeX; legacy DOC/XLS/PPT (view-only, see note below); and the signature-less text formats TXT/MD/HTML/CSV — `document-formats.ts`. Plain ZIP archives and Overleaf projects are not supported |
 | **SVG refused** | SVG is XML that can carry `<script>`, event handlers and external references. Serving one inline is document execution, which this model forbids for uploaded content. Refusing it is simpler and safer than sanitising arbitrary SVG |
 | **Size limit** | `PROVISIONAL_MAX_ATTACHMENT_SIZE_BYTES` (100 MB, raised from 50 MB), enforced by Hono's `bodyLimit` middleware *before* the body is parsed, so an oversized upload is never buffered. A separate advisory `DOCUMENT_SIZE_WARNING_BYTES` (50 MB) warns on an accepted document between 50 MB and 100 MB; it never rejects |
 | **Decompression limits** | The size limit above bounds what *arrives*, which is the wrong bound for a compressed format. Every document parse is given `decompressionLimits` — `DOCUMENT_MAX_UNCOMPRESSED_BYTES` (512 MB uncompressed), `DOCUMENT_MAX_ZIP_ENTRIES` (10 000) and `DOCUMENT_MAX_TABLE_CELLS` (1 000 000) — so a small archive cannot ask the parser for an unbounded allocation. Passing them explicitly is the point: they were previously inherited from `officeparser`'s own defaults, which made the application have no guard of its own. The table-cell ceiling is separate because ODF expands cell *repeats* while building the AST, long after the archive's bytes and entries have both been accepted. A tripped ceiling is refused, and reported as `extract_failed` rather than `unsupported_type` — the file type is supported; this file could not be opened |
@@ -128,9 +135,11 @@ Implemented by `src/server/attachments/`, `src/shared/attachments/image-formats.
 | **No execution** | Uploaded files are stored and served as static content only. No script interpretation occurs |
 | **Cross-origin uploads** | `POST` and `DELETE` require a same-origin request (`isSameOrigin`, `src/server/utils/request-origin.ts`); `GET` does not, because an `<img>` tag sends no `Origin` header |
 | **View is a separate route from download** | `GET /api/attachments/:id/view` serves inline; the download route is unchanged. They are two routes rather than one route with a parameter **so the default cannot become inline by accident** ([ADR-016](adr/ADR-016-inline-document-viewing.md)) |
-| **View sends the stricter policy** | The view route sends `default-src 'none'; sandbox` on top of the app policy. `Content-Disposition` is the control; the CSP is defence in depth, in that order — see `src/server/attachments/content-disposition.ts`. Owner-authorised inline viewing, recorded 2026-09-27 |
+| **View sends the stricter policy** | The view route sends `default-src 'none'; sandbox` as a per-response policy (the main app sends none — [ADR-046](adr/ADR-046-main-app-csp-removal.md)). `Content-Disposition` is the control; the CSP is defence in depth, in that order — see `src/server/attachments/content-disposition.ts`. Owner-authorised inline viewing, recorded 2026-09-27 |
 
-The CSP already allows these images: `img-src 'self' data:` permits a same-origin `/api/attachments/...` URL.
+These images need no CSP allowance: the main app sends no CSP header (ADR-046), and the URL is same-origin.
+
+**Legacy binary Office (DOC/XLS/PPT, ADR-044).** These OLE/CFB files are classified at ingest from their directory stream names by a bounded reader (`src/server/attachments/cfb-directory.ts`: header validation, DIFAT walk, visited-set chain following, entry caps, `null` on malformed input) and stored with no extracted text. They preview view-only inside a Document — no macro execution, no editing, no bridge — and are excluded from inline `/view` serving by the same shared predicate the UI consults. Encrypted OOXML (`EncryptionInfo`/`EncryptedPackage`) stays refused at ingest; a password-protected *legacy* file is accepted and the viewer shows a contained error saying password-protected legacy documents are not supported.
 
 ## 4. Server Binding
 
@@ -213,7 +222,7 @@ The Hono backend sets the following headers on every response via the official
 |--------|-------|---------|
 | `X-Content-Type-Options` | `nosniff` | Prevent MIME-type sniffing |
 | `X-Frame-Options` | `DENY` | Prevent clickjacking (internal app, not framed) |
-| `Content-Security-Policy` | `default-src 'self'; script-src 'self' 'nonce-<per-response>'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'` | Restrict resource loading to local assets; allowlist nonce'd scripts |
+| `Content-Security-Policy` | — (none on main-app responses) | Removed by owner decision 2026-12-12 ([ADR-046](adr/ADR-046-main-app-csp-removal.md)); per-route CSPs on document downloads and the compiler worker remain, as does the inert frame CSP meta (§5.1–§5.2) |
 | `Referrer-Policy` | `no-referrer` | Prevent leaking internal paths |
 | `Permissions-Policy` | `geolocation=(), microphone=(), camera=()` | Deny powerful web platform features |
 
@@ -225,7 +234,7 @@ The table above lists what `secureHeaders` sets. **`Cache-Control` is not among 
 
 | Site | Value | Why |
 |------|-------|-----|
-| `src/server/static.ts:113` | `no-store` | The SPA document. This is what stops a stored copy being paired with a later response's CSP nonce — see §5.1 |
+| `src/server/static.ts:113` | `no-store` | The SPA document. This is what stops a stored copy being paired with a later response's preview nonce — see §5.1 |
 | `src/server/static.ts:204` | `public, max-age=31536000, immutable` | Hashed asset filenames, so the bytes at a URL cannot change |
 | `src/server/attachments/attachment-routes.ts:214` | `private, no-cache` | Attachments are addressed by id, so a shared cache must never hand one attachment's bytes to another URL |
 | `src/server/attachments/attachment-routes.ts:282` | `private, no-cache` | As above, for the second serving route |
@@ -242,66 +251,51 @@ Three properties of it are load-bearing, and each was got wrong on the first att
 
 **The risk this closed was latent in the default configuration,** because the server binds loopback only (§4) and so has no shared cache to leak into — but it becomes live the moment LAN binding is authorized ([ADR-001](adr/ADR-001-browser-first-local-application.md)). It is now closed ahead of that phase rather than during it.
 
-### 5.1 Per-Response CSP Nonce (Phase 4A)
+### 5.1 Per-Response Preview Nonce (Phase 4A, as amended by ADR-046)
 
 Inert HTML previews are delivered as `srcdoc` documents, and **srcdoc
 frames inherit the parent document's CSP** (HTML Standard policy-container
 model; see [webappsec-csp#700](https://github.com/w3c/webappsec-csp/issues/700)
 — a child policy can never relax the parent's). The inert preview bootstrap
-must therefore carry exactly the nonce that appears in
-the serving response's CSP header. Enabled previews do not use srcdoc: the
-authored document is served by the transient `/api/html-preview` route under
-its own response CSP, so no parent nonce is involved (ADR-032).
+must therefore carry exactly the per-request nonce generated for the serving
+response. Since [ADR-046](adr/ADR-046-main-app-csp-removal.md) the main app
+sends no CSP header, so the nonce is no longer paired with a header: it is
+generated per request, injected into the served document (below), and the
+frame's own CSP meta (§5.2) is the operative policy inside the frame.
+Authored-unsandboxed previews (ADR-048) also use `srcdoc`, but carry no CSP
+meta and no nonce'd scripts — no parent nonce is involved, because there is
+no frame policy to pair with.
 
 - The nonce is generated by Hono's official `NONCE` handler: 16 random bytes
   from `crypto.getRandomValues()`, base64-encoded, fresh per request.
 - The same nonce is injected into the served SPA document as a
   non-executable `<meta name="rtwiki-preview-nonce">` tag; the preview builder
   reads it and stamps it on every script inside the sandbox.
-- Header and body always originate from the same request context.
+- The nonce originates from the serving request's context; there is no
+  header pairing since ADR-046.
 - HTML responses use `Cache-Control: no-store`, so a stored copy of the page
-  can never be paired with a later response's nonce-bearing header.
+  can never be paired with a later response's preview nonce.
 - If an HTML response ever lacks a nonce, it is served without the meta tag
   and previews fail closed with a recoverable UI; basic serving is unaffected.
 
-### 5.2 Sandboxed Preview Policy
+### 5.2 Preview Policy — Inert Sandbox and Authored Own-Code (ADR-048)
 
-The preview iframe uses `sandbox="allow-scripts"` — never `allow-same-origin`,
-`allow-top-navigation`, `allow-popups`, or `allow-forms — giving it an opaque
-origin. In inert mode, its own stricter meta CSP is applied *in addition to* the inherited
-parent policy (policies intersect):
+The preview has two modes, selected structurally by the caller (`PreviewFrame`'s `execution` prop), never by stored content alone:
+
+**Inert mode (outside code).** The preview iframe uses `sandbox="allow-scripts"` — never `allow-same-origin`, `allow-top-navigation`, `allow-popups`, or `allow-forms` — giving it an opaque origin. Its own stricter meta CSP is the operative policy inside the frame (the main app sends no parent CSP since ADR-046; before that, the two policies intersected):
 
 ```text
-default-src 'none'; script-src 'unsafe-inline' https:; script-src-attr 'unsafe-inline';
-style-src 'unsafe-inline' https:; img-src data: https:; font-src https: data:;
-media-src https: data:; connect-src https:; object-src 'none'; frame-src 'none';
-worker-src 'none'; base-uri 'none'; form-action 'none'; sandbox allow-scripts
+default-src 'none'; script-src 'nonce-…'; script-src-attr 'none';
+style-src 'unsafe-inline'; img-src data:; connect-src 'none'; font-src 'none';
+media-src 'none'; object-src 'none'; frame-src 'none'; worker-src 'none';
+base-uri 'none'; form-action 'none'
 ```
 
-Authored document scripts and inline handlers execute **only when the
-page's `jsEnabled` flag is on** (canonical content v3, ADR-032), and only in
-the enabled preview described in §5.1: the authored document is served by
-the transient route under the preview-only CSP above, still inside the
-opaque-origin iframe. The bootstrap (our own code, required for navigation
-defense and status reporting) always runs. Normal HTTPS resources (styles,
-scripts, images, fonts, media) and HTTPS API requests are allowed by owner
-decision (2026-12-07); HTTP, WebSockets, embedding, forms and top-level
-navigation remain blocked. **An external request is also an outbound
-channel** — harmless while the frame holds no RTWiki data, and any future
-bridge that exposes notes to authored content must reconcile that
-explicitly. When disabled, authored HTML is normalized in a browser-parsed
-copy (`script`, `iframe`, `object`, `embed`, `base`, external stylesheets,
-`meta[http-equiv]`, and inline `on*` attributes removed) before it enters
-the preview document, while the stored source remains untouched. File Note
-HTML always uses the inert path. An in-memory `localStorage`/
-`sessionStorage` layer keeps ordinary page scripts working inside the frame
-without exposing host storage. Because the iframe's origin is opaque,
-`postMessage` uses `targetOrigin="*"`, so the parent validates every message
-against three independent checks — `event.source === iframe.contentWindow`,
-a strict message schema, and an exact per-preview channel ID generated with
-`crypto.getRandomValues()` — and silently ignores anything else.
+Authored HTML is normalized in a browser-parsed copy (`script`, `iframe`, `object`, `embed`, `base`, external stylesheets, `meta[http-equiv]`, and inline `on*` attributes removed) before it enters the preview document, while the stored source remains untouched. Document HTML always uses this path (`execution="inert"`), as do authored pages whose `jsEnabled` switch is off. An in-memory `localStorage`/`sessionStorage` layer keeps ordinary page scripts working inside the frame without exposing host storage. Because the iframe's origin is opaque, `postMessage` uses `targetOrigin="*"`, so the parent validates every message against three independent checks — `event.source === iframe.contentWindow`, a strict message schema, and an exact per-preview channel ID generated with `crypto.getRandomValues()` — and silently ignores anything else. The bootstrap (our own code, required for navigation defense and status reporting) always runs in this mode.
 
-**Authored-HTML bridge (ADR-035).** When authored JavaScript is enabled, the frame may call a read-only bridge (`readNote`, `listPages`, `showMessage`). The parent answers only after the same source-identity check, a strict schema, exact channel equality, per-operation argument validation and a sliding rate limit; it fetches from its own same-origin API and never hands the frame a database handle or request function. The owner has accepted the exfiltration risk with sign-off: because the preview may make HTTPS requests, authored HTML is trusted like a local script. The sandbox still protects the host DOM, cookies, storage and database. Inert previews and File Note HTML never install the bridge.
+**Authored-unsandboxed mode (own code).** In-app authored HTML pages with `jsEnabled` on render in a same-origin `srcdoc` iframe with **no `sandbox` attribute, no CSP meta and no bridge bootstrap**: authored scripts and inline handlers execute with app-origin privileges, by design (ADR-048). Embedding elements, external stylesheets and `meta[http-equiv]` are still stripped by the authored builder, and the diagram-hydration runtime is inlined so diagram blocks render. Readiness is the iframe `load` event. The transient `/api/html-preview` route and the authored-HTML `postMessage` bridge (ADR-035) are retired: unsandboxed authored code reaches the same-origin API directly, which subsumes the bridge's read-only operations. The owner-accepted risk is unchanged in kind and larger in degree — authored HTML is trusted like a local script, now literally — and is recorded in ADR-048.
+
+**Render Notes** follow the same boundary: JSX authored in-app mounts in the main app with a direct host `api` (`readCurrentNote` / `createNote` / `showMessage`, payload-bounded, `createNote` user-confirmed by the workspace handler); the retired isolated frame, its CSP meta and its bridge are gone (ADR-048). Diagram output in both modes still passes `sanitizeDiagramSvg` before it reaches any document.
 
 ## 6. Upload and Request Limits
 
@@ -318,7 +312,6 @@ below is a *per-route* or *per-field* cap. Nothing bounds a request to a route t
 | Maximum schedule JSON body (entries, reminders, timetable presets) | 1 MiB | `MAX_SCHEDULE_JSON_BODY_BYTES`, `src/shared/constants/index.ts:28`; one shared reader at `src/server/routes/schedule.ts:30,35`, imported by `schedule-presets.ts` | Built — added in `138aa62` |
 | Maximum settings JSON body | 4 KiB | A private `MAX_SETTINGS_BODY_BYTES` at `src/server/routes/settings.ts:17,45` — a module-local constant, deliberately not promoted to shared config | Built |
 | Maximum HTML document per page | 2 MiB UTF-8 | `MAX_HTML_BYTES`, `src/shared/schemas/html-content.ts` | Built |
-| Maximum stored authored preview document | 2 MiB + 64 KiB overhead | `MAX_STORED_HTML_PREVIEW_BYTES`, `src/server/routes/html-preview.ts` (in-memory only, 60 s TTL, 16 entries) | Built |
 | Client-error report size | 8 KB | `Content-Length` and raw byte length, before JSON parsing — `src/server/routes/client-errors.ts:90,95`, §10 | Built |
 | Client-error rate limit | 20 per minute → `429` | §10 | Built |
 | Client debug-event batch size | 32 KiB | `Content-Length` and raw byte length, before JSON parsing — `src/server/routes/client-debug-events.ts:89,94` | Built |
@@ -635,11 +628,12 @@ rules keep the web content untrusted even inside the native window:
 - Autostart registers the current executable path. Moving the application
   folder after enabling autostart leaves a stale entry until the toggle is
   reset; the Settings/tray toggle rewrites the entry on change.
-- The strict Content-Security-Policy (§5) applies unchanged in the desktop
-  window. If the Tauri IPC bootstrap ever proves incompatible with it, a
-  desktop-scoped CSP accommodation requires a dedicated security review
-  (ADR-011 revisit condition) — it must never be weakened silently. The
-  frontend bridge degrades to browser APIs in the meantime.
+- The main app sends no Content-Security-Policy header in the desktop window
+  either ([ADR-046](adr/ADR-046-main-app-csp-removal.md)); the retained
+  headers and cross-origin guards apply unchanged. If the Tauri IPC bootstrap
+  ever needs a desktop-scoped CSP, that requires a dedicated security review
+  (ADR-011 revisit condition) — it must never be added silently. The frontend
+  bridge degrades to browser APIs in the meantime.
 
 ## 11. Cross-References
 
@@ -649,5 +643,6 @@ rules keep the web content untrusted even inside the native window:
 - [CI_CD.md](CI_CD.md) — security linting and static analysis in the build pipeline
 - [AI_CONTENT_IMPORT.md](AI_CONTENT_IMPORT.md) — note-package contract and import pipeline
 - [ADR-006](adr/ADR-006-rich-content-and-import-contract.md) — rich-content model and import contract
-- [ADR-007](adr/ADR-007-sandboxed-custom-content.md) — sandboxed custom content
+- [ADR-007](adr/ADR-007-sandboxed-custom-content.md) — sandboxed custom content (sandbox clauses superseded by ADR-048)
+- [ADR-048](adr/ADR-048-sandbox-own-code-trust-model.md) — own-code trust model: authored unsandboxed, outside code inert
 - [ADR-011](adr/ADR-011-tauri-desktop-wrapper.md) — desktop shell trust boundary

@@ -71,7 +71,62 @@ async function addTemplates(page: Page, templates: TemplateKey[]): Promise<void>
   await page.waitForTimeout(500)
 }
 
-/** A short fingerprint of each card's drawn text, in on-screen order. */
+/**
+ * Scrolls every card into view until each has actually rendered, then returns
+ * to the first card.
+ *
+ * Cards render only once near the viewport (`useNearViewport`, Batch 4b):
+ * below the fold the card is a placeholder with no `-svg` host at all. A
+ * fingerprint taken then is `''`, and the same card read later — after a drag
+ * or a scroll brought it near the viewport and it rendered — carries a real
+ * fingerprint that matches no calibration entry. That was the cross-row /
+ * narrow / overflow failures: every one of them involved a below-fold card
+ * (measured: block 4 at top=935 in a 950px viewport was still pending at
+ * calibration, and rendered only once scrolled to). Each poll therefore
+ * scrolls the first still-pending card into view, which latches its render
+ * on — the same pattern `mermaid-fixture-audit` uses for the same gate.
+ * Scrolling back to the first card afterwards keeps the drag coordinates
+ * that follow calibrated against the same starting position as before.
+ */
+async function ensureCardsRendered(page: Page): Promise<void> {
+  const deadline = Date.now() + 20_000
+  while (Date.now() < deadline) {
+    const pendingIndex = await page.evaluate(() => {
+      const cards = Array.from(document.querySelectorAll('section[data-testid^="diagram-block-"]'))
+      return cards.findIndex((card) => !card.querySelector('[data-testid$="-svg"] svg'))
+    })
+    if (pendingIndex === -1) break
+    await page.evaluate((index) => {
+      document
+        .querySelectorAll('section[data-testid^="diagram-block-"]')
+        [index]?.scrollIntoView({ block: 'center' })
+    }, pendingIndex)
+    await page.waitForTimeout(250)
+  }
+  await page.evaluate(() => {
+    document
+      .querySelectorAll('section[data-testid^="diagram-block-"]')
+      .item(0)
+      ?.scrollIntoView({ block: 'start' })
+  })
+}
+
+/**
+ * A short fingerprint of each card's drawn text, in on-screen order.
+ *
+ * Only rendered `<text>`/`<tspan>` content counts. The previous version took
+ * the first 24 characters of the whole SVG `textContent`, which for most
+ * diagram types is Mermaid's `<style>` block — `#rtwiki-mmd-<hash>{font-…` —
+ * so the fingerprint was a style id rather than anything drawn. That is
+ * fragile twice over: it depends on Mermaid's internal id scheme, and a card
+ * fingerprinted while still a below-fold placeholder reads `''` here but
+ * reads its style id once rendered, which is exactly the unmatched
+ * `#rtwiki-mmd-…{fon` the cross-row failures reported. Drawn labels are a
+ * function of the diagram source alone, so they are stable across
+ * re-renders, reloads and reorders. A diagram with no text elements falls
+ * back to the SVG text with style/script nodes removed, never to the raw
+ * textContent that starts with the style block.
+ */
 async function fingerprints(page: Page): Promise<string[]> {
   return page.evaluate(() => {
     const cards = Array.from(document.querySelectorAll('section[data-testid^="diagram-block-"]'))
@@ -79,10 +134,24 @@ async function fingerprints(page: Page): Promise<string[]> {
       .map((card) => {
         const r = card.getBoundingClientRect()
         const svg = card.querySelector('[data-testid$="-svg"] svg')
+        let text = ''
+        if (svg) {
+          text = Array.from(svg.querySelectorAll('text, tspan'))
+            .map((el) => (el.textContent ?? '').replace(/\s+/g, ' ').trim())
+            .filter(Boolean)
+            .join('|')
+          if (!text) {
+            const clone = svg.cloneNode(true) as SVGSVGElement
+            clone.querySelectorAll('style, script').forEach((node) => {
+              node.remove()
+            })
+            text = (clone.textContent ?? '').replace(/\s+/g, ' ').trim()
+          }
+        }
         return {
           y: Math.round(r.top),
           x: Math.round(r.left),
-          text: (svg?.textContent ?? '').replace(/\s+/g, ' ').trim().slice(0, 24)
+          text: text.slice(0, 64)
         }
       })
       .sort((a, b) => a.y - b.y || a.x - b.x)
@@ -127,6 +196,9 @@ async function calibrate(page: Page, title: string, seeds: TemplateKey[]): Promi
       message: 'every added diagram must reach the document'
     })
     .toBe(names.length)
+  // Every card must have rendered before it is fingerprinted: a below-fold
+  // placeholder fingerprints as '' here and as its drawn labels later.
+  await ensureCardsRendered(page)
   const prints = await fingerprints(page)
   const tokens = await storedTokens(page, title)
   expect(prints.length, 'every card measured on screen').toBe(names.length)
@@ -136,6 +208,10 @@ async function calibrate(page: Page, title: string, seeds: TemplateKey[]): Promi
 
 /** The names in on-screen order, read from the DOM and mapped through the calibration. */
 async function visualOrder(page: Page, cal: Calibration[]): Promise<string[]> {
+  // Same gate as calibration: a card that rendered only because the drag
+  // brought it near the viewport must be rendered (and fingerprinted from
+  // its drawn labels) before it is mapped, or it matches nothing.
+  await ensureCardsRendered(page)
   const prints = await fingerprints(page)
   expect(prints.length, 'the card count must not change under a reorder').toBe(cal.length)
   return prints.map((print) => {
@@ -190,13 +266,11 @@ test.describe('Mermaid block reorder', () => {
     await addTemplates(page, SEEDS)
     const cal = await calibrate(page, title, SEEDS)
     const before = cal.map((c) => c.name)
-    // eslint-disable-next-line no-console
     console.log(`    row before=${before.join(',')}`)
 
     await drag(page, page.getByTestId('diagram-block-drag-0'), page.getByTestId('diagram-block-1'))
 
     const after = await visualOrder(page, cal)
-    // eslint-disable-next-line no-console
     console.log(`    row after=${after.join(',')}`)
     expect(after[0], 'the first two diagrams swapped').toBe(before[1])
     expect(after[1]).toBe(before[0])
@@ -210,7 +284,6 @@ test.describe('Mermaid block reorder', () => {
     await addTemplates(page, SEEDS)
     const cal = await calibrate(page, title, SEEDS)
     const before = cal.map((c) => c.name)
-    // eslint-disable-next-line no-console
     console.log(`    across before=${before.join(',')}`)
 
     await drag(
@@ -221,7 +294,6 @@ test.describe('Mermaid block reorder', () => {
     )
 
     const after = await visualOrder(page, cal)
-    // eslint-disable-next-line no-console
     console.log(`    across after=${after.join(',')}`)
     expect(after, 'a cross-row drag must change the order').not.toEqual(before)
     await expectOrdersAgree(page, title, cal)
@@ -242,7 +314,6 @@ test.describe('Mermaid block reorder', () => {
     })
     await page.waitForTimeout(900)
     const reloaded = await visualOrder(page, cal)
-    // eslint-disable-next-line no-console
     console.log(`    persist agreed=${agreed.join(',')} reloaded=${reloaded.join(',')}`)
     expect(reloaded, 'a reload must not rearrange the page').toEqual(agreed)
   })
@@ -264,7 +335,6 @@ test.describe('Mermaid block reorder', () => {
       0.5
     )
     const after = await visualOrder(page, cal)
-    // eslint-disable-next-line no-console
     console.log(`    narrow before=${before.join(',')} after=${after.join(',')}`)
     expect(after).not.toEqual(before)
     await expectOrdersAgree(page, title, cal)
@@ -284,7 +354,6 @@ test.describe('Mermaid block reorder', () => {
         return { w: Math.round(r.width), h: Math.round(r.height) }
       })
     )
-    // eslint-disable-next-line no-console
     console.log(`    mixed sizes=${JSON.stringify(sizes)}`)
     expect(
       new Set(sizes.map((s) => s.h)).size,
@@ -295,7 +364,6 @@ test.describe('Mermaid block reorder', () => {
     const before = cal.map((c) => c.name)
     await drag(page, page.getByTestId('diagram-block-drag-0'), page.getByTestId('diagram-block-2'))
     const after = await visualOrder(page, cal)
-    // eslint-disable-next-line no-console
     console.log(`    mixed before=${before.join(',')} after=${after.join(',')}`)
     expect(after).not.toEqual(before)
     await expectOrdersAgree(page, title, cal)

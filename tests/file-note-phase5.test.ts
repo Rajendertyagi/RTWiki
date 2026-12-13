@@ -42,7 +42,7 @@ import {
 } from '../src/web/features/file-note/preview-strategy.js'
 import {
   VIEWER_PDF_ASSETS_URL,
-  viewerRenderTuning
+  viewerPdfAssetsUrl
 } from '../src/web/features/file-note/viewer-config.js'
 import { PAGE_TYPE_REGISTRY } from '../src/web/features/pages/page-type-registry.js'
 
@@ -154,11 +154,50 @@ describe('File Note preview policy', () => {
     }
   })
 
-  it('does not map legacy .xls to the viewer (B4: dead mapping removed)', () => {
-    // .xls is a CFB container refused at ingest as legacy_office; the viewer
-    // mapping was dead and overclaimed support. ADR-027 needs owner correction.
-    const strategy = resolvePreviewStrategy('application/vnd.ms-excel', 'old.xls')
-    expect(strategy.kind).toBe('unsupported')
+  it('sends legacy .doc/.xls/.ppt to the viewer, view-only (A2)', () => {
+    // Legacy binary Office is stored at ingest (classified from CFB stream
+    // names) and previewed by the viewer; ADR-044 supersedes ADR-038's
+    // deferred-legacy clause. canEdit stays DOCX/XLSX/PPTX-only, so no Edit
+    // toggle is ever offered for these.
+    expect(resolvePreviewStrategy('application/msword', 'old.doc')).toEqual({
+      kind: 'viewer',
+      docType: 'doc'
+    })
+    expect(resolvePreviewStrategy('application/vnd.ms-excel', 'old.xls')).toEqual({
+      kind: 'viewer',
+      docType: 'xls'
+    })
+    expect(resolvePreviewStrategy('application/vnd.ms-powerpoint', 'old.ppt')).toEqual({
+      kind: 'viewer',
+      docType: 'ppt'
+    })
+  })
+
+  it('collapses macro/template MIMEs to their base viewer docType', () => {
+    // The docType mapping collapses variants to docx/xlsx/pptx; staying
+    // view-only for them is `isMacroOrTemplateFormat`'s job in the
+    // workspace's canEdit, not the strategy's.
+    expect(
+      resolvePreviewStrategy('application/vnd.ms-word.document.macroEnabled.12', 'a.docm')
+    ).toEqual({ kind: 'viewer', docType: 'docx' })
+    expect(
+      resolvePreviewStrategy(
+        'application/vnd.openxmlformats-officedocument.wordprocessingml.template',
+        'a.dotx'
+      )
+    ).toEqual({ kind: 'viewer', docType: 'docx' })
+    expect(
+      resolvePreviewStrategy('application/vnd.ms-excel.sheet.macroEnabled.12', 'a.xlsm')
+    ).toEqual({ kind: 'viewer', docType: 'xlsx' })
+    expect(
+      resolvePreviewStrategy('application/vnd.ms-powerpoint.presentation.macroEnabled.12', 'a.pptm')
+    ).toEqual({ kind: 'viewer', docType: 'pptx' })
+    expect(
+      resolvePreviewStrategy(
+        'application/vnd.openxmlformats-officedocument.presentationml.template',
+        'a.potx'
+      )
+    ).toEqual({ kind: 'viewer', docType: 'pptx' })
   })
 
   it('keeps RTWiki renderers for Markdown, code/JSON and raw HTML', () => {
@@ -176,16 +215,79 @@ describe('File Note preview policy', () => {
     expect(resolvePreviewStrategy('text/plain', 'a.html')).toEqual({ kind: 'html' })
   })
 
-  it('refuses legacy .doc/.ppt and unknown formats with a clear reason', () => {
-    expect(resolvePreviewStrategy('application/msword', 'old.doc')).toEqual({
-      kind: 'unsupported',
-      reason: 'legacy_office'
+  it('routes diagram-source extensions to the host dispatcher by language', () => {
+    for (const ext of ['mmd', 'mermaid']) {
+      expect(resolvePreviewStrategy('text/plain', `a.${ext}`)).toEqual({
+        kind: 'diagram',
+        language: 'mermaid'
+      })
+    }
+    for (const ext of ['puml', 'plantuml', 'pu', 'wsd', 'iuml']) {
+      expect(resolvePreviewStrategy('text/plain', `a.${ext}`)).toEqual({
+        kind: 'diagram',
+        language: 'plantuml'
+      })
+    }
+    for (const ext of ['dot', 'gv']) {
+      expect(resolvePreviewStrategy('text/plain', `a.${ext}`)).toEqual({
+        kind: 'diagram',
+        language: 'graphviz'
+      })
+    }
+    // Empty mime (signature-less) takes the same extension path.
+    expect(resolvePreviewStrategy('', 'a.puml')).toEqual({
+      kind: 'diagram',
+      language: 'plantuml'
     })
-    expect(resolvePreviewStrategy('application/vnd.ms-powerpoint', 'old.ppt')).toEqual({
-      kind: 'unsupported',
-      reason: 'legacy_office'
+  })
+
+  it('does not route a binary Word .dot template to Graphviz', () => {
+    // Detected from bytes as msword: the .dot name is only a hint and the
+    // text-like branch is never reached — it previews as a legacy Word file.
+    expect(resolvePreviewStrategy('application/msword', 'template.dot')).toEqual({
+      kind: 'viewer',
+      docType: 'doc'
     })
+  })
+
+  it('hides Open externally for diagram sources (/view refuses signature-less text)', () => {
+    const url = '/api/attachments/abc'
+    expect(fileNoteOpenUrl(url, resolvePreviewStrategy('text/plain', 'a.puml'))).toBe('')
+    expect(fileNoteOpenUrl(url, resolvePreviewStrategy('text/plain', 'a.dot'))).toBe('')
+    expect(fileNoteOpenUrl(url, resolvePreviewStrategy('text/plain', 'a.mmd'))).toBe('')
+    // TSV is signature-less text/plain too: same hidden treatment.
+    expect(fileNoteOpenUrl(url, resolvePreviewStrategy('text/plain', 'a.tsv'))).toBe('')
+  })
+
+  it('sends ODT/ODS/ODP/RTF to the viewer (A1)', () => {
     expect(resolvePreviewStrategy('application/vnd.oasis.opendocument.text', 'a.odt')).toEqual({
+      kind: 'viewer',
+      docType: 'odt'
+    })
+    expect(
+      resolvePreviewStrategy('application/vnd.oasis.opendocument.spreadsheet', 'a.ods')
+    ).toEqual({ kind: 'viewer', docType: 'ods' })
+    expect(
+      resolvePreviewStrategy('application/vnd.oasis.opendocument.presentation', 'a.odp')
+    ).toEqual({ kind: 'viewer', docType: 'odp' })
+    expect(resolvePreviewStrategy('application/rtf', 'a.rtf')).toEqual({
+      kind: 'viewer',
+      docType: 'rtf'
+    })
+  })
+
+  it('routes text/plain .tsv to the sheet viewer, never by TSV MIME', () => {
+    expect(resolvePreviewStrategy('text/plain', 'a.tsv')).toEqual({
+      kind: 'viewer',
+      docType: 'tsv'
+    })
+    // text/tab-separated-values is not an accepted detected format, so it
+    // can never be a stored detectedFormat — and must not route by MIME.
+    expect(resolvePreviewStrategy('text/tab-separated-values', 'a.tsv').kind).not.toBe('viewer')
+  })
+
+  it('refuses unknown formats with a clear reason', () => {
+    expect(resolvePreviewStrategy('application/epub+zip', 'a.epub')).toEqual({
       kind: 'unsupported',
       reason: 'no_preview'
     })
@@ -203,9 +305,12 @@ describe('File Note preview policy', () => {
     expect(fileNoteOpenUrl('', resolvePreviewStrategy(PDF_MIME, 'a.pdf'))).toBe('')
   })
 
-  it('hides Open externally for legacy Office files (B5)', () => {
+  it('hides Open externally for legacy Office files (A2: /view excludes them)', () => {
     const url = '/api/attachments/abc'
     expect(fileNoteOpenUrl(url, resolvePreviewStrategy('application/msword', 'old.doc'))).toBe('')
+    expect(
+      fileNoteOpenUrl(url, resolvePreviewStrategy('application/vnd.ms-excel', 'old.xls'))
+    ).toBe('')
     expect(
       fileNoteOpenUrl(url, resolvePreviewStrategy('application/vnd.ms-powerpoint', 'old.ppt'))
     ).toBe('')
@@ -245,17 +350,14 @@ describe('File Note media detection (B3)', () => {
 })
 
 describe('File Note viewer is offline and CSP-clean', () => {
-  it('passes bytes straight through with no CDN fallback and local assets', () => {
-    const bytes = new Uint8Array([0x25, 0x50, 0x44, 0x46])
-    const tuning = viewerRenderTuning(bytes, 'pdf', 'light')
-    expect(tuning.source).toBe(bytes)
-    expect(tuning.source instanceof Uint8Array).toBe(true)
-    expect(tuning.type).toBe('pdf')
-    expect(tuning.pdf.workerFallbackCdn).toBe(false)
-    expect(tuning.pdf.assetsUrl).toBe(VIEWER_PDF_ASSETS_URL)
+  it('wires pdf.js assets same-origin for PDF only, with no CDN fallback (ADR-038)', () => {
+    expect(viewerPdfAssetsUrl('pdf')).toBe(VIEWER_PDF_ASSETS_URL)
+    expect(viewerPdfAssetsUrl('docx')).toBeUndefined()
+    expect(viewerPdfAssetsUrl('xlsx')).toBeUndefined()
+    expect(viewerPdfAssetsUrl('pptx')).toBeUndefined()
+    expect(viewerPdfAssetsUrl('csv')).toBeUndefined()
     expect(VIEWER_PDF_ASSETS_URL.startsWith('/')).toBe(true)
-    expect(JSON.stringify(tuning)).not.toContain('https://')
-    expect(JSON.stringify(tuning)).not.toContain('http://')
+    expect(VIEWER_PDF_ASSETS_URL).not.toContain('://')
   })
 })
 

@@ -1,9 +1,18 @@
 import { type APIRequestContext, expect, type Page, test } from '@playwright/test'
 
 /**
- * The authored-HTML bridge (ADR-035): an HTML note's own JavaScript can read
- * notes through the validated parent bridge, and only when scripting is
- * enabled. The frame stays opaque-origin throughout.
+ * The authored-HTML bridge (ADR-035) was retired by the own-code trust
+ * model (ADR-048): in-app authored pages now run unsandboxed at app origin
+ * with their own scripts executing naturally, so there is no `window.rtwiki`
+ * bridge API, no parent-side bridge handler, and no bridge notice surface
+ * in either preview mode. The inert document builder still carries the
+ * dormant installer text, but nothing installs it (`bridge` is never
+ * passed). These tests pin that absence: if a bridge is ever re-enabled,
+ * they fail rather than silently passing.
+ *
+ * Script execution in authored mode and inertness with `jsEnabled: false`
+ * are covered in depth by `html-preview-authored.pwspec.ts`; File Note
+ * inert previews are covered by `html-preview.pwspec.ts`.
  */
 
 let seq = 0
@@ -30,40 +39,33 @@ async function openPage(page: Page, title: string): Promise<void> {
   await page.getByRole('button', { name: `Open ${title}`, exact: true }).click()
 }
 
-test.describe('authored-HTML bridge', () => {
-  test('reads a note, lists pages and shows a message when JS is enabled', async ({
+test.describe('authored-HTML bridge retired (ADR-048)', () => {
+  test('no bridge API exists when JS is enabled; the authored script runs unsandboxed', async ({
     page,
     request
   }) => {
-    const targetTitle = uniqueTitle('Bridge Target')
-    const targetId = await seedPage(request, targetTitle, 'rich', '[]')
-    const title = uniqueTitle('Bridge Host')
+    const title = uniqueTitle('Bridge Gone Enabled')
     const html = [
       '<p id="out">waiting</p>',
       '<script>',
-      '  (async function () {',
-      '    try {',
-      `      var note = await rtwiki.readNote('${targetId}')`,
-      '      var pages = await rtwiki.listPages()',
-      "      await rtwiki.showMessage('bridge notice')",
-      "      document.getElementById('out').textContent = 'read:' + note.title + '|pages:' + (pages.length > 0 ? 'some' : 'none')",
-      '    } catch (error) {',
-      "      document.getElementById('out').textContent = 'error:' + error.message",
-      '    }',
-      '  })()',
+      "  document.getElementById('out').textContent = 'ran:' + typeof window.rtwiki",
       '</script>'
     ].join('\n')
     await seedPage(request, title, 'html', JSON.stringify({ version: 3, html, jsEnabled: true }))
     await openPage(page, title)
 
+    const iframe = page.getByTestId('preview-iframe')
+    await expect(iframe).toBeVisible()
+    // ADR-048: authored pages preview unsandboxed — no sandbox attribute.
+    expect(await iframe.getAttribute('sandbox')).toBeNull()
+
     const frame = page.frameLocator('[data-testid="preview-iframe"]')
-    await expect(frame.locator('#out')).toContainText(`read:${targetTitle}`, { timeout: 20_000 })
-    await expect(frame.locator('#out')).toContainText('pages:some')
-    await expect(page.getByTestId('preview-bridge-notice')).toContainText('bridge notice')
+    await expect(frame.locator('#out')).toContainText('ran:undefined', { timeout: 20_000 })
+    await expect(page.getByTestId('preview-bridge-notice')).toHaveCount(0)
   })
 
-  test('no bridge API exists when JS is disabled', async ({ page, request }) => {
-    const title = uniqueTitle('Bridge Off')
+  test('no bridge API exists when JS is disabled (inert preview)', async ({ page, request }) => {
+    const title = uniqueTitle('Bridge Gone Off')
     await seedPage(
       request,
       title,
@@ -74,14 +76,24 @@ test.describe('authored-HTML bridge', () => {
 
     const iframe = page.getByTestId('preview-iframe')
     await expect(iframe).toBeVisible()
+    await expect(iframe).toHaveAttribute('sandbox', 'allow-scripts')
     const srcdoc = (await iframe.getAttribute('srcdoc')) ?? ''
-    // The bootstrap carries the bridge code, but inert mode must never call it.
+    // The inert bootstrap carries the dormant installer text, but inert mode
+    // must never call it, and no bridge global may exist in the frame.
     expect(srcdoc).not.toContain('installBridge();')
     expect(srcdoc).not.toContain('__BRIDGE_INSTALL__')
+    const frame = page.frameLocator('[data-testid="preview-iframe"]')
+    const bridgeType = await frame
+      .locator('#out')
+      .evaluate(() => typeof (window as unknown as Record<string, unknown>).rtwiki)
+    expect(bridgeType).toBe('undefined')
   })
 
-  test('a request with the wrong channel gets no response', async ({ page, request }) => {
-    const title = uniqueTitle('Bridge Spoof')
+  test('a forged bridge request gets no response (no parent bridge handler)', async ({
+    page,
+    request
+  }) => {
+    const title = uniqueTitle('Bridge Gone Spoof')
     const html = [
       '<script>',
       "  window.addEventListener('message', function (event) {",
@@ -96,52 +108,5 @@ test.describe('authored-HTML bridge', () => {
 
     const frame = page.frameLocator('[data-testid="preview-iframe"]')
     await expect(frame.locator('html[data-spoof="none"]')).toBeAttached({ timeout: 15_000 })
-  })
-
-  test('bridge errors reach the page: missing note and invalid id', async ({ page, request }) => {
-    const title = uniqueTitle('Bridge Errors')
-    const html = [
-      '<p id="missing">waiting</p>',
-      '<p id="invalid">waiting</p>',
-      '<script>',
-      "  rtwiki.readNote('00000000-0000-4000-8000-000000000000').then(",
-      "    function () { document.getElementById('missing').textContent = 'resolved' },",
-      "    function (error) { document.getElementById('missing').textContent = 'error:' + error.message }",
-      '  )',
-      "  rtwiki.readNote('not-an-id').then(",
-      "    function () { document.getElementById('invalid').textContent = 'resolved' },",
-      "    function (error) { document.getElementById('invalid').textContent = 'error:' + error.message }",
-      '  )',
-      '</script>'
-    ].join('\n')
-    await seedPage(request, title, 'html', JSON.stringify({ version: 3, html, jsEnabled: true }))
-    await openPage(page, title)
-
-    const frame = page.frameLocator('[data-testid="preview-iframe"]')
-    await expect(frame.locator('#missing')).toHaveText('error:not_found', { timeout: 20_000 })
-    await expect(frame.locator('#invalid')).toHaveText('error:invalid_id')
-  })
-
-  test('a burst over the rate limit is answered with rate_limited', async ({ page, request }) => {
-    const title = uniqueTitle('Bridge Rate')
-    const html = [
-      '<p id="out">waiting</p>',
-      '<script>',
-      '  var calls = []',
-      '  for (var i = 0; i < 30; i++) {',
-      '    calls.push(rtwiki.showMessage("m" + i).then(function () { return "ok" }, function (error) { return error.message }))',
-      '  }',
-      '  Promise.all(calls).then(function (results) {',
-      "    document.getElementById('out').textContent = 'limited:' + results.filter(function (r) { return r === 'rate_limited' }).length",
-      '  })',
-      '</script>'
-    ].join('\n')
-    await seedPage(request, title, 'html', JSON.stringify({ version: 3, html, jsEnabled: true }))
-    await openPage(page, title)
-
-    const frame = page.frameLocator('[data-testid="preview-iframe"]')
-    await expect(frame.locator('#out')).toContainText('limited:', { timeout: 20_000 })
-    const text = (await frame.locator('#out').textContent()) ?? ''
-    expect(Number(text.split(':')[1])).toBeGreaterThan(0)
   })
 })

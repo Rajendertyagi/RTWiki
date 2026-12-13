@@ -7,6 +7,7 @@ import type { Context } from 'hono'
 import { Hono } from 'hono'
 import type { getDb } from '../database/index.js'
 import * as service from '../services/schedule-service.js'
+import { errorMessage } from '../utils/shared.js'
 import { readJson } from './schedule.js'
 
 function badRequest(c: Context, message: string): Response {
@@ -108,8 +109,4 @@ export function createSchedulePresetRoutes(getDbFn: () => ReturnType<typeof getD
   })
 
   return routes
-}
-
-function errorMessage(err: unknown): string {
-  return err instanceof Error ? err.message : String(err)
 }

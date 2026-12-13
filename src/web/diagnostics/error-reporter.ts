@@ -43,7 +43,8 @@ const CANNED_MESSAGES: Record<SafeEvent, string> = {
   rich_note_parse_error: 'Stored Rich Note content could not be parsed.',
   rich_note_save_error: 'Saving the Rich Note failed.',
   rich_note_init_error: 'Initializing the Rich Note editor failed.',
-  html_preview_error: 'Building the sandboxed HTML preview failed.'
+  html_preview_error: 'Building the sandboxed HTML preview failed.',
+  render_mount_execute: 'Render Note code failed to execute.'
 }
 
 /** Maps client-error events onto their Debug Mode error-category events. */

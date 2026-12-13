@@ -101,12 +101,13 @@ export function insertAttachment(
    * The bytes and the metadata go in as one statement, so an attachment can never exist
    * as one without the other.
    *
-   * `data` is null only for a **signature-less** document (`.txt`, `.md`, `.html`),
-   * whose text is stored and whose bytes are neither served nor kept — they could never
-   * be identified, so the serving path refused them anyway, and holding them only
-   * duplicated dead weight into every backup. `bytes_stored` is written alongside
-   * precisely so that this row is not mistaken for a half-finished ADR-014 migration;
-   * backup refuses to run over `data IS NULL` without it.
+   * `data` is null only for a **legacy signature-less** row written before
+   * migration 011, whose bytes were discarded at upload and cannot be
+   * backfilled (ADR-023). New signature-less imports (`.txt`, `.md`,
+   * `.html`, `.csv`) **do** store their original bytes and are served as
+   * forced downloads. `bytes_stored` is written alongside precisely so a
+   * legacy null-bytes row is not mistaken for a half-finished ADR-014
+   * migration; backup refuses to run over `data IS NULL` without it.
    *
    * The two must agree, so one is derived from the other here rather than trusted from
    * the caller: a row claiming bytes it does not have is the exact corruption the flag

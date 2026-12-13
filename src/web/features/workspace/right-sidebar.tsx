@@ -2,13 +2,12 @@ import { ActionIcon, Divider, ScrollArea, Stack, Text, Tooltip } from '@mantine/
 import type { PageType } from '@rtwiki/shared/contracts/pages'
 import type { NoteColor, NoteIcon } from '@rtwiki/shared/schemas/note-identity'
 import { IconLayoutSidebar } from '@tabler/icons-react'
-import { useEffect, useRef, useState } from 'react'
 import { PageIdentityBadge } from '../../components/page-identity-badge.js'
 import { LAYOUT, UI_TEXT } from '../../config/index.js'
-import { getBacklinks } from '../../services/pages-api.js'
 import type { CSSVars } from '../../style-props.js'
 import type { DocumentOutlineEntry } from '../rich-editor/document.js'
 import classes from './right-sidebar.module.css'
+import { useBacklinks } from './use-page-links.js'
 
 export interface BacklinkEntryView {
   id: string
@@ -65,35 +64,12 @@ export function RightSidebar({
   onCollapse,
   width = LAYOUT.rightSidebarWidth
 }: RightSidebarProps): JSX.Element {
-  const [backlinks, setBacklinks] = useState<BacklinkEntryView[] | null>(null)
-  const backlinksKeyRef = useRef<string | null>(null)
-
-  // Backlinks are fetched per open page and refetched when the page changes.
+  // Backlinks come from the shared page-links store (also used by the
+  // status bar): one flight per page+updatedDate, cached only on success,
+  // so a failed fetch retries on the next mount instead of sticking empty.
   // A null list means "not loaded / not applicable"; errors degrade to the
   // empty state rather than blocking the sidebar.
-  useEffect(() => {
-    if (!pageId) {
-      setBacklinks(null)
-      return
-    }
-    // The cache key includes updatedDate so a save while the page is open
-    // (link added/removed) refreshes the list without remounting.
-    const cacheKey = `${pageId}:${updatedDate}`
-    if (backlinksKeyRef.current === cacheKey) return
-    backlinksKeyRef.current = cacheKey
-    let cancelled = false
-    setBacklinks(null)
-    getBacklinks(pageId)
-      .then((entries) => {
-        if (!cancelled) setBacklinks(entries)
-      })
-      .catch(() => {
-        if (!cancelled) setBacklinks([])
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [pageId, updatedDate])
+  const backlinks = useBacklinks(pageId, updatedDate)
   return (
     <aside
       className={classes.panel}

@@ -42,6 +42,22 @@ Architecture Decision Records (ADRs) capture significant design decisions made d
 | [ADR-034](ADR-034-jsx-preview-first-workspace.md) | JSX Note Preview-First Workspace | **Accepted** (supersedes only the workspace surface of ADR-031) |
 | [ADR-035](ADR-035-authored-html-bridge.md) | Authored-HTML Bridge | **Accepted** (owner sign-off accepting the exfiltration risk; sandbox unchanged) |
 | [ADR-036](ADR-036-markdown-dialect-syntax.md) | Markdown Dialect Syntax | **Accepted** (owner sign-off on this record pending) |
+| [ADR-037](ADR-037-user-templates-and-snippets.md) | User Templates and Snippets | **Accepted** (implemented and audited on `feature/templates-snippets`; owner sign-off pending) |
+| [ADR-038](ADR-038-office-engine-file-note-viewer.md) | Office Engine as the File Note Viewer | **Accepted** (supersedes only ADR-027's viewer-library choice, its stale `.xls` clause, and narrowly its CSP sentence for `img-src`) |
+| [ADR-039](ADR-039-diagram-renderer-languages.md) | PlantUML and Graphviz Diagram Languages | **Accepted** (Rich diagram block only; Diagram page surfaces are Phase E2) |
+| [ADR-040](ADR-040-visual-page-diagram-languages.md) | Diagram Languages on Visual Pages | **Accepted** (optional `language` field, no migration; E2 scope only) |
+| [ADR-041](ADR-041-sandboxed-diagram-hydration.md) | Sandboxed Diagram Hydration in HTML Previews | **Accepted** (inline-bootstrap delivery; no CSP/sandbox change; E5 scope only) |
+| [ADR-042](ADR-042-render-note-diagram-hydration.md) | Render Note Diagram Hydration | **Accepted** (DOM-class contract, static bundling; E6 scope only) |
+| [ADR-043](ADR-043-file-note-opendocument-rtf-tsv-preview.md) | File Note Previews for OpenDocument, Rich Text and TSV | **Accepted** (supersedes only ADR-038 decision 4's format scope) |
+| [ADR-044](ADR-044-legacy-office-view-only.md) | Legacy Binary Office Stored and Previewed View-Only | **Accepted** (supersedes only ADR-038 decision 4's deferred-legacy clause) |
+| [ADR-045](ADR-045-file-note-chrome-ownership.md) | File Note Chrome Ownership — Engine Toolbar + Host Action Strip | **Accepted** (supersedes only ADR-038's placement clauses for File Notes) |
+| [ADR-046](ADR-046-main-app-csp-removal.md) | Main-App CSP Removal | **Accepted** (owner decision 2026-12-12; supersedes ADR-038 decision 2's CSP record and ADR-041/042's no-CSP-change clauses for the main app only) |
+| [ADR-047](ADR-047-diagram-official-engines.md) | Official Graphviz and PlantUML Engines on Host Surfaces | **Accepted** (owner decisions 2026-12-12; supersedes ADR-039's renderer-choice clauses for host surfaces only; ADR-041/042 frames unchanged) |
+| [ADR-048](ADR-048-sandbox-own-code-trust-model.md) | Sandbox — Own-Code Trust Model (Trilium-style) | **Accepted** (owner decision 2026-12-12; supersedes the sandbox/frame clauses of ADR-007, ADR-028, ADR-032, ADR-035 and the delivery clauses of ADR-041/042; inert outside-code path unchanged) |
+| [ADR-049](ADR-049-preview-diagram-dispatcher.md) | Official Diagram Dispatcher for Render Note and Authored HTML Preview Hydration | **Accepted** (owner decision 2026-12-12; partially supersedes ADR-047's hybrid preview limitation and ADR-042's hydration delivery; inert File Note preview unchanged) |
+| [ADR-050](ADR-050-file-note-three-action-ux.md) | File Note Three-Action UX (New / Add / Import) | **Accepted** (owner decision 2026-12-12; label/UX only, no data-model change; records the Replace-file rename against ADR-038/ADR-044 without editing them) |
+| [ADR-051](ADR-051-diagram-dark-adaptation.md) | Diagram Dark-Mode Adaptation (Display-Only SVG Recolour) | **Accepted** (owner decision 2026-12-12; measured-palette remap after sanitize for host PlantUML/Graphviz only; Mermaid and inert frame previews unchanged; language selector edit-only) |
+| [ADR-052](ADR-052-file-note-chrome-homogeneity.md) | File Note Chrome Homogeneity — Shared Toolbar Row, Flush Viewer | **Accepted** (owner decision 2026-12-12; supersedes ADR-045 decision 2 and decision 1's shared-row sentence, ebar clauses preserved; `.preview` framing removal is a new decision; demo top bar not adopted) |
 
 ## How to Read an ADR
 

@@ -1,16 +1,9 @@
-import { afterAll, afterEach, beforeAll, describe, expect, it, jest, mock } from 'bun:test'
+import { afterAll, beforeAll, describe, expect, it, mock } from 'bun:test'
 import { fileURLToPath } from 'node:url'
 import * as oxboxModule from 'oxbox'
-import {
-  RENDER_BRIDGE_VERSION,
-  RENDER_FRAME_RUNTIME_PATH,
-  RENDER_HEARTBEAT_TIMEOUT_MS,
-  RENDER_MAX_CODE_BYTES,
-  RENDER_MAX_PAYLOAD_BYTES,
-  RENDER_RATE_LIMIT_MAX,
-  RENDER_RATE_WINDOW_MS,
-  RENDER_READY_TIMEOUT_MS
-} from '../src/shared/constants/index.js'
+import { RENDER_MAX_CODE_BYTES, RENDER_MAX_PAYLOAD_BYTES } from '../src/shared/constants/index.js'
+import type { PageType } from '../src/shared/contracts/pages.js'
+import { parseCodeContent } from '../src/shared/schemas/code-content.js'
 import {
   createEmptyRenderContent,
   parseRenderContent,
@@ -23,40 +16,74 @@ import {
   compileRenderSource
 } from '../src/web/features/render-note/compiler.js'
 import {
-  buildRenderCsp,
-  buildRenderDocument,
-  escapeScriptContent,
-  generateRenderChannelId,
-  RenderBuildError
-} from '../src/web/features/render-note/render-document.js'
-import type { RenderRequestResult } from '../src/web/features/render-note/render-frame.js'
-import {
-  isRenderRequestOp,
-  isValidRenderFrameMessage,
-  isValidRenderHostMessage,
+  createRenderApi,
+  RENDER_REQUEST_OPS,
   type RenderRequestOp
-} from '../src/web/features/render-note/render-messages.js'
-import { resolveLinkedSource } from '../src/web/features/render-note/render-source.js'
+} from '../src/web/features/render-note/render-mount.js'
 import { sharedDom } from './utils/dom-harness.js'
 
-const CHANNEL = '0123456789abcdef0123456789abcdef'
-const NONCE = 'YWJjZGVmZ2hpamtsbW5vcA=='
+/**
+ * Pure resolution of a Render Note's linked source record.
+ *
+ * Only a living Code Note is accepted. A missing, deleted or retyped target
+ * resolves to null so the caller reports it instead of executing stale bytes.
+ * This lived in `src/web/features/render-note/render-source.ts` until the
+ * deep audit found no production importer — only this test — so the helper
+ * moved here with its tests rather than keeping a production module alive
+ * for a test-only consumer.
+ */
+interface LinkablePage {
+  id: string
+  title: string
+  pageType: PageType
+  content: string
+}
+
+interface ResolvedRenderSource {
+  title: string
+  source: string
+}
+
+function resolveLinkedSource(
+  sourceId: string,
+  linkablePages: readonly LinkablePage[]
+): ResolvedRenderSource | null {
+  if (sourceId.length === 0) return null
+  const page = linkablePages.find((entry) => entry.id === sourceId)
+  if (page?.pageType !== 'code') return null
+  const parsed = parseCodeContent(page.content)
+  return parsed.ok ? { title: page.title, source: parsed.content.source } : null
+}
 
 /**
  * Phase 10 — Render Note. These tests exercise the pure contract of the
- * isolated runtime: schema, compiler, srcdoc/CSP, bridge validation and source
- * resolution. Browser-only behaviour (actual iframe execution, WebView2) is
- * covered by the Phase 0 Playwright proof and reported as unverified here.
+ * main-app mount (ADR-048): schema, compiler, the direct `api` object and
+ * source resolution. Browser-only behaviour (actual execution in the built
+ * app) is covered by the Playwright specs.
  */
 
 describe('Render Note content schema', () => {
-  it('creates a disabled JSX component note by default', () => {
+  it('creates an enabled JSX component note by default (ADR-048)', () => {
     const content = createEmptyRenderContent()
     expect(content.version).toBe(2)
     expect(content.source).toBe('')
     expect(content.mode).toBe('component')
-    expect(content.enabled).toBe(false)
+    expect(content.enabled).toBe(true)
     expect(content.language).toBe('jsx')
+  })
+
+  it('preserves a stored disabled flag exactly (disable switch persistence)', () => {
+    const parsed = parseRenderContent(
+      JSON.stringify({
+        version: 2,
+        source: 'x',
+        mode: 'component',
+        enabled: false,
+        language: 'jsx'
+      })
+    )
+    expect(parsed.ok).toBe(true)
+    if (parsed.ok) expect(parsed.content.enabled).toBe(false)
   })
 
   it('round-trips a canonical v2 document exactly', () => {
@@ -257,6 +284,71 @@ describe('compiler worker fallback and init retry (obs 1)', () => {
     }
   })
 
+  it('times out a hung worker, surfaces the error, and retries with a fresh worker', async () => {
+    // Fresh module state: no live worker, workerBroken=false. The first fake
+    // worker never replies (a hung compile); the deadline must settle the
+    // pending request instead of leaving the note pending forever, terminate
+    // the hung worker, and let the next compile spawn a fresh one — without
+    // ever compiling on the UI thread as a fallback.
+    const mod = await import(
+      `../src/web/features/render-note/compiler.js?obs1-worker-timeout=${Date.now()}`
+    )
+    const prevWindow = (globalThis as unknown as { window?: unknown }).window
+    const prevWorker = (globalThis as unknown as { Worker?: unknown }).Worker
+    let workerConstructed = 0
+    const terminated: boolean[] = []
+    try {
+      ;(globalThis as unknown as { window: unknown }).window = globalThis
+      ;(globalThis as unknown as { Worker: unknown }).Worker = class FakeWorker {
+        onmessage: ((event: { data: unknown }) => void) | null = null
+        onerror: ((event: unknown) => void) | null = null
+        constructor() {
+          workerConstructed += 1
+          terminated.push(false)
+        }
+        postMessage(message: { id: number }): void {
+          // Only the second worker ever answers; the first hangs.
+          if (workerConstructed < 2) return
+          this.onmessage?.({ data: { id: message.id, ok: true, code: 'fresh-worker-code' } })
+        }
+        terminate(): void {
+          terminated[workerConstructed - 1] = true
+        }
+      }
+      mod.__setRenderCompilerWorkerTimeoutMsForTests(50)
+      const hung = await mod.compileRenderSource(
+        'export default function Note(){ return <div>Hello</div>; }',
+        'component',
+        'jsx'
+      )
+      expect(hung.ok).toBe(false)
+      if (!hung.ok) expect(hung.error).toContain('timed out')
+      expect(workerConstructed).toBe(1)
+      expect(terminated[0], 'the hung worker must be terminated on timeout').toBe(true)
+
+      const retried = await mod.compileRenderSource(
+        'export default function Note(){ return <div>Again</div>; }',
+        'component',
+        'jsx'
+      )
+      expect(workerConstructed, 'the next compile must spawn a fresh worker').toBe(2)
+      expect(retried.ok).toBe(true)
+      if (retried.ok) expect(retried.code).toBe('fresh-worker-code')
+    } finally {
+      mod.__setRenderCompilerWorkerTimeoutMsForTests(null)
+      if (prevWorker === undefined) {
+        delete (globalThis as unknown as { Worker?: unknown }).Worker
+      } else {
+        ;(globalThis as unknown as { Worker: unknown }).Worker = prevWorker
+      }
+      if (prevWindow === undefined) {
+        delete (globalThis as unknown as { window?: unknown }).window
+      } else {
+        ;(globalThis as unknown as { window: unknown }).window = prevWindow
+      }
+    }
+  })
+
   it('retries init after a rejected init() (initPromise cleared on rejection)', async () => {
     // Force the direct path: the worker path has its own test above, and this
     // one is about oxbox init retry. Ambient jsdom/window globals must not
@@ -307,141 +399,44 @@ describe('compiler worker fallback and init retry (obs 1)', () => {
   })
 })
 
-describe('isolated frame document and CSP', () => {
-  it('emits the exact Phase 0 directive set with no network or eval escape', () => {
-    const csp = buildRenderCsp(NONCE)
-    expect(csp).toContain("default-src 'none'")
-    expect(csp).toContain(`script-src 'nonce-${NONCE}'`)
-    expect(csp).toContain("script-src-attr 'none'")
-    expect(csp).toContain("style-src 'unsafe-inline'")
-    expect(csp).toContain("connect-src 'none'")
-    expect(csp).toContain("img-src 'none'")
-    expect(csp).toContain("font-src 'none'")
-    expect(csp).toContain("media-src 'none'")
-    expect(csp).toContain("object-src 'none'")
-    expect(csp).toContain("frame-src 'none'")
-    expect(csp).toContain("worker-src 'none'")
-    expect(csp).toContain("base-uri 'none'")
-    expect(csp).toContain("form-action 'none'")
-    expect(csp).not.toContain('unsafe-eval')
-    expect(csp).not.toContain('wasm-unsafe-eval')
-    expect(csp).not.toContain("'self'")
+describe('direct api (ADR-048 main-app mount)', () => {
+  it('allowlists only the three actions', () => {
+    expect(RENDER_REQUEST_OPS).toEqual(['readNote', 'createNote', 'showMessage'])
   })
 
-  it('builds a srcdoc with nonce, channel, local runtime and no same-origin grant', () => {
-    const doc = buildRenderDocument({
-      nonce: NONCE,
-      channelId: CHANNEL,
-      userScript: '__rtwikiRender.runScript();'
+  it('delegates readCurrentNote, createNote and showMessage to the host handler', async () => {
+    const calls: Array<{ op: RenderRequestOp; payload: Record<string, unknown> }> = []
+    const api = createRenderApi(async (op, payload) => {
+      calls.push({ op, payload })
+      return { ok: true, value: { op } }
     })
-    // The CSP is attribute-escaped inside the meta tag, so quotes become &#39;.
-    expect(doc).toContain(`nonce-${NONCE}`)
-    expect(doc).toContain(`nonce="${NONCE}"`)
-    expect(doc).toContain(CHANNEL)
-    expect(doc).toContain(`src="${RENDER_FRAME_RUNTIME_PATH}"`)
-    expect(doc).not.toContain('sandbox=')
-    expect(doc).not.toContain('allow-same-origin')
-    expect(doc).not.toContain('http://')
-    expect(doc).not.toContain('https://')
-  })
-
-  it('escapes closing script sequences in authored code', () => {
-    expect(escapeScriptContent('a</script>b</SCRIPT>c')).toBe('a<\\/script>b<\\/SCRIPT>c')
-    const doc = buildRenderDocument({
-      nonce: NONCE,
-      channelId: CHANNEL,
-      userScript: 'const x = "</script>";'
+    await expect(api.readCurrentNote()).resolves.toEqual({ op: 'readNote' })
+    await expect(api.createNote({ title: 'A note', content: 'body' })).resolves.toEqual({
+      op: 'createNote'
     })
-    expect(doc).not.toContain('"</script>"')
+    await expect(api.showMessage('hello')).resolves.toEqual({ op: 'showMessage' })
+    expect(calls).toEqual([
+      { op: 'readNote', payload: {} },
+      { op: 'createNote', payload: { title: 'A note', content: 'body' } },
+      { op: 'showMessage', payload: { message: 'hello' } }
+    ])
   })
 
-  it('rejects invalid nonce and channel inputs', () => {
-    expect(() =>
-      buildRenderDocument({ nonce: 'bad nonce', channelId: CHANNEL, userScript: '' })
-    ).toThrow(RenderBuildError)
-    expect(() => buildRenderDocument({ nonce: NONCE, channelId: 'zzz', userScript: '' })).toThrow(
-      RenderBuildError
-    )
+  it('rejects an empty title or message before reaching the host', async () => {
+    const api = createRenderApi(async () => ({ ok: true }))
+    await expect(api.createNote({ title: '' })).rejects.toThrow('title is required')
+    await expect(api.showMessage('')).rejects.toThrow('message is required')
   })
 
-  it('generates a fresh 32-hex-char channel per build', () => {
-    const a = generateRenderChannelId()
-    const b = generateRenderChannelId()
-    expect(a).toMatch(/^[0-9a-f]{32}$/)
-    expect(a).not.toBe(b)
-  })
-})
-
-describe('versioned postMessage bridge', () => {
-  const valid = {
-    v: RENDER_BRIDGE_VERSION,
-    channel: CHANNEL,
-    type: 'rtwiki-render-ready'
-  }
-
-  it('accepts a well-formed frame message', () => {
-    expect(isValidRenderFrameMessage(valid)).toBe(true)
+  it('surfaces a refused host request as a rejection', async () => {
+    const api = createRenderApi(async () => ({ ok: false }))
+    await expect(api.readCurrentNote()).rejects.toThrow('refused')
   })
 
-  it('rejects a wrong version, wrong channel and unknown type', () => {
-    expect(isValidRenderFrameMessage({ ...valid, v: 99 })).toBe(false)
-    expect(isValidRenderFrameMessage({ ...valid, channel: 'not-a-channel' })).toBe(false)
-    expect(isValidRenderFrameMessage({ ...valid, type: 'rtwiki-delete-all' })).toBe(false)
-  })
-
-  it('rejects unknown fields and oversized payloads', () => {
-    expect(isValidRenderFrameMessage({ ...valid, extra: true })).toBe(false)
+  it('rejects a payload over the byte cap', async () => {
+    const api = createRenderApi(async () => ({ ok: true }))
     const big = 'x'.repeat(RENDER_MAX_PAYLOAD_BYTES + 1)
-    expect(
-      isValidRenderFrameMessage({
-        ...valid,
-        type: 'rtwiki-render-request',
-        requestId: 'aaaaaaaaaaaaaaaa',
-        op: 'showMessage',
-        payload: { message: big }
-      })
-    ).toBe(false)
-  })
-
-  it('measures payload size in UTF-8 bytes, not UTF-16 code units', () => {
-    // 😀 is 2 UTF-16 code units but 4 UTF-8 bytes. Build a payload whose JSON
-    // string length stays under the byte limit while its UTF-8 byte length exceeds it.
-    const emoji = '😀'
-    const overhead = new TextEncoder().encode(JSON.stringify({ message: '' })).byteLength
-    const emojiBytes = new TextEncoder().encode(emoji).byteLength
-    const count = Math.floor((RENDER_MAX_PAYLOAD_BYTES - overhead) / emojiBytes) + 1
-    const message = emoji.repeat(count)
-    const payload = { message }
-    expect(JSON.stringify(payload).length).toBeLessThanOrEqual(RENDER_MAX_PAYLOAD_BYTES)
-    expect(new TextEncoder().encode(JSON.stringify(payload)).byteLength).toBeGreaterThan(
-      RENDER_MAX_PAYLOAD_BYTES
-    )
-    expect(
-      isValidRenderFrameMessage({
-        ...valid,
-        type: 'rtwiki-render-request',
-        requestId: 'aaaaaaaaaaaaaaaa',
-        op: 'showMessage',
-        payload
-      })
-    ).toBe(false)
-  })
-
-  it('validates host responses and stops, and allowlists only three actions', () => {
-    expect(
-      isValidRenderHostMessage({
-        v: RENDER_BRIDGE_VERSION,
-        channel: CHANNEL,
-        type: 'rtwiki-render-response',
-        requestId: 'aaaaaaaaaaaaaaaa',
-        ok: true
-      })
-    ).toBe(true)
-    expect(isValidRenderHostMessage({ ...valid, type: 'rtwiki-render-ready' })).toBe(false)
-    expect(isRenderRequestOp('readNote')).toBe(true)
-    expect(isRenderRequestOp('createNote')).toBe(true)
-    expect(isRenderRequestOp('showMessage')).toBe(true)
-    expect(isRenderRequestOp('deleteAll')).toBe(false)
+    await expect(api.createNote({ title: 't', content: big })).rejects.toThrow('too large')
   })
 })
 
@@ -478,40 +473,32 @@ describe('linked source resolution', () => {
   })
 })
 
-describe('offline, isolated runtime source contract', () => {
+describe('main-app mount source contract (ADR-048)', () => {
   const readSource = async (relative: string): Promise<string> =>
     await Bun.file(fileURLToPath(new URL(relative, import.meta.url))).text()
 
-  it('never reaches host storage, network, cookies or the host React tree', async () => {
-    const frame = await readSource('../src/web/features/render-note/frame-runtime.ts')
-    expect(frame).not.toContain('fetch(')
-    expect(frame).not.toContain('localStorage')
-    expect(frame).not.toContain('sessionStorage')
-    expect(frame).not.toContain('document.cookie')
-    expect(frame).not.toContain('indexedDB')
-    expect(frame).not.toContain('XMLHttpRequest')
-    expect(frame).toContain("from 'react/jsx-runtime'")
-    expect(frame).toContain("from 'react-dom/client'")
-    // The frame runtime is a standalone entry; it may import only pure shared
-    // constants, never a host web feature or the host React tree.
-    expect(frame).not.toContain("from '../html/")
-    expect(frame).not.toContain("from '../pages/")
-    expect(frame).not.toContain('render-note-workspace')
+  it('mounts host-side with no iframe and no message bridge', async () => {
+    const mount = await readSource('../src/web/features/render-note/render-mount.tsx')
+    expect(mount).not.toContain('<iframe')
+    expect(mount).not.toContain("addEventListener('message'")
+    expect(mount).toContain("from 'react/jsx-runtime'")
+    expect(mount).toContain('createRenderApi')
   })
 
-  it('keeps the frame runtime out of the host workspace module', async () => {
+  it('keeps the retired frame runtime out of the host workspace module', async () => {
     const workspace = await readSource('../src/web/features/render-note/render-note-workspace.tsx')
     expect(workspace).not.toContain('frame-runtime')
+    expect(workspace).toContain('render-mount.js')
     const registry = await readSource('../src/web/features/pages/page-type-registry.ts')
     expect(registry).toContain('render-note/render-note-workspace.js')
   })
 })
 
-// The disabled state is a DOM-observable guarantee: no iframe exists at all
-// until the user explicitly enables active content. Mount the real component
-// in the shared jsdom to assert that, not just the prop wiring.
+// The disabled state is a DOM-observable guarantee: no code executes at all
+// while the per-note switch is off. Mount the real component in the shared
+// jsdom to assert that, not just the prop wiring.
 let dom: ReturnType<typeof sharedDom>
-let renderFrameModule: typeof import('../src/web/features/render-note/render-frame.js')
+let renderMountModule: typeof import('../src/web/features/render-note/render-mount.js')
 const realConsoleError = console.error
 const realEvent = globalThis.Event
 const realMouseEvent = globalThis.MouseEvent
@@ -536,7 +523,7 @@ beforeAll(async () => {
     }
   }
   console.error = () => {}
-  renderFrameModule = await import('../src/web/features/render-note/render-frame.js')
+  renderMountModule = await import('../src/web/features/render-note/render-mount.js')
 })
 
 afterAll(() => {
@@ -550,52 +537,6 @@ afterAll(() => {
   delete globals.getComputedStyle
 })
 
-describe('RenderFrame disabled by default', () => {
-  it('renders no iframe while active content is disabled', async () => {
-    const React = await import('react')
-    const { act } = React as unknown as {
-      act: (cb: () => void | Promise<void>) => Promise<void>
-    }
-    const { MantineProvider } = await import('@mantine/core')
-    const { createRoot } = await import('react-dom/client')
-    const container = dom.window.document.createElement('div')
-    dom.window.document.body.appendChild(container)
-    const root = createRoot(container)
-    await act(async () => {
-      root.render(
-        React.createElement(
-          MantineProvider,
-          { env: 'test' },
-          React.createElement(renderFrameModule.RenderFrame, {
-            code: '__rtwikiRender.runScript();',
-            mode: 'script' as const,
-            enabled: false,
-            buildKey: 0
-          })
-        )
-      )
-    })
-    try {
-      expect(container.querySelector('[data-testid="render-frame-iframe"]')).toBeNull()
-      expect(container.querySelector('[data-testid="render-frame-disabled"]')).not.toBeNull()
-    } finally {
-      await act(async () => {
-        root.unmount()
-      })
-      container.remove()
-    }
-  })
-})
-
-// ---------------------------------------------------------------------------
-// Enabled-state, watchdog and adversarial-bridge coverage.
-//
-// These mount the real RenderFrame in the shared jsdom (same harness as the
-// disabled-state test above) and drive it through actual `message` events. The
-// frame's channel is read back out of the generated srcdoc so every injected
-// message uses the exact per-build token the component is checking.
-// ---------------------------------------------------------------------------
-
 type ActFn = (cb: () => void | Promise<void>) => Promise<void>
 
 async function getAct(): Promise<ActFn> {
@@ -603,373 +544,161 @@ async function getAct(): Promise<ActFn> {
   return (React as unknown as { act: ActFn }).act
 }
 
-interface MountedFrame {
+interface MountedRender {
   container: HTMLDivElement
   root: { unmount: () => void }
-  iframe: HTMLIFrameElement
-  win: Window
-  channel: string
-  posted: Array<Record<string, unknown>>
   errors: string[]
   readyCalls: number[]
-  requestCalls: Array<{ op: string; payload: Record<string, unknown> }>
+  requestCalls: Array<{ op: RenderRequestOp; payload: Record<string, unknown> }>
 }
 
-function channelFromSrcdoc(srcdoc: string): string {
-  const match = /channel:\s*"([0-9a-f]{32})"/.exec(srcdoc)
-  if (!match) throw new Error('Render channel not found in srcdoc')
-  return match[1]
-}
-
-async function mountEnabledFrame(options?: {
-  respond?: (op: RenderRequestOp, payload: Record<string, unknown>) => RenderRequestResult
-}): Promise<MountedFrame> {
+async function mountRender(options: {
+  code: string
+  enabled?: boolean
+  mode?: 'component' | 'script'
+}): Promise<MountedRender> {
   const React = await import('react')
   const act = await getAct()
   const { MantineProvider } = await import('@mantine/core')
   const { createRoot } = await import('react-dom/client')
-
   const container = dom.window.document.createElement('div')
   dom.window.document.body.appendChild(container)
   const root = createRoot(container)
-  const posted: Array<Record<string, unknown>> = []
   const errors: string[] = []
   const readyCalls: number[] = []
-  const requestCalls: Array<{ op: string; payload: Record<string, unknown> }> = []
-
-  const onRequest = async (
-    op: RenderRequestOp,
-    payload: Record<string, unknown>
-  ): Promise<RenderRequestResult> => {
-    requestCalls.push({ op, payload })
-    return options?.respond ? options.respond(op, payload) : { ok: true, value: { op } }
-  }
-
+  const requestCalls: Array<{ op: RenderRequestOp; payload: Record<string, unknown> }> = []
   await act(async () => {
     root.render(
       React.createElement(
         MantineProvider,
         { env: 'test' },
-        React.createElement(renderFrameModule.RenderFrame, {
-          code: '__rtwikiRender.runScript();',
-          mode: 'script' as const,
-          enabled: true,
-          buildKey: 0,
-          nonce: NONCE,
+        React.createElement(renderMountModule.RenderMount, {
+          code: options.code,
+          mode: options.mode ?? 'script',
+          enabled: options.enabled ?? true,
           onReady: () => {
             readyCalls.push(1)
           },
           onError: (message: string) => {
             errors.push(message)
           },
-          onRequest
+          onRequest: async (op: RenderRequestOp, payload: Record<string, unknown>) => {
+            requestCalls.push({ op, payload })
+            return { ok: true, value: { op } }
+          }
         })
       )
     )
   })
-
-  const iframe = container.querySelector('iframe')
-  if (!iframe) throw new Error('Enabled RenderFrame did not mount an iframe')
-  const win = iframe.contentWindow
-  if (!win) throw new Error('Render iframe has no contentWindow')
-  // Capture everything the host posts back to the frame without executing it.
-  win.postMessage = ((data: unknown) => {
-    posted.push(data as Record<string, unknown>)
-  }) as typeof win.postMessage
-
-  return {
-    container,
-    root,
-    iframe,
-    win,
-    channel: channelFromSrcdoc(iframe.getAttribute('srcdoc') ?? ''),
-    posted,
-    errors,
-    readyCalls,
-    requestCalls
-  }
+  return { container, root, errors, readyCalls, requestCalls }
 }
 
-async function cleanupFrame(frame: MountedFrame): Promise<void> {
+async function cleanupRender(mounted: MountedRender): Promise<void> {
   const act = await getAct()
   await act(async () => {
-    frame.root.unmount()
+    mounted.root.unmount()
   })
-  frame.container.remove()
+  mounted.container.remove()
 }
 
-function dispatchToFrame(
-  frame: MountedFrame,
-  data: Record<string, unknown>,
-  source: unknown = frame.win
-): void {
-  const init = { data, source } as unknown as MessageEventInit
-  dom.window.dispatchEvent(new dom.window.MessageEvent('message', init))
-}
-
-function renderRequest(
-  channel: string,
-  requestId: string,
-  op: RenderRequestOp,
-  payload: Record<string, unknown>
-): Record<string, unknown> {
-  return {
-    v: RENDER_BRIDGE_VERSION,
-    channel,
-    type: 'rtwiki-render-request',
-    requestId,
-    op,
-    payload
-  }
-}
-
-describe('RenderFrame enabled state', () => {
-  it('mounts a sandboxed iframe whose srcdoc carries the strict CSP, nonce and channel', async () => {
-    const frame = await mountEnabledFrame()
+describe('RenderMount disabled switch', () => {
+  it('executes nothing and shows the placeholder while disabled', async () => {
+    const mounted = await mountRender({ code: '__rtwikiRender.runScript();', enabled: false })
     try {
-      const sandbox = frame.iframe.getAttribute('sandbox')
-      expect(sandbox).toBe('allow-scripts')
-      expect(sandbox).not.toContain('allow-same-origin')
-
-      const srcdoc = frame.iframe.getAttribute('srcdoc') ?? ''
-      expect(srcdoc).toContain(`nonce-${NONCE}`)
-      expect(srcdoc).toContain(`nonce="${NONCE}"`)
-      // The CSP lives in an HTML attribute, so its quotes are entity-escaped.
-      expect(srcdoc).toContain('default-src &#39;none&#39;')
-      expect(srcdoc).toContain('connect-src &#39;none&#39;')
-      expect(srcdoc).not.toContain('unsafe-eval')
-      expect(srcdoc).not.toContain('wasm-unsafe-eval')
-      expect(srcdoc).not.toContain('allow-same-origin')
-      expect(frame.channel).toMatch(/^[0-9a-f]{32}$/)
-      expect(srcdoc).toContain(frame.channel)
-      expect(frame.posted).toEqual([])
+      expect(
+        mounted.container.querySelector('[data-testid="render-mount-disabled"]')
+      ).not.toBeNull()
+      expect(mounted.container.querySelector('iframe')).toBeNull()
+      expect(mounted.readyCalls).toEqual([])
+      expect(mounted.errors).toEqual([])
     } finally {
-      await cleanupFrame(frame)
+      await cleanupRender(mounted)
     }
   })
 })
 
-describe('RenderFrame watchdog and rate limit', () => {
-  afterEach(() => {
-    jest.useRealTimers()
-  })
-
-  it('fails and tears down the frame when ready never arrives', async () => {
-    jest.useFakeTimers()
-    const frame = await mountEnabledFrame()
-    const act = await getAct()
+describe('RenderMount main-app execution', () => {
+  it('runs script-mode code in the main app and reports ready', async () => {
+    const mounted = await mountRender({
+      code: "window.__phase10Ran = true; api.showMessage('from-script'); __rtwikiRender.runScript();"
+    })
     try {
-      expect(frame.errors).toEqual([])
-      await act(async () => {
-        jest.advanceTimersByTime(RENDER_READY_TIMEOUT_MS - 1)
-      })
-      expect(frame.errors).toEqual([])
-      await act(async () => {
-        jest.advanceTimersByTime(1)
-      })
-      expect(frame.errors).toEqual([UI_TEXT.renderFrameTimeout])
+      expect(mounted.container.querySelector('iframe')).toBeNull()
+      expect(mounted.container.querySelector('[data-testid="render-note-mount"]')).not.toBeNull()
       expect(
-        frame.container
+        mounted.container
           .querySelector('[data-testid="render-frame"]')
           ?.getAttribute('data-render-status')
-      ).toBe('error')
-      expect(frame.iframe.getAttribute('srcdoc')).toBeNull()
-      expect(frame.posted.some((message) => message.type === 'rtwiki-render-stop')).toBe(true)
+      ).toBe('ready')
+      expect(mounted.readyCalls).toHaveLength(1)
+      expect(mounted.requestCalls).toEqual([
+        { op: 'showMessage', payload: { message: 'from-script' } }
+      ])
+      expect((dom.window as unknown as { __phase10Ran?: boolean }).__phase10Ran).toBe(true)
     } finally {
-      await cleanupFrame(frame)
+      delete (dom.window as unknown as { __phase10Ran?: boolean }).__phase10Ran
+      await cleanupRender(mounted)
     }
   })
 
-  it('destroys the frame when heartbeats stop, and a heartbeat resets the deadline', async () => {
-    jest.useFakeTimers()
-    const frame = await mountEnabledFrame()
-    const act = await getAct()
+  it('mounts a component with the api prop, with no iframe', async () => {
+    const code = [
+      'function C(props) {',
+      '  props.api.readCurrentNote();',
+      "  return __rtwikiModules['react'].default.createElement('p', { 'data-testid': 'phase10-out' }, 'mounted');",
+      '}',
+      '__rtwikiRender.mountComponent(C);'
+    ].join('\n')
+    const mounted = await mountRender({ code, mode: 'component' })
     try {
-      dispatchToFrame(frame, {
-        v: RENDER_BRIDGE_VERSION,
-        channel: frame.channel,
-        type: 'rtwiki-render-ready'
-      })
-      await act(async () => {})
-      expect(frame.readyCalls).toHaveLength(1)
-      expect(frame.errors).toEqual([])
-
-      await act(async () => {
-        jest.advanceTimersByTime(RENDER_HEARTBEAT_TIMEOUT_MS - 1)
-      })
-      expect(frame.errors).toEqual([])
-
-      // A fresh heartbeat restarts the deadline rather than extending the old one.
-      dispatchToFrame(frame, {
-        v: RENDER_BRIDGE_VERSION,
-        channel: frame.channel,
-        type: 'rtwiki-render-heartbeat'
-      })
-      await act(async () => {
-        jest.advanceTimersByTime(RENDER_HEARTBEAT_TIMEOUT_MS - 1)
-      })
-      expect(frame.errors).toEqual([])
-
-      await act(async () => {
-        jest.advanceTimersByTime(1)
-      })
-      expect(frame.errors).toEqual([UI_TEXT.renderFrameRunaway])
+      expect(mounted.container.querySelector('iframe')).toBeNull()
+      expect(mounted.container.querySelector('[data-testid="phase10-out"]')?.textContent).toBe(
+        'mounted'
+      )
+      expect(mounted.requestCalls).toEqual([{ op: 'readNote', payload: {} }])
       expect(
-        frame.container
+        mounted.container
+          .querySelector('[data-testid="render-frame"]')
+          ?.getAttribute('data-render-status')
+      ).toBe('ready')
+    } finally {
+      await cleanupRender(mounted)
+    }
+  })
+
+  it('surfaces a throwing script as the runtime error state', async () => {
+    const mounted = await mountRender({ code: "throw new Error('boom');" })
+    try {
+      expect(mounted.errors).toEqual([UI_TEXT.renderFrameRuntimeError])
+      expect(
+        mounted.container
           .querySelector('[data-testid="render-frame"]')
           ?.getAttribute('data-render-status')
       ).toBe('error')
     } finally {
-      await cleanupFrame(frame)
+      await cleanupRender(mounted)
     }
   })
 
-  it('accepts 20 requests per window, rejects the 21st, and reopens after the window slides', async () => {
-    jest.useFakeTimers()
-    jest.setSystemTime(0)
-    const frame = await mountEnabledFrame()
-    const act = await getAct()
+  it('rejects a non-function default export', async () => {
+    const mounted = await mountRender({
+      code: '__rtwikiRender.mountComponent(42);',
+      mode: 'component'
+    })
     try {
-      dispatchToFrame(frame, {
-        v: RENDER_BRIDGE_VERSION,
-        channel: frame.channel,
-        type: 'rtwiki-render-ready'
-      })
-      await act(async () => {})
-
-      for (let i = 0; i < RENDER_RATE_LIMIT_MAX; i += 1) {
-        dispatchToFrame(
-          frame,
-          renderRequest(frame.channel, i.toString(16).padStart(16, '0'), 'showMessage', {
-            message: `m${i}`
-          })
-        )
-      }
-      await act(async () => {})
-      expect(frame.requestCalls).toHaveLength(RENDER_RATE_LIMIT_MAX)
-
-      dispatchToFrame(
-        frame,
-        renderRequest(
-          frame.channel,
-          RENDER_RATE_LIMIT_MAX.toString(16).padStart(16, '0'),
-          'showMessage',
-          { message: 'blocked' }
-        )
-      )
-      await act(async () => {})
-      expect(frame.requestCalls).toHaveLength(RENDER_RATE_LIMIT_MAX)
-
-      jest.setSystemTime(RENDER_RATE_WINDOW_MS + 1)
-      dispatchToFrame(
-        frame,
-        renderRequest(frame.channel, 'ffffffffffffffff', 'showMessage', { message: 'allowed' })
-      )
-      await act(async () => {})
-      expect(frame.requestCalls).toHaveLength(RENDER_RATE_LIMIT_MAX + 1)
+      expect(mounted.errors).toEqual([UI_TEXT.renderFrameRuntimeError])
     } finally {
-      await cleanupFrame(frame)
+      await cleanupRender(mounted)
     }
   })
-})
 
-describe('RenderFrame request dispatch', () => {
-  it('dispatches readNote, createNote and showMessage and posts one response each', async () => {
-    const frame = await mountEnabledFrame()
-    const act = await getAct()
-    try {
-      dispatchToFrame(frame, {
-        v: RENDER_BRIDGE_VERSION,
-        channel: frame.channel,
-        type: 'rtwiki-render-ready'
-      })
-      await act(async () => {})
-
-      const cases: Array<{ op: RenderRequestOp; payload: Record<string, unknown> }> = [
-        { op: 'readNote', payload: {} },
-        { op: 'createNote', payload: { title: 'A note' } },
-        { op: 'showMessage', payload: { message: 'hello' } }
-      ]
-      for (const [index, item] of cases.entries()) {
-        dispatchToFrame(
-          frame,
-          renderRequest(
-            frame.channel,
-            (index + 1).toString(16).padStart(16, '0'),
-            item.op,
-            item.payload
-          )
-        )
-        await act(async () => {})
-      }
-
-      expect(frame.requestCalls).toEqual(cases)
-      const responses = frame.posted.filter((message) => message.type === 'rtwiki-render-response')
-      expect(responses).toHaveLength(3)
-      expect(responses.map((message) => message.requestId)).toEqual([
-        '0000000000000001',
-        '0000000000000002',
-        '0000000000000003'
-      ])
-      expect(responses.every((message) => message.ok === true)).toBe(true)
-      expect(responses.map((message) => message.value)).toEqual([
-        { op: 'readNote' },
-        { op: 'createNote' },
-        { op: 'showMessage' }
-      ])
-    } finally {
-      await cleanupFrame(frame)
-    }
-  })
-})
-
-describe('RenderFrame adversarial bridge messages', () => {
-  it('rejects spoofed source, version, channel, type and oversized payload', async () => {
-    const frame = await mountEnabledFrame()
-    const act = await getAct()
-    try {
-      dispatchToFrame(frame, {
-        v: RENDER_BRIDGE_VERSION,
-        channel: frame.channel,
-        type: 'rtwiki-render-ready'
-      })
-      await act(async () => {})
-      expect(frame.readyCalls).toHaveLength(1)
-
-      const base = renderRequest(frame.channel, 'aaaaaaaaaaaaaaaa', 'showMessage', {
-        message: 'hi'
-      })
-      const oversized = renderRequest(frame.channel, 'bbbbbbbbbbbbbbbb', 'showMessage', {
-        message: 'x'.repeat(RENDER_MAX_PAYLOAD_BYTES + 1)
-      })
-
-      // Wrong source: a real window, but not this frame's contentWindow.
-      dispatchToFrame(frame, base, dom.window)
-      // Wrong version.
-      dispatchToFrame(frame, { ...base, v: RENDER_BRIDGE_VERSION + 1 })
-      // Wrong channel.
-      dispatchToFrame(frame, { ...base, channel: 'ffffffffffffffffffffffffffffffff' })
-      // Unknown type.
-      dispatchToFrame(frame, { ...base, type: 'rtwiki-delete-all' })
-      // Oversized payload.
-      dispatchToFrame(frame, oversized)
-      // A spoofed ready from the wrong source must not call onReady either.
-      dispatchToFrame(
-        frame,
-        { v: RENDER_BRIDGE_VERSION, channel: frame.channel, type: 'rtwiki-render-ready' },
-        dom.window
-      )
-      await act(async () => {})
-
-      expect(frame.readyCalls).toHaveLength(1)
-      expect(frame.requestCalls).toEqual([])
-      expect(frame.posted.filter((message) => message.type === 'rtwiki-render-response')).toEqual(
-        []
-      )
-      expect(frame.errors).toEqual([])
-    } finally {
-      await cleanupFrame(frame)
-    }
+  it('restores the host globals on unmount', async () => {
+    const mounted = await mountRender({ code: '__rtwikiRender.runScript();' })
+    await cleanupRender(mounted)
+    const win = dom.window as unknown as Record<string, unknown>
+    expect(win.__rtwikiRender).toBeUndefined()
+    expect(win.__rtwikiModules).toBeUndefined()
+    expect(win.api).toBeUndefined()
   })
 })
 

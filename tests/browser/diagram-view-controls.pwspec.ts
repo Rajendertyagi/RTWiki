@@ -451,6 +451,68 @@ test.describe('diagram view controls', () => {
     expect(after.box, 'the block is unchanged').toBe(before.box)
   })
 
+  test('full screen takes focus, traps Tab inside the overlay, and gives focus back', async ({
+    page,
+    request
+  }) => {
+    // The overlay is a modal dialog (`role="dialog"`, `aria-modal`), so its
+    // focus contract is part of the feature, not polish: opening moves focus
+    // to the close button, Tab cycles inside the overlay instead of escaping
+    // into the page behind it, and closing returns focus to the trigger that
+    // opened it. Without the restore, a keyboard reader who pressed Escape
+    // would be dropped at the top of the document.
+    const title = `VC fsfocus ${Date.now()}`
+    await seedNote(request, title, { type: 'diagram', content: DIAGRAM })
+    await page.setViewportSize({ width: 1600, height: 950 })
+    await page.goto('/')
+    await page.getByRole('button', { name: `Open ${title}`, exact: true }).click()
+    await expect(page.locator('[data-testid="diagram-svg"] svg').first()).toBeVisible({
+      timeout: 20_000
+    })
+
+    const focusInsideOverlay = async (): Promise<boolean> =>
+      await page.evaluate(() => {
+        const overlay = document.querySelector('[data-testid="note-view-full-screen-open"]')
+        return overlay?.contains(document.activeElement) ?? false
+      })
+
+    // Opened by keyboard, deliberately: the restore target is captured from
+    // `document.activeElement` at activation, and a mouse click on the pad
+    // inside BlockNote does not move focus onto the button (measured: the
+    // editor keeps it), so "focus returns to the trigger" is defined for the
+    // keyboard path — Tab to the trigger, Enter to open.
+    await page.locator('[data-testid="diagram-preview"]').hover()
+    await page.getByTestId('note-view-full-screen').focus()
+    await expect(page.getByTestId('note-view-full-screen')).toBeFocused()
+    await page.keyboard.press('Enter')
+    await expect(page.getByTestId('note-view-full-screen-open')).toBeVisible()
+    await expect(page.getByTestId('note-view-full-screen-close')).toBeFocused()
+
+    // The close button is the last focusable in the overlay, so Tab from it
+    // wraps to the first control, and Shift+Tab from there wraps back. The
+    // view controls exist twice while the overlay is open — once in the box,
+    // once in the overlay — so the in-overlay copy is addressed through the
+    // overlay, as the pad-in-overlay check above does.
+    await page.keyboard.press('Tab')
+    await expect(
+      page.getByTestId('note-view-full-screen-open').getByTestId('note-view-pan-up')
+    ).toBeFocused()
+    await page.keyboard.press('Shift+Tab')
+    await expect(page.getByTestId('note-view-full-screen-close')).toBeFocused()
+
+    // A full cycle — seven view controls plus the close button — never
+    // leaves the overlay, and lands back where it started.
+    for (let i = 0; i < 8; i++) {
+      await page.keyboard.press('Tab')
+      await expect.poll(focusInsideOverlay).toBe(true)
+    }
+    await expect(page.getByTestId('note-view-full-screen-close')).toBeFocused()
+
+    await page.keyboard.press('Escape')
+    await expect(page.getByTestId('note-view-full-screen-open')).toHaveCount(0)
+    await expect(page.getByTestId('note-view-full-screen')).toBeFocused()
+  })
+
   test('a short block keeps its own controls instead of clipping them away', async ({
     page,
     request

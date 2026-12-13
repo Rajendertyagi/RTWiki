@@ -27,9 +27,9 @@ import type { PageType } from '@rtwiki/shared/contracts/pages'
 import type { NoteColor, NoteIcon } from '@rtwiki/shared/schemas/note-identity'
 import {
   MAX_VISUAL_PAGE_BLOCKS,
+  type NormalisedVisualPageBlock,
   parseVisualPageContent,
-  serializeVisualPageBlocks,
-  type VisualPageBlock
+  serializeVisualPageBlocks
 } from '@rtwiki/shared/schemas/visual-page-content'
 import { IconAspectRatio, IconPlayerPlay, IconRefresh } from '@tabler/icons-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
@@ -38,13 +38,14 @@ import { debugLog, safeHash } from '../../diagnostics/debug-log.js'
 import { updatePage } from '../../services/pages-api.js'
 import { RTWIKI_SCROLL } from '../../theme/registry.js'
 import { reorderByIds } from '../../util/reorder.js'
-import { renderMermaidSvg } from '../rich-editor/blocks/mermaid-render.js'
+import { svgHasWhiteFullCanvasBackground } from '../rich-editor/blocks/diagram-dark-adapt.js'
+import { type DiagramLanguage, renderDiagramSvg } from '../rich-editor/blocks/diagram-render.js'
 import { useAutosave } from '../rich-editor/use-autosave.js'
 import { RightSidebarRegion } from '../workspace/right-sidebar-region.js'
 import { mapAutosaveStatus, type StatusSaveState } from '../workspace/save-state.js'
 import { DiagramBlockCard } from './diagram-block-card.js'
 import type { RenderErrorCode } from './diagram-canvas.js'
-import { DiagramToolbar } from './diagram-toolbar.js'
+import { DiagramLanguageSelect, DiagramToolbar } from './diagram-toolbar.js'
 import classes from './mermaid-workspace.module.css'
 import { starterSourceFor } from './starter-source.js'
 
@@ -138,7 +139,7 @@ const ERROR_MESSAGE = UI_TEXT.diagramErrorTitle
  * Shared empty list for unparseable content, so a page that fails to parse does
  * not hand a fresh array to state on every render and reconcile forever.
  */
-const NO_BLOCKS: VisualPageBlock[] = []
+const NO_BLOCKS: NormalisedVisualPageBlock[] = []
 
 export default function MermaidPageWorkspace({
   pageId,
@@ -166,7 +167,7 @@ export default function MermaidPageWorkspace({
   const parsed = useMemo(() => parseVisualPageContent(storedContent), [storedContent])
   // The page's blocks, as stored. A v1 page reads as a one-block page, so a page
   // written before the format gained a block list needs no special case here.
-  const storedBlocks: VisualPageBlock[] = parsed.ok ? parsed.value.blocks : NO_BLOCKS
+  const storedBlocks: NormalisedVisualPageBlock[] = parsed.ok ? parsed.value.blocks : NO_BLOCKS
   const parseFailed = !parsed.ok
 
   /**
@@ -185,7 +186,7 @@ export default function MermaidPageWorkspace({
    * Reconciliation with the server is below; the invariant is that a local list
    * is only ever replaced by a *newer* server document, never by an older one.
    */
-  const [blocks, setBlocks] = useState<VisualPageBlock[]>(storedBlocks)
+  const [blocks, setBlocks] = useState<NormalisedVisualPageBlock[]>(storedBlocks)
 
   const colorScheme = useComputedColorScheme('light')
   // Which block the source editor is open on, or null when viewing the page. A
@@ -196,6 +197,7 @@ export default function MermaidPageWorkspace({
   const [debouncedDraft] = useDebouncedValue(draft, PREVIEW_REBUILD_DEBOUNCE_MS)
   const [liveSvg, setLiveSvg] = useState<string | null>(null)
   const [liveError, setLiveError] = useState<RenderErrorCode | null>(null)
+  const [liveErrorDetail, setLiveErrorDetail] = useState<string | null>(null)
   // Bumped on every live render so React remounts the SVG host and re-applies
   // dangerouslySetInnerHTML. Mermaid's render() removes the previously injected
   // <svg> element with the same deterministic id from the document; when the new
@@ -280,15 +282,24 @@ export default function MermaidPageWorkspace({
     }
   }, [flush, onFlushRef])
 
+  // The block being edited drives the live preview's language and render
+  // key: the key carries block id + language (not just the page id) so a
+  // language switch re-renders instead of reusing the previous language's
+  // deterministic ids.
+  const editingBlock = editingIndex !== null ? blocks[editingIndex] : undefined
+  const liveLanguage = editingBlock?.language ?? 'mermaid'
+  const liveRenderId = editingBlock ? `${pageId}-${editingBlock.id}-${liveLanguage}` : pageId
+
   // Live render (edit mode).
   // biome-ignore lint/correctness/useExhaustiveDependencies: renderSeq is the manual Refresh trigger and is intentionally not read inside the effect
   useEffect(() => {
     const gen = ++liveGenRef.current
     const ac = new AbortController()
     setLiveError(null)
-    void renderMermaidSvg(debouncedDraft, {
+    setLiveErrorDetail(null)
+    void renderDiagramSvg(liveLanguage, debouncedDraft, {
       theme: colorScheme === 'dark' ? 'dark' : 'default',
-      blockId: pageId,
+      blockId: liveRenderId,
       blockType: MERMAID_BLOCK_TYPE,
       signal: ac.signal
     }).then((result) => {
@@ -301,10 +312,11 @@ export default function MermaidPageWorkspace({
         if (result.code === 'cancelled' || result.code === 'empty_source') return
         setLiveSvg(null)
         setLiveError(result.code)
+        setLiveErrorDetail(result.detail ?? null)
       }
     })
     return () => ac.abort()
-  }, [debouncedDraft, colorScheme, renderSeq, pageId])
+  }, [debouncedDraft, colorScheme, renderSeq, pageId, liveLanguage, liveRenderId])
 
   const startEditing = (index: number): void => {
     const block = blocks[index]
@@ -327,7 +339,14 @@ export default function MermaidPageWorkspace({
    * `localContentRef` is what the reconciliation effect above compares the next
    * `storedContent` against, so recording it here is part of the same invariant.
    */
-  const adoptBlocks = (next: VisualPageBlock[]): void => {
+  const adoptBlocks = (next: NormalisedVisualPageBlock[]): void => {
+    // An unparseable stored document reads as an empty block list above, so
+    // serializing `next` here would write a fresh list over content this
+    // workspace could not read — one click on Add discarding the malformed
+    // document. Every write path (add, template, apply, remove, move,
+    // resize, language) funnels through this one function, so gating it
+    // here makes the stored bytes unreachable from any of them.
+    if (parseFailed) return
     const content = serializeVisualPageBlocks(pageType, next)
     localContentRef.current = content
     setBlocks(next)
@@ -367,12 +386,26 @@ export default function MermaidPageWorkspace({
   }
 
   /**
+   * Switches the language of the block being edited (source text kept
+   * verbatim). The selector lives here on the edit bar — never in the
+   * preview card bar (ADR-051 bar polish) — and the live preview follows
+   * because it renders `editingBlock.language`.
+   */
+  const changeEditingLanguage = (language: DiagramLanguage): void => {
+    if (editingIndex === null) return
+    commitBlocks(
+      blocks.map((candidate, i) => (i === editingIndex ? { ...candidate, language } : candidate)),
+      `${pageType}-block-language`
+    )
+  }
+
+  /**
    * Commits a structural change to the block list - add, remove or reorder.
    *
    * Every one of these writes the whole list, so there is a single write path for
    * the page's shape rather than one per action.
    */
-  const commitBlocks = (next: VisualPageBlock[], code: string): void => {
+  const commitBlocks = (next: NormalisedVisualPageBlock[], code: string): void => {
     adoptBlocks(next)
     debugLog('ui', 'ui_context_menu_action', { targetId: pageId, code, len: next.length })
   }
@@ -386,7 +419,10 @@ export default function MermaidPageWorkspace({
     // instead of the save failing.
     if (blocks.length >= MAX_VISUAL_PAGE_BLOCKS) return
     commitBlocks(
-      [...blocks, { id: crypto.randomUUID(), source: starterSourceFor() }],
+      [
+        ...blocks,
+        { id: crypto.randomUUID(), source: starterSourceFor('mermaid'), language: 'mermaid' }
+      ],
       `${pageType}-block-add`
     )
   }
@@ -404,7 +440,10 @@ export default function MermaidPageWorkspace({
    */
   const addBlockWithSource = (source: string): void => {
     if (blocks.length >= MAX_VISUAL_PAGE_BLOCKS) return
-    commitBlocks([...blocks, { id: crypto.randomUUID(), source }], `${pageType}-block-add-template`)
+    commitBlocks(
+      [...blocks, { id: crypto.randomUUID(), source, language: 'mermaid' }],
+      `${pageType}-block-add-template`
+    )
   }
 
   // The toolbar row above this workspace owns the page's creation controls.
@@ -437,7 +476,7 @@ export default function MermaidPageWorkspace({
    * that lives here. Carrying it means the button is genuinely disabled at the
    * cap and says so, instead of being clickable and silently doing nothing.
    */
-  const canAddBlock = blocks.length < MAX_VISUAL_PAGE_BLOCKS
+  const canAddBlock = !parseFailed && blocks.length < MAX_VISUAL_PAGE_BLOCKS
   const readCreateActions = (): DiagramCreateActions => ({
     pickTemplate: (source: string) => addBlockWithSourceRef.current(source),
     // Both actions call *through* their ref rather than storing what it holds.
@@ -472,15 +511,25 @@ export default function MermaidPageWorkspace({
   // biome-ignore lint/correctness/useExhaustiveDependencies: see above - readCreateActions is a per-render closure and listing it would re-register on every render.
   useEffect(() => {
     if (!onCreateActionsReady) return
+    // While the stored document is unparseable there is nothing safe to add
+    // to: registering the actions would put Add/template controls on a page
+    // whose only possible write discards the stored content. The cleanup
+    // above has already handed `null` up when this flips, so the toolbar
+    // row renders no creation controls at all.
+    if (parseFailed) return
     onCreateActionsReady(readCreateActions())
     return () => onCreateActionsReady(null)
-  }, [onCreateActionsReady])
+  }, [onCreateActionsReady, parseFailed])
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: as above - only canAddBlock can change the handed-up value without a remount.
   useEffect(() => {
     if (!onCreateActionsReady) return
+    // Same gate as registration: without it this refresh effect would
+    // re-register the actions (with `canAdd: false`, but the template bar
+    // still callable) right after the registration effect nulled them.
+    if (parseFailed) return
     onCreateActionsReady(readCreateActions())
-  }, [onCreateActionsReady, canAddBlock])
+  }, [onCreateActionsReady, canAddBlock, parseFailed])
 
   const removeBlock = (index: number): void => {
     // The schema requires at least one block, so the last one cannot be removed.
@@ -586,7 +635,17 @@ export default function MermaidPageWorkspace({
    * belongs to `DiagramView`, and a preview inside the edit split is not a view.
    */
   const renderSvgArea = (currentSvg: string): JSX.Element => (
-    <div className={`${classes.svgHost} ${fit ? classes.fit : classes.actual}`}>
+    <div
+      className={`${classes.svgHost} ${fit ? classes.fit : classes.actual}${
+        liveLanguage !== 'mermaid' ? ` ${classes.fitRenderer}` : ''
+      }${
+        liveLanguage !== 'mermaid' &&
+        colorScheme === 'dark' &&
+        svgHasWhiteFullCanvasBackground(currentSvg)
+          ? ` ${classes.lightSurface}`
+          : ''
+      }`}
+    >
       {/* Sanitized by svg-sanitize.ts + Mermaid strict-mode DOMPurify. */}
       <div
         key={liveRenderKey}
@@ -623,7 +682,7 @@ export default function MermaidPageWorkspace({
    * join *this* component's hook list — so adding a diagram would change the hook
    * count and break the page. See the note on `DiagramBlockCard`.
    */
-  const blockCard = (block: VisualPageBlock, index: number): JSX.Element => (
+  const blockCard = (block: NormalisedVisualPageBlock, index: number): JSX.Element => (
     <DiagramBlockCard
       key={block.id}
       block={block}
@@ -631,7 +690,6 @@ export default function MermaidPageWorkspace({
       total={blocks.length}
       pageType={pageType}
       pageId={pageId}
-      mermaidBlockType={MERMAID_BLOCK_TYPE}
       colorScheme={colorScheme}
       fit={fit}
       renderSeq={renderSeq}
@@ -694,13 +752,21 @@ export default function MermaidPageWorkspace({
               {isDirty ? UI_TEXT.saveStatusPending : UI_TEXT.saveStatusSaved}
             </Text>
           </Group>
-          <DiagramToolbar actions={readCreateActions()} />
+          {parseFailed ? null : <DiagramToolbar actions={readCreateActions()} />}
         </div>
       ) : null}
       {parseFailed ? (
-        <Text size="sm" c="red" role="alert" data-testid={`${pageType}-parse-error`}>
-          {parsed.error}
-        </Text>
+        <>
+          <Text size="sm" c="red" role="alert" data-testid={`${pageType}-parse-error`}>
+            {parsed.error}
+          </Text>
+          {/* The stored bytes, verbatim and read-only: the document could not
+              be parsed into blocks, so this is the only view of it the user
+              gets — and the evidence that nothing here overwrote it. */}
+          <pre className={classes.parseRaw} data-testid={`${pageType}-parse-raw`}>
+            {storedContent}
+          </pre>
+        </>
       ) : editingIndex !== null ? (
         <>
           <Group justify="space-between" wrap="nowrap" className={classes.editBar}>
@@ -722,6 +788,13 @@ export default function MermaidPageWorkspace({
               >
                 {UI_TEXT.cancelButton}
               </Button>
+              {editingBlock ? (
+                <DiagramLanguageSelect
+                  language={editingBlock.language}
+                  onChange={changeEditingLanguage}
+                  testId={`${pageType}-language-select`}
+                />
+              ) : null}
             </Group>
             <Group gap={4} wrap="nowrap">
               {refreshButton}
@@ -751,9 +824,16 @@ export default function MermaidPageWorkspace({
                 data-testid={`${pageType}-live-preview`}
               >
                 {liveError !== null ? (
-                  <Text size="sm" c="red" role="alert" className={classes.previewError}>
-                    {ERROR_MESSAGE}
-                  </Text>
+                  <>
+                    <Text size="sm" c="red" role="alert" className={classes.previewError}>
+                      {ERROR_MESSAGE}
+                    </Text>
+                    {liveErrorDetail !== null ? (
+                      <Text size="xs" c="red" mt={4}>
+                        {liveErrorDetail}
+                      </Text>
+                    ) : null}
+                  </>
                 ) : liveSvg !== null ? (
                   renderSvgArea(liveSvg)
                 ) : (

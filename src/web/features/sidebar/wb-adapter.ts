@@ -27,6 +27,9 @@ export interface RtwNodeData {
     /** Per-page identity, carried to the render hook for the row icon. */
     icon: NoteIcon | null
     color: NoteColor | null
+    /** Template/snippet marking, carried to the render hook for the row badge. */
+    isTemplate: boolean
+    isSnippet: boolean
   }
   children?: RtwNodeData[]
 }
@@ -113,7 +116,9 @@ export function forestToNodeData(
           pageType: node.page.pageType,
           field: null,
           icon: node.page.icon,
-          color: node.page.color
+          color: node.page.color,
+          isTemplate: node.page.isTemplate,
+          isSnippet: node.page.isSnippet
         },
         ...(children.length > 0 ? { children } : {})
       })

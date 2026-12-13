@@ -6,24 +6,29 @@ It is deliberately separate from `bun test` so it never slows the normal suite.
 
 ## Run it
 
+`--portable <dir>` (or the `RTWIKI_PORTABLE` environment variable) is
+**required** — the script exits with an error without it. There is deliberately
+no default portable folder.
+
 ```bash
 # Routine run (about 200 files, a few minutes), random seed
-bun scripts/ci/random-document-runner.ts
+bun scripts/ci/random-document-runner.ts --portable D:\path\to\RTWiki-portable
 
 # Reproducible run with a fixed seed
-bun scripts/ci/random-document-runner.ts --seed 12345
+bun scripts/ci/random-document-runner.ts --portable D:\path\to\RTWiki-portable --seed 12345
 
 # Big files near the 50 MB warning and 100 MB ceiling (slow, opt-in)
-bun scripts/ci/random-document-runner.ts --big
+bun scripts/ci/random-document-runner.ts --portable D:\path\to\RTWiki-portable --big
 
 # Include real files from a folder outside the repo
-bun scripts/ci/random-document-runner.ts --real-files D:\my-real-docs
+bun scripts/ci/random-document-runner.ts --portable D:\path\to\RTWiki-portable --real-files D:\my-real-docs
 
 # Choose where failing files and reports are kept (default: OS temp folder)
-bun scripts/ci/random-document-runner.ts --failure-dir D:\fuzz-failures
+bun scripts/ci/random-document-runner.ts --portable D:\path\to\RTWiki-portable --failure-dir D:\fuzz-failures
 ```
 
-Other options: `--portable <dir>`, `--shell <exe>`, `--server <exe>`.
+Other options: `--server <exe>` (or the `RTWIKI_SERVER_EXE` environment
+variable; defaults to this repo's `build/server/RTWiki.exe`).
 
 ## What it does
 

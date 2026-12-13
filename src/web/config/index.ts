@@ -299,33 +299,48 @@ export const UI_TEXT = {
   codePreviewPlainHint: 'No highlighting is available for this language.',
   codeParseError:
     'This Code Note could not be read. The original text is shown below and has not been changed.',
-  fileNote: 'File Note',
+  fileNote: 'Document',
   // File Note workspace. All user-facing strings live here, never in the feature.
-  fileNoteNoAttachment: 'This File Note has no file yet. Upload one to preview it here.',
+  fileNoteNoAttachment: 'This Document has no file yet. Upload one to preview it here.',
   fileNoteUpload: 'Upload file',
-  fileNoteReplace: 'Upload new revision',
+  // Track F rename: an attached File Note's ••• action replaces its file; only
+  // an empty File Note offers "Upload file".
+  fileNoteReplace: 'Replace file',
   fileNoteDownload: 'Download',
   fileNoteOpenExternally: 'Open externally',
   fileNoteUnsupported:
     'This file type cannot be previewed here. Download it to open it in another application.',
-  fileNoteLegacyOffice:
-    'Old .doc and .ppt files cannot be previewed. Save them as .docx or .pptx and upload a new revision.',
+  fileNoteNoSearchableText:
+    'This old-format file is shown read-only. Its text could not be extracted, so it is not searchable — download it to read it in another application.',
   fileNoteParseError:
-    'This File Note could not be read. The original content is shown below and has not been changed.',
+    'This Document could not be read. The original content is shown below and has not been changed.',
   fileNoteLoading: 'Loading preview…',
   fileNotePreviewError: 'The preview could not be displayed. You can still download the file.',
   fileNoteMediaUnsupported:
     'This browser cannot play this media. Download it or open it externally.',
-  fileNoteMetadata: 'File information',
-  fileNoteFormatLabel: 'Format',
-  fileNoteSizeLabel: 'Size',
   fileNoteRevisionFailed:
     'The new file was stored, but the note could not be updated. Reload and try again.',
   fileNoteRevisionConflict:
-    'This File Note changed elsewhere, so the new file was not saved. Reload and try again.',
+    'This Document changed elsewhere, so the new file was not saved. Reload and try again.',
   fileNoteUploadFailed: 'The file could not be uploaded.',
   fileNoteReadOnly: 'Read-only file preview',
-  fileNoteViewerWarning: 'Preview warning',
+  fileNoteSaveChanges: 'Save changes',
+  fileNoteDiscardChanges: 'Discard changes',
+  fileNoteConvertAfterSave: 'Changes saved. Click "Convert to HTML page" again to convert.',
+  fileNoteUnsavedTitle: 'Unsaved changes',
+  fileNoteUnsavedPrompt: 'You have unsaved edits in this file. Save them before leaving?',
+  fileNoteEditing: 'Editing file',
+  fileNoteMoreActions: 'More actions',
+  fileNoteNewDocument: 'New Document',
+  fileNoteNewSpreadsheet: 'New Spreadsheet',
+  fileNoteNewPresentation: 'New Presentation',
+  fileNoteUploadFile: 'Upload file…',
+  // Curated one-line hint for the New Page dialog upload picker (Track F). The
+  // format registry (AcceptedDocumentFormat) carries only mime/ext — no family
+  // label — so this is hand-written to name the families
+  // FILE_NOTE_UPLOAD_ACCEPT_ATTRIBUTE offers. Update it when that union changes;
+  // it is not generated and must not be described as drift-proof.
+  fileNoteUploadHint: 'Documents, images, audio and video — stored as-is in a new Document.',
   renderNote: 'Render Note',
   // JSX Note (Render Note) workspace. All user-facing strings live here, never in the feature.
   renderNoteSourceLabel: 'JSX source',
@@ -342,14 +357,9 @@ export const UI_TEXT = {
   renderNoteActiveOff: 'Rendering off',
   renderNoteCreateConfirm:
     'A Render Note has asked to create a new page. Allow this? The new page will be created in your notebook.',
-  renderFrameIframeTitle: 'Sandboxed Render Note frame',
-  renderFrameDisabled:
-    'Rendering is off. Turn on “Enable rendering” to run this JSX in the isolated frame.',
+  renderFrameDisabled: 'Rendering is off. Turn on “Enable rendering” to run this JSX in RTWiki.',
   renderFrameErrorTitle: 'The Render Note reported a problem',
-  renderFrameRuntimeError:
-    'Code inside the isolated frame stopped unexpectedly. The rest of RTWiki is unaffected.',
-  renderFrameTimeout: 'The Render Note did not start in time and was stopped.',
-  renderFrameRunaway: 'The Render Note stopped responding and was stopped.',
+  renderFrameRuntimeError: 'Code in this Render Note stopped unexpectedly.',
   pageTypeEditorPending:
     'This page type is not editable yet. Its editor will be available in a future update.',
   searchPlaceholder: 'Search pages...',
@@ -359,6 +369,11 @@ export const UI_TEXT = {
   titlePlaceholder: 'Enter page title',
   titleRequired: 'Title is required',
   richTemplateLabel: 'Template',
+  markAsTemplate: 'Mark as template',
+  markAsSnippet: 'Mark as snippet',
+  yourTemplates: 'Your templates',
+  templateBadge: 'Template',
+  snippetBadge: 'Snippet',
   templateBlank: 'Blank Note',
   templateSubject: 'Subject',
   templateChapter: 'Chapter / Topic',
@@ -375,6 +390,14 @@ export const UI_TEXT = {
   includeCycleLabel: 'Circular include — not shown',
   includeTooDeepLabel: 'Include nesting is too deep — not shown',
   includeExcludedLabel: 'Render Notes cannot be included',
+  // Markdown `:::include` placeholders (M7b). Distinct keys from the Rich
+  // Include labels above because these render inside Markdown preview HTML,
+  // where the placeholder also carries the target id or title as text.
+  includeMissing: 'Included page not found',
+  includeCycle: 'Circular include — not shown',
+  includeTooDeep: 'Include nesting is too deep — not shown',
+  includeUnsupported: 'Included page is not a Markdown page',
+  includeSectionMissing: 'Included section not found',
   convertToHtmlLabel: 'Convert to HTML page',
   convertFailedLabel: 'The page could not be converted.',
   openLabel: 'Open',
@@ -382,6 +405,11 @@ export const UI_TEXT = {
   typeLabel: 'Page type',
   createButton: 'Create',
   cancelButton: 'Cancel',
+  closeLabel: 'Close',
+  errorTitle: 'Error',
+  capabilityNothingToOutdent: 'nothing to outdent here',
+  capabilityNothingToIndent: 'nothing to indent here',
+  capabilityNoOtherPageToLink: 'no other page to link to',
   saveStatusSaving: 'Saving...',
   saveStatusPending: 'Unsaved changes',
   saveStatusSaved: 'Saved',
@@ -423,6 +451,7 @@ export const UI_TEXT = {
   stopButton: 'Stop',
   stopSuccessMessage: 'RTWiki has stopped. You may close this browser tab.',
   stopError: 'Failed to stop RTWiki.',
+  stoppingTitle: 'Stopping',
   utilityRailHome: 'Home',
   utilityRailSearch: 'Search',
   utilityRailNewPage: 'New page',
@@ -445,7 +474,7 @@ export const UI_TEXT = {
   htmlPlaceholderMessage:
     'The HTML/CSS/JS editor is coming in the next phase. Your HTML pages are safely stored and will be editable soon.',
   htmlPlaceholderHint: 'HTML pages remain viewable as stored content.',
-  htmlPreviewIframeTitle: 'Sandboxed HTML page preview',
+  htmlPreviewIframeTitle: 'HTML page preview',
   htmlPreviewErrorTitle: 'Preview unavailable',
   htmlPreviewNonceMissing:
     'The preview could not start because this document was served without a security nonce. Reload the application and try again.',
@@ -470,6 +499,8 @@ export const UI_TEXT = {
     'This HTML page could not be loaded. The stored content appears to be corrupted.',
   htmlEditorCrashMessage: 'The HTML editor stopped unexpectedly.',
   htmlEditorLoadingLabel: 'Loading the HTML editor…',
+  richEditorLoadingLabel: 'Loading the editor…',
+  workspaceLoadingLabel: 'Loading the workspace…',
   richEditorLoadError:
     'This Rich Note could not be loaded. The stored content appears to be corrupted.',
   richEditorCrashTitle: 'The editor encountered a problem',
@@ -502,14 +533,14 @@ export const UI_TEXT = {
   newChildHtmlPage: 'New child HTML Page',
   newChildMarkdownPage: 'New child Markdown Page',
   newChildCodePage: 'New child Code Note',
-  newChildFilePage: 'New child File Note',
+  newChildFilePage: 'New child Document',
   newChildRenderPage: 'New child Render Note',
   newAfterRichPage: 'New Rich Note after',
   newAfterHtmlPage: 'New HTML Page after',
   newAfterMarkdownPage: 'New Markdown Page after',
   newAfterDiagramPage: 'New Diagram Page after',
   newAfterCodePage: 'New Code Note after',
-  newAfterFilePage: 'New File Note after',
+  newAfterFilePage: 'New Document after',
   newAfterRenderPage: 'New Render Note after',
   newAfterMindMapPage: 'New Mind Map Page after',
   newRichPage: 'New Rich Note',
@@ -543,7 +574,7 @@ export const UI_TEXT = {
   importPreviewRenameInvalid: 'A page title must be between 1 and 200 characters.',
   importPreviewIntentConvert: 'Convert to note',
   importPreviewIntentAttach: 'Attachment only',
-  importPreviewIntentFileNote: 'File Note',
+  importPreviewIntentFileNote: 'Document',
   importPreviewIntentLabel: 'Import as',
   importPreviewTargetLabel: 'Target type',
   importPreviewRepreviewing: 'Updating preview…',
@@ -688,6 +719,12 @@ export const UI_TEXT = {
   insertMenuLabel: 'Insert',
   formulaLabel: 'Formula',
   diagramLabel: 'Diagram',
+  diagramLanguageLabel: 'Diagram language',
+  diagramLanguageMermaid: 'Mermaid',
+  diagramLanguagePlantuml: 'PlantUML',
+  diagramLanguageGraphviz: 'Graphviz',
+  diagramInsertPlantuml: 'PlantUML diagram',
+  diagramInsertGraphviz: 'Graphviz diagram',
   mindMapLabel: 'Mind map',
   calloutLabel: 'Callout',
   calloutInfoLabel: 'Info callout',
@@ -699,6 +736,7 @@ export const UI_TEXT = {
   diagramApplyLabel: 'Apply',
   diagramErrorTitle: 'Diagram error',
   diagramRetryLabel: 'Retry render',
+  diagramRenderingLabel: 'Rendering diagram…',
   diagramFitLabel: 'Fit width',
   diagramActualSizeLabel: 'Actual size',
   /**
@@ -715,6 +753,12 @@ export const UI_TEXT = {
   diagramResetViewLabel: 'Reset view',
   diagramFullScreenLabel: 'Full screen',
   diagramCloseFullScreenLabel: 'Close full screen',
+  diagramCopySvgLabel: 'Copy SVG',
+  diagramDownloadPngLabel: 'Download PNG',
+  diagramCopySvgSuccess: 'SVG copied to clipboard',
+  diagramCopySvgFailed: 'Could not copy SVG',
+  diagramDownloadPngSuccess: 'PNG downloaded',
+  diagramDownloadPngFailed: 'Could not download PNG',
   diagramTemplateLabel: 'Starter template',
   mindMapFitLabel: 'Fit width',
   mindMapActualSizeLabel: 'Actual size',
@@ -733,6 +777,8 @@ export const UI_TEXT = {
   markdownWorkspaceEditLabel: 'Edit source',
   markdownWorkspacePreviewLabel: 'Preview',
   markdownEditorLabel: 'Markdown source editor',
+  /** Heading of the read-only frontmatter properties panel (M7c1). */
+  markdownPropertiesLabel: 'Properties',
   diagramWorkspacePreviewLabel: 'Diagram preview',
   mindMapWorkspacePreviewLabel: 'Mind map preview',
   workspaceFullscreenLabel: 'Full screen',
@@ -906,10 +952,11 @@ export const UI_TEXT = {
   refreshPreviewLabel: 'Refresh preview',
   previewRefreshingLabel: 'Refreshing preview…',
   jsSandboxHint:
-    'Scripts run only inside an isolated sandboxed frame. They cannot access RTWiki data or the network.',
-  // Active-content badge: a status/control surface shared by HTML pages now and
-  // Render Notes later. It reports and toggles the SAME state the owning editor
-  // already holds; the iframe sandbox and CSP remain the real boundary.
+    'Your own code runs in RTWiki itself, like any other part of the app. Turn it off here to preview without executing it.',
+  // Active-content badge: a status/control surface shared by HTML pages and
+  // Render Notes. It reports and toggles the SAME state the owning editor
+  // already holds; under ADR-048 that flag is the per-note disable switch for
+  // own-code execution in the main app.
   activeContentBadgeLabel: 'Active content',
   activeContentJsItem: 'JavaScript',
   activeContentJsOn: 'JavaScript on',

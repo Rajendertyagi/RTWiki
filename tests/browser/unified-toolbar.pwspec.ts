@@ -307,31 +307,47 @@ test.describe('the toolbar is one tab stop', () => {
     await openMarkdownNote(page, request, 'text')
 
     // The defect this guards: `role="toolbar"` with no roving tabindex, which
-    // gave seventeen separate tab stops in one bar.
+    // gave seventeen separate tab stops in one bar — and its successor, where
+    // the single tab stop sat on the measuring wrapper `<span>` around each
+    // control while every inner button stayed natively tabbable. Tab then
+    // landed on a box with nothing to activate, and every button was still
+    // its own tab stop.
     //
-    // Asserted as "exactly one element in the bar has tabindex=0", and nothing
-    // more. The earlier version also asserted that element carried
-    // `data-toolbar-item`, and that was wrong: the roving tabindex is on the
-    // measuring wrapper, while `data-toolbar-item` is on the button inside it.
-    // Requiring both on one element would have failed a correct implementation.
-    const stops = await page
-      .getByRole('toolbar')
-      .locator('[tabindex="0"]')
-      .evaluateAll((els) =>
-        els.map((el) => ({
-          tag: el.tagName.toLowerCase(),
-          className: el.className,
-          holdsControl: el.querySelector('[data-toolbar-item]') !== null
-        }))
-      )
+    // The roving tab stop must be on the control button itself: exactly one
+    // `[data-toolbar-item]` button in the bar has tabIndex 0, the rest are
+    // -1, and no slot wrapper carries a tabindex at all.
+    const bar = page.getByRole('toolbar')
+    const stops = await bar
+      .locator('button[data-toolbar-item][tabindex="0"]')
+      .evaluateAll((els) => els.map((el) => el.getAttribute('aria-label')))
     expect(stops.length).toBe(1)
-    // And it must actually wrap a control, or the bar is focusable at a point
-    // where there is nothing to activate.
-    expect(stops[0]?.holdsControl).toBe(true)
+    const tabIndexes = await bar
+      .locator('button[data-toolbar-item]')
+      .evaluateAll((els) => els.map((el) => (el as HTMLButtonElement).tabIndex))
+    expect(tabIndexes.filter((value) => value === 0)).toHaveLength(1)
+    expect(tabIndexes.filter((value) => value === -1).length).toBe(tabIndexes.length - 1)
+    expect(await bar.locator('span[tabindex]').count()).toBe(0)
 
     // The rest are removed from the tab order entirely.
-    const total = await page.getByRole('toolbar').locator('span[class*="slot"]').count()
+    const total = await bar.locator('span[class*="slot"]').count()
     expect(total).toBeGreaterThan(10)
+
+    // And Tab actually reaches that one button (from the top of the page,
+    // the roving stop is the bar's first tabbable control in DOM order).
+    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur())
+    let reached = false
+    for (let attempt = 0; attempt < 80 && !reached; attempt += 1) {
+      await page.keyboard.press('Tab')
+      reached = await page.evaluate(() => {
+        const el = document.activeElement as HTMLElement | null
+        return (
+          el?.tagName.toLowerCase() === 'button' &&
+          el.hasAttribute('data-toolbar-item') &&
+          el.tabIndex === 0
+        )
+      })
+    }
+    expect(reached).toBe(true)
   })
 
   test('arrow keys move focus without running the command', async ({ page, request }) => {
@@ -339,25 +355,98 @@ test.describe('the toolbar is one tab stop', () => {
     await openMarkdownNote(page, request, 'text')
     const before = await docText(page)
 
-    await page.getByRole('toolbar').locator('[tabindex="0"]').focus()
+    const stop = page.getByRole('toolbar').locator('button[data-toolbar-item][tabindex="0"]')
+    await stop.focus()
+    const startLabel = await stop.getAttribute('aria-label')
     await page.keyboard.press('ArrowRight')
     await page.keyboard.press('ArrowRight')
     await page.waitForTimeout(150)
 
-    // Focus moved...
-    const focusedIsInBar = await page.evaluate(
-      () => document.activeElement?.closest('[role="toolbar"]') !== null
-    )
-    expect(focusedIsInBar).toBe(true)
+    // Focus moved to a different control in the bar...
+    const focused = await page.evaluate(() => {
+      const el = document.activeElement as HTMLElement | null
+      return {
+        inBar: el?.closest('[role="toolbar"]') !== null,
+        label: el?.closest('[data-toolbar-item]')?.getAttribute('aria-label') ?? null
+      }
+    })
+    expect(focused.inBar).toBe(true)
+    expect(focused.label).not.toBe(startLabel)
     // ...and nothing was formatted on the way. Arrowing across a toolbar must
     // never act on the document.
     expect(await docText(page)).toBe(before)
   })
 
+  test('exactly one tab stop remains when the bar overflows', async ({ page, request }) => {
+    await page.setViewportSize({ width: 900, height: 800 })
+    await openMarkdownNote(page, request, 'text')
+
+    const bar = page.getByRole('toolbar')
+    await expect(bar.getByRole('button', { name: /More formatting/i })).toBeVisible({
+      timeout: 5_000
+    })
+
+    // The overflow trigger carries `data-toolbar-item`, so it is part of the
+    // roving set: it must share the bar's single tab stop (tabIndex -1 while
+    // another control holds the stop) rather than adding a second, native
+    // tab stop beside it.
+    await expect
+      .poll(
+        async () =>
+          bar
+            .locator('button[data-toolbar-item]')
+            .evaluateAll(
+              (els) =>
+                els.map((el) => (el as HTMLButtonElement).tabIndex).filter((value) => value === 0)
+                  .length
+            ),
+        { timeout: 5_000 }
+      )
+      .toBe(1)
+    expect(
+      await bar.getByTestId('toolbar-more').evaluate((el) => (el as HTMLButtonElement).tabIndex)
+    ).toBe(-1)
+  })
+
+  test('shrinking the window past the focused control keeps a tab stop', async ({
+    page,
+    request
+  }) => {
+    await page.setViewportSize(WIDE)
+    await openMarkdownNote(page, request, 'text')
+
+    // Park the roving index on the last control, then shrink the window so
+    // that control moves into the overflow panel. The rendered focusable set
+    // shrinks below the tracked index; the bar must still expose exactly one
+    // tab stop rather than stranding every control at tabIndex -1.
+    await page.getByRole('toolbar').locator('button[data-toolbar-item][tabindex="0"]').focus()
+    await page.keyboard.press('End')
+    await page.waitForTimeout(150)
+
+    await page.setViewportSize({ width: 900, height: 800 })
+    const bar = page.getByRole('toolbar')
+    await expect(bar.getByRole('button', { name: /More formatting/i })).toBeVisible({
+      timeout: 5_000
+    })
+    await expect
+      .poll(
+        async () =>
+          bar
+            .locator('button[data-toolbar-item]')
+            .evaluateAll(
+              (els) =>
+                els.map((el) => (el as HTMLButtonElement).tabIndex).filter((value) => value === 0)
+                  .length
+            ),
+        { timeout: 5_000 }
+      )
+      .toBe(1)
+  })
+
   test('Home and End move to the ends', async ({ page, request }) => {
     await page.setViewportSize(WIDE)
     await openMarkdownNote(page, request, 'text')
-    await page.getByRole('toolbar').locator('[tabindex="0"]').focus()
+    await page.getByRole('toolbar').locator('button[data-toolbar-item][tabindex="0"]').focus()
     await page.keyboard.press('End')
     await page.waitForTimeout(120)
     const atEnd = await page.evaluate(() => {

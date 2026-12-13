@@ -1,4 +1,8 @@
 import type { Database, SQLQueryBindings } from 'bun:sqlite'
+import {
+  DEFAULT_PERIOD_NOTIFICATIONS,
+  DEFAULT_REMINDER_NOTIFICATIONS
+} from '@rtwiki/shared/constants'
 import type {
   Reminder,
   ScheduleEntry,
@@ -15,20 +19,12 @@ function parseNotifications<T>(raw: string | null, fallback: T): T {
   }
 }
 
-const DEFAULT_PERIOD_NOTIFICATIONS = {
-  enabled: true,
-  start: true,
-  fiveMinBefore: true,
-  customOffsets: [] as number[]
-}
-const DEFAULT_REMINDER_NOTIFICATIONS = { enabled: true, customOffsets: [] as number[] }
-
 function rowToEntry(row: Record<string, unknown>): ScheduleEntry {
   return {
     id: row.id as string,
     recurrenceKind: row.recurrence_kind as ScheduleEntry['recurrenceKind'],
     title: row.title as string,
-    weekdays: row.weekdays ? (JSON.parse(row.weekdays as string) as number[]) : null,
+    weekdays: parseNotifications<number[] | null>(row.weekdays as string | null, null),
     date: (row.date as string) || null,
     startTime: row.start_time as string,
     endTime: row.end_time as string,

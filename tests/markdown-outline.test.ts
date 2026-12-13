@@ -56,6 +56,14 @@ describe('markdown outline', () => {
     expect(extractMarkdownOutline('## Closed ##')[0].text).toBe('Closed')
   })
 
+  it('strips inline %%comment%% spans so the entry matches the preview', () => {
+    // The mdast parser does not know the `%%…%%` construct, so without the
+    // strip the outline would show `Q %%a%%` while the preview shows `Q` —
+    // and would leak hidden comment content into the sidebar.
+    const outline = extractMarkdownOutline('## Q %%a%%\n\n## Plain')
+    expect(outline.map((e) => e.text)).toEqual(['Q', 'Plain'])
+  })
+
   it('strips a trailing {#id} heading marker so the entry matches the preview', () => {
     // The mdast parser does not know the `{#id}` construct, so without the
     // strip the outline would show `Section {#target}` while the preview

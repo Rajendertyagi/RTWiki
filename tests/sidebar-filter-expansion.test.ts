@@ -33,7 +33,9 @@ function page(id: string, title: string, parentId: string | null, position = 0):
     deletedAt: null,
     version: 1,
     icon: null,
-    color: null
+    color: null,
+    isTemplate: false,
+    isSnippet: false
   }
 }
 

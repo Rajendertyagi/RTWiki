@@ -8,20 +8,20 @@ import {
 } from '../src/web/util/page-preview-text.js'
 
 /**
- * The word count that runs on every keystroke (`countBlockWords` in
- * `rich-editor.tsx`) was the third convention: it read only top-level blocks'
- * inline content, so a word typed in a sub-list or a table cell counted there but
- * not in the status bar for the same page.
+ * The word count that runs on every keystroke was the third convention: the
+ * former `countBlockWords` helper in `rich-editor.tsx` read only top-level
+ * blocks' inline content, so a word typed in a sub-list or a table cell
+ * counted there but not in the status bar for the same page.
  *
- * It now calls `richBlocksPlainText`, the same reduction the dashboard card and
- * the status bar use. What matters is not the arithmetic — it is that all three
- * consumers now answer the same question the same way, so the status bar cannot
- * contradict the card.
+ * That helper was deleted in Batch 4b. The counting now lives only in the
+ * shared reduction — `richBlocksPlainText` in `page-preview-text.ts` — the
+ * same reduction the dashboard card and the status bar use. What matters is
+ * not the arithmetic — it is that all three consumers now answer the same
+ * question the same way, so the status bar cannot contradict the card.
  *
- * `countBlockWords` itself is module-private inside a React component and is not
- * exported, so these tests pin the exported reduction it delegates to, plus the
- * agreement with the other two consumers. `tests/rich-editor-word-count.test.ts`
- * covers the count arithmetic through the real component path.
+ * These tests pin that exported reduction, plus the agreement with the
+ * other two consumers. `tests/rich-editor-word-count.test.ts` pins the same
+ * reduction from the card/search side.
  */
 
 const textNode = (text: string): unknown => ({ type: 'text', text, styles: {} })

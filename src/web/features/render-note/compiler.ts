@@ -9,11 +9,13 @@ export { type AdaptResult, adaptCompiledModule } from './compiler-adapt.js'
 /**
  * JSX compilation for Render Notes.
  *
- * oxbox is a TRANSFORMATION, not a safety boundary — the isolated frame is the
- * boundary. In a browser the compilation runs in a dedicated Web Worker whose
- * HTTP response carries a narrow CSP granting `wasm-unsafe-eval`, so the
- * app-wide CSP stays unchanged. In non-browser environments (tests, Bun) the
- * compiler falls back to direct in-process oxbox.
+ * oxbox is a TRANSFORMATION, not a safety boundary — under the own-code
+ * trust model (ADR-048) the compiled output runs in the main app by design,
+ * gated only by the note's `enabled` switch. In a browser the compilation
+ * runs in a dedicated Web Worker whose HTTP response carries a narrow CSP
+ * granting `wasm-unsafe-eval`, so the app-wide CSP stays unchanged. In
+ * non-browser environments (tests, Bun) the compiler falls back to direct
+ * in-process oxbox.
  */
 
 let initPromise: Promise<void> | null = null
@@ -32,7 +34,7 @@ function ensureInit(): Promise<void> {
 
 export interface CompileSuccess {
   ok: true
-  /** Classic script ready to inject into the isolated frame. */
+  /** Classic script ready to execute in the main-app mount. */
   code: string
 }
 
@@ -60,6 +62,27 @@ interface WorkerResponse {
 
 interface PendingRequest {
   resolve: (result: CompileResult) => void
+  timer: ReturnType<typeof setTimeout> | null
+}
+
+/**
+ * Deadline for one worker compile before the worker is terminated and the
+ * pending request settles as a timeout. 10 s, matching the Graphviz worker
+ * precedent (`GRAPHVIZ_RENDER_TIMEOUT_MS` in diagram-render.ts): a hung
+ * worker must never leave a Render Note pending forever, and a compile that
+ * legitimately needs longer than this is not a compile the UI can wait for.
+ */
+export const RENDER_COMPILER_WORKER_TIMEOUT_MS = 10_000
+
+let workerTimeoutMs = RENDER_COMPILER_WORKER_TIMEOUT_MS
+
+/**
+ * Test-only override for the worker deadline, following the
+ * `__setGraphvizWorkerHostForTests` pattern in diagram-render.ts. Passing
+ * `null` restores the production deadline. Production code never calls this.
+ */
+export function __setRenderCompilerWorkerTimeoutMsForTests(ms: number | null): void {
+  workerTimeoutMs = ms ?? RENDER_COMPILER_WORKER_TIMEOUT_MS
 }
 
 let worker: Worker | null = null
@@ -67,8 +90,16 @@ let workerRequestId = 0
 let workerBroken = false
 const pendingWorkerRequests = new Map<number, PendingRequest>()
 
+function clearPendingTimer(pending: PendingRequest): void {
+  if (pending.timer !== null) {
+    clearTimeout(pending.timer)
+    pending.timer = null
+  }
+}
+
 function rejectPendingWorkerRequests(error: string): void {
   for (const pending of pendingWorkerRequests.values()) {
+    clearPendingTimer(pending)
     pending.resolve({ ok: false, error })
   }
   pendingWorkerRequests.clear()
@@ -80,6 +111,12 @@ function resetWorker(): void {
     worker.onerror = null
     worker.terminate()
     worker = null
+  }
+  // A terminated worker will never answer, so its timers must not fire
+  // later and reject requests belonging to a *fresh* worker. Callers settle
+  // the pending requests themselves (onerror / catch / timeout paths).
+  for (const pending of pendingWorkerRequests.values()) {
+    clearPendingTimer(pending)
   }
 }
 
@@ -103,6 +140,7 @@ function getCompilerWorker(): Worker {
     if (!data || typeof data.id !== 'number') return
     const pending = pendingWorkerRequests.get(data.id)
     if (!pending) return
+    clearPendingTimer(pending)
     pendingWorkerRequests.delete(data.id)
     if (data.ok === true && typeof data.code === 'string') {
       pending.resolve({ ok: true, code: data.code })
@@ -130,7 +168,21 @@ function compileInWorker(
     try {
       const activeWorker = getCompilerWorker()
       const id = ++workerRequestId
-      pendingWorkerRequests.set(id, { resolve })
+      const pending: PendingRequest = { resolve, timer: null }
+      pendingWorkerRequests.set(id, pending)
+      pending.timer = setTimeout(() => {
+        // Only the worker that was asked may be reset by this timer: if it
+        // has already been replaced, this request was settled by whoever
+        // replaced it and the timer is stale.
+        if (worker !== activeWorker) return
+        resetWorker()
+        // The timeout message deliberately does not match
+        // `isWorkerInfraFailure`: a hung worker is transient, so the next
+        // compile retries with a fresh worker instead of latching
+        // `workerBroken`. It still never falls back to compiling on the UI
+        // thread — the caller sees this error and nothing else runs.
+        rejectPendingWorkerRequests('The JSX compiler worker timed out. Please try again.')
+      }, workerTimeoutMs)
       const request: WorkerRequest = { id, source, mode, language }
       activeWorker.postMessage(request)
     } catch (error) {
@@ -177,7 +229,7 @@ async function compileDirect(
   return { ok: true, code: adapted.code }
 }
 
-/** Compiles a Render Note source for the isolated frame. Never throws. */
+/** Compiles a Render Note source for the main-app mount. Never throws. */
 export async function compileRenderSource(
   source: string,
   mode: RenderMode,

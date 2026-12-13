@@ -7,14 +7,16 @@ import { closeDatabase, initDatabase } from '../src/server/database/index.js'
 import { runMigrations } from '../src/server/database/migrations.js'
 
 /**
- * Per-response CSP nonce pairing (Phase 4A Option A).
+ * Per-response preview nonce (Phase 4A Option A, as amended by ADR-046).
  *
- * The srcdoc preview inherits the parent document's CSP, so preview scripts
- * must carry exactly the nonce that appears in the serving response's
- * Content-Security-Policy header. These tests prove:
- * - header and injected HTML meta carry the SAME nonce per request;
- * - separate responses receive DIFFERENT nonces (per-request generation);
- * - SPA fallback responses pair identically;
+ * The main app sends no Content-Security-Policy header (ADR-046), so there is
+ * no header nonce to pair with. The per-request nonce is still generated and
+ * injected into the served SPA document as a meta tag, because the sandboxed
+ * preview frames carry their own nonce-only CSP meta and every script inside
+ * them must carry this request's nonce. These tests prove:
+ * - no Content-Security-Policy header is sent on main-app responses;
+ * - the injected meta nonce is present and fresh per request;
+ * - SPA fallback responses carry it identically;
  * - assets are served byte-exact without injection;
  * - the legacy security headers remain in place.
  */
@@ -38,7 +40,7 @@ const INDEX_HTML =
   '<!DOCTYPE html><html><head><title>RTWiki</title></head><body><div id="root"></div>' +
   '<script type="module" src="/assets/index-test.js"></script></body></html>'
 
-describe('per-response CSP nonce pairing', () => {
+describe('per-response preview nonce', () => {
   let tempDir: string
   let distDir: string
   let deps: AppDependencies
@@ -76,35 +78,20 @@ describe('per-response CSP nonce pairing', () => {
     cleanup(tempDir)
   })
 
-  function extractHeaderNonce(csp: string | null): string | null {
-    if (!csp) return null
-    const match = /script-src[^;]*'nonce-([A-Za-z0-9+/=]+)'/.exec(csp)
-    return match?.[1] ?? null
-  }
-
   function extractMetaNonce(html: string): string | null {
     const match = /<meta name="rtwiki-preview-nonce" content="([A-Za-z0-9+/=]+)">/.exec(html)
     return match?.[1] ?? null
   }
 
-  it('serves the SPA with a CSP nonce and an identical meta-tag nonce', async () => {
+  it('serves the SPA with a meta-tag nonce and no CSP header', async () => {
     const app = createApp(deps)
     const res = await app.fetch(new Request('http://127.0.0.1/'))
     expect(res.status).toBe(200)
-
-    const csp = res.headers.get('content-security-policy')
-    expect(csp).toContain("default-src 'self'")
-    expect(csp).toContain("script-src 'self' 'nonce-")
-    expect(csp).toContain("style-src 'self' 'unsafe-inline'")
-    expect(csp).toContain("img-src 'self' data:")
-    expect(csp).toContain("frame-ancestors 'none'")
+    // ADR-046: no main-app Content-Security-Policy header.
+    expect(res.headers.get('content-security-policy')).toBeNull()
 
     const html = await res.text()
-    const headerNonce = extractHeaderNonce(csp)
-    const metaNonce = extractMetaNonce(html)
-    expect(headerNonce).not.toBeNull()
-    // Same request → same nonce in header and body.
-    expect(metaNonce).toBe(headerNonce)
+    expect(extractMetaNonce(html)).not.toBeNull()
     // Injection must not corrupt the document.
     expect(html).toContain('<title>RTWiki</title>')
     expect(html).toContain('</head>')
@@ -115,27 +102,24 @@ describe('per-response CSP nonce pairing', () => {
     const first = await app.fetch(new Request('http://127.0.0.1/'))
     const second = await app.fetch(new Request('http://127.0.0.1/'))
 
-    const firstNonce = extractHeaderNonce(first.headers.get('content-security-policy'))
-    const secondNonce = extractHeaderNonce(second.headers.get('content-security-policy'))
+    const firstNonce = extractMetaNonce(await first.text())
+    const secondNonce = extractMetaNonce(await second.text())
     expect(firstNonce).not.toBeNull()
     expect(secondNonce).not.toBeNull()
     expect(firstNonce).not.toBe(secondNonce)
-
-    const secondHtml = await second.text()
-    expect(extractMetaNonce(secondHtml)).toBe(secondNonce)
   })
 
-  it('pairs header and meta nonce on SPA fallback routes', async () => {
+  it('injects the meta nonce on SPA fallback routes', async () => {
     const app = createApp(deps)
     const res = await app.fetch(new Request('http://127.0.0.1/pages/deep/route'))
     expect(res.status).toBe(200)
+    expect(res.headers.get('content-security-policy')).toBeNull()
 
-    const csp = res.headers.get('content-security-policy')
     const html = await res.text()
-    expect(extractMetaNonce(html)).toBe(extractHeaderNonce(csp))
+    expect(extractMetaNonce(html)).not.toBeNull()
   })
 
-  it('serves HTML with no-store to prevent stale-body/header pairing', async () => {
+  it('serves HTML with no-store to prevent stale-body pairing', async () => {
     const app = createApp(deps)
     const res = await app.fetch(new Request('http://127.0.0.1/'))
     expect(res.headers.get('cache-control')).toBe('no-store')
@@ -151,7 +135,7 @@ describe('per-response CSP nonce pairing', () => {
     expect(res.headers.get('cache-control')).toContain('immutable')
   })
 
-  it('keeps the legacy security headers alongside the nonce policy', async () => {
+  it('keeps the legacy security headers alongside the nonce', async () => {
     const app = createApp(deps)
     const res = await app.fetch(new Request('http://127.0.0.1/health'))
     expect(res.status).toBe(200)
@@ -159,7 +143,7 @@ describe('per-response CSP nonce pairing', () => {
     expect(res.headers.get('x-frame-options')).toBe('DENY')
     expect(res.headers.get('referrer-policy')).toBe('no-referrer')
     expect(res.headers.get('permissions-policy')).toBe('geolocation=(), microphone=(), camera=()')
-    // API responses carry the CSP too; harmless there, consistent everywhere.
-    expect(res.headers.get('content-security-policy')).toContain("'nonce-")
+    // ADR-046: API responses carry no CSP header either.
+    expect(res.headers.get('content-security-policy')).toBeNull()
   })
 })

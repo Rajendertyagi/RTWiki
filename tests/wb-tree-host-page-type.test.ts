@@ -21,7 +21,7 @@ describe('nodePageType (tree row type resolution)', () => {
   it('resolves code/file/render to their own type, never falling back to rich', () => {
     const expected = {
       code: { label: 'Code Note', iconKey: 'code' },
-      file: { label: 'File Note', iconKey: 'file' },
+      file: { label: 'Document', iconKey: 'file' },
       render: { label: 'Render Note', iconKey: 'render' }
     } as const
 

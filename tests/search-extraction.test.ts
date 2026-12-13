@@ -107,6 +107,100 @@ describe('searchable-content resolution per page type', () => {
     expect(text).not.toContain('jsOnly')
   })
 
+  it('excludes inline %%comment%% content from a markdown page index', () => {
+    // M7a (authorized narrow change): hidden comment text must not be
+    // searchable. The strip runs before the cap, so the indexed text is the
+    // visible source only.
+    const stored = JSON.stringify({ version: 1, markdown: 'Visible %%secret%% text' })
+    const text = extractSearchableContent('markdown', stored)
+    expect(text).toBe('Visible  text')
+    expect(text).not.toContain('secret')
+    expect(text).not.toContain('%%')
+  })
+
+  it('applies the markdown cap after stripping comments, so a long comment cannot crowd out visible text', () => {
+    // The comment alone exceeds the cap: slicing first would cut the visible
+    // tail off entirely. Stripping first keeps it.
+    const markdown = `%%${'x'.repeat(SEARCH_EXTRACTION_MAX_CHARS + 1000)}%%visibletail`
+    const stored = JSON.stringify({ version: 1, markdown })
+    const text = extractSearchableContent('markdown', stored)
+    expect(text).toBe('visibletail')
+    expect(text.length).toBeLessThan(SEARCH_EXTRACTION_MAX_CHARS)
+  })
+
+  it('keeps an escaped \\%%…%% searchable as literal text', () => {
+    const stored = JSON.stringify({ version: 1, markdown: 'Literal \\%%x%% here' })
+    const text = extractSearchableContent('markdown', stored)
+    expect(text).toContain('%%x%%')
+  })
+
+  it('preserves non-comment % text in a markdown index', () => {
+    // A single `%` cannot open a comment, so percent text that is not a
+    // comment must survive indexing untouched.
+    const percentOff = extractSearchableContent(
+      'markdown',
+      JSON.stringify({ version: 1, markdown: '50% off today' })
+    )
+    expect(percentOff).toBe('50% off today')
+
+    const encoded = extractSearchableContent(
+      'markdown',
+      JSON.stringify({ version: 1, markdown: 'a %20 b' })
+    )
+    expect(encoded).toBe('a %20 b')
+  })
+
+  it('preserves an unmatched %% opener as literal text', () => {
+    const text = extractSearchableContent(
+      'markdown',
+      JSON.stringify({ version: 1, markdown: 'unmatched %% here' })
+    )
+    expect(text).toBe('unmatched %% here')
+  })
+
+  it('excludes block %%comment%% content from a markdown page index', () => {
+    // M7a2: a line-start %% hides to the next %% across lines, so the
+    // hidden lines must not be searchable; surrounding text stays.
+    const stored = JSON.stringify({
+      version: 1,
+      markdown: 'Visible\n\n%%\nsecretblock\n%%\nAfter words'
+    })
+    const text = extractSearchableContent('markdown', stored)
+    expect(text).toContain('Visible')
+    expect(text).toContain('After words')
+    expect(text).not.toContain('secretblock')
+    expect(text).not.toContain('%%')
+  })
+
+  it('indexes text after a closing block %% on the same line', () => {
+    const stored = JSON.stringify({
+      version: 1,
+      markdown: '%%\nsecret\n%%trailingword here'
+    })
+    const text = extractSearchableContent('markdown', stored)
+    expect(text).toContain('trailingword')
+    expect(text).not.toContain('secret')
+  })
+
+  it('excludes an unclosed block comment to the end of the source', () => {
+    const stored = JSON.stringify({
+      version: 1,
+      markdown: 'Visible\n\n%%\nsecretforever'
+    })
+    const text = extractSearchableContent('markdown', stored)
+    expect(text).toContain('Visible')
+    expect(text).not.toContain('secretforever')
+  })
+
+  it('strips %%a%b%% (a single % inside is content, not a closer)', () => {
+    const text = extractSearchableContent(
+      'markdown',
+      JSON.stringify({ version: 1, markdown: 'x %%a%b%% y' })
+    )
+    expect(text).toBe('x  y')
+    expect(text).not.toContain('a%b')
+  })
+
   it('indexes legacy/malformed html content as empty rather than JSON punctuation', () => {
     expect(extractSearchableContent('html', '<p>pre-canonical garbage</p>')).toBe('')
     expect(extractSearchableContent('html', 'not json at all')).toBe('')

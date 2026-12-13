@@ -15,6 +15,7 @@
  */
 
 import { cpSync, existsSync, rmSync } from 'node:fs'
+import { APP_VERSION } from '../src/shared/constants/index.js'
 
 const SERVER_DIR = 'build/server'
 const WEB_SOURCE = 'build/web'
@@ -30,7 +31,7 @@ const compileOptions: Parameters<typeof Bun.build>[0]['compile'] = {
         windows: {
           title: 'RTWiki',
           description: 'A personal knowledge workspace for your family',
-          version: '0.1.0',
+          version: APP_VERSION,
           publisher: 'RTWiki',
           // PE subsystem 2 (GUI): the compiled server must not flash a console
           // window when the desktop shell spawns it as a sidecar. Fatal errors

@@ -69,7 +69,10 @@ export function createEmptyHtmlContent(): HtmlPageContentV3 {
   return {
     version: HTML_CONTENT_VERSION_LATEST,
     html: EMPTY_HTML_DOCUMENT,
-    jsEnabled: false
+    // Own-code trust (ADR-048): a page authored in-app runs its scripts by
+    // default; `jsEnabled` is the per-note disable switch. Stored values are
+    // never rewritten — only new pages start enabled.
+    jsEnabled: true
   }
 }
 

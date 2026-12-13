@@ -39,15 +39,15 @@ import { composeSearchableContent } from '../src/server/services/search-extracti
 async function newDb(): Promise<Database> {
   // A fresh in-memory database, NOT `initDatabase`.
   //
-  // `getDatabasePath` memoises the resolved path in a module-level variable, so the
-  // second call to `initDatabase` in one process returns a connection to the *first*
-  // call's file however different the directory you pass. Every test after the first
-  // was quietly sharing one database, which is why a test asserting a soft-deleted page
-  // was excluded from search failed in the suite and passed alone: the row it was
-  // looking at was in a database the previous test had left populated.
-  //
-  // `new Database(':memory:')` sidesteps the cache and gives each test a genuinely
-  // empty database, which is what a test asserting "this is the only match" needs.
+  // Historically `getDatabasePath` memoised the resolved path in a module-level
+  // variable, so the second call to `initDatabase` in one process returned a
+  // connection to the *first* call's file however different the directory you
+  // passed, and every test after the first quietly shared one database. That
+  // cache has been removed (`initDatabase` now closes the previous handle and
+  // honours the caller's directory), but an in-memory database is still the
+  // right tool here: it gives each test a genuinely empty database with no
+  // temp directory to clean up, which is what a test asserting "this is the
+  // only match" needs.
   const db = new Database(':memory:')
   db.exec('PRAGMA foreign_keys = ON')
   await runMigrations(db)

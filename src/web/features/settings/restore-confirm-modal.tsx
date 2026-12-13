@@ -1,6 +1,7 @@
 import { Button, Group, Loader, Modal, Stack, Text } from '@mantine/core'
 import { UI_TEXT } from '../../config/index.js'
 import { formatDate } from '../../util/format-date.js'
+import { formatSize } from '../../util/format-size.js'
 
 export interface RestoreConfirmModalProps {
   opened: boolean
@@ -14,20 +15,6 @@ export interface RestoreConfirmModalProps {
   busy: boolean
   onCancel: () => void
   onConfirm: () => void
-}
-
-/** Human-readable file size. Binary units, because that is what the disk shows. */
-function formatSize(bytes: number | null): string {
-  if (bytes === null) return '—'
-  if (bytes < 1024) return `${bytes} B`
-  const units = ['KB', 'MB', 'GB']
-  let value = bytes / 1024
-  let unit = 0
-  while (value >= 1024 && unit < units.length - 1) {
-    value /= 1024
-    unit += 1
-  }
-  return `${value < 10 ? value.toFixed(1) : Math.round(value)} ${units[unit]}`
 }
 
 /**

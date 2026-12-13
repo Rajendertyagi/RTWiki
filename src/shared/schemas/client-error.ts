@@ -11,7 +11,8 @@ export const CLIENT_ERROR_EVENTS = [
   'rich_note_parse_error',
   'rich_note_save_error',
   'rich_note_init_error',
-  'html_preview_error'
+  'html_preview_error',
+  'render_mount_execute'
 ] as const
 
 export const CLIENT_ERROR_PAGE_TYPES = ['rich', 'html', 'dashboard', 'unknown'] as const

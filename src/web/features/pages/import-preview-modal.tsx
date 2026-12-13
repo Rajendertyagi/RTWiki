@@ -19,16 +19,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { PageTypeBadge, pageTypeLabel } from '../../components/page-type-badge.js'
 import { UI_TEXT } from '../../config/index.js'
 import type { ImportPreview } from '../../services/import-api.js'
-
-/** Byte units, named so the formatter holds no unexplained literals. */
-const BYTES_PER_KB = 1024
-const BYTES_PER_MB = BYTES_PER_KB * 1024
-
-function formatSize(bytes: number): string {
-  if (bytes >= BYTES_PER_MB) return `${(bytes / BYTES_PER_MB).toFixed(1)} MB`
-  if (bytes >= BYTES_PER_KB) return `${(bytes / BYTES_PER_KB).toFixed(1)} KB`
-  return `${bytes} B`
-}
+import { formatSize } from '../../util/format-size.js'
 
 function intentLabel(intent: ImportIntent | undefined): string {
   if (intent === 'attach') return UI_TEXT.importPreviewIntentAttach

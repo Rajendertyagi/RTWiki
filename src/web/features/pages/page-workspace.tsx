@@ -3,6 +3,8 @@ import type { Page, PageType } from '@rtwiki/shared/contracts/pages'
 import { parseHtmlContent } from '@rtwiki/shared/schemas/html-content'
 import type { NoteColor, NoteIcon } from '@rtwiki/shared/schemas/note-identity'
 import { lazy, type ReactNode, Suspense, useEffect, useState } from 'react'
+import { UI_TEXT } from '../../config/index.js'
+import type { FileNoteStatus } from '../file-note/file-note-workspace.js'
 import { HtmlPlaceholder } from '../html/html-placeholder.js'
 import { HtmlEditorErrorBoundary } from '../html-editor/html-editor-error-boundary.js'
 import type { EditorStatus } from '../html-editor/use-codemirror.js'
@@ -70,7 +72,7 @@ interface PageWorkspaceProps {
   onSaveIdentity: (id: string, icon: NoteIcon | null, color: NoteColor | null) => Promise<boolean>
   onDuplicate: () => void
   onDelete: () => void
-  onFlushRef: (fn: (() => Promise<boolean>) | null) => void
+  onFlushRef: (fn: (() => Promise<boolean | 'cancelled'>) | null) => void
   onSaveStateChange: (state: {
     isDirty: boolean
     saveState: StatusSaveState
@@ -78,6 +80,8 @@ interface PageWorkspaceProps {
   }) => void
   /** Lifts caret/selection + format error to the global status bar. */
   onEditorStatusChange?: (status: EditorStatus) => void
+  /** Lifts File Note format/size to the global status-bar badge. */
+  onFileNoteStatusChange?: (status: FileNoteStatus | null) => void
   /** All living pages for internal links and Render Note source resolution. */
   linkablePages?: Array<{ id: string; title: string; pageType: PageType; content: string }>
   /** Opens a page through the controller/tab flow. */
@@ -101,15 +105,6 @@ const EMPTY_LINKABLE_PAGES: Array<{
   content: string
 }> = []
 
-/**
- * The File Note has no editor and therefore no formatting commands: its page
- * actions (upload, download, open externally, convert) ride in the trailing
- * slot. An empty capability record is the honest answer for that surface —
- * the shared shell still renders the identical bar. (Render Notes publish
- * real source-editor capabilities; they no longer use this.)
- */
-const EMPTY_CAPABILITIES: EditorCapabilities = { commands: {}, state: () => ({}) }
-
 export function PageWorkspace({
   page,
   onSaveContent,
@@ -122,6 +117,7 @@ export function PageWorkspace({
   onFlushRef,
   onSaveStateChange,
   onEditorStatusChange,
+  onFileNoteStatusChange,
   linkablePages = EMPTY_LINKABLE_PAGES,
   onOpenPageLink,
   onQuickEditPage,
@@ -136,6 +132,12 @@ export function PageWorkspace({
   // their toolbar through onToolbarReady into the same row (see below).
   const [richEditor, setRichEditor] = useState<AnyRichEditor | null>(null)
   const [htmlToolbar, setHtmlToolbar] = useState<ReactNode | null>(null)
+  // The File Note's Save + ••• actions, published by its workspace through the
+  // same onToolbarReady callback the HTML page uses (ADR-052). The engine's
+  // formatting controls stay inside the viewer (ADR-045 decision 1); only the
+  // host file actions ride in this shared row, above the title row like every
+  // other page type.
+  const [fileToolbar, setFileToolbar] = useState<ReactNode | null>(null)
   // The Diagram page's creation controls. Handed up by the workspace rather than
   // rendered inside it, so the row is the same one the Rich Note and HTML page
   // use and the three toolbars sit at the same height on every page type. Null
@@ -189,22 +191,19 @@ export function PageWorkspace({
   const [renderCapabilities, setRenderCapabilities] = useState<EditorCapabilities | null>(null)
 
   /*
-   * The File Note's actions (upload revision, download, open externally,
-   * convert) published into the same shell. It has no formatting commands, but
-   * R-A gives every page type the identical bar — the controls vary, the shell
-   * does not.
-   */
-  const [fileToolbarTrailing, setFileToolbarTrailing] = useState<ReactNode | null>(null)
-
-  /*
    * While the Diagram page's full-screen overlay is up it renders the same
    * shell itself. The normal row must stand down so there is exactly one
    * `[role="toolbar"]` in the DOM (R-A).
    */
   const [diagramFullscreen, setDiagramFullscreen] = useState(false)
 
-  // R-A: every page type gets the shell — including File Notes, which used to
-  // have no row at all. Kept as a named value so the intent is visible here.
+  // R-A + ADR-052: every page type gets the shared toolbar row, File Notes
+  // included. A File Note publishes only its host file actions (Save + •••)
+  // into the row; the engine's full formatting toolbar stays inside the
+  // viewer (ADR-045 decision 1, preserved by ADR-052), so no control in the
+  // shared row pretends to act on an office document. The row keeps its
+  // fixed height while the workspace mounts, so view-only formats do not
+  // jump when the published node arrives.
   const hasToolbarRow = true
 
   return (
@@ -219,7 +218,9 @@ export function PageWorkspace({
                 ? 'markdown-toolbar-row'
                 : page.pageType === 'code'
                   ? 'code-toolbar-row'
-                  : 'rich-toolbar-row'
+                  : page.pageType === 'file'
+                    ? 'file-toolbar-row'
+                    : 'rich-toolbar-row'
           }
           aria-busy={page.pageType === 'rich' && !richEditor}
         >
@@ -343,23 +344,16 @@ export function PageWorkspace({
               </div>
             )
           ) : page.pageType === 'file' ? (
-            // The File Note publishes its actions into the same shell. No
-            // formatting commands, but the bar is identical to every other page.
-            fileToolbarTrailing ? (
-              <Suspense
-                fallback={
-                  <div className={classes.toolbarSkeleton} aria-hidden="true">
-                    <span />
-                  </div>
-                }
-              >
-                <DocumentToolbar capabilities={EMPTY_CAPABILITIES} trailing={fileToolbarTrailing} />
-              </Suspense>
-            ) : (
+            // The File Note workspace publishes its Save + ••• node here
+            // (ADR-052). Until it mounts the skeleton holds the fixed row
+            // height, so the title and viewer never shift.
+            (fileToolbar ?? (
               <div className={classes.toolbarSkeleton} aria-hidden="true">
                 <span />
+                <span />
+                <span />
               </div>
-            )
+            ))
           ) : (
             <div className={classes.toolbarSkeleton} aria-hidden="true">
               <span />
@@ -389,6 +383,7 @@ export function PageWorkspace({
           onOpenPageLink={onOpenPageLink}
           onQuickEditPage={onQuickEditPage}
           onEditorStatusChange={onEditorStatusChange}
+          onFileNoteStatusChange={onFileNoteStatusChange}
           onSaveContent={onSaveContent}
           onPageReplaced={onPageReplaced}
           onBack={onBack}
@@ -396,6 +391,7 @@ export function PageWorkspace({
           onSaveStateChange={onSaveStateChange}
           onRichEditorReady={setRichEditor}
           onToolbarReady={setHtmlToolbar}
+          onFileToolbarReady={setFileToolbar}
           onDiagramCreateActionsReady={setDiagramActions}
           onMarkdownCapabilitiesReady={setMarkdownCapabilities}
           onMarkdownViewSwitchReady={setMarkdownViewSwitch}
@@ -403,7 +399,6 @@ export function PageWorkspace({
           onCodeViewSwitchReady={setCodeViewSwitch}
           onRenderToolbarTrailingReady={setRenderToolbarTrailing}
           onRenderCapabilitiesReady={setRenderCapabilities}
-          onFileToolbarTrailingReady={setFileToolbarTrailing}
           onDiagramFullscreenChange={setDiagramFullscreen}
           onCreatePage={onCreatePage}
         />
@@ -425,6 +420,7 @@ function PageEditors({
   onOpenPageLink,
   onQuickEditPage,
   onEditorStatusChange,
+  onFileNoteStatusChange,
   onSaveContent,
   onPageReplaced,
   onBack,
@@ -432,6 +428,7 @@ function PageEditors({
   onSaveStateChange,
   onRichEditorReady,
   onToolbarReady,
+  onFileToolbarReady,
   onDiagramCreateActionsReady,
   onMarkdownCapabilitiesReady,
   onMarkdownViewSwitchReady,
@@ -439,7 +436,6 @@ function PageEditors({
   onCodeViewSwitchReady,
   onRenderToolbarTrailingReady,
   onRenderCapabilitiesReady,
-  onFileToolbarTrailingReady,
   onDiagramFullscreenChange,
   onCreatePage
 }: {
@@ -448,13 +444,16 @@ function PageEditors({
   onOpenPageLink?: (pageId: string) => void
   onQuickEditPage?: (pageId: string) => void
   onEditorStatusChange?: (status: EditorStatus) => void
+  onFileNoteStatusChange?: (status: FileNoteStatus | null) => void
   onSaveContent?: (id: string, content: string) => Promise<boolean>
   onPageReplaced?: (page: Page) => void
   onBack: () => void
-  onFlushRef: (fn: (() => Promise<boolean>) | null) => void
+  onFlushRef: (fn: (() => Promise<boolean | 'cancelled'>) | null) => void
   onSaveStateChange: (state: { isDirty: boolean; saveState: StatusSaveState }) => void
   onRichEditorReady: (editor: AnyRichEditor | null) => void
   onToolbarReady?: (node: ReactNode | null) => void
+  /** Receives the File Note's published Save + ••• node for the shared row (ADR-052). */
+  onFileToolbarReady?: (node: ReactNode | null) => void
   onDiagramCreateActionsReady?: (actions: DiagramCreateActions | null) => void
   /**
    * Receives the Markdown page's editing capabilities.
@@ -479,8 +478,6 @@ function PageEditors({
   onRenderToolbarTrailingReady?: (node: ReactNode | null) => void
   /** Receives the JSX Note's source-editor capabilities for the shared row. */
   onRenderCapabilitiesReady?: (capabilities: EditorCapabilities | null) => void
-  /** Receives the File Note's actions for the trailing slot. */
-  onFileToolbarTrailingReady?: (node: ReactNode | null) => void
   /** Reports the Diagram page's fullscreen overlay so the host hides its row. */
   onDiagramFullscreenChange?: (fullscreen: boolean) => void
   /** Creates a page through the controller so the tree refreshes (Render Note bridge). */
@@ -579,6 +576,7 @@ function PageEditors({
           onEditorStatusChange={onEditorStatusChange}
           onCapabilitiesReady={onCodeCapabilitiesReady}
           onViewSwitchReady={onCodeViewSwitchReady}
+          linkablePages={linkablePages}
         />
       </Suspense>
     )
@@ -596,7 +594,8 @@ function PageEditors({
           onPageReplaced={onPageReplaced}
           onFlushRef={onFlushRef}
           onSaveStateChange={onSaveStateChange}
-          onToolbarTrailingReady={onFileToolbarTrailingReady}
+          onFileNoteStatusChange={onFileNoteStatusChange}
+          onToolbarReady={onFileToolbarReady}
         />
       </Suspense>
     )
@@ -660,7 +659,7 @@ function HtmlEditorSurface({
   onEditorStatusChange?: (status: EditorStatus) => void
   onSaveContent?: (id: string, content: string) => Promise<boolean>
   onBack: () => void
-  onFlushRef: (fn: (() => Promise<boolean>) | null) => void
+  onFlushRef: (fn: (() => Promise<boolean | 'cancelled'>) | null) => void
   onSaveStateChange: (state: { isDirty: boolean; saveState: StatusSaveState }) => void
   onToolbarReady?: (node: ReactNode | null) => void
 }): JSX.Element {
@@ -690,7 +689,7 @@ function HtmlEditorSurface({
 
 function HtmlEditorSkeleton(): JSX.Element {
   return (
-    <Stack gap="sm" p="md" aria-busy="true" aria-label="Loading the HTML editor…">
+    <Stack gap="sm" p="md" aria-busy="true" aria-label={UI_TEXT.htmlEditorLoadingLabel}>
       <Box w="100%" h={22}>
         <Skeleton height={22} radius="sm" />
       </Box>
@@ -703,7 +702,7 @@ function HtmlEditorSkeleton(): JSX.Element {
 
 function RichEditorSkeleton(): JSX.Element {
   return (
-    <Stack gap="sm" p="md" aria-busy="true" aria-label="Loading the editor…">
+    <Stack gap="sm" p="md" aria-busy="true" aria-label={UI_TEXT.richEditorLoadingLabel}>
       <Box w="100%" h={22}>
         <Skeleton height={22} radius="sm" />
       </Box>
@@ -716,7 +715,7 @@ function RichEditorSkeleton(): JSX.Element {
 
 function VisualWorkspaceSkeleton(): JSX.Element {
   return (
-    <Stack gap="sm" p="md" aria-busy="true" aria-label="Loading the workspace…">
+    <Stack gap="sm" p="md" aria-busy="true" aria-label={UI_TEXT.workspaceLoadingLabel}>
       <Box w="100%" h={22}>
         <Skeleton height={22} radius="sm" />
       </Box>

@@ -39,6 +39,7 @@ jobs:
   verify:
     name: Verify (format, lint, typecheck, test, build)
     runs-on: windows-latest
+    timeout-minutes: 30
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -48,6 +49,10 @@ jobs:
           bun-version: "1.4.5"
       - name: Install dependencies (frozen lockfile)
         run: bun install --frozen-lockfile
+      # Must run before `build:web`, which regenerates diagram-runtime.js and
+      # would mask drift in the committed generated source.
+      - name: Check diagram runtime drift
+        run: bun run check:diagram-runtime
       - name: Format check
         run: bun run format:check
       - name: Lint
@@ -70,6 +75,7 @@ jobs:
     # See the note above: the product is a portable Windows artifact, so the
     # browser suite must run where the application actually runs.
     runs-on: windows-latest
+    timeout-minutes: 90
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

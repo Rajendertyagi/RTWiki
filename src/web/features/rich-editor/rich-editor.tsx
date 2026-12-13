@@ -14,7 +14,6 @@ import { UI_TEXT } from '../../config/index.js'
 import { reportClientError } from '../../diagnostics/error-reporter.js'
 import { updatePage } from '../../services/pages-api.js'
 import { RTWIKI_SCROLL } from '../../theme/registry.js'
-import { richBlocksPlainText } from '../../util/page-preview-text.js'
 import { createSyntaxHighlightingExtension } from '../code/blocknote-shiki.js'
 import { useEditorPreferences } from '../workspace/editor-preferences.js'
 import { RightSidebarRegion } from '../workspace/right-sidebar-region.js'
@@ -40,7 +39,7 @@ import {
   rtwikiBlockSchema
 } from './schema.js'
 import { RTSideMenu } from './side-menu.js'
-import { RTSuggestionMenu, RTWikiLinkMenu } from './slash-menu.js'
+import { RTSuggestionMenu, RTWikiLinkMenu, RTWikiSnippetMenu } from './slash-menu.js'
 import {
   createSpellcheckExtensionFactory,
   createSpellcheckHolder
@@ -48,39 +47,6 @@ import {
 import { useSpellcheck } from './spell/use-spellcheck.js'
 import { useAutosave } from './use-autosave.js'
 import type { LinkablePage } from './wiki-link.js'
-
-/**
- * Word count over a BlockNote document.
- *
- * **Aligned deliberately with the dashboard preview and the status bar.** This
- * used to be a third convention: it read only top-level blocks' inline content,
- * so a word typed in a sub-list or a table cell counted here but not in the
- * status bar for the same page — one document, two different numbers, both on
- * screen. An undocumented third behaviour is worse than a slightly slower one,
- * so this now calls the same reduction `pagePlainText` uses.
- *
- * The cost was measured rather than assumed, because this runs on every change.
- * Per call, against the top-level-only version it replaced:
- *
- * | Document                          | was  | now   |
- * |-----------------------------------|------|-------|
- * | 150 blocks (19 kB)                | 0.02 | 0.08  |
- * | 800 blocks (100 kB)               | 0.03 | 0.20  |
- * | 2,500 blocks (314 kB)             | 0.20 | 1.87  |
- * | 12,000 blocks (1.5 MB)            | 0.98 | 11.67 |
- *
- * (ms, Bun 1.4.2, 200 runs after warm-up.) Sub-millisecond for any realistic
- * study note. The worst row is a 1.5 MB document, and the same handler already
- * spends 5.1 ms there on `JSON.stringify(editor.document)` for autosave — the
- * walk is not what makes such a page slow, and it stays inside a 16 ms frame
- * until roughly 10,000 blocks, which is a document no person writes.
- */
-function countBlockWords(document: ReadonlyArray<unknown>): number {
-  const text = richBlocksPlainText(document)
-  if (text.length === 0) return 0
-  const matches = text.match(/\S+/g)
-  return matches ? matches.length : 0
-}
 
 /**
  * Temporary responsive collapse (Slice 2, Option B): at or below this
@@ -230,7 +196,12 @@ export function RichEditor({
   if (parseResult.status === 'error' && !hasReset) {
     return (
       <Stack gap="md" className={classes.editorRoot}>
-        <Alert icon={<IconAlertCircle size={16} />} color="red" title="Error" variant="light">
+        <Alert
+          icon={<IconAlertCircle size={16} />}
+          color="red"
+          title={UI_TEXT.errorTitle}
+          variant="light"
+        >
           <Text size="sm">{UI_TEXT.richEditorLoadError}</Text>
           <Text size="xs" c="dimmed" mt="xs">
             {parseResult.errorMessage}
@@ -421,8 +392,6 @@ function RichEditorInner(props: InnerProps): JSX.Element {
   const [outline, setOutline] = useState<DocumentOutlineEntry[]>(() =>
     extractOutline(initialDocument)
   )
-  const [, setWordCount] = useState(() => countBlockWords(initialDocument))
-
   // Hand the live editor instance to the parent so an externally hosted
   // toolbar can bind to it; cleared on unmount/editor replacement.
   // The parent passes a stable setState function, so this re-runs only
@@ -490,7 +459,6 @@ function RichEditorInner(props: InnerProps): JSX.Element {
       const content = JSON.stringify(editor.document)
       notifyEdit(content)
       setOutline(extractOutline(editor.document))
-      setWordCount(countBlockWords(editor.document))
     })
     return () => {
       subscription()
@@ -716,6 +684,9 @@ function RichEditorInner(props: InnerProps): JSX.Element {
                   {linkablePages.length > 0 ? (
                     <RTWikiLinkMenu editor={editor} pages={linkablePages} />
                   ) : null}
+                  {/* Same pages source as the link menu above; the snippet
+                      menu mounts no controller when no rich snippet exists. */}
+                  <RTWikiSnippetMenu editor={editor} pages={linkablePages} />
                 </BlockNoteView>
               </IncludeContext.Provider>
             </LinkedPageContext.Provider>

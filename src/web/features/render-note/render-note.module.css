@@ -6,10 +6,11 @@
   flex: 1;
 }
 
-.frame {
+/* Main-app mount container for Render Note output (ADR-048). */
+.mount {
   width: 100%;
   flex: 1;
-  border: 0;
+  min-height: 0;
   background: transparent;
 }
 

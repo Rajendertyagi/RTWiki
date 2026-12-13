@@ -1,14 +1,19 @@
 import { type APIRequestContext, expect, type Frame, type Page, test } from '@playwright/test'
+import { createPageViaDialog, openViaFinder } from './audit-helpers.js'
 
 /**
- * Real-Chromium security suite for sandboxed HTML previews.
+ * Real-Chromium security suite for HTML previews (ADR-048 trust boundary).
  *
  * String/unit tests cannot prove CSP or sandbox enforcement, so every
  * security property below is exercised in a real browser against the real
- * built application. Probes run as authored document scripts (enabled mode)
- * or are stripped/ignored (inert mode), recording outcomes and
- * `securitypolicyviolation` events into the frame's own DOM — no
- * test-injected script bypasses page policies.
+ * built application. Two modes are pinned:
+ *
+ * - Authored-unsandboxed (in-app authored pages, `jsEnabled: true`): no
+ *   `sandbox` attribute, no CSP meta — authored scripts execute with
+ *   app-origin privileges BY DESIGN (own-code trust).
+ * - Inert (authored pages with `jsEnabled: false`, and File Note `.html`
+ *   previews): sandboxed opaque-origin frame, scripts/handlers stripped,
+ *   nonce-only CSP meta — outside code never executes.
  */
 
 const PREVIEW_FRAME = '[data-testid="preview-iframe"]'
@@ -111,9 +116,7 @@ async function previewFrame(page: Page): Promise<Frame> {
   const deadline = Date.now() + 15_000
   while (Date.now() < deadline) {
     const frames = page.frames()
-    const frame =
-      frames.find((f) => f.url().includes('/api/html-preview/')) ??
-      frames.find((f) => f.url() === 'about:srcdoc')
+    const frame = frames.find((f) => f.url() === 'about:srcdoc')
     if (frame) return frame
     await page.waitForTimeout(100)
   }
@@ -122,28 +125,6 @@ async function previewFrame(page: Page): Promise<Frame> {
 
 async function readViolations(page: Page): Promise<string[]> {
   return (await previewFrame(page)).evaluate(() => (window as AppWindow).__violations ?? [])
-}
-
-async function waitForViolation(
-  page: Page,
-  directivePrefix: string,
-  description: string
-): Promise<string> {
-  let matched = ''
-  await expect
-    .poll(
-      async () => {
-        const violations = await readViolations(page)
-        matched =
-          violations.find((v) => v.startsWith(`${directivePrefix}|`)) ??
-          violations.find((v) => v.startsWith(directivePrefix)) ??
-          ''
-        return matched
-      },
-      { timeout: 10_000, message: `expected a ${description} CSP violation` }
-    )
-    .not.toBe('')
-  return matched
 }
 
 /**
@@ -209,65 +190,75 @@ test.describe('HTML preview security (real Chromium)', () => {
 
   // --- Nonce infrastructure ---
 
-  test('parent CSP header and served HTML carry the same per-response nonce', async ({
+  test('main app sends no CSP header; served HTML carries the per-response meta nonce', async ({
     request
   }) => {
     const res = await request.get('/')
     expect(res.status()).toBe(200)
-    const csp = res.headers()['content-security-policy'] ?? ''
-    const headerNonce = /script-src[^;]*'nonce-([A-Za-z0-9+/=]+)'/.exec(csp)?.[1] ?? null
-    expect(headerNonce).not.toBeNull()
+    // ADR-046: no main-app Content-Security-Policy header. The per-request
+    // nonce still arrives via the meta tag, because the sandboxed preview
+    // frames carry their own nonce-only CSP meta and their scripts must
+    // carry this request's nonce (pairing with frame scripts is exercised
+    // by the frame tests below).
+    expect(res.headers()['content-security-policy']).toBeUndefined()
 
     const html = await res.text()
     const metaNonce =
       /<meta name="rtwiki-preview-nonce" content="([A-Za-z0-9+/=]+)">/.exec(html)?.[1] ?? null
-    expect(metaNonce).toBe(headerNonce)
+    expect(metaNonce).not.toBeNull()
   })
 
-  test('separate HTML responses receive different nonces', async ({ request }) => {
+  test('separate HTML responses receive different meta nonces', async ({ request }) => {
     const first = await request.get('/')
     const second = await request.get('/')
-    const nonceA = /'nonce-([A-Za-z0-9+/=]+)'/.exec(
-      first.headers()['content-security-policy'] ?? ''
-    )?.[1]
-    const nonceB = /'nonce-([A-Za-z0-9+/=]+)'/.exec(
-      second.headers()['content-security-policy'] ?? ''
-    )?.[1]
-    expect(nonceA).toBeTruthy()
-    expect(nonceB).toBeTruthy()
+    expect(first.headers()['content-security-policy']).toBeUndefined()
+    expect(second.headers()['content-security-policy']).toBeUndefined()
+    const nonceA =
+      /<meta name="rtwiki-preview-nonce" content="([A-Za-z0-9+/=]+)">/.exec(
+        await first.text()
+      )?.[1] ?? null
+    const nonceB =
+      /<meta name="rtwiki-preview-nonce" content="([A-Za-z0-9+/=]+)">/.exec(
+        await second.text()
+      )?.[1] ?? null
+    expect(nonceA).not.toBeNull()
+    expect(nonceB).not.toBeNull()
     expect(nonceA).not.toBe(nonceB)
   })
 
-  test('SPA fallback responses also pair header and meta nonce', async ({ request }) => {
+  test('SPA fallback responses carry a meta nonce and no CSP header', async ({ request }) => {
     const res = await request.get('/pages/some/route')
     expect(res.status()).toBe(200)
-    const csp = res.headers()['content-security-policy'] ?? ''
-    const headerNonce = /'nonce-([A-Za-z0-9+/=]+)'/.exec(csp)?.[1] ?? null
+    expect(res.headers()['content-security-policy']).toBeUndefined()
     const html = await res.text()
     const metaNonce =
       /<meta name="rtwiki-preview-nonce" content="([A-Za-z0-9+/=]+)">/.exec(html)?.[1] ?? null
-    expect(metaNonce).toBe(headerNonce)
+    expect(metaNonce).not.toBeNull()
   })
 
-  test('application CSP never introduces unsafe-inline scripts, unsafe-eval or blob:', async ({
-    request
-  }) => {
+  test('main app sends no Content-Security-Policy header (ADR-046)', async ({ request }) => {
     const res = await request.get('/')
-    const csp = res.headers()['content-security-policy'] ?? ''
-    expect(csp).toContain("default-src 'self'")
-    expect(csp).toMatch(/script-src[^;]*'nonce-/)
-    expect(csp).not.toMatch(/script-src[^;]*'unsafe-inline'/)
-    expect(csp).not.toContain("'unsafe-eval'")
-    expect(csp).not.toContain('blob:')
-    expect(csp).toContain("frame-ancestors 'none'")
+    expect(res.status()).toBe(200)
+    expect(res.headers()['content-security-policy']).toBeUndefined()
   })
 
   // --- Execution and normalization ---
 
-  test('authored document script executes inside the sandbox', async ({ page, request }) => {
+  test('authored document script executes unsandboxed (own-code trust)', async ({
+    page,
+    request
+  }) => {
     const title = uniqueTitle('JS Exec')
     await seedHtmlPage(request, title, { javascript: PROBE_JS })
     await openPlain(page, title)
+
+    // ADR-048: the authored iframe carries no sandbox attribute and its
+    // srcdoc carries no CSP meta.
+    const iframe = page.locator(PREVIEW_FRAME)
+    expect(await iframe.getAttribute('sandbox')).toBeNull()
+    const srcdoc = await iframe.getAttribute('srcdoc')
+    expect(srcdoc).toBeTruthy()
+    expect(srcdoc).not.toContain('Content-Security-Policy')
 
     const frame = page.frameLocator(PREVIEW_FRAME)
     await expect(frame.locator('html[data-js="ran"]')).toBeAttached()
@@ -312,21 +303,18 @@ test.describe('HTML preview security (real Chromium)', () => {
     await expect(frame.locator('html[data-handler="ran"]')).toHaveCount(0)
   })
 
-  // --- Platform enforcement probes ---
+  // --- Own-code trust probes (authored mode has no frame CSP by design) ---
 
-  test('eval is blocked despite being attempted from the executing authored script', async ({
-    page,
-    request
-  }) => {
-    const title = uniqueTitle('Eval Blocked')
+  test('eval executes in authored mode (no frame CSP by design)', async ({ page, request }) => {
+    const title = uniqueTitle('Eval Runs')
     await seedHtmlPage(request, title, { javascript: PROBE_JS })
     await openPlain(page, title)
 
     const frame = page.frameLocator(PREVIEW_FRAME)
-    await expect(frame.locator('html[data-eval^="blocked"]')).toBeAttached()
+    await expect(frame.locator('html[data-eval="ran"]')).toBeAttached()
   })
 
-  test('dynamically injected inline script executes in authored mode (authorized inline)', async ({
+  test('dynamically injected inline script executes in authored mode', async ({
     page,
     request
   }) => {
@@ -338,71 +326,26 @@ test.describe('HTML preview security (real Chromium)', () => {
     await expect(frame.locator('html[data-unnonced="ran"]')).toBeAttached({ timeout: 10_000 })
   })
 
-  test('HTTPS external script and fetch are permitted by the preview policy', async ({
-    page,
-    request
-  }) => {
-    const title = uniqueTitle('Https Allowed')
+  test('no CSP violations are recorded in authored mode', async ({ page, request }) => {
+    const title = uniqueTitle('No Frame CSP')
     await seedHtmlPage(request, title, { javascript: PROBE_JS })
     await openPlain(page, title)
 
-    // Give both attempts time to run and any violation to be recorded.
+    // Give every probe (external script/fetch/WebSocket/nested frame) time
+    // to run. With no CSP meta and no sandbox, nothing is policy-blocked:
+    // failures are plain network errors, never securitypolicyviolations.
     await page.waitForTimeout(2000)
     const violations = await readViolations(page)
-    expect(
-      violations.some((v) => v.includes('https://external-probe.invalid/x.js')),
-      'HTTPS script must not be CSP-blocked'
-    ).toBe(false)
-    expect(
-      violations.some(
-        (v) => v.startsWith('connect-src') && v.includes('https://external-probe.invalid/data')
-      ),
-      'HTTPS fetch must not be CSP-blocked'
-    ).toBe(false)
-  })
-
-  test('HTTP external script is blocked by the preview policy', async ({ page, request }) => {
-    const title = uniqueTitle('External Script')
-    await seedHtmlPage(request, title, { javascript: PROBE_JS })
-    await openPlain(page, title)
-
-    await waitForViolation(page, 'script-src', 'HTTP external script')
-  })
-
-  test('HTTP fetch is blocked by the preview policy', async ({ page, request }) => {
-    const title = uniqueTitle('Fetch Blocked')
-    await seedHtmlPage(request, title, { javascript: PROBE_JS })
-    await openPlain(page, title)
-
-    const frame = page.frameLocator(PREVIEW_FRAME)
-    await expect(frame.locator('html[data-fetchHttp="rejected"]')).toBeAttached()
-    await waitForViolation(page, 'connect-src', 'HTTP fetch')
-  })
-
-  test('WebSocket connections are blocked', async ({ page, request }) => {
-    const title = uniqueTitle('Ws Blocked')
-    await seedHtmlPage(request, title, { javascript: PROBE_JS })
-    await openPlain(page, title)
-
-    const frame = page.frameLocator(PREVIEW_FRAME)
-    await expect(frame.locator('html[data-ws^="blocked"]')).toBeAttached()
-    await waitForViolation(page, 'connect-src', 'websocket')
-  })
-
-  test('nested frames are blocked', async ({ page, request }) => {
-    const title = uniqueTitle('Nested Frame')
-    await seedHtmlPage(request, title, { javascript: PROBE_JS })
-    await openPlain(page, title)
-
-    await waitForViolation(page, 'frame-src', 'nested frame')
+    expect(violations).toEqual([])
   })
 
   // --- Navigation and messaging ---
 
-  test('form submission is blocked by the sandbox', async ({ page, request }) => {
+  test('form submission is blocked by the sandbox (inert)', async ({ page, request }) => {
     const title = uniqueTitle('Form Block')
     await seedHtmlPage(request, title, {
-      html: '<form action="https://external-probe.invalid/submit"><input name="q"><button type="submit">send</button></form>'
+      html: '<form action="https://external-probe.invalid/submit"><input name="q"><button type="submit">send</button></form>',
+      jsEnabled: false
     })
     await openPlain(page, title)
     const urlBefore = page.url()
@@ -418,13 +361,14 @@ test.describe('HTML preview security (real Chromium)', () => {
     expect(page.url()).toBe(urlBefore)
   })
 
-  test('anchor navigation is blocked and top-level navigation never occurs', async ({
+  test('anchor navigation is blocked in inert mode and top-level navigation never occurs', async ({
     page,
     request
   }) => {
     const title = uniqueTitle('Anchor Block')
     await seedHtmlPage(request, title, {
-      html: '<a href="https://external-probe.invalid/page" target="_top">leave</a><p id="stay-marker">stay here</p>'
+      html: '<a href="https://external-probe.invalid/page" target="_top">leave</a><p id="stay-marker">stay here</p>',
+      jsEnabled: false
     })
     await openWithRecorder(page, title)
     await awaitPreviewReady(page)
@@ -454,12 +398,13 @@ test.describe('HTML preview security (real Chromium)', () => {
     expect(srcdoc).toContain('Content-Security-Policy')
   })
 
-  test('valid current-channel message accepted; wrong channel and spoofed source rejected', async ({
+  test('valid current-channel message accepted; wrong channel and spoofed source rejected (inert)', async ({
     page,
     request
   }) => {
     const title = uniqueTitle('Channel Checks')
-    await seedHtmlPage(request, title, { javascript: PROBE_JS })
+    // Inert mode: the bootstrap posts the ready message on the channel.
+    await seedHtmlPage(request, title, { jsEnabled: false })
     await openWithRecorder(page, title)
     await awaitPreviewReady(page) // valid current-channel acceptance
 
@@ -506,18 +451,21 @@ test.describe('HTML preview security (real Chromium)', () => {
     await expect(page.getByText(RUNTIME_ISSUE_TEXT)).toHaveCount(0)
   })
 
-  test('runtime errors surface as sanitized status without leaking content', async ({
+  test('runtime errors surface as sanitized status without leaking content (inert)', async ({
     page,
     request
   }) => {
     const title = uniqueTitle('Runtime Error')
-    await seedHtmlPage(request, title, {
-      // Synthetic ErrorEvent exercises the real reporting path without an
-      // uncaught exception leaking into the application-level pageerror log.
-      javascript:
-        'window.dispatchEvent(new ErrorEvent("error", { error: new TypeError("probe") }));'
-    })
+    await seedHtmlPage(request, title, { jsEnabled: false })
     await openWithRecorder(page, title)
+    await awaitPreviewReady(page)
+
+    // Synthetic ErrorEvent inside the inert frame exercises the real
+    // reporting path without an uncaught exception leaking into the
+    // application-level pageerror log.
+    await (await previewFrame(page)).evaluate(() => {
+      window.dispatchEvent(new ErrorEvent('error', { error: new TypeError('probe') }))
+    })
 
     await expect(page.locator(PREVIEW_ROOT)).toHaveAttribute('data-preview-status', 'runtime-issue')
     await expect(page.getByText(RUNTIME_ISSUE_TEXT)).toBeVisible()
@@ -572,5 +520,106 @@ test.describe('HTML preview security (real Chromium)', () => {
     // Never the page title or content.
     expect(report).not.toContain(title)
     expect(report).not.toContain('seed body')
+  })
+
+  test('diagram blocks hydrate in inert preview; unknown fences untouched', async ({
+    page,
+    request
+  }) => {
+    const title = uniqueTitle('Diagram Hydrate Inert')
+    await seedHtmlPage(request, title, {
+      jsEnabled: false,
+      html: [
+        '<pre class="plantuml">@startuml\nAlice -> Bob: Hello\n@enduml</pre>',
+        '<pre><code class="language-dot">digraph G { Alpha -> Beta }</code></pre>',
+        '<pre class="mermaid">flowchart TD\n A[Start] --> B[End]</pre>',
+        '<pre><code class="language-js">const x = 1</code></pre>'
+      ].join('\n')
+    })
+    await openPlain(page, title)
+    const frame = await previewFrame(page)
+
+    const plantuml = frame.locator('[data-rt-diagram-language="plantuml"]')
+    await expect(plantuml.locator('svg')).toBeVisible({ timeout: 15_000 })
+    await expect(plantuml).toContainText('Alice')
+
+    const graphviz = frame.locator('[data-rt-diagram-language="graphviz"]')
+    await expect(graphviz.locator('svg')).toBeVisible({ timeout: 15_000 })
+    await expect(graphviz).toContainText('Alpha')
+
+    // Mermaid is not bundled into the frame runtime: untouched code block.
+    await expect(frame.locator('pre.mermaid')).toContainText('flowchart TD')
+    await expect(frame.locator('pre.mermaid svg')).toHaveCount(0)
+    // Unknown fence untouched.
+    await expect(frame.locator('pre > code.language-js')).toContainText('const x = 1')
+    // No script markup from diagram rendering.
+    await expect(frame.locator('[data-rt-diagram-language] script')).toHaveCount(0)
+  })
+
+  test('hostile DOT label leaves no script markup in inert preview', async ({ page, request }) => {
+    const title = uniqueTitle('Diagram Hostile Inert')
+    await seedHtmlPage(request, title, {
+      jsEnabled: false,
+      html: '<pre><code class="language-dot">digraph G { A [label="&lt;script&gt;alert(1)&lt;/script&gt;"] }</code></pre>'
+    })
+    await openPlain(page, title)
+    const frame = await previewFrame(page)
+    const wrapper = frame.locator('[data-rt-diagram-language="graphviz"]')
+    await expect(wrapper).toBeVisible({ timeout: 15_000 })
+    await expect(wrapper.locator('script')).toHaveCount(0)
+  })
+
+  test('diagram block injected after load hydrates in inert preview (observer)', async ({
+    page,
+    request
+  }) => {
+    const title = uniqueTitle('Diagram Late Inject Inert')
+    await seedHtmlPage(request, title, {
+      jsEnabled: false,
+      html: '<p id="late-host">host</p>'
+    })
+    await openPlain(page, title)
+    const frame = await previewFrame(page)
+    await expect(frame.locator('#late-host')).toBeVisible()
+
+    // A script running in the frame after load injects a diagram block; the
+    // frame runtime's MutationObserver must hydrate it like an initial one.
+    await frame.evaluate(() => {
+      const pre = document.createElement('pre')
+      pre.className = 'plantuml'
+      pre.textContent = '@startuml\nAlice -> Bob: Late\n@enduml'
+      document.body.appendChild(pre)
+    })
+
+    const plantuml = frame.locator('[data-rt-diagram-language="plantuml"]')
+    await expect(plantuml.locator('svg')).toBeVisible({ timeout: 15_000 })
+    await expect(plantuml).toContainText('Alice')
+    await expect(frame.locator('pre.plantuml')).toHaveCount(0)
+  })
+
+  test('File Note .html preview stays sandboxed and inert (outside code)', async ({ page }) => {
+    const title = uniqueTitle('File Note Html Inert')
+    await createPageViaDialog(page, title, 'file')
+    await openViaFinder(page, title)
+    await expect(page.getByTestId('file-note-workspace')).toBeVisible({ timeout: 20_000 })
+    await page.getByTestId('file-note-file-input').setInputFiles({
+      name: 'probe.html',
+      mimeType: 'text/html',
+      buffer: Buffer.from(
+        '<!DOCTYPE html><html><body><p id="fn-marker">file body</p>' +
+          '<script>document.documentElement.setAttribute("data-fn-ran", "yes")</script>' +
+          '</body></html>'
+      )
+    })
+    await expect(page.getByTestId('file-note-html')).toBeVisible({ timeout: 20_000 })
+
+    // Outside code keeps the exact inert posture: sandbox attribute present,
+    // authored script stripped by normalization and never executed.
+    const iframe = page.locator('[data-testid="file-note-html"] iframe')
+    await expect(iframe).toHaveAttribute('sandbox', 'allow-scripts')
+    const frame = await previewFrame(page)
+    await expect(frame.locator('#fn-marker')).toBeVisible()
+    await expect(frame.locator('html[data-fn-ran="yes"]')).toHaveCount(0)
+    await expect(frame.locator('script:not([nonce])')).toHaveCount(0)
   })
 })

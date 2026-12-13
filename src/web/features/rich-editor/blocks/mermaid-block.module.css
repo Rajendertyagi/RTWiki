@@ -322,6 +322,26 @@
   margin: 0 auto;
 }
 
+/* Fallback white card (ADR-051): in dark mode the dispatcher recolours
+ * PlantUML/Graphviz SVG for the dark surface and removes its white canvas,
+ * so this class now applies only when adaptation could not run (the SVG
+ * still carries a white full-canvas background) — the drawing then stays
+ * readable on white instead of dark-on-dark. Scoped to non-Mermaid
+ * renderings only; Mermaid keeps its own theming. */
+.lightSurface {
+  background: var(--mantine-color-white);
+}
+
+/* Fit is separate from contrast: both standalone renderers emit fixed
+ * width/height attributes, so non-Mermaid hosts carry `.fitRenderer` in
+ * EVERY colour scheme and their SVG is capped to the container. Scoped to
+ * `.fit` so Actual-size mode keeps natural dimensions and scrolls, exactly
+ * as `.actual` above defines it. */
+.fitRenderer.fit :global(svg) {
+  max-width: 100%;
+  height: auto;
+}
+
 /* `.zoomControls` and `.zoomLabel` are gone with the legacy zoom they styled. */
 
 .editPane {
@@ -371,6 +391,36 @@
   border-radius: var(--mantine-radius-sm);
   border: 1px solid color-mix(in srgb, var(--mantine-color-red-filled) 35%, transparent);
   background: color-mix(in srgb, var(--mantine-color-red-filled) 8%, transparent);
+}
+
+/*
+ * The below-fold placeholder, shown until the committed render starts.
+ *
+ * A real height — the same floor the rendered host carries
+ * (`--rtwiki-block-controls-min-height`, published from `LAYOUT`) — so the
+ * block does not jump when the SVG lands. It is deliberately outside
+ * `DiagramView`: the placeholder must never feed zoom measurement, and
+ * `DiagramView` wraps only rendered content.
+ */
+.pendingPlaceholder {
+  min-height: var(--rtwiki-block-controls-min-height);
+}
+
+/*
+ * A retained last-valid diagram, shown dimmed while the current source
+ * fails to render. Dimmed rather than hidden: the reader keeps their
+ * bearings on what they were editing, and the error note underneath says
+ * the picture is stale.
+ */
+.retainedSvg {
+  opacity: 0.45;
+}
+
+.retainedError {
+  display: flex;
+  flex-direction: column;
+  gap: var(--mantine-spacing-xxs);
+  padding: var(--mantine-spacing-xs) 0 0;
 }
 
 .errorPane {

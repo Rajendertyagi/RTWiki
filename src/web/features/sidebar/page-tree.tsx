@@ -18,6 +18,10 @@ export interface MoveTarget {
 export interface PageTreeControllerHooks {
   onRename: (id: string, title: string) => Promise<boolean>
   onDuplicate: (id: string) => void
+  /** Toggles template marking (context menu check-state item). */
+  onToggleTemplate?: (id: string, next: boolean) => void
+  /** Toggles snippet marking (context menu check-state item). */
+  onToggleSnippet?: (id: string, next: boolean) => void
   onDelete: (id: string) => void
   onCreateChild: (parentId: string) => void
   onCreateChildHtml?: (parentId: string) => void
@@ -250,10 +254,9 @@ export function PageTree({
   const moveTargets = buildMoveTargets(pages)
   const closeContextMenu = (): void => setContextMenu(null)
 
-  const menuPageType =
-    contextMenu?.kind === 'page'
-      ? (pages.find((p) => p.id === contextMenu.pageId)?.pageType ?? null)
-      : null
+  const menuPage =
+    contextMenu?.kind === 'page' ? pages.find((p) => p.id === contextMenu.pageId) : undefined
+  const menuPageType = menuPage?.pageType ?? null
 
   const handleMenuAction = (rawAction: string): void => {
     const menu = contextMenu
@@ -296,6 +299,12 @@ export function PageTree({
       renameSignalRef.current(id)
     } else if (action === 'duplicate') {
       hooks.onDuplicate(id)
+    } else if (action === 'toggleTemplate') {
+      const page = pages.find((p) => p.id === id)
+      if (page) hooks.onToggleTemplate?.(id, !page.isTemplate)
+    } else if (action === 'toggleSnippet') {
+      const page = pages.find((p) => p.id === id)
+      if (page) hooks.onToggleSnippet?.(id, !page.isSnippet)
     } else if (action === 'delete') {
       hooks.onDelete(id)
       imperativeRef.current.restoreFocus(null)
@@ -375,6 +384,8 @@ export function PageTree({
         }
         menu={contextMenu}
         pageType={menuPageType}
+        isTemplate={menuPage?.isTemplate ?? false}
+        isSnippet={menuPage?.isSnippet ?? false}
         moveTargets={moveTargets.filter((t) => t.id !== menuPageId)}
         onAction={handleMenuAction}
         onDismiss={closeContextMenu}

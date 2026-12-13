@@ -7,6 +7,7 @@ import {
 import { ClientErrorSchema } from '../../shared/schemas/client-error.js'
 import type { Logger } from '../logging/index.js'
 import { isSameOrigin } from '../utils/request-origin.js'
+import { createRateLimiter } from '../utils/shared.js'
 
 export interface ClientErrorRouteOptions {
   logger: Logger
@@ -15,21 +16,6 @@ export interface ClientErrorRouteOptions {
    * (currently the per-process shutdown token).
    */
   scrubValues?: string[]
-}
-
-/**
- * Bounded rolling-window rate limiter. Retains only timestamps inside the
- * current window, so memory use stays proportional to the configured maximum.
- */
-function createRateLimiter(maxReports: number, windowMs: number): () => boolean {
-  let hits: number[] = []
-  return (): boolean => {
-    const now = Date.now()
-    hits = hits.filter((timestamp) => now - timestamp < windowMs)
-    if (hits.length >= maxReports) return false
-    hits.push(now)
-    return true
-  }
 }
 
 /**

@@ -3,7 +3,7 @@ import { IconDotsVertical } from '@tabler/icons-react'
 import { isValidElement, type ReactNode, useState } from 'react'
 import { LAYOUT, UI_TEXT } from '../../../config/index.js'
 import { useToolbarOverflow } from '../../../hooks/use-toolbar-overflow.js'
-import { diagramTemplateFor } from '../insert-blocks.js'
+import { type DiagramTemplateLanguage, diagramTemplateForLanguage } from '../insert-blocks.js'
 import classes from './diagram-template-bar.module.css'
 import {
   BUTTON_SIZE,
@@ -64,11 +64,32 @@ export function TemplateFamilyIcon({
   )
 }
 
+/**
+ * Whether a bar node is a family separator. Module-level, like the
+ * `DocumentToolbar` predicate it mirrors: an inline arrow here would be a
+ * new function identity on every render, and `useToolbarOverflow` keys its
+ * measure effect on the predicate — so the bar tore down and re-measured on
+ * every render.
+ */
+function isTemplateSeparator(node: ReactNode): boolean {
+  return (
+    isValidElement(node) && (node.props as { className?: string }).className === classes.templateSep
+  )
+}
+
 export function DiagramTemplateBar({
   onPick,
-  embedded = false
+  embedded = false,
+  language = 'mermaid'
 }: {
   onPick: (source: string) => void
+  /**
+   * Which language's templates to offer. Defaults to Mermaid, which is what
+   * the Diagram page's toolbar offers; a Diagram block in edit mode passes
+   * its own language, so the bar never offers a template in a language the
+   * block is not in.
+   */
+  language?: DiagramTemplateLanguage
   /**
    * Render inside the shared document toolbar instead of as a standalone bar.
    * The shell owns `role="toolbar"` and its accessible name, so an embedded bar
@@ -79,15 +100,15 @@ export function DiagramTemplateBar({
 }): JSX.Element {
   const [moreOpen, setMoreOpen] = useState(false)
 
-  const pickDefault = (id: string): void => onPick(diagramTemplateFor(id).source)
+  const pickDefault = (id: string): void => onPick(diagramTemplateForLanguage(language, id).source)
 
   /**
    * The toolbar button. A template with variants opens a menu instead, so it
    * gets no click handler; one without loads its source on a single click.
    */
   const barButton = (id: string): ReactNode => {
-    const def = diagramTemplateFor(id)
-    const { Icon, family } = presentationFor(id)
+    const def = diagramTemplateForLanguage(language, id)
+    const { Icon, family } = presentationFor(id, language)
     const button = (
       <ActionIcon
         variant="subtle"
@@ -101,14 +122,14 @@ export function DiagramTemplateBar({
         // A native title rather than a Mantine Tooltip when this button is a
         // Menu.Target: the Tooltip sits between the target and the DOM node and
         // takes the ref, so the menu never opened. `title` needs no ref.
-        title={hasVariants(id) ? def.label : undefined}
+        title={hasVariants(id, language) ? def.label : undefined}
         data-testid={`template-${id}`}
-        onClick={hasVariants(id) ? undefined : () => pickDefault(id)}
+        onClick={hasVariants(id, language) ? undefined : () => pickDefault(id)}
       >
         <Icon size={ICON_SIZE} />
       </ActionIcon>
     )
-    if (hasVariants(id)) return button
+    if (hasVariants(id, language)) return button
     return (
       <Tooltip key={id} label={def.label} position="bottom" openDelay={200}>
         {button}
@@ -121,12 +142,12 @@ export function DiagramTemplateBar({
    * when the row is the default form. One definition per diagram, never two.
    */
   const variantSource = (id: string, variant: Variant): string =>
-    variant.source ?? diagramTemplateFor(id).source
+    variant.source ?? diagramTemplateForLanguage(language, id).source
 
   /** One row inside the trailing dropdown, as a real menu item. */
   const menuRow = (id: string): ReactNode => {
-    const def = diagramTemplateFor(id)
-    const { Icon, family, variants } = presentationFor(id)
+    const def = diagramTemplateForLanguage(language, id)
+    const { Icon, family, variants } = presentationFor(id, language)
     // The same coloured glyph the bar shows, at text scale. It was a bare
     // `<Icon size={18} />` before, which Mantine painted in the default text
     // colour, so every template in this dropdown looked like every other one and
@@ -172,7 +193,7 @@ export function DiagramTemplateBar({
 
   // Ordered by family, with a separator wherever the family changes. Separators
   // take part in the measurement so the fit calculation accounts for them.
-  const ordered = diagramTemplateOptions().map((option) => option.id)
+  const ordered = diagramTemplateOptions(language).map((option) => option.id)
 
   // `slots[i]` records what item i is, so the overflow dropdown can be rebuilt
   // as real menu rows instead of the nodes that overflowed.
@@ -180,19 +201,19 @@ export function DiagramTemplateBar({
   const items: ReactNode[] = []
   let lastFamily: Family | null = null
   for (const id of ordered) {
-    const family = presentationFor(id).family
+    const family = presentationFor(id, language).family
     if (lastFamily !== null && family !== lastFamily) {
       slots.push({ kind: 'separator', family })
       items.push(<span className={classes.templateSep} key={`sep-${family}`} aria-hidden="true" />)
     }
     lastFamily = family
     slots.push({ kind: 'template', id })
-    if (hasVariants(id)) {
+    if (hasVariants(id, language)) {
       items.push(
         <Menu key={id} position="bottom-end" withinPortal returnFocus={false}>
           <Menu.Target>{barButton(id)}</Menu.Target>
           <Menu.Dropdown className={classes.moreMenu}>
-            {presentationFor(id).variants?.map((v) => (
+            {presentationFor(id, language).variants?.map((v) => (
               <Menu.Item
                 key={v.label}
                 leftSection={<span className={classes.variantMark}>{v.mark}</span>}
@@ -216,9 +237,7 @@ export function DiagramTemplateBar({
     moreButtonWidth: BUTTON_SIZE,
     // Without this the split can land immediately after a separator, and the
     // dropdown then opens on a divider with no family above it.
-    isDivider: (node) =>
-      isValidElement(node) &&
-      (node.props as { className?: string }).className === classes.templateSep
+    isDivider: isTemplateSeparator
   })
 
   const visible = split === null ? items : items.slice(0, split)

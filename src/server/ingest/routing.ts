@@ -17,7 +17,7 @@ import type { IngestWarning } from './ingest-types.js'
  * Extensions are hints, never the authority: the detected format decides the
  * route, and a filename that disagrees with the bytes earns an
  * `extension_mismatch` warning while the original name is kept in provenance.
- * Every accepted format has a deliberate route; refusals (legacy Office, SVG,
+ * Every accepted format has a deliberate route; refusals (unreadable CFB, SVG,
  * TSV, password-protected, empty, undetectable bytes) are decided earlier by
  * detection and are never silently turned into an empty page here.
  */
@@ -128,9 +128,30 @@ export function sourceCodeLanguageFor(fileName: string): string | null {
  * case where a multipart parser drops a `text/plain` part's Content-Type.
  * Extensions are hints only: byte detection still decides what the file is.
  */
+/**
+ * Text-hint extensions (E4/A1): signature-less diagram/TSV sources the File
+ * Note preview routes by extension. Hinting `text/plain` here only lets the
+ * bytes reach detection, which still decides — a binary Word `.dot`
+ * template is a CFB container and is refused long before the
+ * signature-less branch.
+ */
+const TEXT_HINT_EXTENSIONS: ReadonlySet<string> = new Set([
+  'mmd',
+  'mermaid',
+  'puml',
+  'plantuml',
+  'pu',
+  'wsd',
+  'iuml',
+  'dot',
+  'gv',
+  'tsv'
+])
+
 export function hintedTextTypeFor(fileName: string): string | null {
   const ext = extensionOf(fileName)
   if (ext === null) return null
+  if (TEXT_HINT_EXTENSIONS.has(ext)) return 'text/plain'
   if (SOURCE_CODE_LANGUAGES[ext] !== undefined) return 'text/plain'
   const format = acceptedFormatForExtension(ext)
   return format?.signatureless ? format.mime : null
@@ -197,6 +218,13 @@ export function routeImport(
   if (detected.kind === 'image' || detected.kind === 'media') {
     // Images and media cannot become a note on their own. They are stored as
     // attachments by default; File Note is the explicit way to give one a page.
+    defaultIntent = 'attach'
+    defaultTarget = null
+  } else if (detected.kind === 'legacy-document') {
+    // Legacy binary Office (.doc/.xls/.ppt): no text is extracted and there
+    // is nothing to convert, so the bytes are stored as an attachment by
+    // default. File Note is the explicit way to preview them view-only
+    // (Track A2, ADR-044); a convert request is refused in the ingest core.
     defaultIntent = 'attach'
     defaultTarget = null
   } else if (detected.kind === 'text') {

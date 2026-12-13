@@ -132,12 +132,14 @@ export async function listAllPages(signal?: AbortSignal): Promise<PagesResult> {
 
 export async function listPages(
   signal: AbortSignal | undefined,
-  params?: { q?: string; limit?: number; offset?: number }
+  params?: { q?: string; limit?: number; offset?: number; template?: boolean; snippet?: boolean }
 ): Promise<PagesResult> {
   const query = new URLSearchParams()
   if (params?.q) query.set('q', params.q)
   if (params?.limit) query.set('limit', String(params.limit))
   if (params?.offset) query.set('offset', String(params.offset))
+  if (params?.template) query.set('template', 'true')
+  if (params?.snippet) query.set('snippet', 'true')
   const qs = query.toString()
   const url = `${API_BASE}/pages${qs ? `?${qs}` : ''}`
   const res = await fetch(url, { signal })

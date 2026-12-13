@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import { PROVISIONAL_AUTOSAVE_DEBOUNCE_MS } from '../../src/shared/constants/index.js'
 
 /**
  * The save indicator must tell the truth.
@@ -67,13 +68,15 @@ for (const pageType of ['rich', 'markdown', 'html'] as const) {
 
     // The debounce window: the edit is in memory and no save has run. The bar
     // must say so. This is the assertion that failed for Rich Note and Markdown.
+    // Polls are bounded by the debounce constant itself, not a magic number:
+    // the dirty state must appear within one debounce window of the edit.
     await expect(p.getByTestId('workspace-status-bar')).toContainText('Unsaved changes', {
-      timeout: 2_000
+      timeout: PROVISIONAL_AUTOSAVE_DEBOUNCE_MS
     })
 
     // Then it settles, and the work is actually written.
     await expect(p.getByTestId('workspace-status-bar')).toContainText('Saved', {
-      timeout: 10_000
+      timeout: PROVISIONAL_AUTOSAVE_DEBOUNCE_MS * 5
     })
     await expect(p.getByTestId('workspace-status-bar')).not.toContainText('Unsaved changes')
   })
@@ -93,14 +96,23 @@ test('the unsaved window survives a slow save rather than being skipped', async 
   await p.keyboard.type('window probe')
 
   const bar = p.getByTestId('workspace-status-bar')
+  // Poll for the dirty transition first, so sampling starts from a known
+  // pending state rather than from whenever the keystrokes happened to land.
+  await expect(bar).toContainText('Unsaved changes', {
+    timeout: PROVISIONAL_AUTOSAVE_DEBOUNCE_MS
+  })
+  // Sample four times inside the first half of the debounce window. The
+  // interval is derived from the constant (debounce / 8), so the whole
+  // sampling span is debounce / 2 — comfortably inside the window however
+  // the provisional value changes.
+  const sampleIntervalMs = PROVISIONAL_AUTOSAVE_DEBOUNCE_MS / 8
   const seen: string[] = []
   for (let i = 0; i < 4; i += 1) {
     seen.push(((await bar.textContent()) ?? '').replace(/\s+/g, ' ').trim())
-    await p.waitForTimeout(250)
+    await p.waitForTimeout(sampleIntervalMs)
   }
-  // eslint-disable-next-line no-console
   console.log(`SAVEWINDOW ${JSON.stringify(seen)}`)
-  // Every sample is inside the 2000ms debounce, so every one must be pending.
+  // Every sample is inside the debounce window, so every one must be pending.
   for (const sample of seen) {
     expect(sample, `sampled inside the debounce window: ${sample}`).toContain('Unsaved changes')
     expect(sample).not.toContain('Saved')

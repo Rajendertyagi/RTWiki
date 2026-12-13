@@ -149,7 +149,6 @@ export interface DiagramViewProps {
 }
 
 export function DiagramView({ children, testIdPrefix }: DiagramViewProps): JSX.Element {
-  const hostRef = useRef<HTMLDivElement | null>(null)
   const stageRef = useRef<HTMLDivElement | null>(null)
   const layerRef = useRef<HTMLDivElement | null>(null)
   const overlayRef = useRef<HTMLDivElement | null>(null)
@@ -183,6 +182,65 @@ export function DiagramView({ children, testIdPrefix }: DiagramViewProps): JSX.E
   useWindowEvent('keydown', (event) => {
     if (fullscreen && event.key === 'Escape') setFullscreen(false)
   })
+
+  /*
+   * Full-screen focus management. The overlay is a modal dialog
+   * (`role="dialog"`, `aria-modal`), so opening it moves focus to its close
+   * button, Tab cycles inside it, and closing returns focus to the trigger
+   * that opened it. The trigger is captured at open time (the button that
+   * was just activated), and the restore runs on the transition back to
+   * closed, whichever path closed it — Escape, the close button, or the
+   * trigger toggling.
+   */
+  const closeButtonRef = useRef<HTMLButtonElement | null>(null)
+  const triggerRef = useRef<HTMLElement | null>(null)
+  const wasFullscreenRef = useRef(false)
+
+  const openFullscreen = useCallback((): void => {
+    triggerRef.current = document.activeElement as HTMLElement | null
+    setFullscreen(true)
+  }, [])
+
+  useEffect(() => {
+    if (fullscreen) {
+      wasFullscreenRef.current = true
+      closeButtonRef.current?.focus()
+      return
+    }
+    if (wasFullscreenRef.current) {
+      wasFullscreenRef.current = false
+      triggerRef.current?.focus()
+    }
+  }, [fullscreen])
+
+  // Tab trap: keep focus inside the overlay while it is open. The overlay
+  // holds only buttons (the view controls and the close button), so cycling
+  // the focusable descendants is the whole trap.
+  useEffect(() => {
+    if (!fullscreen) return
+    const overlay = overlayRef.current
+    if (overlay === null) return
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key !== 'Tab') return
+      const focusables = Array.from(
+        overlay.querySelectorAll<HTMLElement>(
+          'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+        )
+      )
+      if (focusables.length === 0) return
+      const first = focusables[0] as HTMLElement
+      const last = focusables[focusables.length - 1] as HTMLElement
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault()
+        last.focus()
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault()
+        first.focus()
+      }
+    }
+    overlay.addEventListener('keydown', onKeyDown)
+    return () => overlay.removeEventListener('keydown', onKeyDown)
+  }, [fullscreen])
 
   /**
    * Moves the one layer node in and out of the full-screen overlay.
@@ -457,14 +515,14 @@ export function DiagramView({ children, testIdPrefix }: DiagramViewProps): JSX.E
           icon="fit"
           label={UI_TEXT.diagramFullScreenLabel}
           testId={`${testIdPrefix}-full-screen`}
-          onClick={() => setFullscreen(true)}
+          onClick={openFullscreen}
         />
       ) : null}
     </div>
   )
 
   return (
-    <div className={classes.host} ref={hostRef}>
+    <div className={classes.host}>
       {/* The stage is what holds the layer. It is a plain wrapper rather than the
        * host itself so the layer can be lifted out of it for full screen while the
        * block keeps the height the layer gave it. */}
@@ -476,6 +534,9 @@ export function DiagramView({ children, testIdPrefix }: DiagramViewProps): JSX.E
         <div
           className={classes.fullscreen}
           ref={mergedOverlayRef}
+          role="dialog"
+          aria-modal="true"
+          aria-label={UI_TEXT.diagramFullScreenLabel}
           data-testid={`${testIdPrefix}-full-screen-open`}
         >
           {/* The layer is appended here by the effect above, and put back on close.
@@ -484,6 +545,7 @@ export function DiagramView({ children, testIdPrefix }: DiagramViewProps): JSX.E
            * duplicated element ids. */}
           {controls(false)}
           <ActionIcon
+            ref={closeButtonRef}
             variant="default"
             className={classes.fullscreenClose}
             aria-label={UI_TEXT.diagramCloseFullScreenLabel}

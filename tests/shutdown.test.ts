@@ -236,6 +236,16 @@ describe('shutdown routes (pure)', () => {
     expect(timingSafeEqualStrings('a', '€')).toBe(false)
   })
 
+  it('timingSafeEqual: empty tokens fail closed', () => {
+    const { timingSafeEqualStrings } = require('../src/server/routes/shutdown.js') as {
+      timingSafeEqualStrings: (a: string, b: string) => boolean
+    }
+    // An absent header against an unconfigured token must not match.
+    expect(timingSafeEqualStrings('', '')).toBe(false)
+    expect(timingSafeEqualStrings('', 'configured-token')).toBe(false)
+    expect(timingSafeEqualStrings('provided-token', '')).toBe(false)
+  })
+
   it('timingSafeEqual: non-ASCII equal strings return true', () => {
     const { timingSafeEqualStrings } = require('../src/server/routes/shutdown.js') as {
       timingSafeEqualStrings: (a: string, b: string) => boolean

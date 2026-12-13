@@ -1,4 +1,5 @@
 import { expect, type Page, test } from '@playwright/test'
+import { waitForRow } from './utils/row-visibility.js'
 
 /**
  * Reload must not discard open tabs.
@@ -15,14 +16,33 @@ import { expect, type Page, test } from '@playwright/test'
 
 const SESSION_KEY = 'rtwiki.workspace.session'
 
-async function openByRow(page: import('@playwright/test').Page, title: string): Promise<void> {
-  const tree = page.getByTestId('page-tree')
-  await tree.evaluate((el) => {
-    el.scrollTop = el.scrollHeight
+async function openByRow(
+  page: import('@playwright/test').Page,
+  title: string,
+  pageId: string
+): Promise<void> {
+  // `waitForRow` scrolls the virtualised tree until the row materialises in
+  // the DOM; a fixed sleep after scrolling to the bottom only worked while
+  // the row happened to land in the first rendered window.
+  await waitForRow(page, pageId)
+  await page.locator(`[role="treeitem"][data-page-id="${pageId}"]`).click()
+  await expect(
+    page.getByRole('tab').filter({ hasText: title }),
+    'the clicked row must open a tab'
+  ).toBeVisible({ timeout: 10_000 })
+}
+
+/** Creates a page through the API and returns its id and title. */
+async function createPage(
+  request: import('@playwright/test').APIRequestContext,
+  title: string
+): Promise<{ id: string; title: string }> {
+  const res = await request.post('/api/pages', {
+    data: { title, pageType: 'rich', content: '' }
   })
-  await page.waitForTimeout(400)
-  await page.locator('[role="treeitem"]').filter({ hasText: title }).first().click()
-  await page.waitForTimeout(700)
+  expect(res.status(), 'seed page must be created').toBe(201)
+  const body = (await res.json()) as { page: { id: string; title: string } }
+  return body.page
 }
 
 test('a reload keeps every open tab even though the app put ?page= in the URL', async ({
@@ -30,20 +50,16 @@ test('a reload keeps every open tab even though the app put ?page= in the URL', 
   request
 }) => {
   const stamp = Date.now()
-  const first = `KeepA${stamp}`
-  const second = `KeepB${stamp}`
-  for (const title of [first, second]) {
-    const r = await request.post('/api/pages', {
-      data: { title, pageType: 'rich', content: '' }
-    })
-    expect(r.status()).toBe(201)
-  }
+  const firstPage = await createPage(request, `KeepA${stamp}`)
+  const secondPage = await createPage(request, `KeepB${stamp}`)
+  const first = firstPage.title
+  const second = secondPage.title
 
   await page.setViewportSize({ width: 1280, height: 800 })
   await page.goto('/')
   await expect(page.getByTestId('page-tree')).toBeVisible({ timeout: 20_000 })
-  await openByRow(page, first)
-  await openByRow(page, second)
+  await openByRow(page, first, firstPage.id)
+  await openByRow(page, second, secondPage.id)
 
   // The precondition, asserted rather than assumed: the app really does put the
   // active page in the URL, and both tabs really are open.
@@ -72,23 +88,17 @@ test('a ?page= link opens a page that is not in the session, without dropping th
   request
 }) => {
   const stamp = Date.now()
-  const open = `DeepOpen${stamp}`
-  const linked = `DeepLink${stamp}`
-  for (const title of [open, linked]) {
-    await request.post('/api/pages', { data: { title, pageType: 'rich', content: '' } })
-  }
+  const openPage = await createPage(request, `DeepOpen${stamp}`)
+  const linkedPage = await createPage(request, `DeepLink${stamp}`)
+  const open = openPage.title
+  const linked = linkedPage.title
+  const linkedId = linkedPage.id
 
   await page.setViewportSize({ width: 1280, height: 800 })
   await page.goto('/')
   await expect(page.getByTestId('page-tree')).toBeVisible({ timeout: 20_000 })
-  await openByRow(page, open)
+  await openByRow(page, open, openPage.id)
   await expect(page.getByRole('tab')).toHaveCount(1)
-
-  // The linked page's id, fetched rather than parsed out of the title.
-  const all = await request.get('/api/pages')
-  const body = (await all.json()) as { pages: Array<{ id: string; title: string }> }
-  const linkedId = body.pages.find((p) => p.title === linked)?.id
-  expect(linkedId, 'the linked page must exist').toBeDefined()
 
   await page.goto(`/?page=${linkedId}`)
   // The linked page joins the session; the already-open one is not discarded.
@@ -105,13 +115,13 @@ test('an unknown ?page= id falls back to the session rather than to nothing', as
   request
 }) => {
   const stamp = Date.now()
-  const keep = `Fall${stamp}`
-  await request.post('/api/pages', { data: { title: keep, pageType: 'rich', content: '' } })
+  const keepPage = await createPage(request, `Fall${stamp}`)
+  const keep = keepPage.title
 
   await page.setViewportSize({ width: 1280, height: 800 })
   await page.goto('/')
   await expect(page.getByTestId('page-tree')).toBeVisible({ timeout: 20_000 })
-  await openByRow(page, keep)
+  await openByRow(page, keep, keepPage.id)
   await expect(page.getByRole('tab')).toHaveCount(1)
 
   await page.goto('/?page=aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee')
@@ -133,12 +143,12 @@ const deepLinkInUrl = (page: Page) => new URL(page.url()).searchParams.get('page
 
 test('closing the last tab clears the page from the URL', async ({ page, request }) => {
   const stamp = Date.now()
-  const only = `CloseLast${stamp}`
-  await request.post('/api/pages', { data: { title: only, pageType: 'rich', content: '' } })
+  const onlyPage = await createPage(request, `CloseLast${stamp}`)
+  const only = onlyPage.title
   await page.setViewportSize({ width: 1280, height: 800 })
   await page.goto('/')
   await expect(page.getByTestId('page-tree')).toBeVisible({ timeout: 20_000 })
-  await openByRow(page, only)
+  await openByRow(page, only, onlyPage.id)
   await expect(page.getByRole('tab')).toHaveCount(1)
   // Precondition: the app does name the page while it is open.
   expect(await deepLinkInUrl(page)).toBeTruthy()
@@ -159,12 +169,12 @@ test('closing the last tab clears the page from the URL', async ({ page, request
 
 test('going Home clears the page from the URL', async ({ page, request }) => {
   const stamp = Date.now()
-  const title = `GoHome${stamp}`
-  await request.post('/api/pages', { data: { title, pageType: 'rich', content: '' } })
+  const homePage = await createPage(request, `GoHome${stamp}`)
+  const title = homePage.title
   await page.setViewportSize({ width: 1280, height: 800 })
   await page.goto('/')
   await expect(page.getByTestId('page-tree')).toBeVisible({ timeout: 20_000 })
-  await openByRow(page, title)
+  await openByRow(page, title, homePage.id)
   await expect(page.getByRole('tab')).toHaveCount(1)
   expect(await deepLinkInUrl(page)).toBeTruthy()
 
@@ -188,16 +198,15 @@ test('closing a background tab leaves the URL and the active tab alone', async (
   request
 }) => {
   const stamp = Date.now()
-  const first = `BgA${stamp}`
-  const second = `BgB${stamp}`
-  for (const title of [first, second]) {
-    await request.post('/api/pages', { data: { title, pageType: 'rich', content: '' } })
-  }
+  const firstPage = await createPage(request, `BgA${stamp}`)
+  const secondPage = await createPage(request, `BgB${stamp}`)
+  const first = firstPage.title
+  const second = secondPage.title
   await page.setViewportSize({ width: 1280, height: 800 })
   await page.goto('/')
   await expect(page.getByTestId('page-tree')).toBeVisible({ timeout: 20_000 })
-  await openByRow(page, first)
-  await openByRow(page, second)
+  await openByRow(page, first, firstPage.id)
+  await openByRow(page, second, secondPage.id)
   await expect(page.getByRole('tab')).toHaveCount(2)
 
   const urlBefore = await deepLinkInUrl(page)

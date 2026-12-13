@@ -67,9 +67,12 @@ async function runSmokeTest(): Promise<number> {
   try {
     runtime = await bootstrap({ logger, openBrowser: false })
     const { paths } = runtime
+    // The bound port from the bootstrap result, not the default: a
+    // configured port (or port 0 auto-assignment) must be what is probed.
+    const boundPort = runtime.server?.port ?? DEFAULT_PORT
 
     const healthRes = await runtime.server.fetch(
-      new Request(`http://${DEFAULT_HOST}:${DEFAULT_PORT}/health`)
+      new Request(`http://${DEFAULT_HOST}:${boundPort}/health`)
     )
     if (healthRes.status !== 200) {
       logger.error('Smoke test failed: health endpoint not ok', {
@@ -80,9 +83,7 @@ async function runSmokeTest(): Promise<number> {
       return 1
     }
 
-    const rootRes = await runtime.server.fetch(
-      new Request(`http://${DEFAULT_HOST}:${DEFAULT_PORT}/`)
-    )
+    const rootRes = await runtime.server.fetch(new Request(`http://${DEFAULT_HOST}:${boundPort}/`))
     if (rootRes.status !== 200) {
       logger.error('Smoke test failed: frontend root not served', {
         event: 'smoke',

@@ -10,15 +10,17 @@ import type { Context } from 'hono'
 import { Hono } from 'hono'
 import { describeRoute, resolver, validator } from 'hono-openapi'
 import type { getDb } from '../database/index.js'
-import { AI_SAFE_TAG, jsonRequestGuard, rtwikiValidationHook } from '../openapi/index.js'
 // The version conflict is raised by the repository's guarded write, and the
 // service layer passes it through untranslated, so the route maps it to 409.
 // `page-service.ts` re-exports `HierarchyError` for the same reason; re-exporting
 // this class there would be the tidier home, but the route is the only layer that
 // turns repository errors into HTTP, and one mapping beats two that can disagree.
+import type { Logger } from '../logging/index.js'
+import { AI_SAFE_TAG, jsonRequestGuard, rtwikiValidationHook } from '../openapi/index.js'
 import { PageVersionConflictError } from '../repositories/page-repository.js'
 import * as service from '../services/page-service.js'
 import { type JsonBodyResult, readJson } from '../utils/read-json.js'
+import { internalErrorResponse } from '../utils/shared.js'
 
 /**
  * Ceiling on the `q` search term. Page search is a substring match over every
@@ -61,7 +63,7 @@ async function readJsonBody(c: Context): Promise<JsonBodyResult> {
   return readJson(c, MAX_PAGE_JSON_BODY_BYTES)
 }
 
-export function createPageRoutes(getDbFn: () => ReturnType<typeof getDb>): Hono {
+export function createPageRoutes(getDbFn: () => ReturnType<typeof getDb>, logger?: Logger): Hono {
   const routes = new Hono()
 
   routes.get(
@@ -74,7 +76,9 @@ export function createPageRoutes(getDbFn: () => ReturnType<typeof getDb>): Hono 
       parameters: [
         { in: 'query', name: 'q', required: false, schema: { type: 'string' } },
         { in: 'query', name: 'limit', required: false, schema: { type: 'integer' } },
-        { in: 'query', name: 'offset', required: false, schema: { type: 'integer' } }
+        { in: 'query', name: 'offset', required: false, schema: { type: 'integer' } },
+        { in: 'query', name: 'template', required: false, schema: { type: 'string' } },
+        { in: 'query', name: 'snippet', required: false, schema: { type: 'string' } }
       ],
       responses: { 200: { description: 'Page list' }, 400: { description: 'Invalid query' } }
     }),
@@ -108,11 +112,27 @@ export function createPageRoutes(getDbFn: () => ReturnType<typeof getDb>): Hono 
             400
           )
         }
-        const result = service.listPages(db, { search, limit, offset })
+        // Template/snippet filters accept only the literal `true`, matching
+        // the refusal style above: an unrecognised value is a caller error,
+        // never a silently ignored filter that returns the wrong page set.
+        const templateRaw = c.req.query('template')
+        const snippetRaw = c.req.query('snippet')
+        if (
+          (templateRaw !== undefined && templateRaw !== 'true') ||
+          (snippetRaw !== undefined && snippetRaw !== 'true')
+        ) {
+          return c.json({ error: "Invalid filter: template and snippet accept only 'true'" }, 400)
+        }
+        const result = service.listPages(db, {
+          search,
+          limit,
+          offset,
+          template: templateRaw === 'true',
+          snippet: snippetRaw === 'true'
+        })
         return c.json(result)
       } catch (err) {
-        const message = err instanceof Error ? err.message : String(err)
-        return c.json({ error: message }, 500)
+        return internalErrorResponse(c, err, logger)
       }
     }
   )
@@ -153,8 +173,7 @@ export function createPageRoutes(getDbFn: () => ReturnType<typeof getDb>): Hono 
         if (err instanceof service.HierarchyError) {
           return c.json({ error: err.message }, err.status)
         }
-        const message = err instanceof Error ? err.message : String(err)
-        return c.json({ error: message }, 500)
+        return internalErrorResponse(c, err, logger)
       }
     }
   )
@@ -193,8 +212,7 @@ export function createPageRoutes(getDbFn: () => ReturnType<typeof getDb>): Hono 
         if (err instanceof service.HierarchyError) {
           return c.json({ error: err.message }, err.status)
         }
-        const message = err instanceof Error ? err.message : String(err)
-        return c.json({ error: message }, 500)
+        return internalErrorResponse(c, err, logger)
       }
     }
   )
@@ -205,8 +223,7 @@ export function createPageRoutes(getDbFn: () => ReturnType<typeof getDb>): Hono 
       const result = service.listTrashedPages(db)
       return c.json(result)
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err)
-      return c.json({ error: message }, 500)
+      return internalErrorResponse(c, err, logger)
     }
   })
 
@@ -227,8 +244,7 @@ export function createPageRoutes(getDbFn: () => ReturnType<typeof getDb>): Hono 
         }
         return c.json({ page })
       } catch (err) {
-        const message = err instanceof Error ? err.message : String(err)
-        return c.json({ error: message }, 500)
+        return internalErrorResponse(c, err, logger)
       }
     }
   )
@@ -242,8 +258,7 @@ export function createPageRoutes(getDbFn: () => ReturnType<typeof getDb>): Hono 
       const backlinks = service.listBacklinks(db, id)
       return c.json({ backlinks })
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err)
-      return c.json({ error: message }, 500)
+      return internalErrorResponse(c, err, logger)
     }
   })
 
@@ -255,8 +270,7 @@ export function createPageRoutes(getDbFn: () => ReturnType<typeof getDb>): Hono 
       const links = service.listOutgoingLinks(db, id)
       return c.json({ links })
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err)
-      return c.json({ error: message }, 500)
+      return internalErrorResponse(c, err, logger)
     }
   })
 
@@ -272,8 +286,7 @@ export function createPageRoutes(getDbFn: () => ReturnType<typeof getDb>): Hono 
       }
       return c.json({ revisions: service.listPageRevisions(db, id) })
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err)
-      return c.json({ error: message }, 500)
+      return internalErrorResponse(c, err, logger)
     }
   })
 
@@ -293,8 +306,7 @@ export function createPageRoutes(getDbFn: () => ReturnType<typeof getDb>): Hono 
       if (err instanceof service.RecoveryDataExpiredError) {
         return c.json({ error: err.message, code: 'recovery_data_expired' }, 410)
       }
-      const message = err instanceof Error ? err.message : String(err)
-      return c.json({ error: message }, 500)
+      return internalErrorResponse(c, err, logger)
     }
   })
 
@@ -357,8 +369,7 @@ export function createPageRoutes(getDbFn: () => ReturnType<typeof getDb>): Hono 
         if (err instanceof service.PageValidationError) {
           return c.json({ error: err.message }, 400)
         }
-        const message = err instanceof Error ? err.message : String(err)
-        return c.json({ error: message }, 500)
+        return internalErrorResponse(c, err, logger)
       }
     }
   )
@@ -407,8 +418,7 @@ export function createPageRoutes(getDbFn: () => ReturnType<typeof getDb>): Hono 
         if (err instanceof service.PageValidationError) {
           return c.json({ error: err.message }, 400)
         }
-        const message = err instanceof Error ? err.message : String(err)
-        return c.json({ error: message }, 500)
+        return internalErrorResponse(c, err, logger)
       }
     }
   )
@@ -442,8 +452,7 @@ export function createPageRoutes(getDbFn: () => ReturnType<typeof getDb>): Hono 
         if (err instanceof service.HierarchyError) {
           return c.json({ error: err.message }, err.status)
         }
-        const message = err instanceof Error ? err.message : String(err)
-        return c.json({ error: message }, 500)
+        return internalErrorResponse(c, err, logger)
       }
     }
   )
@@ -465,8 +474,7 @@ export function createPageRoutes(getDbFn: () => ReturnType<typeof getDb>): Hono 
         }
         return c.json({ page }, 201)
       } catch (err) {
-        const message = err instanceof Error ? err.message : String(err)
-        return c.json({ error: message }, 500)
+        return internalErrorResponse(c, err, logger)
       }
     }
   )
@@ -502,8 +510,7 @@ export function createPageRoutes(getDbFn: () => ReturnType<typeof getDb>): Hono 
         }
         return c.json({ page })
       } catch (err) {
-        const message = err instanceof Error ? err.message : String(err)
-        return c.json({ error: message }, 500)
+        return internalErrorResponse(c, err, logger)
       }
     }
   )
@@ -526,8 +533,7 @@ export function createPageRoutes(getDbFn: () => ReturnType<typeof getDb>): Hono 
       }
       return c.json({ ok: true })
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err)
-      return c.json({ error: message }, 500)
+      return internalErrorResponse(c, err, logger)
     }
   })
 
@@ -552,8 +558,7 @@ export function createPageRoutes(getDbFn: () => ReturnType<typeof getDb>): Hono 
         if (err instanceof service.HierarchyError) {
           return c.json({ error: err.message }, err.status)
         }
-        const message = err instanceof Error ? err.message : String(err)
-        return c.json({ error: message }, 500)
+        return internalErrorResponse(c, err, logger)
       }
     }
   )

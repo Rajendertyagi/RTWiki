@@ -9,15 +9,26 @@ import type { APIRequestContext } from '@playwright/test'
  * paginated, so this loops bounded windows until a sweep removes nothing.
  */
 export async function purgeUntitledPages(request: APIRequestContext): Promise<void> {
+  // MAX_PAGE_LIMIT is 100; a larger value is rejected with 400. Each sweep
+  // paginates through *every* page (collecting first, deleting after, so
+  // offsets do not shift mid-scan) — checking only the first window would
+  // miss Untitled pages buried past row 100 and return as if none existed.
+  // Sweeps repeat until a full scan finds nothing, bounded at 50 with the
+  // progress check that a sweep with no targets is the exit condition.
+  const PAGE_SIZE = 100
   for (let sweep = 0; sweep < 50; sweep++) {
-    // MAX_PAGE_LIMIT is 100; a larger value is rejected with 400. The outer
-    // sweep loop handles pagination, so a bounded window is sufficient.
-    const res = await request.get('/api/pages?limit=100')
-    const list = (await res.json()) as { pages: Array<{ id: string; title: string }> }
-    const targets = list.pages.filter((p) => p.title === 'Untitled')
+    const targets: string[] = []
+    for (let offset = 0; ; offset += PAGE_SIZE) {
+      const res = await request.get(`/api/pages?limit=${PAGE_SIZE}&offset=${offset}`)
+      const list = (await res.json()) as { pages: Array<{ id: string; title: string }> }
+      for (const page of list.pages) {
+        if (page.title === 'Untitled') targets.push(page.id)
+      }
+      if (list.pages.length < PAGE_SIZE) break
+    }
     if (targets.length === 0) return
-    for (const page of targets) {
-      await request.delete(`/api/pages/${page.id}`)
+    for (const id of targets) {
+      await request.delete(`/api/pages/${id}`)
     }
   }
 }

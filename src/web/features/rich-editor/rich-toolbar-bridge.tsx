@@ -59,9 +59,9 @@ export function RichToolbarBridge({
    * registry rather than from here, which is what keeps one definition of "insert a
    * Mermaid diagram" in the application.
    */
-  const insertDiagramSource = useCallback(
-    (source: string) => {
-      const entry = insertEntries.find((candidate) => candidate.key === 'insert-diagram')
+  const insertSourceForKey = useCallback(
+    (key: string, source: string) => {
+      const entry = insertEntries.find((candidate) => candidate.key === key)
       const insertSource = entry?.insertSource
       if (!insertSource) return
       /*
@@ -83,12 +83,32 @@ export function RichToolbarBridge({
     [editor, insertEntries]
   )
 
+  const insertDiagramSource = useCallback(
+    (source: string) => insertSourceForKey('insert-diagram', source),
+    [insertSourceForKey]
+  )
+
+  /*
+   * The PlantUML/Graphviz choosers resolve through their own registry
+   * entries, whose `insertSource` carries the language — the same one
+   * definition of "insert a diagram of this language" as the Mermaid path.
+   */
+  const insertDiagramLanguageSource = useCallback(
+    (language: 'plantuml' | 'graphviz', source: string) =>
+      insertSourceForKey(
+        language === 'plantuml' ? 'insert-diagram-plantuml' : 'insert-diagram-graphviz',
+        source
+      ),
+    [insertSourceForKey]
+  )
+
   const capabilities = useRichCapabilities({
     editor,
     linkablePages,
     insertEntries,
     runInsertEntry: runEntry,
     insertDiagramSource,
+    insertDiagramLanguageSource,
     hasLinkTarget: linkablePages.length > 0
   })
 

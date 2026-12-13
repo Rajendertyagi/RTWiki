@@ -218,12 +218,15 @@ test.describe('Runtime audit — seven page types', () => {
       mimeType: 'application/pdf',
       buffer: pdfBuffer()
     })
+    await page.getByTestId('file-note-more-menu').click()
     await expect(
       page.getByTestId('file-note-download'),
       'J06 step 2: download control must appear'
     ).toBeVisible({ timeout: 15_000 })
+    await page.keyboard.press('Escape')
     await expectSaved(page, 'J06 step 3')
     await page.reload()
+    await page.getByTestId('file-note-more-menu').click()
     await expect(
       page.getByTestId('file-note-download'),
       'J06 step 4: file reference must survive reload'
@@ -247,9 +250,14 @@ test.describe('Runtime audit — seven page types', () => {
     })
 
     // Preview is the default view; the editor is hidden but mounted.
+    // ADR-048: new Render Notes start enabled, so the empty preview shows
+    // instead of the disabled call-to-action.
     await expect(page.getByTestId('render-note-preview'), 'J07: preview first').toBeVisible()
     await expect(page.getByTestId('render-note-source-editor'), 'J07: editor hidden').toBeHidden()
-    await expect(page.getByTestId('render-note-disabled-cta'), 'J07: enable CTA').toBeVisible()
+    await expect(
+      page.getByTestId('render-note-empty-preview'),
+      'J07: enabled by default'
+    ).toBeVisible()
     await page.getByTestId('render-view-toggle').click()
     await expect(page.getByTestId('render-note-source-editor')).toBeVisible()
 
@@ -261,14 +269,12 @@ test.describe('Runtime audit — seven page types', () => {
     )
     await expectSaved(page, 'J07 step 2: JSX source saved')
 
+    // ADR-048: rendering is on by default; the badge reports it without a click.
     const badge = page.getByTestId('render-active-content-badge')
-    await badge.click()
-    await page.getByTestId('render-active-content-badge-render').click()
     await expect(badge, 'J07 step 3: badge must report active content').toHaveAttribute(
       'data-active',
       'true'
     )
-    await expectSaved(page, 'J07 step 3: enabled state saved')
     await pwExpect
       .poll(async () => (await readPage(request, renderId)).content.includes('"enabled":true'), {
         timeout: 20_000,
@@ -279,12 +285,11 @@ test.describe('Runtime audit — seven page types', () => {
     // R-B: no manual Refresh — the edit recompiles automatically.
     await expect(
       page.getByTestId('render-frame'),
-      'J07 step 4: frame must reach ready'
+      'J07 step 4: mount must reach ready'
     ).toHaveAttribute('data-render-status', 'ready', { timeout: 20_000 })
-    const frame = page.frameLocator('[data-testid="render-frame-iframe"]')
     await expect(
-      frame.getByTestId('jsx-output'),
-      'J07 step 5: JSX must render inside the sandbox'
+      page.getByTestId('render-note-mount').getByTestId('jsx-output'),
+      'J07 step 5: JSX must render in the main app'
     ).toContainText('JSX AUDIT OK', { timeout: 20_000 })
   })
 
@@ -319,19 +324,17 @@ test.describe('Runtime audit — seven page types', () => {
       })
       .toBe(true)
 
-    const badge = page.getByTestId('render-active-content-badge')
-    await badge.click()
-    await page.getByTestId('render-active-content-badge-render').click()
-    await expectSaved(page, 'J08 step 2: enabled state saved')
+    // ADR-048: enabled by default — no badge click needed.
+    await expectSaved(page, 'J08 step 2: TSX source saved')
 
     await expect(
       page.getByTestId('render-frame'),
-      'J08 step 3: frame must reach ready'
+      'J08 step 3: mount must reach ready'
     ).toHaveAttribute('data-render-status', 'ready', { timeout: 20_000 })
-    const frame = page.frameLocator('[data-testid="render-frame-iframe"]')
-    await expect(frame.getByTestId('tsx-output')).toContainText('TSX AUDIT OK', {
-      timeout: 20_000
-    })
+    await expect(page.getByTestId('render-note-mount').getByTestId('tsx-output')).toContainText(
+      'TSX AUDIT OK',
+      { timeout: 20_000 }
+    )
   })
 
   test('J09 Render Note: empty preview and compile-error preview states', async ({ page }) => {
@@ -341,8 +344,12 @@ test.describe('Runtime audit — seven page types', () => {
     await openViaFinder(page, renderTitle)
     await expect(page.getByTestId('render-note-workspace')).toBeVisible({ timeout: 20_000 })
 
-    // Disabled: the call-to-action is offered. Enabled with no source: the
-    // preview says so instead of showing a dead placeholder.
+    // ADR-048: enabled by default with no source — the preview says so.
+    // Toggling rendering off offers the call-to-action; enabling again
+    // returns to the empty preview.
+    await expect(page.getByTestId('render-note-empty-preview')).toBeVisible({ timeout: 15_000 })
+    await page.getByTestId('render-active-content-badge').click()
+    await page.getByTestId('render-active-content-badge-render').click()
     await expect(page.getByTestId('render-note-disabled-cta')).toBeVisible()
     await page
       .getByTestId('render-note-disabled-cta')

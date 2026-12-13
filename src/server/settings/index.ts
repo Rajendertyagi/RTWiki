@@ -40,6 +40,7 @@ import {
   SETTINGS_KEY_THEME_ID
 } from '@rtwiki/shared/constants'
 import type { Database } from '../database/index.js'
+import { isRecord } from '../utils/shared.js'
 
 type GetDb = () => Database
 
@@ -84,10 +85,6 @@ export function isValidUserPort(value: unknown): value is number {
 
 export function isCloseBehavior(value: unknown): value is CloseBehavior {
   return typeof value === 'string' && (CLOSE_BEHAVIORS as readonly string[]).includes(value)
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null
 }
 
 /** Reads one raw value; returns null when the key is absent or unreadable. */

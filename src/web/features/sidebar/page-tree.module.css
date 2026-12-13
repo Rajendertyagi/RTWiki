@@ -397,6 +397,21 @@
   height: var(--rtwiki-tree-subfile-icon-size);
 }
 
+/* Template/snippet flag badge after the title: a small muted glyph so a
+   flagged page is recognisable in the tree without competing with the title. */
+:global(span.rtw-flag-badge) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  margin-left: var(--rtwiki-tree-icon-title-gap);
+  color: var(--rtwiki-text-muted, var(--mantine-color-dimmed));
+}
+
+:global(span.rtw-flag-badge svg) {
+  display: block;
+}
+
 /* Inert placeholder glyphs Wunderbaum renders for doc/folder icons. */
 :global(i.rtw-icon-slot) {
   display: none !important;

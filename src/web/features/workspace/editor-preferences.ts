@@ -106,12 +106,10 @@ export function setWordWrap(value: boolean): void {
 }
 
 /**
- * Adds a word to the personal dictionary.
- *
- * Case-insensitively deduplicated, because "Zymurgy" and "zymurgy" are the same
- * word to a reader and storing both would make the list lie about its size.
- * Returns false when the list is full or the word is unusable, so a caller can
- * tell the user rather than silently dropping it.
+ * Subscribes to editor-preference changes. The listener is called with no
+ * arguments after every persisted change (see `setWordWrap`); readers pull
+ * the current value with `loadEditorPreferences()`. Returns the unsubscribe
+ * function.
  */
 export function subscribeEditorPreferences(listener: () => void): () => void {
   listeners.add(listener)

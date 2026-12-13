@@ -205,6 +205,12 @@ export async function documentToMarkdown(
   // ingest core, but it cannot become an editable page on its own.
   if (detected.kind === 'image' || detected.kind === 'media') return failed()
 
+  // A legacy binary Office file has no AST to convert (Track A2): it is
+  // stored and previewed view-only, never turned into editable content. The
+  // ingest core refuses it earlier on the needsMarkdown path; this guard
+  // keeps the converter itself honest for any other caller.
+  if (detected.kind === 'legacy-document') return failed()
+
   const config: Record<string, unknown> = {
     // GFM/CommonMark renderers show `{#slug}` heading anchors as literal text.
     generateIds: false

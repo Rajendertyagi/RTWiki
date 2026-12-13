@@ -101,7 +101,7 @@ export function QuickEditDialog({
   const [saveError, setSaveError] = useState<string | null>(null)
   const [formatError, setFormatError] = useState<string | null>(null)
   const [maximizeError, setMaximizeError] = useState<string | null>(null)
-  const flushRef = useRef<(() => Promise<boolean>) | null>(null)
+  const flushRef = useRef<(() => Promise<boolean | 'cancelled'>) | null>(null)
   const isNarrow = useMediaQueryBelow(FULL_SCREEN_BREAKPOINT_PX)
 
   // Once the popup has shown the page the main tab holds, that page's main
@@ -127,6 +127,7 @@ export function QuickEditDialog({
   const flush = useCallback(async (): Promise<boolean> => {
     if (!flushRef.current) return true
     const ok = await flushRef.current()
+    if (ok === 'cancelled') return false
     if (ok) {
       setSaveError(null)
     } else {
@@ -239,7 +240,7 @@ export function QuickEditDialog({
     setFormatError(status.formatError)
   }, [])
 
-  const handleFlushRef = useCallback((fn: (() => Promise<boolean>) | null): void => {
+  const handleFlushRef = useCallback((fn: (() => Promise<boolean | 'cancelled'>) | null): void => {
     flushRef.current = fn
   }, [])
 

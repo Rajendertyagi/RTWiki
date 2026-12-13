@@ -6,11 +6,17 @@
  * the result, and cleans up. Never touches the real portable folder or its data.
  *
  * Run explicitly (NOT part of `bun test`):
- *   bun scripts/ci/random-document-runner.ts
- *   bun scripts/ci/random-document-runner.ts --seed 12345
- *   bun scripts/ci/random-document-runner.ts --big
- *   bun scripts/ci/random-document-runner.ts --real-files D:\my-real-docs
- *   bun scripts/ci/random-document-runner.ts --failure-dir D:\fuzz-failures
+ *   bun scripts/ci/random-document-runner.ts --portable D:\path\to\RTWiki-portable
+ *   bun scripts/ci/random-document-runner.ts --portable D:\path\to\RTWiki-portable --seed 12345
+ *   bun scripts/ci/random-document-runner.ts --portable D:\path\to\RTWiki-portable --big
+ *   bun scripts/ci/random-document-runner.ts --portable D:\path\to\RTWiki-portable --real-files D:\my-real-docs
+ *   bun scripts/ci/random-document-runner.ts --portable D:\path\to\RTWiki-portable --failure-dir D:\fuzz-failures
+ *
+ * `--portable` (or the RTWIKI_PORTABLE env var) is required: there is no
+ * default portable folder, because a dev-machine path baked into the script
+ * would silently point every other machine at a folder that does not exist.
+ * `--server` (or RTWIKI_SERVER_EXE) defaults to this repo's
+ * `build/server/RTWiki.exe`.
  *
  * See docs/DOCUMENT_FUZZ_RUNNER.md for how to read the table.
  */
@@ -42,8 +48,20 @@ const BIG_MODE = hasFlag('big')
 const SEED_ARG = arg('seed')
 const REAL_FILES_DIR = arg('real-files')
 const FAILURE_DIR = resolve(arg('failure-dir') ?? join(tmpdir(), 'rtwiki-doc-fuzz-failures'))
-const PORTABLE = resolve(arg('portable') ?? 'D:\\RTWiki-0.1.0-desktop-windows-x64')
-const SERVER_EXE = resolve(arg('server') ?? 'D:\\Temp\\RTWiki\\build\\server\\RTWiki.exe')
+const portableArg = arg('portable') ?? process.env.RTWIKI_PORTABLE
+if (!portableArg) {
+  throw new Error(
+    'random-document-runner: no portable folder given. Pass --portable <path-to-portable-RTWiki-folder> ' +
+      'or set RTWIKI_PORTABLE. There is deliberately no default: a baked-in dev-machine path would ' +
+      'point every other machine at a folder that does not exist.'
+  )
+}
+const PORTABLE = resolve(portableArg)
+const SERVER_EXE = resolve(
+  arg('server') ??
+    process.env.RTWIKI_SERVER_EXE ??
+    join(import.meta.dir, '..', '..', 'build', 'server', 'RTWiki.exe')
+)
 const PORT = 18080 // isolated port, never the real 8080/8888
 const BASE = `http://127.0.0.1:${PORT}`
 const PER_FILE_TIMEOUT_MS = 15_000

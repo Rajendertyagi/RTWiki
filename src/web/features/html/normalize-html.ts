@@ -69,33 +69,36 @@ export function normalizePreviewHtml(sourceHtml: string): NormalizedHtml {
   }
 }
 
-export interface AuthoredPreviewBuildInput {
+export interface UnsandboxedAuthoredPreviewBuildInput {
   /** The authored single HTML document, verbatim from the draft. */
   sourceHtml: string
-  /** RTWiki's own bootstrap script with its channel ID substituted. */
-  bootstrapScript: string
   /** Theme canvas + scrollbar CSS, emitted before authored styles. */
   themeStyleText: string
 }
 
 /**
- * Builds the complete document served for an authored (scripts-enabled)
- * preview.
+ * Builds the complete document for an authored (scripts-enabled) preview
+ * under the own-code trust model (ADR-048).
  *
  * Unlike {@link normalizePreviewHtml}, this PRESERVES authored `<script>`
- * elements and inline `on*` attributes: executing them literally is the
- * feature being bought, and the serving route's CSP + opaque sandbox are the
- * boundary. What still goes: embedding elements (`iframe/object/embed/base`),
- * external stylesheet links, and `meta[http-equiv]` (CSP/refresh overrides
- * must never survive into a preview document).
+ * elements and inline `on*` attributes: executing them literally, in an
+ * unsandboxed same-origin `srcdoc` frame with no CSP meta and no bridge
+ * bootstrap, is the feature being bought — in-app authored code is the
+ * user's own code and runs with app-origin privileges. What still goes:
+ * embedding elements (`iframe/object/embed/base`), external stylesheet
+ * links, and `meta[http-equiv]` (CSP/refresh overrides must never survive
+ * into a preview document).
  *
- * The bootstrap script is prepended to `<head>` so its error/navigation
- * defenses install before any authored head script runs, and the theme style
- * comes next so authored CSS wins over it. The result is serialized text;
- * scripts in it are inert in this DOMParser copy and execute when the served
- * document is parsed for real.
+ * No diagram runtime is inlined (ADR-049): the parent hydrates diagram
+ * blocks host-side through the official dispatcher after the frame loads,
+ * so this document carries only the theme style (prepended to `<head>` so
+ * authored CSS wins over it) plus the authored content itself. The result
+ * is serialized text; scripts in it are inert in this DOMParser copy and
+ * execute when the frame document is parsed for real.
  */
-export function buildAuthoredPreviewDocument(input: AuthoredPreviewBuildInput): string {
+export function buildUnsandboxedAuthoredPreviewDocument(
+  input: UnsandboxedAuthoredPreviewBuildInput
+): string {
   const parsed = new DOMParser().parseFromString(input.sourceHtml, 'text/html')
 
   for (const selector of REMOVED_SELECTORS) {
@@ -110,9 +113,6 @@ export function buildAuthoredPreviewDocument(input: AuthoredPreviewBuildInput): 
     const themeStyle = parsed.createElement('style')
     themeStyle.textContent = input.themeStyleText
     head.prepend(themeStyle)
-    const bootstrap = parsed.createElement('script')
-    bootstrap.textContent = input.bootstrapScript
-    head.prepend(bootstrap)
   }
 
   return `<!DOCTYPE html>\n${parsed.documentElement.outerHTML}`

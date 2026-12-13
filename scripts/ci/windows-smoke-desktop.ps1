@@ -76,6 +76,39 @@ foreach ($req in @($exe, $sidecar)) {
 }
 if (-not (Test-Path (Join-Path $webDir 'index.html') -PathType Leaf)) { throw 'Copied tree is missing web/index.html' }
 
+# The complete web tree must be present in the staged package (this copied
+# tree is a faithful copy of it): spellcheck dictionaries, PDF assets, themes,
+# licence notices and the generated worker/runtime scripts are all served
+# from <exeDir>/web at runtime, so any omission is a shipped-app 404 that the
+# health/root checks below cannot catch.
+$requiredWebFiles = @(
+  'dict/en.aff',
+  'dict/en.dic',
+  'NOTICE.txt',
+  'render-compiler-worker.js',
+  'diagram-runtime.js'
+)
+$requiredWebDirs = @(
+  'pdf-assets/cmaps',
+  'pdf-assets/standard_fonts',
+  'pdf-assets/wasm',
+  'pdf-assets/iccs',
+  'themes',
+  'licenses'
+)
+foreach ($rel in $requiredWebFiles) {
+  $f = Join-Path $webDir $rel
+  if (-not (Test-Path $f -PathType Leaf)) { throw "Copied tree is missing required web file: $rel" }
+  if ((Get-Item $f).Length -eq 0) { throw "Copied tree required web file is empty: $rel" }
+}
+foreach ($rel in $requiredWebDirs) {
+  $d = Join-Path $webDir $rel
+  if (-not (Test-Path $d -PathType Container)) { throw "Copied tree is missing required web directory: $rel" }
+  if (@(Get-ChildItem $d -Recurse -File).Count -lt 1) { throw "Copied tree required web directory is empty: $rel" }
+}
+if (@(Get-ChildItem (Join-Path $webDir 'themes') -Filter '*.json' -File).Count -lt 1) { throw 'Copied tree has no theme JSON under web/themes' }
+Write-Host 'WEB TREE OK: dict/, pdf-assets/ (cmaps, standard_fonts, wasm, iccs), themes/, licenses/, NOTICE.txt, render-compiler-worker.js, diagram-runtime.js present in staged package'
+
 # Executable identity: build, staged and copied trees must be byte-identical.
 $hShellBuild = (Get-FileHash $ShellExe -Algorithm SHA256).Hash
 $hShellApp = (Get-FileHash $exe -Algorithm SHA256).Hash
