@@ -1,9 +1,10 @@
 import { MAX_TEXT_SOURCE_CHARS } from '@rtwiki/shared/constants'
 import type { PageType } from '@rtwiki/shared/contracts/pages'
-import { MAX_RICH_BLOCK_DEPTH } from '@rtwiki/shared/schemas/rich-content'
+import { MAX_RICH_BLOCK_DEPTH, validateRichDocument } from '@rtwiki/shared/schemas/rich-content'
 import {
   MAX_VISUAL_PAGE_BLOCKS,
   parseVisualPageContent,
+  serializeVisualPageBlocks,
   VISUAL_PAGE_DIAGRAM_LANGUAGES,
   type VisualPageDiagramLanguage
 } from '@rtwiki/shared/schemas/visual-page-content'
@@ -19,8 +20,8 @@ import {
  *
  * This module must never import `@blocknote/core`: its entry point pulls
  * Tiptap/ProseMirror/DOM code into the server (see `rich-content.ts`). The
- * plain-text join below is the local equivalent of BlockNote's
- * `plainContentToString`.
+ * plain-text join below is a local join in the spirit of BlockNote's
+ * `plainContentToString` (see its comment for the link-node caveat).
  */
 
 /** One diagram source on a page, addressed by traversal `index`. */
@@ -46,10 +47,12 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 /**
- * Joins inline content to plain text with no separator, mirroring BlockNote's
- * `plainContentToString`: text nodes verbatim, link nodes through their nested
- * content. A bare string is already plain content. Depth is capped so hostile
- * stored JSON cannot exhaust the stack through nested inline arrays.
+ * Joins inline content to plain text with no separator. Text nodes are taken
+ * verbatim and a bare string is already plain content. BlockNote 0.57's
+ * `PlainContent` has no link node, so recursing into a node's nested
+ * `content` is a defensive extension for stored shapes that carry one, not a
+ * mirror of the library. Depth is capped so hostile stored JSON cannot
+ * exhaust the stack through nested inline arrays.
  */
 function plainContentToString(content: unknown, depth = 0): string {
   if (typeof content === 'string') return content
@@ -155,4 +158,132 @@ export function extractDiagrams(pageType: PageType, content: string): DiagramExt
   const diagrams: DiagramEntry[] = []
   walkRichBlocks(data, 1, diagrams)
   return { ok: true, diagrams }
+}
+
+export type DiagramIndexParseResult = { ok: true; index: number } | { ok: false }
+
+/**
+ * Parses a `:index` path parameter as a plain decimal non-negative integer.
+ *
+ * `Number(raw)` alone is too permissive for an address: it accepts hex
+ * (`0x10`), exponent (`1e1`) and whitespace (`'  '` → 0) forms that no list
+ * endpoint ever emits. Only an all-digits string is a valid address; a digit
+ * string beyond the safe-integer range is still a valid integer format, so
+ * it is addressed as out of range (the list is capped at 50) rather than as
+ * malformed.
+ */
+export function parseDiagramIndex(raw: string): DiagramIndexParseResult {
+  if (!/^[0-9]+$/.test(raw)) return { ok: false }
+  const value = Number(raw)
+  if (!Number.isSafeInteger(value)) return { ok: true, index: Number.MAX_SAFE_INTEGER }
+  return { ok: true, index: value }
+}
+
+export type UpdateDiagramResult =
+  | { ok: true; content: string }
+  | { ok: false; error: string; reason: 'malformed' | 'not_found' }
+
+interface RichUpdateState {
+  /** Diagram blocks seen so far, in extraction traversal order. */
+  count: number
+  found: boolean
+}
+
+/**
+ * Depth-first search for the diagram block at `targetIndex`, mirroring
+ * {@link walkRichBlocks} exactly (same order, depth cap and 50-entry cap) so
+ * an index from the read list addresses the same block here. The found block
+ * is mutated in place: a bare-string content stays a string, a
+ * `PlainContent[]` becomes a single text node, and `props.language` is set
+ * only when a language is provided, preserving every other prop.
+ */
+function findAndUpdateRichBlock(
+  blocks: readonly unknown[],
+  depth: number,
+  targetIndex: number,
+  source: string,
+  language: VisualPageDiagramLanguage | undefined,
+  state: RichUpdateState
+): void {
+  if (depth > MAX_RICH_BLOCK_DEPTH || state.found) return
+  for (const block of blocks) {
+    if (state.found) return
+    if (state.count >= MAX_VISUAL_PAGE_BLOCKS) return
+    if (!isRecord(block)) continue
+    if (typeof block.type === 'string' && DIAGRAM_BLOCK_TYPES.has(block.type)) {
+      if (state.count === targetIndex) {
+        block.content = Array.isArray(block.content)
+          ? [{ type: 'text', text: source, styles: {} }]
+          : source
+        if (language !== undefined) {
+          block.props = isRecord(block.props) ? { ...block.props, language } : { language }
+        }
+        state.found = true
+        return
+      }
+      state.count += 1
+    }
+    if (Array.isArray(block.children)) {
+      findAndUpdateRichBlock(block.children, depth + 1, targetIndex, source, language, state)
+    }
+  }
+}
+
+/**
+ * Rewrites one diagram source in stored page content (ADR-057 Phase 4).
+ *
+ * Pure content surgery: nothing is rendered or executed, and persistence
+ * (CAS, revision capture, search reindex) stays with the normal page-update
+ * service path in the caller. Rich pages are walked with the same traversal
+ * and caps as extraction; diagram pages go through the versioned schema, so
+ * a v1 page serialises back as v2. Malformed stored content is reported
+ * distinctly from an out-of-range index so the route can answer 422 vs 404.
+ */
+export function updateDiagramSource(
+  pageType: PageType,
+  content: string,
+  index: number,
+  source: string,
+  language?: VisualPageDiagramLanguage
+): UpdateDiagramResult {
+  if (pageType === 'diagram') {
+    const parsed = parseVisualPageContent(content)
+    if (!parsed.ok) return { ok: false, error: parsed.error, reason: 'malformed' }
+    const blocks = parsed.value.blocks
+    if (index < 0 || index >= blocks.length) {
+      return { ok: false, error: 'Diagram not found', reason: 'not_found' }
+    }
+    const updated = blocks.map((block, blockIndex) =>
+      blockIndex === index
+        ? { ...block, source, ...(language !== undefined ? { language } : {}) }
+        : block
+    )
+    const serialized = serializeVisualPageBlocks(parsed.value.type, updated)
+    const reparsed = parseVisualPageContent(serialized)
+    if (!reparsed.ok) return { ok: false, error: reparsed.error, reason: 'malformed' }
+    return { ok: true, content: serialized }
+  }
+  if (pageType !== 'rich') {
+    return { ok: false, error: 'Diagram not found', reason: 'not_found' }
+  }
+  if (content === '') {
+    return { ok: false, error: 'Diagram not found', reason: 'not_found' }
+  }
+  let data: unknown
+  try {
+    data = JSON.parse(content)
+  } catch {
+    return { ok: false, error: 'Stored rich content is not valid JSON.', reason: 'malformed' }
+  }
+  if (!Array.isArray(data)) {
+    return { ok: false, error: 'Stored rich content is not a block array.', reason: 'malformed' }
+  }
+  const validation = validateRichDocument(data)
+  if (!validation.ok) return { ok: false, error: validation.error, reason: 'malformed' }
+  const state: RichUpdateState = { count: 0, found: false }
+  findAndUpdateRichBlock(data, 1, index, source, language, state)
+  if (!state.found) {
+    return { ok: false, error: 'Diagram not found', reason: 'not_found' }
+  }
+  return { ok: true, content: JSON.stringify(data) }
 }

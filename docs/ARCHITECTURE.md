@@ -177,6 +177,7 @@ An assertion made against a stale bundle measures the previous code.
   - `GET /api/pages/:id/attachments` — metadata for the living attachments a page references (`{ attachments, total }`), AI-safe (ADR-057). `GET /api/attachments` is the paginated global list.
   - `GET /api/attachments/:id/markdown` — structured Markdown text (JSON) for any server-convertible document, AI-safe (ADR-057).
   - `GET /api/pages/:id/diagrams` and `/:index` — diagram source read for rich blocks and diagram pages, addressed by traversal index, AI-safe (ADR-057).
+  - `PATCH /api/pages/:id/diagrams/:index` — update one diagram source (version CAS, bounded source, validated language), AI-safe (ADR-057).
   - `GET /api/search?q=...` — full-text search
   - `GET /api/backup` — the three fixed slots, the schedule, and which are due
   - `GET /api/backup/inspect?file=...` — validate one candidate and report date and size, so the confirmation dialog can show them **before** the user commits

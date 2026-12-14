@@ -4,6 +4,7 @@ import {
   BatchCreatePagesSchema,
   ConvertPageSchema,
   CreatePageSchema,
+  UpdateDiagramSourceSchema,
   UpdatePageSchema
 } from '@rtwiki/shared/schemas/pages'
 import type { Context } from 'hono'
@@ -18,7 +19,11 @@ import { toAiAttachmentSummary } from '../attachments/attachment-ai-summary.js'
 import { attachmentIdsInContent } from '../attachments/attachment-references.js'
 import { getAttachmentsByIds } from '../attachments/attachment-repository.js'
 import type { getDb } from '../database/index.js'
-import { extractDiagrams } from '../diagrams/diagram-extraction.js'
+import {
+  extractDiagrams,
+  parseDiagramIndex,
+  updateDiagramSource
+} from '../diagrams/diagram-extraction.js'
 import type { Logger } from '../logging/index.js'
 import { AI_SAFE_TAG, jsonRequestGuard, rtwikiValidationHook } from '../openapi/index.js'
 import { PageVersionConflictError } from '../repositories/page-repository.js'
@@ -345,20 +350,97 @@ export function createPageRoutes(getDbFn: () => ReturnType<typeof getDb>, logger
         if (!page) {
           return c.json({ error: 'Page not found' }, 404)
         }
-        const index = Number(c.req.param('index'))
-        if (!Number.isInteger(index) || index < 0) {
+        const parsedIndex = parseDiagramIndex(c.req.param('index') ?? '')
+        if (!parsedIndex.ok) {
           return c.json({ error: 'Diagram index must be a non-negative integer' }, 400)
         }
         const result = extractDiagrams(page.pageType, page.content)
         if (!result.ok) {
           return c.json({ error: result.error }, 422)
         }
-        const diagram = result.diagrams[index]
+        const diagram = result.diagrams[parsedIndex.index]
         if (!diagram) {
           return c.json({ error: 'Diagram not found' }, 404)
         }
         return c.json({ diagram })
       } catch (err) {
+        return internalErrorResponse(c, err, logger)
+      }
+    }
+  )
+
+  /**
+   * Targeted diagram edit (ADR-057 Phase 4): rewrites one diagram source by
+   * traversal index through the normal page-update path, so the `version`
+   * CAS, revision capture and search reindex are the shared ones. `version`
+   * must come from the same read that produced `index`. Source only: nothing
+   * is rendered or executed. A missing page answers 404 before the index is
+   * examined, so page-not-found always wins over a malformed address.
+   */
+  routes.patch(
+    '/:id/diagrams/:index',
+    describeRoute({
+      tags: [AI_SAFE_TAG],
+      summary: 'Update one diagram source by index',
+      description:
+        'Rewrites the diagram source at the traversal index from the list endpoint. The version field is the optimistic-lock token from the same read.',
+      parameters: [
+        { in: 'path', name: 'id', required: true, schema: { type: 'string' } },
+        { in: 'path', name: 'index', required: true, schema: { type: 'integer', minimum: 0 } }
+      ],
+      requestBody: {
+        required: true,
+        content: { 'application/json': { schema: resolver(UpdateDiagramSourceSchema) } }
+      },
+      responses: {
+        200: { description: 'Updated page' },
+        400: { description: 'Invalid index or body' },
+        404: { description: 'Not found' },
+        409: { description: 'Version conflict' },
+        422: { description: 'Stored content is malformed' }
+      }
+    }),
+    jsonRequestGuard(MAX_PAGE_JSON_BODY_BYTES),
+    validator('json', UpdateDiagramSourceSchema, rtwikiValidationHook),
+    (c) => {
+      try {
+        const db = getDbFn()
+        const page = service.getPage(db, c.req.param('id') ?? '')
+        if (!page) {
+          return c.json({ error: 'Page not found' }, 404)
+        }
+        const parsedIndex = parseDiagramIndex(c.req.param('index') ?? '')
+        if (!parsedIndex.ok) {
+          return c.json({ error: 'Diagram index must be a non-negative integer' }, 400)
+        }
+        const body = c.req.valid('json')
+        const result = updateDiagramSource(
+          page.pageType,
+          page.content,
+          parsedIndex.index,
+          body.source,
+          body.language
+        )
+        if (!result.ok) {
+          return result.reason === 'malformed'
+            ? c.json({ error: result.error }, 422)
+            : c.json({ error: 'Diagram not found' }, 404)
+        }
+        const updated = service.updatePage(db, page.id, {
+          content: result.content,
+          version: body.version
+        })
+        if (!updated) {
+          return c.json({ error: 'Page not found' }, 404)
+        }
+        return c.json({ page: updated })
+      } catch (err) {
+        if (err instanceof PageVersionConflictError) {
+          return c.json({ error: PAGE_VERSION_CONFLICT_MESSAGE }, 409)
+        }
+        if (err instanceof service.PageValidationError) {
+          return c.json({ error: err.message }, 400)
+        }
         return internalErrorResponse(c, err, logger)
       }
     }

@@ -112,6 +112,8 @@ describe('OpenAPI document and derived AI tool manifest', () => {
     // ADR-057 Phase 3: diagram source read.
     expect(tagged).toContain('GET /api/pages/{id}/diagrams')
     expect(tagged).toContain('GET /api/pages/{id}/diagrams/{index}')
+    // ADR-057 Phase 4: targeted diagram edit.
+    expect(tagged).toContain('PATCH /api/pages/{id}/diagrams/{index}')
     expect(tagged).toContain('POST /api/import')
     expect(tagged).toContain('GET /api/schedule/entries')
     expect(tagged).toContain('GET /api/settings/server')
@@ -179,6 +181,28 @@ describe('OpenAPI document and derived AI tool manifest', () => {
     const attachmentProps =
       attachmentTool?.requestBody?.content?.['multipart/form-data']?.schema?.properties
     expect(Object.keys(attachmentProps ?? {})).toEqual(['file'])
+  })
+
+  it('exposes the diagram edit tool with its {index} path parameter', async () => {
+    interface DiagramTool {
+      method: string
+      path: string
+      parameters?: Array<{ in?: string; name?: string; required?: boolean }>
+      requestBody?: {
+        content?: Record<string, { schema?: { properties?: Record<string, unknown> } }>
+      } | null
+    }
+    const body = (await (await app.request('/api/ai/tools')).json()) as { tools: DiagramTool[] }
+    const tool = body.tools.find(
+      (candidate) =>
+        candidate.method === 'PATCH' && candidate.path === '/api/pages/{id}/diagrams/{index}'
+    )
+    expect(tool).toBeDefined()
+    expect(
+      tool?.parameters?.some((parameter) => parameter.in === 'path' && parameter.name === 'index')
+    ).toBe(true)
+    const schema = tool?.requestBody?.content?.['application/json']?.schema
+    expect(Object.keys(schema?.properties ?? {}).sort()).toEqual(['language', 'source', 'version'])
   })
 
   it('never exposes an untagged route', async () => {

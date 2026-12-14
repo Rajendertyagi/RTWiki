@@ -1,7 +1,12 @@
 import { z } from 'zod'
-import { MAX_BATCH_PAGES, MAX_PAGE_TITLE_LENGTH } from '../constants/index.js'
+import {
+  MAX_BATCH_PAGES,
+  MAX_PAGE_TITLE_LENGTH,
+  MAX_TEXT_SOURCE_CHARS
+} from '../constants/index.js'
 import type { PageType } from '../contracts/pages.js'
 import { NoteColorSchema, NoteIconSchema } from './note-identity.js'
+import { VISUAL_PAGE_DIAGRAM_LANGUAGES } from './visual-page-content.js'
 
 /**
  * The canonical page types, defined once. `CreatePageSchema`, the import preview
@@ -104,3 +109,23 @@ export const BatchCreatePagesSchema = z.object({
 
 export type CreatePageInput = z.infer<typeof CreatePageSchema>
 export type UpdatePageInput = z.infer<typeof UpdatePageSchema>
+
+/**
+ * Body of `PATCH /api/pages/:id/diagrams/:index` (ADR-057 Phase 4).
+ *
+ * `version` is the optimistic-lock token from the same read that produced
+ * `index`; the service applies the edit only while the stored version still
+ * matches, so a stale pair is a 409 rather than a silent overwrite. `source`
+ * is capped at the one shared text-source ceiling. `language` is optional:
+ * omitted leaves the block's language unchanged.
+ */
+export const UpdateDiagramSourceSchema = z.object({
+  version: z
+    .number({ error: 'A page version is required: reload the page and try again' })
+    .int()
+    .min(1),
+  source: z.string().max(MAX_TEXT_SOURCE_CHARS),
+  language: z.enum(VISUAL_PAGE_DIAGRAM_LANGUAGES).optional()
+})
+
+export type UpdateDiagramSourceInput = z.infer<typeof UpdateDiagramSourceSchema>
