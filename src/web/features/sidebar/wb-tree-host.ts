@@ -9,7 +9,10 @@
  *   event callbacks into RTWiki's controller callbacks, and enforces the
  *   tree interaction contract:
  *     • the disclosure control expands/collapses only — never opens a page,
- *     • click on row/icon/title routes through RTWiki's navigation flow,
+ *     • plain click routes through RTWiki's navigation flow and clears the
+ *       multi-selection; Ctrl/Cmd+click toggles selection without navigating;
+ *       Shift+click selects the visible range from the anchor (Ctrl+Shift
+ *       adds),
  *     • virtual subfile rows open their source workspace and are inert for
  *       drag, selection, and lifecycle actions,
  *     • context menu requests are delegated to RTWiki's portalled menu (the
@@ -68,6 +71,12 @@ export interface PageTreeHostCallbacks {
   onRenameCommit: (pageId: string, title: string) => void
   /** Expansion observation for session persistence. */
   onExpandedChange?: (ids: ReadonlySet<string>) => void
+  /**
+   * Multi-selection mirror for React. The host's synchronous Set is
+   * authoritative; this fires once per selection change with the full id
+   * list. Optional so hosts built without a React mirror still work.
+   */
+  onSelectionChange?: (ids: string[]) => void
 }
 
 export interface PageTreeHostOptions {
@@ -124,8 +133,14 @@ interface WbNodeLike {
   getLevel(): number
   isActive(): boolean
   isExpanded(): boolean
+  /** Tristate: true selected, undefined partly selected, false otherwise. */
+  isSelected(): boolean | undefined
+  isVisible(): boolean
   setActive(flag: boolean, options?: { noEvents?: boolean; focusTree?: boolean }): unknown
   setExpanded(flag: boolean, options?: { noEvents?: boolean }): unknown
+  setFocus(flag?: boolean): void
+  setSelected(flag?: boolean, options?: { noEvents?: boolean }): unknown
+  toggleSelected(options?: { noEvents?: boolean }): unknown
   startEditTitle(): unknown
 }
 
@@ -183,6 +198,16 @@ export class PageTreeHost {
    * restores this snapshot so the user's pre-filter tree shape returns.
    */
   private preFilterExpanded: ReadonlySet<string> | null = null
+  /**
+   * Authoritative multi-selection set, updated synchronously in the library
+   * `select` handler (and by bulk operations) before React is notified once
+   * via `onSelectionChange`. React holds only a mirror of this set.
+   */
+  private selectedIds = new Set<string>()
+  /** Range anchor for Shift+click; set by plain and Ctrl/Cmd clicks. */
+  private anchorKey: string | null = null
+  /** Filter-active state as of the last reload, to detect filter changes. */
+  private filterActivePrev = false
 
   /** Creates and mounts the instance (exactly one per element lifetime). */
   mount(element: HTMLElement, options: PageTreeHostOptions): void {
@@ -191,6 +216,9 @@ export class PageTreeHost {
     this.options = options
     this.pagesRef = options.pages
     this.tree = this.createInstance(element, options)
+    // A fresh host starts with an empty selection; emit it so a React mirror
+    // surviving a StrictMode remount cannot diverge from the tree (B5).
+    this.emitSelection()
   }
 
   destroy(): void {
@@ -202,6 +230,9 @@ export class PageTreeHost {
     this.options = null
     this.lastExpandedKey = null
     this.preFilterExpanded = null
+    this.selectedIds.clear()
+    this.anchorKey = null
+    this.filterActivePrev = false
   }
 
   getInstance(): Wunderbaum | null {
@@ -219,6 +250,17 @@ export class PageTreeHost {
 
     const filterActive = options.filterExpandedIds !== undefined
     const filterCleared = !filterActive && this.preFilterExpanded !== null
+    // An active↔inactive filter transition clears the selection (Q2): rows
+    // the user cannot see must never stay selected for a later bulk action.
+    // Text changes within an already-active filter do not clear here; the
+    // reload below prunes ids that no longer exist.
+    const filterChanged = filterActive !== this.filterActivePrev
+    this.filterActivePrev = filterActive
+    const selectionBefore = new Set(this.selectedIds)
+    if (filterChanged) {
+      this.selectedIds.clear()
+      this.anchorKey = null
+    }
 
     // Deduplication check: if the pages array is identical to what was already
     // loaded (e.g. initial mount or redundant renders), skip the expensive
@@ -231,10 +273,16 @@ export class PageTreeHost {
     // Kept to avoid a scroll-resetting full reload for any caller that does pass
     // a stable reference while only filter expansion or active selection changes.
     if (this.pagesRef === options.pages && !filterCleared) {
+      if (filterChanged) {
+        // No load() runs on this path, so the tree still holds the old
+        // selection flags: deselect them explicitly.
+        this.deselectAllNodes()
+      }
       if (filterActive) {
         this.applyFilterExpansion(options.filterExpandedIds as ReadonlySet<string>)
       }
       this.applyActive(options.activePageId)
+      if (filterChanged && selectionBefore.size > 0) this.emitSelection()
       return
     }
 
@@ -273,8 +321,30 @@ export class PageTreeHost {
       scroller.scrollTop = savedScrollTop
       this.tree.update('scroll' as never, { immediate: true } as never)
     }
+    if (this.tree !== tree) return
+    // tree.load() recreated every node with selected=false. Prune ids that
+    // no longer exist, then restore the surviving selection by id so a
+    // reload (rename, duplicate, refresh) never silently drops it (B5).
+    const survivingIds = new Set(options.pages.map((page) => page.id))
+    for (const id of [...this.selectedIds]) {
+      if (!survivingIds.has(id)) this.selectedIds.delete(id)
+    }
+    if (this.anchorKey !== null && !survivingIds.has(this.anchorKey)) {
+      this.anchorKey = null
+    }
+    if (this.selectedIds.size > 0) {
+      tree.runWithDeferredUpdate(() => {
+        for (const id of this.selectedIds) {
+          tree.findKey(id)?.setSelected(true, { noEvents: true })
+        }
+      })
+    }
     this.applyActive(options.activePageId)
     this.observeExpansion(true)
+    const selectionChanged =
+      selectionBefore.size !== this.selectedIds.size ||
+      [...selectionBefore].some((id) => !this.selectedIds.has(id))
+    if (selectionChanged) this.emitSelection()
   }
 
   applyActive(pageId: string | null): void {
@@ -285,7 +355,7 @@ export class PageTreeHost {
     const previous = tree.getActiveNode()
     if (pageId === null) {
       previous?.setActive(false, { noEvents: true })
-      this.syncRowSelected(previous, false)
+      this.syncVisibleRowAria()
       return
     }
     if (previous?.key === pageId) return
@@ -329,9 +399,10 @@ export class PageTreeHost {
         .finally(restore)
         .catch(() => {})
     }
-    // Status changes do not re-run the render hook: mirror aria-selected.
-    this.syncRowSelected(previous, false)
-    this.syncRowSelected(target, true)
+    // setActive's status update skips the render hook (and strips
+    // aria-selected), so mirror both attributes onto visible rows here.
+    // Selection and activation stay independent (B6).
+    this.syncVisibleRowAria()
   }
 
   /** Applies a session-restoration expansion seed (once per identity). */
@@ -367,6 +438,7 @@ export class PageTreeHost {
     const row = this.rowElement(target.key)
     row?.focus()
     this.syncActiveDescendant(target)
+    this.syncVisibleRowAria()
   }
 
   /**
@@ -402,12 +474,122 @@ export class PageTreeHost {
     return element.querySelector<HTMLElement>(`div.wb-row[data-page-id="${CSS.escape(key)}"]`)
   }
 
-  /** Mirrors the active state onto the rendered row's aria-selected. */
-  private syncRowSelected(node: unknown, selected: boolean): void {
-    const wbNode = node as { key?: string } | null
-    if (!wbNode?.key) return
-    const row = this.rowElement(wbNode.key)
-    row?.setAttribute('aria-selected', String(selected))
+  /** The currently selected page ids (host Set copy, insertion order). */
+  getSelectedIds(): string[] {
+    return [...this.selectedIds]
+  }
+
+  /** Clears the whole selection and notifies React once (no-op when empty). */
+  clearSelection(): void {
+    if (this.selectedIds.size === 0) return
+    this.deselectAllNodes()
+    this.selectedIds.clear()
+    this.anchorKey = null
+    this.syncVisibleRowAria()
+    this.emitSelection()
+  }
+
+  /** Selects every visible row (Ctrl/Cmd+A), replacing any prior selection. */
+  selectAllVisible(): void {
+    const tree = this.tree
+    if (!tree) return
+    const visible = this.visibleNodes()
+    this.deselectAllNodes()
+    tree.runWithDeferredUpdate(() => {
+      for (const node of visible) node.setSelected(true, { noEvents: true })
+    })
+    this.syncSelectionFromTree()
+  }
+
+  /**
+   * Selects the visible range between two keys in display order. With
+   * `add: false` (plain Shift+click) the range replaces the selection; with
+   * `add: true` (Ctrl+Shift+click) it is unioned into it (Q1).
+   */
+  selectVisibleRange(fromKey: string, toKey: string, options: { add: boolean }): void {
+    const tree = this.tree
+    if (!tree) return
+    const visible = this.visibleNodes()
+    const keys = visible.map((node) => node.key)
+    let from = fromKey
+    if (!keys.includes(from)) {
+      from = tree.getActiveNode()?.key ?? toKey
+    }
+    if (!keys.includes(from)) from = toKey
+    const fromIndex = keys.indexOf(from)
+    const toIndex = keys.indexOf(toKey)
+    if (fromIndex < 0 || toIndex < 0) return
+    const lo = Math.min(fromIndex, toIndex)
+    const hi = Math.max(fromIndex, toIndex)
+    const range = visible.slice(lo, hi + 1)
+    if (!options.add) this.deselectAllNodes()
+    tree.runWithDeferredUpdate(() => {
+      for (const node of range) node.setSelected(true, { noEvents: true })
+    })
+    this.syncSelectionFromTree()
+  }
+
+  /** Visible rows in display order (collapsed/filtered rows excluded). */
+  private visibleNodes(): WbNodeLike[] {
+    const tree = this.tree
+    if (!tree) return []
+    const nodes: WbNodeLike[] = []
+    tree.visitRows((node) => {
+      const wbNode = node as unknown as WbNodeLike
+      if (wbNode.isVisible()) nodes.push(wbNode)
+    })
+    return nodes
+  }
+
+  /** Deselects every node without firing per-node select events. */
+  private deselectAllNodes(): void {
+    const tree = this.tree
+    if (!tree) return
+    tree.runWithDeferredUpdate(() => {
+      tree.visit((node) => {
+        const wbNode = node as unknown as WbNodeLike
+        if (wbNode.isSelected() !== false) wbNode.setSelected(false, { noEvents: true })
+      })
+    })
+  }
+
+  /** Rebuilds the host Set from the tree and notifies React once on change. */
+  private syncSelectionFromTree(): void {
+    const tree = this.tree
+    if (!tree) return
+    const next = new Set<string>()
+    for (const node of tree.getSelectedNodes()) next.add(node.key)
+    const changed =
+      next.size !== this.selectedIds.size || [...next].some((id) => !this.selectedIds.has(id))
+    this.selectedIds = next
+    this.syncVisibleRowAria()
+    if (changed) this.emitSelection()
+  }
+
+  /** Notifies React of the current selection (single emit per change). */
+  private emitSelection(): void {
+    this.options?.callbacks.onSelectionChange?.([...this.selectedIds])
+  }
+
+  /**
+   * Mirrors selection/activation ARIA onto rendered rows after status-only
+   * updates. Wunderbaum's status render path (`_render` with change=status)
+   * skips the render hook and its `_render_aria` removes `aria-selected`
+   * when checkbox:false, so hook values alone go stale on activation,
+   * focus moves and bulk deselection. Selection still maps only to
+   * `aria-selected` and activation only to `data-active` (B6) — this helper
+   * never conflates the two.
+   */
+  private syncVisibleRowAria(): void {
+    const tree = this.tree
+    if (!tree) return
+    tree.visitRows((node) => {
+      const wbNode = node as unknown as WbNodeLike
+      const row = this.rowElement(wbNode.key)
+      if (!row) return
+      row.setAttribute('aria-selected', String(wbNode.isSelected() === true))
+      row.setAttribute('data-active', String(wbNode.isActive()))
+    })
   }
 
   private collectExpanded(): ReadonlySet<string> {
@@ -501,7 +683,7 @@ export class PageTreeHost {
       header: null,
       rowHeightPx: ROW_HEIGHT_PX,
       quicksearch: true,
-      selectMode: 'single',
+      selectMode: 'multi',
       checkbox: false,
       autoCollapse: false,
       minExpandLevel: 0,
@@ -573,7 +755,12 @@ export class PageTreeHost {
         preventRecursion: true,
         preventVoidMoves: true,
         scroll: true,
-        dragStart: () => true,
+        dragStart: () => {
+          // Phase 1 drags only the dragged node (Q3): clear any multi-selection
+          // first so the drag source is unambiguous.
+          this.clearSelection()
+          return true
+        },
         dragEnter: (e) => {
           const sourceKey = (e as unknown as { sourceNode?: { key?: unknown } }).sourceNode?.key
           if (typeof sourceKey !== 'string' || sourceKey.length === 0) return false
@@ -604,6 +791,40 @@ export class PageTreeHost {
         if (!node) return undefined
         this.syncActiveDescendant(node)
         if ((e.info as { region?: string }).region === 'expander') return undefined
+        const mouseEvent = e.event as MouseEvent | undefined
+        const ctrlOrMeta = mouseEvent?.ctrlKey === true || mouseEvent?.metaKey === true
+        const shift = mouseEvent?.shiftKey === true
+        if (shift) {
+          // Visible range from the anchor (or the active node); Ctrl+Shift
+          // adds the range instead of replacing (Q1). Never navigates.
+          const anchorKey = this.anchorKey ?? this.tree?.getActiveNode()?.key ?? node.key
+          this.selectVisibleRange(anchorKey, node.key, { add: ctrlOrMeta })
+          node.setFocus()
+          this.syncVisibleRowAria()
+          return false
+        }
+        if (ctrlOrMeta) {
+          // Toggle without navigating; the select event syncs the host Set.
+          // setFocus() status-updates the previous focus row (stripping its
+          // aria-selected), so re-mirror visible rows afterwards. DOM focus
+          // stays where the mousedown put it (the row), which the library's
+          // F2 edit and keyboard paths resolve their node from.
+          node.toggleSelected()
+          this.anchorKey = node.key
+          node.setFocus()
+          this.syncVisibleRowAria()
+          return false
+        }
+        // Plain click: clear any multi-selection, anchor here, open the page.
+        // Returning false suppresses the library's own setFocus() in its
+        // click handler, so move the focus ring here: Space resolves its
+        // target from the focus node and must agree with the opened page,
+        // not the last Ctrl+clicked row. setFocus() status-updates the
+        // previous focus row (stripping its aria-selected), so re-mirror.
+        this.clearSelection()
+        this.anchorKey = node.key
+        node.setFocus()
+        this.syncVisibleRowAria()
         this.options?.callbacks.onOpenPage(node.key)
         return false
       },
@@ -647,12 +868,68 @@ export class PageTreeHost {
           }, 0)
           return false
         }
+        // Selection keys. They must yield while an editable surface owns the
+        // keyboard (rename input, search box, any contenteditable) and during
+        // IME composition, so typing is never hijacked (Q11).
+        const keyTarget = keyEvent?.target as HTMLElement | null | undefined
+        const inEditable =
+          keyEvent?.isComposing === true ||
+          keyTarget?.tagName === 'INPUT' ||
+          keyTarget?.tagName === 'TEXTAREA' ||
+          keyTarget?.isContentEditable === true ||
+          keyTarget?.closest?.('input.wb-input-edit') != null
+        if (keyEvent && !inEditable) {
+          if (keyEvent.key === 'Escape' && this.selectedIds.size > 0) {
+            keyEvent.preventDefault()
+            this.clearSelection()
+            return false
+          }
+          if ((keyEvent.ctrlKey || keyEvent.metaKey) && keyEvent.key.toLowerCase() === 'a') {
+            keyEvent.preventDefault()
+            this.selectAllVisible()
+            return false
+          }
+          // Space toggles the focused node: with checkbox:false the library
+          // binds Space to activation only, leaving keyboard users no
+          // multi-select. On a focused <button> the host yields (no toggle),
+          // but that does not preserve native button activation: returning
+          // undefined lets the library's row-mode keynav run, which handles
+          // Space via setActive and preventDefaults it (wunderbaum.esm.js
+          // Space case :1889-1895 and the handled check :2094-2096).
+          if (keyEvent.key === ' ' && node && keyTarget?.closest?.('button') == null) {
+            keyEvent.preventDefault()
+            node.toggleSelected()
+            this.anchorKey = node.key
+            return false
+          }
+        }
         if (keyEvent?.key === 'Enter' && node) {
           keyEvent.preventDefault()
           this.options?.callbacks.onOpenPage(node.key)
           return false
         }
         return undefined
+      },
+      select: (e) => {
+        // Keep the host Set authoritative and synchronous: update it here,
+        // before any React notification, and emit exactly once per change.
+        // Bulk operations use noEvents + syncSelectionFromTree instead, so
+        // they never fan out one notification per node.
+        const selectEvent = e as unknown as { node: WbNodeLike; flag: boolean }
+        const node = this.asNode(selectEvent.node)
+        if (!node) return
+        if (selectEvent.flag === true) this.selectedIds.add(node.key)
+        else this.selectedIds.delete(node.key)
+        this.syncVisibleRowAria()
+        this.emitSelection()
+      },
+      // Library-internal activations (e.g. keyboard navigation) also run
+      // status-only updates that skip the render hook; re-mirror ARIA.
+      activate: () => {
+        this.syncVisibleRowAria()
+      },
+      deactivate: () => {
+        this.syncVisibleRowAria()
       },
       expand: (e) => {
         // Status changes do not re-run the render hook: mirror aria-expanded.
@@ -673,7 +950,11 @@ export class PageTreeHost {
         row.setAttribute('data-page-id', node.key)
         row.setAttribute('id', `wb-row-${node.key}`)
         row.setAttribute('aria-level', String(node.getLevel()))
-        row.setAttribute('aria-selected', String(node.isActive()))
+        // Selection and activation are independent states (B6): aria-selected
+        // follows the multi-selection (tristate: only literal true counts),
+        // data-active marks the open page.
+        row.setAttribute('aria-selected', String(node.isSelected() === true))
+        row.setAttribute('data-active', String(node.isActive()))
         if (expandable) {
           row.setAttribute('aria-expanded', String(node.isExpanded()))
         } else {
@@ -766,6 +1047,13 @@ export class PageTreeHost {
         this.observeExpansion(true)
       }
     })
+
+    // The library strips aria-multiselectable when checkbox:false, so set it
+    // host-side after construction (B6). wb-no-select stops Shift+click and
+    // drags from starting a native text selection (mousedown precedes click).
+    const treeElement = (tree as unknown as { element?: HTMLElement }).element
+    treeElement?.setAttribute('aria-multiselectable', 'true')
+    treeElement?.classList.add('wb-no-select')
 
     // One container-level context menu delegation: every row region opens
     // RTWiki's menu (never the native one); blank space opens the root menu.

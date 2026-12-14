@@ -17,7 +17,6 @@ export interface RtwNodeData {
   title: string
   type: Page['pageType']
   expanded: boolean
-  unselectable: true
   /** RTWiki identity payload; reaches event handlers via node.data. */
   data: {
     kind: 'page'
@@ -109,7 +108,6 @@ export function forestToNodeData(
         title: node.page.title || untitledLabel,
         type: node.page.pageType,
         expanded: expandedIds.has(node.page.id),
-        unselectable: true,
         data: {
           kind: 'page',
           pageId: node.page.id,

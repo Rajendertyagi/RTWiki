@@ -69,6 +69,10 @@ type ContextMenuState =
 export interface PageTreeImperative {
   expandPage: (pageId: string) => void
   restoreFocus: (preferredId: string | null) => void
+  /** Snapshot of the host's authoritative multi-selection ids. */
+  getSelectedIds: () => string[]
+  /** Clears the multi-selection (host Set + React mirror). */
+  clearSelection: () => void
 }
 
 /**
@@ -102,8 +106,15 @@ export function PageTree({
   const hostRef = useRef<PageTreeHost | null>(null)
   const imperativeRef = useRef<PageTreeImperative>({
     expandPage: () => undefined,
-    restoreFocus: () => undefined
+    restoreFocus: () => undefined,
+    getSelectedIds: () => [],
+    clearSelection: () => undefined
   })
+
+  // Mirrored multi-selection. The host's synchronous Set is authoritative;
+  // this mirror exists for React consumers (selection bar, dialogs) and is
+  // updated once per host change via onSelectionChange.
+  const [selectedIds, setSelectedIds] = useState<ReadonlySet<string>>(() => new Set())
 
   // Context menu state (portalled menu rendered by TreeContextMenu).
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null)
@@ -169,7 +180,10 @@ export function PageTree({
       onRenameCommit: (pageId, title) => {
         callbacksRef.current.hooks.onRename(pageId, title)
       },
-      onExpandedChange: (ids) => callbacksRef.current.onExpandedChange?.(ids)
+      onExpandedChange: (ids) => callbacksRef.current.onExpandedChange?.(ids),
+      onSelectionChange: (ids) => {
+        setSelectedIds(new Set(ids))
+      }
     }),
     []
   )
@@ -197,13 +211,20 @@ export function PageTree({
 
     imperativeRef.current = {
       expandPage: (pageId) => host.expandPage(pageId),
-      restoreFocus: (preferredId) => host.restoreFocus(preferredId)
+      restoreFocus: (preferredId) => host.restoreFocus(preferredId),
+      getSelectedIds: () => host.getSelectedIds(),
+      clearSelection: () => host.clearSelection()
     }
 
     return () => {
       host.destroy()
       hostRef.current = null
-      imperativeRef.current = { expandPage: () => undefined, restoreFocus: () => undefined }
+      imperativeRef.current = {
+        expandPage: () => undefined,
+        restoreFocus: () => undefined,
+        getSelectedIds: () => [],
+        clearSelection: () => undefined
+      }
     }
   }, [makeHostCallbacks])
 
@@ -368,6 +389,7 @@ export function PageTree({
         // for the tree.
         className={`${classes.wbHost} ${RTWIKI_SCROLL}`}
         data-testid="page-tree"
+        data-selected-count={selectedIds.size}
         role="tree"
         aria-label={UI_TEXT.dashboardTitle}
         onKeyDown={handleTreeKeyDown}
