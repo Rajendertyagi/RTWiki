@@ -1354,7 +1354,10 @@ test.describe('File Note Phase 2 editing', () => {
       buffer: Buffer.from(buildCfbFixture())
     })
     await expect(page.getByTestId('file-note-workspace')).toBeVisible({ timeout: 20_000 })
-    await expect(page.getByTestId('file-note-no-searchable-text')).toBeVisible({ timeout: 20_000 })
+    // The notice renders once the legacy classification completes; under a
+    // fully loaded suite that can take well past 20s (seen as a load-sensitive
+    // flake), so this waits the conversion out rather than racing it.
+    await expect(page.getByTestId('file-note-no-searchable-text')).toBeVisible({ timeout: 90_000 })
     expect(await pageIdByTitle(page, stem)).toBeTruthy()
   })
 

@@ -18,6 +18,28 @@ function must<T>(value: T | null | undefined, what: string): T {
 const OUT = '.superpowers/sdd/desktop-chrome-fix/audit'
 
 /**
+ * Normalises a computed colour to 0-255 sRGB channels. Chromium serialises
+ * `color-mix()` results as `color(srgb r g b / a)` and plain colours as
+ * `rgb(r, g, b)`, so both forms are accepted. Alpha is ignored: the selection
+ * fills are translucent by design and the test compares hue, not opacity.
+ */
+function parseRgb(value: string): [number, number, number] | null {
+  const srgb = /color\(srgb\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)/.exec(value)
+  if (srgb) {
+    return [srgb[1], srgb[2], srgb[3]].map((n) => Math.round(Number(n) * 255)) as [
+      number,
+      number,
+      number
+    ]
+  }
+  const rgb = /rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)/.exec(value)
+  if (rgb) {
+    return [rgb[1], rgb[2], rgb[3]].map((n) => Math.round(Number(n))) as [number, number, number]
+  }
+  return null
+}
+
+/**
  * Tree geometry.
  *
  * Wunderbaum computes a node's title offset in JavaScript using a hard-coded
@@ -312,10 +334,34 @@ test.describe('Tree geometry', () => {
     expect(m.rootH, 'Home row must be the same height as a tree row').toBe(m.rowH)
   })
 
-  test('only one row reads as selected, and Home matches a selected page', async ({ page }) => {
+  test('only one row reads as selected, and Home matches a selected page', async ({
+    page,
+    request
+  }) => {
+    // Self-contained: the tree scrolls the newest page into view, so seed one
+    // rather than depending on pages created by earlier tests.
+    const res = await request.post('/api/pages', {
+      data: { title: uniqueTitle('SelProbe'), pageType: 'rich', content: '' }
+    })
+    expect(res.status(), 'seed selection probe page').toBe(201)
     await page.goto('/')
     const root = page.locator('[data-testid="tree-root-entry"]')
     await expect(root).toBeVisible({ timeout: 20_000 })
+    // The expected accent is whatever the active theme resolves, never a
+    // literal from an older palette.
+    const primaryRgb = must(
+      parseRgb(
+        await page.evaluate(() => {
+          const probe = document.createElement('span')
+          probe.style.setProperty('background-color', 'var(--mantine-primary-color-filled)')
+          document.body.appendChild(probe)
+          const value = getComputedStyle(probe).backgroundColor
+          probe.remove()
+          return value
+        })
+      ),
+      'resolved primary fill'
+    )
 
     interface SelectionState {
       root: string | null
@@ -341,8 +387,13 @@ test.describe('Tree geometry', () => {
     expect(state.selected, 'no page row may be selected while Home is').toBe(0)
 
     // Select a page: Home must clear, exactly one page row lights up, and it
-    // must use the same fill Home used.
-    await page.locator('[role="treeitem"]').first().click()
+    // must use the same fill Home used. `:visible` matters: Wunderbaum keeps
+    // rows for collapsed branches in the DOM, so a bare `.first()` can target a
+    // hidden row and wait forever for it to become clickable. This is the same
+    // row selector the geometry assertions above use.
+    const firstVisibleRow = page.locator('div.wb-row:has(span.wb-node):visible').first()
+    await expect(firstVisibleRow).toBeVisible({ timeout: 20_000 })
+    await firstVisibleRow.click()
     // Playwright leaves the pointer on the row it clicked. Move it away so the
     // measurement is of the settled selected state, not a hover transition:
     // the row animates its background over --rtwiki-motion-tree-hover, and a
@@ -350,14 +401,16 @@ test.describe('Tree geometry', () => {
     await page.mouse.move(0, 0)
     await expect
       .poll(
-        async () =>
-          page.evaluate(() => {
+        async () => {
+          const bg = await page.evaluate(() => {
             const sel = document.querySelector('div.wb-row.wb-active') as HTMLElement | null
             return sel ? getComputedStyle(sel).backgroundColor : null
-          }),
+          })
+          return bg ? parseRgb(bg) : null
+        },
         { timeout: 10_000 }
       )
-      .toContain('0.109804 0.439216 1')
+      .toEqual(primaryRgb)
     state = await page.evaluate(() => {
       const root = document.querySelector('[data-testid="tree-root-entry"]') as HTMLElement
       const rows = Array.from(
@@ -378,9 +431,10 @@ test.describe('Tree geometry', () => {
     expect(state.selected, 'exactly one page row may be selected').toBe(1)
     // Same accent family as Home used, so the two never look like different
     // kinds of selection. Hover may deepen it, so compare hue not exact alpha.
-    expect(state.selBg, 'a selected page must use the tree selected token').toContain(
-      '0.109804 0.439216 1'
-    )
+    expect(
+      parseRgb(must(state.selBg, 'selected row colour')),
+      'a selected page must use the tree selected token'
+    ).toEqual(primaryRgb)
   })
 
   test('a selected row is clearly distinct from a hovered row', async ({ page }) => {
