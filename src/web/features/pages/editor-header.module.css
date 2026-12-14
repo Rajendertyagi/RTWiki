@@ -7,6 +7,8 @@
   height: var(--rtwiki-header-height);
   padding: 0 var(--rtwiki-chrome-pad-x);
   background: var(--mantine-color-body);
+  /* Single L2 seam above the document (ADR-056). */
+  border-bottom: 1px solid var(--rtwiki-chrome-hairline);
 }
 
 .left {

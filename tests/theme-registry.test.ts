@@ -92,7 +92,7 @@ describe('theme registry', () => {
   })
 
   it('falls back to the default theme for a retired id', () => {
-    expect(getTheme('catppuccin').id).toBe(DEFAULT_THEME_ID)
+    expect(getTheme('pastel-dreams').id).toBe(DEFAULT_THEME_ID)
     expect(getTheme('pastel-dreams').id).toBe(DEFAULT_THEME_ID)
     expect(getTheme('vercel').id).toBe(DEFAULT_THEME_ID)
   })
@@ -119,7 +119,11 @@ describe('surface ladder separation', () => {
   // every other theme/pair stays gated at 0.03. See docs/theme-waivers.md.
   const LADDER_WAIVER_PAIRS: ReadonlySet<string> = new Set([
     'classic-indigo/light:rail->chrome',
-    'classic-indigo/dark:chrome->canvas'
+    'classic-indigo/dark:chrome->canvas',
+    // W-015 (ADR-056): Catppuccin's own published surface steps are ~0.025.
+    'catppuccin/light:rail->chrome',
+    'catppuccin/light:chrome->canvas',
+    'catppuccin/dark:chrome->canvas'
   ])
 
   it.each(Object.keys(APP_THEMES))(

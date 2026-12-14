@@ -12,6 +12,10 @@
      and relies on the tint instead. */
   border-bottom: none;
   background: var(--rtwiki-surface-chrome);
+  /* One hairline under the L1 strip; the L2 active tab is opaque and covers
+     it (inset shadow paints below children), so the active tab still merges
+     into the canvas below. */
+  box-shadow: inset 0 -1px 0 0 var(--rtwiki-chrome-hairline);
 }
 
 /*
@@ -101,7 +105,7 @@
   top: var(--rtwiki-tab-separator-inset);
   bottom: var(--rtwiki-tab-separator-inset);
   width: 1px;
-  background: var(--mantine-color-default-border);
+  background: var(--rtwiki-chrome-hairline);
   transition: opacity var(--rtwiki-motion-tab) ease;
 }
 

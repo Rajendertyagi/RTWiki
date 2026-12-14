@@ -97,13 +97,28 @@ export const BUILTIN_TEAL_TUPLE = [
   '#087f5b'
 ] as const
 
+/** Mantine built-in `violet` tuple (Catppuccin accent, server fallback). */
+export const BUILTIN_VIOLET_TUPLE = [
+  '#f3f0ff',
+  '#e5dbff',
+  '#d0bfff',
+  '#b197fc',
+  '#9775fa',
+  '#845ef7',
+  '#7950f2',
+  '#7048e8',
+  '#6741d9',
+  '#5f3dc4'
+] as const
+
 const BUILTIN_TUPLES: Record<string, readonly string[]> = {
   gray: BUILTIN_GRAY_TUPLE,
   dark: BUILTIN_DARK_TUPLE,
   indigo: BUILTIN_INDIGO_TUPLE,
   cyan: BUILTIN_CYAN_TUPLE,
   blue: BUILTIN_BLUE_TUPLE,
-  teal: BUILTIN_TEAL_TUPLE
+  teal: BUILTIN_TEAL_TUPLE,
+  violet: BUILTIN_VIOLET_TUPLE
 }
 
 /** One scheme's resolved surfaces. */
@@ -134,13 +149,16 @@ export interface ThemeSurfaceInput {
   colors?: Record<string, readonly string[]>
   /** Pre-resolved surfaces (AppTheme) — returned as-is, subject to overrides. */
   surfaces?: ResolvedThemeSurfaces
-  /** Parsed compact definition — its `colors` drive the derivation. */
+  /** Optional per-theme canvas override (ADR-056). */
+  canvas?: { light?: string; dark?: string }
+  /** Parsed compact definition — its `colors`/`canvas` drive the derivation. */
   definition?: {
     id?: string
     primaryColor?: string
     primaryShade?: number | { light?: number; dark?: number }
     accent?: { light: string; dark: string }
     colors?: Record<string, readonly string[]>
+    canvas?: { light?: string; dark?: string }
   }
 }
 
@@ -157,9 +175,10 @@ export function resolveThemeSurfaces(input: ThemeSurfaceInput): ResolvedThemeSur
   const colors = input.colors ?? input.definition?.colors
   const gray = input.gray ?? colors?.gray ?? BUILTIN_GRAY_TUPLE
   const dark = input.dark ?? colors?.dark ?? BUILTIN_DARK_TUPLE
+  const canvas = input.canvas ?? input.definition?.canvas
   const base: ResolvedThemeSurfaces = input.surfaces ?? {
     light: {
-      canvas: '#ffffff',
+      canvas: canvas?.light ?? '#ffffff',
       chrome: tupleAt(gray, 1),
       rail: tupleAt(gray, 2),
       floating: '#ffffff',
@@ -171,7 +190,7 @@ export function resolveThemeSurfaces(input: ThemeSurfaceInput): ResolvedThemeSur
       disabledBorder: tupleAt(gray, 2)
     },
     dark: {
-      canvas: tupleAt(dark, 7),
+      canvas: canvas?.dark ?? tupleAt(dark, 7),
       chrome: tupleAt(dark, 8),
       rail: tupleAt(dark, 9),
       floating: tupleAt(dark, 6),
@@ -243,5 +262,6 @@ export interface AppTheme {
     primaryShade?: number | { light: number; dark: number }
     accent?: { light: string; dark: string }
     colors?: Record<string, readonly string[]>
+    canvas?: { light?: string; dark?: string }
   }
 }

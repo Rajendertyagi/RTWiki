@@ -1,7 +1,7 @@
-import { type APIRequestContext, expect, type Locator, type Page, test } from '@playwright/test'
+﻿import { type APIRequestContext, expect, type Locator, type Page, test } from '@playwright/test'
 
 /**
- * Phase 1 — New Page dialog redesign: layout, responsiveness and keyboard
+ * Phase 1 â€” New Page dialog redesign: layout, responsiveness and keyboard
  * accessibility in a real browser.
  *
  * The dialog used to wrap its page-type radios 3+1 in a `<Group>`, clip
@@ -64,7 +64,7 @@ const TEMPLATE_LABELS = {
   revision: 'Revision Sheet'
 } as const
 
-const THEMES = ['default', 'classic-indigo', 'warm-stone', 'mono-zinc'] as const
+const THEMES = ['default', 'classic-indigo', 'warm-stone', 'mono-zinc', 'catppuccin'] as const
 
 interface Appearance {
   themeId: string

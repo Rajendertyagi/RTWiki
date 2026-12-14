@@ -90,5 +90,5 @@
  * spans the full width flush against the viewport bottom. */
 .footer {
   padding: 0;
-  background: var(--rtwiki-surface-chrome);
+  background: var(--rtwiki-surface-rail);
 }

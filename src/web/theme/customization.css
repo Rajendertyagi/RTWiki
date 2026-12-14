@@ -167,15 +167,18 @@
 }
 
 /*
- * Theme-invariant interaction tokens (ADR-054 decision 7). Defined once here
- * via standard CSS light-dark()/color-mix() and Mantine shadow/primary vars —
+ * Theme-invariant interaction tokens (ADR-054 decision 7, ADR-056). Defined
+ * once here via standard CSS color-mix() and Mantine shadow/primary vars —
  * never branched on scheme in JS, never literal rgba() emission.
+ *
+ * The hairline is a 9% mix of the active text colour: dark ink on light
+ * surfaces, light ink on dark ones. It deliberately avoids light-dark():
+ * measured in the pinned Chromium, a custom property holding light-dark()
+ * computes to both branches concatenated, which is invalid inside a `border`
+ * shorthand and silently painted nothing.
  */
 :root {
-  --rtwiki-chrome-hairline: light-dark(
-    color-mix(in srgb, var(--mantine-color-black) 9%, transparent),
-    color-mix(in srgb, var(--mantine-color-white) 9%, transparent)
-  );
+  --rtwiki-chrome-hairline: color-mix(in srgb, var(--mantine-color-text) 9%, transparent);
   --rtwiki-floating-shadow:
     inset 0 1px 0 0 color-mix(in srgb, var(--mantine-color-white) 80%, transparent),
     inset 0 0 0 1px color-mix(in srgb, var(--mantine-color-black) 4%, transparent),

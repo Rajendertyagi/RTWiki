@@ -281,9 +281,10 @@ test.describe('Native window chrome', () => {
       '0px/0px/0px/0px'
     )
     expect(borders.header, 'header must draw no border').toBe('0px/0px/0px/0px')
-    expect(borders.footer, 'footer must draw no border (status bar has none either)').toBe(
-      '0px/0px/0px/0px'
-    )
+    expect(
+      borders.footer,
+      'footer must draw no border (the status bar inside supplies the only top hairline)'
+    ).toBe('0px/0px/0px/0px')
   })
 })
 

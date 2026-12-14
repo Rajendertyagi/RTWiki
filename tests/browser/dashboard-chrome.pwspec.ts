@@ -1,4 +1,4 @@
-import { expect, type Page, test } from '@playwright/test'
+﻿import { expect, type Page, test } from '@playwright/test'
 
 /**
  * Chrome on the dashboard.
@@ -99,12 +99,12 @@ test.describe('Dashboard chrome', () => {
     expect(text.length, 'the status bar must not be blank on the dashboard').toBeGreaterThan(3)
   })
 
-  test('dashboard renders across all 4 themes x Light/Dark at native viewport', async ({
+  test('dashboard renders across all 5 themes x Light/Dark at native viewport', async ({
     page,
     request
   }) => {
     test.setTimeout(180_000)
-    const themes = ['default', 'classic-indigo', 'warm-stone', 'mono-zinc'] as const
+    const themes = ['default', 'classic-indigo', 'warm-stone', 'mono-zinc', 'catppuccin'] as const
     const originalRes = await request.get('/api/settings/appearance')
     const original = (await originalRes.json()) as {
       themeId: string
@@ -162,7 +162,7 @@ test.describe('Dashboard chrome', () => {
     await expect(empty.getByRole('button', { name: /create html page/i })).toBeVisible()
   })
 
-  test('calendar toolbar border paints --mantine-color-default-border in both schemes', async ({
+  test('calendar toolbar border paints --rtwiki-chrome-hairline in both schemes', async ({
     page,
     request
   }) => {
@@ -198,7 +198,7 @@ test.describe('Dashboard chrome', () => {
           const toolbar = root.firstElementChild as HTMLElement | null
           if (!toolbar) return null
           const probe = document.createElement('span')
-          probe.style.setProperty('border-bottom-color', 'var(--mantine-color-default-border)')
+          probe.style.setProperty('border-bottom-color', 'var(--rtwiki-chrome-hairline)')
           document.body.appendChild(probe)
           const expected = getComputedStyle(probe).borderBottomColor
           probe.remove()
@@ -212,7 +212,7 @@ test.describe('Dashboard chrome', () => {
         expect(reading?.width, `${scheme} calendar toolbar border width`).toBe('1px')
         expect(
           reading?.actual,
-          `${scheme} calendar border-bottom-color must equal resolved --mantine-color-default-border`
+          `${scheme} calendar border-bottom-color must equal resolved --rtwiki-chrome-hairline`
         ).toBe(reading?.expected)
         await page.getByTestId('calendar-toggle').click()
       }

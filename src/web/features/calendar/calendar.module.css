@@ -8,7 +8,7 @@
 
 .toolbar {
   padding: var(--mantine-spacing-xs) var(--mantine-spacing-md);
-  border-bottom: 1px solid var(--mantine-color-default-border);
+  border-bottom: 1px solid var(--rtwiki-chrome-hairline);
   flex-shrink: 0;
 }
 

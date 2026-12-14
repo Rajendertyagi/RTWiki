@@ -14,9 +14,11 @@ import {
   BUILTIN_DARK_TUPLE,
   BUILTIN_GRAY_TUPLE,
   BUILTIN_TEAL_TUPLE,
+  BUILTIN_VIOLET_TUPLE,
   resolvePrimaryFilledHex,
   resolveThemeSurfaces
 } from '../src/web/theme/tokens.js'
+import catppuccinThemeJson from '../src/web/themes/catppuccin.json'
 import classicIndigoThemeJson from '../src/web/themes/classic-indigo.json'
 import defaultThemeJson from '../src/web/themes/default.json'
 import monoZincThemeJson from '../src/web/themes/mono-zinc.json'
@@ -67,7 +69,7 @@ type Scheme = 'light' | 'dark'
 
 describe('Phase 2: pre-paint surface variables', () => {
   it('covers the expected theme set', () => {
-    expect(themeIds).toEqual(['classic-indigo', 'default', 'mono-zinc', 'warm-stone'])
+    expect(themeIds).toEqual(['catppuccin', 'classic-indigo', 'default', 'mono-zinc', 'warm-stone'])
   })
 
   for (const id of themeIds) {
@@ -146,6 +148,16 @@ describe('Phase 2: built-in tuple parity (no-colors fallback)', () => {
     expect([...BUILTIN_TEAL_TUPLE] as string[]).toEqual([...DEFAULT_THEME.colors.teal] as string[])
   })
 
+  it('hand-rolled violet tuple matches Mantine built-in violet (catppuccin accent)', () => {
+    expect([...BUILTIN_VIOLET_TUPLE] as string[]).toEqual([
+      ...DEFAULT_THEME.colors.violet
+    ] as string[])
+    // Registration, not just the constant: the pre-paint resolver must find it.
+    const input = { primaryColor: 'violet', primaryShade: { light: 7, dark: 4 } }
+    expect(resolvePrimaryFilledHex(input, 'light')).toBe(DEFAULT_THEME.colors.violet[7])
+    expect(resolvePrimaryFilledHex(input, 'dark')).toBe(DEFAULT_THEME.colors.violet[4])
+  })
+
   it('no-colors themes resolve surfaces from the built-in tuples', () => {
     const surfaces = resolveThemeSurfaces({})
     expect(surfaces.light.chrome).toBe(BUILTIN_GRAY_TUPLE[1])
@@ -206,18 +218,20 @@ describe('Phase 3: legacy alias retirement', () => {
       default: defaultThemeJson,
       'classic-indigo': classicIndigoThemeJson,
       'warm-stone': warmStoneThemeJson,
-      'mono-zinc': monoZincThemeJson
+      'mono-zinc': monoZincThemeJson,
+      catppuccin: catppuccinThemeJson
     } as const
     const expectedSelected: Record<string, Record<Scheme, string>> = {
       default: { light: '#2563eb', dark: '#60a5fa' },
       'classic-indigo': { light: '#4263eb', dark: '#15aabf' },
       'warm-stone': { light: '#087f5b', dark: '#20c997' },
-      'mono-zinc': { light: '#27272a', dark: '#71717a' }
+      'mono-zinc': { light: '#27272a', dark: '#71717a' },
+      catppuccin: { light: '#7048e8', dark: '#9775fa' }
     }
     for (const id of themeIds) {
       const appTheme = toAppTheme(themeJsons[id as keyof typeof themeJsons])
       const theme = mergeMantineTheme(DEFAULT_THEME, appTheme.mantine)
-      const pair = buildBlockNoteTheme(theme, id)
+      const pair = buildBlockNoteTheme(theme, id, appTheme.definition.canvas)
       const surfaces = resolveThemeSurfaces(themes[id])
       for (const scheme of ['light', 'dark'] as const) {
         expect(pair[scheme].colors?.editor?.text, `${id}/${scheme} editor text`).toBe(
@@ -285,7 +299,7 @@ describe('Phase 2: bootstrap', () => {
     const warnings: string[] = []
     const result = buildThemeBootstrap({
       themesDir: THEMES_DIR,
-      themeId: 'catppuccin',
+      themeId: 'pastel-dreams',
       colorScheme: 'light',
       warn: (message) => warnings.push(message)
     })

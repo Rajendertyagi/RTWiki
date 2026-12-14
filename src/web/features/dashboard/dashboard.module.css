@@ -15,7 +15,7 @@
      from the grid below. */
   padding: var(--mantine-spacing-xs) var(--rtwiki-chrome-pad-x);
   margin-bottom: var(--mantine-spacing-md);
-  border-bottom: none;
+  border-bottom: 1px solid var(--rtwiki-chrome-hairline);
   background: var(--mantine-color-body);
 }
 

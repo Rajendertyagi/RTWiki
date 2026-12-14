@@ -1,7 +1,7 @@
-import { type APIRequestContext, expect, type Frame, type Page, test } from '@playwright/test'
+﻿import { type APIRequestContext, expect, type Frame, type Page, test } from '@playwright/test'
 
 /**
- * Phase 4a — universal theme coverage in a real browser.
+ * Phase 4a â€” universal theme coverage in a real browser.
  *
  * The unit suites prove the theme *data* (tokens, contrast rules, adjustment
  * maths). This file proves the tokens actually reach painted pixels: Mantine
@@ -16,20 +16,20 @@ import { type APIRequestContext, expect, type Frame, type Page, test } from '@pl
  *
  * Thresholds: the contrast rule book lives in `src/web/theme/contrast-rules.ts`
  * (4.5 text / 3.0 UI / 3.0 readability floor). This file does not re-implement
- * WCAG maths; it asserts the *behavioural* contract — colours change with the
+ * WCAG maths; it asserts the *behavioural* contract â€” colours change with the
  * theme and foreground stays distinct from background. The `distinct()` helper
  * uses an 8/255 per-channel tolerance, which is deliberately looser than a
  * contrast ratio: it is a "not the same colour" check, not a WCAG gate.
  */
 
-const THEMES = ['default', 'classic-indigo', 'warm-stone', 'mono-zinc'] as const
+const THEMES = ['default', 'classic-indigo', 'warm-stone', 'mono-zinc', 'catppuccin'] as const
 
 interface Appearance {
   themeId: string
   colorScheme: 'auto' | 'light' | 'dark'
 }
 
-/** All 4 built-in themes × both schemes (8 combos) — the universal matrix. */
+/** All 5 built-in themes Ã— both schemes (10 combos) â€” the universal matrix. */
 const COMBOS = THEMES.flatMap((themeId) =>
   (['light', 'dark'] as const).map((scheme) => ({ themeId, scheme }))
 )
@@ -71,7 +71,7 @@ function colorsClose(a: string, b: string, tolerance = 2): boolean {
   )
 }
 
-/** "Not the same colour" — a deliberately loose, non-vacuous readability check. */
+/** "Not the same colour" â€” a deliberately loose, non-vacuous readability check. */
 function distinct(a: string, b: string): boolean {
   return !colorsClose(a, b, 8)
 }
@@ -158,7 +158,7 @@ async function settingsSection(page: Page, label: string): Promise<void> {
 }
 
 // ---------------------------------------------------------------------------
-// Fixtures — one rich page (BlockNote) and one HTML page (sandboxed preview)
+// Fixtures â€” one rich page (BlockNote) and one HTML page (sandboxed preview)
 // ---------------------------------------------------------------------------
 
 let richPageId = ''
@@ -200,17 +200,17 @@ test.afterAll(async ({ request }) => {
     try {
       await request.delete(`/api/pages/${id}`)
     } catch {
-      // Already deleted — nothing to clean up.
+      // Already deleted â€” nothing to clean up.
     }
   }
 })
 
 // ===========================================================================
-// C4 — Mantine component internals
+// C4 â€” Mantine component internals
 // ===========================================================================
 
-test.describe('C4 — Mantine component internals', () => {
-  test('filled-family, disabled and default-variant controls stay themed and distinct across both schemes of all 4 built-in themes', async ({
+test.describe('C4 â€” Mantine component internals', () => {
+  test('filled-family, disabled and default-variant controls stay themed and distinct across both schemes of All 5 built-in themes', async ({
     page,
     request
   }) => {
@@ -273,10 +273,10 @@ test.describe('C4 — Mantine component internals', () => {
 })
 
 // ===========================================================================
-// C8 / C10 — third-party and pseudo surfaces
+// C8 / C10 â€” third-party and pseudo surfaces
 // ===========================================================================
 
-test.describe('C8/C10 — third-party and pseudo surfaces', () => {
+test.describe('C8/C10 â€” third-party and pseudo surfaces', () => {
   test('BlockNote editor text is readable and follows the RTWiki theme', async ({
     page,
     request
@@ -408,10 +408,10 @@ test.describe('C8/C10 — third-party and pseudo surfaces', () => {
 })
 
 // ===========================================================================
-// D5 — no-flash / pre-paint
+// D5 â€” no-flash / pre-paint
 // ===========================================================================
 
-test.describe('D5 — pre-paint bootstrap', () => {
+test.describe('D5 â€” pre-paint bootstrap', () => {
   test('the pre-paint style is injected server-side with the active theme variables (JavaScript disabled)', async ({
     browser,
     request
@@ -468,7 +468,7 @@ test.describe('D5 — pre-paint bootstrap', () => {
   }) => {
     const context = await browser.newContext()
     // Block the app's JS bundles so React never mounts. The inline bootstrap
-    // script and the stylesheet <link> are not network JS, so both still run —
+    // script and the stylesheet <link> are not network JS, so both still run â€”
     // this isolates the pre-paint state exactly.
     await context.route('**/assets/*.js', (route) => route.abort())
     try {
@@ -527,10 +527,10 @@ test.describe('D5 — pre-paint bootstrap', () => {
 })
 
 // ===========================================================================
-// D4 — sandboxed iframe srcdoc
+// D4 â€” sandboxed iframe srcdoc
 // ===========================================================================
 
-test.describe('D4 — sandboxed preview document', () => {
+test.describe('D4 â€” sandboxed preview document', () => {
   test('the iframe canvas and text follow the theme and carry a nonce-bearing CSP', async ({
     page,
     request
@@ -557,7 +557,7 @@ test.describe('D4 — sandboxed preview document', () => {
 
       const label = `${themeId}/${scheme}`
       // The iframe element becoming visible does not mean its srcdoc frame has
-      // attached yet — the browser creates the frame asynchronously after the
+      // attached yet â€” the browser creates the frame asynchronously after the
       // element is laid out. Poll the frame list and capture the frame from the
       // same callback that satisfies the assertion, so there is no gap between
       // the wait and the evaluate below.
@@ -610,7 +610,7 @@ test.describe('D4 — sandboxed preview document', () => {
 
 // ===========================================================================
 
-test.describe('P2 — colour scheme', () => {
+test.describe('P2 â€” colour scheme', () => {
   test('auto follows a live OS light/dark flip', async ({ page, request }) => {
     await setAppearance(request, {
       themeId: 'default',
@@ -656,10 +656,10 @@ test.describe('P2 — colour scheme', () => {
 })
 
 // ===========================================================================
-// P4 — accessibility environments (basic checks only)
+// P4 â€” accessibility environments (basic checks only)
 // ===========================================================================
 
-test.describe('P4 — accessibility media features', () => {
+test.describe('P4 â€” accessibility media features', () => {
   for (const [name, media] of [
     ['reduced motion', { reducedMotion: 'reduce' as const }],
     ['forced colours', { forcedColors: 'active' as const }],
@@ -714,7 +714,7 @@ test.describe('P4 — accessibility media features', () => {
 
   /**
    * Finding 1: Mantine's `respectReducedMotion` does not reach RTWiki's own CSS
-   * transitions. This is a REAL computed-style check — it reads
+   * transitions. This is a REAL computed-style check â€” it reads
    * `getComputedStyle(el).transitionDuration` on representative RTWiki-owned
    * elements, first with normal motion and then with `reducedMotion: 'reduce'`.
    * A fresh context per scheme keeps workspace-session restore from reopening a

@@ -24,7 +24,8 @@
 .line {
   width: 1px;
   height: 100%;
-  background: transparent;
+  /* Resting hairline: the pane edge is always readable, not only on hover. */
+  background: var(--rtwiki-chrome-hairline);
   transition: background-color var(--rtwiki-motion-fast) ease;
 }
 

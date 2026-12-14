@@ -142,6 +142,7 @@
   display: flex;
   justify-content: flex-end;
   padding: var(--mantine-spacing-xs) var(--mantine-spacing-sm);
+  border-bottom: 1px solid var(--rtwiki-chrome-hairline);
 }
 
 .scroll {
