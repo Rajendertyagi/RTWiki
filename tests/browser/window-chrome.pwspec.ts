@@ -209,26 +209,82 @@ test.describe('Native window chrome', () => {
       .toContain('plugin:window|close')
   })
 
-  test('the band has exactly one separator and no doubled border', async ({ page }) => {
+  test('the band is L1 chrome with no bottom border, distinct from the body canvas', async ({
+    page
+  }) => {
     await installNativeBridge(page)
     await page.setViewportSize(DESKTOP)
     await page.goto('/')
 
-    // The band owns the single bottom separator; the tab strip inside it must
-    // not add a second one (a transparent border would still cost 1px of the
-    // band's height and clip the strip).
+    // ADR-055: the band is L1 chrome (like the tab strip inside it); the
+    // workspace below is L2 canvas. Tone separates them, so no border.
     const borders = await page.evaluate(() => {
       const band = document.querySelector('[data-testid="window-chrome"]') as HTMLElement
       const tablist = band.querySelector('[role="tablist"]')
       // tablist sits directly inside the strip row.
       const strip = tablist?.parentElement as HTMLElement | null
+      const probe = (token: string): string => {
+        const el = document.createElement('span')
+        el.style.setProperty('background-color', `var(${token})`)
+        document.body.appendChild(el)
+        const value = getComputedStyle(el).backgroundColor
+        el.remove()
+        return value
+      }
       return {
         band: getComputedStyle(band).borderBottomWidth,
-        strip: strip ? getComputedStyle(strip).borderBottomWidth : 'missing'
+        strip: strip ? getComputedStyle(strip).borderBottomWidth : 'missing',
+        bandBg: getComputedStyle(band).backgroundColor,
+        stripBg: strip ? getComputedStyle(strip).backgroundColor : 'missing',
+        chromeSurfaceBg: probe('--rtwiki-surface-chrome'),
+        bodyCanvasBg: probe('--mantine-color-body')
       }
     })
-    expect(borders.band).toBe('1px')
+    expect(borders.band).toBe('0px')
     expect(borders.strip).toBe('0px')
+    expect(borders.bandBg, 'chrome band must paint the L1 chrome surface').toBe(
+      borders.chromeSurfaceBg
+    )
+    expect(borders.stripBg, 'tab strip must share the L1 chrome surface').toBe(
+      borders.chromeSurfaceBg
+    )
+    expect(borders.bandBg, 'chrome band must be distinct from the L2 body canvas').not.toBe(
+      borders.bodyCanvasBg
+    )
+  })
+
+  test('AppShell sections are borderless (header, navbar, footer)', async ({ page }) => {
+    await installNativeBridge(page)
+    await page.setViewportSize(DESKTOP)
+    await page.goto('/')
+    const borders = await page.evaluate(() => {
+      const read = (el: Element | null): string => {
+        if (!el) return 'missing'
+        const cs = getComputedStyle(el)
+        return [
+          cs.borderTopWidth,
+          cs.borderRightWidth,
+          cs.borderBottomWidth,
+          cs.borderLeftWidth
+        ].join('/')
+      }
+      const tree = document.querySelector('[data-testid="page-tree"]')
+      return {
+        navbar: read(tree?.closest('nav') ?? null),
+        header: read(
+          document.querySelector('[data-testid="window-chrome"]')?.closest('header') ?? null
+        ),
+        footer: read(document.querySelector('footer'))
+      }
+    })
+    expect(borders.navbar, 'navbar must draw no border (PaneDivider owns the edge)').toBe(
+      '0px/0px/0px/0px'
+    )
+    expect(borders.header, 'header must draw no border').toBe('0px/0px/0px/0px')
+    expect(
+      borders.footer,
+      'footer must draw no border (the status bar inside supplies the only top hairline)'
+    ).toBe('0px/0px/0px/0px')
   })
 })
 

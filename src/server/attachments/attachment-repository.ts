@@ -163,6 +163,74 @@ export function listAttachments(
   return rows.map(toRecord)
 }
 
+/** One bounded window of the attachment list (AI read surface, ADR-057). */
+export function listAttachmentsPage(
+  db: Database,
+  window: { limit: number; offset: number },
+  visibility: AttachmentVisibility = 'living'
+): AttachmentSummary[] {
+  const rows = db
+    .query(
+      `SELECT ${METADATA_COLUMNS} FROM attachments
+       WHERE ${VISIBILITY_WHERE[visibility]}
+       ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?`
+    )
+    .all(window.limit, window.offset) as AttachmentRow[]
+  return rows.map(toRecord)
+}
+
+/** Metadata for several ids at once, for a page's referenced attachments. */
+export function getAttachmentsByIds(
+  db: Database,
+  ids: readonly string[],
+  visibility: AttachmentVisibility = 'living'
+): AttachmentSummary[] {
+  if (ids.length === 0) return []
+  // Chunked: SQLite bounds the number of bound variables per statement.
+  const unique = [...new Set(ids)]
+  const rows: AttachmentRow[] = []
+  for (let start = 0; start < unique.length; start += 500) {
+    const chunk = unique.slice(start, start + 500)
+    const placeholders = chunk.map(() => '?').join(',')
+    rows.push(
+      ...(db
+        .query(
+          `SELECT ${METADATA_COLUMNS} FROM attachments
+           WHERE id IN (${placeholders}) AND ${VISIBILITY_WHERE[visibility]}`
+        )
+        .all(...chunk) as AttachmentRow[])
+    )
+  }
+  return rows.map(toRecord)
+}
+
+/**
+ * The attachment's whole stored bytes, living-only. `null` covers both a
+ * missing row and a legacy signature-less row whose `data` column is NULL; the
+ * callers check the row first, so the two cannot be confused.
+ */
+export function getAttachmentBytes(
+  db: Database,
+  id: string,
+  visibility: AttachmentVisibility = 'living'
+): Uint8Array | null {
+  const row = db
+    .query(`SELECT data FROM attachments WHERE id = ? AND ${VISIBILITY_WHERE[visibility]}`)
+    .get(id) as { data: Uint8Array | null } | null
+  return row?.data ?? null
+}
+
+/** Full matching count for the paginated window's `total`. */
+export function countAttachments(
+  db: Database,
+  visibility: AttachmentVisibility = 'living'
+): number {
+  const row = db
+    .query(`SELECT COUNT(*) AS count FROM attachments WHERE ${VISIBILITY_WHERE[visibility]}`)
+    .get() as { count: number }
+  return row.count
+}
+
 /**
  * Moves a living attachment into the trash. The bytes and every metadata column
  * are left untouched — only `deleted_at` changes — so a restore is lossless.

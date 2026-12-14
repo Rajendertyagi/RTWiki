@@ -1,49 +1,67 @@
 # Theme sources and licenses
 
-Themes in this folder are colour data sourced from third-party palettes. Their
-source URLs, authors and licenses are recorded here for attribution.
+Themes in this folder are compact `schemaVersion: 1` colour data (ADR-054).
+Their source scales, authors and licenses are recorded here for attribution.
 
-## default
+## default ("Studio Blue")
 
-- **Source:** RTWiki's own theme, transcribed from TriliumNext's token palette
-  (`docs/trilium-uiux-reference.md`).
-- **License:** part of RTWiki.
+- **Source:** official Tailwind CSS colour scales — Slate for the `gray`/`dark`
+  surface tuples and Blue for the primary accent tuple.
+- **Upstream project:** https://tailwindcss.com/docs/colors
+- **License:** MIT (https://github.com/tailwindlabs/tailwindcss/blob/main/LICENSE)
+- **Attribution:** shade values copied verbatim from the Tailwind Slate and
+  Blue scales; every `dark` step is an official Slate shade (100–950, with
+  `dark[6..9]` = Slate 700/800/900/950 per ADR-056).
 
-## pastel-dreams
+## classic-indigo ("Classic Indigo")
 
-- **Source:** https://tweakcn.com/r/themes/pastel-dreams.json
-- **Upstream project:** https://github.com/jnsahaj/tweakcn
-- **License:** Apache License 2.0 (https://github.com/jnsahaj/tweakcn/blob/main/LICENSE)
-- **Attribution:** colour values from the tweakcn "pastel-dreams" theme; mapped
-  into RTWiki's token vocabulary. The upstream Apache-2.0 notice is retained in
-  `THIRD_PARTY_NOTICES.md` at the repository root.
+- **Source:** Mantine 9 built-in Open Color `gray`/`dark` surfaces and built-in
+  `indigo` (light) / `cyan` (dark) accent palettes — no `colors` override in
+  JSON; surfaces resolve from Mantine `DEFAULT_THEME` via deep merge.
+- **Upstream project:** https://mantine.dev/theming/colors/
+- **License:** MIT (https://github.com/mantinedev/mantine/blob/master/LICENSE)
+- **Attribution:** zero custom hexes; the server-side fallback tuples in
+  `src/web/theme/tokens.ts` are copied verbatim from Mantine `DEFAULT_THEME`
+  and parity-tested against it.
 
-## catppuccin
+## warm-stone ("Warm Stone")
 
-- **Source:** https://tweakcn.com/r/themes/catppuccin.json
-- **Upstream palettes:** https://github.com/catppuccin/catppuccin
-- **License:** MIT (https://github.com/catppuccin/catppuccin/blob/main/LICENSE)
-- **Attribution:** colour values derived from Catppuccin via the tweakcn theme;
-  mapped into RTWiki's token vocabulary. The upstream MIT notice is retained in
-  `THIRD_PARTY_NOTICES.md` at the repository root.
+- **Source:** official Tailwind CSS Stone scale for the `gray`/`dark` surface
+  tuples (verbatim 50–900) and Mantine built-in `teal` for the primary accent
+  (no custom accent tuple).
+- **Upstream projects:** https://tailwindcss.com/docs/colors ;
+  https://mantine.dev/theming/colors/
+- **License:** MIT (Tailwind CSS and Mantine, links above)
+- **Attribution:** Stone shade values copied verbatim; every `dark` step is an
+  official Stone shade (`dark[6..9]` = Stone 700/800/900/950 per ADR-056).
 
-## vercel
+## mono-zinc ("Mono Zinc")
 
-- **Source:** https://tweakcn.com/r/themes/vercel.json
-- **Upstream project:** https://github.com/jnsahaj/tweakcn
-- **License:** Apache License 2.0 (https://github.com/jnsahaj/tweakcn/blob/main/LICENSE)
-- **Attribution:** colour values from the tweakcn "vercel" theme; mapped into
-  RTWiki's token vocabulary. The upstream Apache-2.0 notice is retained in
-  `THIRD_PARTY_NOTICES.md` at the repository root.
+- **Source:** official Tailwind CSS Zinc scale for the `gray`/`dark` surface
+  tuples and the `zinc` accent tuple (verbatim 50–900).
+- **Upstream project:** https://tailwindcss.com/docs/colors
+- **License:** MIT (https://github.com/tailwindlabs/tailwindcss/blob/main/LICENSE)
+- **Attribution:** Zinc shade values copied verbatim; every `dark` step is an
+  official Zinc shade (`dark[6..9]` = Zinc 700/800/900/950 per ADR-056).
+
+## catppuccin ("Catppuccin")
+
+- **Source:** official Catppuccin palette v1.8.0 — Latte for the light surface
+  tuple and Mocha for the dark surface tuple (Crust → Mantle → Base →
+  Surface0 as rail → chrome → canvas → floating), plus Mantine built-in
+  `violet` for the primary accent (no custom accent tuple).
+- **Upstream projects:** https://github.com/catppuccin/palette ;
+  https://mantine.dev/theming/colors/
+- **License:** MIT (Catppuccin and Mantine, links above)
+- **Attribution:** named Catppuccin colours mapped to Mantine tuple indices;
+  the light canvas is declared as Latte Base `#eff1f5` (ADR-056). The id
+  `catppuccin` was a retired tweakcn theme in Phase 2 and was re-added as this
+  native theme on 2026-12-14 (an old database selecting it now loads the new
+  theme instead of falling back to `default`).
 
 ## Mapping rule
 
-Tweakcn supplies semantic colour variables, not RTWiki's token vocabulary.
-Values that land in an RTWiki slot unchanged are copied verbatim (e.g.
-`background` → `canvas`, `foreground` → `text`, `card` → `pane`,
-`muted-foreground` → `textMuted`, `border` → `border`). Values with no direct
-slot (`primary`, `secondary`, `accent`, `destructive`, `chart-*`, `sidebar-*`)
-are mapped by a documented rule. RTWiki's structural region ladder
-(`canvas/pane/rail/elevated`) and interaction tokens are authored to satisfy
-the registry invariants; every synthesized value is reported in the theme
-generation notes, not claimed as unchanged.
+Every shade comes from a Mantine built-in, official Tailwind, or official
+Catppuccin palette. There are no custom dark steps. The former tweakcn-sourced
+themes (`pastel-dreams`, `vercel`, and the old `catppuccin`) were removed in
+Phase 2; tweakcn is no longer a source for any shipped theme.

@@ -1,6 +1,6 @@
 import { useSortable } from '@dnd-kit/sortable'
 import { CSS } from '@dnd-kit/utilities'
-import { ActionIcon, Group, Text, Tooltip } from '@mantine/core'
+import { ActionIcon, Group, Text, Tooltip, UnstyledButton } from '@mantine/core'
 import type { NormalisedVisualPageBlock } from '@rtwiki/shared/schemas/visual-page-content'
 import {
   IconChevronDown,
@@ -145,7 +145,7 @@ export function DiagramBlockCard({
           <Group justify="space-between" wrap="nowrap" gap="xs" className={classes.blockBar}>
             <Group gap={2} wrap="nowrap" className={classes.blockBarStart}>
               <Tooltip label={UI_TEXT.diagramDragBlockLabel}>
-                <button
+                <UnstyledButton
                   type="button"
                   className={classes.blockDragHandle}
                   aria-label={UI_TEXT.diagramDragBlockLabel}
@@ -154,7 +154,7 @@ export function DiagramBlockCard({
                   {...listeners}
                 >
                   <IconGripVertical size={14} />
-                </button>
+                </UnstyledButton>
               </Tooltip>
               <Text size="xs" c="dimmed" data-testid={`${pageType}-block-title-${index}`}>
                 {blockLabel(index + 1, total)}

@@ -25,7 +25,7 @@
   position: fixed;
   inset: 0;
   z-index: var(--rtwiki-overlay-z-index);
-  background: var(--rtwiki-canvas, var(--mantine-color-body));
+  background: var(--mantine-color-body, var(--mantine-color-body));
   padding: var(--mantine-spacing-md);
   overflow: auto;
 }
@@ -41,8 +41,8 @@
  * the same application, not a different screen with different-looking chrome. */
 .fullscreenShell {
   flex-shrink: 0;
-  background: var(--rtwiki-chrome-surface, var(--mantine-color-body));
-  border-bottom: 1px solid var(--rtwiki-chrome-border);
+  background: var(--rtwiki-surface-chrome, var(--mantine-color-body));
+  border-bottom: 1px solid var(--mantine-color-default-border);
 }
 
 .fullscreenHeader {
@@ -204,9 +204,9 @@
    */
   min-height: var(--rtwiki-visual-page-block-min-height);
   border: var(--visual-page-border-width) solid
-    var(--rtwiki-border, var(--mantine-color-default-border));
+    var(--mantine-color-default-border, var(--mantine-color-default-border));
   border-radius: var(--mantine-radius-md);
-  background: var(--rtwiki-pane, var(--mantine-color-body));
+  background: var(--rtwiki-surface-chrome, var(--mantine-color-body));
   overflow: hidden;
 }
 
@@ -217,7 +217,7 @@
   flex-shrink: 0;
   padding: var(--visual-page-bar-pad-block) var(--mantine-spacing-xs);
   border-bottom: var(--visual-page-border-width) solid
-    var(--rtwiki-border, var(--mantine-color-default-border));
+    var(--mantine-color-default-border, var(--mantine-color-default-border));
 }
 
 /* The drag grip and the block's label, grouped at the left of the action row. */
@@ -321,7 +321,7 @@
   padding: var(--mantine-spacing-xs);
   border-radius: var(--mantine-radius-md);
   border: 1px solid var(--mantine-color-default-border);
-  background: var(--rtwiki-pane, var(--mantine-color-body));
+  background: var(--rtwiki-surface-chrome, var(--mantine-color-body));
   overflow: auto;
   /*
    * `RTWIKI_SCROLL` is applied from `mermaid-workspace.tsx`, so this live preview
@@ -349,7 +349,7 @@
   padding: var(--mantine-spacing-md);
   border-radius: var(--mantine-radius-md);
   border: 1px solid var(--mantine-color-default-border);
-  background: var(--rtwiki-pane, var(--mantine-color-body));
+  background: var(--rtwiki-surface-chrome, var(--mantine-color-body));
   overflow: auto;
   /*
    * Deliberately NOT given `RTWIKI_SCROLL`.
@@ -479,9 +479,9 @@
 .parseRaw {
   margin: 0;
   padding: var(--mantine-spacing-sm);
-  border: 1px solid var(--rtwiki-border, var(--mantine-color-default-border));
+  border: 1px solid var(--mantine-color-default-border, var(--mantine-color-default-border));
   border-radius: var(--mantine-radius-sm);
-  background: var(--rtwiki-pane, var(--mantine-color-body));
+  background: var(--rtwiki-surface-chrome, var(--mantine-color-body));
   font-family: var(--mantine-font-family-monospace);
   font-size: var(--mantine-font-size-sm);
   white-space: pre-wrap;

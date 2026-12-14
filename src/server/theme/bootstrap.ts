@@ -1,23 +1,9 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
-import {
-  CONTRAST_DEFAULT,
-  CONTRAST_MAX,
-  CONTRAST_MIN,
-  type ColorScheme,
-  clampSetting,
-  GLASS_OPACITY_DEFAULT,
-  GLASS_OPACITY_MAX,
-  GLASS_OPACITY_MIN
-} from '@rtwiki/shared/constants'
-import {
-  buildThemeCssVariables,
-  type CssVariableFallback,
-  formatFallbackMessage
-} from '../../web/theme/css-variables.js'
+import { type ColorScheme, THEME_ID_PATTERN } from '@rtwiki/shared/constants'
+import { buildPrePaintSurfaceVariables } from '../../web/theme/css-variables.js'
 import { parseThemeDefinition } from '../../web/theme/theme-definition.js'
-import { REQUIRED_INTERACTION_TOKENS, REQUIRED_VARIANT_TOKENS } from '../../web/theme/tokens.js'
 
 /**
  * Builds the pre-paint theme bootstrap injected into the SPA document.
@@ -30,9 +16,11 @@ import { REQUIRED_INTERACTION_TOKENS, REQUIRED_VARIANT_TOKENS } from '../../web/
  *   guard that rejects style-breakout characters;
  * - a theme that fails any check is skipped with a warning and the default is
  *   used instead.
+ *
+ * The server stays Mantine-free: it calls only the pure
+ * `buildPrePaintSurfaceVariables` (ADR-054 decision 5).
  */
 
-const THEME_ID_PATTERN = /^[a-z0-9][a-z0-9-]*$/
 const DEFAULT_THEME_ID = 'default'
 const UNSAFE_CSS = /[<>{};`'"\\]/
 
@@ -45,9 +33,6 @@ export interface ThemeBootstrap {
   themeId: string
   /** The user's raw scheme choice. */
   colorScheme: ColorScheme
-  /** Clamped interface adjustment values (100 = no change). */
-  contrast: number
-  glassOpacity: number
 }
 
 function scriptString(value: string): string {
@@ -79,20 +64,9 @@ export function buildThemeBootstrap(options: {
   themesDir: string
   themeId: string
   colorScheme: ColorScheme
-  contrast: number
-  glassOpacity: number
   warn?: (message: string, error?: unknown) => void
-  /** Receives the structured surface-mapping fallbacks. Defaults to console.warn. */
-  onFallback?: (fallback: CssVariableFallback) => void
 }): ThemeBootstrap {
   const warn = options.warn ?? ((message, error) => console.warn(message, error))
-  // Fallback notices are informational, not theme-validation warnings: keep
-  // them off `warn` so its callers can rely on it reporting validation only.
-  const logFallback =
-    options.onFallback ??
-    ((fallback: CssVariableFallback): void => {
-      console.warn(formatFallbackMessage(fallback))
-    })
   let themeId = options.themeId
   let json = readTheme(options.themesDir, themeId)
   if (json === null) {
@@ -104,31 +78,17 @@ export function buildThemeBootstrap(options: {
     throw new Error('[RTWiki] Default theme is missing or invalid')
   }
 
-  let css: ThemeCssVariablesLike
+  let css: ReturnType<typeof buildPrePaintSurfaceVariables>
   try {
-    const parsed = parseThemeDefinition(json, {
-      variantTokens: REQUIRED_VARIANT_TOKENS,
-      interactionTokens: REQUIRED_INTERACTION_TOKENS
-    })
-    css = buildThemeCssVariables(
-      { id: themeId, variants: parsed.variants, mantine: parsed.mantine },
-      { contrast: options.contrast, glassOpacity: options.glassOpacity },
-      logFallback
-    )
+    const parsed = parseThemeDefinition(json)
+    css = buildPrePaintSurfaceVariables({ ...parsed, id: themeId })
   } catch (error) {
     warn(`[RTWiki] Theme "${themeId}" failed validation; using default`, error)
     themeId = DEFAULT_THEME_ID
     const fallback = readTheme(options.themesDir, themeId)
     if (fallback === null) throw new Error('[RTWiki] Default theme is missing or invalid')
-    const parsed = parseThemeDefinition(fallback, {
-      variantTokens: REQUIRED_VARIANT_TOKENS,
-      interactionTokens: REQUIRED_INTERACTION_TOKENS
-    })
-    css = buildThemeCssVariables(
-      { id: themeId, variants: parsed.variants, mantine: parsed.mantine },
-      { contrast: options.contrast, glassOpacity: options.glassOpacity },
-      logFallback
-    )
+    const parsed = parseThemeDefinition(fallback)
+    css = buildPrePaintSurfaceVariables({ ...parsed, id: themeId })
   }
 
   const shared = cssBlock(':root,:host', css.variables)
@@ -150,41 +110,18 @@ export function buildThemeBootstrap(options: {
     return buildThemeBootstrap({ ...options, themeId: DEFAULT_THEME_ID, warn })
   }
 
-  // Interface adjustments are clamped again here so a bad value can never
-  // reach the first-screen style, even if a caller bypasses settings validation.
-  const contrast = clampSetting(options.contrast, CONTRAST_MIN, CONTRAST_MAX, CONTRAST_DEFAULT)
-  const glassOpacity = clampSetting(
-    options.glassOpacity,
-    GLASS_OPACITY_MIN,
-    GLASS_OPACITY_MAX,
-    GLASS_OPACITY_DEFAULT
-  )
-  const adjustments = cssBlock(':root,:host', {
-    '--rtwiki-contrast': String(contrast / 100),
-    '--rtwiki-glass-opacity': String(glassOpacity / 100)
-  })
-  if (!adjustments) {
-    throw new Error('[RTWiki] Interface adjustment values are unsafe')
-  }
-
   const scheme = options.colorScheme
   const script =
     `(function(){var s=${scriptString(scheme)};` +
     `if(s==='auto'){s=window.matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light';}` +
     `document.documentElement.dataset.mantineColorScheme=s;` +
     `document.documentElement.dataset.rtwikiColorSchemeChoice=${scriptString(scheme)};` +
-    `document.documentElement.dataset.rtwikiTheme=${scriptString(themeId)};` +
-    `document.documentElement.dataset.rtwikiContrast=${scriptString(String(contrast))};` +
-    `document.documentElement.dataset.rtwikiGlassOpacity=${scriptString(String(glassOpacity))};})()`
+    `document.documentElement.dataset.rtwikiTheme=${scriptString(themeId)};})()`
 
   return {
     script,
-    style: `${shared}${adjustments}${light}${dark}`,
+    style: `${shared}${light}${dark}`,
     themeId,
-    colorScheme: scheme,
-    contrast,
-    glassOpacity
+    colorScheme: scheme
   }
 }
-
-type ThemeCssVariablesLike = ReturnType<typeof buildThemeCssVariables>

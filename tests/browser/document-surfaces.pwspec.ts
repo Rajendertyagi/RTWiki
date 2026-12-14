@@ -107,7 +107,7 @@ interface SurfaceReading {
 async function readSurface(page: Page, selector: string): Promise<SurfaceReading> {
   return page.evaluate((sel) => {
     const SENTINEL = 'rgb(1, 2, 3)'
-    document.documentElement.style.setProperty('--rtwiki-canvas', SENTINEL)
+    document.documentElement.style.setProperty('--mantine-color-body', SENTINEL)
     const el = document.querySelector(sel) as HTMLElement | null
     if (!el) return { borderWidth: null, radius: null, background: null }
     const cs = getComputedStyle(el)
@@ -151,7 +151,7 @@ test.describe('Rendered content is a document, not a card', () => {
       // background; that belongs to the page's own markup, not the shell.
       const inner = await page.evaluate((iframeSel) => {
         const SENTINEL = 'rgb(1, 2, 3)'
-        document.documentElement.style.setProperty('--rtwiki-canvas', SENTINEL)
+        document.documentElement.style.setProperty('--mantine-color-body', SENTINEL)
         const frame = document.querySelector(iframeSel) as HTMLElement | null
         if (!frame) return null
         const cs = getComputedStyle(frame)

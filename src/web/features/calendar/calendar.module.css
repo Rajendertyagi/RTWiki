@@ -8,9 +8,7 @@
 
 .toolbar {
   padding: var(--mantine-spacing-xs) var(--mantine-spacing-md);
-  /* Pixel-equivalence: keep Mantine gray-3 (study flagged as GAP), because
-     --rtwiki-border resolves to a different oklch value in both schemes. */
-  border-bottom: 1px solid var(--mantine-color-gray-3);
+  border-bottom: 1px solid var(--rtwiki-chrome-hairline);
   flex-shrink: 0;
 }
 

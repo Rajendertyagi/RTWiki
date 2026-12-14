@@ -21,12 +21,6 @@
   min-height: 0;
 }
 
-.toolbarArea {
-  background: var(--rtwiki-pane, var(--mantine-color-body));
-  border-bottom: 1px solid var(--rtwiki-border, var(--mantine-color-default-border));
-  padding: var(--mantine-spacing-xs) var(--mantine-spacing-sm);
-}
-
 .blockNoteWrapper {
   flex: 1;
   min-width: 0;
@@ -41,7 +35,7 @@
    * a widget embedded in a page and matched the sidebar tone exactly. Border
    * and radius are absent for that same reason. */
   padding: var(--mantine-spacing-sm);
-  background: var(--rtwiki-canvas, var(--mantine-color-body));
+  background: var(--mantine-color-body, var(--mantine-color-body));
   /*
    * RTWiki's shared scrollbar, applied as a class from `rich-editor.tsx`.
    *
@@ -58,16 +52,15 @@
    */
 }
 
-/* Bind the editor's own surface to the declared canvas token.
+/* Bind the editor's own surface to the BlockNote theme token.
  *
- * BlockNote paints its background from a binary light/dark scheme
- * (`#ffffff` / `#1f1f1f`) and knows nothing about the active RTWiki theme. If
- * the document colour is left to be inherited from the editor, a third theme
- * cannot change it. Forcing the surface to the token inverts that dependency:
- * the document follows the theme, and the editor follows the document.
+ * Phase 4: `buildBlockNoteTheme` sets `--bn-colors-editor-background`
+ * inline on `.bn-mantine` from the resolved Mantine canvas, so the editor
+ * surface follows the active theme without a bridge var. These rules bind
+ * `.bn-editor`/`.bn-container` explicitly to that token.
  *
- * Verified by injecting a sentinel canvas value and asserting the editor
- * follows it — see the "document surface follows the canvas token" test in
+ * Verified by asserting the editor background equals the resolved canvas
+ * in both schemes — see the "Rich document surface" tests in
  * tests/browser/rich-workspace.pwspec.ts. */
 /* Bind BlockNote's own editor padding to RTWiki's document-inset token.
  *
@@ -86,12 +79,12 @@
  * to override BlockNote's own `padding-inline` declaration, and it must not disturb
  * the vertical padding on the same element. */
 .blockNoteWrapper :global(.bn-editor) {
-  background: var(--rtwiki-canvas, var(--mantine-color-body));
+  background: var(--bn-colors-editor-background);
   padding-inline: var(--rtwiki-document-inset);
 }
 
 .blockNoteWrapper :global(.bn-container) {
-  background: var(--rtwiki-canvas, var(--mantine-color-body));
+  background: var(--bn-colors-editor-background);
 }
 
 /* Display formulas must never overflow a narrow document; scroll the block

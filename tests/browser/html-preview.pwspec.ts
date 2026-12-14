@@ -1,5 +1,14 @@
 import { type APIRequestContext, expect, type Frame, type Page, test } from '@playwright/test'
+import { resolveThemeSurfaces } from '../../src/web/theme/tokens.js'
+import defaultThemeJson from '../../src/web/themes/default.json'
+import warmStoneThemeJson from '../../src/web/themes/warm-stone.json'
 import { createPageViaDialog, openViaFinder } from './audit-helpers.js'
+
+/** `#rrggbb` -> the `rgb(r, g, b)` form getComputedStyle returns. */
+function hexToRgbCss(hex: string): string {
+  const value = hex.replace('#', '')
+  return `rgb(${Number.parseInt(value.slice(0, 2), 16)}, ${Number.parseInt(value.slice(2, 4), 16)}, ${Number.parseInt(value.slice(4, 6), 16)})`
+}
 
 /**
  * Real-Chromium security suite for HTML previews (ADR-048 trust boundary).
@@ -621,5 +630,71 @@ test.describe('HTML preview security (real Chromium)', () => {
     await expect(frame.locator('#fn-marker')).toBeVisible()
     await expect(frame.locator('html[data-fn-ran="yes"]')).toHaveCount(0)
     await expect(frame.locator('script:not([nonce])')).toHaveCount(0)
+  })
+
+  // Bug 3: a same-scheme theme switch (Studio Blue Dark -> Warm Stone Dark)
+  // must re-render the open preview. This test locks that behavior (guards
+  // a future refactor); it is NOT a proven regression test for the
+  // useMantineTheme() subscription in PreviewFrame — with that subscription
+  // temporarily reverted, this test still passed, because MantineProvider
+  // passes a fresh context value (and cssVariablesResolver identity changes
+  // on theme switch), which may already re-render PreviewFrame. The
+  // subscription is kept as belt-and-braces, matching the rich-editor
+  // pattern.
+  test('same-scheme theme switch updates open preview canvas (Bug 3)', async ({
+    page,
+    request
+  }) => {
+    const setAppearance = async (themeId: string, colorScheme: string) => {
+      const res = await request.put('/api/settings/appearance', {
+        data: { themeId, colorScheme }
+      })
+      expect(res.status(), `PUT appearance ${themeId}/${colorScheme}`).toBe(200)
+    }
+    const dispatchThemeChange = async (themeId: string) => {
+      await page.evaluate((id) => {
+        window.dispatchEvent(new CustomEvent('rtwiki:theme-change', { detail: id }))
+      }, themeId)
+    }
+    const readFrameBackground = async (): Promise<string> => {
+      try {
+        const frame = await previewFrame(page)
+        return await frame.evaluate(() => getComputedStyle(document.body).backgroundColor)
+      } catch {
+        // Frame is navigating (srcdoc rebuild on theme change); poll retries.
+        return ''
+      }
+    }
+
+    try {
+      await setAppearance('default', 'dark')
+      const title = uniqueTitle('Theme Switch Canvas')
+      await seedHtmlPage(request, title, { jsEnabled: false })
+      await openPlain(page, title)
+      await awaitPreviewReady(page)
+
+      // default/dark canvas resolves from the shipped theme tuple.
+      const defaultCanvas = resolveThemeSurfaces(defaultThemeJson).dark.canvas
+      await expect
+        .poll(readFrameBackground, { timeout: 10_000, message: 'initial dark canvas' })
+        .toBe(hexToRgbCss(defaultCanvas))
+
+      // Same scheme (dark), different theme — the exact Bug 3 scenario.
+      // Persist like Settings does, then fire the live theme-change event
+      // (requestThemeChange) without reloading the page.
+      await setAppearance('warm-stone', 'dark')
+      await dispatchThemeChange('warm-stone')
+
+      // warm-stone/dark canvas resolves from the shipped theme tuple.
+      const warmCanvas = resolveThemeSurfaces(warmStoneThemeJson).dark.canvas
+      await expect
+        .poll(readFrameBackground, { timeout: 10_000, message: 'warm-stone dark canvas' })
+        .toBe(hexToRgbCss(warmCanvas))
+      const srcdoc = await page.locator(PREVIEW_FRAME).getAttribute('srcdoc')
+      expect(srcdoc).toContain(warmCanvas)
+    } finally {
+      await setAppearance('default', 'light').catch(() => undefined)
+      await dispatchThemeChange('default').catch(() => undefined)
+    }
   })
 })

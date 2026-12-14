@@ -2,7 +2,7 @@
   display: flex;
   flex-direction: column;
   height: 100%;
-  background: var(--rtwiki-pane, var(--mantine-color-body));
+  background: var(--rtwiki-surface-chrome, var(--mantine-color-body));
   /* The single source of the pane's horizontal inset. Applied once here so the
      search field, the Home row and every page row share it; three separate
      paddings had drifted into three different widths. */
@@ -18,15 +18,6 @@
   padding: var(--mantine-spacing-xs) 0;
 }
 
-/* A defined, visible outline, from the theme token rather than Mantine's
-   default border colour, so the field follows both schemes. The input's own
-   horizontal padding is left alone: overriding it clips the placeholder against
-   the reserved section for the search icon. */
-.searchSection :global(.mantine-TextInput-input) {
-  border-color: var(--rtwiki-border, var(--mantine-color-default-border));
-  background: var(--rtwiki-canvas, var(--mantine-color-body));
-}
-
 .listSection {
   /* Relative so the refresh overlay anchors to the tree region without
      unmounting the tree beneath it. */
@@ -36,7 +27,7 @@
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  background: var(--rtwiki-pane, var(--mantine-color-body));
+  background: var(--rtwiki-surface-chrome, var(--mantine-color-body));
 }
 
 /* Refresh indicator over the still-mounted tree. Translucent pane colour so
@@ -48,7 +39,11 @@
   justify-content: center;
   align-items: flex-start;
   padding-top: var(--mantine-spacing-md);
-  background: color-mix(in srgb, var(--rtwiki-pane, var(--mantine-color-body)) 70%, transparent);
+  background: color-mix(
+    in srgb,
+    var(--rtwiki-surface-chrome, var(--mantine-color-body)) 70%,
+    transparent
+  );
 }
 
 /* Tree column. Static presentational rule extracted from TSX (inventory
@@ -85,7 +80,7 @@
   border: 0;
   border-radius: var(--rtwiki-tree-row-radius);
   background: transparent;
-  color: var(--rtwiki-text, var(--mantine-color-text));
+  color: var(--mantine-color-text, var(--mantine-color-text));
   font-size: var(--rtwiki-tree-title-size);
   text-align: left;
   cursor: pointer;
@@ -109,7 +104,7 @@
   width: var(--rtwiki-tree-icon-size);
   height: var(--rtwiki-tree-icon-size);
   margin-right: var(--rtwiki-tree-icon-title-gap);
-  color: var(--rtwiki-text-muted, var(--mantine-color-dimmed));
+  color: var(--mantine-color-dimmed, var(--mantine-color-dimmed));
 }
 
 .navLabel {
@@ -129,8 +124,8 @@
    accent used on selected tree rows (audit UI-001). */
 .navItem[data-active="true"] {
   background: var(--rtwiki-tree-selected);
-  color: var(--rtwiki-text, var(--mantine-color-text));
-  box-shadow: inset var(--rtwiki-selection-accent-width) 0 0 var(--mantine-color-blue-filled);
+  color: var(--mantine-color-text, var(--mantine-color-text));
+  box-shadow: inset var(--rtwiki-selection-accent-width) 0 0 var(--mantine-primary-color-filled);
 }
 
 .navItem[data-active="true"]:hover {
@@ -142,7 +137,7 @@
 }
 
 .navItem:focus-visible {
-  outline: var(--rtwiki-focus-ring-width) solid var(--mantine-color-blue-filled);
+  outline: var(--rtwiki-focus-ring-width) solid var(--mantine-primary-color-filled);
   outline-offset: var(--rtwiki-focus-ring-offset);
 }
 
@@ -156,6 +151,6 @@
 
 .hierarchyNote {
   padding: var(--mantine-spacing-sm);
-  border-top: 1px solid var(--rtwiki-border, var(--mantine-color-default-border));
-  background: var(--rtwiki-pane, var(--mantine-color-body));
+  border-top: 1px solid var(--mantine-color-default-border, var(--mantine-color-default-border));
+  background: var(--rtwiki-surface-chrome, var(--mantine-color-body));
 }

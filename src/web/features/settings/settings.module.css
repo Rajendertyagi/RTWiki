@@ -7,7 +7,7 @@
   display: flex;
   height: 100%;
   min-height: 0;
-  background: var(--rtwiki-pane, var(--mantine-color-body));
+  background: var(--rtwiki-surface-chrome, var(--mantine-color-body));
 }
 
 /*
@@ -24,8 +24,7 @@
   flex-direction: column;
   gap: var(--settings-nav-gap);
   padding: var(--rtwiki-tree-pane-inset, var(--mantine-spacing-xs));
-  border-right: 1px solid var(--rtwiki-border, var(--mantine-color-default-border));
-  background: var(--rtwiki-chrome-surface, var(--mantine-color-body));
+  background: var(--rtwiki-surface-chrome, var(--mantine-color-body));
 }
 
 .navSearch {
@@ -62,19 +61,19 @@
   text-align: left;
   font: inherit;
   font-size: var(--rtwiki-tree-title-size, var(--mantine-font-size-sm));
-  color: var(--rtwiki-text, var(--mantine-color-text));
+  color: var(--mantine-color-text, var(--mantine-color-text));
   cursor: pointer;
 }
 
 .navItem:hover {
-  background: var(--rtwiki-elevated, var(--mantine-color-default-hover));
+  background: var(--rtwiki-surface-floating, var(--mantine-color-default-hover));
 }
 
 .navItemActive {
   background: var(--rtwiki-active-fill);
-  color: var(--rtwiki-text, var(--mantine-color-text));
+  color: var(--mantine-color-text, var(--mantine-color-text));
   box-shadow: inset var(--settings-active-accent-width) 0 0
-    var(--rtwiki-active-accent, var(--mantine-color-blue-filled));
+    var(--rtwiki-active-accent, var(--mantine-primary-color-filled));
 }
 
 /* The icon leads, the label truncates: the same shape as a tree row. */
@@ -106,8 +105,6 @@
 .workspaceStacked .nav {
   flex: 0 0 auto;
   width: 100%;
-  border-right: 0;
-  border-bottom: 1px solid var(--rtwiki-border, var(--mantine-color-default-border));
 }
 
 .workspaceStacked .navScroll {
@@ -128,6 +125,8 @@
   min-width: 0;
   display: flex;
   flex-direction: column;
+  /* L2 canvas against the L1 nav: the tone step replaces the removed border. */
+  background: var(--mantine-color-body);
 }
 
 /*
@@ -143,7 +142,7 @@
   display: flex;
   justify-content: flex-end;
   padding: var(--mantine-spacing-xs) var(--mantine-spacing-sm);
-  border-bottom: 1px solid var(--rtwiki-border, var(--mantine-color-default-border));
+  border-bottom: 1px solid var(--rtwiki-chrome-hairline);
 }
 
 .scroll {
@@ -167,5 +166,36 @@
   justify-content: space-between;
   gap: var(--mantine-spacing-sm);
   padding: var(--settings-nav-compact-gap) 0;
-  border-bottom: 1px solid var(--rtwiki-border, var(--mantine-color-default-border));
+  border-bottom: 1px solid var(--mantine-color-default-border, var(--mantine-color-default-border));
+}
+
+.themeCards {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--mantine-spacing-sm);
+}
+
+.themeCard {
+  flex: 1 1 0;
+  min-width: var(--mantine-spacing-xl);
+  padding: var(--mantine-spacing-xs);
+  border: 1px solid var(--mantine-color-default-border);
+  border-radius: var(--mantine-radius-md);
+  background: var(--mantine-color-body);
+  cursor: pointer;
+}
+
+.themeCardChecked {
+  border-color: var(--mantine-primary-color-filled);
+  box-shadow: inset 0 0 0 1px var(--mantine-primary-color-filled);
+}
+
+.themeCard:focus-visible {
+  outline: var(--rtwiki-focus-ring-width) solid var(--mantine-primary-color-filled);
+  outline-offset: var(--rtwiki-focus-ring-offset);
+}
+
+.themeCard:disabled {
+  cursor: default;
+  opacity: 0.6;
 }

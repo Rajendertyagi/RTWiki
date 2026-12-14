@@ -11,6 +11,9 @@ import {
   isLegacyOfficeMimeType
 } from '../../shared/attachments/document-formats.js'
 import type { getDb } from '../database/index.js'
+import { csvToMarkdown } from '../ingest/csv-to-markdown.js'
+import { detectDocumentUpload } from '../ingest/detect-upload.js'
+import { documentToMarkdown, extractImages } from '../ingest/document-to-markdown.js'
 import { ingestFile } from '../ingest/ingest-file.js'
 import type { IngestRejectionReason, IngestResult } from '../ingest/ingest-types.js'
 import type { Logger } from '../logging/index.js'
@@ -18,13 +21,17 @@ import { AI_SAFE_TAG, MULTIPART_FILE_REQUEST_BODY } from '../openapi/index.js'
 import { reindexPagesReferencingAttachment } from '../services/page-service.js'
 import { DOCUMENT_CSP_KEY } from '../utils/document-csp.js'
 import { isSameOrigin } from '../utils/request-origin.js'
+import { hasExtractedText, toAiAttachmentSummary } from './attachment-ai-summary.js'
 import { LOCAL_CLIENT_ACTOR, logAttachmentOperation } from './attachment-operations.js'
 import {
   type AttachmentRecord,
+  countAttachments,
   deleteAttachment,
   getAttachment,
   getAttachmentByteSize,
+  getAttachmentBytes,
   listAttachments,
+  listAttachmentsPage,
   restoreAttachment,
   softDeleteAttachment,
   streamAttachmentBytes
@@ -34,6 +41,7 @@ import {
   DOCUMENT_CONTENT_SECURITY_POLICY,
   DOCUMENT_VIEW_CONTENT_SECURITY_POLICY
 } from './content-disposition.js'
+import { DOCUMENT_TEXT_MAX_CHARS } from './document-detect.js'
 
 export interface AttachmentRouteOptions {
   getDb: () => ReturnType<typeof getDb>
@@ -292,6 +300,53 @@ export function createAttachmentRoutes(opts: AttachmentRouteOptions) {
   )
 
   /**
+   * The living attachment list, for external AI orphan discovery (ADR-057).
+   *
+   * Same bounded window as the pages list (`pages.ts:41-44`): invalid values
+   * are refused rather than clamped, and `total` is the full matching count,
+   * not the returned slice. Metadata only — never bytes.
+   */
+  routes.get(
+    '/',
+    describeRoute({
+      tags: [AI_SAFE_TAG],
+      summary: 'List living attachments',
+      description:
+        'Returns a bounded attachment list with metadata only. limit and offset control the window.',
+      parameters: [
+        { in: 'query', name: 'limit', required: false, schema: { type: 'integer' } },
+        { in: 'query', name: 'offset', required: false, schema: { type: 'integer' } }
+      ],
+      responses: { 200: { description: 'Attachment list' }, 400: { description: 'Invalid query' } }
+    }),
+    (c) => {
+      if (!available) return c.json({ error: 'Attachments are unavailable' }, 503)
+      const limitRaw = c.req.query('limit')
+      const offsetRaw = c.req.query('offset')
+      const limit = limitRaw === undefined ? 50 : Number(limitRaw)
+      const offset = offsetRaw === undefined ? 0 : Number(offsetRaw)
+      if (
+        !Number.isInteger(limit) ||
+        limit < 1 ||
+        limit > 100 ||
+        !Number.isInteger(offset) ||
+        offset < 0
+      ) {
+        return c.json(
+          {
+            error:
+              'Invalid pagination: limit must be an integer from 1 to 100 and offset a non-negative integer'
+          },
+          400
+        )
+      }
+      const db = getDb()
+      const attachments = listAttachmentsPage(db, { limit, offset }).map(toAiAttachmentSummary)
+      return c.json({ attachments, total: countAttachments(db) })
+    }
+  )
+
+  /**
    * The trash contains ONLY soft-deleted rows. Registered before `/:id` so the
    * literal `trash` cannot be swallowed as an attachment id.
    */
@@ -440,7 +495,131 @@ export function createAttachmentRoutes(opts: AttachmentRouteOptions) {
       if (!record) return c.json({ error: 'Not found' }, 404)
       // Returned as JSON text, never as markup, so a document's contents can never
       // become a rendering surface.
-      return c.json({ text: record.extractedText ?? '', kind: record.kind })
+      return c.json({
+        text: record.extractedText ?? '',
+        kind: record.kind,
+        format: acceptedDocumentFormatFor(record.mimeType)?.ext ?? null,
+        extracted: hasExtractedText(record.extractedText)
+      })
+    }
+  )
+
+  /**
+   * Structured Markdown for any server-convertible stored document (ADR-057).
+   *
+   * JSON only: the result is text inside a JSON envelope, never served as
+   * markup. CSV goes through the bounded table converter; every other text
+   * format passes through; documents use the same officeparser AST the ingest
+   * path uses. Legacy binary Office has no server parser and is answered with an
+   * explicit reason. The conversion is re-run per request (bounded, not cached).
+   */
+  routes.get(
+    '/:id/markdown',
+    describeRoute({
+      tags: [AI_SAFE_TAG],
+      summary: 'Convert an attachment to Markdown',
+      description:
+        'Returns JSON text (never markup) for any server-convertible document. Legacy Office files are not convertible.',
+      responses: {
+        200: { description: 'Converted document' },
+        404: { description: 'Not found' },
+        413: { description: 'Attachment too large' },
+        415: { description: 'Not a convertible document' },
+        422: { description: 'Not convertible (legacy, empty, encrypted or failed)' },
+        503: { description: 'Attachments unavailable' }
+      }
+    }),
+    async (c) => {
+      if (!available) return c.json({ error: 'Attachments are unavailable' }, 503)
+      const db = getDb()
+      const record = getAttachment(db, c.req.param('id'), 'living')
+      if (!record) return c.json({ error: 'Not found' }, 404)
+      const format = acceptedDocumentFormatFor(record.mimeType)
+      if (record.kind !== 'document') {
+        return c.json({ error: 'Only documents can be converted' }, 415)
+      }
+      if (isLegacyOfficeMimeType(record.mimeType)) {
+        return c.json(
+          {
+            error: 'Legacy Office files are view-only; save as a modern format to convert them.',
+            code: 'legacy_view_only',
+            format: format?.ext ?? null
+          },
+          422
+        )
+      }
+      const byteSize = getAttachmentByteSize(db, record.id)
+      if (byteSize === null) {
+        return c.json(
+          { error: 'The stored bytes are unavailable.', code: 'bytes_unavailable' },
+          422
+        )
+      }
+      if (byteSize > PROVISIONAL_MAX_ATTACHMENT_SIZE_BYTES) {
+        return c.json({ error: 'This document is too large to convert.' }, 413)
+      }
+      const bytes = getAttachmentBytes(db, record.id)
+      if (!bytes) {
+        return c.json(
+          { error: 'The stored bytes are unavailable.', code: 'bytes_unavailable' },
+          422
+        )
+      }
+      const detected = await detectDocumentUpload(bytes, record.mimeType)
+      if (!detected.ok) {
+        const reason = detected.reason
+        if (reason === 'unsupported_type') {
+          return c.json({ error: 'This file is not a convertible document.' }, 415)
+        }
+        if (reason === 'legacy_office') {
+          return c.json(
+            {
+              error: 'Legacy Office files are view-only.',
+              code: 'legacy_view_only',
+              format: format?.ext ?? null
+            },
+            422
+          )
+        }
+        return c.json({ error: `The document could not be read (${reason}).`, code: reason }, 422)
+      }
+      if (detected.kind === 'legacy-document') {
+        return c.json(
+          {
+            error: 'Legacy Office files are view-only.',
+            code: 'legacy_view_only',
+            format: detected.format.ext
+          },
+          422
+        )
+      }
+
+      let markdown: string
+      let images: string[] = []
+      const warnings: Array<{ code: string; message: string }> = []
+      if (detected.kind === 'text') {
+        if (detected.format.ext === 'csv') {
+          const converted = csvToMarkdown(detected.rawText)
+          markdown = converted.markdown
+          warnings.push(...converted.warnings)
+        } else {
+          markdown = detected.rawText
+        }
+      } else {
+        const converted = await documentToMarkdown(detected)
+        if (!converted.ok) {
+          return c.json({ error: converted.message, code: 'conversion_failed' }, 422)
+        }
+        markdown = converted.markdown
+        warnings.push(...converted.warnings)
+        images = extractImages(detected.ast).images.map((image) => image.name)
+      }
+      return c.json({
+        markdown: markdown.slice(0, DOCUMENT_TEXT_MAX_CHARS),
+        truncated: markdown.length > DOCUMENT_TEXT_MAX_CHARS,
+        images,
+        warnings
+      })
     }
   )
 

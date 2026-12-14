@@ -8,15 +8,15 @@
   /* Auto height so the title + subtitle wrap gracefully at narrow widths
      instead of being clipped by a fixed 40px bar (audit UI-007).
 
-     Panel-toned with no bottom rule, for the same reason the toolbar is: the
-     active tab merges into whatever sits directly beneath it by taking the
-     panel tone. A canvas-toned header with a rule under it left the tab
-     meeting a hard line instead - the "flat tab bar" look. The surface step
-     against the canvas below is what separates the header now. */
+     Canvas-toned (ADR-055): the active tab is canvas, so a chrome-toned
+     header would flat-blend into the L1 tab strip above and collide with the
+     active tab. The old panel tone existed only for the inverted tab model,
+     where the active tab took the panel colour. Spacing separates the header
+     from the grid below. */
   padding: var(--mantine-spacing-xs) var(--rtwiki-chrome-pad-x);
   margin-bottom: var(--mantine-spacing-md);
-  border-bottom: none;
-  background: var(--rtwiki-pane, var(--mantine-color-body));
+  border-bottom: 1px solid var(--rtwiki-chrome-hairline);
+  background: var(--mantine-color-body);
 }
 
 /* Dashboard scroll owner (Slice 1: scroll ownership). The only vertically

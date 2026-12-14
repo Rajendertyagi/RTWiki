@@ -11,6 +11,7 @@ import {
 import { IconEye, IconPencil } from '@tabler/icons-react'
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ActiveContentBadge } from '../../components/active-content-badge.js'
+import { EmptyState } from '../../components/workspace-state.js'
 import { UI_TEXT } from '../../config/index.js'
 import { updatePage } from '../../services/pages-api.js'
 import { CodeEditor } from '../html-editor/code-editor.js'
@@ -384,7 +385,7 @@ export default function RenderNoteWorkspace({
           ) : null}
 
           {notice !== null ? (
-            <Alert color="blue" variant="light" data-testid="render-note-notice">
+            <Alert variant="light" data-testid="render-note-notice">
               {notice}
             </Alert>
           ) : null}
@@ -399,9 +400,7 @@ export default function RenderNoteWorkspace({
               </Stack>
             </Alert>
           ) : content.source.trim() === '' ? (
-            <Alert color="gray" variant="light" data-testid="render-note-empty-preview">
-              {UI_TEXT.renderNoteEmptyPreview}
-            </Alert>
+            <EmptyState title={UI_TEXT.renderNoteEmptyPreview} testId="render-note-empty-preview" />
           ) : (
             <RenderErrorBoundary key={compiled.code}>
               <RenderMount

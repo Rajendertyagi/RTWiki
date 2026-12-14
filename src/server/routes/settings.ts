@@ -1,12 +1,6 @@
-import { readdirSync } from 'node:fs'
-import {
-  AI_TOOL_GROUPS,
-  CONTRAST_MAX,
-  CONTRAST_MIN,
-  DEFAULT_PORT,
-  GLASS_OPACITY_MAX,
-  GLASS_OPACITY_MIN
-} from '@rtwiki/shared/constants'
+import { readdirSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { AI_TOOL_GROUPS, DEFAULT_PORT } from '@rtwiki/shared/constants'
 import { Hono } from 'hono'
 import { describeRoute } from 'hono-openapi'
 import type { Database } from '../database/index.js'
@@ -150,19 +144,31 @@ export function createSettingsRoutes(opts: SettingsRouteOptions): Hono {
     }
   })
 
-  /** Available themes are the JSON files in the resolved themes directory. */
+  /**
+   * Available themes are the JSON files in the resolved themes directory.
+   * The display name is the declared JSON `name` (ADR-054); the filename
+   * derivation is only a fallback on read error.
+   */
   function listThemes(): Array<{ id: string; name: string }> {
     try {
       return readdirSync(opts.themesDir)
         .filter((name) => name.endsWith('.json'))
         .map((name) => {
           const id = name.replace(/\.json$/, '')
-          return {
-            id,
-            name: id.replace(/(^|-)(\w)/g, (_, dash: string, letter: string) =>
-              dash ? ` ${letter.toUpperCase()}` : letter.toUpperCase()
-            )
+          let displayName = id.replace(/(^|-)(\w)/g, (_, dash: string, letter: string) =>
+            dash ? ` ${letter.toUpperCase()}` : letter.toUpperCase()
+          )
+          try {
+            const parsed = JSON.parse(readFileSync(join(opts.themesDir, name), 'utf8')) as {
+              name?: unknown
+            }
+            if (typeof parsed.name === 'string' && parsed.name.length > 0) {
+              displayName = parsed.name
+            }
+          } catch {
+            // Filename fallback only on read error.
           }
+          return { id, name: displayName }
         })
         .sort((a, b) => a.id.localeCompare(b.id))
     } catch {
@@ -208,24 +214,13 @@ export function createSettingsRoutes(opts: SettingsRouteOptions): Hono {
     if (input.themeId !== undefined && !listThemes().some((t) => t.id === input.themeId)) {
       return c.json({ error: 'Unknown theme' }, 400)
     }
-    for (const [key, min, max] of [
-      ['contrast', CONTRAST_MIN, CONTRAST_MAX],
-      ['glassOpacity', GLASS_OPACITY_MIN, GLASS_OPACITY_MAX]
-    ] as const) {
-      const value = input[key]
-      if (value !== undefined && (typeof value !== 'number' || value < min || value > max)) {
-        return c.json({ error: `${key} must be between ${min} and ${max}` }, 400)
-      }
-    }
     try {
       const current = readAppearanceSettings(opts.getDb)
       return c.json(
         writeAppearanceSettings(opts.getDb, {
           themeId: (input.themeId as string | undefined) ?? current.themeId,
           colorScheme:
-            (input.colorScheme as 'auto' | 'light' | 'dark' | undefined) ?? current.colorScheme,
-          contrast: (input.contrast as number | undefined) ?? current.contrast,
-          glassOpacity: (input.glassOpacity as number | undefined) ?? current.glassOpacity
+            (input.colorScheme as 'auto' | 'light' | 'dark' | undefined) ?? current.colorScheme
         })
       )
     } catch (err) {

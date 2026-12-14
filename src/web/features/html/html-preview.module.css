@@ -20,5 +20,5 @@
    * declaration is not enough: the user-agent stylesheet gives every iframe a
    * 2px inset border, so removing the rule silently restores a frame. */
   border: 0;
-  background: var(--rtwiki-canvas, var(--mantine-color-body));
+  background: var(--mantine-color-body, var(--mantine-color-body));
 }

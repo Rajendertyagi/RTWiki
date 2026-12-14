@@ -1,35 +1,9 @@
 import { FLOATING, NOTIFICATION, RTWIKI_SCROLL } from './constants.js'
 import { buildThemes, resolveTheme } from './theme-collection.js'
-import {
-  type AppTheme,
-  buildVariantVariables,
-  DEFAULT_THEME_ID,
-  REQUIRED_INTERACTION_TOKENS,
-  REQUIRED_VARIANT_TOKENS,
-  type RequiredInteractionToken,
-  type RequiredVariantToken,
-  type ThemeVariant,
-  type ThemeVariants,
-  VARIANT_TOKEN_NAMES
-} from './tokens.js'
+import { type AppTheme, DEFAULT_THEME_ID } from './tokens.js'
 
-export type {
-  AppTheme,
-  RequiredInteractionToken,
-  RequiredVariantToken,
-  ThemeVariant,
-  ThemeVariants
-}
-export {
-  buildVariantVariables,
-  DEFAULT_THEME_ID,
-  FLOATING,
-  NOTIFICATION,
-  REQUIRED_INTERACTION_TOKENS,
-  REQUIRED_VARIANT_TOKENS,
-  RTWIKI_SCROLL,
-  VARIANT_TOKEN_NAMES
-}
+export type { AppTheme }
+export { DEFAULT_THEME_ID, FLOATING, NOTIFICATION, RTWIKI_SCROLL }
 
 /**
  * RTWiki theme registry.
@@ -39,19 +13,7 @@ export {
  * build with no code change. Each file is validated through the same Zod loader
  * the app uses. A malformed theme is skipped with a visible warning rather than
  * breaking the app; the default theme is always present as the fallback.
- *
- * Why this is a registry and not a set of loose CSS variables: the document
- * surface and the panels were previously addressed by a single ambiguous pair
- * of custom properties, and the two silently converged on the same tone in one
- * scheme. That ambiguity made the document read as a card inside a panel.
- * Region-named tokens remove the possibility of the collision. The superseded
- * names are recorded in docs/rtwiki-uiux.md and are deliberately absent from
- * source so they cannot be copied back into a stylesheet.
- *
- * Relationship that must hold in every variant, mirroring TriliumNext: the pane
- * is recessed and the document canvas is the brightest surface. The
- * `canvas !== pane` invariant is asserted for every theme and variant in
- * tests/theme-registry.test.ts.
+ * Unknown or retired DB theme IDs auto-fallback to `'default'` (ADR-054).
  */
 
 /**

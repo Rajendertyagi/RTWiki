@@ -1,14 +1,14 @@
-import '@blocknote/core/fonts/inter.css'
+import './theme/layers.css'
 import React from 'react'
 import ReactDOM from 'react-dom/client'
-import '@blocknote/mantine/style.css'
-import '@mantine/core/styles.css'
-import '@mantine/dates/styles.css'
-import '@mantine/schedule/styles.css'
-import '@mantine/notifications/styles.css'
+import '@mantine/core/styles.layer.css'
+import '@mantine/dates/styles.layer.css'
+import '@mantine/schedule/styles.layer.css'
+import '@mantine/notifications/styles.layer.css'
 /*
- * KaTeX's stylesheet, imported from the **entry** rather than from
- * `markdown-workspace.tsx` where it used to live.
+ * KaTeX's stylesheet, imported from the **entry** (via the layered wrapper
+ * `katex-layered.css`, which places it in `@layer third-party`) rather than
+ * from `markdown-workspace.tsx` where it used to live.
  *
  * ## Why it moved: measured, not tidiness
  *
@@ -22,8 +22,8 @@ import '@mantine/notifications/styles.css'
  * ```
  *
  * Vite put both in one chunk, so `katex.min.css` was emitted as part of the **lazy**
- * `shiki-service-*.css`. Verified in the built output: it was the only stylesheet
- * containing `.katex-mathml`, and the served `<link>` list carries only
+ * `shiki-service-*.css`. Verified in the built output at the time: it was the only
+ * stylesheet containing `.katex-mathml`, and the served `<link>` list carried only
  * `index-*.css`.
  *
  * ## What that looks like to a reader
@@ -41,9 +41,11 @@ import '@mantine/notifications/styles.css'
  * chunk is loaded unconditionally, so this is the one import site that cannot be
  * made lazy. The duplicate import in `markdown-workspace.tsx` is kept — a bare import
  * of a plain `.css` is idempotent — so that module remains correct if it is ever
- * loaded in a context without this entry.
+ * loaded in a context without this entry. The wrapper only adds the cascade
+ * layer; the rules themselves are unchanged and still ship in the eagerly
+ * served `markdown-content-*.css`.
  */
-import 'katex/dist/katex.min.css'
+import './features/markdown/katex-layered.css'
 import { App } from './App.js'
 import { AppErrorBoundary } from './diagnostics/app-error-boundary.js'
 import { configureDebugLoggingFromStorage } from './diagnostics/debug-log.js'

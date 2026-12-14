@@ -1,21 +1,12 @@
 # Pending — actionable items
 
-**Snapshot date:** 2026-11-26 · **Branch:** `develop` · **HEAD:** `7e8580f` (in sync with `origin/develop`)
+**Snapshot date:** 2026-12-14 · **Branch:** `feature/uiux-polish` · **HEAD:** `ab2392e` (Phase 7 documentation closure; this snapshot refresh is uncommitted at time of writing)
 
 This file records the remaining **actionable** work. Accepted exceptions that need no action are deliberately excluded; see [theme-waivers.md](theme-waivers.md) for those.
 
-## 1. Commit and push the W-005 changes
+## 1. Commit and push the W-005 changes — RESOLVED
 
-The desktop sidecar smoke test passed and W-005 was removed, but the resulting edits are **uncommitted**. `origin/develop` is at `7e8580f` with no unpushed commits; only these local edits remain:
-
-- `docs/THEME_COVERAGE.md` — desktop sidecar spawn recorded as verified
-- `docs/VISUAL_AUDIT_FINAL_REPORT.md` — finding F7, W-005 disposition, limitations
-- `docs/theme-waivers.md` — W-005 row removed (waivers 12 → 11)
-- `tests/theme-docs-sync.test.ts` — 11 expected IDs, non-vacuous W-005 removal assertion
-
-**Action:** commit these four files and push to `origin/develop`. Awaiting owner authorization.
-
-**Verification already run on this tree:** `bunx tsc --noEmit` clean; `bun run format:check` clean (511 files); `bunx biome lint` clean; `bun test` 2096 pass / 0 fail; `bun scripts/verify-docs.ts` PASS (0 failures/warnings).
+**Status:** resolved. The W-005 edits are committed — `1c017b6` ("docs: close W-005, record pending work and audit AI integration plan") landed the four files (`docs/THEME_COVERAGE.md`, `docs/VISUAL_AUDIT_FINAL_REPORT.md`, `docs/theme-waivers.md`, `tests/theme-docs-sync.test.ts`) — and the waiver registry was subsequently rewritten in Phase 5 (`7ddeae9`, "feat(theme): Phase 5 extra themes + W-006 retirement"). No uncommitted W-005 edits remain; nothing is awaiting commit or push under this item.
 
 ## 2. W-004 — Mermaid theme-following
 
@@ -34,13 +25,9 @@ The desktop sidecar smoke test passed and W-005 was removed, but the resulting e
 
 ## 3. W-006 — risky Mantine surface keys
 
-**Status:** pending focused visual validation.
+**Status:** resolved — W-006 retired in Phase 5 (2026-12-14).
 
-The three keys `--mantine-color-default`, `--mantine-color-disabled` and `--mantine-color-disabled-border` are kept at Mantine defaults to avoid flattening default/disabled controls (`src/web/theme/css-variables.ts:59-71`); every fallback emits a structured log. The 260-screenshot visual audit covered the app broadly but did **not** specifically target disabled/default control states, so it does not satisfy the waiver's revisit condition.
-
-**Action:** capture and visually inspect default and disabled controls (buttons, inputs, menu items) across all 4 themes × 2 schemes. If the mappings are safe, apply them and remove W-006; if not, record the visual evidence and keep the waiver with that evidence.
-
-**Current-branch re-audit (2026-11-28):** a fresh 288-screenshot matrix on `feature/external-ai-integration` was completed with 0 defects and 0 theme debt; it likewise did not specifically target default/disabled control states, so W-006 remains pending.
+The three keys `--mantine-color-default`, `--mantine-color-disabled` and `--mantine-color-disabled-border` are emitted directly by `buildPrePaintSurfaceVariables` since Phase 2 (the fallback-log mechanism no longer exists). Phase 5 captured and visually inspected default and disabled controls (buttons, inputs, menu items) across all 4 themes × 2 schemes — `docs/evidence/w006-<theme>-<scheme>.png` (8 combos) — and every combo is visually distinct, backed by the default/disabled distinctness tests. W-006 is removed from [theme-waivers.md](theme-waivers.md); no action remains.
 
 ## 4. ADR-027 / plan stale `.xls` claim
 

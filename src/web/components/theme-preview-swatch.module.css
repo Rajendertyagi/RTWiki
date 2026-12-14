@@ -1,0 +1,47 @@
+.root {
+  display: flex;
+  flex-direction: column;
+  gap: var(--mantine-spacing-xs);
+  width: 100%;
+}
+
+.preview {
+  display: flex;
+  flex-direction: column;
+  height: calc(var(--mantine-spacing-xl) + var(--mantine-spacing-md));
+  overflow: hidden;
+  border: 1px solid var(--mantine-color-default-border);
+  border-radius: var(--mantine-radius-sm);
+}
+
+.bandRail {
+  flex: 1;
+  background: var(--swatch-rail);
+}
+
+.bandChrome {
+  flex: 1;
+  background: var(--swatch-chrome);
+}
+
+.bandCanvas {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  padding-inline: var(--mantine-spacing-xs);
+  background: var(--swatch-canvas);
+}
+
+.accentDot {
+  width: var(--mantine-spacing-sm);
+  height: var(--mantine-spacing-sm);
+  border-radius: 100%;
+  background: var(--swatch-accent);
+}
+
+.label {
+  font-size: var(--mantine-font-size-sm);
+  font-weight: 500;
+  color: var(--mantine-color-text);
+  text-align: center;
+}

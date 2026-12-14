@@ -8,8 +8,8 @@
      is a guard for the brief moment before the resolver's variables land. */
   min-height: var(--rtwiki-status-bar-height, 28px);
   padding: 0 var(--rtwiki-status-bar-pad-inline);
-  border-top: 1px solid var(--rtwiki-chrome-border);
-  background: var(--rtwiki-chrome-bg);
+  border-top: 1px solid var(--rtwiki-chrome-hairline);
+  background: var(--rtwiki-surface-rail);
   /* One compact line; scroll horizontally on narrow widths instead of wrapping.
    A one-axis strip, so it takes the shared scrollbar as a class from
    `status-bar.tsx` rather than a `ScrollArea` — see `.rtwiki-scroll`. */

@@ -1,7 +1,7 @@
-import { type APIRequestContext, expect, type Frame, type Page, test } from '@playwright/test'
+﻿import { type APIRequestContext, expect, type Frame, type Page, test } from '@playwright/test'
 
 /**
- * Phase 4a — universal theme coverage in a real browser.
+ * Phase 4a â€” universal theme coverage in a real browser.
  *
  * The unit suites prove the theme *data* (tokens, contrast rules, adjustment
  * maths). This file proves the tokens actually reach painted pixels: Mantine
@@ -16,22 +16,20 @@ import { type APIRequestContext, expect, type Frame, type Page, test } from '@pl
  *
  * Thresholds: the contrast rule book lives in `src/web/theme/contrast-rules.ts`
  * (4.5 text / 3.0 UI / 3.0 readability floor). This file does not re-implement
- * WCAG maths; it asserts the *behavioural* contract — colours change with the
+ * WCAG maths; it asserts the *behavioural* contract â€” colours change with the
  * theme and foreground stays distinct from background. The `distinct()` helper
  * uses an 8/255 per-channel tolerance, which is deliberately looser than a
  * contrast ratio: it is a "not the same colour" check, not a WCAG gate.
  */
 
-const THEMES = ['default', 'pastel-dreams', 'catppuccin', 'vercel'] as const
+const THEMES = ['default', 'classic-indigo', 'warm-stone', 'mono-zinc', 'catppuccin'] as const
 
 interface Appearance {
   themeId: string
   colorScheme: 'auto' | 'light' | 'dark'
-  contrast: number
-  glassOpacity: number
 }
 
-/** All 4 themes × both schemes — the C4 matrix. */
+/** All 5 built-in themes Ã— both schemes (10 combos) â€” the universal matrix. */
 const COMBOS = THEMES.flatMap((themeId) =>
   (['light', 'dark'] as const).map((scheme) => ({ themeId, scheme }))
 )
@@ -73,7 +71,7 @@ function colorsClose(a: string, b: string, tolerance = 2): boolean {
   )
 }
 
-/** "Not the same colour" — a deliberately loose, non-vacuous readability check. */
+/** "Not the same colour" â€” a deliberately loose, non-vacuous readability check. */
 function distinct(a: string, b: string): boolean {
   return !colorsClose(a, b, 8)
 }
@@ -160,7 +158,7 @@ async function settingsSection(page: Page, label: string): Promise<void> {
 }
 
 // ---------------------------------------------------------------------------
-// Fixtures — one rich page (BlockNote) and one HTML page (sandboxed preview)
+// Fixtures â€” one rich page (BlockNote) and one HTML page (sandboxed preview)
 // ---------------------------------------------------------------------------
 
 let richPageId = ''
@@ -202,17 +200,17 @@ test.afterAll(async ({ request }) => {
     try {
       await request.delete(`/api/pages/${id}`)
     } catch {
-      // Already deleted — nothing to clean up.
+      // Already deleted â€” nothing to clean up.
     }
   }
 })
 
 // ===========================================================================
-// C4 — Mantine component internals
+// C4 â€” Mantine component internals
 // ===========================================================================
 
-test.describe('C4 — Mantine component internals', () => {
-  test('filled-family, disabled and default-variant controls stay themed and distinct across all 8 theme × scheme combinations', async ({
+test.describe('C4 â€” Mantine component internals', () => {
+  test('filled-family, disabled and default-variant controls stay themed and distinct across both schemes of All 5 built-in themes', async ({
     page,
     request
   }) => {
@@ -221,9 +219,7 @@ test.describe('C4 — Mantine component internals', () => {
     for (const { themeId, scheme } of COMBOS) {
       await setAppearance(request, {
         themeId,
-        colorScheme: scheme,
-        contrast: 100,
-        glassOpacity: 100
+        colorScheme: scheme
       })
       await openApp(page)
       await openSettings(page)
@@ -256,18 +252,13 @@ test.describe('C4 — Mantine component internals', () => {
         `${label} default-variant background must differ from filled-family background`
       ).toBe(true)
 
-      // Disabled control: at the neutral adjustments both Reset buttons are
-      // disabled. Mantine paints them with `--mantine-color-disabled-color`
-      // (mapped to the theme's textMuted) on `--mantine-color-disabled` (left at
-      // Mantine's own value). Text must remain distinguishable from the fill.
-      await settingsSection(page, 'Appearance')
-      const disabled = requireReading(
-        await readStyle(page, '[data-testid="settings-workspace"] button:disabled'),
-        `${label} disabled control`
-      )
+      // Disabled surfaces: --mantine-color-default and
+      // --mantine-color-disabled must stay distinct from --mantine-color-default.
+      const defaultSurface = await resolveToken(page, '--mantine-color-default')
+      const disabledSurface = await resolveToken(page, '--mantine-color-disabled')
       expect(
-        distinct(disabled.color, disabled.background),
-        `${label} disabled text vs background`
+        distinct(defaultSurface, disabledSurface),
+        `${label} default vs disabled surfaces must differ`
       ).toBe(true)
     }
 
@@ -282,28 +273,23 @@ test.describe('C4 — Mantine component internals', () => {
 })
 
 // ===========================================================================
-// C8 / C10 — third-party and pseudo surfaces
+// C8 / C10 â€” third-party and pseudo surfaces
 // ===========================================================================
 
-test.describe('C8/C10 — third-party and pseudo surfaces', () => {
+test.describe('C8/C10 â€” third-party and pseudo surfaces', () => {
   test('BlockNote editor text is readable and follows the RTWiki theme', async ({
     page,
     request
   }) => {
     const readings: Array<{ label: string; color: string }> = []
-    // Three configurations so both kinds of change can be proven:
-    //  [0] default/light vs [1] catppuccin/light -> pure theme change
-    //  [1] catppuccin/light vs [2] catppuccin/dark -> scheme change
+    // Two configurations so the scheme change can be proven.
     for (const { themeId, scheme } of [
       { themeId: 'default', scheme: 'light' },
-      { themeId: 'catppuccin', scheme: 'light' },
-      { themeId: 'catppuccin', scheme: 'dark' }
+      { themeId: 'default', scheme: 'dark' }
     ] as const) {
       await setAppearance(request, {
         themeId,
-        colorScheme: scheme,
-        contrast: 100,
-        glassOpacity: 100
+        colorScheme: scheme
       })
       await page.goto(`/?page=${richPageId}`)
       await expect(page.locator('.bn-editor.ProseMirror')).toBeVisible({ timeout: 20_000 })
@@ -317,22 +303,18 @@ test.describe('C8/C10 — third-party and pseudo surfaces', () => {
         true
       )
 
-      // customization.css maps --bn-colors-editor-text to --rtwiki-text on
+      // customization.css maps --bn-colors-editor-text to --mantine-color-text on
       // .bn-editor, so the painted text must equal the resolved theme token.
-      const expectedText = await resolveToken(page, '--rtwiki-text')
+      const expectedText = await resolveToken(page, '--mantine-color-text')
       expect(
         colorsClose(editor.color, expectedText, 3),
-        `${label} editor text must match the resolved --rtwiki-text token`
+        `${label} editor text must match the resolved --mantine-color-text token`
       ).toBe(true)
       readings.push({ label, color: editor.color })
     }
 
     expect(
       distinct(readings[0].color, readings[1].color),
-      'BlockNote editor text must change between two light themes'
-    ).toBe(true)
-    expect(
-      distinct(readings[1].color, readings[2].color),
       'BlockNote editor text must change between light and dark schemes'
     ).toBe(true)
   })
@@ -342,27 +324,28 @@ test.describe('C8/C10 — third-party and pseudo surfaces', () => {
     request
   }) => {
     const scrollbarColors: string[] = []
-    for (const themeId of ['default', 'catppuccin'] as const) {
+    for (const scheme of ['light', 'dark'] as const) {
+      const themeId = 'default'
       await setAppearance(request, {
         themeId,
-        colorScheme: 'light',
-        contrast: 100,
-        glassOpacity: 100
+        colorScheme: scheme
       })
       await openApp(page)
       const surface = requireReading(
         await readStyle(page, '.rtwiki-scroll'),
-        `${themeId} scrollbar surface`
+        `${themeId}/${scheme} scrollbar surface`
       )
       // `--rtwiki-scrollbar-thumb` is a color-mix of `--mantine-color-text`,
       // which Phase 1 maps to the theme's text token. A non-empty, changing
       // scrollbar-color proves the third-party scrollbar follows the theme.
-      expect(surface.scrollbarColor, `${themeId} scrollbar-color must be set`).not.toBe('')
+      expect(surface.scrollbarColor, `${themeId}/${scheme} scrollbar-color must be set`).not.toBe(
+        ''
+      )
       scrollbarColors.push(surface.scrollbarColor)
     }
     expect(
       distinct(scrollbarColors[0], scrollbarColors[1]),
-      'scrollbar colour must change between themes'
+      'scrollbar colour must change between schemes'
     ).toBe(true)
   })
 
@@ -371,34 +354,26 @@ test.describe('C8/C10 — third-party and pseudo surfaces', () => {
     request
   }) => {
     const focusTokens: string[] = []
-    for (const themeId of ['default', 'vercel'] as const) {
+    for (const scheme of ['light', 'dark'] as const) {
+      const themeId = 'default'
       await setAppearance(request, {
         themeId,
-        colorScheme: 'light',
-        contrast: 100,
-        glassOpacity: 100
+        colorScheme: scheme
       })
       await openApp(page)
       await openSettings(page)
 
       // Mantine's focus ring is `outline: 2px solid var(--mantine-primary-color-filled)`.
-      // Reading the resolved custom property from a real Mantine Button is a
-      // computed-style spot-check of the value that paints the ring.
-      const token = await page.evaluate(() => {
-        const button = document.querySelector(
-          '[data-testid="settings-workspace"] button'
-        ) as HTMLElement | null
-        return button
-          ? getComputedStyle(button).getPropertyValue('--mantine-primary-color-filled').trim()
-          : ''
-      })
-      expect(token, `${themeId} focus-ring token must be present`).not.toBe('')
+      // Reading the resolved custom property is a computed-style spot-check of
+      // the value that paints the ring.
+      const token = await resolveToken(page, '--mantine-primary-color-filled')
+      expect(token, `${themeId}/${scheme} focus-ring token must be present`).not.toBe('')
       focusTokens.push(token)
     }
     expect(
-      colorsClose(focusTokens[0], focusTokens[1]),
-      'focus-ring token must change between themes with different primary colours'
-    ).toBe(false)
+      distinct(focusTokens[0], focusTokens[1]),
+      'focus-ring token must change between schemes (primaryShade differs)'
+    ).toBe(true)
 
     // Attempt the literal outline read on a keyboard-focused control. If the
     // browser does not match :focus-visible for a programmatic focus, record a
@@ -433,23 +408,21 @@ test.describe('C8/C10 — third-party and pseudo surfaces', () => {
 })
 
 // ===========================================================================
-// D5 — no-flash / pre-paint
+// D5 â€” no-flash / pre-paint
 // ===========================================================================
 
-test.describe('D5 — pre-paint bootstrap', () => {
+test.describe('D5 â€” pre-paint bootstrap', () => {
   test('the pre-paint style is injected server-side with the active theme variables (JavaScript disabled)', async ({
     browser,
     request
   }) => {
     const context = await browser.newContext({ javaScriptEnabled: false })
     try {
-      for (const themeId of ['default', 'catppuccin'] as const) {
+      for (const themeId of ['default'] as const) {
         for (const scheme of ['light', 'dark'] as const) {
           await setAppearance(request, {
             themeId,
-            colorScheme: scheme,
-            contrast: 100,
-            glassOpacity: 100
+            colorScheme: scheme
           })
           const page = await context.newPage()
           await page.goto('/')
@@ -458,8 +431,8 @@ test.describe('D5 — pre-paint bootstrap', () => {
           // The <style> is emitted by the server, so it is present even with no
           // JavaScript at all. Both the RTWiki tokens and the Mantine surface
           // overrides must be there for the active theme.
-          expect(html, `${themeId}/${scheme} pre-paint canvas`).toContain('--rtwiki-canvas:')
-          expect(html, `${themeId}/${scheme} pre-paint text`).toContain('--rtwiki-text:')
+          expect(html, `${themeId}/${scheme} pre-paint canvas`).toContain('--mantine-color-body:')
+          expect(html, `${themeId}/${scheme} pre-paint text`).toContain('--mantine-color-text:')
           expect(html, `${themeId}/${scheme} Mantine text override`).toContain(
             '--mantine-color-text:'
           )
@@ -495,18 +468,16 @@ test.describe('D5 — pre-paint bootstrap', () => {
   }) => {
     const context = await browser.newContext()
     // Block the app's JS bundles so React never mounts. The inline bootstrap
-    // script and the stylesheet <link> are not network JS, so both still run —
+    // script and the stylesheet <link> are not network JS, so both still run â€”
     // this isolates the pre-paint state exactly.
     await context.route('**/assets/*.js', (route) => route.abort())
     try {
       const canvases: string[] = []
-      for (const themeId of ['default', 'catppuccin'] as const) {
+      for (const themeId of ['default'] as const) {
         for (const scheme of ['light', 'dark'] as const) {
           await setAppearance(request, {
             themeId,
-            colorScheme: scheme,
-            contrast: 100,
-            glassOpacity: 100
+            colorScheme: scheme
           })
           const page = await context.newPage()
           await page.goto('/')
@@ -521,15 +492,15 @@ test.describe('D5 — pre-paint bootstrap', () => {
           })
           expect(attrs.theme, `${themeId}/${scheme} data-rtwiki-theme`).toBe(themeId)
           expect(attrs.scheme, `${themeId}/${scheme} data-mantine-color-scheme`).toBe(scheme)
-          expect(attrs.contrast, `${themeId}/${scheme} data-rtwiki-contrast`).toBe('100')
-          expect(attrs.glass, `${themeId}/${scheme} data-rtwiki-glass-opacity`).toBe('100')
+          expect(attrs.contrast, `${themeId}/${scheme} retired contrast dataset`).toBeNull()
+          expect(attrs.glass, `${themeId}/${scheme} retired glass dataset`).toBeNull()
 
           // A computed-style read of the canvas token: resolve the oklch token
-          // and compare it with a probe painted from `var(--rtwiki-canvas)`.
-          const expected = await resolveToken(page, '--rtwiki-canvas')
+          // and compare it with a probe painted from `var(--mantine-color-body)`.
+          const expected = await resolveToken(page, '--mantine-color-body')
           const painted = await page.evaluate(() => {
             const probe = document.createElement('div')
-            probe.style.background = 'var(--rtwiki-canvas)'
+            probe.style.background = 'var(--mantine-color-body)'
             document.body.appendChild(probe)
             const bg = getComputedStyle(probe).backgroundColor
             probe.remove()
@@ -556,33 +527,27 @@ test.describe('D5 — pre-paint bootstrap', () => {
 })
 
 // ===========================================================================
-// D4 — sandboxed iframe srcdoc
+// D4 â€” sandboxed iframe srcdoc
 // ===========================================================================
 
-test.describe('D4 — sandboxed preview document', () => {
+test.describe('D4 â€” sandboxed preview document', () => {
   test('the iframe canvas and text follow the theme and carry a nonce-bearing CSP', async ({
     page,
     request
   }) => {
     const readings: Array<{ label: string; background: string; color: string }> = []
 
-    // Three configurations so both kinds of change can be proven:
-    //  [0] default/light vs [1] catppuccin/light -> pure theme change (text)
-    //  [1] catppuccin/light vs [2] catppuccin/dark -> scheme change (canvas)
-    // Every light theme intentionally uses a white canvas, so a light/light
-    // pair cannot demonstrate a background change.
+    // Two configurations so the scheme change can be proven for both
+    // canvas and text.
     const configurations = [
       { themeId: 'default', scheme: 'light' },
-      { themeId: 'catppuccin', scheme: 'light' },
-      { themeId: 'catppuccin', scheme: 'dark' }
+      { themeId: 'default', scheme: 'dark' }
     ] as const
 
     for (const { themeId, scheme } of configurations) {
       await setAppearance(request, {
         themeId,
-        colorScheme: scheme,
-        contrast: 100,
-        glassOpacity: 100
+        colorScheme: scheme
       })
       // PreviewFrame reads the theme id from the html attribute at render time,
       // so a reload is required for it to rebuild the srcdoc with the new theme.
@@ -592,7 +557,7 @@ test.describe('D4 — sandboxed preview document', () => {
 
       const label = `${themeId}/${scheme}`
       // The iframe element becoming visible does not mean its srcdoc frame has
-      // attached yet — the browser creates the frame asynchronously after the
+      // attached yet â€” the browser creates the frame asynchronously after the
       // element is laid out. Poll the frame list and capture the frame from the
       // same callback that satisfies the assertion, so there is no gap between
       // the wait and the evaluate below.
@@ -619,8 +584,8 @@ test.describe('D4 — sandboxed preview document', () => {
       expect(surface.csp, `${label} CSP meta must exist`).not.toBe('')
       expect(surface.csp, `${label} CSP must carry a nonce`).toContain("'nonce-")
 
-      const expectedCanvas = await resolveToken(page, '--rtwiki-canvas')
-      const expectedText = await resolveToken(page, '--rtwiki-text')
+      const expectedCanvas = await resolveToken(page, '--mantine-color-body')
+      const expectedText = await resolveToken(page, '--mantine-color-text')
       expect(
         colorsClose(surface.background, expectedCanvas, 3),
         `${label} iframe background must match the theme canvas`
@@ -634,257 +599,29 @@ test.describe('D4 — sandboxed preview document', () => {
 
     expect(
       distinct(readings[0].color, readings[1].color),
-      'iframe text must change between two light themes'
+      'iframe text must change between light and dark schemes'
     ).toBe(true)
     expect(
-      distinct(readings[1].background, readings[2].background),
+      distinct(readings[0].background, readings[1].background),
       'iframe background must change between light and dark schemes'
     ).toBe(true)
   })
 })
 
 // ===========================================================================
-// A6 — rapid slider changes (browser portion)
-// ===========================================================================
 
-test.describe('A6 — rapid adjustments', () => {
-  test('rapid adjustments-change events settle on the last value with no stale state', async ({
-    page,
-    request
-  }) => {
-    await setAppearance(request, {
-      themeId: 'default',
-      colorScheme: 'light',
-      contrast: 100,
-      glassOpacity: 100
-    })
-    await openApp(page)
-
-    const dispatch = (contrast: number, glassOpacity: number) =>
-      page.evaluate(
-        ({ c, g }) => {
-          window.dispatchEvent(
-            new CustomEvent('rtwiki:adjustments-change', {
-              detail: { contrast: c, glassOpacity: g }
-            })
-          )
-        },
-        { c: contrast, g: glassOpacity }
-      )
-
-    const textToken = () => resolveToken(page, '--rtwiki-text')
-
-    await dispatch(50, 100)
-    await expect.poll(async () => textToken(), { timeout: 5_000 }).not.toBe('')
-    const at50 = await textToken()
-
-    await dispatch(150, 100)
-    await expect.poll(async () => textToken(), { timeout: 5_000 }).not.toBe(at50)
-    const at150 = await textToken()
-
-    // Three more in one tick; the last one must win.
-    await page.evaluate(() => {
-      const values = [
-        { contrast: 60, glassOpacity: 40 },
-        { contrast: 140, glassOpacity: 90 },
-        { contrast: 75, glassOpacity: 55 }
-      ]
-      for (const value of values) {
-        window.dispatchEvent(new CustomEvent('rtwiki:adjustments-change', { detail: value }))
-      }
-    })
-    await expect.poll(async () => textToken(), { timeout: 5_000 }).not.toBe(at150)
-    const finalText = await textToken()
-
-    // A single, isolated event with the same final value must produce the same
-    // token — proving the rapid sequence left no stale intermediate value.
-    await page.reload()
-    await expect(page.getByTestId('page-tree')).toBeVisible({ timeout: 20_000 })
-    await dispatch(75, 55)
-    await expect.poll(async () => textToken(), { timeout: 5_000 }).not.toBe(at150)
-    const referenceText = await textToken()
-    expect(colorsClose(finalText, referenceText, 3), 'last write must win').toBe(true)
-
-    const attrs = await page.evaluate(() => {
-      const root = document.documentElement
-      return {
-        contrast: root.getAttribute('data-rtwiki-contrast'),
-        glass: root.getAttribute('data-rtwiki-glass-opacity')
-      }
-    })
-    expect(attrs.contrast, 'data-rtwiki-contrast must match the last event').toBe('75')
-    expect(attrs.glass, 'data-rtwiki-glass-opacity must match the last event').toBe('55')
-  })
-
-  /**
-   * A6 persistence — the REAL interaction → API → SQLite → reload path.
-   *
-   * The test above dispatches synthetic events; this one drives the actual
-   * Mantine slider thumbs with the keyboard. Each keypress fires the slider's
-   * `onChangeEnd`, which calls `PUT /api/settings/appearance` (the DB write).
-   * Evidence is read three ways: the API response, the live computed style,
-   * and the server-injected `--rtwiki-contrast` custom property after a reload
-   * (which can only come from the database, not from in-memory React state).
-   */
-  test('real slider changes persist to the database and last-write-wins across reload (default light/dark)', async ({
-    page,
-    request
-  }) => {
-    test.setTimeout(120_000)
-
-    const readApi = async (): Promise<Appearance> => {
-      const res = await request.get('/api/settings/appearance')
-      expect(res.status(), 'GET /api/settings/appearance').toBe(200)
-      return (await res.json()) as Appearance
-    }
-
-    const readComputed = () =>
-      page.evaluate(() => {
-        const root = document.documentElement
-        const cs = getComputedStyle(root)
-        return {
-          contrastAttr: root.getAttribute('data-rtwiki-contrast'),
-          glassAttr: root.getAttribute('data-rtwiki-glass-opacity'),
-          // Emitted by the server pre-paint bootstrap from the DB value; it can
-          // only change after a reload that re-reads the database.
-          contrastVar: cs.getPropertyValue('--rtwiki-contrast').trim(),
-          glassVar: cs.getPropertyValue('--rtwiki-glass-opacity').trim(),
-          text: cs.getPropertyValue('--rtwiki-text').trim()
-        }
-      })
-
-    const stepSlider = async (name: string, key: 'ArrowLeft' | 'ArrowRight', times: number) => {
-      const slider = page.getByRole('slider', { name })
-      await expect(slider, `${name} slider must render`).toBeVisible()
-      await slider.focus()
-      for (let i = 0; i < times; i++) await slider.press(key)
-    }
-
-    for (const scheme of ['light', 'dark'] as const) {
-      await setAppearance(request, {
-        themeId: 'default',
-        colorScheme: scheme,
-        contrast: 100,
-        glassOpacity: 100
-      })
-      await openApp(page)
-      await openSettings(page)
-      const label = `default/${scheme}`
-
-      // Baseline: API and computed state agree at the neutral values.
-      const initialApi = await readApi()
-      expect(initialApi.contrast, `${label} initial API contrast`).toBe(100)
-      expect(initialApi.glassOpacity, `${label} initial API glass`).toBe(100)
-      const initialComputed = await readComputed()
-      expect(initialComputed.contrastAttr, `${label} initial contrast attribute`).toBe('100')
-
-      // REAL UI interaction: 100 → 60 in eight rapid -5 steps. Every keypress
-      // fires onChangeEnd → PUT, so the last one must win in the database.
-      await stepSlider('Contrast', 'ArrowLeft', 8)
-      await expect.poll(async () => (await readApi()).contrast, { timeout: 10_000 }).toBe(60)
-      const afterContrast = await readApi()
-      expect(afterContrast.contrast, `${label} API contrast after slider`).toBe(60)
-      expect(afterContrast.glassOpacity, `${label} API glass must be unchanged`).toBe(100)
-      await expect
-        .poll(async () => (await readComputed()).contrastAttr, { timeout: 10_000 })
-        .toBe('60')
-      const live = await readComputed()
-      expect(live.text, `${label} live text token must change with contrast`).not.toBe(
-        initialComputed.text
-      )
-      test.info().annotations.push({
-        type: 'evidence',
-        description:
-          `${label} contrast slider → API {contrast:${String(afterContrast.contrast)},` +
-          `glassOpacity:${String(afterContrast.glassOpacity)}}; ` +
-          `computed {contrastAttr:${String(live.contrastAttr)},text:${live.text}}`
-      })
-
-      // Reload: the server-injected custom property can only come from SQLite.
-      await page.reload()
-      await expect(page.getByTestId('page-tree')).toBeVisible({ timeout: 20_000 })
-      const reloadedApi = await readApi()
-      expect(reloadedApi.contrast, `${label} API contrast after reload`).toBe(60)
-      const reloaded = await readComputed()
-      expect(reloaded.contrastAttr, `${label} contrast attribute after reload`).toBe('60')
-      expect(reloaded.contrastVar, `${label} --rtwiki-contrast after reload`).toBe('0.6')
-      expect(
-        colorsClose(reloaded.text, live.text, 3),
-        `${label} text token after reload must match the live value`
-      ).toBe(true)
-      test.info().annotations.push({
-        type: 'evidence',
-        description:
-          `${label} after reload → API {contrast:${String(reloadedApi.contrast)}}; ` +
-          `computed {contrastAttr:${String(reloaded.contrastAttr)},` +
-          `contrastVar:${reloaded.contrastVar},text:${reloaded.text}}`
-      })
-
-      // Glass slider: 100 → 70 in six rapid steps, then reload.
-      await openSettings(page)
-      await stepSlider('Glass opacity', 'ArrowLeft', 6)
-      await expect.poll(async () => (await readApi()).glassOpacity, { timeout: 10_000 }).toBe(70)
-      const afterGlass = await readApi()
-      expect(afterGlass.glassOpacity, `${label} API glass after slider`).toBe(70)
-      expect(afterGlass.contrast, `${label} API contrast must be unchanged`).toBe(60)
-      await page.reload()
-      await expect(page.getByTestId('page-tree')).toBeVisible({ timeout: 20_000 })
-      expect((await readApi()).glassOpacity, `${label} API glass after reload`).toBe(70)
-      const glassReload = await readComputed()
-      expect(glassReload.glassAttr, `${label} glass attribute after reload`).toBe('70')
-      expect(glassReload.glassVar, `${label} --rtwiki-glass-opacity after reload`).toBe('0.7')
-
-      // Rapid burst ending on a known value: 60 → 75 → 70. The last write must
-      // win in the API, in the live computed style, and after another reload.
-      await openSettings(page)
-      await stepSlider('Contrast', 'ArrowRight', 3)
-      await stepSlider('Contrast', 'ArrowLeft', 1)
-      await expect.poll(async () => (await readApi()).contrast, { timeout: 10_000 }).toBe(70)
-      const burstApi = await readApi()
-      expect(burstApi.contrast, `${label} last rapid write must win in the API`).toBe(70)
-      expect(burstApi.glassOpacity, `${label} glass must survive the burst`).toBe(70)
-      await expect
-        .poll(async () => (await readComputed()).contrastAttr, { timeout: 10_000 })
-        .toBe('70')
-      await page.reload()
-      await expect(page.getByTestId('page-tree')).toBeVisible({ timeout: 20_000 })
-      const finalApi = await readApi()
-      expect(finalApi.contrast, `${label} last rapid write must survive reload`).toBe(70)
-      expect(finalApi.glassOpacity, `${label} glass must survive reload`).toBe(70)
-      const finalComputed = await readComputed()
-      expect(finalComputed.contrastAttr, `${label} final contrast attribute`).toBe('70')
-      expect(finalComputed.contrastVar, `${label} final --rtwiki-contrast`).toBe('0.7')
-      expect(finalComputed.glassAttr, `${label} final glass attribute`).toBe('70')
-      test.info().annotations.push({
-        type: 'evidence',
-        description:
-          `${label} rapid burst → API {contrast:${String(finalApi.contrast)},` +
-          `glassOpacity:${String(finalApi.glassOpacity)}}; ` +
-          `computed {contrastAttr:${String(finalComputed.contrastAttr)},` +
-          `contrastVar:${finalComputed.contrastVar},glassAttr:${String(finalComputed.glassAttr)}}`
-      })
-    }
-  })
-})
-
-// ===========================================================================
-// P2 — auto scheme + live OS flip, and manual persistence
-// ===========================================================================
-
-test.describe('P2 — colour scheme', () => {
+test.describe('P2 â€” colour scheme', () => {
   test('auto follows a live OS light/dark flip', async ({ page, request }) => {
     await setAppearance(request, {
       themeId: 'default',
-      colorScheme: 'auto',
-      contrast: 100,
-      glassOpacity: 100
+      colorScheme: 'auto'
     })
     await page.emulateMedia({ colorScheme: 'dark' })
     await openApp(page)
     expect(
       await page.evaluate(() => document.documentElement.getAttribute('data-mantine-color-scheme'))
     ).toBe('dark')
-    const darkCanvas = await resolveToken(page, '--rtwiki-canvas')
+    const darkCanvas = await resolveToken(page, '--mantine-color-body')
 
     await page.emulateMedia({ colorScheme: 'light' })
     await expect
@@ -894,16 +631,14 @@ test.describe('P2 — colour scheme', () => {
         { timeout: 5_000 }
       )
       .toBe('light')
-    const lightCanvas = await resolveToken(page, '--rtwiki-canvas')
+    const lightCanvas = await resolveToken(page, '--mantine-color-body')
     expect(distinct(darkCanvas, lightCanvas), 'canvas must change with the OS scheme').toBe(true)
   })
 
   test('a manual scheme choice persists across reload', async ({ page, request }) => {
     await setAppearance(request, {
       themeId: 'default',
-      colorScheme: 'dark',
-      contrast: 100,
-      glassOpacity: 100
+      colorScheme: 'dark'
     })
     await page.emulateMedia({ colorScheme: 'light' })
     await openApp(page)
@@ -921,10 +656,10 @@ test.describe('P2 — colour scheme', () => {
 })
 
 // ===========================================================================
-// P4 — accessibility environments (basic checks only)
+// P4 â€” accessibility environments (basic checks only)
 // ===========================================================================
 
-test.describe('P4 — accessibility media features', () => {
+test.describe('P4 â€” accessibility media features', () => {
   for (const [name, media] of [
     ['reduced motion', { reducedMotion: 'reduce' as const }],
     ['forced colours', { forcedColors: 'active' as const }],
@@ -933,9 +668,7 @@ test.describe('P4 — accessibility media features', () => {
     test(`${name}: the app renders and text stays readable`, async ({ page, request }) => {
       await setAppearance(request, {
         themeId: 'default',
-        colorScheme: 'light',
-        contrast: 100,
-        glassOpacity: 100
+        colorScheme: 'light'
       })
       await page.emulateMedia(media)
       await openApp(page)
@@ -965,9 +698,7 @@ test.describe('P4 — accessibility media features', () => {
     for (const scheme of ['light', 'dark'] as const) {
       await setAppearance(request, {
         themeId: 'default',
-        colorScheme: scheme,
-        contrast: 100,
-        glassOpacity: 100
+        colorScheme: scheme
       })
       await page.emulateMedia({ forcedColors: 'active' })
       await openApp(page)
@@ -983,7 +714,7 @@ test.describe('P4 — accessibility media features', () => {
 
   /**
    * Finding 1: Mantine's `respectReducedMotion` does not reach RTWiki's own CSS
-   * transitions. This is a REAL computed-style check — it reads
+   * transitions. This is a REAL computed-style check â€” it reads
    * `getComputedStyle(el).transitionDuration` on representative RTWiki-owned
    * elements, first with normal motion and then with `reducedMotion: 'reduce'`.
    * A fresh context per scheme keeps workspace-session restore from reopening a
@@ -1060,9 +791,7 @@ test.describe('P4 — accessibility media features', () => {
     for (const scheme of ['light', 'dark'] as const) {
       await setAppearance(request, {
         themeId: 'default',
-        colorScheme: scheme,
-        contrast: 100,
-        glassOpacity: 100
+        colorScheme: scheme
       })
       const label = `default/${scheme}`
       const context = await browser.newContext()

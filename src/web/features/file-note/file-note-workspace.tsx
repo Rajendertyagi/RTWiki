@@ -36,6 +36,7 @@ import {
   IconWorld
 } from '@tabler/icons-react'
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { LoadingState } from '../../components/workspace-state.js'
 import { UI_TEXT } from '../../config/index.js'
 import { convertPage } from '../../services/pages-api.js'
 import { RTWIKI_SCROLL } from '../../theme/registry.js'
@@ -869,11 +870,7 @@ export default function FileNoteWorkspace({
   const renderPreview = (): JSX.Element | null => {
     if (content === null || strategy === null) return null
     if (loading) {
-      return (
-        <Text size="sm" c="dimmed" data-testid="file-note-loading">
-          {UI_TEXT.fileNoteLoading}
-        </Text>
-      )
+      return <LoadingState label={UI_TEXT.fileNoteLoading} testId="file-note-loading" />
     }
     if (loadError !== null) {
       return (
@@ -918,7 +915,6 @@ export default function FileNoteWorkspace({
             <Stack gap="sm">
               <Alert
                 icon={<IconInfoCircle size={16} />}
-                color="blue"
                 variant="light"
                 data-testid="file-note-no-searchable-text"
               >
@@ -1015,7 +1011,7 @@ export default function FileNoteWorkspace({
             )}
           </div>
         ) : (
-          <Alert icon={<IconInfoCircle size={16} />} color="blue" variant="light">
+          <Alert icon={<IconInfoCircle size={16} />} variant="light">
             {UI_TEXT.fileNoteMediaUnsupported}
           </Alert>
         )
@@ -1070,7 +1066,7 @@ export default function FileNoteWorkspace({
 
       {content === null ? (
         <>
-          <Alert icon={<IconInfoCircle size={16} />} color="blue" variant="light">
+          <Alert icon={<IconInfoCircle size={16} />} variant="light">
             {UI_TEXT.fileNoteNoAttachment}
           </Alert>
           <Group gap="sm" wrap="wrap">

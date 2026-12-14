@@ -3,7 +3,9 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { join, relative } from 'node:path'
 
 /**
- * Phase 2 source-level consumer gates for the theme coverage plan.
+ * Phase 2 source-level consumer gates for the theme coverage plan, extended
+ * in Phase 3 with the .ts literal-colour scan and the legacy-alias / blue /
+ * raw-control / !important gates (see the Phase 3 section at the end).
  *
  * Every check here is static: it reads source text from disk and asserts on it.
  * No browser, server, network, or computed-style work happens in this file —
@@ -121,6 +123,7 @@ const NAMED_COLOURS = [
   'maroon',
   'silver',
   'gold',
+  'grape',
   'coral',
   'crimson',
   'indigo',
@@ -230,24 +233,31 @@ const C9_BASELINE: readonly BaselineEntry[] = [
   },
   {
     file: 'src/web/theme/mantine-base.ts',
-    line: 19,
-    value: 'rgba(0,0,0,0.05)',
+    line: 64,
+    value: 'rgba(0, 0, 0, 0.04)',
     disposition: 'allowlist',
-    note: 'fixed Mantine xs shadow'
+    note: 'fixed Mantine xs shadow (Phase 0 approved)'
   },
   {
     file: 'src/web/theme/mantine-base.ts',
-    line: 20,
-    value: 'rgba(0,0,0,0.08)',
+    line: 65,
+    value: 'rgba(0, 0, 0, 0.07)',
     disposition: 'allowlist',
-    note: 'fixed Mantine sm shadow'
+    note: 'fixed Mantine sm shadow (Phase 0 approved)'
   },
   {
     file: 'src/web/theme/mantine-base.ts',
-    line: 21,
-    value: 'rgba(0,0,0,0.12)',
+    line: 66,
+    value: 'rgba(0, 0, 0, 0.10)',
     disposition: 'allowlist',
-    note: 'fixed Mantine md shadow'
+    note: 'fixed Mantine md shadow (Phase 0 approved)'
+  },
+  {
+    file: 'src/web/theme/mantine-base.ts',
+    line: 67,
+    value: 'rgba(0, 0, 0, 0.14)',
+    disposition: 'allowlist',
+    note: 'fixed Mantine lg shadow (Phase 0 approved)'
   }
 ]
 
@@ -310,7 +320,10 @@ const SEMANTIC_COLOUR_NAMES = new Set([
   'brown',
   'cyan',
   'gray',
+  'grape',
   'green',
+  'indigo',
+  'lime',
   'orange',
   'pink',
   'purple',
@@ -467,8 +480,8 @@ const THIRD_PARTY_SURFACES: readonly ThirdPartySurface[] = [
     name: 'KaTeX stylesheet',
     file: 'main.tsx',
     disposition: 'accepted-static',
-    pattern: ['katex/dist/katex.min.css'],
-    note: 'static third-party stylesheet, accepted as-is (main.tsx:46)'
+    pattern: ['features/markdown/katex-layered.css'],
+    note: 'static third-party stylesheet in @layer third-party via the katex-layered.css wrapper, eagerly imported from the entry so .katex-mathml stays hidden on first paint (main.tsx:48)'
   },
   {
     name: 'Mermaid renderer',
@@ -487,11 +500,11 @@ const THIRD_PARTY_SURFACES: readonly ThirdPartySurface[] = [
     file: 'main.tsx',
     disposition: 'bridged-to-theme',
     pattern: [
-      '@mantine/dates/styles.css',
-      '@mantine/notifications/styles.css',
-      '@mantine/schedule/styles.css'
+      '@mantine/dates/styles.layer.css',
+      '@mantine/notifications/styles.layer.css',
+      '@mantine/schedule/styles.layer.css'
     ],
-    note: 'Mantine stylesheets bridged to theme (main.tsx:5-8)'
+    note: 'Mantine layered stylesheets (@layer mantine) bridged to theme (main.tsx:4-7)'
   }
 ]
 
@@ -540,19 +553,19 @@ const PSEUDO_SURFACES: readonly PseudoSurface[] = [
   {
     name: 'focus ring — sidebar',
     file: 'layout/sidebar.module.css',
-    pattern: [':focus-visible', 'var(--rtwiki-focus-ring-width)', 'var(--mantine-color-blue-'],
+    pattern: [':focus-visible', 'var(--rtwiki-focus-ring-width)', 'var(--mantine-primary-color-'],
     note: 'sidebar focus ring (sidebar.module.css:130)'
   },
   {
     name: 'focus ring — pane divider',
     file: 'layout/pane-divider.module.css',
-    pattern: [':focus-visible', 'var(--rtwiki-focus-ring-width)', 'var(--mantine-color-blue-'],
+    pattern: [':focus-visible', 'var(--rtwiki-focus-ring-width)', 'var(--mantine-primary-color-'],
     note: 'pane divider focus ring (pane-divider.module.css:41)'
   },
   {
     name: 'focus ring — tab strip',
     file: 'features/tabs/tab-strip.module.css',
-    pattern: [':focus-visible', 'var(--rtwiki-focus-ring-width)', 'var(--mantine-color-blue-'],
+    pattern: [':focus-visible', 'var(--rtwiki-focus-ring-width)', 'var(--mantine-primary-color-'],
     note: 'tab focus ring (tab-strip.module.css:167)'
   },
   {
@@ -607,4 +620,346 @@ describe('C10 — pseudo / UA surface inventory', () => {
       }
     })
   }
+})
+
+// ---------------------------------------------------------------------------
+// Phase 3 gates — .ts literal colours, legacy aliases, blue, raw controls,
+// !important (docs/PLAN_UI_UX_OVERHAUL.md Phase 3)
+// ---------------------------------------------------------------------------
+
+/** C5 `isAllowed()` prop semantics, reused for plain `.ts` files. */
+function isAllowedTsValue(value: string): boolean {
+  return (
+    ALLOWED_KEYWORDS.has(value) || SEMANTIC_COLOUR_NAMES.has(value) || value.startsWith('var(--')
+  )
+}
+
+function relOf(absolute: string): string {
+  return relative(REPO_ROOT, absolute).replace(/\\/g, '/')
+}
+
+describe('Phase 3 — literal colours in plain .ts (C9/C5 extension)', () => {
+  // Files excluded from the .ts scan only: theme definitions, the measured
+  // SVG palette-remap table, and generated runtime source. The existing C9
+  // (.css + mantine-base.ts) and C5 (.tsx) scans are unchanged.
+  const excluded = (rel: string): boolean =>
+    rel.startsWith('src/web/theme/') ||
+    rel === 'src/web/features/rich-editor/blocks/diagram-dark-adapt.ts' ||
+    rel === 'src/web/features/html/diagram-runtime-source.ts'
+
+  const tsFiles = collectFiles(WEB_ROOT, '.ts').filter((file) => !excluded(relOf(file)))
+
+  // Known false positives: the prose word 'grey' survives stripComments()
+  // because the scanner desyncs on nested quotes in BOOTSTRAP_SCRIPT,
+  // swallowing the block-comment opener above it. Helper fix deferred.
+  const TS_BASELINE: readonly BaselineEntry[] = [
+    {
+      file: 'src/web/features/html/preview-document.ts',
+      line: 300,
+      value: 'grey',
+      disposition: 'tracked-debt',
+      note: 'prose word; stripComments desync on BOOTSTRAP_SCRIPT nested quotes'
+    },
+    {
+      file: 'src/web/features/html/preview-document.ts',
+      line: 304,
+      value: 'grey',
+      disposition: 'tracked-debt',
+      note: 'prose word; stripComments desync on BOOTSTRAP_SCRIPT nested quotes'
+    }
+  ]
+
+  it('scans the plain .ts tree outside the exclusions', () => {
+    expect(tsFiles.length).toBeGreaterThan(20)
+    expect(tsFiles.some((file) => file.endsWith('preview-document.ts'))).toBe(true)
+  })
+
+  it('introduces no new literal colour in .ts', () => {
+    const allowed = new Map<string, number>()
+    for (const entry of TS_BASELINE) {
+      const key = `${entry.file}::${entry.value}`
+      allowed.set(key, (allowed.get(key) ?? 0) + 1)
+    }
+    const unexpected: string[] = []
+    for (const literal of findLiterals(tsFiles)) {
+      if (isAllowedTsValue(literal.value)) continue
+      const key = `${literal.file}::${literal.value}`
+      const permitted = allowed.get(key) ?? 0
+      if (permitted > 0) {
+        allowed.set(key, permitted - 1)
+      } else {
+        unexpected.push(`${literal.file}:${literal.line} ${literal.value}`)
+      }
+    }
+    expect(unexpected, `New literal colour(s) in .ts:\n${unexpected.join('\n')}`).toEqual([])
+  })
+})
+
+describe('Phase 3 — legacy surface aliases', () => {
+  // Exact var names only (negative lookahead), so retained vars such as
+  // --rtwiki-panel-max-height / --rtwiki-pane-width / --rtwiki-rail-width do
+  // not match. This file and theme-coverage.test.ts are excluded: they name
+  // the retired tokens to assert their absence.
+  const LEGACY_ALIAS_RE =
+    /--rtwiki-(?:canvas|pane|rail|elevated|border|chrome-surface|chrome-border|text|text-muted|hover|selected)(?![-\w])/g
+  const EXCLUDED_TESTS = new Set(['tests/theme-consumers.test.ts', 'tests/theme-coverage.test.ts'])
+
+  const webFiles = [
+    ...collectFiles(WEB_ROOT, '.css'),
+    ...collectFiles(WEB_ROOT, '.ts'),
+    ...collectFiles(WEB_ROOT, '.tsx')
+  ]
+  const browserSpecs = collectFiles(join(REPO_ROOT, 'tests', 'browser'), '.pwspec.ts')
+  const unitTests = collectFiles(join(REPO_ROOT, 'tests'), '.test.ts').filter(
+    (file) => !EXCLUDED_TESTS.has(relOf(file))
+  )
+
+  it('finds no legacy alias in web sources or specs', () => {
+    const offenders: string[] = []
+    for (const file of [...webFiles, ...browserSpecs, ...unitTests]) {
+      const rel = relOf(file)
+      const source = readFileSync(file, 'utf8')
+      for (const match of source.matchAll(LEGACY_ALIAS_RE)) {
+        offenders.push(`${rel}: ${match[0]}`)
+      }
+    }
+    expect(offenders, `Legacy alias(es) remain:\n${offenders.join('\n')}`).toEqual([])
+  })
+})
+
+describe('Phase 3 — unauthorized blue', () => {
+  const BLUE_VAR_RE = /--mantine-color-blue(?:-[\w-]+)?/g
+  const BLUE_PROP_RE = /color="blue"|color=\{[^}]*['"]blue['"][^}]*\}|color:\s*['"]blue['"]/g
+
+  interface BlueAllowlistEntry {
+    file: string
+    kind: 'var' | 'prop'
+    count: number
+    note: string
+  }
+
+  const BLUE_ALLOWLIST: readonly BlueAllowlistEntry[] = [
+    {
+      file: 'src/web/features/dashboard/page-card.module.css',
+      kind: 'var',
+      count: 3,
+      note: 'rich note-type categorical badge accent (page-card.module.css:30-32)'
+    },
+    {
+      file: 'src/web/features/rich-editor/blocks/callout.module.css',
+      kind: 'var',
+      count: 3,
+      note: 'info semantic callout (callout.module.css:32-37)'
+    },
+    {
+      file: 'src/web/features/calendar/schedule-events.ts',
+      kind: 'prop',
+      count: 1,
+      note: 'user schedule event colour (schedule-events.ts:17)'
+    }
+  ]
+
+  const EXCLUDED = new Set(['src/web/features/rich-editor/blocks/diagram-dark-adapt.ts'])
+  const files = [
+    ...collectFiles(WEB_ROOT, '.css'),
+    ...collectFiles(WEB_ROOT, '.ts'),
+    ...collectFiles(WEB_ROOT, '.tsx')
+  ].filter((file) => !EXCLUDED.has(relOf(file)))
+
+  it('finds no blue outside the Phase 3 allowlist', () => {
+    const permitted = new Map<string, number>()
+    for (const entry of BLUE_ALLOWLIST) {
+      permitted.set(`${entry.file}::${entry.kind}`, entry.count)
+    }
+    const offenders: string[] = []
+    for (const file of files) {
+      const rel = relOf(file)
+      const code = stripComments(readFileSync(file, 'utf8'))
+      const checks: Array<{ kind: 'var' | 'prop'; re: RegExp }> = [
+        { kind: 'var', re: BLUE_VAR_RE },
+        { kind: 'prop', re: BLUE_PROP_RE }
+      ]
+      for (const { kind, re } of checks) {
+        for (const match of code.matchAll(re)) {
+          const key = `${rel}::${kind}`
+          const left = permitted.get(key) ?? 0
+          if (left > 0) {
+            permitted.set(key, left - 1)
+          } else {
+            offenders.push(`${rel}: ${match[0]}`)
+          }
+        }
+      }
+    }
+    expect(offenders, `Unauthorized blue:\n${offenders.join('\n')}`).toEqual([])
+  })
+})
+
+describe('Phase 3 — raw button / file input', () => {
+  const BUTTON_ALLOWLIST: ReadonlyArray<{ file: string; count: number; note: string }> = [
+    {
+      file: 'src/web/components/window-chrome.tsx',
+      count: 3,
+      note: 'Windows caption buttons (W-013)'
+    },
+    {
+      file: 'src/web/features/rich-editor/blocks/block-resize.tsx',
+      count: 1,
+      note: 'pointer-capture resize drag grip'
+    },
+    {
+      file: 'src/web/features/workspace/swatch-panel.tsx',
+      count: 1,
+      note: 'roving-tabindex swatch grid'
+    }
+  ]
+  const FILE_INPUT_ALLOWLIST: ReadonlyArray<{ file: string; count: number; note: string }> = [
+    {
+      file: 'src/web/features/file-note/file-note-workspace.tsx',
+      count: 1,
+      note: 'hidden file input'
+    },
+    { file: 'src/web/features/pages/new-page-dialog.tsx', count: 1, note: 'hidden file input' }
+  ]
+
+  const tsxFiles = collectFiles(WEB_ROOT, '.tsx')
+
+  it('finds no raw <button> outside the allowlist', () => {
+    const permitted = new Map(BUTTON_ALLOWLIST.map((e) => [e.file, e.count]))
+    const offenders: string[] = []
+    for (const file of tsxFiles) {
+      const rel = relOf(file)
+      const code = stripComments(readFileSync(file, 'utf8'))
+      for (const match of code.matchAll(/<button\b/g)) {
+        const left = permitted.get(rel) ?? 0
+        if (left > 0) {
+          permitted.set(rel, left - 1)
+        } else {
+          offenders.push(`${rel}: ${match[0]}`)
+        }
+      }
+    }
+    expect(offenders, `Raw <button>(s) outside allowlist:\n${offenders.join('\n')}`).toEqual([])
+  })
+
+  it('finds no raw <input> outside the file-input allowlist', () => {
+    const permitted = new Map(FILE_INPUT_ALLOWLIST.map((e) => [e.file, e.count]))
+    const offenders: string[] = []
+    for (const file of tsxFiles) {
+      const rel = relOf(file)
+      const code = stripComments(readFileSync(file, 'utf8'))
+      for (const match of code.matchAll(/<input\b[^>]*>/g)) {
+        const left = permitted.get(rel) ?? 0
+        if (left > 0 && match[0].includes('type="file"')) {
+          permitted.set(rel, left - 1)
+        } else {
+          offenders.push(`${rel}: ${match[0].slice(0, 60)}`)
+        }
+      }
+    }
+    expect(offenders, `Raw <input>(s) outside allowlist:\n${offenders.join('\n')}`).toEqual([])
+  })
+})
+
+describe('Phase 3 — !important', () => {
+  interface ImportantEntry {
+    file: string
+    declaration: string
+    note: string
+  }
+
+  // Per-site allowlist: tab-strip .tabDragging (5) competes with RTWiki's own
+  // unlayered .tab:hover/.tabActive; customization reduced-motion block (7)
+  // is asserted verbatim by theme-motion-gate.test.ts.
+  const IMPORTANT_ALLOWLIST: readonly ImportantEntry[] = [
+    {
+      file: 'src/web/features/tabs/tab-strip.module.css',
+      declaration: 'cursor: grabbing',
+      note: '.tabDragging cursor'
+    },
+    {
+      file: 'src/web/features/tabs/tab-strip.module.css',
+      declaration: 'background: var(--rtwiki-surface-floating',
+      note: '.tabDragging background'
+    },
+    {
+      file: 'src/web/features/tabs/tab-strip.module.css',
+      declaration: 'border-radius: var(--mantine-radius-md)',
+      note: '.tabDragging border-radius'
+    },
+    {
+      file: 'src/web/features/tabs/tab-strip.module.css',
+      declaration: 'z-index: var(--rtwiki-z-tab-drag)',
+      note: '.tabDragging z-index'
+    },
+    {
+      file: 'src/web/features/tabs/tab-strip.module.css',
+      declaration: 'transition: none',
+      note: '.tabDragging transition'
+    },
+    {
+      file: 'src/web/theme/customization.css',
+      declaration: '--rtwiki-motion-fast: 0ms',
+      note: 'reduced-motion token override'
+    },
+    {
+      file: 'src/web/theme/customization.css',
+      declaration: '--rtwiki-motion-tab: 0ms',
+      note: 'reduced-motion token override'
+    },
+    {
+      file: 'src/web/theme/customization.css',
+      declaration: '--rtwiki-motion-tree-hover: 0ms',
+      note: 'reduced-motion token override'
+    },
+    {
+      file: 'src/web/theme/customization.css',
+      declaration: '--rtwiki-motion-card-hover: 0ms',
+      note: 'reduced-motion token override'
+    },
+    {
+      file: 'src/web/theme/customization.css',
+      declaration: '--rtwiki-motion-tree-quick: 0ms',
+      note: 'reduced-motion token override'
+    },
+    {
+      file: 'src/web/theme/customization.css',
+      declaration: 'transition: none',
+      note: 'reduced-motion markdown link transition'
+    },
+    {
+      file: 'src/web/theme/customization.css',
+      declaration: 'transition: none',
+      note: 'reduced-motion window-chrome transition'
+    }
+  ]
+
+  const cssFiles = collectFiles(WEB_ROOT, '.css')
+
+  it('finds no !important outside the per-site allowlist', () => {
+    const permitted = new Map<string, number>()
+    for (const entry of IMPORTANT_ALLOWLIST) {
+      permitted.set(entry.file, (permitted.get(entry.file) ?? 0) + 1)
+    }
+    const offenders: string[] = []
+    for (const file of cssFiles) {
+      const rel = relOf(file)
+      const code = stripComments(readFileSync(file, 'utf8'))
+      const found = [...code.matchAll(/!important/g)].length
+      const left = permitted.get(rel) ?? 0
+      if (found > left) {
+        offenders.push(`${rel}: ${found} !important, allowlist ${left}`)
+      }
+    }
+    expect(offenders, `Unauthorized !important:\n${offenders.join('\n')}`).toEqual([])
+  })
+
+  it('allowlisted declarations are still present at their sites', () => {
+    for (const entry of IMPORTANT_ALLOWLIST) {
+      const code = stripComments(readWeb(entry.file.replace('src/web/', '')))
+      expect(code, `${entry.file} ${entry.declaration} (${entry.note})`).toContain(
+        entry.declaration
+      )
+    }
+  })
 })

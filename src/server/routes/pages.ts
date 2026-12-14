@@ -4,17 +4,26 @@ import {
   BatchCreatePagesSchema,
   ConvertPageSchema,
   CreatePageSchema,
+  UpdateDiagramSourceSchema,
   UpdatePageSchema
 } from '@rtwiki/shared/schemas/pages'
 import type { Context } from 'hono'
 import { Hono } from 'hono'
 import { describeRoute, resolver, validator } from 'hono-openapi'
-import type { getDb } from '../database/index.js'
 // The version conflict is raised by the repository's guarded write, and the
 // service layer passes it through untranslated, so the route maps it to 409.
 // `page-service.ts` re-exports `HierarchyError` for the same reason; re-exporting
 // this class there would be the tidier home, but the route is the only layer that
 // turns repository errors into HTTP, and one mapping beats two that can disagree.
+import { toAiAttachmentSummary } from '../attachments/attachment-ai-summary.js'
+import { attachmentIdsInContent } from '../attachments/attachment-references.js'
+import { getAttachmentsByIds } from '../attachments/attachment-repository.js'
+import type { getDb } from '../database/index.js'
+import {
+  extractDiagrams,
+  parseDiagramIndex,
+  updateDiagramSource
+} from '../diagrams/diagram-extraction.js'
 import type { Logger } from '../logging/index.js'
 import { AI_SAFE_TAG, jsonRequestGuard, rtwikiValidationHook } from '../openapi/index.js'
 import { PageVersionConflictError } from '../repositories/page-repository.js'
@@ -244,6 +253,194 @@ export function createPageRoutes(getDbFn: () => ReturnType<typeof getDb>, logger
         }
         return c.json({ page })
       } catch (err) {
+        return internalErrorResponse(c, err, logger)
+      }
+    }
+  )
+
+  /**
+   * The living attachments a page references (ADR-057), so an external AI can
+   * go page → attachment id → `/text` or `/markdown` without parsing content.
+   * Metadata only; a page that references nothing returns an empty list.
+   */
+  routes.get(
+    '/:id/attachments',
+    describeRoute({
+      tags: [AI_SAFE_TAG],
+      summary: 'List the attachments a page references',
+      description: 'Returns metadata for living attachments referenced by the page content.',
+      responses: { 200: { description: 'Attachment list' }, 404: { description: 'Not found' } }
+    }),
+    (c) => {
+      try {
+        const db = getDbFn()
+        const page = service.getPage(db, c.req.param('id'))
+        if (!page) {
+          return c.json({ error: 'Page not found' }, 404)
+        }
+        const ids = attachmentIdsInContent(page.content)
+        const byId = new Map(
+          getAttachmentsByIds(db, ids).map((record) => [record.id, toAiAttachmentSummary(record)])
+        )
+        const attachments = ids.flatMap((id) => {
+          const summary = byId.get(id)
+          return summary ? [summary] : []
+        })
+        return c.json({ attachments, total: attachments.length })
+      } catch (err) {
+        return internalErrorResponse(c, err, logger)
+      }
+    }
+  )
+
+  /**
+   * Diagram sources on a page (ADR-057), so an external AI can read
+   * Mermaid/PlantUML/Graphviz source without parsing the whole content JSON.
+   * Source only: nothing is rendered or executed. Malformed stored content
+   * answers 422 rather than an empty list, so corruption stays visible.
+   */
+  routes.get(
+    '/:id/diagrams',
+    describeRoute({
+      tags: [AI_SAFE_TAG],
+      summary: 'List diagram sources on a page',
+      description:
+        'Returns diagram sources addressed by traversal index. Source only; nothing is rendered.',
+      responses: {
+        200: { description: 'Diagram list' },
+        404: { description: 'Not found' },
+        422: { description: 'Stored content is malformed' }
+      }
+    }),
+    (c) => {
+      try {
+        const db = getDbFn()
+        const page = service.getPage(db, c.req.param('id'))
+        if (!page) {
+          return c.json({ error: 'Page not found' }, 404)
+        }
+        const result = extractDiagrams(page.pageType, page.content)
+        if (!result.ok) {
+          return c.json({ error: result.error }, 422)
+        }
+        return c.json({ diagrams: result.diagrams, total: result.diagrams.length })
+      } catch (err) {
+        return internalErrorResponse(c, err, logger)
+      }
+    }
+  )
+
+  routes.get(
+    '/:id/diagrams/:index',
+    describeRoute({
+      tags: [AI_SAFE_TAG],
+      summary: 'Read one diagram source by index',
+      description: 'Returns the diagram at the traversal index from the list endpoint.',
+      responses: {
+        200: { description: 'Diagram' },
+        400: { description: 'Invalid index' },
+        404: { description: 'Not found' },
+        422: { description: 'Stored content is malformed' }
+      }
+    }),
+    (c) => {
+      try {
+        const db = getDbFn()
+        const page = service.getPage(db, c.req.param('id'))
+        if (!page) {
+          return c.json({ error: 'Page not found' }, 404)
+        }
+        const parsedIndex = parseDiagramIndex(c.req.param('index') ?? '')
+        if (!parsedIndex.ok) {
+          return c.json({ error: 'Diagram index must be a non-negative integer' }, 400)
+        }
+        const result = extractDiagrams(page.pageType, page.content)
+        if (!result.ok) {
+          return c.json({ error: result.error }, 422)
+        }
+        const diagram = result.diagrams[parsedIndex.index]
+        if (!diagram) {
+          return c.json({ error: 'Diagram not found' }, 404)
+        }
+        return c.json({ diagram })
+      } catch (err) {
+        return internalErrorResponse(c, err, logger)
+      }
+    }
+  )
+
+  /**
+   * Targeted diagram edit (ADR-057 Phase 4): rewrites one diagram source by
+   * traversal index through the normal page-update path, so the `version`
+   * CAS, revision capture and search reindex are the shared ones. `version`
+   * must come from the same read that produced `index`. Source only: nothing
+   * is rendered or executed. A missing page answers 404 before the index is
+   * examined, so page-not-found always wins over a malformed address.
+   */
+  routes.patch(
+    '/:id/diagrams/:index',
+    describeRoute({
+      tags: [AI_SAFE_TAG],
+      summary: 'Update one diagram source by index',
+      description:
+        'Rewrites the diagram source at the traversal index from the list endpoint. The version field is the optimistic-lock token from the same read.',
+      parameters: [
+        { in: 'path', name: 'id', required: true, schema: { type: 'string' } },
+        { in: 'path', name: 'index', required: true, schema: { type: 'integer', minimum: 0 } }
+      ],
+      requestBody: {
+        required: true,
+        content: { 'application/json': { schema: resolver(UpdateDiagramSourceSchema) } }
+      },
+      responses: {
+        200: { description: 'Updated page' },
+        400: { description: 'Invalid index or body' },
+        404: { description: 'Not found' },
+        409: { description: 'Version conflict' },
+        422: { description: 'Stored content is malformed' }
+      }
+    }),
+    jsonRequestGuard(MAX_PAGE_JSON_BODY_BYTES),
+    validator('json', UpdateDiagramSourceSchema, rtwikiValidationHook),
+    (c) => {
+      try {
+        const db = getDbFn()
+        const page = service.getPage(db, c.req.param('id') ?? '')
+        if (!page) {
+          return c.json({ error: 'Page not found' }, 404)
+        }
+        const parsedIndex = parseDiagramIndex(c.req.param('index') ?? '')
+        if (!parsedIndex.ok) {
+          return c.json({ error: 'Diagram index must be a non-negative integer' }, 400)
+        }
+        const body = c.req.valid('json')
+        const result = updateDiagramSource(
+          page.pageType,
+          page.content,
+          parsedIndex.index,
+          body.source,
+          body.language
+        )
+        if (!result.ok) {
+          return result.reason === 'malformed'
+            ? c.json({ error: result.error }, 422)
+            : c.json({ error: 'Diagram not found' }, 404)
+        }
+        const updated = service.updatePage(db, page.id, {
+          content: result.content,
+          version: body.version
+        })
+        if (!updated) {
+          return c.json({ error: 'Page not found' }, 404)
+        }
+        return c.json({ page: updated })
+      } catch (err) {
+        if (err instanceof PageVersionConflictError) {
+          return c.json({ error: PAGE_VERSION_CONFLICT_MESSAGE }, 409)
+        }
+        if (err instanceof service.PageValidationError) {
+          return c.json({ error: err.message }, 400)
+        }
         return internalErrorResponse(c, err, logger)
       }
     }

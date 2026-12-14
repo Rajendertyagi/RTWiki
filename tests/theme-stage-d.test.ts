@@ -2,8 +2,10 @@ import { describe, expect, it } from 'bun:test'
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { Hono } from 'hono'
 import { closeDatabase, initDatabase } from '../src/server/database/index.js'
 import { runMigrations } from '../src/server/database/migrations.js'
+import { createSettingsRoutes } from '../src/server/routes/settings.js'
 import {
   isValidColorScheme,
   isValidThemeId,
@@ -44,21 +46,15 @@ describe('appearance settings storage', () => {
       const getDb = () => db
       expect(readAppearanceSettings(getDb)).toEqual({
         themeId: 'default',
-        colorScheme: 'auto',
-        contrast: 100,
-        glassOpacity: 100
+        colorScheme: 'auto'
       })
       writeAppearanceSettings(getDb, {
         themeId: 'high-contrast',
-        colorScheme: 'dark',
-        contrast: 100,
-        glassOpacity: 100
+        colorScheme: 'dark'
       })
       expect(readAppearanceSettings(getDb)).toEqual({
         themeId: 'high-contrast',
-        colorScheme: 'dark',
-        contrast: 100,
-        glassOpacity: 100
+        colorScheme: 'dark'
       })
     } finally {
       await closeDatabase()
@@ -66,7 +62,7 @@ describe('appearance settings storage', () => {
     }
   })
 
-  it('clamps out-of-range interface values on read and write', async () => {
+  it('retired contrast/glass keys are ignored on read', async () => {
     const dir = tempDir()
     try {
       const db = initDatabase(dir)
@@ -74,13 +70,12 @@ describe('appearance settings storage', () => {
       const getDb = () => db
       writeAppearanceSettings(getDb, {
         themeId: 'default',
-        colorScheme: 'auto',
-        contrast: 9999,
-        glassOpacity: -50
+        colorScheme: 'auto'
       })
       const read = readAppearanceSettings(getDb)
-      expect(read.contrast).toBe(150)
-      expect(read.glassOpacity).toBe(30)
+      expect(read).toEqual({ themeId: 'default', colorScheme: 'auto' })
+      expect('contrast' in read).toBe(false)
+      expect('glassOpacity' in read).toBe(false)
     } finally {
       await closeDatabase()
       rmSync(dir, { recursive: true, force: true })
@@ -95,11 +90,9 @@ describe('appearance settings storage', () => {
       const getDb = () => db
       writeAppearanceSettings(getDb, {
         themeId: 'high-contrast',
-        colorScheme: 'dark',
-        contrast: 100,
-        glassOpacity: 100
+        colorScheme: 'dark'
       })
-      const available = new Set(['default', 'pastel-dreams', 'catppuccin', 'vercel'])
+      const available = new Set(['default'])
       expect(readAppearanceSettings(getDb, available).themeId).toBe('default')
       expect(readAppearanceSettings(getDb).themeId).toBe('high-contrast')
     } finally {
@@ -114,9 +107,7 @@ describe('pre-paint bootstrap', () => {
     const result = buildThemeBootstrap({
       themesDir: THEMES_DIR,
       themeId: 'default',
-      colorScheme: 'auto',
-      contrast: 100,
-      glassOpacity: 100
+      colorScheme: 'auto'
     })
     expect(result.style).toContain(':root,:host{')
     expect(result.style).toContain(
@@ -125,7 +116,7 @@ describe('pre-paint bootstrap', () => {
     expect(result.style).toContain(
       ':root[data-mantine-color-scheme="dark"],:host([data-mantine-color-scheme="dark"]){'
     )
-    expect(result.style).toContain('--rtwiki-canvas:')
+    expect(result.style).toContain('--mantine-color-body:')
     expect(result.style).toContain('--rtwiki-rail-width:')
   })
 
@@ -133,9 +124,7 @@ describe('pre-paint bootstrap', () => {
     const result = buildThemeBootstrap({
       themesDir: THEMES_DIR,
       themeId: 'default',
-      colorScheme: 'auto',
-      contrast: 100,
-      glassOpacity: 100
+      colorScheme: 'auto'
     })
     expect(result.script).toContain('matchMedia')
     expect(result.script).toContain('dataset.mantineColorScheme')
@@ -149,8 +138,6 @@ describe('pre-paint bootstrap', () => {
       themesDir: THEMES_DIR,
       themeId: 'does-not-exist',
       colorScheme: 'light',
-      contrast: 100,
-      glassOpacity: 100,
       warn: (message) => warnings.push(message)
     })
     expect(result.themeId).toBe('default')
@@ -162,9 +149,9 @@ describe('pre-paint bootstrap', () => {
     const dir = tempDir()
     try {
       const bad = JSON.parse(readFileSync(join(THEMES_DIR, 'default.json'), 'utf8')) as {
-        tokens: { semantic: { light: Record<string, { $value: unknown }> } }
+        colors: { gray: string[] }
       }
-      bad.tokens.semantic.light.chromeHairline.$value = '</style><script>alert(1)</script>'
+      bad.colors.gray[0] = '</style><script>alert(1)</script>'
       writeFileSync(join(dir, 'bad.json'), JSON.stringify(bad))
       writeFileSync(join(dir, 'default.json'), readFileSync(join(THEMES_DIR, 'default.json')))
       const warnings: string[] = []
@@ -172,8 +159,6 @@ describe('pre-paint bootstrap', () => {
         themesDir: dir,
         themeId: 'bad',
         colorScheme: 'light',
-        contrast: 100,
-        glassOpacity: 100,
         warn: (message) => warnings.push(message)
       })
       expect(result.themeId).toBe('default')
@@ -181,6 +166,39 @@ describe('pre-paint bootstrap', () => {
       expect(warnings.length).toBeGreaterThan(0)
     } finally {
       rmSync(dir, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('listThemes JSON name', () => {
+  it('reads the declared JSON name, with filename fallback on read error', async () => {
+    const dir = tempDir()
+    const themesDir = tempDir()
+    try {
+      const db = initDatabase(dir)
+      await runMigrations(db)
+      writeFileSync(join(themesDir, 'default.json'), readFileSync(join(THEMES_DIR, 'default.json')))
+      writeFileSync(join(themesDir, 'broken.json'), '{not json')
+      const app = new Hono()
+      app.route(
+        '/api/settings',
+        createSettingsRoutes({
+          getDb: () => db,
+          dataDir: dir,
+          getCurrentPort: () => 8080,
+          themesDir
+        })
+      )
+      const res = await app.request('/api/settings/appearance')
+      expect(res.status).toBe(200)
+      const body = (await res.json()) as { themes: Array<{ id: string; name: string }> }
+      const byId = new Map(body.themes.map((t) => [t.id, t.name]))
+      expect(byId.get('default')).toBe('Studio Blue')
+      expect(byId.get('broken')).toBe('Broken')
+    } finally {
+      await closeDatabase()
+      rmSync(dir, { recursive: true, force: true })
+      rmSync(themesDir, { recursive: true, force: true })
     }
   })
 })

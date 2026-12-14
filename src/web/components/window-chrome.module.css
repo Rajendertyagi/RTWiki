@@ -27,8 +27,7 @@
   /* Reserve the caption controls so tabs can never sit underneath them. */
   padding-inline-end: var(--window-controls-width);
   overflow: hidden;
-  background: var(--rtwiki-chrome-bg);
-  border-bottom: 1px solid var(--rtwiki-chrome-border);
+  background: var(--rtwiki-surface-chrome);
   user-select: none;
   -webkit-user-select: none;
 }

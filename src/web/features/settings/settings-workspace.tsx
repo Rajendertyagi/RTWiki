@@ -8,26 +8,17 @@ import {
   Radio,
   ScrollArea,
   SegmentedControl,
-  Select,
-  Slider,
   Stack,
   Switch,
   Text,
   TextInput,
   Title,
+  UnstyledButton,
+  useComputedColorScheme,
   useMantineColorScheme
 } from '@mantine/core'
 import { TimeInput } from '@mantine/dates'
-import {
-  CONTRAST_DEFAULT,
-  CONTRAST_MAX,
-  CONTRAST_MIN,
-  GLASS_OPACITY_DEFAULT,
-  GLASS_OPACITY_MAX,
-  GLASS_OPACITY_MIN,
-  MAX_USER_PORT,
-  MIN_USER_PORT
-} from '@rtwiki/shared/constants'
+import { MAX_USER_PORT, MIN_USER_PORT } from '@rtwiki/shared/constants'
 import {
   IconAlertCircle,
   IconAppWindow,
@@ -42,6 +33,7 @@ import {
   IconX
 } from '@tabler/icons-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { ThemePreviewSwatch } from '../../components/theme-preview-swatch.js'
 import { AI_TOOLS_GROUP_LABELS, LAYOUT, UI_TEXT } from '../../config/index.js'
 import {
   debugLog,
@@ -79,7 +71,8 @@ import {
   updateRememberCloseChoice,
   updateServerPort
 } from '../../services/server-settings-api.js'
-import { requestAdjustments, requestThemeChange } from '../../theme/theme-provider.js'
+import { getTheme } from '../../theme/registry.js'
+import { requestThemeChange } from '../../theme/theme-provider.js'
 import { setWordWrap, useEditorPreferences } from '../workspace/editor-preferences.js'
 import type { LayoutPreferences } from '../workspace/layout-preferences.js'
 import {
@@ -192,6 +185,8 @@ export function SettingsWorkspace({
   // can be selected and shown as chosen rather than being flattened into whichever
   // side of it the OS currently happens to be on.
   const { colorScheme, setColorScheme } = useMantineColorScheme()
+  const computedColorScheme = useComputedColorScheme('light')
+  const themeCardRefs = useRef<Array<HTMLButtonElement | null>>([])
   const editorPrefs = useEditorPreferences()
   const [debugEnabled, setDebugEnabled] = useState<boolean>(() => isDebugLoggingEnabled())
   const [schedPrefs, setSchedPrefs] = useState<SchedulerPreferences>(() =>
@@ -295,27 +290,6 @@ export function SettingsWorkspace({
       settingsMounted.current = false
     }
   }, [loadSettings])
-
-  /** Persist an interface adjustment; on failure restore the previous value. */
-  const persistAdjustment = useCallback(
-    async (input: { contrast?: number; glassOpacity?: number }): Promise<void> => {
-      const previous = appearance
-      try {
-        const saved = await updateAppearance(input)
-        setAppearance(saved)
-        requestAdjustments(saved.contrast, saved.glassOpacity)
-        setAppearanceError(null)
-      } catch (error) {
-        if (previous) setAppearance(previous)
-        requestAdjustments(
-          previous?.contrast ?? CONTRAST_DEFAULT,
-          previous?.glassOpacity ?? GLASS_OPACITY_DEFAULT
-        )
-        setAppearanceError(error instanceof Error ? error.message : UI_TEXT.appearanceSaveError)
-      }
-    },
-    [appearance]
-  )
 
   /**
    * A failed read is not a dismissed notice, so the way out is to try again
@@ -458,6 +432,44 @@ export function SettingsWorkspace({
       })
   }
 
+  const selectTheme = async (value: string): Promise<void> => {
+    if (!value || value === appearance?.themeId) return
+    try {
+      await updateAppearance({ themeId: value })
+      setAppearance((current) => (current ? { ...current, themeId: value } : current))
+      requestThemeChange(value)
+      setAppearanceError(null)
+    } catch (error) {
+      setAppearanceError(error instanceof Error ? error.message : UI_TEXT.appearanceSaveError)
+    }
+  }
+
+  const onThemeCardKeyDown = (
+    event: React.KeyboardEvent<HTMLButtonElement>,
+    index: number
+  ): void => {
+    const themes = appearance?.themes ?? []
+    if (themes.length === 0) return
+    let nextIndex: number | null = null
+    if (event.key === 'ArrowRight' || event.key === 'ArrowDown') {
+      nextIndex = (index + 1) % themes.length
+    } else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') {
+      nextIndex = (index - 1 + themes.length) % themes.length
+    } else if (event.key === 'Home') {
+      nextIndex = 0
+    } else if (event.key === 'End') {
+      nextIndex = themes.length - 1
+    } else {
+      // Space/Enter activate the focused button natively (click -> selectTheme).
+      return
+    }
+    event.preventDefault()
+    const nextTheme = themes[nextIndex]
+    if (!nextTheme) return
+    themeCardRefs.current[nextIndex]?.focus()
+    void selectTheme(nextTheme.id)
+  }
+
   return (
     <div
       className={stacked ? `${classes.workspace} ${classes.workspaceStacked}` : classes.workspace}
@@ -482,7 +494,7 @@ export function SettingsWorkspace({
             {visibleSections.map((item) => {
               const active = section === item.id
               return (
-                <button
+                <UnstyledButton
                   key={item.id}
                   type="button"
                   className={
@@ -493,7 +505,7 @@ export function SettingsWorkspace({
                 >
                   <item.icon size={15} />
                   <span className={classes.navItemLabel}>{item.label}</span>
-                </button>
+                </UnstyledButton>
               )
             })}
             {visibleSections.length === 0 && (
@@ -565,36 +577,50 @@ export function SettingsWorkspace({
               <Text size="sm" c="dimmed">
                 {UI_TEXT.appearanceThemeHint}
               </Text>
-              <Group gap="xs">
-                <Text size="sm" w={500}>
-                  {UI_TEXT.appearanceThemeNameLabel}
-                </Text>
-                <Select
-                  value={appearance?.themeId ?? null}
-                  data={(appearance?.themes ?? []).map((theme) => ({
-                    value: theme.id,
-                    label: theme.name
-                  }))}
-                  placeholder={UI_TEXT.appearanceThemePlaceholder}
-                  allowDeselect={false}
-                  disabled={appearance === null}
-                  onChange={async (value) => {
-                    if (!value || value === appearance?.themeId) return
-                    try {
-                      await updateAppearance({ themeId: value })
-                      setAppearance((current) =>
-                        current ? { ...current, themeId: value } : current
-                      )
-                      requestThemeChange(value)
-                      setAppearanceError(null)
-                    } catch (error) {
-                      setAppearanceError(
-                        error instanceof Error ? error.message : UI_TEXT.appearanceSaveError
-                      )
-                    }
-                  }}
-                />
-              </Group>
+              <Text size="sm" w={500}>
+                {UI_TEXT.appearanceThemeNameLabel}
+              </Text>
+              <div
+                role="radiogroup"
+                aria-label={UI_TEXT.appearanceThemeGroupLabel}
+                className={classes.themeCards}
+                data-testid="appearance-theme-group"
+              >
+                {(appearance?.themes ?? []).map((theme, index) => {
+                  const checked = appearance?.themeId === theme.id
+                  const checkedIndex = (appearance?.themes ?? []).findIndex(
+                    (candidate) => candidate.id === appearance?.themeId
+                  )
+                  const tabIndex = checked || (checkedIndex === -1 && index === 0) ? 0 : -1
+                  return (
+                    <UnstyledButton
+                      key={theme.id}
+                      ref={(element) => {
+                        themeCardRefs.current[index] = element
+                      }}
+                      type="button"
+                      role="radio"
+                      aria-checked={checked}
+                      tabIndex={tabIndex}
+                      disabled={appearance === null}
+                      className={
+                        checked
+                          ? `${classes.themeCard} ${classes.themeCardChecked}`
+                          : classes.themeCard
+                      }
+                      data-testid={`appearance-theme-${theme.id}`}
+                      onClick={() => void selectTheme(theme.id)}
+                      onKeyDown={(event) => onThemeCardKeyDown(event, index)}
+                    >
+                      <ThemePreviewSwatch
+                        definition={getTheme(theme.id).definition}
+                        scheme={computedColorScheme}
+                        label={theme.name}
+                      />
+                    </UnstyledButton>
+                  )
+                })}
+              </div>
               {appearanceError ? (
                 <Text size="sm" c="red">
                   {appearanceError}
@@ -615,90 +641,6 @@ export function SettingsWorkspace({
                   ]}
                 />
               </Group>
-              <Divider />
-              <Box>
-                <Group justify="space-between" mb={4}>
-                  <Text size="sm" w={500}>
-                    {UI_TEXT.appearanceContrastLabel}
-                  </Text>
-                  <Button
-                    size="compact-xs"
-                    variant="subtle"
-                    disabled={appearance?.contrast === CONTRAST_DEFAULT}
-                    onClick={() => void persistAdjustment({ contrast: CONTRAST_DEFAULT })}
-                  >
-                    {UI_TEXT.appearanceReset}
-                  </Button>
-                </Group>
-                <Text size="xs" c="dimmed" mb="md">
-                  {UI_TEXT.appearanceContrastHint}
-                </Text>
-                {/*
-                 * Mantine's labelAlwaysOn label floats above the slider root
-                 * (top: -2.25rem), so the hint needs room for it. The extra
-                 * spacing is theme tokens only: the hint's margin plus the
-                 * wrapper's padding keep the label clear of the hint text at
-                 * every viewport without a hardcoded pixel offset.
-                 */}
-                <Box pt="xl">
-                  <Slider
-                    value={appearance?.contrast ?? CONTRAST_DEFAULT}
-                    min={CONTRAST_MIN}
-                    max={CONTRAST_MAX}
-                    step={5}
-                    label={(v) => `${v}%`}
-                    labelAlwaysOn
-                    thumbLabel={UI_TEXT.appearanceContrastLabel}
-                    thumbValueText={(v) => `${v}%`}
-                    disabled={appearance === null}
-                    onChange={(value) => {
-                      setAppearance((current) =>
-                        current ? { ...current, contrast: value } : current
-                      )
-                      requestAdjustments(value, appearance?.glassOpacity ?? GLASS_OPACITY_DEFAULT)
-                    }}
-                    onChangeEnd={(value) => void persistAdjustment({ contrast: value })}
-                  />
-                </Box>
-              </Box>
-              <Box>
-                <Group justify="space-between" mb={4}>
-                  <Text size="sm" w={500}>
-                    {UI_TEXT.appearanceGlassLabel}
-                  </Text>
-                  <Button
-                    size="compact-xs"
-                    variant="subtle"
-                    disabled={appearance?.glassOpacity === GLASS_OPACITY_DEFAULT}
-                    onClick={() => void persistAdjustment({ glassOpacity: GLASS_OPACITY_DEFAULT })}
-                  >
-                    {UI_TEXT.appearanceReset}
-                  </Button>
-                </Group>
-                <Text size="xs" c="dimmed" mb="md">
-                  {UI_TEXT.appearanceGlassHint}
-                </Text>
-                <Box pt="xl">
-                  <Slider
-                    value={appearance?.glassOpacity ?? GLASS_OPACITY_DEFAULT}
-                    min={GLASS_OPACITY_MIN}
-                    max={GLASS_OPACITY_MAX}
-                    step={5}
-                    label={(v) => `${v}%`}
-                    labelAlwaysOn
-                    thumbLabel={UI_TEXT.appearanceGlassLabel}
-                    thumbValueText={(v) => `${v}%`}
-                    disabled={appearance === null}
-                    onChange={(value) => {
-                      setAppearance((current) =>
-                        current ? { ...current, glassOpacity: value } : current
-                      )
-                      requestAdjustments(appearance?.contrast ?? CONTRAST_DEFAULT, value)
-                    }}
-                    onChangeEnd={(value) => void persistAdjustment({ glassOpacity: value })}
-                  />
-                </Box>
-              </Box>
             </Stack>
           ) : null}
 

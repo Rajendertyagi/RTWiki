@@ -34,7 +34,7 @@ import { IconEye, IconPencil } from '@tabler/icons-react'
  * app entry; a bare import of a plain `.css` is idempotent, so the two cannot
  * conflict.
  */
-import 'katex/dist/katex.min.css'
+import './katex-layered.css'
 import { Fragment, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { UI_TEXT } from '../../config/index.js'
 import { updatePage } from '../../services/pages-api.js'

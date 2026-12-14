@@ -96,15 +96,32 @@ function chunksPresent(): boolean {
 }
 
 /**
- * Heavy feature chunks that must stay lazy: Mermaid (diagram rendering),
- * the office-engine worker (document conversion) and pdf.js (file viewer).
- * None of them may be in the entry chunk's static import graph, or every
- * page load pays for features most pages never use. Matched by prefix
- * because Vite appends a content hash to every chunk name.
+ * Heavy feature chunks that must stay lazy: the Mermaid library (diagram
+ * rendering), the office-engine worker (document conversion) and pdf.js
+ * (file viewer). None of them may be in the entry chunk's static import
+ * graph, or every page load pays for features most pages never use.
+ * Matched by prefix because Vite appends a content hash to every chunk
+ * name.
+ *
+ * Mermaid is denied by namespace — every `mermaid*` chunk except RTWiki's
+ * own `mermaid-render-` wrapper. The narrower `mermaid.core-` prefix this
+ * gate briefly used also stopped denying `mermaid-parser.core-*` and
+ * `mermaid-workspace-*`, which the original `mermaid` prefix covered. The
+ * wrapper is the sole exclusion: in the built output it statically imports
+ * only `debug-log`/`preload-helper` and reaches the library solely via a
+ * dynamic `import()`, so an eager wrapper loads no library code at startup.
+ * (Phase 1 chunk reshuffle split the wrapper into its own chunk statically
+ * reachable from the entry via the theme showcase; before that it was
+ * inlined into the entry chunk and invisible to this graph walk, at
+ * identical startup cost.)
  */
 const HEAVY_CHUNK_PREFIXES = ['mermaid', 'office-engine', 'pdf-'] as const
 
 function isHeavyChunk(name: string): boolean {
+  // RTWiki's own wrapper chunk is the one `mermaid*` chunk allowed eager:
+  // it statically imports only debug-log/preload-helper and dynamically
+  // imports the library, so it loads no library code at startup.
+  if (name.startsWith('mermaid-render-')) return false
   return HEAVY_CHUNK_PREFIXES.some((prefix) => name.startsWith(prefix))
 }
 
@@ -209,8 +226,8 @@ describe.skipIf(!chunksPresent())('syntax highlighting is lazy in the built bund
     // vacuously if a rename ever makes the prefix stop matching.
     const heavyPresent = names.filter((n) => n.endsWith('.js') && isHeavyChunk(n))
     expect(
-      heavyPresent.some((n) => n.startsWith('mermaid')),
-      'expected a mermaid chunk in the build output'
+      heavyPresent.some((n) => n.startsWith('mermaid.core-')),
+      'expected a mermaid library chunk in the build output'
     ).toBe(true)
     expect(
       heavyPresent.some((n) => n.startsWith('office-engine')),
@@ -229,6 +246,26 @@ describe.skipIf(!chunksPresent())('syntax highlighting is lazy in the built bund
     ).toEqual([])
   })
 
+  it('keeps the BlockNote schema chunk out of the entry graph', () => {
+    // `@blocknote/core` and `rtwikiBlockSchema` are loaded on demand from the
+    // import-confirm handler in App.tsx, so the schema must be its own lazy
+    // chunk and must not be reachable from the entry by static imports.
+    // Asserted non-vacuously (same pattern as the heavy-chunk check above):
+    // the chunk exists in the build output AND is absent from the eager graph.
+    const schemaChunks = names.filter((n) => /^schema-.*\.js$/.test(n))
+    expect(
+      schemaChunks.length,
+      'expected a schema chunk in the build output (run `bun run build:web` first)'
+    ).toBeGreaterThan(0)
+
+    const eager = eagerGraph(entryName, read)
+    const leaked = [...eager].filter((n) => /^schema-.*\.js$/.test(n))
+    expect(
+      leaked,
+      `startup eagerly loads ${leaked.length} schema chunk(s): ${leaked.join(', ')}`
+    ).toEqual([])
+  })
+
   it('keeps the service chunk small, so the static import is cheap', () => {
     const service = names.find((n) => /^shiki-service-.*\.js$/.test(n)) ?? ''
     expect(service).not.toBe('')
@@ -237,5 +274,27 @@ describe.skipIf(!chunksPresent())('syntax highlighting is lazy in the built bund
     // inlines a grammar into this module, which is the regression that would make the
     // static import above expensive.
     expect(size, `shiki-service grew to ${Math.round(size / 1024)} KB`).toBeLessThan(30 * 1024)
+  })
+
+  it('orders @layer third-party before @layer mantine in the entry CSS', () => {
+    // The prod minifier drops the bare `@layer third-party, mantine;`
+    // declaration from layers.css, so the built order is whatever appears
+    // first in the entry stylesheet. Assert that order directly: a chunk
+    // reshuffle that emitted Mantine first would silently invert precedence
+    // (third-party would outrank Mantine) with no source change to blame.
+    const entryCssName = names.find((n) => /^index-.*\.css$/.test(n)) ?? ''
+    expect(entryCssName, 'expected an entry index-*.css in the build output').not.toBe('')
+    const css = read(entryCssName) ?? ''
+    const thirdPartyAt = css.indexOf('@layer third-party')
+    const mantineAt = css.indexOf('@layer mantine')
+    expect(
+      thirdPartyAt,
+      'expected a @layer third-party block in the entry CSS'
+    ).toBeGreaterThanOrEqual(0)
+    expect(mantineAt, 'expected a @layer mantine block in the entry CSS').toBeGreaterThanOrEqual(0)
+    expect(
+      thirdPartyAt,
+      `@layer third-party (at ${thirdPartyAt}) must precede @layer mantine (at ${mantineAt}) in ${entryCssName}`
+    ).toBeLessThan(mantineAt)
   })
 })

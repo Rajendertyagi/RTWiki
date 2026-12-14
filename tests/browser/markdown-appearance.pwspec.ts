@@ -1,4 +1,4 @@
-import type { APIRequestContext, Page } from '@playwright/test'
+﻿import type { APIRequestContext, Page } from '@playwright/test'
 import { expect, test } from '@playwright/test'
 import { purgeUntitledPages } from './utils/cleanup.js'
 import { openPageViaFinder } from './utils/open-page.js'
@@ -9,7 +9,7 @@ import { openPageViaFinder } from './utils/open-page.js'
  * ## Why this file exists when the unit tests all pass
  *
  * Three classes of claim in this work are **not** decidable from source or from
- * jsdom, and §19 says explicitly not to assume CSS correctness from inspection:
+ * jsdom, and Â§19 says explicitly not to assume CSS correctness from inspection:
  *
  *  1. **Computed style.** That a heading is visually larger than body text, that a
  *     table header has a background, that a code block has a distinct background
@@ -51,6 +51,9 @@ function uniqueTitle(base: string): string {
 }
 
 const seededPageIds: string[] = []
+
+/** All 5 built-in themes (Phase 5) â€” iterated by the cross-theme describe below. */
+const THEMES = ['default', 'classic-indigo', 'warm-stone', 'mono-zinc', 'catppuccin'] as const
 
 async function seedMarkdown(
   request: APIRequestContext,
@@ -420,7 +423,7 @@ test.describe('Markdown syntax highlighting', () => {
 
     // `pre > code`, i.e. **direct** children only. A plain `pre code` descendant
     // selector matches four elements for two fences, because Shiki's `codeToHtml`
-    // emits its own `<pre><code>` wrapper inside the element the parser produced —
+    // emits its own `<pre><code>` wrapper inside the element the parser produced â€”
     // so each highlighted block nests one. Measured: `Expected: 2, Received: 4`.
     //
     // The direct-child form matches what the author wrote: one element per fence.
@@ -670,5 +673,71 @@ test.describe('Markdown on a narrow layout', () => {
     expect(overflow?.scroll, 'the preview pane must not scroll sideways').toBeLessThanOrEqual(
       (overflow?.client ?? 0) + 2
     )
+  })
+})
+
+test.describe('Markdown across all built-in themes', () => {
+  test.afterAll(async ({ request }) => {
+    // Leave the shared appearance at the default theme for later specs.
+    await request.put('/api/settings/appearance', {
+      data: { themeId: 'default', colorScheme: 'auto' }
+    })
+  })
+
+  test('the preview renders under every built-in theme in both schemes', async ({
+    page,
+    request
+  }) => {
+    test.setTimeout(300_000)
+    const title = uniqueTitle('Markdown themes')
+    await seedMarkdown(
+      request,
+      title,
+      [
+        '# Heading',
+        '',
+        'Body text with a [link](https://example.com).',
+        '',
+        '```js',
+        'const a = 1',
+        '```',
+        ''
+      ].join('\n')
+    )
+
+    for (const themeId of THEMES) {
+      for (const candidate of ['light', 'dark'] as const) {
+        const res = await request.put('/api/settings/appearance', {
+          data: { themeId, colorScheme: candidate }
+        })
+        expect(res.status(), `set ${themeId}/${candidate}`).toBe(200)
+        await openPage(page, title)
+
+        const applied = await page.evaluate(() => ({
+          theme: document.documentElement.getAttribute('data-rtwiki-theme'),
+          scheme: document.documentElement.getAttribute('data-mantine-color-scheme')
+        }))
+        expect(applied.theme, `${themeId}/${candidate}: bootstrap theme`).toBe(themeId)
+        expect(applied.scheme, `${themeId}/${candidate}: bootstrap scheme`).toBe(candidate)
+
+        const measured = await page
+          .locator('[data-testid="markdown-rendered"]')
+          .evaluate((root) => {
+            const style = getComputedStyle(root)
+            const heading = root.querySelector('h1')
+            return {
+              color: style.color,
+              background: style.backgroundColor,
+              headingColor: heading ? getComputedStyle(heading).color : ''
+            }
+          })
+        // Text must stay distinct from its surface in every theme/scheme:
+        // a theme that flattened ink onto the canvas would fail here.
+        expect(measured.color, `${themeId}/${candidate}: preview ink`).not.toBe('')
+        expect(measured.color).not.toBe(measured.background)
+        expect(measured.headingColor, `${themeId}/${candidate}: heading ink`).not.toBe('')
+        expect(measured.headingColor).not.toBe(measured.background)
+      }
+    }
   })
 })

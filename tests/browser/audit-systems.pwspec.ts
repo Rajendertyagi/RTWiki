@@ -273,6 +273,38 @@ test.describe('Runtime audit — systems', () => {
     await expect(page.getByText(title)).toHaveCount(0, { timeout: 15_000 })
   })
 
+  test('H06 trash empty states render the shared EmptyState', async ({ page, request }) => {
+    // Empty both trash collections via the API so the empty states are
+    // deterministic regardless of what earlier flows trashed.
+    const trashRes = await request.get('/api/pages/trash')
+    if (trashRes.status() === 200) {
+      const trash = (await trashRes.json()) as { pages: Array<{ id: string }> }
+      for (const p of trash.pages) {
+        await request.delete(`/api/pages/${p.id}/permanent?confirm=permanent`)
+      }
+    }
+    const attRes = await request.get('/api/attachments/trash')
+    if (attRes.status() === 200) {
+      const atts = (await attRes.json()) as { attachments: Array<{ id: string }> }
+      for (const a of atts.attachments) {
+        await request.delete(`/api/attachments/${a.id}/permanent?confirm=permanent`)
+      }
+    }
+    await page.goto('/')
+    await page.locator('nav[aria-label="RTWiki"] button[aria-label="Trash"]').click()
+    // Mantine Tabs keeps both panels mounted, so both empty states exist in
+    // the DOM; assert the visible one per tab.
+    await expect(
+      page.locator('[data-testid="trash-empty"]:visible'),
+      'H06: pages trash empty state must render'
+    ).toBeVisible({ timeout: 15_000 })
+    await page.getByRole('tab', { name: /attachments/i }).click()
+    await expect(
+      page.locator('[data-testid="trash-empty"]:visible'),
+      'H06: attachments trash empty state must render'
+    ).toBeVisible({ timeout: 15_000 })
+  })
+
   test('H04 attachments tab exists in Trash', async ({ page, request }) => {
     await seedPage(request, uniqueTitle('Trash Tab Fixture'), 'rich', '[]')
     await page.goto('/')
@@ -290,8 +322,6 @@ test.describe('Runtime audit — systems', () => {
     const original = (await originalRes.json()) as {
       themeId: string
       colorScheme: 'auto' | 'light' | 'dark'
-      contrast: number
-      glassOpacity: number
     }
     try {
       await openSettings(page)
@@ -323,9 +353,7 @@ test.describe('Runtime audit — systems', () => {
       const restore = await request.put('/api/settings/appearance', {
         data: {
           themeId: original.themeId,
-          colorScheme: original.colorScheme,
-          contrast: original.contrast,
-          glassOpacity: original.glassOpacity
+          colorScheme: original.colorScheme
         }
       })
       expect(restore.status(), 'T01: restore original appearance settings').toBe(200)

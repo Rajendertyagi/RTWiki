@@ -3,7 +3,7 @@
 **Status:** Phase 0 **ACCEPTED** by the owner; Phase 1 **COMPLETE** (commit `322b08f`); Phase 2 **AUTHORIZED**; Phase 3 **AUTHORIZED**, gated on Phase 2 verification passing — begin Phase 3 only after that gate passes.
 **Baseline:** `docs/` architecture audit (saved as `RTWiki-AI-Integration-Audit.md` outside the repo), corrected by owner review 2026-11-25. Phase 0 measured evidence is recorded in [ADR-025](adr/ADR-025-openapi-library-selection.md).
 **Branch:** `feature/external-ai-integration`, HEAD `322b08f` (`322b08f9536a8426840a43ac5a3dacb9e0fc4d5f`), based on `1c017b6` (`1c017b651b63be79dd9a651604bcfd7519d2f7cb`).
-**Scope:** research-derived implementation plan. Phase 0 is accepted and Phase 1 is complete at `322b08f`. The owner has explicitly authorised **Phase 2 and Phase 3**, to be executed sequentially — Phase 3 begins only after Phase 2 verification passes. Authorization comes from the owner's prompt, not from this document.
+**Scope:** research-derived implementation plan. **Phase 4+ (2026-12-14):** the document/diagram read surface is extended by [ADR-057](adr/ADR-057-external-ai-document-and-diagram-read-surface.md) (attachment discovery, structured document text, diagram source read and targeted edit); this completed plan is appended to, not superseded. Attachment discovery, structured document text, diagram source read and the targeted diagram edit route are implemented. Phase 0 is accepted and Phase 1 is complete at `322b08f`. The owner has explicitly authorised **Phase 2 and Phase 3**, to be executed sequentially — Phase 3 begins only after Phase 2 verification passes. Authorization comes from the owner's prompt, not from this document.
 
 ---
 

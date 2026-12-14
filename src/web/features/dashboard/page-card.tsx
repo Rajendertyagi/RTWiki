@@ -1,4 +1,4 @@
-import { ActionIcon, Card, Menu } from '@mantine/core'
+import { ActionIcon, Card, Menu, UnstyledButton } from '@mantine/core'
 import type { Page } from '@rtwiki/shared/contracts/pages'
 import { IconCopy, IconDotsVertical, IconTrash } from '@tabler/icons-react'
 import { PageIdentityBadge } from '../../components/page-identity-badge.js'
@@ -37,14 +37,8 @@ export function PageCard({ page, onOpen, onDuplicate, onDelete }: PageCardProps)
   const isVisual = page.pageType === 'diagram'
 
   return (
-    <Card
-      withBorder
-      padding={0}
-      radius="md"
-      className={classes.card}
-      data-page-type={page.pageType}
-    >
-      <button
+    <Card padding={0} radius="md" className={classes.card} data-page-type={page.pageType}>
+      <UnstyledButton
         type="button"
         className={classes.cardOpen}
         onClick={() => {
@@ -88,7 +82,7 @@ export function PageCard({ page, onOpen, onDuplicate, onDelete }: PageCardProps)
           <span className={classes.cardType}>{pageTypeLabel(page.pageType)}</span>
           <span>{formatDate(page.updatedAt)}</span>
         </span>
-      </button>
+      </UnstyledButton>
 
       <div className={classes.cardMenuWrapper}>
         <Menu position="bottom-end" withinPortal>

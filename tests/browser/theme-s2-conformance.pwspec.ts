@@ -1,14 +1,14 @@
-import { type APIRequestContext, expect, type Page, test } from '@playwright/test'
+﻿import { type APIRequestContext, expect, type Page, test } from '@playwright/test'
 
 /**
- * Gate S2 — computed-style conformance (the gate whose absence produced
+ * Gate S2 â€” computed-style conformance (the gate whose absence produced
  * "green static gates but half-themed app").
  *
  * Static gates prove a token is *declared*. This gate proves a token is
  * *painted*: for every enumerated element/property it reads the ACTUAL
  * getComputedStyle value in a real browser and compares it with the RESOLVED
  * value of the SSoT custom property that element's CSS rule consumes. The
- * oracle is never a hardcoded colour/length — it is read from
+ * oracle is never a hardcoded colour/length â€” it is read from
  * `getComputedStyle(document.documentElement).getPropertyValue(...)` (for
  * colours, resolved through a probe so `oklch()` becomes the same `rgb()`
  * serialization getComputedStyle reports on the element).
@@ -21,16 +21,16 @@ import { type APIRequestContext, expect, type Page, test } from '@playwright/tes
  * variable, so a mismatch is an actionable worklist entry, not a black box.
  *
  * Narrow, documented exceptions (owner decisions 1 and 3) are encoded as data
- * with the specific Mantine variable and reason — never a blanket skip.
+ * with the specific Mantine variable and reason â€” never a blanket skip.
  */
 
 // ---------------------------------------------------------------------------
 // Matrix
 // ---------------------------------------------------------------------------
 
-const THEMES = ['default', 'pastel-dreams', 'catppuccin', 'vercel'] as const
+const THEMES = ['default', 'classic-indigo', 'warm-stone', 'mono-zinc', 'catppuccin'] as const
 
-/** All 4 themes x both schemes — the C4 matrix. */
+/** All 5 built-in themes x both schemes (10 combos) â€” the S2 matrix. */
 const COMBOS = THEMES.flatMap((themeId) =>
   (['light', 'dark'] as const).map((scheme) => ({ themeId, scheme }))
 )
@@ -38,8 +38,6 @@ const COMBOS = THEMES.flatMap((themeId) =>
 interface Appearance {
   themeId: string
   colorScheme: 'auto' | 'light' | 'dark'
-  contrast: number
-  glassOpacity: number
 }
 
 // ---------------------------------------------------------------------------
@@ -92,7 +90,7 @@ interface Rgb {
 }
 
 /**
- * Oklch -> sRGB 0-255 using the same Björn Ottosson matrices as the
+ * Oklch -> sRGB 0-255 using the same BjÃ¶rn Ottosson matrices as the
  * application's own `src/web/theme/contrast.ts`, so the oracle compares
  * channels rather than serialization strings.
  */
@@ -198,7 +196,7 @@ function compareValue(valueClass: ValueClass, actual: string, expected: string):
       da <= COLOR_ALPHA_TOLERANCE
     return {
       ok,
-      delta: `Δrgb=(${dr.toFixed(1)}, ${dg.toFixed(1)}, ${db.toFixed(1)}) Δa=${da.toFixed(3)} (tol ${COLOR_CHANNEL_TOLERANCE}/255)`
+      delta: `Î”rgb=(${dr.toFixed(1)}, ${dg.toFixed(1)}, ${db.toFixed(1)}) Î”a=${da.toFixed(3)} (tol ${COLOR_CHANNEL_TOLERANCE}/255)`
     }
   }
 
@@ -211,7 +209,7 @@ function compareValue(valueClass: ValueClass, actual: string, expected: string):
     const delta = Math.abs(left - right)
     return {
       ok: delta <= LENGTH_TOLERANCE_PX,
-      delta: `Δ=${delta.toFixed(2)}px (tol ${LENGTH_TOLERANCE_PX}px)`
+      delta: `Î”=${delta.toFixed(2)}px (tol ${LENGTH_TOLERANCE_PX}px)`
     }
   }
 
@@ -222,7 +220,7 @@ function compareValue(valueClass: ValueClass, actual: string, expected: string):
       return { ok: false, delta: `unparseable actual="${actual}" expected="${expected}"` }
     }
     const delta = Math.abs(left - right)
-    return { ok: delta === 0, delta: `Δ=${delta}ms (exact)` }
+    return { ok: delta === 0, delta: `Î”=${delta}ms (exact)` }
   }
 
   // z-index and font-weight: exact numeric comparison.
@@ -350,7 +348,7 @@ async function settingsSection(page: Page, label: string): Promise<void> {
 }
 
 // ---------------------------------------------------------------------------
-// Fixtures — one rich page and one markdown page
+// Fixtures â€” one rich page and one markdown page
 // ---------------------------------------------------------------------------
 
 let richPageId = ''
@@ -386,13 +384,13 @@ test.afterAll(async ({ request }) => {
     try {
       await request.delete(`/api/pages/${id}`)
     } catch {
-      // Already deleted — nothing to clean up.
+      // Already deleted â€” nothing to clean up.
     }
   }
 })
 
 // ===========================================================================
-// S2.1 — Shell chrome (dashboard, no tabs open)
+// S2.1 â€” Shell chrome (dashboard, no tabs open)
 // ===========================================================================
 
 const SHELL_CHROME: readonly ConformanceCase[] = [
@@ -400,7 +398,7 @@ const SHELL_CHROME: readonly ConformanceCase[] = [
     id: 'page-tree/bg',
     selector: '[data-testid="page-tree"]',
     property: 'background-color',
-    token: '--rtwiki-pane',
+    token: '--rtwiki-surface-chrome',
     valueClass: 'color',
     source: 'src/web/layout/sidebar.module.css:5 (.sidebarRoot)'
   },
@@ -408,7 +406,7 @@ const SHELL_CHROME: readonly ConformanceCase[] = [
     id: 'tree-home/text',
     selector: '[data-testid="tree-root-entry"]',
     property: 'color',
-    token: '--rtwiki-text',
+    token: '--mantine-color-text',
     valueClass: 'color',
     source: 'src/web/layout/sidebar.module.css:73 (.navItem)'
   },
@@ -416,9 +414,17 @@ const SHELL_CHROME: readonly ConformanceCase[] = [
     id: 'status-bar/bg',
     selector: '[data-testid="workspace-status-bar"]',
     property: 'background-color',
-    token: '--rtwiki-chrome-bg',
+    token: '--rtwiki-surface-rail',
     valueClass: 'color',
     source: 'src/web/features/workspace/status-bar.module.css:12 (.bar)'
+  },
+  {
+    id: 'status-bar/border-top',
+    selector: '[data-testid="workspace-status-bar"]',
+    property: 'border-top-color',
+    token: '--rtwiki-chrome-hairline',
+    valueClass: 'color',
+    source: 'src/web/features/workspace/status-bar.module.css:11 (.bar)'
   },
   {
     id: 'status-bar/min-height',
@@ -429,25 +435,17 @@ const SHELL_CHROME: readonly ConformanceCase[] = [
     source: 'src/web/features/workspace/status-bar.module.css:9 (.bar)'
   },
   {
-    id: 'status-bar/border-top',
-    selector: '[data-testid="workspace-status-bar"]',
-    property: 'border-top-color',
-    token: '--rtwiki-chrome-border',
-    valueClass: 'color',
-    source: 'src/web/features/workspace/status-bar.module.css:11 (.bar)'
-  },
-  {
     id: 'utility-rail/bg',
     selector: 'nav[aria-label="RTWiki"]',
     property: 'background-color',
-    token: '--rtwiki-rail',
+    token: '--rtwiki-surface-rail',
     valueClass: 'color',
     source: 'src/web/layout/utility-rail.module.css:12 (.rail)'
   }
 ]
 
-test.describe('S2.1 — shell chrome conformance', () => {
-  test('tab strip, sidebar, status bar and utility rail paint their SSoT tokens across all 8 combos', async ({
+test.describe('S2.1 â€” shell chrome conformance', () => {
+  test('tab strip, sidebar, status bar and utility rail paint their SSoT tokens across both schemes of All 5 built-in themes', async ({
     page,
     request
   }) => {
@@ -455,9 +453,7 @@ test.describe('S2.1 — shell chrome conformance', () => {
     for (const { themeId, scheme } of COMBOS) {
       await setAppearance(request, {
         themeId,
-        colorScheme: scheme,
-        contrast: 100,
-        glassOpacity: 100
+        colorScheme: scheme
       })
       await openApp(page)
       const label = `${themeId}/${scheme}`
@@ -469,7 +465,7 @@ test.describe('S2.1 — shell chrome conformance', () => {
 })
 
 // ===========================================================================
-// S2.2 — Settings surfaces
+// S2.2 â€” Settings surfaces
 // ===========================================================================
 
 const SETTINGS_CASES: readonly ConformanceCase[] = [
@@ -477,7 +473,7 @@ const SETTINGS_CASES: readonly ConformanceCase[] = [
     id: 'settings-workspace/bg',
     selector: '[data-testid="settings-workspace"]',
     property: 'background-color',
-    token: '--rtwiki-pane',
+    token: '--rtwiki-surface-chrome',
     valueClass: 'color',
     source: 'src/web/features/settings/settings.module.css:11 (.workspace)'
   },
@@ -493,7 +489,7 @@ const SETTINGS_CASES: readonly ConformanceCase[] = [
     id: 'settings-nav-item/text',
     selector: '[data-testid="settings-workspace"] nav button:not([aria-current])',
     property: 'color',
-    token: '--rtwiki-text',
+    token: '--mantine-color-text',
     valueClass: 'color',
     source: 'src/web/features/settings/settings.module.css:66 (.navItem)'
   },
@@ -501,51 +497,53 @@ const SETTINGS_CASES: readonly ConformanceCase[] = [
     id: 'settings-filter-input/text',
     selector: 'input[placeholder="Filter settings"]',
     property: 'color',
-    token: '--rtwiki-text',
+    token: '--mantine-color-text',
     valueClass: 'color',
-    source: 'src/web/theme/css-variables.ts:48 (--mantine-color-text -> text)'
+    source: 'src/web/theme/css-variables.ts:52 (--mantine-color-text -> text)'
   },
   {
     id: 'settings-filter-input/border',
     selector: 'input[placeholder="Filter settings"]',
     property: 'border-top-color',
-    token: '--rtwiki-border',
+    token: '--mantine-color-default-border',
     valueClass: 'color',
-    source: 'src/web/theme/css-variables.ts:49 (--mantine-color-default-border -> border)'
+    source: 'src/web/theme/css-variables.ts:51 (--mantine-color-default-border -> border)'
   },
   {
     id: 'settings-reset-layout/text',
     selector: '[data-testid="settings-reset-layout"]',
     property: 'color',
-    token: '--rtwiki-text',
+    token: '--mantine-primary-color-light-color',
     valueClass: 'color',
-    source: 'src/web/theme/component-roles.ts:138 (light variant text -> foreground)'
+    source: 'Mantine default variant resolver (light variant text -> light-color, ADR-054)'
   },
   {
     id: 'appearance-segmented/text',
     selector: '[data-testid="appearance-control"]',
     property: 'color',
-    token: '--rtwiki-text',
+    token: '--mantine-color-text',
     valueClass: 'color',
-    source: 'src/web/theme/css-variables.ts:48 (--mantine-color-text -> text)'
+    source: 'src/web/theme/css-variables.ts:52 (--mantine-color-text -> text)'
   },
   {
     id: 'editor-switch/text',
     // The testid sits on Mantine's visually hidden <input class="mantine-Switch-input">,
     // whose color is the UA default black. The visible label/body is the control
-    // that paints --rtwiki-text, so select it via :has() on the testid'd input.
+    // that paints --mantine-color-text, so select it via :has() on the testid'd input.
     selector: '.mantine-Switch-body:has([data-testid="settings-word-wrap"])',
     property: 'color',
-    token: '--rtwiki-text',
+    token: '--mantine-color-text',
     valueClass: 'color',
-    source: 'src/web/theme/css-variables.ts:48 (--mantine-color-text -> text)'
+    source: 'src/web/theme/css-variables.ts:52 (--mantine-color-text -> text)'
   }
 ]
 
 /**
- * Owner decision 3: these three Mantine surface variables are deliberately NOT
- * overridden (they would flatten default/disabled controls). They are narrow,
- * documented exceptions — not skipped assertions relabelled as intentional.
+ * These Mantine surface variables are emitted directly by the theme builder
+ * (`buildPrePaintSurfaceVariables` in `src/web/theme/css-variables.ts`, since
+ * Phase 2) rather than asserted as RTWiki-owned tokens here. Visual validation
+ * completed in Phase 5 (W-006 retired; evidence in `docs/evidence/`). They are
+ * narrow, documented exceptions â€” not skipped assertions relabelled as intentional.
  */
 const SETTINGS_MANTINE_EXCEPTIONS: readonly MantineDefaultException[] = [
   {
@@ -553,8 +551,9 @@ const SETTINGS_MANTINE_EXCEPTIONS: readonly MantineDefaultException[] = [
     selector: 'input[placeholder="Filter settings"]',
     property: 'background-color',
     variable: '--mantine-color-default',
-    reason: 'Owner decision 3: risky surface kept at Mantine default; visual validation pending.',
-    source: 'src/web/theme/css-variables.ts:63-67 (RISKY_SURFACE_MAPPINGS)'
+    reason:
+      'Filter input uses the default surface emitted directly by the theme builder since Phase 2; visual validation completed in Phase 5 (W-006 retired, evidence in docs/evidence/).',
+    source: 'src/web/theme/css-variables.ts:60 (--mantine-color-default -> surfaces.defaultSurface)'
   },
   {
     id: 'settings-reset-layout/bg',
@@ -563,28 +562,30 @@ const SETTINGS_MANTINE_EXCEPTIONS: readonly MantineDefaultException[] = [
     variable: '--mantine-primary-color-light',
     reason:
       'Mantine owns the light-variant background (VARIANT_ROLES.light.background.source = mantine-default); only the text is RTWiki-owned.',
-    source: 'src/web/theme/component-roles.ts:139'
+    source: 'src/web/features/theme-showcase/theme-showcase.tsx C4 role fixture'
   },
   {
     id: 'appearance-segmented/bg',
     selector: '[data-testid="appearance-control"]',
     property: 'background-color',
     variable: '--mantine-color-default',
-    reason: 'Owner decision 3: SegmentedControl root uses the risky default surface.',
-    source: 'src/web/theme/css-variables.ts:63-67 (RISKY_SURFACE_MAPPINGS)'
+    reason:
+      'SegmentedControl root uses the default surface emitted directly by the theme builder since Phase 2; visual validation completed in Phase 5 (W-006 retired, evidence in docs/evidence/).',
+    source: 'src/web/theme/css-variables.ts:60 (--mantine-color-default -> surfaces.defaultSurface)'
   },
   {
     id: 'editor-switch/track',
     selector: '.mantine-Switch-body:has([data-testid="settings-word-wrap"])',
     property: 'background-color',
     variable: '--mantine-color-default',
-    reason: 'Owner decision 3: Switch track uses the risky default surface.',
-    source: 'src/web/theme/css-variables.ts:63-67 (RISKY_SURFACE_MAPPINGS)'
+    reason:
+      'Switch track uses the default surface emitted directly by the theme builder since Phase 2; visual validation completed in Phase 5 (W-006 retired, evidence in docs/evidence/).',
+    source: 'src/web/theme/css-variables.ts:60 (--mantine-color-default -> surfaces.defaultSurface)'
   }
 ]
 
-test.describe('S2.2 — settings surface conformance', () => {
-  test('nav, buttons, inputs, segmented control and switch paint their SSoT tokens across all 8 combos', async ({
+test.describe('S2.2 â€” settings surface conformance', () => {
+  test('nav, buttons, inputs, segmented control and switch paint their SSoT tokens across both schemes of All 5 built-in themes', async ({
     page,
     request
   }) => {
@@ -593,9 +594,7 @@ test.describe('S2.2 — settings surface conformance', () => {
     for (const { themeId, scheme } of COMBOS) {
       await setAppearance(request, {
         themeId,
-        colorScheme: scheme,
-        contrast: 100,
-        glassOpacity: 100
+        colorScheme: scheme
       })
       await openApp(page)
       await openSettings(page)
@@ -629,7 +628,7 @@ test.describe('S2.2 — settings surface conformance', () => {
 })
 
 // ===========================================================================
-// S2.3 — Dashboard surfaces (page cards + a real Mantine Badge)
+// S2.3 â€” Dashboard surfaces (page cards + a real Mantine Badge)
 // ===========================================================================
 
 const DASHBOARD_CASES: readonly ConformanceCase[] = [
@@ -637,7 +636,7 @@ const DASHBOARD_CASES: readonly ConformanceCase[] = [
     id: 'page-card/bg',
     selector: '[data-page-type]',
     property: 'background-color',
-    token: '--rtwiki-pane',
+    token: '--rtwiki-surface-chrome',
     valueClass: 'color',
     source: 'src/web/features/dashboard/page-card.module.css:12 (.card)'
   },
@@ -645,31 +644,22 @@ const DASHBOARD_CASES: readonly ConformanceCase[] = [
     id: 'page-card/border',
     selector: '[data-page-type]',
     property: 'border-top-color',
-    token: '--rtwiki-border',
+    token: '--mantine-color-default-border',
     valueClass: 'color',
     source: 'src/web/features/dashboard/page-card.module.css:13 (.card)'
   }
 ]
 
-test.describe('S2.3 — dashboard surface conformance', () => {
-  test('page cards paint their SSoT tokens and the status badge is theme-stable across all 8 combos', async ({
+test.describe('S2.3 â€” dashboard surface conformance', () => {
+  test('page cards paint their SSoT tokens and the trash badge paints its gray-light token across both schemes of All 5 built-in themes', async ({
     page,
     request
   }) => {
     test.setTimeout(120_000)
-    // Decision 1 fixes status/neutral colours across THEMES, not across colour
-    // schemes: Mantine's `-light` palette alias legitimately differs between
-    // light and dark. Group by scheme and assert stability within each group.
-    const badgeReadings = new Map<'light' | 'dark', Array<{ themeId: string; value: string }>>([
-      ['light', []],
-      ['dark', []]
-    ])
     for (const { themeId, scheme } of COMBOS) {
       await setAppearance(request, {
         themeId,
-        colorScheme: scheme,
-        contrast: 100,
-        glassOpacity: 100
+        colorScheme: scheme
       })
       await openApp(page)
       const label = `${themeId}/${scheme}`
@@ -677,41 +667,36 @@ test.describe('S2.3 — dashboard surface conformance', () => {
         await assertConformance(page, label, testCase)
       }
 
-      // Owner decision 1: status/neutral colours are fixed. The Trash header
-      // Badge (variant="light" color="gray", owned by Mantine's fixed gray
-      // palette --mantine-color-gray-light) must not change between themes.
+      // The Trash header Badge (variant="light" color="gray") is a NEUTRAL
+      // surface, not a Decision 1 status colour: Decision 1 fixes only the
+      // status palettes (red/teal/orange â€” asserted cross-theme in the C4
+      // spec), while each built-in theme legitimately defines its own gray
+      // tuple (Phase 5 roster), so --mantine-color-gray-light differs per
+      // theme by design. Assert the badge paints its owning token in every
+      // combo instead of demanding cross-theme equality.
       await page.getByTestId('trash-toggle').click()
       const badge = page.getByTestId('trash-count-badge')
       await expect(badge, `${label} trash badge must render`).toBeVisible({ timeout: 10_000 })
-      badgeReadings.get(scheme)?.push({
-        themeId,
-        value: await badge.evaluate((element) => getComputedStyle(element).backgroundColor)
+      const reading = await badge.evaluate((element) => {
+        const probe = document.createElement('span')
+        probe.style.setProperty('background-color', 'var(--mantine-color-gray-light)')
+        document.body.appendChild(probe)
+        const expected = getComputedStyle(probe).backgroundColor
+        probe.remove()
+        return { actual: getComputedStyle(element).backgroundColor, expected }
       })
-    }
-    for (const scheme of ['light', 'dark'] as const) {
-      const readings = badgeReadings.get(scheme) ?? []
-      const reference = readings[0]
-      expect(reference, `S2.3 ${scheme}: trash badge readings must exist`).toBeDefined()
-      if (!reference) continue
-      // Normalize through the gate's colour helpers (parseColor/compareValue)
-      // rather than raw string equality, so a serialization difference cannot
-      // masquerade as a theme drift. The within-scheme stability contract
-      // (decision 1) is unchanged: every theme must match the reference.
-      const mismatches = readings
-        .filter((reading) => !compareValue('color', reading.value, reference.value).ok)
-        .map((reading) => `${reading.themeId}: ${reading.value}`)
+      const comparison = compareValue('color', reading.actual, reading.expected)
       expect(
-        mismatches,
-        `S2.3 status badge background must be identical across all themes in ${scheme} ` +
-          `(decision 1). Reference ${reference.themeId}=${reference.value}. ` +
-          `Mismatches: ${JSON.stringify(mismatches)}. All: ${JSON.stringify(readings)}`
-      ).toEqual([])
+        comparison.ok,
+        `${label} trash badge background must paint --mantine-color-gray-light. ` +
+          `actual=${reading.actual} expected=${reading.expected} (${comparison.delta})`
+      ).toBe(true)
     }
   })
 })
 
 // ===========================================================================
-// S2.4 — Document surfaces (rich editor, markdown preview, tab z-index, popover)
+// S2.4 â€” Document surfaces (rich editor, markdown preview, tab z-index, popover)
 // ===========================================================================
 
 const DOCUMENT_CASES: readonly ConformanceCase[] = [
@@ -719,23 +704,23 @@ const DOCUMENT_CASES: readonly ConformanceCase[] = [
     id: 'tab-strip/bg',
     selector: '[data-testid="tab-strip"]',
     property: 'background-color',
-    token: '--rtwiki-chrome-bg',
+    token: '--rtwiki-surface-chrome',
     valueClass: 'color',
     source: 'src/web/features/tabs/tab-strip.module.css:14 (.strip)'
   },
   {
     id: 'active-tab/bg',
-    selector: '[role="tab"][data-page-id]',
+    selector: '[role="tab"][data-page-id][aria-selected="true"]',
     property: 'background-color',
-    token: '--rtwiki-pane',
+    token: '--mantine-color-body',
     valueClass: 'color',
     source: 'src/web/features/tabs/tab-strip.module.css:152 (.tabActive)'
   },
   {
     id: 'active-tab/text',
-    selector: '[role="tab"][data-page-id]',
+    selector: '[role="tab"][data-page-id][aria-selected="true"]',
     property: 'color',
-    token: '--rtwiki-text',
+    token: '--mantine-color-text',
     valueClass: 'color',
     source: 'src/web/features/tabs/tab-strip.module.css:153 (.tabActive, via --mantine-color-text)'
   },
@@ -757,7 +742,7 @@ const DOCUMENT_CASES: readonly ConformanceCase[] = [
   },
   {
     id: 'active-tab/z-index',
-    selector: '[role="tab"][data-page-id]',
+    selector: '[role="tab"][data-page-id][aria-selected="true"]',
     property: 'z-index',
     token: '--rtwiki-z-tab-active',
     valueClass: 'z-index',
@@ -767,15 +752,15 @@ const DOCUMENT_CASES: readonly ConformanceCase[] = [
     id: 'rich-editor/text',
     selector: '.bn-editor.ProseMirror',
     property: 'color',
-    token: '--rtwiki-text',
+    token: '--mantine-color-text',
     valueClass: 'color',
-    source: 'src/web/theme/customization.css:331 (--bn-colors-editor-text -> --rtwiki-text)'
+    source: 'src/web/theme/customization.css:413 (--bn-colors-editor-text -> --mantine-color-text)'
   },
   {
     id: 'rich-editor/bg',
     selector: '.bn-editor.ProseMirror',
     property: 'background-color',
-    token: '--rtwiki-canvas',
+    token: '--mantine-color-body',
     valueClass: 'color',
     source: 'src/web/features/rich-editor/rich-editor.module.css:89 (.blockNoteWrapper .bn-editor)'
   },
@@ -783,7 +768,7 @@ const DOCUMENT_CASES: readonly ConformanceCase[] = [
     id: 'markdown-preview/bg',
     selector: '[data-testid="markdown-rendered"]',
     property: 'background-color',
-    token: '--rtwiki-canvas',
+    token: '--mantine-color-body',
     valueClass: 'color',
     source: 'src/web/features/markdown/markdown-workspace.module.css:63 (.previewPane)'
   },
@@ -791,14 +776,14 @@ const DOCUMENT_CASES: readonly ConformanceCase[] = [
     id: 'popover/bg',
     selector: '[data-testid="toolbar-overflow-panel"]',
     property: 'background-color',
-    token: '--rtwiki-floating-bg',
+    token: '--rtwiki-surface-floating',
     valueClass: 'color',
     source: 'src/web/theme/customization.css:178 (.rtwiki-floating)'
   }
 ]
 
-test.describe('S2.4 — document surface conformance', () => {
-  test('tabs, rich editor, markdown preview and popover paint their SSoT tokens across all 8 combos', async ({
+test.describe('S2.4 â€” document surface conformance', () => {
+  test('tabs, rich editor, markdown preview and popover paint their SSoT tokens across both schemes of All 5 built-in themes', async ({
     page,
     request
   }) => {
@@ -806,9 +791,7 @@ test.describe('S2.4 — document surface conformance', () => {
     for (const { themeId, scheme } of COMBOS) {
       await setAppearance(request, {
         themeId,
-        colorScheme: scheme,
-        contrast: 100,
-        glassOpacity: 100
+        colorScheme: scheme
       })
       const label = `${themeId}/${scheme}`
 
@@ -840,7 +823,7 @@ test.describe('S2.4 — document surface conformance', () => {
 })
 
 // ===========================================================================
-// S2.5 — Floating layers (modal, menu, tooltip)
+// S2.5 â€” Floating layers (modal, menu, tooltip)
 // ===========================================================================
 
 const FLOATING_CASES: readonly ConformanceCase[] = [
@@ -848,7 +831,7 @@ const FLOATING_CASES: readonly ConformanceCase[] = [
     id: 'modal/bg',
     selector: '.mantine-Modal-content',
     property: 'background-color',
-    token: '--rtwiki-floating-bg',
+    token: '--rtwiki-surface-floating',
     valueClass: 'color',
     source: 'src/web/theme/customization.css:178 (.rtwiki-floating)'
   },
@@ -856,7 +839,7 @@ const FLOATING_CASES: readonly ConformanceCase[] = [
     id: 'menu/bg',
     selector: '[data-testid="tree-context-menu"]',
     property: 'background-color',
-    token: '--rtwiki-floating-bg',
+    token: '--rtwiki-surface-floating',
     valueClass: 'color',
     source: 'src/web/theme/customization.css:178 (.rtwiki-floating)'
   },
@@ -864,14 +847,14 @@ const FLOATING_CASES: readonly ConformanceCase[] = [
     id: 'tooltip/bg',
     selector: '.mantine-Tooltip-tooltip',
     property: 'background-color',
-    token: '--rtwiki-floating-bg',
+    token: '--rtwiki-surface-floating',
     valueClass: 'color',
     source: 'src/web/theme/customization.css:178 (.rtwiki-floating)'
   }
 ]
 
-test.describe('S2.5 — floating layer conformance', () => {
-  test('modal, menu and tooltip paint the floating SSoT token across all 8 combos', async ({
+test.describe('S2.5 â€” floating layer conformance', () => {
+  test('modal, menu and tooltip paint the floating SSoT token across both schemes of All 5 built-in themes', async ({
     page,
     request
   }) => {
@@ -879,9 +862,7 @@ test.describe('S2.5 — floating layer conformance', () => {
     for (const { themeId, scheme } of COMBOS) {
       await setAppearance(request, {
         themeId,
-        colorScheme: scheme,
-        contrast: 100,
-        glassOpacity: 100
+        colorScheme: scheme
       })
       await openApp(page)
       const label = `${themeId}/${scheme}`
@@ -921,84 +902,5 @@ test.describe('S2.5 — floating layer conformance', () => {
       if (!tooltipCase) throw new Error('S2.5: tooltip case missing from inventory')
       await assertConformance(page, label, tooltipCase)
     }
-  })
-})
-
-// ===========================================================================
-// S2.6 — Adjustment-sensitive properties (focused subset, bounded)
-// ===========================================================================
-
-const ADJUSTMENT_CASES: readonly ConformanceCase[] = [
-  {
-    id: 'floating-bg/contrast+glass',
-    selector: '.mantine-Modal-content',
-    property: 'background-color',
-    token: '--rtwiki-floating-bg',
-    valueClass: 'color',
-    source: 'src/web/theme/css-variables.ts:138-146 (applyGlass on elevated)'
-  },
-  {
-    id: 'text/contrast',
-    selector: '[data-testid="tree-root-entry"]',
-    property: 'color',
-    token: '--rtwiki-text',
-    valueClass: 'color',
-    source: 'src/web/theme/css-variables.ts:127-132 (applyContrast on text)'
-  }
-]
-
-test.describe('S2.6 — adjustment-sensitive conformance', () => {
-  test('floating background and text follow their SSoT tokens at contrast 50/100/150 and glass 30/100', async ({
-    page,
-    request
-  }) => {
-    test.setTimeout(120_000)
-    const configs = [
-      { contrast: 50, glassOpacity: 100 },
-      { contrast: 100, glassOpacity: 100 },
-      { contrast: 150, glassOpacity: 100 },
-      { contrast: 100, glassOpacity: 30 }
-    ] as const
-
-    const floatingValues: string[] = []
-    const textValues: string[] = []
-
-    for (const config of configs) {
-      await setAppearance(request, { themeId: 'default', colorScheme: 'light', ...config })
-      await openApp(page)
-      const label = `contrast=${config.contrast} glass=${config.glassOpacity}`
-
-      await page.locator('[aria-label="New page"]').first().click()
-      const dialog = page.getByRole('dialog')
-      await expect(dialog, `${label} modal must open`).toBeVisible({ timeout: 10_000 })
-      for (const testCase of ADJUSTMENT_CASES) {
-        await assertConformance(page, label, testCase)
-      }
-      floatingValues.push(
-        await page.evaluate(
-          () =>
-            getComputedStyle(document.querySelector('.mantine-Modal-content') as HTMLElement)
-              .backgroundColor
-        )
-      )
-      textValues.push(
-        await page.evaluate(
-          () =>
-            getComputedStyle(
-              document.querySelector('[data-testid="tree-root-entry"]') as HTMLElement
-            ).color
-        )
-      )
-      await page.keyboard.press('Escape')
-      await expect(dialog, `${label} modal must close`).toBeHidden({ timeout: 10_000 })
-    }
-
-    // Non-vacuous: glass must actually move the floating background, and
-    // contrast must actually move the text token.
-    expect(
-      new Set(floatingValues).size,
-      'floating background must change with glass opacity'
-    ).toBeGreaterThan(1)
-    expect(new Set(textValues).size, 'text colour must change with contrast').toBeGreaterThan(1)
   })
 })

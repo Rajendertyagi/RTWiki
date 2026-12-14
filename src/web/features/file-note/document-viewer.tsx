@@ -1,15 +1,145 @@
+import { Divider, Group, Button as MantineButton, Notification, Paper } from '@mantine/core'
 import {
+  type ButtonProps,
   createViewerController,
+  type DialogProps,
   DocViewer,
+  type IconName,
+  type Icons,
+  OfficeUIProvider,
   SheetTabs,
+  type ToastProps,
+  type UIComponents,
   useThemeRoot,
   useViewerState,
   ZoomBar
 } from '@p10node/office-engine'
-import '@p10node/office-engine/styles.css'
+import {
+  IconAccessible,
+  IconAlignBoxBottomCenter,
+  IconAlignBoxCenterMiddle,
+  IconAlignBoxTopCenter,
+  IconAlignCenter,
+  IconAlignJustified,
+  IconAlignLeft,
+  IconAlignRight,
+  IconArrowBackUp,
+  IconArrowDown,
+  IconArrowForwardUp,
+  IconArrowMerge,
+  IconArrowsSort,
+  IconArrowUp,
+  IconArrowUpRight,
+  IconBold,
+  IconBorderAll,
+  IconBorderBottom,
+  IconBorderInner,
+  IconBorderLeft,
+  IconBorderNone,
+  IconBorderOuter,
+  IconBorderRight,
+  IconBorderTop,
+  IconBrush,
+  IconBucket,
+  IconChartBar,
+  IconCheck,
+  IconChevronDown,
+  IconCircle,
+  IconClearFormatting,
+  IconClipboardCopy,
+  IconClipboardText,
+  IconCode,
+  IconColumnInsertLeft,
+  IconColumnInsertRight,
+  IconColumnRemove,
+  IconCopy,
+  IconCurrencyDollar,
+  IconCut,
+  IconDeviceFloppy,
+  IconDots,
+  IconExternalLink,
+  IconEye,
+  IconEyeOff,
+  IconFile,
+  IconFileText,
+  IconFileTypeHtml,
+  IconFileTypePdf,
+  IconFilter,
+  IconFlipHorizontal,
+  IconFlipVertical,
+  IconFolderOpen,
+  IconFreezeColumn,
+  IconGitPullRequest,
+  IconGridDots,
+  IconHighlight,
+  IconHistory,
+  IconIndentDecrease,
+  IconIndentIncrease,
+  IconInfoCircle,
+  IconItalic,
+  IconLayoutGridAdd,
+  IconLineDashed,
+  IconLineHeight,
+  IconLink,
+  IconList,
+  IconListNumbers,
+  IconListTree,
+  IconMathFunction,
+  IconMaximize,
+  IconMessage,
+  IconMessagePlus,
+  IconMinus,
+  IconOmega,
+  IconPageBreak,
+  IconPaint,
+  IconPalette,
+  IconPencil,
+  IconPercentage,
+  IconPhoto,
+  IconPhotoPlus,
+  IconPhotoScan,
+  IconPlayerPlay,
+  IconPlus,
+  IconPresentation,
+  IconPrinter,
+  IconRectangle,
+  IconReplace,
+  IconRotate,
+  IconRotate2,
+  IconRotateClockwise,
+  IconRowInsertBottom,
+  IconRowInsertTop,
+  IconRowRemove,
+  IconSearch,
+  IconSelectAll,
+  IconSettings,
+  IconShape,
+  IconShieldCheck,
+  IconSortAscending,
+  IconSortDescending,
+  IconSquareRounded,
+  IconStackBack,
+  IconStackFront,
+  IconStar,
+  IconStrikethrough,
+  IconSubscript,
+  IconSuperscript,
+  IconTable,
+  IconTextWrap,
+  IconTrash,
+  IconTriangle,
+  IconTypography,
+  IconUnderline,
+  IconUnlink,
+  IconX,
+  IconZoomIn,
+  IconZoomOut
+} from '@tabler/icons-react'
+import './office-engine-layered.css'
 import officeWorkerUrl from '@p10node/office-engine/worker?url'
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
 import {
+  type ComponentType,
   forwardRef,
   type RefObject,
   useCallback,
@@ -161,6 +291,343 @@ async function loadPdfJs(): Promise<unknown> {
   const pdfjs = await import('pdfjs-dist')
   pdfjs.GlobalWorkerOptions.workerSrc = pdfWorkerUrl
   return pdfjs
+}
+
+/**
+ * Host UI for the engine (Phase 4): Tabler icons plus Mantine Button /
+ * Separator / Dialog / Toast, passed to `<DocViewer>` through its `icons`
+ * and `components` props. `Select` is deliberately NOT wired: the engine's
+ * native select opens on mousedown with the default prevented and handles
+ * keys without focusing (`ui.d.ts` focus contract), so document selection
+ * survives opening a dropdown — a Mantine Select would break that.
+ * `StatusText` is likewise not lifted (ADR-052/053 boundary intact).
+ *
+ * Icon coverage is partial by design: a name with no Tabler entry keeps the
+ * engine's built-in glyph (`DocViewer.d.ts` fallback), so only verified
+ * `@tabler/icons-react@3.52.0` exports are mapped.
+ */
+type TablerGlyph = ComponentType<{ size?: string | number }>
+
+const OFFICE_TABLER_ICONS: Partial<Record<IconName, TablerGlyph>> = {
+  undo: IconArrowBackUp,
+  redo: IconArrowForwardUp,
+  bold: IconBold,
+  italic: IconItalic,
+  underline: IconUnderline,
+  strike: IconStrikethrough,
+  color: IconPalette,
+  highlight: IconHighlight,
+  fill: IconBucket,
+  alignLeft: IconAlignLeft,
+  alignCenter: IconAlignCenter,
+  alignRight: IconAlignRight,
+  justify: IconAlignJustified,
+  bullets: IconList,
+  numbers: IconListNumbers,
+  indent: IconIndentIncrease,
+  outdent: IconIndentDecrease,
+  clear: IconClearFormatting,
+  search: IconSearch,
+  save: IconDeviceFloppy,
+  wrap: IconTextWrap,
+  edit: IconPencil,
+  view: IconEye,
+  close: IconX,
+  image: IconPhoto,
+  chart: IconChartBar,
+  table: IconTable,
+  link: IconLink,
+  track: IconHistory,
+  review: IconGitPullRequest,
+  pageSetup: IconSettings,
+  pagebreak: IconPageBreak,
+  sup: IconSuperscript,
+  sub: IconSubscript,
+  lineSpacing: IconLineHeight,
+  plus: IconPlus,
+  minus: IconMinus,
+  fit: IconMaximize,
+  shape: IconShape,
+  textbox: IconTypography,
+  slideAdd: IconPresentation,
+  copy: IconCopy,
+  trash: IconTrash,
+  play: IconPlayerPlay,
+  front: IconStackFront,
+  back: IconStackBack,
+  merge: IconArrowMerge,
+  borders: IconBorderAll,
+  freeze: IconFreezeColumn,
+  sum: IconMathFunction,
+  rowAdd: IconRowInsertTop,
+  colAdd: IconColumnInsertRight,
+  sort: IconArrowsSort,
+  up: IconArrowUp,
+  down: IconArrowDown,
+  chevron: IconChevronDown,
+  lineWeight: IconLineDashed,
+  rotate: IconRotate,
+  rotateCcw: IconRotate2,
+  flipH: IconFlipHorizontal,
+  flipV: IconFlipVertical,
+  alignObj: IconAlignBoxCenterMiddle,
+  currency: IconCurrencyDollar,
+  vTop: IconAlignBoxTopCenter,
+  vMiddle: IconAlignBoxCenterMiddle,
+  vBottom: IconAlignBoxBottomCenter,
+  rotNone: IconRotate,
+  rotUp: IconRotateClockwise,
+  rotDown: IconRotate2,
+  rotUp90: IconRotateClockwise,
+  rotDown90: IconRotate2,
+  sortAZ: IconSortAscending,
+  sortZA: IconSortDescending,
+  filter: IconFilter,
+  gridlines: IconGridDots,
+  lineStyle: IconLineDashed,
+  paint: IconPaint,
+  styleMatch: IconBrush,
+  omega: IconOmega,
+  outline: IconListTree,
+  imgOrig: IconPhotoScan,
+  imgReplace: IconPhotoPlus,
+  alt: IconAccessible,
+  cut: IconCut,
+  paste: IconClipboardText,
+  pastePlain: IconClipboardCopy,
+  external: IconExternalLink,
+  unlink: IconUnlink,
+  selectAll: IconSelectAll,
+  hideShow: IconEyeOff,
+  percent: IconPercentage,
+  check: IconCheck,
+  more: IconDots,
+  bAll: IconBorderAll,
+  bOuter: IconBorderOuter,
+  bInner: IconBorderInner,
+  bTop: IconBorderTop,
+  bBottom: IconBorderBottom,
+  bLeft: IconBorderLeft,
+  bRight: IconBorderRight,
+  bNone: IconBorderNone,
+  rect: IconRectangle,
+  roundRect: IconSquareRounded,
+  ellipse: IconCircle,
+  triangle: IconTriangle,
+  arrow: IconArrowUpRight,
+  star: IconStar,
+  line: IconMinus,
+  rowAbove: IconRowInsertTop,
+  rowBelow: IconRowInsertBottom,
+  colLeft: IconColumnInsertLeft,
+  colRight: IconColumnInsertRight,
+  delRow: IconRowRemove,
+  delCol: IconColumnRemove,
+  hide: IconEyeOff,
+  file: IconFile,
+  open: IconFolderOpen,
+  print: IconPrinter,
+  pdf: IconFileTypePdf,
+  html: IconFileTypeHtml,
+  code: IconCode,
+  doc: IconFileText,
+  slides: IconPresentation,
+  info: IconInfoCircle,
+  comment: IconMessage,
+  commentAdd: IconMessagePlus,
+  zoomIn: IconZoomIn,
+  zoomOut: IconZoomOut,
+  present: IconPresentation,
+  sheetAdd: IconLayoutGridAdd,
+  replace: IconReplace,
+  validation: IconShieldCheck
+}
+
+const officeIcons: Icons = (name) => {
+  const Glyph = OFFICE_TABLER_ICONS[name]
+  return Glyph ? <Glyph size="1em" /> : undefined
+}
+
+/**
+ * Mantine Button for engine toolbar buttons. `onMouseDown` must reach the
+ * rendered element (the engine preventDefaults it so the document keeps
+ * focus and selection); Mantine Button spreads DOM props onto its root
+ * `<button>`, so forwarding the prop preserves the contract. Active and
+ * expanded states use the `light` variant, mirroring the engine's
+ * `de-tb-on` highlight.
+ */
+function OfficeButton(props: ButtonProps): JSX.Element {
+  const {
+    title,
+    icon,
+    label,
+    children,
+    active,
+    expanded,
+    disabled,
+    wide,
+    onClick,
+    onMouseDown,
+    className
+  } = props
+  return (
+    <MantineButton
+      type="button"
+      className={className}
+      title={title}
+      aria-label={title}
+      aria-pressed={expanded === undefined ? active : undefined}
+      aria-expanded={expanded}
+      disabled={disabled}
+      size="xs"
+      variant={active || expanded ? 'light' : 'subtle'}
+      px={wide ? 'sm' : 'xs'}
+      onMouseDown={onMouseDown}
+      onClick={onClick}
+    >
+      {icon}
+      {label}
+      {children}
+    </MantineButton>
+  )
+}
+
+function OfficeSeparator(): JSX.Element {
+  return <Divider orientation="vertical" size="xs" className="de-tb-sep" />
+}
+
+/**
+ * Mantine-styled engine dialog. Deliberately NOT a Mantine `Modal`: a
+ * portal modal stacks above app-level modals (quick finder, unsaved-changes
+ * guard) and its overlay then blocks their buttons — Ctrl+K opens the
+ * engine link dialog at the same time as the finder. Mirroring the engine's
+ * own backdrop structure with Mantine `Paper`/`Button` keeps the dialog
+ * inside the viewer stacking context, below app modals, with the same
+ * backdrop-mousedown and Escape close behaviour, plus Tab/Shift+Tab cycling
+ * inside the panel (initial focus moves to the first control on mount).
+ */
+function OfficeDialog(props: DialogProps): JSX.Element {
+  const { title, kind, onClose, onSubmit, children, actions } = props
+  const dialogRef = useRef<HTMLElement | null>(null)
+  useEffect(() => {
+    const root = dialogRef.current
+    if (!root || root.contains(document.activeElement)) return
+    const target = root.querySelector<HTMLElement>(
+      'input, textarea, select, button:not([disabled])'
+    )
+    ;(target ?? root).focus()
+  }, [])
+  const body = (
+    <>
+      <div className="de-dialog-title">{title}</div>
+      {children}
+      <Group justify="flex-end" mt="md" className="de-dialog-btns">
+        {actions.map((action) => (
+          <MantineButton
+            key={action.label}
+            type={action.submit ? 'submit' : 'button'}
+            variant={action.primary ? 'filled' : 'subtle'}
+            autoFocus={action.autoFocus}
+            mr={action.extra ? 'auto' : undefined}
+            onClick={action.submit && onSubmit ? undefined : action.onClick}
+          >
+            {action.label}
+          </MantineButton>
+        ))}
+      </Group>
+    </>
+  )
+  const dialogProps = {
+    role: kind === 'alert' ? 'alertdialog' : 'dialog',
+    'aria-modal': true,
+    'aria-label': title
+  } as const
+  return (
+    // biome-ignore lint/a11y/noStaticElementInteractions: backdrop click/Escape close mirrors the engine's own DefaultDialog; dialog semantics live on the inner Paper (role/aria-modal)
+    <div
+      className="de-dialog-back"
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget) onClose()
+      }}
+      onKeyDown={(event) => {
+        if (event.key === 'Escape') {
+          event.stopPropagation()
+          onClose()
+          return
+        }
+        if (event.key !== 'Tab') return
+        const root = dialogRef.current
+        if (!root) return
+        const focusables = Array.from(
+          root.querySelectorAll<HTMLElement>(
+            'input:not([disabled]), textarea:not([disabled]), select:not([disabled]), button:not([disabled]), [href], [tabindex]:not([tabindex="-1"])'
+          )
+        ).filter((el) => el.getClientRects().length > 0)
+        const first = focusables.at(0)
+        const last = focusables.at(-1)
+        if (!first || !last) {
+          event.preventDefault()
+          root.focus()
+          return
+        }
+        const active = document.activeElement
+        const outsideOrRoot = active === root || !root.contains(active)
+        if (event.shiftKey) {
+          if (active === first || outsideOrRoot) {
+            event.preventDefault()
+            last.focus()
+          }
+        } else if (active === last || outsideOrRoot) {
+          event.preventDefault()
+          first.focus()
+        }
+      }}
+    >
+      {onSubmit ? (
+        <Paper
+          component="form"
+          ref={(el) => {
+            dialogRef.current = el
+          }}
+          tabIndex={-1}
+          className="de-dialog"
+          {...dialogProps}
+          onSubmit={(event) => {
+            event.preventDefault()
+            onSubmit()
+          }}
+        >
+          {body}
+        </Paper>
+      ) : (
+        <Paper
+          ref={(el) => {
+            dialogRef.current = el
+          }}
+          tabIndex={-1}
+          className="de-dialog"
+          {...dialogProps}
+        >
+          {body}
+        </Paper>
+      )}
+    </div>
+  )
+}
+
+function OfficeToast({ text }: ToastProps): JSX.Element {
+  return (
+    <Notification className="de-toast" withCloseButton={false} role="status">
+      {text}
+    </Notification>
+  )
+}
+
+const officeComponents: Partial<UIComponents> = {
+  Button: OfficeButton,
+  Separator: OfficeSeparator,
+  Dialog: OfficeDialog,
+  Toast: OfficeToast
 }
 
 export const DocumentViewer = forwardRef<DocumentViewerHandle, DocumentViewerProps>(
@@ -348,6 +815,8 @@ export const DocumentViewer = forwardRef<DocumentViewerHandle, DocumentViewerPro
             captureSelectAll={false}
             injectStyles={false}
             theme={engineTheme}
+            icons={officeIcons}
+            components={officeComponents}
             worker={officeWorker}
             pdfjs={pdfjs}
             controller={controller}
@@ -359,7 +828,9 @@ export const DocumentViewer = forwardRef<DocumentViewerHandle, DocumentViewerPro
             style={chromeRootStyle}
             data-testid="file-note-zoom"
           >
-            <ZoomBar controller={controller} />
+            <OfficeUIProvider icons={officeIcons} components={officeComponents}>
+              <ZoomBar controller={controller} />
+            </OfficeUIProvider>
           </div>
         </div>
         <div
@@ -367,7 +838,9 @@ export const DocumentViewer = forwardRef<DocumentViewerHandle, DocumentViewerPro
           style={chromeRootStyle}
           data-testid="file-note-sheet-tabs"
         >
-          <SheetTabs controller={controller} />
+          <OfficeUIProvider icons={officeIcons} components={officeComponents}>
+            <SheetTabs controller={controller} />
+          </OfficeUIProvider>
         </div>
       </div>
     )

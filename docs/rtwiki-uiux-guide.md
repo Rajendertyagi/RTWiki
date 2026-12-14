@@ -239,7 +239,7 @@ an oversight to correct.
 | **Theme switching** | Verify every change in both light and dark modes. | Check only one scheme and declare the palette correct. | The dark-mode inversion was hidden by a light-only check. Always toggle both. |
 | **Measurements** | Keep every size in one central place that the whole app reads from. | Write the same number in two different files. | Two copies drift apart, and then someone has to guess which is right. |
 | **Test assertions** | Assert on elements that actually exist in the current app. | Write tests that wait for a title input when the title is a contenteditable H1. | F4 is a shipped test that can never pass because it asserts a non-existent element. |
-| **New themes** | Add theme data to the registry; do not invent colours. | Guess palette values for Catppuccin or Nord. | These themes must come from their official palettes, not from memory or approximation. |
+| **New themes** | Add theme data to the registry; do not invent colours. | Guess palette values instead of using official scales. | The five shipped themes come from official Tailwind Slate/Stone/Zinc, Mantine built-in and Catppuccin scales, not from memory or approximation. Nord was not adopted (owner roster, 2026-12-14). |
 | **Choosing a shade** | Change the single lightness number, and keep the steps equal. | Pick a grey by trying it and seeing whether it looks right. | An equal step is provably visible; a picked step is not. The check can verify one and not the other. |
 | **Sizing anything** | Put the size in the stylesheet or a shared setting. | Write the size into an individual screen. | A size written twice drifts, and the app slowly becomes heavier as styling accumulates in the code. |
 | **Fitting things in a fixed strip** | Leave visible breathing room on both sides. | Make the container exactly as wide as its contents. | An exact fit passes a "does it fit" check while looking cramped, and leaves no room for anything larger later. |
@@ -265,11 +265,12 @@ an oversight to correct.
 | 6 | **Toolbars for Markdown and Diagram pages** | Rich Note and HTML Page have a toolbar; these two have none at all. This is a missing feature, not a styling fault, so it needs your decision on what the buttons should be before any code is written. |
 | 7 | **Settings, Calendar, Trash and Favorites as tabs** | They open as a panel that covers the pages underneath. Making them ordinary tabs is a bigger change than it looks, and it shares a starting question with item 6: how should a view that is not a note take part in the tab strip? |
 | 8 | **Cosmetic polish** - toolbar grouping and labels (F6), fix the stale test (F4) | The database is clean: 360 test pages removed, 4 pages left alone because they could not be identified as test rubbish. The rest is independent or low-risk. |
-| 9 | **Theme picker UI** — plus Catppuccin and Nord from their official palettes | A one-option picker is noise. Held until a second theme exists. |
+| ~~9~~ | ~~**Theme picker UI** — plus Catppuccin and Nord from their official palettes~~ | **DONE.** Five themes shipped (`default`, `classic-indigo`, `warm-stone`, `mono-zinc`, `catppuccin` from its official palette per ADR-056; Nord not adopted) and the picker built in Phase 6 as theme-preview radio cards in Settings → Appearance. |
 
-**Out of scope for this cycle:** building the two extra colour themes, giving the
-diagram renderer or the text editor their own per-theme work, any change to the tab
-strip, and verifying the native desktop build.
+**Out of scope:** Nord (not adopted; Catppuccin shipped 2026-12-14 from its official palette) and further extra themes (the extra themes
+that shipped in Phase 5 are `classic-indigo`, `warm-stone` and `mono-zinc` from
+official scales), giving the diagram renderer or the text editor their own
+per-theme work, any change to the tab strip, and verifying the native desktop build.
 
 ---
 

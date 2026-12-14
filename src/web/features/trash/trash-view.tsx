@@ -24,6 +24,7 @@ import {
   IconTrashX
 } from '@tabler/icons-react'
 import { useCallback, useEffect, useState } from 'react'
+import { EmptyState } from '../../components/workspace-state.js'
 import { UI_TEXT } from '../../config/index.js'
 import { PAGE_TYPE_REGISTRY, type PageTypeIconKey } from '../pages/page-type-registry.js'
 import classes from './trash-view.module.css'
@@ -235,17 +236,12 @@ export function TrashView({ onRestorePage }: TrashViewProps): JSX.Element {
                 {UI_TEXT.loadingPages}
               </Text>
             ) : trashedPages.length === 0 ? (
-              <Card withBorder p="xl" radius="md">
-                <Stack align="center" gap="xs" py="lg">
-                  <IconTrash size={48} color="var(--mantine-color-gray-4)" />
-                  <Text fw={600} size="lg">
-                    {UI_TEXT.trashEmpty}
-                  </Text>
-                  <Text size="sm" c="dimmed" ta="center">
-                    {UI_TEXT.trashEmptySubtitle}
-                  </Text>
-                </Stack>
-              </Card>
+              <EmptyState
+                icon={<IconTrash size={48} />}
+                title={UI_TEXT.trashEmpty}
+                description={UI_TEXT.trashEmptySubtitle}
+                testId="trash-empty"
+              />
             ) : (
               <Card withBorder padding={0} radius="md">
                 <Table highlightOnHover verticalSpacing="sm">
@@ -286,7 +282,6 @@ export function TrashView({ onRestorePage }: TrashViewProps): JSX.Element {
                               <ActionIcon
                                 className={classes.actionButton}
                                 variant="light"
-                                color="blue"
                                 size="sm"
                                 aria-label={UI_TEXT.restoreAction}
                                 onClick={() => void handleRestore(page.id)}
@@ -328,17 +323,12 @@ export function TrashView({ onRestorePage }: TrashViewProps): JSX.Element {
                 {UI_TEXT.loadingAttachments}
               </Text>
             ) : trashedAttachments.length === 0 ? (
-              <Card withBorder p="xl" radius="md">
-                <Stack align="center" gap="xs" py="lg">
-                  <IconPaperclip size={48} color="var(--mantine-color-gray-4)" />
-                  <Text fw={600} size="lg">
-                    {UI_TEXT.trashAttachmentsEmpty}
-                  </Text>
-                  <Text size="sm" c="dimmed" ta="center">
-                    {UI_TEXT.trashAttachmentsEmptySubtitle}
-                  </Text>
-                </Stack>
-              </Card>
+              <EmptyState
+                icon={<IconPaperclip size={48} />}
+                title={UI_TEXT.trashAttachmentsEmpty}
+                description={UI_TEXT.trashAttachmentsEmptySubtitle}
+                testId="trash-empty"
+              />
             ) : (
               <Card withBorder padding={0} radius="md">
                 <Table highlightOnHover verticalSpacing="sm">
@@ -386,7 +376,6 @@ export function TrashView({ onRestorePage }: TrashViewProps): JSX.Element {
                               <ActionIcon
                                 className={classes.actionButton}
                                 variant="light"
-                                color="blue"
                                 size="sm"
                                 aria-label={UI_TEXT.attachmentRestoreLabel}
                                 onClick={() => void handleRestoreAttachment(attachment.id)}

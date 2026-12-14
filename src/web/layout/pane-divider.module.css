@@ -24,21 +24,22 @@
 .line {
   width: 1px;
   height: 100%;
-  background: transparent;
+  /* Resting hairline: the pane edge is always readable, not only on hover. */
+  background: var(--rtwiki-chrome-hairline);
   transition: background-color var(--rtwiki-motion-fast) ease;
 }
 
 .divider:hover .line,
 .divider:focus-visible .line {
-  background: var(--rtwiki-border, var(--mantine-color-default-border));
+  background: var(--mantine-color-default-border, var(--mantine-color-default-border));
 }
 
 .divider[data-dragging="true"] .line {
-  background: var(--mantine-color-blue-filled);
+  background: var(--mantine-primary-color-filled);
 }
 
 .divider:focus-visible {
-  outline: var(--rtwiki-focus-ring-width) solid var(--mantine-color-blue-outline);
+  outline: var(--rtwiki-focus-ring-width) solid var(--mantine-primary-color-filled);
   outline-offset: var(--rtwiki-focus-ring-offset);
 }
 
