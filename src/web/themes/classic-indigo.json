@@ -1,0 +1,8 @@
+{
+  "schemaVersion": 1,
+  "id": "classic-indigo",
+  "name": "Classic Indigo",
+  "primaryColor": "accent",
+  "primaryShade": { "light": 7, "dark": 6 },
+  "accent": { "light": "indigo", "dark": "cyan" }
+}

@@ -16,7 +16,7 @@ import { type APIRequestContext, expect, type Page, test } from '@playwright/tes
  * application source is changed to make a check pass; a genuine mismatch fails.
  */
 
-const THEMES = ['default'] as const
+const THEMES = ['default', 'classic-indigo', 'warm-stone', 'mono-zinc'] as const
 const COMBOS = THEMES.flatMap((themeId) =>
   (['light', 'dark'] as const).map((scheme) => ({ themeId, scheme }))
 )
@@ -190,7 +190,7 @@ async function openShowcase(page: Page): Promise<void> {
 }
 
 test.describe('C8 — third-party computed-style conformance', () => {
-  test('CodeMirror, KaTeX and Mermaid follow the theme across both schemes of the default theme', async ({
+  test('CodeMirror, KaTeX and Mermaid follow the theme across both schemes of all 4 built-in themes', async ({
     page,
     request
   }) => {

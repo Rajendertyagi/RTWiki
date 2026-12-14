@@ -29,9 +29,9 @@ import { type APIRequestContext, expect, type Page, test } from '@playwright/tes
 // Matrix (reused from theme-s2-conformance.pwspec.ts)
 // ---------------------------------------------------------------------------
 
-const THEMES = ['default'] as const
+const THEMES = ['default', 'classic-indigo', 'warm-stone', 'mono-zinc'] as const
 
-/** The single built-in default theme x both schemes (2 combos) — the C4 matrix. */
+/** All 4 built-in themes x both schemes (8 combos) — the C4 matrix. */
 const COMBOS = THEMES.flatMap((themeId) =>
   (['light', 'dark'] as const).map((scheme) => ({ themeId, scheme }))
 )
@@ -399,8 +399,8 @@ const STATIC_CASES: readonly C4Case[] = [
     'normal',
     '[data-testid="c4-button-filled"]',
     'color',
-    root('--mantine-color-white'),
-    'theme-showcase.tsx C4 role fixture (accent-contrast)'
+    element('--button-color'),
+    'theme-showcase.tsx C4 role fixture (accent-contrast via --button-color)'
   ),
   c(
     'button/filled/bg',
@@ -546,7 +546,7 @@ const STATIC_CASES: readonly C4Case[] = [
     'normal',
     '[data-testid="c4-actionicon-filled"]',
     'color',
-    root('--mantine-color-white'),
+    element('--ai-color'),
     'theme-showcase.tsx C4 role fixture'
   ),
   c(
@@ -638,7 +638,7 @@ const STATIC_CASES: readonly C4Case[] = [
     'normal',
     '[data-testid="c4-badge-filled"]',
     'color',
-    root('--mantine-color-white'),
+    element('--badge-color'),
     'theme-showcase.tsx C4 role fixture'
   ),
   c(
@@ -1224,17 +1224,32 @@ const STATUS_CASES: readonly C4Case[] = [
   )
 ]
 
-function toRequests(cases: readonly C4Case[], tokens: RoleTokens): ReadRequest[] {
+/** Primary colour name per built-in theme (outline oracles are primary-relative). */
+const PRIMARY_BY_THEME: Record<string, string> = {
+  default: 'blue',
+  'classic-indigo': 'accent',
+  'warm-stone': 'teal',
+  'mono-zinc': 'zinc'
+}
+
+function toRequests(cases: readonly C4Case[], tokens: RoleTokens, themeId?: string): ReadRequest[] {
   const requests: ReadRequest[] = []
   for (const testCase of cases) {
     const resolved = resolveOracle(testCase, tokens)
     if (!resolved) continue
+    // Outline cases name the default theme's blue palette; the painted
+    // colour follows the active theme's primaryColor, so substitute it.
+    const primary = themeId ? PRIMARY_BY_THEME[themeId] : undefined
+    const token =
+      primary && resolved.token.startsWith('--mantine-color-blue-outline')
+        ? resolved.token.replace('--mantine-color-blue-', `--mantine-color-${primary}-`)
+        : resolved.token
     requests.push({
       id: testCase.id,
       selector: testCase.selector,
       property: testCase.property,
       pseudo: testCase.pseudo,
-      token: resolved.token,
+      token,
       scope: resolved.scope
     })
   }
@@ -1242,11 +1257,11 @@ function toRequests(cases: readonly C4Case[], tokens: RoleTokens): ReadRequest[]
 }
 
 // ---------------------------------------------------------------------------
-// C4 — rendered component conformance across both schemes (default theme)
+// C4 — rendered component conformance across both schemes (all 4 built-in themes)
 // ---------------------------------------------------------------------------
 
 test.describe('C4 — rendered Mantine component conformance', () => {
-  test('every component/variant/state paints its SSoT role across both schemes of the default theme', async ({
+  test('every component/variant/state paints its SSoT role across both schemes of all 4 built-in themes', async ({
     page,
     request
   }) => {
@@ -1262,6 +1277,7 @@ test.describe('C4 — rendered Mantine component conformance', () => {
       ['light', new Map()],
       ['dark', new Map()]
     ])
+    const statusTupleReadings = new Map<string, { themeId: string; value: string }[]>()
 
     for (const { themeId, scheme } of COMBOS) {
       await setAppearance(request, {
@@ -1291,19 +1307,54 @@ test.describe('C4 — rendered Mantine component conformance', () => {
           label,
           STATIC_CASES,
           tokens,
-          await readBatch(page, toRequests(STATIC_CASES, tokens))
+          await readBatch(page, toRequests(STATIC_CASES, tokens, themeId))
         )
       )
 
       // --- Status readings (decision 1) ---
-      const statusRequests = toRequests(STATUS_CASES, tokens)
+      const statusRequests = toRequests(STATUS_CASES, tokens, themeId)
       const statusBatch = await readBatch(page, statusRequests)
+      // Per-combo conformance: every status element paints its owning var.
+      failures.push(...collectFailures(label, STATUS_CASES, tokens, statusBatch))
       for (const reading of statusBatch) {
+        // Cross-theme pixel stability applies to the light variants only.
+        // Filled/outline variants resolve through the theme's primaryShade
+        // index (Mantine's defaultVariantColorsResolver), which the
+        // confirmed Phase 5 roster sets per theme (7/6, 9/5, 8/1) — so
+        // their painted shade legitimately differs while the underlying
+        // status tuples stay fixed (asserted below via the tuple vars).
+        if (!reading.id.includes('-light')) continue
         const group = statusReadings.get(scheme)
         if (!group) continue
         const list = group.get(reading.id) ?? []
         list.push({ themeId, value: reading.actual })
         group.set(reading.id, list)
+      }
+      // Decision 1 tuple stability: the red/teal/orange palette vars must
+      // be identical in every theme (no built-in theme overrides them).
+      if (scheme === 'light') {
+        const tupleVars = await page.evaluate(() => {
+          const style = getComputedStyle(document.documentElement)
+          const names = [
+            '--mantine-color-red-5',
+            '--mantine-color-red-6',
+            '--mantine-color-red-9',
+            '--mantine-color-teal-5',
+            '--mantine-color-teal-6',
+            '--mantine-color-teal-9',
+            '--mantine-color-orange-5',
+            '--mantine-color-orange-6',
+            '--mantine-color-orange-9'
+          ]
+          return Object.fromEntries(
+            names.map((name) => [name, style.getPropertyValue(name).trim()])
+          )
+        })
+        for (const [name, value] of Object.entries(tupleVars)) {
+          const readings = statusTupleReadings.get(name) ?? []
+          readings.push({ themeId, value })
+          statusTupleReadings.set(name, readings)
+        }
       }
 
       // --- Hover cases ---
@@ -1315,7 +1366,7 @@ test.describe('C4 — rendered Mantine component conformance', () => {
         // default variant resolver the NavLink hover target differs from the
         // resting fill, and an immediate read can catch the pre-transition value.
         await page.waitForTimeout(250)
-        const [reading] = await readBatch(page, toRequests([testCase], tokens))
+        const [reading] = await readBatch(page, toRequests([testCase], tokens, themeId))
         failures.push(...collectFailures(label, [testCase], tokens, [reading]))
         // Move the pointer away so the next hover is not contaminated.
         await page.mouse.move(0, 0)
@@ -1326,7 +1377,7 @@ test.describe('C4 — rendered Mantine component conformance', () => {
         const target = page.locator(testCase.selector)
         await expect(target, `${label} ${testCase.id} focus target`).toBeVisible()
         await target.focus()
-        const [reading] = await readBatch(page, toRequests([testCase], tokens))
+        const [reading] = await readBatch(page, toRequests([testCase], tokens, themeId))
         failures.push(...collectFailures(label, [testCase], tokens, [reading]))
         // Record whether the focus ring actually painted (Chromium's
         // :focus-visible heuristic is interaction-dependent, so this is
@@ -1398,7 +1449,7 @@ test.describe('C4 — rendered Mantine component conformance', () => {
             label,
             [floatingCase],
             tokens,
-            await readBatch(page, toRequests([floatingCase], tokens))
+            await readBatch(page, toRequests([floatingCase], tokens, themeId))
           )
         )
         await step.close()
@@ -1437,10 +1488,31 @@ test.describe('C4 — rendered Mantine component conformance', () => {
       }
     }
 
+    // Decision 1 tuple stability: palette vars identical across themes.
+    for (const [name, readings] of statusTupleReadings) {
+      for (const reading of readings) {
+        expect(
+          reading.value,
+          `${name} must resolve to a non-empty value for ${reading.themeId} (decision 1 tuple stability)`
+        ).toBeTruthy()
+      }
+      const reference = readings[0]
+      if (!reference) continue
+      const mismatches = readings
+        .filter((reading) => !compareColor(reading.value, reference.value).ok)
+        .map((reading) => `${reading.themeId}=${reading.value}`)
+      expect(
+        mismatches,
+        `${name} must be fixed across themes (decision 1). Reference ${reference.themeId}=${reference.value}`
+      ).toEqual([])
+    }
+
     // Non-vacuity: the fixed status palette must actually be published and used.
     expect(
       failures.some((f) => f.state === 'status-fixed') === false,
-      'status colours must be fixed across themes (decision 1)'
+      `status colours must be fixed across themes (decision 1): ${formatFailures(
+        failures.filter((f) => f.state === 'status-fixed')
+      )}`
     ).toBe(true)
 
     expect(failures, formatFailures(failures)).toEqual([])

@@ -22,14 +22,14 @@ import { type APIRequestContext, expect, type Frame, type Page, test } from '@pl
  * contrast ratio: it is a "not the same colour" check, not a WCAG gate.
  */
 
-const THEMES = ['default'] as const
+const THEMES = ['default', 'classic-indigo', 'warm-stone', 'mono-zinc'] as const
 
 interface Appearance {
   themeId: string
   colorScheme: 'auto' | 'light' | 'dark'
 }
 
-/** The default theme × both schemes — the C4 matrix. */
+/** All 4 built-in themes × both schemes (8 combos) — the universal matrix. */
 const COMBOS = THEMES.flatMap((themeId) =>
   (['light', 'dark'] as const).map((scheme) => ({ themeId, scheme }))
 )
@@ -210,7 +210,7 @@ test.afterAll(async ({ request }) => {
 // ===========================================================================
 
 test.describe('C4 — Mantine component internals', () => {
-  test('filled-family, disabled and default-variant controls stay themed and distinct across both schemes of the default theme', async ({
+  test('filled-family, disabled and default-variant controls stay themed and distinct across both schemes of all 4 built-in themes', async ({
     page,
     request
   }) => {
@@ -253,7 +253,7 @@ test.describe('C4 — Mantine component internals', () => {
       ).toBe(true)
 
       // Disabled surfaces: --mantine-color-default and
-      // --mantine-color-disabled must stay distinct (W-006 build half).
+      // --mantine-color-disabled must stay distinct from --mantine-color-default.
       const defaultSurface = await resolveToken(page, '--mantine-color-default')
       const disabledSurface = await resolveToken(page, '--mantine-color-disabled')
       expect(

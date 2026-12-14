@@ -13,6 +13,7 @@ import { parseThemeDefinition } from '../src/web/theme/theme-definition.js'
 import {
   BUILTIN_DARK_TUPLE,
   BUILTIN_GRAY_TUPLE,
+  BUILTIN_TEAL_TUPLE,
   resolvePrimaryFilledHex,
   resolveThemeSurfaces
 } from '../src/web/theme/tokens.js'
@@ -25,7 +26,7 @@ import { loadThemesFromDisk, THEMES_DIR } from './helpers/theme-files.js'
  * The web resolver and the server pre-paint bootstrap both call
  * `buildPrePaintSurfaceVariables`, so asserting that function here covers both
  * paths. Also pins: built-in tuple parity (no-colors fallback), default vs
- * disabled distinctness (W-006 build half), and canonical-only emission
+ * disabled distinctness, and canonical-only emission
  * (Phase 3 retired the legacy `--rtwiki-*` surface aliases).
  */
 const themes = loadThemesFromDisk()
@@ -63,7 +64,7 @@ type Scheme = 'light' | 'dark'
 
 describe('Phase 2: pre-paint surface variables', () => {
   it('covers the expected theme set', () => {
-    expect(themeIds).toEqual(['default'])
+    expect(themeIds).toEqual(['classic-indigo', 'default', 'mono-zinc', 'warm-stone'])
   })
 
   for (const id of themeIds) {
@@ -80,7 +81,7 @@ describe('Phase 2: pre-paint surface variables', () => {
         expect(map['--mantine-primary-color-filled']).toMatch(/^#[0-9a-fA-F]{6}$/)
       })
 
-      it(`${id}/${scheme}: default vs disabled surfaces are distinct (W-006 build half)`, () => {
+      it(`${id}/${scheme}: default vs disabled surfaces are distinct`, () => {
         const map = buildPrePaintSurfaceVariables(themes[id])[scheme]
         expect(map['--mantine-color-default']).toBeDefined()
         expect(map['--mantine-color-disabled']).toBeDefined()
@@ -136,6 +137,10 @@ describe('Phase 2: built-in tuple parity (no-colors fallback)', () => {
   it('hand-rolled gray/dark tuples match Mantine DEFAULT_THEME', () => {
     expect([...BUILTIN_GRAY_TUPLE] as string[]).toEqual([...DEFAULT_THEME.colors.gray] as string[])
     expect([...BUILTIN_DARK_TUPLE] as string[]).toEqual([...DEFAULT_THEME.colors.dark] as string[])
+  })
+
+  it('hand-rolled teal tuple matches Mantine built-in teal (warm-stone accent)', () => {
+    expect([...BUILTIN_TEAL_TUPLE] as string[]).toEqual([...DEFAULT_THEME.colors.teal] as string[])
   })
 
   it('no-colors themes resolve surfaces from the built-in tuples', () => {

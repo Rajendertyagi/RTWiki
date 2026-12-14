@@ -157,9 +157,16 @@ in `theme-waivers.md`) — including the solid v9 `light` variants accepted
 as-is. The `@layer` mechanism depends on
 Vite preserving lazy `@import ... layer(third-party)` wrappers and relative
 asset URLs (e.g. KaTeX fonts); Phase 1 build verification owns the fallback
-(PostCSS transform) if resolution breaks. `W-006` remains the open risk
-until Phase 5: `default`/`disabled` distinctness is built in Phase 2 but
-only visually proven across the full matrix in Phase 5.
+(PostCSS transform) if resolution breaks. `W-006` was the open risk
+until Phase 5 retired it: `default`/`disabled` distinctness built in
+Phase 2 was visually proven across the full 4-theme × 2-scheme matrix
+in Phase 5 (evidence in `docs/evidence/`).
+Dark-scheme filled controls can show white text on a light fill: Mantine's
+`defaultVariantColorsResolver` picks contrast from the light primary shade (`parse-theme-color` `isLight` via `colorScheme || "light"`),
+so e.g. `mono-zinc`/dark (`zinc[1]` `#f4f4f5` fill, `--button-color` `#fff`) despite `--mantine-primary-color-contrast` `#000` (also the
+`default`/dark `blue[4]` precedent). This is pre-existing Mantine behaviour; fixing it would need a custom resolver contradicting
+decision 5 (default resolver), and token-level contrast gates pass. Revisit if Mantine changes the resolver or the owner accepts
+a custom resolver.
 
 ## Revisit Conditions
 

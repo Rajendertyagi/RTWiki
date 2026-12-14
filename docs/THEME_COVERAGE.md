@@ -1,6 +1,6 @@
 # Theme coverage — definition of done
 
-Status: **implementation complete** (Phases 1–4b). This document is the
+Status: **implementation complete** (Phases 1–5). This document is the
 authoritative definition of done for the RTWiki theme system. It records the
 coverage matrix, the resolved owner decisions, the work stages and their gates,
 and the enforcement that keeps future changes honest. It is the repo-appropriate
@@ -65,7 +65,7 @@ D1 and D2 are compared as canonical normalized key/value maps, not raw bytes.
 |----|------|--------|----------|
 | P1b | Runtime targets | Vite dev, production Bun server, compiled portable desktop (WebView2) | D1/D2/D3 smoke parity on each |
 | P2 | Scheme | light, dark, auto | All; auto initial + live OS flip + manual override persistence + reload |
-| P3 | Theme | `default` | 1 × 2 schemes × 2 platforms = 4 screenshots |
+| P3 | Theme | `default`, `classic-indigo`, `warm-stone`, `mono-zinc` | 4 × 2 schemes × 2 platforms = 16 screenshots. Phase 5 W-006 visual matrix: `docs/evidence/w006-<theme>-<scheme>.png` (8 combos, showcase buttons/inputs/menu items default-vs-disabled — all visually distinct, see Decision 3) |
 | P4 | Environment | forced-colors (basic unreadability check), `prefers-contrast/more`, `prefers-reduced-motion`, live OS scheme flip | Accessibility pass. Reduced motion is a **real computed-style check**: RTWiki-owned transition durations go from non-zero to `0s` on tab, page-card, tree row and nav link in default light/dark (`tests/browser/theme-universal.pwspec.ts`). Forced colors is exercised by the same spec's `forced colours: the app renders and text stays readable` case (`page.emulateMedia({ forcedColors: 'active' })`, then asserts body text stays distinct from its background). **Print is out of scope** (owner does not print notes): confirmed by source scan — no `@media print` rule exists in `src/web` |
 
 ### Adjustment cases (A1–A7) — RETIRED in Phase 2
@@ -93,11 +93,20 @@ D1 and D2 are compared as canonical normalized key/value maps, not raw bytes.
    Mermaid keeps its own `default`/`dark` theme selected by the app scheme and
    renders on a transparent background. Diagrams use many colours; following
    every theme risks unreadable ones. See waiver W-004.
-3. **Fallback approved with structured logging (C2).** The three risky Mantine
-   surface keys — `--mantine-color-default`, `--mantine-color-disabled`,
-   `--mantine-color-disabled-border` — are not overridden, so default and
-   disabled controls stay visually distinct. Every fallback emits a structured
-   log entry (theme id, scheme, variable, mapped value, reason). See W-006.
+3. **Direct emission of the risky surface keys (C2) — W-006 retired in
+   Phase 5.** The three risky Mantine surface keys — `--mantine-color-default`,
+   `--mantine-color-disabled`, `--mantine-color-disabled-border` — are emitted
+   directly by `buildPrePaintSurfaceVariables` (`gray[0]`/`dark[6]`,
+   `gray[2]`/`dark[5]`, `gray[2]`/`dark[6]`) since Phase 2, so default and
+   disabled controls stay distinct by construction. The former fallback-log
+   compensating control is obsolete (the fallback mechanism no longer exists
+   post-Phase 2 direct emission); the exit proof is the default/disabled
+   distinctness tests (`tests/theme-registry.test.ts`,
+   `tests/theme-coverage.test.ts`) plus the Phase 5 visual matrix
+   (`docs/evidence/w006-<theme>-<scheme>.png`, 4 themes × 2 schemes —
+   buttons, inputs and menu items visually distinct in every combo,
+   inspected 2026-12-14). W-006 is removed from [theme-waivers.md](theme-waivers.md);
+   the `classic-indigo` ladder exemption is registered there as W-014.
 4. **Accessibility scope (P4).** `prefers-reduced-motion` in; forced-colors
    basic one-time unreadability check in; `prefers-contrast/more` in; live OS
    scheme flip in; **print out** (deferred — the owner does not print notes).
@@ -172,7 +181,7 @@ matrix. Both are additive: removing a literal is always fine.
 
 | # | Stage | Gate | Status |
 |---|-------|------|--------|
-| 1 | Emission unification | D1/D2/D3 parity, C1/C2/C3, scheme-correct floating bg, Decision 3 fallback distinctness + structured log assertion, Decision 1 status-colour readability | Complete |
+| 1 | Emission unification | D1/D2/D3 parity, C1/C2/C3, scheme-correct floating bg, Decision 3 direct-emission distinctness (fallback-log half obsolete post-Phase 2; exit proof = distinctness tests + Phase 5 visual matrix), Decision 1 status-colour readability | Complete |
 | 2 | Rendered consumers | C4/C5/C6/C7/C8/C9/C10: browser computed-style spec on real components (C4/C8/C10) + desktop screenshot smoke and sidecar-spawn smoke (shell spawns sidecar, process tree, shutdown, no orphan). Mermaid scheme-matched transparent rendering. Mantine style-tag CSP nonce gate dropped (see W-007). | Complete |
 | 3 | Adjustments | A1–A7: WCAG + alpha + parity tests, clamping, combinations, races, saturation. A6 now includes the real slider → API → SQLite → reload path with last-write-wins (`theme-universal.pwspec.ts`) | Complete — **RETIRED in Phase 2** (sliders removed; historical record) |
 | 4 | Delivery & environments | D4/D5, P1b/P2/P3/P4: iframe probe, no-flash probe, 16 screenshots, accessibility pass. Reduced motion is a real computed-style check, not a source scan | Complete (desktop sidecar spawn verified by smoke test; JS-disabled paint — W-002) |
@@ -193,8 +202,8 @@ matrix. Both are additive: removing a literal is always fine.
 - `tests/theme-docs-sync.test.ts` is the docs-sync guard: it fails if a theme
   JSON id, waiver ID, the C9 baseline, the documented heading ratio scale, the
   five S1 value classes, the real A6 persistence claim, or the reduced-motion
-  computed-style claim drifts out of these docs. It asserts all twelve waiver
-  rows (W-001…W-012) carry the seven required fields.
+  computed-style claim drifts out of these docs. It asserts all eleven waiver
+  rows (W-001, W-002, W-004, W-007–W-014) carry the seven required fields.
 
 ## PR rule
 

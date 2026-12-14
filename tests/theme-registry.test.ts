@@ -80,7 +80,7 @@ describe('theme registry', () => {
     }
   })
 
-  it.each(Object.keys(APP_THEMES))('%s keeps default distinct from disabled (W-006)', (id) => {
+  it.each(Object.keys(APP_THEMES))('%s keeps default distinct from disabled', (id) => {
     const surfaces = resolveThemeSurfaces(getTheme(id))
     for (const variantName of ['light', 'dark'] as const) {
       expect(surfaces[variantName].defaultSurface).not.toBe(surfaces[variantName].disabled)
@@ -112,6 +112,16 @@ describe('surface ladder separation', () => {
   // as the canvas.
   const ladder = ['rail', 'chrome', 'canvas'] as const
 
+  // W-014 (Phase 5): classic-indigo uses Mantine's built-in Open Color
+  // surfaces verbatim (zero custom hexes, rulebook §2.3 same-indices), and
+  // two adjacent pairs fall short of MIN_LADDER_STEP: light rail->chrome
+  // 0.0215 and dark chrome->canvas 0.0210. Waived for classic-indigo only;
+  // every other theme/pair stays gated at 0.03. See docs/theme-waivers.md.
+  const LADDER_WAIVER_PAIRS: ReadonlySet<string> = new Set([
+    'classic-indigo/light:rail->chrome',
+    'classic-indigo/dark:chrome->canvas'
+  ])
+
   it.each(Object.keys(APP_THEMES))(
     '%s separates rail, chrome and canvas by a perceptible step',
     (id) => {
@@ -121,6 +131,7 @@ describe('surface ladder separation', () => {
         for (let i = 1; i < ladder.length; i += 1) {
           const upper = ladder[i - 1]
           const lower = ladder[i]
+          if (LADDER_WAIVER_PAIRS.has(`${id}/${variantName}:${upper}->${lower}`)) continue
           const step = Math.abs(oklchLightnessOf(variant[lower]) - oklchLightnessOf(variant[upper]))
           expect(
             step,

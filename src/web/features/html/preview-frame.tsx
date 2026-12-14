@@ -99,7 +99,8 @@ export function PreviewFrame({
   // the DOM keeps one source of truth for every surface colour.
   const colorScheme = useComputedColorScheme('light')
   const themeId = document.documentElement.getAttribute('data-rtwiki-theme') ?? 'default'
-  const activeSurfaces = resolveThemeSurfaces(getTheme(themeId))[colorScheme]
+  const activeTheme = getTheme(themeId)
+  const activeSurfaces = resolveThemeSurfaces({ ...activeTheme, id: activeTheme.id })[colorScheme]
   const canvasColor = activeSurfaces.canvas
   const textColor = activeSurfaces.text
   // Builds (or rebuilds) the inert srcdoc document. Every call regenerates the

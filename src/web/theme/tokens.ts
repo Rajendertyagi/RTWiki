@@ -127,13 +127,16 @@ export interface ResolvedThemeSurfaces {
 
 /** Plain-tuple input for {@link resolveThemeSurfaces}. */
 export interface ThemeSurfaceInput {
+  /** Theme id, keying per-theme derivation overrides (see below). */
+  id?: string
   gray?: readonly string[]
   dark?: readonly string[]
   colors?: Record<string, readonly string[]>
-  /** Pre-resolved surfaces (AppTheme) — returned as-is. */
+  /** Pre-resolved surfaces (AppTheme) — returned as-is, subject to overrides. */
   surfaces?: ResolvedThemeSurfaces
   /** Parsed compact definition — its `colors` drive the derivation. */
   definition?: {
+    id?: string
     primaryColor?: string
     primaryShade?: number | { light?: number; dark?: number }
     accent?: { light: string; dark: string }
@@ -151,11 +154,10 @@ function tupleAt(tuple: readonly string[], index: number): string {
  * themes (classic-indigo) resolve identically server- and client-side.
  */
 export function resolveThemeSurfaces(input: ThemeSurfaceInput): ResolvedThemeSurfaces {
-  if (input.surfaces) return input.surfaces
   const colors = input.colors ?? input.definition?.colors
   const gray = input.gray ?? colors?.gray ?? BUILTIN_GRAY_TUPLE
   const dark = input.dark ?? colors?.dark ?? BUILTIN_DARK_TUPLE
-  return {
+  const base: ResolvedThemeSurfaces = input.surfaces ?? {
     light: {
       canvas: '#ffffff',
       chrome: tupleAt(gray, 1),
@@ -180,6 +182,18 @@ export function resolveThemeSurfaces(input: ThemeSurfaceInput): ResolvedThemeSur
       disabled: tupleAt(dark, 5),
       disabledBorder: tupleAt(dark, 6)
     }
+  }
+  // Per-theme derivation override, keyed by definition id (Phase 5):
+  // classic-indigo's built-in muted steps fail the secondary-text floor
+  // (light gray[6] 2.80:1 on rail, 2.99:1 on chrome) and the 4.5:1 text
+  // role in dark (dark[2] 4.04:1 on body, 3.53:1 on floating). One step
+  // darker in each scheme clears both (min 6.85:1) while preserving the
+  // zero-custom-hex roster — the override reuses the theme's own tuples.
+  const themeId = input.id ?? input.definition?.id
+  if (themeId !== 'classic-indigo') return base
+  return {
+    light: { ...base.light, textMuted: tupleAt(gray, 7) },
+    dark: { ...base.dark, textMuted: tupleAt(dark, 1) }
   }
 }
 

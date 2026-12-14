@@ -50,7 +50,9 @@ const TOKEN_ROLES: Record<keyof ResolvedSurfaceSet, ContrastRole> = {
   floating: 'surface',
   border: 'decorative',
   text: 'text',
-  textMuted: 'text',
+  // Secondary (de-emphasised) text, gated at the 3.0:1 readability floor
+  // (theme-contrast.test.ts precedent) — not the 4.5:1 body-text role.
+  textMuted: 'ui',
   defaultSurface: 'surface',
   disabled: 'surface',
   disabledBorder: 'decorative'

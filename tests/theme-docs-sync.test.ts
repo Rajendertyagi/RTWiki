@@ -84,20 +84,21 @@ describe('theme docs sync', () => {
   })
 
   // W-003 was removed after its dialog shadow became a semantic theme token,
-  // and W-005 after the desktop sidecar spawn path passed the smoke test, so
+  // W-005 after the desktop sidecar spawn path passed the smoke test, and
+  // W-006 in Phase 5 after the 4-theme × 2-scheme visual matrix passed, so
   // the remaining ids are deliberately non-contiguous.
   const EXPECTED_WAIVERS = [
     'W-001',
     'W-002',
     'W-004',
-    'W-006',
     'W-007',
     'W-008',
     'W-009',
     'W-010',
     'W-011',
     'W-012',
-    'W-013'
+    'W-013',
+    'W-014'
   ] as const
 
   it('registers all eleven waivers with all seven required fields', () => {
@@ -109,14 +110,18 @@ describe('theme docs sync', () => {
       for (const [index, cell] of (cells ?? []).entries()) {
         expect(cell.length, `${id} field ${index + 1} must be non-empty`).toBeGreaterThan(0)
       }
-      // W-013 was added on 2026-11-25; the original twelve are dated 2026-11-24.
+      // W-013 was added on 2026-11-25 and W-014 on 2026-12-14; the original
+      // rows are dated 2026-11-24.
       expect(cells?.[4], `${id} must carry its expected date`).toContain(
-        id === 'W-013' ? '2026-11-25' : '2026-11-24'
+        id === 'W-013' ? '2026-11-25' : id === 'W-014' ? '2026-12-14' : '2026-11-24'
       )
     }
     expect(rows.size, 'no waiver beyond the eleven expected ids').toBe(EXPECTED_WAIVERS.length)
     expect(rows.has('W-003'), 'W-003 must be removed, not narrowed').toBe(false)
     expect(rows.has('W-005'), 'W-005 must be removed after the sidecar smoke test passed').toBe(
+      false
+    )
+    expect(rows.has('W-006'), 'W-006 must be removed after the Phase 5 visual matrix passed').toBe(
       false
     )
   })
@@ -154,8 +159,16 @@ describe('theme docs sync', () => {
     expect(row, 'W-013 must carry the 2026-11-25 date').toContain('2026-11-25')
   })
 
+  it('W-014 waives the classic-indigo ladder pairs', () => {
+    const row = waiverRows().get('W-014')?.join(' ') ?? ''
+    expect(row, 'W-014 must name the waived theme').toContain('classic-indigo')
+    expect(row, 'W-014 must name the light failing pair').toContain('0.0215')
+    expect(row, 'W-014 must name the dark failing pair').toContain('0.0210')
+    expect(row, 'W-014 must carry the 2026-12-14 date').toContain('2026-12-14')
+  })
+
   it('the theme id and three risky Mantine keys appear in the coverage doc', () => {
-    for (const id of ['default']) {
+    for (const id of ['default', 'classic-indigo', 'warm-stone', 'mono-zinc']) {
       expect(coverage.includes(id), `coverage doc must mention theme "${id}"`).toBe(true)
     }
     for (const key of [

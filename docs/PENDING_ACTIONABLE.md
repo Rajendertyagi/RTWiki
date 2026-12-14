@@ -34,13 +34,9 @@ The desktop sidecar smoke test passed and W-005 was removed, but the resulting e
 
 ## 3. W-006 — risky Mantine surface keys
 
-**Status:** pending focused visual validation.
+**Status:** resolved — W-006 retired in Phase 5 (2026-12-14).
 
-The three keys `--mantine-color-default`, `--mantine-color-disabled` and `--mantine-color-disabled-border` are kept at Mantine defaults to avoid flattening default/disabled controls (`src/web/theme/css-variables.ts:59-71`); every fallback emits a structured log. The 260-screenshot visual audit covered the app broadly but did **not** specifically target disabled/default control states, so it does not satisfy the waiver's revisit condition.
-
-**Action:** capture and visually inspect default and disabled controls (buttons, inputs, menu items) across all 4 themes × 2 schemes. If the mappings are safe, apply them and remove W-006; if not, record the visual evidence and keep the waiver with that evidence.
-
-**Current-branch re-audit (2026-11-28):** a fresh 288-screenshot matrix on `feature/external-ai-integration` was completed with 0 defects and 0 theme debt; it likewise did not specifically target default/disabled control states, so W-006 remains pending.
+The three keys `--mantine-color-default`, `--mantine-color-disabled` and `--mantine-color-disabled-border` are emitted directly by `buildPrePaintSurfaceVariables` since Phase 2 (the fallback-log mechanism no longer exists). Phase 5 captured and visually inspected default and disabled controls (buttons, inputs, menu items) across all 4 themes × 2 schemes — `docs/evidence/w006-<theme>-<scheme>.png` (8 combos) — and every combo is visually distinct, backed by the default/disabled distinctness tests. W-006 is removed from [theme-waivers.md](theme-waivers.md); no action remains.
 
 ## 4. ADR-027 / plan stale `.xls` claim
 

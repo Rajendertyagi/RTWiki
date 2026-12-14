@@ -120,11 +120,14 @@ function schemeTheme(
  * theme. The caller passes the pair to `<BlockNoteView theme={...} />` and
  * selects the active scheme with `BlockNoteContext`.
  */
-export function buildBlockNoteTheme(theme: MantineTheme): {
+export function buildBlockNoteTheme(
+  theme: MantineTheme,
+  themeId?: string
+): {
   light: BlockNoteTheme
   dark: BlockNoteTheme
 } {
-  const surfaces = resolveThemeSurfaces({ colors: theme.colors })
+  const surfaces = resolveThemeSurfaces({ id: themeId, colors: theme.colors })
   const filledLight = resolvePrimaryFilledHex(
     {
       primaryColor: theme.primaryColor,
