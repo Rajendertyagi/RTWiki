@@ -151,8 +151,10 @@ drift from the hydrated theme.
 
 Palette contrast is load-bearing: every confirmed tuple must keep passing
 the `4.5:1` text / `3.0:1` non-text gates (`READABILITY_FLOOR: 3.0`,
-`MIN_LADDER_STEP = 0.03`) across all 4 themes × 2 schemes, including the
-solid v9 `light` variants accepted as-is. The `@layer` mechanism depends on
+`MIN_LADDER_STEP = 0.03`) across all 4 themes × 2 schemes — except the
+`classic-indigo` ladder waiver (its two failing adjacent pairs, recorded
+in `theme-waivers.md`) — including the solid v9 `light` variants accepted
+as-is. The `@layer` mechanism depends on
 Vite preserving lazy `@import ... layer(third-party)` wrappers and relative
 asset URLs (e.g. KaTeX fonts); Phase 1 build verification owns the fallback
 (PostCSS transform) if resolution breaks. `W-006` remains the open risk
@@ -163,6 +165,8 @@ only visually proven across the full matrix in Phase 5.
 
 A Mantine major upgrade (any pinned API in decisions 4–6 changes), a palette
 change to any confirmed 10-shade tuple or `primaryShade`, a Phase 5 outcome
-that keeps `W-006` with evidence (recorded here per decision 9), or a future
+that keeps `W-006` with evidence (recorded here per decision 9), the
+`classic-indigo` ladder waiver (`MIN_LADDER_STEP` exemption for its two
+failing adjacent pairs, recorded in `theme-waivers.md`), or a future
 runtime `data/themes/` proposal (decision 10) — each requires amending this
 ADR or superseding it with a new ADR.
