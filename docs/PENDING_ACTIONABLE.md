@@ -1,21 +1,12 @@
 # Pending — actionable items
 
-**Snapshot date:** 2026-11-26 · **Branch:** `develop` · **HEAD:** `7e8580f` (in sync with `origin/develop`)
+**Snapshot date:** 2026-12-14 · **Branch:** `feature/uiux-polish` · **HEAD:** `ab2392e` (Phase 7 documentation closure; this snapshot refresh is uncommitted at time of writing)
 
 This file records the remaining **actionable** work. Accepted exceptions that need no action are deliberately excluded; see [theme-waivers.md](theme-waivers.md) for those.
 
-## 1. Commit and push the W-005 changes
+## 1. Commit and push the W-005 changes — RESOLVED
 
-The desktop sidecar smoke test passed and W-005 was removed, but the resulting edits are **uncommitted**. `origin/develop` is at `7e8580f` with no unpushed commits; only these local edits remain:
-
-- `docs/THEME_COVERAGE.md` — desktop sidecar spawn recorded as verified
-- `docs/VISUAL_AUDIT_FINAL_REPORT.md` — finding F7, W-005 disposition, limitations
-- `docs/theme-waivers.md` — W-005 row removed (waivers 12 → 11)
-- `tests/theme-docs-sync.test.ts` — 11 expected IDs, non-vacuous W-005 removal assertion
-
-**Action:** commit these four files and push to `origin/develop`. Awaiting owner authorization.
-
-**Verification already run on this tree:** `bunx tsc --noEmit` clean; `bun run format:check` clean (511 files); `bunx biome lint` clean; `bun test` 2096 pass / 0 fail; `bun scripts/verify-docs.ts` PASS (0 failures/warnings).
+**Status:** resolved. The W-005 edits are committed — `1c017b6` ("docs: close W-005, record pending work and audit AI integration plan") landed the four files (`docs/THEME_COVERAGE.md`, `docs/VISUAL_AUDIT_FINAL_REPORT.md`, `docs/theme-waivers.md`, `tests/theme-docs-sync.test.ts`) — and the waiver registry was subsequently rewritten in Phase 5 (`7ddeae9`, "feat(theme): Phase 5 extra themes + W-006 retirement"). No uncommitted W-005 edits remain; nothing is awaiting commit or push under this item.
 
 ## 2. W-004 — Mermaid theme-following
 

@@ -84,14 +84,15 @@ describe('theme docs sync', () => {
   })
 
   // W-003 was removed after its dialog shadow became a semantic theme token,
-  // W-005 after the desktop sidecar spawn path passed the smoke test, and
-  // W-006 in Phase 5 after the 4-theme × 2-scheme visual matrix passed, so
+  // W-005 after the desktop sidecar spawn path passed the smoke test,
+  // W-006 in Phase 5 after the 4-theme × 2-scheme visual matrix passed, and
+  // W-007 in Phase 7, superseded by Accepted ADR-046 (the main app sends no
+  // CSP header, so the style-tag nonce gate it waived no longer exists), so
   // the remaining ids are deliberately non-contiguous.
   const EXPECTED_WAIVERS = [
     'W-001',
     'W-002',
     'W-004',
-    'W-007',
     'W-008',
     'W-009',
     'W-010',
@@ -101,7 +102,7 @@ describe('theme docs sync', () => {
     'W-014'
   ] as const
 
-  it('registers all eleven waivers with all seven required fields', () => {
+  it('registers all ten waivers with all seven required fields', () => {
     const rows = waiverRows()
     for (const id of EXPECTED_WAIVERS) {
       const cells = rows.get(id)
@@ -116,7 +117,7 @@ describe('theme docs sync', () => {
         id === 'W-013' ? '2026-11-25' : id === 'W-014' ? '2026-12-14' : '2026-11-24'
       )
     }
-    expect(rows.size, 'no waiver beyond the eleven expected ids').toBe(EXPECTED_WAIVERS.length)
+    expect(rows.size, 'no waiver beyond the ten expected ids').toBe(EXPECTED_WAIVERS.length)
     expect(rows.has('W-003'), 'W-003 must be removed, not narrowed').toBe(false)
     expect(rows.has('W-005'), 'W-005 must be removed after the sidecar smoke test passed').toBe(
       false
@@ -136,11 +137,11 @@ describe('theme docs sync', () => {
     expect(row('W-012').toLowerCase(), 'status fixed decision').toContain('decision')
   })
 
-  it('W-007 records the dropped Mantine style-tag CSP nonce gate', () => {
-    const row = waiverRows().get('W-007')?.join(' ') ?? ''
-    expect(row).toContain('D5')
-    expect(row).toContain('unsafe-inline')
-    expect(row.toLowerCase()).toContain('nonce')
+  it('W-007 must be removed, superseded by ADR-046 (no main-app CSP header)', () => {
+    expect(
+      waiverRows().has('W-007'),
+      'W-007 must be removed after ADR-046 superseded the CSP nonce gate'
+    ).toBe(false)
   })
 
   it('W-013 waives the Windows caption close-button colours in the C9 baseline', () => {

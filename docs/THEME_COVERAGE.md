@@ -1,6 +1,6 @@
 # Theme coverage — definition of done
 
-Status: **implementation complete** (Phases 1–5). This document is the
+Status: **implementation complete** (Phases 1–6). This document is the
 authoritative definition of done for the RTWiki theme system. It records the
 coverage matrix, the resolved owner decisions, the work stages and their gates,
 and the enforcement that keeps future changes honest. It is the repo-appropriate
@@ -26,6 +26,9 @@ sentence merely describes an intention. Every claim carries a file reference.
 | Third-party computed-style conformance (CodeMirror, KaTeX, Mermaid) | `tests/browser/theme-third-party.pwspec.ts`; probes rendered by `src/web/features/theme-showcase/theme-showcase.tsx` using the production modules `editor-theme.ts`, `markdown-render.ts` and `mermaid-render.ts` |
 | Forced-colors / print evidence | `tests/browser/theme-universal.pwspec.ts` (P4 emulates `forcedColors: 'active'` and asserts text stays distinct from background); no `@media print` rule exists anywhere in `src/web` (source scan), so print is out of scope per owner decision 4 |
 | Motion ownership (`MOTION` + documented single-use exemptions) | `tests/theme-motion-gate.test.ts` |
+| Unified workspace-state primitive — one `EmptyState` app-wide (Phase 6) | `src/web/components/workspace-state.tsx` (`LoadingState`/`EmptyState`/`ErrorState`); Dashboard, Trash, Page History, Pending, File Note loading and Render empty preview migrated (File Note empty attachment retains `Alert` + quick-create as a documented exception); asserted in `tests/browser/dashboard-chrome.pwspec.ts` and `tests/browser/audit-systems.pwspec.ts` (`trash-empty`) |
+| Settings theme picker as `ThemePreviewSwatch` radio cards (Phase 6) | `src/web/components/theme-preview-swatch.tsx` + `src/web/features/settings/settings-workspace.tsx` (`role="radiogroup"`/`radio`, APG roving tabindex, `--swatch-*` custom properties from `resolveThemeSurfaces` + `resolvePrimaryFilledHex`, no duplicate `MantineProvider` trees); asserted in `tests/browser/settings-nav.pwspec.ts` across all 4 themes × 2 schemes |
+| Calendar border uses the theme token — no `gray-3` dark-mode leak (Phase 6) | `src/web/features/calendar/calendar.module.css` → `--mantine-color-default-border`; computed `border-bottom-color` asserted equal to the resolved token in both schemes in `tests/browser/dashboard-chrome.pwspec.ts` |
 
 ## Coverage matrix
 
@@ -182,7 +185,7 @@ matrix. Both are additive: removing a literal is always fine.
 | # | Stage | Gate | Status |
 |---|-------|------|--------|
 | 1 | Emission unification | D1/D2/D3 parity, C1/C2/C3, scheme-correct floating bg, Decision 3 direct-emission distinctness (fallback-log half obsolete post-Phase 2; exit proof = distinctness tests + Phase 5 visual matrix), Decision 1 status-colour readability | Complete |
-| 2 | Rendered consumers | C4/C5/C6/C7/C8/C9/C10: browser computed-style spec on real components (C4/C8/C10) + desktop screenshot smoke and sidecar-spawn smoke (shell spawns sidecar, process tree, shutdown, no orphan). Mermaid scheme-matched transparent rendering. Mantine style-tag CSP nonce gate dropped (see W-007). | Complete |
+| 2 | Rendered consumers | C4/C5/C6/C7/C8/C9/C10: browser computed-style spec on real components (C4/C8/C10) + desktop screenshot smoke and sidecar-spawn smoke (shell spawns sidecar, process tree, shutdown, no orphan). Mermaid scheme-matched transparent rendering. Mantine style-tag CSP nonce gate dropped (superseded by Accepted ADR-046 — the main app sends no CSP header). | Complete |
 | 3 | Adjustments | A1–A7: WCAG + alpha + parity tests, clamping, combinations, races, saturation. A6 now includes the real slider → API → SQLite → reload path with last-write-wins (`theme-universal.pwspec.ts`) | Complete — **RETIRED in Phase 2** (sliders removed; historical record) |
 | 4 | Delivery & environments | D4/D5, P1b/P2/P3/P4: iframe probe, no-flash probe, 16 screenshots, accessibility pass. Reduced motion is a real computed-style check, not a source scan | Complete (desktop sidecar spawn verified by smoke test; JS-disabled paint — W-002) |
 | 5 | Docs | This matrix as definition of done; token/consumer inventory; waiver registry; typography ownership split and heading scale; motion exemptions | Complete |
@@ -202,8 +205,8 @@ matrix. Both are additive: removing a literal is always fine.
 - `tests/theme-docs-sync.test.ts` is the docs-sync guard: it fails if a theme
   JSON id, waiver ID, the C9 baseline, the documented heading ratio scale, the
   five S1 value classes, the real A6 persistence claim, or the reduced-motion
-  computed-style claim drifts out of these docs. It asserts all eleven waiver
-  rows (W-001, W-002, W-004, W-007–W-014) carry the seven required fields.
+  computed-style claim drifts out of these docs. It asserts all ten waiver
+  rows (W-001, W-002, W-004, W-008–W-014) carry the seven required fields.
 
 ## PR rule
 
