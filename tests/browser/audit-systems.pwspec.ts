@@ -290,8 +290,6 @@ test.describe('Runtime audit — systems', () => {
     const original = (await originalRes.json()) as {
       themeId: string
       colorScheme: 'auto' | 'light' | 'dark'
-      contrast: number
-      glassOpacity: number
     }
     try {
       await openSettings(page)
@@ -323,9 +321,7 @@ test.describe('Runtime audit — systems', () => {
       const restore = await request.put('/api/settings/appearance', {
         data: {
           themeId: original.themeId,
-          colorScheme: original.colorScheme,
-          contrast: original.contrast,
-          glassOpacity: original.glassOpacity
+          colorScheme: original.colorScheme
         }
       })
       expect(restore.status(), 'T01: restore original appearance settings').toBe(200)

@@ -64,7 +64,7 @@
    * The token and its fallback are the deleted rule's, unchanged, and are defined in
    * `theme/customization.css`.
    */
-  background: var(--rtwiki-chrome-surface, var(--mantine-color-body));
+  background: var(--rtwiki-surface-chrome, var(--mantine-color-body));
 }
 
 /*

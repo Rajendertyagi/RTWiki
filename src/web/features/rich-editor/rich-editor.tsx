@@ -1,10 +1,10 @@
 import { en } from '@blocknote/core/locales'
 import { BlockNoteView } from '@blocknote/mantine'
-import { useCreateBlockNote } from '@blocknote/react'
-import { useComputedColorScheme } from '@mantine/core'
+import { BlockNoteContext, useCreateBlockNote } from '@blocknote/react'
+import { useComputedColorScheme, useMantineTheme } from '@mantine/core'
 import type { AutosaveStatus } from './autosave-controller.js'
 import '@blocknote/core/fonts/inter.css'
-import '@blocknote/mantine/style.css'
+import './blocknote-layered.css'
 import { Alert, Button, Stack, Text } from '@mantine/core'
 import type { NoteColor, NoteIcon } from '@rtwiki/shared/schemas/note-identity'
 import { parseInternalLinkHref } from '@rtwiki/shared/schemas/page-links'
@@ -19,6 +19,7 @@ import { useEditorPreferences } from '../workspace/editor-preferences.js'
 import { RightSidebarRegion } from '../workspace/right-sidebar-region.js'
 import type { StatusSaveState } from '../workspace/save-state.js'
 import { mapAutosaveStatus } from '../workspace/save-state.js'
+import { buildBlockNoteTheme } from './blocknote-theme.js'
 import { IncludeContext, type IncludeContextValue } from './blocks/include-block.js'
 import { LinkedPageContext, type LinkedPageContextValue } from './blocks/linked-page-block.js'
 import { uploadAttachment } from './blocks/upload-attachment.js'
@@ -377,7 +378,13 @@ function RichEditorInner(props: InnerProps): JSX.Element {
     [pageId]
   )
 
-  const blocknoteTheme = useComputedColorScheme('light')
+  // Phase 4: the editor follows the app scheme, not the OS scheme. The
+  // `{ light, dark }` pair carries concrete resolved colours; the context
+  // below selects which half applies, so `data-mantine-color-scheme` on
+  // `.bn-mantine` always matches the app scheme.
+  const colorScheme = useComputedColorScheme('light')
+  const mantineTheme = useMantineTheme()
+  const blocknoteTheme = useMemo(() => buildBlockNoteTheme(mantineTheme), [mantineTheme])
   // Spell check is a user preference and its personal dictionary belongs to the
   // reader, so both come from the versioned editor preference store rather than
   // being hard-coded here. The hook loads the dictionary into the holder the
@@ -669,25 +676,27 @@ function RichEditorInner(props: InnerProps): JSX.Element {
           <div className={`${classes.blockNoteWrapper} ${RTWIKI_SCROLL}`} ref={wrapperRef}>
             <LinkedPageContext.Provider value={linkedPageContextValue}>
               <IncludeContext.Provider value={includeContextValue}>
-                <BlockNoteView
-                  editor={editor}
-                  theme={blocknoteTheme}
-                  formattingToolbar={false}
-                  slashMenu={false}
-                  sideMenu={false}
-                >
-                  {/* Custom side menu replaces the built-in controller (disabled
-                      above) so exactly ONE drag-handle menu exists, carrying the
-                      Move up / Move down actions. */}
-                  <RTSideMenu editor={editor} />
-                  <RTSuggestionMenu editor={editor} />
-                  {linkablePages.length > 0 ? (
-                    <RTWikiLinkMenu editor={editor} pages={linkablePages} />
-                  ) : null}
-                  {/* Same pages source as the link menu above; the snippet
-                      menu mounts no controller when no rich snippet exists. */}
-                  <RTWikiSnippetMenu editor={editor} pages={linkablePages} />
-                </BlockNoteView>
+                <BlockNoteContext.Provider value={{ colorSchemePreference: colorScheme }}>
+                  <BlockNoteView
+                    editor={editor}
+                    theme={blocknoteTheme}
+                    formattingToolbar={false}
+                    slashMenu={false}
+                    sideMenu={false}
+                  >
+                    {/* Custom side menu replaces the built-in controller (disabled
+                        above) so exactly ONE drag-handle menu exists, carrying the
+                        Move up / Move down actions. */}
+                    <RTSideMenu editor={editor} />
+                    <RTSuggestionMenu editor={editor} />
+                    {linkablePages.length > 0 ? (
+                      <RTWikiLinkMenu editor={editor} pages={linkablePages} />
+                    ) : null}
+                    {/* Same pages source as the link menu above; the snippet
+                        menu mounts no controller when no rich snippet exists. */}
+                    <RTWikiSnippetMenu editor={editor} pages={linkablePages} />
+                  </BlockNoteView>
+                </BlockNoteContext.Provider>
               </IncludeContext.Provider>
             </LinkedPageContext.Provider>
           </div>

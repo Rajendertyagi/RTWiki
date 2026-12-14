@@ -1,4 +1,4 @@
-import { ActionIcon, Menu, TextInput, Tooltip } from '@mantine/core'
+import { ActionIcon, Menu, TextInput, Tooltip, UnstyledButton } from '@mantine/core'
 import { getHotkeyHandler } from '@mantine/hooks'
 import type { Page } from '@rtwiki/shared/contracts/pages'
 import type { NoteColor, NoteIcon } from '@rtwiki/shared/schemas/note-identity'
@@ -113,7 +113,7 @@ export function EditorHeader({
               fw={600}
             />
           ) : (
-            <button
+            <UnstyledButton
               type="button"
               className={classes.titleDisplay}
               onDoubleClick={() => setEditing(true)}
@@ -126,7 +126,7 @@ export function EditorHeader({
               data-testid="editor-title"
             >
               {title || UI_TEXT.untitledPage}
-            </button>
+            </UnstyledButton>
           )}
 
           <PageIdentityPicker

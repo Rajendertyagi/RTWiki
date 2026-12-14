@@ -31,7 +31,7 @@
      inside a panel - the same defect the Rich Note already had fixed. It was
      also painted with the panel tone, so in dark mode the content was darker
      than the page around it and read as a hole rather than as content. */
-  background: var(--rtwiki-canvas, var(--mantine-color-body));
+  background: var(--mantine-color-body, var(--mantine-color-body));
 }
 
 /* The single-document workspace: editor and preview always together.
@@ -83,7 +83,7 @@
   position: fixed;
   inset: 0;
   z-index: var(--rtwiki-overlay-z-index);
-  background: var(--rtwiki-canvas, var(--mantine-color-body));
+  background: var(--mantine-color-body, var(--mantine-color-body));
   padding: var(--mantine-spacing-md);
 }
 
@@ -91,7 +91,7 @@
  * as the normal rows, so the overlay reads as the same application shell. */
 .fullscreenShell {
   flex-shrink: 0;
-  background: var(--rtwiki-chrome-surface, var(--mantine-color-body));
+  background: var(--rtwiki-surface-chrome, var(--mantine-color-body));
 }
 
 .fullscreenHeader {

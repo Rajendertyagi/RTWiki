@@ -1,13 +1,8 @@
 import { describe, expect, it } from 'bun:test'
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
-import {
-  buildVariantVariables,
-  DEFAULT_THEME_ID,
-  REQUIRED_INTERACTION_TOKENS,
-  REQUIRED_VARIANT_TOKENS,
-  VARIANT_TOKEN_NAMES
-} from '../src/web/theme/tokens.js'
+import { oklchLightnessOf } from '../src/web/theme/contrast.js'
+import { DEFAULT_THEME_ID, resolveThemeSurfaces } from '../src/web/theme/tokens.js'
 import { loadThemesFromDisk } from './helpers/theme-files.js'
 
 /**
@@ -21,13 +16,6 @@ const DEFAULT_THEME_ID_VALUE = DEFAULT_THEME_ID
 function getTheme(id: string) {
   return APP_THEMES[id] ?? APP_THEMES[DEFAULT_THEME_ID_VALUE]
 }
-
-/**
- * These tests guard the theme registry, which is the single source of truth for
- * every RTWiki surface colour. They exist because a single ambiguous token pair
- * (`--rtwiki-background` / `--rtwiki-surface`) silently meant two different
- * things and produced the document-surface defect recorded as F1.
- */
 
 function collectSourceFiles(dir: string, out: string[] = []): string[] {
   for (const entry of readdirSync(dir)) {
@@ -52,210 +40,88 @@ describe('theme registry', () => {
 
   it.each(Object.keys(APP_THEMES))('%s declares both a light and a dark variant', (id) => {
     const theme = getTheme(id)
-    expect(theme.variants.light).toBeDefined()
-    expect(theme.variants.dark).toBeDefined()
+    expect(theme.surfaces.light).toBeDefined()
+    expect(theme.surfaces.dark).toBeDefined()
   })
 
-  it.each(Object.keys(APP_THEMES))('%s declares every required token in both variants', (id) => {
-    const { variants } = getTheme(id)
+  it.each(Object.keys(APP_THEMES))('%s resolves every surface in both variants', (id) => {
+    const surfaces = resolveThemeSurfaces(getTheme(id))
     for (const variantName of ['light', 'dark'] as const) {
-      for (const token of REQUIRED_VARIANT_TOKENS) {
-        const value = variants[variantName][token]
+      for (const key of [
+        'canvas',
+        'chrome',
+        'rail',
+        'floating',
+        'border',
+        'text',
+        'textMuted',
+        'defaultSurface',
+        'disabled',
+        'disabledBorder'
+      ] as const) {
+        const value = surfaces[variantName][key]
         expect(typeof value).toBe('string')
-        // A declared-but-empty colour is as broken as a missing one.
         expect(value).not.toBe('')
       }
     }
   })
 
-  /**
-   * The F1 guard, generalised from two schemes to every theme and variant.
-   * If the document canvas ever equals a panel tone, the document stops reading
-   * as the page and becomes a card inside it.
-   */
-  it.each(Object.keys(APP_THEMES))('%s keeps the canvas distinct from the pane', (id) => {
-    const { variants } = getTheme(id)
+  it.each(Object.keys(APP_THEMES))('%s keeps the canvas distinct from the chrome', (id) => {
+    const surfaces = resolveThemeSurfaces(getTheme(id))
     for (const variantName of ['light', 'dark'] as const) {
-      expect(variants[variantName].canvas).not.toBe(variants[variantName].pane)
+      expect(surfaces[variantName].canvas).not.toBe(surfaces[variantName].chrome)
     }
   })
 
-  it.each(Object.keys(APP_THEMES))('%s keeps the rail distinct from the pane', (id) => {
-    const { variants } = getTheme(id)
+  it.each(Object.keys(APP_THEMES))('%s keeps the rail distinct from the chrome', (id) => {
+    const surfaces = resolveThemeSurfaces(getTheme(id))
     for (const variantName of ['light', 'dark'] as const) {
-      expect(variants[variantName].rail).not.toBe(variants[variantName].pane)
+      expect(surfaces[variantName].rail).not.toBe(surfaces[variantName].chrome)
     }
   })
 
-  it('maps every variant token to a --rtwiki-* custom property', () => {
-    const { variants } = getTheme(DEFAULT_THEME_ID)
-    const variables = buildVariantVariables(variants.light)
-    for (const token of REQUIRED_VARIANT_TOKENS) {
-      expect(variables[`--rtwiki-${VARIANT_TOKEN_NAMES[token]}`]).toBe(variants.light[token])
+  it.each(Object.keys(APP_THEMES))('%s keeps default distinct from disabled (W-006)', (id) => {
+    const surfaces = resolveThemeSurfaces(getTheme(id))
+    for (const variantName of ['light', 'dark'] as const) {
+      expect(surfaces[variantName].defaultSurface).not.toBe(surfaces[variantName].disabled)
     }
-    for (const token of REQUIRED_INTERACTION_TOKENS) {
-      expect(variables[`--rtwiki-${VARIANT_TOKEN_NAMES[token]}`]).toBe(variants.light[token])
-    }
-    // No stray custom properties beyond the declared token sets.
-    expect(Object.keys(variables).length).toBe(
-      REQUIRED_VARIANT_TOKENS.length + REQUIRED_INTERACTION_TOKENS.length
-    )
   })
 
   it('falls back to the default theme for an unknown id', () => {
     expect(getTheme('no-such-theme').id).toBe(DEFAULT_THEME_ID)
   })
-})
 
-describe('interaction tokens', () => {
-  const schemeIndependent = [
-    'activeFill',
-    'treeSelected',
-    'treeSelectedHover',
-    'tabDragShadow',
-    'tabCloseHoverBg',
-    'dialogShadow'
-  ] as const
-  const schemeSpecific = [
-    'chromeHairline',
-    'floatingShadow',
-    'spellcheckUnderline',
-    'tplFlow',
-    'tplStructures',
-    'tplTiming',
-    'tplThinking',
-    'tplAnalysis',
-    'tplData',
-    'shadowChip'
-  ] as const
-
-  it.each(Object.keys(APP_THEMES))('%s declares every interaction token in both variants', (id) => {
-    const { variants } = getTheme(id)
-    for (const variantName of ['light', 'dark'] as const) {
-      for (const token of REQUIRED_INTERACTION_TOKENS) {
-        const value = variants[variantName][token]
-        expect(typeof value).toBe('string')
-        expect(value).not.toBe('')
-      }
-    }
-  })
-
-  it.each(Object.keys(APP_THEMES))(
-    '%s keeps scheme-specific interaction tokens different and scheme-independent ones equal',
-    (id) => {
-      const { variants } = getTheme(id)
-      for (const token of schemeSpecific) {
-        expect(variants.light[token]).not.toBe(variants.dark[token])
-      }
-      for (const token of schemeIndependent) {
-        expect(variants.light[token]).toBe(variants.dark[token])
-      }
-    }
-  )
-
-  it('declares the exact default interaction token values', () => {
-    const { variants } = getTheme(DEFAULT_THEME_ID)
-    expect(variants.light.chromeHairline).toBe('rgba(0, 0, 0, 0.09)')
-    expect(variants.dark.chromeHairline).toBe('rgba(255, 255, 255, 0.09)')
-    expect(variants.light.floatingShadow).toBe(
-      'inset 0 1px 0 0 rgb(255 255 255 / 0.8), inset 0 0 0 1px rgb(0 0 0 / 0.04), 0 0 0 1px rgb(0 0 0 / 0.1), 0 1px 2px -0.5px rgb(0 0 0 / 0.08), 0 4px 8px -2px rgb(0 0 0 / 0.08), 0 12px 20px -4px rgb(0 0 0 / 0.08)'
-    )
-    expect(variants.dark.floatingShadow).toBe(
-      'inset 0 1px 0 0 rgb(255 255 255 / 0.12), inset 0 0 0 1px rgb(255 255 255 / 0.08), 0 0 0 1px rgb(0 0 0 / 0.36), 0 1px 1px -0.5px rgb(0 0 0 / 0.22), 0 3px 3px -1.5px rgb(0 0 0 / 0.2), 0 6px 6px -3px rgb(0 0 0 / 0.16)'
-    )
-    const activeFill = 'color-mix(in srgb, var(--mantine-color-blue-filled) 22%, transparent)'
-    const treeSelected = 'color-mix(in srgb, var(--mantine-color-blue-filled) 18%, transparent)'
-    const treeSelectedHover =
-      'color-mix(in srgb, var(--mantine-color-blue-filled) 26%, transparent)'
-    const tabDragShadow = '0 8px 24px rgba(0, 0, 0, 0.45)'
-    const tabCloseHoverBg = 'rgba(255, 255, 255, 0.1)'
-    for (const variantName of ['light', 'dark'] as const) {
-      expect(variants[variantName].activeFill).toBe(activeFill)
-      expect(variants[variantName].treeSelected).toBe(treeSelected)
-      expect(variants[variantName].treeSelectedHover).toBe(treeSelectedHover)
-      expect(variants[variantName].tabDragShadow).toBe(tabDragShadow)
-      expect(variants[variantName].tabCloseHoverBg).toBe(tabCloseHoverBg)
-      expect(variants[variantName].spellcheckUnderline).toBe(
-        variantName === 'light' ? 'oklch(0.6192 0.1694 25)' : 'oklch(0.72 0.16 25)'
-      )
-      expect(variants[variantName].tplFlow).toBe(
-        variantName === 'light' ? 'oklch(0.52 0.17 260)' : 'oklch(0.75 0.15 260)'
-      )
-      expect(variants[variantName].tplStructures).toBe(
-        variantName === 'light' ? 'oklch(0.52 0.16 295)' : 'oklch(0.76 0.15 295)'
-      )
-      expect(variants[variantName].tplTiming).toBe(
-        variantName === 'light' ? 'oklch(0.51 0.13 155)' : 'oklch(0.78 0.13 155)'
-      )
-      expect(variants[variantName].tplThinking).toBe(
-        variantName === 'light' ? 'oklch(0.53 0.13 75)' : 'oklch(0.8 0.13 75)'
-      )
-      expect(variants[variantName].tplAnalysis).toBe(
-        variantName === 'light' ? 'oklch(0.53 0.16 5)' : 'oklch(0.75 0.15 5)'
-      )
-      expect(variants[variantName].tplData).toBe(
-        variantName === 'light' ? 'oklch(0.51 0.12 205)' : 'oklch(0.78 0.11 205)'
-      )
-      expect(variants[variantName].shadowChip).toBe(
-        variantName === 'light'
-          ? '0 1px 2px -0.5px rgb(0 0 0 / 0.08)'
-          : '0 1px 1px -0.5px rgb(0 0 0 / 0.22)'
-      )
-      // Reuses the theme's existing strongest floating elevation (tabDragShadow):
-      // same 0 8px 24px geometry as the retired literal, stronger 0.45 alpha.
-      expect(variants[variantName].dialogShadow).toBe('0 8px 24px rgba(0, 0, 0, 0.45)')
-    }
+  it('falls back to the default theme for a retired id', () => {
+    expect(getTheme('catppuccin').id).toBe(DEFAULT_THEME_ID)
+    expect(getTheme('pastel-dreams').id).toBe(DEFAULT_THEME_ID)
+    expect(getTheme('vercel').id).toBe(DEFAULT_THEME_ID)
   })
 })
 
 /**
  * The structural surfaces must be separated by a *perceptible* step, not merely
- * by different values. The palette is authored in Oklab, where the first channel
- * is perceptual lightness, so the step is read directly rather than inferred by
- * decoding a hex triple back into a colour space.
+ * by different values. Lightness is read in Oklab (L) from the resolved hex
+ * tuples via contrast.ts.
  */
 const MIN_LADDER_STEP = 0.03
 
-/** Reads the L channel of an `oklch(L C H)` token, ignoring any alpha. */
-function lightnessOf(token: string): number {
-  const m = /^oklch\(\s*([\d.]+)/i.exec(token.trim())
-  if (!m) {
-    throw new Error(`expected an oklch() colour, got: ${token}`)
-  }
-  return Number.parseFloat(m[1])
-}
-
 describe('surface ladder separation', () => {
-  // rail -> pane -> canvas, ordered so a deeper region is a distinct step from
-  // the one above it. `elevated` is deliberately excluded: it is a fill for
-  // hover and selected rows, not a structural surface, and in the light scheme
-  // it is intentionally the same white as the canvas.
-  const ladder = ['rail', 'pane', 'canvas'] as const
-
-  it('authors every surface token in Oklab', () => {
-    for (const id of Object.keys(APP_THEMES)) {
-      const { variants } = getTheme(id)
-      for (const variantName of ['light', 'dark'] as const) {
-        for (const token of REQUIRED_VARIANT_TOKENS) {
-          expect(
-            variants[variantName][token].startsWith('oklch('),
-            `${id}/${variantName}/${token} must be authored in oklch()`
-          ).toBe(true)
-        }
-      }
-    }
-  })
+  // rail -> chrome -> canvas, ordered so a deeper region is a distinct step
+  // from the one above it. `floating` is deliberately excluded: it is a fill
+  // for overlays, and in the light scheme it is intentionally the same white
+  // as the canvas.
+  const ladder = ['rail', 'chrome', 'canvas'] as const
 
   it.each(Object.keys(APP_THEMES))(
-    '%s separates rail, pane and canvas by a perceptible step',
+    '%s separates rail, chrome and canvas by a perceptible step',
     (id) => {
-      const { variants } = getTheme(id)
+      const surfaces = resolveThemeSurfaces(getTheme(id))
       for (const variantName of ['light', 'dark'] as const) {
-        const variant = variants[variantName]
+        const variant = surfaces[variantName]
         for (let i = 1; i < ladder.length; i += 1) {
           const upper = ladder[i - 1]
           const lower = ladder[i]
-          const step = Math.abs(lightnessOf(variant[lower]) - lightnessOf(variant[upper]))
+          const step = Math.abs(oklchLightnessOf(variant[lower]) - oklchLightnessOf(variant[upper]))
           expect(
             step,
             `${id}/${variantName}: ${lower} (${variant[lower]}) must differ from ${upper} (${variant[upper]}) by at least ${MIN_LADDER_STEP} in Oklab L`
@@ -266,21 +132,23 @@ describe('surface ladder separation', () => {
   )
 
   it('keeps a deeper region darker than the one above it in the dark scheme', () => {
-    // The relationship the upstream reference relies on: the pane is recessed
-    // and the document canvas is the brighter surface.
-    const { variants } = getTheme(DEFAULT_THEME_ID)
-    expect(lightnessOf(variants.dark.pane)).toBeLessThan(lightnessOf(variants.dark.canvas))
-    expect(lightnessOf(variants.dark.rail)).toBeLessThan(lightnessOf(variants.dark.pane))
+    const surfaces = resolveThemeSurfaces(getTheme(DEFAULT_THEME_ID))
+    expect(oklchLightnessOf(surfaces.dark.chrome)).toBeLessThan(
+      oklchLightnessOf(surfaces.dark.canvas)
+    )
+    expect(oklchLightnessOf(surfaces.dark.rail)).toBeLessThan(
+      oklchLightnessOf(surfaces.dark.chrome)
+    )
   })
 
   it('makes the document the brightest large surface in both schemes', () => {
-    const { variants } = getTheme(DEFAULT_THEME_ID)
+    const surfaces = resolveThemeSurfaces(getTheme(DEFAULT_THEME_ID))
     for (const variantName of ['light', 'dark'] as const) {
-      expect(lightnessOf(variants[variantName].canvas)).toBeGreaterThan(
-        lightnessOf(variants[variantName].pane)
+      expect(oklchLightnessOf(surfaces[variantName].canvas)).toBeGreaterThan(
+        oklchLightnessOf(surfaces[variantName].chrome)
       )
-      expect(lightnessOf(variants[variantName].canvas)).toBeGreaterThan(
-        lightnessOf(variants[variantName].rail)
+      expect(oklchLightnessOf(surfaces[variantName].canvas)).toBeGreaterThan(
+        oklchLightnessOf(surfaces[variantName].rail)
       )
     }
   })
@@ -301,7 +169,10 @@ describe('legacy surface tokens', () => {
     for (const file of collectSourceFiles(join(import.meta.dir, '..', 'src', 'web'))) {
       const contents = readFileSync(file, 'utf8')
       for (const token of legacyTokens) {
-        if (contents.includes(token)) {
+        // Exact-var match: `--rtwiki-surface` must not match the canonical
+        // `--rtwiki-surface-chrome`/`-rail`/`-floating`/`-selected` vars.
+        const exact = new RegExp(`${token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w-])`)
+        if (exact.test(contents)) {
           offenders.push(`${file}: ${token}`)
         }
       }
@@ -395,7 +266,7 @@ describe('inline style objects', () => {
   })
 
   it('are gone entirely, or carry only custom properties', () => {
-    // A count, not a rule: it makes an accidental fifth inline object visible
+    // A count, not a rule: it makes an accidental additional inline object visible
     // in a diff rather than silently accepted.
     let count = 0
     for (const file of collectSourceFiles(join(import.meta.dir, '..', 'src', 'web'))) {
@@ -403,7 +274,7 @@ describe('inline style objects', () => {
       count += collectStyleObjects(readFileSync(file, 'utf8')).length
     }
     // This count scans `style={{` object literals only. There are currently 2
-    // such occurrences, both in `right-sidebar.tsx:92,138`. The `<= 6` bound is
+    // such occurrences, both in `right-sidebar.tsx:78,124`. The `<= 6` bound is
     // deliberate headroom, not a current count. Other custom-property-only
     // styles use the `style={expr}` form and are covered by the allowlist test
     // below.
@@ -433,10 +304,10 @@ describe('inline style objects', () => {
         'dnd-kit sortable transform/transition/zIndex (definition at :147-151)',
       'src/web/features/sidebar/tree-context-menu.tsx:365':
         'context-menu anchor positioned at runtime pointer coordinates (definition at :145-151)',
-      'src/web/features/file-note/document-viewer.tsx:359':
-        'office-engine useThemeRoot host style for the floating ZoomBar: carries only --de-* custom properties from fileNoteEngineTheme (themeStyle output), no layout or paint literals (definition at :188-192)',
-      'src/web/features/file-note/document-viewer.tsx:367':
-        'office-engine useThemeRoot host style for the SheetTabs strip: carries only --de-* custom properties from fileNoteEngineTheme (themeStyle output), no layout or paint literals (definition at :188-192)',
+      'src/web/features/file-note/document-viewer.tsx:828':
+        'office-engine useThemeRoot host style for the floating ZoomBar: carries only --de-* custom properties from fileNoteEngineTheme (themeStyle output), no layout or paint literals (definition at :655-659)',
+      'src/web/features/file-note/document-viewer.tsx:838':
+        'office-engine useThemeRoot host style for the SheetTabs strip: carries only --de-* custom properties from fileNoteEngineTheme (themeStyle output), no layout or paint literals (definition at :655-659)',
       'src/web/features/file-note/file-note-workspace.tsx:758':
         'office-engine themeStyle host style for the ADR-053 ebar slot in the shared toolbar row: carries only --de-* custom properties from fileNoteEngineTheme (memoized themeStyle output, definition at :230-234), no layout or paint literals'
     }

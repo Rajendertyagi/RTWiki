@@ -21,7 +21,7 @@ export default function PendingPageTypeWorkspace({
 }: PendingPageTypeWorkspaceProps): JSX.Element {
   return (
     <Stack gap="sm" p="md">
-      <Alert icon={<IconInfoCircle size={16} />} color="blue" variant="light">
+      <Alert icon={<IconInfoCircle size={16} />} variant="light">
         <Text size="sm">{UI_TEXT.pageTypeEditorPending}</Text>
       </Alert>
       <Text size="xs" c="dimmed">

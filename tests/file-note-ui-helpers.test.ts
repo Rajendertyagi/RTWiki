@@ -230,28 +230,19 @@ describe('fileNoteEngineTheme', () => {
     }
   })
 
-  it('maps the approved twelve tokens to Mantine variables', () => {
+  it('maps the approved sixty tokens to Mantine variables (Phase 4)', () => {
     const tokens = fileNoteEngineTheme('dark').tokens ?? {}
-    expect(Object.keys(tokens).sort()).toEqual(
-      [
-        'accent',
-        'accentHover',
-        'bg',
-        'border',
-        'chrome',
-        'ebar',
-        'font',
-        'hover',
-        'muted',
-        'pop',
-        'radius',
-        'text'
-      ].sort()
-    )
+    expect(Object.keys(tokens)).toHaveLength(60)
     expect(tokens.bg).toBe('var(--mantine-color-body)')
+    expect(tokens.chrome).toBe('var(--rtwiki-surface-chrome)')
+    expect(tokens.pop).toBe('var(--rtwiki-surface-floating)')
+    expect(tokens.backdrop).toBe('color-mix(in srgb, var(--mantine-color-black) 45%, transparent)')
     expect(tokens.accent).toBe('var(--mantine-primary-color-filled)')
     expect(tokens.accentHover).toBe('var(--mantine-primary-color-filled-hover)')
+    expect(tokens.accentInk).toBe('var(--mantine-primary-color-contrast)')
+    expect(tokens.danger).toBe('var(--mantine-color-red-filled)')
     expect(tokens.radius).toBe('var(--mantine-radius-md)')
     expect(tokens.font).toBe('var(--mantine-font-family)')
+    expect(tokens.fontMono).toBe('var(--mantine-font-family-monospace)')
   })
 })

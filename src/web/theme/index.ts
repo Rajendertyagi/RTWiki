@@ -1,40 +1,31 @@
-import type { CSSVariablesResolver } from '@mantine/core'
-import type { Adjustments } from './adjustments.js'
-import { buildThemeCssVariables, formatFallbackMessage } from './css-variables.js'
+import {
+  type CSSVariablesResolver,
+  defaultCssVariablesResolver,
+  type MantineTheme
+} from '@mantine/core'
+
+import { buildPrePaintSurfaceVariables } from './css-variables.js'
 import type { AppTheme } from './registry.js'
 
-export { buildThemeCssVariables } from './css-variables.js'
-export type {
-  AppTheme,
-  RequiredInteractionToken,
-  RequiredVariantToken,
-  ThemeVariant,
-  ThemeVariants
-} from './registry.js'
-export {
-  APP_THEMES,
-  buildVariantVariables,
-  DEFAULT_THEME_ID,
-  getTheme,
-  REQUIRED_INTERACTION_TOKENS,
-  REQUIRED_VARIANT_TOKENS,
-  VARIANT_TOKEN_NAMES
-} from './registry.js'
+export { buildPrePaintSurfaceVariables } from './css-variables.js'
+export type { AppTheme } from './registry.js'
+export { APP_THEMES, DEFAULT_THEME_ID, getTheme } from './registry.js'
 
 /**
- * Builds the Mantine CSS variables resolver for one theme. Mantine applies the
- * returned `light` or `dark` map based on `data-mantine-color-scheme`, so the
- * binary scheme selects a variant *within* whichever theme is active.
- *
- * The values come from the same server-safe module the pre-paint bootstrap
- * uses, so the first screen and the final screen cannot disagree.
+ * Builds the Mantine CSS variables resolver for one theme (ADR-054 decision 5):
+ * Mantine 9's default resolver output spread-merged with the server-safe
+ * pre-paint surface variables, so hydrated paint matches first paint. The
+ * v8 migration shim is deliberately not used; solid v9 `light` variants are
+ * intended. Memoize the returned resolver in the provider (useMemo).
  */
-export function createThemeCssVariablesResolver(
-  theme: AppTheme,
-  adjustments?: Adjustments
-): CSSVariablesResolver {
-  return () =>
-    buildThemeCssVariables(theme, adjustments, (fallback) => {
-      console.warn(formatFallbackMessage(fallback))
-    })
+export function createThemeCssVariablesResolver(theme: AppTheme): CSSVariablesResolver {
+  return (mantineTheme: MantineTheme) => {
+    const defaults = defaultCssVariablesResolver(mantineTheme)
+    const prePaint = buildPrePaintSurfaceVariables(theme)
+    return {
+      variables: { ...defaults.variables, ...prePaint.variables },
+      light: { ...defaults.light, ...prePaint.light },
+      dark: { ...defaults.dark, ...prePaint.dark }
+    }
+  }
 }

@@ -28,7 +28,7 @@
   padding-inline-end: var(--window-controls-width);
   overflow: hidden;
   background: var(--rtwiki-chrome-bg);
-  border-bottom: 1px solid var(--rtwiki-chrome-border);
+  border-bottom: 1px solid var(--mantine-color-default-border);
   user-select: none;
   -webkit-user-select: none;
 }

@@ -145,15 +145,15 @@
 
 .rt-cols__divider:hover::after,
 .rt-cols__divider:focus-visible::after {
-  background: var(--rtwiki-border, var(--mantine-color-default-border));
+  background: var(--mantine-color-default-border, var(--mantine-color-default-border));
 }
 
 .rt-cols__divider[data-dragging="true"]::after {
-  background: var(--mantine-color-blue-filled);
+  background: var(--mantine-primary-color-filled);
 }
 
 .rt-cols__divider:focus-visible {
-  outline: var(--rtwiki-focus-ring-width) solid var(--mantine-color-blue-outline);
+  outline: var(--rtwiki-focus-ring-width) solid var(--mantine-primary-color-filled);
   outline-offset: var(--rtwiki-focus-ring-offset);
 }
 

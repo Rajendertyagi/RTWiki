@@ -1,4 +1,4 @@
-import { Alert, Loader, Stack, Text } from '@mantine/core'
+import { Alert, Loader, Stack, Text, UnstyledButton } from '@mantine/core'
 import { useFileDialog } from '@mantine/hooks'
 import { PROVISIONAL_MAX_ATTACHMENT_SIZE_BYTES } from '@rtwiki/shared/constants'
 import type { Page, PageType } from '@rtwiki/shared/contracts/pages'
@@ -180,7 +180,7 @@ export function Sidebar({
                 height, padding, icon size and selected/hover treatment are
                 identical to the rows below it. Two components with two sets of
                 metrics is what made the gap above the first page look wrong. */}
-              <button
+              <UnstyledButton
                 type="button"
                 className={classes.navItem}
                 data-active={selectedId === null}
@@ -193,7 +193,7 @@ export function Sidebar({
                   <IconHome size={18} />
                 </span>
                 <span className={classes.navLabel}>{UI_TEXT.rootEntryLabel}</span>
-              </button>
+              </UnstyledButton>
 
               {visiblePages.length === 0 ? (
                 <Text size="sm" c="dimmed" ta="center" className={classes.listEmpty}>

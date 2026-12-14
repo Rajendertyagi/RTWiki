@@ -179,9 +179,7 @@ export function ImportPreviewModal({
                   </Text>
                 </Group>
                 <Group gap="xs" wrap="nowrap">
-                  <Badge variant="light" color="blue">
-                    {intentLabel(intent)}
-                  </Badge>
+                  <Badge variant="light">{intentLabel(intent)}</Badge>
                   {targetType !== null ? <PageTypeBadge pageType={targetType} /> : null}
                   <Text size="xs" c="dimmed">
                     {formatSize(page.byteSize)}

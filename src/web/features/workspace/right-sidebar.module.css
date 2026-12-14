@@ -12,7 +12,7 @@
    * colour - the same tone as the document beside it - which is why it needed a
    * full-strength border just to be visible at all. Colour is the separator
    * here; the border was redundant, and the reason the rule existed. */
-  background: var(--rtwiki-pane, var(--mantine-color-body));
+  background: var(--rtwiki-surface-chrome, var(--mantine-color-body));
 }
 
 .header {

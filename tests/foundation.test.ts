@@ -225,9 +225,7 @@ describe('static serving', () => {
         themesDir: join(dir, 'themes'),
         getAppearance: () => ({
           themeId: 'default',
-          colorScheme: 'auto',
-          contrast: 100,
-          glassOpacity: 100
+          colorScheme: 'auto'
         })
       })
     )
@@ -378,9 +376,7 @@ describe('static serving', () => {
         themesDir: join(fwdRoot, 'themes'),
         getAppearance: () => ({
           themeId: 'default',
-          colorScheme: 'auto',
-          contrast: 100,
-          glassOpacity: 100
+          colorScheme: 'auto'
         })
       })
     )

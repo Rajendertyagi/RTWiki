@@ -41,7 +41,7 @@
   --rtwiki-tree-row-padding-left: 0px;
   /* Reserved trailing space so the hover action button never overlaps titles. */
   --rtwiki-tree-action-reserve: 24px;
-  --rtwiki-drop-target-border: var(--mantine-color-blue-6);
+  --rtwiki-drop-target-border: var(--mantine-primary-color-filled);
   /* Pill radius for circular indicators. */
   --rtwiki-radius-pill: 50%;
   /* Tab close button resting opacity. */
@@ -67,22 +67,12 @@
   --rtwiki-tree-subfile-pad-left: var(--mantine-spacing-xxs2);
   --rtwiki-tree-menu-pad-inline: 14px;
   --rtwiki-tree-menu-section-gap: var(--mantine-spacing-sm);
-  /* Rich editor semantic colours. These are theme tokens, not hardcoded
-     fallbacks: the resolver emits each value in a scheme-scoped rule
-     (:root[data-mantine-color-scheme=...]) that outranks this :root declaration,
-     so the active theme always supplies the colour. The references below keep
-     the inventory of editor colour tokens in one place. */
-  --rtwiki-spellcheck-underline: var(--rtwiki-spellcheck-underline);
-  /* Diagram template family palette — six theme tokens, one per family. */
-  --rtwiki-tpl-flow: var(--rtwiki-tpl-flow);
-  --rtwiki-tpl-structures: var(--rtwiki-tpl-structures);
-  --rtwiki-tpl-timing: var(--rtwiki-tpl-timing);
-  --rtwiki-tpl-thinking: var(--rtwiki-tpl-thinking);
-  --rtwiki-tpl-analysis: var(--rtwiki-tpl-analysis);
-  --rtwiki-tpl-data: var(--rtwiki-tpl-data);
-  /* Small elevation for control chips (a theme token), and the compact
-     monospace text size shared by document and linked-page previews. */
-  --rtwiki-shadow-chip: var(--rtwiki-shadow-chip);
+  /* Rich editor semantic colours, the diagram template family palette and
+     the chip shadow are theme tokens emitted by the resolver in
+     scheme-scoped rules (:root[data-mantine-color-scheme=...]); they are
+     deliberately not redeclared here (a self-referential declaration would
+     be an invalid cycle). */
+  /* Compact monospace text size shared by document and linked-page previews. */
   --rtwiki-code-compact-font-size: 13px;
   /* Editor and placeholder minimum heights. */
   --rtwiki-editor-min-height: 320px;
@@ -105,9 +95,7 @@
  */
 :root {
   /* Surfaces and separators. */
-  --rtwiki-chrome-bg: var(--rtwiki-canvas, var(--mantine-color-body));
-  --rtwiki-chrome-surface: var(--rtwiki-pane, var(--mantine-color-body));
-  --rtwiki-chrome-border: var(--rtwiki-chrome-hairline);
+  --rtwiki-chrome-bg: var(--mantine-color-body);
   /* Shared horizontal chrome padding (left/right of each row). */
   --rtwiki-chrome-pad-x: var(--mantine-spacing-sm);
   /* The document text inset: how far a note's text sits from the edge of its
@@ -127,8 +115,9 @@
      `markdown-content.css` for that measurement. */
   --rtwiki-document-inset: 54px;
   /* Row heights — tab strip, toolbars and the page header share one equal,
-     compact height so the chrome reads as a single stacked bar. */
-  --rtwiki-row-height: 40px;
+     compact height so the chrome reads as a single stacked bar.
+     `--rtwiki-row-height` itself is published from `LAYOUT.tabStripHeight`
+     by the theme resolver, so the derived heights below read one number. */
   --rtwiki-tab-height: var(--rtwiki-row-height);
   --rtwiki-toolbar-height: var(--rtwiki-row-height);
   --rtwiki-header-height: var(--rtwiki-row-height);
@@ -137,7 +126,6 @@
      stylesheets that set `max-height` and the `ScrollArea` call sites that set
      `mah` are reading one number. It used to be a `320px` literal restated in
      four stylesheets. */
-  --rtwiki-panel-max-height: 320px;
   /* ---------------------------------------------------------------
      Scrollbars. Two mechanisms, one set of values.
 
@@ -167,8 +155,8 @@
   /* Compact divider between toolbar groups. */
   --rtwiki-chrome-divider: var(--mantine-color-default-border);
 
-  --rtwiki-tree-hover: var(--rtwiki-hover, var(--mantine-color-default-hover));
-  --rtwiki-active-accent: var(--mantine-color-blue-filled);
+  --rtwiki-tree-hover: var(--mantine-color-default-hover);
+  --rtwiki-active-accent: var(--mantine-primary-color-filled);
 }
 
 /*
@@ -177,7 +165,59 @@
  */
 .rtwiki-floating {
   box-shadow: var(--rtwiki-floating-shadow);
-  background: var(--rtwiki-floating-bg);
+  background: var(--rtwiki-surface-floating);
+}
+
+/*
+ * Theme-invariant interaction tokens (ADR-054 decision 7). Defined once here
+ * via standard CSS light-dark()/color-mix() and Mantine shadow/primary vars —
+ * never branched on scheme in JS, never literal rgba() emission.
+ */
+:root {
+  --rtwiki-chrome-hairline: light-dark(
+    color-mix(in srgb, var(--mantine-color-black) 9%, transparent),
+    color-mix(in srgb, var(--mantine-color-white) 9%, transparent)
+  );
+  --rtwiki-floating-shadow:
+    inset 0 1px 0 0 color-mix(in srgb, var(--mantine-color-white) 80%, transparent),
+    inset 0 0 0 1px color-mix(in srgb, var(--mantine-color-black) 4%, transparent),
+    0 0 0 1px color-mix(in srgb, var(--mantine-color-black) 10%, transparent),
+    0 1px 2px -0.5px color-mix(in srgb, var(--mantine-color-black) 8%, transparent),
+    0 4px 8px -2px color-mix(in srgb, var(--mantine-color-black) 8%, transparent),
+    0 12px 20px -4px color-mix(in srgb, var(--mantine-color-black) 8%, transparent);
+  --rtwiki-active-fill: color-mix(in srgb, var(--mantine-primary-color-filled) 22%, transparent);
+  --rtwiki-tree-selected: color-mix(in srgb, var(--mantine-primary-color-filled) 18%, transparent);
+  --rtwiki-tree-selected-hover: color-mix(
+    in srgb,
+    var(--mantine-primary-color-filled) 26%,
+    transparent
+  );
+  --rtwiki-tab-drag-shadow: var(--mantine-shadow-lg);
+  --rtwiki-tab-close-hover-bg: color-mix(in srgb, var(--mantine-color-text) 10%, transparent);
+  --rtwiki-spellcheck-underline: light-dark(var(--mantine-color-red-6), var(--mantine-color-red-4));
+  --rtwiki-tpl-flow: light-dark(var(--mantine-color-violet-6), var(--mantine-color-violet-4));
+  --rtwiki-tpl-structures: light-dark(var(--mantine-color-grape-6), var(--mantine-color-grape-4));
+  --rtwiki-tpl-timing: light-dark(var(--mantine-color-teal-6), var(--mantine-color-teal-4));
+  --rtwiki-tpl-thinking: light-dark(var(--mantine-color-yellow-6), var(--mantine-color-yellow-4));
+  --rtwiki-tpl-analysis: light-dark(var(--mantine-color-red-6), var(--mantine-color-red-4));
+  --rtwiki-tpl-data: light-dark(var(--mantine-color-cyan-6), var(--mantine-color-cyan-4));
+  --rtwiki-shadow-chip: var(--mantine-shadow-xs);
+  --rtwiki-dialog-shadow: var(--mantine-shadow-lg);
+}
+
+:root[data-mantine-color-scheme="dark"] {
+  --rtwiki-floating-shadow:
+    inset 0 1px 0 0 color-mix(in srgb, var(--mantine-color-white) 12%, transparent),
+    inset 0 0 0 1px color-mix(in srgb, var(--mantine-color-white) 8%, transparent),
+    0 0 0 1px color-mix(in srgb, var(--mantine-color-black) 36%, transparent),
+    0 1px 1px -0.5px color-mix(in srgb, var(--mantine-color-black) 22%, transparent),
+    0 3px 3px -1.5px color-mix(in srgb, var(--mantine-color-black) 20%, transparent),
+    0 6px 6px -3px color-mix(in srgb, var(--mantine-color-black) 16%, transparent);
+}
+
+/* Tabler icons render at a lighter stroke weight (ADR-054 geometry). */
+:where(.tabler-icon[stroke-width="2"]) {
+  stroke-width: 1.75;
 }
 
 /*
@@ -193,37 +233,32 @@
  * :not([data-indeterminate]) preserves the indeterminate fill. The error rule
  * only sets border-color, so it is unaffected.
  *
- * --rtwiki-pane is the raised control surface, consistent with Kbd and
+ * --rtwiki-surface-chrome is the raised control surface, consistent with Kbd and
  * SegmentedControl; Mantine's own border still outlines the box.
  */
 .mantine-Checkbox-input:not(:checked):not(:disabled):not([data-indeterminate]),
 .mantine-Radio-radio:not(:checked):not(:disabled) {
-  background-color: var(--rtwiki-pane);
+  background-color: var(--rtwiki-surface-chrome);
 }
 
 /*
  * NavLink's default hover/active background is hardcoded to gray-0 (light)
  * and dark-6 (dark) on the root class (NavLink.css:15-29). The active and
  * active+hover states are already owned by --nl-bg / --nl-hover
- * (NavLink.css:39,46,53), so they are excluded here. --rtwiki-hover is the
- * semantic hover surface (component-roles.ts INTERACTION_ROLES.hover).
+ * (NavLink.css:39,46,53), so they are excluded here. The semantic hover
+ * surface is Mantine's --mantine-color-default-hover.
  */
 @media (hover: hover) {
   .mantine-NavLink-root:not([data-active]):not([aria-current="page"]):not([data-disabled]):hover {
-    background-color: var(--rtwiki-hover);
+    background-color: var(--mantine-color-default-hover);
   }
 }
 
 @media (hover: none) {
   .mantine-NavLink-root:not([data-active]):not([aria-current="page"]):not([data-disabled]):active {
-    background-color: var(--rtwiki-hover);
+    background-color: var(--mantine-color-default-hover);
   }
 }
-
-/* Interface adjustments (Contrast / Glass opacity) are applied by the theme
- * resolver and by inline styles on <html>, not here. Mantine injects its
- * resolver style tag after this stylesheet, so a rule here would be
- * overridden. See src/web/theme/adjustments.ts. */
 
 /*
  * The toast's auto-close countdown.
@@ -352,26 +387,12 @@ body,
 }
 
 /*
- * BlockNote editor text must follow the active RTWiki theme, not BlockNote's
- * own fixed light/dark palette.
- *
- * Cascade reasoning (measured, not assumed): BlockNote declares
- * `--bn-colors-editor-text: #3f3f3f` on `.bn-root` and `#cfcfcf` on
- * `.bn-root[data-color-scheme="dark"]` (in `@blocknote/mantine/style.css`,
- * bundled into `diagram-template-bar-*.css`, linked before this file's
- * `index-*.css`). `.bn-editor` then paints `color: var(--bn-colors-editor-text)`.
- *
- * Declaring the variable on `.bn-editor` itself wins over the value inherited
- * from `.bn-root` regardless of the ancestor rule's higher specificity: a
- * custom property's computed value is decided by the cascade on the element
- * itself, and inheritance only applies when the element has no declaration.
- * This file also loads after BlockNote's stylesheet, so no `!important` is
- * needed. Scoping to `.bn-editor` keeps menus, tooltips and other BlockNote UI
- * on their own variables.
+ * BlockNote editor text follows the active RTWiki theme through the Phase 4
+ * theme pair (`buildBlockNoteTheme` in `blocknote-theme.ts`): BlockNote
+ * applies `--bn-colors-editor-text` inline on `.bn-mantine` from the
+ * resolved Mantine theme, so no CSS override is needed here. The Phase 3
+ * bridge vars (`--rtwiki-editor-text`/`--rtwiki-editor-canvas`) are retired.
  */
-.bn-editor {
-  --bn-colors-editor-text: var(--rtwiki-text);
-}
 
 /*
  * Reduced motion — RTWiki-owned transitions (Phase 4a finding 1).

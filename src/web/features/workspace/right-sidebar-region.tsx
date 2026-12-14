@@ -1,4 +1,4 @@
-import { Tooltip } from '@mantine/core'
+import { ActionIcon, Tooltip } from '@mantine/core'
 import type { PageType } from '@rtwiki/shared/contracts/pages'
 import type { NoteColor, NoteIcon } from '@rtwiki/shared/schemas/note-identity'
 import { IconLayoutSidebar } from '@tabler/icons-react'
@@ -108,14 +108,15 @@ export function RightSidebarRegion(props: RightSidebarRegionProps): JSX.Element 
     <>
       {collapsed ? (
         <Tooltip label={expandLabel} position="left">
-          <button
-            type="button"
+          <ActionIcon
+            size="sm"
+            variant="subtle"
             className={classes.expandButton}
             aria-label={expandLabel}
             onClick={expand}
           >
             <IconLayoutSidebar size={16} />
-          </button>
+          </ActionIcon>
         </Tooltip>
       ) : (
         <>

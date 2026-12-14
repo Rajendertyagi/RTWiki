@@ -9,7 +9,10 @@
      11px of dead space on the right, which reads as an off-centre icon. */
   padding: var(--mantine-spacing-xs) var(--rtwiki-rail-padding-inline);
   border-right: none;
-  background: var(--rtwiki-rail, var(--rtwiki-elevated, var(--mantine-color-default)));
+  background: var(
+    --rtwiki-surface-rail,
+    var(--rtwiki-surface-floating, var(--mantine-color-default))
+  );
   /* No shadow. The rail is a structural column, not a surface floating above
      the page, and its separation from the tree is already a step in surface
      tone. The hard-coded directional drop here was the same heavy pattern

@@ -1,0 +1,2 @@
+/* BlockNote stylesheet in the lowest cascade layer (see theme/layers.css). */
+@import "@blocknote/mantine/style.css" layer(third-party);

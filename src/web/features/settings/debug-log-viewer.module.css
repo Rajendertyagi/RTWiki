@@ -42,9 +42,9 @@
   flex: 1;
   min-height: var(--debug-log-region-min-height);
   max-height: 100%;
-  border: 1px solid var(--rtwiki-border, var(--mantine-color-default-border));
+  border: 1px solid var(--mantine-color-default-border, var(--mantine-color-default-border));
   border-radius: var(--mantine-radius-sm);
-  background: var(--rtwiki-pane, var(--mantine-color-body));
+  background: var(--rtwiki-surface-chrome, var(--mantine-color-body));
   padding: var(--mantine-spacing-xs);
 }
 
@@ -60,7 +60,7 @@
 }
 
 .row {
-  border-bottom: 1px solid var(--rtwiki-border, var(--mantine-color-default-border));
+  border-bottom: 1px solid var(--mantine-color-default-border, var(--mantine-color-default-border));
 }
 
 .row:last-child {
@@ -82,13 +82,13 @@
 }
 
 .rowHeader:hover {
-  background: var(--rtwiki-elevated, var(--mantine-color-default-hover));
+  background: var(--rtwiki-surface-floating, var(--mantine-color-default-hover));
 }
 
 .rowChevron {
   flex: 0 0 auto;
   transition: transform var(--rtwiki-motion-fast) ease;
-  color: var(--rtwiki-text-muted, var(--mantine-color-dimmed));
+  color: var(--mantine-color-dimmed, var(--mantine-color-dimmed));
 }
 
 .rowChevronOpen {
@@ -99,7 +99,7 @@
   flex: 0 0 auto;
   font-variant-numeric: tabular-nums;
   font-size: var(--mantine-font-size-xs);
-  color: var(--rtwiki-text-muted, var(--mantine-color-dimmed));
+  color: var(--mantine-color-dimmed, var(--mantine-color-dimmed));
 }
 
 .level {
@@ -114,8 +114,8 @@
 }
 
 .level-info {
-  background: var(--mantine-color-blue-light);
-  color: var(--mantine-color-blue-light-color);
+  background: var(--mantine-primary-color-light);
+  color: var(--mantine-primary-color-light-color);
 }
 
 .level-warn {
@@ -131,14 +131,14 @@
 .category {
   flex: 0 0 auto;
   font-size: var(--mantine-font-size-xs);
-  color: var(--rtwiki-text-muted, var(--mantine-color-dimmed));
+  color: var(--mantine-color-dimmed, var(--mantine-color-dimmed));
 }
 
 .event {
   flex: 0 0 auto;
   font-size: var(--mantine-font-size-sm);
   font-weight: 500;
-  color: var(--rtwiki-text, var(--mantine-color-text));
+  color: var(--mantine-color-text, var(--mantine-color-text));
 }
 
 .summary {
@@ -148,7 +148,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   font-size: var(--mantine-font-size-xs);
-  color: var(--rtwiki-text-muted, var(--mantine-color-dimmed));
+  color: var(--mantine-color-dimmed, var(--mantine-color-dimmed));
 }
 
 .meta {
@@ -167,10 +167,10 @@
 
 .metaKey {
   flex: 0 0 var(--debug-log-meta-key-width);
-  color: var(--rtwiki-text-muted, var(--mantine-color-dimmed));
+  color: var(--mantine-color-dimmed, var(--mantine-color-dimmed));
 }
 
 .metaValue {
-  color: var(--rtwiki-text, var(--mantine-color-text));
+  color: var(--mantine-color-text, var(--mantine-color-text));
   word-break: break-all;
 }

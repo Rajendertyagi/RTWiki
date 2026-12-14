@@ -918,7 +918,6 @@ export default function FileNoteWorkspace({
             <Stack gap="sm">
               <Alert
                 icon={<IconInfoCircle size={16} />}
-                color="blue"
                 variant="light"
                 data-testid="file-note-no-searchable-text"
               >
@@ -1015,7 +1014,7 @@ export default function FileNoteWorkspace({
             )}
           </div>
         ) : (
-          <Alert icon={<IconInfoCircle size={16} />} color="blue" variant="light">
+          <Alert icon={<IconInfoCircle size={16} />} variant="light">
             {UI_TEXT.fileNoteMediaUnsupported}
           </Alert>
         )
@@ -1070,7 +1069,7 @@ export default function FileNoteWorkspace({
 
       {content === null ? (
         <>
-          <Alert icon={<IconInfoCircle size={16} />} color="blue" variant="light">
+          <Alert icon={<IconInfoCircle size={16} />} variant="light">
             {UI_TEXT.fileNoteNoAttachment}
           </Alert>
           <Group gap="sm" wrap="wrap">

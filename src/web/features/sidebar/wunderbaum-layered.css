@@ -1,0 +1,2 @@
+/* Wunderbaum stylesheet in the lowest cascade layer (see theme/layers.css). */
+@import "wunderbaum/dist/wunderbaum.css" layer(third-party);

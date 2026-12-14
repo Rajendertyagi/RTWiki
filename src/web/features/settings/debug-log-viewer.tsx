@@ -7,7 +7,8 @@ import {
   ScrollArea,
   Select,
   Stack,
-  Text
+  Text,
+  UnstyledButton
 } from '@mantine/core'
 import type { DebugEventCategory } from '@rtwiki/shared/schemas/debug-events'
 import {
@@ -214,7 +215,7 @@ export function DebugLogViewer({ enabled }: DebugLogViewerProps): JSX.Element {
           ) : (
             visible.map((entry) => (
               <div key={entry.id} className={classes.row}>
-                <button
+                <UnstyledButton
                   type="button"
                   className={classes.rowHeader}
                   onClick={() => setExpandedId(expandedId === entry.id ? null : entry.id)}
@@ -236,7 +237,7 @@ export function DebugLogViewer({ enabled }: DebugLogViewerProps): JSX.Element {
                   {fieldSummary(entry.fields) ? (
                     <span className={classes.summary}>{fieldSummary(entry.fields)}</span>
                   ) : null}
-                </button>
+                </UnstyledButton>
                 {expandedId === entry.id ? (
                   <Box className={classes.meta}>
                     {Object.entries(entry.fields).map(([key, value]) => (

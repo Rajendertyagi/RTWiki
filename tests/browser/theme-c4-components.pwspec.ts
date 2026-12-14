@@ -10,8 +10,8 @@ import { type APIRequestContext, expect, type Page, test } from '@playwright/tes
  * the SSoT custom property that role consumes.
  *
  * The oracle is never a hardcoded colour. It is either:
- *   - an RTWiki token chosen by the authoritative role table in
- *     component-roles.ts (published on window by the showcase), or
+ *   - an RTWiki token chosen by the showcase-local C4 role-oracle fixture
+ *     in theme-showcase.tsx (published on window by the showcase), or
  *   - the owning Mantine variable for fields the role table marks as
  *     Mantine-owned (decision 3: default/disabled surfaces, filled accent).
  * Both are read from the live browser and resolved through a probe so an
@@ -29,9 +29,9 @@ import { type APIRequestContext, expect, type Page, test } from '@playwright/tes
 // Matrix (reused from theme-s2-conformance.pwspec.ts)
 // ---------------------------------------------------------------------------
 
-const THEMES = ['default', 'pastel-dreams', 'catppuccin', 'vercel'] as const
+const THEMES = ['default'] as const
 
-/** All 4 themes x both schemes — the C4 matrix. */
+/** The single built-in default theme x both schemes (2 combos) — the C4 matrix. */
 const COMBOS = THEMES.flatMap((themeId) =>
   (['light', 'dark'] as const).map((scheme) => ({ themeId, scheme }))
 )
@@ -41,8 +41,6 @@ const SHOWCASE_PATH = '/__theme_showcase'
 interface Appearance {
   themeId: string
   colorScheme: 'auto' | 'light' | 'dark'
-  contrast: number
-  glassOpacity: number
 }
 
 // ---------------------------------------------------------------------------
@@ -161,7 +159,7 @@ interface RoleTokens {
 }
 
 type Oracle =
-  /** Token chosen by the authoritative role table in component-roles.ts. */
+  /** Token chosen by the showcase-local C4 role-oracle fixture in theme-showcase.tsx. */
   | { kind: 'role'; table: 'variant' | 'interaction'; name: string; field: Field }
   /** A root-scope CSS custom property (RTWiki token or owning Mantine variable). */
   | { kind: 'root'; token: string }
@@ -402,7 +400,7 @@ const STATIC_CASES: readonly C4Case[] = [
     '[data-testid="c4-button-filled"]',
     'color',
     root('--mantine-color-white'),
-    'component-roles.ts:132 (accent-contrast)'
+    'theme-showcase.tsx C4 role fixture (accent-contrast)'
   ),
   c(
     'button/filled/bg',
@@ -412,7 +410,7 @@ const STATIC_CASES: readonly C4Case[] = [
     '[data-testid="c4-button-filled"]',
     'background-color',
     element('--button-bg'),
-    'component-roles.ts:133 (accent)'
+    'theme-showcase.tsx C4 role fixture (accent)'
   ),
   // Button — light (RTWiki text, Mantine accent tint)
   c(
@@ -422,8 +420,8 @@ const STATIC_CASES: readonly C4Case[] = [
     'normal',
     '[data-testid="c4-button-light"]',
     'color',
-    role('variant', 'light', 'text'),
-    'component-roles.ts:138'
+    root('--mantine-primary-color-light-color'),
+    'theme-showcase.tsx C4 role fixture'
   ),
   c(
     'button/light/bg',
@@ -433,7 +431,7 @@ const STATIC_CASES: readonly C4Case[] = [
     '[data-testid="c4-button-light"]',
     'background-color',
     element('--button-bg'),
-    'component-roles.ts:139'
+    'theme-showcase.tsx C4 role fixture'
   ),
   // Button — subtle (RTWiki text, transparent fill)
   c(
@@ -443,8 +441,8 @@ const STATIC_CASES: readonly C4Case[] = [
     'normal',
     '[data-testid="c4-button-subtle"]',
     'color',
-    role('variant', 'subtle', 'text'),
-    'component-roles.ts:144'
+    root('--mantine-primary-color-light-color'),
+    'theme-showcase.tsx C4 role fixture'
   ),
   c(
     'button/subtle/bg',
@@ -454,7 +452,7 @@ const STATIC_CASES: readonly C4Case[] = [
     '[data-testid="c4-button-subtle"]',
     'background-color',
     element('--button-bg'),
-    'component-roles.ts:145 (none)'
+    'theme-showcase.tsx C4 role fixture (none)'
   ),
   // Button — outline (RTWiki text + border, transparent fill)
   c(
@@ -464,8 +462,8 @@ const STATIC_CASES: readonly C4Case[] = [
     'normal',
     '[data-testid="c4-button-outline"]',
     'color',
-    role('variant', 'outline', 'text'),
-    'component-roles.ts:157'
+    root('--mantine-color-blue-outline'),
+    'theme-showcase.tsx C4 role fixture'
   ),
   c(
     'button/outline/border',
@@ -474,8 +472,8 @@ const STATIC_CASES: readonly C4Case[] = [
     'normal',
     '[data-testid="c4-button-outline"]',
     'border-top-color',
-    role('variant', 'outline', 'border'),
-    'component-roles.ts:158'
+    root('--mantine-color-blue-outline'),
+    'theme-showcase.tsx C4 role fixture'
   ),
   c(
     'button/outline/bg',
@@ -485,7 +483,7 @@ const STATIC_CASES: readonly C4Case[] = [
     '[data-testid="c4-button-outline"]',
     'background-color',
     element('--button-bg'),
-    'component-roles.ts:156 (none)'
+    'theme-showcase.tsx C4 role fixture (none)'
   ),
   // Button — default (decision 3: neutral-default, not flattened)
   c(
@@ -496,7 +494,7 @@ const STATIC_CASES: readonly C4Case[] = [
     '[data-testid="c4-button-default"]',
     'color',
     root('--mantine-color-default-color'),
-    'component-roles.ts:162 (neutral-default)'
+    'theme-showcase.tsx C4 role fixture (neutral-default)'
   ),
   c(
     'button/default/bg',
@@ -515,8 +513,8 @@ const STATIC_CASES: readonly C4Case[] = [
     'normal',
     '[data-testid="c4-button-default"]',
     'border-top-color',
-    root('--rtwiki-border'),
-    'css-variables.ts:49 (default-border -> border)'
+    root('--mantine-color-default-border'),
+    'css-variables.ts:51 (default-border -> border)'
   ),
   // Button — disabled (decision 3: disabled surface preserved)
   c(
@@ -527,7 +525,7 @@ const STATIC_CASES: readonly C4Case[] = [
     '[data-testid="c4-button-disabled"]',
     'color',
     root('--mantine-color-disabled-color'),
-    'component-roles.ts:204 (muted via disabled-color)'
+    'theme-showcase.tsx C4 role fixture (muted via disabled-color)'
   ),
   c(
     'button/disabled/bg',
@@ -549,7 +547,7 @@ const STATIC_CASES: readonly C4Case[] = [
     '[data-testid="c4-actionicon-filled"]',
     'color',
     root('--mantine-color-white'),
-    'component-roles.ts:132'
+    'theme-showcase.tsx C4 role fixture'
   ),
   c(
     'actionicon/light/text',
@@ -558,8 +556,8 @@ const STATIC_CASES: readonly C4Case[] = [
     'normal',
     '[data-testid="c4-actionicon-light"]',
     'color',
-    role('variant', 'light', 'text'),
-    'component-roles.ts:138'
+    root('--mantine-primary-color-light-color'),
+    'theme-showcase.tsx C4 role fixture'
   ),
   c(
     'actionicon/subtle/text',
@@ -568,8 +566,8 @@ const STATIC_CASES: readonly C4Case[] = [
     'normal',
     '[data-testid="c4-actionicon-subtle"]',
     'color',
-    role('variant', 'subtle', 'text'),
-    'component-roles.ts:144'
+    root('--mantine-primary-color-light-color'),
+    'theme-showcase.tsx C4 role fixture'
   ),
   c(
     'actionicon/outline/text',
@@ -578,8 +576,8 @@ const STATIC_CASES: readonly C4Case[] = [
     'normal',
     '[data-testid="c4-actionicon-outline"]',
     'color',
-    role('variant', 'outline', 'text'),
-    'component-roles.ts:157'
+    root('--mantine-color-blue-outline'),
+    'theme-showcase.tsx C4 role fixture'
   ),
   c(
     'actionicon/outline/border',
@@ -588,8 +586,8 @@ const STATIC_CASES: readonly C4Case[] = [
     'normal',
     '[data-testid="c4-actionicon-outline"]',
     'border-top-color',
-    role('variant', 'outline', 'border'),
-    'component-roles.ts:158'
+    root('--mantine-color-blue-outline'),
+    'theme-showcase.tsx C4 role fixture'
   ),
   c(
     'actionicon/default/bg',
@@ -620,8 +618,8 @@ const STATIC_CASES: readonly C4Case[] = [
     'normal',
     '[data-testid="c4-badge-light"]',
     'color',
-    role('variant', 'light', 'text'),
-    'component-roles.ts:138'
+    root('--mantine-primary-color-light-color'),
+    'theme-showcase.tsx C4 role fixture'
   ),
   c(
     'badge/subtle/text',
@@ -630,8 +628,8 @@ const STATIC_CASES: readonly C4Case[] = [
     'normal',
     '[data-testid="c4-badge-subtle"]',
     'color',
-    role('variant', 'subtle', 'text'),
-    'component-roles.ts:144'
+    root('--mantine-primary-color-light-color'),
+    'theme-showcase.tsx C4 role fixture'
   ),
   c(
     'badge/filled/text',
@@ -641,7 +639,7 @@ const STATIC_CASES: readonly C4Case[] = [
     '[data-testid="c4-badge-filled"]',
     'color',
     root('--mantine-color-white'),
-    'component-roles.ts:132'
+    'theme-showcase.tsx C4 role fixture'
   ),
   c(
     'badge/filled/bg',
@@ -651,7 +649,7 @@ const STATIC_CASES: readonly C4Case[] = [
     '[data-testid="c4-badge-filled"]',
     'background-color',
     element('--badge-bg'),
-    'component-roles.ts:133'
+    'theme-showcase.tsx C4 role fixture'
   ),
   c(
     'badge/outline/text',
@@ -660,8 +658,8 @@ const STATIC_CASES: readonly C4Case[] = [
     'normal',
     '[data-testid="c4-badge-outline"]',
     'color',
-    role('variant', 'outline', 'text'),
-    'component-roles.ts:157'
+    root('--mantine-color-blue-outline'),
+    'theme-showcase.tsx C4 role fixture'
   ),
   c(
     'badge/outline/border',
@@ -670,8 +668,8 @@ const STATIC_CASES: readonly C4Case[] = [
     'normal',
     '[data-testid="c4-badge-outline"]',
     'border-top-color',
-    role('variant', 'outline', 'border'),
-    'component-roles.ts:158'
+    root('--mantine-color-blue-outline'),
+    'theme-showcase.tsx C4 role fixture'
   ),
 
   // Alert — accent variants (text follows role; background Mantine-owned)
@@ -682,8 +680,8 @@ const STATIC_CASES: readonly C4Case[] = [
     'normal',
     '[data-testid="c4-alert-light"]',
     'color',
-    role('variant', 'light', 'text'),
-    'component-roles.ts:138'
+    root('--mantine-primary-color-light-color'),
+    'theme-showcase.tsx C4 role fixture'
   ),
   c(
     'alert/light/bg',
@@ -693,7 +691,7 @@ const STATIC_CASES: readonly C4Case[] = [
     '[data-testid="c4-alert-light"]',
     'background-color',
     element('--alert-bg'),
-    'component-roles.ts:139'
+    'theme-showcase.tsx C4 role fixture'
   ),
   c(
     'alert/filled/bg',
@@ -703,7 +701,7 @@ const STATIC_CASES: readonly C4Case[] = [
     '[data-testid="c4-alert-filled"]',
     'background-color',
     element('--alert-bg'),
-    'component-roles.ts:133'
+    'theme-showcase.tsx C4 role fixture'
   ),
   c(
     'alert/outline/text',
@@ -712,8 +710,8 @@ const STATIC_CASES: readonly C4Case[] = [
     'normal',
     '[data-testid="c4-alert-outline"]',
     'color',
-    role('variant', 'outline', 'text'),
-    'component-roles.ts:157'
+    root('--mantine-color-blue-outline'),
+    'theme-showcase.tsx C4 role fixture'
   ),
 
   // Inputs — default / disabled / placeholder
@@ -725,7 +723,7 @@ const STATIC_CASES: readonly C4Case[] = [
     '[data-testid="c4-textinput-default"]',
     'color',
     root('--mantine-color-text'),
-    'css-variables.ts:47 (text -> --rtwiki-text)'
+    'css-variables.ts:52 (text -> --mantine-color-text)'
   ),
   c(
     'textinput/default/bg',
@@ -744,7 +742,7 @@ const STATIC_CASES: readonly C4Case[] = [
     'normal',
     '[data-testid="c4-textinput-default"]',
     'border-top-color',
-    root('--rtwiki-border'),
+    root('--mantine-color-default-border'),
     'theme-factory.ts:47-66 (--input-bd override)'
   ),
   c(
@@ -785,7 +783,7 @@ const STATIC_CASES: readonly C4Case[] = [
     'normal',
     '[data-testid="c4-textarea-default"]',
     'border-top-color',
-    root('--rtwiki-border'),
+    root('--mantine-color-default-border'),
     'theme-factory.ts:47-66'
   ),
   c(
@@ -805,7 +803,7 @@ const STATIC_CASES: readonly C4Case[] = [
     'normal',
     '[data-testid="c4-select-default"]',
     'border-top-color',
-    root('--rtwiki-border'),
+    root('--mantine-color-default-border'),
     'theme-factory.ts:47-66'
   ),
 
@@ -847,7 +845,7 @@ const STATIC_CASES: readonly C4Case[] = [
     'off',
     '.c4-checkbox-input-off',
     'background-color',
-    root('--rtwiki-pane'),
+    root('--rtwiki-surface-chrome'),
     'customization.css (resting box -> raised control surface)'
   ),
   c(
@@ -877,7 +875,7 @@ const STATIC_CASES: readonly C4Case[] = [
     'off',
     '.c4-radio-input-off',
     'background-color',
-    root('--rtwiki-pane'),
+    root('--rtwiki-surface-chrome'),
     'customization.css (resting box -> raised control surface)'
   ),
   c(
@@ -919,8 +917,8 @@ const STATIC_CASES: readonly C4Case[] = [
     'selected',
     '[data-testid="c4-navlink-active"]',
     'color',
-    role('variant', 'light', 'text'),
-    'component-roles.ts:138'
+    root('--mantine-primary-color-light-color'),
+    'theme-showcase.tsx C4 role fixture'
   ),
   c(
     'navlink/active/bg',
@@ -930,7 +928,7 @@ const STATIC_CASES: readonly C4Case[] = [
     '[data-testid="c4-navlink-active"]',
     'background-color',
     element('--nl-bg'),
-    'component-roles.ts:139 (accent)'
+    'theme-showcase.tsx C4 role fixture (accent)'
   ),
   c(
     'navlink/disabled/text',
@@ -961,7 +959,7 @@ const STATIC_CASES: readonly C4Case[] = [
     'normal',
     '[data-testid="c4-segmented"]',
     'background-color',
-    root('--rtwiki-pane'),
+    root('--rtwiki-surface-chrome'),
     'theme-factory.ts HARDCODED_SURFACE_SLOTS.SegmentedControl'
   ),
 
@@ -973,7 +971,7 @@ const STATIC_CASES: readonly C4Case[] = [
     'normal',
     '[data-testid="c4-kbd"]',
     'background-color',
-    root('--rtwiki-pane'),
+    root('--rtwiki-surface-chrome'),
     'theme-factory.ts HARDCODED_SURFACE_SLOTS.Kbd'
   ),
 
@@ -986,7 +984,7 @@ const STATIC_CASES: readonly C4Case[] = [
     '[data-testid="c4-table-th"]',
     'color',
     root('--mantine-color-text'),
-    'css-variables.ts:47 (text -> --rtwiki-text)'
+    'css-variables.ts:52 (text -> --mantine-color-text)'
   ),
   c(
     'paper/bg',
@@ -996,7 +994,7 @@ const STATIC_CASES: readonly C4Case[] = [
     '[data-testid="c4-paper"]',
     'background-color',
     root('--mantine-color-body'),
-    'css-variables.ts:48 (body -> canvas)'
+    'css-variables.ts:47 (body -> canvas)'
   ),
   c(
     'card/bg',
@@ -1006,7 +1004,7 @@ const STATIC_CASES: readonly C4Case[] = [
     '[data-testid="c4-card"]',
     'background-color',
     root('--mantine-color-body'),
-    'css-variables.ts:48 (body -> canvas)'
+    'css-variables.ts:47 (body -> canvas)'
   )
 ]
 
@@ -1023,7 +1021,7 @@ const HOVER_CASES: readonly C4Case[] = [
     '[data-testid="c4-button-filled-hover"]',
     'background-color',
     element('--button-hover'),
-    'component-roles.ts:135 (Mantine accent hover)'
+    'theme-showcase.tsx C4 role fixture (Mantine accent hover)'
   ),
   c(
     'button/light/hover/bg',
@@ -1032,8 +1030,8 @@ const HOVER_CASES: readonly C4Case[] = [
     'hover',
     '[data-testid="c4-button-light-hover"]',
     'background-color',
-    role('variant', 'light', 'hover'),
-    'component-roles.ts:141 (surface-hover)'
+    root('--mantine-primary-color-light-hover'),
+    'theme-showcase.tsx C4 role fixture (surface-hover)'
   ),
   c(
     'button/subtle/hover/bg',
@@ -1042,8 +1040,8 @@ const HOVER_CASES: readonly C4Case[] = [
     'hover',
     '[data-testid="c4-button-subtle-hover"]',
     'background-color',
-    role('variant', 'subtle', 'hover'),
-    'component-roles.ts:147 (surface-hover)'
+    root('--mantine-primary-color-light-hover'),
+    'theme-showcase.tsx C4 role fixture (surface-hover)'
   ),
   c(
     'button/outline/hover/bg',
@@ -1052,8 +1050,8 @@ const HOVER_CASES: readonly C4Case[] = [
     'hover',
     '[data-testid="c4-button-outline-hover"]',
     'background-color',
-    role('variant', 'outline', 'hover'),
-    'component-roles.ts:159 (surface-hover)'
+    root('--mantine-color-blue-outline-hover'),
+    'theme-showcase.tsx C4 role fixture (surface-hover)'
   ),
   c(
     'navlink/active/hover/bg',
@@ -1062,8 +1060,8 @@ const HOVER_CASES: readonly C4Case[] = [
     'hover',
     '[data-testid="c4-navlink-active"]',
     'background-color',
-    role('interaction', 'hover', 'background'),
-    'component-roles.ts:211 (surface-hover, via --nl-hover)'
+    root('--mantine-primary-color-light-hover'),
+    'Mantine default resolver light-hover via --nl-hover (ADR-054)'
   ),
   c(
     'navlink/default/hover/bg',
@@ -1073,7 +1071,7 @@ const HOVER_CASES: readonly C4Case[] = [
     '[data-testid="c4-navlink-hover"]',
     'background-color',
     role('interaction', 'hover', 'background'),
-    'customization.css (default hover -> --rtwiki-hover)'
+    'theme-showcase.tsx C4 role fixture (surface-hover, via --nl-hover)'
   )
 ]
 
@@ -1085,8 +1083,8 @@ const FOCUS_CASES: readonly C4Case[] = [
     'focus',
     '[data-testid="c4-button-light-focus"]',
     'color',
-    role('variant', 'light', 'text'),
-    'component-roles.ts:138 (text unchanged on focus)'
+    root('--mantine-primary-color-light-color'),
+    'theme-showcase.tsx C4 role fixture (text unchanged on focus)'
   ),
   c(
     'button/subtle/focus/text',
@@ -1095,8 +1093,8 @@ const FOCUS_CASES: readonly C4Case[] = [
     'focus',
     '[data-testid="c4-button-subtle-focus"]',
     'color',
-    role('variant', 'subtle', 'text'),
-    'component-roles.ts:144'
+    root('--mantine-primary-color-light-color'),
+    'theme-showcase.tsx C4 role fixture'
   ),
   c(
     'button/outline/focus/text',
@@ -1105,8 +1103,8 @@ const FOCUS_CASES: readonly C4Case[] = [
     'focus',
     '[data-testid="c4-button-outline-focus"]',
     'color',
-    role('variant', 'outline', 'text'),
-    'component-roles.ts:157'
+    root('--mantine-color-blue-outline'),
+    'theme-showcase.tsx C4 role fixture'
   )
 ]
 
@@ -1118,7 +1116,7 @@ const FLOATING_CASES: readonly C4Case[] = [
     'open',
     '.c4-tooltip-surface',
     'background-color',
-    root('--rtwiki-floating-bg'),
+    root('--rtwiki-surface-floating'),
     'customization.css:178'
   ),
   c(
@@ -1128,7 +1126,7 @@ const FLOATING_CASES: readonly C4Case[] = [
     'open',
     '.c4-popover-surface',
     'background-color',
-    root('--rtwiki-floating-bg'),
+    root('--rtwiki-surface-floating'),
     'customization.css:178'
   ),
   c(
@@ -1138,7 +1136,7 @@ const FLOATING_CASES: readonly C4Case[] = [
     'open',
     '.c4-modal-surface',
     'background-color',
-    root('--rtwiki-floating-bg'),
+    root('--rtwiki-surface-floating'),
     'customization.css:178'
   ),
   c(
@@ -1148,7 +1146,7 @@ const FLOATING_CASES: readonly C4Case[] = [
     'open',
     '.c4-menu-surface',
     'background-color',
-    root('--rtwiki-floating-bg'),
+    root('--rtwiki-surface-floating'),
     'customization.css:178'
   ),
   c(
@@ -1158,7 +1156,7 @@ const FLOATING_CASES: readonly C4Case[] = [
     'open',
     '.c4-combobox-surface',
     'background-color',
-    root('--rtwiki-floating-bg'),
+    root('--rtwiki-surface-floating'),
     'theme-factory.ts HARDCODED_SURFACE_SLOTS.Combobox'
   )
 ]
@@ -1172,7 +1170,7 @@ const STATUS_CASES: readonly C4Case[] = [
     '[data-testid="c4-badge-red-light"]',
     'background-color',
     element('--badge-bg'),
-    'component-roles.ts:291 (fixed status)'
+    'theme-showcase.tsx C4 role fixture (fixed status)'
   ),
   c(
     'badge/teal-light/bg',
@@ -1182,7 +1180,7 @@ const STATUS_CASES: readonly C4Case[] = [
     '[data-testid="c4-badge-teal-light"]',
     'background-color',
     element('--badge-bg'),
-    'component-roles.ts:291'
+    'theme-showcase.tsx C4 role fixture'
   ),
   c(
     'badge/orange-light/bg',
@@ -1192,7 +1190,7 @@ const STATUS_CASES: readonly C4Case[] = [
     '[data-testid="c4-badge-orange-light"]',
     'background-color',
     element('--badge-bg'),
-    'component-roles.ts:291'
+    'theme-showcase.tsx C4 role fixture'
   ),
   c(
     'alert/red-light/bg',
@@ -1202,7 +1200,7 @@ const STATUS_CASES: readonly C4Case[] = [
     '[data-testid="c4-alert-red-light"]',
     'background-color',
     element('--alert-bg'),
-    'component-roles.ts:291'
+    'theme-showcase.tsx C4 role fixture'
   ),
   c(
     'alert/teal-filled/bg',
@@ -1212,7 +1210,7 @@ const STATUS_CASES: readonly C4Case[] = [
     '[data-testid="c4-alert-teal-filled"]',
     'background-color',
     element('--alert-bg'),
-    'component-roles.ts:291'
+    'theme-showcase.tsx C4 role fixture'
   ),
   c(
     'alert/orange-outline/text',
@@ -1222,7 +1220,7 @@ const STATUS_CASES: readonly C4Case[] = [
     '[data-testid="c4-alert-orange-outline"]',
     'color',
     element('--alert-color'),
-    'component-roles.ts:291'
+    'theme-showcase.tsx C4 role fixture'
   )
 ]
 
@@ -1244,11 +1242,11 @@ function toRequests(cases: readonly C4Case[], tokens: RoleTokens): ReadRequest[]
 }
 
 // ---------------------------------------------------------------------------
-// C4 — rendered component conformance across all 8 combos
+// C4 — rendered component conformance across both schemes (default theme)
 // ---------------------------------------------------------------------------
 
 test.describe('C4 — rendered Mantine component conformance', () => {
-  test('every component/variant/state paints its SSoT role across all 8 theme × scheme combinations', async ({
+  test('every component/variant/state paints its SSoT role across both schemes of the default theme', async ({
     page,
     request
   }) => {
@@ -1268,9 +1266,7 @@ test.describe('C4 — rendered Mantine component conformance', () => {
     for (const { themeId, scheme } of COMBOS) {
       await setAppearance(request, {
         themeId,
-        colorScheme: scheme,
-        contrast: 100,
-        glassOpacity: 100
+        colorScheme: scheme
       })
       await openShowcase(page)
       const label = `${themeId}/${scheme}`
@@ -1315,6 +1311,10 @@ test.describe('C4 — rendered Mantine component conformance', () => {
         const target = page.locator(testCase.selector)
         await expect(target, `${label} ${testCase.id} hover target`).toBeVisible()
         await target.hover()
+        // Let the background-color transition settle before reading: with the
+        // default variant resolver the NavLink hover target differs from the
+        // resting fill, and an immediate read can catch the pre-transition value.
+        await page.waitForTimeout(250)
         const [reading] = await readBatch(page, toRequests([testCase], tokens))
         failures.push(...collectFailures(label, [testCase], tokens, [reading]))
         // Move the pointer away so the next hover is not contaminated.
@@ -1431,7 +1431,7 @@ test.describe('C4 — rendered Mantine component conformance', () => {
             expected: reference.value,
             actual: mismatches.join(', '),
             delta: `${mismatches.length} of ${readings.length} themes drifted`,
-            source: 'component-roles.ts:291 (FIXED_STATUS_COLORS)'
+            source: 'theme-showcase.tsx C4 role fixture (FIXED_STATUS_COLORS)'
           })
         }
       }

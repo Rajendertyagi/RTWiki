@@ -1,8 +1,4 @@
 /*
- * biome-ignore-all lint/complexity/noImportantStyles: load-bearing overrides of a
- * third-party stylesheet. See the note below for why each one is needed and why
- * they are not a style to be cleaned up.
- *
  * Wunderbaum host styling. RTWiki renders its own page-type icons and row
  * action buttons through the render hook; the Wunderbaum stylesheet is
  * imported by the host component and thematically bridged here via Mantine
@@ -13,26 +9,16 @@
  * exceed that specificity, so the tree overrides live in a top-level
  * `div.wunderbaum` global block rather than nested under `.wbHost`.
  *
- * WHY THESE `!important` DECLARATIONS STAY
- *
- * A defect report asked for either removal or a documented
- * suppression. This is the suppression, and the reason is that the declarations
- * are load-bearing rather than sloppy:
- *
- * - The library's stylesheet is imported by the host component, so it is part of
- *   the cascade and specificity alone cannot win against its own `!important` and
- *   pseudo-class rules. The border and focus-ring overrides exist because the
- *   library paints a container border that turns blue on `:focus-within`, which
- *   puts focus on the whole tree instead of the focused row.
- * - The subfile height and the icon-slot `display` are overrides of computed
- *   layout the library does not expose a token for.
- * - Each site carries its own comment saying what it overrides and what breaks
- *   without it.
- *
- * So they are suppressed deliberately, and individually justified, rather than
- * removed one at a time — which is what that report warned against. The
- * lint gate is green; a future reader sees this block rather than eleven
- * unexplained declarations.
+ * No `!important` is used in this file. The library stylesheet is imported
+ * through `wunderbaum-layered.css` into `@layer third-party`, and its CSS
+ * contains no `!important` declarations, so these unlayered rules win the
+ * cascade on layer order alone (unlayered styles outrank layered ones
+ * regardless of specificity). The border and focus-ring overrides exist
+ * because the library paints a container border that turns blue on
+ * `:focus-within`, which puts focus on the whole tree instead of the focused
+ * row; the subfile height and the icon-slot `display` override computed
+ * layout the library does not expose a token for. Each site carries its own
+ * comment saying what it overrides and what breaks without it.
  */
 
 .wbHost {
@@ -88,7 +74,7 @@
   --wb-header-background: transparent;
   --wb-header-border-color: transparent;
   --wb-toolbar-background: transparent;
-  --wb-background-color: var(--rtwiki-pane, var(--mantine-color-body));
+  --wb-background-color: var(--rtwiki-surface-chrome);
   --wb-alternate-row-color: transparent;
   --wb-alternate-row-color-hover: transparent;
   --wb-hover-border-color: transparent;
@@ -105,20 +91,20 @@
      quieter than the title beside it. */
   --wb-expander-color: color-mix(
     in srgb,
-    var(--rtwiki-text, var(--mantine-color-text)) 72%,
-    var(--rtwiki-pane, var(--mantine-color-body))
+    var(--mantine-color-text) 72%,
+    var(--rtwiki-surface-chrome)
   );
   /* Crisp disclosure chevron (right-pointing); expanded rotates 90° to point
      down. A stroked SVG mask — no jagged unicode glyph, theme-aware via the
      expander colour. */
   --rtwiki-chevron: url("data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2024%2024'%3E%3Cpath%20d='M9%206l6%206-6%206'%20fill='none'%20stroke='%23000'%20stroke-width='2.5'%20stroke-linecap='round'%20stroke-linejoin='round'/%3E%3C/svg%3E");
   /* Use RTWiki foreground tokens instead of Wunderbaum's default text colour. */
-  --wb-node-text-color: var(--rtwiki-text, var(--mantine-color-text));
-  --wb-dim-color: var(--rtwiki-text-muted, var(--mantine-color-dimmed));
+  --wb-node-text-color: var(--mantine-color-text);
+  --wb-dim-color: var(--mantine-color-dimmed);
 
   /* State colours driven by RTWiki tokens so light/dark stay consistent and
      the selected row reads as a soft blue fill (no heavy grey outline). */
-  --wb-hover-color: var(--rtwiki-elevated, var(--mantine-color-default-hover));
+  --wb-hover-color: var(--rtwiki-surface-floating);
   --wb-active-color: var(--rtwiki-tree-selected);
   --wb-active-color-grayscale: var(--rtwiki-tree-selected);
   --wb-active-hover-color: var(--rtwiki-tree-selected-hover);
@@ -128,8 +114,10 @@
 
   height: 100%;
   font-size: var(--mantine-font-size-sm);
-  background: transparent;
-  color: var(--rtwiki-text, var(--mantine-color-text));
+  /* No background here: Wunderbaum paints --wb-background-color (bridged to
+     the pane token above) from its own stylesheet. An unlayered transparent
+     here would outrank that layered rule and leave the host unpainted. */
+  color: var(--mantine-color-text, var(--mantine-color-text));
   outline: none;
   /* The library draws a 2px border and paints it blue on :focus. Previously
      only the *colour* was made transparent, so the 2px box still occupied
@@ -142,9 +130,9 @@
      padding sat on top of the Stack gap and left a 10px hole under the Home
      row while the rows below it stayed flush - the spacing changed for no
      visible reason. */
-  padding: 0 !important;
+  padding: 0;
   /* Titles truncate; never allow a horizontal scrollbar. */
-  overflow-x: hidden !important;
+  overflow-x: hidden;
   /*
    * RTWiki's shared scrollbar, by class rather than by a rule written here.
    *
@@ -169,12 +157,13 @@
  * The library paints a 2px container border that turns blue on
  * :focus/:focus-within. Focus visibility belongs on the focused row only
  * (see .wb-row.wb-focus below), so the container border stays transparent
- * in every state. !important outranks the library's pseudo-class rule;
+ * in every state. The unlayered rule outranks the library's layered
+ * pseudo-class rule;
  * geometry is unchanged (the 2px box is preserved, only its colour).
  */
 :global(div.wunderbaum:focus),
 :global(div.wunderbaum:focus-within) {
-  border-color: transparent !important;
+  border-color: transparent;
 }
 
 /* Full-width row hit surface, and the flex container for the row's content.
@@ -249,10 +238,10 @@
    two tokens so the two never drift apart. */
 :global(div.wb-row.wb-selected),
 :global(div.wb-row.wb-active) {
-  color: var(--rtwiki-text, var(--mantine-color-text));
-  border-color: transparent !important;
+  color: var(--mantine-color-text, var(--mantine-color-text));
+  border-color: transparent;
   background: var(--rtwiki-tree-selected);
-  box-shadow: inset var(--rtwiki-selection-accent-width) 0 0 var(--mantine-color-blue-filled);
+  box-shadow: inset var(--rtwiki-selection-accent-width) 0 0 var(--mantine-primary-color-filled);
 }
 
 /* Selected + hovered: a stronger version of the same accent, never the neutral
@@ -262,22 +251,23 @@
   background: var(--rtwiki-tree-selected-hover);
 }
 
-/* Keyboard focus: clearly visible blue ring, independent of hover (audit
+/* Keyboard focus: clearly visible ring, independent of hover (audit
    UI-002). Inset shadow is used (not outline) so it can never be clipped by
-   the tree's overflow. Uses blue-filled (blue-outline is not a Mantine token,
-   so it previously rendered nothing). !important beats the library's higher-
-   specificity focus rule. */
+   the tree's overflow. Uses primary-filled (the former blue-filled was
+   migrated to the primary fill; --mantine-color-blue-outline is a defined
+   Mantine token, but the focus ring follows the primary colour). The
+   unlayered rule beats the library's layered higher-specificity focus rule. */
 :global(div.wb-row.wb-focus) {
-  border-color: transparent !important;
-  box-shadow: inset 0 0 0 var(--rtwiki-focus-ring-width) var(--mantine-color-blue-filled) !important;
+  border-color: transparent;
+  box-shadow: inset 0 0 0 var(--rtwiki-focus-ring-width) var(--mantine-primary-color-filled);
 }
 
 :global(div.wb-row.wb-selected.wb-focus),
 :global(div.wb-row.wb-active.wb-focus) {
-  border-color: transparent !important;
+  border-color: transparent;
   box-shadow:
-    inset var(--rtwiki-selection-accent-width) 0 0 var(--mantine-color-blue-filled),
-    inset 0 0 0 var(--rtwiki-focus-ring-width) var(--mantine-color-blue-filled) !important;
+    inset var(--rtwiki-selection-accent-width) 0 0 var(--mantine-primary-color-filled),
+    inset 0 0 0 var(--rtwiki-focus-ring-width) var(--mantine-primary-color-filled);
 }
 
 /* Distinct drag/drop states (Feature 1 contract). */
@@ -287,18 +277,18 @@
 
 :global(div.wb-row.wb-drop-target.wb-drop-before) {
   box-shadow: inset 0 var(--rtwiki-selection-accent-width) 0 0
-    var(--rtwiki-drop-target-border, var(--mantine-color-blue-6));
+    var(--rtwiki-drop-target-border, var(--mantine-primary-color-filled));
 }
 
 :global(div.wb-row.wb-drop-target.wb-drop-after) {
   box-shadow: inset 0 calc(-1 * var(--rtwiki-selection-accent-width)) 0 0
-    var(--rtwiki-drop-target-border, var(--mantine-color-blue-6));
+    var(--rtwiki-drop-target-border, var(--mantine-primary-color-filled));
 }
 
 :global(div.wb-row.wb-drop-target.wb-drop-over) {
   box-shadow: inset 0 0 0 var(--rtwiki-focus-ring-width)
-    var(--rtwiki-drop-target-border, var(--mantine-color-blue-6));
-  background: color-mix(in srgb, var(--mantine-color-blue-filled) 14%, transparent);
+    var(--rtwiki-drop-target-border, var(--mantine-primary-color-filled));
+  background: color-mix(in srgb, var(--mantine-primary-color-filled) 14%, transparent);
 }
 
 /* Expander: disclosure control only. A crisp SVG chevron (mask) replaces the
@@ -345,11 +335,11 @@
 }
 
 :global(i.wb-expander.wb-indent) {
-  -webkit-mask: none !important;
-  mask: none !important;
-  background-color: transparent !important;
-  cursor: default !important;
-  pointer-events: none !important;
+  -webkit-mask: none;
+  mask: none;
+  background-color: transparent;
+  cursor: default;
+  pointer-events: none;
 }
 
 :global(i.wb-expander.rtw-expanded) {
@@ -361,7 +351,7 @@
   opacity: 1;
   background-color: color-mix(
     in srgb,
-    var(--rtwiki-text-muted, var(--mantine-color-dimmed)) 55%,
+    var(--mantine-color-dimmed, var(--mantine-color-dimmed)) 55%,
     transparent
   );
 }
@@ -405,7 +395,7 @@
   justify-content: center;
   flex: 0 0 auto;
   margin-left: var(--rtwiki-tree-icon-title-gap);
-  color: var(--rtwiki-text-muted, var(--mantine-color-dimmed));
+  color: var(--mantine-color-dimmed, var(--mantine-color-dimmed));
 }
 
 :global(span.rtw-flag-badge svg) {
@@ -414,7 +404,7 @@
 
 /* Inert placeholder glyphs Wunderbaum renders for doc/folder icons. */
 :global(i.rtw-icon-slot) {
-  display: none !important;
+  display: none;
 }
 
 /* Node is a flex row so the title fills remaining space and truncates. It
@@ -480,7 +470,7 @@
   border: none;
   border-radius: var(--rtwiki-radius-pill);
   background: transparent;
-  color: var(--rtwiki-text-muted, var(--mantine-color-dimmed));
+  color: var(--mantine-color-dimmed, var(--mantine-color-dimmed));
   cursor: pointer;
   font-size: var(--rtwiki-tree-action-font-size);
   line-height: 1;
@@ -506,31 +496,31 @@
      showed a white blot where the action button appeared. The glyph is now kept
      legible by the row's own colour instead. */
   background: transparent;
-  color: var(--rtwiki-text, var(--mantine-color-text));
+  color: var(--mantine-color-text, var(--mantine-color-text));
 }
 
 :global(button.rtw-row-action:hover) {
   background: var(--mantine-color-default-hover);
-  color: var(--rtwiki-text, var(--mantine-color-text));
+  color: var(--mantine-color-text, var(--mantine-color-text));
 }
 
 /* Virtual HTML/CSS/JS rows: shorter, secondary colour, never italic. */
 :global(div.wb-row.rtw-type-subfile) {
-  height: var(--rtwiki-tree-subfile-row-height) !important;
-  line-height: var(--rtwiki-tree-subfile-row-height) !important;
+  height: var(--rtwiki-tree-subfile-row-height);
+  line-height: var(--rtwiki-tree-subfile-row-height);
 }
 
 :global(.rtw-type-subfile span.wb-title) {
   font-size: var(--rtwiki-tree-subfile-font-size);
   font-style: normal;
-  color: color-mix(in srgb, var(--rtwiki-text, var(--mantine-color-text)) 72%, transparent);
+  color: color-mix(in srgb, var(--mantine-color-text, var(--mantine-color-text)) 72%, transparent);
 }
 
 /* Subfile rows (HTML / CSS / JS) group under their parent: a left indent
    guide plus a little breathing room makes the three siblings read as one
    block beneath the parent note (audit UI-006). */
 :global(div.wb-row.rtw-type-subfile span.wb-node) {
-  border-left: 1px solid var(--rtwiki-border, var(--mantine-color-default-border));
+  border-left: 1px solid var(--mantine-color-default-border, var(--mantine-color-default-border));
   padding-left: var(--rtwiki-tree-subfile-pad-left);
   margin-left: calc(-1 * var(--rtwiki-tree-indent-step) + 2px);
 }

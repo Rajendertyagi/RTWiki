@@ -275,16 +275,16 @@
   width: var(--diagram-control-size);
   height: var(--diagram-control-size);
   padding: 0;
-  background: color-mix(in srgb, var(--rtwiki-elevated) 92%, transparent);
-  border: 1px solid var(--rtwiki-border);
+  background: color-mix(in srgb, var(--rtwiki-surface-floating) 92%, transparent);
+  border: 1px solid var(--mantine-color-default-border);
   border-radius: var(--mantine-radius-xs);
   cursor: pointer;
-  color: var(--rtwiki-text);
+  color: var(--mantine-color-text);
 }
 
 .button:hover {
-  background: var(--rtwiki-hover);
-  border-color: var(--rtwiki-selected);
+  background: var(--mantine-color-default-hover);
+  border-color: var(--mantine-primary-color-light);
 }
 
 .button svg {
@@ -353,7 +353,7 @@
    * below, exactly as in the box. Keeping a declaration here that reads like a
    * guarantee and provides none is worse than not having it.
    */
-  background: var(--rtwiki-canvas);
+  background: var(--mantine-color-body);
   /*
    * The full-screen scroll owner, and the same reasoning as `.stage` above: the layer
    * inside is scaled by `--view-fit` composed with the reader's own zoom, and with the
@@ -398,11 +398,11 @@
   width: var(--diagram-fullscreen-close-size);
   height: var(--diagram-fullscreen-close-size);
   padding: 0;
-  background: var(--rtwiki-pane);
-  border: 1px solid var(--rtwiki-border);
+  background: var(--rtwiki-surface-chrome);
+  border: 1px solid var(--mantine-color-default-border);
   border-radius: var(--mantine-radius-sm);
   cursor: pointer;
-  color: var(--rtwiki-text);
+  color: var(--mantine-color-text);
 }
 
 .fullscreen .fullscreenClose svg {

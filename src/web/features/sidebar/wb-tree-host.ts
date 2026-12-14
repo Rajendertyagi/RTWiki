@@ -38,8 +38,9 @@ import {
 import { pageTypeLabel } from '../../components/page-type-badge.js'
 import { UI_TEXT } from '../../config/index.js'
 // The library stylesheet ships the row/viewport geometry (absolute-positioned
-// rows inside a relative list container); without it rows never lay out.
-import 'wunderbaum/dist/wunderbaum.css'
+// rows inside a relative list container); without it rows never lay out. The
+// layered wrapper places it in `@layer third-party` (see theme/layers.css).
+import './wunderbaum-layered.css'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { Wunderbaum } from 'wunderbaum'
