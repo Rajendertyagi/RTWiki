@@ -18,6 +18,7 @@ import { toAiAttachmentSummary } from '../attachments/attachment-ai-summary.js'
 import { attachmentIdsInContent } from '../attachments/attachment-references.js'
 import { getAttachmentsByIds } from '../attachments/attachment-repository.js'
 import type { getDb } from '../database/index.js'
+import { extractDiagrams } from '../diagrams/diagram-extraction.js'
 import type { Logger } from '../logging/index.js'
 import { AI_SAFE_TAG, jsonRequestGuard, rtwikiValidationHook } from '../openapi/index.js'
 import { PageVersionConflictError } from '../repositories/page-repository.js'
@@ -281,6 +282,82 @@ export function createPageRoutes(getDbFn: () => ReturnType<typeof getDb>, logger
           return summary ? [summary] : []
         })
         return c.json({ attachments, total: attachments.length })
+      } catch (err) {
+        return internalErrorResponse(c, err, logger)
+      }
+    }
+  )
+
+  /**
+   * Diagram sources on a page (ADR-057), so an external AI can read
+   * Mermaid/PlantUML/Graphviz source without parsing the whole content JSON.
+   * Source only: nothing is rendered or executed. Malformed stored content
+   * answers 422 rather than an empty list, so corruption stays visible.
+   */
+  routes.get(
+    '/:id/diagrams',
+    describeRoute({
+      tags: [AI_SAFE_TAG],
+      summary: 'List diagram sources on a page',
+      description:
+        'Returns diagram sources addressed by traversal index. Source only; nothing is rendered.',
+      responses: {
+        200: { description: 'Diagram list' },
+        404: { description: 'Not found' },
+        422: { description: 'Stored content is malformed' }
+      }
+    }),
+    (c) => {
+      try {
+        const db = getDbFn()
+        const page = service.getPage(db, c.req.param('id'))
+        if (!page) {
+          return c.json({ error: 'Page not found' }, 404)
+        }
+        const result = extractDiagrams(page.pageType, page.content)
+        if (!result.ok) {
+          return c.json({ error: result.error }, 422)
+        }
+        return c.json({ diagrams: result.diagrams, total: result.diagrams.length })
+      } catch (err) {
+        return internalErrorResponse(c, err, logger)
+      }
+    }
+  )
+
+  routes.get(
+    '/:id/diagrams/:index',
+    describeRoute({
+      tags: [AI_SAFE_TAG],
+      summary: 'Read one diagram source by index',
+      description: 'Returns the diagram at the traversal index from the list endpoint.',
+      responses: {
+        200: { description: 'Diagram' },
+        400: { description: 'Invalid index' },
+        404: { description: 'Not found' },
+        422: { description: 'Stored content is malformed' }
+      }
+    }),
+    (c) => {
+      try {
+        const db = getDbFn()
+        const page = service.getPage(db, c.req.param('id'))
+        if (!page) {
+          return c.json({ error: 'Page not found' }, 404)
+        }
+        const index = Number(c.req.param('index'))
+        if (!Number.isInteger(index) || index < 0) {
+          return c.json({ error: 'Diagram index must be a non-negative integer' }, 400)
+        }
+        const result = extractDiagrams(page.pageType, page.content)
+        if (!result.ok) {
+          return c.json({ error: result.error }, 422)
+        }
+        const diagram = result.diagrams[index]
+        if (!diagram) {
+          return c.json({ error: 'Diagram not found' }, 404)
+        }
+        return c.json({ diagram })
       } catch (err) {
         return internalErrorResponse(c, err, logger)
       }

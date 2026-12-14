@@ -62,6 +62,7 @@ describe('the /text contract', () => {
     const res = await app.request('/api/attachments/i1/text')
     expect(res.status).toBe(200)
     const body = (await res.json()) as Record<string, unknown>
+    expect(Object.keys(body).sort()).toEqual(['extracted', 'format', 'kind', 'text'])
     expect(body.kind).toBe('image')
     expect(body.text).toBe('')
     expect(body.format).toBeNull()

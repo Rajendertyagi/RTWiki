@@ -15,6 +15,17 @@ export interface AiAttachmentSummary {
   hasExtractedText: boolean
 }
 
+/**
+ * Whether an attachment row carries extracted text an AI can read.
+ *
+ * The one definition shared by the AI list summaries (`hasExtractedText`) and
+ * the `/text` route (`extracted`), so the two surfaces cannot disagree about
+ * what "has text" means.
+ */
+export function hasExtractedText(extractedText: string | null): boolean {
+  return extractedText !== null && extractedText !== ''
+}
+
 /** One definition for both AI list endpoints (page-scoped and global). */
 export function toAiAttachmentSummary(record: AttachmentRecord): AiAttachmentSummary {
   return {
@@ -23,6 +34,6 @@ export function toAiAttachmentSummary(record: AttachmentRecord): AiAttachmentSum
     mimeType: record.mimeType,
     kind: record.kind,
     byteSize: record.byteSize,
-    hasExtractedText: record.extractedText !== null && record.extractedText !== ''
+    hasExtractedText: hasExtractedText(record.extractedText)
   }
 }

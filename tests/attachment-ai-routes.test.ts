@@ -8,7 +8,13 @@ import { closeDatabase, initDatabase } from '../src/server/database/index.js'
 import { runMigrations } from '../src/server/database/migrations.js'
 import { writeAiToolsSettings } from '../src/server/settings/index.js'
 import { ShutdownCoordinator } from '../src/server/shutdown-coordinator.js'
-import { buildCfbFixture, buildOdtFixture, ODT_TOKEN } from './utils/office-fixtures.js'
+import {
+  buildCfbFixture,
+  buildOdtFixture,
+  buildTwoSheetXlsxFixture,
+  ODT_TOKEN,
+  XLSX_ALPHA_TOKEN
+} from './utils/office-fixtures.js'
 
 /**
  * AI attachment read surface (ADR-057, Phase 1):
@@ -224,11 +230,10 @@ describe('AI attachment read surface', () => {
   })
 
   it('converts an XLSX through the shared server converter', async () => {
-    const xlsx = readFileSync(resolve('tests/fixtures/office-spike/sample.xlsx'))
     const attachment = await uploadFile(
       'sample.xlsx',
       'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-      xlsx
+      buildTwoSheetXlsxFixture()
     )
     const res = await app.request(`/api/attachments/${attachment.id}/markdown`)
     expect(res.status).toBe(200)
@@ -237,7 +242,7 @@ describe('AI attachment read surface', () => {
       truncated: boolean
       images: string[]
     }
-    expect(body.markdown.length).toBeGreaterThan(0)
+    expect(body.markdown).toContain(XLSX_ALPHA_TOKEN)
     expect(body.truncated).toBe(false)
     expect(Array.isArray(body.images)).toBe(true)
   })

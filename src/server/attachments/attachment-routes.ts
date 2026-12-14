@@ -21,7 +21,7 @@ import { AI_SAFE_TAG, MULTIPART_FILE_REQUEST_BODY } from '../openapi/index.js'
 import { reindexPagesReferencingAttachment } from '../services/page-service.js'
 import { DOCUMENT_CSP_KEY } from '../utils/document-csp.js'
 import { isSameOrigin } from '../utils/request-origin.js'
-import { toAiAttachmentSummary } from './attachment-ai-summary.js'
+import { hasExtractedText, toAiAttachmentSummary } from './attachment-ai-summary.js'
 import { LOCAL_CLIENT_ACTOR, logAttachmentOperation } from './attachment-operations.js'
 import {
   type AttachmentRecord,
@@ -499,7 +499,7 @@ export function createAttachmentRoutes(opts: AttachmentRouteOptions) {
         text: record.extractedText ?? '',
         kind: record.kind,
         format: acceptedDocumentFormatFor(record.mimeType)?.ext ?? null,
-        extracted: record.extractedText !== null && record.extractedText !== ''
+        extracted: hasExtractedText(record.extractedText)
       })
     }
   )
