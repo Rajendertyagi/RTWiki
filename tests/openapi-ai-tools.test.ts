@@ -104,6 +104,9 @@ describe('OpenAPI document and derived AI tool manifest', () => {
     expect(tagged).toContain('POST /api/pages/batch')
     // Routes mounted through app.route() on separate Hono instances.
     expect(tagged).toContain('GET /api/attachments/{id}')
+    // ADR-057 Phase 1: page-scoped and global attachment discovery.
+    expect(tagged).toContain('GET /api/pages/{id}/attachments')
+    expect(tagged).toContain('GET /api/attachments')
     expect(tagged).toContain('POST /api/import')
     expect(tagged).toContain('GET /api/schedule/entries')
     expect(tagged).toContain('GET /api/settings/server')

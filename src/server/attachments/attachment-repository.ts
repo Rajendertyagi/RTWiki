@@ -163,6 +163,32 @@ export function listAttachments(
   return rows.map(toRecord)
 }
 
+/** One bounded window of the attachment list (AI read surface, ADR-057). */
+export function listAttachmentsPage(
+  db: Database,
+  window: { limit: number; offset: number },
+  visibility: AttachmentVisibility = 'living'
+): AttachmentSummary[] {
+  const rows = db
+    .query(
+      `SELECT ${METADATA_COLUMNS} FROM attachments
+       WHERE ${VISIBILITY_WHERE[visibility]} ORDER BY created_at DESC LIMIT ? OFFSET ?`
+    )
+    .all(window.limit, window.offset) as AttachmentRow[]
+  return rows.map(toRecord)
+}
+
+/** Full matching count for the paginated window's `total`. */
+export function countAttachments(
+  db: Database,
+  visibility: AttachmentVisibility = 'living'
+): number {
+  const row = db
+    .query(`SELECT COUNT(*) AS count FROM attachments WHERE ${VISIBILITY_WHERE[visibility]}`)
+    .get() as { count: number }
+  return row.count
+}
+
 /**
  * Moves a living attachment into the trash. The bytes and every metadata column
  * are left untouched — only `deleted_at` changes — so a restore is lossless.

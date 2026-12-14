@@ -9,12 +9,15 @@ import {
 import type { Context } from 'hono'
 import { Hono } from 'hono'
 import { describeRoute, resolver, validator } from 'hono-openapi'
-import type { getDb } from '../database/index.js'
 // The version conflict is raised by the repository's guarded write, and the
 // service layer passes it through untranslated, so the route maps it to 409.
 // `page-service.ts` re-exports `HierarchyError` for the same reason; re-exporting
 // this class there would be the tidier home, but the route is the only layer that
 // turns repository errors into HTTP, and one mapping beats two that can disagree.
+import { toAiAttachmentSummary } from '../attachments/attachment-ai-summary.js'
+import { attachmentIdsInContent } from '../attachments/attachment-references.js'
+import { getAttachment } from '../attachments/attachment-repository.js'
+import type { getDb } from '../database/index.js'
 import type { Logger } from '../logging/index.js'
 import { AI_SAFE_TAG, jsonRequestGuard, rtwikiValidationHook } from '../openapi/index.js'
 import { PageVersionConflictError } from '../repositories/page-repository.js'
@@ -243,6 +246,38 @@ export function createPageRoutes(getDbFn: () => ReturnType<typeof getDb>, logger
           return c.json({ error: 'Page not found' }, 404)
         }
         return c.json({ page })
+      } catch (err) {
+        return internalErrorResponse(c, err, logger)
+      }
+    }
+  )
+
+  /**
+   * The living attachments a page references (ADR-057), so an external AI can
+   * go page → attachment id → `/text` or `/markdown` without parsing content.
+   * Metadata only; a page that references nothing returns an empty list.
+   */
+  routes.get(
+    '/:id/attachments',
+    describeRoute({
+      tags: [AI_SAFE_TAG],
+      summary: 'List the attachments a page references',
+      description: 'Returns metadata for living attachments referenced by the page content.',
+      responses: { 200: { description: 'Attachment list' }, 404: { description: 'Not found' } }
+    }),
+    (c) => {
+      try {
+        const db = getDbFn()
+        const page = service.getPage(db, c.req.param('id'))
+        if (!page) {
+          return c.json({ error: 'Page not found' }, 404)
+        }
+        const attachments = []
+        for (const id of attachmentIdsInContent(page.content)) {
+          const record = getAttachment(db, id, 'living')
+          if (record) attachments.push(toAiAttachmentSummary(record))
+        }
+        return c.json({ attachments, total: attachments.length })
       } catch (err) {
         return internalErrorResponse(c, err, logger)
       }

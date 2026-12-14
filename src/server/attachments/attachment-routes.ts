@@ -18,13 +18,16 @@ import { AI_SAFE_TAG, MULTIPART_FILE_REQUEST_BODY } from '../openapi/index.js'
 import { reindexPagesReferencingAttachment } from '../services/page-service.js'
 import { DOCUMENT_CSP_KEY } from '../utils/document-csp.js'
 import { isSameOrigin } from '../utils/request-origin.js'
+import { toAiAttachmentSummary } from './attachment-ai-summary.js'
 import { LOCAL_CLIENT_ACTOR, logAttachmentOperation } from './attachment-operations.js'
 import {
   type AttachmentRecord,
+  countAttachments,
   deleteAttachment,
   getAttachment,
   getAttachmentByteSize,
   listAttachments,
+  listAttachmentsPage,
   restoreAttachment,
   softDeleteAttachment,
   streamAttachmentBytes
@@ -288,6 +291,53 @@ export function createAttachmentRoutes(opts: AttachmentRouteOptions) {
         },
         201
       )
+    }
+  )
+
+  /**
+   * The living attachment list, for external AI orphan discovery (ADR-057).
+   *
+   * Same bounded window as the pages list (`pages.ts:41-44`): invalid values
+   * are refused rather than clamped, and `total` is the full matching count,
+   * not the returned slice. Metadata only — never bytes.
+   */
+  routes.get(
+    '/',
+    describeRoute({
+      tags: [AI_SAFE_TAG],
+      summary: 'List living attachments',
+      description:
+        'Returns a bounded attachment list with metadata only. limit and offset control the window.',
+      parameters: [
+        { in: 'query', name: 'limit', required: false, schema: { type: 'integer' } },
+        { in: 'query', name: 'offset', required: false, schema: { type: 'integer' } }
+      ],
+      responses: { 200: { description: 'Attachment list' }, 400: { description: 'Invalid query' } }
+    }),
+    (c) => {
+      if (!available) return c.json({ error: 'Attachments are unavailable' }, 503)
+      const limitRaw = c.req.query('limit')
+      const offsetRaw = c.req.query('offset')
+      const limit = limitRaw === undefined ? 50 : Number(limitRaw)
+      const offset = offsetRaw === undefined ? 0 : Number(offsetRaw)
+      if (
+        !Number.isInteger(limit) ||
+        limit < 1 ||
+        limit > 100 ||
+        !Number.isInteger(offset) ||
+        offset < 0
+      ) {
+        return c.json(
+          {
+            error:
+              'Invalid pagination: limit must be an integer from 1 to 100 and offset a non-negative integer'
+          },
+          400
+        )
+      }
+      const db = getDb()
+      const attachments = listAttachmentsPage(db, { limit, offset }).map(toAiAttachmentSummary)
+      return c.json({ attachments, total: countAttachments(db) })
     }
   )
 
