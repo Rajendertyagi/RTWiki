@@ -147,6 +147,36 @@ function compareColor(actual: string, expected: string): Comparison {
   }
 }
 
+/**
+ * Filled-control contrast floor (Bug 1 regression guard).
+ *
+ * Threshold 2.0 is deliberately below WCAG AA text (4.5) because the
+ * `default` theme's dark filled primary is Mantine's own pattern:
+ * white on blue[4] #60a5fa = 2.54:1 — any threshold above 2.54 would fail
+ * the shipped default theme. 2.0 still catches the inverted-shade defect:
+ * pre-fix mono-zinc dark (primaryShade dark 1) painted white text on
+ * zinc[1] #f4f4f5 at 1.10:1, because Mantine's defaultVariantColorsResolver
+ * takes the filled text colour from the LIGHT shade while the background
+ * resolves per-scheme. Post-fix mono-zinc dark shade 5 (#71717a) measures
+ * 4.83:1. The floor must stay <= 2.54 and > 1.10.
+ */
+const FILLED_CONTRAST_MIN = 2.0
+
+function relativeLuminance({ r, g, b }: Rgb): number {
+  const channel = (value: number): number => {
+    const srgb = value / 255
+    return srgb <= 0.03928 ? srgb / 12.92 : ((srgb + 0.055) / 1.055) ** 2.4
+  }
+  return 0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b)
+}
+
+function contrastRatioRgb(a: Rgb, b: Rgb): number {
+  const la = relativeLuminance(a)
+  const lb = relativeLuminance(b)
+  const [lighter, darker] = la >= lb ? [la, lb] : [lb, la]
+  return (lighter + 0.05) / (darker + 0.05)
+}
+
 // ---------------------------------------------------------------------------
 // Oracle model
 // ---------------------------------------------------------------------------
@@ -1278,6 +1308,9 @@ test.describe('C4 — rendered Mantine component conformance', () => {
       ['dark', new Map()]
     ])
     const statusTupleReadings = new Map<string, { themeId: string; value: string }[]>()
+    // Bug 1: rendered filled-control contrast table (all 8 combos).
+    const contrastTable: string[] = []
+    const contrastFailures: string[] = []
 
     for (const { themeId, scheme } of COMBOS) {
       await setAppearance(request, {
@@ -1311,6 +1344,46 @@ test.describe('C4 — rendered Mantine component conformance', () => {
         )
       )
 
+      // --- Filled-control contrast (Bug 1, additive on top of painted-var
+      // checks above): computed color vs computed background-color for the
+      // primary filled Button/ActionIcon/Badge actually rendered here.
+      const filledStyles = await page.evaluate(() => {
+        const read = (selector: string) => {
+          const el = document.querySelector(selector) as HTMLElement | null
+          if (!el) return null
+          const cs = getComputedStyle(el)
+          return { color: cs.color, backgroundColor: cs.backgroundColor }
+        }
+        return {
+          button: read('[data-testid="c4-button-filled"]'),
+          actionIcon: read('[data-testid="c4-actionicon-filled"]'),
+          badge: read('[data-testid="c4-badge-filled"]')
+        }
+      })
+      for (const [control, style] of Object.entries(filledStyles)) {
+        if (!style) {
+          contrastFailures.push(`${label} ${control}: element not found`)
+          continue
+        }
+        const fg = parseColor(style.color)
+        const bg = parseColor(style.backgroundColor)
+        if (!fg || !bg) {
+          contrastFailures.push(
+            `${label} ${control}: unparseable color=${style.color} bg=${style.backgroundColor}`
+          )
+          continue
+        }
+        const ratio = contrastRatioRgb(fg, bg)
+        contrastTable.push(
+          `${label} ${control}: ${ratio.toFixed(2)}:1 (color=${style.color} bg=${style.backgroundColor})`
+        )
+        if (ratio < FILLED_CONTRAST_MIN) {
+          contrastFailures.push(
+            `${label} ${control}: ${ratio.toFixed(2)}:1 < ${FILLED_CONTRAST_MIN}:1 (color=${style.color} bg=${style.backgroundColor})`
+          )
+        }
+      }
+
       // --- Status readings (decision 1) ---
       const statusRequests = toRequests(STATUS_CASES, tokens, themeId)
       const statusBatch = await readBatch(page, statusRequests)
@@ -1320,7 +1393,7 @@ test.describe('C4 — rendered Mantine component conformance', () => {
         // Cross-theme pixel stability applies to the light variants only.
         // Filled/outline variants resolve through the theme's primaryShade
         // index (Mantine's defaultVariantColorsResolver), which the
-        // confirmed Phase 5 roster sets per theme (7/6, 9/5, 8/1) — so
+        // confirmed Phase 5 roster sets per theme (7/6, 9/5, 8/5) — so
         // their painted shade legitimately differs while the underlying
         // status tuples stay fixed (asserted below via the tuple vars).
         if (!reading.id.includes('-light')) continue
@@ -1506,6 +1579,21 @@ test.describe('C4 — rendered Mantine component conformance', () => {
         `${name} must be fixed across themes (decision 1). Reference ${reference.themeId}=${reference.value}`
       ).toEqual([])
     }
+
+    // Bug 1: every primary filled control in every combo must clear the
+    // contrast floor (see FILLED_CONTRAST_MIN). Table is reported either way.
+    test.info().annotations.push({
+      type: 'c4-filled-contrast',
+      description: contrastTable.join('\n')
+    })
+    expect(
+      contrastTable.length,
+      `filled contrast must be measured for all 8 combos x 3 controls:\n${contrastTable.join('\n')}`
+    ).toBe(24)
+    expect(
+      contrastFailures,
+      `primary filled controls must clear ${FILLED_CONTRAST_MIN}:1 in all 8 combos:\n${contrastTable.join('\n')}`
+    ).toEqual([])
 
     // Non-vacuity: the fixed status palette must actually be published and used.
     expect(

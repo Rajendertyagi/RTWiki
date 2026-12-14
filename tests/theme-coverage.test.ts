@@ -1,15 +1,15 @@
 import { describe, expect, it } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { DEFAULT_THEME, type MantineThemeOverride, mergeMantineTheme } from '@mantine/core'
+import { DEFAULT_THEME, mergeMantineTheme } from '@mantine/core'
 import { THEME_TOKENS } from '@p10node/office-engine'
 import { buildThemeBootstrap } from '../src/server/theme/bootstrap.js'
 import { fileNoteEngineTheme } from '../src/web/features/file-note/file-note-engine-theme.js'
 import { buildBlockNoteTheme } from '../src/web/features/rich-editor/blocknote-theme.js'
 import { contrastRatioForColors } from '../src/web/theme/contrast.js'
 import { buildPrePaintSurfaceVariables } from '../src/web/theme/css-variables.js'
-import { BASE_THEME_OVERRIDES } from '../src/web/theme/mantine-base.js'
 import { parseThemeDefinition } from '../src/web/theme/theme-definition.js'
+import { toAppTheme } from '../src/web/theme/theme-factory.js'
 import {
   BUILTIN_DARK_TUPLE,
   BUILTIN_GRAY_TUPLE,
@@ -17,7 +17,10 @@ import {
   resolvePrimaryFilledHex,
   resolveThemeSurfaces
 } from '../src/web/theme/tokens.js'
+import classicIndigoThemeJson from '../src/web/themes/classic-indigo.json'
 import defaultThemeJson from '../src/web/themes/default.json'
+import monoZincThemeJson from '../src/web/themes/mono-zinc.json'
+import warmStoneThemeJson from '../src/web/themes/warm-stone.json'
 import { loadThemesFromDisk, THEMES_DIR } from './helpers/theme-files.js'
 
 /**
@@ -194,33 +197,70 @@ describe('Phase 3: legacy alias retirement', () => {
   })
 
   it('buildBlockNoteTheme resolves concrete editor colours from the Mantine theme', () => {
-    const parsed = parseThemeDefinition(defaultThemeJson)
-    const theme = mergeMantineTheme(DEFAULT_THEME, {
-      ...BASE_THEME_OVERRIDES,
-      colors: parsed.colors,
-      primaryColor: parsed.primaryColor,
-      primaryShade: parsed.primaryShade
-    } as MantineThemeOverride)
-    const pair = buildBlockNoteTheme(theme)
-    const surfaces = resolveThemeSurfaces(themes.default)
-    for (const scheme of ['light', 'dark'] as const) {
-      expect(pair[scheme].colors?.editor?.text, `${scheme} editor text`).toBe(surfaces[scheme].text)
-      expect(pair[scheme].colors?.editor?.background, `${scheme} editor background`).toBe(
-        surfaces[scheme].canvas
-      )
-      expect(pair[scheme].colors?.border, `${scheme} border`).toBe(surfaces[scheme].border)
-      expect(
-        pair[scheme].colors?.highlights?.red?.background,
-        `${scheme} red highlight`
-      ).toBeDefined()
-      expect(pair[scheme].colors?.highlights?.blue?.text, `${scheme} blue highlight`).toBeDefined()
+    // Production construction per theme: toAppTheme(json).mantine merged over
+    // DEFAULT_THEME. Expected selected fills are the exact primaryShade hexes:
+    // default blue[6]/blue[4], classic-indigo indigo[7]/cyan[6] (virtual
+    // accent), warm-stone teal[9]/teal[5], mono-zinc zinc[8]/zinc[5].
+    // (Mantine built-in teal[5] is #20c997; #0ca678 is teal[7].)
+    const themeJsons = {
+      default: defaultThemeJson,
+      'classic-indigo': classicIndigoThemeJson,
+      'warm-stone': warmStoneThemeJson,
+      'mono-zinc': monoZincThemeJson
+    } as const
+    const expectedSelected: Record<string, Record<Scheme, string>> = {
+      default: { light: '#2563eb', dark: '#60a5fa' },
+      'classic-indigo': { light: '#4263eb', dark: '#15aabf' },
+      'warm-stone': { light: '#087f5b', dark: '#20c997' },
+      'mono-zinc': { light: '#27272a', dark: '#71717a' }
     }
-    expect(pair.light.borderRadius).toBe(6)
-    expect(pair.dark.borderRadius).toBe(6)
-    expect(pair.light.fontFamily).toBe(theme.fontFamily)
-    // Concrete values only: BlockNote applies them on `.bn-mantine`, whose
-    // scope redefines `--mantine-color-*`, so var references would break.
-    expect(JSON.stringify(pair)).not.toContain('var(--mantine')
+    for (const id of themeIds) {
+      const appTheme = toAppTheme(themeJsons[id as keyof typeof themeJsons])
+      const theme = mergeMantineTheme(DEFAULT_THEME, appTheme.mantine)
+      const pair = buildBlockNoteTheme(theme, id)
+      const surfaces = resolveThemeSurfaces(themes[id])
+      for (const scheme of ['light', 'dark'] as const) {
+        expect(pair[scheme].colors?.editor?.text, `${id}/${scheme} editor text`).toBe(
+          surfaces[scheme].text
+        )
+        expect(pair[scheme].colors?.editor?.background, `${id}/${scheme} editor background`).toBe(
+          surfaces[scheme].canvas
+        )
+        expect(pair[scheme].colors?.border, `${id}/${scheme} border`).toBe(surfaces[scheme].border)
+        expect(
+          pair[scheme].colors?.highlights?.red?.background,
+          `${id}/${scheme} red highlight`
+        ).toBeDefined()
+        const blue = pair[scheme].colors?.highlights?.blue
+        expect(blue?.text, `${id}/${scheme} blue highlight text`).toBeDefined()
+        expect(blue?.text, `${id}/${scheme} blue highlight text is concrete hex`).toMatch(
+          /^#[0-9a-fA-F]{6}$/
+        )
+        expect(blue?.background, `${id}/${scheme} blue highlight bg is concrete hex`).toMatch(
+          /^#[0-9a-fA-F]{6}$/
+        )
+        // Visible: highlight must differ from the editor canvas/text it sits on.
+        expect(blue?.background, `${id}/${scheme} blue highlight bg != canvas`).not.toBe(
+          pair[scheme].colors?.editor?.background
+        )
+        expect(blue?.text, `${id}/${scheme} blue highlight text != editor text`).not.toBe(
+          pair[scheme].colors?.editor?.text
+        )
+        expect(
+          pair[scheme].colors?.selected?.background,
+          `${id}/${scheme} selected.background`
+        ).toBe(expectedSelected[id]?.[scheme])
+      }
+      expect(pair.light.borderRadius, `${id} light borderRadius`).toBe(6)
+      expect(pair.dark.borderRadius, `${id} dark borderRadius`).toBe(6)
+      expect(pair.light.fontFamily, `${id} fontFamily`).toBe(theme.fontFamily)
+      // Concrete values only: BlockNote applies them on `.bn-mantine`, whose
+      // scope redefines `--mantine-color-*`, so var references would break.
+      // This is the classic-indigo virtual-accent regression guard.
+      expect(JSON.stringify(pair), `${id} pair has no var(--mantine refs`).not.toContain(
+        'var(--mantine'
+      )
+    }
   })
 })
 

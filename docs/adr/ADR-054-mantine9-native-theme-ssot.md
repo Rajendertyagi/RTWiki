@@ -57,7 +57,7 @@ Part 2 (Phases 5–7) of the plan.
    derived `dark` tuple (Stone shades + custom darkest steps per the
    `default` pattern) with Mantine built-in `teal` accent
    (`primaryShade: { light: 9, dark: 5 }` starting values, gate-verified);
-   `mono-zinc` (`primaryColor: 'zinc'`, `primaryShade: { light: 8, dark: 1 }` starting values, gate-verified)
+   `mono-zinc` (`primaryColor: 'zinc'`, `primaryShade: { light: 8, dark: 5 }` — dark shade corrected from the starting `1` in the Phase 5 bugfix: inverted shades break filled controls under Mantine's default resolver, whose filled text colour comes from the light shade; zinc[5] `#71717a` gives white-on-fill `4.83:1` (AA pass) while still passing the `3.0:1` primary-as-text floor on the dark canvas, which zinc[6] fails — see Risks)
    uses official Tailwind Zinc surfaces + zinc accent per plan Phase 5.
    Every shade comes from Mantine built-in or official Tailwind scales only,
    except custom darkest steps `dark[6..9]` following the `default` pattern.
@@ -161,12 +161,22 @@ asset URLs (e.g. KaTeX fonts); Phase 1 build verification owns the fallback
 until Phase 5 retired it: `default`/`disabled` distinctness built in
 Phase 2 was visually proven across the full 4-theme × 2-scheme matrix
 in Phase 5 (evidence in `docs/evidence/`).
-Dark-scheme filled controls can show white text on a light fill: Mantine's
-`defaultVariantColorsResolver` picks contrast from the light primary shade (`parse-theme-color` `isLight` via `colorScheme || "light"`),
-so e.g. `mono-zinc`/dark (`zinc[1]` `#f4f4f5` fill, `--button-color` `#fff`) despite `--mantine-primary-color-contrast` `#000` (also the
-`default`/dark `blue[4]` precedent). This is pre-existing Mantine behaviour; fixing it would need a custom resolver contradicting
-decision 5 (default resolver), and token-level contrast gates pass. Revisit if Mantine changes the resolver or the owner accepts
-a custom resolver.
+Inverted primary shades (light shade dark, dark shade light) break filled
+controls under Mantine's default resolver: `defaultVariantColorsResolver`
+picks the filled text colour from the light primary shade
+(`parse-theme-color` defaults `colorScheme` to light), while the filled
+background resolves per-scheme — so white text can land on a near-white fill
+(pre-fix `mono-zinc`/dark: `zinc[1]` `#f4f4f5` fill, `--button-color` `#fff`,
+`1.10:1`). Fixed in the Phase 5 bugfix by setting `mono-zinc`
+`primaryShade.dark` to `5`: zinc[5] `#71717a` gives white-on-fill `4.83:1`
+(AA pass) and, as primary-as-text on the dark canvas (`#1c1c1f`), `3.52:1`
+— still passes the `3.0:1` floor — whereas zinc[6] `#52525b` on that canvas
+is `2.20:1` and fails that primary-as-text floor (its white-on-fill `7.73:1`
+passes, but the text role fails) — `5` is the only shade satisfying both.
+The `default`/dark `blue[4]` white-on-fill `2.54:1` remains the
+Mantine-default pattern the C4 rendered
+contrast floor (`2.0:1`) is calibrated against. Revisit only if Mantine's
+resolver becomes scheme-aware.
 
 ## Revisit Conditions
 

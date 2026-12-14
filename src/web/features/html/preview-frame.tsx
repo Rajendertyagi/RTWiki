@@ -1,4 +1,12 @@
-import { Alert, Box, Button, Stack, Text, useComputedColorScheme } from '@mantine/core'
+import {
+  Alert,
+  Box,
+  Button,
+  Stack,
+  Text,
+  useComputedColorScheme,
+  useMantineTheme
+} from '@mantine/core'
 import type { HtmlPageContentV3 } from '@rtwiki/shared/schemas/html-content'
 import { IconAlertCircle } from '@tabler/icons-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -98,6 +106,17 @@ export function PreviewFrame({
   // the generated document. Reading it from the registry rather than measuring
   // the DOM keeps one source of truth for every surface colour.
   const colorScheme = useComputedColorScheme('light')
+  // Belt-and-braces subscription to the Mantine theme object, matching the
+  // rich-editor pattern: a same-scheme theme switch (new theme identity,
+  // e.g. Studio Blue Dark -> Warm Stone Dark) should re-render this frame
+  // so the DOM theme-id re-read below picks up the new theme. Not a proven
+  // regression fix — the Bug 3 browser test also passes without this line
+  // (MantineProvider supplies a fresh context value / resolver identity on
+  // theme switch, which may already re-render this frame); it guards a
+  // future refactor that removes that incidental re-render. The resolved
+  // surfaces still come from getTheme/resolveThemeSurfaces (single source
+  // of truth).
+  useMantineTheme()
   const themeId = document.documentElement.getAttribute('data-rtwiki-theme') ?? 'default'
   const activeTheme = getTheme(themeId)
   const activeSurfaces = resolveThemeSurfaces({ ...activeTheme, id: activeTheme.id })[colorScheme]

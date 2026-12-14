@@ -3,7 +3,7 @@
   "id": "mono-zinc",
   "name": "Mono Zinc",
   "primaryColor": "zinc",
-  "primaryShade": { "light": 8, "dark": 1 },
+  "primaryShade": { "light": 8, "dark": 5 },
   "colors": {
     "gray": [
       "#fafafa",

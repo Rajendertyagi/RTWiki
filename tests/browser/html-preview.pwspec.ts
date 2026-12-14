@@ -622,4 +622,68 @@ test.describe('HTML preview security (real Chromium)', () => {
     await expect(frame.locator('html[data-fn-ran="yes"]')).toHaveCount(0)
     await expect(frame.locator('script:not([nonce])')).toHaveCount(0)
   })
+
+  // Bug 3: a same-scheme theme switch (Studio Blue Dark -> Warm Stone Dark)
+  // must re-render the open preview. This test locks that behavior (guards
+  // a future refactor); it is NOT a proven regression test for the
+  // useMantineTheme() subscription in PreviewFrame — with that subscription
+  // temporarily reverted, this test still passed, because MantineProvider
+  // passes a fresh context value (and cssVariablesResolver identity changes
+  // on theme switch), which may already re-render PreviewFrame. The
+  // subscription is kept as belt-and-braces, matching the rich-editor
+  // pattern.
+  test('same-scheme theme switch updates open preview canvas (Bug 3)', async ({
+    page,
+    request
+  }) => {
+    const setAppearance = async (themeId: string, colorScheme: string) => {
+      const res = await request.put('/api/settings/appearance', {
+        data: { themeId, colorScheme }
+      })
+      expect(res.status(), `PUT appearance ${themeId}/${colorScheme}`).toBe(200)
+    }
+    const dispatchThemeChange = async (themeId: string) => {
+      await page.evaluate((id) => {
+        window.dispatchEvent(new CustomEvent('rtwiki:theme-change', { detail: id }))
+      }, themeId)
+    }
+    const readFrameBackground = async (): Promise<string> => {
+      try {
+        const frame = await previewFrame(page)
+        return await frame.evaluate(() => getComputedStyle(document.body).backgroundColor)
+      } catch {
+        // Frame is navigating (srcdoc rebuild on theme change); poll retries.
+        return ''
+      }
+    }
+
+    try {
+      await setAppearance('default', 'dark')
+      const title = uniqueTitle('Theme Switch Canvas')
+      await seedHtmlPage(request, title, { jsEnabled: false })
+      await openPlain(page, title)
+      await awaitPreviewReady(page)
+
+      // default/dark canvas is dark[7] #1a202c.
+      await expect
+        .poll(readFrameBackground, { timeout: 10_000, message: 'initial dark canvas' })
+        .toBe('rgb(26, 32, 44)')
+
+      // Same scheme (dark), different theme — the exact Bug 3 scenario.
+      // Persist like Settings does, then fire the live theme-change event
+      // (requestThemeChange) without reloading the page.
+      await setAppearance('warm-stone', 'dark')
+      await dispatchThemeChange('warm-stone')
+
+      // warm-stone/dark canvas is dark[7] #211d1a.
+      await expect
+        .poll(readFrameBackground, { timeout: 10_000, message: 'warm-stone dark canvas' })
+        .toBe('rgb(33, 29, 26)')
+      const srcdoc = await page.locator(PREVIEW_FRAME).getAttribute('srcdoc')
+      expect(srcdoc).toContain('#211d1a')
+    } finally {
+      await setAppearance('default', 'light').catch(() => undefined)
+      await dispatchThemeChange('default').catch(() => undefined)
+    }
+  })
 })

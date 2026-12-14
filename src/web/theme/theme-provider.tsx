@@ -30,8 +30,9 @@ export function ThemeProvider({ colorSchemeManager, children }: ThemeProviderPro
   useEffect(() => {
     const onThemeChange = (event: Event): void => {
       const id = (event as CustomEvent<string>).detail
-      setTheme(getTheme(id))
-      document.documentElement.setAttribute('data-rtwiki-theme', id)
+      const resolved = getTheme(id)
+      setTheme(resolved)
+      document.documentElement.setAttribute('data-rtwiki-theme', resolved.id)
     }
     window.addEventListener(THEME_CHANGE_EVENT, onThemeChange)
     return () => {
