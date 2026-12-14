@@ -1,3 +1,4 @@
+import { UnstyledButton } from '@mantine/core'
 import type { Page, PageType } from '@rtwiki/shared/contracts/pages'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { pageTypeLabel } from '../../components/page-type-badge.js'
@@ -56,11 +57,13 @@ interface PageTreeProps {
   /** Expansion observation for session persistence. */
   onExpandedChange?: (ids: ReadonlySet<string>) => void
   /**
-   * Ancestor IDs to force-expand while a local sidebar filter is active.
-   * `undefined` means no active filter; an empty set means active filter with
-   * no ancestors to force.
+   * Local sidebar filter text. Applied in place by the host
+   * (`tree.filterNodes`) — it never triggers a data reload and the `pages`
+   * prop always carries the full, unfiltered collection.
    */
-  filterExpandedIds?: ReadonlySet<string>
+  filter?: string
+  /** Native filter display mode forwarded to the host (default 'hide'). */
+  filterMode?: 'hide' | 'dim'
   /** True while a page mutation is in flight; disables the selection bar. */
   busy?: boolean
 }
@@ -116,7 +119,8 @@ export function PageTree({
   onCreateRoot,
   seedExpandedIds,
   onExpandedChange,
-  filterExpandedIds,
+  filter,
+  filterMode,
   busy
 }: PageTreeProps): JSX.Element {
   const containerRef = useRef<HTMLDivElement | null>(null)
@@ -163,8 +167,8 @@ export function PageTree({
     onCreateRoot,
     onExpandedChange
   }
-  const filterExpandedIdsRef = useRef<ReadonlySet<string> | undefined>(filterExpandedIds)
-  filterExpandedIdsRef.current = filterExpandedIds
+  const filterModeRef = useRef<'hide' | 'dim' | undefined>(filterMode)
+  filterModeRef.current = filterMode
 
   // Builds the host callback bundle from the always-latest refs. Shared by the
   // mount and reload paths so the two never drift. Memoized with empty deps:
@@ -235,7 +239,7 @@ export function PageTree({
       untitledLabel: UI_TEXT.untitledPage,
       isSelfOrDescendant: (a, c) => isSelfOrDescendantRef.current(a, c),
       callbacks: makeHostCallbacks(),
-      filterExpandedIds: filterExpandedIdsRef.current
+      filterMode: filterModeRef.current
     })
 
     imperativeRef.current = {
@@ -257,16 +261,18 @@ export function PageTree({
     }
   }, [makeHostCallbacks])
 
-  // Reload data in place when the page collection or filter-forced expansion
-  // changes. A full Wunderbaum reload discards and rebuilds every row, which
-  // resets the viewport scroll position; running it on every selection change
-  // was the cause of the tree "jumping" when a row in the lower half was
-  // clicked. Callbacks are read through callbacksRef (always latest) so identity
-  // churn in the inline props (onOpen/hooks are recreated every App render)
-  // cannot retrigger a reload — that thrash once blanked the tree.
+  // Reload data in place when the page collection (or the filter display
+  // mode) changes. A full Wunderbaum reload discards and rebuilds every row,
+  // which resets the viewport scroll position; running it on every selection
+  // change was the cause of the tree "jumping" when a row in the lower half
+  // was clicked. Callbacks are read through callbacksRef (always latest) so
+  // identity churn in the inline props (onOpen/hooks are recreated every App
+  // render) cannot retrigger a reload — that thrash once blanked the tree.
   // activePageId is read at reload time but intentionally omitted from the deps:
   // selection is applied separately (applyActive effect) so clicking a row never
   // triggers a full reload. Adding it here would reintroduce the scroll jump.
+  // The filter TEXT is deliberately not a dep: it is applied in place by the
+  // setFilter effect below, never by reloading the data.
   // biome-ignore lint/correctness/useExhaustiveDependencies: selection applied via the separate applyActive effect to avoid resetting tree scroll on click
   useEffect(() => {
     const host = hostRef.current
@@ -278,9 +284,17 @@ export function PageTree({
       untitledLabel: UI_TEXT.untitledPage,
       isSelfOrDescendant: (a, c) => isSelfOrDescendantRef.current(a, c),
       callbacks: makeHostCallbacks(),
-      filterExpandedIds
+      filterMode
     })
-  }, [pages, makeHostCallbacks, filterExpandedIds])
+  }, [pages, makeHostCallbacks, filterMode])
+
+  // Apply filter text changes in place (no reload): the host clears the
+  // selection and calls tree.filterNodes. Declared after the reload effect
+  // so a combined pages+filter change reloads first, then filters the
+  // fresh tree (the reload itself also re-applies the previous text, B2).
+  useEffect(() => {
+    hostRef.current?.setFilter(filter ?? '')
+  }, [filter])
 
   // Apply selection changes WITHOUT reloading data. host.applyActive() keeps
   // the scroll position when the target row is already visible, so clicking a
@@ -517,7 +531,7 @@ export function PageTree({
           >
             {UI_TEXT.selectionCount.replace('{count}', String(selectedIds.size))}
           </span>
-          <button
+          <UnstyledButton
             type="button"
             className={classes.selectionTrash}
             data-testid="selection-trash"
@@ -525,8 +539,8 @@ export function PageTree({
             onClick={handleSelectionTrash}
           >
             {UI_TEXT.selectionTrashAction}
-          </button>
-          <button
+          </UnstyledButton>
+          <UnstyledButton
             type="button"
             className={classes.selectionClear}
             data-testid="selection-clear"
@@ -534,7 +548,7 @@ export function PageTree({
             onClick={handleSelectionClear}
           >
             {UI_TEXT.selectionClearAction}
-          </button>
+          </UnstyledButton>
         </div>
       ) : null}
       {/* Remounted per invocation (key) so transient menu state such as the

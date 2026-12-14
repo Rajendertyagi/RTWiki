@@ -101,6 +101,12 @@
   /* Use RTWiki foreground tokens instead of Wunderbaum's default text colour. */
   --wb-node-text-color: var(--mantine-color-text);
   --wb-dim-color: var(--mantine-color-dimmed);
+  /* Native filter colours (Phase 5): unmatched rows in dim mode and ancestor
+     (submatch) rows while filtering. Unbridged, the library's pale defaults
+     (#dedede / #868581) leak into dark mode. Submatch sits between dimmed
+     and full text, matching rows keep --wb-node-text-color above. */
+  --wb-filter-dim-color: var(--mantine-color-dimmed);
+  --wb-filter-submatch-color: color-mix(in srgb, var(--mantine-color-text) 72%, transparent);
 
   /* State colours driven by RTWiki tokens so light/dark stay consistent and
      the selected row reads as a soft blue fill (no heavy grey outline). */
@@ -451,6 +457,15 @@
   white-space: nowrap;
 }
 
+/* Filter highlight: <mark> rendered by filterNodes inside the title span.
+   Token-tinted so it reads on both themes; no padding or weight change, so
+   row geometry and truncation are untouched. */
+:global(div.wunderbaum span.wb-title mark) {
+  background: color-mix(in srgb, var(--mantine-primary-color-filled) 30%, transparent);
+  color: inherit;
+  border-radius: var(--mantine-radius-xs);
+}
+
 /* Reserve space for the hover/focus action button so reveal never shifts the
    title or interferes with truncation (page rows only). */
 :global(.wb-row:not(.rtw-type-subfile) span.wb-title) {
@@ -556,7 +571,7 @@
   left: 0;
   right: 0;
   bottom: 0;
-  z-index: 2;
+  z-index: var(--rtwiki-z-selection-bar);
   display: flex;
   align-items: center;
   gap: var(--mantine-spacing-xs);

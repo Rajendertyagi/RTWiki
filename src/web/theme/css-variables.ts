@@ -134,7 +134,8 @@ export function buildPrePaintSurfaceVariables(input: ThemeCssVariablesInput): Th
       '--rtwiki-z-tab-handle': String(Z_INDEX.tabHandle),
       '--rtwiki-z-tab-close': String(Z_INDEX.tabClose),
       '--rtwiki-z-tab-active': String(Z_INDEX.tabActive),
-      '--rtwiki-z-tab-drag': String(Z_INDEX.tabDrag)
+      '--rtwiki-z-tab-drag': String(Z_INDEX.tabDrag),
+      '--rtwiki-z-selection-bar': String(Z_INDEX.selectionBar)
     },
     light: schemeVariables(input, 'light'),
     dark: schemeVariables(input, 'dark')

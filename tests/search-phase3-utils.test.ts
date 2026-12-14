@@ -6,16 +6,17 @@ import { app } from '../src/server/app.js'
 import { closeDatabase, type getDb, initDatabase } from '../src/server/database/index.js'
 import { runMigrations } from '../src/server/database/migrations.js'
 import type { Page } from '../src/shared/contracts/pages.js'
-import {
-  filterAncestorIds,
-  filterPagesByQuery,
-  visiblePagesForTree
-} from '../src/web/hooks/pages-controller-utils.js'
+import { filterPagesByQuery } from '../src/web/hooks/pages-controller-utils.js'
 
 /**
- * Phase 3 (Search) — pure sidebar-filter helpers and the server-backed LIKE
+ * Phase 3 (Search) — pure title-matching helper and the server-backed LIKE
  * search the global Quick Finder relies on. No DOM is created here: the
  * controller/harness behaviour is covered in `search-phase3-controller.test.ts`.
+ *
+ * The sidebar tree filter itself is native/in-place since Phase 5
+ * (`filterNodes` in `wb-tree-host.ts`, covered by
+ * `sidebar-filter-expansion.test.ts`); the former React pre-filter helpers
+ * (`visiblePagesForTree`, `filterAncestorIds`) were removed with it.
  */
 
 function makeTempDir(): string {
@@ -56,7 +57,7 @@ function page(id: string, title: string, parentId: string | null, position = 0):
   }
 }
 
-describe('visiblePagesForTree (local sidebar tree filter)', () => {
+describe('filterPagesByQuery (title matching contract)', () => {
   // root -> parent -> child, plus an unrelated sibling branch.
   const pages: Page[] = [
     page('root', 'Root', null, 0),
@@ -67,112 +68,36 @@ describe('visiblePagesForTree (local sidebar tree filter)', () => {
   ]
 
   it('returns the full collection unchanged for an empty query', () => {
-    const result = visiblePagesForTree(pages, '')
+    const result = filterPagesByQuery(pages, '')
     expect(result).toBe(pages)
     expect(result).toHaveLength(pages.length)
   })
 
   it('treats a whitespace-only query as empty', () => {
-    expect(visiblePagesForTree(pages, '   ')).toBe(pages)
+    expect(filterPagesByQuery(pages, '   ')).toBe(pages)
   })
 
-  it('shows a matching child together with its whole ancestor path', () => {
-    const result = visiblePagesForTree(pages, 'child')
-    expect(result.map((p) => p.id)).toEqual(['root', 'parent', 'child'])
-  })
-
-  it('is case-insensitive', () => {
-    expect(visiblePagesForTree(pages, 'CHILD TARGET').map((p) => p.id)).toEqual([
-      'root',
-      'parent',
-      'child'
-    ])
+  it('matches on title, case-insensitively', () => {
+    expect(filterPagesByQuery(pages, 'child').map((p) => p.id)).toEqual(['child'])
+    expect(filterPagesByQuery(pages, 'CHILD TARGET').map((p) => p.id)).toEqual(['child'])
   })
 
   it('matches on title only, never on content', () => {
     const withContent: Page = { ...page('hidden', 'Plain Title', null), content: 'needle in body' }
     expect(filterPagesByQuery([withContent], 'needle')).toHaveLength(0)
-    expect(visiblePagesForTree([withContent], 'needle')).toHaveLength(0)
   })
 
-  it('returns an empty view when nothing matches', () => {
-    expect(visiblePagesForTree(pages, 'does-not-exist')).toEqual([])
+  it('returns an empty list when nothing matches', () => {
+    expect(filterPagesByQuery(pages, 'does-not-exist')).toEqual([])
   })
 
   it('does not mutate or reorder the real page list', () => {
     const before = JSON.stringify(pages)
-    const result = visiblePagesForTree(pages, 'child')
+    const result = filterPagesByQuery(pages, 'a')
     expect(JSON.stringify(pages)).toBe(before)
-    // The result is a filtered view in original order, not a re-sorted list.
-    expect(result.map((p) => p.id)).toEqual(['root', 'parent', 'child'])
-    expect(result[0]).toBe(pages[0])
-  })
-
-  it('de-duplicates shared ancestors across multiple matches', () => {
-    const result = visiblePagesForTree(pages, 'a')
-    // 'Parent', 'Child Target', 'Sibling' and 'Branch' all contain 'a';
-    // 'root' is the shared ancestor and must appear exactly once.
-    const ids = result.map((p) => p.id)
-    expect(new Set(ids).size).toBe(ids.length)
-    expect(ids.filter((id) => id === 'root')).toHaveLength(1)
-  })
-
-  it('does not hang on a cyclic parent chain', () => {
-    const cyclic: Page[] = [{ ...page('a', 'Alpha', 'b') }, { ...page('b', 'Beta', 'a') }]
-    expect(visiblePagesForTree(cyclic, 'Alpha').map((p) => p.id)).toEqual(['a', 'b'])
-  })
-
-  it('stops at a missing ancestor instead of throwing', () => {
-    const orphan: Page[] = [page('orphan', 'Orphan', 'missing-parent')]
-    expect(visiblePagesForTree(orphan, 'orphan').map((p) => p.id)).toEqual(['orphan'])
-  })
-})
-
-describe('filterAncestorIds (ancestor expansion for filtered tree)', () => {
-  const pages: Page[] = [
-    page('root', 'Root', null, 0),
-    page('parent', 'Parent', 'root', 0),
-    page('child', 'Child Target', 'parent', 0),
-    page('sibling', 'Sibling', 'root', 1),
-    page('other', 'Other Branch', null, 1)
-  ]
-
-  it('returns an empty set for an empty or whitespace-only query', () => {
-    expect([...filterAncestorIds(pages, '')]).toEqual([])
-    expect([...filterAncestorIds(pages, '   ')]).toEqual([])
-  })
-
-  it('returns ancestor IDs needed to reveal a deeply nested match', () => {
-    const ids = filterAncestorIds(pages, 'child')
-    expect([...ids].sort()).toEqual(['parent', 'root'])
-  })
-
-  it('does not include the matching page itself when it is not an ancestor', () => {
-    const ids = filterAncestorIds(pages, 'child')
-    expect(ids.has('child')).toBe(false)
-  })
-
-  it('includes a matching page when it is also an ancestor of another match', () => {
-    const nested: Page[] = [
-      page('root', 'Root', null, 0),
-      page('mid', 'Mid Match', 'root', 0),
-      page('leaf', 'Leaf Match', 'mid', 0)
-    ]
-    const ids = filterAncestorIds(nested, 'match')
-    expect(ids.has('root')).toBe(true)
-    expect(ids.has('mid')).toBe(true)
-    expect(ids.has('leaf')).toBe(false)
-  })
-
-  it('returns an empty set when nothing matches', () => {
-    expect([...filterAncestorIds(pages, 'does-not-exist')]).toEqual([])
-  })
-
-  it('is cycle-guarded and stops at missing ancestors', () => {
-    const cyclic: Page[] = [{ ...page('a', 'Alpha', 'b') }, { ...page('b', 'Beta', 'a') }]
-    expect(() => filterAncestorIds(cyclic, 'Alpha')).not.toThrow()
-    const orphan: Page[] = [page('orphan', 'Orphan', 'missing-parent')]
-    expect([...filterAncestorIds(orphan, 'orphan')]).toEqual([])
+    // Original order preserved: Parent, Child Target and Other Branch
+    // contain 'a'; Root and Sibling do not.
+    expect(result.map((p) => p.id)).toEqual(['parent', 'child', 'other'])
   })
 })
 

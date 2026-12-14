@@ -87,12 +87,12 @@ export interface PageTreeHostOptions {
   /** Self-or-descendant check from the controller's parent map. */
   isSelfOrDescendant: (ancestorId: string, candidateId: string) => boolean
   /**
-   * Ancestor IDs to force-expand while a local sidebar filter is active. When
-   * present, the host snapshots the pre-filter expansion once, unions these IDs
-   * into every reload, and restores the snapshot when the filter clears
-   * (undefined). `undefined` means no active filter.
+   * Native filter display mode (owner option, plan Q8): `'hide'` (default)
+   * removes non-matching rows; `'dim'` keeps them greyed. Applied in place by
+   * `setFilter()` via Wunderbaum's `filterNodes` — React no longer
+   * pre-filters the page list, so a filter change never reloads the tree.
    */
-  filterExpandedIds?: ReadonlySet<string>
+  filterMode?: 'hide' | 'dim'
 }
 
 /**
@@ -190,14 +190,27 @@ export class PageTreeHost {
    * menu at the focused row, so the echo must not open it a second time.
    */
   private suppressNextContextMenuUntil = 0
-  /** Latest pages list, mirrored for drop resolution at event time. */
+  /**
+   * Latest pages list, mirrored for drop resolution at event time. Since
+   * Phase 5 this always holds the FULL, unfiltered set (filtering happens
+   * in place inside the tree), which is what descendant checks and drop
+   * position math want — they no longer see a React-pre-filtered subset.
+   */
   private pagesRef: Page[] = []
   /**
-   * Expansion snapshot taken when a local sidebar filter becomes active. While
-   * filtering, ancestor IDs of matches are force-expanded; clearing the filter
-   * restores this snapshot so the user's pre-filter tree shape returns.
+   * Expansion snapshot taken when a local sidebar filter becomes active.
+   * The library collapses its own auto-expanded nodes on clear, but a
+   * `tree.load()` under an active filter recreates nodes without that
+   * marking, so a reload must seed expansion from this snapshot (then
+   * re-apply the filter) for the clear-restore to survive the reload.
    */
   private preFilterExpanded: ReadonlySet<string> | null = null
+  /** Scroll position captured at filter entry, restored on clear. */
+  private preFilterScrollTop: number | null = null
+  /** Last trimmed filter text passed to `setFilter` ('' = no filter). */
+  private filterText = ''
+  /** Display mode for the native filter (owner option, default 'hide'). */
+  private filterDisplayMode: 'hide' | 'dim' = 'hide'
   /**
    * Authoritative multi-selection set, updated synchronously in the library
    * `select` handler (and by bulk operations) before React is notified once
@@ -206,8 +219,6 @@ export class PageTreeHost {
   private selectedIds = new Set<string>()
   /** Range anchor for Shift+click; set by plain and Ctrl/Cmd clicks. */
   private anchorKey: string | null = null
-  /** Filter-active state as of the last reload, to detect filter changes. */
-  private filterActivePrev = false
 
   /** Creates and mounts the instance (exactly one per element lifetime). */
   mount(element: HTMLElement, options: PageTreeHostOptions): void {
@@ -215,6 +226,7 @@ export class PageTreeHost {
     this.element = element
     this.options = options
     this.pagesRef = options.pages
+    this.filterDisplayMode = options.filterMode ?? 'hide'
     this.tree = this.createInstance(element, options)
     // A fresh host starts with an empty selection; emit it so a React mirror
     // surviving a StrictMode remount cannot diverge from the tree (B5).
@@ -230,16 +242,26 @@ export class PageTreeHost {
     this.options = null
     this.lastExpandedKey = null
     this.preFilterExpanded = null
+    this.preFilterScrollTop = null
+    this.filterText = ''
+    this.filterDisplayMode = 'hide'
     this.selectedIds.clear()
     this.anchorKey = null
-    this.filterActivePrev = false
   }
 
   getInstance(): Wunderbaum | null {
     return this.tree
   }
 
-  /** Reloads data while preserving expansion; re-applies active selection. */
+  /**
+   * Reloads data while preserving expansion; re-applies active selection.
+   *
+   * Filtering is NOT a reload input any more: the filter text lives in the
+   * host (`setFilter`) and is applied in place. After every `tree.load()`
+   * below, the last filter text is re-applied (B2) — new nodes carry no
+   * match state, so without this a reload under an active hide filter
+   * blanks the tree.
+   */
   reload(options: PageTreeHostOptions): void {
     // Guard against React Strict Mode: destroy() may clear this.tree between
     // the check and the mutations below — use this.tree directly so we never
@@ -248,46 +270,29 @@ export class PageTreeHost {
     if (!tree) return
     this.options = options
 
-    const filterActive = options.filterExpandedIds !== undefined
-    const filterCleared = !filterActive && this.preFilterExpanded !== null
-    // An active↔inactive filter transition clears the selection (Q2): rows
-    // the user cannot see must never stay selected for a later bulk action.
-    // Text changes within an already-active filter do not clear here; the
-    // reload below prunes ids that no longer exist.
-    const filterChanged = filterActive !== this.filterActivePrev
-    this.filterActivePrev = filterActive
+    const prevFilterDisplayMode = this.filterDisplayMode
+    this.filterDisplayMode = options.filterMode ?? this.filterDisplayMode
     const selectionBefore = new Set(this.selectedIds)
-    if (filterChanged) {
-      this.selectedIds.clear()
-      this.anchorKey = null
-    }
 
     // Deduplication check: if the pages array is identical to what was already
     // loaded (e.g. initial mount or redundant renders), skip the expensive
     // and destructive tree.load() pass and only update active node selection.
-    // A filter-clear transition must still reload so the pre-filter expansion
-    // snapshot is restored even when the page list reference is unchanged.
-    //
-    // Defensive: the production Sidebar path always passes a fresh array from
-    // visiblePagesForTree, so this branch is currently unreachable there (F5).
-    // Kept to avoid a scroll-resetting full reload for any caller that does pass
-    // a stable reference while only filter expansion or active selection changes.
-    if (this.pagesRef === options.pages && !filterCleared) {
-      if (filterChanged) {
-        // No load() runs on this path, so the tree still holds the old
-        // selection flags: deselect them explicitly.
-        this.deselectAllNodes()
-      }
-      if (filterActive) {
-        this.applyFilterExpansion(options.filterExpandedIds as ReadonlySet<string>)
+    // A filter-mode change still re-applies the in-place filter (no reload).
+    if (this.pagesRef === options.pages) {
+      if (prevFilterDisplayMode !== this.filterDisplayMode && this.filterText !== '') {
+        this.applyFilterToTree()
+        this.pruneHiddenSelection()
       }
       this.applyActive(options.activePageId)
-      if (filterChanged && selectionBefore.size > 0) this.emitSelection()
+      const selectionChanged =
+        selectionBefore.size !== this.selectedIds.size ||
+        [...selectionBefore].some((id) => !this.selectedIds.has(id))
+      if (selectionChanged) this.emitSelection()
       return
     }
 
     this.pagesRef = options.pages
-    const expanded = this.resolveExpandedForReload(options)
+    const expanded = this.expandedForReload()
     // Capture the viewport position before load(): Wunderbaum's clear()
     // removes all row markup, the list height collapses, and the browser
     // clamps scrollTop to 0 — so the immediate update below would render
@@ -339,12 +344,110 @@ export class PageTreeHost {
         }
       })
     }
+    if (this.tree !== tree) return
+    // B2: re-apply the last filter text after load(). Without this the new
+    // nodes have no match state and an active hide filter blanks the tree.
+    // This internal re-apply does not clear the selection restored above
+    // (that is `setFilter`'s job on a filter *change*); it only prunes ids
+    // the re-applied filter now hides, so Trash can never act on them.
+    if (this.filterText !== '') {
+      this.applyFilterToTree()
+      this.pruneHiddenSelection()
+    }
+    if (this.tree !== tree) return
     this.applyActive(options.activePageId)
     this.observeExpansion(true)
     const selectionChanged =
       selectionBefore.size !== this.selectedIds.size ||
       [...selectionBefore].some((id) => !this.selectedIds.has(id))
     if (selectionChanged) this.emitSelection()
+  }
+
+  /**
+   * Applies the sidebar search text in place via Wunderbaum's `filterNodes`
+   * (Phase 5): no data reload, expansion and scroll are preserved by the
+   * library, and matches are highlighted with `<mark>`. The text is trimmed
+   * first (parity with the former React pre-filter, which trimmed at
+   * `pages-controller-utils.ts`); the library itself does not trim. Empty
+   * text clears the filter (`filterNodes('')` is the library's clear path,
+   * which also collapses the nodes its autoExpand opened).
+   *
+   * The selection is cleared (and emitted) BEFORE the filter is applied
+   * (Q2): rows the filter hides must never stay selected for a bulk action.
+   */
+  setFilter(text: string): void {
+    const trimmed = text.trim()
+    if (trimmed === this.filterText) return
+    const wasActive = this.filterText !== ''
+    const tree = this.tree
+    const scroller = (tree as unknown as { element?: HTMLElement } | null)?.element
+    if (trimmed !== '' && !wasActive) {
+      // Filter entry: snapshot expansion + scroll so a reload under the
+      // filter can seed from them and clearing can restore them.
+      this.preFilterExpanded = this.collectExpanded()
+      this.preFilterScrollTop = scroller?.scrollTop ?? 0
+    }
+    this.filterText = trimmed
+    this.clearSelection()
+    if (!tree) return
+    this.applyFilterToTree()
+    if (trimmed === '') {
+      this.preFilterExpanded = null
+      const restoreScrollTop = this.preFilterScrollTop
+      this.preFilterScrollTop = null
+      if (restoreScrollTop !== null && scroller && scroller.scrollTop !== restoreScrollTop) {
+        scroller.scrollTop = restoreScrollTop
+        tree.update('scroll' as never, { immediate: true } as never)
+      }
+    }
+  }
+
+  /**
+   * Runs the library filter for the current `filterText` without touching
+   * the selection. Scroll is saved/restored around the call: `filterNodes`
+   * re-renders in place and does not reset scrollTop the way `load()` does,
+   * but hiding rows can clamp it, so the pre-filter position is re-pinned
+   * (the browser clamps to the new maximum) and the virtualizer resynced.
+   */
+  private applyFilterToTree(): void {
+    const tree = this.tree
+    if (!tree) return
+    const scroller = (tree as unknown as { element?: HTMLElement }).element
+    const savedScrollTop = scroller?.scrollTop ?? 0
+    tree.filterNodes(this.filterText, {
+      mode: this.filterDisplayMode,
+      matchBranch: false,
+      autoExpand: true,
+      highlight: true,
+      hideExpanders: true,
+      noData: UI_TEXT.noResults
+    })
+    if (this.tree !== tree) return
+    if (scroller && scroller.scrollTop !== savedScrollTop) {
+      scroller.scrollTop = savedScrollTop
+      tree.update('scroll' as never, { immediate: true } as never)
+    }
+  }
+
+  /**
+   * Drops selected ids whose nodes the current filter hides. Used after a
+   * reload re-applies the filter: a renamed page may no longer match, and
+   * its (now invisible) selection must not survive into a bulk action.
+   */
+  private pruneHiddenSelection(): void {
+    const tree = this.tree
+    if (!tree || this.selectedIds.size === 0) return
+    for (const id of [...this.selectedIds]) {
+      const node = tree.findKey(id)
+      if (!node?.isVisible()) {
+        node?.setSelected(false, { noEvents: true })
+        this.selectedIds.delete(id)
+      }
+    }
+    if (this.anchorKey !== null) {
+      const anchor = tree.findKey(this.anchorKey)
+      if (!anchor?.isVisible()) this.anchorKey = null
+    }
   }
 
   applyActive(pageId: string | null): void {
@@ -607,65 +710,25 @@ export class PageTreeHost {
     const key = [...ids].sort().join('|')
     if (!force && key === this.lastExpandedKey) return
     this.lastExpandedKey = key
-    // While a local filter is active, expansion is forced to reveal matches.
-    // Persisting it would overwrite the user's pre-filter tree shape (F1).
-    if (this.preFilterExpanded !== null) return
+    // While a native filter is active, expansion is forced by the library's
+    // autoExpand to reveal matches. Persisting it would overwrite the user's
+    // pre-filter tree shape (F1), so guard on the tree's own filter state.
+    if (this.tree?.isFilterActive()) return
     this.options?.callbacks.onExpandedChange?.(ids)
   }
 
   /**
-   * Computes the expansion set for a reload, accounting for an active local
-   * sidebar filter. On filter entry, snapshots the current expansion so it can
-   * be restored on clear. While active, unions forced ancestor IDs into the
-   * snapshot (not the current tree, which may already contain IDs forced by an
-   * earlier filter) so forced expansions do not accumulate across filter-text
-   * changes. On clear, restores the snapshot.
+   * Expansion set to seed a reload with. While a filter is active this is
+   * the pre-filter snapshot taken at filter entry — NOT the current tree,
+   * whose auto-expanded ancestors would otherwise be baked into the new
+   * nodes unmarked, and the library could no longer collapse them on clear.
+   * The filter re-applied after load() re-expands what it needs.
    */
-  private resolveExpandedForReload(options: PageTreeHostOptions): ReadonlySet<string> {
-    const filterExpandedIds = options.filterExpandedIds
-    if (filterExpandedIds !== undefined) {
-      if (this.preFilterExpanded === null) {
-        this.preFilterExpanded = this.collectExpanded()
-      }
-      const expanded = new Set(this.preFilterExpanded)
-      for (const id of filterExpandedIds) expanded.add(id)
-      return expanded
+  private expandedForReload(): ReadonlySet<string> {
+    if (this.filterText !== '' && this.preFilterExpanded !== null) {
+      return this.preFilterExpanded
     }
-
-    if (this.preFilterExpanded !== null) {
-      const restored = this.preFilterExpanded
-      this.preFilterExpanded = null
-      return restored
-    }
-
     return this.collectExpanded()
-  }
-
-  /**
-   * Ensures filter ancestor IDs are expanded without a full data reload. Used
-   * when the filter state changes but the page list reference does not.
-   *
-   * Reconciles against the pre-filter snapshot so forced expansions from an
-   * earlier filter text do not accumulate (F3): nodes outside the snapshot and
-   * outside the current filter ancestor set are collapsed.
-   */
-  private applyFilterExpansion(filterExpandedIds: ReadonlySet<string>): void {
-    if (this.preFilterExpanded === null) {
-      this.preFilterExpanded = this.collectExpanded()
-    }
-    const desired = new Set(this.preFilterExpanded)
-    for (const id of filterExpandedIds) desired.add(id)
-    const tree = this.tree
-    if (!tree) return
-    tree.runWithDeferredUpdate(() => {
-      for (const node of tree) {
-        const shouldExpand = desired.has(node.key)
-        if (node.isExpanded() !== shouldExpand) {
-          node.setExpanded(shouldExpand, { noEvents: true })
-        }
-      }
-    })
-    this.observeExpansion(true)
   }
 
   private asNode(value: unknown): WbNodeLike | null {
@@ -982,7 +1045,10 @@ export class PageTreeHost {
         )
         row.setAttribute('title', node.title)
         const titleSpan = nodeElem.querySelector('span.wb-title')
-        if (titleSpan) {
+        // filterNodes(highlight) renders the match inside <mark> elements in
+        // the title span; overwriting textContent here would destroy the
+        // highlight, so leave highlighted markup intact.
+        if (titleSpan && titleSpan.querySelector('mark') === null) {
           titleSpan.textContent = node.title
         }
         if (e.isNew) {
@@ -1056,6 +1122,11 @@ export class PageTreeHost {
         this.observeExpansion(true)
       }
     })
+
+    // The library's default noData text ("No data") bypasses the UI text
+    // dictionary; point it at UI_TEXT.noResults so the filter empty state
+    // reads the same as every other string in the app.
+    tree.options.strings.noData = UI_TEXT.noResults
 
     // The library strips aria-multiselectable when checkbox:false, so set it
     // host-side after construction (B6). wb-no-select stops Shift+click and

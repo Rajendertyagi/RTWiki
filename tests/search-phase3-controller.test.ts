@@ -1,7 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test'
 import type { Page } from '../src/shared/contracts/pages.js'
 import { SearchInput } from '../src/web/components/search-input.js'
-import { visiblePagesForTree } from '../src/web/hooks/pages-controller-utils.js'
 import type { PagesController } from '../src/web/hooks/use-pages-controller.js'
 import { usePagesController } from '../src/web/hooks/use-pages-controller.js'
 import { sharedDom } from './utils/dom-harness.js'
@@ -106,13 +105,6 @@ function Harness(): JSX.Element {
       'span',
       { 'data-testid': 'all-titles' },
       controller.pages.map((p) => p.title).join('|')
-    ),
-    React.createElement(
-      'span',
-      { 'data-testid': 'visible-titles' },
-      visiblePagesForTree(controller.pages, controller.sidebarFilter)
-        .map((p) => p.title)
-        .join('|')
     ),
     React.createElement(SearchInput, {
       value: controller.sidebarFilter,
@@ -240,9 +232,8 @@ describe('sidebar filter is local and independent of global search', () => {
       // The global query state is untouched.
       expect(mounted.text('global-query')).toBe('')
       expect(mounted.text('sidebar-filter')).toBe('child')
-      // Only the matching child and its ancestors are rendered.
-      expect(mounted.text('visible-titles')).toBe('Root|Parent|Child Target')
-      // The real collection is unchanged.
+      // The real collection is unchanged: filtering is a view inside the
+      // tree (Phase 5, filterNodes), never a mutation of `pages`.
       expect(mounted.text('all-titles')).toBe(TREE.map((p) => p.title).join('|'))
 
       const beforeClear = urls.length
@@ -251,7 +242,7 @@ describe('sidebar filter is local and independent of global search', () => {
 
       expect(urls.length).toBe(beforeClear)
       expect(urls.some((url) => url.includes('q='))).toBe(false)
-      expect(mounted.text('visible-titles')).toBe(TREE.map((p) => p.title).join('|'))
+      expect(mounted.text('sidebar-filter')).toBe('')
       expect(mounted.text('all-titles')).toBe(TREE.map((p) => p.title).join('|'))
     } finally {
       mounted.cleanup()

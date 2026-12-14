@@ -244,14 +244,16 @@ export const MOTION = {
 } as const
 
 /**
- * Local z-index scale for the tab strip. Published as `--rtwiki-z-tab-*`.
+ * Local z-index scale for the tab strip and the sidebar selection bar.
+ * Published as `--rtwiki-z-tab-*` and `--rtwiki-z-selection-bar`.
  * Values preserve the existing stacking order exactly.
  */
 export const Z_INDEX = {
   tabHandle: 1,
   tabClose: 2,
   tabActive: 3,
-  tabDrag: 100
+  tabDrag: 100,
+  selectionBar: 2
 } as const
 
 /** Visual-block container size presets (width px, height px; 0 = auto). */

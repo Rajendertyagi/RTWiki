@@ -8,7 +8,6 @@ import { useState } from 'react'
 import { SearchInput } from '../components/search-input.js'
 import { UI_TEXT } from '../config/index.js'
 import { PageTree } from '../features/sidebar/page-tree.js'
-import { filterAncestorIds, visiblePagesForTree } from '../hooks/pages-controller-utils.js'
 import classes from './sidebar.module.css'
 
 interface SidebarProps {
@@ -96,11 +95,10 @@ export function Sidebar({
 }: SidebarProps): JSX.Element {
   const [importError, setImportError] = useState<string | null>(null)
 
-  // Filter only the rendered tree rows. `pages` stays the complete, unfiltered
-  // collection for hierarchy, drag-and-drop index math and every other consumer;
-  // this is a pure view over it, never a mutation or a server query.
-  const visiblePages = visiblePagesForTree(pages, filter)
-  const filterExpandedIds = filter.trim() ? filterAncestorIds(pages, filter) : undefined
+  // Filtering is native and in place (Phase 5): the full `pages` collection
+  // goes to PageTree untouched and the `filter` text is applied inside the
+  // tree via filterNodes. No pre-filtered view, no reload per keystroke, and
+  // `pages` stays complete for hierarchy and drag-and-drop index math.
 
   // Mantine owns the hidden file input and its lifecycle. The hook lives here in
   // the Sidebar (not inside the context Menu), so the menu closing cannot unmount
@@ -201,13 +199,17 @@ export function Sidebar({
                 <span className={classes.navLabel}>{UI_TEXT.rootEntryLabel}</span>
               </UnstyledButton>
 
-              {visiblePages.length === 0 ? (
+              {/* Genuinely empty collection only. A filter with no matches is
+                  shown by the tree's own noData status node (strings.noData =
+                  UI_TEXT.noResults), so no second empty-state text here. */}
+              {pages.length === 0 ? (
                 <Text size="sm" c="dimmed" ta="center" className={classes.listEmpty}>
-                  {filter.trim() ? UI_TEXT.noResults : UI_TEXT.emptyDescription}
+                  {UI_TEXT.emptyDescription}
                 </Text>
               ) : null}
               <PageTree
-                pages={visiblePages}
+                pages={pages}
+                filter={filter}
                 activePageId={selectedId}
                 onOpen={(id) => onSelect(id)}
                 hooks={{
@@ -232,7 +234,6 @@ export function Sidebar({
                 busy={busy}
                 seedExpandedIds={seedExpandedIds}
                 onExpandedChange={onExpandedChange}
-                filterExpandedIds={filterExpandedIds}
               />
             </Stack>
             {loading ? (
