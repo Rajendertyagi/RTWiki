@@ -187,9 +187,23 @@ describe('OpenAPI document and derived AI tool manifest', () => {
     interface DiagramTool {
       method: string
       path: string
-      parameters?: Array<{ in?: string; name?: string; required?: boolean }>
+      parameters?: Array<{
+        in?: string
+        name?: string
+        required?: boolean
+        schema?: { type?: string }
+      }>
       requestBody?: {
-        content?: Record<string, { schema?: { properties?: Record<string, unknown> } }>
+        required?: boolean
+        content?: Record<
+          string,
+          {
+            schema?: {
+              properties?: Record<string, { minimum?: number; maxLength?: number; enum?: string[] }>
+              required?: string[]
+            }
+          }
+        >
       } | null
     }
     const body = (await (await app.request('/api/ai/tools')).json()) as { tools: DiagramTool[] }
@@ -198,11 +212,34 @@ describe('OpenAPI document and derived AI tool manifest', () => {
         candidate.method === 'PATCH' && candidate.path === '/api/pages/{id}/diagrams/{index}'
     )
     expect(tool).toBeDefined()
-    expect(
-      tool?.parameters?.some((parameter) => parameter.in === 'path' && parameter.name === 'index')
-    ).toBe(true)
+    // deriveAiTools copies operation parameters and requestBody verbatim, so
+    // the manifest must carry the full path/body contract, not just the names.
+    const idParameter = tool?.parameters?.find(
+      (parameter) => parameter.in === 'path' && parameter.name === 'id'
+    )
+    expect(idParameter).toBeDefined()
+    expect(idParameter?.required).toBe(true)
+    const indexParameter = tool?.parameters?.find(
+      (parameter) => parameter.in === 'path' && parameter.name === 'index'
+    )
+    expect(indexParameter).toBeDefined()
+    expect(indexParameter?.required).toBe(true)
+    expect(indexParameter?.schema?.type).toBe('integer')
+    expect(tool?.requestBody?.required).toBe(true)
     const schema = tool?.requestBody?.content?.['application/json']?.schema
     expect(Object.keys(schema?.properties ?? {}).sort()).toEqual(['language', 'source', 'version'])
+    expect(schema?.required).toContain('version')
+    expect(schema?.required).toContain('source')
+    expect(schema?.properties?.version?.minimum).toBe(1)
+    expect(schema?.properties?.source?.maxLength).toBe(100_000)
+    expect(schema?.properties?.language?.enum).toEqual(['mermaid', 'plantuml', 'graphviz'])
+    // Responses are not copied into the tool manifest; assert 200 on the spec.
+    const spec = (await (await app.request('/openapi.json')).json()) as {
+      paths?: Record<string, Record<string, { responses?: Record<string, unknown> } | undefined>>
+    }
+    expect(
+      spec.paths?.['/api/pages/{id}/diagrams/{index}']?.patch?.responses?.['200']
+    ).toBeDefined()
   })
 
   it('never exposes an untagged route', async () => {
