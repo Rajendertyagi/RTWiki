@@ -186,13 +186,21 @@ export function getAttachmentsByIds(
   visibility: AttachmentVisibility = 'living'
 ): AttachmentSummary[] {
   if (ids.length === 0) return []
-  const placeholders = ids.map(() => '?').join(',')
-  const rows = db
-    .query(
-      `SELECT ${METADATA_COLUMNS} FROM attachments
-       WHERE id IN (${placeholders}) AND ${VISIBILITY_WHERE[visibility]}`
+  // Chunked: SQLite bounds the number of bound variables per statement.
+  const unique = [...new Set(ids)]
+  const rows: AttachmentRow[] = []
+  for (let start = 0; start < unique.length; start += 500) {
+    const chunk = unique.slice(start, start + 500)
+    const placeholders = chunk.map(() => '?').join(',')
+    rows.push(
+      ...(db
+        .query(
+          `SELECT ${METADATA_COLUMNS} FROM attachments
+           WHERE id IN (${placeholders}) AND ${VISIBILITY_WHERE[visibility]}`
+        )
+        .all(...chunk) as AttachmentRow[])
     )
-    .all(...ids) as AttachmentRow[]
+  }
   return rows.map(toRecord)
 }
 

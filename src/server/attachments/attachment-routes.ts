@@ -568,7 +568,11 @@ export function createAttachmentRoutes(opts: AttachmentRouteOptions) {
         }
         if (reason === 'legacy_office') {
           return c.json(
-            { error: 'Legacy Office files are view-only.', code: 'legacy_view_only' },
+            {
+              error: 'Legacy Office files are view-only.',
+              code: 'legacy_view_only',
+              format: format?.ext ?? null
+            },
             422
           )
         }
@@ -576,7 +580,11 @@ export function createAttachmentRoutes(opts: AttachmentRouteOptions) {
       }
       if (detected.kind === 'legacy-document') {
         return c.json(
-          { error: 'Legacy Office files are view-only.', code: 'legacy_view_only' },
+          {
+            error: 'Legacy Office files are view-only.',
+            code: 'legacy_view_only',
+            format: detected.format.ext
+          },
           422
         )
       }

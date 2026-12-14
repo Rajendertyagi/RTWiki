@@ -8,7 +8,7 @@ import { closeDatabase, initDatabase } from '../src/server/database/index.js'
 import { runMigrations } from '../src/server/database/migrations.js'
 import { writeAiToolsSettings } from '../src/server/settings/index.js'
 import { ShutdownCoordinator } from '../src/server/shutdown-coordinator.js'
-import { buildCfbFixture } from './utils/office-fixtures.js'
+import { buildCfbFixture, buildOdtFixture, ODT_TOKEN } from './utils/office-fixtures.js'
 
 /**
  * AI attachment read surface (ADR-057, Phase 1):
@@ -151,6 +151,13 @@ describe('AI attachment read surface', () => {
   it('returns 404 for an unknown or trashed page', async () => {
     const missing = await app.request(`/api/pages/${randomUUID()}/attachments`)
     expect(missing.status).toBe(404)
+
+    const attachment = await uploadPng()
+    const pageId = await createPageReferencing(attachment.id)
+    const trash = await app.request(`/api/pages/${pageId}`, { method: 'DELETE' })
+    expect(trash.status).toBe(200)
+    const trashed = await app.request(`/api/pages/${pageId}/attachments`)
+    expect(trashed.status).toBe(404)
   })
 
   it('paginates the global living list and refuses invalid windows', async () => {
@@ -198,6 +205,26 @@ describe('AI attachment read surface', () => {
     const body = (await res.json()) as { markdown: string; images: string[] }
     expect(body.markdown.length).toBeGreaterThan(0)
     expect(Array.isArray(body.images)).toBe(true)
+  })
+
+  it('converts OpenDocument and RTF through the same route', async () => {
+    const odt = await uploadFile(
+      'sample.odt',
+      'application/vnd.oasis.opendocument.text',
+      buildOdtFixture()
+    )
+    const odtRes = await app.request(`/api/attachments/${odt.id}/markdown`)
+    expect(odtRes.status).toBe(200)
+    expect(((await odtRes.json()) as { markdown: string }).markdown).toContain(ODT_TOKEN)
+
+    const rtf = await uploadFile(
+      'sample.rtf',
+      'application/rtf',
+      Buffer.from('{\\rtf1\\ansi RTF probe text}')
+    )
+    const rtfRes = await app.request(`/api/attachments/${rtf.id}/markdown`)
+    expect(rtfRes.status).toBe(200)
+    expect(((await rtfRes.json()) as { markdown: string }).markdown).toContain('RTF probe text')
   })
 
   it('returns text verbatim and truncates at the shared cap', async () => {
