@@ -76,13 +76,6 @@ export function buildPrePaintSurfaceVariables(input: ThemeCssVariablesInput): Th
       // Shared overlay stacking level for every floating layer.
       '--rtwiki-overlay-z-index': String(LAYOUT.overlayZIndex),
       '--rtwiki-update-banner-z-index': String(LAYOUT.updateBannerZIndex),
-      // Editor bridge vars: defined here at :root as references to the
-      // canonical text/body vars, so substitution happens at :root before
-      // inheritance into .bn-mantine, where BlockNote redefines
-      // --mantine-color-text/--mantine-color-body. The editor subtree reads
-      // these bridges instead of the shadowed canonical vars.
-      '--rtwiki-editor-text': 'var(--mantine-color-text)',
-      '--rtwiki-editor-canvas': 'var(--mantine-color-body)',
       // Layout dimensions, published as custom properties so CSS can own layout.
       '--rtwiki-rail-width': `${LAYOUT.railWidth}px`,
       '--rtwiki-divider-hit-width': `${LAYOUT.dividerHitWidth}px`,

@@ -1,8 +1,14 @@
 import { describe, expect, it } from 'bun:test'
-import { DEFAULT_THEME } from '@mantine/core'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+import { DEFAULT_THEME, type MantineThemeOverride, mergeMantineTheme } from '@mantine/core'
+import { THEME_TOKENS } from '@p10node/office-engine'
 import { buildThemeBootstrap } from '../src/server/theme/bootstrap.js'
+import { fileNoteEngineTheme } from '../src/web/features/file-note/file-note-engine-theme.js'
+import { buildBlockNoteTheme } from '../src/web/features/rich-editor/blocknote-theme.js'
 import { contrastRatioForColors } from '../src/web/theme/contrast.js'
 import { buildPrePaintSurfaceVariables } from '../src/web/theme/css-variables.js'
+import { BASE_THEME_OVERRIDES } from '../src/web/theme/mantine-base.js'
 import { parseThemeDefinition } from '../src/web/theme/theme-definition.js'
 import {
   BUILTIN_DARK_TUPLE,
@@ -169,17 +175,47 @@ describe('Phase 3: legacy alias retirement', () => {
     }
   })
 
-  it('emits editor bridge vars referencing the canonical text/body vars', () => {
+  it('emits no editor bridge vars (Phase 4 BlockNote theme supersedes them)', () => {
     for (const id of themeIds) {
       const built = buildPrePaintSurfaceVariables(themes[id])
-      expect(built.variables['--rtwiki-editor-text']).toBe('var(--mantine-color-text)')
-      expect(built.variables['--rtwiki-editor-canvas']).toBe('var(--mantine-color-body)')
+      expect(built.variables['--rtwiki-editor-text']).toBeUndefined()
+      expect(built.variables['--rtwiki-editor-canvas']).toBeUndefined()
       const surfaces = resolveThemeSurfaces(themes[id])
       for (const scheme of ['light', 'dark'] as const) {
         expect(built[scheme]['--mantine-color-text']).toBe(surfaces[scheme].text)
         expect(built[scheme]['--mantine-color-body']).toBe(surfaces[scheme].canvas)
       }
     }
+  })
+
+  it('buildBlockNoteTheme resolves concrete editor colours from the Mantine theme', () => {
+    const parsed = parseThemeDefinition(defaultThemeJson)
+    const theme = mergeMantineTheme(DEFAULT_THEME, {
+      ...BASE_THEME_OVERRIDES,
+      colors: parsed.colors,
+      primaryColor: parsed.primaryColor,
+      primaryShade: parsed.primaryShade
+    } as MantineThemeOverride)
+    const pair = buildBlockNoteTheme(theme)
+    const surfaces = resolveThemeSurfaces(themes.default)
+    for (const scheme of ['light', 'dark'] as const) {
+      expect(pair[scheme].colors?.editor?.text, `${scheme} editor text`).toBe(surfaces[scheme].text)
+      expect(pair[scheme].colors?.editor?.background, `${scheme} editor background`).toBe(
+        surfaces[scheme].canvas
+      )
+      expect(pair[scheme].colors?.border, `${scheme} border`).toBe(surfaces[scheme].border)
+      expect(
+        pair[scheme].colors?.highlights?.red?.background,
+        `${scheme} red highlight`
+      ).toBeDefined()
+      expect(pair[scheme].colors?.highlights?.blue?.text, `${scheme} blue highlight`).toBeDefined()
+    }
+    expect(pair.light.borderRadius).toBe(6)
+    expect(pair.dark.borderRadius).toBe(6)
+    expect(pair.light.fontFamily).toBe(theme.fontFamily)
+    // Concrete values only: BlockNote applies them on `.bn-mantine`, whose
+    // scope redefines `--mantine-color-*`, so var references would break.
+    expect(JSON.stringify(pair)).not.toContain('var(--mantine')
   })
 })
 
@@ -224,6 +260,128 @@ const WCAG_UI_MIN = 3.0
 // Status colours render on the canvas and floating surfaces (alerts/toasts),
 // not on the recessed rail/chrome bands.
 const SURFACES = ['canvas', 'floating'] as const
+
+/**
+ * Phase 4: the office-engine token partition. Exactly the 60 planned
+ * chrome/surface/border/accent/input/grid/src-chrome tokens are mapped to
+ * Mantine/RTWiki vars; the other 54 stay engine-owned under `theme.mode`.
+ * Pinned against the runtime `THEME_TOKENS` export so an engine upgrade
+ * that adds or renames a token fails here instead of silently drifting.
+ */
+const EXPECTED_MAPPED_TOKENS = [
+  'bg',
+  'skeleton',
+  'chrome',
+  'ebar',
+  'head',
+  'grid',
+  'src-bg',
+  'src-gutter',
+  'pop',
+  'toast-bg',
+  'tip-bg',
+  'backdrop',
+  'shadow',
+  'pop-shadow',
+  'shadow-sm',
+  'shadow-md',
+  'shadow-lg',
+  'border',
+  'sep',
+  'tb-sep',
+  'input-border',
+  'swatch-border',
+  'head-border',
+  'corner-border',
+  'input-bg',
+  'disabled',
+  'text',
+  'ink',
+  'ink-strong',
+  'toast-ink',
+  'tip-ink',
+  'head-ink',
+  'tab-ink',
+  'muted',
+  'ink-soft',
+  'hover',
+  'tab-hover',
+  'hover-solid',
+  'hover-soft',
+  'accent',
+  'freeze',
+  'on',
+  'accent-hover',
+  'accent-ink',
+  'on-ink',
+  'on-ink-strong',
+  'accent-soft',
+  'tab-on',
+  'src-sel',
+  'danger',
+  'danger-border',
+  'ok',
+  'font',
+  'src-font',
+  'font-mono',
+  'font-size',
+  'radius-sm',
+  'radius',
+  'radius-lg',
+  'radius-xl'
+] as const
+
+function camelToKebab(key: string): string {
+  return key.replace(/([a-z0-9])([A-Z])/g, '$1-$2').toLowerCase()
+}
+
+describe('Phase 4: office-engine token partition', () => {
+  it('maps exactly the 60 planned tokens, leaving 54 engine-owned (114 total)', () => {
+    const tokens = fileNoteEngineTheme('light').tokens ?? {}
+    const mapped = Object.keys(tokens).map(camelToKebab)
+    expect([...mapped].sort()).toEqual([...EXPECTED_MAPPED_TOKENS].sort())
+    const mappedSet = new Set(mapped)
+    expect(mappedSet.size).toBe(60)
+    const owned = THEME_TOKENS.filter((token) => !mappedSet.has(token))
+    expect(owned).toHaveLength(54)
+    expect(mapped.length + owned.length).toBe(THEME_TOKENS.length)
+    expect(THEME_TOKENS.length).toBe(114)
+    for (const token of THEME_TOKENS) {
+      expect(
+        mappedSet.has(token) !== owned.includes(token),
+        `${token} in exactly one partition`
+      ).toBe(true)
+    }
+  })
+
+  it('every mapped target variable is emitted by the builder, Mantine defaults, or customization.css', () => {
+    const built = buildPrePaintSurfaceVariables(themes.default)
+    const builderVars = new Set([
+      ...Object.keys(built.variables),
+      ...Object.keys(built.light),
+      ...Object.keys(built.dark)
+    ])
+    const mantineCss = readFileSync(
+      resolve(import.meta.dir, '../node_modules/@mantine/core/styles.css'),
+      'utf8'
+    )
+    const customizationCss = readFileSync(
+      resolve(import.meta.dir, '../src/web/theme/customization.css'),
+      'utf8'
+    )
+    const tokens = fileNoteEngineTheme('light').tokens ?? {}
+    for (const [key, value] of Object.entries(tokens)) {
+      for (const match of value.matchAll(/var\((--[\w-]+)\)/g)) {
+        const name = match[1]
+        const emitted =
+          builderVars.has(name) ||
+          mantineCss.includes(`${name}:`) ||
+          customizationCss.includes(`${name}:`)
+        expect(emitted, `${key} -> ${name} is emitted`).toBe(true)
+      }
+    }
+  })
+})
 
 describe('Decision 1: status colour readability', () => {
   for (const id of themeIds) {

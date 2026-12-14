@@ -768,6 +768,75 @@ test.describe('File Note Phase 2 editing', () => {
     expect(tokenIsBold).toBe(true)
   })
 
+  test('Phase 4 office focus: mousedown on relocated Bold and mouse-opened Font select keep selection', async ({
+    page
+  }) => {
+    test.setTimeout(180_000)
+    await page.setViewportSize({ width: 1920, height: 1080 })
+    await uploadFixture(page, 'sample.docx', DOCX_MIME)
+    const slot = page.getByTestId('file-note-ebar-slot')
+    await expect(slot.locator('.de-ebar').first()).toBeVisible({ timeout: 20_000 })
+    const token = 'FOCUSPROBE_P4'
+    await page.getByText('SPIKE_TOKEN_DOCX paragraph text for extraction.').click()
+    await page.keyboard.press('End')
+    await page.keyboard.type(` ${token}`)
+    for (let i = 0; i < token.length; i++) {
+      await page.keyboard.press('Shift+ArrowLeft')
+    }
+    const selectionText = () => page.evaluate(() => window.getSelection()?.toString() ?? '')
+
+    // Mousedown (not a full click) on the relocated Bold button: the host
+    // Mantine Button must forward the engine's onMouseDown preventDefault
+    // to the rendered element, so the document selection survives the
+    // mousedown itself — before any click handler runs.
+    const bold = slot.locator('[title*="Bold"]').first()
+    const boldBox = await bold.boundingBox()
+    expect(boldBox).not.toBeNull()
+    await page.mouse.move(
+      (boldBox?.x ?? 0) + (boldBox?.width ?? 0) / 2,
+      (boldBox?.y ?? 0) + (boldBox?.height ?? 0) / 2
+    )
+    await page.mouse.down()
+    expect(await selectionText()).toContain(token)
+    await page.mouse.up()
+    expect(await selectionText()).toContain(token)
+    const tokenIsBold = await page.getByTestId('file-note-viewer').evaluate((root, text) => {
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
+      let node: Node | null = walker.nextNode()
+      while (node !== null) {
+        if ((node.textContent ?? '').includes(text)) {
+          let el: HTMLElement | null = node.parentElement
+          while (el !== null && el !== root) {
+            if (el.tagName === 'STRONG' || el.tagName === 'B') return true
+            const weight = getComputedStyle(el).fontWeight
+            if (weight === 'bold' || weight === 'bolder' || Number.parseInt(weight, 10) >= 600) {
+              return true
+            }
+            el = el.parentElement
+          }
+        }
+        node = walker.nextNode()
+      }
+      return false
+    }, token)
+    expect(tokenIsBold).toBe(true)
+
+    // Mouse-open the native Font select (deliberately not Mantine-wired):
+    // the popup opens and the document selection survives opening it.
+    const font = slot.locator('[title="Font"]').first()
+    const fontBox = await font.boundingBox()
+    expect(fontBox).not.toBeNull()
+    await page.mouse.move(
+      (fontBox?.x ?? 0) + (fontBox?.width ?? 0) / 2,
+      (fontBox?.y ?? 0) + (fontBox?.height ?? 0) / 2
+    )
+    await page.mouse.down()
+    await page.mouse.up()
+    await expect(slot.locator('.de-dd-pop').first()).toBeVisible({ timeout: 10_000 })
+    expect(await selectionText()).toContain(token)
+    await page.keyboard.press('Escape')
+  })
+
   test('ADR-053 relocated ebar: dropdown popup is not clipped by the 40px row', async ({
     page
   }) => {
@@ -1486,6 +1555,39 @@ test.describe('File Note Phase 2 editing', () => {
     // unmounts the transient no-searchable-text notice — wait for the
     // error itself instead of racing the notice (audit de-flake).
     await expect(page.getByTestId('file-note-viewer-error')).toBeVisible({ timeout: 20_000 })
+  })
+
+  test('Phase 4 legacy .doc Stack does not clip inside the flush preview', async ({ page }) => {
+    test.setTimeout(180_000)
+    // Short viewport: the notice + viewer stack is taller than the preview
+    // would naturally give it, which is exactly where a missing
+    // flex/min-height on the Stack would clip the viewer bottom.
+    await page.setViewportSize({ width: 1440, height: 700 })
+    await uploadGeneratedFile(
+      page,
+      'sample.doc',
+      'application/msword',
+      Buffer.from(buildCfbFixture())
+    )
+    await expect(page.getByTestId('file-note-no-searchable-text')).toBeVisible({
+      timeout: 20_000
+    })
+    const geo = await page.evaluate(() => {
+      const notice = document.querySelector(
+        '[data-testid="file-note-no-searchable-text"]'
+      ) as HTMLElement
+      const stack = notice.parentElement as HTMLElement
+      const preview = stack.parentElement as HTMLElement
+      const box = (el: HTMLElement) => {
+        const b = el.getBoundingClientRect()
+        return { top: b.top, bottom: b.bottom, height: b.height }
+      }
+      return { stack: box(stack), preview: box(preview) }
+    })
+    // No clipping: the Stack (notice + viewer) fits inside the flush
+    // preview box instead of overflowing past its bottom edge.
+    expect(geo.stack.bottom).toBeLessThanOrEqual(geo.preview.bottom + 1)
+    expect(geo.stack.height).toBeLessThanOrEqual(geo.preview.height + 1)
   })
 
   test('File Note .docm is view-only: no Save button, read-only viewer (macro guard)', async ({

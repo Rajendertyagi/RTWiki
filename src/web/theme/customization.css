@@ -387,33 +387,12 @@ body,
 }
 
 /*
- * BlockNote editor text must follow the active RTWiki theme, not BlockNote's
- * own fixed light/dark palette.
- *
- * Cascade reasoning (measured, not assumed): BlockNote declares
- * `--bn-colors-editor-text: #3f3f3f` on `.bn-root` and `#cfcfcf` on
- * `.bn-root[data-color-scheme="dark"]` (in `@blocknote/mantine/style.css`,
- * now bundled into the lazy rich-editor chunk inside `@layer third-party`
- * via `blocknote-layered.css`). `.bn-editor` then paints
- * `color: var(--bn-colors-editor-text)`.
- *
- * Declaring the variable on `.bn-editor` itself wins over the value inherited
- * from `.bn-root` regardless of the ancestor rule's higher specificity: a
- * custom property's computed value is decided by the cascade on the element
- * itself, and inheritance only applies when the element has no declaration.
- * This file is unlayered, so it also outranks BlockNote's layered stylesheet
- * regardless of load order, and no `!important` is needed. Scoping to
- * `.bn-editor` keeps menus, tooltips and other BlockNote UI on their own
- * variables.
+ * BlockNote editor text follows the active RTWiki theme through the Phase 4
+ * theme pair (`buildBlockNoteTheme` in `blocknote-theme.ts`): BlockNote
+ * applies `--bn-colors-editor-text` inline on `.bn-mantine` from the
+ * resolved Mantine theme, so no CSS override is needed here. The Phase 3
+ * bridge vars (`--rtwiki-editor-text`/`--rtwiki-editor-canvas`) are retired.
  */
-.bn-editor {
-  /* Bridge var defined at :root (css-variables.ts) as
-     var(--mantine-color-text): substitution happens at :root before
-     inheritance into .bn-mantine, where BlockNote redefines
-     --mantine-color-text, so the editor text follows the RTWiki theme
-     rather than BlockNote's palette. */
-  --bn-colors-editor-text: var(--rtwiki-editor-text);
-}
 
 /*
  * Reduced motion — RTWiki-owned transitions (Phase 4a finding 1).

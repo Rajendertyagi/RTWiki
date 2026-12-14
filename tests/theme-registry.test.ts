@@ -304,10 +304,10 @@ describe('inline style objects', () => {
         'dnd-kit sortable transform/transition/zIndex (definition at :147-151)',
       'src/web/features/sidebar/tree-context-menu.tsx:365':
         'context-menu anchor positioned at runtime pointer coordinates (definition at :145-151)',
-      'src/web/features/file-note/document-viewer.tsx:359':
-        'office-engine useThemeRoot host style for the floating ZoomBar: carries only --de-* custom properties from fileNoteEngineTheme (themeStyle output), no layout or paint literals (definition at :188-192)',
-      'src/web/features/file-note/document-viewer.tsx:367':
-        'office-engine useThemeRoot host style for the SheetTabs strip: carries only --de-* custom properties from fileNoteEngineTheme (themeStyle output), no layout or paint literals (definition at :188-192)',
+      'src/web/features/file-note/document-viewer.tsx:828':
+        'office-engine useThemeRoot host style for the floating ZoomBar: carries only --de-* custom properties from fileNoteEngineTheme (themeStyle output), no layout or paint literals (definition at :655-659)',
+      'src/web/features/file-note/document-viewer.tsx:838':
+        'office-engine useThemeRoot host style for the SheetTabs strip: carries only --de-* custom properties from fileNoteEngineTheme (themeStyle output), no layout or paint literals (definition at :655-659)',
       'src/web/features/file-note/file-note-workspace.tsx:758':
         'office-engine themeStyle host style for the ADR-053 ebar slot in the shared toolbar row: carries only --de-* custom properties from fileNoteEngineTheme (memoized themeStyle output, definition at :230-234), no layout or paint literals'
     }

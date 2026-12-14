@@ -315,32 +315,67 @@ test.describe('Rich document surface', () => {
     }
   })
 
-  test('the document surface follows the canvas token, not the editor library', async ({
+  test('the document surface follows the BlockNote theme canvas, not the editor library', async ({
     page,
     request
   }) => {
     await openRichPage(page, uniqueTitle('CanvasToken'), request)
 
-    // A sentinel value proves the binding exists. Asserting only that the
-    // editor matches the current token would also pass when the editor happens
-    // to paint the same colour by coincidence — which is exactly the situation
-    // that hid the earlier defect. The sentinel makes the dependency explicit:
-    // the editor follows the token, not BlockNote's own background.
-    const SENTINEL = 'rgb(1, 2, 3)'
-
+    // Phase 4: `buildBlockNoteTheme` sets `--bn-colors-editor-background`
+    // inline on `.bn-mantine` from the resolved Mantine canvas (concrete
+    // values, never var references — BlockNote's scope redefines
+    // `--mantine-color-*`). The editor therefore follows the theme object
+    // directly; the old sentinel-var contract is superseded. Asserting the
+    // editor matches the canvas token in both schemes proves the binding:
+    // BlockNote's own defaults (`#ffffff`/`#1f1f1f`) would fail the dark leg.
     for (const scheme of ['light', 'dark'] as const) {
       await setScheme(page, scheme)
-      const surfaces = await page.evaluate((sentinel) => {
-        document.documentElement.style.setProperty('--mantine-color-body', sentinel)
+      const surfaces = await page.evaluate(() => {
+        const probe = document.createElement('div')
+        probe.style.backgroundColor = 'var(--mantine-color-body)'
+        document.body.appendChild(probe)
+        const canvas = getComputedStyle(probe).backgroundColor
+        probe.remove()
         const content = document.querySelector('.bn-editor') as HTMLElement
         const scrollOwner = content?.closest('[class*="blockNoteWrapper"]') as HTMLElement | null
+        const bnRoot = document.querySelector('.bn-mantine') as HTMLElement | null
         const bg = (el: HTMLElement | null) => (el ? getComputedStyle(el).backgroundColor : null)
-        return { contentBg: bg(content), scrollOwnerBg: bg(scrollOwner) }
-      }, SENTINEL)
+        return {
+          canvas,
+          contentBg: bg(content),
+          scrollOwnerBg: bg(scrollOwner),
+          bnEditorBackgroundVar:
+            bnRoot?.style.getPropertyValue('--bn-colors-editor-background') ?? null
+        }
+      })
 
-      expect(surfaces.contentBg, `editor follows canvas in ${scheme}`).toBe(SENTINEL)
-      expect(surfaces.scrollOwnerBg, `document follows canvas in ${scheme}`).toBe(SENTINEL)
+      expect(surfaces.contentBg, `editor follows canvas in ${scheme}`).toBe(surfaces.canvas)
+      expect(surfaces.scrollOwnerBg, `document follows canvas in ${scheme}`).toBe(surfaces.canvas)
+      expect(surfaces.bnEditorBackgroundVar, `builder token present in ${scheme}`).not.toBe('')
+      expect(surfaces.bnEditorBackgroundVar).not.toBeNull()
     }
+  })
+
+  test('BlockNote scheme follows the app scheme, not the OS scheme (Phase 4)', async ({
+    page,
+    request
+  }) => {
+    await openRichPage(page, uniqueTitle('BnScheme'), request)
+
+    const bnScheme = () =>
+      page.evaluate(() =>
+        document.querySelector('.bn-mantine')?.getAttribute('data-mantine-color-scheme')
+      )
+
+    // OS light + app dark: the editor must report dark.
+    await page.emulateMedia({ colorScheme: 'light' })
+    await setScheme(page, 'dark')
+    await expect.poll(bnScheme).toBe('dark')
+
+    // OS dark + app light: the editor must report light.
+    await page.emulateMedia({ colorScheme: 'dark' })
+    await setScheme(page, 'light')
+    await expect.poll(bnScheme).toBe('light')
   })
 
   test('the document is visually distinct from the surrounding panel', async ({
