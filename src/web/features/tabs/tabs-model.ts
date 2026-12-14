@@ -76,6 +76,25 @@ export function closeInTabs(
   return { tabs: next, activatePageId: neighbour.pageId }
 }
 
+/**
+ * Closes every tab whose page is in `ids`, threading the activation through
+ * the single-tab `closeInTabs` so bulk Trash lands on exactly the neighbour
+ * repeated single closes would: the active tab's right neighbour first,
+ * then left, and null (dashboard) when nothing remains. Closing a
+ * background tab never disturbs the active one.
+ */
+export function closeManyInTabs(
+  tabs: OpenTab[],
+  ids: readonly string[],
+  activePageId: string | null
+): CloseTabResult {
+  let result: CloseTabResult = { tabs, activatePageId: activePageId }
+  for (const id of ids) {
+    result = closeInTabs(result.tabs, id, result.activatePageId)
+  }
+  return result
+}
+
 /** Renames every tab mirroring the renamed page. */
 export function renameInTabs(
   tabs: OpenTab[],

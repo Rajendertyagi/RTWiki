@@ -100,6 +100,45 @@ async function focusTree(page: Page): Promise<void> {
   await page.getByTestId('page-tree').focus()
 }
 
+/**
+ * Scrolls a row to the vertical centre of the tree viewport.
+ *
+ * A plain `scrollIntoViewIfNeeded` hangs when the row is virtualized out of
+ * the DOM (a focus scroll after Ctrl+click can leave the neighbouring row
+ * unrendered), and `waitForRow`'s 3000px downward steps overshoot a row
+ * that sits just above the current window. So: centre it if rendered;
+ * otherwise walk the viewport in small steps away from the current scroll
+ * position until the virtualizer materialises it, then centre it. Centring
+ * also keeps the row clear of the selection bar overlaying the bottom.
+ */
+async function centreRow(page: Page, id: string): Promise<void> {
+  const row = rowById(page, id)
+  if ((await row.count()) === 0) {
+    const tree = page.getByTestId('page-tree')
+    const start = await tree.evaluate((el) => {
+      const wb = el.querySelector('.wunderbaum') as HTMLElement | null
+      return (wb ?? el).scrollTop
+    })
+    let found = false
+    for (let k = 1; k <= 24 && !found; k++) {
+      for (const offset of [k * 240, -k * 240]) {
+        await tree.evaluate(
+          (el, top) => {
+            const wb = el.querySelector('.wunderbaum') as HTMLElement | null
+            ;(wb ?? el).scrollTop = top
+          },
+          Math.max(0, start + offset)
+        )
+        await page.waitForTimeout(120)
+        found = (await row.count()) > 0
+        if (found) break
+      }
+    }
+    expect(found, `row ${id} should materialise while scrolling the tree`).toBe(true)
+  }
+  await row.evaluate((el) => el.scrollIntoView({ block: 'center' }))
+}
+
 async function expectTabSelected(page: Page, title: string): Promise<void> {
   await expect(page.getByRole('tab', { name: title })).toHaveAttribute('aria-selected', 'true', {
     timeout: 15_000
@@ -241,14 +280,27 @@ test.describe('Sidebar multi-select', () => {
     await clickRow(page, b, ['Control'])
     await expectSelected(page, b, true)
 
+    // Regression (Space flake, root-caused in-browser): the editor's
+    // 1.2s focus-grace effect in rich-editor.tsx protected `[role="tree"]`
+    // but Wunderbaum overwrites the container role with `treegrid`, so its
+    // 100ms ticks stole DOM focus to the editor between the two presses
+    // below and the second Space typed into the document. The fix adds
+    // `[role="treegrid"]` to that selector. Determinism here: after EACH
+    // Space, await the observable count (React commit settled, selection
+    // bar unmounted/mounted) and assert B keeps the library focus ring
+    // (`wb-focus`) across both presses — no fixed sleeps, no re-focus
+    // between presses (re-focusing would mask a steal).
     await focusTree(page)
     await page.keyboard.press('Space')
     await expectSelected(page, b, false)
+    await expectSelectedCount(page, 0)
+    await expect(rowById(page, b), 'B keeps wb-focus after first Space').toHaveClass(/wb-focus/)
     await expect(rowById(page, a)).toHaveAttribute('data-active', 'true')
 
     await page.keyboard.press('Space')
     await expectSelected(page, b, true)
     await expectSelectedCount(page, 1)
+    await expect(rowById(page, b), 'B keeps wb-focus after second Space').toHaveClass(/wb-focus/)
   })
 
   test('Space after plain click toggles the opened page, not the Ctrl+clicked row', async ({
@@ -345,5 +397,183 @@ test.describe('Sidebar multi-select', () => {
     await expectSelected(page, b, false)
     await expectSelected(page, c, false)
     await expectSelectedCount(page, 0)
+  })
+
+  /**
+   * Asserts the counted bulk confirmation (title, subpage wording, button)
+   * is showing, then clicks its confirm button.
+   */
+  async function expectBulkDialog(page: Page): Promise<void> {
+    await expect(page.getByText('Move 2 pages to Trash?', { exact: true })).toBeVisible({
+      timeout: 15_000
+    })
+    // Q7 accuracy: subpages are reparented up, NOT moved to Trash.
+    await expect(page.getByText(/Subpages are not moved to Trash/)).toBeVisible()
+    await expect(page.getByText(/move up to the parent level/)).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Move 2 to Trash' })).toBeVisible()
+  }
+
+  test('selection bar Trash moves both pages to Trash; one restores', async ({ page, request }) => {
+    const fx = await seedFixture(request)
+    const [a, b] = fx.childIds as [string, string]
+    await openTree(page, fx)
+
+    await clickRow(page, a, ['Control'])
+    await clickRow(page, b, ['Control'])
+    await expectSelectedCount(page, 2)
+
+    await expect(page.getByTestId('selection-bar')).toBeVisible({ timeout: 15_000 })
+    await expect(page.getByTestId('selection-count')).toHaveText('2 selected')
+    await page.getByTestId('selection-trash').click()
+
+    await expectBulkDialog(page)
+    await page.getByRole('button', { name: 'Move 2 to Trash' }).click()
+
+    // Both rows leave the tree and the selection bar clears with them.
+    await expect(rowById(page, a)).toHaveCount(0, { timeout: 15_000 })
+    await expect(rowById(page, b)).toHaveCount(0, { timeout: 15_000 })
+    await expect(page.getByTestId('selection-bar')).toHaveCount(0)
+
+    // Rail Trash shows both pages; restoring one leaves the other behind.
+    await page.locator('nav[aria-label="RTWiki"] button[aria-label="Trash"]').click()
+    await expect(page.getByText(`${fx.prefix}-A`)).toBeVisible({ timeout: 15_000 })
+    await expect(page.getByText(`${fx.prefix}-B`)).toBeVisible()
+    await page
+      .locator('tr', { hasText: `${fx.prefix}-A` })
+      .getByLabel('Restore')
+      .click()
+    // Scoped to <main> (the Trash view): the restored page legitimately
+    // reappears as a tree row in the sidebar, so an unscoped text count
+    // would still find its title there.
+    await expect(
+      page.locator('main').getByText(`${fx.prefix}-A`),
+      'restored page leaves Trash'
+    ).toHaveCount(0, { timeout: 15_000 })
+    await expect(
+      page.locator('main').getByText(`${fx.prefix}-B`),
+      'the other page stays in Trash'
+    ).toBeVisible()
+  })
+
+  test('trashing the open page closes its tab and activates the neighbour', async ({
+    page,
+    request
+  }) => {
+    const fx = await seedFixture(request)
+    const [a, b, c] = fx.childIds as [string, string, string]
+    await openTree(page, fx)
+
+    // Open A, B, C as tabs, then re-activate A so it is the open page with
+    // B (right neighbour) and C behind it.
+    await clickRow(page, a)
+    await expectTabSelected(page, `${fx.prefix}-A`)
+    await clickRow(page, b)
+    await expectTabSelected(page, `${fx.prefix}-B`)
+    await clickRow(page, c)
+    await expectTabSelected(page, `${fx.prefix}-C`)
+    await clickRow(page, a)
+    await expectTabSelected(page, `${fx.prefix}-A`)
+
+    // Select the open page A and B without navigating away from A.
+    await clickRow(page, a, ['Control'])
+    await clickRow(page, b, ['Control'])
+    await expectSelectedCount(page, 2)
+    await expect(rowById(page, a)).toHaveAttribute('data-active', 'true')
+
+    await page.getByTestId('selection-trash').click()
+    await expectBulkDialog(page)
+    await page.getByRole('button', { name: 'Move 2 to Trash' }).click()
+
+    // A's tab closes; B's tab closes too (also trashed); C is the neighbour
+    // that becomes active — not the dashboard, not a trashed page.
+    await expect(page.getByRole('tab', { name: `${fx.prefix}-A` })).toHaveCount(0, {
+      timeout: 15_000
+    })
+    await expect(page.getByRole('tab', { name: `${fx.prefix}-B` })).toHaveCount(0)
+    await expectTabSelected(page, `${fx.prefix}-C`)
+  })
+
+  test('selection bar Clear empties the selection and hides the bar', async ({ page, request }) => {
+    const fx = await seedFixture(request)
+    const [a, b] = fx.childIds as [string, string]
+    await openTree(page, fx)
+
+    await clickRow(page, a, ['Control'])
+    await clickRow(page, b, ['Control'])
+    await expect(page.getByTestId('selection-bar')).toBeVisible({ timeout: 15_000 })
+    await expect(page.getByTestId('selection-count')).toHaveText('2 selected')
+
+    await page.getByTestId('selection-clear').click()
+    await expectSelected(page, a, false)
+    await expectSelected(page, b, false)
+    await expectSelectedCount(page, 0)
+    await expect(page.getByTestId('selection-bar')).toHaveCount(0)
+  })
+
+  // Two tests rather than one: choosing Delete from the menu restores focus
+  // to the tree top (existing single-delete behaviour), which un-renders the
+  // virtualized rows — a second right-click in the same test would wait on a
+  // row that is no longer in the DOM. Each half re-seeds and re-opens.
+  test('context menu Delete on a selected row targets the whole selection', async ({
+    page,
+    request
+  }) => {
+    const fx = await seedFixture(request)
+    const [a, b] = fx.childIds as [string, string]
+    await openTree(page, fx)
+
+    await clickRow(page, a, ['Control'])
+    await clickRow(page, b, ['Control'])
+    await expectSelectedCount(page, 2)
+
+    await centreRow(page, b)
+    await rowById(page, b).click({ button: 'right' })
+    await page.getByRole('menuitem', { name: 'Delete' }).click()
+    await expectBulkDialog(page)
+    await page.getByRole('button', { name: 'Cancel' }).click()
+    await expect(page.getByText('Move 2 pages to Trash?', { exact: true })).toHaveCount(0)
+  })
+
+  test('context menu Delete on an unselected row targets only that row', async ({
+    page,
+    request
+  }) => {
+    const fx = await seedFixture(request)
+    const [a, b, c] = fx.childIds as [string, string, string]
+    await openTree(page, fx)
+
+    await clickRow(page, a, ['Control'])
+    await clickRow(page, b, ['Control'])
+    await expectSelectedCount(page, 2)
+
+    await centreRow(page, c)
+    // Dispatched rather than a physical right-click: C was never focused, and
+    // in the accumulated full-file state Playwright's hit-target/stability
+    // checks on the virtualized row never settle (measured: the click hangs
+    // to the test timeout). The host listens for a bubbling native
+    // `contextmenu` on the tree container, which is exactly what this sends;
+    // the selected-row test above keeps the physical mouse path.
+    await rowById(page, c).evaluate((el) => {
+      const rect = el.getBoundingClientRect()
+      el.dispatchEvent(
+        new MouseEvent('contextmenu', {
+          bubbles: true,
+          cancelable: true,
+          clientX: rect.left + 10,
+          clientY: rect.top + 10
+        })
+      )
+    })
+    await page.getByRole('menuitem', { name: 'Delete' }).click()
+    // Single-page confirmation copy naming only C; selection unchanged.
+    await expect(page.getByText('Delete page', { exact: true })).toBeVisible({ timeout: 15_000 })
+    // Scoped to the dialog: the tree row carries the same title text.
+    await expect(page.getByRole('dialog').getByText(`${fx.prefix}-C`)).toBeVisible()
+    await page.getByRole('button', { name: 'Cancel' }).click()
+
+    // Selection unchanged. Asserted via the container mirror, not the rows:
+    // the menu's focus restore scrolls the virtualized tree to the top, so
+    // rows A/B are unrendered at this point (see the note above).
+    await expectSelectedCount(page, 2)
   })
 })

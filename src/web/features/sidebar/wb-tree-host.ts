@@ -896,11 +896,20 @@ export class PageTreeHost {
           // undefined lets the library's row-mode keynav run, which handles
           // Space via setActive and preventDefaults it (wunderbaum.esm.js
           // Space case :1889-1895 and the handled check :2094-2096).
-          if (keyEvent.key === ' ' && node && keyTarget?.closest?.('button') == null) {
-            keyEvent.preventDefault()
-            node.toggleSelected()
-            this.anchorKey = node.key
-            return false
+          if (keyEvent.key === ' ') {
+            // Resolve the Space target here, as `e.node ?? getActiveNode()`:
+            // a container-focused keypress may carry no node (the library
+            // focus node can be momentarily stale or absent after a plain
+            // click opens a page and the editor remounts), and the active
+            // page is then the node the user is looking at. The editable /
+            // IME yield above and the button yield below are unchanged.
+            const spaceNode = this.asNode(e.node) ?? this.asNode(this.tree?.getActiveNode()) ?? null
+            if (spaceNode && keyTarget?.closest?.('button') == null) {
+              keyEvent.preventDefault()
+              spaceNode.toggleSelected()
+              this.anchorKey = spaceNode.key
+              return false
+            }
           }
         }
         if (keyEvent?.key === 'Enter' && node) {

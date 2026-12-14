@@ -29,6 +29,10 @@ interface SidebarProps {
   /** Toggles snippet marking from the tree context menu. */
   onToggleSnippet?: (id: string, next: boolean) => void
   onDelete: (id: string) => void
+  /** Bulk soft-delete for a multi-selection (selection bar / context menu). */
+  onDeleteMany?: (ids: string[]) => void
+  /** True while a page mutation is in flight; disables the selection bar. */
+  busy?: boolean
   onCreateChild: (parentId: string) => void
   onCreateChildHtml?: (parentId: string) => void
   /** Creates a child of any type (Diagram / Mind Map entry points). */
@@ -74,6 +78,8 @@ export function Sidebar({
   onToggleTemplate,
   onToggleSnippet,
   onDelete,
+  onDeleteMany,
+  busy,
   onCreateChild,
   onCreateChildHtml,
   onCreateChildOfType,
@@ -210,6 +216,7 @@ export function Sidebar({
                   onToggleTemplate,
                   onToggleSnippet,
                   onDelete,
+                  onDeleteMany,
                   onCreateChild,
                   onCreateChildHtml,
                   onCreateChildOfType,
@@ -222,6 +229,7 @@ export function Sidebar({
                   onQuickEdit
                 }}
                 onCreateRoot={onCreateRoot}
+                busy={busy}
                 seedExpandedIds={seedExpandedIds}
                 onExpandedChange={onExpandedChange}
                 filterExpandedIds={filterExpandedIds}

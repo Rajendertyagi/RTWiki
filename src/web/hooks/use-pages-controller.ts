@@ -112,6 +112,8 @@ export interface PagesController {
   renamePage: (id: string, title: string) => Promise<boolean>
   duplicatePage: (id: string) => Promise<Page | null>
   deletePage: (id: string) => Promise<boolean>
+  /** Soft-deletes many pages in one batch flow (chunked server-side cap). */
+  deletePages: (ids: string[]) => Promise<boolean>
   mutationStatus: MutationStatus
   mutationError: string | null
   refreshPages: () => void
@@ -715,6 +717,48 @@ export function usePagesController(options: PagesControllerOptions = {}): PagesC
     [refreshPages, scheduleReset, selectedPage]
   )
 
+  /**
+   * Soft-deletes many pages (sidebar multi-select bulk Trash).
+   *
+   * Mirrors `deletePage` exactly, with the set-membership check in place of
+   * the single-id one: one `saving` status, one authoritative refetch (the
+   * server reparents children and shifts siblings per page, so the client
+   * must not reproduce that math), and the open page cleared when it is in
+   * the trashed set. On failure the caller is told via the returned `false`
+   * and the list is refreshed anyway: a later chunk may have failed after
+   * earlier chunks committed, and only the server knows which pages are
+   * actually gone (the reload then prunes any trashed ids from the
+   * selection, leaving the survivors selected for a retry).
+   */
+  const deletePages = useCallback(
+    async (ids: string[]): Promise<boolean> => {
+      setMutationStatus('saving')
+      setMutationError(null)
+      try {
+        await api.batchDeletePages(ids)
+        setMutationStatus('saved')
+        scheduleReset()
+        if (selectedPage && ids.includes(selectedPage.id)) {
+          setSelectedPage(null)
+        }
+        refreshPages()
+        return true
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'Failed to delete pages'
+        setMutationStatus('error')
+        setMutationError(message)
+        // A later chunk can fail after earlier chunks committed: those pages
+        // are already trashed server-side, so reconcile from the server
+        // before reporting failure or the tree keeps showing them. The
+        // success path above refreshes exactly once; this is the failure
+        // path's single refresh, not a second one.
+        refreshPages()
+        return false
+      }
+    },
+    [refreshPages, scheduleReset, selectedPage]
+  )
+
   return {
     pages,
     selectedPage,
@@ -739,6 +783,7 @@ export function usePagesController(options: PagesControllerOptions = {}): PagesC
     renamePage,
     duplicatePage,
     deletePage,
+    deletePages,
     mutationStatus,
     mutationError,
     refreshPages

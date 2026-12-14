@@ -424,6 +424,18 @@ export const UI_TEXT = {
   deleteConfirmation:
     'Are you sure you want to delete this page? It will be moved to Trash where you can restore it later.',
   deleteButton: 'Delete',
+  // Bulk Trash (sidebar multi-select). `{count}` templates, replaced at the
+  // call site: UI_TEXT values stay plain strings (house rule, asserted by
+  // tests/rich-editor-reset-confirmation.test.ts). The confirmation states
+  // the real server behaviour (plan Q7): subpages of a trashed page are NOT
+  // trashed — softDeletePage reparents them to the trashed page's parent.
+  bulkDeleteTitle: 'Move {count} pages to Trash?',
+  bulkDeleteConfirmation:
+    'Are you sure you want to move {count} pages to Trash? You can restore them later. Subpages are not moved to Trash — they move up to the parent level.',
+  bulkDeleteButton: 'Move {count} to Trash',
+  selectionCount: '{count} selected',
+  selectionTrashAction: 'Trash',
+  selectionClearAction: 'Clear',
   errorLoadingPages: 'Failed to load pages.',
   errorCreatingPage: 'Failed to create page.',
   errorDeletingPage: 'Failed to delete page.',

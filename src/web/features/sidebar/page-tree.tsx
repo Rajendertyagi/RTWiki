@@ -23,6 +23,8 @@ export interface PageTreeControllerHooks {
   /** Toggles snippet marking (context menu check-state item). */
   onToggleSnippet?: (id: string, next: boolean) => void
   onDelete: (id: string) => void
+  /** Bulk soft-delete for a multi-selection (selection bar / context menu). */
+  onDeleteMany?: (ids: string[]) => void
   onCreateChild: (parentId: string) => void
   onCreateChildHtml?: (parentId: string) => void
   /** Creates a child of any type (Diagram / Mind Map entry points). */
@@ -59,11 +61,25 @@ interface PageTreeProps {
    * no ancestors to force.
    */
   filterExpandedIds?: ReadonlySet<string>
+  /** True while a page mutation is in flight; disables the selection bar. */
+  busy?: boolean
 }
 
 type ContextMenuState =
   | { kind: 'root'; x: number; y: number }
-  | { kind: 'page'; pageId: string; x: number; y: number }
+  | {
+      kind: 'page'
+      pageId: string
+      /**
+       * Ids the menu's delete action targets, snapshotted when the menu
+       * opened: every selected id when the right-clicked row is selected,
+       * else just that row. `pageId` stays the first id for the
+       * single-target actions (rename/duplicate/move/export/templates).
+       */
+      pageIds: string[]
+      x: number
+      y: number
+    }
 
 /** Imperative helpers the composition root drives through the ref. */
 export interface PageTreeImperative {
@@ -100,7 +116,8 @@ export function PageTree({
   onCreateRoot,
   seedExpandedIds,
   onExpandedChange,
-  filterExpandedIds
+  filterExpandedIds,
+  busy
 }: PageTreeProps): JSX.Element {
   const containerRef = useRef<HTMLDivElement | null>(null)
   const hostRef = useRef<PageTreeHost | null>(null)
@@ -172,7 +189,19 @@ export function PageTree({
           move.newPosition ?? Number.MAX_SAFE_INTEGER
         )
       },
-      onContextMenu: (payload) => contextMenuRequestRef.current(payload),
+      onContextMenu: (payload) => {
+        if (payload.kind === 'root') {
+          contextMenuRequestRef.current(payload)
+          return
+        }
+        // Snapshot the delete targets now, while the menu opens: a selected
+        // row targets the whole selection, an unselected row only itself
+        // (selection unchanged). Read from the host's authoritative Set so
+        // the snapshot cannot lag the React mirror by a render.
+        const selected = hostRef.current?.getSelectedIds() ?? []
+        const pageIds = selected.includes(payload.pageId) ? selected : [payload.pageId]
+        contextMenuRequestRef.current({ ...payload, pageIds })
+      },
       onQuickEditPage: (pageId) => {
         debugLog('ui', 'ui_context_menu_action', { pageId, code: 'quickEdit' })
         callbacksRef.current.hooks.onQuickEdit?.(pageId)
@@ -327,7 +356,15 @@ export function PageTree({
       const page = pages.find((p) => p.id === id)
       if (page) hooks.onToggleSnippet?.(id, !page.isSnippet)
     } else if (action === 'delete') {
-      hooks.onDelete(id)
+      // Bulk when the menu opened on a selected row with a multi-selection;
+      // the single path otherwise (and as the fallback when no bulk hook is
+      // wired, so a delete never silently does nothing).
+      const ids = menu.pageIds
+      if (ids.length > 1 && hooks.onDeleteMany) {
+        hooks.onDeleteMany(ids)
+      } else {
+        hooks.onDelete(id)
+      }
       imperativeRef.current.restoreFocus(null)
     } else if (action === 'moveUp') {
       hooks.onMoveRelative(id, -1)
@@ -379,6 +416,75 @@ export function PageTree({
     }
   }
 
+  // Selection-bar actions. Trash snapshots the mirrored selection at click
+  // time and routes through the same bulk/single split as the context menu;
+  // Clear goes through the imperative handle so the host Set and the React
+  // mirror stay in step (the host emits onSelectionChange back).
+  const handleSelectionTrash = (): void => {
+    const ids = [...selectedIds]
+    if (ids.length > 1 && hooks.onDeleteMany) {
+      hooks.onDeleteMany(ids)
+      return
+    }
+    const first = ids[0]
+    if (first !== undefined) hooks.onDelete(first)
+  }
+  // Restores DOM focus to the tree when the selection bar unmounts under the
+  // focused button (Clear, or a successful Trash whose dialog close leaves
+  // focus on body): without it focus falls to <body> and keyboard users lose
+  // their place. With an active page the host's restoreFocus path focuses
+  // that row; with none (dashboard) the host would scroll to the first row,
+  // un-rendering the rows the user was looking at, so the tree container
+  // itself takes focus instead — the next keypress resolves from there.
+  const restoreTreeFocus = useCallback((preferredId: string | null): void => {
+    if (preferredId !== null) {
+      imperativeRef.current.restoreFocus(preferredId)
+    }
+    const active = document.activeElement
+    const container = containerRef.current
+    if (container && (active === null || active === document.body || !container.contains(active))) {
+      container.focus()
+    }
+  }, [])
+
+  const handleSelectionClear = (): void => {
+    imperativeRef.current.clearSelection()
+    restoreTreeFocus(activePageId)
+  }
+
+  // The bar unmounting (selection reaching zero) can strand focus on <body>
+  // when it held focus — Clear above restores synchronously, but a Trash
+  // dialog confirm unmounts the bar later, via the reload that prunes the
+  // trashed ids, possibly after this commit while the dialog is closing.
+  // Re-check after a frame and after the dialog's close transition: only a
+  // still-lost focus (body / detached bar) is restored, so a plain click or
+  // Escape that already left focus in the tree is never overridden.
+  const prevSelectedCountRef = useRef(0)
+  useEffect(() => {
+    const prev = prevSelectedCountRef.current
+    const next = selectedIds.size
+    prevSelectedCountRef.current = next
+    if (prev === 0 || next !== 0) return
+    const lostFocus = (): boolean => {
+      const active = document.activeElement
+      return (
+        active === null ||
+        active === document.body ||
+        active.closest?.('[data-testid="selection-bar"]') != null
+      )
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const check = (): void => {
+      if (lostFocus()) restoreTreeFocus(callbacksRef.current.activePageId)
+    }
+    const frame = requestAnimationFrame(check)
+    timer = setTimeout(check, 400)
+    return () => {
+      cancelAnimationFrame(frame)
+      if (timer !== undefined) clearTimeout(timer)
+    }
+  }, [selectedIds.size, restoreTreeFocus])
+
   return (
     <>
       <div
@@ -394,6 +500,43 @@ export function PageTree({
         aria-label={UI_TEXT.dashboardTitle}
         onKeyDown={handleTreeKeyDown}
       />
+      {/*
+        Selection action bar, pinned to the bottom of the sidebar list
+        section. Absolutely positioned (see .selectionBar): it takes no
+        layout space, so appearing never shifts the search field or any row
+        and never resizes the tree container. Rendered only while a
+        multi-selection exists.
+      */}
+      {selectedIds.size > 0 ? (
+        <div className={classes.selectionBar} data-testid="selection-bar">
+          <span
+            className={classes.selectionCount}
+            data-testid="selection-count"
+            role="status"
+            aria-live="polite"
+          >
+            {UI_TEXT.selectionCount.replace('{count}', String(selectedIds.size))}
+          </span>
+          <button
+            type="button"
+            className={classes.selectionTrash}
+            data-testid="selection-trash"
+            disabled={busy}
+            onClick={handleSelectionTrash}
+          >
+            {UI_TEXT.selectionTrashAction}
+          </button>
+          <button
+            type="button"
+            className={classes.selectionClear}
+            data-testid="selection-clear"
+            disabled={busy}
+            onClick={handleSelectionClear}
+          >
+            {UI_TEXT.selectionClearAction}
+          </button>
+        </div>
+      ) : null}
       {/* Remounted per invocation (key) so transient menu state such as the
           move-to picker always starts fresh; dismissal unmounts it. */}
       <TreeContextMenu

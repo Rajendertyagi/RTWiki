@@ -438,7 +438,13 @@ function RichEditorInner(props: InnerProps): JSX.Element {
           // does: both are deliberate keyboard focus targets. Without it, this
           // grace window stole focus from the tab strip for up to 1.2s after a
           // page opened, so reordering tabs with Ctrl+Arrow moved the tab and
-          // then the caret jumped into the document. Buttons are deliberately
+          // then the caret jumped into the document. `[role="treegrid"]` is
+          // the same protection for the page tree: Wunderbaum overwrites the
+          // container's React `role="tree"` with `role="treegrid"` at mount
+          // (wunderbaum.esm.js:6510), so without it this grace window stole
+          // DOM focus from the tree every 100ms tick — a Space pressed to
+          // toggle a tree selection landed in the editor instead (measured
+          // in sidebar-multiselect Space flake). Buttons are deliberately
           // NOT listed: reclaiming focus from a button is the whole point of
           // this effect, since a Mantine Modal restores focus to its trigger.
           //
@@ -452,7 +458,7 @@ function RichEditorInner(props: InnerProps): JSX.Element {
           // trigger still works: Mantine's `useFocusReturn` moves focus back
           // out of the dialog ~10ms after it closes, so by the time this
           // effect sees the trigger the dialog is no longer an ancestor.
-          'input, textarea, [contenteditable="true"], [role="tree"], [role="tab"], [role="tablist"], [role="dialog"]'
+          'input, textarea, [contenteditable="true"], [role="tree"], [role="treegrid"], [role="tab"], [role="tablist"], [role="dialog"]'
         ) !== null ||
           active === editorEl)
       if (editorEl && !editorHasFocus && !focusOnOtherInput) {

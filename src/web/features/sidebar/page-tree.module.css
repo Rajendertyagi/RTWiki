@@ -539,3 +539,80 @@
 .treeMenu .treeMenuItemSection {
   margin-right: var(--rtwiki-tree-menu-section-gap);
 }
+
+/*
+ * Multi-selection action bar. Absolutely positioned against the nearest
+ * positioned ancestor (the sidebar's `.listSection`, `position: relative`),
+ * so it pins to the bottom of the pane WITHOUT taking layout space:
+ * appearing never shifts the search field, never moves a row, and — the
+ * load-bearing part — never resizes the tree container. A resize makes the
+ * Wunderbaum virtualizer re-render its row window, which drops DOM focus
+ * from the tree (measured: the F2 rename editor then never opens). The
+ * trade-off is that the bar floats over the bottom ~36px of rows; the tree
+ * scrolls beneath it. Borderless, token-coloured, matching the pane.
+ */
+.selectionBar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: var(--mantine-spacing-xs);
+  padding: var(--mantine-spacing-xs) 0;
+  background: var(--rtwiki-surface-chrome, var(--mantine-color-body));
+  /* The bar floats over the bottom rows, so the container itself must not
+     swallow clicks: only its buttons (and any input) take pointer events.
+     Rows beneath stay clickable, including a plain click that clears the
+     selection. */
+  pointer-events: none;
+}
+
+.selectionBar button,
+.selectionBar input {
+  pointer-events: auto;
+}
+
+.selectionCount {
+  margin-right: auto;
+  font-size: var(--mantine-font-size-sm);
+  color: var(--mantine-color-dimmed);
+  white-space: nowrap;
+}
+
+.selectionTrash,
+.selectionClear {
+  border: 0;
+  border-radius: var(--mantine-radius-sm);
+  background: transparent;
+  padding: var(--mantine-spacing-xs) var(--mantine-spacing-sm);
+  font-size: var(--mantine-font-size-sm);
+  cursor: pointer;
+  transition: background-color var(--rtwiki-motion-tree-hover) ease-out;
+}
+
+.selectionTrash {
+  color: var(--mantine-color-red-text, var(--mantine-color-red-filled));
+}
+
+.selectionClear {
+  color: var(--mantine-color-text);
+}
+
+.selectionTrash:hover:not(:disabled),
+.selectionClear:hover:not(:disabled) {
+  background: var(--mantine-color-default-hover);
+}
+
+.selectionTrash:focus-visible,
+.selectionClear:focus-visible {
+  outline: var(--rtwiki-focus-ring-width) solid var(--mantine-primary-color-filled);
+  outline-offset: var(--rtwiki-focus-ring-offset);
+}
+
+.selectionTrash:disabled,
+.selectionClear:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
