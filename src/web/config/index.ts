@@ -452,6 +452,9 @@ export const UI_TEXT = {
   treeSettings: 'Tree settings',
   treeExpandSubtree: 'Expand subtree',
   treeCollapseSubtree: 'Collapse subtree',
+  // Row hover quick-create `+` (plan Phase 11): `{title}` template replaced
+  // at the call site with the parent page's title.
+  createChildAction: 'Create child under {title}',
   errorLoadingPages: 'Failed to load pages.',
   errorCreatingPage: 'Failed to create page.',
   errorDeletingPage: 'Failed to delete page.',

@@ -39,8 +39,14 @@
      (the expander cell IS the indent step), keeping the root
      lead equal to the per-level indent instead of larger. */
   --rtwiki-tree-row-padding-left: 0px;
-  /* Reserved trailing space so the hover action button never overlaps titles. */
-  --rtwiki-tree-action-reserve: 24px;
+  /* Reserved trailing space so the hover action buttons (`+` and `...`)
+     never overlap titles: right offset + two button widths + the gap
+     between them, all derived from the action tokens below (defined once). */
+  --rtwiki-tree-action-reserve: calc(
+    var(--rtwiki-tree-action-offset) +
+    (var(--rtwiki-tree-action-icon-size) * 2) +
+    var(--rtwiki-tree-action-gap)
+  );
   --rtwiki-drop-target-border: var(--mantine-primary-color-filled);
   /* Pill radius for circular indicators. */
   --rtwiki-radius-pill: 50%;
@@ -61,6 +67,7 @@
      the scoped context menu. */
   --rtwiki-tree-min-title-width: 72px;
   --rtwiki-tree-action-offset: var(--mantine-spacing-xxs);
+  --rtwiki-tree-action-gap: var(--mantine-spacing-xxs);
   --rtwiki-tree-action-icon-size: 22px;
   --rtwiki-tree-action-font-size: 14px;
   --rtwiki-tree-subfile-font-size: 12.5px;

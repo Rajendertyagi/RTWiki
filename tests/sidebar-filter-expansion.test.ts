@@ -59,6 +59,7 @@ function noop(): void {}
 function makeCallbacks(overrides: Partial<PageTreeHostCallbacks> = {}): PageTreeHostCallbacks {
   return {
     onOpenPage: noop,
+    onCreateChild: noop,
     onDropMove: noop,
     onContextMenu: noop,
     onRenameCommit: noop,

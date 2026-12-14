@@ -122,8 +122,9 @@ export interface PageTreeImperative {
  * - Blank tree space right-click opens the root/new-page menu (documented
  *   behaviour); any row region opens the per-page menu. The native browser
  *   menu is suppressed for the whole tree surface.
- * - The row action button (hover/focus) opens the same per-page menu; it
- *   never opens the page (stopPropagation in the host render hook).
+ * - The row action buttons (hover/focus) open the same per-page menu (`...`)
+ *   or create a child page (`+`); neither opens the page (stopPropagation in
+ *   the host render hook).
  * - Row click / Enter opens pages through the controller's normal flow;
  *   the disclosure control only expands/collapses.
  * - Virtual HTML/CSS/JS rows open their source workspace and offer no
@@ -210,6 +211,13 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
         callbacksRef.current.onOpen(pageId)
       },
 
+      onCreateChild: (pageId) => {
+        // Expand first (mirroring the context-menu child path below) so the
+        // new child appears under its parent; the host's click guard stops
+        // a double-click on `+` from creating twice.
+        hostRef.current?.expandPage(pageId)
+        callbacksRef.current.hooks.onCreateChild(pageId)
+      },
       onDropMove: (move: DropMove) => {
         debugLog('ui', 'ui_drag_drop', {
           pageId: move.pageId,

@@ -493,15 +493,19 @@
   border-radius: var(--mantine-radius-xs);
 }
 
-/* Reserve space for the hover/focus action button so reveal never shifts the
-   title or interferes with truncation (page rows only). */
+/* Reserve space for the hover/focus action buttons (`+` and `...`) so reveal
+   never shifts the title or interferes with truncation (page rows only). The
+   reserve token covers both buttons plus the offset and gap between them. */
 :global(.wb-row:not(.rtw-type-subfile) span.wb-title) {
   padding-right: var(--rtwiki-tree-action-reserve);
 }
 
-/* Row action button: hidden until hover/focus; absolutely positioned so it
-   never changes row width or shifts the title. Circular chip matching Trilium Next. */
-:global(button.rtw-row-action) {
+/* Row action buttons: hidden until hover/focus; absolutely positioned so they
+   never change row width or shift the title. Circular chip matching Trilium Next.
+   `...` is pinned at the far-right edge; `+` sits one button-width plus the
+   action gap to its left (plan Phase 11, Q17). */
+:global(button.rtw-row-action),
+:global(button.rtw-row-create) {
   display: none;
   position: absolute;
   right: var(--rtwiki-tree-action-offset);
@@ -526,9 +530,26 @@
   content: "\22EF";
 }
 
+/* Quick-create `+`: same chip, offset left by one button width plus the gap
+   so `...` stays the far-right overflow trigger. */
+:global(button.rtw-row-create) {
+  right: calc(
+    var(--rtwiki-tree-action-offset) +
+    var(--rtwiki-tree-action-icon-size) +
+    var(--rtwiki-tree-action-gap)
+  );
+}
+
+:global(button.rtw-row-create svg) {
+  display: block;
+}
+
 :global(div.wb-row:hover button.rtw-row-action),
+:global(div.wb-row:hover button.rtw-row-create),
 :global(div.wb-row.wb-focus button.rtw-row-action),
-:global(button.rtw-row-action:focus-visible) {
+:global(div.wb-row.wb-focus button.rtw-row-create),
+:global(button.rtw-row-action:focus-visible),
+:global(button.rtw-row-create:focus-visible) {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -541,7 +562,8 @@
   color: var(--mantine-color-text, var(--mantine-color-text));
 }
 
-:global(button.rtw-row-action:hover) {
+:global(button.rtw-row-action:hover),
+:global(button.rtw-row-create:hover) {
   background: var(--mantine-color-default-hover);
   color: var(--mantine-color-text, var(--mantine-color-text));
 }

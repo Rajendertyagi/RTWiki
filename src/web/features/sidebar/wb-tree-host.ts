@@ -35,7 +35,7 @@ import type { Page, PageType } from '@rtwiki/shared/contracts/pages'
 import type { NoteColor, NoteIcon } from '@rtwiki/shared/schemas/note-identity'
 import { isNoteColor, isNoteIcon } from '@rtwiki/shared/schemas/note-identity'
 import { isPageType } from '@rtwiki/shared/schemas/pages'
-import { IconScissors, IconTemplate } from '@tabler/icons-react'
+import { IconPlus, IconScissors, IconTemplate } from '@tabler/icons-react'
 import {
   noteIdentityColorVar,
   pageIdentityIconElement
@@ -58,6 +58,12 @@ export interface PageTreeHostCallbacks {
   onOpenPage: (pageId: string) => void
   /** Commits a positional move resolved by the pure adapter. */
   onDropMove: (move: DropMove) => void
+  /**
+   * Creates a child page under the given parent (row hover quick-create
+   * `+`, plan Phase 11). The host guards against double-clicks firing this
+   * twice for the same parent.
+   */
+  onCreateChild: (pageId: string) => void
   /** Requests RTWiki's portalled context menu at pointer coordinates. */
   onContextMenu: (
     payload:
@@ -108,6 +114,16 @@ export interface PageTreeHostOptions {
  * a mismatch shows up as overlapping or gapped rows rather than as a clean list.
  */
 const ROW_HEIGHT_PX = 32
+
+/**
+ * Double-click guard window for the row quick-create `+` button (plan
+ * Phase 11, note 13). A physical double-click fires two `click` events
+ * before the `dblclick` event, and Wunderbaum's own dblclick handler does
+ * not synthesize clicks — so without this guard a double-click on `+`
+ * would create two children. A second click on the same parent within
+ * this window is ignored; clicks on other parents are unaffected.
+ */
+const CREATE_CHILD_CLICK_GUARD_MS = 500
 
 /** Minimal structural shape of a Wunderbaum node used by the host. */
 interface WbNodeData {
@@ -232,6 +248,12 @@ export class PageTreeHost {
    * (ancestor-increment), never by walking every row's subtree.
    */
   private selectedDescendantCounts = new Map<string, number>()
+  /**
+   * Last quick-create click timestamp per parent page id, for the
+   * double-click guard (see CREATE_CHILD_CLICK_GUARD_MS). Host-level (not
+   * per-button) so it survives the row re-render the first click causes.
+   */
+  private lastCreateChildAt = new Map<string, number>()
 
   /** Creates and mounts the instance (exactly one per element lifetime). */
   mount(element: HTMLElement, options: PageTreeHostOptions): void {
@@ -261,6 +283,7 @@ export class PageTreeHost {
     this.selectedIds.clear()
     this.anchorKey = null
     this.selectedDescendantCounts.clear()
+    this.lastCreateChildAt.clear()
   }
 
   getInstance(): Wunderbaum | null {
@@ -1330,9 +1353,49 @@ export class PageTreeHost {
             badge.innerHTML = renderToStaticMarkup(createElement(flag.Icon, { size: 12 }))
             if (titleSpan) titleSpan.after(badge)
           }
+          // Row hover quick-create `+` (plan Phase 11): appended BEFORE the
+          // `...` action so the overflow trigger stays pinned at the
+          // far-right edge. Real page rows only — a virtual subfile row has
+          // no page type and cannot parent a child. tabIndex -1 on both row
+          // buttons: they must not add tab stops inside a virtualized row
+          // (keyboard users reach the same actions via the row context menu).
+          if (nodePageType(node) !== null) {
+            const create = document.createElement('button')
+            create.type = 'button'
+            create.className = 'rtw-row-create'
+            create.tabIndex = -1
+            create.setAttribute(
+              'aria-label',
+              UI_TEXT.createChildAction.replace('{title}', node.title)
+            )
+            create.setAttribute('data-testid', 'tree-row-create')
+            create.innerHTML = renderToStaticMarkup(createElement(IconPlus, { size: 14 }))
+            create.addEventListener('click', (ev) => {
+              ev.stopPropagation()
+              ev.preventDefault()
+              // Double-click guard: a physical double-click fires two click
+              // events (Wunderbaum's dblclick handler synthesizes none), so
+              // a second click on the same parent inside the guard window
+              // is ignored instead of creating a second child.
+              const now = Date.now()
+              const last = this.lastCreateChildAt.get(node.key) ?? 0
+              if (now - last < CREATE_CHILD_CLICK_GUARD_MS) return
+              this.lastCreateChildAt.set(node.key, now)
+              this.options?.callbacks.onCreateChild(node.key)
+            })
+            // Wunderbaum's dblclick handler toggles expansion; a
+            // double-click on `+` must neither collapse the parent the
+            // first click just expanded nor reach the row at all.
+            create.addEventListener('dblclick', (ev) => {
+              ev.stopPropagation()
+              ev.preventDefault()
+            })
+            nodeElem.appendChild(create)
+          }
           const action = document.createElement('button')
           action.type = 'button'
           action.className = 'rtw-row-action'
+          action.tabIndex = -1
           action.setAttribute('aria-label', `Actions for ${node.key}`)
           action.setAttribute('data-testid', 'tree-row-action')
           action.addEventListener('click', (ev) => {
