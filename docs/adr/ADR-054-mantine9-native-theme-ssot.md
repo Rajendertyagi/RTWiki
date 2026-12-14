@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| **Status** | **Proposed** (owner decisions 2026-12-13; transitions to **Accepted** at the Hard Checkpoint gate before Part 1 merges to `develop` — not Phase 7) |
+| **Status** | **Accepted** (owner decisions 2026-12-13; accepted at the Hard Checkpoint gate 2026-12-14 before Part 1 merges to `develop`) |
 | **Date** | 2026-12-13 |
 | **Deciders** | Project Owner, Lead Developer |
 | **Modifies** | Partially modifies only the theme clauses of [ADR-003](ADR-003-react-blocknote-mantine.md) (Mantine built-in theme support as the theming mechanism). The React + BlockNote + Mantine + Tabler foundation, pinned-version and no-CDN rules of ADR-003 stand unchanged. This ADR does **not** re-supersede [ADR-053](ADR-053-office-toolbar-row-placement.md): the ebar-placement supersession of ADR-045 decision 1 and ADR-052 decisions 1/4 is already recorded and merged in ADR-053. |

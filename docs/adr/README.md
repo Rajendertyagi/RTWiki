@@ -59,7 +59,7 @@ Architecture Decision Records (ADRs) capture significant design decisions made d
 | [ADR-051](ADR-051-diagram-dark-adaptation.md) | Diagram Dark-Mode Adaptation (Display-Only SVG Recolour) | **Accepted** (owner decision 2026-12-12; measured-palette remap after sanitize for host PlantUML/Graphviz only; Mermaid and inert frame previews unchanged; language selector edit-only) |
 | [ADR-052](ADR-052-file-note-chrome-homogeneity.md) | File Note Chrome Homogeneity — Shared Toolbar Row, Flush Viewer | **Accepted** (owner decision 2026-12-12; supersedes ADR-045 decision 2 and decision 1's shared-row sentence, ebar clauses preserved; `.preview` framing removal is a new decision; demo top bar not adopted) |
 | [ADR-053](ADR-053-office-toolbar-row-placement.md) | Office Toolbar Row Placement — Full Ebar in the Shared Toolbar Row | **Accepted** (owner decision 2026-12-13; supersedes ADR-045 decision 1's ebar-placement clause and ADR-052 decisions 1/4; ADR-052 decision 5 stands; 40px restyle leaves ADR-052 decision 2 unchanged) |
-| [ADR-054](ADR-054-mantine9-native-theme-ssot.md) | Mantine 9 Native Theme Single Source of Truth | **Proposed** (owner decisions 2026-12-13; transitions to Accepted at the Hard Checkpoint gate before Part 1 merges to develop; partially modifies ADR-003 theme clauses only) |
+| [ADR-054](ADR-054-mantine9-native-theme-ssot.md) | Mantine 9 Native Theme Single Source of Truth | **Accepted** (owner decisions 2026-12-13; accepted at Hard Checkpoint 2026-12-14; partially modifies ADR-003 theme clauses only) |
 
 ## How to Read an ADR
 
