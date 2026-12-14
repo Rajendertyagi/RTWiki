@@ -438,6 +438,11 @@ export const UI_TEXT = {
   selectionCount: '{count} selected',
   selectionTrashAction: 'Trash',
   selectionClearAction: 'Clear',
+  // Collapsed-parent tree badges (plan Phase 6): `{count}` templates for the
+  // pill tooltip and the row aria-label. Selection wins over filter matches
+  // when both apply to the same collapsed parent.
+  selectionBadgeLabel: '{count} selected inside',
+  filterMatchBadgeLabel: '{count} matching descendants',
   errorLoadingPages: 'Failed to load pages.',
   errorCreatingPage: 'Failed to create page.',
   errorDeletingPage: 'Failed to delete page.',

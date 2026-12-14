@@ -408,6 +408,33 @@
   display: block;
 }
 
+/* Collapsed-parent count badge (selected descendants, or filter matches
+   while filtering): a small borderless pill after the title, coloured from
+   theme tokens. It lives in the row flex after the title span, so the fixed
+   row height is untouched and the title keeps its ellipsis/min-width
+   behaviour. Selection badges use the primary fill; filter-match badges use
+   the softer selected tint so the two stay distinguishable at a glance. */
+:global(span.rtw-tree-badge) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  margin-left: var(--rtwiki-tree-icon-title-gap);
+  padding: var(--mantine-spacing-xxs2) var(--mantine-spacing-xxs);
+  border: 0;
+  border-radius: var(--rtwiki-radius-pill);
+  background: var(--rtwiki-tree-selected);
+  color: var(--mantine-color-text);
+  font-size: var(--mantine-font-size-xs);
+  line-height: 1;
+  white-space: nowrap;
+}
+
+:global(span.rtw-tree-badge[data-badge-kind="selection"]) {
+  background: var(--mantine-primary-color-filled);
+  color: var(--mantine-primary-color-contrast);
+}
+
 /* Inert placeholder glyphs Wunderbaum renders for doc/folder icons. */
 :global(i.rtw-icon-slot) {
   display: none;

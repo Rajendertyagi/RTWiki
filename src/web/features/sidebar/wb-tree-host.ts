@@ -15,6 +15,8 @@
  *       adds),
  *     • virtual subfile rows open their source workspace and are inert for
  *       drag, selection, and lifecycle actions,
+ *     • a collapsed parent carries a count badge for its selected
+ *       descendants (or, while filtering, its matching descendants),
  *     • context menu requests are delegated to RTWiki's portalled menu (the
  *       browser native menu is suppressed on every row region),
  *     • drop destinations are resolved by the pure adapter, which rejects
@@ -136,6 +138,10 @@ interface WbNodeLike {
   /** Tristate: true selected, undefined partly selected, false otherwise. */
   isSelected(): boolean | undefined
   isVisible(): boolean
+  /** Matching descendants while a native filter is active (library bookkeeping). */
+  subMatchCount?: number
+  /** Re-renders this row only ('data' re-runs the render hook; 'status' does not). */
+  update(change?: 'data' | 'status'): void
   setActive(flag: boolean, options?: { noEvents?: boolean; focusTree?: boolean }): unknown
   setExpanded(flag: boolean, options?: { noEvents?: boolean }): unknown
   setFocus(flag?: boolean): void
@@ -219,6 +225,13 @@ export class PageTreeHost {
   private selectedIds = new Set<string>()
   /** Range anchor for Shift+click; set by plain and Ctrl/Cmd clicks. */
   private anchorKey: string | null = null
+  /**
+   * Collapsed-parent selection badge counts: ancestor page id -> number of
+   * selected descendants (the ancestor itself excluded). Recomputed once
+   * per selection change by walking each selected node's parent chain
+   * (ancestor-increment), never by walking every row's subtree.
+   */
+  private selectedDescendantCounts = new Map<string, number>()
 
   /** Creates and mounts the instance (exactly one per element lifetime). */
   mount(element: HTMLElement, options: PageTreeHostOptions): void {
@@ -247,6 +260,7 @@ export class PageTreeHost {
     this.filterDisplayMode = 'hide'
     this.selectedIds.clear()
     this.anchorKey = null
+    this.selectedDescendantCounts.clear()
   }
 
   getInstance(): Wunderbaum | null {
@@ -357,6 +371,10 @@ export class PageTreeHost {
     if (this.tree !== tree) return
     this.applyActive(options.activePageId)
     this.observeExpansion(true)
+    // Badge counts must reflect the pruned/restored selection, not the
+    // pre-reload one the load redraw rendered with. Diff-based: a no-op
+    // when the selection survived unchanged.
+    this.refreshSelectionBadges()
     const selectionChanged =
       selectionBefore.size !== this.selectedIds.size ||
       [...selectionBefore].some((id) => !this.selectedIds.has(id))
@@ -437,17 +455,20 @@ export class PageTreeHost {
   private pruneHiddenSelection(): void {
     const tree = this.tree
     if (!tree || this.selectedIds.size === 0) return
+    let changed = false
     for (const id of [...this.selectedIds]) {
       const node = tree.findKey(id)
       if (!node?.isVisible()) {
         node?.setSelected(false, { noEvents: true })
         this.selectedIds.delete(id)
+        changed = true
       }
     }
     if (this.anchorKey !== null) {
       const anchor = tree.findKey(this.anchorKey)
       if (!anchor?.isVisible()) this.anchorKey = null
     }
+    if (changed) this.refreshSelectionBadges()
   }
 
   applyActive(pageId: string | null): void {
@@ -588,6 +609,7 @@ export class PageTreeHost {
     this.deselectAllNodes()
     this.selectedIds.clear()
     this.anchorKey = null
+    this.refreshSelectionBadges()
     this.syncVisibleRowAria()
     this.emitSelection()
   }
@@ -665,6 +687,7 @@ export class PageTreeHost {
     const changed =
       next.size !== this.selectedIds.size || [...next].some((id) => !this.selectedIds.has(id))
     this.selectedIds = next
+    this.refreshSelectionBadges()
     this.syncVisibleRowAria()
     if (changed) this.emitSelection()
   }
@@ -672,6 +695,62 @@ export class PageTreeHost {
   /** Notifies React of the current selection (single emit per change). */
   private emitSelection(): void {
     this.options?.callbacks.onSelectionChange?.([...this.selectedIds])
+  }
+
+  /**
+   * Recomputes selection badge counts from the host Set and re-renders only
+   * the ancestor rows whose count changed. A per-node `data` update re-runs
+   * the render hook for that row without clearing row markup, so scroll and
+   * DOM focus survive — unlike `tree.update('any')`, which removes every
+   * row element (clearMarkup) before repainting. Rows that are not rendered
+   * (outside the viewport, under a collapsed ancestor) are skipped by the
+   * library and pick the badge up when they are next rendered.
+   *
+   * This must run AFTER the host Set changes: the library redraws rows
+   * inside `setSelected` before its `select` event reaches the host, so
+   * that redraw still sees the previous counts.
+   */
+  private refreshSelectionBadges(): void {
+    const tree = this.tree
+    if (!tree) return
+    const previous = this.selectedDescendantCounts
+    const next = new Map<string, number>()
+    for (const id of this.selectedIds) {
+      const node = this.asNode(tree.findKey(id))
+      let ancestor = node?.parent ?? null
+      // Stop before the system root (its parent is null): only real page
+      // ancestors carry a badge.
+      while (ancestor?.parent) {
+        next.set(ancestor.key, (next.get(ancestor.key) ?? 0) + 1)
+        ancestor = ancestor.parent
+      }
+    }
+    this.selectedDescendantCounts = next
+    const affected = new Set<string>([...previous.keys(), ...next.keys()])
+    for (const key of affected) {
+      if (previous.get(key) === next.get(key)) continue
+      this.asNode(tree.findKey(key))?.update('data')
+    }
+  }
+
+  /**
+   * Collapsed-parent count badge for a row, or null when none applies.
+   * Selection wins over filter matches when both apply (plan Q10): the
+   * selection is the user's own doing and the action bar already counts
+   * it, while the filter count stays visible on the row's submatch
+   * styling. Filter counts come from the library's own `subMatchCount` —
+   * the same matcher `filterNodes` used — so no second walk is needed.
+   */
+  private collapsedBadge(node: WbNodeLike): { count: number; kind: 'selection' | 'filter' } | null {
+    if (node.children === null || node.children.length === 0) return null
+    if (node.isExpanded()) return null
+    const selected = this.selectedDescendantCounts.get(node.key) ?? 0
+    if (selected > 0) return { count: selected, kind: 'selection' }
+    if (this.filterText !== '') {
+      const matches = node.subMatchCount ?? 0
+      if (matches > 0) return { count: matches, kind: 'filter' }
+    }
+    return null
   }
 
   /**
@@ -992,6 +1071,7 @@ export class PageTreeHost {
         if (!node) return
         if (selectEvent.flag === true) this.selectedIds.add(node.key)
         else this.selectedIds.delete(node.key)
+        this.refreshSelectionBadges()
         this.syncVisibleRowAria()
         this.emitSelection()
       },
@@ -1037,11 +1117,21 @@ export class PageTreeHost {
           ...(nodeIsTemplate(node) ? [UI_TEXT.templateBadge] : []),
           ...(nodeIsSnippet(node) ? [UI_TEXT.snippetBadge] : [])
         ]
+        // Collapsed-parent count badge (selection wins over filter matches,
+        // see collapsedBadge). The row aria-label carries the count phrase
+        // for assistive tech; the visible pill below is aria-hidden.
+        const badgeInfo = this.collapsedBadge(node)
+        const badgePhrase =
+          badgeInfo === null
+            ? null
+            : badgeInfo.kind === 'selection'
+              ? UI_TEXT.selectionBadgeLabel.replace('{count}', String(badgeInfo.count))
+              : UI_TEXT.filterMatchBadgeLabel.replace('{count}', String(badgeInfo.count))
         row.setAttribute(
           'aria-label',
-          flagLabels.length > 0
-            ? `${node.title} ${label} ${flagLabels.join(' ')}`
-            : `${node.title} ${label}`
+          [node.title, label, ...flagLabels, ...(badgePhrase !== null ? [badgePhrase] : [])].join(
+            ' '
+          )
         )
         row.setAttribute('title', node.title)
         const titleSpan = nodeElem.querySelector('span.wb-title')
@@ -1108,6 +1198,34 @@ export class PageTreeHost {
             })
           })
           nodeElem.appendChild(action)
+        }
+        // Collapsed-parent count badge: host-owned, rendered after the
+        // title — never inside the icon slot the library's iconBadge uses
+        // (RTWiki hides that slot). Runs on every render, not only isNew,
+        // so expansion, selection and filter changes update it in place.
+        const existingBadge = nodeElem.querySelector('span.rtw-tree-badge')
+        if (badgeInfo !== null && titleSpan) {
+          const badgeText = String(badgeInfo.count)
+          const badgeTitle = badgePhrase ?? badgeText
+          const badgeTestId =
+            badgeInfo.kind === 'selection' ? 'tree-selection-badge' : 'tree-filter-badge'
+          if (existingBadge) {
+            existingBadge.textContent = badgeText
+            existingBadge.setAttribute('title', badgeTitle)
+            existingBadge.setAttribute('data-badge-kind', badgeInfo.kind)
+            existingBadge.setAttribute('data-testid', badgeTestId)
+          } else {
+            const badge = document.createElement('span')
+            badge.className = 'rtw-tree-badge'
+            badge.setAttribute('aria-hidden', 'true')
+            badge.setAttribute('title', badgeTitle)
+            badge.setAttribute('data-badge-kind', badgeInfo.kind)
+            badge.setAttribute('data-testid', badgeTestId)
+            badge.textContent = badgeText
+            titleSpan.after(badge)
+          }
+        } else {
+          existingBadge?.remove()
         }
         // The disclosure control must be reachable the way every consumer of
         // the tree expects it: a labelled button-like element. Wunderbaum
