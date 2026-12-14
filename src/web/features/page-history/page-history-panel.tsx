@@ -18,6 +18,7 @@ import { IconEye, IconHistory, IconRotateClockwise } from '@tabler/icons-react'
 import { useCallback, useEffect, useState } from 'react'
 import { pageTypeLabel } from '../../components/page-type-badge.js'
 import { PageTypeIcon } from '../../components/page-type-icon.js'
+import { EmptyState } from '../../components/workspace-state.js'
 import { UI_TEXT } from '../../config/index.js'
 import {
   fetchPageRevisions,
@@ -161,13 +162,11 @@ export function PageHistoryPanel({
           {loading ? (
             <Loader size="sm" />
           ) : revisions.length === 0 ? (
-            <Stack align="center" gap="xs" py="xl">
-              <IconHistory size={40} color="var(--mantine-color-gray-4)" />
-              <Title order={4}>{UI_TEXT.historyEmpty}</Title>
-              <Text size="sm" c="dimmed" ta="center">
-                {UI_TEXT.historyEmptySubtitle}
-              </Text>
-            </Stack>
+            <EmptyState
+              icon={<IconHistory size={40} />}
+              title={UI_TEXT.historyEmpty}
+              description={UI_TEXT.historyEmptySubtitle}
+            />
           ) : (
             <Table highlightOnHover verticalSpacing="sm">
               <Table.Thead>

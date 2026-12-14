@@ -319,8 +319,8 @@ describe('inline style objects', () => {
         'office-engine useThemeRoot host style for the floating ZoomBar: carries only --de-* custom properties from fileNoteEngineTheme (themeStyle output), no layout or paint literals (definition at :655-659)',
       'src/web/features/file-note/document-viewer.tsx:838':
         'office-engine useThemeRoot host style for the SheetTabs strip: carries only --de-* custom properties from fileNoteEngineTheme (themeStyle output), no layout or paint literals (definition at :655-659)',
-      'src/web/features/file-note/file-note-workspace.tsx:758':
-        'office-engine themeStyle host style for the ADR-053 ebar slot in the shared toolbar row: carries only --de-* custom properties from fileNoteEngineTheme (memoized themeStyle output, definition at :230-234), no layout or paint literals'
+      'src/web/features/file-note/file-note-workspace.tsx:759':
+        'office-engine themeStyle host style for the ADR-053 ebar slot in the shared toolbar row: carries only --de-* custom properties from fileNoteEngineTheme (memoized themeStyle output, definition at :232-236), no layout or paint literals'
     }
 
     /** Every `style={...}` JSX expression, brace-matched from the outer `{`. */

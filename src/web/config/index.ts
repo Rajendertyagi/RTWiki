@@ -909,7 +909,7 @@ export const UI_TEXT = {
   settingsAiTools: 'External AI',
   appearanceThemeLabel: 'Color scheme',
   appearanceThemeNameLabel: 'Theme',
-  appearanceThemePlaceholder: 'Select a theme',
+  appearanceThemeGroupLabel: 'Appearance theme',
   appearanceSaveError: 'Could not save the appearance setting',
   appearanceThemeAuto: 'System',
   appearanceThemeLight: 'Light',

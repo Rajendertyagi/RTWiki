@@ -24,7 +24,6 @@
   flex-direction: column;
   gap: var(--settings-nav-gap);
   padding: var(--rtwiki-tree-pane-inset, var(--mantine-spacing-xs));
-  border-right: 1px solid var(--mantine-color-default-border, var(--mantine-color-default-border));
   background: var(--rtwiki-surface-chrome, var(--mantine-color-body));
 }
 
@@ -168,4 +167,35 @@
   gap: var(--mantine-spacing-sm);
   padding: var(--settings-nav-compact-gap) 0;
   border-bottom: 1px solid var(--mantine-color-default-border, var(--mantine-color-default-border));
+}
+
+.themeCards {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--mantine-spacing-sm);
+}
+
+.themeCard {
+  flex: 1 1 0;
+  min-width: var(--mantine-spacing-xl);
+  padding: var(--mantine-spacing-xs);
+  border: 1px solid var(--mantine-color-default-border);
+  border-radius: var(--mantine-radius-md);
+  background: var(--mantine-color-body);
+  cursor: pointer;
+}
+
+.themeCardChecked {
+  border-color: var(--mantine-primary-color-filled);
+  box-shadow: inset 0 0 0 1px var(--mantine-primary-color-filled);
+}
+
+.themeCard:focus-visible {
+  outline: var(--rtwiki-focus-ring-width) solid var(--mantine-primary-color-filled);
+  outline-offset: var(--rtwiki-focus-ring-offset);
+}
+
+.themeCard:disabled {
+  cursor: default;
+  opacity: 0.6;
 }
