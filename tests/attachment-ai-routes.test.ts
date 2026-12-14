@@ -1,13 +1,14 @@
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test'
 import { randomUUID } from 'node:crypto'
-import { mkdirSync, rmSync } from 'node:fs'
+import { mkdirSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { type AppDependencies, createApp } from '../src/server/app.js'
 import { closeDatabase, initDatabase } from '../src/server/database/index.js'
 import { runMigrations } from '../src/server/database/migrations.js'
 import { writeAiToolsSettings } from '../src/server/settings/index.js'
 import { ShutdownCoordinator } from '../src/server/shutdown-coordinator.js'
+import { buildCfbFixture } from './utils/office-fixtures.js'
 
 /**
  * AI attachment read surface (ADR-057, Phase 1):
@@ -83,13 +84,24 @@ describe('AI attachment read surface', () => {
     rmSync(tempDir, { recursive: true, force: true })
   })
 
-  async function uploadPng(): Promise<AttachmentSummary> {
+  async function uploadFile(
+    name: string,
+    mimeType: string,
+    buffer: Uint8Array
+  ): Promise<AttachmentSummary> {
     const form = new FormData()
-    form.set('file', new File([REAL_PNG], 'pixel.png', { type: 'image/png' }))
+    // Copy into a plain ArrayBuffer-backed view: Buffer's ArrayBufferLike is not
+    // assignable to BlobPart under strict TS.
+    const bytes = new Uint8Array(buffer)
+    form.set('file', new File([bytes.buffer], name, { type: mimeType }))
     const res = await app.request('/api/attachments', { method: 'POST', body: form })
-    expect(res.status, 'PNG upload').toBe(201)
+    expect(res.status, `${name} upload`).toBe(201)
     const body = (await res.json()) as { attachment: AttachmentSummary }
     return body.attachment
+  }
+
+  async function uploadPng(): Promise<AttachmentSummary> {
+    return uploadFile('pixel.png', 'image/png', REAL_PNG)
   }
 
   async function createPageReferencing(attachmentId: string): Promise<string> {
@@ -157,6 +169,59 @@ describe('AI attachment read surface', () => {
       const bad = await app.request(`/api/attachments?${query}`)
       expect(bad.status, query).toBe(400)
     }
+  })
+
+  it('converts CSV to a Markdown table', async () => {
+    const csv = await uploadFile('table.csv', 'text/csv', Buffer.from('a,b\n1,2\n'))
+    const res = await app.request(`/api/attachments/${csv.id}/markdown`)
+    expect(res.status).toBe(200)
+    const body = (await res.json()) as {
+      markdown: string
+      truncated: boolean
+      images: string[]
+      warnings: unknown[]
+    }
+    expect(body.markdown).toContain('| a | b |')
+    expect(body.markdown).toContain('| 1 | 2 |')
+    expect(body.truncated).toBe(false)
+  })
+
+  it('converts a DOCX through the shared server converter', async () => {
+    const docx = readFileSync(resolve('tests/fixtures/office-spike/sample.docx'))
+    const attachment = await uploadFile(
+      'sample.docx',
+      'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      docx
+    )
+    const res = await app.request(`/api/attachments/${attachment.id}/markdown`)
+    expect(res.status).toBe(200)
+    const body = (await res.json()) as { markdown: string; images: string[] }
+    expect(body.markdown.length).toBeGreaterThan(0)
+    expect(Array.isArray(body.images)).toBe(true)
+  })
+
+  it('returns text verbatim and truncates at the shared cap', async () => {
+    const attachment = await uploadFile('long.txt', 'text/plain', Buffer.from('x'.repeat(100_001)))
+    const res = await app.request(`/api/attachments/${attachment.id}/markdown`)
+    const body = (await res.json()) as { markdown: string; truncated: boolean }
+    expect(body.truncated).toBe(true)
+    expect(body.markdown.length).toBe(100_000)
+  })
+
+  it('refuses legacy Office explicitly and non-documents as unconvertible', async () => {
+    const legacy = await uploadFile('old.doc', 'application/msword', buildCfbFixture())
+    const legacyRes = await app.request(`/api/attachments/${legacy.id}/markdown`)
+    expect(legacyRes.status).toBe(422)
+    expect(((await legacyRes.json()) as { code: string }).code).toBe('legacy_view_only')
+
+    const image = await uploadPng()
+    const imageRes = await app.request(`/api/attachments/${image.id}/markdown`)
+    expect(imageRes.status).toBe(415)
+  })
+
+  it('returns 404 for an unknown attachment id', async () => {
+    const res = await app.request(`/api/attachments/${randomUUID()}/markdown`)
+    expect(res.status).toBe(404)
   })
 
   it('excludes trashed attachments from both lists', async () => {

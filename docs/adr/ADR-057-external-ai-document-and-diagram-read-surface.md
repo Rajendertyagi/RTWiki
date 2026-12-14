@@ -27,7 +27,7 @@ Two content classes were still awkward for an external AI:
 
 ## Consequences
 
-Easier: an AI can go page → attachment → text, and page → diagram → edit, without parsing content JSON or guessing ids. Harder: the document conversion is re-run per request (bounded but not cached), legacy remains opaque, and Catppuccin-style near-black surfaces are irrelevant here but the 50/depth caps mean very large pages are only partially visible.
+Easier: an AI can go page → attachment → text, and page → diagram → edit, without parsing content JSON or guessing ids. Harder: the document conversion is re-run per request (bounded but not cached), legacy remains opaque, and the 50-entry/depth caps mean very large pages are only partially visible.
 
 ## Revisit Conditions
 

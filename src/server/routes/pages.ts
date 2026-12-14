@@ -16,7 +16,7 @@ import { describeRoute, resolver, validator } from 'hono-openapi'
 // turns repository errors into HTTP, and one mapping beats two that can disagree.
 import { toAiAttachmentSummary } from '../attachments/attachment-ai-summary.js'
 import { attachmentIdsInContent } from '../attachments/attachment-references.js'
-import { getAttachment } from '../attachments/attachment-repository.js'
+import { getAttachmentsByIds } from '../attachments/attachment-repository.js'
 import type { getDb } from '../database/index.js'
 import type { Logger } from '../logging/index.js'
 import { AI_SAFE_TAG, jsonRequestGuard, rtwikiValidationHook } from '../openapi/index.js'
@@ -272,11 +272,14 @@ export function createPageRoutes(getDbFn: () => ReturnType<typeof getDb>, logger
         if (!page) {
           return c.json({ error: 'Page not found' }, 404)
         }
-        const attachments = []
-        for (const id of attachmentIdsInContent(page.content)) {
-          const record = getAttachment(db, id, 'living')
-          if (record) attachments.push(toAiAttachmentSummary(record))
-        }
+        const ids = attachmentIdsInContent(page.content)
+        const byId = new Map(
+          getAttachmentsByIds(db, ids).map((record) => [record.id, toAiAttachmentSummary(record)])
+        )
+        const attachments = ids.flatMap((id) => {
+          const summary = byId.get(id)
+          return summary ? [summary] : []
+        })
         return c.json({ attachments, total: attachments.length })
       } catch (err) {
         return internalErrorResponse(c, err, logger)

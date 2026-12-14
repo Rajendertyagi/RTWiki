@@ -107,6 +107,8 @@ describe('OpenAPI document and derived AI tool manifest', () => {
     // ADR-057 Phase 1: page-scoped and global attachment discovery.
     expect(tagged).toContain('GET /api/pages/{id}/attachments')
     expect(tagged).toContain('GET /api/attachments')
+    // ADR-057 Phase 2: structured document text.
+    expect(tagged).toContain('GET /api/attachments/{id}/markdown')
     expect(tagged).toContain('POST /api/import')
     expect(tagged).toContain('GET /api/schedule/entries')
     expect(tagged).toContain('GET /api/settings/server')
