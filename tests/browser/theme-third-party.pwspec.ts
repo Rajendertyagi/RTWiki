@@ -1,7 +1,7 @@
-import { type APIRequestContext, expect, type Page, test } from '@playwright/test'
+﻿import { type APIRequestContext, expect, type Page, test } from '@playwright/test'
 
 /**
- * Gate C8 — computed-style conformance for third-party surfaces.
+ * Gate C8 â€” computed-style conformance for third-party surfaces.
  *
  * S2 proves RTWiki's own CSS paints its SSoT tokens; C4 proves the same for
  * Mantine components. This spec closes the remaining third-party gap with the
@@ -16,7 +16,7 @@ import { type APIRequestContext, expect, type Page, test } from '@playwright/tes
  * application source is changed to make a check pass; a genuine mismatch fails.
  */
 
-const THEMES = ['default', 'classic-indigo', 'warm-stone', 'mono-zinc'] as const
+const THEMES = ['default', 'classic-indigo', 'warm-stone', 'mono-zinc', 'catppuccin'] as const
 const COMBOS = THEMES.flatMap((themeId) =>
   (['light', 'dark'] as const).map((scheme) => ({ themeId, scheme }))
 )
@@ -118,7 +118,7 @@ function compareColor(actual: string, expected: string): { ok: boolean; delta: s
       dg <= COLOR_CHANNEL_TOLERANCE &&
       db <= COLOR_CHANNEL_TOLERANCE &&
       da <= COLOR_ALPHA_TOLERANCE,
-    delta: `Δrgb=(${dr.toFixed(1)}, ${dg.toFixed(1)}, ${db.toFixed(1)}) Δa=${da.toFixed(3)}`
+    delta: `Î”rgb=(${dr.toFixed(1)}, ${dg.toFixed(1)}, ${db.toFixed(1)}) Î”a=${da.toFixed(3)}`
   }
 }
 
@@ -189,8 +189,8 @@ async function openShowcase(page: Page): Promise<void> {
   })
 }
 
-test.describe('C8 — third-party computed-style conformance', () => {
-  test('CodeMirror, KaTeX and Mermaid follow the theme across both schemes of all 4 built-in themes', async ({
+test.describe('C8 â€” third-party computed-style conformance', () => {
+  test('CodeMirror, KaTeX and Mermaid follow the theme across both schemes of All 5 built-in themes', async ({
     page,
     request
   }) => {
@@ -253,7 +253,7 @@ test.describe('C8 — third-party computed-style conformance', () => {
       const expectedFontSize = katexSizes.parent * KATEX_FONT_RATIO
       expect(
         Math.abs(katexSizes.child - expectedFontSize),
-        `${label} KaTeX font-size must stay ${KATEX_FONT_RATIO}× its parent (child=${katexSizes.child}, parent=${katexSizes.parent})`
+        `${label} KaTeX font-size must stay ${KATEX_FONT_RATIO}Ã— its parent (child=${katexSizes.child}, parent=${katexSizes.parent})`
       ).toBeLessThanOrEqual(FONT_SIZE_TOLERANCE_PX)
 
       // --- Mermaid (owner decision 2: scheme-matched, transparent) ---
@@ -284,14 +284,14 @@ test.describe('C8 — third-party computed-style conformance', () => {
 })
 
 /**
- * CSS layer precedence (Phase 1, docs/PLAN_UI_UX_OVERHAUL.md §Phase 1).
+ * CSS layer precedence (Phase 1, docs/PLAN_UI_UX_OVERHAUL.md Â§Phase 1).
  *
  * Layer order is `@layer third-party, mantine;` with RTWiki CSS unlayered
  * above both (src/web/theme/layers.css). These probes read computed styles
  * in a real browser so the precedence is proven, not assumed from source
  * order:
  *
- * (a) Unlayered RTWiki beats Mantine layered — carrier: the resting
+ * (a) Unlayered RTWiki beats Mantine layered â€” carrier: the resting
  *     (unchecked, enabled) showcase checkbox. customization.css paints
  *     `.mantine-Checkbox-input:not(:checked):not(:disabled):not([data-indeterminate])`
  *     with `background-color: var(--rtwiki-surface-chrome)` unlayered; Mantine's
@@ -300,7 +300,7 @@ test.describe('C8 — third-party computed-style conformance', () => {
  *     specificity alone, so this probe proves the outcome; the layer
  *     mechanism itself is proven by probe (b) plus the built-CSS layer-order
  *     assertion in tests/code-highlighting-bundle.test.ts.
- * (b) Mantine layered beats third-party layered — carrier: a Badge inside
+ * (b) Mantine layered beats third-party layered â€” carrier: a Badge inside
  *     BlockNote's `.bn-mantine` root on a Rich Note. BlockNote's layered
  *     stylesheet paints `.bn-mantine .mantine-Badge-root` with
  *     `background-color: var(--bn-colors-tooltip-background)` (higher
@@ -309,7 +309,7 @@ test.describe('C8 — third-party computed-style conformance', () => {
  *     Mantine-layered same-property declaration, and no Badge mounts
  *     naturally inside the editor, so the probe mounts a span carrying a
  *     real rendered Badge's exact class list (hashed Mantine 9 classes
- *     included) inside the live `.bn-mantine` root — both production
+ *     included) inside the live `.bn-mantine` root â€” both production
  *     stylesheets then genuinely compete on one element.
  */
 test.describe('CSS layer precedence', () => {
@@ -350,17 +350,17 @@ test.describe('CSS layer precedence', () => {
     // cannot distinguish which layer won.
     expect(
       compareColor(reading.pane, reading.mantineResting).ok,
-      `layer (a): precondition — --rtwiki-surface-chrome (${reading.pane}) must differ from Mantine resting white (${reading.mantineResting})`
+      `layer (a): precondition â€” --rtwiki-surface-chrome (${reading.pane}) must differ from Mantine resting white (${reading.mantineResting})`
     ).toBe(false)
     const paneResult = compareColor(reading.actual, reading.pane)
     expect(
       paneResult.ok,
-      `layer (a): unlayered RTWiki rule must win — actual ${reading.actual} must equal resolved --rtwiki-surface-chrome ${reading.pane} (Δ ${paneResult.delta})`
+      `layer (a): unlayered RTWiki rule must win â€” actual ${reading.actual} must equal resolved --rtwiki-surface-chrome ${reading.pane} (Î” ${paneResult.delta})`
     ).toBe(true)
     const mantineResult = compareColor(reading.actual, reading.mantineResting)
     expect(
       mantineResult.ok,
-      `layer (a): Mantine layered resting background must lose — actual ${reading.actual} must differ from ${reading.mantineResting}`
+      `layer (a): Mantine layered resting background must lose â€” actual ${reading.actual} must differ from ${reading.mantineResting}`
     ).toBe(false)
   })
 
@@ -445,17 +445,17 @@ test.describe('CSS layer precedence', () => {
     // cannot distinguish which layer won.
     expect(
       compareColor(reading.mantineBackground, reading.bnBackground).ok,
-      `layer (b): precondition — Mantine filled background (${reading.mantineBackground}) must differ from BlockNote tooltip background (${reading.bnBackground})`
+      `layer (b): precondition â€” Mantine filled background (${reading.mantineBackground}) must differ from BlockNote tooltip background (${reading.bnBackground})`
     ).toBe(false)
     const mantineResult = compareColor(reading.actual, reading.mantineBackground)
     expect(
       mantineResult.ok,
-      `layer (b): Mantine layered rule must win — actual ${reading.actual} must equal the in-host resolved --mantine-primary-color-filled ${reading.mantineBackground} (Δ ${mantineResult.delta})`
+      `layer (b): Mantine layered rule must win â€” actual ${reading.actual} must equal the in-host resolved --mantine-primary-color-filled ${reading.mantineBackground} (Î” ${mantineResult.delta})`
     ).toBe(true)
     const bnResult = compareColor(reading.actual, reading.bnBackground)
     expect(
       bnResult.ok,
-      `layer (b): BlockNote third-party token must lose — actual ${reading.actual} must differ from ${reading.bnBackground}`
+      `layer (b): BlockNote third-party token must lose â€” actual ${reading.actual} must differ from ${reading.bnBackground}`
     ).toBe(false)
   })
 })

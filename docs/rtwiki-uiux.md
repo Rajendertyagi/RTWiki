@@ -844,7 +844,7 @@ Every theme change must be verified in **both** colour schemes. A light-only che
 The engine is implemented and four themes are registered: `default` ("Studio Blue"),
 `classic-indigo` ("Classic Indigo"), `warm-stone` ("Warm Stone") and `mono-zinc`
 ("Mono Zinc") — added in Phase 5 under the owner-confirmed roster of 2026-12-14.
-Catppuccin and Nord were **not** adopted; the roster above replaces them (Decision 5
+Catppuccin and Nord were **not** adopted in that roster; Catppuccin has since been added as a native theme from its official Latte/Mocha palette (ADR-056), while Nord remains not adopted (Decision 5
 records the original first-slice scope). The Settings theme picker was built in
 Phase 6 as `<ThemePreviewSwatch>` radio cards. The light/dark variant continues to
 be owned and persisted by Mantine's own `data-mantine-color-scheme`; only the theme
@@ -858,7 +858,7 @@ identity is RTWiki's to store, under the `rtwiki-theme-id` key.
 | Region-named tokens across 14 stylesheets | `src/web/**/*.module.css` | Built |
 | Editor surface bound to the canvas token | `rich-editor.module.css` | Built |
 | Theme picker UI | `src/web/features/settings/settings-workspace.tsx` + `src/web/components/theme-preview-swatch.tsx` | **Built (Phase 6).** `<ThemePreviewSwatch>` radio cards (`role="radiogroup"`/`radio`, APG roving tabindex) driven by `--swatch-*` custom properties; labels are the JSON theme `name`s from the server appearance list |
-| Catppuccin, Nord | — | **Not adopted.** The shipped roster is `classic-indigo`, `warm-stone`, `mono-zinc` (owner decision 2026-12-14) |
+| Catppuccin, Nord | — | **Catppuccin adopted 2026-12-14** as the fifth theme from its official Latte/Mocha palette (ADR-056); **Nord not adopted.** Shipped roster: `default`, `classic-indigo`, `warm-stone`, `mono-zinc`, `catppuccin` |
 
 Adding a theme is therefore a JSON data entry under `src/web/themes/` (discovered at
 build time via `import.meta.glob`) — the picker enumerates the server appearance
@@ -884,7 +884,7 @@ The tuple is `(themeId, variant)`. The **variant** is owned and persisted by Man
 
 ### Decision 5: Approved scope for the first slice
 
-**Engine plus the Default theme only (first slice, historical).** Catppuccin and Nord were the contemplated later additions, to be sourced from their official palettes, not invented. This was a scope decision, not an oversight — and it has since been superseded: Phase 5 shipped `classic-indigo`, `warm-stone` and `mono-zinc` from official Tailwind/Mantine built-in scales under the owner-confirmed roster of 2026-12-14, and Catppuccin/Nord were not adopted.
+**Engine plus the Default theme only (first slice, historical).** Catppuccin and Nord were the contemplated later additions, to be sourced from their official palettes, not invented. This was a scope decision, not an oversight — and it has since been superseded: Phase 5 shipped `classic-indigo`, `warm-stone` and `mono-zinc` from official Tailwind/Mantine built-in scales under the owner-confirmed roster of 2026-12-14, and Catppuccin/Nord were not adopted then. Catppuccin has since been added as a native theme from its official palette (ADR-056); Nord was not adopted.
 
 Delivered in the first slice: the registry module, the per-scheme resolver, provider wiring, the Default theme entry, and the UI labels corrected to plain `Light` / `Dark`.
 
@@ -1484,11 +1484,11 @@ The agreed sequence, with reasoning for the order:
 | 6 | **Markdown and diagram toolbars** (F15) | A **missing feature**, not styling. Needs an owner decision on which controls each type gets before any code is written — a toolbar is a product choice, and guessing would be re-work |
 | 7 | **Utilities as tabs** (F16) | Also a feature, and a larger one: a new pseudo-page kind in the tab model. F15 and F16 share a prerequisite — a decision about how non-note views join the tab strip — so they are ordered together |
 | 8 | **Cosmetic polish** - F6 (toolbar grouping/labels), F4 (stale test) | F8 is done: 360 test pages removed, 4 unidentified pages left for an owner decision. The rest is independent or low-risk |
-| ~~9~~ | ~~**Theme picker UI** — the control that writes `rtwiki-theme-id`, plus Catppuccin and Nord from their official palettes~~ | **DONE (Phases 5–6).** Four themes shipped (`default`, `classic-indigo`, `warm-stone`, `mono-zinc` — Catppuccin/Nord not adopted, owner roster 2026-12-14) and the picker built as `<ThemePreviewSwatch>` radio cards; the provider identity-swap risk (Decision 6) is verified by `settings-nav.pwspec.ts` |
+| ~~9~~ | ~~**Theme picker UI** — the control that writes `rtwiki-theme-id`, plus Catppuccin and Nord from their official palettes~~ | **DONE (Phases 5–6).** Five themes shipped (`default`, `classic-indigo`, `warm-stone`, `mono-zinc`, `catppuccin` from its official Latte/Mocha palette per ADR-056; Nord not adopted, owner roster) and the picker built as `<ThemePreviewSwatch>` radio cards; the provider identity-swap risk (Decision 6) is verified by `settings-nav.pwspec.ts` |
 
 ### Out of scope for this cycle
 
-- Catppuccin and Nord theme entries — not adopted; the shipped roster is `classic-indigo`, `warm-stone`, `mono-zinc` (Phase 5, owner decision 2026-12-14; see Decision 5 in §6)
+- Catppuccin theme entry — adopted as a native theme from its official palette (ADR-056); Nord not adopted. Shipped roster: `default`, `classic-indigo`, `warm-stone`, `mono-zinc`, `catppuccin` (owner decision 2026-12-14; see Decision 5 in §6)
 - BlockNote or Mermaid per-theme adaptation (Decision 2 in §6)
 - Any change to `TabStrip` (hard constraint)
 - Native desktop behaviour verification (no Rust toolchain available)

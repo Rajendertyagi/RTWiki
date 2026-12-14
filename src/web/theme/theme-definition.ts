@@ -44,7 +44,15 @@ export const themeDefinitionSchema = z.strictObject({
       dark: z.string().min(1)
     })
     .optional(),
-  colors: z.record(z.string(), colorTuple).optional()
+  colors: z.record(z.string(), colorTuple).optional(),
+  // Optional per-theme canvas override (ADR-056): a theme may declare its own
+  // light/dark canvas instead of the universal `#ffffff` / `dark[7]`.
+  canvas: z
+    .strictObject({
+      light: hexColor.optional(),
+      dark: hexColor.optional()
+    })
+    .optional()
 })
 
 export type ThemeDefinition = z.infer<typeof themeDefinitionSchema>
@@ -57,6 +65,7 @@ export interface ParsedThemeDefinition {
   primaryShade?: number | { light: number; dark: number }
   accent?: { light: string; dark: string }
   colors?: Record<string, string[]>
+  canvas?: { light?: string; dark?: string }
 }
 
 /** Validates a theme JSON payload. Throws with a precise message on any error. */
@@ -68,6 +77,7 @@ export function parseThemeDefinition(input: unknown): ParsedThemeDefinition {
     primaryColor: definition.primaryColor,
     ...(definition.primaryShade !== undefined ? { primaryShade: definition.primaryShade } : {}),
     ...(definition.accent !== undefined ? { accent: definition.accent } : {}),
+    ...(definition.canvas !== undefined ? { canvas: definition.canvas } : {}),
     ...(definition.colors !== undefined
       ? {
           colors: Object.fromEntries(Object.entries(definition.colors).map(([k, v]) => [k, [...v]]))

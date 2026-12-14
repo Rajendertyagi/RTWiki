@@ -21,12 +21,6 @@
   min-height: 0;
 }
 
-.toolbarArea {
-  background: var(--rtwiki-surface-chrome, var(--mantine-color-body));
-  border-bottom: 1px solid var(--mantine-color-default-border, var(--mantine-color-default-border));
-  padding: var(--mantine-spacing-xs) var(--mantine-spacing-sm);
-}
-
 .blockNoteWrapper {
   flex: 1;
   min-width: 0;

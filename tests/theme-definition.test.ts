@@ -37,15 +37,15 @@ describe('default theme JSON', () => {
     ])
     expect(parsed.colors?.dark).toEqual([
       '#f1f5f9',
+      '#e2e8f0',
       '#cbd5e1',
       '#94a3b8',
       '#64748b',
       '#475569',
       '#334155',
-      '#27303f',
-      '#1a202c',
-      '#131822',
-      '#0d1118'
+      '#1e293b',
+      '#0f172a',
+      '#020617'
     ])
     expect(parsed.colors?.blue).toEqual([
       '#eff6ff',
@@ -115,6 +115,26 @@ describe('theme definition validation', () => {
 
   it('rejects the retired DTCG shape', () => {
     expect(() => parseThemeDefinition({ id: 'x', version: 1, tokens: {} })).toThrow()
+  })
+
+  it('accepts an optional canvas override and rejects non-hex canvas values', () => {
+    const parsed = parseThemeDefinition({
+      schemaVersion: 1,
+      id: 'catppuccin',
+      name: 'Catppuccin',
+      primaryColor: 'violet',
+      canvas: { light: '#eff1f5' }
+    })
+    expect(parsed.canvas).toEqual({ light: '#eff1f5' })
+    expect(() =>
+      parseThemeDefinition({
+        schemaVersion: 1,
+        id: 'catppuccin',
+        name: 'Catppuccin',
+        primaryColor: 'violet',
+        canvas: { light: 'white' }
+      })
+    ).toThrow()
   })
 
   it('accepts a minimal no-colors theme with an accent', () => {

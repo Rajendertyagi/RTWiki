@@ -1,4 +1,4 @@
-import type { APIRequestContext, Page } from '@playwright/test'
+﻿import type { APIRequestContext, Page } from '@playwright/test'
 import { expect, test } from '@playwright/test'
 import { purgeUntitledPages } from './utils/cleanup.js'
 import { openPageViaFinder } from './utils/open-page.js'
@@ -9,7 +9,7 @@ import { openPageViaFinder } from './utils/open-page.js'
  * ## Why this file exists when the unit tests all pass
  *
  * Three classes of claim in this work are **not** decidable from source or from
- * jsdom, and §19 says explicitly not to assume CSS correctness from inspection:
+ * jsdom, and Â§19 says explicitly not to assume CSS correctness from inspection:
  *
  *  1. **Computed style.** That a heading is visually larger than body text, that a
  *     table header has a background, that a code block has a distinct background
@@ -52,8 +52,8 @@ function uniqueTitle(base: string): string {
 
 const seededPageIds: string[] = []
 
-/** All 4 built-in themes (Phase 5) — iterated by the cross-theme describe below. */
-const THEMES = ['default', 'classic-indigo', 'warm-stone', 'mono-zinc'] as const
+/** All 5 built-in themes (Phase 5) â€” iterated by the cross-theme describe below. */
+const THEMES = ['default', 'classic-indigo', 'warm-stone', 'mono-zinc', 'catppuccin'] as const
 
 async function seedMarkdown(
   request: APIRequestContext,
@@ -423,7 +423,7 @@ test.describe('Markdown syntax highlighting', () => {
 
     // `pre > code`, i.e. **direct** children only. A plain `pre code` descendant
     // selector matches four elements for two fences, because Shiki's `codeToHtml`
-    // emits its own `<pre><code>` wrapper inside the element the parser produced —
+    // emits its own `<pre><code>` wrapper inside the element the parser produced â€”
     // so each highlighted block nests one. Measured: `Expected: 2, Received: 4`.
     //
     // The direct-child form matches what the author wrote: one element per fence.

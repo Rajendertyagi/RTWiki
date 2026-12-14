@@ -703,7 +703,7 @@ test.describe('File Note Phase 2 editing', () => {
     const light = await flushStyles()
     expect(light.hostBg).toBe(light.rowBg)
     expect(light.hostBorderBottomWidth).toBe('0px')
-    expect(light.rowBorderBottomWidth).toBe('1px')
+    expect(light.rowBorderBottomWidth).toBe('0px')
     expect(light.ebarRadius).toBe('0px')
     expect(light.previewBorderTopWidth).toBe('0px')
     expect(light.previewRadius).toBe('0px')
@@ -718,7 +718,7 @@ test.describe('File Note Phase 2 editing', () => {
     const dark = await flushStyles()
     expect(dark.hostBg).toBe(dark.rowBg)
     expect(dark.hostBorderBottomWidth).toBe('0px')
-    expect(dark.rowBorderBottomWidth).toBe('1px')
+    expect(dark.rowBorderBottomWidth).toBe('0px')
     expect(dark.ebarRadius).toBe('0px')
     expect(dark.previewBorderTopWidth).toBe('0px')
     expect(dark.previewRadius).toBe('0px')
@@ -1354,7 +1354,10 @@ test.describe('File Note Phase 2 editing', () => {
       buffer: Buffer.from(buildCfbFixture())
     })
     await expect(page.getByTestId('file-note-workspace')).toBeVisible({ timeout: 20_000 })
-    await expect(page.getByTestId('file-note-no-searchable-text')).toBeVisible({ timeout: 20_000 })
+    // The notice renders once the legacy classification completes; under a
+    // fully loaded suite that can take well past 20s (seen as a load-sensitive
+    // flake), so this waits the conversion out rather than racing it.
+    await expect(page.getByTestId('file-note-no-searchable-text')).toBeVisible({ timeout: 90_000 })
     expect(await pageIdByTitle(page, stem)).toBeTruthy()
   })
 

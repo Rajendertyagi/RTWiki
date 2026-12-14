@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 1,
+  "id": "catppuccin",
+  "name": "Catppuccin",
+  "primaryColor": "violet",
+  "primaryShade": { "light": 7, "dark": 4 },
+  "canvas": { "light": "#eff1f5" },
+  "colors": {
+    "gray": [
+      "#eff1f5",
+      "#e6e9ef",
+      "#dce0e8",
+      "#acb0be",
+      "#9ca0b0",
+      "#8c8fa1",
+      "#6c6f85",
+      "#5c5f77",
+      "#4c4f69",
+      "#4c4f69"
+    ],
+    "dark": [
+      "#cdd6f4",
+      "#bac2de",
+      "#a6adc8",
+      "#7f849c",
+      "#585b70",
+      "#45475a",
+      "#313244",
+      "#1e1e2e",
+      "#181825",
+      "#11111b"
+    ]
+  }
+}

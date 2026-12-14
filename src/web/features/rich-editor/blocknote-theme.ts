@@ -76,15 +76,16 @@ function highlightPair(
   scheme: 'light' | 'dark',
   surfaces: ResolvedSurfaceSet
 ): HighlightPair {
-  return scheme === 'light'
-    ? {
-        text: tupleAt(tuple, 7, surfaces.text),
-        background: tupleAt(tuple, 1, surfaces.canvas)
-      }
-    : {
-        text: tupleAt(tuple, 2, surfaces.text),
-        background: tupleAt(tuple, 8, surfaces.canvas)
-      }
+  const text = tupleAt(tuple, scheme === 'light' ? 7 : 2, surfaces.text)
+  const raw =
+    scheme === 'light' ? tupleAt(tuple, 1, surfaces.canvas) : tupleAt(tuple, 8, surfaces.canvas)
+  // A highlight whose fill collapses onto the canvas is invisible (e.g. a
+  // published tuple index that equals the ladder's canvas step). Fall back to
+  // the nearest contrasting structural surface rather than weakening the
+  // visibility guarantee.
+  const background =
+    raw === surfaces.canvas ? (scheme === 'light' ? surfaces.rail : surfaces.floating) : raw
+  return { text, background }
 }
 
 function schemeTheme(
@@ -153,12 +154,13 @@ function schemeTheme(
  */
 export function buildBlockNoteTheme(
   theme: MantineTheme,
-  themeId?: string
+  themeId?: string,
+  canvas?: { light?: string; dark?: string }
 ): {
   light: BlockNoteTheme
   dark: BlockNoteTheme
 } {
-  const surfaces = resolveThemeSurfaces({ id: themeId, colors: theme.colors })
+  const surfaces = resolveThemeSurfaces({ id: themeId, canvas, colors: theme.colors })
   const accent = virtualAccent(theme)
   const filledLight = resolvePrimaryFilledHex(
     {

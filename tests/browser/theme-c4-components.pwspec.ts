@@ -1,7 +1,7 @@
-import { type APIRequestContext, expect, type Page, test } from '@playwright/test'
+﻿import { type APIRequestContext, expect, type Page, test } from '@playwright/test'
 
 /**
- * Gate C4 — rendered Mantine component conformance.
+ * Gate C4 â€” rendered Mantine component conformance.
  *
  * S2 proves the app's own CSS rules paint their SSoT tokens. C4 proves the same
  * for REAL Mantine components: every family/variant/state used by RTWiki is
@@ -19,7 +19,7 @@ import { type APIRequestContext, expect, type Page, test } from '@playwright/tes
  *
  * Tolerances are the S2 contract: colour channels <=2/255, alpha <=0.02.
  * Narrow, documented exceptions (the three risky keys, decision 3) are encoded
- * as data with the owning variable — never a blanket skip.
+ * as data with the owning variable â€” never a blanket skip.
  *
  * Every failure is collected into an actionable list naming component, variant,
  * state, property, expected role/var and actual value.
@@ -29,9 +29,9 @@ import { type APIRequestContext, expect, type Page, test } from '@playwright/tes
 // Matrix (reused from theme-s2-conformance.pwspec.ts)
 // ---------------------------------------------------------------------------
 
-const THEMES = ['default', 'classic-indigo', 'warm-stone', 'mono-zinc'] as const
+const THEMES = ['default', 'classic-indigo', 'warm-stone', 'mono-zinc', 'catppuccin'] as const
 
-/** All 4 built-in themes x both schemes (8 combos) — the C4 matrix. */
+/** All 5 built-in themes x both schemes (10 combos) â€” the C4 matrix. */
 const COMBOS = THEMES.flatMap((themeId) =>
   (['light', 'dark'] as const).map((scheme) => ({ themeId, scheme }))
 )
@@ -53,7 +53,7 @@ const COLOR_CHANNEL_TOLERANCE = 2
 const COLOR_ALPHA_TOLERANCE = 0.02
 
 // ---------------------------------------------------------------------------
-// Colour helpers (Node side) — copied from the S2 gate
+// Colour helpers (Node side) â€” copied from the S2 gate
 // ---------------------------------------------------------------------------
 
 interface Rgb {
@@ -143,7 +143,7 @@ function compareColor(actual: string, expected: string): Comparison {
     da <= COLOR_ALPHA_TOLERANCE
   return {
     ok,
-    delta: `Δrgb=(${dr.toFixed(1)}, ${dg.toFixed(1)}, ${db.toFixed(1)}) Δa=${da.toFixed(3)} (tol ${COLOR_CHANNEL_TOLERANCE}/255)`
+    delta: `Î”rgb=(${dr.toFixed(1)}, ${dg.toFixed(1)}, ${db.toFixed(1)}) Î”a=${da.toFixed(3)} (tol ${COLOR_CHANNEL_TOLERANCE}/255)`
   }
 }
 
@@ -152,7 +152,7 @@ function compareColor(actual: string, expected: string): Comparison {
  *
  * Threshold 2.0 is deliberately below WCAG AA text (4.5) because the
  * `default` theme's dark filled primary is Mantine's own pattern:
- * white on blue[4] #60a5fa = 2.54:1 — any threshold above 2.54 would fail
+ * white on blue[4] #60a5fa = 2.54:1 â€” any threshold above 2.54 would fail
  * the shipped default theme. 2.0 still catches the inverted-shade defect:
  * pre-fix mono-zinc dark (primaryShade dark 1) painted white text on
  * zinc[1] #f4f4f5 at 1.10:1, because Mantine's defaultVariantColorsResolver
@@ -417,11 +417,11 @@ async function openShowcase(page: Page): Promise<void> {
 }
 
 // ---------------------------------------------------------------------------
-// Static case inventory — read on page load, no interaction
+// Static case inventory â€” read on page load, no interaction
 // ---------------------------------------------------------------------------
 
 const STATIC_CASES: readonly C4Case[] = [
-  // Button — filled (Mantine-owned accent fill + accent-contrast text)
+  // Button â€” filled (Mantine-owned accent fill + accent-contrast text)
   c(
     'button/filled/text',
     'Button',
@@ -442,7 +442,7 @@ const STATIC_CASES: readonly C4Case[] = [
     element('--button-bg'),
     'theme-showcase.tsx C4 role fixture (accent)'
   ),
-  // Button — light (RTWiki text, Mantine accent tint)
+  // Button â€” light (RTWiki text, Mantine accent tint)
   c(
     'button/light/text',
     'Button',
@@ -463,7 +463,7 @@ const STATIC_CASES: readonly C4Case[] = [
     element('--button-bg'),
     'theme-showcase.tsx C4 role fixture'
   ),
-  // Button — subtle (RTWiki text, transparent fill)
+  // Button â€” subtle (RTWiki text, transparent fill)
   c(
     'button/subtle/text',
     'Button',
@@ -484,7 +484,7 @@ const STATIC_CASES: readonly C4Case[] = [
     element('--button-bg'),
     'theme-showcase.tsx C4 role fixture (none)'
   ),
-  // Button — outline (RTWiki text + border, transparent fill)
+  // Button â€” outline (RTWiki text + border, transparent fill)
   c(
     'button/outline/text',
     'Button',
@@ -515,7 +515,7 @@ const STATIC_CASES: readonly C4Case[] = [
     element('--button-bg'),
     'theme-showcase.tsx C4 role fixture (none)'
   ),
-  // Button — default (decision 3: neutral-default, not flattened)
+  // Button â€” default (decision 3: neutral-default, not flattened)
   c(
     'button/default/text',
     'Button',
@@ -546,7 +546,7 @@ const STATIC_CASES: readonly C4Case[] = [
     root('--mantine-color-default-border'),
     'css-variables.ts:51 (default-border -> border)'
   ),
-  // Button — disabled (decision 3: disabled surface preserved)
+  // Button â€” disabled (decision 3: disabled surface preserved)
   c(
     'button/disabled/text',
     'Button',
@@ -568,7 +568,7 @@ const STATIC_CASES: readonly C4Case[] = [
     'css-variables.ts:63-67 (risky key, decision 3)'
   ),
 
-  // ActionIcon — same variant roles as Button
+  // ActionIcon â€” same variant roles as Button
   c(
     'actionicon/filled/text',
     'ActionIcon',
@@ -640,7 +640,7 @@ const STATIC_CASES: readonly C4Case[] = [
     'css-variables.ts:63-67 (risky key, decision 3)'
   ),
 
-  // Badge — accent variants
+  // Badge â€” accent variants
   c(
     'badge/light/text',
     'Badge',
@@ -702,7 +702,7 @@ const STATIC_CASES: readonly C4Case[] = [
     'theme-showcase.tsx C4 role fixture'
   ),
 
-  // Alert — accent variants (text follows role; background Mantine-owned)
+  // Alert â€” accent variants (text follows role; background Mantine-owned)
   c(
     'alert/light/text',
     'Alert',
@@ -744,7 +744,7 @@ const STATIC_CASES: readonly C4Case[] = [
     'theme-showcase.tsx C4 role fixture'
   ),
 
-  // Inputs — default / disabled / placeholder
+  // Inputs â€” default / disabled / placeholder
   c(
     'textinput/default/text',
     'TextInput',
@@ -837,7 +837,7 @@ const STATIC_CASES: readonly C4Case[] = [
     'theme-factory.ts:47-66'
   ),
 
-  // Toggles — off / on / disabled
+  // Toggles â€” off / on / disabled
   c(
     'switch/off/bg',
     'Switch',
@@ -929,7 +929,7 @@ const STATIC_CASES: readonly C4Case[] = [
     'Mantine Radio.css (disabled surface)'
   ),
 
-  // NavLink — default / selected / disabled (variant=light triggers the resolver)
+  // NavLink â€” default / selected / disabled (variant=light triggers the resolver)
   c(
     'navlink/default/text',
     'NavLink',
@@ -971,7 +971,7 @@ const STATIC_CASES: readonly C4Case[] = [
     'css-variables.ts:47 (inherited text)'
   ),
 
-  // SegmentedControl — selected / default + hardcoded root surface
+  // SegmentedControl â€” selected / default + hardcoded root surface
   c(
     'segmented/selected/text',
     'SegmentedControl',
@@ -993,7 +993,7 @@ const STATIC_CASES: readonly C4Case[] = [
     'theme-factory.ts HARDCODED_SURFACE_SLOTS.SegmentedControl'
   ),
 
-  // Kbd — hardcoded raised surface
+  // Kbd â€” hardcoded raised surface
   c(
     'kbd/root/bg',
     'Kbd',
@@ -1005,7 +1005,7 @@ const STATIC_CASES: readonly C4Case[] = [
     'theme-factory.ts HARDCODED_SURFACE_SLOTS.Kbd'
   ),
 
-  // Table / Paper / Card — surfaces
+  // Table / Paper / Card â€” surfaces
   c(
     'table/header/text',
     'Table',
@@ -1039,7 +1039,7 @@ const STATIC_CASES: readonly C4Case[] = [
 ]
 
 // ---------------------------------------------------------------------------
-// Interaction case inventory — hover / focus / floating layers
+// Interaction case inventory â€” hover / focus / floating layers
 // ---------------------------------------------------------------------------
 
 const HOVER_CASES: readonly C4Case[] = [
@@ -1259,7 +1259,8 @@ const PRIMARY_BY_THEME: Record<string, string> = {
   default: 'blue',
   'classic-indigo': 'accent',
   'warm-stone': 'teal',
-  'mono-zinc': 'zinc'
+  'mono-zinc': 'zinc',
+  catppuccin: 'violet'
 }
 
 function toRequests(cases: readonly C4Case[], tokens: RoleTokens, themeId?: string): ReadRequest[] {
@@ -1287,11 +1288,11 @@ function toRequests(cases: readonly C4Case[], tokens: RoleTokens, themeId?: stri
 }
 
 // ---------------------------------------------------------------------------
-// C4 — rendered component conformance across both schemes (all 4 built-in themes)
+// C4 â€” rendered component conformance across both schemes (All 5 built-in themes)
 // ---------------------------------------------------------------------------
 
-test.describe('C4 — rendered Mantine component conformance', () => {
-  test('every component/variant/state paints its SSoT role across both schemes of all 4 built-in themes', async ({
+test.describe('C4 â€” rendered Mantine component conformance', () => {
+  test('every component/variant/state paints its SSoT role across both schemes of All 5 built-in themes', async ({
     page,
     request
   }) => {
@@ -1308,7 +1309,7 @@ test.describe('C4 — rendered Mantine component conformance', () => {
       ['dark', new Map()]
     ])
     const statusTupleReadings = new Map<string, { themeId: string; value: string }[]>()
-    // Bug 1: rendered filled-control contrast table (all 8 combos).
+    // Bug 1: rendered filled-control contrast table (all 10 combos).
     const contrastTable: string[] = []
     const contrastFailures: string[] = []
 
@@ -1393,7 +1394,7 @@ test.describe('C4 — rendered Mantine component conformance', () => {
         // Cross-theme pixel stability applies to the light variants only.
         // Filled/outline variants resolve through the theme's primaryShade
         // index (Mantine's defaultVariantColorsResolver), which the
-        // confirmed Phase 5 roster sets per theme (7/6, 9/5, 8/5) — so
+        // confirmed Phase 5 roster sets per theme (7/6, 9/5, 8/5) â€” so
         // their painted shade legitimately differs while the underlying
         // status tuples stay fixed (asserted below via the tuple vars).
         if (!reading.id.includes('-light')) continue
@@ -1454,7 +1455,7 @@ test.describe('C4 — rendered Mantine component conformance', () => {
         failures.push(...collectFailures(label, [testCase], tokens, [reading]))
         // Record whether the focus ring actually painted (Chromium's
         // :focus-visible heuristic is interaction-dependent, so this is
-        // evidence, not a hard assertion — the text-role check above is).
+        // evidence, not a hard assertion â€” the text-role check above is).
         const focusVisible = await target.evaluate((el) => el.matches(':focus-visible'))
         const outline = await target.evaluate((el) => getComputedStyle(el).outlineColor)
         test.info().annotations.push({
@@ -1588,11 +1589,11 @@ test.describe('C4 — rendered Mantine component conformance', () => {
     })
     expect(
       contrastTable.length,
-      `filled contrast must be measured for all 8 combos x 3 controls:\n${contrastTable.join('\n')}`
-    ).toBe(24)
+      `filled contrast must be measured for all 10 combos x 3 controls:\n${contrastTable.join('\n')}`
+    ).toBe(30)
     expect(
       contrastFailures,
-      `primary filled controls must clear ${FILLED_CONTRAST_MIN}:1 in all 8 combos:\n${contrastTable.join('\n')}`
+      `primary filled controls must clear ${FILLED_CONTRAST_MIN}:1 in all 10 combos:\n${contrastTable.join('\n')}`
     ).toEqual([])
 
     // Non-vacuity: the fixed status palette must actually be published and used.

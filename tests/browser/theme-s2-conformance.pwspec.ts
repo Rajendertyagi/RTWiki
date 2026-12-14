@@ -1,14 +1,14 @@
-import { type APIRequestContext, expect, type Page, test } from '@playwright/test'
+﻿import { type APIRequestContext, expect, type Page, test } from '@playwright/test'
 
 /**
- * Gate S2 — computed-style conformance (the gate whose absence produced
+ * Gate S2 â€” computed-style conformance (the gate whose absence produced
  * "green static gates but half-themed app").
  *
  * Static gates prove a token is *declared*. This gate proves a token is
  * *painted*: for every enumerated element/property it reads the ACTUAL
  * getComputedStyle value in a real browser and compares it with the RESOLVED
  * value of the SSoT custom property that element's CSS rule consumes. The
- * oracle is never a hardcoded colour/length — it is read from
+ * oracle is never a hardcoded colour/length â€” it is read from
  * `getComputedStyle(document.documentElement).getPropertyValue(...)` (for
  * colours, resolved through a probe so `oklch()` becomes the same `rgb()`
  * serialization getComputedStyle reports on the element).
@@ -21,16 +21,16 @@ import { type APIRequestContext, expect, type Page, test } from '@playwright/tes
  * variable, so a mismatch is an actionable worklist entry, not a black box.
  *
  * Narrow, documented exceptions (owner decisions 1 and 3) are encoded as data
- * with the specific Mantine variable and reason — never a blanket skip.
+ * with the specific Mantine variable and reason â€” never a blanket skip.
  */
 
 // ---------------------------------------------------------------------------
 // Matrix
 // ---------------------------------------------------------------------------
 
-const THEMES = ['default', 'classic-indigo', 'warm-stone', 'mono-zinc'] as const
+const THEMES = ['default', 'classic-indigo', 'warm-stone', 'mono-zinc', 'catppuccin'] as const
 
-/** All 4 built-in themes x both schemes (8 combos) — the S2 matrix. */
+/** All 5 built-in themes x both schemes (10 combos) â€” the S2 matrix. */
 const COMBOS = THEMES.flatMap((themeId) =>
   (['light', 'dark'] as const).map((scheme) => ({ themeId, scheme }))
 )
@@ -90,7 +90,7 @@ interface Rgb {
 }
 
 /**
- * Oklch -> sRGB 0-255 using the same Björn Ottosson matrices as the
+ * Oklch -> sRGB 0-255 using the same BjÃ¶rn Ottosson matrices as the
  * application's own `src/web/theme/contrast.ts`, so the oracle compares
  * channels rather than serialization strings.
  */
@@ -196,7 +196,7 @@ function compareValue(valueClass: ValueClass, actual: string, expected: string):
       da <= COLOR_ALPHA_TOLERANCE
     return {
       ok,
-      delta: `Δrgb=(${dr.toFixed(1)}, ${dg.toFixed(1)}, ${db.toFixed(1)}) Δa=${da.toFixed(3)} (tol ${COLOR_CHANNEL_TOLERANCE}/255)`
+      delta: `Î”rgb=(${dr.toFixed(1)}, ${dg.toFixed(1)}, ${db.toFixed(1)}) Î”a=${da.toFixed(3)} (tol ${COLOR_CHANNEL_TOLERANCE}/255)`
     }
   }
 
@@ -209,7 +209,7 @@ function compareValue(valueClass: ValueClass, actual: string, expected: string):
     const delta = Math.abs(left - right)
     return {
       ok: delta <= LENGTH_TOLERANCE_PX,
-      delta: `Δ=${delta.toFixed(2)}px (tol ${LENGTH_TOLERANCE_PX}px)`
+      delta: `Î”=${delta.toFixed(2)}px (tol ${LENGTH_TOLERANCE_PX}px)`
     }
   }
 
@@ -220,7 +220,7 @@ function compareValue(valueClass: ValueClass, actual: string, expected: string):
       return { ok: false, delta: `unparseable actual="${actual}" expected="${expected}"` }
     }
     const delta = Math.abs(left - right)
-    return { ok: delta === 0, delta: `Δ=${delta}ms (exact)` }
+    return { ok: delta === 0, delta: `Î”=${delta}ms (exact)` }
   }
 
   // z-index and font-weight: exact numeric comparison.
@@ -348,7 +348,7 @@ async function settingsSection(page: Page, label: string): Promise<void> {
 }
 
 // ---------------------------------------------------------------------------
-// Fixtures — one rich page and one markdown page
+// Fixtures â€” one rich page and one markdown page
 // ---------------------------------------------------------------------------
 
 let richPageId = ''
@@ -384,13 +384,13 @@ test.afterAll(async ({ request }) => {
     try {
       await request.delete(`/api/pages/${id}`)
     } catch {
-      // Already deleted — nothing to clean up.
+      // Already deleted â€” nothing to clean up.
     }
   }
 })
 
 // ===========================================================================
-// S2.1 — Shell chrome (dashboard, no tabs open)
+// S2.1 â€” Shell chrome (dashboard, no tabs open)
 // ===========================================================================
 
 const SHELL_CHROME: readonly ConformanceCase[] = [
@@ -414,9 +414,17 @@ const SHELL_CHROME: readonly ConformanceCase[] = [
     id: 'status-bar/bg',
     selector: '[data-testid="workspace-status-bar"]',
     property: 'background-color',
-    token: '--rtwiki-chrome-bg',
+    token: '--rtwiki-surface-rail',
     valueClass: 'color',
     source: 'src/web/features/workspace/status-bar.module.css:12 (.bar)'
+  },
+  {
+    id: 'status-bar/border-top',
+    selector: '[data-testid="workspace-status-bar"]',
+    property: 'border-top-color',
+    token: '--rtwiki-chrome-hairline',
+    valueClass: 'color',
+    source: 'src/web/features/workspace/status-bar.module.css:11 (.bar)'
   },
   {
     id: 'status-bar/min-height',
@@ -425,14 +433,6 @@ const SHELL_CHROME: readonly ConformanceCase[] = [
     token: '--rtwiki-status-bar-height',
     valueClass: 'length',
     source: 'src/web/features/workspace/status-bar.module.css:9 (.bar)'
-  },
-  {
-    id: 'status-bar/border-top',
-    selector: '[data-testid="workspace-status-bar"]',
-    property: 'border-top-color',
-    token: '--mantine-color-default-border',
-    valueClass: 'color',
-    source: 'src/web/features/workspace/status-bar.module.css:11 (.bar)'
   },
   {
     id: 'utility-rail/bg',
@@ -444,8 +444,8 @@ const SHELL_CHROME: readonly ConformanceCase[] = [
   }
 ]
 
-test.describe('S2.1 — shell chrome conformance', () => {
-  test('tab strip, sidebar, status bar and utility rail paint their SSoT tokens across both schemes of all 4 built-in themes', async ({
+test.describe('S2.1 â€” shell chrome conformance', () => {
+  test('tab strip, sidebar, status bar and utility rail paint their SSoT tokens across both schemes of All 5 built-in themes', async ({
     page,
     request
   }) => {
@@ -465,7 +465,7 @@ test.describe('S2.1 — shell chrome conformance', () => {
 })
 
 // ===========================================================================
-// S2.2 — Settings surfaces
+// S2.2 â€” Settings surfaces
 // ===========================================================================
 
 const SETTINGS_CASES: readonly ConformanceCase[] = [
@@ -543,7 +543,7 @@ const SETTINGS_CASES: readonly ConformanceCase[] = [
  * (`buildPrePaintSurfaceVariables` in `src/web/theme/css-variables.ts`, since
  * Phase 2) rather than asserted as RTWiki-owned tokens here. Visual validation
  * completed in Phase 5 (W-006 retired; evidence in `docs/evidence/`). They are
- * narrow, documented exceptions — not skipped assertions relabelled as intentional.
+ * narrow, documented exceptions â€” not skipped assertions relabelled as intentional.
  */
 const SETTINGS_MANTINE_EXCEPTIONS: readonly MantineDefaultException[] = [
   {
@@ -584,8 +584,8 @@ const SETTINGS_MANTINE_EXCEPTIONS: readonly MantineDefaultException[] = [
   }
 ]
 
-test.describe('S2.2 — settings surface conformance', () => {
-  test('nav, buttons, inputs, segmented control and switch paint their SSoT tokens across both schemes of all 4 built-in themes', async ({
+test.describe('S2.2 â€” settings surface conformance', () => {
+  test('nav, buttons, inputs, segmented control and switch paint their SSoT tokens across both schemes of All 5 built-in themes', async ({
     page,
     request
   }) => {
@@ -628,7 +628,7 @@ test.describe('S2.2 — settings surface conformance', () => {
 })
 
 // ===========================================================================
-// S2.3 — Dashboard surfaces (page cards + a real Mantine Badge)
+// S2.3 â€” Dashboard surfaces (page cards + a real Mantine Badge)
 // ===========================================================================
 
 const DASHBOARD_CASES: readonly ConformanceCase[] = [
@@ -650,8 +650,8 @@ const DASHBOARD_CASES: readonly ConformanceCase[] = [
   }
 ]
 
-test.describe('S2.3 — dashboard surface conformance', () => {
-  test('page cards paint their SSoT tokens and the trash badge paints its gray-light token across both schemes of all 4 built-in themes', async ({
+test.describe('S2.3 â€” dashboard surface conformance', () => {
+  test('page cards paint their SSoT tokens and the trash badge paints its gray-light token across both schemes of All 5 built-in themes', async ({
     page,
     request
   }) => {
@@ -669,7 +669,7 @@ test.describe('S2.3 — dashboard surface conformance', () => {
 
       // The Trash header Badge (variant="light" color="gray") is a NEUTRAL
       // surface, not a Decision 1 status colour: Decision 1 fixes only the
-      // status palettes (red/teal/orange — asserted cross-theme in the C4
+      // status palettes (red/teal/orange â€” asserted cross-theme in the C4
       // spec), while each built-in theme legitimately defines its own gray
       // tuple (Phase 5 roster), so --mantine-color-gray-light differs per
       // theme by design. Assert the badge paints its owning token in every
@@ -696,7 +696,7 @@ test.describe('S2.3 — dashboard surface conformance', () => {
 })
 
 // ===========================================================================
-// S2.4 — Document surfaces (rich editor, markdown preview, tab z-index, popover)
+// S2.4 â€” Document surfaces (rich editor, markdown preview, tab z-index, popover)
 // ===========================================================================
 
 const DOCUMENT_CASES: readonly ConformanceCase[] = [
@@ -704,21 +704,21 @@ const DOCUMENT_CASES: readonly ConformanceCase[] = [
     id: 'tab-strip/bg',
     selector: '[data-testid="tab-strip"]',
     property: 'background-color',
-    token: '--rtwiki-chrome-bg',
+    token: '--rtwiki-surface-chrome',
     valueClass: 'color',
     source: 'src/web/features/tabs/tab-strip.module.css:14 (.strip)'
   },
   {
     id: 'active-tab/bg',
-    selector: '[role="tab"][data-page-id]',
+    selector: '[role="tab"][data-page-id][aria-selected="true"]',
     property: 'background-color',
-    token: '--rtwiki-surface-chrome',
+    token: '--mantine-color-body',
     valueClass: 'color',
     source: 'src/web/features/tabs/tab-strip.module.css:152 (.tabActive)'
   },
   {
     id: 'active-tab/text',
-    selector: '[role="tab"][data-page-id]',
+    selector: '[role="tab"][data-page-id][aria-selected="true"]',
     property: 'color',
     token: '--mantine-color-text',
     valueClass: 'color',
@@ -742,7 +742,7 @@ const DOCUMENT_CASES: readonly ConformanceCase[] = [
   },
   {
     id: 'active-tab/z-index',
-    selector: '[role="tab"][data-page-id]',
+    selector: '[role="tab"][data-page-id][aria-selected="true"]',
     property: 'z-index',
     token: '--rtwiki-z-tab-active',
     valueClass: 'z-index',
@@ -782,8 +782,8 @@ const DOCUMENT_CASES: readonly ConformanceCase[] = [
   }
 ]
 
-test.describe('S2.4 — document surface conformance', () => {
-  test('tabs, rich editor, markdown preview and popover paint their SSoT tokens across both schemes of all 4 built-in themes', async ({
+test.describe('S2.4 â€” document surface conformance', () => {
+  test('tabs, rich editor, markdown preview and popover paint their SSoT tokens across both schemes of All 5 built-in themes', async ({
     page,
     request
   }) => {
@@ -823,7 +823,7 @@ test.describe('S2.4 — document surface conformance', () => {
 })
 
 // ===========================================================================
-// S2.5 — Floating layers (modal, menu, tooltip)
+// S2.5 â€” Floating layers (modal, menu, tooltip)
 // ===========================================================================
 
 const FLOATING_CASES: readonly ConformanceCase[] = [
@@ -853,8 +853,8 @@ const FLOATING_CASES: readonly ConformanceCase[] = [
   }
 ]
 
-test.describe('S2.5 — floating layer conformance', () => {
-  test('modal, menu and tooltip paint the floating SSoT token across both schemes of all 4 built-in themes', async ({
+test.describe('S2.5 â€” floating layer conformance', () => {
+  test('modal, menu and tooltip paint the floating SSoT token across both schemes of All 5 built-in themes', async ({
     page,
     request
   }) => {

@@ -10,8 +10,8 @@ Their source scales, authors and licenses are recorded here for attribution.
 - **Upstream project:** https://tailwindcss.com/docs/colors
 - **License:** MIT (https://github.com/tailwindlabs/tailwindcss/blob/main/LICENSE)
 - **Attribution:** shade values copied verbatim from the Tailwind Slate and
-  Blue scales; the darkest `dark[6..9]` steps follow the documented derivation
-  pattern (official shades for `dark[0..5]`, custom darkest steps below).
+  Blue scales; every `dark` step is an official Slate shade (100–950, with
+  `dark[6..9]` = Slate 700/800/900/950 per ADR-056).
 
 ## classic-indigo ("Classic Indigo")
 
@@ -32,9 +32,8 @@ Their source scales, authors and licenses are recorded here for attribution.
 - **Upstream projects:** https://tailwindcss.com/docs/colors ;
   https://mantine.dev/theming/colors/
 - **License:** MIT (Tailwind CSS and Mantine, links above)
-- **Attribution:** Stone shade values copied verbatim; the darkest
-  `dark[6..9]` steps follow the documented derivation pattern (official
-  shades for `dark[0..5]`, custom darkest steps below).
+- **Attribution:** Stone shade values copied verbatim; every `dark` step is an
+  official Stone shade (`dark[6..9]` = Stone 700/800/900/950 per ADR-056).
 
 ## mono-zinc ("Mono Zinc")
 
@@ -42,13 +41,27 @@ Their source scales, authors and licenses are recorded here for attribution.
   tuples and the `zinc` accent tuple (verbatim 50–900).
 - **Upstream project:** https://tailwindcss.com/docs/colors
 - **License:** MIT (https://github.com/tailwindlabs/tailwindcss/blob/main/LICENSE)
-- **Attribution:** Zinc shade values copied verbatim; the darkest
-  `dark[6..9]` steps follow the documented derivation pattern.
+- **Attribution:** Zinc shade values copied verbatim; every `dark` step is an
+  official Zinc shade (`dark[6..9]` = Zinc 700/800/900/950 per ADR-056).
+
+## catppuccin ("Catppuccin")
+
+- **Source:** official Catppuccin palette v1.8.0 — Latte for the light surface
+  tuple and Mocha for the dark surface tuple (Crust → Mantle → Base →
+  Surface0 as rail → chrome → canvas → floating), plus Mantine built-in
+  `violet` for the primary accent (no custom accent tuple).
+- **Upstream projects:** https://github.com/catppuccin/palette ;
+  https://mantine.dev/theming/colors/
+- **License:** MIT (Catppuccin and Mantine, links above)
+- **Attribution:** named Catppuccin colours mapped to Mantine tuple indices;
+  the light canvas is declared as Latte Base `#eff1f5` (ADR-056). The id
+  `catppuccin` was a retired tweakcn theme in Phase 2 and was re-added as this
+  native theme on 2026-12-14 (an old database selecting it now loads the new
+  theme instead of falling back to `default`).
 
 ## Mapping rule
 
-Every shade comes from a Mantine built-in or official Tailwind scale only,
-except the custom darkest steps `dark[6..9]` following the `default`
-derivation pattern. The former tweakcn-sourced themes (`catppuccin`,
-`pastel-dreams`, `vercel`) were removed in Phase 2; tweakcn is no longer a
-source for any shipped theme.
+Every shade comes from a Mantine built-in, official Tailwind, or official
+Catppuccin palette. There are no custom dark steps. The former tweakcn-sourced
+themes (`pastel-dreams`, `vercel`, and the old `catppuccin`) were removed in
+Phase 2; tweakcn is no longer a source for any shipped theme.

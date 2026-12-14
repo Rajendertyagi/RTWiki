@@ -507,10 +507,10 @@ After the core organization works:
 - Blue inset shadow is used (not outline) so it can never be clipped by overflow
 - **Status:** Working. No action needed.
 
-### Confirmed: Chrome Separation Exists
-- `--rtwiki-chrome-bg`, `--rtwiki-chrome-border`, `--rtwiki-chrome-pad-x` CSS variables are defined in `theme/customization.css:47-51`
-- Dashboard header, tab strip, editor header, and status bar all use these variables
-- **Status:** The separation infrastructure exists. The visual contrast could be improved but the system is in place.
+### Confirmed: Chrome Separation Exists (updated 2026-12-14)
+- `--rtwiki-chrome-pad-x` is defined in `theme/customization.css`; `--rtwiki-chrome-bg` and `--rtwiki-chrome-border` no longer exist (the alias was removed in ADR-056; L1 chrome now reads `--rtwiki-surface-chrome` directly).
+- Tab strip, sidebar, status bar and the native window band use `--rtwiki-surface-chrome`; the editor header and dashboard header use `--mantine-color-body` (ADR-055/ADR-056).
+- **Status:** Resolved. Structural regions separate by the surface ladder with a single low-alpha `--rtwiki-chrome-hairline` where tones meet; see `docs/CHROME_SURFACE_AUDIT.md` and ADR-056.
 
 ---
 

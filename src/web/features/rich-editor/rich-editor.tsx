@@ -13,7 +13,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { UI_TEXT } from '../../config/index.js'
 import { reportClientError } from '../../diagnostics/error-reporter.js'
 import { updatePage } from '../../services/pages-api.js'
-import { RTWIKI_SCROLL } from '../../theme/registry.js'
+import { getTheme, RTWIKI_SCROLL } from '../../theme/registry.js'
 import { createSyntaxHighlightingExtension } from '../code/blocknote-shiki.js'
 import { useEditorPreferences } from '../workspace/editor-preferences.js'
 import { RightSidebarRegion } from '../workspace/right-sidebar-region.js'
@@ -387,14 +387,14 @@ function RichEditorInner(props: InnerProps): JSX.Element {
   // The Mantine theme object carries no RTWiki id; the active id lives on
   // documentElement (set by the bootstrap / ThemeProvider), as in
   // preview-frame.tsx. It keys per-theme surface overrides (Phase 5).
-  const blocknoteTheme = useMemo(
-    () =>
-      buildBlockNoteTheme(
-        mantineTheme,
-        document.documentElement.getAttribute('data-rtwiki-theme') ?? undefined
-      ),
-    [mantineTheme]
-  )
+  const blocknoteTheme = useMemo(() => {
+    const themeId = document.documentElement.getAttribute('data-rtwiki-theme') ?? undefined
+    return buildBlockNoteTheme(
+      mantineTheme,
+      themeId,
+      themeId ? getTheme(themeId).definition.canvas : undefined
+    )
+  }, [mantineTheme])
   // Spell check is a user preference and its personal dictionary belongs to the
   // reader, so both come from the versioned editor preference store rather than
   // being hard-coded here. The hook loads the dictionary into the holder the

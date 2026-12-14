@@ -99,10 +99,11 @@ describe('theme docs sync', () => {
     'W-011',
     'W-012',
     'W-013',
-    'W-014'
+    'W-014',
+    'W-015'
   ] as const
 
-  it('registers all ten waivers with all seven required fields', () => {
+  it('registers all eleven waivers with all seven required fields', () => {
     const rows = waiverRows()
     for (const id of EXPECTED_WAIVERS) {
       const cells = rows.get(id)
@@ -111,13 +112,17 @@ describe('theme docs sync', () => {
       for (const [index, cell] of (cells ?? []).entries()) {
         expect(cell.length, `${id} field ${index + 1} must be non-empty`).toBeGreaterThan(0)
       }
-      // W-013 was added on 2026-11-25 and W-014 on 2026-12-14; the original
-      // rows are dated 2026-11-24.
+      // W-013 was added on 2026-11-25; W-014 and W-015 on 2026-12-14; the
+      // original rows are dated 2026-11-24.
       expect(cells?.[4], `${id} must carry its expected date`).toContain(
-        id === 'W-013' ? '2026-11-25' : id === 'W-014' ? '2026-12-14' : '2026-11-24'
+        id === 'W-013'
+          ? '2026-11-25'
+          : id === 'W-014' || id === 'W-015'
+            ? '2026-12-14'
+            : '2026-11-24'
       )
     }
-    expect(rows.size, 'no waiver beyond the ten expected ids').toBe(EXPECTED_WAIVERS.length)
+    expect(rows.size, 'no waiver beyond the eleven expected ids').toBe(EXPECTED_WAIVERS.length)
     expect(rows.has('W-003'), 'W-003 must be removed, not narrowed').toBe(false)
     expect(rows.has('W-005'), 'W-005 must be removed after the sidecar smoke test passed').toBe(
       false
@@ -142,6 +147,15 @@ describe('theme docs sync', () => {
       waiverRows().has('W-007'),
       'W-007 must be removed after ADR-046 superseded the CSP nonce gate'
     ).toBe(false)
+  })
+
+  it('W-015 registers the Catppuccin palette-inherent ladder pairs', () => {
+    const row = waiverRows().get('W-015')?.join(' ') ?? ''
+    expect(row, 'W-015 must target the ladder row').toContain('C2')
+    expect(row, 'W-015 must record the light rail pair').toContain('0.0275')
+    expect(row, 'W-015 must record the light canvas pair').toContain('0.0243')
+    expect(row, 'W-015 must record the dark canvas pair').toContain('0.0273')
+    expect(row.toLowerCase(), 'W-015 must name the palette origin').toContain('catppuccin')
   })
 
   it('W-013 waives the Windows caption close-button colours in the C9 baseline', () => {

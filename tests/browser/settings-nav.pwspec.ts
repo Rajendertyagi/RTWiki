@@ -1,10 +1,10 @@
-import { readFileSync } from 'node:fs'
+﻿import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { expect, test } from '@playwright/test'
 import { resolvePrimaryFilledHex, resolveThemeSurfaces } from '../../src/web/theme/tokens.js'
 import { railSettings } from './utils/shell.js'
 
-const THEME_IDS = ['default', 'classic-indigo', 'warm-stone', 'mono-zinc'] as const
+const THEME_IDS = ['default', 'classic-indigo', 'warm-stone', 'mono-zinc', 'catppuccin'] as const
 
 function themeDefinition(
   id: string
@@ -132,7 +132,7 @@ test('settings can be filtered by name', async ({ page }) => {
   await expect(items).toHaveCount(before)
 })
 
-test('appearance theme swatch radio cards paint resolved bands across all 4 themes x Light/Dark', async ({
+test('appearance theme swatch radio cards paint resolved bands across all 5 themes x Light/Dark', async ({
   page,
   request
 }) => {
@@ -215,7 +215,7 @@ test('appearance theme swatch radio cards paint resolved bands across all 4 them
           .evaluateAll((els) =>
             els.map((el) => (el.getAttribute('data-testid') ?? '').replace('appearance-theme-', ''))
           )
-        expect(domOrder.length, `${themeId}/${scheme} four radio cards in DOM order`).toBe(4)
+        expect(domOrder.length, `${themeId}/${scheme} five radio cards in DOM order`).toBe(5)
         await activeCard.focus()
         await page.keyboard.press('ArrowRight')
         const nextIndex = (domOrder.indexOf(themeId) + 1) % domOrder.length
@@ -253,4 +253,44 @@ test('appearance theme swatch radio cards paint resolved bands across all 4 them
       data: { themeId: original.themeId, colorScheme: original.colorScheme }
     })
   }
+})
+
+test('settings surfaces are tonal with one hairline seam (ADR-056)', async ({ page }) => {
+  await openSettings(page)
+  const read = (): Promise<{
+    navRight: string
+    navBottom: string
+    headerBottom: string
+    contentBg: string
+    bodyProbe: string
+  }> =>
+    page.evaluate(() => {
+      const workspace = document.querySelector('[data-testid="settings-workspace"]') as HTMLElement
+      const nav = workspace.querySelector('nav') as HTMLElement
+      const content = nav.nextElementSibling as HTMLElement
+      const header = content.firstElementChild as HTMLElement
+      const probe = document.createElement('span')
+      probe.style.setProperty('background-color', 'var(--mantine-color-body)')
+      document.body.appendChild(probe)
+      const bodyProbe = getComputedStyle(probe).backgroundColor
+      probe.remove()
+      return {
+        navRight: getComputedStyle(nav).borderRightWidth,
+        navBottom: getComputedStyle(nav).borderBottomWidth,
+        headerBottom: getComputedStyle(header).borderBottomWidth,
+        contentBg: getComputedStyle(content).backgroundColor,
+        bodyProbe
+      }
+    })
+
+  const wide = await read()
+  expect(wide.navRight, 'desktop nav must not draw a right border').toBe('0px')
+  expect(wide.headerBottom, 'settings header draws exactly one hairline seam').toBe('1px')
+  expect(wide.contentBg, 'settings content must sit on the L2 canvas').toBe(wide.bodyProbe)
+
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.waitForTimeout(300)
+  const narrow = await read()
+  expect(narrow.navBottom, 'stacked nav must not draw a bottom border').toBe('0px')
+  expect(narrow.headerBottom, 'settings header keeps one hairline seam when stacked').toBe('1px')
 })

@@ -1,5 +1,14 @@
 import { type APIRequestContext, expect, type Frame, type Page, test } from '@playwright/test'
+import { resolveThemeSurfaces } from '../../src/web/theme/tokens.js'
+import defaultThemeJson from '../../src/web/themes/default.json'
+import warmStoneThemeJson from '../../src/web/themes/warm-stone.json'
 import { createPageViaDialog, openViaFinder } from './audit-helpers.js'
+
+/** `#rrggbb` -> the `rgb(r, g, b)` form getComputedStyle returns. */
+function hexToRgbCss(hex: string): string {
+  const value = hex.replace('#', '')
+  return `rgb(${Number.parseInt(value.slice(0, 2), 16)}, ${Number.parseInt(value.slice(2, 4), 16)}, ${Number.parseInt(value.slice(4, 6), 16)})`
+}
 
 /**
  * Real-Chromium security suite for HTML previews (ADR-048 trust boundary).
@@ -664,10 +673,11 @@ test.describe('HTML preview security (real Chromium)', () => {
       await openPlain(page, title)
       await awaitPreviewReady(page)
 
-      // default/dark canvas is dark[7] #1a202c.
+      // default/dark canvas resolves from the shipped theme tuple.
+      const defaultCanvas = resolveThemeSurfaces(defaultThemeJson).dark.canvas
       await expect
         .poll(readFrameBackground, { timeout: 10_000, message: 'initial dark canvas' })
-        .toBe('rgb(26, 32, 44)')
+        .toBe(hexToRgbCss(defaultCanvas))
 
       // Same scheme (dark), different theme — the exact Bug 3 scenario.
       // Persist like Settings does, then fire the live theme-change event
@@ -675,12 +685,13 @@ test.describe('HTML preview security (real Chromium)', () => {
       await setAppearance('warm-stone', 'dark')
       await dispatchThemeChange('warm-stone')
 
-      // warm-stone/dark canvas is dark[7] #211d1a.
+      // warm-stone/dark canvas resolves from the shipped theme tuple.
+      const warmCanvas = resolveThemeSurfaces(warmStoneThemeJson).dark.canvas
       await expect
         .poll(readFrameBackground, { timeout: 10_000, message: 'warm-stone dark canvas' })
-        .toBe('rgb(33, 29, 26)')
+        .toBe(hexToRgbCss(warmCanvas))
       const srcdoc = await page.locator(PREVIEW_FRAME).getAttribute('srcdoc')
-      expect(srcdoc).toContain('#211d1a')
+      expect(srcdoc).toContain(warmCanvas)
     } finally {
       await setAppearance('default', 'light').catch(() => undefined)
       await dispatchThemeChange('default').catch(() => undefined)

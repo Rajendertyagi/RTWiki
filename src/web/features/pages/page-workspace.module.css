@@ -23,8 +23,8 @@
   display: flex;
   align-items: center;
   padding-inline: var(--rtwiki-chrome-pad-x);
-  background: var(--rtwiki-surface-chrome);
-  border-bottom: 1px solid var(--mantine-color-default-border);
+  /* L2 canvas: the active tab merges down through this row into the document. */
+  background: var(--mantine-color-body);
 }
 
 .toolbarSkeleton {
