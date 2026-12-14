@@ -37,13 +37,7 @@ export function PageCard({ page, onOpen, onDuplicate, onDelete }: PageCardProps)
   const isVisual = page.pageType === 'diagram'
 
   return (
-    <Card
-      withBorder
-      padding={0}
-      radius="md"
-      className={classes.card}
-      data-page-type={page.pageType}
-    >
+    <Card padding={0} radius="md" className={classes.card} data-page-type={page.pageType}>
       <UnstyledButton
         type="button"
         className={classes.cardOpen}

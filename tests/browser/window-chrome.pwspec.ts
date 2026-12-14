@@ -209,26 +209,43 @@ test.describe('Native window chrome', () => {
       .toContain('plugin:window|close')
   })
 
-  test('the band has exactly one separator and no doubled border', async ({ page }) => {
+  test('the band has no bottom border and is tonally distinct from the chrome row below', async ({
+    page
+  }) => {
     await installNativeBridge(page)
     await page.setViewportSize(DESKTOP)
     await page.goto('/')
 
-    // The band owns the single bottom separator; the tab strip inside it must
-    // not add a second one (a transparent border would still cost 1px of the
-    // band's height and clip the strip).
+    // Phase 6: the band carries no border-bottom; separation from the row
+    // below is tonal (chrome surface vs body canvas), not a stacked line.
+    // The tab strip inside it must not add a border either.
     const borders = await page.evaluate(() => {
       const band = document.querySelector('[data-testid="window-chrome"]') as HTMLElement
       const tablist = band.querySelector('[role="tablist"]')
       // tablist sits directly inside the strip row.
       const strip = tablist?.parentElement as HTMLElement | null
+      // The band paints --rtwiki-chrome-bg (= body canvas); the toolbar row
+      // below it paints --rtwiki-surface-chrome. That tonal step is the
+      // separation now that the border is gone, so compare against the
+      // resolved chrome-surface token via a probe.
+      const probe = document.createElement('span')
+      probe.style.setProperty('background-color', 'var(--rtwiki-surface-chrome)')
+      document.body.appendChild(probe)
+      const chromeSurfaceBg = getComputedStyle(probe).backgroundColor
+      probe.remove()
       return {
         band: getComputedStyle(band).borderBottomWidth,
-        strip: strip ? getComputedStyle(strip).borderBottomWidth : 'missing'
+        strip: strip ? getComputedStyle(strip).borderBottomWidth : 'missing',
+        bandBg: getComputedStyle(band).backgroundColor,
+        chromeSurfaceBg
       }
     })
-    expect(borders.band).toBe('1px')
+    expect(borders.band).toBe('0px')
     expect(borders.strip).toBe('0px')
+    expect(
+      borders.bandBg,
+      'chrome band must be tonally distinct from the --rtwiki-surface-chrome row below it'
+    ).not.toBe(borders.chromeSurfaceBg)
   })
 })
 

@@ -8,13 +8,13 @@ import {
   Radio,
   ScrollArea,
   SegmentedControl,
-  Select,
   Stack,
   Switch,
   Text,
   TextInput,
   Title,
   UnstyledButton,
+  useComputedColorScheme,
   useMantineColorScheme
 } from '@mantine/core'
 import { TimeInput } from '@mantine/dates'
@@ -33,6 +33,7 @@ import {
   IconX
 } from '@tabler/icons-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { ThemePreviewSwatch } from '../../components/theme-preview-swatch.js'
 import { AI_TOOLS_GROUP_LABELS, LAYOUT, UI_TEXT } from '../../config/index.js'
 import {
   debugLog,
@@ -70,6 +71,7 @@ import {
   updateRememberCloseChoice,
   updateServerPort
 } from '../../services/server-settings-api.js'
+import { getTheme } from '../../theme/registry.js'
 import { requestThemeChange } from '../../theme/theme-provider.js'
 import { setWordWrap, useEditorPreferences } from '../workspace/editor-preferences.js'
 import type { LayoutPreferences } from '../workspace/layout-preferences.js'
@@ -183,6 +185,8 @@ export function SettingsWorkspace({
   // can be selected and shown as chosen rather than being flattened into whichever
   // side of it the OS currently happens to be on.
   const { colorScheme, setColorScheme } = useMantineColorScheme()
+  const computedColorScheme = useComputedColorScheme('light')
+  const themeCardRefs = useRef<Array<HTMLButtonElement | null>>([])
   const editorPrefs = useEditorPreferences()
   const [debugEnabled, setDebugEnabled] = useState<boolean>(() => isDebugLoggingEnabled())
   const [schedPrefs, setSchedPrefs] = useState<SchedulerPreferences>(() =>
@@ -428,6 +432,44 @@ export function SettingsWorkspace({
       })
   }
 
+  const selectTheme = async (value: string): Promise<void> => {
+    if (!value || value === appearance?.themeId) return
+    try {
+      await updateAppearance({ themeId: value })
+      setAppearance((current) => (current ? { ...current, themeId: value } : current))
+      requestThemeChange(value)
+      setAppearanceError(null)
+    } catch (error) {
+      setAppearanceError(error instanceof Error ? error.message : UI_TEXT.appearanceSaveError)
+    }
+  }
+
+  const onThemeCardKeyDown = (
+    event: React.KeyboardEvent<HTMLButtonElement>,
+    index: number
+  ): void => {
+    const themes = appearance?.themes ?? []
+    if (themes.length === 0) return
+    let nextIndex: number | null = null
+    if (event.key === 'ArrowRight' || event.key === 'ArrowDown') {
+      nextIndex = (index + 1) % themes.length
+    } else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') {
+      nextIndex = (index - 1 + themes.length) % themes.length
+    } else if (event.key === 'Home') {
+      nextIndex = 0
+    } else if (event.key === 'End') {
+      nextIndex = themes.length - 1
+    } else {
+      // Space/Enter activate the focused button natively (click -> selectTheme).
+      return
+    }
+    event.preventDefault()
+    const nextTheme = themes[nextIndex]
+    if (!nextTheme) return
+    themeCardRefs.current[nextIndex]?.focus()
+    void selectTheme(nextTheme.id)
+  }
+
   return (
     <div
       className={stacked ? `${classes.workspace} ${classes.workspaceStacked}` : classes.workspace}
@@ -535,36 +577,50 @@ export function SettingsWorkspace({
               <Text size="sm" c="dimmed">
                 {UI_TEXT.appearanceThemeHint}
               </Text>
-              <Group gap="xs">
-                <Text size="sm" w={500}>
-                  {UI_TEXT.appearanceThemeNameLabel}
-                </Text>
-                <Select
-                  value={appearance?.themeId ?? null}
-                  data={(appearance?.themes ?? []).map((theme) => ({
-                    value: theme.id,
-                    label: theme.name
-                  }))}
-                  placeholder={UI_TEXT.appearanceThemePlaceholder}
-                  allowDeselect={false}
-                  disabled={appearance === null}
-                  onChange={async (value) => {
-                    if (!value || value === appearance?.themeId) return
-                    try {
-                      await updateAppearance({ themeId: value })
-                      setAppearance((current) =>
-                        current ? { ...current, themeId: value } : current
-                      )
-                      requestThemeChange(value)
-                      setAppearanceError(null)
-                    } catch (error) {
-                      setAppearanceError(
-                        error instanceof Error ? error.message : UI_TEXT.appearanceSaveError
-                      )
-                    }
-                  }}
-                />
-              </Group>
+              <Text size="sm" w={500}>
+                {UI_TEXT.appearanceThemeNameLabel}
+              </Text>
+              <div
+                role="radiogroup"
+                aria-label={UI_TEXT.appearanceThemeGroupLabel}
+                className={classes.themeCards}
+                data-testid="appearance-theme-group"
+              >
+                {(appearance?.themes ?? []).map((theme, index) => {
+                  const checked = appearance?.themeId === theme.id
+                  const checkedIndex = (appearance?.themes ?? []).findIndex(
+                    (candidate) => candidate.id === appearance?.themeId
+                  )
+                  const tabIndex = checked || (checkedIndex === -1 && index === 0) ? 0 : -1
+                  return (
+                    <UnstyledButton
+                      key={theme.id}
+                      ref={(element) => {
+                        themeCardRefs.current[index] = element
+                      }}
+                      type="button"
+                      role="radio"
+                      aria-checked={checked}
+                      tabIndex={tabIndex}
+                      disabled={appearance === null}
+                      className={
+                        checked
+                          ? `${classes.themeCard} ${classes.themeCardChecked}`
+                          : classes.themeCard
+                      }
+                      data-testid={`appearance-theme-${theme.id}`}
+                      onClick={() => void selectTheme(theme.id)}
+                      onKeyDown={(event) => onThemeCardKeyDown(event, index)}
+                    >
+                      <ThemePreviewSwatch
+                        definition={getTheme(theme.id).definition}
+                        scheme={computedColorScheme}
+                        label={theme.name}
+                      />
+                    </UnstyledButton>
+                  )
+                })}
+              </div>
               {appearanceError ? (
                 <Text size="sm" c="red">
                   {appearanceError}

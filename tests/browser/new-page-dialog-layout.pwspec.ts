@@ -64,7 +64,7 @@ const TEMPLATE_LABELS = {
   revision: 'Revision Sheet'
 } as const
 
-const THEMES = ['default'] as const
+const THEMES = ['default', 'classic-indigo', 'warm-stone', 'mono-zinc'] as const
 
 interface Appearance {
   themeId: string
@@ -497,7 +497,7 @@ test.describe('New Page dialog redesign', () => {
     })
   }
 
-  test('default theme at 390x844', async ({ page, request }) => {
+  test('all built-in themes at 390x844', async ({ page, request }) => {
     test.setTimeout(120_000)
     await setAppearance(request, { colorScheme: 'light' })
     for (const themeId of THEMES) {

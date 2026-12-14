@@ -61,7 +61,7 @@ is not an inconsistency to be tidied away later — it is the decision rule.
 | A library, or content scrolling inside a text flow | Keep the native/library scrollbar, restyled by `.rtwiki-scroll` |
 
 **RTWiki-owned containers use `ScrollArea`.** The thickness is set once, as
-`ScrollArea.extend({ defaultProps: { scrollbarSize } })` in `theme/registry.ts`, so a
+`ScrollArea.extend({ defaultProps: { scrollbarSize } })` in `src/web/theme/mantine-base.ts:152`, so a
 `ScrollArea` added later is the right width without anyone passing it. Floating lists
 use the documented `Popover.Dropdown` → `ScrollArea` / `ScrollArea.Autosize`
 structure, and the dropdown's own padding is the *only* inset — a panel inside must
@@ -152,10 +152,10 @@ An assertion made against a stale bundle measures the previous code.
 
 ### 3.2 Editor
 
-- **Technology:** BlockNote with `@blocknote/math-block` and `@blocknote/diagram-block`
+- **Technology:** BlockNote with `@blocknote/math-block`; the diagram, mind-map, callout, linked-page and document blocks are first-party under `src/web/features/rich-editor/blocks/` (`@blocknote/diagram-block` was never adopted — absent from `package.json`)
 - **Responsibility:** Provide the block-based editing experience. Manage block state locally and sync to the API via debounced autosave.
 - **Scope:** One editor instance per active page. Editor instances are **not** global singletons.
-- **Lazy loading:** `@blocknote/math-block` and `@blocknote/diagram-block` are lazy-loaded to reduce initial bundle size.
+- **Lazy loading:** `@blocknote/math-block` is lazy-loaded to reduce initial bundle size; the first-party blocks under `src/web/features/rich-editor/blocks/` load with the rich editor feature.
 
 ### 3.3 API Routes
 

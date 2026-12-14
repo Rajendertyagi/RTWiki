@@ -1,0 +1,10 @@
+.root {
+  padding: var(--mantine-spacing-xl) var(--mantine-spacing-md);
+}
+
+.icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--mantine-color-dimmed);
+}

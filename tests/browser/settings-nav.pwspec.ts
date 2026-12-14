@@ -1,5 +1,25 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { expect, test } from '@playwright/test'
+import { resolvePrimaryFilledHex, resolveThemeSurfaces } from '../../src/web/theme/tokens.js'
 import { railSettings } from './utils/shell.js'
+
+const THEME_IDS = ['default', 'classic-indigo', 'warm-stone', 'mono-zinc'] as const
+
+function themeDefinition(
+  id: string
+): Parameters<typeof resolveThemeSurfaces>[0] & { name: string } {
+  const raw = readFileSync(resolve(`src/web/themes/${id}.json`), 'utf8')
+  return JSON.parse(raw) as Parameters<typeof resolveThemeSurfaces>[0] & { name: string }
+}
+
+function hexToRgb(hex: string): string {
+  const value = hex.replace('#', '')
+  const r = Number.parseInt(value.slice(0, 2), 16)
+  const g = Number.parseInt(value.slice(2, 4), 16)
+  const b = Number.parseInt(value.slice(4, 6), 16)
+  return `rgb(${r}, ${g}, ${b})`
+}
 
 /**
  * The settings navigation is a *list*, so it is built as one.
@@ -110,4 +130,127 @@ test('settings can be filtered by name', async ({ page }) => {
   await search.fill('')
   await page.waitForTimeout(200)
   await expect(items).toHaveCount(before)
+})
+
+test('appearance theme swatch radio cards paint resolved bands across all 4 themes x Light/Dark', async ({
+  page,
+  request
+}) => {
+  test.setTimeout(240_000)
+  const originalRes = await request.get('/api/settings/appearance')
+  const original = (await originalRes.json()) as {
+    themeId: string
+    colorScheme: 'auto' | 'light' | 'dark'
+  }
+  try {
+    for (const themeId of THEME_IDS) {
+      for (const scheme of ['light', 'dark'] as const) {
+        const put = await request.put('/api/settings/appearance', {
+          data: { themeId, colorScheme: scheme }
+        })
+        expect(put.status(), `${themeId}/${scheme} PUT appearance`).toBe(200)
+        await openSettings(page)
+        const group = page.getByTestId('appearance-theme-group')
+        await expect(group, `${themeId}/${scheme} radiogroup must render`).toBeVisible({
+          timeout: 15_000
+        })
+        await expect(group).toHaveAttribute('role', 'radiogroup')
+        await expect(group).toHaveAttribute('aria-label', 'Appearance theme')
+
+        for (const cardId of THEME_IDS) {
+          const card = page.getByTestId(`appearance-theme-${cardId}`)
+          await expect(card, `${themeId}/${scheme} card ${cardId} must render`).toBeVisible()
+          await expect(card).toHaveAttribute('role', 'radio')
+          const definition = themeDefinition(cardId)
+          await expect(
+            card,
+            `${themeId}/${scheme} card ${cardId} label must be the JSON theme name`
+          ).toContainText(definition.name)
+          const surfaces = resolveThemeSurfaces(definition)[scheme]
+          const accent = resolvePrimaryFilledHex(
+            definition as Parameters<typeof resolvePrimaryFilledHex>[0],
+            scheme
+          )
+          const bands = await card.evaluate((root) => {
+            const read = (band: string): string => {
+              const el = root.querySelector(`[data-swatch-band="${band}"]`) as HTMLElement | null
+              return el ? getComputedStyle(el).backgroundColor : 'missing'
+            }
+            const dot = root.querySelector('[data-swatch-accent="true"]') as HTMLElement | null
+            return {
+              rail: read('rail'),
+              chrome: read('chrome'),
+              canvas: read('canvas'),
+              accent: dot ? getComputedStyle(dot).backgroundColor : 'missing'
+            }
+          })
+          const label = `${themeId}/${scheme} card ${cardId}`
+          expect(bands.rail, `${label} rail band`).toBe(hexToRgb(surfaces.rail))
+          expect(bands.chrome, `${label} chrome band`).toBe(hexToRgb(surfaces.chrome))
+          expect(bands.canvas, `${label} canvas band`).toBe(hexToRgb(surfaces.canvas))
+          expect(bands.accent, `${label} accent dot`).toBe(hexToRgb(accent))
+        }
+
+        // Checked card follows the active theme; roving tabindex follows it.
+        const activeCard = page.getByTestId(`appearance-theme-${themeId}`)
+        await expect(activeCard, `${themeId}/${scheme} active card checked`).toHaveAttribute(
+          'aria-checked',
+          'true'
+        )
+        await expect(activeCard).toHaveAttribute('tabindex', '0')
+        const otherId = THEME_IDS.find((id) => id !== themeId) as string
+        await expect(page.getByTestId(`appearance-theme-${otherId}`)).toHaveAttribute(
+          'aria-checked',
+          'false'
+        )
+        await expect(page.getByTestId(`appearance-theme-${otherId}`)).toHaveAttribute(
+          'tabindex',
+          '-1'
+        )
+
+        // APG keyboard: ArrowRight moves focus and selection to the next card
+        // in DOM order (the server appearance list order, not THEME_IDS order).
+        const domOrder = await group
+          .locator('[role="radio"]')
+          .evaluateAll((els) =>
+            els.map((el) => (el.getAttribute('data-testid') ?? '').replace('appearance-theme-', ''))
+          )
+        expect(domOrder.length, `${themeId}/${scheme} four radio cards in DOM order`).toBe(4)
+        await activeCard.focus()
+        await page.keyboard.press('ArrowRight')
+        const nextIndex = (domOrder.indexOf(themeId) + 1) % domOrder.length
+        const nextId = domOrder[nextIndex] as string
+        const nextCard = page.getByTestId(`appearance-theme-${nextId}`)
+        await expect(
+          nextCard,
+          `${themeId}/${scheme} ArrowRight must select next card`
+        ).toHaveAttribute('aria-checked', 'true', { timeout: 10_000 })
+        await expect(nextCard).toHaveAttribute('tabindex', '0')
+        const focusedId = await page.evaluate(() =>
+          (document.activeElement as HTMLElement | null)?.getAttribute('data-testid')
+        )
+        expect(focusedId, `${themeId}/${scheme} ArrowRight must move focus`).toBe(
+          `appearance-theme-${nextId}`
+        )
+        // Home returns to the first card (DOM order) and selects it.
+        await page.keyboard.press('Home')
+        await expect(page.getByTestId(`appearance-theme-${domOrder[0]}`)).toHaveAttribute(
+          'aria-checked',
+          'true',
+          { timeout: 10_000 }
+        )
+        // Clicking a card selects it (mouse path, not only keyboard).
+        const clickId = domOrder[1] as string
+        await page.getByTestId(`appearance-theme-${clickId}`).click()
+        await expect(
+          page.getByTestId(`appearance-theme-${clickId}`),
+          `${themeId}/${scheme} click must select card`
+        ).toHaveAttribute('aria-checked', 'true', { timeout: 10_000 })
+      }
+    }
+  } finally {
+    await request.put('/api/settings/appearance', {
+      data: { themeId: original.themeId, colorScheme: original.colorScheme }
+    })
+  }
 })

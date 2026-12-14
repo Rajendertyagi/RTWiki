@@ -1,7 +1,8 @@
-import { Alert, Stack, Text } from '@mantine/core'
+import { Stack } from '@mantine/core'
 import type { PageType } from '@rtwiki/shared/contracts/pages'
 import { IconInfoCircle } from '@tabler/icons-react'
 import { pageTypeLabel } from '../../components/page-type-badge.js'
+import { EmptyState } from '../../components/workspace-state.js'
 import { UI_TEXT } from '../../config/index.js'
 
 interface PendingPageTypeWorkspaceProps {
@@ -21,12 +22,11 @@ export default function PendingPageTypeWorkspace({
 }: PendingPageTypeWorkspaceProps): JSX.Element {
   return (
     <Stack gap="sm" p="md">
-      <Alert icon={<IconInfoCircle size={16} />} variant="light">
-        <Text size="sm">{UI_TEXT.pageTypeEditorPending}</Text>
-      </Alert>
-      <Text size="xs" c="dimmed">
-        {pageTypeLabel(pageType)}
-      </Text>
+      <EmptyState
+        icon={<IconInfoCircle size={32} />}
+        title={UI_TEXT.pageTypeEditorPending}
+        description={pageTypeLabel(pageType)}
+      />
     </Stack>
   )
 }

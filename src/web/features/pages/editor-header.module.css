@@ -6,7 +6,6 @@
   gap: var(--mantine-spacing-md);
   height: var(--rtwiki-header-height);
   padding: 0 var(--rtwiki-chrome-pad-x);
-  border-bottom: 1px solid var(--mantine-color-default-border);
   background: var(--rtwiki-chrome-bg);
 }
 

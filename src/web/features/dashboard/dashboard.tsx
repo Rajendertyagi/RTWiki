@@ -1,9 +1,9 @@
-import { Alert, Loader, ScrollArea, Stack, Text, Title } from '@mantine/core'
+import { Button, Group, ScrollArea, Stack, Text, Title } from '@mantine/core'
 import type { Page } from '@rtwiki/shared/contracts/pages'
-import { IconAlertCircle } from '@tabler/icons-react'
+import { IconNotes, IconPlus } from '@tabler/icons-react'
+import { EmptyState, ErrorState, LoadingState } from '../../components/workspace-state.js'
 import { UI_TEXT } from '../../config/index.js'
 import classes from './dashboard.module.css'
-import { EmptyState } from './empty-state.js'
 import { PageCard } from './page-card.js'
 
 interface DashboardProps {
@@ -41,31 +41,32 @@ function DashboardContent({
   onCreateHtml
 }: DashboardProps): JSX.Element {
   if (loading) {
-    return (
-      <Stack align="center" gap="sm" py="xl">
-        <Loader size="sm" />
-        <Text size="sm" c="dimmed">
-          {UI_TEXT.loadingPages}
-        </Text>
-      </Stack>
-    )
+    return <LoadingState label={UI_TEXT.loadingPages} />
   }
 
   if (error) {
-    return (
-      <Alert
-        icon={<IconAlertCircle size={16} />}
-        color="red"
-        variant="light"
-        title={UI_TEXT.errorTitle}
-      >
-        {error}
-      </Alert>
-    )
+    return <ErrorState title={UI_TEXT.errorTitle} description={error} />
   }
 
   if (pages.length === 0) {
-    return <EmptyState onCreateRich={onCreateRich} onCreateHtml={onCreateHtml} />
+    return (
+      <EmptyState
+        testId="dashboard-empty"
+        icon={<IconNotes size={48} />}
+        title={UI_TEXT.emptyTitle}
+        description={UI_TEXT.emptyDescription}
+        action={
+          <Group justify="center" gap="sm">
+            <Button leftSection={<IconPlus size={16} />} onClick={onCreateRich}>
+              {UI_TEXT.createRichNote}
+            </Button>
+            <Button leftSection={<IconPlus size={16} />} variant="outline" onClick={onCreateHtml}>
+              {UI_TEXT.createHtmlPage}
+            </Button>
+          </Group>
+        }
+      />
+    )
   }
 
   return (

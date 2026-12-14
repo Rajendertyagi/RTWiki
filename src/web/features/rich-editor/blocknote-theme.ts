@@ -1,5 +1,5 @@
 import type { Theme as BlockNoteTheme } from '@blocknote/mantine'
-import { luminance, type MantineTheme } from '@mantine/core'
+import { isVirtualColor, luminance, type MantineTheme } from '@mantine/core'
 import {
   type ResolvedSurfaceSet,
   resolvePrimaryFilledHex,
@@ -47,6 +47,30 @@ interface HighlightPair {
   background: string
 }
 
+/**
+ * A Mantine `virtualColor` entry (pinned 9.8.2): an array of
+ * `var(--mantine-color-<name>-N)` strings carrying non-enumerable
+ * `mantine-virtual-color`/`light`/`dark`/`name` props. Detection uses
+ * Mantine's own `isVirtualColor`; the `light`/`dark` reads use a typed
+ * cast (the guard is not a type predicate in pinned types).
+ */
+interface VirtualColorEntry {
+  'mantine-virtual-color': true
+  light: string
+  dark: string
+  name: string
+}
+
+function virtualAccent(theme: MantineTheme): { light: string; dark: string } | undefined {
+  const entry: unknown = theme.colors[theme.primaryColor]
+  if (!isVirtualColor(entry)) {
+    return undefined
+  }
+  const virtual = entry as Partial<VirtualColorEntry>
+  if (typeof virtual.light !== 'string' || typeof virtual.dark !== 'string') return undefined
+  return { light: virtual.light, dark: virtual.dark }
+}
+
 function highlightPair(
   tuple: readonly string[] | undefined,
   scheme: 'light' | 'dark',
@@ -67,18 +91,25 @@ function schemeTheme(
   theme: MantineTheme,
   scheme: 'light' | 'dark',
   surfaces: ResolvedSurfaceSet,
-  inkOnFilled: string
+  inkOnFilled: string,
+  accent?: { light: string; dark: string }
 ): BlockNoteTheme {
   const filled = resolvePrimaryFilledHex(
     {
       primaryColor: theme.primaryColor,
       primaryShade: theme.primaryShade,
-      colors: theme.colors
+      colors: theme.colors,
+      accent
     },
     scheme
   )
   const colors = theme.colors
-  const primaryTuple = colors[theme.primaryColor] ?? colors.blue
+  // Virtual (accent) primaries store var() references in their own tuple;
+  // resolve highlights through the concrete accent tuple for this scheme
+  // (e.g. indigo/cyan hex arrays) so no var(--mantine-*) reaches BlockNote.
+  const primaryTuple = accent
+    ? (colors[accent[scheme]] ?? colors.blue)
+    : (colors[theme.primaryColor] ?? colors.blue)
   // Hover matches the `--mantine-color-default-hover` derivation (4%/6% of
   // the text colour) but with the resolved hex, so it stays concrete.
   const hoverBackground = `color-mix(in srgb, ${surfaces.text} ${scheme === 'light' ? '4%' : '6%'}, transparent)`
@@ -120,16 +151,21 @@ function schemeTheme(
  * theme. The caller passes the pair to `<BlockNoteView theme={...} />` and
  * selects the active scheme with `BlockNoteContext`.
  */
-export function buildBlockNoteTheme(theme: MantineTheme): {
+export function buildBlockNoteTheme(
+  theme: MantineTheme,
+  themeId?: string
+): {
   light: BlockNoteTheme
   dark: BlockNoteTheme
 } {
-  const surfaces = resolveThemeSurfaces({ colors: theme.colors })
+  const surfaces = resolveThemeSurfaces({ id: themeId, colors: theme.colors })
+  const accent = virtualAccent(theme)
   const filledLight = resolvePrimaryFilledHex(
     {
       primaryColor: theme.primaryColor,
       primaryShade: theme.primaryShade,
-      colors: theme.colors
+      colors: theme.colors,
+      accent
     },
     'light'
   )
@@ -137,7 +173,8 @@ export function buildBlockNoteTheme(theme: MantineTheme): {
     {
       primaryColor: theme.primaryColor,
       primaryShade: theme.primaryShade,
-      colors: theme.colors
+      colors: theme.colors,
+      accent
     },
     'dark'
   )
@@ -146,7 +183,7 @@ export function buildBlockNoteTheme(theme: MantineTheme): {
   const inkFor = (filled: string): string =>
     luminance(filled) > theme.luminanceThreshold ? surfaces.light.text : surfaces.dark.text
   return {
-    light: schemeTheme(theme, 'light', surfaces.light, inkFor(filledLight)),
-    dark: schemeTheme(theme, 'dark', surfaces.dark, inkFor(filledDark))
+    light: schemeTheme(theme, 'light', surfaces.light, inkFor(filledLight), accent),
+    dark: schemeTheme(theme, 'dark', surfaces.dark, inkFor(filledDark), accent)
   }
 }

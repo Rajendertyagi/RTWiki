@@ -121,7 +121,7 @@ export const uiText = {
 
 ### 5.3 No Inline CSS
 
-All styles are defined in Mantine theme tokens, CSS modules, or Emotion styled-components. Inline `style={{ }}` props are prohibited.
+All styles are defined in Mantine theme tokens or CSS modules. Inline `style={{ }}` props are custom-property-only: runtime-calculated values may be passed via CSS custom properties (e.g. `--swatch-*`, `--rtwiki-pane-width`), under the narrow allowlist enforced by the theme-registry gate, and the C5 gate (`tests/theme-consumers.test.ts`) rejects colour literals in style objects. There is no Emotion dependency (absent from `package.json`).
 
 ### 5.4 Accessibility
 
