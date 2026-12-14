@@ -66,11 +66,12 @@ function makeDeps(tempDir: string, db: ReturnType<typeof initDatabase>): AppDepe
 
 describe('AI attachment read surface', () => {
   let tempDir: string
+  let db: ReturnType<typeof initDatabase>
   let app: ReturnType<typeof createApp>
 
   beforeAll(async () => {
     tempDir = makeTempDir()
-    const db = initDatabase(tempDir)
+    db = initDatabase(tempDir)
     await runMigrations(db)
     writeAiToolsSettings(() => db, {
       enabled: true,
@@ -207,6 +208,59 @@ describe('AI attachment read surface', () => {
     expect(Array.isArray(body.images)).toBe(true)
   })
 
+  it('converts a PDF through the shared server converter', async () => {
+    const pdf = readFileSync(resolve('tests/fixtures/office-spike/sample.pdf'))
+    const attachment = await uploadFile('sample.pdf', 'application/pdf', pdf)
+    const res = await app.request(`/api/attachments/${attachment.id}/markdown`)
+    expect(res.status).toBe(200)
+    const body = (await res.json()) as {
+      markdown: string
+      truncated: boolean
+      images: string[]
+    }
+    expect(body.markdown.length).toBeGreaterThan(0)
+    expect(body.truncated).toBe(false)
+    expect(Array.isArray(body.images)).toBe(true)
+  })
+
+  it('converts an XLSX through the shared server converter', async () => {
+    const xlsx = readFileSync(resolve('tests/fixtures/office-spike/sample.xlsx'))
+    const attachment = await uploadFile(
+      'sample.xlsx',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      xlsx
+    )
+    const res = await app.request(`/api/attachments/${attachment.id}/markdown`)
+    expect(res.status).toBe(200)
+    const body = (await res.json()) as {
+      markdown: string
+      truncated: boolean
+      images: string[]
+    }
+    expect(body.markdown.length).toBeGreaterThan(0)
+    expect(body.truncated).toBe(false)
+    expect(Array.isArray(body.images)).toBe(true)
+  })
+
+  it('converts a PPTX through the shared server converter', async () => {
+    const pptx = readFileSync(resolve('tests/fixtures/office-spike/sample.pptx'))
+    const attachment = await uploadFile(
+      'sample.pptx',
+      'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+      pptx
+    )
+    const res = await app.request(`/api/attachments/${attachment.id}/markdown`)
+    expect(res.status).toBe(200)
+    const body = (await res.json()) as {
+      markdown: string
+      truncated: boolean
+      images: string[]
+    }
+    expect(body.markdown.length).toBeGreaterThan(0)
+    expect(body.truncated).toBe(false)
+    expect(Array.isArray(body.images)).toBe(true)
+  })
+
   it('converts OpenDocument and RTF through the same route', async () => {
     const odt = await uploadFile(
       'sample.odt',
@@ -244,6 +298,18 @@ describe('AI attachment read surface', () => {
     const image = await uploadPng()
     const imageRes = await app.request(`/api/attachments/${image.id}/markdown`)
     expect(imageRes.status).toBe(415)
+  })
+
+  it('answers bytes_unavailable when the stored bytes are gone', async () => {
+    const attachment = await uploadFile(
+      'probe.txt',
+      'text/plain',
+      Buffer.from('bytes unavailable probe')
+    )
+    db.run('UPDATE attachments SET data = NULL WHERE id = ?', [attachment.id])
+    const res = await app.request(`/api/attachments/${attachment.id}/markdown`)
+    expect(res.status).toBe(422)
+    expect(((await res.json()) as { code: string }).code).toBe('bytes_unavailable')
   })
 
   it('returns 404 for an unknown attachment id', async () => {

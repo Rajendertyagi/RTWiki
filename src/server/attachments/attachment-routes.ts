@@ -495,7 +495,12 @@ export function createAttachmentRoutes(opts: AttachmentRouteOptions) {
       if (!record) return c.json({ error: 'Not found' }, 404)
       // Returned as JSON text, never as markup, so a document's contents can never
       // become a rendering surface.
-      return c.json({ text: record.extractedText ?? '', kind: record.kind })
+      return c.json({
+        text: record.extractedText ?? '',
+        kind: record.kind,
+        format: acceptedDocumentFormatFor(record.mimeType)?.ext ?? null,
+        extracted: record.extractedText !== null && record.extractedText !== ''
+      })
     }
   )
 
