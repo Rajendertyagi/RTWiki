@@ -2,6 +2,7 @@ import { MAX_PAGE_JSON_BODY_BYTES } from '@rtwiki/shared/constants'
 import { PageMoveSchema } from '@rtwiki/shared/schemas/page-move'
 import {
   BatchCreatePagesSchema,
+  BatchDeletePagesSchema,
   ConvertPageSchema,
   CreatePageSchema,
   UpdateDiagramSourceSchema,
@@ -221,6 +222,41 @@ export function createPageRoutes(getDbFn: () => ReturnType<typeof getDb>, logger
         if (err instanceof service.HierarchyError) {
           return c.json({ error: err.message }, err.status)
         }
+        return internalErrorResponse(c, err, logger)
+      }
+    }
+  )
+
+  // Atomic batch soft delete (Trash). Registered beside `POST /batch`, before
+  // any `/:id` route, so `batch-delete` can never be read as a page id. The
+  // service owns the single BEGIN IMMEDIATE and the ancestor dedupe; unknown
+  // or already-trashed ids are skipped, so an all-unknown batch is a 200 with
+  // an empty list, not a 400. Permanent delete stays single-ID and untagged.
+  routes.post(
+    '/batch-delete',
+    describeRoute({
+      tags: [AI_SAFE_TAG],
+      summary: 'Move several pages to the trash',
+      description:
+        'Soft-deletes multiple pages in one transaction. Unknown, already-trashed, and descendant ids whose ancestor is also in the batch are skipped; skipped ids are those absent from trashedIds.',
+      requestBody: {
+        required: true,
+        content: { 'application/json': { schema: resolver(BatchDeletePagesSchema) } }
+      },
+      responses: {
+        200: { description: 'Trashed page ids ({ trashedIds, total })' },
+        400: { description: 'Invalid input; nothing was trashed' }
+      }
+    }),
+    jsonRequestGuard(MAX_PAGE_JSON_BODY_BYTES),
+    validator('json', BatchDeletePagesSchema, rtwikiValidationHook),
+    (c) => {
+      try {
+        const db = getDbFn()
+        const { ids } = c.req.valid('json')
+        const trashedIds = service.softDeletePages(db, ids)
+        return c.json({ trashedIds, total: trashedIds.length })
+      } catch (err) {
         return internalErrorResponse(c, err, logger)
       }
     }

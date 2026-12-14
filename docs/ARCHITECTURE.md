@@ -167,6 +167,7 @@ An assertion made against a stale bundle measures the previous code.
   - `GET /api/pages/:id` — get page by ID
   - `PATCH /api/pages/:id` — update page
   - `DELETE /api/pages/:id` — soft-delete page
+  - `POST /api/pages/batch-delete` — batch soft-delete (Trash) several pages in one transaction (`{ ids }` → `{ trashedIds, total }`); unknown/already-trashed ids and descendants of selected pages are skipped, AI-safe
   - `POST /api/pages/:id/move` — transactional hierarchy move (parent + sibling index) with authoritative reconciliation payload
   - `POST /api/attachments` — upload an image or a document (type decided from the bytes; see [ADR-013](adr/ADR-013-image-attachments.md) and [ADR-015](adr/ADR-015-document-attachments.md))
   - `GET /api/attachments/:id` — serve an image by catalogue id. A **document** is served as a forced download: `Content-Disposition: attachment` plus a per-response `default-src 'none'; sandbox` policy, because a document is a program and inline rendering would execute it in RTWiki's own origin. Images carry no disposition and are drawn by the browser. See [ADR-015](adr/ADR-015-document-attachments.md).

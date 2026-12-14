@@ -850,6 +850,86 @@ export function softDeletePage(db: Database, id: string, actor?: RecoveryActor):
   }
 }
 
+/**
+ * Moves several pages to Trash in ONE write transaction, reusing the exact
+ * per-page core the single soft delete uses (pre-delete revision, child
+ * promotion, sibling shift, outgoing-link removal, `page.trash` log row), so
+ * a batch can never diverge from the single-page behaviour.
+ *
+ * Normalization happens before anything is deleted, because trashing a parent
+ * promotes its children — after that, the original ancestor relationship is
+ * gone. The requested ids are deduped, unknown or already-trashed ids are
+ * dropped, and any id with an ancestor also in the requested living set is
+ * dropped (transitively: a grandchild of a selected page is dropped too).
+ * Dropped descendants stay living and are reparented by the ancestor's own
+ * promotion, exactly as in a single delete. Survivors are trashed in input
+ * order; the returned ids are the ones actually trashed, so an all-unknown
+ * batch returns an empty list rather than failing.
+ */
+export function softDeletePages(db: Database, ids: string[], actor?: RecoveryActor): string[] {
+  const resolvedActor = resolveActor(actor)
+  db.run('BEGIN IMMEDIATE')
+  try {
+    // Dedupe, preserving first-seen input order.
+    const requested: string[] = []
+    const seen = new Set<string>()
+    for (const id of ids) {
+      if (seen.has(id)) continue
+      seen.add(id)
+      requested.push(id)
+    }
+
+    // Living pages only: `repo.getPage` already excludes trashed rows, so an
+    // unknown or already-trashed id simply never enters the living set.
+    const living = new Map<string, Page>()
+    for (const id of requested) {
+      const page = repo.getPage(db, id)
+      if (page !== null) living.set(id, page)
+    }
+    const requestedLiving = new Set(living.keys())
+
+    // Drop any page whose living ancestor chain reaches another requested
+    // living page. Membership is checked against the original requested
+    // living set, so a grandchild is dropped even when its intermediate
+    // parent is also being dropped. The visited set bounds the walk if the
+    // stored hierarchy were ever cyclic.
+    const survivors: string[] = []
+    for (const id of requested) {
+      if (!living.has(id)) continue
+      let dropped = false
+      const visited = new Set<string>([id])
+      let parentId = repo.getParentId(db, id)
+      while (parentId !== null && parentId !== undefined) {
+        if (requestedLiving.has(parentId)) {
+          dropped = true
+          break
+        }
+        if (visited.has(parentId)) break
+        visited.add(parentId)
+        parentId = repo.getParentId(db, parentId)
+      }
+      if (!dropped) survivors.push(id)
+    }
+
+    const trashedIds: string[] = []
+    for (const id of survivors) {
+      const existing = repo.getPage(db, id)
+      if (existing === null) continue
+      const searchContent = searchContentForPage(db, existing.pageType, existing.content)
+      const revisionId = repo.softDeletePageCore(db, id, searchContent, resolvedActor)
+      if (revisionId === null) continue
+      logOperationCore(db, 'page.trash', id, revisionId, resolvedActor)
+      trashedIds.push(id)
+    }
+
+    db.run('COMMIT')
+    return trashedIds
+  } catch (err) {
+    db.run('ROLLBACK')
+    throw err
+  }
+}
+
 export interface BacklinkEntry {
   id: string
   title: string
