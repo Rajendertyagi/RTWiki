@@ -1,6 +1,6 @@
 import { UnstyledButton } from '@mantine/core'
 import type { Page, PageType } from '@rtwiki/shared/contracts/pages'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react'
 import { pageTypeLabel } from '../../components/page-type-badge.js'
 import { UI_TEXT } from '../../config/index.js'
 import { debugLog } from '../../diagnostics/debug-log.js'
@@ -66,6 +66,20 @@ interface PageTreeProps {
   filterMode?: 'hide' | 'dim'
   /** True while a page mutation is in flight; disables the selection bar. */
   busy?: boolean
+  /**
+   * Follow Active Page (plan Phase 10): when true (default), navigating to
+   * a page scrolls/expands the tree to reveal it; when false, navigation
+   * only restyles the active row and the tree stays put. The toggle UI
+   * lives in the sidebar header; this component only consumes the value.
+   */
+  followActive?: boolean
+  /**
+   * Setter for `followActive`, plumbed through from the layout-preferences
+   * owner (App → Sidebar → PageTree) so later PageTree-level controls can
+   * flip it without new wiring. The header toggle in the sidebar calls its
+   * own copy of this setter today.
+   */
+  onFollowActiveChange?: (next: boolean) => void
 }
 
 type ContextMenuState =
@@ -92,6 +106,10 @@ export interface PageTreeImperative {
   getSelectedIds: () => string[]
   /** Clears the multi-selection (host Set + React mirror). */
   clearSelection: () => void
+  /** Reveals a page (expands ancestors + scrolls + focuses it). */
+  locatePage: (pageId: string) => void
+  /** Collapses all branches, keeping the active page's chain expanded. */
+  collapseAll: () => void
 }
 
 /**
@@ -111,26 +129,37 @@ export interface PageTreeImperative {
  * - Virtual HTML/CSS/JS rows open their source workspace and offer no
  *   lifecycle actions and no drop destinations.
  */
-export function PageTree({
-  pages,
-  activePageId,
-  onOpen,
-  hooks,
-  onCreateRoot,
-  seedExpandedIds,
-  onExpandedChange,
-  filter,
-  filterMode,
-  busy
-}: PageTreeProps): JSX.Element {
+export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function PageTree(
+  {
+    pages,
+    activePageId,
+    onOpen,
+    hooks,
+    onCreateRoot,
+    seedExpandedIds,
+    onExpandedChange,
+    filter,
+    filterMode,
+    busy,
+    followActive
+  },
+  ref
+): JSX.Element {
   const containerRef = useRef<HTMLDivElement | null>(null)
   const hostRef = useRef<PageTreeHost | null>(null)
   const imperativeRef = useRef<PageTreeImperative>({
     expandPage: () => undefined,
     restoreFocus: () => undefined,
     getSelectedIds: () => [],
-    clearSelection: () => undefined
+    clearSelection: () => undefined,
+    locatePage: () => undefined,
+    collapseAll: () => undefined
   })
+
+  // Expose the imperative handle to the composition root (the sidebar
+  // header's Locate / Collapse All controls). No deps array: the handle
+  // object is replaced on mount/unmount, so re-publish it every render.
+  useImperativeHandle(ref, () => imperativeRef.current)
 
   // Mirrored multi-selection. The host's synchronous Set is authoritative;
   // this mirror exists for React consumers (selection bar, dialogs) and is
@@ -246,7 +275,9 @@ export function PageTree({
       expandPage: (pageId) => host.expandPage(pageId),
       restoreFocus: (preferredId) => host.restoreFocus(preferredId),
       getSelectedIds: () => host.getSelectedIds(),
-      clearSelection: () => host.clearSelection()
+      clearSelection: () => host.clearSelection(),
+      locatePage: (pageId) => host.locatePage(pageId),
+      collapseAll: () => host.collapseAll()
     }
 
     return () => {
@@ -256,7 +287,9 @@ export function PageTree({
         expandPage: () => undefined,
         restoreFocus: () => undefined,
         getSelectedIds: () => [],
-        clearSelection: () => undefined
+        clearSelection: () => undefined,
+        locatePage: () => undefined,
+        collapseAll: () => undefined
       }
     }
   }, [makeHostCallbacks])
@@ -298,14 +331,16 @@ export function PageTree({
 
   // Apply selection changes WITHOUT reloading data. host.applyActive() keeps
   // the scroll position when the target row is already visible, so clicking a
-  // row never moves the viewport. This effect intentionally depends only on
-  // activePageId; the reload above already re-applies selection when the data
-  // itself changes.
+  // row never moves the viewport. With Follow Active off (plan Phase 10) the
+  // host applies only the active styling — no scroll, no ancestor expansion —
+  // and Locate remains the explicit way to reveal the page. This effect
+  // intentionally depends only on activePageId (and the follow toggle); the
+  // reload above already re-applies selection when the data itself changes.
   useEffect(() => {
     const host = hostRef.current
     if (!host) return
-    host.applyActive(activePageId)
-  }, [activePageId])
+    host.applyActive(activePageId, { scroll: followActive ?? true })
+  }, [activePageId, followActive])
 
   // Apply the session-expansion seed once per distinct identity.
   const seedRef = useRef<ReadonlySet<string> | null>(null)
@@ -386,6 +421,12 @@ export function PageTree({
       hooks.onMoveRelative(id, 1)
     } else if (action === 'exportMarkdown') {
       hooks.onExportPage?.(id)
+    } else if (action === 'expandSubtree') {
+      // Descendants only, target row only (plan Phase 10) — even when the
+      // menu opened on a selected row of a multi-selection.
+      hostRef.current?.expandSubtree(id)
+    } else if (action === 'collapseSubtree') {
+      hostRef.current?.collapseSubtree(id)
     }
   }
 
@@ -577,7 +618,7 @@ export function PageTree({
       <RenameSignalConsumer signals={editSignals} hostRef={hostRef} />
     </>
   )
-}
+})
 
 /**
  * Bridges rename requests to the Wunderbaum title editor (F2 contract).

@@ -1224,6 +1224,10 @@ export function App(): JSX.Element {
             }}
             seedExpandedIds={seedExpandedIds}
             onExpandedChange={handleExpandedChange}
+            followActive={layoutPrefs.followActiveTree}
+            onFollowActiveChange={(next) =>
+              persistLayoutPrefs({ ...prefsRef.current, followActiveTree: next })
+            }
             onImportFile={handleImportFile}
             onExportPage={handleExportPage}
             onQuickEdit={(id) => void openQuickEdit(id)}

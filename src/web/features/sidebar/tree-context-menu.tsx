@@ -15,7 +15,9 @@ import {
   IconFileExport,
   IconFileImport,
   IconFileText,
+  IconFoldDown,
   IconFolder,
+  IconFoldUp,
   IconMarkdown,
   IconPencil,
   IconPlayerPlay,
@@ -252,6 +254,22 @@ export function TreeContextMenu({
         onClick={() => onAction('duplicate')}
       >
         {UI_TEXT.duplicateAction}
+      </Menu.Item>
+      <Menu.Item
+        leftSection={<IconFoldUp size={16} />}
+        disabled={isRoot}
+        data-testid="tree-expand-subtree"
+        onClick={() => onAction('expandSubtree')}
+      >
+        {UI_TEXT.treeExpandSubtree}
+      </Menu.Item>
+      <Menu.Item
+        leftSection={<IconFoldDown size={16} />}
+        disabled={isRoot}
+        data-testid="tree-collapse-subtree"
+        onClick={() => onAction('collapseSubtree')}
+      >
+        {UI_TEXT.treeCollapseSubtree}
       </Menu.Item>
       <Menu.Item
         leftSection={<IconTemplate size={16} />}

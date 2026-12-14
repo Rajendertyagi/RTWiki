@@ -443,6 +443,15 @@ export const UI_TEXT = {
   // when both apply to the same collapsed parent.
   selectionBadgeLabel: '{count} selected inside',
   filterMatchBadgeLabel: '{count} matching descendants',
+  // Tree header utility controls (plan Phase 10): locate/follow/collapse-all
+  // toolbar buttons, the settings popover trigger, and the context-menu
+  // subtree expand/collapse actions.
+  treeLocateActive: 'Locate active page',
+  treeFollowActive: 'Follow active page',
+  treeCollapseAll: 'Collapse all',
+  treeSettings: 'Tree settings',
+  treeExpandSubtree: 'Expand subtree',
+  treeCollapseSubtree: 'Collapse subtree',
   errorLoadingPages: 'Failed to load pages.',
   errorCreatingPage: 'Failed to create page.',
   errorDeletingPage: 'Failed to delete page.',

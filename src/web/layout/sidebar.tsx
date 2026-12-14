@@ -1,13 +1,29 @@
-import { Alert, Loader, Stack, Text, UnstyledButton } from '@mantine/core'
+import {
+  ActionIcon,
+  Alert,
+  Loader,
+  Popover,
+  Stack,
+  Text,
+  Tooltip,
+  UnstyledButton
+} from '@mantine/core'
 import { useFileDialog } from '@mantine/hooks'
 import { PROVISIONAL_MAX_ATTACHMENT_SIZE_BYTES } from '@rtwiki/shared/constants'
 import type { Page, PageType } from '@rtwiki/shared/contracts/pages'
 import { IMPORT_ACCEPT_ATTRIBUTE } from '@rtwiki/shared/import/policy'
-import { IconAlertCircle, IconHome } from '@tabler/icons-react'
-import { useState } from 'react'
+import {
+  IconAlertCircle,
+  IconFocusCentered,
+  IconFoldDown,
+  IconHome,
+  IconNavigation,
+  IconSettings
+} from '@tabler/icons-react'
+import { useRef, useState } from 'react'
 import { SearchInput } from '../components/search-input.js'
 import { UI_TEXT } from '../config/index.js'
-import { PageTree } from '../features/sidebar/page-tree.js'
+import { PageTree, type PageTreeImperative } from '../features/sidebar/page-tree.js'
 import classes from './sidebar.module.css'
 
 interface SidebarProps {
@@ -61,6 +77,14 @@ interface SidebarProps {
   onExportPage: (pageId: string) => void
   /** Opens the Quick Edit popup for a page (context menu / Ctrl+right-click). */
   onQuickEdit?: (id: string) => void
+  /**
+   * Follow Active Page (plan Phase 10): when true (default), navigating to
+   * a page scrolls/expands the tree to reveal it. Owned by App's layout
+   * preferences; the header toggle below flips it through the setter.
+   */
+  followActive?: boolean
+  /** Persists the Follow Active Page toggle (layout-preferences owner). */
+  onFollowActiveChange?: (next: boolean) => void
 }
 
 export function Sidebar({
@@ -91,9 +115,15 @@ export function Sidebar({
   onExpandedChange,
   onImportFile,
   onExportPage,
-  onQuickEdit
+  onQuickEdit,
+  followActive,
+  onFollowActiveChange
 }: SidebarProps): JSX.Element {
   const [importError, setImportError] = useState<string | null>(null)
+  // Header utility controls (Locate / Collapse All) drive the mounted tree
+  // through its imperative handle; the handle is a no-op until mount.
+  const treeRef = useRef<PageTreeImperative | null>(null)
+  const follow = followActive ?? true
 
   // Filtering is native and in place (Phase 5): the full `pages` collection
   // goes to PageTree untouched and the `filter` text is applied inside the
@@ -134,6 +164,73 @@ export function Sidebar({
     <div className={classes.sidebarRoot}>
       <div className={classes.searchSection}>
         <SearchInput ref={searchInputRef} value={filter} onChange={onFilterChange} />
+      </div>
+
+      {/*
+        Tree header utilities (plan Phase 10): Locate reveals the open page
+        on demand (the explicit override when Follow is off), Follow toggles
+        whether navigation moves the tree at all, Collapse All folds every
+        branch except the active page's chain, and the settings popover is
+        the reserved home for the Phase 12/14/15 controls (sort, density,
+        backlink counts).
+      */}
+      <div className={classes.treeToolbar} data-testid="tree-toolbar">
+        <Tooltip label={UI_TEXT.treeLocateActive} position="bottom">
+          <ActionIcon
+            variant="subtle"
+            color="gray"
+            size="sm"
+            disabled={selectedId === null}
+            onClick={() => {
+              if (selectedId !== null) treeRef.current?.locatePage(selectedId)
+            }}
+            aria-label={UI_TEXT.treeLocateActive}
+            data-testid="tree-locate-active"
+          >
+            <IconFocusCentered size={16} />
+          </ActionIcon>
+        </Tooltip>
+        <Tooltip label={UI_TEXT.treeFollowActive} position="bottom">
+          <ActionIcon
+            variant={follow ? 'filled' : 'subtle'}
+            color={follow ? undefined : 'gray'}
+            size="sm"
+            onClick={() => onFollowActiveChange?.(!follow)}
+            aria-label={UI_TEXT.treeFollowActive}
+            aria-pressed={follow}
+            data-testid="tree-follow-active"
+          >
+            <IconNavigation size={16} />
+          </ActionIcon>
+        </Tooltip>
+        <Tooltip label={UI_TEXT.treeCollapseAll} position="bottom">
+          <ActionIcon
+            variant="subtle"
+            color="gray"
+            size="sm"
+            onClick={() => treeRef.current?.collapseAll()}
+            aria-label={UI_TEXT.treeCollapseAll}
+            data-testid="tree-collapse-all"
+          >
+            <IconFoldDown size={16} />
+          </ActionIcon>
+        </Tooltip>
+        <Popover position="bottom-end" withArrow shadow="md" withinPortal>
+          <Popover.Target>
+            <ActionIcon
+              variant="subtle"
+              color="gray"
+              size="sm"
+              aria-label={UI_TEXT.treeSettings}
+              data-testid="tree-settings"
+            >
+              <IconSettings size={16} />
+            </ActionIcon>
+          </Popover.Target>
+          <Popover.Dropdown>
+            {/* Tree settings controls land here in Phases 12/14/15. */}
+          </Popover.Dropdown>
+        </Popover>
       </div>
 
       {/*
@@ -208,8 +305,11 @@ export function Sidebar({
                 </Text>
               ) : null}
               <PageTree
+                ref={treeRef}
                 pages={pages}
                 filter={filter}
+                followActive={followActive}
+                onFollowActiveChange={onFollowActiveChange}
                 activePageId={selectedId}
                 onOpen={(id) => onSelect(id)}
                 hooks={{

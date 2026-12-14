@@ -143,7 +143,7 @@ interface WbNodeLike {
   /** Re-renders this row only ('data' re-runs the render hook; 'status' does not). */
   update(change?: 'data' | 'status'): void
   setActive(flag: boolean, options?: { noEvents?: boolean; focusTree?: boolean }): unknown
-  setExpanded(flag: boolean, options?: { noEvents?: boolean }): unknown
+  setExpanded(flag: boolean, options?: { noEvents?: boolean; scrollIntoView?: boolean }): unknown
   setFocus(flag?: boolean): void
   setSelected(flag?: boolean, options?: { noEvents?: boolean }): unknown
   toggleSelected(options?: { noEvents?: boolean }): unknown
@@ -471,7 +471,27 @@ export class PageTreeHost {
     if (changed) this.refreshSelectionBadges()
   }
 
-  applyActive(pageId: string | null): void {
+  /**
+   * Applies the active (open) page styling.
+   *
+   * With `scroll: true` (default) this is today's behaviour: `setActive`
+   * reveals the node (expands ancestors, scrolls it into view), except that
+   * an already-visible target keeps the current scroll position so clicking
+   * a row never makes the list jump.
+   *
+   * With `scroll: false` (Follow Active off, plan Phase 10) the library's
+   * `setActive` still calls `makeVisible()` internally (esm:5259), which
+   * expands ancestors and scrolls — there is no library option to suppress
+   * that. So this path saves the scroll position and the expansion set
+   * first, calls `setActive`, then undoes both side effects: ancestors the
+   * library newly expanded are collapsed again (with `noEvents`, then the
+   * restored set is re-persisted via `observeExpansion(true)`), and the
+   * scroll position is pinned back across the next frames (the library's
+   * scroll lands in a microtask, after the synchronous restore). The node
+   * keeps its active styling; it simply stays wherever the user left it.
+   * `locatePage` is the explicit override that reveals it on demand.
+   */
+  applyActive(pageId: string | null, options?: { scroll?: boolean }): void {
     const tree = this.tree
     if (!tree) return
     // Guard against Strict Mode remount: tree may have been destroyed
@@ -485,6 +505,28 @@ export class PageTreeHost {
     if (previous?.key === pageId) return
     const target = tree.findKey(pageId)
     if (!target) return
+    const scroller = (tree as unknown as { element?: HTMLElement }).element
+    const savedScroll = scroller?.scrollTop ?? 0
+
+    if (options?.scroll === false) {
+      const expandedBefore = this.collectExpanded()
+      target.setActive(true, { noEvents: true })
+      // Undo the ancestor expansion makeVisible() just performed: collapse
+      // every node that was not expanded before the call. Nodes already
+      // expanded keep their state, so the user's tree shape is untouched.
+      for (const id of this.collectExpanded()) {
+        if (!expandedBefore.has(id)) {
+          tree.findKey(id)?.setExpanded(false, { noEvents: true })
+        }
+      }
+      // makeVisible's expand events already persisted the expanded set;
+      // re-persist the restored one so session state matches the tree.
+      this.observeExpansion(true)
+      if (scroller) this.pinScrollTop(scroller, savedScroll)
+      this.syncVisibleRowAria()
+      return
+    }
+
     // setActive() always calls makeVisible() -> scrollTo(), which re-pins the
     // node to the viewport edge (a below-fold node is pinned to the BOTTOM).
     // When the target already overlaps the visible viewport (e.g. the user
@@ -492,7 +534,6 @@ export class PageTreeHost {
     // scroll makes the whole list jump, which is disorienting. Preserve the
     // scroll position in that case; only let it scroll when the node is fully
     // outside the viewport so an off-screen selection still becomes reachable.
-    const scroller = (tree as unknown as { element?: HTMLElement }).element
     const rowEl = this.rowElement(target.key)
     let keepScroll = false
     if (scroller && rowEl) {
@@ -500,33 +541,49 @@ export class PageTreeHost {
       const s = scroller.getBoundingClientRect()
       keepScroll = r.bottom > s.top && r.top < s.bottom
     }
-    const savedScroll = scroller?.scrollTop ?? 0
     const activation = target.setActive(true, { noEvents: true })
     if (keepScroll && scroller) {
-      // Wunderbaum's makeVisible() promise can hang: its scrollIntoView()
-      // returns undefined, so the chained `.then(resolve)` throws and the
-      // activation promise never settles. We therefore cannot rely on it to
-      // know when the scroll was applied. Instead, pin the scroll position
-      // back across the next few frames — the offending scrollIntoView() sets
-      // scrollTop synchronously within a microtask, so a rAF restore lands
-      // after it and cancels the jump. (The promise fallback is best-effort.)
-      const restore = () => {
-        if (scroller.scrollTop !== savedScroll) scroller.scrollTop = savedScroll
-      }
-      let frames = 0
-      const tick = () => {
-        restore()
-        if (++frames < 5) requestAnimationFrame(tick)
-      }
-      requestAnimationFrame(tick)
-      Promise.resolve(activation)
-        .finally(restore)
-        .catch(() => {})
+      this.pinScrollTop(scroller, savedScroll, activation)
     }
     // setActive's status update skips the render hook (and strips
     // aria-selected), so mirror both attributes onto visible rows here.
     // Selection and activation stay independent (B6).
     this.syncVisibleRowAria()
+  }
+
+  /**
+   * Pins a scroller back to `scrollTop` across the next few frames.
+   *
+   * Wunderbaum 0.15.0's scrollIntoView() is async (esm:5211-5214) and
+   * always returns a promise: it returns tree.scrollTo() (esm:7871-7918),
+   * which is synchronous and returns undefined, and the async wrapper
+   * resolves with that. So the normal path settles fine — the scroll lands
+   * in a microtask after the ancestor expands, not synchronously at call
+   * time. The only hang path is scrollTo's assertion (esm:7883, invalid
+   * node / `_rowIdx == null`) rejecting scrollIntoView(): makeVisible()
+   * chains `.then(() => dfd.resolve())` with no `.catch` (esm:4438-4441),
+   * so its Deferred never settles. We therefore cannot rely on the
+   * activation promise alone to know when the scroll was applied. Instead,
+   * pin the scroll position back across the next few frames — a rAF
+   * restore lands after that microtask scroll and cancels the jump. (The
+   * promise fallback is best-effort.)
+   */
+  private pinScrollTop(scroller: HTMLElement, scrollTop: number, activation?: unknown): void {
+    const restore = (): void => {
+      if (scroller.scrollTop !== scrollTop) scroller.scrollTop = scrollTop
+    }
+    restore()
+    let frames = 0
+    const tick = (): void => {
+      restore()
+      if (++frames < 5) requestAnimationFrame(tick)
+    }
+    requestAnimationFrame(tick)
+    if (activation !== undefined) {
+      Promise.resolve(activation)
+        .finally(restore)
+        .catch(() => {})
+    }
   }
 
   /** Applies a session-restoration expansion seed (once per identity). */
@@ -544,6 +601,98 @@ export class PageTreeHost {
   /** Force-expands a page row (used after creating a child beneath it). */
   expandPage(pageId: string): void {
     this.tree?.findKey(pageId)?.setExpanded(true)
+  }
+
+  /**
+   * Reveals a page on demand (tree header "Locate Active Page", plan
+   * Phase 10): expands its ancestors and scrolls it into view via
+   * `makeVisible()` (d.ts:980), then moves the library focus ring to it.
+   * This is the explicit override for Follow Active off — it works
+   * regardless of that toggle. `expandPage` is not a substitute: it only
+   * expands the node itself, and `applyActive` early-returns when the node
+   * is already active.
+   *
+   * The makeVisible promise is fire-and-forget: normally it settles (the
+   * async scrollIntoView() resolves the synchronous scrollTo()'s
+   * undefined), but it can hang if scrollTo's assertion rejects and
+   * makeVisible never catches it — see `pinScrollTop`. The ancestor
+   * expansion itself is applied synchronously, so focusing immediately is
+   * safe. The aria-activedescendant sync is retried next frame because
+   * the virtualizer may not have rendered the row yet.
+   */
+  locatePage(pageId: string): void {
+    const tree = this.tree
+    if (!tree) return
+    const node = tree.findKey(pageId)
+    if (!node) return
+    void node.makeVisible().catch(() => {})
+    node.setFocus()
+    this.syncActiveDescendant(node)
+    requestAnimationFrame(() => this.syncActiveDescendant(node))
+  }
+
+  /**
+   * Collapses every branch, then re-expands the active page's ancestor
+   * chain so the open page never disappears (plan Q13). The scroll
+   * position is restored afterwards (the browser clamps it if the
+   * collapsed content is now shorter than the old offset).
+   *
+   * `deep: true` is load-bearing: without it the library's collapse only
+   * reaches top-level nodes and deeper expanded flags survive, so sibling
+   * subtrees of the re-expanded active chain would reappear expanded.
+   * `keepActiveNodeVisible: false` stops the library scrolling the active
+   * node into view at the end of the collapse.
+   *
+   * Ordering note: collapsing applies synchronously (each `setExpanded`
+   * body runs before any await when collapsing), so re-expanding the
+   * ancestor chain immediately after the call is deterministic; the
+   * returned promise is not awaited.
+   */
+  collapseAll(): void {
+    const tree = this.tree
+    if (!tree) return
+    const scroller = (tree as unknown as { element?: HTMLElement }).element
+    const savedScrollTop = scroller?.scrollTop ?? 0
+    void tree.expandAll(false, { keepActiveNodeVisible: false, deep: true }).catch(() => {})
+    // Re-expand the active page's ancestors (excluding the system root,
+    // whose parent is null) without scrolling.
+    let ancestor = this.asNode(tree.getActiveNode())?.parent ?? null
+    while (ancestor?.parent) {
+      void ancestor.setExpanded(true, { scrollIntoView: false })
+      ancestor = ancestor.parent
+    }
+    if (scroller) {
+      scroller.scrollTop = savedScrollTop
+      tree.update('scroll' as never, { immediate: true } as never)
+    }
+    this.observeExpansion(true)
+    this.syncVisibleRowAria()
+  }
+
+  /**
+   * Expands every descendant of a page (context menu "Expand Subtree").
+   * `node.expandAll` acts on descendants only (d.ts:765) — the target node
+   * itself keeps its own expanded state, so expanding the subtree of a
+   * collapsed node pre-expands its branches without opening the node.
+   * `keepActiveNodeVisible: false` stops the library scrolling the active
+   * page into view as a side effect.
+   */
+  expandSubtree(pageId: string): void {
+    const node = this.tree?.findKey(pageId)
+    if (!node) return
+    void node.expandAll(true, { keepActiveNodeVisible: false }).catch(() => {})
+  }
+
+  /**
+   * Collapses every descendant of a page (context menu "Collapse
+   * Subtree"). Like `expandSubtree`, this acts on descendants only — the
+   * target node itself stays expanded. `deep: true` collapses every
+   * descendant level (without it only direct children collapse).
+   */
+  collapseSubtree(pageId: string): void {
+    const node = this.tree?.findKey(pageId)
+    if (!node) return
+    void node.expandAll(false, { deep: true, keepActiveNodeVisible: false }).catch(() => {})
   }
 
   /** Restores tree focus after structural changes; never opens a page. */
