@@ -414,7 +414,7 @@ const SHELL_CHROME: readonly ConformanceCase[] = [
     id: 'status-bar/bg',
     selector: '[data-testid="workspace-status-bar"]',
     property: 'background-color',
-    token: '--rtwiki-chrome-bg',
+    token: '--rtwiki-surface-chrome',
     valueClass: 'color',
     source: 'src/web/features/workspace/status-bar.module.css:12 (.bar)'
   },
@@ -425,14 +425,6 @@ const SHELL_CHROME: readonly ConformanceCase[] = [
     token: '--rtwiki-status-bar-height',
     valueClass: 'length',
     source: 'src/web/features/workspace/status-bar.module.css:9 (.bar)'
-  },
-  {
-    id: 'status-bar/border-top',
-    selector: '[data-testid="workspace-status-bar"]',
-    property: 'border-top-color',
-    token: '--mantine-color-default-border',
-    valueClass: 'color',
-    source: 'src/web/features/workspace/status-bar.module.css:11 (.bar)'
   },
   {
     id: 'utility-rail/bg',
@@ -704,21 +696,21 @@ const DOCUMENT_CASES: readonly ConformanceCase[] = [
     id: 'tab-strip/bg',
     selector: '[data-testid="tab-strip"]',
     property: 'background-color',
-    token: '--rtwiki-chrome-bg',
+    token: '--rtwiki-surface-chrome',
     valueClass: 'color',
     source: 'src/web/features/tabs/tab-strip.module.css:14 (.strip)'
   },
   {
     id: 'active-tab/bg',
-    selector: '[role="tab"][data-page-id]',
+    selector: '[role="tab"][data-page-id][aria-selected="true"]',
     property: 'background-color',
-    token: '--rtwiki-surface-chrome',
+    token: '--mantine-color-body',
     valueClass: 'color',
     source: 'src/web/features/tabs/tab-strip.module.css:152 (.tabActive)'
   },
   {
     id: 'active-tab/text',
-    selector: '[role="tab"][data-page-id]',
+    selector: '[role="tab"][data-page-id][aria-selected="true"]',
     property: 'color',
     token: '--mantine-color-text',
     valueClass: 'color',
@@ -742,7 +734,7 @@ const DOCUMENT_CASES: readonly ConformanceCase[] = [
   },
   {
     id: 'active-tab/z-index',
-    selector: '[role="tab"][data-page-id]',
+    selector: '[role="tab"][data-page-id][aria-selected="true"]',
     property: 'z-index',
     token: '--rtwiki-z-tab-active',
     valueClass: 'z-index',

@@ -75,6 +75,10 @@ export function AppShellLayout({
       header={chrome ? { height: LAYOUT.chromeBandHeight } : undefined}
       layout={chrome ? 'alt' : undefined}
       padding={0}
+      // Borderless shell: regions separate by surface tone. The Navbar's edge
+      // is owned by PaneDivider (hover/drag only) and the status bar supplies
+      // its own edge if one is ever needed.
+      withBorder={false}
     >
       {chrome ? <AppShell.Header className={classes.chromeHeader}>{chrome}</AppShell.Header> : null}
 

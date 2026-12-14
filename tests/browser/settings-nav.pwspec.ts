@@ -254,3 +254,45 @@ test('appearance theme swatch radio cards paint resolved bands across all 4 them
     })
   }
 })
+
+test('settings surfaces are tonal and borderless (ADR-055)', async ({ page }) => {
+  await openSettings(page)
+  const read = (): Promise<{
+    navRight: string
+    navBottom: string
+    headerBottom: string
+    contentBg: string
+    bodyProbe: string
+  }> =>
+    page.evaluate(() => {
+      const workspace = document.querySelector('[data-testid="settings-workspace"]') as HTMLElement
+      const nav = workspace.querySelector('nav') as HTMLElement
+      const content = nav.nextElementSibling as HTMLElement
+      const header = workspace.querySelector('button[aria-label]')?.closest('div') as HTMLElement
+      const probe = document.createElement('span')
+      probe.style.setProperty('background-color', 'var(--mantine-color-body)')
+      document.body.appendChild(probe)
+      const bodyProbe = getComputedStyle(probe).backgroundColor
+      probe.remove()
+      return {
+        navRight: getComputedStyle(nav).borderRightWidth,
+        navBottom: getComputedStyle(nav).borderBottomWidth,
+        headerBottom: getComputedStyle(header).borderBottomWidth,
+        contentBg: getComputedStyle(content).backgroundColor,
+        bodyProbe
+      }
+    })
+
+  const wide = await read()
+  expect(wide.navRight, 'desktop nav must not draw a right border').toBe('0px')
+  expect(wide.headerBottom, 'settings header must not draw a bottom border').toBe('0px')
+  expect(wide.contentBg, 'settings content must sit on the L2 canvas').toBe(wide.bodyProbe)
+
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.waitForTimeout(300)
+  const narrow = await read()
+  expect(narrow.navBottom, 'stacked nav must not draw a bottom border').toBe('0px')
+  expect(narrow.headerBottom, 'settings header must not draw a bottom border when stacked').toBe(
+    '0px'
+  )
+})

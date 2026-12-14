@@ -120,8 +120,9 @@
   width: 100%;
 }
 
-/* Engine ebar, flush (ADR-052, relocated by ADR-053): the host row takes
-   the shared chrome surface and the pill loses its radius/background, so
+/* Engine ebar, flush (ADR-052, relocated by ADR-053; surface superseded by
+   ADR-055): the host row takes the shared workspace surface and the pill
+   loses its radius/background, so
    the full engine toolbar reads as one flat bar. Presentation only — the
    engine's fixed ebar height (40px) and item measurement are untouched,
    and every control stays exactly where the engine renders it. The viewer
@@ -129,8 +130,7 @@
    steady state. Scoped to the File Note surfaces so no other engine
    surface changes. */
 :global(.rtwiki-file-note-viewer) :global(.de-ebar-host) {
-  background: var(--rtwiki-surface-chrome);
-  border-bottom: 1px solid var(--mantine-color-default-border);
+  background: var(--mantine-color-body);
   padding-inline: var(--rtwiki-chrome-pad-x);
   border-radius: 0;
   box-shadow: none;
@@ -144,7 +144,7 @@
 }
 
 /* ADR-053 slot fit: the shared row is the fixed 40px toolbar height and
-   already owns the surface + bottom border, so the relocated host drops
+   already owns the surface (no bottom border since ADR-055), so the relocated host drops
    its engine padding (6px block) and bottom border — the 40px ebar then
    fills the row exactly, with no clipping (controls are 28px) and no
    layout jump for view-only formats, whose row stays the same 40px with
@@ -157,7 +157,7 @@
   min-width: 0;
   padding: 0;
   border-bottom: none;
-  background: var(--rtwiki-surface-chrome);
+  background: var(--mantine-color-body);
   border-radius: 0;
   box-shadow: none;
 }

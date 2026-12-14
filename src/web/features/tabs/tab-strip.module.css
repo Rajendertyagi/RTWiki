@@ -11,7 +11,7 @@
      Trilium removes the editor toolbar's own border in exactly this position
      and relies on the tint instead. */
   border-bottom: none;
-  background: var(--rtwiki-chrome-bg);
+  background: var(--rtwiki-surface-chrome);
 }
 
 /*
@@ -139,8 +139,10 @@
   transition: none !important;
 }
 
-.tab:hover {
-  background: var(--rtwiki-surface-floating, var(--mantine-color-default-hover));
+/* Never repaint the active tab on hover: it must stay merged with the canvas
+   below. `.tab:hover` alone has higher specificity than `.tabActive`. */
+.tab:hover:not(.tabActive) {
+  background: var(--mantine-color-default-hover);
   color: var(--mantine-color-text);
 }
 
@@ -149,7 +151,7 @@
  * No top accent line. No bottom border line.
  */
 .tabActive {
-  background: var(--rtwiki-surface-chrome, var(--mantine-color-body));
+  background: var(--mantine-color-body);
   color: var(--mantine-color-text);
   font-weight: 500;
   height: var(--rtwiki-tab-height);

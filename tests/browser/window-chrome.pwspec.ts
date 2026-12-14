@@ -209,43 +209,81 @@ test.describe('Native window chrome', () => {
       .toContain('plugin:window|close')
   })
 
-  test('the band has no bottom border and is tonally distinct from the chrome row below', async ({
+  test('the band is L1 chrome with no bottom border, distinct from the body canvas', async ({
     page
   }) => {
     await installNativeBridge(page)
     await page.setViewportSize(DESKTOP)
     await page.goto('/')
 
-    // Phase 6: the band carries no border-bottom; separation from the row
-    // below is tonal (chrome surface vs body canvas), not a stacked line.
-    // The tab strip inside it must not add a border either.
+    // ADR-055: the band is L1 chrome (like the tab strip inside it); the
+    // workspace below is L2 canvas. Tone separates them, so no border.
     const borders = await page.evaluate(() => {
       const band = document.querySelector('[data-testid="window-chrome"]') as HTMLElement
       const tablist = band.querySelector('[role="tablist"]')
       // tablist sits directly inside the strip row.
       const strip = tablist?.parentElement as HTMLElement | null
-      // The band paints --rtwiki-chrome-bg (= body canvas); the toolbar row
-      // below it paints --rtwiki-surface-chrome. That tonal step is the
-      // separation now that the border is gone, so compare against the
-      // resolved chrome-surface token via a probe.
-      const probe = document.createElement('span')
-      probe.style.setProperty('background-color', 'var(--rtwiki-surface-chrome)')
-      document.body.appendChild(probe)
-      const chromeSurfaceBg = getComputedStyle(probe).backgroundColor
-      probe.remove()
+      const probe = (token: string): string => {
+        const el = document.createElement('span')
+        el.style.setProperty('background-color', `var(${token})`)
+        document.body.appendChild(el)
+        const value = getComputedStyle(el).backgroundColor
+        el.remove()
+        return value
+      }
       return {
         band: getComputedStyle(band).borderBottomWidth,
         strip: strip ? getComputedStyle(strip).borderBottomWidth : 'missing',
         bandBg: getComputedStyle(band).backgroundColor,
-        chromeSurfaceBg
+        stripBg: strip ? getComputedStyle(strip).backgroundColor : 'missing',
+        chromeSurfaceBg: probe('--rtwiki-surface-chrome'),
+        bodyCanvasBg: probe('--mantine-color-body')
       }
     })
     expect(borders.band).toBe('0px')
     expect(borders.strip).toBe('0px')
-    expect(
-      borders.bandBg,
-      'chrome band must be tonally distinct from the --rtwiki-surface-chrome row below it'
-    ).not.toBe(borders.chromeSurfaceBg)
+    expect(borders.bandBg, 'chrome band must paint the L1 chrome surface').toBe(
+      borders.chromeSurfaceBg
+    )
+    expect(borders.stripBg, 'tab strip must share the L1 chrome surface').toBe(
+      borders.chromeSurfaceBg
+    )
+    expect(borders.bandBg, 'chrome band must be distinct from the L2 body canvas').not.toBe(
+      borders.bodyCanvasBg
+    )
+  })
+
+  test('AppShell sections are borderless (header, navbar, footer)', async ({ page }) => {
+    await installNativeBridge(page)
+    await page.setViewportSize(DESKTOP)
+    await page.goto('/')
+    const borders = await page.evaluate(() => {
+      const read = (el: Element | null): string => {
+        if (!el) return 'missing'
+        const cs = getComputedStyle(el)
+        return [
+          cs.borderTopWidth,
+          cs.borderRightWidth,
+          cs.borderBottomWidth,
+          cs.borderLeftWidth
+        ].join('/')
+      }
+      const tree = document.querySelector('[data-testid="page-tree"]')
+      return {
+        navbar: read(tree?.closest('nav') ?? null),
+        header: read(
+          document.querySelector('[data-testid="window-chrome"]')?.closest('header') ?? null
+        ),
+        footer: read(document.querySelector('footer'))
+      }
+    })
+    expect(borders.navbar, 'navbar must draw no border (PaneDivider owns the edge)').toBe(
+      '0px/0px/0px/0px'
+    )
+    expect(borders.header, 'header must draw no border').toBe('0px/0px/0px/0px')
+    expect(borders.footer, 'footer must draw no border (status bar has none either)').toBe(
+      '0px/0px/0px/0px'
+    )
   })
 })
 

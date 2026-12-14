@@ -276,7 +276,7 @@ test.describe('Shell layout regions', () => {
     // The toolbar slot has a fixed reserved height (no post-init shift). This
     // was asserted as 42, which no longer matches anything: the row is sized by
     // --rtwiki-toolbar-height, which is --rtwiki-row-height, currently 40px and
-    // shared with the tab strip. The 1px bottom border sits inside that height.
+    // shared with the tab strip.
     expect(Math.round(toolbarRow.height)).toBe(40)
 
     // Real controls eventually occupy the stable slot.

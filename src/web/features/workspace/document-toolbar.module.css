@@ -49,7 +49,7 @@
   flex-wrap: nowrap;
   overflow: hidden;
   /*
-   * The chrome surface tint.
+   * The workspace surface tint.
    *
    * The toolbar row is separated from the tab bar by tone rather than by a hairline,
    * which is a deliberate design decision and one the existing `chrome-rows` spec
@@ -61,10 +61,11 @@
    * markup it styled rather than next to the other chrome rows that depend on it.
    * `chrome-rows` caught it — measured, both rows computed to `rgba(0, 0, 0, 0)`.
    *
-   * The token and its fallback are the deleted rule's, unchanged, and are defined in
-   * `theme/customization.css`.
+   * The row is L2 canvas (ADR-055): the active tab merges down into it while the
+   * tab bar above stays L1 chrome, which is exactly the tint difference this spec
+   * asserts.
    */
-  background: var(--rtwiki-surface-chrome, var(--mantine-color-body));
+  background: var(--mantine-color-body);
 }
 
 /*

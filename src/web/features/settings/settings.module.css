@@ -105,8 +105,6 @@
 .workspaceStacked .nav {
   flex: 0 0 auto;
   width: 100%;
-  border-right: 0;
-  border-bottom: 1px solid var(--mantine-color-default-border, var(--mantine-color-default-border));
 }
 
 .workspaceStacked .navScroll {
@@ -127,6 +125,8 @@
   min-width: 0;
   display: flex;
   flex-direction: column;
+  /* L2 canvas against the L1 nav: the tone step replaces the removed border. */
+  background: var(--mantine-color-body);
 }
 
 /*
@@ -142,7 +142,6 @@
   display: flex;
   justify-content: flex-end;
   padding: var(--mantine-spacing-xs) var(--mantine-spacing-sm);
-  border-bottom: 1px solid var(--mantine-color-default-border, var(--mantine-color-default-border));
 }
 
 .scroll {

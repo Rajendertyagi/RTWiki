@@ -16,23 +16,11 @@
 /*
  * Desktop chrome band host (AppShell.Header). Mantine already sizes and
  * positions the fixed header from the `header` prop; this only neutralises the
- * header's own padding and border.
+ * header's own padding (the shell is borderless via `withBorder={false}`).
  */
 .chromeHeader {
   padding: 0;
   overflow: hidden;
-}
-
-/*
- * Mantine's `withBorder` bottom border sits *inside* the header's height, so
- * it would steal a pixel from the tab strip (28 + 40 in a 68px box). The band
- * supplies its own separator through the tab strip's own bottom border, which
- * is inside that row's height. Attribute selector, not a bare class: it must
- * outrank Mantine's `:where([data-with-border])` rule regardless of stylesheet
- * order.
- */
-.chromeHeader[data-with-border] {
-  border-bottom: 0;
 }
 
 .mobileBar {
@@ -92,8 +80,8 @@
   min-height: 0;
   overflow: hidden;
   /* Flush at the tree-pane boundary: the tab strip already sits at the
-   * viewport top, so no vertical padding here — chrome rows meet with only
-   * their shared 1px separators. The dashboard restores its own inset. */
+   * viewport top, so no vertical padding here — rows meet flush and separate
+   * by surface tone (ADR-055). The dashboard restores its own inset. */
   padding: 0;
 }
 
@@ -102,5 +90,5 @@
  * spans the full width flush against the viewport bottom. */
 .footer {
   padding: 0;
-  background: var(--rtwiki-chrome-bg);
+  background: var(--rtwiki-surface-chrome);
 }

@@ -89,13 +89,11 @@
 /*
  * Workspace chrome geometry (Compact Workspace Chrome). Single named source
  * for every top/bottom chrome measurement: tab strip, toolbars, page header
- * and status bar all read these so the rows meet cleanly with only their
- * shared 1px separators. Values derive from Mantine tokens where possible so
- * light/dark stay consistent. Do not restate these numbers elsewhere.
+ * and status bar all read these so the rows meet cleanly by tone. Values
+ * derive from Mantine tokens where possible so light/dark stay consistent.
+ * Do not restate these numbers elsewhere.
  */
 :root {
-  /* Surfaces and separators. */
-  --rtwiki-chrome-bg: var(--mantine-color-body);
   /* Shared horizontal chrome padding (left/right of each row). */
   --rtwiki-chrome-pad-x: var(--mantine-spacing-sm);
   /* The document text inset: how far a note's text sits from the edge of its
