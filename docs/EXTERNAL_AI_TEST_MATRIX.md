@@ -204,6 +204,8 @@ GET /api/settings/appearance
 
 Dangerous operations absent as expected: permanent page/attachment delete, backup restore, shutdown, settings writes, preset apply/replace, trash listing, revision history/undo, attachment `/view`, attachment trash/restore, schedule writes, preview/confirm.
 
+`GET /api/attachments/{id}/text` returns `{ text, kind, format, extracted }`: `format` is the accepted document extension (e.g. `docx`, `pdf`, `doc`) or `null`, and `extracted` says whether extracted text exists. These are additive fields on the original `{ text, kind }` contract; there is no `truncated` field, because nothing stored records one.
+
 ## 7. Verification gates
 
 | Gate | Result | Exact evidence |

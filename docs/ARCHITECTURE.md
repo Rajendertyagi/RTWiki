@@ -171,10 +171,13 @@ An assertion made against a stale bundle measures the previous code.
   - `POST /api/attachments` — upload an image or a document (type decided from the bytes; see [ADR-013](adr/ADR-013-image-attachments.md) and [ADR-015](adr/ADR-015-document-attachments.md))
   - `GET /api/attachments/:id` — serve an image by catalogue id. A **document** is served as a forced download: `Content-Disposition: attachment` plus a per-response `default-src 'none'; sandbox` policy, because a document is a program and inline rendering would execute it in RTWiki's own origin. Images carry no disposition and are drawn by the browser. See [ADR-015](adr/ADR-015-document-attachments.md).
   - `GET /api/attachments/:id/view` — serve a document **inline**, so the browser draws it in a new tab. A separate route, so the download above stays the default and inline is opt-in per request. Same `default-src 'none'; sandbox` policy, applied to this response only. Owner-authorised; see [ADR-016](adr/ADR-016-inline-document-viewing.md), which states the residual same-origin risk.
-  - `GET /api/attachments/:id/text` — a document's extracted text, as JSON. Never markup, so document contents can never become a rendering surface.
+  - `GET /api/attachments/:id/text` — a document's extracted text, as JSON (`{ text, kind, format, extracted }`; `format` is the accepted document extension or `null`, `extracted` says whether extracted text exists). Never markup, so document contents can never become a rendering surface.
   - `DELETE /api/attachments/:id` — remove an image or document
   - `POST /api/import` — full ingest: a multipart file upload creates a Markdown page, stores the original bytes as an attachment, and writes a provenance row in one transaction. Returns `{page, attachment, provenance, warnings}` with 201. `source.kind` is `'file'` only; `paste` and `api` are rejected before bytes are read. See [ADR-024](adr/ADR-024-one-ingest-pipeline-and-structured-import.md).
-  - `GET /api/pages/:id/attachments` — **not implemented.** Attachments are not yet associated with a page, so there is nothing to list per page.
+  - `GET /api/pages/:id/attachments` — metadata for the living attachments a page references (`{ attachments, total }`), AI-safe (ADR-057). `GET /api/attachments` is the paginated global list.
+  - `GET /api/attachments/:id/markdown` — structured Markdown text (JSON) for any server-convertible document, AI-safe (ADR-057).
+  - `GET /api/pages/:id/diagrams` and `/:index` — diagram source read for rich blocks and diagram pages, addressed by traversal index, AI-safe (ADR-057).
+  - `PATCH /api/pages/:id/diagrams/:index` — update one diagram source (version CAS, bounded source, validated language), AI-safe (ADR-057).
   - `GET /api/search?q=...` — full-text search
   - `GET /api/backup` — the three fixed slots, the schedule, and which are due
   - `GET /api/backup/inspect?file=...` — validate one candidate and report date and size, so the confirmation dialog can show them **before** the user commits
@@ -218,7 +221,7 @@ An assertion made against a stale bundle measures the previous code.
 - **Endpoints:**
   - `POST /api/attachments` — upload an image or a document; type decided from the bytes, size capped by `bodyLimit` before the body is parsed, pixel count capped from the header
   - `GET /api/attachments/:id` — streams the stored bytes at the type recorded from them, with `X-Content-Type-Options: nosniff` and a `content-length` taken from the stored size. A **document** additionally gets `Content-Disposition: attachment` and a per-response `default-src 'none'` policy, so it downloads rather than rendering in the application's origin ([ADR-015](adr/ADR-015-document-attachments.md))
-  - `GET /api/attachments/:id/text` — the text extracted from a document, for a search preview
+  - `GET /api/attachments/:id/text` — the text extracted from a document, for a search preview (`{ text, kind, format, extracted }`)
   - `DELETE /api/attachments/:id` — removes the bytes and their metadata in one statement
   - A refused upload answers with a reason code (`unsupported_type`, `svg_not_supported`, `too_many_pixels`) beside the user-facing message, so the client can give actionable words without parsing English
 - **Responsibility:** Accept image uploads, decide the type from content, store under a server-generated name, and serve them back by catalogue id.
