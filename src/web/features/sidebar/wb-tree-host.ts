@@ -17,6 +17,9 @@
  *       drag, selection, and lifecycle actions,
  *     • a collapsed parent carries a count badge for its selected
  *       descendants (or, while filtering, its matching descendants),
+ *     • a row carries a backlink/reference count pill after its title when
+ *       the `showBacklinkCounts` preference is on and the page has
+ *       incoming links (plan Phase 15),
  *     • context menu requests are delegated to RTWiki's portalled menu (the
  *       browser native menu is suppressed on every row region),
  *     • drop destinations are resolved by the pure adapter, which rejects
@@ -141,6 +144,13 @@ export interface PageTreeHostOptions {
    * render with `data-cut="true"` (dimmed in the CSS module).
    */
   cutIds?: ReadonlySet<string> | readonly string[]
+  /**
+   * Backlink/reference count pill (plan Phase 15): when true, rows whose
+   * page has incoming links render a small count pill after the title.
+   * Default off (Q16). Applied live by `setShowBacklinkCounts` (a row
+   * re-render, no reload) and re-applied after every `load()`.
+   */
+  showBacklinkCounts?: boolean
 }
 
 /** Stable signature of a sort configuration, for reload deduplication. */
@@ -193,6 +203,7 @@ interface WbNodeData {
   color: NoteColor | null
   isTemplate: boolean
   isSnippet: boolean
+  backlinkCount: number
 }
 interface WbNodeLike {
   key: string
@@ -275,6 +286,12 @@ export function nodeIsSnippet(node: WbNodeLike): boolean {
   return node.data?.data?.isSnippet === true
 }
 
+/** Incoming-link count carried on the node (plan Phase 15); non-numbers are 0. */
+export function nodeBacklinkCount(node: WbNodeLike): number {
+  const value: unknown = node.data?.data?.backlinkCount
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0
+}
+
 export class PageTreeHost {
   private tree: Wunderbaum | null = null
   private element: HTMLElement | null = null
@@ -352,6 +369,12 @@ export class PageTreeHost {
    * inline `--wb-row-*` custom properties are kept in step with it.
    */
   private density: TreeDensity = 'relaxed'
+  /**
+   * Backlink-count pill visibility (plan Phase 15). Mirrored from the
+   * mount/reload options and `setShowBacklinkCounts`; the render hook
+   * reads it, so a toggle is a plain row re-render with no data reload.
+   */
+  private showBacklinkCounts = false
 
   /** Creates and mounts the instance (exactly one per element lifetime). */
   mount(element: HTMLElement, options: PageTreeHostOptions): void {
@@ -363,6 +386,7 @@ export class PageTreeHost {
     this.sortGlobal = options.treeSort ?? 'manual'
     this.branchSorts = options.branchSorts ?? new Map()
     this.density = options.treeDensity ?? 'relaxed'
+    this.showBacklinkCounts = options.showBacklinkCounts ?? false
     this.cutIds = new Set(options.cutIds ?? [])
     this.lastSortSignature = sortSignature(this.sortGlobal, this.branchSorts)
     this.tree = this.createInstance(element, options)
@@ -392,6 +416,7 @@ export class PageTreeHost {
     this.lastSortSignature = ''
     this.cutIds.clear()
     this.density = 'relaxed'
+    this.showBacklinkCounts = false
   }
 
   getInstance(): Wunderbaum | null {
@@ -438,6 +463,14 @@ export class PageTreeHost {
     if (options.cutIds !== undefined) this.cutIds = new Set(options.cutIds)
     const cutChanged =
       cutBefore.size !== this.cutIds.size || [...this.cutIds].some((id) => !cutBefore.has(id))
+    // Backlink pill visibility (plan Phase 15): an absent option keeps the
+    // current value. The dedupe path applies it live via
+    // setShowBacklinkCounts; the full-reload path sets the field before
+    // load() so the recreated rows render with the right pill state.
+    const backlinkChanged =
+      options.showBacklinkCounts !== undefined &&
+      options.showBacklinkCounts !== this.showBacklinkCounts
+    const nextShowBacklinkCounts = options.showBacklinkCounts ?? this.showBacklinkCounts
 
     // Deduplication check: if the pages array is identical to what was already
     // loaded (e.g. initial mount or redundant renders), skip the expensive
@@ -453,6 +486,7 @@ export class PageTreeHost {
       }
       if (sortChanged) this.applySorts()
       if (densityChanged) this.setDensity(nextDensity)
+      if (backlinkChanged) this.setShowBacklinkCounts(nextShowBacklinkCounts)
       if (cutChanged) this.refreshCutMarkers(new Set([...cutBefore, ...this.cutIds]))
       this.applyActive(options.activePageId)
       const selectionChanged =
@@ -475,6 +509,7 @@ export class PageTreeHost {
     // render at the new density (plan Phase 14); the update('any') below
     // then paints them without a second density pass.
     if (densityChanged) this.applyDensityOption(nextDensity)
+    if (backlinkChanged) this.showBacklinkCounts = nextShowBacklinkCounts
     tree.load({
       children: forestToNodeData(
         buildForest(options.pages),
@@ -624,6 +659,30 @@ export class PageTreeHost {
     const affected = new Set([...this.cutIds, ...next])
     this.cutIds = next
     this.refreshCutMarkers(affected)
+  }
+
+  /**
+   * Applies a backlink-pill visibility change live (plan Phase 15): the
+   * render hook reads `showBacklinkCounts` on every row render, so forcing
+   * an immediate `update('any')` repaints the virtual window with or
+   * without the pills — no data reload, and expansion, selection, focus
+   * and scroll all survive (scroll is re-pinned afterwards, as in
+   * `setDensity`). Rows outside the virtual window pick the state up when
+   * they next render.
+   */
+  setShowBacklinkCounts(next: boolean): void {
+    if (next === this.showBacklinkCounts) return
+    this.showBacklinkCounts = next
+    const tree = this.tree
+    if (!tree) return
+    const scroller = (tree as unknown as { element?: HTMLElement }).element
+    const savedScrollTop = scroller?.scrollTop ?? 0
+    tree.update('any' as never, { immediate: true } as never)
+    if (this.tree !== tree) return
+    if (scroller && scroller.scrollTop !== savedScrollTop) {
+      scroller.scrollTop = savedScrollTop
+      tree.update('scroll' as never, { immediate: true } as never)
+    }
   }
 
   /**
@@ -1662,11 +1721,24 @@ export class PageTreeHost {
             : badgeInfo.kind === 'selection'
               ? UI_TEXT.selectionBadgeLabel.replace('{count}', String(badgeInfo.count))
               : UI_TEXT.filterMatchBadgeLabel.replace('{count}', String(badgeInfo.count))
+        // Backlink/reference count pill (plan Phase 15): only when the
+        // preference is on and the page actually has incoming links. The
+        // count rides on the node data from the page list; the row
+        // aria-label carries the same phrase as the pill's own label.
+        const backlinkCount = this.showBacklinkCounts ? nodeBacklinkCount(node) : 0
+        const backlinkPhrase =
+          backlinkCount > 0
+            ? UI_TEXT.backlinkCountLabel.replace('{count}', String(backlinkCount))
+            : null
         row.setAttribute(
           'aria-label',
-          [node.title, label, ...flagLabels, ...(badgePhrase !== null ? [badgePhrase] : [])].join(
-            ' '
-          )
+          [
+            node.title,
+            label,
+            ...flagLabels,
+            ...(badgePhrase !== null ? [badgePhrase] : []),
+            ...(backlinkPhrase !== null ? [backlinkPhrase] : [])
+          ].join(' ')
         )
         row.setAttribute('title', node.title)
         const titleSpan = nodeElem.querySelector('span.wb-title')
@@ -1801,6 +1873,30 @@ export class PageTreeHost {
           }
         } else {
           existingBadge?.remove()
+        }
+        // Backlink/reference count pill (plan Phase 15): host-owned like the
+        // collapsed-parent badge above — rendered after the title on every
+        // render (not only isNew) so toggling the preference or a refreshed
+        // count updates it in place. It sits in the row flex after the
+        // title span (before the flag glyphs), so the fixed row height and
+        // the title's truncation are untouched.
+        const existingBacklink = nodeElem.querySelector('span.rtw-backlink-count')
+        if (backlinkPhrase !== null && titleSpan) {
+          if (existingBacklink) {
+            existingBacklink.textContent = String(backlinkCount)
+            existingBacklink.setAttribute('aria-label', backlinkPhrase)
+            existingBacklink.setAttribute('title', backlinkPhrase)
+          } else {
+            const pill = document.createElement('span')
+            pill.className = 'rtw-backlink-count'
+            pill.setAttribute('aria-label', backlinkPhrase)
+            pill.setAttribute('title', backlinkPhrase)
+            pill.setAttribute('data-testid', 'tree-backlink-count')
+            pill.textContent = String(backlinkCount)
+            titleSpan.after(pill)
+          }
+        } else {
+          existingBacklink?.remove()
         }
         // The disclosure control must be reachable the way every consumer of
         // the tree expects it: a labelled button-like element. Wunderbaum

@@ -1235,6 +1235,10 @@ export function App(): JSX.Element {
             onTreeDensityChange={(next) =>
               persistLayoutPrefs({ ...prefsRef.current, treeDensity: next })
             }
+            showBacklinkCounts={layoutPrefs.showBacklinkCounts}
+            onShowBacklinkCountsChange={(next) =>
+              persistLayoutPrefs({ ...prefsRef.current, showBacklinkCounts: next })
+            }
             onImportFile={handleImportFile}
             onExportPage={handleExportPage}
             onQuickEdit={(id) => void openQuickEdit(id)}

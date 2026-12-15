@@ -31,6 +31,8 @@ export interface RtwNodeData {
     /** Template/snippet marking, carried to the render hook for the row badge. */
     isTemplate: boolean
     isSnippet: boolean
+    /** Incoming-link count from the page list (plan Phase 15); 0 when absent. */
+    backlinkCount: number
   }
   children?: RtwNodeData[]
 }
@@ -182,7 +184,8 @@ export function forestToNodeData(
           icon: node.page.icon,
           color: node.page.color,
           isTemplate: node.page.isTemplate,
-          isSnippet: node.page.isSnippet
+          isSnippet: node.page.isSnippet,
+          backlinkCount: node.page.backlinkCount ?? 0
         },
         ...(children.length > 0 ? { children } : {})
       })

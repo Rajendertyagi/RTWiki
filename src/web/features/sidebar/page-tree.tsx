@@ -112,6 +112,13 @@ interface PageTreeProps {
    * so the dense CSS tokens apply.
    */
   treeDensity?: TreeDensity
+  /**
+   * Backlink/reference count pill (plan Phase 15), persisted by the
+   * layout-preferences owner (App → Sidebar → PageTree). Default off
+   * (Q16). Applied live by the host (`setShowBacklinkCounts`) — a row
+   * re-render, never a data reload.
+   */
+  showBacklinkCounts?: boolean
 }
 
 type ContextMenuState =
@@ -176,7 +183,8 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
     busy,
     followActive,
     treeSort,
-    treeDensity
+    treeDensity,
+    showBacklinkCounts
   },
   ref
 ): JSX.Element {
@@ -239,7 +247,8 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
     onExpandedChange,
     treeSort,
     branchSorts,
-    treeDensity
+    treeDensity,
+    showBacklinkCounts
   })
   callbacksRef.current = {
     pages,
@@ -250,7 +259,8 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
     onExpandedChange,
     treeSort,
     branchSorts,
-    treeDensity
+    treeDensity,
+    showBacklinkCounts
   }
   const filterModeRef = useRef<'hide' | 'dim' | undefined>(filterMode)
   filterModeRef.current = filterMode
@@ -346,6 +356,7 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
       treeSort: callbacksRef.current.treeSort,
       branchSorts: callbacksRef.current.branchSorts,
       treeDensity: callbacksRef.current.treeDensity,
+      showBacklinkCounts: callbacksRef.current.showBacklinkCounts,
       cutIds: clipboardRef.current?.ids ?? []
     })
 
@@ -406,6 +417,7 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
       treeSort: treeSort ?? 'manual',
       branchSorts,
       treeDensity,
+      showBacklinkCounts,
       cutIds: clipboardRef.current?.ids ?? []
     })
   }, [pages, makeHostCallbacks, filterMode])
@@ -429,6 +441,16 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
   useEffect(() => {
     hostRef.current?.setDensity(treeDensity ?? 'relaxed')
   }, [treeDensity])
+
+  // Apply backlink-pill visibility live (no reload): the host re-renders
+  // the virtual window so pills appear/disappear in place — expansion,
+  // selection, focus and scroll survive (plan Phase 15). Declared after
+  // the reload effect so a combined pages+toggle change reloads first
+  // (the reload itself also applies the toggle from its options), then
+  // this effect re-applies the latest value (a no-op when already applied).
+  useEffect(() => {
+    hostRef.current?.setShowBacklinkCounts(showBacklinkCounts ?? false)
+  }, [showBacklinkCounts])
 
   // Apply filter text changes in place (no reload): the host clears the
   // selection and calls tree.filterNodes. Declared after the reload effect

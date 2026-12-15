@@ -5,9 +5,9 @@ import { LAYOUT } from '../../config/index.js'
  *
  * Stores ONLY explicit user layout choices: pane widths, collapse flags,
  * theme preset, and sidebar-tree display choices (follow-active, density,
- * sort order, backlink counts — the latter three reserved by the tree
- * upgrade plan for Phases 12/14/15 and parsed/round-tripped here from the
- * start so later phases only add controls, not storage). Never tabs, page
+ * sort order, backlink counts — parsed/round-tripped here from the start
+ * of the tree upgrade plan so its phases only add controls, not storage).
+ * Never tabs, page
  * IDs, note content, database data, or temporary responsive state —
  * document/session restoration stays in workspace-session.ts. The version
  * is part of the storage key, so a future schema change starts from
@@ -42,7 +42,7 @@ export interface LayoutPreferences {
   followActiveTree: boolean
   /** Row density (plan Phase 14 density toggle in the tree settings popover). */
   treeDensity: TreeDensity
-  /** Reserved for plan Phase 15 (backlink count pill). Default off (Q16). */
+  /** Backlink/reference count pill on tree rows (plan Phase 15). Default off (Q16). */
   showBacklinkCounts: boolean
   /** Global tree display sort (plan Phase 12 switcher in the tree settings popover). */
   treeSort: TreeSort

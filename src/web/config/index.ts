@@ -501,6 +501,11 @@ export const UI_TEXT = {
   treeDensityLabel: 'Tree density',
   treeDensityRelaxed: 'Relaxed',
   treeDensityDense: 'Dense',
+  // Backlink / reference counts (plan Phase 15): the settings-popover switch
+  // and the `{count}` template for the row pill's aria-label. Off by default
+  // (Q16); counts come from the page list's `backlinkCount` field.
+  treeShowBacklinkCounts: 'Show reference counts',
+  backlinkCountLabel: '{count} references',
   // Internal tree clipboard (plan Phase 13): Cut marks rows dimmed and
   // Paste moves them through the existing move API. Never the OS
   // clipboard, so note titles never leave the app.

@@ -443,6 +443,27 @@
   color: var(--mantine-primary-color-contrast);
 }
 
+/* Backlink/reference count pill (plan Phase 15): same borderless pill
+   geometry as the collapsed-parent badge, in the softer default-hover tint
+   so the two counts stay distinguishable. It lives in the row flex after
+   the title span, so the fixed row height is untouched and the title keeps
+   its ellipsis/min-width behaviour. */
+:global(span.rtw-backlink-count) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  margin-left: var(--rtwiki-tree-icon-title-gap);
+  padding: var(--mantine-spacing-xxs2) var(--mantine-spacing-xxs);
+  border: 0;
+  border-radius: var(--rtwiki-radius-pill);
+  background: var(--mantine-color-default-hover);
+  color: var(--mantine-color-dimmed, var(--mantine-color-dimmed));
+  font-size: var(--mantine-font-size-xs);
+  line-height: 1;
+  white-space: nowrap;
+}
+
 /* Inert placeholder glyphs Wunderbaum renders for doc/folder icons. */
 :global(i.rtw-icon-slot) {
   display: none;

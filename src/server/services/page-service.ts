@@ -966,7 +966,18 @@ export function listPages(
     snippet?: boolean
   } = {}
 ): { pages: Page[]; total: number } {
-  return repo.listPages(db, options)
+  const { pages, total } = repo.listPages(db, options)
+  // Backlink counts (plan Phase 15): ONE aggregate query over this list
+  // window's ids, merged onto each DTO — both repository branches (search
+  // and plain) flow through here, so neither can drift. Never per-row.
+  const counts = repo.countBacklinksByTarget(
+    db,
+    pages.map((page) => page.id)
+  )
+  return {
+    pages: pages.map((page) => ({ ...page, backlinkCount: counts.get(page.id) ?? 0 })),
+    total
+  }
 }
 
 export function listTrashedPages(db: Database): { pages: Page[]; total: number } {

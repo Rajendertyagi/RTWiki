@@ -6,6 +6,7 @@ import {
   SegmentedControl,
   Select,
   Stack,
+  Switch,
   Text,
   Tooltip,
   UnstyledButton
@@ -110,6 +111,14 @@ interface SidebarProps {
   treeDensity?: TreeDensity
   /** Persists the density switcher (layout-preferences owner). */
   onTreeDensityChange?: (next: TreeDensity) => void
+  /**
+   * Backlink/reference count pill (plan Phase 15), persisted in layout
+   * preferences. Default off (Q16); the settings-popover switch below
+   * flips it through the setter.
+   */
+  showBacklinkCounts?: boolean
+  /** Persists the backlink-count switch (layout-preferences owner). */
+  onShowBacklinkCountsChange?: (next: boolean) => void
 }
 
 export function Sidebar({
@@ -147,7 +156,9 @@ export function Sidebar({
   treeSort,
   onTreeSortChange,
   treeDensity,
-  onTreeDensityChange
+  onTreeDensityChange,
+  showBacklinkCounts,
+  onShowBacklinkCountsChange
 }: SidebarProps): JSX.Element {
   const [importError, setImportError] = useState<string | null>(null)
   // Header utility controls (Locate / Collapse All) drive the mounted tree
@@ -201,9 +212,9 @@ export function Sidebar({
         on demand (the explicit override when Follow is off), Follow toggles
         whether navigation moves the tree at all, Collapse All folds every
         branch except the active page's chain, and the settings popover
-        hosts the global display-sort switcher (plan Phase 12) and the
-        row-density switcher (plan Phase 14; backlink controls land there
-        in Phase 15).
+        hosts the global display-sort switcher (plan Phase 12), the
+        row-density switcher (plan Phase 14) and the backlink-count
+        switch (plan Phase 15).
       */}
       <div className={classes.treeToolbar} data-testid="tree-toolbar">
         <Tooltip label={UI_TEXT.treeLocateActive} position="bottom">
@@ -259,8 +270,8 @@ export function Sidebar({
             </ActionIcon>
           </Popover.Target>
           <Popover.Dropdown>
-            {/* Global display sort (plan Phase 12) and row density
-                (plan Phase 14). Backlink counts (Phase 15) land here later. */}
+            {/* Global display sort (plan Phase 12), row density (plan
+                Phase 14) and backlink counts (plan Phase 15). */}
             <Select
               label={UI_TEXT.treeSortLabel}
               data-testid="tree-sort-select"
@@ -292,6 +303,13 @@ export function Sidebar({
                 { value: 'relaxed', label: UI_TEXT.treeDensityRelaxed },
                 { value: 'dense', label: UI_TEXT.treeDensityDense }
               ]}
+            />
+            <Switch
+              mt="sm"
+              label={UI_TEXT.treeShowBacklinkCounts}
+              data-testid="tree-backlink-counts-toggle"
+              checked={showBacklinkCounts ?? false}
+              onChange={(event) => onShowBacklinkCountsChange?.(event.currentTarget.checked)}
             />
           </Popover.Dropdown>
         </Popover>
@@ -376,6 +394,7 @@ export function Sidebar({
                 onFollowActiveChange={onFollowActiveChange}
                 treeSort={treeSort}
                 treeDensity={treeDensity}
+                showBacklinkCounts={showBacklinkCounts}
                 activePageId={selectedId}
                 onOpen={(id) => onSelect(id)}
                 hooks={{
