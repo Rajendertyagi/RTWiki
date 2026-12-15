@@ -170,6 +170,21 @@ These replace the stale counts in the older proposal; the code is authoritative.
 | Server npm imports | `hono` (22), `hono-openapi` (7), `zod` (1), `officeparser` (1), `parse5` (1), `file-type` (2), `image-size` (1), `@rtwiki/shared` (67), plus `bun:sqlite` and Node built-ins |
 | Middleware/hooks | `secureHeaders` with no main-app CSP, `/api/*` no-store, Host allowlist, same-origin for unsafe methods, JSON media-type guard, per-route body limits, static SPA serving, per-request preview nonce, Render Note worker CSP, logging, shutdown coordinator, browser launcher, pre-paint theme bootstrap |
 
+### 1.7 Server-owned responsibilities beyond route handlers
+
+The migration ports the whole server-owned runtime, not only HTTP handlers. **Keep in TypeScript:** React, BlockNote, Mantine, CodeMirror, Office Engine, PDF.js, browser rendering and oxbox (Render Note compilation runs in the frontend). Bun stays for frontend development, builds and tests.
+
+| Current TypeScript component | Rust direction |
+|---|---|
+| `parse5` HTML search extraction (`search-extraction.ts:4`) | `scraper` / `html5ever`, with tests for identical extracted text |
+| `file-type` upload detection (`document-detect.ts:7`, `image-detect.ts:1`) | Bounded byte detection plus RTWiki-specific structural validation; `infer` is a candidate recogniser, **not** a complete security validator |
+| `image-size` dimensions (`image-detect.ts:2`) | `imagesize` (reads dimensions without fully decoding the image) |
+| Backup `setTimeout` / `setInterval` (`backup/schedule.ts:136,139`) | Tokio timers; no separate cron package |
+| Custom JSONL logger (`src/server/logging/`) | `tracing` for instrumentation plus a custom size-based rotating sink (`tracing-appender` rotation does not match RTWiki's byte-based retention) |
+| Custom static server + theme injection (`static.ts`) | Evaluate `tower-http::ServeDir`, preserving SPA fallback, path checks and the nonce/pre-paint bootstrap |
+| Startup/shutdown ownership (`bootstrap.ts`, `database/index.ts`) | Rust owns paths, DB init, migrations, recovery pruning, retention, backup scheduling and graceful shutdown |
+| Request guards, diagnostics, import pipeline, document classification, search extraction | Port in full, not just the route handlers |
+
 ## 2. Target architecture
 
 ### 2.1 Runtime shape
@@ -338,6 +353,8 @@ Axum is built around Tower services and middleware. This is preferable to introd
 
 Do not replace handwritten SQL with SQLx, SeaORM, Diesel or another ORM as part of this migration. Preserve the current migration SQL and transaction boundaries.
 
+**Decision (2026-12-15): keep `rusqlite` 0.43.0 initially.** It is already in `src-tauri/Cargo.toml`, the backend has no active ORM (ADR-018 confirms Drizzle was never adopted), and it avoids a second database abstraction during a database-sensitive migration while supporting the existing backup/restore model. Do not introduce SQLx, Diesel, SeaORM, Drizzle or `tauri-plugin-sql` (the plugin would also create a second database access path beside the REST API). SQLx is a credible alternative only if asynchronous pooling becomes a measured requirement; its pool adds connection-level PRAGMA configuration and coordination around restore/backup, and compile-time query checking needs database or offline metadata. Evaluate a newer `rusqlite` separately rather than changing the SQLite driver during the backend rewrite.
+
 A single `rusqlite::Connection` must not be accessed concurrently without synchronisation. Phase 2 should start with an explicit database executor: database work runs away from async request threads, through a synchronised connection owner, with bounded concurrency. A read pool is a later optimisation only if benchmarks justify it. Every connection in any pool must receive the required SQLite pragmas; never assume connection-local settings propagate.
 
 **Concurrency model (decided 2026-12-15).** `rusqlite::Connection` is `Send` but not `Sync`, while Axum runs on a multi-threaded Tokio runtime. The backend uses **one dedicated DB worker thread owning the writer connection**; handlers submit closures over an `mpsc` channel and await a `oneshot` reply. This serializes database access exactly like today's single-threaded Bun server, keeps `BEGIN IMMEDIATE` unambiguous, and makes `SQLITE_BUSY` structurally impossible between RTWiki's own requests. CPU-heavy work (document extraction, Markdown conversion) runs on `tokio::task::spawn_blocking`, never on the DB thread. Reads are serialized in v1 for parity; a WAL read-only pool is a later optimization behind the same interface. Shutdown order: stop accepting → drain the DB queue → `wal_checkpoint(TRUNCATE)` → close.
@@ -395,6 +412,8 @@ Only after the Rust replacement is complete and a full usage search proves no fr
 - `officeparser`
 - `file-type`
 - `image-size`
+
+Removal waits for a complete import-graph search across frontend, shared and build-time consumers. Explicitly account for `parse5`, `file-type`, `image-size`, logging, scheduling, static serving and theme injection before removing anything.
 
 This is a candidate list, not a blind deletion list. `zod`, `DOMPurify`, `pdfjs-dist`, `office-engine`, `parse5`, `yaml` and other packages may still have frontend/shared consumers. Remove only those proven unused, one focused dependency change at a time.
 
@@ -484,6 +503,8 @@ Compare:
 
 The harness should produce a per-file JSON report with old output, candidate output, normalised differences and pass/fail status. Review every material discrepancy. No silent loss is allowed.
 
+**Cross-language validation parity:** Zod (shared with the frontend) and Rust validation must stay consistent through shared golden request/response cases (recommended), not two independently evolving rule sets. Each migrated route runs the same valid/invalid fixtures against both servers and compares status and error shape.
+
 ### 4.4 Embedded-image parity
 
 For every document fixture with embedded images:
@@ -565,6 +586,7 @@ Security comparison must include:
 - Host allowlist checks on every request.
 - Same-origin guard for unsafe methods.
 - No accidental CORS enablement.
+- Middleware ordering preserves the Host and origin checks before handlers, and no global CSP is added that contradicts ADR-046 (per-response document and inert-frame policies remain).
 - Exact request/body size ceilings and multipart pre-buffer limits.
 - Safe attachment naming and path handling.
 - Byte-first format detection.
@@ -611,6 +633,7 @@ Tasks:
 
 1. Re-check the current `main` SHA, working tree and active branches at execution time.
 2. Read `AGENTS.md`, architecture, security, data model, acceptance criteria, all accepted ADRs affecting runtime/API/database/import/viewer and current handover.
+2a. Draft the ADR that supersedes **only** ADR-002's backend clauses and ADR-011's sidecar clauses, preserving the Tauri, browser-mode, SQLite and portable-data decisions; implementation does not start until the owner accepts it.
 3. Generate the complete route inventory from the running Hono application/OpenAPI document, not from a manually maintained list.
 4. Save golden copies of `/openapi.json` and `/api/ai/tools` under disabled and enabled settings configurations.
 5. Inventory all Hono middleware and route-level policies.
@@ -824,7 +847,7 @@ Every format receives one of:
 - **Fail** — extraction, image, warning, limit or security parity is not met.
 - **Not applicable** — format's existing policy does not call for extraction, with the existing policy documented.
 
-**Exit gate:** No currently supported and extractable format is removed or silently degraded. No parser is selected based on a README feature list alone. Embedded-image and partial-content warning parity is demonstrated.
+**Exit gate:** No currently supported and extractable format is removed or silently degraded. No parser is selected based on a README feature list alone. Embedded-image and partial-content warning parity is demonstrated. **Timeout is a hard gate:** each parser either proves cooperative cancellation or runs in an isolated worker process whose kill mechanism is tested (`spawn_blocking` cannot be aborted once started, so `tokio::time::timeout` alone is not evidence).
 
 ### Phase 7 — Unified ingestion and AI document surface
 
@@ -895,7 +918,7 @@ Tasks:
 9. Remove the server child watcher and sidecar process dependency only when no call path uses it.
 10. Keep the sidecar available on a temporary rollback branch until release sign-off.
 
-**Exit gate:** Desktop mode and browser mode both work using the same Rust backend. No frontend page/API requires special Tauri-only behaviour.
+**Exit gate:** Desktop mode and browser mode both work using the same Rust backend. No frontend page/API requires special Tauri-only behaviour. Port and lifecycle changes are tested: occupied port, configured-port change and restart, second-launch single-instance behaviour, and clean shutdown with the backend embedded.
 
 ### Phase 10 — Build, packaging and final decommission
 
