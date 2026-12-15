@@ -302,7 +302,7 @@ The names are an intended ownership map, not permission to create empty abstract
 - Own the backend in Tauri managed state (`AppHandle::manage`): the HTTP `JoinHandle`, the bound `SocketAddr`, a shutdown signal (`tokio_util::sync::CancellationToken` or a `oneshot::Sender`), the DB worker handle and the backup scheduler handle.
 - Bind only to the configured loopback address. An occupied port must produce a clear startup error, matching today's behaviour.
 - **Shutdown sequence** (aligned with today's `shutdown-coordinator.ts:9-21` capabilities): stop accepting HTTP → cancel backup timers → drain the DB queue → bounded wait for parser `spawn_blocking` tasks (cooperative limit, or terminate the isolated worker process) → `PRAGMA wal_checkpoint(TRUNCATE)` → clear the clean-exit marker → close SQLite → flush/close the logger → exit. The sidecar-owner marker becomes unnecessary once no child process exists; the clean-exit marker stays.
-- **Port-change baseline and decision:** today a settings change reports `restartRequired` (`src/server/routes/settings.ts:94`) and the shell restarts the server (`src-tauri/src/main.rs:614`, registered at `:732`). Phase 1 must decide listener restart vs controlled application restart and record it; Phase 9 tests it.
+- **Port-change baseline and decision (LOCKED):** today a settings change reports `restartRequired` (`src/server/routes/settings.ts:94`) and the shell restarts the server (`src-tauri/src/main.rs:614`, registered at `:732`). With an embedded server the default is an **in-process rebind**: create a new `TcpListener`, swap the Axum serve handle, and reload the WebView to the new port. A controlled full application restart is the fallback only if the rebind proves unreliable. Phase 1 proves the rebind; Phase 9 tests it end to end.
 - Preserve single-instance behaviour: the plugin ensures one process, and a second launch focuses the window rather than creating a second listener or database writer.
 - **The shell is a database client too.** Today `sidecar.rs` reads/writes settings (`read_setting`/`write_setting`, `SETTINGS_BUSY_TIMEOUT` 250 ms), `geom.rs` loads/saves window geometry (throttled, with a final save on close), and `main.rs` reads the close behaviour and configured port. After the migration these must use the same database owner (or a shell connection serialized with it), preserving the settings fallback, the 250 ms settings-read timeout, geometry throttling and the final geometry save. One writer matters most during backup, restore and shutdown.
 
@@ -649,7 +649,7 @@ Do not invent a performance threshold before capturing the baseline. Set accepta
 
 ## 5. Phase-by-phase implementation plan
 
-Each phase is a separate authorized task and must end with its own report. Implementation and independent verification remain separate, as required by `AGENTS.md`.
+Each phase is a separate authorized task and must end with its own report. Integration strategy: cut a dedicated `feature/rust-backend-migration` branch off `develop` (or land small PRs behind an opt-in `RTWIKI_BACKEND=rust` flag) so `develop` stays shippable on the Bun backend during the migration; never migrate directly on `develop`. Implementation and independent verification remain separate, as required by `AGENTS.md`.
 
 ### Phase 0 — Baseline and route inventory
 
@@ -683,7 +683,7 @@ Tasks:
 3. Bind to loopback and return `GET /health`.
 4. Prove Tauri window mode can reach the embedded server.
 5. Prove `--browser` mode opens the same server in the system browser.
-6. Prove a configured non-default port can be used and port collision is reported clearly.
+6. Prove a configured non-default port can be used and port collision is reported clearly, and prove the locked port-change path: rebind a new `TcpListener` in-process, swap the serve handle, and reload the WebView to the new port (full app restart only as fallback).
 7. Prove static frontend assets can be served from the same executable-relative `web/` directory.
 8. Prove graceful shutdown stops the listener and drains a request.
 9. Compile Axum 0.8.9, Tokio features, tower-http 0.7.1, utoipa 6.0.0 and utoipa-axum 0.3.0 under Rust 1.100.0.
@@ -691,6 +691,7 @@ Tasks:
 11. Open a copy of the existing database using the already-pinned rusqlite and verify WAL, foreign keys, FTS5 migration compatibility and BLOB reads.
 12. Build a disposable parser comparison harness for `officeparser`, `undoc`, `office_oxide`, `anydoc`, `pdf_oxide` and the published `omniparse` release. The harness is read-only and writes no application records.
 13. Build the Axum prototype with the release profile from §3.6 and benchmark the default Windows heap against `mimalloc` on idle RSS, post-import idle RSS, p95 latency and build time. `mimalloc` is kept only on a measured win.
+14. Add Rust CI caching (`Swatinem/rust-cache`) to the Windows Rust build job and `cargo-deny` (licenses limited to MIT/Apache-2.0/BSD, plus advisories) as a required check. There is no Rust build cache or deny gate in `.github/workflows` today, and the added crates plus bundled SQLite make uncached MSVC builds slow.
 
 **Exit gate:**
 - Embedded Axum works inside the Tauri process.
