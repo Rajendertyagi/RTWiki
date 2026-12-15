@@ -452,6 +452,8 @@ export const UI_TEXT = {
   renameAction: 'Rename',
   duplicateAction: 'Duplicate',
   deleteAction: 'Delete',
+  /** Counted context-menu Delete label for a multi-selection (`{count}` replaced at the call site). */
+  deleteActionMany: 'Delete {count} pages',
   deleteTitle: 'Delete page',
   deleteConfirmation:
     'Are you sure you want to delete this page? It will be moved to Trash where you can restore it later.',
@@ -459,11 +461,12 @@ export const UI_TEXT = {
   // Bulk Trash (sidebar multi-select). `{count}` templates, replaced at the
   // call site: UI_TEXT values stay plain strings (house rule, asserted by
   // tests/rich-editor-reset-confirmation.test.ts). The confirmation states
-  // the real server behaviour (plan Q7): subpages of a trashed page are NOT
-  // trashed — softDeletePage reparents them to the trashed page's parent.
+  // the real server behaviour: selected subpages are trashed too
+  // (deepest-first); unselected subpages are reparented to the trashed
+  // page's parent by softDeletePage.
   bulkDeleteTitle: 'Move {count} pages to Trash?',
   bulkDeleteConfirmation:
-    'Are you sure you want to move {count} pages to Trash? You can restore them later. Subpages are not moved to Trash — they move up to the parent level.',
+    'Are you sure you want to move {count} pages to Trash? You can restore them later. Selected subpages are moved to Trash too; unselected subpages move up to the parent level.',
   bulkDeleteButton: 'Move {count} to Trash',
   selectionCount: '{count} selected',
   selectionTrashAction: 'Trash',

@@ -336,8 +336,9 @@ export async function deletePage(id: string, signal?: AbortSignal): Promise<void
  * the shared `MAX_BATCH_DELETE_PAGES` cap the server schema enforces.
  * Chunks run sequentially so a failure stops the batch instead of racing
  * further transactions; the merged `trashedIds` of every completed chunk is
- * returned (ids the server skipped — unknown, already trashed, or a
- * descendant of another id in the batch — are simply absent).
+ * returned (ids the server skipped — unknown or already trashed — are
+ * simply absent; an explicitly requested descendant of another id in the
+ * batch IS trashed, deepest-first server-side).
  */
 export async function batchDeletePages(ids: string[], signal?: AbortSignal): Promise<string[]> {
   const trashedIds: string[] = []

@@ -588,4 +588,64 @@ test.describe('Tree keyboard hierarchy and cut/paste', () => {
     expect((await getPage(request, mover.id)).parentId).toBe(source.id)
     await expect(rowById(page, mover.id)).not.toHaveAttribute('data-cut', 'true')
   })
+
+  test('multi-page paste sends exactly one batch-move carrying every pasted id', async ({
+    page,
+    request
+  }) => {
+    const prefix = uniqueTitle('CP14')
+    const source = await seedPage(request, `${prefix}-S`)
+    const a = await seedPage(request, `${prefix}-A`, source.id)
+    const b = await seedPage(request, `${prefix}-B`, source.id)
+    const c = await seedPage(request, `${prefix}-C`, source.id)
+    const dest = await seedPage(request, `${prefix}-D`)
+    const existing = await seedPage(request, `${prefix}-Existing`, dest.id)
+
+    await openTree(page)
+    await expandRow(page, source.id)
+    await expandRow(page, dest.id)
+
+    await clickRow(page, a.id, ['Control'])
+    await clickRow(page, b.id, ['Control'])
+    await focusTree(page)
+    await page.keyboard.press('Control+x')
+    await expect(rowById(page, a.id)).toHaveAttribute('data-cut', 'true')
+    await expect(rowById(page, b.id)).toHaveAttribute('data-cut', 'true')
+
+    // Regression guard: a multi-page paste must go through ONE atomic
+    // POST /api/pages/batch-move carrying every pasted id. Sequential
+    // single moves would send zero batch-move requests (or one per page
+    // if chunked per page), so the count and payload assertions below
+    // fail if paste ever regresses to sequential moves.
+    const batchMoveBodies: Array<{
+      moves: Array<{ id: string; newParentId: string | null }>
+    }> = []
+    await page.route('**/api/pages/batch-move', async (route) => {
+      const req = route.request()
+      if (req.method() !== 'POST') {
+        await route.continue()
+        return
+      }
+      batchMoveBodies.push(
+        JSON.parse(req.postData() ?? '') as {
+          moves: Array<{ id: string; newParentId: string | null }>
+        }
+      )
+      await route.continue()
+    })
+
+    await clickRow(page, dest.id)
+    await expectTabSelected(page, `${prefix}-D`)
+    await focusTree(page)
+    await page.keyboard.press('Control+v')
+
+    await expectParent(request, a.id, dest.id)
+    await expectParent(request, b.id, dest.id)
+    await expectSiblingOrder(request, dest.id, [existing.id, a.id, b.id], [existing.id, a.id, b.id])
+    expect((await getPage(request, c.id)).parentId).toBe(source.id)
+
+    expect(batchMoveBodies).toHaveLength(1)
+    expect(batchMoveBodies[0]?.moves.map((move) => move.id)).toEqual([a.id, b.id])
+    expect(batchMoveBodies[0]?.moves.every((move) => move.newParentId === dest.id)).toBe(true)
+  })
 })

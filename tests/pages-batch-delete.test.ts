@@ -119,7 +119,7 @@ describe('POST /api/pages/batch-delete', () => {
     rmSync(tempDir, { recursive: true, force: true })
   })
 
-  it('trashes only the ancestor when parent, child and grandchild are all selected', async () => {
+  it('trashes parent, child and grandchild when all are selected, deepest-first', async () => {
     const grandparent = await createPage('BD Grandparent')
     const parent = await createPage('BD Parent', grandparent.id)
     const child = await createPage('BD Child', parent.id)
@@ -130,22 +130,77 @@ describe('POST /api/pages/batch-delete', () => {
     })
     expect(res.status).toBe(200)
     const body = (await res.json()) as { trashedIds: string[]; total: number }
-    expect(body.trashedIds).toEqual([parent.id])
-    expect(body.total).toBe(1)
+    // Every explicitly requested living page is trashed — a selected
+    // descendant is NOT dropped just because its ancestor is also selected
+    // (trashing the ancestor alone would PROMOTE it, not cascade). Order is
+    // deterministic deepest-first: grandchild, child, parent.
+    expect(body.trashedIds).toEqual([grandchild.id, child.id, parent.id])
+    expect(body.total).toBe(3)
 
-    // The parent is trashed; child and grandchild stay living. The child is
-    // promoted to the trashed parent's parent; the grandchild keeps its own
-    // parent (the child), untouched.
+    for (const trashed of [parent, child, grandchild]) {
+      expect(pageRow(trashed.id).deleted_at).not.toBeNull()
+      expect(
+        countRows('SELECT COUNT(*) AS c FROM page_revisions WHERE page_id = ?', trashed.id)
+      ).toBeGreaterThanOrEqual(1)
+      expect(
+        countRows(
+          "SELECT COUNT(*) AS c FROM operation_log WHERE target_page_id = ? AND operation_kind = 'page.trash'",
+          trashed.id
+        )
+      ).toBe(1)
+      const fetched = await app.request(`/api/pages/${trashed.id}`)
+      expect(fetched.status).toBe(404)
+    }
+
+    // The unselected grandparent is untouched and now has no living children.
+    expect(pageRow(grandparent.id).deleted_at).toBeNull()
+    const grandparentChildren = db
+      .query('SELECT id FROM pages WHERE parent_id = ? AND deleted_at IS NULL ORDER BY position')
+      .all(grandparent.id) as Array<{ id: string }>
+    expect(grandparentChildren).toEqual([])
+  })
+
+  it('promotes an UNSELECTED child of a trashed parent to the grandparent, keeping positions consistent', async () => {
+    const grandparent = await createPage('BD Promo Grandparent')
+    const parent = await createPage('BD Promo Parent', grandparent.id)
+    const uncle = await createPage('BD Promo Uncle', grandparent.id)
+    const selectedChild = await createPage('BD Promo Selected Child', parent.id)
+    const unselectedChild = await createPage('BD Promo Unselected Child', parent.id)
+    const grandchild = await createPage('BD Promo Grandchild', unselectedChild.id)
+
+    const res = await postJson('/api/pages/batch-delete', {
+      ids: [parent.id, selectedChild.id]
+    })
+    expect(res.status).toBe(200)
+    const body = (await res.json()) as { trashedIds: string[]; total: number }
+    // Deepest-first: the selected child is trashed before its parent.
+    expect(body.trashedIds).toEqual([selectedChild.id, parent.id])
+    expect(body.total).toBe(2)
+
     expect(pageRow(parent.id).deleted_at).not.toBeNull()
-    expect(pageRow(child.id).deleted_at).toBeNull()
-    expect(pageRow(child.id).parent_id).toBe(grandparent.id)
-    expect(pageRow(grandchild.id).deleted_at).toBeNull()
-    expect(pageRow(grandchild.id).parent_id).toBe(child.id)
+    expect(pageRow(selectedChild.id).deleted_at).not.toBeNull()
 
-    const fetchedChild = await app.request(`/api/pages/${child.id}`)
-    expect(fetchedChild.status).toBe(200)
-    const fetchedParent = await app.request(`/api/pages/${parent.id}`)
-    expect(fetchedParent.status).toBe(404)
+    // The unselected child is NOT trashed: it is promoted to the trashed
+    // parent's parent (the grandparent), and its own subtree is untouched.
+    expect(pageRow(unselectedChild.id).deleted_at).toBeNull()
+    expect(pageRow(unselectedChild.id).parent_id).toBe(grandparent.id)
+    expect(pageRow(grandchild.id).deleted_at).toBeNull()
+    expect(pageRow(grandchild.id).parent_id).toBe(unselectedChild.id)
+
+    // Consistent tree: the grandparent's living children are the promoted
+    // child (at the trashed parent's former position) then the uncle, at
+    // contiguous positions [0, 1]; the trashed parent has no living children.
+    const grandparentChildren = db
+      .query(
+        'SELECT id, position FROM pages WHERE parent_id = ? AND deleted_at IS NULL ORDER BY position'
+      )
+      .all(grandparent.id) as Array<{ id: string; position: number }>
+    expect(grandparentChildren.map((row) => row.id)).toEqual([unselectedChild.id, uncle.id])
+    expect(grandparentChildren.map((row) => Number(row.position))).toEqual([0, 1])
+    const parentChildren = db
+      .query('SELECT id FROM pages WHERE parent_id = ? AND deleted_at IS NULL')
+      .all(parent.id)
+    expect(parentChildren).toEqual([])
   })
 
   it('skips unknown and already-trashed ids and trashes only the living ones', async () => {

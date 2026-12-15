@@ -1511,9 +1511,10 @@ export function listOutgoingLinks(
  * (soft-deleting a source also deletes its outgoing rows, so the join is a
  * belt to that brace). Targets with no incoming links are absent from the
  * map; callers default them to 0. An empty id list issues no query at all.
- * The caller passes at most one list window of ids (the page-list route
- * caps a window at 100), so the placeholder list stays far below SQLite's
- * bound-parameter limit.
+ * The `IN (...)` list is chunked at 500 ids (the same pattern as
+ * `getAttachmentsByIds`), so an internal caller listing more pages than
+ * SQLite's bound-parameter limit cannot fail on placeholder count; the
+ * page-list route's 100-id window is merely the common case.
  */
 export function countBacklinksByTarget(
   db: Database,
@@ -1521,15 +1522,19 @@ export function countBacklinksByTarget(
 ): Map<string, number> {
   const counts = new Map<string, number>()
   if (targetIds.length === 0) return counts
-  const placeholders = targetIds.map(() => '?').join(', ')
-  const rows = db
-    .query(
-      `SELECT pl.target_id AS target_id, COUNT(*) AS c FROM page_links pl
-       INNER JOIN pages p ON p.id = pl.source_id
-       WHERE pl.target_id IN (${placeholders}) AND p.deleted_at IS NULL
-       GROUP BY pl.target_id`
-    )
-    .all(...targetIds) as Array<{ target_id: string; c: number }>
-  for (const row of rows) counts.set(row.target_id, Number(row.c))
+  const unique = [...new Set(targetIds)]
+  for (let start = 0; start < unique.length; start += 500) {
+    const chunk = unique.slice(start, start + 500)
+    const placeholders = chunk.map(() => '?').join(', ')
+    const rows = db
+      .query(
+        `SELECT pl.target_id AS target_id, COUNT(*) AS c FROM page_links pl
+         INNER JOIN pages p ON p.id = pl.source_id
+         WHERE pl.target_id IN (${placeholders}) AND p.deleted_at IS NULL
+         GROUP BY pl.target_id`
+      )
+      .all(...chunk) as Array<{ target_id: string; c: number }>
+    for (const row of rows) counts.set(row.target_id, Number(row.c))
+  }
   return counts
 }

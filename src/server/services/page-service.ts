@@ -503,7 +503,8 @@ export function movePage(
  * and any move whose page is a descendant of another moved page is dropped
  * (the ancestor move wins — the descendant rides along inside the subtree).
  * The ancestor walk reads the living parent chain as it stands before the
- * batch, against the requested id set, exactly like `softDeletePages`.
+ * batch, against the requested id set — unlike `softDeletePages`, which
+ * deliberately does not dedupe ancestors.
  * Survivors are applied in input order; each core validates against the
  * state left by the previous moves, so a combination that would create a
  * cycle (e.g. A under B while B moves under A) throws and the single
@@ -938,13 +939,21 @@ export function softDeletePage(db: Database, id: string, actor?: RecoveryActor):
  *
  * Normalization happens before anything is deleted, because trashing a parent
  * promotes its children — after that, the original ancestor relationship is
- * gone. The requested ids are deduped, unknown or already-trashed ids are
- * dropped, and any id with an ancestor also in the requested living set is
- * dropped (transitively: a grandchild of a selected page is dropped too).
- * Dropped descendants stay living and are reparented by the ancestor's own
- * promotion, exactly as in a single delete. Survivors are trashed in input
- * order; the returned ids are the ones actually trashed, so an all-unknown
- * batch returns an empty list rather than failing.
+ * gone. The requested ids are deduped and unknown or already-trashed ids are
+ * dropped, but an explicitly requested living descendant is NEVER dropped
+ * just because an ancestor is also in the batch: the confirmation named it,
+ * so it is trashed too. (An earlier version dropped such descendants on the
+ * assumption that trashing the ancestor cascaded; `softDeletePageCore`
+ * promotes children instead of cascading, so the dropped descendants
+ * survived as living pages at the ancestor's parent level.)
+ *
+ * Survivors are trashed DEEPEST-FIRST (depth = ancestor count, computed
+ * before any deletion; ties keep input order), so a selected child is
+ * trashed before its selected parent and the parent's own promotion then
+ * only affects its UNSELECTED children, which still move up to the parent's
+ * parent exactly as in a single delete. The returned ids are the ones
+ * actually trashed, in that deterministic deepest-first order, so an
+ * all-unknown batch returns an empty list rather than failing.
  */
 export function softDeletePages(db: Database, ids: string[], actor?: RecoveryActor): string[] {
   const resolvedActor = resolveActor(actor)
@@ -966,30 +975,29 @@ export function softDeletePages(db: Database, ids: string[], actor?: RecoveryAct
       const page = repo.getPage(db, id)
       if (page !== null) living.set(id, page)
     }
-    const requestedLiving = new Set(living.keys())
-
-    // Drop any page whose living ancestor chain reaches another requested
-    // living page. Membership is checked against the original requested
-    // living set, so a grandchild is dropped even when its intermediate
-    // parent is also being dropped. The visited set bounds the walk if the
-    // stored hierarchy were ever cyclic.
-    const survivors: string[] = []
-    for (const id of requested) {
-      if (!living.has(id)) continue
-      let dropped = false
+    // Order the living requested pages deepest-first: depth is the ancestor
+    // count, walked BEFORE anything is deleted (trashing a page rewrites its
+    // children's parent_id, so the original chain would be gone afterwards).
+    // The visited set bounds the walk if the stored hierarchy were ever
+    // cyclic. Ties keep input order, so the processing — and therefore the
+    // returned — order is deterministic.
+    const depthOf = (id: string): number => {
+      let depth = 0
       const visited = new Set<string>([id])
       let parentId = repo.getParentId(db, id)
       while (parentId !== null && parentId !== undefined) {
-        if (requestedLiving.has(parentId)) {
-          dropped = true
-          break
-        }
         if (visited.has(parentId)) break
         visited.add(parentId)
+        depth += 1
         parentId = repo.getParentId(db, parentId)
       }
-      if (!dropped) survivors.push(id)
+      return depth
     }
+    const survivors = requested
+      .filter((id) => living.has(id))
+      .map((id, index) => ({ id, index, depth: depthOf(id) }))
+      .sort((a, b) => b.depth - a.depth || a.index - b.index)
+      .map((entry) => entry.id)
 
     const trashedIds: string[] = []
     for (const id of survivors) {

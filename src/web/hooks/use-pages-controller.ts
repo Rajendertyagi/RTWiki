@@ -130,8 +130,14 @@ export interface PagesController {
   renamePage: (id: string, title: string) => Promise<boolean>
   duplicatePage: (id: string) => Promise<Page | null>
   deletePage: (id: string) => Promise<boolean>
-  /** Soft-deletes many pages in one batch flow (chunked server-side cap). */
-  deletePages: (ids: string[]) => Promise<boolean>
+  /**
+   * Soft-deletes many pages in one batch flow (chunked server-side cap).
+   * Resolves the ids the server ACTUALLY trashed (a subset of the request
+   * when it skipped unknown/already-trashed ids), or `null` on failure —
+   * callers must close tabs / clear selection from the returned ids, never
+   * from the raw request.
+   */
+  deletePages: (ids: string[]) => Promise<string[] | null>
   mutationStatus: MutationStatus
   mutationError: string | null
   refreshPages: () => void
@@ -786,26 +792,30 @@ export function usePagesController(options: PagesControllerOptions = {}): PagesC
    * Mirrors `deletePage` exactly, with the set-membership check in place of
    * the single-id one: one `saving` status, one authoritative refetch (the
    * server reparents children and shifts siblings per page, so the client
-   * must not reproduce that math), and the open page cleared when it is in
-   * the trashed set. On failure the caller is told via the returned `false`
-   * and the list is refreshed anyway: a later chunk may have failed after
+   * must not reproduce that math), and the open page cleared only when it is
+   * among the ids the server actually trashed — the server may skip a
+   * requested id (unknown/already trashed), and clearing the open page for
+   * a page that was NOT trashed would strand a living page. On success the
+   * exact `trashedIds` are returned so the caller closes tabs for precisely
+   * those pages. On failure the caller is told via the returned `null` and
+   * the list is refreshed anyway: a later chunk may have failed after
    * earlier chunks committed, and only the server knows which pages are
    * actually gone (the reload then prunes any trashed ids from the
    * selection, leaving the survivors selected for a retry).
    */
   const deletePages = useCallback(
-    async (ids: string[]): Promise<boolean> => {
+    async (ids: string[]): Promise<string[] | null> => {
       setMutationStatus('saving')
       setMutationError(null)
       try {
-        await api.batchDeletePages(ids)
+        const trashedIds = await api.batchDeletePages(ids)
         setMutationStatus('saved')
         scheduleReset()
-        if (selectedPage && ids.includes(selectedPage.id)) {
+        if (selectedPage && trashedIds.includes(selectedPage.id)) {
           setSelectedPage(null)
         }
         refreshPages()
-        return true
+        return trashedIds
       } catch (err) {
         const message = err instanceof Error ? err.message : 'Failed to delete pages'
         setMutationStatus('error')
@@ -816,7 +826,7 @@ export function usePagesController(options: PagesControllerOptions = {}): PagesC
         // success path above refreshes exactly once; this is the failure
         // path's single refresh, not a second one.
         refreshPages()
-        return false
+        return null
       }
     },
     [refreshPages, scheduleReset, selectedPage]

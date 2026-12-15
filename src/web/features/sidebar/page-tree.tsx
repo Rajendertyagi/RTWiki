@@ -662,10 +662,12 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
    * last children, in display order. Stale ids drop, ancestor+descendant
    * pairs dedupe to the ancestor (its subtree carries the descendant),
    * and any id that would land in itself or a descendant is refused
-   * per id. Moves run sequentially through the awaitable positional
-   * move; afterwards there is exactly one refetch, and the clipboard
-   * and selection are cleared with the active page kept. When every
-   * id is refused the paste is a silent no-op and the cut stays armed.
+   * per id. More than one page moves through the atomic batch-move hook
+   * (all-or-nothing, one internal refetch); exactly one page uses the
+   * single positional move. The clipboard and selection are cleared only
+   * when the move succeeds — on failure the cut stays armed so the user
+   * can retry, with the active page kept either way. When every id is
+   * refused the paste is a silent no-op and the cut stays armed.
    */
   const pasteClipboard = async (destinationId: string | null): Promise<void> => {
     const clip = clipboardRef.current
@@ -678,11 +680,34 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
       destinationId === null ? ordered : ordered.filter((id) => !checker(id, destinationId))
     if (valid.length === 0) return
     if (destinationId !== null) hostRef.current?.expandPage(destinationId)
-    for (const id of valid) {
-      const ok = await hooks.onDropMove(id, destinationId, Number.MAX_SAFE_INTEGER)
-      if (!ok) break
+    let ok: boolean
+    const onlyId = valid.length === 1 ? valid[0] : undefined
+    if (onlyId !== undefined) {
+      ok = await hooks.onDropMove(onlyId, destinationId, Number.MAX_SAFE_INTEGER)
+      // The single positional move reconciles in place without a refetch,
+      // so paste keeps its one authoritative refetch on this path.
+      hooks.onRefreshPages?.()
+    } else if (hooks.onDropMoves) {
+      // Atomic batch move: the hook refetches exactly once internally (on
+      // success and on failure), so no second refetch here.
+      ok = await hooks.onDropMoves(
+        valid.map((id) => ({
+          id,
+          newParentId: destinationId,
+          newPosition: Number.MAX_SAFE_INTEGER
+        }))
+      )
+    } else {
+      // No batch hook wired: sequential single moves, stopping at the
+      // first failure, then one refetch to reconcile any partial state.
+      ok = true
+      for (const id of valid) {
+        ok = await hooks.onDropMove(id, destinationId, Number.MAX_SAFE_INTEGER)
+        if (!ok) break
+      }
+      hooks.onRefreshPages?.()
     }
-    hooks.onRefreshPages?.()
+    if (!ok) return
     setClipboard(null)
     imperativeRef.current.clearSelection()
   }
@@ -692,7 +717,9 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
     closeContextMenu()
     if (!menu) return
     if (isMoveToAction(rawAction)) {
-      if (menu.kind === 'page') {
+      // Move to… is single-page-only: disabled in the menu for a
+      // multi-selection snapshot (see tree-context-menu), refused here too.
+      if (menu.kind === 'page' && menu.pageIds.length <= 1) {
         const targetId = rawAction.slice('moveTo:'.length)
         debugLog('ui', 'ui_context_menu_action', { pageId: menu.pageId, code: 'moveTo' })
         void hooks.onMoveTo(menu.pageId, targetId)
@@ -736,6 +763,22 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
       return
     }
     const id = menu.pageId
+    // Belt to the menu's brace: the single-page-only items are disabled in
+    // the menu for a multi-selection snapshot, so they cannot fire — refuse
+    // here too rather than silently acting on the one right-clicked row
+    // while Cut/Delete act on the whole selection.
+    if (
+      menu.pageIds.length > 1 &&
+      (action === 'rename' ||
+        action === 'duplicate' ||
+        action === 'toggleTemplate' ||
+        action === 'toggleSnippet' ||
+        action === 'moveUp' ||
+        action === 'moveDown' ||
+        action === 'exportMarkdown')
+    ) {
+      return
+    }
     if (action === 'open') onOpen(id)
     if (action === 'quickEdit') hooks.onQuickEdit?.(id)
     if (action.startsWith('after')) {
@@ -892,12 +935,15 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
     }
   }
 
-  // Selection-bar actions. Trash snapshots the mirrored selection at click
-  // time and routes through the same bulk/single split as the context menu;
-  // Clear goes through the imperative handle so the host Set and the React
+  // Selection-bar actions. Trash snapshots the selection at click time —
+  // read from the host's authoritative Set (falling back to the React
+  // mirror only before the host exists), matching onContextMenu and
+  // hierarchyTargetIds so a just-made selection cannot lag a render — and
+  // routes through the same bulk/single split as the context menu; Clear
+  // goes through the imperative handle so the host Set and the React
   // mirror stay in step (the host emits onSelectionChange back).
   const handleSelectionTrash = (): void => {
-    const ids = [...selectedIds]
+    const ids = hostRef.current?.getSelectedIds() ?? [...selectedIds]
     if (ids.length > 1 && hooks.onDeleteMany) {
       hooks.onDeleteMany(ids)
       return
@@ -1022,7 +1068,7 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
             ? 'closed'
             : contextMenu.kind === 'root'
               ? `root:${contextMenu.x},${contextMenu.y}`
-              : `page:${contextMenu.pageId}:${contextMenu.x},${contextMenu.y}`
+              : `page:${contextMenu.pageId}:${contextMenu.pageIds.length}:${contextMenu.x},${contextMenu.y}`
         }
         menu={contextMenu}
         pageType={menuPageType}
