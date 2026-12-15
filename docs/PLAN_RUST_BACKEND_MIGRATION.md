@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | Status | **Adopted 2026-12-15** from `docs/rust-backend-migration-plan` (commit `911fc99`), consolidated with the measured inventory and crate research from `develop`. Research and planning only; no implementation authorized |
-| Baseline branch / commit | `develop` (HEAD `6ed6a90` when these plan edits were made; and `main` @ `6504cfd717fb5489d052103a28822e730c1a36ef`). **Re-measure at Phase 0**; only documentation has changed since the inventory was taken, so the code inventory stands. Phase 0 freezes from `develop` (the integration branch), not from `main`. |
+| Baseline branch / commit | `develop` (re-measured at Phase 0) and `main` @ `6504cfd717fb5489d052103a28822e730c1a36ef`. Only documentation has changed since the inventory was taken, so the code inventory stands. Phase 0 freezes from `develop` (the integration branch), not from `main`. |
 | Baseline date | 2026-12-15 |
 | Proposed implementation branch | To be created only after owner approval |
 | Scope | Replace the Bun/Hono server executable with a Rust HTTP backend embedded in the existing Tauri application |
@@ -482,7 +482,7 @@ For every extension/MIME variant, the migration test must record:
 | Warnings | Empty extraction, partial content, failed image extraction and unsupported parts surfaced |
 | Refusal | Encrypted, malformed, unsupported, too-large and timed-out inputs retain typed outcomes |
 | Storage | Original bytes and extracted content stored under the existing attachment rules |
-| Search | Same searchable content composition and 100,000-character cap |
+| Search | Same searchable content composition; 100,000 chars per source and the 200,000-char combined index cap |
 | Viewer | The same frontend preview/edit/view-only policy remains in place |
 | API | Same HTTP result, status and JSON error contract |
 
@@ -709,7 +709,7 @@ Tasks:
 
 Tasks:
 
-1. Create the Rust backend module tree under `src-tauri/src/backend`.
+1. Create the module tree from §2.2 under `src-tauri/src` (`shell/`, `core/`, `http/`, `documents/`, `features/`), adding `[lib] name = "rtwiki_lib"` when `src/lib.rs` is introduced.
 2. Add typed configuration, runtime paths and central limits.
 3. Implement the logger adapter and ensure Tauri shell and backend use one consistent redaction/rotation policy.
 4. Implement a database executor that prevents synchronous SQLite operations from blocking async request threads.
@@ -925,6 +925,7 @@ Tasks:
 
 **Exit gate:**
 - Old-to-new and new-to-old backup/restore tests pass.
+- Every operational detail listed in §4.7 is an explicit test: `.partial` then rename, startup sweep, refusal while the attachment migration is incomplete, close before restore, DB + `-wal`/`-shm` moved aside, backup copied not consumed, previous database kept and rolled back on failure, and the scheduler's no-overlap / one-catch-up / failed-stays-due rules.
 - Crash/restart and second-launch tests pass.
 - No data path moves to AppData or current working directory.
 - A clean shutdown produces a database that is safe to copy.
@@ -962,7 +963,7 @@ Tasks:
 5. Package `RTWiki.exe`, `web/` and only the existing data/log scaffolding required by the product.
 6. Remove `RTWikiServer.exe` from the package.
 7. Remove server compilation through `scripts/build.ts`.
-8. Keep Rust toolchain and Cargo.lock pinned, and set/verify the release profile (§3.6: `lto`, `codegen-units = 1`, `panic = "abort"`, `strip`), recording build time and retaining a symbol artifact. Keep `mimalloc` only if the Phase 1 benchmark proved it.
+8. Keep Rust toolchain and Cargo.lock pinned, and set/verify the release profile (§3.6: benchmarked `lto`, `codegen-units = 1`, default `panic = "unwind"` unless benchmark evidence justifies `abort`, `strip`), recording build time and retaining a symbol artifact. Keep `mimalloc` only if the Phase 1 benchmark proved it.
 9. Add compiled-executable tests for HTTP routes, OpenAPI, AI tools, document parsing, backup/restore and static assets.
 10. Run the full Windows browser suite.
 11. Verify package contents and hashes.
@@ -992,7 +993,7 @@ Tasks:
 | `src/server/theme/bootstrap.ts` | `http/static_assets.rs` | Same pre-paint script/style output and fallback warnings |
 | `src/server/utils/*` (request-host, request-origin, read-json, document-csp) | `http/middleware/` + `core/error.rs` | Preserve Host allowlist, same-origin rules, media-type/body limits and CSP override key |
 | `src/server/diagrams/diagram-extraction.ts` | `features/pages/diagrams.rs` | Same traversal, caps and truncation |
-| `src/server/services/search-extraction.ts` | `features/pages/search.rs` | Same searchable-text composition and 100k cap |
+| `src/server/services/search-extraction.ts` | `features/pages/search.rs` | Same searchable-text composition; 100k per-source cap and 200k combined index cap |
 | `src/server/config/index.ts` | `core/config.rs` + `shell/` paths | Executable-relative portable paths only; dev vs compiled web dir |
 | `src/server/shutdown-coordinator.ts` | `shell/lifecycle.rs` + `core/db/checkpoint.rs` | Preserve the shutdown phase capabilities and markers |
 | `src/server/fatal.ts`, `launcher.ts` | `shell/lifecycle.rs` | Clear fatal errors; explicit browser-mode launch only |
