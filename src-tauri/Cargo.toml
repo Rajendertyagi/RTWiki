@@ -46,7 +46,10 @@ rusqlite = { version = "=0.43.0", features = ["bundled", "cache"] }
 # --- Phase 1 spike: embedded Axum backend (plan §3.1) ---
 # Exact candidate versions from the plan; Phase 1 must compile this set under
 # the pinned Rust 1.100.0 toolchain (rust-toolchain.toml).
-axum = "0.8.9"
+# `multipart` is opt-in in axum 0.8 (not a default feature): the Phase 1
+# task-10 parity spike needs the real `Multipart` extractor for its
+# `POST /api/spike/attachments` analogue of Bun `POST /api/attachments`.
+axum = { version = "0.8.9", features = ["multipart"] }
 tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "time", "macros"] }
 tower-http = { version = "0.7.1", features = ["fs", "trace", "set-header", "limit"] }
 utoipa = "6.0.0"

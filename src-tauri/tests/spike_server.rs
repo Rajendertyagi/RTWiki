@@ -112,14 +112,16 @@ async fn ai_tools_includes_only_ai_safe_spike_route() {
     .get("tools")
     .and_then(Value::as_array)
     .expect("tools manifest must have a tools array");
-  assert_eq!(tools.len(), 1, "exactly one ai-safe tool expected: {tools:?}");
-  assert_eq!(json.get("count").and_then(Value::as_u64), Some(1));
-  let tool = &tools[0];
-  assert_eq!(
-    tool.get("path").and_then(Value::as_str),
-    Some("/api/spike/ping")
-  );
-  assert_eq!(tool.get("method").and_then(Value::as_str), Some("GET"));
+  // Phase 1 task 10 parity extension: ping + the three representative
+  // ai-safe spike routes (GET page, POST page, POST attachment).
+  assert_eq!(tools.len(), 4, "exactly four ai-safe tools expected: {tools:?}");
+  assert_eq!(json.get("count").and_then(Value::as_u64), Some(4));
+  assert_eq!(json.get("enabled").and_then(Value::as_bool), Some(true));
+  let ping = tools
+    .iter()
+    .find(|t| t.get("path").and_then(Value::as_str) == Some("/api/spike/ping"))
+    .expect("ping tool must be present");
+  assert_eq!(ping.get("method").and_then(Value::as_str), Some("GET"));
   assert!(
     tools.iter().all(|t| t.get("path").and_then(Value::as_str) != Some("/health")),
     "untagged /health must never appear in the AI manifest: {tools:?}"
