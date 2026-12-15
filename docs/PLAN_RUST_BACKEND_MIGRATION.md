@@ -337,6 +337,7 @@ Versions below are **research candidates as of 2026-12-15**, not permission to f
 | `serde` / `serde_json` | Existing | JSON serialization/deserialization | Keep |
 | `thiserror` | 2.x | Typed internal errors | Recommended |
 | `tracing` / `tracing-subscriber` | Current compatible releases | Structured diagnostics and spans | Recommended; bridge existing `log` records |
+| `mimalloc` | 0.1.52 (defaults to mimalloc v3) | Global allocator candidate (Microsoft's Pragmatic Rust Guidelines recommend it; native to Windows MSVC) | **Benchmark-gated in Phase 0**: keep only if it measurably wins on RTWiki's post-import idle RSS and p95 latency vs the default Windows heap |
 
 Axum is built around Tower services and middleware. This is preferable to introducing a second, unrelated middleware framework. Use the tower-http features actually required; do not enable compression, CORS or other features without a demonstrated need.
 
@@ -357,9 +358,11 @@ Do not replace handwritten SQL with SQLx, SeaORM, Diesel or another ORM as part 
 
 A single `rusqlite::Connection` must not be accessed concurrently without synchronisation. Phase 2 should start with an explicit database executor: database work runs away from async request threads, through a synchronised connection owner, with bounded concurrency. A read pool is a later optimisation only if benchmarks justify it. Every connection in any pool must receive the required SQLite pragmas; never assume connection-local settings propagate.
 
-**Concurrency model (decided 2026-12-15).** `rusqlite::Connection` is `Send` but not `Sync`, while Axum runs on a multi-threaded Tokio runtime. The backend uses **one dedicated DB worker thread owning the writer connection**; handlers submit closures over an `mpsc` channel and await a `oneshot` reply. This serializes database access exactly like today's single-threaded Bun server, keeps `BEGIN IMMEDIATE` unambiguous, and makes `SQLITE_BUSY` structurally impossible between RTWiki's own requests. CPU-heavy work (document extraction, Markdown conversion) runs on `tokio::task::spawn_blocking`, never on the DB thread. Reads are serialized in v1 for parity; a WAL read-only pool is a later optimization behind the same interface. Shutdown order: stop accepting → drain the DB queue → `wal_checkpoint(TRUNCATE)` → close.
+**Concurrency model (decided 2026-12-15).** `rusqlite::Connection` is `Send` but not `Sync`, while Axum runs on a multi-threaded Tokio runtime. The backend uses **one dedicated DB worker thread owning the writer connection**; handlers submit closures over an `mpsc` channel and await a `oneshot` reply. This serializes database access exactly like today's single-threaded Bun server, keeps `BEGIN IMMEDIATE` unambiguous, and makes `SQLITE_BUSY` structurally impossible between RTWiki's own requests. CPU-heavy work (document extraction, Markdown conversion) runs on `tokio::task::spawn_blocking`, never on the DB thread. Reads are serialized in v1 for parity; a WAL read-only pool is a later optimization behind the same interface. Thread pools are bounded to a single-user desktop budget: a small fixed Tokio worker count and a bounded blocking pool, not one thread per logical CPU, to keep idle stack RAM low. Shutdown order: stop accepting → drain the DB queue → `wal_checkpoint(TRUNCATE)` → close.
 
 **Storage pragmas and checkpoint.** Apply `page_size = 8192` and `auto_vacuum = INCREMENTAL` **before** `journal_mode = WAL` on a new database (ADR-014). The clean-shutdown `PRAGMA wal_checkpoint(TRUNCATE)` does **not** honour `busy_timeout`: a held WAL lock returns `busy=1` immediately, which is reported as failure, and the bound comes from the caller's overall deadline/retry policy. Port that exact semantics.
+
+**Query-plan hygiene.** Use `prepare_cached` for hot statements and run `PRAGMA optimize` on long-lived connections (and before close), SQLite's documented way to keep query plans fresh. The single DB worker already removes lock contention between RTWiki's own requests.
 
 ### 3.3 Document extraction candidates
 
@@ -419,6 +422,13 @@ Removal waits for a complete import-graph search across frontend, shared and bui
 This is a candidate list, not a blind deletion list. `zod`, `DOMPurify`, `pdfjs-dist`, `office-engine`, `yaml` and other packages may still have frontend/shared consumers (`parse5` is server-only today: `search-extraction.ts:4`). Remove only those proven unused, one focused dependency change at a time.
 
 Bun remains the package manager and frontend build tool unless a separate decision changes that. The objective is to remove Bun as a **runtime requirement**, not to replace the working web toolchain.
+
+### 3.6 Build profile and allocator (cheap wins first)
+
+- **Release profile (zero new packages):** `lto = "fat"` (or `"thin"` if build time is the constraint), `codegen-units = 1`, `panic = "abort"`, `strip = true` in `Cargo.toml`'s `[profile.release]`. This is the standard Rust Performance Book recipe. Caveats to verify in Phase 0/10: `panic = "abort"` removes unwinding (confirm Tauri and the plugins do not rely on catching panics), and `strip = true` removes symbols (keep a separate symbol artifact for crash diagnosis). LTO increases build time; record it in the Phase 10 build report.
+- **Allocator:** evaluate `mimalloc` (0.1.52, mimalloc v3) as the one production optimization crate. It is Microsoft-recommended and native to Windows MSVC; v3 decommits unused pages, so post-import idle RSS may drop. Keep it **only** on a measured win (Phase 0 gate), otherwise ship the default Windows heap.
+- **SQLite:** `prepare_cached` for hot statements and `PRAGMA optimize` on long-lived connections (§3.2).
+- **Threads:** bounded Tokio/blocking pools sized for one desktop user (§3.2), not per-core.
 
 ## 4. What “functional parity” means
 
@@ -664,6 +674,7 @@ Tasks:
 10. Build a sample API route with an `ai-safe` tag and verify that the generated OpenAPI document and derived tool manifest retain the tag and request/response metadata.
 11. Open a copy of the existing database using the already-pinned rusqlite and verify WAL, foreign keys, FTS5 migration compatibility and BLOB reads.
 12. Build a disposable parser comparison harness for `officeparser`, `undoc`, `office_oxide`, `anydoc`, `pdf_oxide` and the published `omniparse` release. The harness is read-only and writes no application records.
+13. Build the Axum prototype with the release profile from §3.6 and benchmark the default Windows heap against `mimalloc` on idle RSS, post-import idle RSS, p95 latency and build time. `mimalloc` is kept only on a measured win.
 
 **Exit gate:**
 - Embedded Axum works inside the Tauri process.
@@ -934,7 +945,7 @@ Tasks:
 5. Package `RTWiki.exe`, `web/` and only the existing data/log scaffolding required by the product.
 6. Remove `RTWikiServer.exe` from the package.
 7. Remove server compilation through `scripts/build.ts`.
-8. Keep Rust toolchain and Cargo.lock pinned.
+8. Keep Rust toolchain and Cargo.lock pinned, and set/verify the release profile (§3.6: `lto`, `codegen-units = 1`, `panic = "abort"`, `strip`), recording build time and retaining a symbol artifact. Keep `mimalloc` only if Phase 0 proved it.
 9. Add compiled-executable tests for HTTP routes, OpenAPI, AI tools, document parsing, backup/restore and static assets.
 10. Run the full Windows browser suite.
 11. Verify package contents and hashes.
