@@ -10,7 +10,7 @@ import { readFileSync } from 'node:fs'
  */
 
 describe('second launch focuses and exits', () => {
-  const main = readFileSync('src-tauri/src/main.rs', 'utf8')
+  const main = readFileSync('src-tauri/src/lib.rs', 'utf8')
 
   it('uses the single-instance plugin', () => {
     expect(main).toContain('tauri_plugin_single_instance::init')

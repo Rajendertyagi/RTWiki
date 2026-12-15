@@ -25,7 +25,7 @@ describe('browser-mode restart message', () => {
 })
 
 describe('restart command guards', () => {
-  const main = readFileSync('src-tauri/src/main.rs', 'utf8')
+  const main = readFileSync('src-tauri/src/lib.rs', 'utf8')
 
   it('validates the port is a user port', () => {
     expect(main).toContain('(1024..=65535).contains(&port)')
@@ -44,7 +44,7 @@ describe('restart command guards', () => {
 
 describe('ownership is a process relationship, not a file', () => {
   const sidecar = readFileSync('src-tauri/src/sidecar.rs', 'utf8')
-  const main = readFileSync('src-tauri/src/main.rs', 'utf8')
+  const main = readFileSync('src-tauri/src/lib.rs', 'utf8')
 
   it('no owner marker or handshake flags remain', () => {
     expect(sidecar).not.toContain('SIDECAR_OWNER_FILENAME')

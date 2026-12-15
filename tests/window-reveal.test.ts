@@ -8,7 +8,7 @@ import { readFileSync } from 'node:fs'
  */
 
 describe('window reveal is health-gated', () => {
-  const main = readFileSync('src-tauri/src/main.rs', 'utf8')
+  const main = readFileSync('src-tauri/src/lib.rs', 'utf8')
 
   it('reveals on the frontend app_ready signal', () => {
     expect(main).toContain('fn app_ready')

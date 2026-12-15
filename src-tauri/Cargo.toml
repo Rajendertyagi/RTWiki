@@ -10,6 +10,18 @@ name = "rtwiki"
 version = "0.1.0"
 edition = "2021"
 
+# Phase 1 spike (ADR-060): the Tauri builder and the embedded Axum backend live
+# in the library crate so integration tests can exercise the router in-process.
+# `main.rs` is a thin entry point calling `rtwiki_lib::run()`.
+[lib]
+name = "rtwiki_lib"
+
+[features]
+default = []
+# Optional mimalloc global allocator (Phase 1 benchmark gate, plan §3.6).
+# Off by default: keep only if it measurably wins on idle RSS / p95 latency.
+mimalloc-alloc = ["dep:mimalloc"]
+
 [build-dependencies]
 tauri-build = { version = "2.7.6", features = [] }
 
@@ -26,4 +38,42 @@ opener = "=0.9.0"
 # Read-only access to the settings table owned by the Bun server. Pinned to an
 # exact 0.43.0 release. `bundled` compiles SQLite from source so no system
 # sqlite3.lib is needed (the portable build must not depend on a local SDK).
-rusqlite = { version = "=0.43.0", features = ["bundled"] }
+# `cache` enables `prepare_cached` for hot statements (plan §3.2). The `backup`
+# feature is deliberately NOT enabled: backups use `VACUUM INTO`, not the
+# rusqlite backup API.
+rusqlite = { version = "=0.43.0", features = ["bundled", "cache"] }
+
+# --- Phase 1 spike: embedded Axum backend (plan §3.1) ---
+# Exact candidate versions from the plan; Phase 1 must compile this set under
+# the pinned Rust 1.100.0 toolchain (rust-toolchain.toml).
+axum = "0.8.9"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "time", "macros"] }
+tower-http = { version = "0.7.1", features = ["fs", "trace", "set-header", "limit"] }
+utoipa = "6.0.0"
+utoipa-axum = "0.3.0"
+thiserror = "2"
+tracing = "0.1"
+tracing-subscriber = "0.3"
+tracing-appender = "0.2"
+uuid = { version = "1", features = ["v4"] }
+chrono = "0.4"
+tokio-util = "0.7"
+clap = { version = "4", features = ["derive"] }
+mimalloc = { version = "0.1.52", optional = true }
+
+# Integration tests drive the spike router in-process via
+# `tower::ServiceExt::oneshot` (plan Phase 1 tasks 6-8). Dev-only: the
+# production binary does not link the `util` feature.
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }
+
+# Release profile (plan §3.6): thin LTO + single codegen unit for speed.
+# `panic = "unwind"` is Cargo's default and is kept explicitly (owner
+# decision): `panic = "abort"` disables unwinding/cleanup with no measured
+# RTWiki benefit. `strip = true` trades symbols for size; keep a separate
+# symbol artifact for crash diagnosis in the packaging phase.
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+panic = "unwind"
