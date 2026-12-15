@@ -23,6 +23,7 @@ const SHORTCUT_CATEGORIES: ShortcutCategory[] = [
     items: [
       { key: 'Ctrl + K', description: 'Open Quick Finder search' },
       { key: 'Ctrl + \\', description: 'Toggle page tree sidebar' },
+      { key: 'Alt + [', description: 'Peek page tree overlay while collapsed' },
       { key: 'Ctrl + N', description: 'Create new page' },
       { key: '?', description: 'Open keyboard shortcuts help' }
     ]

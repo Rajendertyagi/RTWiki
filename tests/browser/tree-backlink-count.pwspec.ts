@@ -129,11 +129,17 @@ test.describe('Tree backlink count pill', () => {
     const cPill = pillFor(page, c)
     await expect(cPill).toBeVisible()
     await expect(cPill).toHaveText('2')
-    await expect(cPill).toHaveAttribute('aria-label', '2 references')
+    // The pill itself is aria-hidden (the row aria-label announces the
+    // count); its title carries the same phrase for sighted hover.
+    await expect(cPill).toHaveAttribute('aria-hidden', 'true')
+    await expect(cPill).toHaveAttribute('title', '2 references')
+    await expect(rowById(page, c)).toHaveAttribute('aria-label', /2 references/)
     const bPill = pillFor(page, b)
     await expect(bPill).toBeVisible()
     await expect(bPill).toHaveText('1')
-    await expect(bPill).toHaveAttribute('aria-label', '1 references')
+    await expect(bPill).toHaveAttribute('aria-hidden', 'true')
+    await expect(bPill).toHaveAttribute('title', '1 references')
+    await expect(rowById(page, b)).toHaveAttribute('aria-label', /1 references/)
     await expect(pillFor(page, a), 'A has no incoming links').toHaveCount(0)
 
     // Geometry: the pill must not change the fixed row height.

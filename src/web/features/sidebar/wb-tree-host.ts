@@ -1884,12 +1884,15 @@ export class PageTreeHost {
         if (backlinkPhrase !== null && titleSpan) {
           if (existingBacklink) {
             existingBacklink.textContent = String(backlinkCount)
-            existingBacklink.setAttribute('aria-label', backlinkPhrase)
+            existingBacklink.setAttribute('aria-hidden', 'true')
             existingBacklink.setAttribute('title', backlinkPhrase)
           } else {
             const pill = document.createElement('span')
             pill.className = 'rtw-backlink-count'
-            pill.setAttribute('aria-label', backlinkPhrase)
+            // aria-hidden: the row aria-label above already announces the
+            // count phrase, so the visible pill must not be announced again
+            // (mirrors the collapsed-parent badge at the rtw-tree-badge span).
+            pill.setAttribute('aria-hidden', 'true')
             pill.setAttribute('title', backlinkPhrase)
             pill.setAttribute('data-testid', 'tree-backlink-count')
             pill.textContent = String(backlinkCount)

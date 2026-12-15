@@ -82,6 +82,9 @@ export function buildPrePaintSurfaceVariables(input: ThemeCssVariablesInput): Th
       '--rtwiki-divider-step-width': `${LAYOUT.dividerStepWidth}px`,
       '--rtwiki-mobile-drawer-width': `${LAYOUT.mobileDrawerWidth}px`,
       '--rtwiki-status-bar-height': `${LAYOUT.statusBarHeight}px`,
+      // Desktop chrome band height (LAYOUT.chromeBandHeight): the native
+      // alt layout's peek overlay starts below the band (app-shell.module.css).
+      '--rtwiki-chrome-band-height': `${LAYOUT.chromeBandHeight}px`,
       '--rtwiki-scrollbar-size': `${LAYOUT.scrollbar.size}px`,
       '--rtwiki-row-height': `${LAYOUT.tabStripHeight}px`,
       '--rtwiki-panel-max-height': `${LAYOUT.panelMaxHeight}px`,

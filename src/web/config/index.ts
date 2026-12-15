@@ -700,6 +700,9 @@ export const UI_TEXT = {
   toggleNavigation: 'Toggle navigation',
   collapseTreeLabel: 'Collapse page tree',
   expandTreeLabel: 'Expand page tree',
+  // Sidebar peek strip (plan Phase 16): the thin left-edge affordance shown
+  // while the tree is collapsed; activating it overlays the tree temporarily.
+  peekTreeLabel: 'Peek page tree',
   // Resizable shell panes (Slice 2)
   resizeTreePaneLabel: 'Resize page tree pane',
   resizeSidebarLabel: 'Resize sidebar',
