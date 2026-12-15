@@ -304,6 +304,7 @@ The names are an intended ownership map, not permission to create empty abstract
 - **Shutdown sequence** (aligned with today's `shutdown-coordinator.ts:9-21` capabilities): stop accepting HTTP → cancel backup timers → drain the DB queue → bounded wait for parser `spawn_blocking` tasks (cooperative limit, or terminate the isolated worker process) → `PRAGMA wal_checkpoint(TRUNCATE)` → clear the clean-exit marker → close SQLite → flush/close the logger → exit. The sidecar-owner marker becomes unnecessary once no child process exists; the clean-exit marker stays.
 - **Port-change baseline and decision:** today a settings change reports `restartRequired` (`src/server/routes/settings.ts:94`) and the shell restarts the server (`src-tauri/src/main.rs:614`, registered at `:732`). Phase 1 must decide listener restart vs controlled application restart and record it; Phase 9 tests it.
 - Preserve single-instance behaviour: the plugin ensures one process, and a second launch focuses the window rather than creating a second listener or database writer.
+- **The shell is a database client too.** Today `sidecar.rs` reads/writes settings (`read_setting`/`write_setting`, `SETTINGS_BUSY_TIMEOUT` 250 ms), `geom.rs` loads/saves window geometry (throttled, with a final save on close), and `main.rs` reads the close behaviour and configured port. After the migration these must use the same database owner (or a shell connection serialized with it), preserving the settings fallback, the 250 ms settings-read timeout, geometry throttling and the final geometry save. One writer matters most during backup, restore and shutdown.
 
 Tauri's async runtime docs and Axum's graceful-shutdown API are the primary implementation references.
 
@@ -344,7 +345,7 @@ Do not replace handwritten SQL with SQLx, SeaORM, Diesel or another ORM as part 
 
 **Decision (2026-12-15): keep `rusqlite` 0.43.0 initially.** It is already in `src-tauri/Cargo.toml`, the backend has no active ORM (ADR-018 confirms Drizzle was never adopted), and it avoids a second database abstraction during a database-sensitive migration while supporting the existing backup/restore model. Do not introduce SQLx, Diesel, SeaORM, Drizzle or `tauri-plugin-sql` (the plugin would also create a second database access path beside the REST API). SQLx is a credible alternative only if asynchronous pooling becomes a measured requirement; its pool adds connection-level PRAGMA configuration and coordination around restore/backup, and compile-time query checking needs database or offline metadata. Evaluate a newer `rusqlite` separately rather than changing the SQLite driver during the backend rewrite.
 
-**Evaluate `tokio-rusqlite` 0.10.0 in Phase 2.** It is the same design as the concurrency model in §3.2 (one background thread per connection, `Connection::call` returning via mpsc/oneshot, re-exporting `rusqlite` 0.43.0) and also exposes `InterruptHandle` and `CachedStatement`. Adopt it only if it preserves the single-writer semantics and reduces hand-written worker code; otherwise keep the explicit worker. Phase 2 must verify Cargo unifies it onto the pinned `=0.43.0` with the `bundled`/`backup`/`cache` features rather than pulling a second rusqlite.
+**Evaluate `tokio-rusqlite` 0.10.0 in Phase 2.** It is the same design as the concurrency model in §3.2 (one background thread per connection, `Connection::call` returning via mpsc/oneshot, re-exporting `rusqlite` 0.43.0) and also exposes `InterruptHandle` and `CachedStatement`. Adopt it only if it preserves the single-writer semantics and reduces hand-written worker code; otherwise keep the explicit worker. Its internal channel is unbounded in 0.10.0, so add bounded admission (a semaphore or bounded queue) before queuing work. Phase 2 must verify Cargo unifies it onto the pinned `=0.43.0` with the `bundled`/`backup`/`cache` features rather than pulling a second rusqlite.
 
 A single `rusqlite::Connection` must not be accessed concurrently without synchronisation. Phase 2 should start with an explicit database executor: database work runs away from async request threads, through a synchronised connection owner, with bounded concurrency. A read pool is a later optimisation only if benchmarks justify it. Every connection in any pool must receive the required SQLite pragmas; never assume connection-local settings propagate.
 
@@ -369,6 +370,8 @@ There is **no proven single Rust package that replaces the whole current `office
 | `zip`, `cfb`, `quick-xml` | Container inspection, CFB directory classification, OOXML/ODF package inspection | Low-level components, not full document converters. Need explicit resource and path controls. | Use where needed behind RTWiki's parser adapter |
 
 Crate licenses must stay within **MIT / Apache-2.0 / BSD** (owner decision 2026-12-15). No single candidate is accepted on a README claim: Phase 6 compares all of them on the frozen corpus.
+
+**Parser memory and limits.** Benchmark peak process memory with large PDF/Office files and simultaneous imports, not just output text. Avoid unnecessary buffer copies: `pdf_oxide` clones the input in `PdfDocument::from_bytes()` and retains `source_bytes`, and it has a 64 MB object cache. Configure each parser's limits to RTWiki's existing resource budgets instead of accepting library defaults. `office_oxide` documents resource limits but explicitly has **no time limit**, so the Phase 6 timeout gate applies to it as much as to any parser.
 
 The package selection is deliberately conservative:
 
@@ -415,7 +418,7 @@ Bun remains the package manager and frontend build tool unless a separate decisi
 
 ### 3.6 Build profile and allocator (cheap wins first)
 
-- **Release profile (zero new packages):** `lto = "fat"` (or `"thin"` if build time is the constraint), `codegen-units = 1`, `panic = "abort"`, `strip = true` in `Cargo.toml`'s `[profile.release]`. This is the standard Rust Performance Book recipe. Caveats to verify in Phase 0/10: `panic = "abort"` removes unwinding (confirm Tauri and the plugins do not rely on catching panics), and `strip = true` removes symbols (keep a separate symbol artifact for crash diagnosis). LTO increases build time; record it in the Phase 10 build report.
+- **Release profile (zero new packages):** benchmark `lto = "fat"` (or `"thin"` if build time is the constraint) and `codegen-units = 1` independently in `Cargo.toml`'s `[profile.release]`. **Keep Cargo's default `panic = "unwind"` initially:** `panic = "abort"` disables unwinding and cleanup, and no measured RTWiki benefit justifies making it mandatory; adopt it only with evidence. `strip = true` is a size/diagnostic trade-off, not a speed win (keep a separate symbol artifact for crash diagnosis). LTO increases build time; record it in the Phase 10 build report.
 - **Allocator:** evaluate `mimalloc` (0.1.52, mimalloc v3) as the one production optimization crate. It is Microsoft-recommended and native to Windows MSVC; v3 decommits unused pages, so post-import idle RSS may drop. Keep it **only** on a measured win (Phase 1 benchmark), otherwise ship the default Windows heap.
 - **SQLite:** `prepare_cached` for hot statements and `PRAGMA optimize` on long-lived connections (§3.2).
 - **Threads:** bounded Tokio/blocking pools sized for one desktop user (§3.2), not per-core.
@@ -495,6 +498,8 @@ Coverage must include at least:
 - Macro-enabled OOXML and encrypted OOXML must not be confused with ordinary legacy CFB Office files.
 
 A format is not marked “supported” merely because the parser recognises the container. It must meet the required extraction, image, warning and storage behaviour for that format.
+
+**Search has two caps, not one.** Preserve both: `100_000` characters per source, and `200_000` characters for the combined page search index (`SEARCH_INDEX_MAX_CHARS`, `search-extraction.ts:43`), which includes attached-document text. The page's own text has priority and attachment text fills the remaining budget in the deterministic order the page references it (`search-extraction.ts:24-50,500-520`). Losing either cap or the ordering silently changes search results.
 
 ### 4.3 Semantic extraction comparison
 
@@ -589,6 +594,14 @@ Use disposable copies of the current database:
 - Verify a failed restore leaves the original database recoverable.
 - Verify WAL checkpoint and clean-close behaviour.
 - Verify the portable data path is still derived from the executable location, not the current working directory.
+
+**Exact backup/restore operational parity (durability requirements, not optional details).** The current implementation:
+- writes each backup to a `.partial` file and renames it onto the slot only after completion (`backup-service.ts:128-141`), sweeping leftover `.partial` files at startup (`:145-162`);
+- refuses a backup while the attachment migration is incomplete;
+- closes SQLite before restoring, moves the database **and its `-wal`/`-shm` sidecars** aside (`restore-service.ts:47-48,150-166`), copies rather than consumes the backup (`:172`), keeps the previous database and attempts rollback after a failed copy (`:180-233`);
+- schedules with no overlapping runs, a missed run caught up once, and a failed backup left due for retry (`schedule.ts:55-105`).
+
+These become explicit Phase 8 acceptance tests.
 
 **A migration that opens the database but changes or loses user data fails parity.**
 
@@ -736,7 +749,7 @@ Tasks:
 5. Port page links and backlink aggregation.
 6. Port search extraction and current `LIKE` query semantics.
 7. Port templates/snippets and per-page identity fields.
-8. Port batch create, batch move and batch Trash transaction semantics.
+8. Port batch create, batch move, batch Trash and batch restore transaction semantics (batch restore is shallowest-first, skips unknown/not-trashed ids and can answer `410 recovery_data_expired`).
 9. Port revisions, operation log, revision retention and restore.
 10. Port diagram extraction and targeted diagram edit with the same version-CAS behaviour.
 11. Translate Rust internal errors into stable service-layer error types; do not leak SQLite/parser internals.
@@ -1077,6 +1090,10 @@ The verification agent is read-only. It checks the plan's acceptance criteria an
 | CSP or code-execution policy | Separate security ADR and owner approval required |
 | Search migration to FTS5 | Out of scope; separate performance/behaviour plan required |
 | Tags, `.rtwiki.zip`, paste/API import | Out of scope; they remain unimplemented unless separately authorized |
+
+### Open owner decision (required in the superseding ADR)
+
+- **Browser-first distribution.** ADR-011 says the standalone browser-first artifact continues to be built and published. This plan preserves `--browser` mode in the Tauri executable, but that is not automatically the same distribution contract. The new ADR must record explicitly whether the standalone browser-first distribution is **retained** (the ADR-011 default) or retired. Nothing in this plan retires it.
 
 ### Locked owner decisions (2026-12-15)
 
