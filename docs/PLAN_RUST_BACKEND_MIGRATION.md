@@ -336,7 +336,7 @@ Axum is built around Tower services and middleware. This is preferable to introd
 
 | Package | Current state | Decision |
 |---|---|---|
-| `rusqlite` | Already pinned at 0.43.0 with `bundled` in `src-tauri/Cargo.toml` | Keep initially; add `backup` (backup API) and `cache` (required for `prepare_cached`) features when the port needs them |
+| `rusqlite` | Already pinned at 0.43.0 with `bundled` in `src-tauri/Cargo.toml` | Keep initially; add `cache` (required for `prepare_cached`) when used. Do **not** enable `backup` by default: its backup API is separate from the existing `VACUUM INTO` approach; add it only if the implementation actually needs it |
 | SQLite bundled build | Already selected | Keep; verify features and effective SQLite version in CI |
 | ORM | None in active backend | Do not add one |
 | `r2d2_sqlite` / `deadpool-sqlite` | Not currently required | Evaluate only if measured read concurrency needs a pool |
@@ -669,6 +669,7 @@ Tasks:
 9. Inventory every current test and document fixture; identify uncovered formats.
 10. Run current CI and compiled-Windows gates on baseline.
 11. Produce the frozen parser/API/database/performance baseline report.
+12. Record the existing parser/resource limits as the migration budget: maximum upload 100 MB, large-document warning 50 MB, decompressed document size 512 MB, ZIP entries 10,000, table cells 1,000,000, parse deadline 30 s (soft), text per source 100,000 chars, CSV rows 1,000, image pixels 50 million. Library defaults (e.g. `office_oxide`'s 2 GiB per package / 1 GiB memory and no time limit) must never replace these.
 
 **Exit gate:** The route list, data inventory, parser corpus, API fixtures and CI baseline are reproducible. Any unclear existing behaviour is recorded before porting.
 
@@ -1093,9 +1094,11 @@ The verification agent is read-only. It checks the plan's acceptance criteria an
 | Search migration to FTS5 | Out of scope; separate performance/behaviour plan required |
 | Tags, `.rtwiki.zip`, paste/API import | Out of scope; they remain unimplemented unless separately authorized |
 
-### Open owner decision (required in the superseding ADR)
+### Browser-first distribution (owner decision 2026-12-15: RETAIN)
 
-- **Browser-first distribution.** ADR-011 says the standalone browser-first artifact continues to be built and published. This plan preserves `--browser` mode in the Tauri executable, but that is not automatically the same distribution contract. The new ADR must record explicitly whether the standalone browser-first distribution is **retained** (the ADR-011 default) or retired. Nothing in this plan retires it.
+- The standalone browser-first distribution is **retained** as a separate distribution target, sharing the same Rust backend as the desktop build. ADR-011's commitment stands.
+- The desktop package still contains only the Tauri executable and web assets — no `RTWikiServer.exe`.
+- `--browser` mode inside the Tauri executable is not a substitute for the standalone artifact; both exist. The superseding ADR records this explicitly.
 
 ### Locked owner decisions (2026-12-15)
 
