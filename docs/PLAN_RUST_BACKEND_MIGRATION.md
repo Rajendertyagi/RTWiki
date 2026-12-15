@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | Status | **Adopted 2026-12-15** from `docs/rust-backend-migration-plan` (commit `911fc99`), consolidated with the measured inventory and crate research from `develop`. Research and planning only; no implementation authorized |
-| Baseline branch / commit | `develop` @ `2113dd2` (and `main` @ `6504cfd717fb5489d052103a28822e730c1a36ef`). **Re-measure at Phase 0**; only documentation changed since `b1b1a4e`, so the code inventory stands. Phase 0 freezes from `develop` (the integration branch), not from `main`. |
+| Baseline branch / commit | `develop` (HEAD `6ed6a90` when these plan edits were made; and `main` @ `6504cfd717fb5489d052103a28822e730c1a36ef`). **Re-measure at Phase 0**; only documentation has changed since the inventory was taken, so the code inventory stands. Phase 0 freezes from `develop` (the integration branch), not from `main`. |
 | Baseline date | 2026-12-15 |
 | Proposed implementation branch | To be created only after owner approval |
 | Scope | Replace the Bun/Hono server executable with a Rust HTTP backend embedded in the existing Tauri application |
@@ -337,7 +337,9 @@ Versions below are **research candidates as of 2026-12-15**, not permission to f
 | `serde` / `serde_json` | Existing | JSON serialization/deserialization | Keep |
 | `thiserror` | 2.x | Typed internal errors | Recommended |
 | `tracing` / `tracing-subscriber` | Current compatible releases | Structured diagnostics and spans | Recommended; bridge existing `log` records |
-| `mimalloc` | 0.1.52 (defaults to mimalloc v3) | Global allocator candidate (Microsoft's Pragmatic Rust Guidelines recommend it; native to Windows MSVC) | **Benchmark-gated in Phase 0**: keep only if it measurably wins on RTWiki's post-import idle RSS and p95 latency vs the default Windows heap |
+| `mimalloc` | 0.1.52 (defaults to mimalloc v3) | Global allocator candidate (Microsoft's Pragmatic Rust Guidelines recommend it; native to Windows MSVC) | **Benchmark-gated in Phase 1**: keep only if it measurably wins on RTWiki's post-import idle RSS and p95 latency vs the default Windows heap |
+
+**Version verification (2026-12-15, crates.io API):** `axum 0.8.9`, `tower-http 0.7.1`, `utoipa 6.0.0` and `utoipa-axum 0.3.0` are the current latest releases and match the candidates above; `mimalloc 0.1.52` is MIT; `tauri::async_runtime` exposes `spawn`, `spawn_blocking`, `handle()` (returning `RuntimeHandle`) and `block_on` as used in §2.3.
 
 Axum is built around Tower services and middleware. This is preferable to introducing a second, unrelated middleware framework. Use the tower-http features actually required; do not enable compression, CORS or other features without a demonstrated need.
 
@@ -347,7 +349,7 @@ Axum is built around Tower services and middleware. This is preferable to introd
 
 | Package | Current state | Decision |
 |---|---|---|
-| `rusqlite` | Already pinned at 0.43.0 with `bundled` in `src-tauri/Cargo.toml` | Keep initially |
+| `rusqlite` | Already pinned at 0.43.0 with `bundled` in `src-tauri/Cargo.toml` | Keep initially; add `backup` (backup API) and `cache` (required for `prepare_cached`) features when the port needs them |
 | SQLite bundled build | Already selected | Keep; verify features and effective SQLite version in CI |
 | ORM | None in active backend | Do not add one |
 | `r2d2_sqlite` / `deadpool-sqlite` | Not currently required | Evaluate only if measured read concurrency needs a pool |
@@ -362,7 +364,7 @@ A single `rusqlite::Connection` must not be accessed concurrently without synchr
 
 **Storage pragmas and checkpoint.** Apply `page_size = 8192` and `auto_vacuum = INCREMENTAL` **before** `journal_mode = WAL` on a new database (ADR-014). The clean-shutdown `PRAGMA wal_checkpoint(TRUNCATE)` does **not** honour `busy_timeout`: a held WAL lock returns `busy=1` immediately, which is reported as failure, and the bound comes from the caller's overall deadline/retry policy. Port that exact semantics.
 
-**Query-plan hygiene.** Use `prepare_cached` for hot statements and run `PRAGMA optimize` on long-lived connections (and before close), SQLite's documented way to keep query plans fresh. The single DB worker already removes lock contention between RTWiki's own requests.
+**Query-plan hygiene.** Use `prepare_cached` (requires rusqlite's `cache` feature) for hot statements and run `PRAGMA optimize` on long-lived connections (and before close), SQLite's documented way to keep query plans fresh. The single DB worker already removes lock contention between RTWiki's own requests.
 
 ### 3.3 Document extraction candidates
 
@@ -426,7 +428,7 @@ Bun remains the package manager and frontend build tool unless a separate decisi
 ### 3.6 Build profile and allocator (cheap wins first)
 
 - **Release profile (zero new packages):** `lto = "fat"` (or `"thin"` if build time is the constraint), `codegen-units = 1`, `panic = "abort"`, `strip = true` in `Cargo.toml`'s `[profile.release]`. This is the standard Rust Performance Book recipe. Caveats to verify in Phase 0/10: `panic = "abort"` removes unwinding (confirm Tauri and the plugins do not rely on catching panics), and `strip = true` removes symbols (keep a separate symbol artifact for crash diagnosis). LTO increases build time; record it in the Phase 10 build report.
-- **Allocator:** evaluate `mimalloc` (0.1.52, mimalloc v3) as the one production optimization crate. It is Microsoft-recommended and native to Windows MSVC; v3 decommits unused pages, so post-import idle RSS may drop. Keep it **only** on a measured win (Phase 0 gate), otherwise ship the default Windows heap.
+- **Allocator:** evaluate `mimalloc` (0.1.52, mimalloc v3) as the one production optimization crate. It is Microsoft-recommended and native to Windows MSVC; v3 decommits unused pages, so post-import idle RSS may drop. Keep it **only** on a measured win (Phase 1 benchmark), otherwise ship the default Windows heap.
 - **SQLite:** `prepare_cached` for hot statements and `PRAGMA optimize` on long-lived connections (§3.2).
 - **Threads:** bounded Tokio/blocking pools sized for one desktop user (§3.2), not per-core.
 
@@ -945,7 +947,7 @@ Tasks:
 5. Package `RTWiki.exe`, `web/` and only the existing data/log scaffolding required by the product.
 6. Remove `RTWikiServer.exe` from the package.
 7. Remove server compilation through `scripts/build.ts`.
-8. Keep Rust toolchain and Cargo.lock pinned, and set/verify the release profile (§3.6: `lto`, `codegen-units = 1`, `panic = "abort"`, `strip`), recording build time and retaining a symbol artifact. Keep `mimalloc` only if Phase 0 proved it.
+8. Keep Rust toolchain and Cargo.lock pinned, and set/verify the release profile (§3.6: `lto`, `codegen-units = 1`, `panic = "abort"`, `strip`), recording build time and retaining a symbol artifact. Keep `mimalloc` only if the Phase 1 benchmark proved it.
 9. Add compiled-executable tests for HTTP routes, OpenAPI, AI tools, document parsing, backup/restore and static assets.
 10. Run the full Windows browser suite.
 11. Verify package contents and hashes.
