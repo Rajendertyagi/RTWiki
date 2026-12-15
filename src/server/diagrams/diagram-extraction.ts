@@ -95,30 +95,48 @@ function toEntry(entry: {
 }
 
 /**
- * Depth-first walk over rich blocks through `children`. A top-level block is
- * depth 1 (the `rich-content.ts` convention); nothing deeper than
- * {@link MAX_RICH_BLOCK_DEPTH} is read, and the walk stops once
- * {@link MAX_VISUAL_PAGE_BLOCKS} entries are collected. Table cells are not
- * walked: they hold inline content, not blocks.
+ * The one depth-first traversal shared by extraction and update (ADR-057).
+ *
+ * A top-level block is depth 1 (the `rich-content.ts` convention); nothing
+ * deeper than {@link MAX_RICH_BLOCK_DEPTH} is visited, and the walk stops
+ * once {@link MAX_VISUAL_PAGE_BLOCKS} diagram blocks have been visited, so
+ * an index the read list exposes is the only index the update path can
+ * address. `visit` is called in traversal order with each diagram block and
+ * its index; returning `false` stops the walk immediately (the update path
+ * uses this once its target is rewritten, so that block's children are not
+ * visited). Table cells are not walked: they hold inline content, not blocks.
  */
-function walkRichBlocks(blocks: readonly unknown[], depth: number, out: DiagramEntry[]): void {
-  if (depth > MAX_RICH_BLOCK_DEPTH) return
-  for (const block of blocks) {
-    if (out.length >= MAX_VISUAL_PAGE_BLOCKS) return
-    if (!isRecord(block)) continue
-    if (typeof block.type === 'string' && DIAGRAM_BLOCK_TYPES.has(block.type)) {
-      const props = isRecord(block.props) ? block.props : undefined
-      out.push(
-        toEntry({
-          index: out.length,
-          blockId: typeof block.id === 'string' ? block.id : undefined,
-          language: normalizeLanguage(props?.language),
-          source: plainContentToString(block.content)
-        })
-      )
+function walkDiagramBlocks(
+  blocks: readonly unknown[],
+  visit: (block: Record<string, unknown>, index: number) => boolean
+): void {
+  let count = 0
+  let stopped = false
+  const walk = (current: readonly unknown[], depth: number): void => {
+    if (stopped || depth > MAX_RICH_BLOCK_DEPTH) return
+    for (const block of current) {
+      if (stopped || count >= MAX_VISUAL_PAGE_BLOCKS) {
+        stopped = true
+        return
+      }
+      if (!isRecord(block)) continue
+      if (typeof block.type === 'string' && DIAGRAM_BLOCK_TYPES.has(block.type)) {
+        const index = count
+        count += 1
+        if (!visit(block, index)) {
+          stopped = true
+          return
+        }
+        if (count >= MAX_VISUAL_PAGE_BLOCKS) {
+          stopped = true
+          return
+        }
+      }
+      if (Array.isArray(block.children)) walk(block.children, depth + 1)
+      if (stopped) return
     }
-    if (Array.isArray(block.children)) walkRichBlocks(block.children, depth + 1, out)
   }
+  walk(blocks, 1)
 }
 
 /**
@@ -156,7 +174,18 @@ export function extractDiagrams(pageType: PageType, content: string): DiagramExt
     return { ok: false, error: 'Stored rich content is not a block array.' }
   }
   const diagrams: DiagramEntry[] = []
-  walkRichBlocks(data, 1, diagrams)
+  walkDiagramBlocks(data, (block, index) => {
+    const props = isRecord(block.props) ? block.props : undefined
+    diagrams.push(
+      toEntry({
+        index,
+        blockId: typeof block.id === 'string' ? block.id : undefined,
+        language: normalizeLanguage(props?.language),
+        source: plainContentToString(block.content)
+      })
+    )
+    return true
+  })
   return { ok: true, diagrams }
 }
 
@@ -182,52 +211,6 @@ export function parseDiagramIndex(raw: string): DiagramIndexParseResult {
 export type UpdateDiagramResult =
   | { ok: true; content: string }
   | { ok: false; error: string; reason: 'malformed' | 'not_found' }
-
-interface RichUpdateState {
-  /** Diagram blocks seen so far, in extraction traversal order. */
-  count: number
-  found: boolean
-}
-
-/**
- * Depth-first search for the diagram block at `targetIndex`, mirroring
- * {@link walkRichBlocks} exactly (same order, depth cap and 50-entry cap) so
- * an index from the read list addresses the same block here. The found block
- * is mutated in place: a bare-string content stays a string, a
- * `PlainContent[]` becomes a single text node, and `props.language` is set
- * only when a language is provided, preserving every other prop.
- */
-function findAndUpdateRichBlock(
-  blocks: readonly unknown[],
-  depth: number,
-  targetIndex: number,
-  source: string,
-  language: VisualPageDiagramLanguage | undefined,
-  state: RichUpdateState
-): void {
-  if (depth > MAX_RICH_BLOCK_DEPTH || state.found) return
-  for (const block of blocks) {
-    if (state.found) return
-    if (state.count >= MAX_VISUAL_PAGE_BLOCKS) return
-    if (!isRecord(block)) continue
-    if (typeof block.type === 'string' && DIAGRAM_BLOCK_TYPES.has(block.type)) {
-      if (state.count === targetIndex) {
-        block.content = Array.isArray(block.content)
-          ? [{ type: 'text', text: source, styles: {} }]
-          : source
-        if (language !== undefined) {
-          block.props = isRecord(block.props) ? { ...block.props, language } : { language }
-        }
-        state.found = true
-        return
-      }
-      state.count += 1
-    }
-    if (Array.isArray(block.children)) {
-      findAndUpdateRichBlock(block.children, depth + 1, targetIndex, source, language, state)
-    }
-  }
-}
 
 /**
  * Rewrites one diagram source in stored page content (ADR-057 Phase 4).
@@ -280,9 +263,23 @@ export function updateDiagramSource(
   }
   const validation = validateRichDocument(data)
   if (!validation.ok) return { ok: false, error: validation.error, reason: 'malformed' }
-  const state: RichUpdateState = { count: 0, found: false }
-  findAndUpdateRichBlock(data, 1, index, source, language, state)
-  if (!state.found) {
+  // The found block is mutated in place through the shared walker: a
+  // bare-string content stays a string, a `PlainContent[]` becomes a single
+  // text node, and `props.language` is set only when a language is provided,
+  // preserving every other prop. Returning `false` stops the walk there.
+  let found = false
+  walkDiagramBlocks(data, (block, diagramIndex) => {
+    if (diagramIndex !== index) return true
+    block.content = Array.isArray(block.content)
+      ? [{ type: 'text', text: source, styles: {} }]
+      : source
+    if (language !== undefined) {
+      block.props = isRecord(block.props) ? { ...block.props, language } : { language }
+    }
+    found = true
+    return false
+  })
+  if (!found) {
     return { ok: false, error: 'Diagram not found', reason: 'not_found' }
   }
   return { ok: true, content: JSON.stringify(data) }

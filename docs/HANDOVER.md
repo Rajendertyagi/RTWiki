@@ -688,8 +688,8 @@ From [ROADMAP.md](ROADMAP.md). **No items invented.**
 bun install --frozen-lockfile
 
 # run
-bun run dev              # hot server, opens a browser
-bun run start            # server without --hot
+bun run dev              # hot server, passes --no-open (no browser tab)
+bun run start            # server without --hot, passes --no-open (no browser tab)
 bun run dev:web          # Vite only, port 5173, proxies /api to 127.0.0.1:8080
 
 # quality gates

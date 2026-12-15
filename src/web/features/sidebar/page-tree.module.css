@@ -101,6 +101,12 @@
   /* Use RTWiki foreground tokens instead of Wunderbaum's default text colour. */
   --wb-node-text-color: var(--mantine-color-text);
   --wb-dim-color: var(--mantine-color-dimmed);
+  /* Native filter colours (Phase 5): unmatched rows in dim mode and ancestor
+     (submatch) rows while filtering. Unbridged, the library's pale defaults
+     (#dedede / #868581) leak into dark mode. Submatch sits between dimmed
+     and full text, matching rows keep --wb-node-text-color above. */
+  --wb-filter-dim-color: var(--mantine-color-dimmed);
+  --wb-filter-submatch-color: color-mix(in srgb, var(--mantine-color-text) 72%, transparent);
 
   /* State colours driven by RTWiki tokens so light/dark stay consistent and
      the selected row reads as a soft blue fill (no heavy grey outline). */
@@ -275,6 +281,14 @@
   opacity: 0.5;
 }
 
+/* Cut-clipboard rows (plan Phase 13): dimmed so the pending move reads
+   at a glance, mirroring the drag-source treatment. Colour only — no
+   geometry change, so row boxes are untouched while a cut is active. */
+:global(div.wb-row[data-cut="true"]) {
+  opacity: 0.55;
+  color: var(--mantine-color-dimmed);
+}
+
 :global(div.wb-row.wb-drop-target.wb-drop-before) {
   box-shadow: inset 0 var(--rtwiki-selection-accent-width) 0 0
     var(--rtwiki-drop-target-border, var(--mantine-primary-color-filled));
@@ -402,6 +416,54 @@
   display: block;
 }
 
+/* Collapsed-parent count badge (selected descendants, or filter matches
+   while filtering): a small borderless pill after the title, coloured from
+   theme tokens. It lives in the row flex after the title span, so the fixed
+   row height is untouched and the title keeps its ellipsis/min-width
+   behaviour. Selection badges use the primary fill; filter-match badges use
+   the softer selected tint so the two stay distinguishable at a glance. */
+:global(span.rtw-tree-badge) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  margin-left: var(--rtwiki-tree-icon-title-gap);
+  padding: var(--mantine-spacing-xxs2) var(--mantine-spacing-xxs);
+  border: 0;
+  border-radius: var(--rtwiki-radius-pill);
+  background: var(--rtwiki-tree-selected);
+  color: var(--mantine-color-text);
+  font-size: var(--mantine-font-size-xs);
+  line-height: 1;
+  white-space: nowrap;
+}
+
+:global(span.rtw-tree-badge[data-badge-kind="selection"]) {
+  background: var(--mantine-primary-color-filled);
+  color: var(--mantine-primary-color-contrast);
+}
+
+/* Backlink/reference count pill (plan Phase 15): same borderless pill
+   geometry as the collapsed-parent badge, in the softer default-hover tint
+   so the two counts stay distinguishable. It lives in the row flex after
+   the title span, so the fixed row height is untouched and the title keeps
+   its ellipsis/min-width behaviour. */
+:global(span.rtw-backlink-count) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  margin-left: var(--rtwiki-tree-icon-title-gap);
+  padding: var(--mantine-spacing-xxs2) var(--mantine-spacing-xxs);
+  border: 0;
+  border-radius: var(--rtwiki-radius-pill);
+  background: var(--mantine-color-default-hover);
+  color: var(--mantine-color-dimmed, var(--mantine-color-dimmed));
+  font-size: var(--mantine-font-size-xs);
+  line-height: 1;
+  white-space: nowrap;
+}
+
 /* Inert placeholder glyphs Wunderbaum renders for doc/folder icons. */
 :global(i.rtw-icon-slot) {
   display: none;
@@ -451,15 +513,28 @@
   white-space: nowrap;
 }
 
-/* Reserve space for the hover/focus action button so reveal never shifts the
-   title or interferes with truncation (page rows only). */
+/* Filter highlight: <mark> rendered by filterNodes inside the title span.
+   Token-tinted so it reads on both themes; no padding or weight change, so
+   row geometry and truncation are untouched. */
+:global(div.wunderbaum span.wb-title mark) {
+  background: color-mix(in srgb, var(--mantine-primary-color-filled) 30%, transparent);
+  color: inherit;
+  border-radius: var(--mantine-radius-xs);
+}
+
+/* Reserve space for the hover/focus action buttons (`+` and `...`) so reveal
+   never shifts the title or interferes with truncation (page rows only). The
+   reserve token covers both buttons plus the offset and gap between them. */
 :global(.wb-row:not(.rtw-type-subfile) span.wb-title) {
   padding-right: var(--rtwiki-tree-action-reserve);
 }
 
-/* Row action button: hidden until hover/focus; absolutely positioned so it
-   never changes row width or shifts the title. Circular chip matching Trilium Next. */
-:global(button.rtw-row-action) {
+/* Row action buttons: hidden until hover/focus; absolutely positioned so they
+   never change row width or shift the title. Circular chip matching Trilium Next.
+   `...` is pinned at the far-right edge; `+` sits one button-width plus the
+   action gap to its left (plan Phase 11, Q17). */
+:global(button.rtw-row-action),
+:global(button.rtw-row-create) {
   display: none;
   position: absolute;
   right: var(--rtwiki-tree-action-offset);
@@ -484,9 +559,26 @@
   content: "\22EF";
 }
 
+/* Quick-create `+`: same chip, offset left by one button width plus the gap
+   so `...` stays the far-right overflow trigger. */
+:global(button.rtw-row-create) {
+  right: calc(
+    var(--rtwiki-tree-action-offset) +
+    var(--rtwiki-tree-action-icon-size) +
+    var(--rtwiki-tree-action-gap)
+  );
+}
+
+:global(button.rtw-row-create svg) {
+  display: block;
+}
+
 :global(div.wb-row:hover button.rtw-row-action),
+:global(div.wb-row:hover button.rtw-row-create),
 :global(div.wb-row.wb-focus button.rtw-row-action),
-:global(button.rtw-row-action:focus-visible) {
+:global(div.wb-row.wb-focus button.rtw-row-create),
+:global(button.rtw-row-action:focus-visible),
+:global(button.rtw-row-create:focus-visible) {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -499,7 +591,8 @@
   color: var(--mantine-color-text, var(--mantine-color-text));
 }
 
-:global(button.rtw-row-action:hover) {
+:global(button.rtw-row-action:hover),
+:global(button.rtw-row-create:hover) {
   background: var(--mantine-color-default-hover);
   color: var(--mantine-color-text, var(--mantine-color-text));
 }
@@ -538,4 +631,81 @@
 
 .treeMenu .treeMenuItemSection {
   margin-right: var(--rtwiki-tree-menu-section-gap);
+}
+
+/*
+ * Multi-selection action bar. Absolutely positioned against the nearest
+ * positioned ancestor (the sidebar's `.listSection`, `position: relative`),
+ * so it pins to the bottom of the pane WITHOUT taking layout space:
+ * appearing never shifts the search field, never moves a row, and — the
+ * load-bearing part — never resizes the tree container. A resize makes the
+ * Wunderbaum virtualizer re-render its row window, which drops DOM focus
+ * from the tree (measured: the F2 rename editor then never opens). The
+ * trade-off is that the bar floats over the bottom ~36px of rows; the tree
+ * scrolls beneath it. Borderless, token-coloured, matching the pane.
+ */
+.selectionBar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: var(--rtwiki-z-selection-bar);
+  display: flex;
+  align-items: center;
+  gap: var(--mantine-spacing-xs);
+  padding: var(--mantine-spacing-xs) 0;
+  background: var(--rtwiki-surface-chrome, var(--mantine-color-body));
+  /* The bar floats over the bottom rows, so the container itself must not
+     swallow clicks: only its buttons (and any input) take pointer events.
+     Rows beneath stay clickable, including a plain click that clears the
+     selection. */
+  pointer-events: none;
+}
+
+.selectionBar button,
+.selectionBar input {
+  pointer-events: auto;
+}
+
+.selectionCount {
+  margin-right: auto;
+  font-size: var(--mantine-font-size-sm);
+  color: var(--mantine-color-dimmed);
+  white-space: nowrap;
+}
+
+.selectionTrash,
+.selectionClear {
+  border: 0;
+  border-radius: var(--mantine-radius-sm);
+  background: transparent;
+  padding: var(--mantine-spacing-xs) var(--mantine-spacing-sm);
+  font-size: var(--mantine-font-size-sm);
+  cursor: pointer;
+  transition: background-color var(--rtwiki-motion-tree-hover) ease-out;
+}
+
+.selectionTrash {
+  color: var(--mantine-color-red-text, var(--mantine-color-red-filled));
+}
+
+.selectionClear {
+  color: var(--mantine-color-text);
+}
+
+.selectionTrash:hover:not(:disabled),
+.selectionClear:hover:not(:disabled) {
+  background: var(--mantine-color-default-hover);
+}
+
+.selectionTrash:focus-visible,
+.selectionClear:focus-visible {
+  outline: var(--rtwiki-focus-ring-width) solid var(--mantine-primary-color-filled);
+  outline-offset: var(--rtwiki-focus-ring-offset);
+}
+
+.selectionTrash:disabled,
+.selectionClear:disabled {
+  opacity: 0.5;
+  cursor: default;
 }

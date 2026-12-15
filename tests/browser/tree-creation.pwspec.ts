@@ -48,6 +48,11 @@ async function openTree(page: Page): Promise<void> {
   await page.getByTestId('page-tree').waitFor()
 }
 
+/** The rendered tree row for a page id (rows are virtualised; see waitForRow). */
+function rowById(page: Page, pageId: string) {
+  return page.locator(`[role="treeitem"][data-page-id="${pageId}"]`)
+}
+
 test.beforeAll(async ({ request }) => {
   await purgeUntitledPages(request)
 })
@@ -269,5 +274,143 @@ test.describe('Sidebar creation menus', () => {
     await row.click({ button: 'right' })
     await expect(page.getByTestId('tree-context-menu')).toBeVisible()
     await expect(page.locator('[role="treeitem"][data-subfile-id]')).toHaveCount(0)
+  })
+
+  test('hovering a row shows both the + and ... actions', async ({ page, request }) => {
+    const parentTitle = uniqueTitle('HoverActions')
+    const parent = await seedPage(request, parentTitle, 'rich')
+    await openTree(page)
+    await waitForRow(page, parent.id)
+
+    const row = rowById(page, parent.id)
+    const create = row.locator('[data-testid="tree-row-create"]')
+    const action = row.locator('[data-testid="tree-row-action"]')
+    // Before hover (and without row focus) both actions are hidden.
+    await expect(create, 'create action hidden before hover').toBeHidden()
+    await expect(action, 'row action hidden before hover').toBeHidden()
+    await row.hover()
+    await expect(create).toBeVisible()
+    await expect(action).toBeVisible()
+    // Neither button adds a tab stop inside the virtualized row.
+    await expect(create).toHaveAttribute('tabindex', '-1')
+    await expect(action).toHaveAttribute('tabindex', '-1')
+    await expect(create).toHaveAttribute('aria-label', `Create child under ${parentTitle}`)
+    // `+` precedes `...` in the row so `...` stays the far-right trigger.
+    const order = await row.evaluate((el) => {
+      const createEl = el.querySelector('[data-testid="tree-row-create"]')
+      const actionEl = el.querySelector('[data-testid="tree-row-action"]')
+      if (!createEl || !actionEl) return 'missing'
+      return createEl.compareDocumentPosition(actionEl) & Node.DOCUMENT_POSITION_FOLLOWING
+        ? 'create-first'
+        : 'other'
+    })
+    expect(order).toBe('create-first')
+  })
+
+  test('row + creates a child under the row without opening the parent', async ({
+    page,
+    request
+  }) => {
+    const parentTitle = uniqueTitle('PlusParent')
+    const parent = await seedPage(request, parentTitle, 'rich')
+    await openTree(page)
+    await waitForRow(page, parent.id)
+
+    const row = rowById(page, parent.id)
+    await row.hover()
+    await row.locator('[data-testid="tree-row-create"]').click({ force: true })
+
+    // Child created under the parent (creation is async: poll the API).
+    let childId: string | undefined
+    await expect
+      .poll(
+        async () => {
+          const pages = await listPages(request)
+          childId = pages.find((p) => p.parentId === parent.id)?.id
+          return childId ?? null
+        },
+        { timeout: 10_000 }
+      )
+      .not.toBeNull()
+    const createdId = must(childId, 'created child id')
+
+    // The child appears under the (auto-expanded) parent...
+    await waitForRow(page, createdId)
+    await expect(rowById(page, createdId)).toBeVisible()
+    // ...and the parent row itself was not opened: no tab, not active.
+    await expect(page.getByRole('tab', { name: parentTitle })).toHaveCount(0)
+    await expect(row).toHaveAttribute('data-active', 'false')
+    // The created child itself opens in a tab and becomes active.
+    await expect(page.getByRole('tab', { name: /Untitled/i })).toHaveAttribute(
+      'aria-selected',
+      'true',
+      { timeout: 15_000 }
+    )
+    await expect(rowById(page, createdId)).toHaveAttribute('data-active', 'true')
+  })
+
+  test('row ... still opens the context menu without opening the page', async ({
+    page,
+    request
+  }) => {
+    const parentTitle = uniqueTitle('DotsParent')
+    const parent = await seedPage(request, parentTitle, 'rich')
+    await openTree(page)
+    await waitForRow(page, parent.id)
+
+    const row = rowById(page, parent.id)
+    await row.hover()
+    await row.locator('[data-testid="tree-row-action"]').click({ force: true })
+    await expect(page.getByTestId('tree-context-menu')).toBeVisible()
+    await expect(page.getByRole('tab', { name: parentTitle })).toHaveCount(0)
+    await page.keyboard.press('Escape')
+  })
+
+  test('a normal row click still opens the page', async ({ page, request }) => {
+    const parentTitle = uniqueTitle('ClickOpen')
+    const parent = await seedPage(request, parentTitle, 'rich')
+    await openTree(page)
+    await waitForRow(page, parent.id)
+
+    const row = rowById(page, parent.id)
+    await row.click()
+    await expect(page.getByRole('tab', { name: parentTitle })).toHaveAttribute(
+      'aria-selected',
+      'true'
+    )
+    await expect(row).toHaveAttribute('data-active', 'true')
+  })
+
+  test('double-clicking + creates only one child', async ({ page, request }) => {
+    const parentTitle = uniqueTitle('DblParent')
+    const parent = await seedPage(request, parentTitle, 'rich')
+    await openTree(page)
+    await waitForRow(page, parent.id)
+
+    const row = rowById(page, parent.id)
+    await row.hover()
+    await row.locator('[data-testid="tree-row-create"]').dblclick({ force: true })
+
+    // The first click creates; poll until it lands, then outwait the
+    // double-click guard window and confirm no second child appeared.
+    await expect
+      .poll(
+        async () => {
+          const pages = await listPages(request)
+          return pages.filter((p) => p.parentId === parent.id).length
+        },
+        { timeout: 10_000 }
+      )
+      .toBe(1)
+    await page.waitForTimeout(1000)
+    const pages = await listPages(request)
+    expect(pages.filter((p) => p.parentId === parent.id)).toHaveLength(1)
+    // The double-click must not toggle the parent shut (Wunderbaum's
+    // dblclick expansion handler): the first click expanded it to show
+    // the new child, and it stays expanded with the child visible.
+    await expect(row).toHaveAttribute('aria-expanded', 'true')
+    const onlyChild = pages.find((p) => p.parentId === parent.id)
+    expect(onlyChild, 'the single created child').toBeDefined()
+    await expect(rowById(page, must(onlyChild, 'created child').id)).toBeVisible()
   })
 })

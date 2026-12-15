@@ -26,8 +26,8 @@ function rich(blocks: unknown[]): string {
 }
 
 /** A diagram block nested so the block itself sits at `depth` (top level = 1). */
-function nestedDiagram(depth: number): unknown {
-  let block: unknown = { type: 'diagram', content: 'deep source' }
+function nestedDiagram(depth: number, source = 'deep source'): unknown {
+  let block: unknown = { type: 'diagram', content: source }
   for (let level = 1; level < depth; level += 1) {
     block = { type: 'paragraph', content: [], children: [block] }
   }
@@ -813,6 +813,7 @@ describe('diagram read routes', () => {
       source: 'graph LR\n X --> Y'
     })
     expect(v1Res.status).toBe(200)
+    // Actual behaviour: serializeVisualPageBlocks keeps synthetic id 'main' (visual-page-content.ts comment claiming replacement is inaccurate).
     expect(JSON.parse(((await v1Res.json()) as PageBody).page.content)).toEqual({
       version: 2,
       type: 'diagram',
@@ -954,5 +955,156 @@ describe('diagram read routes', () => {
     expect(row?.content).toBe(extractSearchableContent('rich', updated.content))
     expect(row?.content).toContain(proseToken)
     expect(row?.content).not.toContain(sourceToken)
+  })
+
+  it('honours the 50-entry cap on the update path (51 blocks: 49 edits, 50 is 404)', async () => {
+    const pageId = await createPage(
+      'rich',
+      rich(Array.from({ length: 51 }, (_, i) => ({ type: 'diagram', content: `source ${i}` })))
+    )
+    const list = await app.request(`/api/pages/${pageId}/diagrams`)
+    expect(list.status).toBe(200)
+    const listBody = (await list.json()) as {
+      diagrams: Array<{ index: number; language: string; source: string; truncated: boolean }>
+      total: number
+    }
+    expect(listBody.total).toBe(50)
+    expect(listBody.diagrams).toHaveLength(50)
+    expect(listBody.diagrams[49]).toEqual({
+      index: 49,
+      language: 'mermaid',
+      source: 'source 49',
+      truncated: false
+    })
+
+    const before = await getPage(pageId)
+    const edit49 = await patchDiagram(pageId, '49', {
+      version: before.version,
+      source: 'source 49 updated'
+    })
+    expect(edit49.status).toBe(200)
+    const after49 = ((await edit49.json()) as PageBody).page
+    const blocksAfter49 = JSON.parse(after49.content) as Array<{ content: unknown }>
+    expect(blocksAfter49[49]?.content).toBe('source 49 updated')
+    // The 51st block, which the list never exposes, is untouched.
+    expect(blocksAfter49[50]?.content).toBe('source 50')
+
+    const edit50 = await patchDiagram(pageId, '50', {
+      version: after49.version,
+      source: 'source 50 updated'
+    })
+    expect(edit50.status).toBe(404)
+    const blocksAfter50 = JSON.parse((await getPage(pageId)).content) as Array<{
+      content: unknown
+    }>
+    expect(blocksAfter50[50]?.content).toBe('source 50')
+  })
+
+  it('honours the depth cap on the update path (depth 64 reachable, depth 65 omitted)', async () => {
+    // A depth-64 diagram on an otherwise valid page: read, edited, and the
+    // index beyond the returned count is 404.
+    const atCapId = await createPage('rich', rich([nestedDiagram(64, 'at-cap source')]))
+    const atCapList = await app.request(`/api/pages/${atCapId}/diagrams`)
+    expect(atCapList.status).toBe(200)
+    expect(await atCapList.json()).toEqual({
+      diagrams: [{ index: 0, language: 'mermaid', source: 'at-cap source', truncated: false }],
+      total: 1
+    })
+    const atCapBefore = await getPage(atCapId)
+    const atCapEdit = await patchDiagram(atCapId, '0', {
+      version: atCapBefore.version,
+      source: 'at-cap updated'
+    })
+    expect(atCapEdit.status).toBe(200)
+    const atCapAfter = ((await atCapEdit.json()) as PageBody).page
+    expect(
+      (await patchDiagram(atCapId, '1', { version: atCapAfter.version, source: 'beyond' })).status
+    ).toBe(404)
+
+    // Stored depth-65 content (inserted directly, as API creation rejects it):
+    // GET omits it. PATCH answers 422, not the 404 the audit note expected:
+    // updateDiagramSource runs validateRichDocument before the shared walker,
+    // so a depth-65 document is malformed for the update path. It is still
+    // never edited — the stored content is unchanged after the attempt.
+    const beyondId = await createPage('rich', '[]')
+    const beyondContent = rich([nestedDiagram(65, 'beyond-cap source')])
+    db.run('UPDATE pages SET content = ? WHERE id = ?', [beyondContent, beyondId])
+    const beyondList = await app.request(`/api/pages/${beyondId}/diagrams`)
+    expect(beyondList.status).toBe(200)
+    expect(await beyondList.json()).toEqual({ diagrams: [], total: 0 })
+    const beyondBefore = await getPage(beyondId)
+    expect(
+      (await patchDiagram(beyondId, '0', { version: beyondBefore.version, source: 'edited' }))
+        .status
+    ).toBe(422)
+    expect((await getPage(beyondId)).content).toBe(beyondContent)
+  })
+
+  it('leaves content, version, revisions and search_index unchanged after a 409', async () => {
+    async function snapshotPage(pageId: string) {
+      const page = await getPage(pageId)
+      const revisionRow = db
+        .query('SELECT COUNT(*) AS count FROM page_revisions WHERE page_id = ?')
+        .get(pageId) as { count: number }
+      const searchRow = db
+        .query('SELECT page_id, title, content FROM search_index WHERE page_id = ?')
+        .get(pageId) as { page_id: string; title: string; content: string } | null
+      return {
+        content: page.content,
+        version: page.version,
+        revisionCount: revisionRow.count,
+        searchRow
+      }
+    }
+
+    const richId = await richPageWithDiagrams()
+    const richBeforeEdit = await getPage(richId)
+    expect(
+      (
+        await patchDiagram(richId, '0', {
+          version: richBeforeEdit.version,
+          source: '@startuml\nEdited --> Diagram'
+        })
+      ).status
+    ).toBe(200)
+    const richSnapshot = await snapshotPage(richId)
+    expect(richSnapshot.searchRow).not.toBeNull()
+    expect(
+      (await patchDiagram(richId, '0', { version: richBeforeEdit.version, source: 'stale write' }))
+        .status
+    ).toBe(409)
+    expect(await snapshotPage(richId)).toEqual(richSnapshot)
+
+    const diagramId = await createPage(
+      'diagram',
+      JSON.stringify({
+        version: 2,
+        type: 'diagram',
+        blocks: [
+          { id: 'a', source: 'first' },
+          { id: 'b', source: 'second', language: 'graphviz' }
+        ]
+      })
+    )
+    const diagramBeforeEdit = await getPage(diagramId)
+    expect(
+      (
+        await patchDiagram(diagramId, '1', {
+          version: diagramBeforeEdit.version,
+          source: 'second updated'
+        })
+      ).status
+    ).toBe(200)
+    const diagramSnapshot = await snapshotPage(diagramId)
+    expect(diagramSnapshot.searchRow).not.toBeNull()
+    expect(
+      (
+        await patchDiagram(diagramId, '1', {
+          version: diagramBeforeEdit.version,
+          source: 'stale write'
+        })
+      ).status
+    ).toBe(409)
+    expect(await snapshotPage(diagramId)).toEqual(diagramSnapshot)
   })
 })

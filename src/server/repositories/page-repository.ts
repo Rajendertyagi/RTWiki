@@ -1325,13 +1325,102 @@ function writeSiblingOrder(
 }
 
 /**
- * Transactionally moves a living page to `newParentId` at `newPosition`
- * (final zero-based index after removing the page from its origin siblings;
- * clamped to the destination end when oversized).
+ * Moves a living page to `newParentId` at `newPosition` (final zero-based
+ * index after removing the page from its origin siblings; clamped to the
+ * destination end when oversized) inside the CALLER's transaction.
  *
  * Rejects self-moves and moves into own descendants; the visited-ID walk also
- * trips safely on manually corrupted cycles. Rolls back completely on any
- * failure.
+ * trips safely on manually corrupted cycles. The caller owns BEGIN/COMMIT —
+ * `movePage` below is the transactional wrapper for single moves, and the
+ * batch-move service runs several cores under one lock so a conflict in any
+ * item rolls the whole batch back.
+ */
+export function movePageCore(
+  db: Database,
+  pageId: string,
+  newParentId: string | null,
+  newPosition: number
+): MovePageResult {
+  const page = getPage(db, pageId)
+  if (!page) {
+    throw new HierarchyError('Page not found', 404)
+  }
+
+  let parentExists = true
+  if (newParentId !== null) {
+    parentExists = getPage(db, newParentId) !== null
+    if (!parentExists) {
+      throw new HierarchyError('Parent page not found', 404)
+    }
+  }
+
+  if (newParentId === pageId) {
+    throw new HierarchyError('Cannot move a page into itself', 400)
+  }
+
+  if (newParentId !== null) {
+    // Iterative ancestor walk with visited-ID protection against corrupted
+    // cycles and a hard ceiling as an integrity tripwire.
+    const visited = new Set<string>([pageId])
+    let cursor: string | null = newParentId
+    let steps = 0
+    while (cursor !== null) {
+      if (visited.has(cursor)) {
+        throw new HierarchyError('Cannot move a page into itself or its descendants', 400)
+      }
+      visited.add(cursor)
+      const next = getParentId(db, cursor)
+      if (next === undefined) {
+        throw new HierarchyError('Parent page not found', 404)
+      }
+      cursor = next
+      steps += 1
+      if (steps > 10_000) {
+        throw new HierarchyError('Hierarchy integrity failure', 500)
+      }
+    }
+  }
+
+  const originParentId = getParentId(db, pageId) ?? null
+  const originSiblings = listChildRefs(db, originParentId)
+  const withoutPage = originSiblings.filter((s) => s.id !== pageId)
+
+  const sameParent = originParentId === newParentId
+  const destinationSiblings = sameParent ? withoutPage : listChildRefs(db, newParentId)
+
+  const clamped = Math.max(0, Math.min(newPosition, destinationSiblings.length))
+  destinationSiblings.splice(clamped, 0, { id: pageId, position: clamped })
+
+  if (!sameParent) {
+    // The parent change is one structural mutation; the subsequent position
+    // write for the same page must not bump the counter a second time.
+    db.run(
+      'UPDATE pages SET parent_id = ?, updated_at = ?, version = version + 1, structure_version = structure_version + 1 WHERE id = ?',
+      [newParentId, new Date().toISOString(), pageId]
+    )
+    reindexSiblings(db, withoutPage)
+    reindexSiblings(db, destinationSiblings, pageId)
+  } else {
+    // Same-parent reorder: the moved page's position change is detected by
+    // reindexSiblings and bumps its structure_version there.
+    reindexSiblings(db, destinationSiblings)
+  }
+
+  const movedPage = getPageOrThrow(db, pageId)
+  const finalOriginSiblings = sameParent ? destinationSiblings : listChildRefs(db, originParentId)
+
+  return {
+    page: movedPage,
+    originParentId,
+    originSiblings: sameParent ? destinationSiblings : finalOriginSiblings,
+    destinationParentId: newParentId,
+    destinationSiblings
+  }
+}
+
+/**
+ * Transactionally moves a living page (see `movePageCore` for the rules).
+ * Rolls back completely on any failure.
  */
 export function movePage(
   db: Database,
@@ -1341,82 +1430,9 @@ export function movePage(
 ): MovePageResult {
   db.run('BEGIN IMMEDIATE')
   try {
-    const page = getPage(db, pageId)
-    if (!page) {
-      throw new HierarchyError('Page not found', 404)
-    }
-
-    let parentExists = true
-    if (newParentId !== null) {
-      parentExists = getPage(db, newParentId) !== null
-      if (!parentExists) {
-        throw new HierarchyError('Parent page not found', 404)
-      }
-    }
-
-    if (newParentId === pageId) {
-      throw new HierarchyError('Cannot move a page into itself', 400)
-    }
-
-    if (newParentId !== null) {
-      // Iterative ancestor walk with visited-ID protection against corrupted
-      // cycles and a hard ceiling as an integrity tripwire.
-      const visited = new Set<string>([pageId])
-      let cursor: string | null = newParentId
-      let steps = 0
-      while (cursor !== null) {
-        if (visited.has(cursor)) {
-          throw new HierarchyError('Cannot move a page into itself or its descendants', 400)
-        }
-        visited.add(cursor)
-        const next = getParentId(db, cursor)
-        if (next === undefined) {
-          throw new HierarchyError('Parent page not found', 404)
-        }
-        cursor = next
-        steps += 1
-        if (steps > 10_000) {
-          throw new HierarchyError('Hierarchy integrity failure', 500)
-        }
-      }
-    }
-
-    const originParentId = getParentId(db, pageId) ?? null
-    const originSiblings = listChildRefs(db, originParentId)
-    const withoutPage = originSiblings.filter((s) => s.id !== pageId)
-
-    const sameParent = originParentId === newParentId
-    const destinationSiblings = sameParent ? withoutPage : listChildRefs(db, newParentId)
-
-    const clamped = Math.max(0, Math.min(newPosition, destinationSiblings.length))
-    destinationSiblings.splice(clamped, 0, { id: pageId, position: clamped })
-
-    if (!sameParent) {
-      // The parent change is one structural mutation; the subsequent position
-      // write for the same page must not bump the counter a second time.
-      db.run(
-        'UPDATE pages SET parent_id = ?, updated_at = ?, version = version + 1, structure_version = structure_version + 1 WHERE id = ?',
-        [newParentId, new Date().toISOString(), pageId]
-      )
-      reindexSiblings(db, withoutPage)
-      reindexSiblings(db, destinationSiblings, pageId)
-    } else {
-      // Same-parent reorder: the moved page's position change is detected by
-      // reindexSiblings and bumps its structure_version there.
-      reindexSiblings(db, destinationSiblings)
-    }
-
-    const movedPage = getPageOrThrow(db, pageId)
-    const finalOriginSiblings = sameParent ? destinationSiblings : listChildRefs(db, originParentId)
-
+    const result = movePageCore(db, pageId, newParentId, newPosition)
     db.run('COMMIT')
-    return {
-      page: movedPage,
-      originParentId,
-      originSiblings: sameParent ? destinationSiblings : finalOriginSiblings,
-      destinationParentId: newParentId,
-      destinationSiblings
-    }
+    return result
   } catch (err) {
     db.run('ROLLBACK')
     throw err
@@ -1486,4 +1502,39 @@ export function listOutgoingLinks(
        ORDER BY p.updated_at DESC`
     )
     .all(sourceId) as Array<{ id: string; title: string; updatedAt: string }>
+}
+
+/**
+ * Incoming-link counts for a set of target pages, from ONE aggregate query
+ * over the `idx_page_links_target` index (plan Phase 15) — never one lookup
+ * per row. Only living sources count, matching `listBacklinks` semantics
+ * (soft-deleting a source also deletes its outgoing rows, so the join is a
+ * belt to that brace). Targets with no incoming links are absent from the
+ * map; callers default them to 0. An empty id list issues no query at all.
+ * The `IN (...)` list is chunked at 500 ids (the same pattern as
+ * `getAttachmentsByIds`), so an internal caller listing more pages than
+ * SQLite's bound-parameter limit cannot fail on placeholder count; the
+ * page-list route's 100-id window is merely the common case.
+ */
+export function countBacklinksByTarget(
+  db: Database,
+  targetIds: readonly string[]
+): Map<string, number> {
+  const counts = new Map<string, number>()
+  if (targetIds.length === 0) return counts
+  const unique = [...new Set(targetIds)]
+  for (let start = 0; start < unique.length; start += 500) {
+    const chunk = unique.slice(start, start + 500)
+    const placeholders = chunk.map(() => '?').join(', ')
+    const rows = db
+      .query(
+        `SELECT pl.target_id AS target_id, COUNT(*) AS c FROM page_links pl
+         INNER JOIN pages p ON p.id = pl.source_id
+         WHERE pl.target_id IN (${placeholders}) AND p.deleted_at IS NULL
+         GROUP BY pl.target_id`
+      )
+      .all(...chunk) as Array<{ target_id: string; c: number }>
+    for (const row of rows) counts.set(row.target_id, Number(row.c))
+  }
+  return counts
 }

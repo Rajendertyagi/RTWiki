@@ -35,6 +35,22 @@ const TAB_STRIP_HEIGHT = 40
  */
 const VISUAL_PAGE_BLOCK_CHROME_HEIGHT = 29
 
+/**
+ * Page-tree row heights (plan Phase 14): the single source for every tree
+ * row measurement. Relaxed is the default density; dense is the compact
+ * alternative selected by the `treeDensity` layout preference. The inner
+ * height is always the row height minus 2px (the offset Wunderbaum's
+ * constructor applies to `--wb-row-inner-height`), and subfile rows step
+ * down a further 2px from the inner height (row height minus 4px), so
+ * deriving them here keeps the three tokens from drifting apart when a
+ * row height changes. Published to stylesheets as `--rtwiki-tree-row-*`
+ * by the theme resolver (`theme/css-variables.ts`); the tree host reads
+ * the same numbers for Wunderbaum's `rowHeightPx` layout math.
+ */
+const TREE_ROW_HEIGHT = 32
+const TREE_ROW_HEIGHT_DENSE = 26
+const TREE_ICON_OUTER_HEIGHT = 22
+
 export const LAYOUT = {
   /** Height of the tab strip row, which is also the desktop chrome band. */
   tabStripHeight: TAB_STRIP_HEIGHT,
@@ -53,6 +69,20 @@ export const LAYOUT = {
   /** Page-tree pane drag/resize bounds. */
   treePaneMinWidth: 220,
   treePaneMaxWidth: 520,
+  /** Page-tree row height, relaxed density (plan Phase 14). */
+  treeRowHeight: TREE_ROW_HEIGHT,
+  /** Page-tree row height, dense density (plan Phase 14). */
+  treeRowHeightDense: TREE_ROW_HEIGHT_DENSE,
+  /** Row inner height (row height minus 2px), relaxed density. */
+  treeRowInnerHeight: TREE_ROW_HEIGHT - 2,
+  /** Row inner height (row height minus 2px), dense density. */
+  treeRowInnerHeightDense: TREE_ROW_HEIGHT_DENSE - 2,
+  /** Virtual subfile row height (row height minus 4px), relaxed density. */
+  treeSubfileRowHeight: TREE_ROW_HEIGHT - 4,
+  /** Virtual subfile row height (row height minus 4px), dense density. */
+  treeSubfileRowHeightDense: TREE_ROW_HEIGHT_DENSE - 4,
+  /** Tree icon outer height; the icon glyph size does not change with density. */
+  treeIconOuterHeight: TREE_ICON_OUTER_HEIGHT,
   /** Central workspace minimum the narrow-window rule preserves first. */
   workspaceMinWidth: 480,
   /** Settings section-list width; also derives the settings stacking breakpoint. */
@@ -244,14 +274,16 @@ export const MOTION = {
 } as const
 
 /**
- * Local z-index scale for the tab strip. Published as `--rtwiki-z-tab-*`.
+ * Local z-index scale for the tab strip and the sidebar selection bar.
+ * Published as `--rtwiki-z-tab-*` and `--rtwiki-z-selection-bar`.
  * Values preserve the existing stacking order exactly.
  */
 export const Z_INDEX = {
   tabHandle: 1,
   tabClose: 2,
   tabActive: 3,
-  tabDrag: 100
+  tabDrag: 100,
+  selectionBar: 2
 } as const
 
 /** Visual-block container size presets (width px, height px; 0 = auto). */
@@ -420,15 +452,78 @@ export const UI_TEXT = {
   renameAction: 'Rename',
   duplicateAction: 'Duplicate',
   deleteAction: 'Delete',
+  /** Counted context-menu Delete label for a multi-selection (`{count}` replaced at the call site). */
+  deleteActionMany: 'Delete {count} pages',
   deleteTitle: 'Delete page',
   deleteConfirmation:
     'Are you sure you want to delete this page? It will be moved to Trash where you can restore it later.',
   deleteButton: 'Delete',
+  // Bulk Trash (sidebar multi-select). `{count}` templates, replaced at the
+  // call site: UI_TEXT values stay plain strings (house rule, asserted by
+  // tests/rich-editor-reset-confirmation.test.ts). The confirmation states
+  // the real server behaviour: selected subpages are trashed too
+  // (deepest-first); unselected subpages are reparented to the trashed
+  // page's parent by softDeletePage.
+  bulkDeleteTitle: 'Move {count} pages to Trash?',
+  bulkDeleteConfirmation:
+    'Are you sure you want to move {count} pages to Trash? You can restore them later. Selected subpages are moved to Trash too; unselected subpages move up to the parent level.',
+  bulkDeleteButton: 'Move {count} to Trash',
+  selectionCount: '{count} selected',
+  selectionTrashAction: 'Trash',
+  selectionClearAction: 'Clear',
+  // Collapsed-parent tree badges (plan Phase 6): `{count}` templates for the
+  // pill tooltip and the row aria-label. Selection wins over filter matches
+  // when both apply to the same collapsed parent.
+  selectionBadgeLabel: '{count} selected inside',
+  filterMatchBadgeLabel: '{count} matching descendants',
+  // Tree header utility controls (plan Phase 10): locate/follow/collapse-all
+  // toolbar buttons, the settings popover trigger, and the context-menu
+  // subtree expand/collapse actions.
+  treeLocateActive: 'Locate active page',
+  treeFollowActive: 'Follow active page',
+  treeCollapseAll: 'Collapse all',
+  treeSettings: 'Tree settings',
+  treeExpandSubtree: 'Expand subtree',
+  treeCollapseSubtree: 'Collapse subtree',
+  // Tree display sorting (plan Phase 12): the global switcher in the header
+  // settings popover plus the per-branch "Sort children by" context submenu.
+  // Display-only — the server `position` order is never rewritten, and
+  // positional reorder (drag, Move up/down) is disabled while a branch is
+  // sorted by anything other than Manual.
+  treeSortLabel: 'Sort tree by',
+  treeSortManual: 'Manual order',
+  treeSortTitleAsc: 'Title (A to Z)',
+  treeSortTitleDesc: 'Title (Z to A)',
+  treeSortUpdated: 'Recently updated',
+  treeSortCreated: 'Recently created',
+  treeSortChildrenBy: 'Sort children by',
+  treeSortManualHint: 'Switch to Manual order to reorder pages',
+  // Tree display density (plan Phase 14): the Relaxed/Dense switcher in the
+  // header settings popover. Relaxed rows are LAYOUT.treeRowHeight tall,
+  // Dense rows are LAYOUT.treeRowHeightDense tall.
+  treeDensityLabel: 'Tree density',
+  treeDensityRelaxed: 'Relaxed',
+  treeDensityDense: 'Dense',
+  // Backlink / reference counts (plan Phase 15): the settings-popover switch
+  // and the `{count}` template for the row pill's aria-label. Off by default
+  // (Q16); counts come from the page list's `backlinkCount` field.
+  treeShowBacklinkCounts: 'Show reference counts',
+  backlinkCountLabel: '{count} references',
+  // Internal tree clipboard (plan Phase 13): Cut marks rows dimmed and
+  // Paste moves them through the existing move API. Never the OS
+  // clipboard, so note titles never leave the app.
+  cutAction: 'Cut',
+  pasteAction: 'Paste',
+  // Row hover quick-create `+` (plan Phase 11): `{title}` template replaced
+  // at the call site with the parent page's title.
+  createChildAction: 'Create child under {title}',
   errorLoadingPages: 'Failed to load pages.',
   errorCreatingPage: 'Failed to create page.',
   errorDeletingPage: 'Failed to delete page.',
   errorDuplicatingPage: 'Failed to duplicate page.',
   errorRenamingPage: 'Failed to rename page.',
+  errorMovingPage: 'Failed to move page',
+  errorMovingPages: 'Failed to move pages',
   themeToggleLabel: 'Toggle color scheme',
   sidebarNewPage: 'New page',
   noResults: 'No pages match your search.',
@@ -468,6 +563,17 @@ export const UI_TEXT = {
   permanentDeleteConfirmation:
     'Are you sure you want to permanently delete this page? This action cannot be undone.',
   shortcutsTitle: 'Keyboard Shortcuts',
+  // Page-tree shortcut rows (shortcut-help.tsx, Page Tree section). Each
+  // description names the selection-or-active-page target the tree keyboard
+  // handlers act on.
+  shortcutTreeIndent: 'Indent the selection or active page',
+  shortcutTreeOutdent: 'Outdent the selection or active page',
+  shortcutTreeCut: 'Cut the selection or active page',
+  shortcutTreePaste: 'Paste cut pages',
+  shortcutTreeSelectAllVisible: 'Select all visible pages',
+  shortcutTreeToggleSelection: 'Toggle selection of the focused page',
+  shortcutTreeClearSelectionOrCancelCut: 'Clear the selection or cancel a cut',
+  shortcutTreeDelete: 'Move the selection, or the active page if nothing is selected, to Trash',
   activePageTabLabel: 'Active page',
   closeTabLabel: 'Close and return to dashboard',
   htmlPlaceholderTitle: 'HTML / CSS / JavaScript editor',
@@ -610,6 +716,9 @@ export const UI_TEXT = {
   toggleNavigation: 'Toggle navigation',
   collapseTreeLabel: 'Collapse page tree',
   expandTreeLabel: 'Expand page tree',
+  // Sidebar peek strip (plan Phase 16): the thin left-edge affordance shown
+  // while the tree is collapsed; activating it overlays the tree temporarily.
+  peekTreeLabel: 'Peek page tree',
   // Resizable shell panes (Slice 2)
   resizeTreePaneLabel: 'Resize page tree pane',
   resizeSidebarLabel: 'Resize sidebar',

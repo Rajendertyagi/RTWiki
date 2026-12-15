@@ -1,14 +1,34 @@
-import { Alert, Loader, Stack, Text, UnstyledButton } from '@mantine/core'
+import {
+  ActionIcon,
+  Alert,
+  Loader,
+  Popover,
+  SegmentedControl,
+  Select,
+  Stack,
+  Switch,
+  Text,
+  Tooltip,
+  UnstyledButton
+} from '@mantine/core'
 import { useFileDialog } from '@mantine/hooks'
 import { PROVISIONAL_MAX_ATTACHMENT_SIZE_BYTES } from '@rtwiki/shared/constants'
 import type { Page, PageType } from '@rtwiki/shared/contracts/pages'
 import { IMPORT_ACCEPT_ATTRIBUTE } from '@rtwiki/shared/import/policy'
-import { IconAlertCircle, IconHome } from '@tabler/icons-react'
-import { useState } from 'react'
+import {
+  IconAlertCircle,
+  IconFocusCentered,
+  IconFoldDown,
+  IconHome,
+  IconNavigation,
+  IconSettings
+} from '@tabler/icons-react'
+import { useRef, useState } from 'react'
 import { SearchInput } from '../components/search-input.js'
 import { UI_TEXT } from '../config/index.js'
-import { PageTree } from '../features/sidebar/page-tree.js'
-import { filterAncestorIds, visiblePagesForTree } from '../hooks/pages-controller-utils.js'
+import { PageTree, type PageTreeImperative } from '../features/sidebar/page-tree.js'
+import { TREE_SORT_KEYS, TREE_SORT_LABELS } from '../features/sidebar/wb-adapter.js'
+import type { TreeDensity, TreeSort } from '../features/workspace/layout-preferences.js'
 import classes from './sidebar.module.css'
 
 interface SidebarProps {
@@ -29,16 +49,30 @@ interface SidebarProps {
   /** Toggles snippet marking from the tree context menu. */
   onToggleSnippet?: (id: string, next: boolean) => void
   onDelete: (id: string) => void
+  /** Bulk soft-delete for a multi-selection (selection bar / context menu). */
+  onDeleteMany?: (ids: string[]) => void
+  /** True while a page mutation is in flight; disables the selection bar. */
+  busy?: boolean
   onCreateChild: (parentId: string) => void
   onCreateChildHtml?: (parentId: string) => void
   /** Creates a child of any type (Diagram / Mind Map entry points). */
   onCreateChildOfType?: (parentId: string, pageType: PageType) => void
   /** Creates a sibling of a page of any type, placed directly after it. */
   onCreateAfterOfType?: (pageId: string, pageType: PageType) => void
-  onMoveTo: (id: string, newParentId: string | null) => void
-  onMoveRelative: (id: string, delta: number) => void
+  onMoveTo: (id: string, newParentId: string | null) => Promise<boolean>
+  onMoveRelative: (id: string, delta: number) => Promise<boolean>
   /** Positional move used by drag-and-drop (optimistic + rollback). */
-  onDropMove: (id: string, newParentId: string | null, newPosition: number) => void
+  onDropMove: (id: string, newParentId: string | null, newPosition: number) => Promise<boolean>
+  /** Batch positional move for a multi-page drag (sidebar-tree Phase 9). */
+  onDropMoves?: (
+    moves: Array<{ id: string; newParentId: string | null; newPosition: number }>
+  ) => Promise<boolean>
+  /**
+   * Authoritative page-list refetch (plan Phase 13): keyboard
+   * hierarchy operations and paste refetch once on failure / after
+   * paste so partial sequential moves reconcile from server truth.
+   */
+  onRefreshPages?: () => void
   /** Creates a new ROOT page from the tree's empty-space context menu. */
   onCreateRoot?: (pageType: PageType) => void
 
@@ -58,6 +92,37 @@ interface SidebarProps {
   onExportPage: (pageId: string) => void
   /** Opens the Quick Edit popup for a page (context menu / Ctrl+right-click). */
   onQuickEdit?: (id: string) => void
+  /**
+   * Follow Active Page (plan Phase 10): when true (default), navigating to
+   * a page scrolls/expands the tree to reveal it. Owned by App's layout
+   * preferences; the header toggle below flips it through the setter.
+   */
+  followActive?: boolean
+  /** Persists the Follow Active Page toggle (layout-preferences owner). */
+  onFollowActiveChange?: (next: boolean) => void
+  /**
+   * Global tree display sort (plan Phase 12), persisted in layout
+   * preferences. Display-only — never rewrites server `position` order.
+   */
+  treeSort?: TreeSort
+  /** Persists the global sort switcher (layout-preferences owner). */
+  onTreeSortChange?: (next: TreeSort) => void
+  /**
+   * Row density (plan Phase 14), persisted in layout preferences. The
+   * settings popover below flips it; the sidebar root carries it as
+   * `data-density` so the Home row follows the tree rows' height.
+   */
+  treeDensity?: TreeDensity
+  /** Persists the density switcher (layout-preferences owner). */
+  onTreeDensityChange?: (next: TreeDensity) => void
+  /**
+   * Backlink/reference count pill (plan Phase 15), persisted in layout
+   * preferences. Default off (Q16); the settings-popover switch below
+   * flips it through the setter.
+   */
+  showBacklinkCounts?: boolean
+  /** Persists the backlink-count switch (layout-preferences owner). */
+  onShowBacklinkCountsChange?: (next: boolean) => void
 }
 
 export function Sidebar({
@@ -74,6 +139,8 @@ export function Sidebar({
   onToggleTemplate,
   onToggleSnippet,
   onDelete,
+  onDeleteMany,
+  busy,
   onCreateChild,
   onCreateChildHtml,
   onCreateChildOfType,
@@ -81,20 +148,33 @@ export function Sidebar({
   onMoveTo,
   onMoveRelative,
   onDropMove,
+  onDropMoves,
+  onRefreshPages,
   onCreateRoot,
   seedExpandedIds,
   onExpandedChange,
   onImportFile,
   onExportPage,
-  onQuickEdit
+  onQuickEdit,
+  followActive,
+  onFollowActiveChange,
+  treeSort,
+  onTreeSortChange,
+  treeDensity,
+  onTreeDensityChange,
+  showBacklinkCounts,
+  onShowBacklinkCountsChange
 }: SidebarProps): JSX.Element {
   const [importError, setImportError] = useState<string | null>(null)
+  // Header utility controls (Locate / Collapse All) drive the mounted tree
+  // through its imperative handle; the handle is a no-op until mount.
+  const treeRef = useRef<PageTreeImperative | null>(null)
+  const follow = followActive ?? true
 
-  // Filter only the rendered tree rows. `pages` stays the complete, unfiltered
-  // collection for hierarchy, drag-and-drop index math and every other consumer;
-  // this is a pure view over it, never a mutation or a server query.
-  const visiblePages = visiblePagesForTree(pages, filter)
-  const filterExpandedIds = filter.trim() ? filterAncestorIds(pages, filter) : undefined
+  // Filtering is native and in place (Phase 5): the full `pages` collection
+  // goes to PageTree untouched and the `filter` text is applied inside the
+  // tree via filterNodes. No pre-filtered view, no reload per keystroke, and
+  // `pages` stays complete for hierarchy and drag-and-drop index math.
 
   // Mantine owns the hidden file input and its lifecycle. The hook lives here in
   // the Sidebar (not inside the context Menu), so the menu closing cannot unmount
@@ -127,9 +207,117 @@ export function Sidebar({
   const requestImport = (): void => fileDialog.open()
 
   return (
-    <div className={classes.sidebarRoot}>
+    <div className={classes.sidebarRoot} data-density={treeDensity ?? 'relaxed'}>
       <div className={classes.searchSection}>
         <SearchInput ref={searchInputRef} value={filter} onChange={onFilterChange} />
+      </div>
+
+      {/*
+        Tree header utilities (plan Phase 10): Locate reveals the open page
+        on demand (the explicit override when Follow is off), Follow toggles
+        whether navigation moves the tree at all, Collapse All folds every
+        branch except the active page's chain, and the settings popover
+        hosts the global display-sort switcher (plan Phase 12), the
+        row-density switcher (plan Phase 14) and the backlink-count
+        switch (plan Phase 15).
+      */}
+      <div className={classes.treeToolbar} data-testid="tree-toolbar">
+        <Tooltip label={UI_TEXT.treeLocateActive} position="bottom">
+          <ActionIcon
+            variant="subtle"
+            color="gray"
+            size="sm"
+            disabled={selectedId === null}
+            onClick={() => {
+              if (selectedId !== null) treeRef.current?.locatePage(selectedId)
+            }}
+            aria-label={UI_TEXT.treeLocateActive}
+            data-testid="tree-locate-active"
+          >
+            <IconFocusCentered size={16} />
+          </ActionIcon>
+        </Tooltip>
+        <Tooltip label={UI_TEXT.treeFollowActive} position="bottom">
+          <ActionIcon
+            variant={follow ? 'filled' : 'subtle'}
+            color={follow ? undefined : 'gray'}
+            size="sm"
+            onClick={() => onFollowActiveChange?.(!follow)}
+            aria-label={UI_TEXT.treeFollowActive}
+            aria-pressed={follow}
+            data-testid="tree-follow-active"
+          >
+            <IconNavigation size={16} />
+          </ActionIcon>
+        </Tooltip>
+        <Tooltip label={UI_TEXT.treeCollapseAll} position="bottom">
+          <ActionIcon
+            variant="subtle"
+            color="gray"
+            size="sm"
+            onClick={() => treeRef.current?.collapseAll()}
+            aria-label={UI_TEXT.treeCollapseAll}
+            data-testid="tree-collapse-all"
+          >
+            <IconFoldDown size={16} />
+          </ActionIcon>
+        </Tooltip>
+        <Popover position="bottom-end" withArrow shadow="md" withinPortal>
+          <Popover.Target>
+            <ActionIcon
+              variant="subtle"
+              color="gray"
+              size="sm"
+              aria-label={UI_TEXT.treeSettings}
+              data-testid="tree-settings"
+            >
+              <IconSettings size={16} />
+            </ActionIcon>
+          </Popover.Target>
+          <Popover.Dropdown>
+            {/* Global display sort (plan Phase 12), row density (plan
+                Phase 14) and backlink counts (plan Phase 15). */}
+            <Select
+              label={UI_TEXT.treeSortLabel}
+              data-testid="tree-sort-select"
+              value={treeSort ?? 'manual'}
+              onChange={(value) => {
+                if (value !== null) onTreeSortChange?.(value as TreeSort)
+              }}
+              data={TREE_SORT_KEYS.map((key) => ({ value: key, label: TREE_SORT_LABELS[key] }))}
+            />
+            {(treeSort ?? 'manual') !== 'manual' ? (
+              <Text size="xs" c="dimmed" mt="xs">
+                {UI_TEXT.treeSortManualHint}
+              </Text>
+            ) : null}
+            <Text size="sm" fw={500} mt="sm">
+              {UI_TEXT.treeDensityLabel}
+            </Text>
+            <SegmentedControl
+              fullWidth
+              mt="xs"
+              data-testid="tree-density-control"
+              value={treeDensity ?? 'relaxed'}
+              onChange={(value) => {
+                if (value === 'relaxed' || value === 'dense') {
+                  onTreeDensityChange?.(value)
+                }
+              }}
+              data={[
+                { value: 'relaxed', label: UI_TEXT.treeDensityRelaxed },
+                { value: 'dense', label: UI_TEXT.treeDensityDense }
+              ]}
+            />
+            <Switch
+              mt="sm"
+              label={UI_TEXT.treeShowBacklinkCounts}
+              data-testid="tree-backlink-counts-toggle"
+              checked={showBacklinkCounts ?? false}
+              onChange={(event) => onShowBacklinkCountsChange?.(event.currentTarget.checked)}
+            />
+          </Popover.Dropdown>
+        </Popover>
       </div>
 
       {/*
@@ -195,13 +383,22 @@ export function Sidebar({
                 <span className={classes.navLabel}>{UI_TEXT.rootEntryLabel}</span>
               </UnstyledButton>
 
-              {visiblePages.length === 0 ? (
+              {/* Genuinely empty collection only. A filter with no matches is
+                  shown by the tree's own noData status node (strings.noData =
+                  UI_TEXT.noResults), so no second empty-state text here. */}
+              {pages.length === 0 ? (
                 <Text size="sm" c="dimmed" ta="center" className={classes.listEmpty}>
-                  {filter.trim() ? UI_TEXT.noResults : UI_TEXT.emptyDescription}
+                  {UI_TEXT.emptyDescription}
                 </Text>
               ) : null}
               <PageTree
-                pages={visiblePages}
+                ref={treeRef}
+                pages={pages}
+                filter={filter}
+                followActive={followActive}
+                treeSort={treeSort}
+                treeDensity={treeDensity}
+                showBacklinkCounts={showBacklinkCounts}
                 activePageId={selectedId}
                 onOpen={(id) => onSelect(id)}
                 hooks={{
@@ -210,6 +407,7 @@ export function Sidebar({
                   onToggleTemplate,
                   onToggleSnippet,
                   onDelete,
+                  onDeleteMany,
                   onCreateChild,
                   onCreateChildHtml,
                   onCreateChildOfType,
@@ -217,14 +415,16 @@ export function Sidebar({
                   onMoveTo,
                   onMoveRelative,
                   onDropMove,
+                  onDropMoves,
+                  onRefreshPages,
                   onRequestImport: requestImport,
                   onExportPage,
                   onQuickEdit
                 }}
                 onCreateRoot={onCreateRoot}
+                busy={busy}
                 seedExpandedIds={seedExpandedIds}
                 onExpandedChange={onExpandedChange}
-                filterExpandedIds={filterExpandedIds}
               />
             </Stack>
             {loading ? (

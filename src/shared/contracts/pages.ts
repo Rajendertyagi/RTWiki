@@ -33,6 +33,13 @@ export interface Page {
   isTemplate: boolean
   /** True when this page is a reusable snippet fragment. */
   isSnippet: boolean
+  /**
+   * Number of living pages linking to this page (incoming `page_links`
+   * rows), populated only by the page-list endpoints from one aggregate
+   * query per list window (plan Phase 15). Absent on single-page DTOs
+   * (create/get/update); treat absent as 0.
+   */
+  backlinkCount?: number
 }
 
 export interface CreatePageRequest {
