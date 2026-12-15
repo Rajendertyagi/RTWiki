@@ -3,8 +3,11 @@ import type { Page } from '@rtwiki/shared/contracts/pages'
 import {
   buildForest,
   comparePages,
+  comparePagesBySort,
+  effectiveTreeSort,
   forestToNodeData,
-  resolveDropMove
+  resolveDropMove,
+  TREE_SORT_KEYS
 } from '../src/web/features/sidebar/wb-adapter.js'
 
 function page(id: string, overrides: Partial<Page> = {}): Page {
@@ -50,6 +53,82 @@ describe('comparePages ordering', () => {
       page('a1', { position: 2 })
     ].sort(comparePages)
     expect(sorted.map((p) => p.id)).toEqual(['z', 'a', 'b', 'a1', 'a2'])
+  })
+})
+
+describe('comparePagesBySort (plan Phase 12)', () => {
+  const pages = [
+    page('c', {
+      title: 'Charlie',
+      position: 0,
+      createdAt: '2026-01-03T00:00:00Z',
+      updatedAt: '2026-01-03T00:00:00Z'
+    }),
+    page('a', {
+      title: 'Alpha',
+      position: 1,
+      createdAt: '2026-01-01T00:00:00Z',
+      updatedAt: '2026-01-05T00:00:00Z'
+    }),
+    page('b', {
+      title: 'Bravo',
+      position: 2,
+      createdAt: '2026-01-02T00:00:00Z',
+      updatedAt: '2026-01-04T00:00:00Z'
+    })
+  ]
+  const order = (sort: (typeof TREE_SORT_KEYS)[number]): string[] =>
+    [...pages].sort((x, y) => comparePagesBySort(x, y, sort)).map((p) => p.id)
+
+  it('manual is the server position order', () => {
+    expect(order('manual')).toEqual(['c', 'a', 'b'])
+  })
+
+  it('title-asc and title-desc order by title', () => {
+    expect(order('title-asc')).toEqual(['a', 'b', 'c'])
+    expect(order('title-desc')).toEqual(['c', 'b', 'a'])
+  })
+
+  it('updated is newest first, independent of created', () => {
+    expect(order('updated')).toEqual(['a', 'b', 'c'])
+  })
+
+  it('created is newest first', () => {
+    expect(order('created')).toEqual(['c', 'b', 'a'])
+  })
+
+  it('equal keys fall back to id so order is deterministic', () => {
+    const tied = [
+      page('z', { title: 'Same', updatedAt: '2026-01-01T00:00:00Z' }),
+      page('m', { title: 'Same', updatedAt: '2026-01-01T00:00:00Z' })
+    ]
+    expect(
+      [...tied].sort((x, y) => comparePagesBySort(x, y, 'title-asc')).map((p) => p.id)
+    ).toEqual(['m', 'z'])
+    expect([...tied].sort((x, y) => comparePagesBySort(x, y, 'updated')).map((p) => p.id)).toEqual([
+      'm',
+      'z'
+    ])
+  })
+
+  it('exposes every sort key exactly once', () => {
+    expect(TREE_SORT_KEYS).toEqual(['manual', 'title-asc', 'title-desc', 'updated', 'created'])
+  })
+})
+
+describe('effectiveTreeSort (plan Phase 12)', () => {
+  const overrides = new Map([['parent', 'title-desc' as const]])
+
+  it('override wins over the global for its branch', () => {
+    expect(effectiveTreeSort('parent', 'title-asc', overrides)).toBe('title-desc')
+  })
+
+  it('falls back to the global without an override', () => {
+    expect(effectiveTreeSort('other', 'title-asc', overrides)).toBe('title-asc')
+  })
+
+  it('the root branch always uses the global', () => {
+    expect(effectiveTreeSort(null, 'updated', overrides)).toBe('updated')
   })
 })
 

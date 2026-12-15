@@ -6,9 +6,10 @@ import { UI_TEXT } from '../../config/index.js'
 import { debugLog } from '../../diagnostics/debug-log.js'
 import { RTWIKI_SCROLL } from '../../theme/registry.js'
 import { PAGE_TYPE_REGISTRY } from '../pages/page-type-registry.js'
+import type { TreeSort } from '../workspace/layout-preferences.js'
 import classes from './page-tree.module.css'
 import { isMoveToAction, TreeContextMenu } from './tree-context-menu.js'
-import { buildDescendantChecker } from './wb-adapter.js'
+import { buildDescendantChecker, effectiveTreeSort, TREE_SORT_KEYS } from './wb-adapter.js'
 import { type DropMove, PageTreeHost, type PageTreeHostCallbacks } from './wb-tree-host.js'
 
 export interface MoveTarget {
@@ -80,6 +81,13 @@ interface PageTreeProps {
    * own copy of this setter today.
    */
   onFollowActiveChange?: (next: boolean) => void
+  /**
+   * Global display sort (plan Phase 12), persisted by the layout-preferences
+   * owner (App → Sidebar → PageTree). Display-only: it never rewrites the
+   * server `position` order. Per-branch overrides are session-only state
+   * owned by this component (Q14).
+   */
+  treeSort?: TreeSort
 }
 
 type ContextMenuState =
@@ -142,7 +150,8 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
     filter,
     filterMode,
     busy,
-    followActive
+    followActive,
+    treeSort
   },
   ref
 ): JSX.Element {
@@ -167,6 +176,12 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
   // updated once per host change via onSelectionChange.
   const [selectedIds, setSelectedIds] = useState<ReadonlySet<string>>(() => new Set())
 
+  // Per-branch display-sort overrides (plan Phase 12, Q14: session-only,
+  // never persisted). Keyed by parent page id; the effective sort for a
+  // branch is override ?? global. Stale entries for deleted pages are
+  // harmless — the host skips ids with no node.
+  const [branchSorts, setBranchSorts] = useState<ReadonlyMap<string, TreeSort>>(() => new Map())
+
   // Context menu state (portalled menu rendered by TreeContextMenu).
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null)
   const [editSignals, setEditSignals] = useState<Record<string, number>>({})
@@ -187,7 +202,9 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
     onOpen,
     hooks,
     onCreateRoot,
-    onExpandedChange
+    onExpandedChange,
+    treeSort,
+    branchSorts
   })
   callbacksRef.current = {
     pages,
@@ -195,7 +212,9 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
     onOpen,
     hooks,
     onCreateRoot,
-    onExpandedChange
+    onExpandedChange,
+    treeSort,
+    branchSorts
   }
   const filterModeRef = useRef<'hide' | 'dim' | undefined>(filterMode)
   filterModeRef.current = filterMode
@@ -276,7 +295,9 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
       untitledLabel: UI_TEXT.untitledPage,
       isSelfOrDescendant: (a, c) => isSelfOrDescendantRef.current(a, c),
       callbacks: makeHostCallbacks(),
-      filterMode: filterModeRef.current
+      filterMode: filterModeRef.current,
+      treeSort: callbacksRef.current.treeSort,
+      branchSorts: callbacksRef.current.branchSorts
     })
 
     imperativeRef.current = {
@@ -325,9 +346,20 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
       untitledLabel: UI_TEXT.untitledPage,
       isSelfOrDescendant: (a, c) => isSelfOrDescendantRef.current(a, c),
       callbacks: makeHostCallbacks(),
-      filterMode
+      filterMode,
+      treeSort: treeSort ?? 'manual',
+      branchSorts
     })
   }, [pages, makeHostCallbacks, filterMode])
+
+  // Apply display-sort changes in place (no reload): the host reorders via
+  // Wunderbaum's native sort, preserving expansion, scroll, selection and
+  // the active page. Declared after the reload effect so a combined
+  // pages+sort change reloads first (the reload itself also re-applies the
+  // sort from its options), then this effect re-applies the latest config.
+  useEffect(() => {
+    hostRef.current?.setTreeSort(treeSort ?? 'manual', branchSorts)
+  }, [treeSort, branchSorts])
 
   // Apply filter text changes in place (no reload): the host clears the
   // selection and calls tree.filterNodes. Declared after the reload effect
@@ -377,6 +409,19 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
       }
       return
     }
+    if (rawAction.startsWith('sortChildren:')) {
+      // Per-branch display-sort override (plan Phase 12, session-only): the
+      // effective sort for this page's children becomes the chosen key.
+      const sort = rawAction.slice('sortChildren:'.length) as TreeSort
+      if (menu.kind === 'page' && TREE_SORT_KEYS.includes(sort)) {
+        setBranchSorts((prev) => {
+          const next = new Map(prev)
+          next.set(menu.pageId, sort)
+          return next
+        })
+      }
+      return
+    }
     const action = rawAction
     debugLog('ui', 'ui_context_menu_action', {
       pageId: menu.kind === 'page' ? menu.pageId : undefined,
@@ -423,10 +468,20 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
         hooks.onDelete(id)
       }
       imperativeRef.current.restoreFocus(null)
-    } else if (action === 'moveUp') {
-      hooks.onMoveRelative(id, -1)
-    } else if (action === 'moveDown') {
-      hooks.onMoveRelative(id, 1)
+    } else if (action === 'moveUp' || action === 'moveDown') {
+      // Positional moves assume manual order (plan Phase 12): refuse while
+      // the page's sibling branch is sorted any other way (the menu items
+      // are disabled too — this is the belt to that brace). Phase 13
+      // indent/outdent must honour the same guard.
+      const target = pages.find((p) => p.id === id)
+      const siblingSort = effectiveTreeSort(
+        target?.parentId ?? null,
+        treeSort ?? 'manual',
+        branchSorts
+      )
+      if (siblingSort === 'manual') {
+        hooks.onMoveRelative(id, action === 'moveUp' ? -1 : 1)
+      }
     } else if (action === 'exportMarkdown') {
       hooks.onExportPage?.(id)
     } else if (action === 'expandSubtree') {
@@ -439,6 +494,17 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
   }
 
   const menuPageId = contextMenu?.kind === 'page' ? contextMenu.pageId : null
+
+  // Effective display sorts for the open menu (plan Phase 12): the target
+  // page's children sort (override ?? global) drives the submenu check mark;
+  // the target page's sibling-branch sort gates Move up/down.
+  const menuBranchSort =
+    menuPageId !== null
+      ? effectiveTreeSort(menuPageId, treeSort ?? 'manual', branchSorts)
+      : undefined
+  const menuPositionalMovesDisabled =
+    menuPage !== undefined &&
+    effectiveTreeSort(menuPage.parentId ?? null, treeSort ?? 'manual', branchSorts) !== 'manual'
 
   // Keyboard shortcuts that act on the focused/active tree row. Scoped to the
   // tree container so they never fire while typing in the editor or rename
@@ -614,6 +680,8 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
         pageType={menuPageType}
         isTemplate={menuPage?.isTemplate ?? false}
         isSnippet={menuPage?.isSnippet ?? false}
+        branchSort={menuBranchSort}
+        positionalMovesDisabled={menuPositionalMovesDisabled}
         moveTargets={moveTargets.filter((t) => t.id !== menuPageId)}
         onAction={handleMenuAction}
         onDismiss={closeContextMenu}

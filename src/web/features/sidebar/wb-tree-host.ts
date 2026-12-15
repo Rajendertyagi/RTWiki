@@ -49,7 +49,15 @@ import './wunderbaum-layered.css'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { Wunderbaum } from 'wunderbaum'
-import { buildForest, type DropMove, forestToNodeData, resolveDropMove } from './wb-adapter.js'
+import type { TreeSort } from '../workspace/layout-preferences.js'
+import {
+  buildForest,
+  comparePagesBySort,
+  type DropMove,
+  effectiveTreeSort,
+  forestToNodeData,
+  resolveDropMove
+} from './wb-adapter.js'
 
 export type { DropMove } from './wb-adapter.js'
 
@@ -101,6 +109,23 @@ export interface PageTreeHostOptions {
    * pre-filters the page list, so a filter change never reloads the tree.
    */
   filterMode?: 'hide' | 'dim'
+  /**
+   * Global display sort (plan Phase 12) and per-branch overrides keyed by
+   * parent page id. Display-only: the server `position` order is never
+   * rewritten. Applied in place via the library's native `sort()` (see
+   * `applySorts`) and re-applied after every `load()`.
+   */
+  treeSort?: TreeSort
+  branchSorts?: ReadonlyMap<string, TreeSort>
+}
+
+/** Stable signature of a sort configuration, for reload deduplication. */
+function sortSignature(global: TreeSort, overrides: ReadonlyMap<string, TreeSort>): string {
+  const entries = [...overrides.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([key, value]) => `${key}=${value}`)
+    .join(',')
+  return `${global}|${entries}`
 }
 
 /**
@@ -164,6 +189,8 @@ interface WbNodeLike {
   setSelected(flag?: boolean, options?: { noEvents?: boolean }): unknown
   toggleSelected(options?: { noEvents?: boolean }): unknown
   startEditTitle(): unknown
+  /** Native in-place sort (plan Phase 12); options are the library's SortOptions. */
+  sort(options: unknown): void
 }
 
 /**
@@ -254,6 +281,15 @@ export class PageTreeHost {
    * per-button) so it survives the row re-render the first click causes.
    */
   private lastCreateChildAt = new Map<string, number>()
+  /**
+   * Display sort configuration (plan Phase 12): the persisted global sort
+   * plus session-only per-branch overrides (parent page id -> sort). The
+   * effective sort for a branch is override ?? global (`effectiveTreeSort`).
+   */
+  private sortGlobal: TreeSort = 'manual'
+  private branchSorts: ReadonlyMap<string, TreeSort> = new Map()
+  /** Last applied sort signature; lets `reload()` skip its dedupe shortcut. */
+  private lastSortSignature = ''
 
   /** Creates and mounts the instance (exactly one per element lifetime). */
   mount(element: HTMLElement, options: PageTreeHostOptions): void {
@@ -262,6 +298,9 @@ export class PageTreeHost {
     this.options = options
     this.pagesRef = options.pages
     this.filterDisplayMode = options.filterMode ?? 'hide'
+    this.sortGlobal = options.treeSort ?? 'manual'
+    this.branchSorts = options.branchSorts ?? new Map()
+    this.lastSortSignature = sortSignature(this.sortGlobal, this.branchSorts)
     this.tree = this.createInstance(element, options)
     // A fresh host starts with an empty selection; emit it so a React mirror
     // surviving a StrictMode remount cannot diverge from the tree (B5).
@@ -284,6 +323,9 @@ export class PageTreeHost {
     this.anchorKey = null
     this.selectedDescendantCounts.clear()
     this.lastCreateChildAt.clear()
+    this.sortGlobal = 'manual'
+    this.branchSorts = new Map()
+    this.lastSortSignature = ''
   }
 
   getInstance(): Wunderbaum | null {
@@ -309,17 +351,26 @@ export class PageTreeHost {
 
     const prevFilterDisplayMode = this.filterDisplayMode
     this.filterDisplayMode = options.filterMode ?? this.filterDisplayMode
+    if (options.treeSort !== undefined) this.sortGlobal = options.treeSort
+    if (options.branchSorts !== undefined) this.branchSorts = options.branchSorts
+    const sortSignatureNow = sortSignature(this.sortGlobal, this.branchSorts)
+    const sortChanged = sortSignatureNow !== this.lastSortSignature
+    this.lastSortSignature = sortSignatureNow
     const selectionBefore = new Set(this.selectedIds)
 
     // Deduplication check: if the pages array is identical to what was already
     // loaded (e.g. initial mount or redundant renders), skip the expensive
     // and destructive tree.load() pass and only update active node selection.
-    // A filter-mode change still re-applies the in-place filter (no reload).
+    // A filter-mode change still re-applies the in-place filter (no reload),
+    // and a sort change still re-applies the in-place display sort (plan
+    // Phase 12) — the sort signature is part of the dedupe key so a sort-only
+    // change can never be swallowed by the same-pages shortcut.
     if (this.pagesRef === options.pages) {
       if (prevFilterDisplayMode !== this.filterDisplayMode && this.filterText !== '') {
         this.applyFilterToTree()
         this.pruneHiddenSelection()
       }
+      if (sortChanged) this.applySorts()
       this.applyActive(options.activePageId)
       const selectionChanged =
         selectionBefore.size !== this.selectedIds.size ||
@@ -364,6 +415,12 @@ export class PageTreeHost {
       this.tree.update('scroll' as never, { immediate: true } as never)
     }
     if (this.tree !== tree) return
+    // load() recreated every node in manual order (and renumbered the
+    // library's `_nativeIndex` to match), so re-apply the display sort on
+    // the fresh nodes (plan Phase 12). Selection/active restore below is
+    // id-based and order-independent.
+    this.applySorts()
+    if (this.tree !== tree) return
     // tree.load() recreated every node with selected=false. Prune ids that
     // no longer exist, then restore the surviving selection by id so a
     // reload (rename, duplicate, refresh) never silently drops it (B5).
@@ -402,6 +459,82 @@ export class PageTreeHost {
       selectionBefore.size !== this.selectedIds.size ||
       [...selectionBefore].some((id) => !this.selectedIds.has(id))
     if (selectionChanged) this.emitSelection()
+  }
+
+  /**
+   * Updates the display sort (global + per-branch overrides, plan Phase 12)
+   * and applies it in place. The global value is the persisted layout
+   * preference; overrides are session-only React state (Q14).
+   */
+  setTreeSort(global: TreeSort, branchSorts: ReadonlyMap<string, TreeSort>): void {
+    this.sortGlobal = global
+    this.branchSorts = branchSorts
+    this.lastSortSignature = sortSignature(global, branchSorts)
+    this.applySorts()
+  }
+
+  /**
+   * Applies the display sort in place via Wunderbaum's native `sort()`
+   * (plan Phase 12 spike, d.ts:1158): nodes are reordered, never recreated,
+   * so expansion, scroll, selection, focus and the active page all survive
+   * a sort change — no reload, no dedupe trap. The global sort runs deep
+   * from the root; each per-branch override then re-sorts just that
+   * branch's children (`deep: false`), so an override always wins over the
+   * global for its branch. Manual order is restored from `_nativeIndex`,
+   * which the library renumbers on every `load()` from the manual-ordered
+   * data `buildForest` produced (esm `_finishLoading`); sorting itself
+   * never touches it, so it always holds the server `position` order.
+   *
+   * The comparator is the library's deprecated `cmp` option: the supported
+   * `key` option returns a single comparable value, which cannot express
+   * "newest first, then title, then id" tie-breaks. `cmp` is still honoured
+   * in the pinned 0.15.0 (esm `sort()`), and the version is pinned.
+   */
+  private applySorts(): void {
+    const tree = this.tree
+    if (!tree) return
+    const scroller = (tree as unknown as { element?: HTMLElement }).element
+    const savedScrollTop = scroller?.scrollTop ?? 0
+    const pageById = new Map(this.pagesRef.map((page) => [page.id, page]))
+    const cmpFor =
+      (sort: TreeSort) =>
+      (a: WbNodeLike, b: WbNodeLike): number => {
+        const pageA = pageById.get(a.key)
+        const pageB = pageById.get(b.key)
+        if (!pageA || !pageB) return a.key.localeCompare(b.key)
+        return comparePagesBySort(pageA, pageB, sort)
+      }
+    const sortNode = (node: WbNodeLike, sort: TreeSort, deep: boolean): void => {
+      if (sort === 'manual') {
+        node.sort({ propName: '_nativeIndex', order: 'asc', deep } as never)
+      } else {
+        node.sort({ cmp: cmpFor(sort), deep } as never)
+      }
+    }
+    const root = this.asNode(tree.root)
+    if (root) sortNode(root, this.sortGlobal, true)
+    for (const [parentId, sort] of this.branchSorts) {
+      const node = this.asNode(tree.findKey(parentId))
+      if (node) sortNode(node, sort, false)
+    }
+    if (this.tree !== tree) return
+    // A structure update re-renders rows but must not move the viewport:
+    // re-pin the scroll position (the browser clamps to the new maximum).
+    if (scroller && scroller.scrollTop !== savedScrollTop) {
+      scroller.scrollTop = savedScrollTop
+      tree.update('scroll' as never, { immediate: true } as never)
+    }
+  }
+
+  /** Effective display sort for a branch's children (null = root branch). */
+  private effectiveSortFor(parentId: string | null): TreeSort {
+    return effectiveTreeSort(parentId, this.sortGlobal, this.branchSorts)
+  }
+
+  /** Parent page id for a page, or undefined when the id is not a page. */
+  private parentIdOf(pageId: string): string | null | undefined {
+    const page = this.pagesRef.find((candidate) => candidate.id === pageId)
+    return page ? (page.parentId ?? null) : undefined
   }
 
   /**
@@ -1069,7 +1202,23 @@ export class PageTreeHost {
         preventRecursion: true,
         preventVoidMoves: true,
         scroll: true,
-        dragStart: () => {
+        dragStart: (e) => {
+          // Positional drag assumes manual order (plan Phase 12): while the
+          // source page's branch is sorted by anything else, refuse the drag
+          // rather than letting drop math write a meaningless position.
+          // Phase 13 indent/outdent must honour this same guard. The
+          // dragStart payload carries the source as `node` (DragEventType).
+          const dragEvent = e as unknown as {
+            node?: { key?: unknown }
+            sourceNode?: { key?: unknown }
+          }
+          const sourceKey = dragEvent.node?.key ?? dragEvent.sourceNode?.key
+          if (typeof sourceKey === 'string' && sourceKey.length > 0) {
+            const parentId = this.parentIdOf(sourceKey)
+            if (parentId !== undefined && this.effectiveSortFor(parentId) !== 'manual') {
+              return false
+            }
+          }
           // Phase 1 drags only the dragged node (Q3): clear any multi-selection
           // first so the drag source is unambiguous.
           this.clearSelection()
@@ -1081,7 +1230,17 @@ export class PageTreeHost {
           if (this.options?.isSelfOrDescendant(sourceKey, e.node.key)) {
             return false
           }
-          return ['before', 'after', 'over']
+          // Destination-branch guard (plan Phase 12): before/after drops land
+          // among the target's siblings; an "over" drop lands among the
+          // target's children. Offer only the regions whose branch is in
+          // manual order — positional math is meaningless anywhere else.
+          const allowed: Array<'before' | 'after' | 'over'> = []
+          const targetParentId = this.parentIdOf(e.node.key)
+          if (targetParentId !== undefined && this.effectiveSortFor(targetParentId) === 'manual') {
+            allowed.push('before', 'after')
+          }
+          if (this.effectiveSortFor(e.node.key) === 'manual') allowed.push('over')
+          return allowed.length > 0 ? allowed : false
         },
         drop: (e) => {
           const region = (e as unknown as { region?: unknown }).region
@@ -1097,7 +1256,20 @@ export class PageTreeHost {
             pages: this.pagesRef,
             isSelfOrDescendant: (a, c) => this.options?.isSelfOrDescendant(a, c) ?? true
           })
-          if (move) this.options?.callbacks.onDropMove(move)
+          if (move) {
+            // Final positional guard (plan Phase 12): never commit a move
+            // out of or into a non-manually sorted branch, whatever the
+            // drag indicators allowed. Manual order re-enables drag.
+            const sourceParentId = this.parentIdOf(move.pageId)
+            if (
+              sourceParentId !== undefined &&
+              this.effectiveSortFor(sourceParentId) !== 'manual'
+            ) {
+              return
+            }
+            if (this.effectiveSortFor(move.newParentId) !== 'manual') return
+            this.options?.callbacks.onDropMove(move)
+          }
         }
       },
       click: (e) => {

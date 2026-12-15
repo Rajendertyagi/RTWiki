@@ -10,6 +10,7 @@
 
 import type { Page } from '@rtwiki/shared/contracts/pages'
 import type { NoteColor, NoteIcon } from '@rtwiki/shared/schemas/note-identity'
+import type { TreeSort } from '../workspace/layout-preferences.js'
 
 /** Node shape the component passes to Wunderbaum (structural subset). */
 export interface RtwNodeData {
@@ -43,6 +44,56 @@ export function comparePages(a: Page, b: Page): number {
   if (a.position !== b.position) return a.position - b.position
   const byTitle = a.title.localeCompare(b.title)
   return byTitle !== 0 ? byTitle : a.id.localeCompare(b.id)
+}
+
+/** Every display sort key, in switcher order (plan Phase 12). */
+export const TREE_SORT_KEYS: readonly TreeSort[] = [
+  'manual',
+  'title-asc',
+  'title-desc',
+  'updated',
+  'created'
+]
+
+function byId(a: Page, b: Page): number {
+  return a.id.localeCompare(b.id)
+}
+
+/**
+ * Sibling comparator for a display sort key (plan Phase 12). Display-only:
+ * `manual` is the server `position` order (`comparePages`); the other keys
+ * order by title or timestamp, newest first for dates. Every key ends in an
+ * id tie-break so equal keys render deterministically. Timestamps compare
+ * lexicographically, which is chronological for the server's uniform
+ * timestamp format.
+ */
+export function comparePagesBySort(a: Page, b: Page, sort: TreeSort): number {
+  switch (sort) {
+    case 'manual':
+      return comparePages(a, b)
+    case 'title-asc':
+      return a.title.localeCompare(b.title) || byId(a, b)
+    case 'title-desc':
+      return b.title.localeCompare(a.title) || byId(a, b)
+    case 'updated':
+      return b.updatedAt.localeCompare(a.updatedAt) || byId(a, b)
+    case 'created':
+      return b.createdAt.localeCompare(a.createdAt) || byId(a, b)
+  }
+}
+
+/**
+ * Effective display sort for one branch (plan Phase 12): the per-branch
+ * override when set, otherwise the global sort. `parentId === null` is the
+ * root branch, which only the global sort governs.
+ */
+export function effectiveTreeSort(
+  parentId: string | null,
+  global: TreeSort,
+  overrides: ReadonlyMap<string, TreeSort>
+): TreeSort {
+  if (parentId === null) return global
+  return overrides.get(parentId) ?? global
 }
 
 /**
@@ -187,6 +238,10 @@ export interface DropDecisionInput {
  * Feature 2 guarantees: dropping "over" an HTML parent appends after the
  * virtual group (append-at-end among real children); before/after an HTML
  * parent places a real sibling page, never inside the group.
+ *
+ * The sibling index math assumes manual (`position`) order. The host refuses
+ * drags into or within a non-manually sorted branch before this is ever
+ * called (plan Phase 12); Phase 13 indent/outdent must honour the same guard.
  */
 export function resolveDropMove(input: DropDecisionInput): DropMove | null {
   const { sourcePageId, targetPageId, region, pages, isSelfOrDescendant } = input

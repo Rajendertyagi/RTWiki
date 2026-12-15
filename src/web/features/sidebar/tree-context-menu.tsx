@@ -3,6 +3,7 @@ import type { PageType } from '@rtwiki/shared/contracts/pages'
 import {
   IconArrowDown,
   IconArrowDownLeft,
+  IconArrowsSort,
   IconArrowUp,
   IconChartArea,
   IconCheck,
@@ -29,8 +30,19 @@ import type { CSSProperties } from 'react'
 import { useEffect, useState } from 'react'
 import { UI_TEXT } from '../../config/index.js'
 import { PAGE_TYPE_REGISTRY } from '../pages/page-type-registry.js'
+import type { TreeSort } from '../workspace/layout-preferences.js'
 import type { MoveTarget } from './page-tree.js'
 import classes from './page-tree.module.css'
+import { TREE_SORT_KEYS } from './wb-adapter.js'
+
+/** Display-sort labels keyed by sort key (plan Phase 12). */
+const TREE_SORT_LABELS: Record<TreeSort, string> = {
+  manual: UI_TEXT.treeSortManual,
+  'title-asc': UI_TEXT.treeSortTitleAsc,
+  'title-desc': UI_TEXT.treeSortTitleDesc,
+  updated: UI_TEXT.treeSortUpdated,
+  created: UI_TEXT.treeSortCreated
+}
 
 export type TreeContextMenuState =
   | { kind: 'root'; x: number; y: number }
@@ -44,6 +56,18 @@ interface TreeContextMenuProps {
   isTemplate?: boolean
   /** Current snippet marking of the target page; drives the check-state item. */
   isSnippet?: boolean
+  /**
+   * Effective display sort for the target page's children (plan Phase 12):
+   * its per-branch override when set, else the global sort. Drives the
+   * check mark in the "Sort children by" submenu.
+   */
+  branchSort?: TreeSort
+  /**
+   * True while the target page's sibling branch is sorted by anything other
+   * than Manual (plan Phase 12): Move up/down are disabled because their
+   * positional math assumes manual order.
+   */
+  positionalMovesDisabled?: boolean
   moveTargets: MoveTarget[]
   onAction: (action: string) => void
   onDismiss: () => void
@@ -128,6 +152,8 @@ export function TreeContextMenu({
   pageType,
   isTemplate = false,
   isSnippet = false,
+  branchSort,
+  positionalMovesDisabled = false,
   moveTargets,
   onAction,
   onDismiss,
@@ -271,6 +297,34 @@ export function TreeContextMenu({
       >
         {UI_TEXT.treeCollapseSubtree}
       </Menu.Item>
+      {/* Per-branch display sort (plan Phase 12, Q14 session-only): sets an
+          override for this page's children; the check mark shows the
+          effective sort (override ?? global). */}
+      <Menu.Sub openDelay={80} closeDelay={120} safeAreaPolygon>
+        <Menu.Sub.Target>
+          <Menu.Sub.Item
+            leftSection={<IconArrowsSort size={16} />}
+            disabled={isRoot}
+            data-testid="tree-sort-children"
+          >
+            {UI_TEXT.treeSortChildrenBy}
+          </Menu.Sub.Item>
+        </Menu.Sub.Target>
+        <Menu.Sub.Dropdown>
+          {TREE_SORT_KEYS.map((sort) => (
+            <Menu.Item
+              key={sort}
+              leftSection={<IconArrowsSort size={16} />}
+              rightSection={branchSort === sort ? <IconCheck size={16} /> : undefined}
+              aria-checked={branchSort === sort}
+              data-testid={`tree-sort-child-${sort}`}
+              onClick={() => onAction(`sortChildren:${sort}`)}
+            >
+              {TREE_SORT_LABELS[sort]}
+            </Menu.Item>
+          ))}
+        </Menu.Sub.Dropdown>
+      </Menu.Sub>
       <Menu.Item
         leftSection={<IconTemplate size={16} />}
         rightSection={isTemplate ? <IconCheck size={16} /> : undefined}
@@ -303,14 +357,16 @@ export function TreeContextMenu({
       <Menu.Divider />
       <Menu.Item
         leftSection={<IconArrowUp size={16} />}
-        disabled={isRoot}
+        disabled={isRoot || positionalMovesDisabled}
+        title={positionalMovesDisabled ? UI_TEXT.treeSortManualHint : undefined}
         onClick={() => onAction('moveUp')}
       >
         {UI_TEXT.moveUpLabel}
       </Menu.Item>
       <Menu.Item
         leftSection={<IconArrowDown size={16} />}
-        disabled={isRoot}
+        disabled={isRoot || positionalMovesDisabled}
+        title={positionalMovesDisabled ? UI_TEXT.treeSortManualHint : undefined}
         onClick={() => onAction('moveDown')}
       >
         {UI_TEXT.moveDownLabel}

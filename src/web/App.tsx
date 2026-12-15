@@ -1228,6 +1228,8 @@ export function App(): JSX.Element {
             onFollowActiveChange={(next) =>
               persistLayoutPrefs({ ...prefsRef.current, followActiveTree: next })
             }
+            treeSort={layoutPrefs.treeSort}
+            onTreeSortChange={(next) => persistLayoutPrefs({ ...prefsRef.current, treeSort: next })}
             onImportFile={handleImportFile}
             onExportPage={handleExportPage}
             onQuickEdit={(id) => void openQuickEdit(id)}

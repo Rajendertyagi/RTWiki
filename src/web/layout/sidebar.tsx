@@ -3,6 +3,7 @@ import {
   Alert,
   Loader,
   Popover,
+  Select,
   Stack,
   Text,
   Tooltip,
@@ -24,7 +25,18 @@ import { useRef, useState } from 'react'
 import { SearchInput } from '../components/search-input.js'
 import { UI_TEXT } from '../config/index.js'
 import { PageTree, type PageTreeImperative } from '../features/sidebar/page-tree.js'
+import { TREE_SORT_KEYS } from '../features/sidebar/wb-adapter.js'
+import type { TreeSort } from '../features/workspace/layout-preferences.js'
 import classes from './sidebar.module.css'
+
+/** Global display-sort labels keyed by sort key (plan Phase 12). */
+const TREE_SORT_LABELS: Record<TreeSort, string> = {
+  manual: UI_TEXT.treeSortManual,
+  'title-asc': UI_TEXT.treeSortTitleAsc,
+  'title-desc': UI_TEXT.treeSortTitleDesc,
+  updated: UI_TEXT.treeSortUpdated,
+  created: UI_TEXT.treeSortCreated
+}
 
 interface SidebarProps {
   pages: Page[]
@@ -85,6 +97,13 @@ interface SidebarProps {
   followActive?: boolean
   /** Persists the Follow Active Page toggle (layout-preferences owner). */
   onFollowActiveChange?: (next: boolean) => void
+  /**
+   * Global tree display sort (plan Phase 12), persisted in layout
+   * preferences. Display-only — never rewrites server `position` order.
+   */
+  treeSort?: TreeSort
+  /** Persists the global sort switcher (layout-preferences owner). */
+  onTreeSortChange?: (next: TreeSort) => void
 }
 
 export function Sidebar({
@@ -117,7 +136,9 @@ export function Sidebar({
   onExportPage,
   onQuickEdit,
   followActive,
-  onFollowActiveChange
+  onFollowActiveChange,
+  treeSort,
+  onTreeSortChange
 }: SidebarProps): JSX.Element {
   const [importError, setImportError] = useState<string | null>(null)
   // Header utility controls (Locate / Collapse All) drive the mounted tree
@@ -170,9 +191,9 @@ export function Sidebar({
         Tree header utilities (plan Phase 10): Locate reveals the open page
         on demand (the explicit override when Follow is off), Follow toggles
         whether navigation moves the tree at all, Collapse All folds every
-        branch except the active page's chain, and the settings popover is
-        the reserved home for the Phase 12/14/15 controls (sort, density,
-        backlink counts).
+        branch except the active page's chain, and the settings popover
+        hosts the global display-sort switcher (plan Phase 12; density and
+        backlink controls land there in Phases 14/15).
       */}
       <div className={classes.treeToolbar} data-testid="tree-toolbar">
         <Tooltip label={UI_TEXT.treeLocateActive} position="bottom">
@@ -228,7 +249,22 @@ export function Sidebar({
             </ActionIcon>
           </Popover.Target>
           <Popover.Dropdown>
-            {/* Tree settings controls land here in Phases 12/14/15. */}
+            {/* Global display sort (plan Phase 12). Density (Phase 14) and
+                backlink counts (Phase 15) land here later. */}
+            <Select
+              label={UI_TEXT.treeSortLabel}
+              data-testid="tree-sort-select"
+              value={treeSort ?? 'manual'}
+              onChange={(value) => {
+                if (value !== null) onTreeSortChange?.(value as TreeSort)
+              }}
+              data={TREE_SORT_KEYS.map((key) => ({ value: key, label: TREE_SORT_LABELS[key] }))}
+            />
+            {(treeSort ?? 'manual') !== 'manual' ? (
+              <Text size="xs" c="dimmed" mt="xs">
+                {UI_TEXT.treeSortManualHint}
+              </Text>
+            ) : null}
           </Popover.Dropdown>
         </Popover>
       </div>
@@ -310,6 +346,7 @@ export function Sidebar({
                 filter={filter}
                 followActive={followActive}
                 onFollowActiveChange={onFollowActiveChange}
+                treeSort={treeSort}
                 activePageId={selectedId}
                 onOpen={(id) => onSelect(id)}
                 hooks={{

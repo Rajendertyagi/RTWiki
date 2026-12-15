@@ -22,7 +22,10 @@ export type ThemePreset = 'catppuccin' | 'nord' | 'dark' | 'light'
 /** Tree row density (plan Phase 14). Reserved here; consumed by Phase 14. */
 export type TreeDensity = 'relaxed' | 'dense'
 
-/** Tree sibling sort order (plan Phase 12). Reserved here; consumed by Phase 12. */
+/**
+ * Tree sibling display sort (plan Phase 12): the persisted global sort.
+ * Per-branch overrides are session-only React state, never stored here (Q14).
+ */
 export type TreeSort = 'manual' | 'title-asc' | 'title-desc' | 'updated' | 'created'
 
 export interface LayoutPreferences {
@@ -41,7 +44,7 @@ export interface LayoutPreferences {
   treeDensity: TreeDensity
   /** Reserved for plan Phase 15 (backlink count pill). Default off (Q16). */
   showBacklinkCounts: boolean
-  /** Reserved for plan Phase 12 (global tree sort switcher). */
+  /** Global tree display sort (plan Phase 12 switcher in the tree settings popover). */
   treeSort: TreeSort
 }
 

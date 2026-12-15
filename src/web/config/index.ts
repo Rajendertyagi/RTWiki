@@ -452,6 +452,19 @@ export const UI_TEXT = {
   treeSettings: 'Tree settings',
   treeExpandSubtree: 'Expand subtree',
   treeCollapseSubtree: 'Collapse subtree',
+  // Tree display sorting (plan Phase 12): the global switcher in the header
+  // settings popover plus the per-branch "Sort children by" context submenu.
+  // Display-only — the server `position` order is never rewritten, and
+  // positional reorder (drag, Move up/down) is disabled while a branch is
+  // sorted by anything other than Manual.
+  treeSortLabel: 'Sort tree by',
+  treeSortManual: 'Manual order',
+  treeSortTitleAsc: 'Title (A to Z)',
+  treeSortTitleDesc: 'Title (Z to A)',
+  treeSortUpdated: 'Recently updated',
+  treeSortCreated: 'Recently created',
+  treeSortChildrenBy: 'Sort children by',
+  treeSortManualHint: 'Switch to Manual order to reorder pages',
   // Row hover quick-create `+` (plan Phase 11): `{title}` template replaced
   // at the call site with the parent page's title.
   createChildAction: 'Create child under {title}',
