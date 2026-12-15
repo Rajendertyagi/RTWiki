@@ -694,7 +694,7 @@ Tasks:
 11. Open a copy of the existing database using the already-pinned rusqlite and verify WAL, foreign keys, FTS5 migration compatibility and BLOB reads.
 12. Build a disposable parser comparison harness for `officeparser`, `undoc`, `office_oxide`, `anydoc`, `pdf_oxide` and the published `omniparse` release. The harness is read-only and writes no application records.
 13. Build the Axum prototype with the release profile from §3.6 and benchmark the default Windows heap against `mimalloc` on idle RSS, post-import idle RSS, p95 latency and build time. `mimalloc` is kept only on a measured win.
-14. Add Rust CI caching (`Swatinem/rust-cache`) to the Windows Rust build job and `cargo-deny` (licenses limited to MIT/Apache-2.0/BSD, plus advisories) as a required check. There is no Rust build cache or deny gate in `.github/workflows` today, and the added crates plus bundled SQLite make uncached MSVC builds slow.
+14. Add Rust CI caching (`Swatinem/rust-cache`) to the Windows Rust build job. `cargo-deny` was added and then **removed by owner decision (2026-12-15)**, together with `deny.toml`; the license policy is manual until the owner re-adds a gate (if re-added, allow BSD-3-Clause explicitly).
 
 **Exit gate:**
 - Embedded Axum works inside the Tauri process.
@@ -706,6 +706,14 @@ Tasks:
 - Any failed package compatibility or format coverage is documented.
 
 **No-go:** Do not begin full route migration if the Tauri runtime, static asset layout, browser mode, database compatibility or OpenAPI projection is unresolved.
+
+**Phase 1 results (measured 2026-12-15/16 on `feature/rust-backend-migration`):**
+- Embedded Axum on `tauri::async_runtime`, bound to loopback, with static SPA serving, graceful shutdown draining an in-flight request, port-collision error handling and an in-process listener rebind are proven headlessly (`cargo test`: 24 passed, 1 ignored). Live window, `--browser` mode and WebView reload on rebind remain the owner's single GUI smoke check.
+- Database: a copy of the real database opens with the same PRAGMAs, an FTS5 `MATCH`, a BLOB read and `VACUUM INTO`, with `_migrations` unchanged.
+- Parser harness (12 fixtures vs the Bun `officeparser` reference): `anydoc` leads Office/ODF/RTF (1.000 on DOCX/XLSX/ODT/ODS/ODP/RTF/CSV), `pdf_oxide` leads PDF (1.000; `anydoc` fails a text PDF as "needs OCR"), `omniparse` is fast but partial, `undoc` is weakest on PPTX, `office_oxide` is a close Office second. Phase 6 must re-run on the frozen corpus; converting CSV to a Markdown table via `anydoc` would be a behaviour change needing an owner decision.
+- Allocator: **`mimalloc` DROPPED** on the locked Private Working Set metric (~877 MiB retained after the workload vs ~4.2 MiB for the default Windows heap, no purge after 15 s). The optional feature stays off.
+- Licenses: an offline walk of the 356-package parser closure flags MPL-2.0 (cssparser/selectors) plus Zlib, Unlicense, Unicode-3.0, CC0, 0BSD, ISC, MIT-0, bzip2, NCSA, and ORed LGPL-2.1-or-later/BSL-1.0/LLVM-exception entries. With `cargo-deny` removed, adjudicate these manually before Phase 6 selects parser crates.
+- OpenAPI/AI manifest: derivation mirrors the Bun tool shape; 12 gaps plus 4 further divergences are recorded for Phase 4 (operationId pinning, explicit params, inline request bodies, multipart schema-vs-handler drift, `Option` nullable unions vs Zod optional, int64 format, info defaults, richer responses/components, never shipping caller-controlled group settings, ordering/key order, doc-comment leakage, envelope `count`, `groups` map shape, `/health` present in the Rust spec only, documentation-only JSON validation).
 
 ### Phase 2 — Rust backend foundation and SQLite compatibility
 
