@@ -1,0 +1,333 @@
+//! Typed configuration and portable runtime paths.
+//!
+//! Port of `src/server/config/index.ts` plus the central constants from
+//! `src/shared/constants/index.ts` that Phase 2 needs. Every value is
+//! defined exactly once here (AGENTS.md §5); other modules import these
+//! names instead of repeating literals.
+//!
+//! Path rules (ADR-005, `config/index.ts`):
+//! - Compiled executable (`RTWiki.exe` / `RTWikiServer.exe`, see
+//!   [`COMPILED_EXE_BASENAMES`]): every path derives from the executable
+//!   directory — `data/`, `data/attachments/`, `data/backups/`, `logs/`,
+//!   and the frontend assets in the sibling `web/` directory.
+//! - Development: walk up from the executable/module location to the
+//!   directory containing `package.json` (the repository root); runtime
+//!   data lives in `<repo>/data` and `<repo>/logs`, frontend build output
+//!   in `<repo>/build/web`.
+//! - Never derived from the current working directory.
+
+use crate::core::error::{CoreError, Result};
+use std::path::{Path, PathBuf};
+
+// ---------------------------------------------------------------------------
+// Central constants (single source of truth; values from
+// `src/shared/constants/index.ts`)
+// ---------------------------------------------------------------------------
+
+pub const APP_NAME: &str = "RTWiki";
+pub const APP_VERSION: &str = "0.1.0";
+pub const DATABASE_FILENAME: &str = "rtwiki.sqlite";
+pub const ATTACHMENTS_DIR: &str = "attachments";
+pub const BACKUPS_DIR: &str = "backups";
+pub const LOGS_DIR: &str = "logs";
+pub const LOG_FILENAME: &str = "rtwiki.log";
+pub const DEFAULT_HOST: &str = "127.0.0.1";
+pub const DEFAULT_PORT: u16 = 8080;
+
+/// Bounded log rotation: current file plus at most this many rotated files
+/// (`rtwiki.1.log` .. `rtwiki.3.log`).
+pub const LOG_MAX_BYTES: u64 = 1_000_000;
+pub const LOG_MAX_ROTATED_FILES: usize = 3;
+
+/// The three fixed backup slots, in seeding order.
+pub const BACKUP_SLOTS: [&str; 3] = ["daily", "weekly", "monthly"];
+
+/// Default interval (hours) at which each backup slot becomes due.
+pub fn backup_default_interval_hours(slot: &str) -> u64 {
+  match slot {
+    "daily" => 24,
+    "weekly" => 24 * 7,
+    "monthly" => 24 * 30,
+    _ => 24,
+  }
+}
+
+// Settings keys in the SQLite `settings` table
+// (`src/shared/constants/index.ts:410-416`).
+pub const SETTINGS_KEY_SERVER_PORT: &str = "server.port";
+pub const SETTINGS_KEY_CLOSE_BEHAVIOR: &str = "desktop.closeBehavior";
+pub const SETTINGS_KEY_REMEMBER_CLOSE_CHOICE: &str = "desktop.rememberCloseChoice";
+pub const SETTINGS_KEY_BACKUP_SLOTS: &str = "backup.slots";
+pub const SETTINGS_KEY_THEME_ID: &str = "appearance.themeId";
+pub const SETTINGS_KEY_COLOR_SCHEME: &str = "appearance.colorScheme";
+pub const SETTINGS_KEY_AI_TOOLS: &str = "ai.tools";
+
+/// Basenames identifying a compiled portable executable (browser-first
+/// artifact and desktop sidecar). Single source of truth for compiled-mode
+/// detection (ADR-005, ADR-011).
+pub const COMPILED_EXE_BASENAMES: [&str; 4] =
+  ["RTWiki.exe", "RTWiki", "RTWikiServer.exe", "RTWikiServer"];
+
+/// Bounded time allowed for the full save at shutdown, in milliseconds
+/// (`SHUTDOWN_FULL_SAVE_TIMEOUT_MS`).
+pub const SHUTDOWN_FULL_SAVE_TIMEOUT_MS: u64 = 3_000;
+
+// ---------------------------------------------------------------------------
+// AppConfig — port of `createConfig` / `AppConfig`
+// ---------------------------------------------------------------------------
+
+/// Application configuration. Mirrors the TypeScript `AppConfig` shape;
+/// `frontend_dist_dir` here follows `createConfig` (`<base>/dist/web`),
+/// while [`RuntimePaths`] carries the compiled/dev-aware frontend dir.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppConfig {
+  pub name: String,
+  pub version: String,
+  pub host: String,
+  pub port: u16,
+  pub frontend_dist_dir: PathBuf,
+  pub data_dir: PathBuf,
+  pub database_filename: String,
+  pub attachment_dir: String,
+  pub backup_dir: String,
+  pub log_dir: PathBuf,
+  pub log_filename: String,
+}
+
+/// Overrides for [`create_config`], mirroring `CreateConfigOverrides`.
+#[derive(Debug, Clone, Default)]
+pub struct CreateConfigOverrides {
+  pub host: Option<String>,
+  pub port: Option<u16>,
+}
+
+/// Port of `createConfig(baseDir, overrides)`.
+pub fn create_config(base_dir: &Path, overrides: CreateConfigOverrides) -> AppConfig {
+  AppConfig {
+    name: APP_NAME.to_string(),
+    version: APP_VERSION.to_string(),
+    host: overrides.host.unwrap_or_else(|| DEFAULT_HOST.to_string()),
+    port: overrides.port.unwrap_or(DEFAULT_PORT),
+    frontend_dist_dir: base_dir.join("dist").join("web"),
+    data_dir: base_dir.join("data"),
+    database_filename: DATABASE_FILENAME.to_string(),
+    attachment_dir: ATTACHMENTS_DIR.to_string(),
+    backup_dir: BACKUPS_DIR.to_string(),
+    log_dir: base_dir.join(LOGS_DIR),
+    log_filename: LOG_FILENAME.to_string(),
+  }
+}
+
+// ---------------------------------------------------------------------------
+// RuntimePaths — port of `resolveRuntimePaths` / `RuntimePaths`
+// ---------------------------------------------------------------------------
+
+/// Portable runtime paths, resolved from the executable location (or, in
+/// development, from the repository root found by walking up to
+/// `package.json`). Never cwd-derived.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RuntimePaths {
+  pub exe_dir: PathBuf,
+  /// True when running as the compiled portable executable.
+  pub compiled: bool,
+  pub data_dir: PathBuf,
+  pub database_path: PathBuf,
+  pub attachments_dir: PathBuf,
+  pub backups_dir: PathBuf,
+  pub log_dir: PathBuf,
+  pub log_path: PathBuf,
+  pub frontend_dist_dir: PathBuf,
+}
+
+impl RuntimePaths {
+  /// Pure constructor from an explicit base directory and mode. This is
+  /// the testable core of the port: no environment access.
+  ///
+  /// - Compiled: frontend assets are the sibling `web/` directory
+  ///   (`<exeDir>/web`); data/logs sit beside the executable.
+  /// - Development: `exe_dir` is already the repository root (see
+  ///   [`find_project_root`]); frontend build output is
+  ///   `<repo>/build/web`.
+  pub fn from_base(base_dir: &Path, compiled: bool) -> Self {
+    let frontend_dist_dir = if compiled {
+      base_dir.join("web")
+    } else {
+      base_dir.join("build").join("web")
+    };
+    Self {
+      exe_dir: base_dir.to_path_buf(),
+      compiled,
+      data_dir: base_dir.join("data"),
+      database_path: base_dir.join("data").join(DATABASE_FILENAME),
+      attachments_dir: base_dir.join("data").join(ATTACHMENTS_DIR),
+      backups_dir: base_dir.join("data").join(BACKUPS_DIR),
+      log_dir: base_dir.join(LOGS_DIR),
+      log_path: base_dir.join(LOGS_DIR).join(LOG_FILENAME),
+      frontend_dist_dir,
+    }
+  }
+}
+
+/// True when `basename` is one of [`COMPILED_EXE_BASENAMES`].
+pub fn is_compiled_exe_basename(basename: &str) -> bool {
+  COMPILED_EXE_BASENAMES.contains(&basename)
+}
+
+/// Resolve runtime paths from an explicit executable path (pure apart from
+/// the `package.json` walk in dev mode). Mirrors `getRuntimeBase` +
+/// `resolveRuntimePaths`:
+///
+/// - basename in [`COMPILED_EXE_BASENAMES`] → compiled, base = exe dir.
+/// - otherwise → development: walk up from the exe dir to the directory
+///   containing `package.json`; that directory is the base. If none is
+///   found, [`find_project_root`] returns the start directory (the
+///   TypeScript behaviour), so paths stay exe-relative rather than
+///   cwd-relative.
+pub fn runtime_paths_for_exe_path(exe_path: &Path) -> Result<RuntimePaths> {
+  let exe_dir = exe_path
+    .parent()
+    .filter(|p| !p.as_os_str().is_empty())
+    .map(Path::to_path_buf)
+    .unwrap_or_else(|| PathBuf::from("."));
+  let basename = exe_path
+    .file_name()
+    .map(|n| n.to_string_lossy().into_owned())
+    .unwrap_or_default();
+  if is_compiled_exe_basename(&basename) {
+    return Ok(RuntimePaths::from_base(&exe_dir, true));
+  }
+  let root = find_project_root(&exe_dir);
+  Ok(RuntimePaths::from_base(&root, false))
+}
+
+/// Resolve runtime paths for the current process from
+/// `std::env::current_exe()` — never from the current working directory.
+/// Errors only when the executable path cannot be determined at all
+/// (the TypeScript fallback throw in `getRuntimeBase`).
+pub fn resolve_runtime_paths() -> Result<RuntimePaths> {
+  let exe_path = std::env::current_exe()
+    .map_err(|e| CoreError::Config(format!("could not determine executable path: {e}")))?;
+  runtime_paths_for_exe_path(&exe_path)
+}
+
+/// Walk up from `start` to the directory containing `package.json`.
+/// Returns `start` unchanged when no ancestor contains one (matching
+/// `findProjectRoot` in `config/index.ts`).
+pub fn find_project_root(start: &Path) -> PathBuf {
+  let mut dir = start.to_path_buf();
+  loop {
+    if dir.join("package.json").exists() {
+      return dir;
+    }
+    match dir.parent() {
+      Some(parent) if parent != dir => dir = parent.to_path_buf(),
+      _ => return start.to_path_buf(),
+    }
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use std::sync::atomic::{AtomicU64, Ordering};
+
+  static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+  fn temp_root(label: &str) -> PathBuf {
+    let nanos = std::time::SystemTime::now()
+      .duration_since(std::time::UNIX_EPOCH)
+      .map(|d| d.as_nanos())
+      .unwrap_or(0);
+    let path = std::env::temp_dir().join(format!(
+      "rtwiki-config-test-{}-{}-{}-{}",
+      label,
+      std::process::id(),
+      nanos,
+      COUNTER.fetch_add(1, Ordering::SeqCst)
+    ));
+    std::fs::create_dir_all(&path).expect("create temp root");
+    path
+  }
+
+  #[test]
+  fn compiled_exe_resolves_beside_executable() {
+    let paths = runtime_paths_for_exe_path(Path::new("C:/app/RTWiki.exe"))
+      .expect("compiled paths resolve");
+    assert!(paths.compiled);
+    assert_eq!(paths.exe_dir, PathBuf::from("C:/app"));
+    assert_eq!(paths.data_dir, PathBuf::from("C:/app/data"));
+    assert_eq!(
+      paths.database_path,
+      PathBuf::from("C:/app/data/rtwiki.sqlite")
+    );
+    assert_eq!(
+      paths.attachments_dir,
+      PathBuf::from("C:/app/data/attachments")
+    );
+    assert_eq!(paths.backups_dir, PathBuf::from("C:/app/data/backups"));
+    assert_eq!(paths.log_dir, PathBuf::from("C:/app/logs"));
+    assert_eq!(paths.log_path, PathBuf::from("C:/app/logs/rtwiki.log"));
+    assert_eq!(paths.frontend_dist_dir, PathBuf::from("C:/app/web"));
+
+    // The sidecar basename is compiled mode too (ADR-011).
+    let sidecar = runtime_paths_for_exe_path(Path::new("C:/app/RTWikiServer.exe"))
+      .expect("sidecar paths resolve");
+    assert!(sidecar.compiled);
+    assert_eq!(sidecar.database_path, paths.database_path);
+  }
+
+  #[test]
+  fn dev_fallback_walks_up_to_package_json_root() {
+    let root = temp_root("dev");
+    std::fs::write(root.join("package.json"), "{}").expect("write package.json");
+    let nested = root.join("src-tauri").join("target").join("debug");
+    std::fs::create_dir_all(&nested).expect("create nested dir");
+    let exe = nested.join("rtwiki.exe"); // not a compiled basename
+    let paths = runtime_paths_for_exe_path(&exe).expect("dev paths resolve");
+    assert!(!paths.compiled);
+    assert_eq!(paths.exe_dir, root);
+    assert_eq!(paths.database_path, root.join("data").join(DATABASE_FILENAME));
+    assert_eq!(
+      paths.frontend_dist_dir,
+      root.join("build").join("web"),
+      "dev frontend output is <repo>/build/web"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+  }
+
+  #[test]
+  fn create_config_defaults_match_shared_constants() {
+    let cfg = create_config(Path::new("C:/app"), CreateConfigOverrides::default());
+    assert_eq!(cfg.name, APP_NAME);
+    assert_eq!(cfg.version, APP_VERSION);
+    assert_eq!(cfg.host, DEFAULT_HOST);
+    assert_eq!(cfg.port, DEFAULT_PORT);
+    assert_eq!(cfg.database_filename, DATABASE_FILENAME);
+    assert_eq!(cfg.attachment_dir, ATTACHMENTS_DIR);
+    assert_eq!(cfg.backup_dir, BACKUPS_DIR);
+    assert_eq!(cfg.log_filename, LOG_FILENAME);
+    assert_eq!(cfg.frontend_dist_dir, PathBuf::from("C:/app/dist/web"));
+    assert_eq!(cfg.data_dir, PathBuf::from("C:/app/data"));
+    assert_eq!(cfg.log_dir, PathBuf::from("C:/app/logs"));
+  }
+
+  #[test]
+  fn backup_intervals_and_settings_keys_are_the_shared_values() {
+    assert_eq!(BACKUP_SLOTS, ["daily", "weekly", "monthly"]);
+    assert_eq!(backup_default_interval_hours("daily"), 24);
+    assert_eq!(backup_default_interval_hours("weekly"), 168);
+    assert_eq!(backup_default_interval_hours("monthly"), 720);
+    assert_eq!(SETTINGS_KEY_SERVER_PORT, "server.port");
+    assert_eq!(SETTINGS_KEY_CLOSE_BEHAVIOR, "desktop.closeBehavior");
+    assert_eq!(
+      SETTINGS_KEY_REMEMBER_CLOSE_CHOICE,
+      "desktop.rememberCloseChoice"
+    );
+    assert_eq!(SETTINGS_KEY_BACKUP_SLOTS, "backup.slots");
+    assert_eq!(SETTINGS_KEY_THEME_ID, "appearance.themeId");
+    assert_eq!(SETTINGS_KEY_COLOR_SCHEME, "appearance.colorScheme");
+    assert_eq!(SETTINGS_KEY_AI_TOOLS, "ai.tools");
+    assert_eq!(LOG_MAX_BYTES, 1_000_000);
+    assert_eq!(LOG_MAX_ROTATED_FILES, 3);
+  }
+}

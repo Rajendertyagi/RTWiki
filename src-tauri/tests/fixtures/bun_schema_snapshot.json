@@ -1,0 +1,269 @@
+{
+  "_generated": "Generated 2026-12-16 by D:\\Coding\\OpenCode\\user\\tmp\\opencode\\gen-bun-snapshot.ts (outside the repo, run with `bun run` from D:\\Temp\\RTWiki): fresh temp DB via the production Bun path initDatabase(dataDir) + runMigrations(db, attachmentsDir) from src/server/database/{index,migrations}.ts, then dumped sqlite_master (type,name,tbl_name,sql with whitespace runs collapsed to one space and trimmed; NULL sql kept null), settings ordered by key, and row counts. Regenerate the same way; do not hand-edit to hide a diff — the Rust test normalizes both sides identically.",
+  "sqlite_master": [
+    {
+      "type": "index",
+      "name": "idx_attachments_created_at",
+      "tbl_name": "attachments",
+      "sql": "CREATE INDEX idx_attachments_created_at ON attachments(created_at)"
+    },
+    {
+      "type": "index",
+      "name": "idx_attachments_deleted_at",
+      "tbl_name": "attachments",
+      "sql": "CREATE INDEX idx_attachments_deleted_at ON attachments(deleted_at)"
+    },
+    {
+      "type": "index",
+      "name": "idx_import_sources_page",
+      "tbl_name": "import_sources",
+      "sql": "CREATE INDEX idx_import_sources_page ON import_sources(page_id)"
+    },
+    {
+      "type": "index",
+      "name": "idx_operation_log_created_at",
+      "tbl_name": "operation_log",
+      "sql": "CREATE INDEX idx_operation_log_created_at ON operation_log(created_at)"
+    },
+    {
+      "type": "index",
+      "name": "idx_page_links_target",
+      "tbl_name": "page_links",
+      "sql": "CREATE INDEX idx_page_links_target ON page_links(target_id)"
+    },
+    {
+      "type": "index",
+      "name": "idx_page_revisions_captured_at",
+      "tbl_name": "page_revisions",
+      "sql": "CREATE INDEX idx_page_revisions_captured_at ON page_revisions(captured_at)"
+    },
+    {
+      "type": "index",
+      "name": "idx_page_revisions_page_version",
+      "tbl_name": "page_revisions",
+      "sql": "CREATE INDEX idx_page_revisions_page_version ON page_revisions(page_id, version DESC)"
+    },
+    {
+      "type": "index",
+      "name": "idx_pages_parent_position",
+      "tbl_name": "pages",
+      "sql": "CREATE INDEX idx_pages_parent_position ON pages(parent_id, position) WHERE deleted_at IS NULL"
+    },
+    {
+      "type": "index",
+      "name": "idx_reminders_enabled",
+      "tbl_name": "reminders",
+      "sql": "CREATE INDEX idx_reminders_enabled ON reminders(enabled)"
+    },
+    {
+      "type": "index",
+      "name": "idx_schedule_entries_enabled",
+      "tbl_name": "schedule_entries",
+      "sql": "CREATE INDEX idx_schedule_entries_enabled ON schedule_entries(enabled)"
+    },
+    {
+      "type": "index",
+      "name": "sqlite_autoindex__migrations_1",
+      "tbl_name": "_migrations",
+      "sql": null
+    },
+    {
+      "type": "index",
+      "name": "sqlite_autoindex_attachments_1",
+      "tbl_name": "attachments",
+      "sql": null
+    },
+    {
+      "type": "index",
+      "name": "sqlite_autoindex_import_sources_1",
+      "tbl_name": "import_sources",
+      "sql": null
+    },
+    {
+      "type": "index",
+      "name": "sqlite_autoindex_operation_log_1",
+      "tbl_name": "operation_log",
+      "sql": null
+    },
+    {
+      "type": "index",
+      "name": "sqlite_autoindex_page_links_1",
+      "tbl_name": "page_links",
+      "sql": null
+    },
+    {
+      "type": "index",
+      "name": "sqlite_autoindex_page_revisions_1",
+      "tbl_name": "page_revisions",
+      "sql": null
+    },
+    {
+      "type": "index",
+      "name": "sqlite_autoindex_pages_1",
+      "tbl_name": "pages",
+      "sql": null
+    },
+    {
+      "type": "index",
+      "name": "sqlite_autoindex_reminders_1",
+      "tbl_name": "reminders",
+      "sql": null
+    },
+    {
+      "type": "index",
+      "name": "sqlite_autoindex_schedule_entries_1",
+      "tbl_name": "schedule_entries",
+      "sql": null
+    },
+    {
+      "type": "index",
+      "name": "sqlite_autoindex_schedule_presets_1",
+      "tbl_name": "schedule_presets",
+      "sql": null
+    },
+    {
+      "type": "index",
+      "name": "sqlite_autoindex_search_index_1",
+      "tbl_name": "search_index",
+      "sql": null
+    },
+    {
+      "type": "index",
+      "name": "sqlite_autoindex_settings_1",
+      "tbl_name": "settings",
+      "sql": null
+    },
+    {
+      "type": "table",
+      "name": "_migrations",
+      "tbl_name": "_migrations",
+      "sql": "CREATE TABLE _migrations ( id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE, applied_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) )"
+    },
+    {
+      "type": "table",
+      "name": "attachments",
+      "tbl_name": "attachments",
+      "sql": "CREATE TABLE \"attachments\" (id TEXT PRIMARY KEY, mime_type TEXT NOT NULL, byte_size INTEGER NOT NULL, original_name TEXT, checksum TEXT, created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')), bytes_stored INTEGER NOT NULL DEFAULT 1, data BLOB, kind TEXT NOT NULL DEFAULT 'image', extracted_text TEXT, deleted_at TEXT)"
+    },
+    {
+      "type": "table",
+      "name": "import_sources",
+      "tbl_name": "import_sources",
+      "sql": "CREATE TABLE import_sources ( id TEXT PRIMARY KEY, page_id TEXT NOT NULL, attachment_id TEXT NOT NULL, source_kind TEXT NOT NULL CHECK(source_kind IN ('file')), original_name TEXT NOT NULL, byte_size INTEGER NOT NULL, checksum TEXT NOT NULL, mime_type TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')) )"
+    },
+    {
+      "type": "table",
+      "name": "operation_log",
+      "tbl_name": "operation_log",
+      "sql": "CREATE TABLE operation_log ( id TEXT PRIMARY KEY, operation_kind TEXT NOT NULL, target_page_id TEXT, target_attachment_id TEXT, before_revision_id TEXT, after_revision_id TEXT, actor TEXT, status TEXT NOT NULL, created_at TEXT NOT NULL )"
+    },
+    {
+      "type": "table",
+      "name": "page_links",
+      "tbl_name": "page_links",
+      "sql": "CREATE TABLE page_links ( source_id TEXT NOT NULL, target_id TEXT NOT NULL, PRIMARY KEY (source_id, target_id) )"
+    },
+    {
+      "type": "table",
+      "name": "page_revisions",
+      "tbl_name": "page_revisions",
+      "sql": "CREATE TABLE page_revisions ( id TEXT PRIMARY KEY, page_id TEXT NOT NULL, version INTEGER NOT NULL, title TEXT NOT NULL, content TEXT NOT NULL, page_type TEXT NOT NULL, parent_id TEXT, position INTEGER NOT NULL, search_content TEXT, children_snapshot TEXT, links_snapshot TEXT, capture_kind TEXT NOT NULL, actor TEXT, captured_at TEXT NOT NULL, created_at TEXT NOT NULL , icon TEXT, color TEXT, is_template INTEGER NOT NULL DEFAULT 0, is_snippet INTEGER NOT NULL DEFAULT 0)"
+    },
+    {
+      "type": "table",
+      "name": "pages",
+      "tbl_name": "pages",
+      "sql": "CREATE TABLE pages ( id TEXT PRIMARY KEY, title TEXT NOT NULL DEFAULT '', content TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')), updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')), deleted_at TEXT, version INTEGER NOT NULL DEFAULT 0 , page_type TEXT NOT NULL DEFAULT 'rich', parent_id TEXT REFERENCES pages(id) ON DELETE SET NULL, position INTEGER NOT NULL DEFAULT 0, structure_version INTEGER NOT NULL DEFAULT 0, icon TEXT, color TEXT, is_template INTEGER NOT NULL DEFAULT 0, is_snippet INTEGER NOT NULL DEFAULT 0)"
+    },
+    {
+      "type": "table",
+      "name": "reminders",
+      "tbl_name": "reminders",
+      "sql": "CREATE TABLE reminders ( id TEXT PRIMARY KEY, title TEXT NOT NULL, due_datetime TEXT NOT NULL, linked_page_id TEXT, message TEXT, notifications TEXT NOT NULL DEFAULT '{\"enabled\":true,\"customOffsets\":[]}', enabled INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')), updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) )"
+    },
+    {
+      "type": "table",
+      "name": "schedule_entries",
+      "tbl_name": "schedule_entries",
+      "sql": "CREATE TABLE schedule_entries ( id TEXT PRIMARY KEY, recurrence_kind TEXT NOT NULL CHECK (recurrence_kind IN ('weekly', 'oneoff')), title TEXT NOT NULL, weekdays TEXT, date TEXT, start_time TEXT NOT NULL, end_time TEXT NOT NULL, linked_page_id TEXT, category TEXT, color TEXT, notes TEXT, notifications TEXT NOT NULL DEFAULT '{\"enabled\":true,\"start\":true,\"fiveMinBefore\":true,\"customOffsets\":[]}', enabled INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')), updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) )"
+    },
+    {
+      "type": "table",
+      "name": "schedule_presets",
+      "tbl_name": "schedule_presets",
+      "sql": "CREATE TABLE schedule_presets ( id TEXT PRIMARY KEY, name TEXT NOT NULL, data TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')), updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) )"
+    },
+    {
+      "type": "table",
+      "name": "search_index",
+      "tbl_name": "search_index",
+      "sql": "CREATE TABLE search_index ( page_id TEXT PRIMARY KEY, title TEXT NOT NULL DEFAULT '', content TEXT NOT NULL DEFAULT '', FOREIGN KEY (page_id) REFERENCES pages(id) ON DELETE CASCADE )"
+    },
+    {
+      "type": "table",
+      "name": "search_index_fts",
+      "tbl_name": "search_index_fts",
+      "sql": "CREATE VIRTUAL TABLE search_index_fts USING fts5( title, content, content='search_index', content_rowid='page_id' )"
+    },
+    {
+      "type": "table",
+      "name": "search_index_fts_config",
+      "tbl_name": "search_index_fts_config",
+      "sql": "CREATE TABLE 'search_index_fts_config'(k PRIMARY KEY, v) WITHOUT ROWID"
+    },
+    {
+      "type": "table",
+      "name": "search_index_fts_data",
+      "tbl_name": "search_index_fts_data",
+      "sql": "CREATE TABLE 'search_index_fts_data'(id INTEGER PRIMARY KEY, block BLOB)"
+    },
+    {
+      "type": "table",
+      "name": "search_index_fts_docsize",
+      "tbl_name": "search_index_fts_docsize",
+      "sql": "CREATE TABLE 'search_index_fts_docsize'(id INTEGER PRIMARY KEY, sz BLOB)"
+    },
+    {
+      "type": "table",
+      "name": "search_index_fts_idx",
+      "tbl_name": "search_index_fts_idx",
+      "sql": "CREATE TABLE 'search_index_fts_idx'(segid, term, pgno, PRIMARY KEY(segid, term)) WITHOUT ROWID"
+    },
+    {
+      "type": "table",
+      "name": "settings",
+      "tbl_name": "settings",
+      "sql": "CREATE TABLE settings ( key TEXT PRIMARY KEY, value TEXT NOT NULL )"
+    },
+    {
+      "type": "table",
+      "name": "sqlite_sequence",
+      "tbl_name": "sqlite_sequence",
+      "sql": "CREATE TABLE sqlite_sequence(name,seq)"
+    }
+  ],
+  "settings": [
+    {
+      "key": "backup.slots",
+      "value": "{\"slots\":{\"daily\":{\"enabled\":true,\"intervalHours\":24,\"lastRunAt\":null},\"weekly\":{\"enabled\":true,\"intervalHours\":168,\"lastRunAt\":null},\"monthly\":{\"enabled\":true,\"intervalHours\":720,\"lastRunAt\":null}}}"
+    },
+    {
+      "key": "desktop.closeBehavior",
+      "value": "\"ask\""
+    },
+    {
+      "key": "desktop.rememberCloseChoice",
+      "value": "false"
+    },
+    {
+      "key": "server.port",
+      "value": "8080"
+    }
+  ],
+  "counts": {
+    "pages": 0,
+    "attachments": 0,
+    "settings": 4,
+    "_migrations": 17
+  }
+}

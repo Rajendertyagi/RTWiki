@@ -34,6 +34,12 @@
 //! whenever `win.close()` is called (including from the JS chrome), so the
 //! behaviour is always honoured even if the JS component fails to load.
 
+/// Phase 2 backend foundation (plan §2.2 `core/`): config/paths, logger,
+/// typed errors and the single-writer SQLite worker with the exact
+/// 001–017 migration port. Public so `src-tauri/tests/` can exercise it
+/// in-process; the spike and shell are unchanged.
+pub mod core;
+
 mod geom;
 mod job;
 mod sidecar;
