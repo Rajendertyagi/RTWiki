@@ -10,6 +10,7 @@
 
 import type { Page } from '@rtwiki/shared/contracts/pages'
 import type { NoteColor, NoteIcon } from '@rtwiki/shared/schemas/note-identity'
+import { UI_TEXT } from '../../config/index.js'
 import type { TreeSort } from '../workspace/layout-preferences.js'
 
 /** Node shape the component passes to Wunderbaum (structural subset). */
@@ -54,6 +55,20 @@ export const TREE_SORT_KEYS: readonly TreeSort[] = [
   'updated',
   'created'
 ]
+
+/**
+ * Display-sort labels keyed by sort key (plan Phase 12). The single
+ * definition, beside `TREE_SORT_KEYS`: the header switcher (`sidebar.tsx`)
+ * and the per-branch context submenu (`tree-context-menu.tsx`) both import
+ * it from here so the two can never drift apart.
+ */
+export const TREE_SORT_LABELS: Record<TreeSort, string> = {
+  manual: UI_TEXT.treeSortManual,
+  'title-asc': UI_TEXT.treeSortTitleAsc,
+  'title-desc': UI_TEXT.treeSortTitleDesc,
+  updated: UI_TEXT.treeSortUpdated,
+  created: UI_TEXT.treeSortCreated
+}
 
 function byId(a: Page, b: Page): number {
   return a.id.localeCompare(b.id)
@@ -273,4 +288,105 @@ export function resolveDropMove(input: DropDecisionInput): DropMove | null {
     newParentId: parentId,
     newPosition: region === 'before' ? index : index + 1
   }
+}
+
+/**
+ * Page ids in tree display order (depth-first pre-order over the forest,
+ * siblings in manual `position` order). Keyboard hierarchy operations
+ * process a multi-selection in this order — top-down for outdent,
+ * bottom-up (reversed) for indent — so the order is defined once here
+ * rather than re-derived at each call site.
+ */
+export function flattenForestOrder(pages: Page[]): string[] {
+  const order: string[] = []
+  const walk = (nodes: ForestNode[]): void => {
+    for (const node of nodes) {
+      order.push(node.page.id)
+      walk(node.children)
+    }
+  }
+  walk(buildForest(pages))
+  return order
+}
+
+/**
+ * Resolves a keyboard indent (plan Phase 13, Ctrl+ArrowRight): reparent
+ * the page under its previous sibling in manual order, appended as that
+ * sibling's last child (`newPosition: null` = append, exactly as a drop
+ * "over" the sibling resolves). Returns null when there is no previous
+ * sibling — the silent no-op case (Q15). The sibling math assumes manual
+ * order; callers must refuse the move while either the source or the
+ * destination branch is sorted non-manually (the Phase 12 guard).
+ */
+export function resolveIndentMove(pages: Page[], pageId: string): DropMove | null {
+  const source = pages.find((p) => p.id === pageId)
+  if (!source) return null
+  const siblings = pages
+    .filter((p) => (p.parentId ?? null) === (source.parentId ?? null))
+    .sort(comparePages)
+  const index = siblings.findIndex((p) => p.id === pageId)
+  if (index <= 0) return null
+  const previous = siblings[index - 1]
+  if (!previous) return null
+  return { pageId, newParentId: previous.id, newPosition: null }
+}
+
+/**
+ * Resolves a keyboard outdent (plan Phase 13, Ctrl+ArrowLeft): promote
+ * the page to its grandparent, positioned immediately after its current
+ * parent among the grandparent's children. Returns null at the root
+ * (already top-level) — the silent no-op case (Q15).
+ *
+ * `offsetAfterAnchor` preserves relative order for a multi-selection
+ * processed top-down: each sibling already outdented past the same
+ * anchor occupies the slot right after it, so the next one must land
+ * one slot further on instead of reversing the group. The anchor index
+ * itself is read from the supplied (working) page list, so insertions
+ * from earlier steps in the same operation are already accounted for.
+ */
+export function resolveOutdentMove(
+  pages: Page[],
+  pageId: string,
+  offsetAfterAnchor = 0
+): DropMove | null {
+  const source = pages.find((p) => p.id === pageId)
+  if (!source) return null
+  const parentId = source.parentId ?? null
+  if (parentId === null) return null
+  const parent = pages.find((p) => p.id === parentId)
+  if (!parent) return null
+  const grandparentId = parent.parentId ?? null
+  const grandSiblings = pages
+    .filter((p) => (p.parentId ?? null) === grandparentId)
+    .sort(comparePages)
+  const anchorIndex = grandSiblings.findIndex((p) => p.id === parentId)
+  if (anchorIndex < 0) return null
+  return {
+    pageId,
+    newParentId: grandparentId,
+    newPosition: anchorIndex + 1 + offsetAfterAnchor
+  }
+}
+
+/**
+ * Drops ids whose ancestor is also in the set (plan Phase 13 paste):
+ * moving the ancestor carries the descendant's whole subtree with it,
+ * so moving the descendant separately would tear it out of the subtree
+ * it was just carried along in. Input order is preserved; unknown ids
+ * are kept here (callers filter stale ids against the live page list)
+ * because an unknown id has no ancestor chain to dedupe against.
+ */
+export function dedupeAncestorIds(pages: Page[], ids: readonly string[]): string[] {
+  const wanted = new Set(ids)
+  const parents = parentMap(pages)
+  return ids.filter((id) => {
+    let cursor = parents.get(id) ?? null
+    const visited = new Set<string>()
+    while (cursor !== null && !visited.has(cursor)) {
+      if (wanted.has(cursor)) return false
+      visited.add(cursor)
+      cursor = parents.get(cursor) ?? null
+    }
+    return true
+  })
 }

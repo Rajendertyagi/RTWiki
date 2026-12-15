@@ -4,10 +4,15 @@ import {
   buildForest,
   comparePages,
   comparePagesBySort,
+  dedupeAncestorIds,
   effectiveTreeSort,
+  flattenForestOrder,
   forestToNodeData,
   resolveDropMove,
-  TREE_SORT_KEYS
+  resolveIndentMove,
+  resolveOutdentMove,
+  TREE_SORT_KEYS,
+  TREE_SORT_LABELS
 } from '../src/web/features/sidebar/wb-adapter.js'
 
 function page(id: string, overrides: Partial<Page> = {}): Page {
@@ -113,6 +118,13 @@ describe('comparePagesBySort (plan Phase 12)', () => {
 
   it('exposes every sort key exactly once', () => {
     expect(TREE_SORT_KEYS).toEqual(['manual', 'title-asc', 'title-desc', 'updated', 'created'])
+  })
+
+  it('labels every sort key from the single shared definition', () => {
+    expect(Object.keys(TREE_SORT_LABELS).sort()).toEqual([...TREE_SORT_KEYS].sort())
+    for (const key of TREE_SORT_KEYS) {
+      expect(TREE_SORT_LABELS[key].length).toBeGreaterThan(0)
+    }
   })
 })
 
@@ -240,5 +252,65 @@ describe('resolveDropMove', () => {
       region: 'over'
     })
     expect(move).toEqual({ pageId: 'm', newParentId: 'h', newPosition: null })
+  })
+})
+
+describe('keyboard hierarchy moves (plan Phase 13)', () => {
+  // Root order [gp, other]; gp children [p, q]; p children [a, b, c].
+  const pages = [
+    page('gp', { position: 0 }),
+    page('other', { position: 1 }),
+    page('p', { parentId: 'gp', position: 0 }),
+    page('q', { parentId: 'gp', position: 1 }),
+    page('a', { parentId: 'p', position: 0 }),
+    page('b', { parentId: 'p', position: 1 }),
+    page('c', { parentId: 'p', position: 2 })
+  ]
+
+  it('indent reparents under the previous sibling as an append', () => {
+    expect(resolveIndentMove(pages, 'b')).toEqual({
+      pageId: 'b',
+      newParentId: 'a',
+      newPosition: null
+    })
+    expect(resolveIndentMove(pages, 'c')).toEqual({
+      pageId: 'c',
+      newParentId: 'b',
+      newPosition: null
+    })
+  })
+
+  it('indent with no previous sibling is a no-op', () => {
+    expect(resolveIndentMove(pages, 'a')).toBeNull()
+    expect(resolveIndentMove(pages, 'gp')).toBeNull()
+    expect(resolveIndentMove(pages, 'ghost')).toBeNull()
+  })
+
+  it('outdent promotes after the current parent among grandparent children', () => {
+    expect(resolveOutdentMove(pages, 'b')).toEqual({
+      pageId: 'b',
+      newParentId: 'gp',
+      newPosition: 1
+    })
+  })
+
+  it('outdent offset preserves order for a top-down multi-outdent', () => {
+    expect(resolveOutdentMove(pages, 'a', 0)?.newPosition).toBe(1)
+    expect(resolveOutdentMove(pages, 'b', 1)?.newPosition).toBe(2)
+  })
+
+  it('outdent at the root is a no-op', () => {
+    expect(resolveOutdentMove(pages, 'gp')).toBeNull()
+    expect(resolveOutdentMove(pages, 'ghost')).toBeNull()
+  })
+
+  it('flattenForestOrder is depth-first display order', () => {
+    expect(flattenForestOrder(pages)).toEqual(['gp', 'p', 'a', 'b', 'c', 'q', 'other'])
+  })
+
+  it('dedupeAncestorIds keeps only the ancestor of a cut set', () => {
+    expect(dedupeAncestorIds(pages, ['p', 'a', 'b'])).toEqual(['p'])
+    expect(dedupeAncestorIds(pages, ['a', 'b'])).toEqual(['a', 'b'])
+    expect(dedupeAncestorIds(pages, ['ghost', 'a'])).toEqual(['ghost', 'a'])
   })
 })

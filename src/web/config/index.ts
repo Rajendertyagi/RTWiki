@@ -465,6 +465,11 @@ export const UI_TEXT = {
   treeSortCreated: 'Recently created',
   treeSortChildrenBy: 'Sort children by',
   treeSortManualHint: 'Switch to Manual order to reorder pages',
+  // Internal tree clipboard (plan Phase 13): Cut marks rows dimmed and
+  // Paste moves them through the existing move API. Never the OS
+  // clipboard, so note titles never leave the app.
+  cutAction: 'Cut',
+  pasteAction: 'Paste',
   // Row hover quick-create `+` (plan Phase 11): `{title}` template replaced
   // at the call site with the parent page's title.
   createChildAction: 'Create child under {title}',

@@ -25,18 +25,9 @@ import { useRef, useState } from 'react'
 import { SearchInput } from '../components/search-input.js'
 import { UI_TEXT } from '../config/index.js'
 import { PageTree, type PageTreeImperative } from '../features/sidebar/page-tree.js'
-import { TREE_SORT_KEYS } from '../features/sidebar/wb-adapter.js'
+import { TREE_SORT_KEYS, TREE_SORT_LABELS } from '../features/sidebar/wb-adapter.js'
 import type { TreeSort } from '../features/workspace/layout-preferences.js'
 import classes from './sidebar.module.css'
-
-/** Global display-sort labels keyed by sort key (plan Phase 12). */
-const TREE_SORT_LABELS: Record<TreeSort, string> = {
-  manual: UI_TEXT.treeSortManual,
-  'title-asc': UI_TEXT.treeSortTitleAsc,
-  'title-desc': UI_TEXT.treeSortTitleDesc,
-  updated: UI_TEXT.treeSortUpdated,
-  created: UI_TEXT.treeSortCreated
-}
 
 interface SidebarProps {
   pages: Page[]
@@ -66,10 +57,16 @@ interface SidebarProps {
   onCreateChildOfType?: (parentId: string, pageType: PageType) => void
   /** Creates a sibling of a page of any type, placed directly after it. */
   onCreateAfterOfType?: (pageId: string, pageType: PageType) => void
-  onMoveTo: (id: string, newParentId: string | null) => void
-  onMoveRelative: (id: string, delta: number) => void
+  onMoveTo: (id: string, newParentId: string | null) => Promise<boolean>
+  onMoveRelative: (id: string, delta: number) => Promise<boolean>
   /** Positional move used by drag-and-drop (optimistic + rollback). */
-  onDropMove: (id: string, newParentId: string | null, newPosition: number) => void
+  onDropMove: (id: string, newParentId: string | null, newPosition: number) => Promise<boolean>
+  /**
+   * Authoritative page-list refetch (plan Phase 13): keyboard
+   * hierarchy operations and paste refetch once on failure / after
+   * paste so partial sequential moves reconcile from server truth.
+   */
+  onRefreshPages?: () => void
   /** Creates a new ROOT page from the tree's empty-space context menu. */
   onCreateRoot?: (pageType: PageType) => void
 
@@ -129,6 +126,7 @@ export function Sidebar({
   onMoveTo,
   onMoveRelative,
   onDropMove,
+  onRefreshPages,
   onCreateRoot,
   seedExpandedIds,
   onExpandedChange,
@@ -363,6 +361,7 @@ export function Sidebar({
                   onMoveTo,
                   onMoveRelative,
                   onDropMove,
+                  onRefreshPages,
                   onRequestImport: requestImport,
                   onExportPage,
                   onQuickEdit

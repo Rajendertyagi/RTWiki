@@ -7,6 +7,7 @@ import {
   IconArrowUp,
   IconChartArea,
   IconCheck,
+  IconClipboard,
   IconCode,
   IconCopy,
   IconCornerDownRight,
@@ -33,16 +34,7 @@ import { PAGE_TYPE_REGISTRY } from '../pages/page-type-registry.js'
 import type { TreeSort } from '../workspace/layout-preferences.js'
 import type { MoveTarget } from './page-tree.js'
 import classes from './page-tree.module.css'
-import { TREE_SORT_KEYS } from './wb-adapter.js'
-
-/** Display-sort labels keyed by sort key (plan Phase 12). */
-const TREE_SORT_LABELS: Record<TreeSort, string> = {
-  manual: UI_TEXT.treeSortManual,
-  'title-asc': UI_TEXT.treeSortTitleAsc,
-  'title-desc': UI_TEXT.treeSortTitleDesc,
-  updated: UI_TEXT.treeSortUpdated,
-  created: UI_TEXT.treeSortCreated
-}
+import { TREE_SORT_KEYS, TREE_SORT_LABELS } from './wb-adapter.js'
 
 export type TreeContextMenuState =
   | { kind: 'root'; x: number; y: number }
@@ -68,6 +60,11 @@ interface TreeContextMenuProps {
    * positional math assumes manual order.
    */
   positionalMovesDisabled?: boolean
+  /**
+   * True while the internal cut clipboard is empty (plan Phase 13):
+   * the Paste item is disabled because there is nothing to paste.
+   */
+  pasteDisabled?: boolean
   moveTargets: MoveTarget[]
   onAction: (action: string) => void
   onDismiss: () => void
@@ -154,6 +151,7 @@ export function TreeContextMenu({
   isSnippet = false,
   branchSort,
   positionalMovesDisabled = false,
+  pasteDisabled = false,
   moveTargets,
   onAction,
   onDismiss,
@@ -281,6 +279,30 @@ export function TreeContextMenu({
       >
         {UI_TEXT.duplicateAction}
       </Menu.Item>
+      {/* Internal cut/paste (plan Phase 13): mirrors Ctrl+X / Ctrl+V.
+          Cut targets the same id set as Delete (the whole selection
+          when the menu opened on a selected row); Paste moves the
+          clipboard into this page. Mantine's Menu.Item hardcodes
+          role="menuitem", so no aria-checked is used anywhere in this
+          menu — check state is shown by the check icon alone. */}
+      <Menu.Item
+        leftSection={<IconScissors size={16} />}
+        rightSection={<Kbd>{`${mod}+X`}</Kbd>}
+        disabled={isRoot}
+        data-testid="tree-cut"
+        onClick={() => onAction('cut')}
+      >
+        {UI_TEXT.cutAction}
+      </Menu.Item>
+      <Menu.Item
+        leftSection={<IconClipboard size={16} />}
+        rightSection={<Kbd>{`${mod}+V`}</Kbd>}
+        disabled={isRoot || pasteDisabled}
+        data-testid="tree-paste"
+        onClick={() => onAction('paste')}
+      >
+        {UI_TEXT.pasteAction}
+      </Menu.Item>
       <Menu.Item
         leftSection={<IconFoldUp size={16} />}
         disabled={isRoot}
@@ -316,7 +338,6 @@ export function TreeContextMenu({
               key={sort}
               leftSection={<IconArrowsSort size={16} />}
               rightSection={branchSort === sort ? <IconCheck size={16} /> : undefined}
-              aria-checked={branchSort === sort}
               data-testid={`tree-sort-child-${sort}`}
               onClick={() => onAction(`sortChildren:${sort}`)}
             >
@@ -329,7 +350,6 @@ export function TreeContextMenu({
         leftSection={<IconTemplate size={16} />}
         rightSection={isTemplate ? <IconCheck size={16} /> : undefined}
         disabled={isRoot}
-        aria-checked={isTemplate}
         data-testid="tree-mark-template"
         onClick={() => onAction('toggleTemplate')}
       >
@@ -339,7 +359,6 @@ export function TreeContextMenu({
         leftSection={<IconScissors size={16} />}
         rightSection={isSnippet ? <IconCheck size={16} /> : undefined}
         disabled={isRoot}
-        aria-checked={isSnippet}
         data-testid="tree-mark-snippet"
         onClick={() => onAction('toggleSnippet')}
       >

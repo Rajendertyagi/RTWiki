@@ -281,6 +281,14 @@
   opacity: 0.5;
 }
 
+/* Cut-clipboard rows (plan Phase 13): dimmed so the pending move reads
+   at a glance, mirroring the drag-source treatment. Colour only — no
+   geometry change, so row boxes are untouched while a cut is active. */
+:global(div.wb-row[data-cut="true"]) {
+  opacity: 0.55;
+  color: var(--mantine-color-dimmed);
+}
+
 :global(div.wb-row.wb-drop-target.wb-drop-before) {
   box-shadow: inset 0 var(--rtwiki-selection-accent-width) 0 0
     var(--rtwiki-drop-target-border, var(--mantine-primary-color-filled));

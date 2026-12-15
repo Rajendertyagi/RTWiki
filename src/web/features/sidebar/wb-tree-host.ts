@@ -93,6 +93,14 @@ export interface PageTreeHostCallbacks {
    * list. Optional so hosts built without a React mirror still work.
    */
   onSelectionChange?: (ids: string[]) => void
+  /**
+   * Escape priority hook (plan Phase 13): consulted before the host
+   * clears the selection on Escape. Return true when the keypress was
+   * handled elsewhere (PageTree cancels an active cut first) so the
+   * host leaves the selection untouched; return false (or omit) for
+   * the default clear-selection behaviour.
+   */
+  onEscapeKey?: () => boolean
 }
 
 export interface PageTreeHostOptions {
@@ -117,6 +125,13 @@ export interface PageTreeHostOptions {
    */
   treeSort?: TreeSort
   branchSorts?: ReadonlyMap<string, TreeSort>
+  /**
+   * Ids currently on the internal cut clipboard (plan Phase 13). The
+   * render hook cannot read React state, so PageTree passes the cut
+   * ids here (and keeps them current via `setCutIds`); rows in the set
+   * render with `data-cut="true"` (dimmed in the CSS module).
+   */
+  cutIds?: ReadonlySet<string> | readonly string[]
 }
 
 /** Stable signature of a sort configuration, for reload deduplication. */
@@ -190,7 +205,23 @@ interface WbNodeLike {
   toggleSelected(options?: { noEvents?: boolean }): unknown
   startEditTitle(): unknown
   /** Native in-place sort (plan Phase 12); options are the library's SortOptions. */
-  sort(options: unknown): void
+  sort(options: WbSortOptions): void
+}
+
+/**
+ * Structural subset of Wunderbaum's `SortOptions` (d.ts:2465) covering
+ * exactly the fields this host passes: a property sort for manual order
+ * (`propName` + `order`) or the deprecated `cmp` comparator for the
+ * display sorts, each with `deep`. Typed structurally against
+ * `WbNodeLike` (the same subset the rest of the host uses) instead of
+ * importing the library's node type, so no `as never` cast is needed at
+ * the call sites.
+ */
+interface WbSortOptions {
+  propName?: string
+  order?: 'asc' | 'desc'
+  deep?: boolean
+  cmp?: (a: WbNodeLike, b: WbNodeLike) => number
 }
 
 /**
@@ -290,6 +321,13 @@ export class PageTreeHost {
   private branchSorts: ReadonlyMap<string, TreeSort> = new Map()
   /** Last applied sort signature; lets `reload()` skip its dedupe shortcut. */
   private lastSortSignature = ''
+  /**
+   * Ids on the internal cut clipboard (plan Phase 13), mirrored from
+   * PageTree state so the render hook can mark those rows `data-cut`
+   * without reading React state. Updated via `setCutIds` and the
+   * mount/reload options.
+   */
+  private cutIds = new Set<string>()
 
   /** Creates and mounts the instance (exactly one per element lifetime). */
   mount(element: HTMLElement, options: PageTreeHostOptions): void {
@@ -300,6 +338,7 @@ export class PageTreeHost {
     this.filterDisplayMode = options.filterMode ?? 'hide'
     this.sortGlobal = options.treeSort ?? 'manual'
     this.branchSorts = options.branchSorts ?? new Map()
+    this.cutIds = new Set(options.cutIds ?? [])
     this.lastSortSignature = sortSignature(this.sortGlobal, this.branchSorts)
     this.tree = this.createInstance(element, options)
     // A fresh host starts with an empty selection; emit it so a React mirror
@@ -326,6 +365,7 @@ export class PageTreeHost {
     this.sortGlobal = 'manual'
     this.branchSorts = new Map()
     this.lastSortSignature = ''
+    this.cutIds.clear()
   }
 
   getInstance(): Wunderbaum | null {
@@ -357,6 +397,15 @@ export class PageTreeHost {
     const sortChanged = sortSignatureNow !== this.lastSortSignature
     this.lastSortSignature = sortSignatureNow
     const selectionBefore = new Set(this.selectedIds)
+    // Cut-clipboard ids (plan Phase 13): an absent option keeps the
+    // current set (PageTree also pushes updates via `setCutIds`); a
+    // present one replaces it. The full-reload path below re-renders
+    // every row through the render hook, which reads the new set; the
+    // dedupe shortcut must refresh the affected rows itself.
+    const cutBefore = this.cutIds
+    if (options.cutIds !== undefined) this.cutIds = new Set(options.cutIds)
+    const cutChanged =
+      cutBefore.size !== this.cutIds.size || [...this.cutIds].some((id) => !cutBefore.has(id))
 
     // Deduplication check: if the pages array is identical to what was already
     // loaded (e.g. initial mount or redundant renders), skip the expensive
@@ -371,6 +420,7 @@ export class PageTreeHost {
         this.pruneHiddenSelection()
       }
       if (sortChanged) this.applySorts()
+      if (cutChanged) this.refreshCutMarkers(new Set([...cutBefore, ...this.cutIds]))
       this.applyActive(options.activePageId)
       const selectionChanged =
         selectionBefore.size !== this.selectedIds.size ||
@@ -474,6 +524,41 @@ export class PageTreeHost {
   }
 
   /**
+   * Replaces the cut-clipboard id set (plan Phase 13) and re-marks the
+   * affected rows. PageTree calls this whenever its clipboard state
+   * changes; the render hook reads the set, so a per-node `data`
+   * update re-runs it for exactly the rows whose marker may have
+   * flipped (the union of the old and new sets).
+   */
+  setCutIds(ids: ReadonlySet<string> | readonly string[]): void {
+    const next = new Set(ids)
+    const changed = next.size !== this.cutIds.size || [...next].some((id) => !this.cutIds.has(id))
+    if (!changed) return
+    const affected = new Set([...this.cutIds, ...next])
+    this.cutIds = next
+    this.refreshCutMarkers(affected)
+  }
+
+  /**
+   * Re-renders the given rows so the render hook re-applies (or
+   * removes) their `data-cut` marker, then mirrors the attribute
+   * directly onto any rendered row element as a belt to that brace:
+   * a row the virtualizer has not repainted yet still shows the
+   * correct marker immediately.
+   */
+  private refreshCutMarkers(affected: ReadonlySet<string>): void {
+    const tree = this.tree
+    if (!tree) return
+    for (const key of affected) {
+      this.asNode(tree.findKey(key))?.update('data')
+      const row = this.rowElement(key)
+      if (!row) continue
+      if (this.cutIds.has(key)) row.setAttribute('data-cut', 'true')
+      else row.removeAttribute('data-cut')
+    }
+  }
+
+  /**
    * Applies the display sort in place via Wunderbaum's native `sort()`
    * (plan Phase 12 spike, d.ts:1158): nodes are reordered, never recreated,
    * so expansion, scroll, selection, focus and the active page all survive
@@ -482,7 +567,8 @@ export class PageTreeHost {
    * branch's children (`deep: false`), so an override always wins over the
    * global for its branch. Manual order is restored from `_nativeIndex`,
    * which the library renumbers on every `load()` from the manual-ordered
-   * data `buildForest` produced (esm `_finishLoading`); sorting itself
+   * data `buildForest` produced (`_loadSourceObject` →
+   * `resetNativeChildOrder`, esm:4176,4217); sorting itself
    * never touches it, so it always holds the server `position` order.
    *
    * The comparator is the library's deprecated `cmp` option: the supported
@@ -506,9 +592,9 @@ export class PageTreeHost {
       }
     const sortNode = (node: WbNodeLike, sort: TreeSort, deep: boolean): void => {
       if (sort === 'manual') {
-        node.sort({ propName: '_nativeIndex', order: 'asc', deep } as never)
+        node.sort({ propName: '_nativeIndex', order: 'asc', deep })
       } else {
-        node.sort({ cmp: cmpFor(sort), deep } as never)
+        node.sort({ cmp: cmpFor(sort), deep })
       }
     }
     const root = this.asNode(tree.root)
@@ -1365,10 +1451,19 @@ export class PageTreeHost {
           keyTarget?.isContentEditable === true ||
           keyTarget?.closest?.('input.wb-input-edit') != null
         if (keyEvent && !inEditable) {
-          if (keyEvent.key === 'Escape' && this.selectedIds.size > 0) {
-            keyEvent.preventDefault()
-            this.clearSelection()
-            return false
+          if (keyEvent.key === 'Escape') {
+            // Priority (plan Phase 13): an active cut is cancelled
+            // first and the selection survives that press; only a
+            // further Escape (no cut active) clears the selection.
+            if (this.options?.callbacks.onEscapeKey?.() === true) {
+              keyEvent.preventDefault()
+              return false
+            }
+            if (this.selectedIds.size > 0) {
+              keyEvent.preventDefault()
+              this.clearSelection()
+              return false
+            }
           }
           if ((keyEvent.ctrlKey || keyEvent.metaKey) && keyEvent.key.toLowerCase() === 'a') {
             keyEvent.preventDefault()
@@ -1451,6 +1546,15 @@ export class PageTreeHost {
         // data-active marks the open page.
         row.setAttribute('aria-selected', String(node.isSelected() === true))
         row.setAttribute('data-active', String(node.isActive()))
+        // Cut-clipboard marker (plan Phase 13): rows on the internal
+        // clipboard render dimmed (page-tree.module.css). The set is
+        // host state mirrored from PageTree — the render hook cannot
+        // read React state.
+        if (this.cutIds.has(node.key)) {
+          row.setAttribute('data-cut', 'true')
+        } else {
+          row.removeAttribute('data-cut')
+        }
         if (expandable) {
           row.setAttribute('aria-expanded', String(node.isExpanded()))
         } else {

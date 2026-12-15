@@ -4,12 +4,21 @@ import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useSta
 import { pageTypeLabel } from '../../components/page-type-badge.js'
 import { UI_TEXT } from '../../config/index.js'
 import { debugLog } from '../../diagnostics/debug-log.js'
+import { arrangeOptimisticMove } from '../../hooks/use-pages-controller.js'
 import { RTWIKI_SCROLL } from '../../theme/registry.js'
 import { PAGE_TYPE_REGISTRY } from '../pages/page-type-registry.js'
 import type { TreeSort } from '../workspace/layout-preferences.js'
 import classes from './page-tree.module.css'
 import { isMoveToAction, TreeContextMenu } from './tree-context-menu.js'
-import { buildDescendantChecker, effectiveTreeSort, TREE_SORT_KEYS } from './wb-adapter.js'
+import {
+  buildDescendantChecker,
+  dedupeAncestorIds,
+  effectiveTreeSort,
+  flattenForestOrder,
+  resolveIndentMove,
+  resolveOutdentMove,
+  TREE_SORT_KEYS
+} from './wb-adapter.js'
 import { type DropMove, PageTreeHost, type PageTreeHostCallbacks } from './wb-tree-host.js'
 
 export interface MoveTarget {
@@ -33,10 +42,17 @@ export interface PageTreeControllerHooks {
   onCreateChildOfType?: (parentId: string, pageType: PageType) => void
   /** Creates a sibling of `pageId` of any type, placed directly after it. */
   onCreateAfterOfType?: (pageId: string, pageType: PageType) => void
-  onMoveTo: (id: string, newParentId: string | null) => void
-  onMoveRelative: (id: string, delta: number) => void
+  onMoveTo: (id: string, newParentId: string | null) => Promise<boolean>
+  onMoveRelative: (id: string, delta: number) => Promise<boolean>
   /** Positional move used by drag-and-drop (optimistic + rollback). */
-  onDropMove: (id: string, newParentId: string | null, newPosition: number) => void
+  onDropMove: (id: string, newParentId: string | null, newPosition: number) => Promise<boolean>
+  /**
+   * Authoritative page-list refetch (plan Phase 13): sequential
+   * keyboard moves refetch once on the first failure, and paste
+   * refetches once after moving, so partial operations reconcile
+   * from server truth.
+   */
+  onRefreshPages?: () => void
   /** Opens the OS file picker for a Markdown import (root context menu). */
   onRequestImport?: () => void
   /** Exports the given page (page context menu). */
@@ -176,6 +192,15 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
   // updated once per host change via onSelectionChange.
   const [selectedIds, setSelectedIds] = useState<ReadonlySet<string>>(() => new Set())
 
+  // Internal cut clipboard (plan Phase 13): never the OS clipboard, so
+  // note titles never leave the app. `mode: 'cut'` is the only mode —
+  // there is no copy/duplicate gesture. The ref mirror lets the
+  // mount-scoped host callbacks (Escape priority) and the reload
+  // options read the latest clipboard without re-creating them.
+  const [clipboard, setClipboard] = useState<{ ids: string[]; mode: 'cut' } | null>(null)
+  const clipboardRef = useRef<{ ids: string[]; mode: 'cut' } | null>(null)
+  clipboardRef.current = clipboard
+
   // Per-branch display-sort overrides (plan Phase 12, Q14: session-only,
   // never persisted). Keyed by parent page id; the effective sort for a
   // branch is override ?? global. Stale entries for deleted pages are
@@ -243,11 +268,22 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
           targetId: move.newParentId ?? undefined,
           code: move.newPosition === null ? 'append' : String(move.newPosition)
         })
-        callbacksRef.current.hooks.onDropMove(
+        // Fire-and-forget from the drop gesture: the controller's
+        // optimistic update + rollback already covers failure here.
+        void callbacksRef.current.hooks.onDropMove(
           move.pageId,
           move.newParentId,
           move.newPosition ?? Number.MAX_SAFE_INTEGER
         )
+      },
+      onEscapeKey: () => {
+        // Escape priority (plan Phase 13): cancel an active cut
+        // first; the host only clears the selection on a later press.
+        if (clipboardRef.current !== null) {
+          setClipboard(null)
+          return true
+        }
+        return false
       },
       onContextMenu: (payload) => {
         if (payload.kind === 'root') {
@@ -297,7 +333,8 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
       callbacks: makeHostCallbacks(),
       filterMode: filterModeRef.current,
       treeSort: callbacksRef.current.treeSort,
-      branchSorts: callbacksRef.current.branchSorts
+      branchSorts: callbacksRef.current.branchSorts,
+      cutIds: clipboardRef.current?.ids ?? []
     })
 
     imperativeRef.current = {
@@ -322,6 +359,13 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
       }
     }
   }, [makeHostCallbacks])
+
+  // Mirror clipboard changes into the host so its render hook can mark
+  // cut rows (plan Phase 13). Declared after the mount effect so the
+  // host exists by the time this first runs.
+  useEffect(() => {
+    hostRef.current?.setCutIds(clipboard?.ids ?? [])
+  }, [clipboard])
 
   // Reload data in place when the page collection (or the filter display
   // mode) changes. A full Wunderbaum reload discards and rebuilds every row,
@@ -348,7 +392,8 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
       callbacks: makeHostCallbacks(),
       filterMode,
       treeSort: treeSort ?? 'manual',
-      branchSorts
+      branchSorts,
+      cutIds: clipboardRef.current?.ids ?? []
     })
   }, [pages, makeHostCallbacks, filterMode])
 
@@ -397,6 +442,144 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
     contextMenu?.kind === 'page' ? pages.find((p) => p.id === contextMenu.pageId) : undefined
   const menuPageType = menuPage?.pageType ?? null
 
+  // ---------------------------------------------------------------------
+  // Keyboard hierarchy + internal cut/paste (plan Phase 13)
+  // ---------------------------------------------------------------------
+
+  /**
+   * Ids a keyboard hierarchy/cut operation acts on, in tree display
+   * order: the whole multi-selection when one exists (read from the
+   * host's authoritative Set, not the React mirror, so a just-made
+   * selection cannot lag a render), else the active page alone.
+   */
+  const hierarchyTargetIds = (): string[] => {
+    const displayOrder = flattenForestOrder(pages)
+    const selected = new Set(hostRef.current?.getSelectedIds() ?? [...selectedIds])
+    const fromSelection = displayOrder.filter((id) => selected.has(id))
+    if (fromSelection.length > 0) return fromSelection
+    return activePageId !== null ? [activePageId] : []
+  }
+
+  /**
+   * Phase 12 sort guard for a positional move: both the source branch
+   * and the destination branch must be in manual order, because the
+   * position math assumes it. Refusal is silent (Q15).
+   */
+  const isManualMove = (move: DropMove, working: Page[]): boolean => {
+    const source = working.find((p) => p.id === move.pageId)
+    if (!source) return false
+    const global = treeSort ?? 'manual'
+    if (effectiveTreeSort(source.parentId ?? null, global, branchSorts) !== 'manual') {
+      return false
+    }
+    return effectiveTreeSort(move.newParentId, global, branchSorts) === 'manual'
+  }
+
+  /**
+   * Ctrl+ArrowRight (indent) / Ctrl+ArrowLeft (outdent) over the whole
+   * selection (or the active page). Outdent processes top-down,
+   * indent bottom-up; each step's target is recomputed from a working
+   * copy that mirrors every successful move, and the first failure
+   * stops the sequence and refetches once. No previous sibling /
+   * already root, and any non-manual relevant branch, are silent
+   * no-ops (Q15 / Phase 12 guard) checked before anything moves.
+   * Afterwards the selection is cleared and the active page kept
+   * (navigation is never touched).
+   */
+  const applyHierarchyMove = async (direction: 'indent' | 'outdent'): Promise<void> => {
+    const targets = hierarchyTargetIds()
+    if (targets.length === 0) return
+    // Pre-check on the snapshot: a guarded target refuses the whole
+    // operation before any page has moved.
+    for (const id of targets) {
+      const move =
+        direction === 'indent' ? resolveIndentMove(pages, id) : resolveOutdentMove(pages, id)
+      if (move && !isManualMove(move, pages)) return
+    }
+    const ordered = direction === 'indent' ? [...targets].reverse() : targets
+    let working = pages
+    let attempted = false
+    let failed = false
+    // Outdent slots already taken after each anchor parent, so a
+    // top-down multi-outdent preserves sibling order instead of
+    // reversing it (see resolveOutdentMove).
+    const outdentOffsets = new Map<string, number>()
+    for (const id of ordered) {
+      const source = working.find((p) => p.id === id)
+      if (!source) continue
+      let move: DropMove | null
+      if (direction === 'indent') {
+        move = resolveIndentMove(working, id)
+      } else {
+        const anchorKey = source.parentId ?? ''
+        const offset = outdentOffsets.get(anchorKey) ?? 0
+        move = resolveOutdentMove(working, id, offset)
+        if (move) outdentOffsets.set(anchorKey, offset + 1)
+      }
+      if (!move) continue
+      if (!isManualMove(move, working)) {
+        failed = true
+        break
+      }
+      attempted = true
+      const newPosition = move.newPosition ?? Number.MAX_SAFE_INTEGER
+      const ok = await hooks.onDropMove(move.pageId, move.newParentId, newPosition)
+      if (!ok) {
+        failed = true
+        break
+      }
+      working = arrangeOptimisticMove(working, move.pageId, move.newParentId, newPosition)
+      // Indent lands under the previous sibling: expand it if it was
+      // collapsed so the moved page stays visible.
+      if (direction === 'indent' && move.newParentId !== null) {
+        hostRef.current?.expandPage(move.newParentId)
+      }
+    }
+    if (failed) {
+      hooks.onRefreshPages?.()
+      imperativeRef.current.clearSelection()
+      return
+    }
+    if (attempted) imperativeRef.current.clearSelection()
+  }
+
+  /** Sets (or replaces) the internal cut clipboard. Stale ids drop here. */
+  const cutIdsToClipboard = (ids: string[]): void => {
+    const valid = ids.filter((id) => pages.some((p) => p.id === id))
+    if (valid.length === 0) return
+    setClipboard({ ids: valid, mode: 'cut' })
+  }
+
+  /**
+   * Pastes the cut clipboard into `destinationId` (null = root) as
+   * last children, in display order. Stale ids drop, ancestor+descendant
+   * pairs dedupe to the ancestor (its subtree carries the descendant),
+   * and any id that would land in itself or a descendant is refused
+   * per id. Moves run sequentially through the awaitable positional
+   * move; afterwards there is exactly one refetch, and the clipboard
+   * and selection are cleared with the active page kept. When every
+   * id is refused the paste is a silent no-op and the cut stays armed.
+   */
+  const pasteClipboard = async (destinationId: string | null): Promise<void> => {
+    const clip = clipboardRef.current
+    if (!clip) return
+    const checker = buildDescendantChecker(pages)
+    const existing = clip.ids.filter((id) => pages.some((p) => p.id === id))
+    const deduped = new Set(dedupeAncestorIds(pages, existing))
+    const ordered = flattenForestOrder(pages).filter((id) => deduped.has(id))
+    const valid =
+      destinationId === null ? ordered : ordered.filter((id) => !checker(id, destinationId))
+    if (valid.length === 0) return
+    if (destinationId !== null) hostRef.current?.expandPage(destinationId)
+    for (const id of valid) {
+      const ok = await hooks.onDropMove(id, destinationId, Number.MAX_SAFE_INTEGER)
+      if (!ok) break
+    }
+    hooks.onRefreshPages?.()
+    setClipboard(null)
+    imperativeRef.current.clearSelection()
+  }
+
   const handleMenuAction = (rawAction: string): void => {
     const menu = contextMenu
     closeContextMenu()
@@ -405,8 +588,20 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
       if (menu.kind === 'page') {
         const targetId = rawAction.slice('moveTo:'.length)
         debugLog('ui', 'ui_context_menu_action', { pageId: menu.pageId, code: 'moveTo' })
-        hooks.onMoveTo(menu.pageId, targetId)
+        void hooks.onMoveTo(menu.pageId, targetId)
       }
+      return
+    }
+    if (rawAction === 'cut') {
+      // Same targeting as Delete: the whole selection when the menu
+      // opened on a selected row, else that row alone (plan Phase 13).
+      if (menu.kind === 'page') cutIdsToClipboard(menu.pageIds)
+      return
+    }
+    if (rawAction === 'paste') {
+      // Menu paste lands in the page the menu opened on (root menu:
+      // the root), mirroring Ctrl+V into the active page.
+      void pasteClipboard(menu.kind === 'page' ? menu.pageId : null)
       return
     }
     if (rawAction.startsWith('sortChildren:')) {
@@ -480,7 +675,7 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
         branchSorts
       )
       if (siblingSort === 'manual') {
-        hooks.onMoveRelative(id, action === 'moveUp' ? -1 : 1)
+        void hooks.onMoveRelative(id, action === 'moveUp' ? -1 : 1)
       }
     } else if (action === 'exportMarkdown') {
       hooks.onExportPage?.(id)
@@ -517,8 +712,41 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
     ) {
       return
     }
+    // IME composition owns the keyboard (Q11): never hijack a composing
+    // keypress for a tree shortcut.
+    if (event.nativeEvent.isComposing) return
     const id = activePageId
     const ctrl = event.ctrlKey || event.metaKey
+    // Keyboard hierarchy + internal clipboard (plan Phase 13). Escape
+    // is deliberately absent here: the host keydown runs first and
+    // consults `onEscapeKey`, which cancels an active cut before the
+    // host clears the selection.
+    if (ctrl && event.key === 'ArrowRight') {
+      event.preventDefault()
+      void applyHierarchyMove('indent')
+      return
+    }
+    if (ctrl && event.key === 'ArrowLeft') {
+      event.preventDefault()
+      void applyHierarchyMove('outdent')
+      return
+    }
+    if (ctrl && event.key.toLowerCase() === 'x') {
+      const targets = hierarchyTargetIds()
+      if (targets.length > 0) {
+        event.preventDefault()
+        cutIdsToClipboard(targets)
+      }
+      return
+    }
+    if (ctrl && event.key.toLowerCase() === 'v') {
+      if (clipboardRef.current !== null) {
+        event.preventDefault()
+        const selected = hostRef.current?.getSelectedIds() ?? []
+        void pasteClipboard(activePageId ?? selected[0] ?? null)
+      }
+      return
+    }
     if (event.key === 'Delete') {
       if (id) {
         event.preventDefault()
@@ -682,6 +910,7 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
         isSnippet={menuPage?.isSnippet ?? false}
         branchSort={menuBranchSort}
         positionalMovesDisabled={menuPositionalMovesDisabled}
+        pasteDisabled={clipboard === null}
         moveTargets={moveTargets.filter((t) => t.id !== menuPageId)}
         onAction={handleMenuAction}
         onDismiss={closeContextMenu}

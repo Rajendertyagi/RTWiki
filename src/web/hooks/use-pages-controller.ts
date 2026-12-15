@@ -78,9 +78,18 @@ export interface PagesController {
     content?: string,
     templateId?: string
   ) => Promise<Page | null>
-  moveTo: (id: string, newParentId: string | null) => void
-  moveRelative: (id: string, delta: number) => void
-  moveToPosition: (id: string, newParentId: string | null, newPosition: number) => void
+  /**
+   * Positional moves. Each resolves `true` once the server
+   * reconciliation has been applied locally, and `false` on failure
+   * (or, for `moveRelative`, when the move is a no-op) — so sequential
+   * multi-moves (keyboard indent/outdent, cut/paste) can be ordered
+   * and stop at the first failure instead of racing fire-and-forget
+   * requests. The optimistic-update/rollback behaviour of
+   * `moveToPosition` is unchanged.
+   */
+  moveTo: (id: string, newParentId: string | null) => Promise<boolean>
+  moveRelative: (id: string, delta: number) => Promise<boolean>
+  moveToPosition: (id: string, newParentId: string | null, newPosition: number) => Promise<boolean>
   createChild: (parentId: string, pageType?: PageType) => Promise<void>
   /** Creates a sibling of `pageId` of the given type, placed directly after it. */
   createSiblingAfter: (pageId: string, pageType: PageType) => Promise<void>
@@ -323,40 +332,50 @@ export function usePagesController(options: PagesControllerOptions = {}): PagesC
 
   /** Reparents a page, appending it at the end of the destination children. */
   const moveTo = useCallback(
-    (id: string, newParentId: string | null): void => {
+    async (id: string, newParentId: string | null): Promise<boolean> => {
       // Oversized positions clamp server-side to the destination end, which
       // is exactly the "append as last child" behaviour the menu promises.
-      api
-        .movePage(id, { newParentId, newPosition: Number.MAX_SAFE_INTEGER })
-        .then(applyMoveReconciliation)
-        .catch((err: Error) => {
-          setMutationStatus('error')
-          setMutationError(err.message)
-          scheduleReset()
+      try {
+        const result = await api.movePage(id, {
+          newParentId,
+          newPosition: Number.MAX_SAFE_INTEGER
         })
+        applyMoveReconciliation(result)
+        return true
+      } catch (err) {
+        setMutationStatus('error')
+        setMutationError(err instanceof Error ? err.message : 'Failed to move page')
+        scheduleReset()
+        return false
+      }
     },
     [applyMoveReconciliation, scheduleReset]
   )
 
   /** Reorders a page among its own siblings by a relative step. */
   const moveRelative = useCallback(
-    (id: string, delta: number): void => {
+    async (id: string, delta: number): Promise<boolean> => {
       const page = pages.find((p) => p.id === id)
-      if (!page) return
+      if (!page) return false
       const siblings = pages
         .filter((p) => (p.parentId ?? null) === (page.parentId ?? null))
         .sort((a, b) => a.position - b.position)
       const index = siblings.findIndex((p) => p.id === id)
       const target = Math.min(Math.max(index + delta, 0), siblings.length - 1)
-      if (target === index) return
-      api
-        .movePage(id, { newParentId: page.parentId, newPosition: target })
-        .then(applyMoveReconciliation)
-        .catch((err: Error) => {
-          setMutationStatus('error')
-          setMutationError(err.message)
-          scheduleReset()
+      if (target === index) return false
+      try {
+        const result = await api.movePage(id, {
+          newParentId: page.parentId,
+          newPosition: target
         })
+        applyMoveReconciliation(result)
+        return true
+      } catch (err) {
+        setMutationStatus('error')
+        setMutationError(err instanceof Error ? err.message : 'Failed to move page')
+        scheduleReset()
+        return false
+      }
     },
     [pages, applyMoveReconciliation, scheduleReset]
   )
@@ -371,21 +390,23 @@ export function usePagesController(options: PagesControllerOptions = {}): PagesC
    * late response can never clobber newer updates.
    */
   const moveToPosition = useCallback(
-    (id: string, newParentId: string | null, newPosition: number): void => {
+    async (id: string, newParentId: string | null, newPosition: number): Promise<boolean> => {
       let rollback: Page[] | null = null
       setPages((prev) => {
         rollback = prev
         return arrangeOptimisticMove(prev, id, newParentId, newPosition)
       })
-      api
-        .movePage(id, { newParentId, newPosition })
-        .then(applyMoveReconciliation)
-        .catch((err: Error) => {
-          if (rollback) setPages(rollback)
-          setMutationStatus('error')
-          setMutationError(err.message)
-          scheduleReset()
-        })
+      try {
+        const result = await api.movePage(id, { newParentId, newPosition })
+        applyMoveReconciliation(result)
+        return true
+      } catch (err) {
+        if (rollback) setPages(rollback)
+        setMutationStatus('error')
+        setMutationError(err instanceof Error ? err.message : 'Failed to move page')
+        scheduleReset()
+        return false
+      }
     },
     [applyMoveReconciliation, scheduleReset]
   )
