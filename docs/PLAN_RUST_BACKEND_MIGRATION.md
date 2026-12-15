@@ -344,6 +344,8 @@ Do not replace handwritten SQL with SQLx, SeaORM, Diesel or another ORM as part 
 
 **Decision (2026-12-15): keep `rusqlite` 0.43.0 initially.** It is already in `src-tauri/Cargo.toml`, the backend has no active ORM (ADR-018 confirms Drizzle was never adopted), and it avoids a second database abstraction during a database-sensitive migration while supporting the existing backup/restore model. Do not introduce SQLx, Diesel, SeaORM, Drizzle or `tauri-plugin-sql` (the plugin would also create a second database access path beside the REST API). SQLx is a credible alternative only if asynchronous pooling becomes a measured requirement; its pool adds connection-level PRAGMA configuration and coordination around restore/backup, and compile-time query checking needs database or offline metadata. Evaluate a newer `rusqlite` separately rather than changing the SQLite driver during the backend rewrite.
 
+**Evaluate `tokio-rusqlite` 0.10.0 in Phase 2.** It is the same design as §2.4 (one background thread per connection, `Connection::call` returning via mpsc/oneshot, re-exporting `rusqlite` 0.43.0) and also exposes `InterruptHandle` and `CachedStatement`. Adopt it only if it preserves the single-writer semantics and reduces hand-written worker code; otherwise keep the explicit worker.
+
 A single `rusqlite::Connection` must not be accessed concurrently without synchronisation. Phase 2 should start with an explicit database executor: database work runs away from async request threads, through a synchronised connection owner, with bounded concurrency. A read pool is a later optimisation only if benchmarks justify it. Every connection in any pool must receive the required SQLite pragmas; never assume connection-local settings propagate.
 
 **Concurrency model (decided 2026-12-15).** `rusqlite::Connection` is `Send` but not `Sync`, while Axum runs on a multi-threaded Tokio runtime. The backend uses **one dedicated DB worker thread owning the writer connection**; handlers submit closures over an `mpsc` channel and await a `oneshot` reply. This serializes database access exactly like today's single-threaded Bun server, keeps `BEGIN IMMEDIATE` unambiguous, and makes `SQLITE_BUSY` structurally impossible between RTWiki's own requests. CPU-heavy work (document extraction, Markdown conversion) runs on `tokio::task::spawn_blocking`, never on the DB thread. Reads are serialized in v1 for parity; a WAL read-only pool is a later optimization behind the same interface. Thread pools are bounded to a single-user desktop budget: a small fixed Tokio worker count and a bounded blocking pool, not one thread per logical CPU, to keep idle stack RAM low. Shutdown order: stop accepting → drain the DB queue → `wal_checkpoint(TRUNCATE)` → close.
@@ -417,6 +419,19 @@ Bun remains the package manager and frontend build tool unless a separate decisi
 - **Allocator:** evaluate `mimalloc` (0.1.52, mimalloc v3) as the one production optimization crate. It is Microsoft-recommended and native to Windows MSVC; v3 decommits unused pages, so post-import idle RSS may drop. Keep it **only** on a measured win (Phase 1 benchmark), otherwise ship the default Windows heap.
 - **SQLite:** `prepare_cached` for hot statements and `PRAGMA optimize` on long-lived connections (§3.2).
 - **Threads:** bounded Tokio/blocking pools sized for one desktop user (§3.2), not per-core.
+
+### 3.7 Reference applications and prior art (studied 2026-12-15)
+
+| Project | Architecture | What to take (and not take) |
+|---|---|---|
+| [SiYuan](https://github.com/siyuan-note/siyuan) | Go "kernel" HTTP server on `127.0.0.1:6806` + Electron/web frontend talking REST | The closest analogue: one local HTTP kernel is the only backend boundary, with a workspace data dir and token auth for non-loopback use. Keep REST; do not move business logic into Tauri `invoke`. |
+| [Spacedrive](https://github.com/spacedriveapp/spacedrive) | Daemon/client split: headless Rust core (library DB, jobs, RPC) + Tauri desktop client | Separate the core from the shell (our `lib.rs` + `features/`), a job system for long operations, and one client-facing API. It uses SeaORM; we deliberately keep `rusqlite`. |
+| [AppFlowy](https://github.com/AppFlowy-IO/AppFlowy) | Rust backend + Flutter frontend, SQLite database crate, layered domain design | Feature-oriented crates and a clean backend/frontend split. Its frontend is not a webview, so we keep our HTTP boundary. |
+| [Trilium](https://github.com/TriliumNext/Trilium) | Node/Express server + browser UI (RTWiki's ancestor) | Validates the local-server model, not the Rust choice. It is what this migration replaces. |
+| Tauri 2 + embedded Axum (community precedent, e.g. the Tauri 2 + Svelte + Axum desktop report) | Full Axum gateway embedded in the Tauri process; the frontend calls `localhost` like any client | Confirms the target is a proven shape: one process, a real loopback listener, no IPC rewrite. |
+| [tauri-plugin-axum](https://docs.rs/tauri-plugin-axum) 0.10.0 | Calls an Axum `Router` through a custom protocol (`axum://` / `http://axum.localhost`), no TCP | Useful only for the WebView→router path. Rejected for the main design: external AI and browser mode need a real HTTP listener, and custom protocols do not support streaming. |
+
+Rust tooling worth adopting in the migration: `cargo-nextest` (test runner), `insta` (golden API/OpenAPI snapshots), `rstest` (table-driven cases), `proptest` (parser robustness), `criterion` (Phase 0 benchmarks), and `cargo-deny`/`cargo-audit` in CI to enforce the license and advisory policy.
 
 ## 4. What “functional parity” means
 
