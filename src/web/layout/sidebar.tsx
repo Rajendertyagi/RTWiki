@@ -3,6 +3,7 @@ import {
   Alert,
   Loader,
   Popover,
+  SegmentedControl,
   Select,
   Stack,
   Text,
@@ -26,7 +27,7 @@ import { SearchInput } from '../components/search-input.js'
 import { UI_TEXT } from '../config/index.js'
 import { PageTree, type PageTreeImperative } from '../features/sidebar/page-tree.js'
 import { TREE_SORT_KEYS, TREE_SORT_LABELS } from '../features/sidebar/wb-adapter.js'
-import type { TreeSort } from '../features/workspace/layout-preferences.js'
+import type { TreeDensity, TreeSort } from '../features/workspace/layout-preferences.js'
 import classes from './sidebar.module.css'
 
 interface SidebarProps {
@@ -101,6 +102,14 @@ interface SidebarProps {
   treeSort?: TreeSort
   /** Persists the global sort switcher (layout-preferences owner). */
   onTreeSortChange?: (next: TreeSort) => void
+  /**
+   * Row density (plan Phase 14), persisted in layout preferences. The
+   * settings popover below flips it; the sidebar root carries it as
+   * `data-density` so the Home row follows the tree rows' height.
+   */
+  treeDensity?: TreeDensity
+  /** Persists the density switcher (layout-preferences owner). */
+  onTreeDensityChange?: (next: TreeDensity) => void
 }
 
 export function Sidebar({
@@ -136,7 +145,9 @@ export function Sidebar({
   followActive,
   onFollowActiveChange,
   treeSort,
-  onTreeSortChange
+  onTreeSortChange,
+  treeDensity,
+  onTreeDensityChange
 }: SidebarProps): JSX.Element {
   const [importError, setImportError] = useState<string | null>(null)
   // Header utility controls (Locate / Collapse All) drive the mounted tree
@@ -180,7 +191,7 @@ export function Sidebar({
   const requestImport = (): void => fileDialog.open()
 
   return (
-    <div className={classes.sidebarRoot}>
+    <div className={classes.sidebarRoot} data-density={treeDensity ?? 'relaxed'}>
       <div className={classes.searchSection}>
         <SearchInput ref={searchInputRef} value={filter} onChange={onFilterChange} />
       </div>
@@ -190,8 +201,9 @@ export function Sidebar({
         on demand (the explicit override when Follow is off), Follow toggles
         whether navigation moves the tree at all, Collapse All folds every
         branch except the active page's chain, and the settings popover
-        hosts the global display-sort switcher (plan Phase 12; density and
-        backlink controls land there in Phases 14/15).
+        hosts the global display-sort switcher (plan Phase 12) and the
+        row-density switcher (plan Phase 14; backlink controls land there
+        in Phase 15).
       */}
       <div className={classes.treeToolbar} data-testid="tree-toolbar">
         <Tooltip label={UI_TEXT.treeLocateActive} position="bottom">
@@ -247,8 +259,8 @@ export function Sidebar({
             </ActionIcon>
           </Popover.Target>
           <Popover.Dropdown>
-            {/* Global display sort (plan Phase 12). Density (Phase 14) and
-                backlink counts (Phase 15) land here later. */}
+            {/* Global display sort (plan Phase 12) and row density
+                (plan Phase 14). Backlink counts (Phase 15) land here later. */}
             <Select
               label={UI_TEXT.treeSortLabel}
               data-testid="tree-sort-select"
@@ -263,6 +275,24 @@ export function Sidebar({
                 {UI_TEXT.treeSortManualHint}
               </Text>
             ) : null}
+            <Text size="sm" fw={500} mt="sm">
+              {UI_TEXT.treeDensityLabel}
+            </Text>
+            <SegmentedControl
+              fullWidth
+              mt="xs"
+              data-testid="tree-density-control"
+              value={treeDensity ?? 'relaxed'}
+              onChange={(value) => {
+                if (value === 'relaxed' || value === 'dense') {
+                  onTreeDensityChange?.(value)
+                }
+              }}
+              data={[
+                { value: 'relaxed', label: UI_TEXT.treeDensityRelaxed },
+                { value: 'dense', label: UI_TEXT.treeDensityDense }
+              ]}
+            />
           </Popover.Dropdown>
         </Popover>
       </div>
@@ -345,6 +375,7 @@ export function Sidebar({
                 followActive={followActive}
                 onFollowActiveChange={onFollowActiveChange}
                 treeSort={treeSort}
+                treeDensity={treeDensity}
                 activePageId={selectedId}
                 onOpen={(id) => onSelect(id)}
                 hooks={{

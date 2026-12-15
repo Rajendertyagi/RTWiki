@@ -41,7 +41,7 @@ import {
   pageIdentityIconElement
 } from '../../components/page-identity-badge.js'
 import { pageTypeLabel } from '../../components/page-type-badge.js'
-import { UI_TEXT } from '../../config/index.js'
+import { LAYOUT, UI_TEXT } from '../../config/index.js'
 // The library stylesheet ships the row/viewport geometry (absolute-positioned
 // rows inside a relative list container); without it rows never lay out. The
 // layered wrapper places it in `@layer third-party` (see theme/layers.css).
@@ -49,7 +49,7 @@ import './wunderbaum-layered.css'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { Wunderbaum } from 'wunderbaum'
-import type { TreeSort } from '../workspace/layout-preferences.js'
+import type { TreeDensity, TreeSort } from '../workspace/layout-preferences.js'
 import {
   buildForest,
   comparePagesBySort,
@@ -126,6 +126,15 @@ export interface PageTreeHostOptions {
   treeSort?: TreeSort
   branchSorts?: ReadonlyMap<string, TreeSort>
   /**
+   * Row density (plan Phase 14): `'relaxed'` (default) rows are
+   * `LAYOUT.treeRowHeight` tall, `'dense'` rows are
+   * `LAYOUT.treeRowHeightDense` tall. Applied live by `setDensity`
+   * (mutating `rowHeightPx` + the inline `--wb-row-*` vars) and re-applied
+   * after every `load()`; also exposed as `data-density` on the tree
+   * element so CSS can select the dense inner/subfile tokens.
+   */
+  treeDensity?: TreeDensity
+  /**
    * Ids currently on the internal cut clipboard (plan Phase 13). The
    * render hook cannot read React state, so PageTree passes the cut
    * ids here (and keeps them current via `setCutIds`); rows in the set
@@ -144,16 +153,25 @@ function sortSignature(global: TreeSort, overrides: ReadonlyMap<string, TreeSort
 }
 
 /**
- * Real-page row height in px. Must equal --rtwiki-tree-row-height
- * (customization.css): Wunderbaum needs the number for its viewport layout
- * math and cannot read it from the stylesheet, so this constant mirrors the
- * token by hand. Change both together; never change density here alone.
+ * Real-page row height in px for a density. Single source: `LAYOUT`
+ * (config/index.ts), which the theme resolver also publishes as
+ * `--rtwiki-tree-row-height` (and its `-dense` sibling) — Wunderbaum needs
+ * the number for its viewport layout math and cannot read it from the
+ * stylesheet, so both sides read LAYOUT instead of mirroring a literal.
  *
- * `tests/browser/tree-geometry.pwspec.ts` renders a row and compares its
- * measured height against this value, so the two cannot drift apart silently -
- * a mismatch shows up as overlapping or gapped rows rather than as a clean list.
+ * `tests/browser/tree-geometry.pwspec.ts` renders rows under both
+ * densities and compares their measured heights against the published
+ * CSS variable, so the two cannot drift apart silently — a mismatch
+ * shows up as overlapping or gapped rows rather than as a clean list.
  */
-const ROW_HEIGHT_PX = 32
+function rowHeightPxForDensity(density: TreeDensity): number {
+  return density === 'dense' ? LAYOUT.treeRowHeightDense : LAYOUT.treeRowHeight
+}
+
+/** Row inner height in px for a density (row height minus 2px, as LAYOUT derives). */
+function rowInnerHeightPxForDensity(density: TreeDensity): number {
+  return density === 'dense' ? LAYOUT.treeRowInnerHeightDense : LAYOUT.treeRowInnerHeight
+}
 
 /**
  * Double-click guard window for the row quick-create `+` button (plan
@@ -328,6 +346,12 @@ export class PageTreeHost {
    * mount/reload options.
    */
   private cutIds = new Set<string>()
+  /**
+   * Current row density (plan Phase 14). Mirrored from the mount/reload
+   * options and `setDensity`; the constructor's `rowHeightPx` and the
+   * inline `--wb-row-*` custom properties are kept in step with it.
+   */
+  private density: TreeDensity = 'relaxed'
 
   /** Creates and mounts the instance (exactly one per element lifetime). */
   mount(element: HTMLElement, options: PageTreeHostOptions): void {
@@ -338,6 +362,7 @@ export class PageTreeHost {
     this.filterDisplayMode = options.filterMode ?? 'hide'
     this.sortGlobal = options.treeSort ?? 'manual'
     this.branchSorts = options.branchSorts ?? new Map()
+    this.density = options.treeDensity ?? 'relaxed'
     this.cutIds = new Set(options.cutIds ?? [])
     this.lastSortSignature = sortSignature(this.sortGlobal, this.branchSorts)
     this.tree = this.createInstance(element, options)
@@ -366,6 +391,7 @@ export class PageTreeHost {
     this.branchSorts = new Map()
     this.lastSortSignature = ''
     this.cutIds.clear()
+    this.density = 'relaxed'
   }
 
   getInstance(): Wunderbaum | null {
@@ -396,6 +422,12 @@ export class PageTreeHost {
     const sortSignatureNow = sortSignature(this.sortGlobal, this.branchSorts)
     const sortChanged = sortSignatureNow !== this.lastSortSignature
     this.lastSortSignature = sortSignatureNow
+    // Density (plan Phase 14): an absent option keeps the current density.
+    // The dedupe path below applies it live via setDensity; the full-reload
+    // path mutates the option before load() so the fresh nodes render at
+    // the new height (see applyDensityOption).
+    const densityChanged = options.treeDensity !== undefined && options.treeDensity !== this.density
+    const nextDensity = options.treeDensity ?? this.density
     const selectionBefore = new Set(this.selectedIds)
     // Cut-clipboard ids (plan Phase 13): an absent option keeps the
     // current set (PageTree also pushes updates via `setCutIds`); a
@@ -420,6 +452,7 @@ export class PageTreeHost {
         this.pruneHiddenSelection()
       }
       if (sortChanged) this.applySorts()
+      if (densityChanged) this.setDensity(nextDensity)
       if (cutChanged) this.refreshCutMarkers(new Set([...cutBefore, ...this.cutIds]))
       this.applyActive(options.activePageId)
       const selectionChanged =
@@ -438,6 +471,10 @@ export class PageTreeHost {
     // scrollTop (scroll anchoring / applyActive), leaving blank rows.
     const scroller = (tree as unknown as { element?: HTMLElement }).element
     const savedScrollTop = scroller?.scrollTop ?? 0
+    // Mutate the row-height option before load() so the recreated nodes
+    // render at the new density (plan Phase 14); the update('any') below
+    // then paints them without a second density pass.
+    if (densityChanged) this.applyDensityOption(nextDensity)
     tree.load({
       children: forestToNodeData(
         buildForest(options.pages),
@@ -521,6 +558,56 @@ export class PageTreeHost {
     this.branchSorts = branchSorts
     this.lastSortSignature = sortSignature(global, branchSorts)
     this.applySorts()
+  }
+
+  /**
+   * Applies a row-density change live (plan Phase 14), without recreating
+   * the tree: Wunderbaum reads `tree.options.rowHeightPx` on every layout
+   * pass (esm:2245,4697,7000), so mutating the option, updating the inline
+   * `--wb-row-outer/inner-height` custom properties the constructor set
+   * (esm:6519-6521 — inline styles beat the stylesheet bridge in
+   * page-tree.module.css), exposing `data-density` for the CSS inner
+   * tokens, and forcing an immediate `update('any')` re-renders the
+   * virtual window at the new height. Expansion, selection, focus and
+   * the active page are node state, not layout state, so they all survive
+   * untouched — no snapshot/re-seed recreate is needed. The scroll
+   * position is re-pinned afterwards (the browser clamps it to the new
+   * maximum when dense rows shrink the content).
+   */
+  setDensity(density: TreeDensity): void {
+    if (density === this.density) return
+    this.applyDensityOption(density)
+    const tree = this.tree
+    if (!tree) return
+    const scroller = (tree as unknown as { element?: HTMLElement }).element
+    const savedScrollTop = scroller?.scrollTop ?? 0
+    tree.update('any' as never, { immediate: true } as never)
+    if (this.tree !== tree) return
+    if (scroller && scroller.scrollTop !== savedScrollTop) {
+      scroller.scrollTop = savedScrollTop
+      tree.update('scroll' as never, { immediate: true } as never)
+    }
+  }
+
+  /**
+   * Mutates the live row-height inputs for a density without rendering:
+   * the `rowHeightPx` option, the inline `--wb-row-outer/inner-height`
+   * properties, and the `data-density` attribute the dense CSS tokens
+   * key off. Callers render afterwards (`setDensity`'s update, or a
+   * reload's load + update).
+   */
+  private applyDensityOption(density: TreeDensity): void {
+    this.density = density
+    const tree = this.tree
+    if (!tree) return
+    tree.options.rowHeightPx = rowHeightPxForDensity(density)
+    const treeElement = (tree as unknown as { element?: HTMLElement }).element ?? this.element
+    treeElement?.setAttribute('data-density', density)
+    treeElement?.style.setProperty('--wb-row-outer-height', `${rowHeightPxForDensity(density)}px`)
+    treeElement?.style.setProperty(
+      '--wb-row-inner-height',
+      `${rowInnerHeightPxForDensity(density)}px`
+    )
   }
 
   /**
@@ -1214,7 +1301,7 @@ export class PageTreeHost {
       id: 'rtwiki-page-tree',
       debugLevel: 0,
       header: null,
-      rowHeightPx: ROW_HEIGHT_PX,
+      rowHeightPx: rowHeightPxForDensity(this.density),
       quicksearch: true,
       selectMode: 'multi',
       checkbox: false,
@@ -1740,6 +1827,11 @@ export class PageTreeHost {
     const treeElement = (tree as unknown as { element?: HTMLElement }).element
     treeElement?.setAttribute('aria-multiselectable', 'true')
     treeElement?.classList.add('wb-no-select')
+    // Density (plan Phase 14): expose it on the tree root so the dense CSS
+    // tokens in customization.css select the inner/subfile heights. The
+    // constructor already set the inline --wb-row-outer/inner-height from
+    // rowHeightPx above; setDensity keeps all three in step afterwards.
+    treeElement?.setAttribute('data-density', this.density)
 
     // One container-level context menu delegation: every row region opens
     // RTWiki's menu (never the native one); blank space opens the root menu.

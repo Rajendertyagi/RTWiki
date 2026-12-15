@@ -7,7 +7,7 @@ import { debugLog } from '../../diagnostics/debug-log.js'
 import { arrangeOptimisticMove } from '../../hooks/use-pages-controller.js'
 import { RTWIKI_SCROLL } from '../../theme/registry.js'
 import { PAGE_TYPE_REGISTRY } from '../pages/page-type-registry.js'
-import type { TreeSort } from '../workspace/layout-preferences.js'
+import type { TreeDensity, TreeSort } from '../workspace/layout-preferences.js'
 import classes from './page-tree.module.css'
 import { isMoveToAction, TreeContextMenu } from './tree-context-menu.js'
 import {
@@ -104,6 +104,14 @@ interface PageTreeProps {
    * owned by this component (Q14).
    */
   treeSort?: TreeSort
+  /**
+   * Row density (plan Phase 14), persisted by the layout-preferences
+   * owner (App → Sidebar → PageTree). Applied live by the host
+   * (`setDensity`) — expansion, selection and the active page survive
+   * the switch; also rendered as `data-density` on the tree container
+   * so the dense CSS tokens apply.
+   */
+  treeDensity?: TreeDensity
 }
 
 type ContextMenuState =
@@ -167,7 +175,8 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
     filterMode,
     busy,
     followActive,
-    treeSort
+    treeSort,
+    treeDensity
   },
   ref
 ): JSX.Element {
@@ -229,7 +238,8 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
     onCreateRoot,
     onExpandedChange,
     treeSort,
-    branchSorts
+    branchSorts,
+    treeDensity
   })
   callbacksRef.current = {
     pages,
@@ -239,7 +249,8 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
     onCreateRoot,
     onExpandedChange,
     treeSort,
-    branchSorts
+    branchSorts,
+    treeDensity
   }
   const filterModeRef = useRef<'hide' | 'dim' | undefined>(filterMode)
   filterModeRef.current = filterMode
@@ -334,6 +345,7 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
       filterMode: filterModeRef.current,
       treeSort: callbacksRef.current.treeSort,
       branchSorts: callbacksRef.current.branchSorts,
+      treeDensity: callbacksRef.current.treeDensity,
       cutIds: clipboardRef.current?.ids ?? []
     })
 
@@ -393,6 +405,7 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
       filterMode,
       treeSort: treeSort ?? 'manual',
       branchSorts,
+      treeDensity,
       cutIds: clipboardRef.current?.ids ?? []
     })
   }, [pages, makeHostCallbacks, filterMode])
@@ -405,6 +418,17 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
   useEffect(() => {
     hostRef.current?.setTreeSort(treeSort ?? 'manual', branchSorts)
   }, [treeSort, branchSorts])
+
+  // Apply density changes live (no reload): the host mutates rowHeightPx
+  // and the inline --wb-row-* vars, then re-renders the virtual window —
+  // expansion, selection, focus and the active page survive (plan
+  // Phase 14). Declared after the reload effect so a combined
+  // pages+density change reloads first (the reload itself also applies
+  // the density from its options), then this effect re-applies the
+  // latest value (a no-op when the reload already applied it).
+  useEffect(() => {
+    hostRef.current?.setDensity(treeDensity ?? 'relaxed')
+  }, [treeDensity])
 
   // Apply filter text changes in place (no reload): the host clears the
   // selection and calls tree.filterNodes. Declared after the reload effect
@@ -852,6 +876,7 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
         // for the tree.
         className={`${classes.wbHost} ${RTWIKI_SCROLL}`}
         data-testid="page-tree"
+        data-density={treeDensity ?? 'relaxed'}
         data-selected-count={selectedIds.size}
         role="tree"
         aria-label={UI_TEXT.dashboardTitle}

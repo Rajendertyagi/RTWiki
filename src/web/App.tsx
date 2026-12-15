@@ -1231,6 +1231,10 @@ export function App(): JSX.Element {
             }
             treeSort={layoutPrefs.treeSort}
             onTreeSortChange={(next) => persistLayoutPrefs({ ...prefsRef.current, treeSort: next })}
+            treeDensity={layoutPrefs.treeDensity}
+            onTreeDensityChange={(next) =>
+              persistLayoutPrefs({ ...prefsRef.current, treeDensity: next })
+            }
             onImportFile={handleImportFile}
             onExportPage={handleExportPage}
             onQuickEdit={(id) => void openQuickEdit(id)}

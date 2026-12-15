@@ -19,7 +19,7 @@ export const LAYOUT_PREFS_KEY = 'rtwiki.layout.preferences.v1'
 
 export type ThemePreset = 'catppuccin' | 'nord' | 'dark' | 'light'
 
-/** Tree row density (plan Phase 14). Reserved here; consumed by Phase 14. */
+/** Tree row density (plan Phase 14): relaxed (default) or dense rows. */
 export type TreeDensity = 'relaxed' | 'dense'
 
 /**
@@ -40,7 +40,7 @@ export interface LayoutPreferences {
    * tree viewport and expansion stay put until the user locates explicitly.
    */
   followActiveTree: boolean
-  /** Reserved for plan Phase 14 (density toggle in the tree settings popover). */
+  /** Row density (plan Phase 14 density toggle in the tree settings popover). */
   treeDensity: TreeDensity
   /** Reserved for plan Phase 15 (backlink count pill). Default off (Q16). */
   showBacklinkCounts: boolean

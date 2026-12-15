@@ -2,16 +2,26 @@
  * Tree density and interaction metrics (Tree Polish). Single named source
  * for every tree measurement: the Wunderbaum bridge in
  * page-tree.module.css consumes these through its --wb-* variables, and
- * wb-tree-host.ts keeps ROW_HEIGHT_PX in sync for the library's layout
- * math. Values intentionally derive from Mantine tokens where possible so
+ * wb-tree-host.ts reads the same LAYOUT row heights for the library's
+ * layout math. Values intentionally derive from Mantine tokens where possible so
  * light/dark stay consistent. Do not restate these numbers elsewhere.
+ *
+ * Row geometry (row height, inner height, subfile height, icon outer
+ * height) is NOT declared here: it is published from LAYOUT by the theme
+ * resolver in css-variables.ts (`--rtwiki-tree-row-height` and friends),
+ * so the stylesheet, the Home row and the host's `rowHeightPx` cannot
+ * drift apart. The dense block below only *selects* the published dense
+ * tokens under `[data-density="dense"]` (set on the sidebar/tree root by
+ * the `treeDensity` layout preference, plan Phase 14); it declares no
+ * lengths of its own.
  */
+[data-density="dense"] {
+  --rtwiki-tree-row-height: var(--rtwiki-tree-row-height-dense);
+  --rtwiki-tree-row-inner-height: var(--rtwiki-tree-row-inner-height-dense);
+  --rtwiki-tree-subfile-row-height: var(--rtwiki-tree-subfile-row-height-dense);
+}
+
 :root {
-  /* Row geometry — tight but comfortable: 30px rows keep a full click target
-     and visible focus ring while reading denser than the former 32px. */
-  --rtwiki-tree-row-height: 32px;
-  --rtwiki-tree-row-inner-height: 30px;
-  --rtwiki-tree-subfile-row-height: 28px;
   --rtwiki-tree-title-size: 14px;
   /* One horizontal inset for the whole pane. The search field, the Home row and
      every page row must start and end on the same line; they previously used
@@ -28,9 +38,9 @@
      The previous 75% of an 18px box was ~13.5px and read as decoration rather
      than as a disclosure control. */
   --rtwiki-tree-expander-glyph: 80%;
-  /* Icon slots. */
+  /* Icon slots. The outer height is published from LAYOUT (see the note
+     above); only the glyph sizes live here. */
   --rtwiki-tree-icon-size: 18px;
-  --rtwiki-tree-icon-outer-height: 22px;
   --rtwiki-tree-subfile-icon-size: 14px;
   /* Horizontal rhythm: chevron -> icon 2px (tight), icon -> title 5px. */
   --rtwiki-tree-expander-icon-gap: 2px;

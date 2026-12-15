@@ -35,6 +35,22 @@ const TAB_STRIP_HEIGHT = 40
  */
 const VISUAL_PAGE_BLOCK_CHROME_HEIGHT = 29
 
+/**
+ * Page-tree row heights (plan Phase 14): the single source for every tree
+ * row measurement. Relaxed is the default density; dense is the compact
+ * alternative selected by the `treeDensity` layout preference. The inner
+ * height is always the row height minus 2px (the offset Wunderbaum's
+ * constructor applies to `--wb-row-inner-height`), and subfile rows step
+ * down a further 2px from the inner height (row height minus 4px), so
+ * deriving them here keeps the three tokens from drifting apart when a
+ * row height changes. Published to stylesheets as `--rtwiki-tree-row-*`
+ * by the theme resolver (`theme/css-variables.ts`); the tree host reads
+ * the same numbers for Wunderbaum's `rowHeightPx` layout math.
+ */
+const TREE_ROW_HEIGHT = 32
+const TREE_ROW_HEIGHT_DENSE = 26
+const TREE_ICON_OUTER_HEIGHT = 22
+
 export const LAYOUT = {
   /** Height of the tab strip row, which is also the desktop chrome band. */
   tabStripHeight: TAB_STRIP_HEIGHT,
@@ -53,6 +69,20 @@ export const LAYOUT = {
   /** Page-tree pane drag/resize bounds. */
   treePaneMinWidth: 220,
   treePaneMaxWidth: 520,
+  /** Page-tree row height, relaxed density (plan Phase 14). */
+  treeRowHeight: TREE_ROW_HEIGHT,
+  /** Page-tree row height, dense density (plan Phase 14). */
+  treeRowHeightDense: TREE_ROW_HEIGHT_DENSE,
+  /** Row inner height (row height minus 2px), relaxed density. */
+  treeRowInnerHeight: TREE_ROW_HEIGHT - 2,
+  /** Row inner height (row height minus 2px), dense density. */
+  treeRowInnerHeightDense: TREE_ROW_HEIGHT_DENSE - 2,
+  /** Virtual subfile row height (row height minus 4px), relaxed density. */
+  treeSubfileRowHeight: TREE_ROW_HEIGHT - 4,
+  /** Virtual subfile row height (row height minus 4px), dense density. */
+  treeSubfileRowHeightDense: TREE_ROW_HEIGHT_DENSE - 4,
+  /** Tree icon outer height; the icon glyph size does not change with density. */
+  treeIconOuterHeight: TREE_ICON_OUTER_HEIGHT,
   /** Central workspace minimum the narrow-window rule preserves first. */
   workspaceMinWidth: 480,
   /** Settings section-list width; also derives the settings stacking breakpoint. */
@@ -465,6 +495,12 @@ export const UI_TEXT = {
   treeSortCreated: 'Recently created',
   treeSortChildrenBy: 'Sort children by',
   treeSortManualHint: 'Switch to Manual order to reorder pages',
+  // Tree display density (plan Phase 14): the Relaxed/Dense switcher in the
+  // header settings popover. Relaxed rows are LAYOUT.treeRowHeight tall,
+  // Dense rows are LAYOUT.treeRowHeightDense tall.
+  treeDensityLabel: 'Tree density',
+  treeDensityRelaxed: 'Relaxed',
+  treeDensityDense: 'Dense',
   // Internal tree clipboard (plan Phase 13): Cut marks rows dimmed and
   // Paste moves them through the existing move API. Never the OS
   // clipboard, so note titles never leave the app.

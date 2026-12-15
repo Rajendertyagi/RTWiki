@@ -90,6 +90,17 @@ export function buildPrePaintSurfaceVariables(input: ThemeCssVariablesInput): Th
       '--rtwiki-settings-nav-width': `${LAYOUT.settingsNavWidth}px`,
       '--rtwiki-block-controls-min-height': `${LAYOUT.blockControlsMinHeight}px`,
       '--rtwiki-visual-page-block-min-height': `${LAYOUT.visualPageBlockMinHeight}px`,
+      // Page-tree row geometry (plan Phase 14): the single source in LAYOUT,
+      // published here so stylesheets and the tree host read one number. The
+      // `-dense` tokens are selected under `[data-density="dense"]` in
+      // customization.css; the relaxed tokens are the default everywhere.
+      '--rtwiki-tree-row-height': `${LAYOUT.treeRowHeight}px`,
+      '--rtwiki-tree-row-height-dense': `${LAYOUT.treeRowHeightDense}px`,
+      '--rtwiki-tree-row-inner-height': `${LAYOUT.treeRowInnerHeight}px`,
+      '--rtwiki-tree-row-inner-height-dense': `${LAYOUT.treeRowInnerHeightDense}px`,
+      '--rtwiki-tree-subfile-row-height': `${LAYOUT.treeSubfileRowHeight}px`,
+      '--rtwiki-tree-subfile-row-height-dense': `${LAYOUT.treeSubfileRowHeightDense}px`,
+      '--rtwiki-tree-icon-outer-height': `${LAYOUT.treeIconOuterHeight}px`,
       // Focus ring geometry shared by shell chrome controls.
       '--rtwiki-focus-ring-width': `${LAYOUT.focusRingWidth}px`,
       '--rtwiki-focus-ring-offset': `${LAYOUT.focusRingOffset}px`,
