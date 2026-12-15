@@ -1317,7 +1317,7 @@ export function App(): JSX.Element {
             />
           ) : trashOpen ? (
             <TrashView
-              onRestorePage={() => {
+              onRestorePages={() => {
                 controller.refreshPages()
               }}
             />

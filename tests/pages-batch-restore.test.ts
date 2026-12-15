@@ -269,6 +269,70 @@ describe('POST /api/pages/batch-restore', () => {
     expect(body).toEqual({ restoredIds: [], total: 0 })
   })
 
+  it('answers 410 recovery_data_expired and rolls the whole batch back when one snapshot is invalid', async () => {
+    const valid = await createPage('BR Rollback Valid')
+    const invalid = await createPage('BR Rollback Invalid')
+    for (const page of [valid, invalid]) {
+      const single = await app.request(`/api/pages/${page.id}`, {
+        method: 'DELETE',
+        headers: { origin: ORIGIN }
+      })
+      expect(single.status).toBe(200)
+      expect(pageRow(page.id).deleted_at).not.toBeNull()
+    }
+
+    // Invalidate ONE page's pre-delete snapshot. There is no `expires_at`
+    // column: expiry is derived from `captured_at` age, and
+    // `findLatestPreDeleteRevision` EXCLUDES expired or partial (NULL-field)
+    // snapshots, returning null so a normal restore succeeds with reduced
+    // fidelity — aging `captured_at` or NULLing a field would therefore NOT
+    // answer 410 on this path. A corrupt-but-non-NULL `children_snapshot`
+    // passes that filter and reaches `restoreTrashedPageCore`'s strict
+    // validation, which throws RecoveryDataExpiredError (410).
+    const latestPreDeleteRevision = (pageId: string): { id: string; children_snapshot: string } => {
+      const row = db
+        .query(
+          `SELECT id, children_snapshot FROM page_revisions
+           WHERE page_id = ? AND capture_kind = 'before_soft_delete'
+           ORDER BY captured_at DESC, rowid DESC LIMIT 1`
+        )
+        .get(pageId) as { id: string; children_snapshot: string } | undefined
+      if (!row) throw new Error(`no pre-delete revision for ${pageId}`)
+      return row
+    }
+    const invalidRevision = latestPreDeleteRevision(invalid.id)
+    // Sanity: both snapshots are well-formed before invalidation.
+    expect(Array.isArray(JSON.parse(invalidRevision.children_snapshot))).toBe(true)
+    expect(Array.isArray(JSON.parse(latestPreDeleteRevision(valid.id).children_snapshot))).toBe(
+      true
+    )
+    db.run('UPDATE page_revisions SET children_snapshot = ? WHERE id = ?', [
+      'not-valid-json',
+      invalidRevision.id
+    ])
+
+    // Valid page first: shallowest-first ordering keeps input order for
+    // equal depths, so the valid page is restored inside the transaction
+    // BEFORE the invalid one throws — the rollback must undo it.
+    const res = await postJson('/api/pages/batch-restore', { ids: [valid.id, invalid.id] })
+    expect(res.status).toBe(410)
+    const body = (await res.json()) as { error: string; code: string }
+    expect(body.code).toBe('recovery_data_expired')
+
+    // Whole transaction rolled back: BOTH pages are still trashed, and the
+    // valid page recorded no restore operation.
+    expect(pageRow(valid.id).deleted_at).not.toBeNull()
+    expect(pageRow(invalid.id).deleted_at).not.toBeNull()
+    expect(
+      countRows(
+        "SELECT COUNT(*) AS c FROM operation_log WHERE target_page_id = ? AND operation_kind IN ('page.restore', 'page.revision.restore')",
+        valid.id
+      )
+    ).toBe(0)
+    expect((await app.request(`/api/pages/${valid.id}`)).status).toBe(404)
+    expect((await app.request(`/api/pages/${invalid.id}`)).status).toBe(404)
+  })
+
   it('appears in the AI tool manifest while permanent delete stays absent', async () => {
     const res = await app.request('/api/ai/tools')
     expect(res.status).toBe(200)

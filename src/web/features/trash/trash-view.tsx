@@ -47,7 +47,16 @@ const TRASH_TYPE_ICONS: Record<PageTypeIconKey, typeof IconFileText> = {
 }
 
 interface TrashViewProps {
-  onRestorePage?: (pageId: string) => void
+  /**
+   * Called once after a restore (single-row or batch, success or partial
+   * failure) so the App refreshes the sidebar page tree exactly once per
+   * batch instead of once per restored page. The App's handler ignores the
+   * ids and refreshes the whole tree; on a partial failure the exact
+   * committed subset is unknown (the chunked client throws away earlier
+   * chunks' restored ids), so the attempted ids are passed as the refresh
+   * trigger and the whole-tree refresh reconciles reality.
+   */
+  onRestorePages?: (pageIds: string[]) => void
 }
 
 /**
@@ -69,7 +78,7 @@ interface TrashedAttachment {
 
 type TrashTab = 'pages' | 'attachments'
 
-export function TrashView({ onRestorePage }: TrashViewProps): JSX.Element {
+export function TrashView({ onRestorePages }: TrashViewProps): JSX.Element {
   const [trashedPages, setTrashedPages] = useState<Page[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -79,6 +88,10 @@ export function TrashView({ onRestorePage }: TrashViewProps): JSX.Element {
   // permanently deleted elsewhere can never linger as a phantom selection.
   const [selectedPageIds, setSelectedPageIds] = useState<ReadonlySet<string>>(new Set())
   const [confirmRestoreSelected, setConfirmRestoreSelected] = useState(false)
+  // True while a batch restore is in flight: disables (and shows loading on)
+  // the confirmation modal's actions so a double-click cannot fire a
+  // duplicate batch, mirroring DeleteConfirmModal's `confirming` pattern.
+  const [restoring, setRestoring] = useState(false)
   // The header badge reports the collection the reader is actually looking at,
   // so the tab has to be controlled rather than left to Mantine's internal state.
   const [activeTab, setActiveTab] = useState<TrashTab>('pages')
@@ -149,7 +162,7 @@ export function TrashView({ onRestorePage }: TrashViewProps): JSX.Element {
         next.delete(id)
         return next
       })
-      onRestorePage?.(id)
+      onRestorePages?.([id])
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     }
@@ -172,24 +185,31 @@ export function TrashView({ onRestorePage }: TrashViewProps): JSX.Element {
    * Bulk restore of the ticked pages through the chunked batch-restore API.
    * On success the selection clears and both lists refresh: the trash list
    * from the server (the batch may have skipped ids) and the page tree via
-   * `onRestorePage`, exactly as the single-row restore does. On failure a
-   * later chunk may have failed after earlier chunks committed, so the
-   * trash list is refetched to reconcile before the error is shown.
+   * a single `onRestorePages` call carrying every restored id, exactly as
+   * the single-row restore does — one tree refresh per batch, not one per
+   * page. On failure a later chunk may have failed after earlier chunks
+   * committed, so the trash list is refetched AND the page tree refreshed
+   * to reconcile before the error is shown.
    */
   const handleRestoreSelected = async (): Promise<void> => {
+    if (restoring) return
     const ids = [...selectedPageIds]
     if (ids.length === 0) return
+    setRestoring(true)
     setError(null)
     try {
       const restoredIds = await batchRestorePages(ids)
       setConfirmRestoreSelected(false)
       setSelectedPageIds(new Set())
       await fetchTrash()
-      for (const id of restoredIds) onRestorePage?.(id)
+      onRestorePages?.(restoredIds)
     } catch {
       setConfirmRestoreSelected(false)
       await fetchTrash()
+      onRestorePages?.(ids)
       setError(UI_TEXT.trashRestoreFailed)
+    } finally {
+      setRestoring(false)
     }
   }
 
@@ -536,17 +556,25 @@ export function TrashView({ onRestorePage }: TrashViewProps): JSX.Element {
 
       <Modal
         opened={confirmRestoreSelected}
-        onClose={() => setConfirmRestoreSelected(false)}
+        onClose={() => {
+          if (!restoring) setConfirmRestoreSelected(false)
+        }}
         title={countedRestore(UI_TEXT.trashRestoreConfirmTitle)}
         centered
       >
         <Stack gap="md">
           <Text size="sm">{countedRestore(UI_TEXT.trashRestoreConfirmMessage)}</Text>
           <Group justify="flex-end" gap="xs">
-            <Button variant="default" onClick={() => setConfirmRestoreSelected(false)}>
+            <Button
+              variant="default"
+              disabled={restoring}
+              onClick={() => setConfirmRestoreSelected(false)}
+            >
               {UI_TEXT.cancelButton}
             </Button>
             <Button
+              disabled={restoring}
+              loading={restoring}
               onClick={() => {
                 void handleRestoreSelected()
               }}

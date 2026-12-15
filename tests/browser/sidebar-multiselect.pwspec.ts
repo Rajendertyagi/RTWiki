@@ -528,6 +528,92 @@ test.describe('Sidebar multi-select', () => {
     }
   })
 
+  test('Trash select-all checks every row, unchecking one makes it indeterminate, and the counted bulk restore works', async ({
+    page,
+    request
+  }) => {
+    const fx = await seedFixture(request)
+    const [a, b] = fx.childIds as [string, string]
+    await openTree(page, fx)
+
+    await clickRow(page, a, ['Control'])
+    await clickRow(page, b, ['Control'])
+    await expectSelectedCount(page, 2)
+    await page.getByTestId('selection-trash').click()
+    await expectBulkDialog(page)
+    await page.getByRole('button', { name: 'Move 2 to Trash' }).click()
+    await expect(rowById(page, a)).toHaveCount(0, { timeout: 15_000 })
+    await expect(rowById(page, b)).toHaveCount(0)
+
+    await page.locator('nav[aria-label="RTWiki"] button[aria-label="Trash"]').click()
+    await expect(page.locator('main').getByText(`${fx.prefix}-A`)).toBeVisible({
+      timeout: 15_000
+    })
+    await expect(page.locator('main').getByText(`${fx.prefix}-B`)).toBeVisible()
+
+    // The trash list is shared across this file's tests (earlier tests leave
+    // pages trashed), so select-all is asserted against the live row count
+    // rather than assuming exactly these two pages are present.
+    const trashRows = page.locator('main table tbody tr')
+    const total = await trashRows.count()
+    expect(
+      total,
+      'select-all test needs at least the two seeded trashed pages'
+    ).toBeGreaterThanOrEqual(2)
+
+    const restoreSelected = page.getByTestId('trash-restore-selected')
+    await expect(restoreSelected).toBeDisabled()
+    const selectAll = page.locator('main').getByRole('checkbox', { name: 'Select all pages' })
+    const rowCheckbox = (title: string) =>
+      page.locator('main').getByRole('checkbox', { name: `Select ${title}` })
+    const isIndeterminate = async (): Promise<boolean> =>
+      selectAll.evaluate((el) => (el as HTMLInputElement).indeterminate)
+
+    await expect(selectAll).not.toBeChecked()
+    await expect.poll(isIndeterminate).toBe(false)
+
+    // Header select-all checks every row; the counted button names the total.
+    await selectAll.check()
+    await expect(selectAll).toBeChecked()
+    await expect.poll(isIndeterminate).toBe(false)
+    await expect(rowCheckbox(`${fx.prefix}-A`)).toBeChecked()
+    await expect(rowCheckbox(`${fx.prefix}-B`)).toBeChecked()
+    await expect(restoreSelected).toBeEnabled()
+    await expect(restoreSelected).toHaveText(`Restore ${total} selected`)
+
+    // Unchecking one row makes the header indeterminate (not checked) and
+    // drops the counted label by one.
+    await rowCheckbox(`${fx.prefix}-A`).uncheck()
+    await expect(rowCheckbox(`${fx.prefix}-A`)).not.toBeChecked()
+    await expect(rowCheckbox(`${fx.prefix}-B`)).toBeChecked()
+    await expect(selectAll).not.toBeChecked()
+    await expect.poll(isIndeterminate).toBe(true)
+    await expect(restoreSelected).toHaveText(`Restore ${total - 1} selected`)
+
+    // Re-checking the row restores the fully-checked header state.
+    await rowCheckbox(`${fx.prefix}-A`).check()
+    await expect(selectAll).toBeChecked()
+    await expect.poll(isIndeterminate).toBe(false)
+    await expect(restoreSelected).toHaveText(`Restore ${total} selected`)
+
+    // The counted bulk restore works for the whole selection.
+    await restoreSelected.click()
+    await expect(page.getByText(`Restore ${total} pages?`, { exact: true })).toBeVisible({
+      timeout: 15_000
+    })
+    await page.getByRole('button', { name: `Restore ${total}`, exact: true }).click()
+
+    await expect(page.locator('main').getByText(`${fx.prefix}-A`), 'A leaves Trash').toHaveCount(
+      0,
+      { timeout: 15_000 }
+    )
+    await expect(page.locator('main').getByText(`${fx.prefix}-B`), 'B leaves Trash').toHaveCount(0)
+    for (const id of [a, b]) {
+      const res = await request.get(`/api/pages/${id}`)
+      expect(res.status(), `restored page ${id} must be living`).toBe(200)
+    }
+  })
+
   test('chunked bulk Trash partial failure reconciles: committed chunk leaves the tree, survivors stay selected', async ({
     page,
     request
