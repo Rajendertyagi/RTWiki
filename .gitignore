@@ -93,3 +93,4 @@ rtwiki-doc-fuzz-failures/
 # Owner-provided real legacy Office files for the manual rendering check
 # (Track A2, ADR-044). Automated tests use synthetic CFB fixtures instead.
 local-fixtures/
+spikes/parser-harness/target/

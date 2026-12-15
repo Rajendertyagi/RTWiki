@@ -175,11 +175,17 @@ async fn unknown_path_returns_404() {
 /// One raw HTTP/1.1 GET over a real loopback socket. Returns the full
 /// response text. Bounded by `TIMEOUT` at every step.
 async fn http_get_once(addr: SocketAddr) -> Result<String, String> {
+  http_get_path(addr, "/health").await
+}
+
+/// One raw HTTP/1.1 GET of `path` over a real loopback socket. Returns the
+/// full response text. Bounded by `TIMEOUT` at every step.
+async fn http_get_path(addr: SocketAddr, path: &str) -> Result<String, String> {
   let mut stream = timeout(TIMEOUT, tokio::net::TcpStream::connect(addr))
     .await
     .map_err(|_| format!("connect to {addr} timed out"))?
     .map_err(|err| format!("connect to {addr} failed: {err}"))?;
-  let request = format!("GET /health HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n");
+  let request = format!("GET {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n");
   timeout(TIMEOUT, stream.write_all(request.as_bytes()))
     .await
     .map_err(|_| "write timed out".to_string())?
@@ -288,4 +294,51 @@ async fn in_process_rebind_serves_on_new_port_after_cancel() {
     .await
     .expect("second serve task must stop within timeout");
   joined2.expect("second serve task must not panic").expect("second serve must exit cleanly");
+}
+
+/// Phase 1 task 8 drain proof: cancelling the shutdown token while a slow
+/// request is in flight must let that request complete with 200, and only
+/// then end the serve task (both within bounded timeouts). The slow handler
+/// sleeps `SPIKE_SLOW_DELAY_MS` (800 ms); the token is cancelled ~150 ms in,
+/// well inside the handler's sleep, so the request is provably in flight.
+#[tokio::test]
+async fn graceful_shutdown_drains_in_flight_slow_request() {
+  let listener = TcpListener::bind("127.0.0.1:0")
+    .await
+    .expect("bind ephemeral listener");
+  let addr = listener.local_addr().expect("listener local addr");
+  let token = CancellationToken::new();
+  let handle = tokio::spawn(serve_on(listener, build_router(None), token.clone()));
+
+  // Bounded readiness poll before the real request.
+  let _ = http_get_health_eventually(addr).await;
+
+  // Start the slow request in the background, then cancel mid-flight.
+  let slow_addr = addr;
+  let slow = tokio::spawn(async move { http_get_path(slow_addr, "/api/spike/slow").await });
+  timeout(TIMEOUT, tokio::time::sleep(Duration::from_millis(150)))
+    .await
+    .expect("settle sleep must not hang");
+  token.cancel();
+
+  // The in-flight request must still complete with 200 (drained, not cut).
+  let response = timeout(TIMEOUT, slow)
+    .await
+    .expect("slow request task must finish within timeout")
+    .expect("slow request task must not panic")
+    .expect("slow request must complete, not be cut by shutdown");
+  assert!(
+    response.contains("200"),
+    "in-flight slow request must complete with 200 during drain; response: {response}"
+  );
+  assert!(
+    response.contains("\"slow\""),
+    "slow response body must arrive intact; response: {response}"
+  );
+
+  // Only after the drain does the serve task end — bounded.
+  let joined = timeout(TIMEOUT, handle)
+    .await
+    .expect("serve task must end within timeout after drain");
+  joined.expect("serve task must not panic").expect("serve must exit cleanly");
 }

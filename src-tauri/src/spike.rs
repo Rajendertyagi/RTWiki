@@ -36,6 +36,11 @@ pub const SPIKE_PORT_ENV: &str = "RTWIKI_SPIKE_PORT";
 /// spike can run beside the Bun sidecar without interfering with it.
 pub const SPIKE_DEFAULT_PORT: u16 = 18080;
 
+/// How long the spike-only slow handler sleeps before answering. Long enough
+/// for a test to cancel the shutdown token mid-flight (Phase 1 task 8 drain
+/// proof), short enough to keep the test fast.
+pub const SPIKE_SLOW_DELAY_MS: u64 = 800;
+
 /// Typed spike errors (single `thiserror` enum; the production
 /// `core/error.rs` mapping to HTTP responses is a Phase 2+ concern).
 #[derive(Debug, thiserror::Error)]
@@ -235,6 +240,16 @@ async fn spike_ping(
   })
 }
 
+/// Spike-only slow handler (Phase 1 task 8): sleeps, then answers 200. It
+/// exists solely so the drain test can cancel the shutdown token while this
+/// request is in flight and prove graceful shutdown lets it finish. It is
+/// registered as a plain Axum route below — never in the OpenAPI document,
+/// never `ai-safe`, never part of any production manifest.
+async fn spike_slow() -> Json<Value> {
+  tokio::time::sleep(std::time::Duration::from_millis(SPIKE_SLOW_DELAY_MS)).await;
+  Json(json!({ "slow": true }))
+}
+
 /// Derive the AI tool list from a generated OpenAPI document: every operation
 /// tagged `ai-safe`, sorted by path then method for a stable manifest. This
 /// mirrors the production policy (no second hand-authored tool list).
@@ -295,6 +310,9 @@ pub fn build_router(web_dir: Option<PathBuf>) -> Router {
   let openapi_spec = spec.clone();
   let tools_spec = spec.clone();
   let mut router = api_router
+    // Spike-only drain proof (Phase 1 task 8); deliberately outside the
+    // OpenApiRouter so it never enters the spec or the AI tool manifest.
+    .route("/api/spike/slow", get(spike_slow))
     .route(
       "/openapi.json",
       get(move || {

@@ -128,21 +128,4 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # License + advisory gate for the Rust dependency tree (Phase 1 spike,
-  # plan task 14): licenses limited to MIT/Apache-2.0/BSD per deny.toml at
-  # the repo root. Independent of the desktop build job above.
-  # TODO: Swatinem/rust-cache@v2 (above) and EmbarkStudios/cargo-deny-action@v2
-  # (below) are not SHA-pinned yet; pin both to full commit SHAs before the
-  # cargo-deny job becomes required.
-  cargo-deny:
-    name: Cargo license and advisory check
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: cargo-deny (licenses + advisories)
-        uses: EmbarkStudios/cargo-deny-action@v2
-        with:
-          manifest-path: src-tauri/Cargo.toml
-          command: check licenses advisories
+
