@@ -648,4 +648,180 @@ test.describe('Tree keyboard hierarchy and cut/paste', () => {
     expect(batchMoveBodies[0]?.moves.map((move) => move.id)).toEqual([a.id, b.id])
     expect(batchMoveBodies[0]?.moves.every((move) => move.newParentId === dest.id)).toBe(true)
   })
+
+  test('paste of a page trashed elsewhere is refused by the server, reported, and reconciled away', async ({
+    page,
+    request
+  }) => {
+    const prefix = uniqueTitle('CP15')
+    const source = await seedPage(request, `${prefix}-S`)
+    const x = await seedPage(request, `${prefix}-X`, source.id)
+    const dest = await seedPage(request, `${prefix}-D`)
+    const existing = await seedPage(request, `${prefix}-Existing`, dest.id)
+
+    await openTree(page)
+    await expandRow(page, source.id)
+    await expandRow(page, dest.id)
+
+    await clickRow(page, x.id, ['Control'])
+    await focusTree(page)
+    await page.keyboard.press('Control+x')
+    await expect(rowById(page, x.id)).toHaveAttribute('data-cut', 'true')
+
+    // Trash X through the API, bypassing the UI: the tree's page list is
+    // stale until the next refetch, so the clipboard still names X.
+    const trashed = await request.delete(`/api/pages/${x.id}`)
+    expect(trashed.status()).toBe(200)
+
+    await clickRow(page, dest.id)
+    await expectTabSelected(page, `${prefix}-D`)
+    await focusTree(page)
+    await page.keyboard.press('Control+v')
+
+    // Actual behaviour, pinned here: paste filters ids against the CURRENT
+    // pages list, which is stale in this arrangement, so X is not skipped
+    // locally — the move is attempted, the server refuses the trashed page
+    // (404), and the controller reports the error and refetches. The
+    // refetch reconciles X out of the tree and prunes it from the
+    // clipboard. (A silent skip would need a fresh pages list at paste
+    // time, which no UI path provides while the cut stays armed; surfacing
+    // the refusal matches the never-silently-drop-content rule.)
+    await expect(page.getByText('Page not found')).toBeVisible({ timeout: 15_000 })
+    await expect(rowById(page, x.id)).toHaveCount(0, { timeout: 15_000 })
+    expect((await getPage(request, existing.id)).parentId).toBe(dest.id)
+    const xRes = await request.get(`/api/pages/${x.id}`)
+    expect(xRes.status(), 'X stays trashed; paste must not resurrect it').toBe(404)
+
+    // Clipboard pruned with X: a second paste is a no-op, dest unchanged.
+    await focusTree(page)
+    await page.keyboard.press('Control+v')
+    await page.waitForTimeout(500)
+    expect((await getPage(request, existing.id)).parentId).toBe(dest.id)
+  })
+
+  test('paste under a non-manual sort proceeds as an append (no sort guard on paste)', async ({
+    page,
+    request
+  }) => {
+    const prefix = uniqueTitle('CP16')
+    const source = await seedPage(request, `${prefix}-S`)
+    const mover = await seedPage(request, `${prefix}-Mover`, source.id)
+    const dest = await seedPage(request, `${prefix}-D`)
+    const existingB = await seedPage(request, `${prefix}-BExisting`, dest.id)
+    const existingA = await seedPage(request, `${prefix}-AExisting`, dest.id)
+
+    await openTree(page)
+    await expandRow(page, source.id)
+    await expandRow(page, dest.id)
+    await setGlobalSort(page, 'Title (A to Z)')
+
+    await clickRow(page, mover.id, ['Control'])
+    await focusTree(page)
+    await page.keyboard.press('Control+x')
+    await expect(rowById(page, mover.id)).toHaveAttribute('data-cut', 'true')
+
+    await clickRow(page, dest.id)
+    await expectTabSelected(page, `${prefix}-D`)
+    await focusTree(page)
+    await page.keyboard.press('Control+v')
+
+    // Documented-by-code behaviour: unlike indent/outdent (CP6) and drag,
+    // pasteClipboard has NO effective-sort guard — it appends at the end
+    // (MAX_SAFE_INTEGER, clamped server-side), which is meaningful under
+    // any display sort. So the paste proceeds under Title (A to Z): the
+    // mover becomes dest's last child by server position, the display
+    // order stays title-sorted, and the sort is not switched for the user.
+    await expectParent(request, mover.id, dest.id)
+    await expectSiblingOrder(
+      request,
+      dest.id,
+      [existingB.id, existingA.id, mover.id],
+      [existingB.id, existingA.id, mover.id]
+    )
+    await expect(rowById(page, mover.id)).not.toHaveAttribute('data-cut', 'true')
+
+    await setGlobalSort(page, 'Manual order')
+  })
+
+  test('failed multi-page paste keeps the cut armed and moves nothing; retry succeeds and clears', async ({
+    page,
+    request
+  }) => {
+    const prefix = uniqueTitle('CP17')
+    const source = await seedPage(request, `${prefix}-S`)
+    const a = await seedPage(request, `${prefix}-A`, source.id)
+    const b = await seedPage(request, `${prefix}-B`, source.id)
+    const c = await seedPage(request, `${prefix}-C`, source.id)
+    const dest = await seedPage(request, `${prefix}-D`)
+    const existing = await seedPage(request, `${prefix}-Existing`, dest.id)
+
+    await openTree(page)
+    await expandRow(page, source.id)
+    await expandRow(page, dest.id)
+
+    await clickRow(page, a.id, ['Control'])
+    await clickRow(page, b.id, ['Control'])
+    await focusTree(page)
+    await page.keyboard.press('Control+x')
+    await expect(rowById(page, a.id)).toHaveAttribute('data-cut', 'true')
+    await expect(rowById(page, b.id)).toHaveAttribute('data-cut', 'true')
+
+    // Fail the first batch-move at the route; let the retry through.
+    let failNext = true
+    const batchMoveBodies: Array<{
+      moves: Array<{ id: string; newParentId: string | null }>
+    }> = []
+    await page.route('**/api/pages/batch-move', async (route) => {
+      const req = route.request()
+      if (req.method() !== 'POST') {
+        await route.continue()
+        return
+      }
+      batchMoveBodies.push(
+        JSON.parse(req.postData() ?? '') as {
+          moves: Array<{ id: string; newParentId: string | null }>
+        }
+      )
+      if (failNext) {
+        failNext = false
+        await route.fulfill({
+          status: 500,
+          contentType: 'application/json',
+          body: JSON.stringify({ error: 'Simulated paste failure' })
+        })
+        return
+      }
+      await route.continue()
+    })
+
+    await clickRow(page, dest.id)
+    await expectTabSelected(page, `${prefix}-D`)
+    await focusTree(page)
+    await page.keyboard.press('Control+v')
+
+    // Error reported (asserted first: the banner auto-clears), nothing
+    // moved, and the clipboard stays armed for a retry — the
+    // pasteClipboard contract — even though the failed batch hook
+    // refetched to reconcile (the refetch only prunes vanished ids).
+    await expect(page.getByText('Simulated paste failure')).toBeVisible({ timeout: 15_000 })
+    expect((await getPage(request, a.id)).parentId).toBe(source.id)
+    expect((await getPage(request, b.id)).parentId).toBe(source.id)
+    await expect(rowById(page, a.id)).toHaveAttribute('data-cut', 'true')
+    await expect(rowById(page, b.id)).toHaveAttribute('data-cut', 'true')
+
+    // Retry: the same armed cut now goes through and clears.
+    await focusTree(page)
+    await page.keyboard.press('Control+v')
+
+    await expectParent(request, a.id, dest.id)
+    await expectParent(request, b.id, dest.id)
+    await expectSiblingOrder(request, dest.id, [existing.id, a.id, b.id], [existing.id, a.id, b.id])
+    expect((await getPage(request, c.id)).parentId).toBe(source.id)
+    await expect(rowById(page, a.id)).not.toHaveAttribute('data-cut', 'true')
+    await expect(rowById(page, b.id)).not.toHaveAttribute('data-cut', 'true')
+    await expectSelectedCount(page, 0)
+    expect(batchMoveBodies).toHaveLength(2)
+    expect(batchMoveBodies[1]?.moves.map((move) => move.id)).toEqual([a.id, b.id])
+    expect(batchMoveBodies[1]?.moves.every((move) => move.newParentId === dest.id)).toBe(true)
+  })
 })

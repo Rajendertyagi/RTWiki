@@ -3,6 +3,7 @@ import { BatchMovePagesSchema, PageMoveSchema } from '@rtwiki/shared/schemas/pag
 import {
   BatchCreatePagesSchema,
   BatchDeletePagesSchema,
+  BatchRestorePagesSchema,
   ConvertPageSchema,
   CreatePageSchema,
   UpdateDiagramSourceSchema,
@@ -296,6 +297,47 @@ export function createPageRoutes(getDbFn: () => ReturnType<typeof getDb>, logger
       } catch (err) {
         if (err instanceof service.HierarchyError) {
           return c.json({ error: err.message }, err.status)
+        }
+        return internalErrorResponse(c, err, logger)
+      }
+    }
+  )
+
+  // Atomic batch trash restore. Registered beside `POST /batch-delete` and
+  // `POST /batch-move`, before any `/:id` route, so `batch-restore` can never
+  // be read as a page id. The service owns the single BEGIN IMMEDIATE and the
+  // shallowest-first ordering; unknown or not-trashed ids are skipped, so an
+  // all-unknown batch is a 200 with an empty list, not a 400. Like the single
+  // restore it is ai-safe: restoring is reversible (the page can be trashed
+  // again), unlike permanent delete, which stays single-ID and untagged.
+  routes.post(
+    '/batch-restore',
+    describeRoute({
+      tags: [AI_SAFE_TAG],
+      summary: 'Restore several trashed pages',
+      description:
+        'Restores multiple pages from the trash in one transaction, shallowest-first, so a restored parent is living again before its restored children land under it. Unknown and not-trashed ids are skipped; skipped ids are those absent from restoredIds.',
+      requestBody: {
+        required: true,
+        content: { 'application/json': { schema: resolver(BatchRestorePagesSchema) } }
+      },
+      responses: {
+        200: { description: 'Restored page ids ({ restoredIds, total })' },
+        400: { description: 'Invalid input; nothing was restored' },
+        410: { description: 'A pre-delete snapshot has expired; nothing was restored' }
+      }
+    }),
+    jsonRequestGuard(MAX_PAGE_JSON_BODY_BYTES),
+    validator('json', BatchRestorePagesSchema, rtwikiValidationHook),
+    (c) => {
+      try {
+        const db = getDbFn()
+        const { ids } = c.req.valid('json')
+        const restoredIds = service.restorePages(db, ids)
+        return c.json({ restoredIds, total: restoredIds.length })
+      } catch (err) {
+        if (err instanceof service.RecoveryDataExpiredError) {
+          return c.json({ error: err.message, code: 'recovery_data_expired' }, 410)
         }
         return internalErrorResponse(c, err, logger)
       }

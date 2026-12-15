@@ -2,6 +2,7 @@ import { z } from 'zod'
 import {
   MAX_BATCH_DELETE_PAGES,
   MAX_BATCH_PAGES,
+  MAX_BATCH_RESTORE_PAGES,
   MAX_PAGE_TITLE_LENGTH,
   MAX_TEXT_SOURCE_CHARS
 } from '../constants/index.js'
@@ -120,6 +121,19 @@ export const BatchDeletePagesSchema = z.object({
 })
 
 export type BatchDeletePagesInput = z.infer<typeof BatchDeletePagesSchema>
+
+/**
+ * Payload for `POST /api/pages/batch-restore`. The count ceiling is the shared
+ * `MAX_BATCH_RESTORE_PAGES`, so one request cannot ask for unbounded restore
+ * work; a client with a larger selection chunks it. Unknown or not-trashed
+ * ids are not a schema concern — the service skips them and reports only the
+ * pages it actually restored.
+ */
+export const BatchRestorePagesSchema = z.object({
+  ids: z.array(z.string().uuid()).min(1).max(MAX_BATCH_RESTORE_PAGES)
+})
+
+export type BatchRestorePagesInput = z.infer<typeof BatchRestorePagesSchema>
 
 export type CreatePageInput = z.infer<typeof CreatePageSchema>
 export type UpdatePageInput = z.infer<typeof UpdatePageSchema>

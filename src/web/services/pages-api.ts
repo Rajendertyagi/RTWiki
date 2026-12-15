@@ -1,4 +1,8 @@
-import { MAX_BATCH_DELETE_PAGES, MAX_BATCH_MOVE_PAGES } from '@rtwiki/shared/constants'
+import {
+  MAX_BATCH_DELETE_PAGES,
+  MAX_BATCH_MOVE_PAGES,
+  MAX_BATCH_RESTORE_PAGES
+} from '@rtwiki/shared/constants'
 import type { CreatePageRequest, Page, UpdatePageRequest } from '@rtwiki/shared/contracts/pages'
 
 const API_BASE = '/api'
@@ -358,6 +362,35 @@ export async function batchDeletePages(ids: string[], signal?: AbortSignal): Pro
     trashedIds.push(...data.trashedIds)
   }
   return trashedIds
+}
+
+/**
+ * Restores many trashed pages through `POST /api/pages/batch-restore`,
+ * chunked at the shared `MAX_BATCH_RESTORE_PAGES` cap the server schema
+ * enforces. Chunks run sequentially so a failure stops the batch instead of
+ * racing further transactions; the merged `restoredIds` of every completed
+ * chunk is returned (ids the server skipped — unknown or not trashed — are
+ * simply absent; a restored parent lands before its restored children
+ * server-side, shallowest-first).
+ */
+export async function batchRestorePages(ids: string[], signal?: AbortSignal): Promise<string[]> {
+  const restoredIds: string[] = []
+  for (let start = 0; start < ids.length; start += MAX_BATCH_RESTORE_PAGES) {
+    const chunk = ids.slice(start, start + MAX_BATCH_RESTORE_PAGES)
+    const res = await fetch(`${API_BASE}/pages/batch-restore`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ids: chunk }),
+      signal
+    })
+    if (!res.ok) {
+      const body = (await res.json()) as ApiError
+      throw new Error(body.error || `Failed to restore pages (${res.status})`)
+    }
+    const data = (await res.json()) as { restoredIds: string[] }
+    restoredIds.push(...data.restoredIds)
+  }
+  return restoredIds
 }
 
 /**

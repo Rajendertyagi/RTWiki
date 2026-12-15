@@ -1084,6 +1084,120 @@ export interface RestorePageInput {
   requireTrashed?: boolean
 }
 
+/**
+ * Restores ONE trashed page inside the caller's transaction, using the exact
+ * steps the single trash restore has always used: resolve the pre-delete
+ * snapshot when one is named, validate it whole before any write, capture the
+ * current trashed state as a `before_restore` revision so the restore itself
+ * is undoable, hand the hierarchy/link/search recovery to
+ * `repo.restorePageCore`, and log the operation. The caller owns the
+ * `BEGIN IMMEDIATE`; a throw (expired or corrupt snapshot) propagates so the
+ * caller rolls back. Returns null when the page is missing or not trashed.
+ *
+ * `restoreIdentity` is forwarded to the repository core: a normal trash
+ * restore (single or batch) leaves the row's icon/colour/flags as they were
+ * when trashed; only an explicit undo to a named revision overwrites them.
+ */
+function restoreTrashedPageCore(
+  db: Database,
+  id: string,
+  actor: RecoveryActor,
+  options: { revisionId?: string; restoreIdentity: boolean }
+): Page | null {
+  const existing = db
+    .query(
+      'SELECT id, title, content, page_type, parent_id, position, created_at, updated_at, deleted_at, version, icon, color, is_template, is_snippet FROM pages WHERE id = ?'
+    )
+    .get(id) as Record<string, unknown> | undefined
+  if (!existing || existing.deleted_at === null) return null
+
+  const pageType = String(existing.page_type) as PageType
+  const currentContent = String(existing.content ?? '')
+
+  let revision: repo.RevisionSnapshot | undefined
+  let children: repo.ChildSnapshot[] | undefined
+  let links: string[] | undefined
+  let searchContent: string
+
+  if (options.revisionId !== undefined) {
+    revision = repo.getRevision(db, options.revisionId, id) ?? undefined
+    if (!revision || isExpired(revision.capturedAt)) {
+      throw new RecoveryDataExpiredError()
+    }
+    // Validate every required snapshot field BEFORE any mutation. A partial
+    // or corrupt snapshot is treated exactly like an expired one: 410, no
+    // writes, no half-restored page.
+    if (
+      revision.searchContent === null ||
+      revision.childrenSnapshot === null ||
+      revision.linksSnapshot === null
+    ) {
+      throw new RecoveryDataExpiredError()
+    }
+    try {
+      const parsedChildren: unknown = JSON.parse(revision.childrenSnapshot)
+      const parsedLinks: unknown = JSON.parse(revision.linksSnapshot)
+      if (!Array.isArray(parsedChildren) || !Array.isArray(parsedLinks)) {
+        throw new RecoveryDataExpiredError()
+      }
+      children = parsedChildren as repo.ChildSnapshot[]
+      links = parsedLinks as string[]
+    } catch (err) {
+      if (err instanceof RecoveryDataExpiredError) throw err
+      throw new RecoveryDataExpiredError()
+    }
+    // As in the living-page undo path, the snapshot's search text is immutable
+    // history and may carry text from an attachment that has since been
+    // trashed. Recompute from the restored content under CURRENT attachment
+    // visibility; leave the revision row untouched.
+    searchContent = searchContentForPage(db, revision.pageType, revision.content)
+  } else {
+    searchContent = searchContentForPage(db, pageType, currentContent)
+  }
+
+  // Capture the current trashed state so the restore itself is undoable.
+  const beforeRevisionId = captureRevisionCore(
+    db,
+    {
+      id: String(existing.id),
+      title: String(existing.title ?? ''),
+      content: currentContent,
+      pageType,
+      parentId: (existing.parent_id as string) || null,
+      position: Number(existing.position ?? 0),
+      createdAt: String(existing.created_at),
+      updatedAt: String(existing.updated_at),
+      deletedAt: String(existing.deleted_at),
+      version: Number(existing.version ?? 0),
+      icon: (existing.icon as NoteIcon) ?? null,
+      color: (existing.color as NoteColor) ?? null,
+      isTemplate: Number(existing.is_template ?? 0) !== 0,
+      isSnippet: Number(existing.is_snippet ?? 0) !== 0
+    },
+    searchContentForPage(db, pageType, currentContent),
+    'before_restore',
+    actor
+  )
+
+  const page = repo.restorePageCore(db, id, {
+    revision,
+    children,
+    links,
+    searchContent,
+    restoreIdentity: options.restoreIdentity,
+    actor
+  })
+  if (page === null) return null
+  logOperationCore(
+    db,
+    revision ? 'page.revision.restore' : 'page.restore',
+    id,
+    beforeRevisionId,
+    actor
+  )
+  return page
+}
+
 export function restorePage(db: Database, id: string, input: RestorePageInput = {}): Page | null {
   const resolvedActor = resolveActor(input.actor)
   db.run('BEGIN IMMEDIATE')
@@ -1168,95 +1282,111 @@ export function restorePage(db: Database, id: string, input: RestorePageInput = 
     }
 
     // --- Trashed page: existing restore-to-living behaviour (unchanged) -----
-    let revision: repo.RevisionSnapshot | undefined
-    let children: repo.ChildSnapshot[] | undefined
-    let links: string[] | undefined
-    let searchContent: string
-
-    if (input.revisionId !== undefined) {
-      revision = repo.getRevision(db, input.revisionId, id) ?? undefined
-      if (!revision || isExpired(revision.capturedAt)) {
-        throw new RecoveryDataExpiredError()
-      }
-      // Validate every required snapshot field BEFORE any mutation. A partial
-      // or corrupt snapshot is treated exactly like an expired one: 410, no
-      // writes, no half-restored page.
-      if (
-        revision.searchContent === null ||
-        revision.childrenSnapshot === null ||
-        revision.linksSnapshot === null
-      ) {
-        throw new RecoveryDataExpiredError()
-      }
-      try {
-        const parsedChildren: unknown = JSON.parse(revision.childrenSnapshot)
-        const parsedLinks: unknown = JSON.parse(revision.linksSnapshot)
-        if (!Array.isArray(parsedChildren) || !Array.isArray(parsedLinks)) {
-          throw new RecoveryDataExpiredError()
-        }
-        children = parsedChildren as repo.ChildSnapshot[]
-        links = parsedLinks as string[]
-      } catch (err) {
-        if (err instanceof RecoveryDataExpiredError) throw err
-        throw new RecoveryDataExpiredError()
-      }
-      // As in the living-page undo path, the snapshot's search text is immutable
-      // history and may carry text from an attachment that has since been
-      // trashed. Recompute from the restored content under CURRENT attachment
-      // visibility; leave the revision row untouched.
-      searchContent = searchContentForPage(db, revision.pageType, revision.content)
-    } else {
-      searchContent = searchContentForPage(db, pageType, currentContent)
-    }
-
-    // Capture the current trashed state so the restore itself is undoable.
-    const beforeRevisionId = captureRevisionCore(
-      db,
-      {
-        id: String(existing.id),
-        title: String(existing.title ?? ''),
-        content: currentContent,
-        pageType,
-        parentId: (existing.parent_id as string) || null,
-        position: Number(existing.position ?? 0),
-        createdAt: String(existing.created_at),
-        updatedAt: String(existing.updated_at),
-        deletedAt: String(existing.deleted_at),
-        version: Number(existing.version ?? 0),
-        icon: (existing.icon as NoteIcon) ?? null,
-        color: (existing.color as NoteColor) ?? null,
-        isTemplate: Number(existing.is_template ?? 0) !== 0,
-        isSnippet: Number(existing.is_snippet ?? 0) !== 0
-      },
-      searchContentForPage(db, pageType, currentContent),
-      'before_restore',
-      resolvedActor
-    )
-
-    const page = repo.restorePageCore(db, id, {
-      revision,
-      children,
-      links,
-      searchContent,
-      // A normal trash restore (requireTrashed) keeps the row's identity; an
-      // explicit undo to a named revision overwrites it with the snapshot's
-      // values, NULL included (owner decisions 4 and 5).
-      restoreIdentity: input.requireTrashed !== true,
-      actor: resolvedActor
+    // A normal trash restore (requireTrashed) keeps the row's identity; an
+    // explicit undo to a named revision overwrites it with the snapshot's
+    // values, NULL included (owner decisions 4 and 5).
+    const page = restoreTrashedPageCore(db, id, resolvedActor, {
+      revisionId: input.revisionId,
+      restoreIdentity: input.requireTrashed !== true
     })
-    if (page === null) {
-      db.run('COMMIT')
-      return null
-    }
-    logOperationCore(
-      db,
-      revision ? 'page.revision.restore' : 'page.restore',
-      id,
-      beforeRevisionId,
-      resolvedActor
-    )
     db.run('COMMIT')
     return page
+  } catch (err) {
+    db.run('ROLLBACK')
+    throw err
+  }
+}
+
+/**
+ * Restores several trashed pages in ONE write transaction, reusing the exact
+ * per-page core the single trash restore uses (`restoreTrashedPageCore`:
+ * newest pre-delete snapshot, `before_restore` revision, hierarchy/link/
+ * search recovery, operation log), so a batch can never diverge from the
+ * single-page behaviour. The single-restore route resolves the newest
+ * pre-delete snapshot per page; this batch does the same inside the
+ * transaction. A throw (expired/corrupt snapshot) rolls the whole batch
+ * back — all-or-nothing, like `createPagesBatch`.
+ *
+ * Normalization happens before anything is restored, because restoring a
+ * page rewrites parent/position rows. The requested ids are deduped and
+ * unknown or not-trashed ids are dropped (an all-unknown batch returns an
+ * empty list rather than failing, mirroring `softDeletePages`).
+ *
+ * Parent/child pairs requested together — the decision, from the
+ * single-restore semantics in `restorePageCore`: survivors are restored
+ * SHALLOWEST-FIRST (depth = ancestor count over the stored `parent_id`
+ * chain, trashed rows included, computed before any restore; ties keep
+ * input order), the opposite of batch-delete's deepest-first. Restoring
+ * an ancestor first means a descendant whose pre-delete snapshot records
+ * that ancestor as its parent (the batch-delete case: the descendant was
+ * trashed first, so its snapshot parent is the ancestor) finds its parent
+ * living again and lands under it at its recorded position, instead of
+ * taking the single-restore root fallback for a still-trashed parent.
+ * Each page still returns to the location its OWN snapshot recorded:
+ * a child that was trashed only after its parent's trash had promoted it
+ * (its snapshot parent is the grandparent) lands at the grandparent, and
+ * a restored parent never claims a trashed child — the repository core's
+ * eligible-children rule only reclaims LIVING promoted children, whose
+ * structure_version still matches. A child restored without its parent
+ * keeps the single-restore behaviour exactly: root fallback when the
+ * recorded parent is still trashed or gone.
+ *
+ * Returns the ids actually restored, in that deterministic
+ * shallowest-first order.
+ */
+export function restorePages(db: Database, ids: string[], actor?: RecoveryActor): string[] {
+  const resolvedActor = resolveActor(actor)
+  db.run('BEGIN IMMEDIATE')
+  try {
+    // Dedupe, preserving first-seen input order.
+    const requested: string[] = []
+    const seen = new Set<string>()
+    for (const id of ids) {
+      if (seen.has(id)) continue
+      seen.add(id)
+      requested.push(id)
+    }
+
+    // Trashed pages only, with depth computed BEFORE anything is restored
+    // (a restore rewrites parent_id/position, so the original chain would
+    // be gone afterwards). The walk reads stored parent_id rows directly —
+    // trashed ancestors included — and the visited set bounds it if the
+    // stored hierarchy were ever cyclic.
+    const rowOf = (
+      id: string
+    ): { parent_id: string | null; deleted_at: string | null } | undefined =>
+      db.query('SELECT parent_id, deleted_at FROM pages WHERE id = ?').get(id) as
+        | { parent_id: string | null; deleted_at: string | null }
+        | undefined
+    const candidates: Array<{ id: string; index: number; depth: number }> = []
+    requested.forEach((id, index) => {
+      const row = rowOf(id)
+      if (!row || row.deleted_at === null) return
+      let depth = 0
+      const visited = new Set<string>([id])
+      let parentId = row.parent_id
+      while (parentId !== null && parentId !== undefined) {
+        if (visited.has(parentId)) break
+        visited.add(parentId)
+        depth += 1
+        parentId = rowOf(parentId)?.parent_id ?? null
+      }
+      candidates.push({ id, index, depth })
+    })
+    candidates.sort((a, b) => a.depth - b.depth || a.index - b.index)
+
+    const restoredIds: string[] = []
+    for (const candidate of candidates) {
+      const revisionId = repo.findLatestPreDeleteRevision(db, candidate.id)?.id
+      const page = restoreTrashedPageCore(db, candidate.id, resolvedActor, {
+        revisionId,
+        restoreIdentity: false
+      })
+      if (page !== null) restoredIds.push(candidate.id)
+    }
+
+    db.run('COMMIT')
+    return restoredIds
   } catch (err) {
     db.run('ROLLBACK')
     throw err

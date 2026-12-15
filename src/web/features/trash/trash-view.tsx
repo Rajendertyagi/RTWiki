@@ -3,6 +3,7 @@ import {
   Badge,
   Button,
   Card,
+  Checkbox,
   Container,
   Group,
   Modal,
@@ -26,6 +27,7 @@ import {
 import { useCallback, useEffect, useState } from 'react'
 import { EmptyState } from '../../components/workspace-state.js'
 import { UI_TEXT } from '../../config/index.js'
+import { batchRestorePages } from '../../services/pages-api.js'
 import { PAGE_TYPE_REGISTRY, type PageTypeIconKey } from '../pages/page-type-registry.js'
 import classes from './trash-view.module.css'
 
@@ -72,6 +74,11 @@ export function TrashView({ onRestorePage }: TrashViewProps): JSX.Element {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null)
+  // Bulk-restore selection (pages tab): ids ticked for one counted restore.
+  // Pruned whenever the trash list is refetched, so a page restored or
+  // permanently deleted elsewhere can never linger as a phantom selection.
+  const [selectedPageIds, setSelectedPageIds] = useState<ReadonlySet<string>>(new Set())
+  const [confirmRestoreSelected, setConfirmRestoreSelected] = useState(false)
   // The header badge reports the collection the reader is actually looking at,
   // so the tab has to be controlled rather than left to Mantine's internal state.
   const [activeTab, setActiveTab] = useState<TrashTab>('pages')
@@ -94,6 +101,11 @@ export function TrashView({ onRestorePage }: TrashViewProps): JSX.Element {
       }
       const data = (await res.json()) as { pages: Page[] }
       setTrashedPages(data.pages)
+      setSelectedPageIds((prev) => {
+        const present = new Set(data.pages.map((page) => page.id))
+        const pruned = new Set([...prev].filter((id) => present.has(id)))
+        return pruned.size === prev.size ? prev : pruned
+      })
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     } finally {
@@ -131,9 +143,53 @@ export function TrashView({ onRestorePage }: TrashViewProps): JSX.Element {
       const res = await fetch(`/api/pages/${id}/restore`, { method: 'POST' })
       if (!res.ok) throw new Error('Failed to restore page')
       setTrashedPages((prev) => prev.filter((p) => p.id !== id))
+      setSelectedPageIds((prev) => {
+        if (!prev.has(id)) return prev
+        const next = new Set(prev)
+        next.delete(id)
+        return next
+      })
       onRestorePage?.(id)
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
+    }
+  }
+
+  const togglePageSelection = (id: string, selected: boolean): void => {
+    setSelectedPageIds((prev) => {
+      const next = new Set(prev)
+      if (selected) next.add(id)
+      else next.delete(id)
+      return next
+    })
+  }
+
+  const toggleAllPageSelection = (selected: boolean): void => {
+    setSelectedPageIds(selected ? new Set(trashedPages.map((page) => page.id)) : new Set())
+  }
+
+  /**
+   * Bulk restore of the ticked pages through the chunked batch-restore API.
+   * On success the selection clears and both lists refresh: the trash list
+   * from the server (the batch may have skipped ids) and the page tree via
+   * `onRestorePage`, exactly as the single-row restore does. On failure a
+   * later chunk may have failed after earlier chunks committed, so the
+   * trash list is refetched to reconcile before the error is shown.
+   */
+  const handleRestoreSelected = async (): Promise<void> => {
+    const ids = [...selectedPageIds]
+    if (ids.length === 0) return
+    setError(null)
+    try {
+      const restoredIds = await batchRestorePages(ids)
+      setConfirmRestoreSelected(false)
+      setSelectedPageIds(new Set())
+      await fetchTrash()
+      for (const id of restoredIds) onRestorePage?.(id)
+    } catch {
+      setConfirmRestoreSelected(false)
+      await fetchTrash()
+      setError(UI_TEXT.trashRestoreFailed)
     }
   }
 
@@ -147,6 +203,12 @@ export function TrashView({ onRestorePage }: TrashViewProps): JSX.Element {
       })
       if (!res.ok) throw new Error('Failed to permanently delete page')
       setTrashedPages((prev) => prev.filter((p) => p.id !== id))
+      setSelectedPageIds((prev) => {
+        if (!prev.has(id)) return prev
+        const next = new Set(prev)
+        next.delete(id)
+        return next
+      })
       setConfirmDeleteId(null)
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
@@ -184,6 +246,12 @@ export function TrashView({ onRestorePage }: TrashViewProps): JSX.Element {
     const Icon = TRASH_TYPE_ICONS[PAGE_TYPE_REGISTRY[type].iconKey]
     return <Icon size={16} />
   }
+
+  const allPagesSelected =
+    trashedPages.length > 0 && trashedPages.every((page) => selectedPageIds.has(page.id))
+  const somePagesSelected = trashedPages.some((page) => selectedPageIds.has(page.id))
+  const countedRestore = (template: string): string =>
+    template.replace('{count}', String(selectedPageIds.size))
 
   const activeCount = activeTab === 'pages' ? trashedPages.length : trashedAttachments.length
   const countNoun =
@@ -243,71 +311,106 @@ export function TrashView({ onRestorePage }: TrashViewProps): JSX.Element {
                 testId="trash-empty"
               />
             ) : (
-              <Card withBorder padding={0} radius="md">
-                <Table highlightOnHover verticalSpacing="sm">
-                  <Table.Thead>
-                    <Table.Tr>
-                      <Table.Th>{UI_TEXT.trashColumnTitle}</Table.Th>
-                      <Table.Th>{UI_TEXT.trashColumnType}</Table.Th>
-                      <Table.Th>{UI_TEXT.trashColumnDeletedAt}</Table.Th>
-                      <Table.Th className={classes.actionsCell}>
-                        {UI_TEXT.trashColumnActions}
-                      </Table.Th>
-                    </Table.Tr>
-                  </Table.Thead>
-                  <Table.Tbody>
-                    {trashedPages.map((page) => (
-                      <Table.Tr key={page.id}>
-                        <Table.Td>
-                          <Group gap="xs">
-                            {renderTypeIcon(page.pageType)}
-                            <Text fw={500} size="sm">
-                              {page.title || UI_TEXT.untitledPage}
-                            </Text>
-                          </Group>
-                        </Table.Td>
-                        <Table.Td>
-                          <Badge variant="subtle" size="sm" tt="capitalize">
-                            {page.pageType}
-                          </Badge>
-                        </Table.Td>
-                        <Table.Td>
-                          <Text size="xs" c="dimmed">
-                            {page.deletedAt ? new Date(page.deletedAt).toLocaleString() : '-'}
-                          </Text>
-                        </Table.Td>
-                        <Table.Td className={classes.actionsCell}>
-                          <Group gap="xs" justify="flex-end">
-                            <Tooltip label={UI_TEXT.restoreAction}>
-                              <ActionIcon
-                                className={classes.actionButton}
-                                variant="light"
-                                size="sm"
-                                aria-label={UI_TEXT.restoreAction}
-                                onClick={() => void handleRestore(page.id)}
-                              >
-                                <IconArrowBackUp size={16} />
-                              </ActionIcon>
-                            </Tooltip>
-                            <Tooltip label={UI_TEXT.permanentDeleteAction}>
-                              <ActionIcon
-                                className={classes.actionButton}
-                                variant="light"
-                                color="red"
-                                size="sm"
-                                aria-label={UI_TEXT.permanentDeleteAction}
-                                onClick={() => setConfirmDeleteId(page.id)}
-                              >
-                                <IconTrashX size={16} />
-                              </ActionIcon>
-                            </Tooltip>
-                          </Group>
-                        </Table.Td>
+              <Stack gap="sm">
+                <Group justify="flex-end">
+                  <Button
+                    size="xs"
+                    variant="light"
+                    disabled={selectedPageIds.size === 0}
+                    data-testid="trash-restore-selected"
+                    onClick={() => setConfirmRestoreSelected(true)}
+                  >
+                    {countedRestore(UI_TEXT.trashRestoreSelected)}
+                  </Button>
+                </Group>
+                <Card withBorder padding={0} radius="md">
+                  <Table highlightOnHover verticalSpacing="sm">
+                    <Table.Thead>
+                      <Table.Tr>
+                        <Table.Th>
+                          <Checkbox
+                            aria-label={UI_TEXT.trashSelectAllPages}
+                            checked={allPagesSelected}
+                            indeterminate={somePagesSelected && !allPagesSelected}
+                            onChange={(event) =>
+                              toggleAllPageSelection(event.currentTarget.checked)
+                            }
+                          />
+                        </Table.Th>
+                        <Table.Th>{UI_TEXT.trashColumnTitle}</Table.Th>
+                        <Table.Th>{UI_TEXT.trashColumnType}</Table.Th>
+                        <Table.Th>{UI_TEXT.trashColumnDeletedAt}</Table.Th>
+                        <Table.Th className={classes.actionsCell}>
+                          {UI_TEXT.trashColumnActions}
+                        </Table.Th>
                       </Table.Tr>
-                    ))}
-                  </Table.Tbody>
-                </Table>
-              </Card>
+                    </Table.Thead>
+                    <Table.Tbody>
+                      {trashedPages.map((page) => (
+                        <Table.Tr key={page.id}>
+                          <Table.Td>
+                            <Checkbox
+                              aria-label={UI_TEXT.trashSelectPage.replace(
+                                '{title}',
+                                page.title || UI_TEXT.untitledPage
+                              )}
+                              checked={selectedPageIds.has(page.id)}
+                              onChange={(event) =>
+                                togglePageSelection(page.id, event.currentTarget.checked)
+                              }
+                            />
+                          </Table.Td>
+                          <Table.Td>
+                            <Group gap="xs">
+                              {renderTypeIcon(page.pageType)}
+                              <Text fw={500} size="sm">
+                                {page.title || UI_TEXT.untitledPage}
+                              </Text>
+                            </Group>
+                          </Table.Td>
+                          <Table.Td>
+                            <Badge variant="subtle" size="sm" tt="capitalize">
+                              {page.pageType}
+                            </Badge>
+                          </Table.Td>
+                          <Table.Td>
+                            <Text size="xs" c="dimmed">
+                              {page.deletedAt ? new Date(page.deletedAt).toLocaleString() : '-'}
+                            </Text>
+                          </Table.Td>
+                          <Table.Td className={classes.actionsCell}>
+                            <Group gap="xs" justify="flex-end">
+                              <Tooltip label={UI_TEXT.restoreAction}>
+                                <ActionIcon
+                                  className={classes.actionButton}
+                                  variant="light"
+                                  size="sm"
+                                  aria-label={UI_TEXT.restoreAction}
+                                  onClick={() => void handleRestore(page.id)}
+                                >
+                                  <IconArrowBackUp size={16} />
+                                </ActionIcon>
+                              </Tooltip>
+                              <Tooltip label={UI_TEXT.permanentDeleteAction}>
+                                <ActionIcon
+                                  className={classes.actionButton}
+                                  variant="light"
+                                  color="red"
+                                  size="sm"
+                                  aria-label={UI_TEXT.permanentDeleteAction}
+                                  onClick={() => setConfirmDeleteId(page.id)}
+                                >
+                                  <IconTrashX size={16} />
+                                </ActionIcon>
+                              </Tooltip>
+                            </Group>
+                          </Table.Td>
+                        </Table.Tr>
+                      ))}
+                    </Table.Tbody>
+                  </Table>
+                </Card>
+              </Stack>
             )}
           </Tabs.Panel>
 
@@ -426,6 +529,29 @@ export function TrashView({ onRestorePage }: TrashViewProps): JSX.Element {
               }}
             >
               {UI_TEXT.permanentDeleteAction}
+            </Button>
+          </Group>
+        </Stack>
+      </Modal>
+
+      <Modal
+        opened={confirmRestoreSelected}
+        onClose={() => setConfirmRestoreSelected(false)}
+        title={countedRestore(UI_TEXT.trashRestoreConfirmTitle)}
+        centered
+      >
+        <Stack gap="md">
+          <Text size="sm">{countedRestore(UI_TEXT.trashRestoreConfirmMessage)}</Text>
+          <Group justify="flex-end" gap="xs">
+            <Button variant="default" onClick={() => setConfirmRestoreSelected(false)}>
+              {UI_TEXT.cancelButton}
+            </Button>
+            <Button
+              onClick={() => {
+                void handleRestoreSelected()
+              }}
+            >
+              {countedRestore(UI_TEXT.trashRestoreConfirmButton)}
             </Button>
           </Group>
         </Stack>

@@ -1247,6 +1247,17 @@ export const UI_TEXT = {
   trashColumnType: 'Type',
   trashColumnDeletedAt: 'Deleted At',
   trashColumnActions: 'Actions',
+  // Bulk restore (pages tab): per-row and select-all checkbox labels, the
+  // counted action and its confirmation. `{count}`/`{title}` templates are
+  // replaced at the call site, like the bulk-delete copy above.
+  trashSelectPage: 'Select {title}',
+  trashSelectAllPages: 'Select all pages',
+  trashRestoreSelected: 'Restore {count} selected',
+  trashRestoreConfirmTitle: 'Restore {count} pages?',
+  trashRestoreConfirmMessage:
+    'Restore {count} pages from Trash? They will return to their place in the page tree.',
+  trashRestoreConfirmButton: 'Restore {count}',
+  trashRestoreFailed: 'Failed to restore pages.',
   loadingAttachments: 'Loading attachments...',
   trashAttachmentsEmpty: 'No deleted attachments',
   trashAttachmentsEmptySubtitle:
