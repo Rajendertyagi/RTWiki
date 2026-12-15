@@ -977,16 +977,22 @@ export function App(): JSX.Element {
     setDeleteConfirming(true)
     try {
       if (deleteTarget.kind === 'many') {
-        const ok = await controller.deletePages(deleteTarget.ids)
-        if (!ok) {
+        const trashedIds = await controller.deletePages(deleteTarget.ids)
+        if (trashedIds === null) {
           // No tab changes on failure: the pages were not (all) trashed, the
           // selection stays intact for a retry, and the controller's error
           // banner explains what happened.
           setDeleteTarget(null)
           return
         }
+        // Close tabs for exactly the pages the server trashed — it may have
+        // skipped a requested id (unknown/already trashed), and that page's
+        // tab must stay open. `activeId` is the pre-delete open page (the
+        // controller has already cleared its own selection if that page was
+        // trashed); closeManyInTabs picks the neighbour only when the active
+        // page is among the trashed ids.
         const activeId = controller.selectedPage?.id ?? null
-        const tabResult = closeManyInTabs(openTabs, deleteTarget.ids, activeId)
+        const tabResult = closeManyInTabs(openTabs, trashedIds, activeId)
         setOpenTabs(tabResult.tabs)
         if (tabResult.activatePageId !== activeId) {
           setEditorStatus(null)

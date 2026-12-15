@@ -48,6 +48,7 @@ function page(id: string, title: string, parentId: string | null): Page {
 
 const PARENT = page('parent', 'Parent', null)
 const CREATED = page('created', 'Created', 'parent')
+const OTHER = page('other', 'Other', null)
 
 function jsonResponse(body: unknown): Response {
   return new Response(JSON.stringify(body), {
@@ -273,6 +274,101 @@ describe('flush gate runs before creation (no orphan on refusal)', () => {
       expect(createPosts).toBe(1)
       expect(mounted.titles()).toContain('Created')
       expect(mounted.selected()).toBe('created')
+    } finally {
+      mounted.cleanup()
+    }
+  })
+})
+
+/**
+ * `deletePages` returns the ids the server ACTUALLY trashed, not the raw
+ * request: the server skips unknown/already-trashed ids, and the open page
+ * must be cleared (and tabs closed by the caller) only for a page that was
+ * really trashed. A skipped open page stays open.
+ */
+describe('deletePages returns the server-trashed ids', () => {
+  interface FetchCounters {
+    batchPosts: number
+    listGets: number
+  }
+
+  function installFetch(trashedIds: string[], failBatch: boolean): FetchCounters {
+    const counters: FetchCounters = { batchPosts: 0, listGets: 0 }
+    globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (init?.method === 'POST' && url === '/api/pages/batch-delete') {
+        counters.batchPosts += 1
+        if (failBatch) {
+          return Promise.resolve(
+            new Response(JSON.stringify({ error: 'boom' }), {
+              status: 500,
+              headers: { 'Content-Type': 'application/json' }
+            })
+          )
+        }
+        return Promise.resolve(jsonResponse({ trashedIds, total: trashedIds.length }))
+      }
+      if (url.startsWith('/api/pages')) {
+        counters.listGets += 1
+        return Promise.resolve(jsonResponse({ pages: [PARENT, OTHER], total: 2 }))
+      }
+      return Promise.reject(new Error(`unexpected fetch: ${url}`))
+    }) as typeof fetch
+    return counters
+  }
+
+  async function selectParent(mounted: {
+    controller: () => PagesController
+    selected: () => string
+  }): Promise<void> {
+    await call(async () => {
+      mounted.controller().selectPage('parent')
+    })
+    expect(mounted.selected()).toBe('parent')
+  }
+
+  it('returns only the trashed ids and keeps the open page when the server skipped it', async () => {
+    // 'parent' is requested but the server skips it (e.g. already trashed
+    // elsewhere): only 'other' comes back, and the open page must NOT clear.
+    const counters = installFetch(['other'], false)
+    const mounted = await mount()
+    try {
+      await selectParent(mounted)
+      const getsBefore = counters.listGets
+      const result = await call(() => mounted.controller().deletePages(['parent', 'other']))
+      expect(result).toEqual(['other'])
+      expect(counters.batchPosts).toBe(1)
+      expect(mounted.selected()).toBe('parent')
+      // Exactly one authoritative refresh on the success path.
+      expect(counters.listGets).toBe(getsBefore + 1)
+    } finally {
+      mounted.cleanup()
+    }
+  })
+
+  it('clears the open page when it is among the trashed ids', async () => {
+    const counters = installFetch(['parent', 'other'], false)
+    const mounted = await mount()
+    try {
+      await selectParent(mounted)
+      const getsBefore = counters.listGets
+      const result = await call(() => mounted.controller().deletePages(['parent', 'other']))
+      expect(result).toEqual(['parent', 'other'])
+      expect(mounted.selected()).toBe('none')
+      expect(counters.listGets).toBe(getsBefore + 1)
+    } finally {
+      mounted.cleanup()
+    }
+  })
+
+  it('returns null on failure and leaves the open page selected', async () => {
+    installFetch([], true)
+    const mounted = await mount()
+    try {
+      await selectParent(mounted)
+      const result = await call(() => mounted.controller().deletePages(['parent', 'other']))
+      expect(result).toBeNull()
+      expect(mounted.selected()).toBe('parent')
     } finally {
       mounted.cleanup()
     }

@@ -229,16 +229,17 @@ export function createPageRoutes(getDbFn: () => ReturnType<typeof getDb>, logger
 
   // Atomic batch soft delete (Trash). Registered beside `POST /batch`, before
   // any `/:id` route, so `batch-delete` can never be read as a page id. The
-  // service owns the single BEGIN IMMEDIATE and the ancestor dedupe; unknown
-  // or already-trashed ids are skipped, so an all-unknown batch is a 200 with
-  // an empty list, not a 400. Permanent delete stays single-ID and untagged.
+  // service owns the single BEGIN IMMEDIATE and the deepest-first ordering;
+  // unknown or already-trashed ids are skipped, so an all-unknown batch is a
+  // 200 with an empty list, not a 400. Permanent delete stays single-ID and
+  // untagged.
   routes.post(
     '/batch-delete',
     describeRoute({
       tags: [AI_SAFE_TAG],
       summary: 'Move several pages to the trash',
       description:
-        'Soft-deletes multiple pages in one transaction. Unknown, already-trashed, and descendant ids whose ancestor is also in the batch are skipped; skipped ids are those absent from trashedIds.',
+        'Soft-deletes multiple pages in one transaction, deepest-first, so every requested living id is trashed — including a descendant whose ancestor is also in the batch. Unknown and already-trashed ids are skipped; skipped ids are those absent from trashedIds.',
       requestBody: {
         required: true,
         content: { 'application/json': { schema: resolver(BatchDeletePagesSchema) } }

@@ -407,9 +407,9 @@ test.describe('Sidebar multi-select', () => {
     await expect(page.getByText('Move 2 pages to Trash?', { exact: true })).toBeVisible({
       timeout: 15_000
     })
-    // Q7 accuracy: subpages are reparented up, NOT moved to Trash.
-    await expect(page.getByText(/Subpages are not moved to Trash/)).toBeVisible()
-    await expect(page.getByText(/move up to the parent level/)).toBeVisible()
+    // Selected subpages are trashed too; unselected subpages move up.
+    await expect(page.getByText(/Selected subpages are moved to Trash too/)).toBeVisible()
+    await expect(page.getByText(/unselected subpages move up to the parent level/)).toBeVisible()
     await expect(page.getByRole('button', { name: 'Move 2 to Trash' })).toBeVisible()
   }
 
@@ -418,8 +418,8 @@ test.describe('Sidebar multi-select', () => {
     await expect(page.getByText(`Move ${count} pages to Trash?`, { exact: true })).toBeVisible({
       timeout: 15_000
     })
-    await expect(page.getByText(/Subpages are not moved to Trash/)).toBeVisible()
-    await expect(page.getByText(/move up to the parent level/)).toBeVisible()
+    await expect(page.getByText(/Selected subpages are moved to Trash too/)).toBeVisible()
+    await expect(page.getByText(/unselected subpages move up to the parent level/)).toBeVisible()
     await expect(page.getByRole('button', { name: `Move ${count} to Trash` })).toBeVisible()
   }
 
@@ -503,6 +503,67 @@ test.describe('Sidebar multi-select', () => {
     await expectTabSelected(page, `${fx.prefix}-C`)
   })
 
+  test('Shift-range Trash trashes the parent and its selected children (3 pages, tabs close)', async ({
+    page,
+    request
+  }) => {
+    const fx = await seedFixture(request)
+    const [a, b, c, d] = fx.childIds as [string, string, string, string]
+    await openTree(page, fx)
+
+    // Open the parent, A and B as tabs, then re-activate the parent so it
+    // is the anchor and the open page.
+    await clickRow(page, fx.parentId)
+    await expectTabSelected(page, `${fx.prefix}-P`)
+    await clickRow(page, a)
+    await expectTabSelected(page, `${fx.prefix}-A`)
+    await clickRow(page, b)
+    await expectTabSelected(page, `${fx.prefix}-B`)
+    await clickRow(page, fx.parentId)
+    await expectTabSelected(page, `${fx.prefix}-P`)
+
+    // Shift+click B selects the visible range parent + A + B.
+    await clickRow(page, b, ['Shift'])
+    await expectSelected(page, fx.parentId, true)
+    await expectSelected(page, a, true)
+    await expectSelected(page, b, true)
+    await expectSelectedCount(page, 3)
+
+    await page.getByTestId('selection-trash').click()
+    await expectBulkDialogFor(page, 3)
+    await page.getByRole('button', { name: 'Move 3 to Trash' }).click()
+
+    // All three selected pages are really trashed (rows and tabs gone) —
+    // the selected children are NOT promoted to living pages at the root.
+    await expect(rowById(page, fx.parentId)).toHaveCount(0, { timeout: 15_000 })
+    await expect(rowById(page, a)).toHaveCount(0)
+    await expect(rowById(page, b)).toHaveCount(0)
+    await expect(page.getByRole('tab', { name: `${fx.prefix}-P` })).toHaveCount(0, {
+      timeout: 15_000
+    })
+    await expect(page.getByRole('tab', { name: `${fx.prefix}-A` })).toHaveCount(0)
+    await expect(page.getByRole('tab', { name: `${fx.prefix}-B` })).toHaveCount(0)
+    await expect(page.getByTestId('selection-bar')).toHaveCount(0)
+
+    // The unselected children C and D survive, promoted to the root.
+    await waitForRow(page, c)
+    await waitForRow(page, d)
+    await expect(rowById(page, c)).toHaveCount(1)
+    await expect(rowById(page, d)).toHaveCount(1)
+
+    // Server truth: trashed pages 404; survivors fetchable at the root.
+    for (const id of [fx.parentId, a, b]) {
+      const res = await request.get(`/api/pages/${id}`)
+      expect(res.status(), `trashed page ${id} must 404`).toBe(404)
+    }
+    for (const id of [c, d]) {
+      const res = await request.get(`/api/pages/${id}`)
+      expect(res.status(), `promoted survivor ${id} must fetch`).toBe(200)
+      const body = (await res.json()) as { page: { parentId: string | null } }
+      expect(body.page.parentId).toBeNull()
+    }
+  })
+
   test('selection bar Clear empties the selection and hides the bar', async ({ page, request }) => {
     const fx = await seedFixture(request)
     const [a, b] = fx.childIds as [string, string]
@@ -538,7 +599,13 @@ test.describe('Sidebar multi-select', () => {
 
     await centreRow(page, b)
     await rowById(page, b).click({ button: 'right' })
-    await page.getByRole('menuitem', { name: 'Delete' }).click()
+    // Multi-selection menu: Delete carries the count, and the
+    // single-page-only items are disabled instead of silently acting on
+    // B alone while Delete targets both pages.
+    await expect(page.getByRole('menuitem', { name: 'Delete 2 pages' })).toBeVisible()
+    await expect(page.getByRole('menuitem', { name: 'Rename' })).toBeDisabled()
+    await expect(page.getByRole('menuitem', { name: 'Duplicate' })).toBeDisabled()
+    await page.getByRole('menuitem', { name: 'Delete 2 pages' }).click()
     await expectBulkDialog(page)
     await page.getByRole('button', { name: 'Cancel' }).click()
     await expect(page.getByText('Move 2 pages to Trash?', { exact: true })).toHaveCount(0)

@@ -38,7 +38,22 @@ import { TREE_SORT_KEYS, TREE_SORT_LABELS } from './wb-adapter.js'
 
 export type TreeContextMenuState =
   | { kind: 'root'; x: number; y: number }
-  | { kind: 'page'; pageId: string; x: number; y: number }
+  | {
+      kind: 'page'
+      pageId: string
+      /**
+       * Ids the menu targets, snapshotted when it opened (the whole
+       * multi-selection when the right-clicked row is selected, else just
+       * that row). Above one id the single-page-only items (Rename,
+       * Duplicate, Move to…, Move up/down, Template/Snippet, Export) are
+       * disabled and Delete carries a counted label, because those actions
+       * would otherwise silently act on the one right-clicked row while
+       * Cut/Delete act on the whole selection.
+       */
+      pageIds?: string[]
+      x: number
+      y: number
+    }
 
 interface TreeContextMenuProps {
   menu: TreeContextMenuState | null
@@ -222,6 +237,12 @@ export function TreeContextMenu({
 
   const isRoot = menu.kind === 'root'
   const pageId = menu.kind === 'page' ? menu.pageId : null
+  // Multi-selection snapshot (see TreeContextMenuState.pageIds): single-page
+  // items disable and Delete counts, so the menu never promises one page
+  // while acting on another set.
+  const multiPageCount = menu.kind === 'page' ? (menu.pageIds?.length ?? 1) : 1
+  const isMultiSelection = multiPageCount > 1
+  const singlePageOnlyDisabled = isRoot || isMultiSelection
 
   // The root of the tree is not a page, so the page-only actions (open,
   // rename, duplicate, delete, move, export) have no target and are shown
@@ -269,7 +290,7 @@ export function TreeContextMenu({
       <Menu.Item
         leftSection={<IconEdit size={16} />}
         rightSection={<Kbd>F2</Kbd>}
-        disabled={isRoot}
+        disabled={singlePageOnlyDisabled}
         onClick={() => onAction('rename')}
       >
         {UI_TEXT.renameAction}
@@ -277,7 +298,7 @@ export function TreeContextMenu({
       <Menu.Item
         leftSection={<IconCopy size={16} />}
         rightSection={<Kbd>{`${mod}+D`}</Kbd>}
-        disabled={isRoot}
+        disabled={singlePageOnlyDisabled}
         onClick={() => onAction('duplicate')}
       >
         {UI_TEXT.duplicateAction}
@@ -352,7 +373,7 @@ export function TreeContextMenu({
       <Menu.Item
         leftSection={<IconTemplate size={16} />}
         rightSection={isTemplate ? <IconCheck size={16} /> : undefined}
-        disabled={isRoot}
+        disabled={singlePageOnlyDisabled}
         data-testid="tree-mark-template"
         onClick={() => onAction('toggleTemplate')}
       >
@@ -361,7 +382,7 @@ export function TreeContextMenu({
       <Menu.Item
         leftSection={<IconScissors size={16} />}
         rightSection={isSnippet ? <IconCheck size={16} /> : undefined}
-        disabled={isRoot}
+        disabled={singlePageOnlyDisabled}
         data-testid="tree-mark-snippet"
         onClick={() => onAction('toggleSnippet')}
       >
@@ -374,12 +395,14 @@ export function TreeContextMenu({
         disabled={isRoot}
         onClick={() => onAction('delete')}
       >
-        {UI_TEXT.deleteAction}
+        {isMultiSelection
+          ? UI_TEXT.deleteActionMany.replace('{count}', String(multiPageCount))
+          : UI_TEXT.deleteAction}
       </Menu.Item>
       <Menu.Divider />
       <Menu.Item
         leftSection={<IconArrowUp size={16} />}
-        disabled={isRoot || positionalMovesDisabled}
+        disabled={singlePageOnlyDisabled || positionalMovesDisabled}
         title={positionalMovesDisabled ? UI_TEXT.treeSortManualHint : undefined}
         onClick={() => onAction('moveUp')}
       >
@@ -387,7 +410,7 @@ export function TreeContextMenu({
       </Menu.Item>
       <Menu.Item
         leftSection={<IconArrowDown size={16} />}
-        disabled={isRoot || positionalMovesDisabled}
+        disabled={singlePageOnlyDisabled || positionalMovesDisabled}
         title={positionalMovesDisabled ? UI_TEXT.treeSortManualHint : undefined}
         onClick={() => onAction('moveDown')}
       >
@@ -395,7 +418,7 @@ export function TreeContextMenu({
       </Menu.Item>
       <Menu.Sub openDelay={80} closeDelay={120} position="right-start" safeAreaPolygon>
         <Menu.Sub.Target>
-          <Menu.Sub.Item leftSection={<IconFolder size={16} />} disabled={isRoot}>
+          <Menu.Sub.Item leftSection={<IconFolder size={16} />} disabled={singlePageOnlyDisabled}>
             {UI_TEXT.moveToPickerLabel}
           </Menu.Sub.Item>
         </Menu.Sub.Target>
@@ -411,7 +434,7 @@ export function TreeContextMenu({
             visibleTargets.map((target) => (
               <Menu.Item
                 key={target.id}
-                disabled={isRoot}
+                disabled={singlePageOnlyDisabled}
                 onClick={() => onAction(`moveTo:${target.id}`)}
               >
                 {target.label}
@@ -422,7 +445,10 @@ export function TreeContextMenu({
       </Menu.Sub>
       <Menu.Sub openDelay={80} closeDelay={120} safeAreaPolygon>
         <Menu.Sub.Target>
-          <Menu.Sub.Item leftSection={<IconFileExport size={16} />} disabled={isRoot}>
+          <Menu.Sub.Item
+            leftSection={<IconFileExport size={16} />}
+            disabled={singlePageOnlyDisabled}
+          >
             {UI_TEXT.exportSubmenu}
           </Menu.Sub.Item>
         </Menu.Sub.Target>

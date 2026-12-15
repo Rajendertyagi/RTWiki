@@ -162,6 +162,36 @@ describe('page list backlink counts', () => {
     expect(statements.length).toBe(1)
   })
 
+  it('chunks the IN list at 500 ids so >999 targets cannot hit SQLite’s variable limit', () => {
+    const statements: string[] = []
+    const paramsSeen: unknown[][] = []
+    const stubDb = {
+      query(sql: string) {
+        statements.push(sql)
+        return {
+          all: (...params: unknown[]) => {
+            paramsSeen.push(params)
+            // One count row per bound target, as the real GROUP BY would emit.
+            return params.map((targetId) => ({ target_id: targetId, c: 1 }))
+          }
+        }
+      }
+    } as unknown as Parameters<typeof repo.countBacklinksByTarget>[0]
+
+    const targetIds = Array.from({ length: 1001 }, (_, i) => `target-${i}`)
+    const counts = repo.countBacklinksByTarget(stubDb, targetIds)
+
+    // 1001 ids = chunks of 500 + 500 + 1; no statement binds more than 500.
+    expect(statements.length).toBe(3)
+    expect(paramsSeen.map((params) => params.length)).toEqual([500, 500, 1])
+    for (const sql of statements) expect(sql).toContain('GROUP BY')
+    // Every target's count is merged across chunks.
+    expect(counts.size).toBe(1001)
+    expect(counts.get('target-0')).toBe(1)
+    expect(counts.get('target-999')).toBe(1)
+    expect(counts.get('target-1000')).toBe(1)
+  })
+
   it('HTTP list returns backlinkCount matching the service (both branches)', async () => {
     const serviceCounts = countById(service.listPages(db, { limit: 100 }).pages)
 
