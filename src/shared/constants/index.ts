@@ -57,6 +57,14 @@ export const MAX_BATCH_PAGES = 100
  */
 export const MAX_BATCH_DELETE_PAGES = 500
 
+/**
+ * Largest number of pages `POST /api/pages/batch-move` may move in one
+ * transaction. Defined once, beside `MAX_BATCH_DELETE_PAGES`, so the schema
+ * that refuses an oversized batch and any client that chunks a larger
+ * selection cannot disagree about the number.
+ */
+export const MAX_BATCH_MOVE_PAGES = 500
+
 // Ceiling for schedule entry, reminder and timetable-preset JSON bodies.
 // A timetable is a list of small period/reminder records (titles capped at 200
 // characters, times as HH:mm), so this is generous by roughly an order of

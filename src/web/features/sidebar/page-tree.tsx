@@ -47,6 +47,14 @@ export interface PageTreeControllerHooks {
   /** Positional move used by drag-and-drop (optimistic + rollback). */
   onDropMove: (id: string, newParentId: string | null, newPosition: number) => Promise<boolean>
   /**
+   * Batch positional move for a multi-page drag (sidebar-tree Phase 9):
+   * one atomic `POST /api/pages/batch-move`, one refresh, no optimistic
+   * update. Absent hosts fall back to the single primary move.
+   */
+  onDropMoves?: (
+    moves: Array<{ id: string; newParentId: string | null; newPosition: number }>
+  ) => Promise<boolean>
+  /**
    * Authoritative page-list refetch (plan Phase 13): sequential
    * keyboard moves refetch once on the first failure, and paste
    * refetches once after moving, so partial operations reconcile
@@ -296,6 +304,37 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
           move.newParentId,
           move.newPosition ?? Number.MAX_SAFE_INTEGER
         )
+      },
+      onDropMoves: (moves: DropMove[]) => {
+        debugLog('ui', 'ui_drag_drop', {
+          pageId: moves[0]?.pageId,
+          targetId: moves[0]?.newParentId ?? undefined,
+          code: `batch:${moves.length}`
+        })
+        const batch = moves.map((move) => ({
+          id: move.pageId,
+          newParentId: move.newParentId,
+          newPosition: move.newPosition ?? Number.MAX_SAFE_INTEGER
+        }))
+        const hook = callbacksRef.current.hooks.onDropMoves
+        if (!hook) {
+          // No batch hook wired: keep the legacy single-primary behaviour.
+          const primary = batch[0]
+          if (primary) {
+            void callbacksRef.current.hooks.onDropMove(
+              primary.id,
+              primary.newParentId,
+              primary.newPosition
+            )
+          }
+          return
+        }
+        // The controller awaits the atomic batch move and refreshes once;
+        // the selection clears only on success (a failure keeps it for a
+        // retry, mirroring bulk Trash). The active page is never touched.
+        void hook(batch).then((ok) => {
+          if (ok) hostRef.current?.clearSelection()
+        })
       },
       onEscapeKey: () => {
         // Escape priority (plan Phase 13): cancel an active cut

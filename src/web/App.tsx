@@ -1217,6 +1217,7 @@ export function App(): JSX.Element {
             onMoveTo={(id, newParentId) => controller.moveTo(id, newParentId)}
             onMoveRelative={(id, delta) => controller.moveRelative(id, delta)}
             onDropMove={controller.moveToPosition}
+            onDropMoves={controller.movePagesBatch}
             onRefreshPages={controller.refreshPages}
             onCreateRoot={(pageType) => {
               void controller.createPage(UI_TEXT.untitledPage, pageType).catch(() => {

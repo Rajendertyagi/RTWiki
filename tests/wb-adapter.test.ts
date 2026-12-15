@@ -10,6 +10,7 @@ import {
   forestToNodeData,
   resolveDropMove,
   resolveIndentMove,
+  resolveMultiDropMoves,
   resolveOutdentMove,
   TREE_SORT_KEYS,
   TREE_SORT_LABELS
@@ -252,6 +253,122 @@ describe('resolveDropMove', () => {
       region: 'over'
     })
     expect(move).toEqual({ pageId: 'm', newParentId: 'h', newPosition: null })
+  })
+})
+
+describe('resolveMultiDropMoves (plan Phase 9)', () => {
+  // Roots [a, b, c, parent]; parent children [kid, kid2].
+  const pages = [
+    page('a', { position: 0 }),
+    page('b', { position: 1 }),
+    page('c', { position: 2 }),
+    page('parent', { position: 3 }),
+    page('kid', { parentId: 'parent', position: 0 }),
+    page('kid2', { parentId: 'parent', position: 1 })
+  ]
+  const deps = { pages, isSelfOrDescendant: (): boolean => false }
+
+  it('over appends every dragged page under the target, in order', () => {
+    expect(
+      resolveMultiDropMoves({
+        ...deps,
+        draggedIds: ['a', 'b'],
+        targetPageId: 'parent',
+        region: 'over'
+      })
+    ).toEqual([
+      { pageId: 'a', newParentId: 'parent', newPosition: null },
+      { pageId: 'b', newParentId: 'parent', newPosition: null }
+    ])
+  })
+
+  it('before/after offsets each page past the previous one, excluding all dragged siblings', () => {
+    // Dragging [a, c] after b: destination siblings excluding dragged are
+    // [b, parent], so base = 1 and the pair lands at 1, 2.
+    expect(
+      resolveMultiDropMoves({ ...deps, draggedIds: ['a', 'c'], targetPageId: 'b', region: 'after' })
+    ).toEqual([
+      { pageId: 'a', newParentId: null, newPosition: 1 },
+      { pageId: 'c', newParentId: null, newPosition: 2 }
+    ])
+    expect(
+      resolveMultiDropMoves({
+        ...deps,
+        draggedIds: ['a', 'c'],
+        targetPageId: 'b',
+        region: 'before'
+      })
+    ).toEqual([
+      { pageId: 'a', newParentId: null, newPosition: 0 },
+      { pageId: 'c', newParentId: null, newPosition: 1 }
+    ])
+  })
+
+  it('null target appends every dragged page at the root', () => {
+    expect(
+      resolveMultiDropMoves({
+        ...deps,
+        draggedIds: ['kid', 'kid2'],
+        targetPageId: null,
+        region: 'over'
+      })
+    ).toEqual([
+      { pageId: 'kid', newParentId: null, newPosition: null },
+      { pageId: 'kid2', newParentId: null, newPosition: null }
+    ])
+  })
+
+  it('refuses when the target is any dragged page or inside a dragged subtree', () => {
+    const guarded = {
+      pages,
+      isSelfOrDescendant: (ancestor: string, candidate: string): boolean =>
+        ancestor === candidate ||
+        (ancestor === 'parent' && (candidate === 'kid' || candidate === 'kid2'))
+    }
+    // Over a descendant of a dragged page.
+    expect(
+      resolveMultiDropMoves({
+        ...guarded,
+        draggedIds: ['a', 'parent'],
+        targetPageId: 'kid',
+        region: 'over'
+      })
+    ).toBeNull()
+    // Before a descendant of a dragged page (destination parent is dragged).
+    expect(
+      resolveMultiDropMoves({
+        ...guarded,
+        draggedIds: ['a', 'parent'],
+        targetPageId: 'kid',
+        region: 'before'
+      })
+    ).toBeNull()
+    // Onto a dragged page itself.
+    expect(
+      resolveMultiDropMoves({
+        ...guarded,
+        draggedIds: ['a', 'b'],
+        targetPageId: 'b',
+        region: 'over'
+      })
+    ).toBeNull()
+  })
+
+  it('refuses unknown dragged ids and unknown targets', () => {
+    expect(
+      resolveMultiDropMoves({
+        ...deps,
+        draggedIds: ['a', 'ghost'],
+        targetPageId: 'parent',
+        region: 'over'
+      })
+    ).toBeNull()
+    expect(
+      resolveMultiDropMoves({ ...deps, draggedIds: ['a'], targetPageId: 'ghost', region: 'over' })
+    ).toBeNull()
+    expect(
+      resolveMultiDropMoves({ ...deps, draggedIds: [], targetPageId: 'parent', region: 'over' })
+    ).toBeNull()
   })
 })
 

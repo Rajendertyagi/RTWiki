@@ -293,6 +293,92 @@ export function resolveDropMove(input: DropDecisionInput): DropMove | null {
   }
 }
 
+/** Multi-drop decision input: the dragged set + target identity + region. */
+export interface MultiDropDecisionInput {
+  /**
+   * Ancestor-deduped dragged page ids, in the order they must land
+   * (deterministic display order from the host). Every id must be a real
+   * page in `pages`.
+   */
+  draggedIds: readonly string[]
+  /** Resolved target: real page id, or null for empty-space/root append. */
+  targetPageId: string | null
+  region: 'before' | 'after' | 'over'
+  pages: Page[]
+  isSelfOrDescendant: (ancestorId: string, candidateId: string) => boolean
+}
+
+/**
+ * Resolves a multi-page drop to one positional move per dragged page
+ * (sidebar-tree Phase 9). `dnd.multiSource` is dead in Wunderbaum 0.15.0, so
+ * the host captures the selection at dragStart and this pure resolver turns
+ * the whole set into batch moves.
+ *
+ * Returns null when the drop must be refused wholesale:
+ * - any dragged id is unknown,
+ * - the target is any dragged page or a descendant of one (for "over" that
+ *   would nest a page inside its own subtree; for before/after the target's
+ *   parent chain reaches a dragged page, so the destination parent would
+ *   too).
+ *
+ * Destination math mirrors `resolveDropMove`, extended to the set:
+ * - "over" appends every dragged page under the target, in input order
+ *   (`newPosition: null` = append; sequential appends preserve order).
+ * - before/after uses the target's parent for every page, with the base
+ *   index computed against the destination siblings EXCLUDING every dragged
+ *   page, then `base + i` per page — the server removes each page from its
+ *   origin before inserting, so the excluded-all list is the stable frame
+ *   the sequential inserts land in, preserving the dragged order.
+ * - a null target (empty space) appends every page at the root.
+ *
+ * The sibling math assumes manual (`position`) order, exactly like
+ * `resolveDropMove`; the host refuses drags into or within a non-manually
+ * sorted branch before this is ever called.
+ */
+export function resolveMultiDropMoves(input: MultiDropDecisionInput): DropMove[] | null {
+  const { draggedIds, targetPageId, region, pages, isSelfOrDescendant } = input
+  if (draggedIds.length === 0) return null
+  const dragged = new Set(draggedIds)
+  if (draggedIds.some((id) => !pages.some((page) => page.id === id))) return null
+
+  // Empty space / root band: append every dragged page as the last roots.
+  if (targetPageId === null) {
+    return draggedIds.map((id) => ({ pageId: id, newParentId: null, newPosition: null }))
+  }
+
+  const target = pages.find((page) => page.id === targetPageId)
+  if (!target) return null
+
+  // Refuse when the target is any dragged page or inside a dragged subtree.
+  for (const id of draggedIds) {
+    if (isSelfOrDescendant(id, targetPageId)) return null
+  }
+
+  if (region === 'over') {
+    return draggedIds.map((id) => ({ pageId: id, newParentId: targetPageId, newPosition: null }))
+  }
+
+  const parentId = target.parentId ?? null
+  // Belt to the brace above: the destination parent itself must not be a
+  // dragged page or inside a dragged subtree.
+  if (parentId !== null) {
+    for (const id of draggedIds) {
+      if (isSelfOrDescendant(id, parentId)) return null
+    }
+  }
+  const siblings = pages
+    .filter((page) => (page.parentId ?? null) === parentId && !dragged.has(page.id))
+    .sort(comparePages)
+  const index = siblings.findIndex((page) => page.id === targetPageId)
+  if (index < 0) return null
+  const base = region === 'before' ? index : index + 1
+  return draggedIds.map((id, i) => ({
+    pageId: id,
+    newParentId: parentId,
+    newPosition: base + i
+  }))
+}
+
 /**
  * Page ids in tree display order (depth-first pre-order over the forest,
  * siblings in manual `position` order). Keyboard hierarchy operations

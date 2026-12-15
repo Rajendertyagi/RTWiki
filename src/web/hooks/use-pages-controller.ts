@@ -90,6 +90,15 @@ export interface PagesController {
   moveTo: (id: string, newParentId: string | null) => Promise<boolean>
   moveRelative: (id: string, delta: number) => Promise<boolean>
   moveToPosition: (id: string, newParentId: string | null, newPosition: number) => Promise<boolean>
+  /**
+   * Moves many pages in one atomic batch (sidebar-tree Phase 9 multi-drag).
+   * No optimistic update: awaits the server, refreshes once, and reports
+   * failure through `mutationError` with a refetch so local state always
+   * reconciles from server truth. The active page is never changed.
+   */
+  movePagesBatch: (
+    moves: Array<{ id: string; newParentId: string | null; newPosition: number }>
+  ) => Promise<boolean>
   createChild: (parentId: string, pageType?: PageType) => Promise<void>
   /** Creates a sibling of `pageId` of the given type, placed directly after it. */
   createSiblingAfter: (pageId: string, pageType: PageType) => Promise<void>
@@ -409,6 +418,39 @@ export function usePagesController(options: PagesControllerOptions = {}): PagesC
       }
     },
     [applyMoveReconciliation, scheduleReset]
+  )
+
+  /**
+   * Moves many pages through the atomic batch-move endpoint (multi-page
+   * drag). Unlike `moveToPosition` there is no optimistic arrangement to
+   * roll back: the server commits every move or none, and the single
+   * refetch below replaces local state with server truth either way — on
+   * success the one refresh, on failure the same one refresh plus the
+   * mutation error. Selection clearing is the tree's job (it owns the host
+   * Set); this controller never touches the active page.
+   */
+  const movePagesBatch = useCallback(
+    async (
+      moves: Array<{ id: string; newParentId: string | null; newPosition: number }>
+    ): Promise<boolean> => {
+      setMutationStatus('saving')
+      setMutationError(null)
+      try {
+        await api.batchMovePages(moves)
+        setMutationStatus('saved')
+        scheduleReset()
+        refreshPages()
+        return true
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'Failed to move pages'
+        setMutationStatus('error')
+        setMutationError(message)
+        scheduleReset()
+        refreshPages()
+        return false
+      }
+    },
+    [refreshPages, scheduleReset]
   )
 
   /** Creates an untitled child under an existing parent and opens it. */
@@ -799,6 +841,7 @@ export function usePagesController(options: PagesControllerOptions = {}): PagesC
     moveTo,
     moveRelative,
     moveToPosition,
+    movePagesBatch,
     createChild,
     createSiblingAfter,
     renamePage,

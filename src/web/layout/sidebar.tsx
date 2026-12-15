@@ -63,6 +63,10 @@ interface SidebarProps {
   onMoveRelative: (id: string, delta: number) => Promise<boolean>
   /** Positional move used by drag-and-drop (optimistic + rollback). */
   onDropMove: (id: string, newParentId: string | null, newPosition: number) => Promise<boolean>
+  /** Batch positional move for a multi-page drag (sidebar-tree Phase 9). */
+  onDropMoves?: (
+    moves: Array<{ id: string; newParentId: string | null; newPosition: number }>
+  ) => Promise<boolean>
   /**
    * Authoritative page-list refetch (plan Phase 13): keyboard
    * hierarchy operations and paste refetch once on failure / after
@@ -144,6 +148,7 @@ export function Sidebar({
   onMoveTo,
   onMoveRelative,
   onDropMove,
+  onDropMoves,
   onRefreshPages,
   onCreateRoot,
   seedExpandedIds,
@@ -411,6 +416,7 @@ export function Sidebar({
                   onMoveTo,
                   onMoveRelative,
                   onDropMove,
+                  onDropMoves,
                   onRefreshPages,
                   onRequestImport: requestImport,
                   onExportPage,

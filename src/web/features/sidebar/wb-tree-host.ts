@@ -57,9 +57,12 @@ import {
   buildForest,
   comparePagesBySort,
   type DropMove,
+  dedupeAncestorIds,
   effectiveTreeSort,
+  flattenForestOrder,
   forestToNodeData,
-  resolveDropMove
+  resolveDropMove,
+  resolveMultiDropMoves
 } from './wb-adapter.js'
 
 export type { DropMove } from './wb-adapter.js'
@@ -69,6 +72,12 @@ export interface PageTreeHostCallbacks {
   onOpenPage: (pageId: string) => void
   /** Commits a positional move resolved by the pure adapter. */
   onDropMove: (move: DropMove) => void
+  /**
+   * Commits a multi-page drag (sidebar-tree Phase 9): one positional move
+   * per ancestor-deduped dragged page, in landing order. Optional so hosts
+   * built without a batch-move hook fall back to the single primary move.
+   */
+  onDropMoves?: (moves: DropMove[]) => void
   /**
    * Creates a child page under the given parent (row hover quick-create
    * `+`, plan Phase 11). The host guards against double-clicks firing this
@@ -335,6 +344,15 @@ export class PageTreeHost {
   /** Range anchor for Shift+click; set by plain and Ctrl/Cmd clicks. */
   private anchorKey: string | null = null
   /**
+   * Ancestor-deduped ids captured at dragStart for a multi-page drag
+   * (sidebar-tree Phase 9), or null for a single-node drag. Wunderbaum's
+   * `dnd.multiSource` is dead in 0.15.0 (typed `false`, never read), so the
+   * host reads `getSelectedNodes()` itself; the selection is NOT cleared
+   * for a multi-drag (the drop path clears it only after the batch move
+   * commits). Consumed by `drop`, reset by `dragEnd`.
+   */
+  private draggedIds: string[] | null = null
+  /**
    * Collapsed-parent selection badge counts: ancestor page id -> number of
    * selected descendants (the ancestor itself excluded). Recomputed once
    * per selection change by walking each selected node's parent chain
@@ -409,6 +427,7 @@ export class PageTreeHost {
     this.filterDisplayMode = 'hide'
     this.selectedIds.clear()
     this.anchorKey = null
+    this.draggedIds = null
     this.selectedDescendantCounts.clear()
     this.lastCreateChildAt.clear()
     this.sortGlobal = 'manual'
@@ -1451,16 +1470,58 @@ export class PageTreeHost {
               return false
             }
           }
-          // Phase 1 drags only the dragged node (Q3): clear any multi-selection
-          // first so the drag source is unambiguous.
+          // Multi-page drag (sidebar-tree Phase 9): `dnd.multiSource` is
+          // dead in Wunderbaum 0.15.0, so read the selection here. When the
+          // dragged node is part of a multi-selection, capture the
+          // ancestor-deduped selected ids in deterministic display order
+          // (an ancestor move carries its subtree, so descendant moves are
+          // dropped exactly like batch-delete/paste) and do NOT clear the
+          // selection — the drop path clears it only after the batch move
+          // commits. The drag ghost remains the single Wunderbaum node.
+          this.draggedIds = null
+          if (typeof sourceKey === 'string' && sourceKey.length > 0) {
+            const selectedKeys = this.tree
+              ? this.tree.getSelectedNodes().map((node) => node.key)
+              : [...this.selectedIds]
+            if (selectedKeys.length > 1 && selectedKeys.includes(sourceKey)) {
+              const selected = new Set(selectedKeys)
+              const ordered = flattenForestOrder(this.pagesRef).filter((id) => selected.has(id))
+              const deduped = dedupeAncestorIds(this.pagesRef, ordered)
+              // The Phase 12 guard extends to the whole set: every dragged
+              // page's branch must be manual, or the drag is refused.
+              for (const id of deduped) {
+                const branch = this.parentIdOf(id)
+                if (branch !== undefined && this.effectiveSortFor(branch) !== 'manual') {
+                  return false
+                }
+              }
+              this.draggedIds = deduped
+              return true
+            }
+          }
+          // Single-node drag (Phase 1, Q3): clear any multi-selection first
+          // so the drag source is unambiguous.
           this.clearSelection()
           return true
+        },
+        dragEnd: () => {
+          // A cancelled drag (Esc, drop outside) must not leak its captured
+          // set into the next gesture; the selection itself is untouched.
+          this.draggedIds = null
         },
         dragEnter: (e) => {
           const sourceKey = (e as unknown as { sourceNode?: { key?: unknown } }).sourceNode?.key
           if (typeof sourceKey !== 'string' || sourceKey.length === 0) return false
           if (this.options?.isSelfOrDescendant(sourceKey, e.node.key)) {
             return false
+          }
+          // Multi-drag (Phase 9): the target must not be any dragged page or
+          // inside any dragged subtree — the batch would refuse it wholesale
+          // at drop, so offer no drop region here either.
+          if (this.draggedIds !== null) {
+            for (const id of this.draggedIds) {
+              if (this.options?.isSelfOrDescendant(id, e.node.key)) return false
+            }
           }
           // Destination-branch guard (plan Phase 12): before/after drops land
           // among the target's siblings; an "over" drop lands among the
@@ -1481,6 +1542,42 @@ export class PageTreeHost {
           if (typeof sourceKey !== 'string' || sourceKey.length === 0) return
           if (!this.pagesRef.some((page) => page.id === sourceKey)) return
           const targetKey = e.node.key
+          // Multi-page drag (Phase 9): the captured ancestor-deduped set
+          // resolves to one batch move per page. Consume the capture either
+          // way — a refused drop must not leak into the next gesture.
+          const captured = this.draggedIds
+          this.draggedIds = null
+          if (captured !== null && captured.length > 0) {
+            const moves = resolveMultiDropMoves({
+              draggedIds: captured,
+              targetPageId: targetKey,
+              region,
+              pages: this.pagesRef,
+              isSelfOrDescendant: (a, c) => this.options?.isSelfOrDescendant(a, c) ?? true
+            })
+            if (!moves) return
+            // Final positional guard (Phase 12), per move: never commit a
+            // move out of or into a non-manually sorted branch.
+            for (const move of moves) {
+              const sourceParentId = this.parentIdOf(move.pageId)
+              if (
+                sourceParentId !== undefined &&
+                this.effectiveSortFor(sourceParentId) !== 'manual'
+              ) {
+                return
+              }
+              if (this.effectiveSortFor(move.newParentId) !== 'manual') return
+            }
+            const onDropMoves = this.options?.callbacks.onDropMoves
+            if (onDropMoves) {
+              onDropMoves(moves)
+            } else {
+              // No batch hook wired: fall back to the primary single move.
+              const primary = moves[0]
+              if (primary) this.options?.callbacks.onDropMove(primary)
+            }
+            return
+          }
           const move = resolveDropMove({
             sourcePageId: sourceKey,
             targetPageId: targetKey,

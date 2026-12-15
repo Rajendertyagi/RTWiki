@@ -490,6 +490,86 @@ export function movePage(
   return repo.movePage(db, pageId, newParentId, newPosition)
 }
 
+/**
+ * Moves several pages in ONE write transaction (sidebar-tree Phase 9),
+ * reusing the exact per-page core the single move uses (`movePageCore`:
+ * same hierarchy/cycle validation, same sibling reindexing), so a batch can
+ * never diverge from the single-page behaviour. The single-move path writes
+ * no operation-log row (there is no move kind in the closed `OperationKind`
+ * set), so neither does this one.
+ *
+ * Normalization happens before anything moves, because moving an ancestor
+ * carries its whole subtree with it: duplicate ids keep their first move,
+ * and any move whose page is a descendant of another moved page is dropped
+ * (the ancestor move wins — the descendant rides along inside the subtree).
+ * The ancestor walk reads the living parent chain as it stands before the
+ * batch, against the requested id set, exactly like `softDeletePages`.
+ * Survivors are applied in input order; each core validates against the
+ * state left by the previous moves, so a combination that would create a
+ * cycle (e.g. A under B while B moves under A) throws and the single
+ * `BEGIN IMMEDIATE` rolls the whole batch back — all-or-nothing. An unknown
+ * page or parent throws the same `HierarchyError` (404) the single move
+ * raises; a cycle throws 400.
+ *
+ * Returns the ids actually moved, in input order.
+ */
+export function movePages(
+  db: Database,
+  moves: ReadonlyArray<{ id: string; newParentId: string | null; newPosition: number }>
+): string[] {
+  db.run('BEGIN IMMEDIATE')
+  try {
+    // Dedupe by page id, preserving first-seen input order.
+    const requested: Array<{ id: string; newParentId: string | null; newPosition: number }> = []
+    const seen = new Set<string>()
+    for (const move of moves) {
+      if (seen.has(move.id)) continue
+      seen.add(move.id)
+      requested.push(move)
+    }
+    const requestedIds = new Set(requested.map((move) => move.id))
+
+    const survivors: Array<{ id: string; newParentId: string | null; newPosition: number }> = []
+    for (const move of requested) {
+      // Same rule as the single move: an unknown (or trashed) page is a 404,
+      // never a silent skip — the caller asked for this page to move.
+      if (repo.getPage(db, move.id) === null) {
+        throw new HierarchyError('Page not found', 404)
+      }
+      // Drop any move whose living ancestor chain reaches another requested
+      // page. Membership is checked against the original requested set, so a
+      // grandchild is dropped even when its intermediate parent is also
+      // dropped. The visited set bounds the walk if the stored hierarchy
+      // were ever cyclic.
+      let dropped = false
+      const visited = new Set<string>([move.id])
+      let parentId = repo.getParentId(db, move.id)
+      while (parentId !== null && parentId !== undefined) {
+        if (requestedIds.has(parentId)) {
+          dropped = true
+          break
+        }
+        if (visited.has(parentId)) break
+        visited.add(parentId)
+        parentId = repo.getParentId(db, parentId)
+      }
+      if (!dropped) survivors.push(move)
+    }
+
+    const movedIds: string[] = []
+    for (const move of survivors) {
+      repo.movePageCore(db, move.id, move.newParentId, move.newPosition)
+      movedIds.push(move.id)
+    }
+
+    db.run('COMMIT')
+    return movedIds
+  } catch (err) {
+    db.run('ROLLBACK')
+    throw err
+  }
+}
+
 export function getPage(db: Database, id: string): Page | null {
   return repo.getPage(db, id)
 }

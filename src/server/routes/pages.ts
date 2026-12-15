@@ -1,5 +1,5 @@
 import { MAX_PAGE_JSON_BODY_BYTES } from '@rtwiki/shared/constants'
-import { PageMoveSchema } from '@rtwiki/shared/schemas/page-move'
+import { BatchMovePagesSchema, PageMoveSchema } from '@rtwiki/shared/schemas/page-move'
 import {
   BatchCreatePagesSchema,
   BatchDeletePagesSchema,
@@ -257,6 +257,45 @@ export function createPageRoutes(getDbFn: () => ReturnType<typeof getDb>, logger
         const trashedIds = service.softDeletePages(db, ids)
         return c.json({ trashedIds, total: trashedIds.length })
       } catch (err) {
+        return internalErrorResponse(c, err, logger)
+      }
+    }
+  )
+
+  // Atomic batch hierarchy move (sidebar-tree Phase 9). Registered beside
+  // `POST /batch-delete`, before any `/:id` route, so `batch-move` can never
+  // be read as a page id. The service owns the single BEGIN IMMEDIATE, the
+  // ancestor dedupe and the per-item hierarchy validation; a conflict in any
+  // item rolls the whole batch back, so nothing is committed on failure.
+  routes.post(
+    '/batch-move',
+    describeRoute({
+      tags: [AI_SAFE_TAG],
+      summary: 'Move several pages in the hierarchy',
+      description:
+        'Moves multiple pages in one transaction. A move whose page is a descendant of another moved page is dropped (the ancestor move carries its subtree). If any move fails hierarchy validation, no page is moved.',
+      requestBody: {
+        required: true,
+        content: { 'application/json': { schema: resolver(BatchMovePagesSchema) } }
+      },
+      responses: {
+        200: { description: 'Moved page ids ({ movedIds, total })' },
+        400: { description: 'Invalid input or hierarchy conflict; nothing was moved' },
+        404: { description: 'Page or parent not found; nothing was moved' }
+      }
+    }),
+    jsonRequestGuard(MAX_PAGE_JSON_BODY_BYTES),
+    validator('json', BatchMovePagesSchema, rtwikiValidationHook),
+    (c) => {
+      try {
+        const db = getDbFn()
+        const { moves } = c.req.valid('json')
+        const movedIds = service.movePages(db, moves)
+        return c.json({ movedIds, total: movedIds.length })
+      } catch (err) {
+        if (err instanceof service.HierarchyError) {
+          return c.json({ error: err.message }, err.status)
+        }
         return internalErrorResponse(c, err, logger)
       }
     }
