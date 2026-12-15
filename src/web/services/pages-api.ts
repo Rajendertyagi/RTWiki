@@ -1,3 +1,4 @@
+import { MAX_BATCH_DELETE_PAGES, MAX_BATCH_MOVE_PAGES } from '@rtwiki/shared/constants'
 import type { CreatePageRequest, Page, UpdatePageRequest } from '@rtwiki/shared/contracts/pages'
 
 const API_BASE = '/api'
@@ -328,6 +329,64 @@ export async function deletePage(id: string, signal?: AbortSignal): Promise<void
     const body = (await res.json()) as ApiError
     throw new Error(body.error || `Failed to delete page (${res.status})`)
   }
+}
+
+/**
+ * Soft-deletes many pages through `POST /api/pages/batch-delete`, chunked at
+ * the shared `MAX_BATCH_DELETE_PAGES` cap the server schema enforces.
+ * Chunks run sequentially so a failure stops the batch instead of racing
+ * further transactions; the merged `trashedIds` of every completed chunk is
+ * returned (ids the server skipped — unknown, already trashed, or a
+ * descendant of another id in the batch — are simply absent).
+ */
+export async function batchDeletePages(ids: string[], signal?: AbortSignal): Promise<string[]> {
+  const trashedIds: string[] = []
+  for (let start = 0; start < ids.length; start += MAX_BATCH_DELETE_PAGES) {
+    const chunk = ids.slice(start, start + MAX_BATCH_DELETE_PAGES)
+    const res = await fetch(`${API_BASE}/pages/batch-delete`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ids: chunk }),
+      signal
+    })
+    if (!res.ok) {
+      const body = (await res.json()) as ApiError
+      throw new Error(body.error || `Failed to delete pages (${res.status})`)
+    }
+    const data = (await res.json()) as { trashedIds: string[] }
+    trashedIds.push(...data.trashedIds)
+  }
+  return trashedIds
+}
+
+/**
+ * Moves many pages through `POST /api/pages/batch-move`, chunked at the
+ * shared `MAX_BATCH_MOVE_PAGES` cap the server schema enforces. Chunks run
+ * sequentially so a failure stops the batch instead of racing further
+ * transactions; the merged `movedIds` of every completed chunk is returned.
+ * Each chunk is atomic server-side (all-or-nothing within the chunk).
+ */
+export async function batchMovePages(
+  moves: Array<{ id: string; newParentId: string | null; newPosition: number }>,
+  signal?: AbortSignal
+): Promise<string[]> {
+  const movedIds: string[] = []
+  for (let start = 0; start < moves.length; start += MAX_BATCH_MOVE_PAGES) {
+    const chunk = moves.slice(start, start + MAX_BATCH_MOVE_PAGES)
+    const res = await fetch(`${API_BASE}/pages/batch-move`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ moves: chunk }),
+      signal
+    })
+    if (!res.ok) {
+      const body = (await res.json()) as ApiError
+      throw new Error(body.error || `Failed to move pages (${res.status})`)
+    }
+    const data = (await res.json()) as { movedIds: string[] }
+    movedIds.push(...data.movedIds)
+  }
+  return movedIds
 }
 /**
  * Lists living pages whose Rich Note content links to `pageId` (exact

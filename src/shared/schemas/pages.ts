@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import {
+  MAX_BATCH_DELETE_PAGES,
   MAX_BATCH_PAGES,
   MAX_PAGE_TITLE_LENGTH,
   MAX_TEXT_SOURCE_CHARS
@@ -106,6 +107,19 @@ export type ConvertPageInput = z.infer<typeof ConvertPageSchema>
 export const BatchCreatePagesSchema = z.object({
   pages: z.array(CreatePageSchema).min(1).max(MAX_BATCH_PAGES)
 })
+
+/**
+ * Payload for `POST /api/pages/batch-delete`. The count ceiling is the shared
+ * `MAX_BATCH_DELETE_PAGES`, so one request cannot ask for unbounded trash
+ * work; a client with a larger selection chunks it. Unknown or already-trashed
+ * ids are not a schema concern — the service skips them and reports only the
+ * pages it actually trashed.
+ */
+export const BatchDeletePagesSchema = z.object({
+  ids: z.array(z.string().uuid()).min(1).max(MAX_BATCH_DELETE_PAGES)
+})
+
+export type BatchDeletePagesInput = z.infer<typeof BatchDeletePagesSchema>
 
 export type CreatePageInput = z.infer<typeof CreatePageSchema>
 export type UpdatePageInput = z.infer<typeof UpdatePageSchema>

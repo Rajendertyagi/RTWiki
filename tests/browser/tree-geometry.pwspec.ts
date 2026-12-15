@@ -1,5 +1,5 @@
 import { mkdirSync } from 'node:fs'
-import { type APIRequestContext, expect, test } from '@playwright/test'
+import { type APIRequestContext, expect, type Page, test } from '@playwright/test'
 
 /**
  * Narrows a value that a test assumes is present, failing with a diagnostic if it is not.
@@ -73,6 +73,42 @@ async function makeHierarchy(request: APIRequestContext, depth: number, prefix: 
     parentId = body.page?.id
   }
   return rootBody.page?.id
+}
+
+/**
+ * The published `--rtwiki-tree-row-height` resolved under the tree's
+ * current density (plan Phase 14). A probe element carrying the same
+ * `data-density` as the tree resolves the variable exactly as the rows
+ * do, without touching the virtualised tree DOM.
+ */
+async function publishedRowHeight(page: Page): Promise<number> {
+  return page.evaluate(() => {
+    const tree = document.querySelector('[data-testid="page-tree"]') as HTMLElement
+    const probe = document.createElement('div')
+    probe.setAttribute('data-density', tree.getAttribute('data-density') ?? 'relaxed')
+    probe.style.height = 'var(--rtwiki-tree-row-height)'
+    document.body.appendChild(probe)
+    const height = probe.getBoundingClientRect().height
+    probe.remove()
+    return height
+  })
+}
+
+/** Measured heights of the first real rows, rounded as rendered. */
+async function measuredRowHeights(page: Page): Promise<number[]> {
+  return page.evaluate(() => {
+    const rows = Array.from(
+      document.querySelectorAll('div.wb-row:has(span.wb-node)')
+    ) as HTMLElement[]
+    return rows.slice(0, 6).map((r) => Math.round(r.getBoundingClientRect().height))
+  })
+}
+
+/** Switches density through the header settings popover (plan Phase 14). */
+async function setTreeDensity(page: Page, label: 'Relaxed' | 'Dense'): Promise<void> {
+  await page.getByTestId('tree-settings').click()
+  await page.getByTestId('tree-density-control').getByText(label, { exact: true }).click()
+  await page.keyboard.press('Escape')
 }
 
 test.describe('Tree geometry', () => {
@@ -257,26 +293,60 @@ test.describe('Tree geometry', () => {
     expect(must(drift.title, 'measured drift')).toBeLessThanOrEqual(1.5)
   })
 
-  test('the rendered row height matches the library layout height', async ({ page }) => {
-    // ROW_HEIGHT_PX is a hand-mirrored copy of --rtwiki-tree-row-height,
-    // because the library needs the number in JS for its viewport maths. If
-    // the two disagree the list stops lining up - rows overlap or gap - so
-    // this is asserted rather than left to a comment asking people to remember.
+  test('the rendered row height matches the published variable under both densities', async ({
+    page
+  }) => {
+    // The row height has one source (LAYOUT.treeRowHeight /
+    // treeRowHeightDense, published as --rtwiki-tree-row-height), because
+    // the library needs the number in JS for its viewport maths while the
+    // stylesheet needs it in CSS. If the two disagree the list stops
+    // lining up - rows overlap or gap - so this asserts the rendered rows
+    // against the published variable under BOTH densities (plan Phase 14)
+    // rather than hardcoding a pixel value that would silently break the
+    // moment the density toggle changed it.
     await page.goto('/')
     const row = page.locator('[role="treeitem"]').first()
     await expect(row).toBeVisible({ timeout: 20_000 })
-    await page.waitForTimeout(300)
 
-    const heights = await page.evaluate(() => {
-      const rows = Array.from(
-        document.querySelectorAll('div.wb-row:has(span.wb-node)')
-      ) as HTMLElement[]
-      return rows.slice(0, 6).map((r) => Math.round(r.getBoundingClientRect().height))
-    })
-    expect(heights.length).toBeGreaterThan(1)
-    for (const h of heights) {
-      expect(h, 'every row must render at the height the library lays out').toBe(32)
+    const expectRowsMatchVariable = async (density: 'relaxed' | 'dense'): Promise<void> => {
+      // Poll until the virtual window has re-rendered at the new height:
+      // right after a density switch the old row boxes can still be on
+      // screen for a frame.
+      await expect
+        .poll(
+          async () => {
+            const heights = await measuredRowHeights(page)
+            const published = Math.round(await publishedRowHeight(page))
+            return heights.length > 1 && heights.every((h) => h === published)
+          },
+          { timeout: 10_000 }
+        )
+        .toBe(true)
+      const heights = await measuredRowHeights(page)
+      const published = Math.round(await publishedRowHeight(page))
+      expect(heights.length).toBeGreaterThan(1)
+      for (const h of heights) {
+        expect(h, `every row must render at the published height under ${density} density`).toBe(
+          published
+        )
+      }
     }
+
+    // Relaxed (default): rows match the published variable.
+    await expect(page.getByTestId('page-tree')).toHaveAttribute('data-density', 'relaxed')
+    await expectRowsMatchVariable('relaxed')
+
+    // Dense, switched through the settings popover UI: the published
+    // variable itself resolves to the dense height under data-density,
+    // and the rows follow it.
+    await setTreeDensity(page, 'Dense')
+    await expect(page.getByTestId('page-tree')).toHaveAttribute('data-density', 'dense')
+    await expectRowsMatchVariable('dense')
+
+    // Back to relaxed: rows match the variable again.
+    await setTreeDensity(page, 'Relaxed')
+    await expect(page.getByTestId('page-tree')).toHaveAttribute('data-density', 'relaxed')
+    await expectRowsMatchVariable('relaxed')
   })
 
   test('a row has a real hit area, so drag-and-drop can start', async ({ page }) => {

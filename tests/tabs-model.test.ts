@@ -1,5 +1,10 @@
 import { describe, expect, test } from 'bun:test'
-import { moveInTabs, type OpenTab, reorderInTabs } from '../src/web/features/tabs/tabs-model.js'
+import {
+  closeManyInTabs,
+  moveInTabs,
+  type OpenTab,
+  reorderInTabs
+} from '../src/web/features/tabs/tabs-model.js'
 
 function tabs(...ids: string[]): OpenTab[] {
   return ids.map((id) => ({
@@ -104,6 +109,65 @@ describe('reorderInTabs', () => {
   test('does not mutate the input', () => {
     const original = tabs('a', 'b', 'c')
     reorderInTabs(original, ['c', 'b', 'a'])
+    expect(ids(original)).toEqual(['a', 'b', 'c'])
+  })
+})
+
+describe('closeManyInTabs', () => {
+  test('ids with no open tab leave tabs and activation untouched', () => {
+    const original = tabs('a', 'b', 'c')
+    const result = closeManyInTabs(original, ['x', 'y'], 'b')
+    expect(ids(result.tabs)).toEqual(['a', 'b', 'c'])
+    expect(result.activatePageId).toBe('b')
+  })
+
+  test('an empty id list is a no-op', () => {
+    const result = closeManyInTabs(tabs('a', 'b'), [], 'a')
+    expect(ids(result.tabs)).toEqual(['a', 'b'])
+    expect(result.activatePageId).toBe('a')
+  })
+
+  test('closing the active tab among the ids activates its right neighbour', () => {
+    const result = closeManyInTabs(tabs('a', 'b', 'c', 'd'), ['b', 'c'], 'b')
+    expect(ids(result.tabs)).toEqual(['a', 'd'])
+    expect(result.activatePageId).toBe('d')
+  })
+
+  test('the neighbour picked for the active tab is itself closed when also in the ids', () => {
+    // Order must not matter: closing C first leaves B active, then closing B
+    // activates D — the same landing spot as closing B first.
+    const result = closeManyInTabs(tabs('a', 'b', 'c', 'd'), ['c', 'b'], 'b')
+    expect(ids(result.tabs)).toEqual(['a', 'd'])
+    expect(result.activatePageId).toBe('d')
+  })
+
+  test('closing the active last tab activates its left neighbour', () => {
+    const result = closeManyInTabs(tabs('a', 'b', 'c'), ['c'], 'c')
+    expect(ids(result.tabs)).toEqual(['a', 'b'])
+    expect(result.activatePageId).toBe('b')
+  })
+
+  test('closing only background tabs leaves the active tab unchanged', () => {
+    const result = closeManyInTabs(tabs('a', 'b', 'c', 'd'), ['a', 'd'], 'b')
+    expect(ids(result.tabs)).toEqual(['b', 'c'])
+    expect(result.activatePageId).toBe('b')
+  })
+
+  test('closing every tab yields null activation (dashboard)', () => {
+    const result = closeManyInTabs(tabs('a', 'b'), ['a', 'b'], 'a')
+    expect(result.tabs).toEqual([])
+    expect(result.activatePageId).toBeNull()
+  })
+
+  test('a null active page stays null when background tabs close', () => {
+    const result = closeManyInTabs(tabs('a', 'b'), ['a'], null)
+    expect(ids(result.tabs)).toEqual(['b'])
+    expect(result.activatePageId).toBeNull()
+  })
+
+  test('does not mutate the input', () => {
+    const original = tabs('a', 'b', 'c')
+    closeManyInTabs(original, ['b'], 'b')
     expect(ids(original)).toEqual(['a', 'b', 'c'])
   })
 })

@@ -18,6 +18,16 @@
   padding: var(--mantine-spacing-xs) 0;
 }
 
+/* Tree header utility row (Locate / Follow / Collapse All / settings),
+   between the search field and the tree list. Compact icon buttons only;
+   the row takes no vertical space from the list beyond its own height. */
+.treeToolbar {
+  display: flex;
+  align-items: center;
+  gap: var(--mantine-spacing-xs);
+  padding-bottom: var(--mantine-spacing-xs);
+}
+
 .listSection {
   /* Relative so the refresh overlay anchors to the tree region without
      unmounting the tree beneath it. */

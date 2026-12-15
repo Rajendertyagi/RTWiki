@@ -78,9 +78,27 @@ export interface PagesController {
     content?: string,
     templateId?: string
   ) => Promise<Page | null>
-  moveTo: (id: string, newParentId: string | null) => void
-  moveRelative: (id: string, delta: number) => void
-  moveToPosition: (id: string, newParentId: string | null, newPosition: number) => void
+  /**
+   * Positional moves. Each resolves `true` once the server
+   * reconciliation has been applied locally, and `false` on failure
+   * (or, for `moveRelative`, when the move is a no-op) — so sequential
+   * multi-moves (keyboard indent/outdent, cut/paste) can be ordered
+   * and stop at the first failure instead of racing fire-and-forget
+   * requests. The optimistic-update/rollback behaviour of
+   * `moveToPosition` is unchanged.
+   */
+  moveTo: (id: string, newParentId: string | null) => Promise<boolean>
+  moveRelative: (id: string, delta: number) => Promise<boolean>
+  moveToPosition: (id: string, newParentId: string | null, newPosition: number) => Promise<boolean>
+  /**
+   * Moves many pages in one atomic batch (sidebar-tree Phase 9 multi-drag).
+   * No optimistic update: awaits the server, refreshes once, and reports
+   * failure through `mutationError` with a refetch so local state always
+   * reconciles from server truth. The active page is never changed.
+   */
+  movePagesBatch: (
+    moves: Array<{ id: string; newParentId: string | null; newPosition: number }>
+  ) => Promise<boolean>
   createChild: (parentId: string, pageType?: PageType) => Promise<void>
   /** Creates a sibling of `pageId` of the given type, placed directly after it. */
   createSiblingAfter: (pageId: string, pageType: PageType) => Promise<void>
@@ -112,6 +130,8 @@ export interface PagesController {
   renamePage: (id: string, title: string) => Promise<boolean>
   duplicatePage: (id: string) => Promise<Page | null>
   deletePage: (id: string) => Promise<boolean>
+  /** Soft-deletes many pages in one batch flow (chunked server-side cap). */
+  deletePages: (ids: string[]) => Promise<boolean>
   mutationStatus: MutationStatus
   mutationError: string | null
   refreshPages: () => void
@@ -321,40 +341,50 @@ export function usePagesController(options: PagesControllerOptions = {}): PagesC
 
   /** Reparents a page, appending it at the end of the destination children. */
   const moveTo = useCallback(
-    (id: string, newParentId: string | null): void => {
+    async (id: string, newParentId: string | null): Promise<boolean> => {
       // Oversized positions clamp server-side to the destination end, which
       // is exactly the "append as last child" behaviour the menu promises.
-      api
-        .movePage(id, { newParentId, newPosition: Number.MAX_SAFE_INTEGER })
-        .then(applyMoveReconciliation)
-        .catch((err: Error) => {
-          setMutationStatus('error')
-          setMutationError(err.message)
-          scheduleReset()
+      try {
+        const result = await api.movePage(id, {
+          newParentId,
+          newPosition: Number.MAX_SAFE_INTEGER
         })
+        applyMoveReconciliation(result)
+        return true
+      } catch (err) {
+        setMutationStatus('error')
+        setMutationError(err instanceof Error ? err.message : UI_TEXT.errorMovingPage)
+        scheduleReset()
+        return false
+      }
     },
     [applyMoveReconciliation, scheduleReset]
   )
 
   /** Reorders a page among its own siblings by a relative step. */
   const moveRelative = useCallback(
-    (id: string, delta: number): void => {
+    async (id: string, delta: number): Promise<boolean> => {
       const page = pages.find((p) => p.id === id)
-      if (!page) return
+      if (!page) return false
       const siblings = pages
         .filter((p) => (p.parentId ?? null) === (page.parentId ?? null))
         .sort((a, b) => a.position - b.position)
       const index = siblings.findIndex((p) => p.id === id)
       const target = Math.min(Math.max(index + delta, 0), siblings.length - 1)
-      if (target === index) return
-      api
-        .movePage(id, { newParentId: page.parentId, newPosition: target })
-        .then(applyMoveReconciliation)
-        .catch((err: Error) => {
-          setMutationStatus('error')
-          setMutationError(err.message)
-          scheduleReset()
+      if (target === index) return false
+      try {
+        const result = await api.movePage(id, {
+          newParentId: page.parentId,
+          newPosition: target
         })
+        applyMoveReconciliation(result)
+        return true
+      } catch (err) {
+        setMutationStatus('error')
+        setMutationError(err instanceof Error ? err.message : UI_TEXT.errorMovingPage)
+        scheduleReset()
+        return false
+      }
     },
     [pages, applyMoveReconciliation, scheduleReset]
   )
@@ -369,23 +399,58 @@ export function usePagesController(options: PagesControllerOptions = {}): PagesC
    * late response can never clobber newer updates.
    */
   const moveToPosition = useCallback(
-    (id: string, newParentId: string | null, newPosition: number): void => {
+    async (id: string, newParentId: string | null, newPosition: number): Promise<boolean> => {
       let rollback: Page[] | null = null
       setPages((prev) => {
         rollback = prev
         return arrangeOptimisticMove(prev, id, newParentId, newPosition)
       })
-      api
-        .movePage(id, { newParentId, newPosition })
-        .then(applyMoveReconciliation)
-        .catch((err: Error) => {
-          if (rollback) setPages(rollback)
-          setMutationStatus('error')
-          setMutationError(err.message)
-          scheduleReset()
-        })
+      try {
+        const result = await api.movePage(id, { newParentId, newPosition })
+        applyMoveReconciliation(result)
+        return true
+      } catch (err) {
+        if (rollback) setPages(rollback)
+        setMutationStatus('error')
+        setMutationError(err instanceof Error ? err.message : UI_TEXT.errorMovingPage)
+        scheduleReset()
+        return false
+      }
     },
     [applyMoveReconciliation, scheduleReset]
+  )
+
+  /**
+   * Moves many pages through the atomic batch-move endpoint (multi-page
+   * drag). Unlike `moveToPosition` there is no optimistic arrangement to
+   * roll back: the server commits every move or none, and the single
+   * refetch below replaces local state with server truth either way — on
+   * success the one refresh, on failure the same one refresh plus the
+   * mutation error. Selection clearing is the tree's job (it owns the host
+   * Set); this controller never touches the active page.
+   */
+  const movePagesBatch = useCallback(
+    async (
+      moves: Array<{ id: string; newParentId: string | null; newPosition: number }>
+    ): Promise<boolean> => {
+      setMutationStatus('saving')
+      setMutationError(null)
+      try {
+        await api.batchMovePages(moves)
+        setMutationStatus('saved')
+        scheduleReset()
+        refreshPages()
+        return true
+      } catch (err) {
+        const message = err instanceof Error ? err.message : UI_TEXT.errorMovingPages
+        setMutationStatus('error')
+        setMutationError(message)
+        scheduleReset()
+        refreshPages()
+        return false
+      }
+    },
+    [refreshPages, scheduleReset]
   )
 
   /** Creates an untitled child under an existing parent and opens it. */
@@ -715,6 +780,48 @@ export function usePagesController(options: PagesControllerOptions = {}): PagesC
     [refreshPages, scheduleReset, selectedPage]
   )
 
+  /**
+   * Soft-deletes many pages (sidebar multi-select bulk Trash).
+   *
+   * Mirrors `deletePage` exactly, with the set-membership check in place of
+   * the single-id one: one `saving` status, one authoritative refetch (the
+   * server reparents children and shifts siblings per page, so the client
+   * must not reproduce that math), and the open page cleared when it is in
+   * the trashed set. On failure the caller is told via the returned `false`
+   * and the list is refreshed anyway: a later chunk may have failed after
+   * earlier chunks committed, and only the server knows which pages are
+   * actually gone (the reload then prunes any trashed ids from the
+   * selection, leaving the survivors selected for a retry).
+   */
+  const deletePages = useCallback(
+    async (ids: string[]): Promise<boolean> => {
+      setMutationStatus('saving')
+      setMutationError(null)
+      try {
+        await api.batchDeletePages(ids)
+        setMutationStatus('saved')
+        scheduleReset()
+        if (selectedPage && ids.includes(selectedPage.id)) {
+          setSelectedPage(null)
+        }
+        refreshPages()
+        return true
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'Failed to delete pages'
+        setMutationStatus('error')
+        setMutationError(message)
+        // A later chunk can fail after earlier chunks committed: those pages
+        // are already trashed server-side, so reconcile from the server
+        // before reporting failure or the tree keeps showing them. The
+        // success path above refreshes exactly once; this is the failure
+        // path's single refresh, not a second one.
+        refreshPages()
+        return false
+      }
+    },
+    [refreshPages, scheduleReset, selectedPage]
+  )
+
   return {
     pages,
     selectedPage,
@@ -734,11 +841,13 @@ export function usePagesController(options: PagesControllerOptions = {}): PagesC
     moveTo,
     moveRelative,
     moveToPosition,
+    movePagesBatch,
     createChild,
     createSiblingAfter,
     renamePage,
     duplicatePage,
     deletePage,
+    deletePages,
     mutationStatus,
     mutationError,
     refreshPages

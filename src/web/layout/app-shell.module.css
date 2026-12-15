@@ -67,6 +67,91 @@
 }
 
 /*
+ * Sidebar peek (plan Phase 16): while the desktop tree is collapsed, the
+ * SAME mounted sidebar column is repositioned as a fixed overlay instead
+ * of being hidden, so no second tree instance ever exists. This works
+ * because no ancestor creates a containing block for fixed descendants at
+ * >=sm — Mantine's navbar transform variable is unset on desktop and
+ * computes to `none` (spike-measured: every ancestor's computed transform
+ * is `none`, the fixed column's offsetParent is null) — so the column
+ * escapes .navbarInner's overflow:hidden and the navbar's reserved rail
+ * width, while the navbar width prop (and therefore main's box) is
+ * untouched. The pane's bottom stops at the status bar, matching the
+ * normal collapsed/expanded pane in browser mode; in the native alt
+ * layout the footer paints over that strip anyway. In that alt layout
+ * (a chrome header exists above main) the peek column, backdrop and
+ * strip also start below the chrome band instead of covering the tab
+ * strip — see the `[data-chrome-band]` rules below. Desktop only: below
+ * sm the mobile drawer owns navigation and none of this applies.
+ */
+.peekBackdrop,
+.peekStrip {
+  display: none;
+}
+
+@media (min-width: 48em) {
+  .peekColumn {
+    position: fixed;
+    top: 0;
+    left: var(--rtwiki-rail-width);
+    width: var(--rtwiki-tree-width);
+    height: calc(100dvh - var(--rtwiki-status-bar-height));
+    /* No z-index needed: the column follows the backdrop in DOM order, so
+       it paints above it within the navbar's stacking context (the navbar
+       itself already paints above main). */
+  }
+
+  .peekBackdrop {
+    display: block;
+    position: fixed;
+    top: 0;
+    /* Stops above the status bar so it neither dims nor swallows clicks
+       on it while peek is open. */
+    bottom: var(--rtwiki-status-bar-height);
+    left: calc(var(--rtwiki-rail-width) + var(--rtwiki-tree-width));
+    right: 0;
+    background: color-mix(in srgb, var(--mantine-color-black) 30%, transparent);
+  }
+
+  .peekStrip {
+    display: block;
+    position: fixed;
+    top: 0;
+    left: var(--rtwiki-rail-width);
+    width: var(--rtwiki-divider-hit-width);
+    height: calc(100dvh - var(--rtwiki-status-bar-height));
+    padding: 0;
+    border: 0;
+    background: transparent;
+    cursor: pointer;
+  }
+
+  .peekStrip:hover,
+  .peekStrip:focus-visible {
+    background: color-mix(in srgb, var(--mantine-primary-color-filled) 35%, transparent);
+  }
+
+  /*
+   * Native alt layout (`data-chrome-band` on .navbarInner, set from
+   * app-shell.tsx when a chrome header exists): peek starts below the
+   * chrome band — top is the published --rtwiki-chrome-band-height token
+   * (LAYOUT.chromeBandHeight) — instead of covering the tab strip, and
+   * the column/strip heights shrink by the band so their bottoms still
+   * stop at the status bar. Browser mode has no band and peek starts
+   * at the viewport top (the base rules above).
+   */
+  .navbarInner[data-chrome-band="true"] .peekColumn,
+  .navbarInner[data-chrome-band="true"] .peekStrip {
+    top: var(--rtwiki-chrome-band-height);
+    height: calc(100dvh - var(--rtwiki-chrome-band-height) - var(--rtwiki-status-bar-height));
+  }
+
+  .navbarInner[data-chrome-band="true"] .peekBackdrop {
+    top: var(--rtwiki-chrome-band-height);
+  }
+}
+
+/*
  * Non-scrolling flex viewport. Never scrolls itself: the dashboard owns its
  * scroll region, and each page type owns scrolling inside its editor surface.
  * Vertical padding only: the workspace chrome rows (tab strip, toolbars,

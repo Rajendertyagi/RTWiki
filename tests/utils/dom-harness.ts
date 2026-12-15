@@ -44,6 +44,10 @@ export function sharedDom(): JSDOM {
     globals.DocumentFragment = dom.window.DocumentFragment
     globals.NodeFilter = dom.window.NodeFilter
     globals.MutationObserver = dom.window.MutationObserver
+    // Wunderbaum's filter extension instanceof-checks connected controls
+    // against these globals when filterNodes runs (Phase 5 host tests).
+    globals.HTMLButtonElement = dom.window.HTMLButtonElement
+    globals.HTMLInputElement = dom.window.HTMLInputElement
     // DOMPurify is disabled in the test environment, so a `trustedTypes` global
     // would make it hand back a TrustedHTML and change the value under test.
     globals.trustedTypes = undefined

@@ -44,6 +44,7 @@ import { StopConfirmModal } from './features/shutdown/stop-confirm-modal.js'
 import { TabStrip } from './features/tabs/tab-strip.js'
 import {
   closeInTabs,
+  closeManyInTabs,
   type OpenTab,
   openInTabs,
   renameInTabs,
@@ -438,7 +439,14 @@ export function App(): JSX.Element {
   const handleCloseCalendar = (): void => {
     setCalendarOpen(false)
   }
-  const [deleteTarget, setDeleteTarget] = useState<{ id: string; title: string } | null>(null)
+  const [deleteTarget, setDeleteTarget] = useState<
+    { kind: 'one'; id: string; title: string } | { kind: 'many'; ids: string[] } | null
+  >(null)
+  // True while a delete confirm is in flight: disables the modal's confirm
+  // button (and the ref guards re-entry before React re-renders), so a
+  // double click cannot fire a duplicate batch request.
+  const [deleteConfirming, setDeleteConfirming] = useState(false)
+  const deleteConfirmingRef = useRef(false)
   // Phase 3: a preview is held only in memory until the user confirms. Clearing
   // it (Cancel) only discards that in-memory preview — no page or attachment is
   // ever written on the server.
@@ -953,23 +961,58 @@ export function App(): JSX.Element {
   const handleDeleteRequest = (id: string): void => {
     const page = controller.pages.find((p) => p.id === id)
     if (page) {
-      setDeleteTarget({ id: page.id, title: page.title })
+      setDeleteTarget({ kind: 'one', id: page.id, title: page.title })
     }
   }
 
+  /** Bulk counterpart of `handleDeleteRequest` (sidebar multi-selection). */
+  const handleDeleteManyRequest = (ids: string[]): void => {
+    if (ids.length === 0) return
+    setDeleteTarget({ kind: 'many', ids: [...ids] })
+  }
+
   const handleDeleteConfirm = async (): Promise<void> => {
-    if (!deleteTarget) return
-    await controller.deletePage(deleteTarget.id)
-    const tabResult = closeInTabs(openTabs, deleteTarget.id, controller.selectedPage?.id ?? null)
-    setOpenTabs(tabResult.tabs)
-    if (tabResult.activatePageId !== (controller.selectedPage?.id ?? null)) {
-      setEditorStatus(null)
-      setFileNoteStatus(null)
-      controller.selectPage(tabResult.activatePageId)
-      // Deleting the open page must not leave the address bar naming it.
-      syncHistory(tabResult.activatePageId, isPopstateRef.current, committedHistoryRef)
+    if (!deleteTarget || deleteConfirmingRef.current) return
+    deleteConfirmingRef.current = true
+    setDeleteConfirming(true)
+    try {
+      if (deleteTarget.kind === 'many') {
+        const ok = await controller.deletePages(deleteTarget.ids)
+        if (!ok) {
+          // No tab changes on failure: the pages were not (all) trashed, the
+          // selection stays intact for a retry, and the controller's error
+          // banner explains what happened.
+          setDeleteTarget(null)
+          return
+        }
+        const activeId = controller.selectedPage?.id ?? null
+        const tabResult = closeManyInTabs(openTabs, deleteTarget.ids, activeId)
+        setOpenTabs(tabResult.tabs)
+        if (tabResult.activatePageId !== activeId) {
+          setEditorStatus(null)
+          setFileNoteStatus(null)
+          controller.selectPage(tabResult.activatePageId)
+          // Trashing the open page must not leave the address bar naming it.
+          syncHistory(tabResult.activatePageId, isPopstateRef.current, committedHistoryRef)
+        }
+        setDeleteTarget(null)
+        return
+      }
+      await controller.deletePage(deleteTarget.id)
+      const tabResult = closeInTabs(openTabs, deleteTarget.id, controller.selectedPage?.id ?? null)
+      setOpenTabs(tabResult.tabs)
+      if (tabResult.activatePageId !== (controller.selectedPage?.id ?? null)) {
+        setEditorStatus(null)
+        setFileNoteStatus(null)
+        controller.selectPage(tabResult.activatePageId)
+        // Deleting the open page must not leave the address bar naming it.
+        syncHistory(tabResult.activatePageId, isPopstateRef.current, committedHistoryRef)
+      }
+      setDeleteTarget(null)
+    } finally {
+      deleteConfirmingRef.current = false
+      setDeleteConfirming(false)
     }
-    setDeleteTarget(null)
   }
 
   const handleTabClose = async (pageId: string): Promise<void> => {
@@ -1003,6 +1046,7 @@ export function App(): JSX.Element {
     if (!controller.selectedPage) return
     if (!(await flushQuietly())) return
     setDeleteTarget({
+      kind: 'one',
       id: controller.selectedPage.id,
       title: controller.selectedPage.title
     })
@@ -1160,6 +1204,8 @@ export function App(): JSX.Element {
             onToggleTemplate={(id, next) => void controller.savePageFlags(id, { isTemplate: next })}
             onToggleSnippet={(id, next) => void controller.savePageFlags(id, { isSnippet: next })}
             onDelete={handleDeleteRequest}
+            onDeleteMany={handleDeleteManyRequest}
+            busy={controller.mutationStatus === 'saving'}
             onCreateChild={(parentId) => void controller.createChild(parentId)}
             onCreateChildHtml={(parentId) => void controller.createChild(parentId, 'html')}
             onCreateChildOfType={(parentId, pageType) =>
@@ -1171,6 +1217,8 @@ export function App(): JSX.Element {
             onMoveTo={(id, newParentId) => controller.moveTo(id, newParentId)}
             onMoveRelative={(id, delta) => controller.moveRelative(id, delta)}
             onDropMove={controller.moveToPosition}
+            onDropMoves={controller.movePagesBatch}
+            onRefreshPages={controller.refreshPages}
             onCreateRoot={(pageType) => {
               void controller.createPage(UI_TEXT.untitledPage, pageType).catch(() => {
                 // Reported by the shell's error banner; nothing to do here.
@@ -1178,6 +1226,20 @@ export function App(): JSX.Element {
             }}
             seedExpandedIds={seedExpandedIds}
             onExpandedChange={handleExpandedChange}
+            followActive={layoutPrefs.followActiveTree}
+            onFollowActiveChange={(next) =>
+              persistLayoutPrefs({ ...prefsRef.current, followActiveTree: next })
+            }
+            treeSort={layoutPrefs.treeSort}
+            onTreeSortChange={(next) => persistLayoutPrefs({ ...prefsRef.current, treeSort: next })}
+            treeDensity={layoutPrefs.treeDensity}
+            onTreeDensityChange={(next) =>
+              persistLayoutPrefs({ ...prefsRef.current, treeDensity: next })
+            }
+            showBacklinkCounts={layoutPrefs.showBacklinkCounts}
+            onShowBacklinkCountsChange={(next) =>
+              persistLayoutPrefs({ ...prefsRef.current, showBacklinkCounts: next })
+            }
             onImportFile={handleImportFile}
             onExportPage={handleExportPage}
             onQuickEdit={(id) => void openQuickEdit(id)}
@@ -1345,8 +1407,12 @@ export function App(): JSX.Element {
 
       <DeleteConfirmModal
         opened={deleteTarget !== null}
-        pageTitle={deleteTarget?.title ?? UI_TEXT.untitledPage}
-        onClose={() => setDeleteTarget(null)}
+        pageTitle={deleteTarget?.kind === 'one' ? deleteTarget.title : UI_TEXT.untitledPage}
+        count={deleteTarget?.kind === 'many' ? deleteTarget.ids.length : undefined}
+        confirming={deleteConfirming}
+        onClose={() => {
+          if (!deleteConfirmingRef.current) setDeleteTarget(null)
+        }}
         onConfirm={handleDeleteConfirm}
       />
 

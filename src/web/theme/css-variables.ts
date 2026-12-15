@@ -82,6 +82,9 @@ export function buildPrePaintSurfaceVariables(input: ThemeCssVariablesInput): Th
       '--rtwiki-divider-step-width': `${LAYOUT.dividerStepWidth}px`,
       '--rtwiki-mobile-drawer-width': `${LAYOUT.mobileDrawerWidth}px`,
       '--rtwiki-status-bar-height': `${LAYOUT.statusBarHeight}px`,
+      // Desktop chrome band height (LAYOUT.chromeBandHeight): the native
+      // alt layout's peek overlay starts below the band (app-shell.module.css).
+      '--rtwiki-chrome-band-height': `${LAYOUT.chromeBandHeight}px`,
       '--rtwiki-scrollbar-size': `${LAYOUT.scrollbar.size}px`,
       '--rtwiki-row-height': `${LAYOUT.tabStripHeight}px`,
       '--rtwiki-panel-max-height': `${LAYOUT.panelMaxHeight}px`,
@@ -90,6 +93,17 @@ export function buildPrePaintSurfaceVariables(input: ThemeCssVariablesInput): Th
       '--rtwiki-settings-nav-width': `${LAYOUT.settingsNavWidth}px`,
       '--rtwiki-block-controls-min-height': `${LAYOUT.blockControlsMinHeight}px`,
       '--rtwiki-visual-page-block-min-height': `${LAYOUT.visualPageBlockMinHeight}px`,
+      // Page-tree row geometry (plan Phase 14): the single source in LAYOUT,
+      // published here so stylesheets and the tree host read one number. The
+      // `-dense` tokens are selected under `[data-density="dense"]` in
+      // customization.css; the relaxed tokens are the default everywhere.
+      '--rtwiki-tree-row-height': `${LAYOUT.treeRowHeight}px`,
+      '--rtwiki-tree-row-height-dense': `${LAYOUT.treeRowHeightDense}px`,
+      '--rtwiki-tree-row-inner-height': `${LAYOUT.treeRowInnerHeight}px`,
+      '--rtwiki-tree-row-inner-height-dense': `${LAYOUT.treeRowInnerHeightDense}px`,
+      '--rtwiki-tree-subfile-row-height': `${LAYOUT.treeSubfileRowHeight}px`,
+      '--rtwiki-tree-subfile-row-height-dense': `${LAYOUT.treeSubfileRowHeightDense}px`,
+      '--rtwiki-tree-icon-outer-height': `${LAYOUT.treeIconOuterHeight}px`,
       // Focus ring geometry shared by shell chrome controls.
       '--rtwiki-focus-ring-width': `${LAYOUT.focusRingWidth}px`,
       '--rtwiki-focus-ring-offset': `${LAYOUT.focusRingOffset}px`,
@@ -130,11 +144,12 @@ export function buildPrePaintSurfaceVariables(input: ThemeCssVariablesInput): Th
       '--rtwiki-motion-tab': `${MOTION.tab}ms`,
       '--rtwiki-motion-tree-hover': `${MOTION.treeHover}ms`,
       '--rtwiki-motion-card-hover': `${MOTION.cardHover}ms`,
-      // Tab strip z-index scale.
+      // Tab strip and sidebar selection-bar z-index scale.
       '--rtwiki-z-tab-handle': String(Z_INDEX.tabHandle),
       '--rtwiki-z-tab-close': String(Z_INDEX.tabClose),
       '--rtwiki-z-tab-active': String(Z_INDEX.tabActive),
-      '--rtwiki-z-tab-drag': String(Z_INDEX.tabDrag)
+      '--rtwiki-z-tab-drag': String(Z_INDEX.tabDrag),
+      '--rtwiki-z-selection-bar': String(Z_INDEX.selectionBar)
     },
     light: schemeVariables(input, 'light'),
     dark: schemeVariables(input, 'dark')

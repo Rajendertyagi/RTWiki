@@ -490,6 +490,86 @@ export function movePage(
   return repo.movePage(db, pageId, newParentId, newPosition)
 }
 
+/**
+ * Moves several pages in ONE write transaction (sidebar-tree Phase 9),
+ * reusing the exact per-page core the single move uses (`movePageCore`:
+ * same hierarchy/cycle validation, same sibling reindexing), so a batch can
+ * never diverge from the single-page behaviour. The single-move path writes
+ * no operation-log row (there is no move kind in the closed `OperationKind`
+ * set), so neither does this one.
+ *
+ * Normalization happens before anything moves, because moving an ancestor
+ * carries its whole subtree with it: duplicate ids keep their first move,
+ * and any move whose page is a descendant of another moved page is dropped
+ * (the ancestor move wins — the descendant rides along inside the subtree).
+ * The ancestor walk reads the living parent chain as it stands before the
+ * batch, against the requested id set, exactly like `softDeletePages`.
+ * Survivors are applied in input order; each core validates against the
+ * state left by the previous moves, so a combination that would create a
+ * cycle (e.g. A under B while B moves under A) throws and the single
+ * `BEGIN IMMEDIATE` rolls the whole batch back — all-or-nothing. An unknown
+ * page or parent throws the same `HierarchyError` (404) the single move
+ * raises; a cycle throws 400.
+ *
+ * Returns the ids actually moved, in input order.
+ */
+export function movePages(
+  db: Database,
+  moves: ReadonlyArray<{ id: string; newParentId: string | null; newPosition: number }>
+): string[] {
+  db.run('BEGIN IMMEDIATE')
+  try {
+    // Dedupe by page id, preserving first-seen input order.
+    const requested: Array<{ id: string; newParentId: string | null; newPosition: number }> = []
+    const seen = new Set<string>()
+    for (const move of moves) {
+      if (seen.has(move.id)) continue
+      seen.add(move.id)
+      requested.push(move)
+    }
+    const requestedIds = new Set(requested.map((move) => move.id))
+
+    const survivors: Array<{ id: string; newParentId: string | null; newPosition: number }> = []
+    for (const move of requested) {
+      // Same rule as the single move: an unknown (or trashed) page is a 404,
+      // never a silent skip — the caller asked for this page to move.
+      if (repo.getPage(db, move.id) === null) {
+        throw new HierarchyError('Page not found', 404)
+      }
+      // Drop any move whose living ancestor chain reaches another requested
+      // page. Membership is checked against the original requested set, so a
+      // grandchild is dropped even when its intermediate parent is also
+      // dropped. The visited set bounds the walk if the stored hierarchy
+      // were ever cyclic.
+      let dropped = false
+      const visited = new Set<string>([move.id])
+      let parentId = repo.getParentId(db, move.id)
+      while (parentId !== null && parentId !== undefined) {
+        if (requestedIds.has(parentId)) {
+          dropped = true
+          break
+        }
+        if (visited.has(parentId)) break
+        visited.add(parentId)
+        parentId = repo.getParentId(db, parentId)
+      }
+      if (!dropped) survivors.push(move)
+    }
+
+    const movedIds: string[] = []
+    for (const move of survivors) {
+      repo.movePageCore(db, move.id, move.newParentId, move.newPosition)
+      movedIds.push(move.id)
+    }
+
+    db.run('COMMIT')
+    return movedIds
+  } catch (err) {
+    db.run('ROLLBACK')
+    throw err
+  }
+}
+
 export function getPage(db: Database, id: string): Page | null {
   return repo.getPage(db, id)
 }
@@ -850,6 +930,86 @@ export function softDeletePage(db: Database, id: string, actor?: RecoveryActor):
   }
 }
 
+/**
+ * Moves several pages to Trash in ONE write transaction, reusing the exact
+ * per-page core the single soft delete uses (pre-delete revision, child
+ * promotion, sibling shift, outgoing-link removal, `page.trash` log row), so
+ * a batch can never diverge from the single-page behaviour.
+ *
+ * Normalization happens before anything is deleted, because trashing a parent
+ * promotes its children — after that, the original ancestor relationship is
+ * gone. The requested ids are deduped, unknown or already-trashed ids are
+ * dropped, and any id with an ancestor also in the requested living set is
+ * dropped (transitively: a grandchild of a selected page is dropped too).
+ * Dropped descendants stay living and are reparented by the ancestor's own
+ * promotion, exactly as in a single delete. Survivors are trashed in input
+ * order; the returned ids are the ones actually trashed, so an all-unknown
+ * batch returns an empty list rather than failing.
+ */
+export function softDeletePages(db: Database, ids: string[], actor?: RecoveryActor): string[] {
+  const resolvedActor = resolveActor(actor)
+  db.run('BEGIN IMMEDIATE')
+  try {
+    // Dedupe, preserving first-seen input order.
+    const requested: string[] = []
+    const seen = new Set<string>()
+    for (const id of ids) {
+      if (seen.has(id)) continue
+      seen.add(id)
+      requested.push(id)
+    }
+
+    // Living pages only: `repo.getPage` already excludes trashed rows, so an
+    // unknown or already-trashed id simply never enters the living set.
+    const living = new Map<string, Page>()
+    for (const id of requested) {
+      const page = repo.getPage(db, id)
+      if (page !== null) living.set(id, page)
+    }
+    const requestedLiving = new Set(living.keys())
+
+    // Drop any page whose living ancestor chain reaches another requested
+    // living page. Membership is checked against the original requested
+    // living set, so a grandchild is dropped even when its intermediate
+    // parent is also being dropped. The visited set bounds the walk if the
+    // stored hierarchy were ever cyclic.
+    const survivors: string[] = []
+    for (const id of requested) {
+      if (!living.has(id)) continue
+      let dropped = false
+      const visited = new Set<string>([id])
+      let parentId = repo.getParentId(db, id)
+      while (parentId !== null && parentId !== undefined) {
+        if (requestedLiving.has(parentId)) {
+          dropped = true
+          break
+        }
+        if (visited.has(parentId)) break
+        visited.add(parentId)
+        parentId = repo.getParentId(db, parentId)
+      }
+      if (!dropped) survivors.push(id)
+    }
+
+    const trashedIds: string[] = []
+    for (const id of survivors) {
+      const existing = repo.getPage(db, id)
+      if (existing === null) continue
+      const searchContent = searchContentForPage(db, existing.pageType, existing.content)
+      const revisionId = repo.softDeletePageCore(db, id, searchContent, resolvedActor)
+      if (revisionId === null) continue
+      logOperationCore(db, 'page.trash', id, revisionId, resolvedActor)
+      trashedIds.push(id)
+    }
+
+    db.run('COMMIT')
+    return trashedIds
+  } catch (err) {
+    db.run('ROLLBACK')
+    throw err
+  }
+}
+
 export interface BacklinkEntry {
   id: string
   title: string
@@ -886,7 +1046,18 @@ export function listPages(
     snippet?: boolean
   } = {}
 ): { pages: Page[]; total: number } {
-  return repo.listPages(db, options)
+  const { pages, total } = repo.listPages(db, options)
+  // Backlink counts (plan Phase 15): ONE aggregate query over this list
+  // window's ids, merged onto each DTO — both repository branches (search
+  // and plain) flow through here, so neither can drift. Never per-row.
+  const counts = repo.countBacklinksByTarget(
+    db,
+    pages.map((page) => page.id)
+  )
+  return {
+    pages: pages.map((page) => ({ ...page, backlinkCount: counts.get(page.id) ?? 0 })),
+    total
+  }
 }
 
 export function listTrashedPages(db: Database): { pages: Page[]; total: number } {
