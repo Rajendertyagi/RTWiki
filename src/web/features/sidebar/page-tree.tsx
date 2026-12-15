@@ -447,12 +447,27 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
     const host = hostRef.current
     if (!host) return
     isSelfOrDescendantRef.current = buildDescendantChecker(pages)
-    // A refetch invalidates the cut clipboard (plan Phase 13 audit): the
-    // armed ids may have moved or vanished server-side, so the cut is
-    // dropped rather than pasted from stale truth. Paste captures its
-    // id list locally before moving, so clearing here cannot truncate
-    // an in-flight paste — it only disarms the next one.
-    if (clipboardRef.current !== null) setClipboard(null)
+    // A refetch prunes the cut clipboard to ids that still exist in the
+    // fresh list (plan Phase 13 audit): an armed id that vanished
+    // server-side (trashed or permanently deleted elsewhere) is dropped
+    // rather than pasted from stale truth, while ids that still exist
+    // stay armed. Keeping survivors is what lets a failed paste retry:
+    // the batch/single move hooks refetch on failure to reconcile, and
+    // blankly clearing here would disarm the cut the paste deliberately
+    // kept armed for a retry. Paste re-derives hierarchy, ancestor
+    // dedupe and descendant refusal from the current pages at paste
+    // time, so a survivor that moved server-side is still pasted from
+    // fresh truth. Paste captures its id list locally before moving, so
+    // pruning here cannot truncate an in-flight paste — it only disarms
+    // ids that no longer exist for the next one.
+    const currentClip = clipboardRef.current
+    const survivingClipIds =
+      currentClip === null
+        ? []
+        : currentClip.ids.filter((id) => pages.some((page) => page.id === id))
+    if (currentClip !== null && survivingClipIds.length !== currentClip.ids.length) {
+      setClipboard(survivingClipIds.length > 0 ? { ids: survivingClipIds, mode: 'cut' } : null)
+    }
     host.reload({
       pages,
       activePageId,
@@ -465,7 +480,10 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
       treeDensity,
       showBacklinkCounts,
       followActive: callbacksRef.current.followActive,
-      cutIds: []
+      // The pruned survivors, not a blanket empty set: the reload rebuilds
+      // every row through the render hook, which reads this set, so passing
+      // [] would strip the cut markers from a clipboard that stays armed.
+      cutIds: survivingClipIds
     })
   }, [pages, makeHostCallbacks, filterMode])
 

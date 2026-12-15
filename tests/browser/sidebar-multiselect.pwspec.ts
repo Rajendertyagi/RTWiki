@@ -465,6 +465,228 @@ test.describe('Sidebar multi-select', () => {
     ).toBeVisible()
   })
 
+  test('Trash bulk restore returns both selected pages to the tree', async ({ page, request }) => {
+    const fx = await seedFixture(request)
+    const [a, b] = fx.childIds as [string, string]
+    await openTree(page, fx)
+
+    await clickRow(page, a, ['Control'])
+    await clickRow(page, b, ['Control'])
+    await expectSelectedCount(page, 2)
+    await page.getByTestId('selection-trash').click()
+    await expectBulkDialog(page)
+    await page.getByRole('button', { name: 'Move 2 to Trash' }).click()
+    await expect(rowById(page, a)).toHaveCount(0, { timeout: 15_000 })
+    await expect(rowById(page, b)).toHaveCount(0)
+
+    await page.locator('nav[aria-label="RTWiki"] button[aria-label="Trash"]').click()
+    await expect(page.locator('main').getByText(`${fx.prefix}-A`)).toBeVisible({
+      timeout: 15_000
+    })
+    await expect(page.locator('main').getByText(`${fx.prefix}-B`)).toBeVisible()
+
+    // Tick both rows; the counted action enables with the count.
+    const restoreSelected = page.getByTestId('trash-restore-selected')
+    await expect(restoreSelected).toBeDisabled()
+    await page
+      .locator('main')
+      .getByRole('checkbox', { name: `Select ${fx.prefix}-A` })
+      .check()
+    await page
+      .locator('main')
+      .getByRole('checkbox', { name: `Select ${fx.prefix}-B` })
+      .check()
+    await expect(restoreSelected).toBeEnabled()
+    await expect(restoreSelected).toHaveText('Restore 2 selected')
+    await restoreSelected.click()
+
+    // Counted confirmation, mirroring the bulk-Trash dialog.
+    await expect(page.getByText('Restore 2 pages?', { exact: true })).toBeVisible({
+      timeout: 15_000
+    })
+    await page.getByRole('button', { name: 'Restore 2', exact: true }).click()
+
+    // Both leave Trash (scoped to <main>: the restored pages legitimately
+    // reappear as tree rows in the sidebar).
+    await expect(page.locator('main').getByText(`${fx.prefix}-A`), 'A leaves Trash').toHaveCount(
+      0,
+      { timeout: 15_000 }
+    )
+    await expect(page.locator('main').getByText(`${fx.prefix}-B`), 'B leaves Trash').toHaveCount(0)
+
+    // Both return to the tree under their parent (re-expand if the reload
+    // collapsed it), and both are living again server-side.
+    const parentRow = rowById(page, fx.parentId)
+    if ((await parentRow.getAttribute('aria-expanded')) === 'false') {
+      await parentRow.locator('i.wb-expander').click()
+    }
+    await waitForRow(page, a)
+    await waitForRow(page, b)
+    for (const id of [a, b]) {
+      const res = await request.get(`/api/pages/${id}`)
+      expect(res.status(), `restored page ${id} must be living`).toBe(200)
+    }
+  })
+
+  test('Trash select-all checks every row, unchecking one makes it indeterminate, and the counted bulk restore works', async ({
+    page,
+    request
+  }) => {
+    const fx = await seedFixture(request)
+    const [a, b] = fx.childIds as [string, string]
+    await openTree(page, fx)
+
+    await clickRow(page, a, ['Control'])
+    await clickRow(page, b, ['Control'])
+    await expectSelectedCount(page, 2)
+    await page.getByTestId('selection-trash').click()
+    await expectBulkDialog(page)
+    await page.getByRole('button', { name: 'Move 2 to Trash' }).click()
+    await expect(rowById(page, a)).toHaveCount(0, { timeout: 15_000 })
+    await expect(rowById(page, b)).toHaveCount(0)
+
+    await page.locator('nav[aria-label="RTWiki"] button[aria-label="Trash"]').click()
+    await expect(page.locator('main').getByText(`${fx.prefix}-A`)).toBeVisible({
+      timeout: 15_000
+    })
+    await expect(page.locator('main').getByText(`${fx.prefix}-B`)).toBeVisible()
+
+    // The trash list is shared across this file's tests (earlier tests leave
+    // pages trashed), so select-all is asserted against the live row count
+    // rather than assuming exactly these two pages are present.
+    const trashRows = page.locator('main table tbody tr')
+    const total = await trashRows.count()
+    expect(
+      total,
+      'select-all test needs at least the two seeded trashed pages'
+    ).toBeGreaterThanOrEqual(2)
+
+    const restoreSelected = page.getByTestId('trash-restore-selected')
+    await expect(restoreSelected).toBeDisabled()
+    const selectAll = page.locator('main').getByRole('checkbox', { name: 'Select all pages' })
+    const rowCheckbox = (title: string) =>
+      page.locator('main').getByRole('checkbox', { name: `Select ${title}` })
+    const isIndeterminate = async (): Promise<boolean> =>
+      selectAll.evaluate((el) => (el as HTMLInputElement).indeterminate)
+
+    await expect(selectAll).not.toBeChecked()
+    await expect.poll(isIndeterminate).toBe(false)
+
+    // Header select-all checks every row; the counted button names the total.
+    await selectAll.check()
+    await expect(selectAll).toBeChecked()
+    await expect.poll(isIndeterminate).toBe(false)
+    await expect(rowCheckbox(`${fx.prefix}-A`)).toBeChecked()
+    await expect(rowCheckbox(`${fx.prefix}-B`)).toBeChecked()
+    await expect(restoreSelected).toBeEnabled()
+    await expect(restoreSelected).toHaveText(`Restore ${total} selected`)
+
+    // Unchecking one row makes the header indeterminate (not checked) and
+    // drops the counted label by one.
+    await rowCheckbox(`${fx.prefix}-A`).uncheck()
+    await expect(rowCheckbox(`${fx.prefix}-A`)).not.toBeChecked()
+    await expect(rowCheckbox(`${fx.prefix}-B`)).toBeChecked()
+    await expect(selectAll).not.toBeChecked()
+    await expect.poll(isIndeterminate).toBe(true)
+    await expect(restoreSelected).toHaveText(`Restore ${total - 1} selected`)
+
+    // Re-checking the row restores the fully-checked header state.
+    await rowCheckbox(`${fx.prefix}-A`).check()
+    await expect(selectAll).toBeChecked()
+    await expect.poll(isIndeterminate).toBe(false)
+    await expect(restoreSelected).toHaveText(`Restore ${total} selected`)
+
+    // The counted bulk restore works for the whole selection.
+    await restoreSelected.click()
+    await expect(page.getByText(`Restore ${total} pages?`, { exact: true })).toBeVisible({
+      timeout: 15_000
+    })
+    await page.getByRole('button', { name: `Restore ${total}`, exact: true }).click()
+
+    await expect(page.locator('main').getByText(`${fx.prefix}-A`), 'A leaves Trash').toHaveCount(
+      0,
+      { timeout: 15_000 }
+    )
+    await expect(page.locator('main').getByText(`${fx.prefix}-B`), 'B leaves Trash').toHaveCount(0)
+    for (const id of [a, b]) {
+      const res = await request.get(`/api/pages/${id}`)
+      expect(res.status(), `restored page ${id} must be living`).toBe(200)
+    }
+  })
+
+  test('chunked bulk Trash partial failure reconciles: committed chunk leaves the tree, survivors stay selected', async ({
+    page,
+    request
+  }) => {
+    const fx = await seedFixture(request)
+    const [a, b, c, d] = fx.childIds as [string, string, string, string]
+    await openTree(page, fx)
+
+    await clickRow(page, a, ['Control'])
+    await clickRow(page, b, ['Control'])
+    await clickRow(page, c, ['Control'])
+    await clickRow(page, d, ['Control'])
+    await expectSelectedCount(page, 4)
+
+    // Simulate the two-chunk client flow without seeding 501 pages (the
+    // client chunks at MAX_BATCH_DELETE_PAGES=500, and driving 501 rows
+    // through the virtualized tree is impractical): intercept the one
+    // client request, split it, commit the first half against the real
+    // server, then fail the request the way a failed second chunk would.
+    // The client cannot tell this apart from chunk 1 committed + chunk 2
+    // failed, which is exactly the reconciliation path under test
+    // (controller failure refresh + selection pruning to the survivors).
+    let firstChunkStatus = 0
+    let intercepted = 0
+    await page.route('**/api/pages/batch-delete', async (route) => {
+      const req = route.request()
+      if (req.method() !== 'POST') {
+        await route.continue()
+        return
+      }
+      intercepted += 1
+      const body = JSON.parse(req.postData() ?? '') as { ids: string[] }
+      const firstChunk = body.ids.slice(0, 2)
+      const real = await route.fetch({ postData: JSON.stringify({ ids: firstChunk }) })
+      firstChunkStatus = real.status()
+      await route.fulfill({
+        status: 500,
+        contentType: 'application/json',
+        body: JSON.stringify({ error: 'Simulated second chunk failure' })
+      })
+    })
+
+    await page.getByTestId('selection-trash').click()
+    await expectBulkDialogFor(page, 4)
+    await page.getByRole('button', { name: 'Move 4 to Trash' }).click()
+
+    // The error is reported (asserted first: the banner auto-clears).
+    await expect(page.getByText('Simulated second chunk failure')).toBeVisible({
+      timeout: 15_000
+    })
+    expect(intercepted).toBe(1)
+    expect(firstChunkStatus).toBe(200)
+
+    // The committed first chunk's rows disappear after reconciliation...
+    await expect(rowById(page, a)).toHaveCount(0, { timeout: 15_000 })
+    await expect(rowById(page, b)).toHaveCount(0)
+    // ...and the selection reflects reality: survivors stay selected.
+    await expectSelected(page, c, true)
+    await expectSelected(page, d, true)
+    await expectSelectedCount(page, 2)
+    await expect(page.getByTestId('selection-count')).toHaveText('2 selected')
+
+    // Server truth agrees with the reconciled tree.
+    for (const id of [a, b]) {
+      const res = await request.get(`/api/pages/${id}`)
+      expect(res.status(), `committed chunk page ${id} must be trashed`).toBe(404)
+    }
+    for (const id of [c, d]) {
+      const res = await request.get(`/api/pages/${id}`)
+      expect(res.status(), `survivor ${id} must still be living`).toBe(200)
+    }
+  })
+
   test('trashing the open page closes its tab and activates the neighbour', async ({
     page,
     request
