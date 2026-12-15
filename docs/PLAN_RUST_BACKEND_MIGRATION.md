@@ -362,7 +362,7 @@ There is **no proven single Rust package that replaces the whole current `office
 |---|---|---|---|
 | [undoc](https://github.com/iyulab/undoc) 0.31.0 | DOCX/XLSX/PPTX and legacy DOC/XLS/PPT extraction; Markdown/text/JSON; structures, tables, images and other Office resources | Not a universal PDF/ODF/RTF/EPUB/ODG/TEX parser. Its exact behaviour on RTWiki's macro-enabled variants, image links and malformed inputs must be tested. | Office candidate; Phase 6 benchmarks decide |
 | [pdf_oxide](https://github.com/yfedoseev/pdf_oxide) 0.3.78 | Dedicated PDF text, layout, Markdown and image extraction APIs | Large, evolving PDF library; verify API, feature footprint, Windows build, limits, encrypted PDFs and RTWiki's real PDFs. Upstream benchmark claims are not RTWiki parity evidence. | First PDF candidate |
-| [omniparse](https://github.com/sirhco/omniparse) | Broad parser coverage in the published docs, including PDF, Office, ODF, RTF, EPUB, text and image formats | Published docs.rs version is 0.4.1 while the upstream repository's main Cargo manifest reports 0.6.8. Do not depend on an unpublished or mismatched main-branch API. ODG and TEX are not documented in its published format list. Optional ML OCR downloads models, which is incompatible with the default offline posture. | Evaluate as a broad-format candidate only after published version/API is reconciled |
+| [omniparse](https://github.com/sirhco/omniparse) 0.6.8 | Broad parser coverage in the published docs, including PDF, Office, ODF, RTF, EPUB, text and image formats | Published on crates.io as 0.6.8 (MIT OR Apache-2.0, MSRV 1.89). ODG and TEX are not documented in its published format list, and optional ML OCR downloads models, which is incompatible with the default offline posture. | Evaluate as a broad-format candidate in Phase 6 |
 | [calamine](https://docs.rs/calamine/latest/calamine/) 0.40.0 | Excel and OpenDocument spreadsheet reading | Spreadsheet-focused; not a replacement for Word, PowerPoint, PDF or the rest of the pipeline. | Add only if Office candidate gaps require it |
 | [anydoc](https://github.com/firecrawl/anydoc) 0.2.5 | Broad one-crate conversion of Word/PowerPoint/Excel/ODF/RTF/EPUB/CSV/PDF to GitHub-Flavored Markdown | Newer project; verify per-format quality, limits and license. | Benchmark in Phase 6 on speed, peak RAM and extraction quality |
 | [office_oxide](https://github.com/yfedoseev/office_oxide) 0.1.17 | DOCX/XLSX/PPTX plus legacy DOC/XLS/PPT read-only, its own CFB reader and explicit untrusted-input limits | Same author as pdf_oxide; verify limit configuration and warning mapping. | Primary Office/legacy candidate alongside undoc |
@@ -374,7 +374,7 @@ The package selection is deliberately conservative:
 
 1. Benchmark `undoc` and `office_oxide` against current Office extraction first, and `anydoc` against both on speed, peak RAM and quality.
 2. Benchmark `pdf_oxide` against the existing PDF pipeline separately.
-3. Test whether a published `omniparse` release fills ODF/RTF/EPUB gaps. Do not adopt GitHub main simply because its version number is higher.
+3. Test whether `omniparse` 0.6.8 fills ODF/RTF/EPUB gaps (keep the ODG/TEX and ML-OCR caveats).
 4. Retain small RTWiki-owned handlers for signature-less text and CSV. The CSV converter's row ceiling and warning semantics are part of the current behaviour.
 5. If any allowed format remains unsupported, either select a small specialised parser or keep that format download-only only after an explicit owner decision. Never silently remove a format from the allowlist.
 
@@ -665,7 +665,7 @@ Tasks:
 
 Tasks:
 
-1. Add a minimal Axum server to the existing Tauri process in a disposable branch or strictly scoped spike.
+1. Add a minimal Axum server to the existing Tauri process in a disposable branch or strictly scoped spike. When splitting the entry point, add `[lib] name = "rtwiki_lib"` to `src-tauri/Cargo.toml` and a `src/lib.rs` exposing `run()`; `main.rs` stays a thin wrapper calling `rtwiki_lib::run()`.
 2. Start it through Tauri's async runtime, not a second manually-created Tokio runtime.
 3. Bind to loopback and return `GET /health`.
 4. Prove Tauri window mode can reach the embedded server.
@@ -807,7 +807,7 @@ This phase proves what replaces `officeparser`.
 - `office_oxide`: test DOCX/XLSX/PPTX, legacy DOC/XLS/PPT read-only, its CFB classification and its untrusted-input limits.
 - `anydoc`: test the broad one-crate conversion on the same corpus for speed, peak RAM and extraction quality.
 - `pdf_oxide`: test PDF extraction, Markdown, metadata and embedded images.
-- `omniparse`: first reconcile the published crates.io/docs.rs release with upstream main. Only evaluate a published, versioned release. Do not build against the unverified 0.6.8 main manifest while docs.rs publishes 0.4.1.
+- `omniparse` 0.6.8 (published on crates.io, MIT OR Apache-2.0, MSRV 1.89): evaluate the published release only. Keep the real caveats: ODG and TEX are not in its documented format list, and the optional ML OCR feature stays disabled (it downloads models).
 - `calamine`: evaluate only for spreadsheet gaps not covered by the primary Office parser.
 - Retain current Office frontend viewer separately.
 
