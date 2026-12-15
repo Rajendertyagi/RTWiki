@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| **Status** | **Proposed** (drafted under the owner-authorized Phase 0 on 2026-12-15; implementation does not start until the owner accepts this ADR) |
+| **Status** | **Accepted** (owner decision 2026-12-15; Phase 1 spikes authorized, implementation phases remain separately gated) |
 | **Date** | 2026-12-15 |
 | **Deciders** | Project Owner, Lead Developer |
 | **Supersedes** | **Only**: [ADR-002](ADR-002-bun-hono-sqlite.md)'s backend/runtime clauses (Bun + Hono + `bun:sqlite` as the server stack) and [ADR-011](ADR-011-tauri-desktop-wrapper.md)'s sidecar/child-process clauses. |

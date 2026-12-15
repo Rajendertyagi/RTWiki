@@ -645,6 +645,8 @@ Measure the old and new implementations on the same Windows runner and corpus:
 - Main executable size and portable ZIP size — **recorded, non-gating** (owner priority is speed, RAM, reliability and durability; see the header).
 - Build time and reproducibility.
 
+**Locked RAM metric (owner decision 2026-12-15):** gate on **Private Working Set** (Windows Task Manager's Memory column — physical RAM actually held by the process). Record **Private Commit** alongside it for reference only: Bun/JSC and `mimalloc` reserve virtual address space that inflates commit without consuming physical RAM. Capture **both** a cold first-run startup (with migrations) and a **warm startup on an existing database**, and report them separately so migration time does not skew the baseline.
+
 Do not invent a performance threshold before capturing the baseline. Set acceptable thresholds after measuring the existing app; any regression in startup time, RAM or latency must be explained and accepted before cutover. Binary/ZIP size is measured and recorded but never gates the cutover.
 
 ## 5. Phase-by-phase implementation plan
