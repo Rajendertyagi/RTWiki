@@ -57,15 +57,18 @@ The Rust server therefore never renders a document, diagram or note. It stores b
 - Host allowlist (`app.ts:203`) and same-origin guard for unsafe methods (`app.ts:211`).
 - JSON media-type guard and per-route body limits (`src/server/utils/read-json.ts`, `src/server/openapi/index.ts`).
 - Static SPA serving with immutable hashed assets and SPA fallback (`src/server/static.ts`).
+- **Per-request preview nonce + pre-paint theme bootstrap:** a nonce middleware (`app.ts:159-169`), `<meta name="rtwiki-preview-nonce">` injection (`static.ts:36,68-77`), and a nonced `<script>` plus inline `<style>` inserted before `</head>` (`static.ts:112-128`). The main app sends no CSP (ADR-046), but inert preview frames keep their own nonce-only CSP, so their scripts need this request nonce.
+- **Render Note compiler worker CSP:** the dedicated worker is served with `RENDER_COMPILER_WORKER_CSP` = `default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'none'; worker-src 'none'` (`app.ts:77-82`) because it compiles oxbox WASM off the main thread.
 - Request logging/diagnostics (`src/server/logging/`), shutdown coordination (`src/server/shutdown-coordinator.ts`), browser launcher (`src/server/launcher.ts`), pre-paint theme bootstrap (`src/server/theme/bootstrap.ts`).
 
 ### 1.4 Persistence (measured from `src/server/database/migrations.ts`)
 
 - **17 migrations** (`001`–`017`), tracked in `_migrations`.
-- **Tables:** `pages`, `search_index`, `page_links`, `schedule_entries`, `reminders`, `schedule_presets`, `attachments`, `settings`, `import_sources`, `page_revisions`, `operation_log`, `attachments_rebuilt`, `_migrations`.
+- **Tables:** `pages`, `search_index`, `page_links`, `schedule_entries`, `reminders`, `schedule_presets`, `attachments`, `settings`, `import_sources`, `page_revisions`, `operation_log`, `_migrations`; `attachments_rebuilt` is a temporary migration-rebuild table, not a live table.
 - **FTS5:** `search_index_fts` (`migrations.ts:82`, default tokenizer).
 - **Triggers:** none declared in `migrations.ts`.
-- **PRAGMAs** (`src/server/database/index.ts`): `journal_mode = WAL`, `foreign_keys = ON`, `busy_timeout = 5000`, `synchronous = FULL`.
+- **PRAGMAs** (`src/server/database/index.ts`): `journal_mode = WAL`, `foreign_keys = ON`, `busy_timeout = 5000`, `synchronous = FULL`, plus storage pragmas `page_size = 8192` and `auto_vacuum = INCREMENTAL` (`index.ts:50-53`, ADR-014). Both storage pragmas must be set **before WAL** on a new database so deleted BLOB space is actually reclaimed.
+- **Clean-shutdown checkpoint:** `fullSaveToMainFile` runs `PRAGMA wal_checkpoint(TRUNCATE)` (`index.ts:224-257`). It does **not** honour `busy_timeout`: a held WAL lock returns `busy=1` immediately, which is reported as failure, and the bound comes from the caller's overall deadline/retry policy. The Rust port must keep that exact semantics and retry policy.
 - **Backups:** `VACUUM INTO` in `src/server/backup/backup-service.ts` (also bootstrap/database/migrations/repository maintenance paths).
 
 ### 1.5 npm imports actually used by `src/server`
@@ -92,7 +95,8 @@ The Rust server therefore never renders a document, diagram or note. It stores b
 |---|---|---|
 | HTTP routing/middleware | `axum`, `tower`, `tower-http` (ServeDir, TraceLayer, SetResponseHeader) | Hono middleware order must be re-created: Host allowlist, same-origin for unsafe methods, JSON media-type guard, per-route body limits, `/api/*` no-store, secure headers with no CSP |
 | OpenAPI + AI manifest | `utoipa` + `utoipa-axum` (or `aide`) | Must reproduce tag-filtered `ai-safe` manifest, operation ids, path params, request bodies (JSON + multipart) |
-| SQLite | `rusqlite` (`bundled`, `backup`) | Same DB file, same PRAGMAs, FTS5 available in the bundled amalgamation (verify), `VACUUM INTO` backups |
+| SQLite | `rusqlite` (`bundled`, `backup`) | Same DB file, same PRAGMAs (incl. `page_size`/`auto_vacuum`), FTS5 available in the bundled amalgamation (verify), `VACUUM INTO` backups, shutdown checkpoint semantics |
+| DB concurrency | one dedicated DB worker thread (`tokio::sync::mpsc` + oneshot replies) plus `tokio::task::spawn_blocking` for CPU-heavy work | `rusqlite::Connection` is `Send` but not `Sync`; today's Bun server is single-threaded, so a serialized worker preserves semantics and avoids `SQLITE_BUSY` |
 | Serialization/validation | `serde`, `serde_json`, `validator` (derive) | Zod schemas are the TS source of truth; Rust structs must match exactly (400 messages/status parity) |
 | File detection | `infer`, `imagesize`, (CFB) `cfb` crate | Legacy Office CFB classification (`ADR-044`) and signature-less text detection must match `detect-upload.ts` |
 | Document extraction | **Researched 2026-12-15:** `anydoc` 0.2.5 (Firecrawl; Word/PowerPoint/Excel/ODF/RTF/EPUB/CSV/PDF → GitHub-Flavored Markdown) as the primary one-crate converter; `pdf_oxide` 0.3.78 (MIT/Apache-2.0, MSRV 1.88; PDF text/Markdown + an `office` feature for DOCX/XLSX/PPTX) as the PDF-quality fallback; `office_oxide` 0.1.17 (MIT/Apache; DOCX/XLSX/PPTX plus legacy DOC/XLS/PPT read-only, its own CFB reader and untrusted-input limits) for legacy/CFB and structured Office; `pulldown-cmark` for Markdown. Avoid the heavy Tika-backed `extractous`/`kreuzberg`/`xberg`. | Highest-risk parity: officeparser in Bun vs these crates; Phase 0 diffs decide the final combination |
@@ -107,7 +111,7 @@ The Rust server therefore never renders a document, diagram or note. It stores b
 
 Crate choices marked "verify" must be checked in Phase 0 for maintenance, license compatibility and Windows support before adoption (all crates named above were confirmed to exist on crates.io on 2026-12-15).
 
-### 2.3 Consolidation (researched)
+### 2.2 Consolidation (researched)
 
 - **One extraction facade in Rust** wrapping the chosen crates (`anydoc` → `pdf_oxide` → `office_oxide`), so the rest of the server depends on one RTWiki trait, not three crates. This mirrors today's single `documentToMarkdown` seam and keeps Phase 0 comparisons swappable.
 - **`pdf_oxide` + `office_oxide` share one author and permissive licenses; `anydoc` is Firecrawl's and permissive (verify the exact SPDX).** All are pure Rust, so the only native dependency remains `rusqlite`'s bundled SQLite.
@@ -116,7 +120,7 @@ Crate choices marked "verify" must be checked in Phase 0 for maintenance, licens
 - **Since binary size is no longer the constraint (owner priority 2026-12-15), choose on accuracy, malformed-file safety and bounded peak memory:** `office_oxide`'s explicit untrusted-input limits and its own CFB reader plus `pdf_oxide`'s dedicated PDF quality are the default combination; `anydoc` is benchmarked in Phase 0 on speed, peak RAM and extraction quality on real files, not size.
 - **Rejected on dependency-risk grounds (native Tika runtime / feature sprawl / MSRV), not size:** `extractous` (Apache Tika native), `kreuzberg` (tokio + many features), `xberg` (MSRV 1.99, 107 formats).
 
-### 2.2 Explicit parity risks
+### 2.3 Explicit parity risks
 
 1. **SQLite/schema compatibility:** reuse `migrations.ts` DDL verbatim as the single source (maybe generated into a Rust include), identical PRAGMAs, WAL, FTS5 default tokenizer and `VACUUM INTO`. Existing user databases must open with zero data migration. Rust must never re-order or re-timestamp migration rows.
 2. **Byte sniffing and legacy CFB:** `file-type` + CFB directory-stream classification in Bun vs `infer` + `cfb`. Legacy `.doc/.xls/.ppt` stay view-only (`ADR-044`), and the `/view` and `/markdown` answers (`422 legacy_view_only`, `format`) must match.
@@ -124,6 +128,16 @@ Crate choices marked "verify" must be checked in Phase 0 for maintenance, licens
 4. **Diagram extraction and AI manifest:** the JSON walk is straightforward Rust, but `GET /api/ai/tools` derives from OpenAPI tag filtering; `utoipa` path/operation metadata must produce the same tool names, paths, parameters and bodies (contract snapshot test).
 5. **Tauri embedding:** port binding (8080), single-instance, tray, `--browser` action, shutdown token, and clean removal of `sidecar.rs`/`job.rs`/`--no-open` semantics (the embedded server and WebView share one process; no browser launch is needed except the explicit tray/`--browser` action).
 6. **Shared schema drift:** `src/shared` is TypeScript/Zod (28 files). Options: (a) keep Zod as SSOT and hand-write Rust serde/validator + contract tests; (b) export JSON Schema from Zod and generate Rust structs (`schemars`/`typify`) as a build step; (c) move to JSON Schema as SSOT for both. This is owner question 2 and must be decided before the pages phase.
+
+### 2.4 Database and runtime concurrency model (decided)
+
+`rusqlite::Connection` is `Send` but not `Sync`, while axum runs on a multi-threaded tokio runtime. The model is therefore:
+
+- **One dedicated DB worker thread owns the writer connection.** Axum handlers submit a closure over an `mpsc` channel and await a `oneshot` reply. This serializes database access exactly like today's single-threaded Bun server, keeps `BEGIN IMMEDIATE` transactions unambiguous, and makes `SQLITE_BUSY` structurally impossible between RTWiki's own requests.
+- **CPU-heavy work never runs on the DB thread or a tokio worker:** document extraction, Markdown conversion and hashing go to `tokio::task::spawn_blocking` (or a rayon pool). DB work stays short.
+- **Reads are serialized in v1 for parity.** WAL allows a later read-only connection pool if p95 latency demands it; the worker interface stays the same.
+- **Shutdown order:** stop accepting requests → drain the DB queue → `wal_checkpoint(TRUNCATE)` with the ported busy/deadline semantics → close.
+- Backups (`VACUUM INTO`) run on the DB thread as one operation, exactly as the current synchronous path does.
 
 ## 3. Phase 0 — Measurement & Spike Gate (before any porting)
 
@@ -160,11 +174,12 @@ Any failed criterion stops the migration (documented), or the owner accepts a re
 - The Rust server is additive (`src-tauri/src/server/…`), behind a dev flag (`bun run dev` vs a new `cargo run -- --server rust`-style mode or an env switch in the shell).
 - One **contract-parity harness** runs the existing Bun HTTP suites and Playwright E2E against whichever server is up (`RTWIKI_TEST_BASE_URL`), so every phase is proven 1:1 before moving on.
 - Same SQLite file, copied per test run; no data migration at any phase.
+- DB access is serialized through one worker thread (parity with Bun's single thread); CPU-heavy extraction runs on blocking threads (§2.4).
 - Each phase ends with: full parity suite green, `cargo test` green, a written parity report, and a rollback point.
 
 **Phases**
-- **A. Harness + skeleton:** base-URL adapter for the Bun tests, Playwright `webServer` switch, Rust Axum skeleton (health, static frontend, 404), SQLite open through `rusqlite` with the existing DB copy. Exit: SPA loads from Rust, health/static tests pass against both servers.
-- **B. Core DB + health/settings:** migrations runner parity, settings GET/PUT, pre-paint theme bootstrap, secure headers, Host/origin guards, body limits. Exit: settings and bootstrap suites pass against Rust.
+- **A. Harness + skeleton:** base-URL adapter for the Bun tests, Playwright `webServer` switch, Rust Axum skeleton (health, static frontend with the per-request nonce meta and nonced pre-paint theme bootstrap, 404), SQLite open through `rusqlite` with the existing DB copy and the storage PRAGMAs. Exit: SPA loads from Rust, health/static tests pass against both servers.
+- **B. Core DB + health/settings:** migrations runner parity, settings GET/PUT, the Render Note compiler worker route with its own `RENDER_COMPILER_WORKER_CSP`, secure headers, Host/origin guards, body limits, shutdown `wal_checkpoint(TRUNCATE)` semantics. Exit: settings and bootstrap suites pass against Rust.
 - **C. Pages + hierarchy/batch/trash/recovery:** page CRUD, batch create/delete/move/restore, trash/restore, revisions/recovery, backlinks/links reads, diagram extraction, OpenAPI AI manifest for the pages group. Exit: pages, batch, recovery, diagram-extraction, openapi-ai-tools suites pass.
 - **D. Search + links + schedule:** search index maintenance, `/api/pages?q=`, schedule entries/reminders/presets. Exit: their suites.
 - **E. Attachments + ingest + backups:** upload/download/view with CSP + Content-Disposition, `/text`, `/markdown`, import preview/confirm, backups (VACUUM INTO, restore with shutdown token). Exit: attachment, import, backup suites and the compiled E2E on the Rust binary.
@@ -192,15 +207,15 @@ Owner-authorized supersession needed **before implementation**:
 - Possibly **ADR-005** (portable layout) only if the Rust server resolves paths differently; the layout itself must not change.
 No ADR or doc is edited in this plan.
 
-## 7. Open Questions for Owner Decision
+## 7. Owner decisions (LOCKED 2026-12-15)
 
-1. **Dual-mode dev workflow:** run Bun and Rust side by side during migration (recommended), or switch fully per phase?
-2. **`src/shared` SSOT:** keep Zod and hand-write Rust (recommended for parity control), generate Rust from Zod/JSON Schema, or move to JSON Schema as SSOT?
-3. **Legacy Office/PDF extraction parity:** accept documented differences in extracted text (recommended), require byte-identical Markdown, or keep some formats view-only?
-4. **CI Windows/cross-compile:** Windows runner only (recommended, since the shell is Windows/WebView2), or cross-compile from Linux too?
-5. **Does Bun remain** for tests/scripts after cutover, or is the whole runtime removed?
-6. **Crate acceptance:** is `anydoc`/`pdf_oxide`/`office_oxide` preferred over the mainstream fallbacks if they pass Phase 0, and what licenses are acceptable?
-7. **Dev port:** keep 8080 embedded, or use `devUrl` only in dev and 8080 in production?
-8. **AI manifest generation:** keep it OpenAPI-derived in Rust (recommended) or freeze a static manifest?
-9. **Cutover release:** one release with the Rust backend only, or a transitional release shipping both?
-10. **Backup before cutover:** confirm an automatic database backup as the first cutover step.
+1. **Dual-mode dev workflow:** run Bun and Rust side by side during migration.
+2. **`src/shared` SSOT:** keep Zod for `src/web` and hand-write Rust structs backed by the parity contract tests (no codegen).
+3. **Extraction parity:** documented whitespace/formatting differences are acceptable while searchable text and Markdown structure stay faithful.
+4. **CI:** Windows runner only (WebView2 is Windows-first).
+5. **Bun after cutover:** keep Bun for dev/test/build scripts; remove it only from the shipped desktop runtime.
+6. **Crates:** `office_oxide` + `pdf_oxide` by default, benchmark `anydoc` in Phase 0; licenses limited to MIT / Apache-2.0 / BSD.
+7. **Dev port:** Vite `devUrl` in development (with an 8080 API proxy); embedded 8080 in production.
+8. **AI manifest:** keep it OpenAPI-derived via `utoipa`.
+9. **Cutover release:** one clean cutover release once the full suite and Windows smoke pass.
+10. **Backup before cutover:** automatic database backup before the first cutover smoke run.
