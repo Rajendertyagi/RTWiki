@@ -231,84 +231,70 @@ Proposed layout:
 src-tauri/
   Cargo.toml
   Cargo.lock
+  tauri.conf.json
   src/
-    main.rs                    # Thin Tauri process entry point
-    shell/
-      mod.rs                   # Window, tray, autostart, browser mode
-      lifecycle.rs             # Startup, shutdown, restart coordination
-      paths.rs                 # Executable-relative paths
-    backend/
-      mod.rs                   # Backend composition root
-      runtime.rs               # Embedded Axum listener and graceful shutdown
-      config.rs                # Port, bind address, limits
-      http/
-        mod.rs
-        routes/
-          mod.rs
-          health.rs
-          pages.rs
-          recovery.rs
-          attachments.rs
-          import.rs
-          schedules.rs
-          settings.rs
-          backup.rs
-          shutdown.rs
-          diagnostics.rs
-        middleware/
-          mod.rs
-          host.rs
-          origin.rs
-          body_limits.rs
-          security_headers.rs
-          request_context.rs
-        openapi.rs              # Generated OpenAPI and ai-safe projection
-      domain/
-        mod.rs
-        pages.rs
-        attachments.rs
-        schedules.rs
-        settings.rs
-        recovery.rs
-      services/
-        mod.rs
-        page_service.rs
-        schedule_service.rs
-        import_service.rs
-        document_service.rs
-        backup_service.rs
-        recovery_service.rs
-      persistence/
-        mod.rs
-        database.rs
-        migrations.rs
-        pages.rs
-        attachments.rs
-        settings.rs
-        schedules.rs
-        recovery.rs
-      ingest/
-        mod.rs
-        detect.rs
-        pipeline.rs
-        markdown.rs
-        csv.rs
-        provenance.rs
-      documents/
-        mod.rs
-        format.rs
-        parser.rs
-        office.rs
-        pdf.rs
-        text.rs
-        limits.rs
-      logging/
-        mod.rs
+    main.rs                  # 5-line desktop entry point -> rtwiki_lib::run()
+    lib.rs                   # Library root; exposes the backend to integration tests
+    shell/                   # Tauri-only desktop chrome, zero business logic
+      mod.rs
+      window.rs              # Window setup, geometry, close behaviour
+      tray.rs                # Tray menu, autostart, notifications
+      browser_mode.rs        # --browser launch and single-instance
+      lifecycle.rs           # Start/stop embedded Axum on Tauri's async runtime
+    core/                    # Shared infrastructure
+      config.rs              # Paths, ports, size/timeout limits
+      error.rs               # One AppError (thiserror) -> IntoResponse
+      state.rs               # Arc<AppState> (db handle, config, parsers, shutdown)
+      logging.rs             # Redacted rotating tracing + log bridge
+      db/
+        worker.rs            # Single-writer SQLite thread (mpsc + oneshot)
+        pragmas.rs           # page_size, auto_vacuum, WAL, synchronous=FULL
+        migrations.rs        # Exact 001..017 runner (incl. the 007/008 path)
+        checkpoint.rs        # Bounded wal_checkpoint(TRUNCATE) on shutdown
+    http/                    # Cross-cutting HTTP layer (Axum + Tower)
+      router.rs              # Mounts each feature router + middleware order
+      middleware/
+        host.rs              # Loopback host allowlist
+        origin.rs            # Same-origin guard for unsafe methods
+        headers.rs           # Secure headers, /api no-store, per-route CSP
+        limits.rs            # Body/multipart ceilings
+      static_assets.rs       # SPA, preview nonce, theme bootstrap, worker CSP
+      openapi.rs             # utoipa spec + dynamic ai-safe tool manifest
+    documents/               # Pluggable document extraction boundary
+      trait_api.rs           # RTWiki DocumentParser trait + typed warnings/errors
+      detect.rs              # Byte-first infer + imagesize + CFB classifier
+      office.rs              # office_oxide adapter
+      pdf.rs                 # pdf_oxide adapter
+      anydoc.rs              # anydoc adapter (ODF/RTF/EPUB)
+      text_csv.rs            # Plain text, Markdown, HTML, bounded CSV
+    features/                # Vertical slices: routes + service + repo + models together
+      pages/                 # routes.rs, service.rs, repo.rs, models.rs, diagrams.rs, search.rs
+      recovery/              # routes.rs, service.rs, repo.rs (revisions + operation_log)
+      attachments/           # routes.rs, service.rs, repo.rs
+      import/                # routes.rs, service.rs, pipeline.rs
+      schedule/              # routes.rs, service.rs, repo.rs, presets.rs
+      settings/              # routes.rs, service.rs, repo.rs
+      backup/                # routes.rs, backup_service.rs, restore_service.rs
+      system/                # health.rs, shutdown.rs, diagnostics.rs
+  tests/                     # Black-box integration tests against lib.rs
+    common/                  # Temp DB + router helpers
+    pages_api.rs
+    attachments_api.rs
+    backup_restore.rs
+    openapi_parity.rs
 ```
 
-The names are an intended ownership map, not permission to create empty abstractions. A phase should add only modules needed by its approved scope. The composition root owns dependency wiring; route handlers should not open their own SQLite connections or duplicate policy.
+The names are an intended ownership map, not permission to create empty abstractions. A phase adds only the modules its approved scope needs, and the composition root owns dependency wiring.
 
-The tree must also account for modules that exist in `src/server` today: `http/static.rs` (SPA + nonce/theme injection), `http/theme.rs`, `http/middleware/{host,origin,read_json,document_csp}.rs`, `domain/diagrams.rs`, `services/search_extraction.rs`, `logging/` sinks, `lifecycle/shutdown.rs` and `diagnostics.rs`.
+**Why vertical slices.** The earlier horizontal sketch split one capability (`pages`) across `http/routes`, `domain`, `services` and `persistence`. Grouping by feature instead mirrors `src/web/features/*`, so a change touches one folder. Inside each slice the direction is strict: `routes.rs` (HTTP/extractors only) → `service.rs` (business rules and transactions, **no Axum types**) → `repo.rs` (parameterised SQL only). Services return typed `thiserror` errors; the single `core/error.rs` maps them to HTTP status and JSON, so every response stays consistent.
+
+**Thin `main.rs` + `lib.rs`.** `main.rs` only calls `rtwiki_lib::run()`. The library root lets `src-tauri/tests/` exercise the Axum router and the SQLite worker in-process through `tower::ServiceExt::oneshot`, with no GUI window.
+
+**State and boundaries.** One `Arc<AppState>` (DB handle, config, parser registry, shutdown signal) is injected; no route opens its own SQLite connection or duplicates policy. Start with one Cargo package and `pub(crate)` boundaries; extract a `crates/rtwiki-backend` workspace member only if compile times demand it.
+
+**Quality gates.** Keep files focused (~200–400 lines), put large unit tests in sibling `tests.rs` files, and enforce `cargo fmt --check` plus `cargo clippy --all-targets -- -D warnings` in CI.
+
+**Mapping today's modules.** `static.ts` + `theme/bootstrap.ts` → `http/static_assets.rs`; `utils/{request-host,request-origin,read-json,document-csp}` → `http/middleware` + `core/error.rs`; `diagrams/diagram-extraction.ts` → `features/pages/diagrams.rs`; `services/search-extraction.ts` → `features/pages/search.rs`; `shutdown-coordinator.ts` → `shell/lifecycle.rs` + `core/db/checkpoint.rs`; `logging/` → `core/logging.rs`.
 
 ### 2.3 Runtime ownership
 
@@ -710,8 +696,9 @@ Tasks:
 
 **Files likely affected:**
 - `src-tauri/Cargo.toml`
-- `src-tauri/src/backend/persistence/*`
-- `src-tauri/src/backend/config.rs`
+- `src-tauri/src/core/db/*`
+- `src-tauri/src/core/config.rs`
+- `src-tauri/src/features/*/repo.rs`
 - Rust integration tests under `src-tauri/tests`
 
 **Exit gate:**
@@ -962,26 +949,26 @@ Tasks:
 
 | Current area | Rust destination | Migration rule |
 |---|---|---|
-| `src/server/app.ts` | `backend/http` composition | Replace Hono app only after Axum middleware/route parity |
-| `src/server/routes/*` | `backend/http/routes` | One route module per existing capability |
-| `src/server/openapi/*` | `backend/http/openapi.rs` | Generate spec and derive AI tools from route metadata |
-| `src/server/database/*` | `backend/persistence` | Preserve migrations and pragmas |
-| `src/server/repositories/*` | `backend/persistence` | Preserve SQL and transaction semantics |
-| `src/server/services/*` | `backend/services` | Preserve behaviour and service boundaries |
-| `src/server/attachments/*` | `backend/ingest`, `backend/documents`, persistence | Preserve attachment IDs/BLOBs, formats and route policy |
-| `src/server/ingest/*` | `backend/ingest`, `backend/documents` | One shared pipeline |
-| `src/server/backup/*` | `backend/services/backup_service.rs` + persistence | Cross-version restore required |
-| `src/server/settings/*` | `backend/services` + persistence | Preserve existing settings keys/values |
-| `src/server/bootstrap.ts` | `backend/runtime.rs` + shell lifecycle | Preserve startup order and failure behaviour |
-| `src/server/static.ts` | `backend/http/static.rs` | Preserve SPA fallback, path checks, hashed-asset caching, per-request nonce meta and pre-paint bootstrap injection |
-| `src/server/theme/bootstrap.ts` | `backend/http/theme.rs` | Same pre-paint script/style output and fallback warnings |
-| `src/server/utils/*` (request-host, request-origin, read-json, document-csp) | `backend/http/middleware` + `backend/http` helpers | Preserve Host allowlist, same-origin rules, media-type/body limits and CSP override key |
-| `src/server/diagrams/diagram-extraction.ts` | `backend/domain/diagrams.rs` | Same traversal, caps and truncation |
-| `src/server/services/search-extraction.ts` | `backend/services/search_extraction.rs` | Same searchable-text composition and 100k cap |
-| `src/server/config/index.ts` | `backend/config.rs` + `shell/paths.rs` | Executable-relative portable paths only; dev vs compiled web dir |
-| `src/server/shutdown-coordinator.ts` | `shell/lifecycle.rs` + `backend/runtime.rs` | Preserve the shutdown phase capabilities and markers |
+| `src/server/app.ts` | `http/router.rs` composition | Replace Hono app only after Axum middleware/route parity |
+| `src/server/routes/*` | `features/<name>/routes.rs` | One route module per existing capability |
+| `src/server/openapi/*` | `http/openapi.rs` | Generate spec and derive AI tools from route metadata |
+| `src/server/database/*` | `core/db/` | Preserve migrations and pragmas |
+| `src/server/repositories/*` | `features/<name>/repo.rs` | Preserve SQL and transaction semantics |
+| `src/server/services/*` | `features/<name>/service.rs` | Preserve behaviour and service boundaries |
+| `src/server/attachments/*` | `features/attachments/`, `documents/` | Preserve attachment IDs/BLOBs, formats and route policy |
+| `src/server/ingest/*` | `features/import/pipeline.rs`, `documents/` | One shared pipeline |
+| `src/server/backup/*` | `features/backup/` | Cross-version restore required |
+| `src/server/settings/*` | `features/settings/` | Preserve existing settings keys/values |
+| `src/server/bootstrap.ts` | `shell/lifecycle.rs` + `core/config.rs` | Preserve startup order and failure behaviour |
+| `src/server/static.ts` | `http/static_assets.rs` | Preserve SPA fallback, path checks, hashed-asset caching, per-request nonce meta and pre-paint bootstrap injection |
+| `src/server/theme/bootstrap.ts` | `http/static_assets.rs` | Same pre-paint script/style output and fallback warnings |
+| `src/server/utils/*` (request-host, request-origin, read-json, document-csp) | `http/middleware/` + `core/error.rs` | Preserve Host allowlist, same-origin rules, media-type/body limits and CSP override key |
+| `src/server/diagrams/diagram-extraction.ts` | `features/pages/diagrams.rs` | Same traversal, caps and truncation |
+| `src/server/services/search-extraction.ts` | `features/pages/search.rs` | Same searchable-text composition and 100k cap |
+| `src/server/config/index.ts` | `core/config.rs` + `shell/` paths | Executable-relative portable paths only; dev vs compiled web dir |
+| `src/server/shutdown-coordinator.ts` | `shell/lifecycle.rs` + `core/db/checkpoint.rs` | Preserve the shutdown phase capabilities and markers |
 | `src/server/fatal.ts`, `launcher.ts` | `shell/lifecycle.rs` | Clear fatal errors; explicit browser-mode launch only |
-| `src/server/logging/*` | `backend/logging` | One redacted rotating logger |
+| `src/server/logging/*` | `core/logging.rs` | One redacted rotating logger |
 | `src-tauri/src/sidecar.rs` | `shell/lifecycle.rs` | Replace child management with in-process runtime lifecycle |
 | `src/web/services/*` | Keep | Continue using the existing HTTP contract |
 
