@@ -83,6 +83,20 @@ async function dragOver(page: Page, sourceId: string, targetId: string): Promise
   })
 }
 
+/** Drags a row onto the top edge of a target row (the "before" drop region). */
+async function dragBefore(page: Page, sourceId: string, targetId: string): Promise<void> {
+  const target = rowById(page, targetId)
+  await target.scrollIntoViewIfNeeded()
+  const box = await target.boundingBox()
+  if (!box) throw new Error('target row is not visible')
+  await rowById(page, sourceId).dragTo(target, {
+    targetPosition: {
+      x: Math.round(box.width / 2),
+      y: 2
+    }
+  })
+}
+
 /** Sets the global sort through the header settings popover. */
 async function setGlobalSort(page: Page, label: string): Promise<void> {
   await page.getByTestId('tree-settings').click()
@@ -136,6 +150,51 @@ test.describe('Tree multi-page drag & drop', () => {
     })
     await expect(page.getByTestId('selection-bar')).toHaveCount(0)
     await expect(rowById(page, open.id)).toHaveAttribute('data-active', 'true')
+  })
+
+  test('dragging two selected pages through the before region moves both contiguously before the target', async ({
+    page,
+    request
+  }) => {
+    // Regression shape (unit-tested in wb-adapter.test.ts): siblings
+    // [a, d2, X, Y] under S, dragged [a, d2] dropped before Y must land
+    // [X, a, d2, Y] — never interleaved as [a, X, d2, Y].
+    const prefix = uniqueTitle('MDB')
+    const s = await seedPage(request, `${prefix}-S`)
+    const a = await seedPage(request, `${prefix}-A`, s.id)
+    const d2 = await seedPage(request, `${prefix}-D2`, s.id)
+    const x = await seedPage(request, `${prefix}-X`, s.id)
+    const y = await seedPage(request, `${prefix}-Y`, s.id)
+
+    await page.goto('/')
+    await page.getByTestId('page-tree').waitFor()
+    await expandRow(page, s.id)
+    await waitForRow(page, y.id)
+
+    await ctrlClickRow(page, a.id)
+    await ctrlClickRow(page, d2.id)
+    await expect(page.getByTestId('page-tree')).toHaveAttribute('data-selected-count', '2')
+
+    // Drag the first selected row onto the top edge of Y ("before").
+    await dragBefore(page, a.id, y.id)
+
+    // Server truth: all four siblings stay under S, in contiguous order.
+    await expect
+      .poll(
+        async () => {
+          const pages = await listPages(request)
+          return pages
+            .filter((p) => p.parentId === s.id)
+            .sort((p1, p2) => p1.position - p2.position)
+            .map((p) => p.id)
+        },
+        { timeout: 15_000 }
+      )
+      .toEqual([x.id, a.id, d2.id, y.id])
+
+    await expect(page.getByTestId('page-tree')).toHaveAttribute('data-selected-count', '0', {
+      timeout: 15_000
+    })
   })
 
   test('dragging onto a descendant of a selected page is refused', async ({ page, request }) => {

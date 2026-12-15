@@ -353,7 +353,7 @@ export function usePagesController(options: PagesControllerOptions = {}): PagesC
         return true
       } catch (err) {
         setMutationStatus('error')
-        setMutationError(err instanceof Error ? err.message : 'Failed to move page')
+        setMutationError(err instanceof Error ? err.message : UI_TEXT.errorMovingPage)
         scheduleReset()
         return false
       }
@@ -381,7 +381,7 @@ export function usePagesController(options: PagesControllerOptions = {}): PagesC
         return true
       } catch (err) {
         setMutationStatus('error')
-        setMutationError(err instanceof Error ? err.message : 'Failed to move page')
+        setMutationError(err instanceof Error ? err.message : UI_TEXT.errorMovingPage)
         scheduleReset()
         return false
       }
@@ -412,7 +412,7 @@ export function usePagesController(options: PagesControllerOptions = {}): PagesC
       } catch (err) {
         if (rollback) setPages(rollback)
         setMutationStatus('error')
-        setMutationError(err instanceof Error ? err.message : 'Failed to move page')
+        setMutationError(err instanceof Error ? err.message : UI_TEXT.errorMovingPage)
         scheduleReset()
         return false
       }
@@ -442,7 +442,7 @@ export function usePagesController(options: PagesControllerOptions = {}): PagesC
         refreshPages()
         return true
       } catch (err) {
-        const message = err instanceof Error ? err.message : 'Failed to move pages'
+        const message = err instanceof Error ? err.message : UI_TEXT.errorMovingPages
         setMutationStatus('error')
         setMutationError(message)
         scheduleReset()

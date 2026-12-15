@@ -12,6 +12,7 @@ import {
   resolveIndentMove,
   resolveMultiDropMoves,
   resolveOutdentMove,
+  selectedDescendantCounts,
   TREE_SORT_KEYS,
   TREE_SORT_LABELS
 } from '../src/web/features/sidebar/wb-adapter.js'
@@ -304,6 +305,43 @@ describe('resolveMultiDropMoves (plan Phase 9)', () => {
     ])
   })
 
+  it('regression: mixed non-contiguous dragged set lands contiguously before the target (no interleaving)', () => {
+    // Measured defect: root S(0) with children a(0), d2(1), X(2), Y(3);
+    // dragged [a, d2] dropped before Y used to yield [a, X, d2, Y] —
+    // the untouched X interleaved between the dragged pair because the
+    // later removal of d2 (still sitting before the insertion point)
+    // shifted the already-inserted a left. The fix simulates the
+    // server's sequential remove-then-insert splice.
+    const sPages = [
+      page('S', { position: 0 }),
+      page('a', { parentId: 'S', position: 0 }),
+      page('d2', { parentId: 'S', position: 1 }),
+      page('X', { parentId: 'S', position: 2 }),
+      page('Y', { parentId: 'S', position: 3 })
+    ]
+    const moves = resolveMultiDropMoves({
+      pages: sPages,
+      isSelfOrDescendant: (): boolean => false,
+      draggedIds: ['a', 'd2'],
+      targetPageId: 'Y',
+      region: 'before'
+    })
+    expect(moves).toEqual([
+      { pageId: 'a', newParentId: 'S', newPosition: 2 },
+      { pageId: 'd2', newParentId: 'S', newPosition: 2 }
+    ])
+    // Simulate the server splice (remove, clamp, insert) sequentially
+    // and assert the final sibling order is contiguous before Y.
+    const order = ['a', 'd2', 'X', 'Y']
+    for (const move of moves ?? []) {
+      const at = order.indexOf(move.pageId)
+      if (at >= 0) order.splice(at, 1)
+      const clamped = Math.max(0, Math.min(move.newPosition ?? order.length, order.length))
+      order.splice(clamped, 0, move.pageId)
+    }
+    expect(order).toEqual(['X', 'a', 'd2', 'Y'])
+  })
+
   it('null target appends every dragged page at the root', () => {
     expect(
       resolveMultiDropMoves({
@@ -403,6 +441,21 @@ describe('keyboard hierarchy moves (plan Phase 13)', () => {
     expect(resolveIndentMove(pages, 'ghost')).toBeNull()
   })
 
+  it('indent under a filter chooses the previous FILTER-VISIBLE sibling', () => {
+    // Siblings under p are [a, b, c] in manual order. With b hidden by
+    // the filter, indenting c must land under a (previous visible), not
+    // under the hidden b; indenting b itself (hidden source) is a no-op.
+    const visible = new Set(['gp', 'p', 'a', 'c', 'other'])
+    expect(resolveIndentMove(pages, 'c', visible)).toEqual({
+      pageId: 'c',
+      newParentId: 'a',
+      newPosition: null
+    })
+    expect(resolveIndentMove(pages, 'b', visible)).toBeNull()
+    // Without a visible set the full manual list still governs.
+    expect(resolveIndentMove(pages, 'c')?.newParentId).toBe('b')
+  })
+
   it('outdent promotes after the current parent among grandparent children', () => {
     expect(resolveOutdentMove(pages, 'b')).toEqual({
       pageId: 'b',
@@ -429,5 +482,62 @@ describe('keyboard hierarchy moves (plan Phase 13)', () => {
     expect(dedupeAncestorIds(pages, ['p', 'a', 'b'])).toEqual(['p'])
     expect(dedupeAncestorIds(pages, ['a', 'b'])).toEqual(['a', 'b'])
     expect(dedupeAncestorIds(pages, ['ghost', 'a'])).toEqual(['ghost', 'a'])
+  })
+})
+
+describe('selectedDescendantCounts (plan Phase 6)', () => {
+  // gp > p > a, b; gp > q; other (root).
+  const pages = [
+    page('gp', { position: 0 }),
+    page('other', { position: 1 }),
+    page('p', { parentId: 'gp', position: 0 }),
+    page('q', { parentId: 'gp', position: 1 }),
+    page('a', { parentId: 'p', position: 0 }),
+    page('b', { parentId: 'p', position: 1 })
+  ]
+
+  it('counts strict descendants at every ancestor, never the page itself', () => {
+    // Selecting a alone: p and gp each hide one selected descendant;
+    // a itself carries no entry.
+    expect(selectedDescendantCounts(pages, ['a'])).toEqual(
+      new Map([
+        ['p', 1],
+        ['gp', 1]
+      ])
+    )
+    // Selecting p alone: gp hides one; p does not count itself.
+    expect(selectedDescendantCounts(pages, ['p'])).toEqual(new Map([['gp', 1]]))
+  })
+
+  it('nested selected nodes count at every ancestor', () => {
+    // Parent + child both selected: gp hides 2, p hides 1 (the child).
+    expect(selectedDescendantCounts(pages, ['p', 'a'])).toEqual(
+      new Map([
+        ['gp', 2],
+        ['p', 1]
+      ])
+    )
+    expect(selectedDescendantCounts(pages, ['a', 'b'])).toEqual(
+      new Map([
+        ['p', 2],
+        ['gp', 2]
+      ])
+    )
+  })
+
+  it('a selected root page contributes to no badge', () => {
+    expect(selectedDescendantCounts(pages, ['gp'])).toEqual(new Map())
+    expect(selectedDescendantCounts(pages, ['other'])).toEqual(new Map())
+  })
+
+  it('duplicate and unknown ids count once / not at all', () => {
+    expect(selectedDescendantCounts(pages, ['a', 'a', 'b', 'b'])).toEqual(
+      new Map([
+        ['p', 2],
+        ['gp', 2]
+      ])
+    )
+    expect(selectedDescendantCounts(pages, ['ghost'])).toEqual(new Map())
+    expect(selectedDescendantCounts(pages, [])).toEqual(new Map())
   })
 })

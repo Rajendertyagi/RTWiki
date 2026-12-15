@@ -18,6 +18,17 @@ function uniqueTitle(base: string): string {
   return `${base} ${Date.now()}-${titleSeq}`
 }
 
+/**
+ * Every page this spec seeds, soft-deleted in `afterEach`. The browser
+ * suite shares one throwaway database per run (workers: 1), so leaving
+ * the 40 seeded root pages behind pushes later specs' seeded rows below
+ * the tree viewport fold, where the virtualizer never renders them —
+ * measured: tree-sorting's order polls then time out when this spec
+ * runs before it in the same invocation. Mirrors the tree-badges /
+ * tree-cut-paste cleanup.
+ */
+const seededIds: string[] = []
+
 async function seedPage(
   request: APIRequestContext,
   title: string,
@@ -28,6 +39,7 @@ async function seedPage(
   })
   expect(res.status(), `seed ${title}`).toBe(201)
   const body = (await res.json()) as { page: { id: string } }
+  seededIds.push(body.page.id)
   return body.page
 }
 
@@ -97,6 +109,15 @@ async function expectRowHeights(page: Page, expected: number): Promise<void> {
 }
 
 test.describe('Tree display density', () => {
+  test.afterEach(async ({ request }) => {
+    // Children were seeded after their parents, so reverse order
+    // deletes leaves first; soft-delete reparents anything left.
+    for (const id of [...seededIds].reverse()) {
+      await request.delete(`/api/pages/${id}`)
+    }
+    seededIds.length = 0
+  })
+
   test('relaxed rows are 32px and dense rows are 26px, matching the published variable', async ({
     page,
     request
@@ -219,6 +240,10 @@ test.describe('Tree display density', () => {
   test('the density preference persists across reload', async ({ page, request }) => {
     const prefix = uniqueTitle('TDP')
     const seeded = await seedPage(request, `${prefix}-P`)
+    // Second root row: `expectRowHeights` requires more than one rendered
+    // row, which this test previously got from earlier tests' leftovers.
+    // With the afterEach cleanup above it must seed its own.
+    await seedPage(request, `${prefix}-Q`)
 
     await page.goto('/')
     await page.getByTestId('page-tree').waitFor()

@@ -65,7 +65,18 @@ test.describe('Tree collapsed-parent badges', () => {
     page,
     request
   }) => {
+    test.setTimeout(120_000)
     const prefix = uniqueTitle('TBSel')
+    // Scrollable precondition: enough root rows seeded BEFORE the parent
+    // push it (and C, a few rows below it) below the fold, so the scroll
+    // assertion below runs at a non-zero scrollTop instead of vacuously
+    // passing at 0. Root fillers keep the parent within the virtual
+    // window of C, unlike filler siblings between the parent and C.
+    const fillerIds: string[] = []
+    for (let i = 0; i < 40; i += 1) {
+      const filler = await seedPage(request, `${prefix}-Filler${i}`)
+      fillerIds.push(filler.id)
+    }
     const parent = await seedPage(request, `${prefix}-P`)
     const a = await seedPage(request, `${prefix}-A`, parent.id)
     const b = await seedPage(request, `${prefix}-B`, parent.id)
@@ -98,6 +109,10 @@ test.describe('Tree collapsed-parent badges', () => {
     await cRow.scrollIntoViewIfNeeded()
     await expect(cRow).toBeVisible()
     const scrollBefore = await treeScrollTop(page)
+    // Precondition: the seeded fillers make the tree genuinely scrollable
+    // and C sits below the fold, so this must be non-zero — otherwise the
+    // scroll-preservation assertions below would prove nothing.
+    expect(scrollBefore, 'scrollable precondition: tree is scrolled').toBeGreaterThan(0)
     await cRow.click({ modifiers: ['Control'] })
     await expectSelectedCount(page, 3)
     await expect(cRow, 'focus ring stays on C after the badge refresh').toHaveClass(/wb-focus/)
@@ -106,6 +121,14 @@ test.describe('Tree collapsed-parent badges', () => {
     await expectSelectedCount(page, 2)
     await expect(cRow).toHaveClass(/wb-focus/)
     await expect.poll(async () => await treeScrollTop(page)).toBe(scrollBefore)
+
+    // The scroll precondition has done its job: trash the fillers via
+    // the API so later specs sharing this database are not pushed below
+    // the fold by forty extra root rows. The open page does not refetch
+    // on an external delete, so the steps below still see the same tree.
+    for (const id of fillerIds) {
+      await request.delete(`/api/pages/${id}`)
+    }
 
     // Collapse: the badge appears with the selected-descendant count.
     await parentRow.locator('i.wb-expander').click()
@@ -233,5 +256,90 @@ test.describe('Tree collapsed-parent badges', () => {
     await fillSearch(page, '')
     await expect(page.getByTestId('tree-filter-badge')).toHaveCount(0)
     await expect(page.getByTestId('tree-selection-badge')).toHaveCount(0)
+  })
+
+  test('a selected parent counts only its selected child, not itself', async ({
+    page,
+    request
+  }) => {
+    const prefix = uniqueTitle('TBParentSel')
+    const parent = await seedPage(request, `${prefix}-P`)
+    const a = await seedPage(request, `${prefix}-A`, parent.id)
+    await seedPage(request, `${prefix}-B`, parent.id)
+
+    await page.goto('/')
+    await page.getByTestId('page-tree').waitFor()
+    await waitForRow(page, parent.id)
+    const parentRow = rowById(page, parent.id)
+    await parentRow.scrollIntoViewIfNeeded()
+    await parentRow.locator('i.wb-expander').click()
+    await expect(parentRow).toHaveAttribute('aria-expanded', 'true')
+    await waitForRow(page, a.id)
+
+    // Select the parent AND one child: the parent's badge must count
+    // only the child (strict descendants), never itself.
+    await clickRow(page, parent.id, ['Control'])
+    await clickRow(page, a.id, ['Control'])
+    await expectSelectedCount(page, 2)
+
+    await parentRow.locator('i.wb-expander').click()
+    await expect(parentRow).toHaveAttribute('aria-expanded', 'false')
+    const selectionBadge = parentRow.getByTestId('tree-selection-badge')
+    await expect(selectionBadge).toBeVisible()
+    await expect(selectionBadge).toHaveText('1')
+    await expect(selectionBadge).toHaveAttribute('title', '1 selected inside')
+  })
+
+  test('Trash from the selection bar works while the parent is collapsed', async ({
+    page,
+    request
+  }) => {
+    test.setTimeout(120_000)
+    const prefix = uniqueTitle('TBTrash')
+    const parent = await seedPage(request, `${prefix}-P`)
+    const a = await seedPage(request, `${prefix}-A`, parent.id)
+    const b = await seedPage(request, `${prefix}-B`, parent.id)
+    // C stays behind unselected, so the parent keeps an expander after
+    // A and B are trashed and can be re-expanded below.
+    const c = await seedPage(request, `${prefix}-C`, parent.id)
+
+    await page.goto('/')
+    await page.getByTestId('page-tree').waitFor()
+    await waitForRow(page, parent.id)
+    const parentRow = rowById(page, parent.id)
+    await parentRow.scrollIntoViewIfNeeded()
+    await parentRow.locator('i.wb-expander').click()
+    await expect(parentRow).toHaveAttribute('aria-expanded', 'true')
+    await waitForRow(page, a.id)
+    await waitForRow(page, b.id)
+
+    await clickRow(page, a.id, ['Control'])
+    await clickRow(page, b.id, ['Control'])
+    await expectSelectedCount(page, 2)
+
+    // Collapse the parent: the children are hidden but still selected
+    // (badge 2), and the selection bar must still be able to Trash them.
+    await parentRow.locator('i.wb-expander').click()
+    await expect(parentRow).toHaveAttribute('aria-expanded', 'false')
+    await expect(parentRow.getByTestId('tree-selection-badge')).toHaveText('2')
+    await expect(page.getByTestId('selection-bar')).toBeVisible()
+
+    await page.getByTestId('selection-trash').click()
+    await expect(page.getByText('Move 2 pages to Trash?', { exact: true })).toBeVisible({
+      timeout: 15_000
+    })
+    await page.getByRole('button', { name: 'Move 2 to Trash' }).click()
+
+    await expectSelectedCount(page, 0)
+    await expect(page.getByTestId('selection-bar')).toHaveCount(0)
+    await expect(parentRow.getByTestId('tree-selection-badge')).toHaveCount(0)
+
+    // Re-expand: both trashed children are gone from the tree, while
+    // the unselected sibling C remains.
+    await parentRow.locator('i.wb-expander').click()
+    await expect(parentRow).toHaveAttribute('aria-expanded', 'true')
+    await expect(rowById(page, a.id)).toHaveCount(0, { timeout: 15_000 })
+    await expect(rowById(page, b.id)).toHaveCount(0)
+    await expect(rowById(page, c.id)).toBeVisible()
   })
 })

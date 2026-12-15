@@ -519,6 +519,8 @@ export const UI_TEXT = {
   errorDeletingPage: 'Failed to delete page.',
   errorDuplicatingPage: 'Failed to duplicate page.',
   errorRenamingPage: 'Failed to rename page.',
+  errorMovingPage: 'Failed to move page',
+  errorMovingPages: 'Failed to move pages',
   themeToggleLabel: 'Toggle color scheme',
   sidebarNewPage: 'New page',
   noResults: 'No pages match your search.',

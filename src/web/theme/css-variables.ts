@@ -144,7 +144,7 @@ export function buildPrePaintSurfaceVariables(input: ThemeCssVariablesInput): Th
       '--rtwiki-motion-tab': `${MOTION.tab}ms`,
       '--rtwiki-motion-tree-hover': `${MOTION.treeHover}ms`,
       '--rtwiki-motion-card-hover': `${MOTION.cardHover}ms`,
-      // Tab strip z-index scale.
+      // Tab strip and sidebar selection-bar z-index scale.
       '--rtwiki-z-tab-handle': String(Z_INDEX.tabHandle),
       '--rtwiki-z-tab-close': String(Z_INDEX.tabClose),
       '--rtwiki-z-tab-active': String(Z_INDEX.tabActive),

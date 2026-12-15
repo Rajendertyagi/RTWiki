@@ -62,10 +62,21 @@ import {
   flattenForestOrder,
   forestToNodeData,
   resolveDropMove,
-  resolveMultiDropMoves
+  resolveMultiDropMoves,
+  selectedDescendantCounts
 } from './wb-adapter.js'
 
 export type { DropMove } from './wb-adapter.js'
+
+/**
+ * The library's `ChangeType` enum type, derived from the public
+ * `Wunderbaum.update` signature: the package exports only the
+ * `Wunderbaum` class at runtime (the enum lives in its internal
+ * `types` module), so the string literals `'any'` / `'scroll'` —
+ * whose values equal the enum members — are cast to this real type
+ * instead of `never`.
+ */
+type WbChangeType = Parameters<Wunderbaum['update']>[0]
 
 export interface PageTreeHostCallbacks {
   /** Opens a persisted page through RTWiki's controller/tab flow. */
@@ -74,10 +85,12 @@ export interface PageTreeHostCallbacks {
   onDropMove: (move: DropMove) => void
   /**
    * Commits a multi-page drag (sidebar-tree Phase 9): one positional move
-   * per ancestor-deduped dragged page, in landing order. Optional so hosts
-   * built without a batch-move hook fall back to the single primary move.
+   * per ancestor-deduped dragged page, in landing order, plus the actual
+   * drag source page id (the row the gesture started on, which is not
+   * necessarily the first move). Optional so hosts built without a
+   * batch-move hook fall back to the single move for that source.
    */
-  onDropMoves?: (moves: DropMove[]) => void
+  onDropMoves?: (moves: DropMove[], sourcePageId?: string) => void
   /**
    * Creates a child page under the given parent (row hover quick-create
    * `+`, plan Phase 11). The host guards against double-clicks firing this
@@ -160,6 +173,13 @@ export interface PageTreeHostOptions {
    * re-render, no reload) and re-applied after every `load()`.
    */
   showBacklinkCounts?: boolean
+  /**
+   * Follow Active Page (plan Phase 10): when false, the active apply in
+   * `mount`/`init` and `reload` must not scroll or expand ancestors to
+   * reveal the active page (`applyActive(..., { scroll: false })`).
+   * Absent keeps the current value (default true).
+   */
+  followActive?: boolean
 }
 
 /** Stable signature of a sort configuration, for reload deduplication. */
@@ -393,6 +413,13 @@ export class PageTreeHost {
    * reads it, so a toggle is a plain row re-render with no data reload.
    */
   private showBacklinkCounts = false
+  /**
+   * Follow Active Page preference (plan Phase 10), mirrored from the
+   * mount/reload options so the `init` and `reload` active applies can
+   * honour follow-off (`{ scroll: followActive }`) instead of always
+   * scrolling to the active page.
+   */
+  private followActive = true
 
   /** Creates and mounts the instance (exactly one per element lifetime). */
   mount(element: HTMLElement, options: PageTreeHostOptions): void {
@@ -405,6 +432,7 @@ export class PageTreeHost {
     this.branchSorts = options.branchSorts ?? new Map()
     this.density = options.treeDensity ?? 'relaxed'
     this.showBacklinkCounts = options.showBacklinkCounts ?? false
+    this.followActive = options.followActive ?? true
     this.cutIds = new Set(options.cutIds ?? [])
     this.lastSortSignature = sortSignature(this.sortGlobal, this.branchSorts)
     this.tree = this.createInstance(element, options)
@@ -436,6 +464,7 @@ export class PageTreeHost {
     this.cutIds.clear()
     this.density = 'relaxed'
     this.showBacklinkCounts = false
+    this.followActive = true
   }
 
   getInstance(): Wunderbaum | null {
@@ -461,6 +490,10 @@ export class PageTreeHost {
 
     const prevFilterDisplayMode = this.filterDisplayMode
     this.filterDisplayMode = options.filterMode ?? this.filterDisplayMode
+    // Follow Active (plan Phase 10): an absent option keeps the current
+    // preference; a present one replaces it and governs both active
+    // applies below (dedupe shortcut and full reload).
+    if (options.followActive !== undefined) this.followActive = options.followActive
     if (options.treeSort !== undefined) this.sortGlobal = options.treeSort
     if (options.branchSorts !== undefined) this.branchSorts = options.branchSorts
     const sortSignatureNow = sortSignature(this.sortGlobal, this.branchSorts)
@@ -507,7 +540,7 @@ export class PageTreeHost {
       if (densityChanged) this.setDensity(nextDensity)
       if (backlinkChanged) this.setShowBacklinkCounts(nextShowBacklinkCounts)
       if (cutChanged) this.refreshCutMarkers(new Set([...cutBefore, ...this.cutIds]))
-      this.applyActive(options.activePageId)
+      this.applyActive(options.activePageId, { scroll: this.followActive })
       const selectionChanged =
         selectionBefore.size !== this.selectedIds.size ||
         [...selectionBefore].some((id) => !this.selectedIds.has(id))
@@ -542,7 +575,7 @@ export class PageTreeHost {
     // Read this.tree again here: Strict Mode may have destroyed the instance
     // while load() ran asynchronously.
     if (this.tree !== tree) return
-    this.tree.update('any' as never, { immediate: true } as never)
+    this.tree.update('any' as WbChangeType, { immediate: true })
     // Resync the virtualizer to the pre-reload scroll position: restore
     // scrollTop (the browser clamps it to the new maximum if rows were
     // removed) and force an immediate scroll update — the same path a
@@ -553,7 +586,7 @@ export class PageTreeHost {
     if (this.tree !== tree) return
     if (scroller && savedScrollTop !== 0) {
       scroller.scrollTop = savedScrollTop
-      this.tree.update('scroll' as never, { immediate: true } as never)
+      this.tree.update('scroll' as WbChangeType, { immediate: true })
     }
     if (this.tree !== tree) return
     // load() recreated every node in manual order (and renumbered the
@@ -590,7 +623,7 @@ export class PageTreeHost {
       this.pruneHiddenSelection()
     }
     if (this.tree !== tree) return
-    this.applyActive(options.activePageId)
+    this.applyActive(options.activePageId, { scroll: this.followActive })
     this.observeExpansion(true)
     // Badge counts must reflect the pruned/restored selection, not the
     // pre-reload one the load redraw rendered with. Diff-based: a no-op
@@ -635,11 +668,11 @@ export class PageTreeHost {
     if (!tree) return
     const scroller = (tree as unknown as { element?: HTMLElement }).element
     const savedScrollTop = scroller?.scrollTop ?? 0
-    tree.update('any' as never, { immediate: true } as never)
+    tree.update('any' as WbChangeType, { immediate: true })
     if (this.tree !== tree) return
     if (scroller && scroller.scrollTop !== savedScrollTop) {
       scroller.scrollTop = savedScrollTop
-      tree.update('scroll' as never, { immediate: true } as never)
+      tree.update('scroll' as WbChangeType, { immediate: true })
     }
   }
 
@@ -696,11 +729,11 @@ export class PageTreeHost {
     if (!tree) return
     const scroller = (tree as unknown as { element?: HTMLElement }).element
     const savedScrollTop = scroller?.scrollTop ?? 0
-    tree.update('any' as never, { immediate: true } as never)
+    tree.update('any' as WbChangeType, { immediate: true })
     if (this.tree !== tree) return
     if (scroller && scroller.scrollTop !== savedScrollTop) {
       scroller.scrollTop = savedScrollTop
-      tree.update('scroll' as never, { immediate: true } as never)
+      tree.update('scroll' as WbChangeType, { immediate: true })
     }
   }
 
@@ -773,7 +806,7 @@ export class PageTreeHost {
     // re-pin the scroll position (the browser clamps to the new maximum).
     if (scroller && scroller.scrollTop !== savedScrollTop) {
       scroller.scrollTop = savedScrollTop
-      tree.update('scroll' as never, { immediate: true } as never)
+      tree.update('scroll' as WbChangeType, { immediate: true })
     }
   }
 
@@ -822,7 +855,7 @@ export class PageTreeHost {
       this.preFilterScrollTop = null
       if (restoreScrollTop !== null && scroller && scroller.scrollTop !== restoreScrollTop) {
         scroller.scrollTop = restoreScrollTop
-        tree.update('scroll' as never, { immediate: true } as never)
+        tree.update('scroll' as WbChangeType, { immediate: true })
       }
     }
   }
@@ -850,7 +883,7 @@ export class PageTreeHost {
     if (this.tree !== tree) return
     if (scroller && scroller.scrollTop !== savedScrollTop) {
       scroller.scrollTop = savedScrollTop
-      tree.update('scroll' as never, { immediate: true } as never)
+      tree.update('scroll' as WbChangeType, { immediate: true })
     }
   }
 
@@ -1070,7 +1103,7 @@ export class PageTreeHost {
     }
     if (scroller) {
       scroller.scrollTop = savedScrollTop
-      tree.update('scroll' as never, { immediate: true } as never)
+      tree.update('scroll' as WbChangeType, { immediate: true })
     }
     this.observeExpansion(true)
     this.syncVisibleRowAria()
@@ -1168,6 +1201,16 @@ export class PageTreeHost {
     this.refreshSelectionBadges()
     this.syncVisibleRowAria()
     this.emitSelection()
+  }
+
+  /**
+   * Ids of the currently visible rows in display order (collapsed and
+   * filter-hidden rows excluded). PageTree uses this while a filter is
+   * active so keyboard indent chooses its previous sibling from the
+   * filter-visible order, not the full manual list (plan Phase 13).
+   */
+  getVisibleIds(): string[] {
+    return this.visibleNodes().map((node) => node.key)
   }
 
   /** Selects every visible row (Ctrl/Cmd+A), replacing any prior selection. */
@@ -1270,17 +1313,9 @@ export class PageTreeHost {
     const tree = this.tree
     if (!tree) return
     const previous = this.selectedDescendantCounts
-    const next = new Map<string, number>()
-    for (const id of this.selectedIds) {
-      const node = this.asNode(tree.findKey(id))
-      let ancestor = node?.parent ?? null
-      // Stop before the system root (its parent is null): only real page
-      // ancestors carry a badge.
-      while (ancestor?.parent) {
-        next.set(ancestor.key, (next.get(ancestor.key) ?? 0) + 1)
-        ancestor = ancestor.parent
-      }
-    }
+    // Single definition in the pure adapter (plan Phase 6): strict
+    // descendants only, system root excluded, duplicates counted once.
+    const next = selectedDescendantCounts(this.pagesRef, this.selectedIds)
     this.selectedDescendantCounts = next
     const affected = new Set<string>([...previous.keys(), ...next.keys()])
     for (const key of affected) {
@@ -1570,10 +1605,13 @@ export class PageTreeHost {
             }
             const onDropMoves = this.options?.callbacks.onDropMoves
             if (onDropMoves) {
-              onDropMoves(moves)
+              onDropMoves(moves, sourceKey)
             } else {
-              // No batch hook wired: fall back to the primary single move.
-              const primary = moves[0]
+              // No batch hook wired: fall back to the single move for the
+              // actual drag source (not moves[0], which is merely the
+              // first page in display order and may not be the row the
+              // gesture started on).
+              const primary = moves.find((move) => move.pageId === sourceKey) ?? moves[0]
               if (primary) this.options?.callbacks.onDropMove(primary)
             }
             return
@@ -2007,7 +2045,7 @@ export class PageTreeHost {
         }
       },
       init: () => {
-        this.applyActive(this.options?.activePageId ?? null)
+        this.applyActive(this.options?.activePageId ?? null, { scroll: this.followActive })
         this.observeExpansion(true)
       }
     })

@@ -20,6 +20,15 @@ function uniqueTitle(base: string): string {
   return `${base} ${Date.now()}-${titleSeq}`
 }
 
+/**
+ * Every page this spec seeds, soft-deleted in `afterEach`. The browser
+ * suite shares one throwaway database per run (workers: 1), so leaving
+ * seeded root parents behind pushes later specs' seeded rows below the
+ * tree viewport fold, where the virtualizer never renders them.
+ * Mirrors the tree-cut-paste cleanup.
+ */
+const seededIds: string[] = []
+
 async function seedPage(
   request: APIRequestContext,
   title: string,
@@ -30,6 +39,7 @@ async function seedPage(
   })
   expect(res.status(), `seed ${title}`).toBe(201)
   const body = (await res.json()) as { page: { id: string } }
+  seededIds.push(body.page.id)
   return body.page
 }
 
@@ -144,6 +154,15 @@ async function listPages(
 }
 
 test.describe('Tree display sorting', () => {
+  test.afterEach(async ({ request }) => {
+    // Children were seeded after their parents, so reverse order
+    // deletes leaves first; soft-delete reparents anything left.
+    for (const id of [...seededIds].reverse()) {
+      await request.delete(`/api/pages/${id}`)
+    }
+    seededIds.length = 0
+  })
+
   test('global title-asc, title-desc and manual restore', async ({ page, request }) => {
     const prefix = uniqueTitle('TSG')
     const { parent, charlie, alpha, bravo } = await seedBranch(request, prefix)

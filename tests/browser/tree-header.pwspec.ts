@@ -19,6 +19,15 @@ function uniqueTitle(base: string): string {
   return `${base} ${Date.now()}-${titleSeq}`
 }
 
+/**
+ * Every page this spec seeds, soft-deleted in `afterEach`. The browser
+ * suite shares one throwaway database per run (workers: 1), so leaving
+ * the 40 seeded filler root pages (two tests) behind pushes later
+ * specs' seeded rows below the tree viewport fold, where the
+ * virtualizer never renders them. Mirrors the tree-cut-paste cleanup.
+ */
+const seededIds: string[] = []
+
 async function seedPage(
   request: APIRequestContext,
   title: string,
@@ -29,6 +38,7 @@ async function seedPage(
   })
   expect(res.status(), `seed ${title}`).toBe(201)
   const body = (await res.json()) as { page: { id: string } }
+  seededIds.push(body.page.id)
   return body.page
 }
 
@@ -104,6 +114,15 @@ async function openContextMenu(page: Page, id: string): Promise<void> {
 }
 
 test.describe('Tree header utilities', () => {
+  test.afterEach(async ({ request }) => {
+    // Children were seeded after their parents, so reverse order
+    // deletes leaves first; soft-delete reparents anything left.
+    for (const id of [...seededIds].reverse()) {
+      await request.delete(`/api/pages/${id}`)
+    }
+    seededIds.length = 0
+  })
+
   test('Locate reveals a collapsed, scrolled-out active page', async ({ page, request }) => {
     const prefix = uniqueTitle('THL')
     // Fillers first so the hierarchy lands below the fold.
@@ -257,6 +276,46 @@ test.describe('Tree header utilities', () => {
     await expect(rowById(page, c2.id)).toBeVisible()
     await expect(rowById(page, c2.id)).toHaveAttribute('aria-expanded', 'false')
     await expect(rowById(page, g2.id)).toBeHidden()
+  })
+
+  test('Collapse All with no active page folds every branch', async ({ page, request }) => {
+    const prefix = uniqueTitle('THCNone')
+    const p = await seedPage(request, `${prefix}-P`)
+    const c = await seedPage(request, `${prefix}-C`, p.id)
+    const g = await seedPage(request, `${prefix}-G`, c.id)
+    const p2 = await seedPage(request, `${prefix}-P2`)
+    const c2 = await seedPage(request, `${prefix}-C2`, p2.id)
+
+    await page.goto('/')
+    await page.getByTestId('page-tree').waitFor()
+    // No page is opened in this test: the dashboard is active, so there
+    // is no active chain for Collapse All to preserve.
+    await expect(page.getByTestId('tree-locate-active')).toBeDisabled()
+    await waitForRow(page, p.id)
+    await expandRow(page, p.id)
+    await expandRow(page, c.id)
+    await waitForRow(page, p2.id)
+    await expandRow(page, p2.id)
+    await expect(rowById(page, g.id)).toBeVisible()
+    await expect(rowById(page, c2.id)).toBeVisible()
+
+    await page.getByTestId('tree-collapse-all').click()
+
+    // Every branch folds; nothing is re-expanded for an active page.
+    await expect(rowById(page, p.id)).toHaveAttribute('aria-expanded', 'false', {
+      timeout: 15_000
+    })
+    await expect(rowById(page, p2.id)).toHaveAttribute('aria-expanded', 'false')
+    await expect(rowById(page, c.id)).toBeHidden()
+    await expect(rowById(page, g.id)).toBeHidden()
+    await expect(rowById(page, c2.id)).toBeHidden()
+    await expect(page.locator('[role="treeitem"][data-active="true"]')).toHaveCount(0)
+
+    // Deep-collapse proof: re-expanding P shows C still folded.
+    await expandRow(page, p.id)
+    await expect(rowById(page, c.id)).toBeVisible()
+    await expect(rowById(page, c.id)).toHaveAttribute('aria-expanded', 'false')
+    await expect(rowById(page, g.id)).toBeHidden()
   })
 
   test('Expand/Collapse Subtree act on descendants only', async ({ page, request }) => {

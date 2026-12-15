@@ -86,7 +86,9 @@ All shell dimensions are defined in `src/web/config/index.ts` inside the `LAYOUT
 `src/web/theme/customization.css` is the second single-source block. It carries two
 groups: chrome row heights, and tree metrics. The tree metrics are consumed by the
 Wunderbaum bridge in `page-tree.module.css` through its `--wb-*` variables, and
-`wb-tree-host.ts` keeps its `ROW_HEIGHT_PX` in sync with `--rtwiki-tree-row-height`.
+`LAYOUT` is the single source for tree row heights (ADR-058): the values are
+published as `--rtwiki-tree-row-height` and consumed by both the CSS bridge and
+`wb-tree-host.ts` (the former hand-mirrored `ROW_HEIGHT_PX` is gone).
 The file's own instruction is explicit: *do not restate these numbers elsewhere*.
 
 **Chrome rows**
@@ -100,8 +102,8 @@ The file's own instruction is explicit: *do not restate these numbers elsewhere*
 | ~~`--rtwiki-statusbar-height`~~ | **Retired.** Was a restated `26px` that disagreed with `LAYOUT.statusBarHeight` (28px) | Removed from `customization.css` | **CORRECTED.** The status bar now reads `--rtwiki-status-bar-height`, published from `LAYOUT` by the theme resolver. One source, no restatement |
 | `--rtwiki-chrome-pad-x` | `var(--mantine-spacing-sm)` | `customization.css` | Shared left/right padding of every chrome row |
 | `--rtwiki-chrome-hairline` | `rgba(0, 0, 0, 0.09)` light · `rgba(255, 255, 255, 0.09)` dark | `customization.css` | Every separator between chrome rows. **Deliberately fainter than `--rtwiki-border`** — see below |
-| `--rtwiki-chrome-border` | `var(--rtwiki-chrome-hairline)` | `customization.css` | Alias kept so existing consumers need no change |
-| `--rtwiki-active-fill` | `color-mix(in srgb, var(--mantine-color-blue-filled) 22%, transparent)` | `customization.css:64` | Tree rows and the Home/root nav entry, so their selection fill is identical |
+| `--rtwiki-chrome-border` | **Retired** (ADR-056) | — | The alias no longer exists; consumers read `--rtwiki-chrome-hairline` |
+| `--rtwiki-active-fill` | `color-mix(in srgb, var(--mantine-primary-color-filled) 22%, transparent)` | `customization.css` | Tree rows and the Home/root nav entry, so their selection fill is identical |
 | `--rtwiki-chrome-divider` | `var(--mantine-color-default-border)` | `customization.css:60` | Compact divider between toolbar groups |
 
 > **Rule (F5):** there must never be two conflicting numbers for the same dimension.
@@ -113,9 +115,9 @@ The file's own instruction is explicit: *do not restate these numbers elsewhere*
 
 | Token | Value | Source | Note |
 |---|---|---|---|
-| `--rtwiki-tree-row-height` | `30px` | `customization.css:12` | A full click target and a visible focus ring, denser than the former 32px |
-| `--rtwiki-tree-row-inner-height` | `28px` | `customization.css:13` | — |
-| `--rtwiki-tree-subfile-row-height` | `26px` | `customization.css:14` | Sub-items step down one step |
+| `--rtwiki-tree-row-height` | `32px` relaxed / `26px` dense, from `LAYOUT` | published by the theme resolver | A full click target and a visible focus ring; density is a persisted preference |
+| `--rtwiki-tree-row-inner-height` | row − 2 | derived in `LAYOUT` | Matches the library's own offset |
+| `--rtwiki-tree-subfile-row-height` | row − 4 | derived in `LAYOUT` | Sub-items step down one step |
 | `--rtwiki-tree-indent-step` | `16px` | `customization.css:15` | Per-level indent |
 | `--rtwiki-tree-expander-size` | `18px` | `customization.css:17` | Chevron click target |
 | `--rtwiki-tree-glyph-size` | `12px` | `customization.css:18` | SVG mask glyph inside the target |
@@ -126,7 +128,7 @@ The file's own instruction is explicit: *do not restate these numbers elsewhere*
 | `--rtwiki-tree-icon-title-gap` | `5px` | `customization.css:25` | — |
 | `--rtwiki-tree-row-padding-left` | `0px` | `customization.css:29` | Zero so `padding + expander + gap == --rtwiki-tree-indent-step`, keeping the root lead equal to the per-level indent rather than larger |
 | `--rtwiki-tree-row-padding-right` | `8px` | `customization.css:30` | — |
-| `--rtwiki-tree-action-reserve` | `24px` | `customization.css:32` | Reserved trailing space so the hover action button never overlaps a title |
+| `--rtwiki-tree-action-reserve` | `offset + 2 icons + gap` (52px) | `customization.css` | Reserved trailing space for the two hover actions (`+` and `...`) so they never overlap a title |
 | `--rtwiki-tree-menu-width` | `240px` | `customization.css:34` | Fixed and compact, independent of title length |
 | `--rtwiki-drop-target-border` | `var(--mantine-color-blue-6)` | `customization.css:35` | Drop-target affordance |
 
@@ -291,7 +293,7 @@ buttons sit outside those regions so their clicks are not swallowed.
 | Theme toggle | Rail button flips Mantine's binary scheme; it does **not** follow `prefers-color-scheme` (F7) | `utility-rail.tsx:79-81` |
 | Pane resize | Pointer hit area 6px, keyboard step 20px; bounds 220–520px tree, 220–420px right sidebar | `LAYOUT.dividerHitWidth`, `dividerStepWidth` |
 | Tree row selection | Selection fill is shared with the Home/root nav entry so the two are identical | `--rtwiki-active-fill` |
-| Tree hover action | Reserved 24px trailing space so the button never overlaps a title | `--rtwiki-tree-action-reserve` |
+| Tree hover actions | Reserved trailing space for `+` and `...` so the buttons never overlap a title | `--rtwiki-tree-action-reserve` |
 | Drag and drop | Drop targets are outlined with `--rtwiki-drop-target-border` | `customization.css:35` |
 | Autosave | Debounced 2000ms with a visible save-status indicator | Provisional centralized default; see AGENTS.md §8 |
 | Scroll ownership | `.main` is the single definite-height flex column at `100dvh`; every region below binds through flex with `min-height: 0`. The rich note is the only vertically scrolling element on its route | `app-shell.module.css`, `customization.css:68-79` |
@@ -478,11 +480,12 @@ nothing: `--wb-node-indent`, `--wb-line-height`, `--wb-indent-guide-color`. Remo
 stylesheet comment claiming *"padding + expander + gap == indent step"* described a scheme
 that was never in effect.
 
-**A second duplication.** `ROW_HEIGHT_PX = 32` in TypeScript mirrors
-`--rtwiki-tree-row-height`, because the library needs the number in JS for its viewport
-maths and cannot read CSS. A comment asked people to change both together; a test now
-asserts the rendered row height, so a mismatch surfaces as a failure rather than as rows
-that quietly overlap.
+**A second duplication, since removed.** `ROW_HEIGHT_PX = 32` in TypeScript used to
+mirror `--rtwiki-tree-row-height`, because the library needs the number in JS for its
+viewport maths and cannot read CSS. ADR-058 moved the value into `LAYOUT` and derives
+both the CSS variable and the JS option from it; a test asserts the rendered row height
+against the published variable under both densities, so a mismatch surfaces as a failure
+rather than as rows that quietly overlap.
 
 **One plan item was wrong and was dropped.** `wb-fade-expander` was going to be adopted to
 reclaim the expander column on leaf rows. Reading the library's stylesheet showed it only

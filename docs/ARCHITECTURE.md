@@ -78,7 +78,8 @@ rewriting a library's scroll architecture for a cosmetic difference:
 - **Wunderbaum's tree.** `wb-tree-host.ts` reads and pins `tree.element.scrollTop`
   across five animation frames to cancel the library's own `makeVisible()` jump;
   `adjustHeight: false` leaves the height to the flex parent; row geometry is pinned
-  to `--wb-row-outer-height` and `ROW_HEIGHT_PX`; and drag-and-drop autoscrolls that
+  to `--wb-row-outer-height` and the published `--rtwiki-tree-row-height` from
+  `LAYOUT` (ADR-058); and drag-and-drop autoscrolls that
   same element. A `ScrollArea` wrapper would insert a second box between the pane and
   the library, changing what the drag maths measures against. **It receives
   `.rtwiki-scroll` instead.**

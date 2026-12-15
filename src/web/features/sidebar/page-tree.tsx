@@ -99,13 +99,6 @@ interface PageTreeProps {
    */
   followActive?: boolean
   /**
-   * Setter for `followActive`, plumbed through from the layout-preferences
-   * owner (App → Sidebar → PageTree) so later PageTree-level controls can
-   * flip it without new wiring. The header toggle in the sidebar calls its
-   * own copy of this setter today.
-   */
-  onFollowActiveChange?: (next: boolean) => void
-  /**
    * Global display sort (plan Phase 12), persisted by the layout-preferences
    * owner (App → Sidebar → PageTree). Display-only: it never rewrites the
    * server `position` order. Per-branch overrides are session-only state
@@ -256,7 +249,8 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
     treeSort,
     branchSorts,
     treeDensity,
-    showBacklinkCounts
+    showBacklinkCounts,
+    followActive
   })
   callbacksRef.current = {
     pages,
@@ -268,7 +262,8 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
     treeSort,
     branchSorts,
     treeDensity,
-    showBacklinkCounts
+    showBacklinkCounts,
+    followActive
   }
   const filterModeRef = useRef<'hide' | 'dim' | undefined>(filterMode)
   filterModeRef.current = filterMode
@@ -305,7 +300,7 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
           move.newPosition ?? Number.MAX_SAFE_INTEGER
         )
       },
-      onDropMoves: (moves: DropMove[]) => {
+      onDropMoves: (moves: DropMove[], sourcePageId?: string) => {
         debugLog('ui', 'ui_drag_drop', {
           pageId: moves[0]?.pageId,
           targetId: moves[0]?.newParentId ?? undefined,
@@ -318,8 +313,13 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
         }))
         const hook = callbacksRef.current.hooks.onDropMoves
         if (!hook) {
-          // No batch hook wired: keep the legacy single-primary behaviour.
-          const primary = batch[0]
+          // No batch hook wired: keep the legacy single-move behaviour,
+          // but for the actual drag source (the row the gesture started
+          // on), not batch[0] — the first move in display order.
+          const primary =
+            (sourcePageId !== undefined
+              ? batch.find((move) => move.id === sourcePageId)
+              : undefined) ?? batch[0]
           if (primary) {
             void callbacksRef.current.hooks.onDropMove(
               primary.id,
@@ -396,6 +396,7 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
       branchSorts: callbacksRef.current.branchSorts,
       treeDensity: callbacksRef.current.treeDensity,
       showBacklinkCounts: callbacksRef.current.showBacklinkCounts,
+      followActive: callbacksRef.current.followActive,
       cutIds: clipboardRef.current?.ids ?? []
     })
 
@@ -446,6 +447,12 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
     const host = hostRef.current
     if (!host) return
     isSelfOrDescendantRef.current = buildDescendantChecker(pages)
+    // A refetch invalidates the cut clipboard (plan Phase 13 audit): the
+    // armed ids may have moved or vanished server-side, so the cut is
+    // dropped rather than pasted from stale truth. Paste captures its
+    // id list locally before moving, so clearing here cannot truncate
+    // an in-flight paste — it only disarms the next one.
+    if (clipboardRef.current !== null) setClipboard(null)
     host.reload({
       pages,
       activePageId,
@@ -457,7 +464,8 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
       branchSorts,
       treeDensity,
       showBacklinkCounts,
-      cutIds: clipboardRef.current?.ids ?? []
+      followActive: callbacksRef.current.followActive,
+      cutIds: []
     })
   }, [pages, makeHostCallbacks, filterMode])
 
@@ -495,7 +503,11 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
   // selection and calls tree.filterNodes. Declared after the reload effect
   // so a combined pages+filter change reloads first, then filters the
   // fresh tree (the reload itself also re-applies the previous text, B2).
+  // A filter change also disarms the cut clipboard (plan Phase 13 audit):
+  // cut rows may be filter-hidden, and pasting from a stale armed set
+  // under a new filter would move pages the user can no longer see.
   useEffect(() => {
+    if (clipboardRef.current !== null) setClipboard(null)
     hostRef.current?.setFilter(filter ?? '')
   }, [filter])
 
@@ -574,11 +586,21 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
   const applyHierarchyMove = async (direction: 'indent' | 'outdent'): Promise<void> => {
     const targets = hierarchyTargetIds()
     if (targets.length === 0) return
+    // Indent under an active filter chooses its previous sibling from
+    // the FILTER-VISIBLE order (plan Phase 13 audit), not the full
+    // manual list: a filter-hidden sibling must never become the new
+    // parent. With no filter text the full manual list governs.
+    const indentVisibleIds =
+      direction === 'indent' && (filter ?? '').trim() !== ''
+        ? new Set(hostRef.current?.getVisibleIds() ?? [])
+        : undefined
     // Pre-check on the snapshot: a guarded target refuses the whole
     // operation before any page has moved.
     for (const id of targets) {
       const move =
-        direction === 'indent' ? resolveIndentMove(pages, id) : resolveOutdentMove(pages, id)
+        direction === 'indent'
+          ? resolveIndentMove(pages, id, indentVisibleIds)
+          : resolveOutdentMove(pages, id)
       if (move && !isManualMove(move, pages)) return
     }
     const ordered = direction === 'indent' ? [...targets].reverse() : targets
@@ -594,7 +616,7 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
       if (!source) continue
       let move: DropMove | null
       if (direction === 'indent') {
-        move = resolveIndentMove(working, id)
+        move = resolveIndentMove(working, id, indentVisibleIds)
       } else {
         const anchorKey = source.parentId ?? ''
         const offset = outdentOffsets.get(anchorKey) ?? 0

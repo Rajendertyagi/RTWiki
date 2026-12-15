@@ -520,4 +520,72 @@ test.describe('Tree keyboard hierarchy and cut/paste', () => {
     await waitForRow(page, mover.id)
     await expect(rowById(page, mover.id)).not.toHaveAttribute('data-cut', 'true')
   })
+
+  test('root context-menu Paste moves the cut page to the root', async ({ page, request }) => {
+    const prefix = uniqueTitle('CP12')
+    const source = await seedPage(request, `${prefix}-S`)
+    const mover = await seedPage(request, `${prefix}-Mover`, source.id)
+
+    await openTree(page)
+    await expandRow(page, source.id)
+
+    await clickRow(page, mover.id, ['Control'])
+    await focusTree(page)
+    await page.keyboard.press('Control+x')
+    await expect(rowById(page, mover.id)).toHaveAttribute('data-cut', 'true')
+
+    // Open the ROOT (empty-space) menu by dispatching contextmenu on the
+    // tree container, as tree-creation does for its root menu.
+    await page.getByTestId('page-tree').evaluate((el) => {
+      const rect = el.getBoundingClientRect()
+      el.dispatchEvent(
+        new MouseEvent('contextmenu', {
+          bubbles: true,
+          cancelable: true,
+          clientX: rect.left + rect.width / 2,
+          clientY: Math.min(rect.top + rect.height, window.innerHeight) - 6
+        })
+      )
+    })
+    await expect(page.getByTestId('tree-context-menu')).toBeVisible({ timeout: 10_000 })
+    // Root paste is implemented: enabled while the clipboard is armed.
+    await expect(page.getByRole('menuitem', { name: 'Paste' })).toBeEnabled()
+    await page.getByRole('menuitem', { name: 'Paste' }).click()
+
+    await expectParent(request, mover.id, null)
+    await waitForRow(page, mover.id)
+    await expect(rowById(page, mover.id)).not.toHaveAttribute('data-cut', 'true')
+  })
+
+  test('changing the filter clears the cut clipboard', async ({ page, request }) => {
+    const prefix = uniqueTitle('CP13')
+    const source = await seedPage(request, `${prefix}-S`)
+    const mover = await seedPage(request, `${prefix}-Mover`, source.id)
+    const dest = await seedPage(request, `${prefix}-D`)
+
+    await openTree(page)
+    await expandRow(page, source.id)
+
+    await clickRow(page, mover.id, ['Control'])
+    await focusTree(page)
+    await page.keyboard.press('Control+x')
+    await expect(rowById(page, mover.id)).toHaveAttribute('data-cut', 'true')
+
+    // Filter to the mover itself, so it stays visible while the filter
+    // change disarms the cut (page-tree clears the clipboard on filter).
+    await page.getByLabel('Search pages', { exact: true }).fill(`${prefix}-Mover`)
+    await expect(rowById(page, mover.id)).toBeVisible({ timeout: 15_000 })
+    await expect(rowById(page, mover.id)).not.toHaveAttribute('data-cut', 'true')
+
+    // With the clipboard cleared, paste into Dest is a no-op: the mover
+    // stays under its source parent.
+    await page.getByLabel('Search pages', { exact: true }).fill('')
+    await clickRow(page, dest.id)
+    await expectTabSelected(page, `${prefix}-D`)
+    await focusTree(page)
+    await page.keyboard.press('Control+v')
+    await page.waitForTimeout(500)
+    expect((await getPage(request, mover.id)).parentId).toBe(source.id)
+    await expect(rowById(page, mover.id)).not.toHaveAttribute('data-cut', 'true')
+  })
 })

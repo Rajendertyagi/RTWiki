@@ -318,6 +318,65 @@ describe('PageTreeHost native filter (setFilter)', () => {
     }
   })
 
+  it('dim mode keeps non-matching rows visible instead of hiding them', async () => {
+    const host = new PageTreeHost()
+    host.mount(container, { ...hostOptions(PAGES), filterMode: 'dim' })
+    await settle()
+    try {
+      const tree = host.getInstance()
+      // Root expanded pre-filter, so the sibling is visible again after clear.
+      tree?.findKey('root')?.setExpanded(true)
+      await settle()
+      host.setFilter('Child Target')
+      await settle()
+
+      expect(tree?.isFilterActive()).toBe(true)
+      expect(tree?.countMatches()).toBe(1)
+      expect(tree?.findKey('child')?.isVisible()).toBe(true)
+      // Dim (unlike the default hide mode above): the unrelated sibling
+      // branch stays visible, greyed by the library's dim styling.
+      expect(tree?.findKey('sibling')?.isVisible()).toBe(true)
+      expect(tree?.findKey('parent')?.isExpanded()).toBe(true)
+
+      host.setFilter('')
+      await settle()
+      expect(tree?.isFilterActive()).toBe(false)
+      expect(tree?.findKey('sibling')?.isVisible()).toBe(true)
+    } finally {
+      host.destroy()
+    }
+  })
+
+  it('prunes a selection the re-applied filter hides after a reload', async () => {
+    const host = await mountHost(container, PAGES)
+    try {
+      const tree = host.getInstance()
+
+      host.setFilter('Child')
+      await settle()
+      expect(tree?.findKey('child')?.isVisible()).toBe(true)
+
+      // Select the matching child while the filter is active, then a
+      // reload renames it away from the filter text: the reload restores
+      // the selection by id, re-applies the filter, and must prune the
+      // now-hidden id so Trash can never act on an invisible row.
+      tree?.findKey('child')?.setSelected(true)
+      await settle()
+      expect(host.getSelectedIds()).toEqual(['child'])
+
+      const renamed = PAGES.map((p) =>
+        p.id === 'child' ? { ...p, title: 'Renamed Away' } : { ...p }
+      )
+      host.reload(hostOptions(renamed))
+      await settle()
+
+      expect(tree?.findKey('child')?.isVisible()).toBe(false)
+      expect(host.getSelectedIds()).toEqual([])
+    } finally {
+      host.destroy()
+    }
+  })
+
   it('changing the filter text re-hides previous matches', async () => {
     const host = await mountHost(container, PAGES)
     try {

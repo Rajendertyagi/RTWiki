@@ -228,6 +228,9 @@ export function TreeContextMenu({
   // disabled. The creation submenus and Import stay live: their actions route
   // through onCreateRoot, so "Insert child note" / "Insert note after" create
   // top-level pages and Import opens the Markdown picker — identical to a node.
+  // Paste is the exception among the clipboard actions: root paste is
+  // implemented (it moves the cut pages to the root), so it stays live
+  // whenever the clipboard is armed; Cut remains page-only.
   const renderPageItems = (): JSX.Element => (
     <>
       <Menu.Item
@@ -297,7 +300,7 @@ export function TreeContextMenu({
       <Menu.Item
         leftSection={<IconClipboard size={16} />}
         rightSection={<Kbd>{`${mod}+V`}</Kbd>}
-        disabled={isRoot || pasteDisabled}
+        disabled={pasteDisabled}
         data-testid="tree-paste"
         onClick={() => onAction('paste')}
       >

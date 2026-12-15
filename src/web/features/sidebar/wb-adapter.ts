@@ -324,11 +324,19 @@ export interface MultiDropDecisionInput {
  * Destination math mirrors `resolveDropMove`, extended to the set:
  * - "over" appends every dragged page under the target, in input order
  *   (`newPosition: null` = append; sequential appends preserve order).
- * - before/after uses the target's parent for every page, with the base
- *   index computed against the destination siblings EXCLUDING every dragged
- *   page, then `base + i` per page — the server removes each page from its
- *   origin before inserting, so the excluded-all list is the stable frame
- *   the sequential inserts land in, preserving the dragged order.
+ * - before/after uses the target's parent for every page. The naive
+ *   `base + i` against the siblings excluding every dragged page
+ *   interleaves when a not-yet-moved dragged sibling sits before the
+ *   insertion point in the destination list: removing it later shifts
+ *   the already-inserted pages left, opening a gap an untouched sibling
+ *   falls into (measured: siblings [a, d2, X, Y], dragged [a, d2],
+ *   before Y landed [a, X, d2, Y] instead of [X, a, d2, Y], with X
+ *   between the dragged pair). So the positions
+ *   are computed by simulating the server's sequential
+ *   remove-then-insert splice: each page is inserted after exactly
+ *   `base + i` non-remaining-dragged siblings in the working list, so
+ *   later removals of still-unmoved dragged pages cannot shift it
+ *   relative to the untouched siblings or its already-placed peers.
  * - a null target (empty space) appends every page at the root.
  *
  * The sibling math assumes manual (`position`) order, exactly like
@@ -366,17 +374,47 @@ export function resolveMultiDropMoves(input: MultiDropDecisionInput): DropMove[]
       if (isSelfOrDescendant(id, parentId)) return null
     }
   }
-  const siblings = pages
-    .filter((page) => (page.parentId ?? null) === parentId && !dragged.has(page.id))
+  const destinationIds = pages
+    .filter((page) => (page.parentId ?? null) === parentId)
     .sort(comparePages)
-  const index = siblings.findIndex((page) => page.id === targetPageId)
+    .map((page) => page.id)
+  const excluded = destinationIds.filter((id) => !dragged.has(id))
+  const index = excluded.indexOf(targetPageId)
   if (index < 0) return null
   const base = region === 'before' ? index : index + 1
-  return draggedIds.map((id, i) => ({
-    pageId: id,
-    newParentId: parentId,
-    newPosition: base + i
-  }))
+  // Simulate the server's sequential remove-then-insert splice (see the
+  // doc comment): `working` mirrors the destination sibling list as each
+  // move lands. Page i must end up after `base + i` siblings that are not
+  // still-unmoved dragged pages, so its insert index counts those
+  // remaining dragged siblings that currently sit before it — their later
+  // removal then shifts it left into its final contiguous slot instead
+  // of stranding an untouched sibling between the dragged pages.
+  const working = [...destinationIds]
+  const moves: DropMove[] = []
+  draggedIds.forEach((id, i) => {
+    const at = working.indexOf(id)
+    if (at >= 0) working.splice(at, 1)
+    const remaining = new Set(draggedIds.slice(i + 1))
+    const desired = base + i
+    let position = working.length
+    if (desired === 0) {
+      position = 0
+    } else {
+      let seen = 0
+      for (let idx = 0; idx < working.length; idx += 1) {
+        const wid = working[idx] as string
+        if (remaining.has(wid)) continue
+        seen += 1
+        if (seen === desired) {
+          position = idx + 1
+          break
+        }
+      }
+    }
+    working.splice(position, 0, id)
+    moves.push({ pageId: id, newParentId: parentId, newPosition: position })
+  })
+  return moves
 }
 
 /**
@@ -406,18 +444,61 @@ export function flattenForestOrder(pages: Page[]): string[] {
  * sibling — the silent no-op case (Q15). The sibling math assumes manual
  * order; callers must refuse the move while either the source or the
  * destination branch is sorted non-manually (the Phase 12 guard).
+ *
+ * When `visibleIds` is supplied (a sidebar filter is active), the
+ * previous sibling is chosen from the FILTER-VISIBLE order only: hidden
+ * siblings are skipped, and a source that is itself filter-hidden has
+ * no visible predecessor (null). Callers pass the host's visible ids
+ * while filtering; with no filter they omit it and the full manual
+ * sibling list governs, exactly as before.
  */
-export function resolveIndentMove(pages: Page[], pageId: string): DropMove | null {
+export function resolveIndentMove(
+  pages: Page[],
+  pageId: string,
+  visibleIds?: ReadonlySet<string>
+): DropMove | null {
   const source = pages.find((p) => p.id === pageId)
   if (!source) return null
-  const siblings = pages
+  let siblings = pages
     .filter((p) => (p.parentId ?? null) === (source.parentId ?? null))
     .sort(comparePages)
+  if (visibleIds) siblings = siblings.filter((p) => visibleIds.has(p.id))
   const index = siblings.findIndex((p) => p.id === pageId)
   if (index <= 0) return null
   const previous = siblings[index - 1]
   if (!previous) return null
   return { pageId, newParentId: previous.id, newPosition: null }
+}
+
+/**
+ * Selected-descendant counts for collapsed-parent badges (plan Phase 6):
+ * ancestor page id -> number of selected descendants under it. The
+ * selected page itself never counts toward its own badge (only strict
+ * descendants do); a selected root page contributes to no badge (it has
+ * no page ancestor — the tree's system root is not a page); duplicate
+ * ids in the input count once; unknown ids contribute nothing. Nested
+ * selections count at every ancestor: selecting a parent and its child
+ * adds 2 to the grandparent and 1 (the child) to the parent. The walk
+ * is bounded by a visited set so a cyclic parent chain cannot loop.
+ * This is the single definition the host's badge refresh uses.
+ */
+export function selectedDescendantCounts(
+  pages: Page[],
+  selectedIds: Iterable<string>
+): Map<string, number> {
+  const parents = parentMap(pages)
+  const counts = new Map<string, number>()
+  for (const id of new Set(selectedIds)) {
+    if (!parents.has(id)) continue
+    let cursor = parents.get(id) ?? null
+    const visited = new Set<string>([id])
+    while (cursor !== null && parents.has(cursor) && !visited.has(cursor)) {
+      visited.add(cursor)
+      counts.set(cursor, (counts.get(cursor) ?? 0) + 1)
+      cursor = parents.get(cursor) ?? null
+    }
+  }
+  return counts
 }
 
 /**

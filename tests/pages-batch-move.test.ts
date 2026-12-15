@@ -256,6 +256,30 @@ describe('POST /api/pages/batch-move', () => {
     expect(pageRow(survivor.id).parent_id).toBeNull()
   })
 
+  it('duplicate ids keep their first move (first-wins dedupe)', async () => {
+    const firstHome = await createPage('BM Dup First Home')
+    const secondHome = await createPage('BM Dup Second Home')
+    const mover = await createPage('BM Dup Mover')
+
+    const res = await postJson('/api/pages/batch-move', {
+      moves: [
+        { id: mover.id, newParentId: firstHome.id, newPosition: 0 },
+        { id: mover.id, newParentId: secondHome.id, newPosition: 0 }
+      ] satisfies Move[]
+    })
+    expect(res.status).toBe(200)
+    const body = (await res.json()) as { movedIds: string[]; total: number }
+    // The duplicate is dropped before anything moves: one move, first wins.
+    expect(body.movedIds).toEqual([mover.id])
+    expect(body.total).toBe(1)
+
+    expect(pageRow(mover.id).parent_id).toBe(firstHome.id)
+    expect(siblingRows(firstHome.id).map((row) => row.id)).toEqual([mover.id])
+    expect(siblingRows(secondHome.id).map((row) => row.id)).toEqual([])
+    expectContiguous(firstHome.id)
+    expectContiguous(secondHome.id)
+  })
+
   it('appears in the AI tool manifest', async () => {
     const res = await app.request('/api/ai/tools')
     expect(res.status).toBe(200)

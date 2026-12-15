@@ -396,7 +396,6 @@ export function Sidebar({
                 pages={pages}
                 filter={filter}
                 followActive={followActive}
-                onFollowActiveChange={onFollowActiveChange}
                 treeSort={treeSort}
                 treeDensity={treeDensity}
                 showBacklinkCounts={showBacklinkCounts}

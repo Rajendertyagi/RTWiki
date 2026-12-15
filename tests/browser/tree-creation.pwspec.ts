@@ -283,9 +283,12 @@ test.describe('Sidebar creation menus', () => {
     await waitForRow(page, parent.id)
 
     const row = rowById(page, parent.id)
-    await row.hover()
     const create = row.locator('[data-testid="tree-row-create"]')
     const action = row.locator('[data-testid="tree-row-action"]')
+    // Before hover (and without row focus) both actions are hidden.
+    await expect(create, 'create action hidden before hover').toBeHidden()
+    await expect(action, 'row action hidden before hover').toBeHidden()
+    await row.hover()
     await expect(create).toBeVisible()
     await expect(action).toBeVisible()
     // Neither button adds a tab stop inside the virtualized row.
@@ -337,6 +340,13 @@ test.describe('Sidebar creation menus', () => {
     // ...and the parent row itself was not opened: no tab, not active.
     await expect(page.getByRole('tab', { name: parentTitle })).toHaveCount(0)
     await expect(row).toHaveAttribute('data-active', 'false')
+    // The created child itself opens in a tab and becomes active.
+    await expect(page.getByRole('tab', { name: /Untitled/i })).toHaveAttribute(
+      'aria-selected',
+      'true',
+      { timeout: 15_000 }
+    )
+    await expect(rowById(page, createdId)).toHaveAttribute('data-active', 'true')
   })
 
   test('row ... still opens the context menu without opening the page', async ({
@@ -395,5 +405,12 @@ test.describe('Sidebar creation menus', () => {
     await page.waitForTimeout(1000)
     const pages = await listPages(request)
     expect(pages.filter((p) => p.parentId === parent.id)).toHaveLength(1)
+    // The double-click must not toggle the parent shut (Wunderbaum's
+    // dblclick expansion handler): the first click expanded it to show
+    // the new child, and it stays expanded with the child visible.
+    await expect(row).toHaveAttribute('aria-expanded', 'true')
+    const onlyChild = pages.find((p) => p.parentId === parent.id)
+    expect(onlyChild, 'the single created child').toBeDefined()
+    await expect(rowById(page, must(onlyChild, 'created child').id)).toBeVisible()
   })
 })
