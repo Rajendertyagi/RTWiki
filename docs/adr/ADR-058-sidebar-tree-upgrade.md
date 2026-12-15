@@ -23,6 +23,8 @@ The sidebar page tree was single-select, its delete path was one page at a time,
 
 Easier: range selection and one confirmed bulk Trash, in-place filtering that preserves expansion/scroll, and one row-height source. Harder: selection must be restored or cleared across every tree reload; the batch endpoints are reversible but broad (an enabled AI can trash or move up to 500 pages per call), which the owner acknowledged by keeping permanent delete out.
 
+Recorded implementation notes: the filter `dim` mode exists as a host option only (no product toggle); the library `wb-fade-expander` class is intentionally not applied because RTWiki's mask-based expander already fades on hover/focus (the class would be a no-op); and the backlink aggregate always runs with the page list rather than behind a query parameter (one indexed query per window).
+
 ## Revisit Conditions
 
 A Wunderbaum upgrade that changes selection/filter/dnd/aria behaviour, a need for multi-select on touch devices, a persisted per-branch sort, or an authenticated/remote AI surface.

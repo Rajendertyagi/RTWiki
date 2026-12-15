@@ -855,9 +855,21 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
       return
     }
     if (event.key === 'Delete') {
-      if (id) {
+      // Mirror the selection-bar Trash handler: a non-empty host selection
+      // is the target (bulk when more than one and a bulk hook is wired,
+      // single for one), never the merely-open active page; with no
+      // selection the active page is deleted as before.
+      // `hierarchyTargetIds` reads the host's authoritative Set and falls
+      // back to the active page only when that Set is empty.
+      const targets = hierarchyTargetIds()
+      const first = targets[0]
+      if (first !== undefined) {
         event.preventDefault()
-        hooks.onDelete(id)
+        if (targets.length > 1 && hooks.onDeleteMany) {
+          hooks.onDeleteMany(targets)
+        } else {
+          hooks.onDelete(first)
+        }
         imperativeRef.current.restoreFocus(null)
       }
       return

@@ -118,7 +118,7 @@ The file's own instruction is explicit: *do not restate these numbers elsewhere*
 | `--rtwiki-tree-row-height` | `32px` relaxed / `26px` dense, from `LAYOUT` | published by the theme resolver | A full click target and a visible focus ring; density is a persisted preference |
 | `--rtwiki-tree-row-inner-height` | row − 2 | derived in `LAYOUT` | Matches the library's own offset |
 | `--rtwiki-tree-subfile-row-height` | row − 4 | derived in `LAYOUT` | Sub-items step down one step |
-| `--rtwiki-tree-indent-step` | `16px` | `customization.css:15` | Per-level indent |
+| `--rtwiki-tree-indent-step` | `20px` | `customization.css` | Per-level indent |
 | `--rtwiki-tree-expander-size` | `18px` | `customization.css:17` | Chevron click target |
 | `--rtwiki-tree-glyph-size` | `12px` | `customization.css:18` | SVG mask glyph inside the target |
 | `--rtwiki-tree-icon-size` | `16px` | `customization.css:20` | Standard icon slot |
@@ -126,7 +126,7 @@ The file's own instruction is explicit: *do not restate these numbers elsewhere*
 | `--rtwiki-tree-icon-outer-height` | `22px` | `customization.css:21` | — |
 | `--rtwiki-tree-expander-icon-gap` | `2px` | `customization.css:24` | Tight by design |
 | `--rtwiki-tree-icon-title-gap` | `5px` | `customization.css:25` | — |
-| `--rtwiki-tree-row-padding-left` | `0px` | `customization.css:29` | Zero so `padding + expander + gap == --rtwiki-tree-indent-step`, keeping the root lead equal to the per-level indent rather than larger |
+| `--rtwiki-tree-row-padding-left` | `0px` | `customization.css` | Zero so the root lead is not larger than the per-level indent (the old "padding + expander + gap == indent step" comment described a scheme that was never in effect — see the note below) |
 | `--rtwiki-tree-row-padding-right` | `8px` | `customization.css:30` | — |
 | `--rtwiki-tree-action-reserve` | `offset + 2 icons + gap` (52px) | `customization.css` | Reserved trailing space for the two hover actions (`+` and `...`) so they never overlap a title |
 | `--rtwiki-tree-menu-width` | `240px` | `customization.css:34` | Fixed and compact, independent of title length |
@@ -490,8 +490,11 @@ rather than as rows that quietly overlap.
 **One plan item was wrong and was dropped.** `wb-fade-expander` was going to be adopted to
 reclaim the expander column on leaf rows. Reading the library's stylesheet showed it only
 fades the chevron's *colour* to transparent until hover — it would have made the arrows
-invisible when the brief was to make them *more* visible. The leaf spacer is now
-`margin-left: var(--wb-icon-outer-width)`, one token shared with the cell.
+invisible when the brief was to make them *more* visible. It is also a no-op against
+RTWiki's mask-based expander (which is already `color: transparent` and fades its own
+opacity on hover/focus), so the class is intentionally **not** applied (owner decision Q9
+is satisfied by the existing opacity fade, not by the library class). The leaf spacer is
+now `margin-left: var(--wb-icon-outer-width)`, one token shared with the cell.
 
 **Type text removed.** `wb-tree-host.ts` painted `<title> <Type>` into the visible title so
 a test regex could match `<title> Rich Note`. That cost ~60px of every row while the type

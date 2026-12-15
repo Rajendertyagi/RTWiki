@@ -413,6 +413,16 @@ test.describe('Sidebar multi-select', () => {
     await expect(page.getByRole('button', { name: 'Move 2 to Trash' })).toBeVisible()
   }
 
+  /** Counted bulk confirmation for an arbitrary count (keyboard Delete). */
+  async function expectBulkDialogFor(page: Page, count: number): Promise<void> {
+    await expect(page.getByText(`Move ${count} pages to Trash?`, { exact: true })).toBeVisible({
+      timeout: 15_000
+    })
+    await expect(page.getByText(/Subpages are not moved to Trash/)).toBeVisible()
+    await expect(page.getByText(/move up to the parent level/)).toBeVisible()
+    await expect(page.getByRole('button', { name: `Move ${count} to Trash` })).toBeVisible()
+  }
+
   test('selection bar Trash moves both pages to Trash; one restores', async ({ page, request }) => {
     const fx = await seedFixture(request)
     const [a, b] = fx.childIds as [string, string]
@@ -575,5 +585,115 @@ test.describe('Sidebar multi-select', () => {
     // the menu's focus restore scrolls the virtualized tree to the top, so
     // rows A/B are unrendered at this point (see the note above).
     await expectSelectedCount(page, 2)
+  })
+
+  // Keyboard Delete (tree focused) must target the host selection, mirroring
+  // the selection-bar Trash handler — never the merely-open active page.
+  // Regression: Delete used to call onDelete(activePageId) unconditionally,
+  // so with B/C selected it trashed the open (unselected) A instead.
+  test('keyboard Delete trashes the selection, never the unselected open page', async ({
+    page,
+    request
+  }) => {
+    const fx = await seedFixture(request)
+    const [a, b, c] = fx.childIds as [string, string, string]
+    await openTree(page, fx)
+
+    // Open A, then Ctrl-select B and C without navigating away from A.
+    // A itself is NOT selected (plain click cleared the selection), so a
+    // correct Delete names 2 pages and leaves A open.
+    await clickRow(page, a)
+    await expectTabSelected(page, `${fx.prefix}-A`)
+    await clickRow(page, b, ['Control'])
+    await clickRow(page, c, ['Control'])
+    await expectSelected(page, a, false)
+    await expectSelectedCount(page, 2)
+
+    await focusTree(page)
+    await page.keyboard.press('Delete')
+    await expectBulkDialogFor(page, 2)
+    await page.getByRole('button', { name: 'Move 2 to Trash' }).click()
+
+    await expect(rowById(page, b)).toHaveCount(0, { timeout: 15_000 })
+    await expect(rowById(page, c)).toHaveCount(0)
+    await expect(page.getByTestId('selection-bar')).toHaveCount(0)
+    // The unselected open page survives, still active with its tab selected.
+    await expect(rowById(page, a)).toHaveAttribute('data-active', 'true')
+    await expectTabSelected(page, `${fx.prefix}-A`)
+  })
+
+  test('keyboard Delete with the open page selected names 3 pages and falls back to the next tab', async ({
+    page,
+    request
+  }) => {
+    const fx = await seedFixture(request)
+    const [a, b, c, d] = fx.childIds as [string, string, string, string]
+    await openTree(page, fx)
+
+    // Open A, B, C and D as tabs, then re-activate A.
+    await clickRow(page, a)
+    await expectTabSelected(page, `${fx.prefix}-A`)
+    await clickRow(page, b)
+    await expectTabSelected(page, `${fx.prefix}-B`)
+    await clickRow(page, c)
+    await expectTabSelected(page, `${fx.prefix}-C`)
+    await clickRow(page, d)
+    await expectTabSelected(page, `${fx.prefix}-D`)
+    await clickRow(page, a)
+    await expectTabSelected(page, `${fx.prefix}-A`)
+
+    // Ctrl-select A (the open page), B and C: three selected pages.
+    await clickRow(page, a, ['Control'])
+    await clickRow(page, b, ['Control'])
+    await clickRow(page, c, ['Control'])
+    await expectSelectedCount(page, 3)
+    await expect(rowById(page, a)).toHaveAttribute('data-active', 'true')
+
+    await focusTree(page)
+    await page.keyboard.press('Delete')
+    await expectBulkDialogFor(page, 3)
+    await page.getByRole('button', { name: 'Move 3 to Trash' }).click()
+
+    // A/B/C are trashed (rows and tabs gone); D is the tab that falls back
+    // to active — not the dashboard, not a trashed page.
+    await expect(rowById(page, a)).toHaveCount(0, { timeout: 15_000 })
+    await expect(rowById(page, b)).toHaveCount(0)
+    await expect(rowById(page, c)).toHaveCount(0)
+    await expect(page.getByTestId('selection-bar')).toHaveCount(0)
+    await expect(page.getByRole('tab', { name: `${fx.prefix}-A` })).toHaveCount(0, {
+      timeout: 15_000
+    })
+    await expect(page.getByRole('tab', { name: `${fx.prefix}-B` })).toHaveCount(0)
+    await expect(page.getByRole('tab', { name: `${fx.prefix}-C` })).toHaveCount(0)
+    await expectTabSelected(page, `${fx.prefix}-D`)
+  })
+
+  test('keyboard Delete with no selection deletes the active page', async ({ page, request }) => {
+    const fx = await seedFixture(request)
+    const [a, b] = fx.childIds as [string, string]
+    await openTree(page, fx)
+
+    // Open A and B as tabs, re-activate A, and leave the selection empty.
+    await clickRow(page, a)
+    await expectTabSelected(page, `${fx.prefix}-A`)
+    await clickRow(page, b)
+    await expectTabSelected(page, `${fx.prefix}-B`)
+    await clickRow(page, a)
+    await expectTabSelected(page, `${fx.prefix}-A`)
+    await expectSelectedCount(page, 0)
+
+    await focusTree(page)
+    await page.keyboard.press('Delete')
+    // Single-page confirmation naming only A.
+    await expect(page.getByText('Delete page', { exact: true })).toBeVisible({ timeout: 15_000 })
+    await expect(page.getByRole('dialog').getByText(`${fx.prefix}-A`)).toBeVisible()
+    await page.getByRole('button', { name: 'Delete' }).click()
+
+    await expect(rowById(page, a)).toHaveCount(0, { timeout: 15_000 })
+    await expect(page.getByRole('tab', { name: `${fx.prefix}-A` })).toHaveCount(0, {
+      timeout: 15_000
+    })
+    // Tab fallback: B (the neighbour) becomes the active tab.
+    await expectTabSelected(page, `${fx.prefix}-B`)
   })
 })

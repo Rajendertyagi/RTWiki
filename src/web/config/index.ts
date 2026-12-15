@@ -560,6 +560,17 @@ export const UI_TEXT = {
   permanentDeleteConfirmation:
     'Are you sure you want to permanently delete this page? This action cannot be undone.',
   shortcutsTitle: 'Keyboard Shortcuts',
+  // Page-tree shortcut rows (shortcut-help.tsx, Page Tree section). Each
+  // description names the selection-or-active-page target the tree keyboard
+  // handlers act on.
+  shortcutTreeIndent: 'Indent the selection or active page',
+  shortcutTreeOutdent: 'Outdent the selection or active page',
+  shortcutTreeCut: 'Cut the selection or active page',
+  shortcutTreePaste: 'Paste cut pages',
+  shortcutTreeSelectAllVisible: 'Select all visible pages',
+  shortcutTreeToggleSelection: 'Toggle selection of the focused page',
+  shortcutTreeClearSelectionOrCancelCut: 'Clear the selection or cancel a cut',
+  shortcutTreeDelete: 'Move the selection, or the active page if nothing is selected, to Trash',
   activePageTabLabel: 'Active page',
   closeTabLabel: 'Close and return to dashboard',
   htmlPlaceholderTitle: 'HTML / CSS / JavaScript editor',

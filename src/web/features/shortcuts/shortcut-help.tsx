@@ -33,9 +33,16 @@ const SHORTCUT_CATEGORIES: ShortcutCategory[] = [
     items: [
       { key: 'F2', description: 'Rename selected page' },
       { key: 'Ctrl + D', description: 'Duplicate selected page' },
-      { key: 'Del', description: 'Delete selected page' },
+      { key: 'Delete', description: UI_TEXT.shortcutTreeDelete },
       { key: 'Ctrl + Enter', description: 'Create new child page' },
-      { key: 'Ctrl + Shift + Enter', description: 'Create new sibling page after' }
+      { key: 'Ctrl + Shift + Enter', description: 'Create new sibling page after' },
+      { key: 'Ctrl + →', description: UI_TEXT.shortcutTreeIndent },
+      { key: 'Ctrl + ←', description: UI_TEXT.shortcutTreeOutdent },
+      { key: 'Ctrl + X', description: UI_TEXT.shortcutTreeCut },
+      { key: 'Ctrl + V', description: UI_TEXT.shortcutTreePaste },
+      { key: 'Ctrl + A', description: UI_TEXT.shortcutTreeSelectAllVisible },
+      { key: 'Space', description: UI_TEXT.shortcutTreeToggleSelection },
+      { key: 'Esc', description: UI_TEXT.shortcutTreeClearSelectionOrCancelCut }
     ]
   },
   {
