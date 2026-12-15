@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | Status | **Adopted 2026-12-15** from `docs/rust-backend-migration-plan` (commit `911fc99`), consolidated with the measured inventory and crate research from `develop`. Research and planning only; no implementation authorized |
-| Baseline branch / commit | `develop` @ `b1b1a4e` (and `main` @ `6504cfd717fb5489d052103a28822e730c1a36ef`) |
+| Baseline branch / commit | `develop` @ `2113dd2` (and `main` @ `6504cfd717fb5489d052103a28822e730c1a36ef`). **Re-measure at Phase 0**; only documentation changed since `b1b1a4e`, so the code inventory stands. Phase 0 freezes from `develop` (the integration branch), not from `main`. |
 | Baseline date | 2026-12-15 |
 | Proposed implementation branch | To be created only after owner approval |
 | Scope | Replace the Bun/Hono server executable with a Rust HTTP backend embedded in the existing Tauri application |
@@ -57,7 +57,7 @@ Relevant code:
 
 The existing Tauri crate already uses `rusqlite = 0.43.0` with `bundled`. Rust is pinned by `rust-toolchain.toml` to 1.100.0.
 
-Measured on `develop` @ `b1b1a4e`: `main.rs` **903** lines, `sidecar.rs` **445**, `job.rs` **138**, `geom.rs` **146**; `Cargo.toml` is 26 lines.
+Measured on `develop` (re-measure at Phase 0): `main.rs` **966** lines, `sidecar.rs` **486**, `job.rs` **152**, `geom.rs` **161**; `Cargo.toml` is 29 lines (total lines, `wc -l`).
 
 ### 1.2 Current application boundary
 
@@ -82,7 +82,7 @@ The server uses Bun's SQLite binding and hand-written parameterised SQL. There i
 
 Important current database behaviour includes:
 
-- Name-keyed migrations, currently through migration 017.
+- Name-keyed migrations, currently through migration 017. Migrations `007`/`008` run outside the `applyMigration` loop through `migrateAttachmentBytesToBlobs` (`migrations.ts:236,638`) with stand-down semantics on the `dropStoredName` transition (`:312,319`); Phase 2 must port that path too.
 - SQLite WAL mode and foreign-key enforcement.
 - An explicit busy timeout.
 - `synchronous = FULL`.
@@ -151,24 +151,24 @@ The latest relevant decisions include:
 
 Do not port stale documentation as if it were implementation. For example, `.rtwiki.zip` import and paste/API ingestion are still not implemented; FTS5 is unused; tags are not implemented; unknown-block preservation warnings are not implemented.
 
-### 1.6 Measured server inventory (2026-12-15, `develop` @ `b1b1a4e`)
+### 1.6 Measured server inventory (2026-12-15, `develop`; re-measure at Phase 0)
 
-These replace the stale counts in the older proposal; the code is authoritative.
+These replace the stale counts in the older proposal; the code is authoritative. Line counts are total lines (`wc -l`).
 
 | Item | Measured |
 |---|---|
-| `src/server` | **59** `*.ts` files, **17,929** lines (root 7, attachments 10, backup 4, config 1, database 2, diagrams 1, ingest 8, logging 3, openapi 1, repositories 2, routes 10, services 3, settings 1, theme 1, utils 5) |
-| `src/shared` | **28** files, **4,338** lines (schemas 16, attachments 3, contracts 2, office 2, schedule 2, constants 1, import 1, markdown 1) |
-| Route registrations | **69** (pages 23, attachments 10, settings 8, schedule 10, presets 5, import 5, backup 5, app-level 2, plus recovery/diagnostics/shutdown families) |
-| Migrations | **17** (`001`–`017`, name-keyed in `_migrations`) |
+| `src/server` | **59** `*.ts` files, **17,870** lines (root 7, attachments 10, backup 4, config 1, database 2, diagrams 1, ingest 8, logging 3, openapi 1, repositories 2, routes 10, services 3, settings 1, theme 1, utils 5) |
+| `src/shared` | **28** files, **4,310** lines (schemas 16, attachments 3, contracts 2, office 2, schedule 2, constants 1, import 1, markdown 1) |
+| Route registrations | **76** excluding `.all` 405 fallbacks (**79** raw): pages 23, attachments 10, settings 8, schedule 10, presets 5, import 5, backup 5, app-level 3 (`/health`, `/openapi.json`, `/api/ai/tools`), recovery 1, shutdown 2, client-errors 2, client-debug-events 2. Re-count at Phase 0. |
+| Migrations | **17** (`001`–`017`, name-keyed in `_migrations`); `007`/`008` are special (see §1.3) |
 | Tables | `pages`, `search_index`, `page_links`, `schedule_entries`, `reminders`, `schedule_presets`, `attachments`, `settings`, `import_sources`, `page_revisions`, `operation_log`, `_migrations`; `attachments_rebuilt` is a temporary migration-rebuild table |
 | FTS5 | `search_index_fts` (`migrations.ts:82`, default tokenizer); created but not queried by the app |
 | Triggers | None declared in `migrations.ts` |
 | PRAGMAs | `journal_mode = WAL`, `foreign_keys = ON`, `busy_timeout = 5000`, `synchronous = FULL`, `page_size = 8192`, `auto_vacuum = INCREMENTAL` (storage pragmas set before WAL) |
 | Shutdown | `PRAGMA wal_checkpoint(TRUNCATE)`; it ignores `busy_timeout`, so `busy=1` is a reported failure bounded by the caller's deadline |
 | Backups | `VACUUM INTO` (`backup-service.ts` and maintenance paths) |
-| Server npm imports | `hono` (22), `hono-openapi` (7), `zod` (1), `officeparser` (1), `parse5` (1), `file-type` (2), `image-size` (1), `@rtwiki/shared` (67), plus `bun:sqlite` and Node built-ins |
-| Middleware/hooks | `secureHeaders` with no main-app CSP, `/api/*` no-store, Host allowlist, same-origin for unsafe methods, JSON media-type guard, per-route body limits, static SPA serving, per-request preview nonce, Render Note worker CSP, logging, shutdown coordinator, browser launcher, pre-paint theme bootstrap |
+| Server npm imports | `hono` + subpath imports (22; 19 from `hono` itself), `hono-openapi` (7), `zod` (1 in the server; 14 more files in `src/shared/schemas`), `officeparser` (1), `parse5` (1), `file-type` (2), `image-size` (1), `@rtwiki/shared` (67), plus `bun:sqlite` and Node built-ins |
+| Middleware/hooks | `secureHeaders` with no main-app CSP, `/api/*` no-store, Host allowlist, same-origin for unsafe methods, JSON media-type guard, per-route body limits, static SPA serving, per-request preview nonce, Render Note worker CSP, logging, pre-paint theme bootstrap. The shutdown coordinator and browser launcher are lifecycle components, not middleware |
 
 ### 1.7 Server-owned responsibilities beyond route handlers
 
@@ -308,16 +308,16 @@ src-tauri/
 
 The names are an intended ownership map, not permission to create empty abstractions. A phase should add only modules needed by its approved scope. The composition root owns dependency wiring; route handlers should not open their own SQLite connections or duplicate policy.
 
+The tree must also account for modules that exist in `src/server` today: `http/static.rs` (SPA + nonce/theme injection), `http/theme.rs`, `http/middleware/{host,origin,read_json,document_csp}.rs`, `domain/diagrams.rs`, `services/search_extraction.rs`, `logging/` sinks, `lifecycle/shutdown.rs` and `diagnostics.rs`.
+
 ### 2.3 Runtime ownership
 
-- Start Axum from Tauri's application runtime.
-- Use Tauri's async runtime integration; do not add `#[tokio::main]` to the Tauri binary and accidentally create a second runtime.
-- Bind only to the configured loopback address by default.
-- Keep the HTTP server task handle and a shutdown signal in explicit application state.
-- On shutdown: stop accepting requests, drain in-flight requests within a bounded policy, flush logs, checkpoint WAL using the existing full-save policy, close SQLite and then exit.
-- The current sidecar child watcher and child-kill fallback become unnecessary once the server is in-process. Their user-visible guarantees still need equivalents.
-- Preserve the current single-instance behaviour. A second launch must not create a second database writer or a second backend listener.
-- Preserve configured-port handling. A port change must have deterministic behaviour: either a controlled listener restart or a controlled application restart. Decide this in Phase 1 and test it; do not silently leave the UI on a stale port.
+- Start Axum on Tauri's runtime with `tauri::async_runtime::spawn` from the `setup` closure (the closure is synchronous; use `tauri::async_runtime::handle()` or `block_on` where a handle is required). Do not add `#[tokio::main]` and create a second runtime.
+- Own the backend in Tauri managed state (`AppHandle::manage`): the HTTP `JoinHandle`, the bound `SocketAddr`, a shutdown signal (`tokio_util::sync::CancellationToken` or a `oneshot::Sender`), the DB worker handle and the backup scheduler handle.
+- Bind only to the configured loopback address. An occupied port must produce a clear startup error, matching today's behaviour.
+- **Shutdown sequence** (aligned with today's `shutdown-coordinator.ts:9-21` capabilities): stop accepting HTTP → cancel backup timers → drain the DB queue → bounded wait for parser `spawn_blocking` tasks (cooperative limit, or terminate the isolated worker process) → `PRAGMA wal_checkpoint(TRUNCATE)` → clear the clean-exit marker → close SQLite → flush/close the logger → exit. The sidecar-owner marker becomes unnecessary once no child process exists; the clean-exit marker stays.
+- **Port-change baseline and decision:** today a settings change reports `restartRequired` (`src/server/routes/settings.ts:94`) and the shell restarts the server (`src-tauri/src/main.rs:614`, registered at `:732`). Phase 1 must decide listener restart vs controlled application restart and record it; Phase 9 tests it.
+- Preserve single-instance behaviour: the plugin ensures one process, and a second launch focuses the window rather than creating a second listener or database writer.
 
 Tauri's async runtime docs and Axum's graceful-shutdown API are the primary implementation references.
 
@@ -367,19 +367,19 @@ There is **no proven single Rust package that replaces the whole current `office
 
 | Candidate | What it is good for | Gaps / cautions | Recommendation |
 |---|---|---|---|
-| [undoc](https://github.com/iyulab/undoc) 0.31.0 | DOCX/XLSX/PPTX and legacy DOC/XLS/PPT extraction; Markdown/text/JSON; structures, tables, images and other Office resources | Not a universal PDF/ODF/RTF/EPUB/ODG/TEX parser. Its exact behaviour on RTWiki's macro-enabled variants, image links and malformed inputs must be tested. | First Office candidate |
+| [undoc](https://github.com/iyulab/undoc) 0.31.0 | DOCX/XLSX/PPTX and legacy DOC/XLS/PPT extraction; Markdown/text/JSON; structures, tables, images and other Office resources | Not a universal PDF/ODF/RTF/EPUB/ODG/TEX parser. Its exact behaviour on RTWiki's macro-enabled variants, image links and malformed inputs must be tested. | Office candidate; Phase 6 benchmarks decide |
 | [pdf_oxide](https://github.com/yfedoseev/pdf_oxide) 0.3.78 | Dedicated PDF text, layout, Markdown and image extraction APIs | Large, evolving PDF library; verify API, feature footprint, Windows build, limits, encrypted PDFs and RTWiki's real PDFs. Upstream benchmark claims are not RTWiki parity evidence. | First PDF candidate |
 | [omniparse](https://github.com/sirhco/omniparse) | Broad parser coverage in the published docs, including PDF, Office, ODF, RTF, EPUB, text and image formats | Published docs.rs version is 0.4.1 while the upstream repository's main Cargo manifest reports 0.6.8. Do not depend on an unpublished or mismatched main-branch API. ODG and TEX are not documented in its published format list. Optional ML OCR downloads models, which is incompatible with the default offline posture. | Evaluate as a broad-format candidate only after published version/API is reconciled |
 | [calamine](https://docs.rs/calamine/latest/calamine/) 0.40.0 | Excel and OpenDocument spreadsheet reading | Spreadsheet-focused; not a replacement for Word, PowerPoint, PDF or the rest of the pipeline. | Add only if Office candidate gaps require it |
 | [anydoc](https://github.com/firecrawl/anydoc) 0.2.5 | Broad one-crate conversion of Word/PowerPoint/Excel/ODF/RTF/EPUB/CSV/PDF to GitHub-Flavored Markdown | Newer project; verify per-format quality, limits and license. | Benchmark in Phase 6 on speed, peak RAM and extraction quality |
 | [office_oxide](https://github.com/yfedoseev/office_oxide) 0.1.17 | DOCX/XLSX/PPTX plus legacy DOC/XLS/PPT read-only, its own CFB reader and explicit untrusted-input limits | Same author as pdf_oxide; verify limit configuration and warning mapping. | Primary Office/legacy candidate alongside undoc |
+| `zip`, `cfb`, `quick-xml` | Container inspection, CFB directory classification, OOXML/ODF package inspection | Low-level components, not full document converters. Need explicit resource and path controls. | Use where needed behind RTWiki's parser adapter |
 
 Crate licenses must stay within **MIT / Apache-2.0 / BSD** (owner decision 2026-12-15). No single candidate is accepted on a README claim: Phase 6 compares all of them on the frozen corpus.
-| `zip`, `cfb`, `quick-xml` | Container inspection, CFB directory classification, OOXML/ODF package inspection | Low-level components, not full document converters. Need explicit resource and path controls. | Use where needed behind RTWiki's parser adapter |
 
 The package selection is deliberately conservative:
 
-1. Benchmark `undoc` against current Office extraction first.
+1. Benchmark `undoc` and `office_oxide` against current Office extraction first, and `anydoc` against both on speed, peak RAM and quality.
 2. Benchmark `pdf_oxide` against the existing PDF pipeline separately.
 3. Test whether a published `omniparse` release fills ODF/RTF/EPUB gaps. Do not adopt GitHub main simply because its version number is higher.
 4. Retain small RTWiki-owned handlers for signature-less text and CSV. The CSV converter's row ceiling and warning semantics are part of the current behaviour.
@@ -412,10 +412,11 @@ Only after the Rust replacement is complete and a full usage search proves no fr
 - `officeparser`
 - `file-type`
 - `image-size`
+- `parse5` (server-only consumer: `search-extraction.ts:4`)
 
 Removal waits for a complete import-graph search across frontend, shared and build-time consumers. Explicitly account for `parse5`, `file-type`, `image-size`, logging, scheduling, static serving and theme injection before removing anything.
 
-This is a candidate list, not a blind deletion list. `zod`, `DOMPurify`, `pdfjs-dist`, `office-engine`, `parse5`, `yaml` and other packages may still have frontend/shared consumers. Remove only those proven unused, one focused dependency change at a time.
+This is a candidate list, not a blind deletion list. `zod`, `DOMPurify`, `pdfjs-dist`, `office-engine`, `yaml` and other packages may still have frontend/shared consumers (`parse5` is server-only today: `search-extraction.ts:4`). Remove only those proven unused, one focused dependency change at a time.
 
 Bun remains the package manager and frontend build tool unless a separate decision changes that. The objective is to remove Bun as a **runtime requirement**, not to replace the working web toolchain.
 
@@ -435,9 +436,9 @@ For this migration, parity means the Rust build preserves the current observable
 
 ### 4.1 Freeze the baseline first
 
-Phase 0 must produce a baseline report from the current main commit:
+Phase 0 must produce a baseline report from the current `develop` commit (the integration branch; record `main` too):
 
-- Record the exact main SHA and lockfile state.
+- Record the exact `develop` SHA (the integration branch Phase 0 freezes from) and lockfile state, plus the current `main` SHA for reference.
 - Run the current CI gates and save their results.
 - Inventory every Hono route by method, path, request schema, response schema, status code, middleware and `ai-safe` tag.
 - Capture `/openapi.json` and `/api/ai/tools` with AI tools both disabled and enabled under representative group settings.
@@ -586,7 +587,7 @@ Security comparison must include:
 - Host allowlist checks on every request.
 - Same-origin guard for unsafe methods.
 - No accidental CORS enablement.
-- Middleware ordering preserves the Host and origin checks before handlers, and no global CSP is added that contradicts ADR-046 (per-response document and inert-frame policies remain).
+- Middleware ordering is preserved exactly: `/api/*` no-store (`app.ts:203`) before the Host/origin guard (`app.ts:228`), then handlers; no global CSP is added that contradicts ADR-046 (per-response document and inert-frame policies remain).
 - Exact request/body size ceilings and multipart pre-buffer limits.
 - Safe attachment naming and path handling.
 - Byte-first format detection.
@@ -615,10 +616,10 @@ Measure the old and new implementations on the same Windows runner and corpus:
 - Peak memory during document extraction and import preview.
 - Backup and restore duration.
 - CPU use during parallel uploads/imports.
-- Main executable size and portable ZIP size.
+- Main executable size and portable ZIP size — **recorded, non-gating** (owner priority is speed, RAM, reliability and durability; see the header).
 - Build time and reproducibility.
 
-Do not invent a performance threshold before capturing the baseline. Set acceptable thresholds after measuring the existing app; any regression must be explained and accepted before cutover.
+Do not invent a performance threshold before capturing the baseline. Set acceptable thresholds after measuring the existing app; any regression in startup time, RAM or latency must be explained and accepted before cutover. Binary/ZIP size is measured and recorded but never gates the cutover.
 
 ## 5. Phase-by-phase implementation plan
 
@@ -626,14 +627,13 @@ Each phase is a separate authorized task and must end with its own report. Imple
 
 ### Phase 0 — Baseline and route inventory
 
-**Type:** Read-only audit.  
+**Type:** Read-only audit; the only documentation output is the superseding ADR draft.  
 **Code changes:** None.
 
 Tasks:
 
-1. Re-check the current `main` SHA, working tree and active branches at execution time.
-2. Read `AGENTS.md`, architecture, security, data model, acceptance criteria, all accepted ADRs affecting runtime/API/database/import/viewer and current handover.
-2a. Draft the ADR that supersedes **only** ADR-002's backend clauses and ADR-011's sidecar clauses, preserving the Tauri, browser-mode, SQLite and portable-data decisions; implementation does not start until the owner accepts it.
+1. Re-check the current `develop` SHA, working tree and active branches at execution time (and record `main`).
+2. Read `AGENTS.md`, architecture, security, data model, acceptance criteria, all accepted ADRs affecting runtime/API/database/import/viewer and current handover; draft the ADR that supersedes **only** ADR-002's backend clauses and ADR-011's sidecar clauses, preserving the Tauri, browser-mode, SQLite and portable-data decisions (implementation does not start until the owner accepts it).
 3. Generate the complete route inventory from the running Hono application/OpenAPI document, not from a manually maintained list.
 4. Save golden copies of `/openapi.json` and `/api/ai/tools` under disabled and enabled settings configurations.
 5. Inventory all Hono middleware and route-level policies.
@@ -663,7 +663,7 @@ Tasks:
 9. Compile Axum 0.8.9, Tokio features, tower-http 0.7.1, utoipa 6.0.0 and utoipa-axum 0.3.0 under Rust 1.100.0.
 10. Build a sample API route with an `ai-safe` tag and verify that the generated OpenAPI document and derived tool manifest retain the tag and request/response metadata.
 11. Open a copy of the existing database using the already-pinned rusqlite and verify WAL, foreign keys, FTS5 migration compatibility and BLOB reads.
-12. Build a disposable parser comparison harness for `officeparser`, `undoc`, `pdf_oxide` and the published `omniparse` release. The harness is read-only and writes no application records.
+12. Build a disposable parser comparison harness for `officeparser`, `undoc`, `office_oxide`, `anydoc`, `pdf_oxide` and the published `omniparse` release. The harness is read-only and writes no application records.
 
 **Exit gate:**
 - Embedded Axum works inside the Tauri process.
@@ -706,8 +706,7 @@ Tasks:
 - All existing migrations are recognised; no unexpected migration is introduced.
 - Schema and stored data snapshots match.
 - Storage PRAGMAs match.
-- Connection contention and shutdown tests pass.
-- Old Bun backups and Rust backups are interoperable in both directions.
+- Connection contention and shutdown tests pass. (Cross-version backup/restore interoperability is a Phase 8 gate, once the backup service is ported.)
 
 ### Phase 3 — Domain models, validation and persistence
 
@@ -756,7 +755,7 @@ Tasks:
 14. Add old-vs-new HTTP contract tests for all migrated routes.
 
 **Exit gate:**
-- Every migrated route passes contract parity tests.
+- Every migrated non-parser route passes contract parity tests. Parser-dependent routes (upload, import, `/markdown`, document text) are contract-tested in Phases 6-7, not here.
 - Validation shapes, errors, headers and statuses match.
 - The AI manifest is generated, not hardcoded.
 - No untagged route is exposed as an AI tool.
@@ -770,8 +769,8 @@ Tasks:
 
 1. Port settings and appearance settings.
 2. Port schedule entries, reminders and schedule presets.
-3. Port attachment metadata, upload/download/view/text endpoints.
-4. Port import provenance and attachment retention.
+3. Port attachment metadata and read endpoints (list/get/view/text). Upload, `/markdown` and the ingest pipeline are Phase 7.
+4. Port import provenance and attachment retention (reads/maintenance). The import write path is Phase 7.
 5. Port client diagnostics and structured debug-event handling.
 6. Port shutdown token issuance and shutdown route semantics.
 7. Port build-update and server-settings API behaviour where it currently exists.
@@ -790,6 +789,8 @@ This phase proves what replaces `officeparser`.
 #### 6.1 Candidate evaluation
 
 - `undoc`: test DOCX/XLSX/PPTX and its legacy Office support.
+- `office_oxide`: test DOCX/XLSX/PPTX, legacy DOC/XLS/PPT read-only, its CFB classification and its untrusted-input limits.
+- `anydoc`: test the broad one-crate conversion on the same corpus for speed, peak RAM and extraction quality.
 - `pdf_oxide`: test PDF extraction, Markdown, metadata and embedded images.
 - `omniparse`: first reconcile the published crates.io/docs.rs release with upstream main. Only evaluate a published, versioned release. Do not build against the unverified 0.6.8 main manifest while docs.rs publishes 0.4.1.
 - `calamine`: evaluate only for spreadsheet gaps not covered by the primary Office parser.
@@ -866,7 +867,7 @@ Tasks:
 9. Port import preview and confirmation using the same validation/commit split.
 10. Preserve one-transaction commit for all prepared multi-file imports.
 11. Port AI attachment discovery and structured document Markdown endpoints.
-12. Port diagram source read and targeted edit.
+12. (Diagram source read and targeted edit are owned by Phase 3 domain logic and Phase 4 routes; do not re-port them here.)
 13. Preserve the current rejection of paste/API import sources and the absence of `.rtwiki.zip` support until separately authorized.
 
 **Exit gate:**
@@ -927,7 +928,7 @@ Tasks:
 Tasks:
 
 1. Change `build:desktop` so the Rust backend is part of the Tauri executable.
-2. Update the Windows desktop and portable build workflows.
+2. Update the Windows desktop, portable, smoke and CI build workflows (`windows-desktop.yml`, `windows-build.yml`, `windows-smoke.yml`, `build.yml`).
 3. Build the frontend with existing Bun/Vite scripts.
 4. Stage the frontend assets beside the single application executable using the portable layout.
 5. Package `RTWiki.exe`, `web/` and only the existing data/log scaffolding required by the product.
@@ -958,8 +959,16 @@ Tasks:
 | `src/server/ingest/*` | `backend/ingest`, `backend/documents` | One shared pipeline |
 | `src/server/backup/*` | `backend/services/backup_service.rs` + persistence | Cross-version restore required |
 | `src/server/settings/*` | `backend/services` + persistence | Preserve existing settings keys/values |
-| `src/server/logging/*` | `backend/logging` | One redacted rotating logger |
 | `src/server/bootstrap.ts` | `backend/runtime.rs` + shell lifecycle | Preserve startup order and failure behaviour |
+| `src/server/static.ts` | `backend/http/static.rs` | Preserve SPA fallback, path checks, hashed-asset caching, per-request nonce meta and pre-paint bootstrap injection |
+| `src/server/theme/bootstrap.ts` | `backend/http/theme.rs` | Same pre-paint script/style output and fallback warnings |
+| `src/server/utils/*` (request-host, request-origin, read-json, document-csp) | `backend/http/middleware` + `backend/http` helpers | Preserve Host allowlist, same-origin rules, media-type/body limits and CSP override key |
+| `src/server/diagrams/diagram-extraction.ts` | `backend/domain/diagrams.rs` | Same traversal, caps and truncation |
+| `src/server/services/search-extraction.ts` | `backend/services/search_extraction.rs` | Same searchable-text composition and 100k cap |
+| `src/server/config/index.ts` | `backend/config.rs` + `shell/paths.rs` | Executable-relative portable paths only; dev vs compiled web dir |
+| `src/server/shutdown-coordinator.ts` | `shell/lifecycle.rs` + `backend/runtime.rs` | Preserve the shutdown phase capabilities and markers |
+| `src/server/fatal.ts`, `launcher.ts` | `shell/lifecycle.rs` | Clear fatal errors; explicit browser-mode launch only |
+| `src/server/logging/*` | `backend/logging` | One redacted rotating logger |
 | `src-tauri/src/sidecar.rs` | `shell/lifecycle.rs` | Replace child management with in-process runtime lifecycle |
 | `src/web/services/*` | Keep | Continue using the existing HTTP contract |
 
@@ -986,7 +995,7 @@ These are hard constraints through every phase:
 
 ## 8. Test and verification strategy
 
-Every phase should add tests at the layer being ported.
+Every phase should add tests at the layer being ported. Start the old-vs-new harness from the existing compiled vehicles: `scripts/verify-compiled-e2e.ts` (run directly) and `scripts/verify-compiled-openapi.ts` (wired as `test:compiled-openapi`; `test:compiled-images` is a sibling), which already launch the packaged server on a local port.
 
 ### Unit tests
 - Domain validation and error mapping.
@@ -1099,6 +1108,8 @@ This migration does not authorize:
 - [Current AI/OpenAPI adapter](../src/server/openapi/index.ts)
 - [Current Tauri sidecar](../src-tauri/src/sidecar.rs)
 - [Current Windows desktop workflow](../.github/workflows/windows-desktop.yml)
+- [Current Windows smoke workflow](../.github/workflows/windows-smoke.yml)
+- [Current CI workflow](../.github/workflows/build.yml)
 - [Current Windows portable workflow](../.github/workflows/windows-build.yml)
 
 ### HTTP and runtime
