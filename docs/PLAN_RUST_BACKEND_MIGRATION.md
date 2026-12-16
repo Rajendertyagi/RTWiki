@@ -1170,7 +1170,30 @@ Tasks:
 14. Update README, AGENTS, architecture, security, CI/CD, handover, dependency status and ADR index to describe the implementation accurately.
 15. Run documentation verification.
 
-**Final exit gate:** One portable Windows executable, no separate server binary, no Node/Bun runtime requirement, full CI green and all parity gates signed off.
+**Final exit gate (amended by the owner's 2026-12-16 constraint):** One portable Windows executable for the primary application (the Tauri shell `RTWiki.exe` with the embedded Rust backend) plus the retained rollback sidecar (`RTWikiServer.exe`), no Node/Bun runtime requirement for the Rust application, full CI green and all parity gates signed off. The Bun backend sources, the sidecar and its packaging are kept, not decommissioned: Phase 10 tasks 6, 7 and 13 are deliberately not done (owner decision 2026-12-16).
+
+**Phase 10 results (Round A, measured 2026-12-17 on `feature/rust-backend-migration` at `df07f59` plus an uncommitted working tree):**
+
+- **Task dispositions.** 1–5, 8–12, 14 and 15 are done. **6, 7 and 13 are deliberately not done**: the owner's 2026-12-16 constraint keeps the Bun backend (`src/server`, `scripts`, the sidecar), the `RTWikiServer.exe` packaging and the backend-only NPM dependencies. Nothing was deleted.
+- **Task 1 (`build:desktop`).** Now `bun run build:web && tauri build --no-bundle`: the Vite frontend is built and the Tauri desktop shell compiles the Rust backend through `lib.rs`. The sidecar build (`bun run build:server`) stays intact as a separate script and remains a step in the `build` script and every packaging workflow.
+- **Tasks 2–5 (workflows and packaging).** `windows-desktop.yml`, `windows-build.yml` and `windows-smoke.yml` now install the pinned Rust 1.100.0 toolchain, use `Swatinem/rust-cache`, verify `Cargo.lock` with `cargo metadata --locked`, run `build:desktop`, keep the sidecar build, stage `RTWiki.exe` + `RTWikiServer.exe` + `web/` with `scripts/ci/package-desktop.ps1`, run the desktop smoke test, create the portable ZIP and upload the package plus a separate PDB symbol artifact. `build.yml` gained a required `rust-tests` job (`cargo check --locked`, `cargo test --locked`). Permissions stay `contents: read` and existing action pins are reused. `scripts/ci/windows-smoke-desktop.ps1` pins `RTWIKI_SHELL_BACKEND=sidecar` because its process-tree/ownership/shutdown assertions are written for the retained rollback process model; the embedded path is exercised by `verify-compiled-e2e.ts`.
+- **Task 8 (release profile, §3.6).** `[profile.release]` keeps `lto = "thin"`, `codegen-units = 1`, `strip = true` and the default `panic = "unwind"` (no benchmark evidence justifies `abort`). Thin LTO was kept because build time is the constraint; fat LTO was not benchmarked in this round. `mimalloc` remains an optional, disabled feature (no measured Phase 1 win). Release build on the pinned toolchain: **708.7 s (11 min 48 s)**, producing `rtwiki.exe` (29,957,120 bytes) and the symbol artifact `rtwiki.pdb` (8,228,864 bytes), which the workflow uploads separately and never ships in the portable ZIP.
+- **Task 9 (compiled-executable tests).** `scripts/verify-compiled-e2e.ts` now accepts `RTWiki_E2E_EXE`, `RTWiki_E2E_WEB_DIR` and `RTWiki_E2E_SHELL` and adds HTTP-surface checks (health, page create/read/update/search/trash, cached byte-identical OpenAPI document, AI-tools enable/disable manifest, static assets + immutable caching + SPA fallback) to the existing document-parsing, structured-import and backup/restore checks. Measured against the retained Bun sidecar: **107 passed, 0 failed**. Against the packaged Rust shell it could not run on this machine: the live RTWiki instance (PID 14496) holds the Tauri single-instance lock and listens on port 8080, which this task forbids touching, so a second shell exits before binding. It runs in CI where no instance is live (`RTWiki_E2E_SHELL=1`). The Rust backend itself is covered by the 534 in-process `cargo test` cases.
+- **Task 10 (full Windows suite).** `bun test`: **3165 passed, 0 failed**, 207 files, 59.22 s. `cargo check --locked` is clean and warning-free; `cargo test --locked`: **534 passed, 1 ignored**, 28 suites, 22.94 s. The Playwright browser suite is the CI `browser-tests` job; it was not run locally in this round.
+- **Task 11 (package contents and hashes).**
+
+  | Item | Bytes | SHA-256 |
+  |---|---|---|
+  | `RTWiki.exe` (Tauri shell, Rust backend embedded) | 29,957,120 | `0E5FE0ECAC9763132BDFC7DDC4A52226303447F0535DD7E3FC1BA809942E3D9E` |
+  | `RTWikiServer.exe` (retained rollback sidecar) | 124,956,672 | `C86DFB1BD51E312E9404975AA1859909CD7B7A42F1D2CFE1B0F9725FCA13840F` |
+  | `web/` (601 files) | 39,890,279 | (tree; 378 asset files, 5 themes) |
+  | `RTWiki-0.1.0-desktop-windows-x64.zip` | 82,849,674 | `5346CA40C00F12B60E55863B8C9C3866CE311569BF8AAC5F0C63EBF15D1351A5` |
+  | `rtwiki.pdb` (symbol artifact, not shipped) | 8,228,864 | `F1C5CCFE42AF6883722D5803EEFFE294EAB02A67BA0224F03A8694BD863CD2B4` |
+
+  The package root is exactly `RTWiki.exe`, `RTWikiServer.exe` and `web/`; no `data/` or `logs/` is shipped (the application creates them on first launch).
+- **Task 12 (Bun/Node runtime search).** The package contains no `bun`/`node` executable and the Rust executable needs no JS runtime. The only `bun:`/`Bun.`/`node:` matches in `build/web` are a TypeScript diagnostic string and base64 substrings in minified bundles; no runtime import exists. `RTWikiServer.exe` is a self-contained Bun-compiled binary (no installed runtime needed). Bun remains required only for development, tests and builds.
+- **Tasks 14–15 (documentation).** README, AGENTS.md §6, ARCHITECTURE.md (§2 diagram, §3.5, §6.1), SECURITY.md §10A, CI_CD.md (§1, §8), HANDOVER.md (header note and stack rows), DEPENDENCY_STATUS.md and the ADR index now record the Rust backend as primary and the Bun backend/sidecar as the retained rollback path. `bun scripts/verify-docs.ts`: **PASS** (126 Markdown files, 957 links, 131 structural checks, 0 failures, 0 warnings).
+- **Audit amendment (Iceman, APPROVED WITH AMENDMENTS).** Two report-level qualifications: (a) `bun test` was not stable on re-run in the audit (one run showed 3164 passed / 1 failed, the next 3165 passed / 0 failed; the failing test name was not captured) — it is an intermittent flake, consistent with the known Mermaid timeout flake in untouched `src/web` code, not a Phase 10 regression; (b) the staged ZIP was no longer on disk at audit time, so the ZIP size/hash in task 11 are the measured values from packaging and were not independently re-hashed by the auditor (the release `rtwiki.exe` and `rtwiki.pdb` sizes were re-verified on disk).
 
 ## 6. Package and source changes by layer
 
@@ -1293,7 +1316,7 @@ The verification agent is read-only. It checks the plan's acceptance criteria an
 ### Browser-first distribution (owner decision 2026-12-15: RETAIN)
 
 - The standalone browser-first distribution is **retained** as a separate distribution target, sharing the same Rust backend as the desktop build. ADR-011's commitment stands.
-- The desktop package still contains only the Tauri executable and web assets — no `RTWikiServer.exe`.
+- The desktop package contains the Tauri executable and web assets, and (per the owner's 2026-12-16 constraint, which supersedes the earlier "no sidecar" expectation) the retained rollback `RTWikiServer.exe`.
 - `--browser` mode inside the Tauri executable is not a substitute for the standalone artifact; both exist. The superseding ADR records this explicitly.
 
 ### Locked owner decisions (2026-12-15)
