@@ -52,6 +52,9 @@ package/
 *.exe
 *.msi
 *.zip
+# The parser corpus keeps its ZIP fixtures (generic/bomb/nested zips are
+# test inputs, not build artifacts); everything else stays ignored.
+!src-tauri/tests/fixtures/parser-corpus/*.zip
 *.tar.gz
 *.nupkg
 release/
@@ -94,3 +97,4 @@ rtwiki-doc-fuzz-failures/
 # (Track A2, ADR-044). Automated tests use synthetic CFB fixtures instead.
 local-fixtures/
 spikes/parser-harness/target/
+spikes/parser-phase6/target/

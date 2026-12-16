@@ -39,6 +39,11 @@
 /// 001–017 migration port. Public so `src-tauri/tests/` can exercise it
 /// in-process; the spike and shell are unchanged.
 pub mod core;
+/// Phase 6 Round A document parser boundary (plan §2.2 `documents/`):
+/// byte-first detection, resource limits, the anydoc + text/CSV adapters
+/// behind the `DocumentParser` trait, and the worker-process hard timeout.
+/// No HTTP routes (Phase 7 owns ingestion routes).
+pub mod documents;
 /// Phase 3 Round A backend slices (plan §2.2 `features/`): pages
 /// models/repo/search. Public so `src-tauri/tests/` can exercise the
 /// repository and extraction in-process; no HTTP routes yet (Phase 4).

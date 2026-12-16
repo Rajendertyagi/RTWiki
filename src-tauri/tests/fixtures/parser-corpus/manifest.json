@@ -1,0 +1,365 @@
+{
+  "generatedBy": "gen_corpus.py (Phase 6 Round A), make_missing_epub.py (Round B), gen_corpus_round_c.py (Round C)",
+  "files": [
+    {
+      "name": "sample.docx",
+      "ext": "docx",
+      "mime": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      "source": "Phase 1 parser spike fixture (parser-spike dir)",
+      "notes": "python-docx generated; heading, paragraph, table, links. Same bytes as tests/fixtures/office-spike/sample.docx.",
+      "sizeBytes": 36125,
+      "sha256": "a94bc8ac5a802cd2efe3df98abbf0f568db28cb7bfc0eaf9e90768c41b85b33e"
+    },
+    {
+      "name": "sample.xlsx",
+      "ext": "xlsx",
+      "mime": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      "source": "Phase 1 parser spike fixture (parser-spike dir)",
+      "notes": "openpyxl generated; merged cells. Same bytes as tests/fixtures/office-spike/sample.xlsx.",
+      "sizeBytes": 6549,
+      "sha256": "cdb784a32f76aa471435037465c5b906012bf44081e2037a23bb90fb6433ed04"
+    },
+    {
+      "name": "sample.pptx",
+      "ext": "pptx",
+      "mime": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+      "source": "Phase 1 parser spike fixture (parser-spike dir)",
+      "notes": "python-pptx generated; one slide with table. Same bytes as tests/fixtures/office-spike/sample.pptx.",
+      "sizeBytes": 29069,
+      "sha256": "c78f8605406b23ddfbecba3cd6125d914bab43badf7c47eb749e4df71535cade"
+    },
+    {
+      "name": "sample.pdf",
+      "ext": "pdf",
+      "mime": "application/pdf",
+      "source": "Phase 1 parser spike fixture (parser-spike dir)",
+      "notes": "Hand-built text PDF with CJK text. Same bytes as tests/fixtures/office-spike/sample.pdf.",
+      "sizeBytes": 2420,
+      "sha256": "2f873d664d06d23e9b9fd4fded0cbf26f89102156e657d4d67585ced15ea5128"
+    },
+    {
+      "name": "sample.csv",
+      "ext": "csv",
+      "mime": "text/csv",
+      "source": "Phase 1 parser spike fixture (parser-spike dir)",
+      "notes": "Three-row CSV. Same bytes as tests/fixtures/office-spike/sample.csv.",
+      "sizeBytes": 41,
+      "sha256": "07908e683630177b2ca9a30ab2b0833281d731898f9291b1102527137d795551"
+    },
+    {
+      "name": "sample.odt",
+      "ext": "odt",
+      "mime": "application/vnd.oasis.opendocument.text",
+      "source": "Phase 1 parser spike fixture (parser-spike dir)",
+      "notes": "Minimal hand-built ODT (mimetype + content.xml).",
+      "sizeBytes": 1052,
+      "sha256": "a6736b1f5b8ccf00fcb25bf0de5ff767e9bc8ecd80f1c4b6ebb18c2dba8d3578"
+    },
+    {
+      "name": "sample.ods",
+      "ext": "ods",
+      "mime": "application/vnd.oasis.opendocument.spreadsheet",
+      "source": "Phase 1 parser spike fixture (parser-spike dir)",
+      "notes": "Minimal hand-built ODS.",
+      "sizeBytes": 1261,
+      "sha256": "d869124c944ae701a133185fb11df0a3e79d7e5d32efb3d9b9ca8ca04698e452"
+    },
+    {
+      "name": "sample.odp",
+      "ext": "odp",
+      "mime": "application/vnd.oasis.opendocument.presentation",
+      "source": "Phase 1 parser spike fixture (parser-spike dir)",
+      "notes": "Minimal hand-built ODP.",
+      "sizeBytes": 1546,
+      "sha256": "c467e551e7b6784039c5fbdaeb595c00b9bd13c697302e24145c01accda9635d"
+    },
+    {
+      "name": "sample.rtf",
+      "ext": "rtf",
+      "mime": "application/rtf",
+      "source": "Phase 1 parser spike fixture (parser-spike dir)",
+      "notes": "Minimal RTF with one token.",
+      "sizeBytes": 28,
+      "sha256": "4b44a34780c754bc7e33d4d64ec55eefb3fed31680c57df6719c44d3882bf80f"
+    },
+    {
+      "name": "sample.txt",
+      "ext": "txt",
+      "mime": "text/plain",
+      "source": "Phase 1 parser spike fixture (parser-spike dir)",
+      "notes": "Two-line plain text.",
+      "sizeBytes": 53,
+      "sha256": "f969f3d3d5eba5d6d2f9dff09d807c3057a22fd7fb3fd625d92b69f61f590845"
+    },
+    {
+      "name": "sample.md",
+      "ext": "md",
+      "mime": "text/markdown",
+      "source": "Phase 1 parser spike fixture (parser-spike dir)",
+      "notes": "Markdown heading + paragraph.",
+      "sizeBytes": 73,
+      "sha256": "29e74dd0a8e0ee22e734dad6c5bbf4a2bbdc74d6d06ff92afd07c300e5fa8d0b"
+    },
+    {
+      "name": "sample.html",
+      "ext": "html",
+      "mime": "text/html",
+      "source": "Phase 1 parser spike fixture (parser-spike dir)",
+      "notes": "Minimal HTML document.",
+      "sizeBytes": 161,
+      "sha256": "1ffec0f06782e8a3a7f7f4e657848dbb713d52446693edefa930b5924d2f75c3"
+    },
+    {
+      "name": "encrypted.docx",
+      "ext": "docx",
+      "mime": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      "source": "tests/fixtures/real-encrypted.docx (real password-protected OOXML, CFB container)",
+      "notes": "Encrypted OOXML: must classify password_protected, never legacy_office.",
+      "sizeBytes": 18944,
+      "sha256": "28df2d6dfa10dc85c8ebb5defffcb15c196dca7b26d4fd6859b9ec75ac60cf9e"
+    },
+    {
+      "name": "legacy.doc",
+      "ext": "doc",
+      "mime": "application/msword",
+      "source": "Synthesized Phase 6 (minimal CFB v3, stream: WordDocument)",
+      "notes": "Legacy binary Word. Bun: legacy-document (view-only, no text).",
+      "sizeBytes": 1536,
+      "sha256": "5f09b1f81764e6a7a25daca29aa34efc970bcb81b60c9e06ca943e41fb2ac090"
+    },
+    {
+      "name": "legacy.xls",
+      "ext": "xls",
+      "mime": "application/vnd.ms-excel",
+      "source": "Synthesized Phase 6 (minimal CFB v3, stream: Workbook)",
+      "notes": "Legacy binary Excel. Bun: legacy-document (view-only, no text).",
+      "sizeBytes": 1536,
+      "sha256": "b0d9bc0b6b2f5c2011ab82b629ca18a84de0c010e718d5af2bb8f58257ad1d97"
+    },
+    {
+      "name": "legacy.ppt",
+      "ext": "ppt",
+      "mime": "application/vnd.ms-powerpoint",
+      "source": "Synthesized Phase 6 (minimal CFB v3, stream: PowerPoint Document)",
+      "notes": "Legacy binary PowerPoint. Bun: legacy-document (view-only, no text).",
+      "sizeBytes": 1536,
+      "sha256": "2ad4f52d3398adc1b409faa4c6479fef769f6992181ca9d14a2ccc4facab3bf8"
+    },
+    {
+      "name": "synthetic-encrypted.docx",
+      "ext": "docx",
+      "mime": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      "source": "Synthesized Phase 6 (minimal CFB v3, streams: EncryptionInfo, EncryptedPackage)",
+      "notes": "Synthetic encrypted-OOXML shape: must classify password_protected via stream names.",
+      "sizeBytes": 1536,
+      "sha256": "b2b3659328da41a431da1f6845ed3dbd4b3683f18ee88feb11d15c14529cca2c"
+    },
+    {
+      "name": "corrupt-cfb.doc",
+      "ext": "doc",
+      "mime": "application/msword",
+      "source": "Synthesized Phase 6 (legacy.doc truncated to 700 bytes)",
+      "notes": "Truncated CFB: directory unreadable -> legacy_office refusal.",
+      "sizeBytes": 700,
+      "sha256": "0f191de468b2d91baaceefbe4d274862888d965ed30bea83970cb91deab6615b"
+    },
+    {
+      "name": "sample.epub",
+      "ext": "epub",
+      "mime": "application/epub+zip",
+      "source": "Synthesized Phase 6 (minimal EPUB2 package)",
+      "notes": "EPUB identified by mimetype entry.",
+      "sizeBytes": 1001,
+      "sha256": "5dbdfb2706bb391ee801f978a6db94d620bd57db4511ee58c2d5f979951dd4b8"
+    },
+    {
+      "name": "sample.odg",
+      "ext": "odg",
+      "mime": "application/vnd.oasis.opendocument.graphics",
+      "source": "Synthesized Phase 6 (minimal ODG package)",
+      "notes": "ODF graphics identified by mimetype entry.",
+      "sizeBytes": 411,
+      "sha256": "5e7ab5707319abcc89885a143ce679b2ae23cd9a09358302a5e56aa85b129955"
+    },
+    {
+      "name": "sample.tex",
+      "ext": "tex",
+      "mime": "application/x-tex",
+      "source": "Synthesized Phase 6 (plain LaTeX source)",
+      "notes": "Signature-less structured text: Bun hints the parser from the reported type.",
+      "sizeBytes": 89,
+      "sha256": "c050d03b5a5a9221fc4bb1e2c698d81b9f8eb5b04a690714bfcb1bd3df969a48"
+    },
+    {
+      "name": "zip-bomb.docx",
+      "ext": "docx",
+      "mime": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      "source": "Synthesized Phase 6 (5 MiB of 'A' deflated into a docx-shaped package)",
+      "notes": "Decompressed-size bomb: small compressed, 5 MiB declared uncompressed. Production Bun limit (512 MiB) does not trigger; Rust limits tests use a small override.",
+      "sizeBytes": 5580,
+      "sha256": "6489379cd0a6874da59654848ab499d585e9c206378b1bb818e0b977a5713516"
+    },
+    {
+      "name": "bomb-entries.zip",
+      "ext": "zip",
+      "mime": "application/zip",
+      "source": "Synthesized Phase 6 (1200 empty entries)",
+      "notes": "Entry-count shape: production limit is 10000; Rust limits tests use a small override.",
+      "sizeBytes": 127222,
+      "sha256": "fdd04db637aa6450846870ac68b87f0b01b12c7bb7d962206396419b53ec316f"
+    },
+    {
+      "name": "nested.zip",
+      "ext": "zip",
+      "mime": "application/zip",
+      "source": "Synthesized Phase 6 (zip inside zip inside zip)",
+      "notes": "Deeply nested generic zip: not a document container.",
+      "sizeBytes": 304,
+      "sha256": "851da0bf414ca053ba4497ce58e88ba18d313992c6c36b1f75f9c5a26fd0a488"
+    },
+    {
+      "name": "plain.zip",
+      "ext": "zip",
+      "mime": "application/zip",
+      "source": "Synthesized Phase 6 (generic zip, one text entry)",
+      "notes": "Generic zip with no document structure.",
+      "sizeBytes": 144,
+      "sha256": "78c95b3cb60e92e4f3ff2315b73831632352d316d376f21138d88ac246d83300"
+    },
+    {
+      "name": "truncated.docx",
+      "ext": "docx",
+      "mime": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      "source": "Synthesized Phase 6 (sample.docx truncated to 200 bytes)",
+      "notes": "Truncated OOXML: no central directory -> malformed refusal.",
+      "sizeBytes": 200,
+      "sha256": "461a8e39e5f0e541ca38d19b76ae310633ba96eb4ce9540256bcdbd59220857d"
+    },
+    {
+      "name": "truncated.pdf",
+      "ext": "pdf",
+      "mime": "application/pdf",
+      "source": "Synthesized Phase 6 (sample.pdf truncated to 120 bytes)",
+      "notes": "Truncated PDF: header intact, body gone -> malformed refusal.",
+      "sizeBytes": 120,
+      "sha256": "417cbf9783a0aaf1b177aef08eff6502265c8562adbc44046761d12d0c12ea02"
+    },
+    {
+      "name": "corrupt.pdf",
+      "ext": "pdf",
+      "mime": "application/pdf",
+      "source": "Synthesized Phase 6 (%PDF header + garbage)",
+      "notes": "Corrupt PDF: magic intact, no xref -> malformed refusal.",
+      "sizeBytes": 449,
+      "sha256": "e598cbd43025eda1e9f65b88b6e7f85d38ff7e2f2097d855437267cf5c60539a"
+    },
+    {
+      "name": "epub-missing-chapter.epub",
+      "ext": "epub",
+      "mime": "application/epub+zip",
+      "source": "Synthesized Phase 6 Round B (sample.epub with a spine itemref + manifest item for missing.xhtml, absent from the archive)",
+      "notes": "EPUB spine lists a chapter file that is missing from the package. Bun: partial extraction + parts_not_read warning (officeparser CONTENT_PART_NOT_READ). Pins the anydoc log-only-skip known difference.",
+      "sizeBytes": 1023,
+      "sha256": "8637ec52650f09c8815ecbefb15252a63224c644b19cd8db2695a75d32e3a415"
+    },
+    {
+      "name": "multi-page.pdf",
+      "ext": "pdf",
+      "mime": "application/pdf",
+      "source": "Generated Phase 6 Round C (reportlab invariant=1, three A4 pages)",
+      "notes": "Multi-page PDF: page boundaries and per-page text must survive extraction.",
+      "sizeBytes": 2212,
+      "sha256": "474cb82992a1a5772a8de045041342767386bf1330100db9b22e4e52473819b6"
+    },
+    {
+      "name": "images.pdf",
+      "ext": "pdf",
+      "mime": "application/pdf",
+      "source": "Generated Phase 6 Round C (reportlab invariant=1, 32x32 RGBA checkerboard PNG drawn on page 1)",
+      "notes": "PDF with one embedded raster image plus text.",
+      "sizeBytes": 1774,
+      "sha256": "36f858847a940989118503d39abcbea735aab9569f96df04767673c36193f7c3"
+    },
+    {
+      "name": "scanned.pdf",
+      "ext": "pdf",
+      "mime": "application/pdf",
+      "source": "Generated Phase 6 Round C (reportlab invariant=1, image-only page, no text)",
+      "notes": "Scanned/no-text PDF: image-only page must not be mistaken for an empty or corrupt file.",
+      "sizeBytes": 1700,
+      "sha256": "599b07f8f5bcb57a3e16e324d3be0b832261822cccaff5cd957ed800bfcd5bdf"
+    },
+    {
+      "name": "encrypted-rc4-40.pdf",
+      "ext": "pdf",
+      "mime": "application/pdf",
+      "source": "Generated Phase 6 Round C (reportlab PDF encrypted by pypdf 7.2, RC4 40-bit, fixed ID)",
+      "notes": "Password-protected PDF: refusal code must match Bun's measured outcome.",
+      "sizeBytes": 2463,
+      "sha256": "a8ebaab89eed62e8e43d5a3fa2c74f251525a2c768611afca5f6384f19533e41"
+    },
+    {
+      "name": "encrypted-aes-128.pdf",
+      "ext": "pdf",
+      "mime": "application/pdf",
+      "source": "Generated Phase 6 Round C (reportlab PDF encrypted by pypdf 7.2, AES-128, fixed ID)",
+      "notes": "Password-protected PDF: refusal code must match Bun's measured outcome.",
+      "sizeBytes": 3041,
+      "sha256": "aad70bcb240fc04f8f2ff31332681852ec9b72ee7e07c8071986b0187a10f77d"
+    },
+    {
+      "name": "encrypted-aes-256.pdf",
+      "ext": "pdf",
+      "mime": "application/pdf",
+      "source": "Generated Phase 6 Round C (reportlab PDF encrypted by pypdf 7.2, AES-256, fixed ID)",
+      "notes": "Password-protected PDF: refusal code must match Bun's measured outcome.",
+      "sizeBytes": 3289,
+      "sha256": "1ec4f81c57fefd1ddf07b994aa670358dc2ad52acb2511dcb19fb4bdabce32d9"
+    },
+    {
+      "name": "macro.docm",
+      "ext": "docm",
+      "mime": "application/vnd.ms-word.document.macroEnabled.12",
+      "source": "Generated Phase 6 Round C (python-docx package + word/vbaProject.bin + macroEnabled content type)",
+      "notes": "Macro-enabled OOXML: must classify as DOCM, never as encrypted/legacy CFB, and macros must never execute.",
+      "sizeBytes": 35499,
+      "sha256": "39ca6ba24e2b085c6adc89287ea706bd258765eb61a4f0b8b7d91276edb7a352"
+    },
+    {
+      "name": "multi-sheet-formulas.xlsx",
+      "ext": "xlsx",
+      "mime": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      "source": "Generated Phase 6 Round C (openpyxl, 3 sheets, formulas and cross-sheet reference)",
+      "notes": "Multiple sheets, formulas and a cross-sheet reference.",
+      "sizeBytes": 6012,
+      "sha256": "d243c93d2266627f86892c368d71d5692f968de94d838d4636cbd9c83ee492bc"
+    },
+    {
+      "name": "comments-headers.docx",
+      "ext": "docx",
+      "mime": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      "source": "Generated Phase 6 Round C (python-docx + injected word/comments.xml, header and footer)",
+      "notes": "DOCX with comments, headers and footers.",
+      "sizeBytes": 36884,
+      "sha256": "d45b4abe7a9c696a8eda9293a7dd080331e1b4e1850dfede7e8aa53f9c32846f"
+    },
+    {
+      "name": "speaker-notes.pptx",
+      "ext": "pptx",
+      "mime": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+      "source": "Generated Phase 6 Round C (python-pptx, one slide with speaker notes)",
+      "notes": "PPTX with speaker notes: notes part handling.",
+      "sizeBytes": 33054,
+      "sha256": "702fbb6bd65b5334ff60d99cf6518249ff8881207e52cff91c5c88d1f2af9e33"
+    },
+    {
+      "name": "broken-page.pdf",
+      "ext": "pdf",
+      "mime": "application/pdf",
+      "source": "Synthesized Phase 6 amendment (hand-built three-page PDF; third page object is null, xref intact)",
+      "notes": "One unreadable page among readable ones. pdf_oxide fails page 3 only, so Rust warns parts_not_read. Bun's pdf.js raises PAGE_LOAD_FAILED, which documentToMarkdown does not map to a warning, so the reference row warns nothing; imageSkipped parity is 0/0 (a failed page is not an image). A known difference pinned by parser_adapter::broken_page_pdf_known_difference.",
+      "sizeBytes": 1003,
+      "sha256": "03ffb4362b8a1b52757f3693fefe84df1575b95538b29c28c3656df8a455b751"
+    }
+  ]
+}

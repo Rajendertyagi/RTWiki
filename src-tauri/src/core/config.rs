@@ -124,6 +124,48 @@ pub const MAX_CLIENT_ERROR_BODY_BYTES: usize = 8 * 1024;
 pub const CLIENT_ERROR_RATE_LIMIT_MAX: usize = 20;
 pub const CLIENT_ERROR_RATE_LIMIT_WINDOW_MS: u64 = 60_000;
 
+/// Largest accepted attachment upload, in bytes
+/// (`PROVISIONAL_MAX_ATTACHMENT_SIZE_BYTES`, `src/shared/constants/index.ts:177`):
+/// 100 MiB. Bounds what arrives; the parser boundary re-checks it before any
+/// parse (Phase 6 `ParseLimits::max_input_bytes`).
+pub const PROVISIONAL_MAX_ATTACHMENT_SIZE_BYTES: u64 = 100 * 1024 * 1024;
+
+/// Advisory document-size warning threshold, in bytes
+/// (`DOCUMENT_SIZE_WARNING_BYTES`, `src/shared/constants/index.ts:222`): 50 MiB.
+/// Advisory only — a document over it is still stored and indexed, with a
+/// `document_size_warning` ingest warning.
+pub const DOCUMENT_SIZE_WARNING_BYTES: u64 = 50 * 1024 * 1024;
+
+/// Ceiling on the uncompressed size of a document's ZIP container, in bytes
+/// (`DOCUMENT_MAX_UNCOMPRESSED_BYTES`, `src/shared/constants/index.ts:244`):
+/// 512 MiB. Enforced pre-parse from the ZIP central directory (Phase 6).
+pub const DOCUMENT_MAX_UNCOMPRESSED_BYTES: u64 = 512 * 1024 * 1024;
+
+/// Ceiling on the number of entries in a document's ZIP container
+/// (`DOCUMENT_MAX_ZIP_ENTRIES`, `src/shared/constants/index.ts:255`): 10,000.
+pub const DOCUMENT_MAX_ZIP_ENTRIES: usize = 10_000;
+
+/// Ceiling on table cells materialised from a single document
+/// (`DOCUMENT_MAX_TABLE_CELLS`, `src/shared/constants/index.ts:270`): 1,000,000.
+pub const DOCUMENT_MAX_TABLE_CELLS: usize = 1_000_000;
+
+/// Wall-clock ceiling for one document parse, in milliseconds
+/// (`DOCUMENT_PARSE_TIMEOUT_MS`, `src/shared/constants/index.ts:283`): 30 s.
+/// In Rust this is a hard worker-process deadline (Phase 6 §6.3), not a
+/// cooperative timer.
+pub const DOCUMENT_PARSE_TIMEOUT_MS: u64 = 30_000;
+
+/// The one shared 100,000-character text cap
+/// (`MAX_TEXT_SOURCE_CHARS`, `src/shared/constants/index.ts:40`), counted in
+/// UTF-16 code units to match JavaScript `.length` semantics (Phase 6
+/// search-text truncation and the signature-less `truncated` flag).
+pub const MAX_TEXT_SOURCE_CHARS: usize = 100_000;
+
+/// Largest number of data rows rendered into a Markdown table for a `.csv`
+/// (`CSV_TABLE_MAX_ROWS`, `src/shared/constants/index.ts:166`): 1,000. Beyond
+/// this the table is bounded with a `csv/truncated` warning, never silently.
+pub const CSV_TABLE_MAX_ROWS: usize = 1_000;
+
 /// Opt-in structured client debug logging (Debug Mode) limits and file
 /// (`DEBUG_LOG_FILENAME` / `DEBUG_LOG_MAX_*` / `MAX_CLIENT_DEBUG_BODY_BYTES`
 /// / `CLIENT_DEBUG_RATE_LIMIT_*` / `CLIENT_DEBUG_MAX_EVENTS_PER_BATCH`,

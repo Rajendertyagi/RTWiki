@@ -52,6 +52,22 @@ serde_json = { version = "=1.0.154", features = ["preserve_order"] }
 # entity decoding, body scoping and malformed-HTML tolerance; a hand-rolled
 # tokenizer would diverge on exactly those cases.
 scraper = "0.24"
+# Phase 6 Round A document parsers (plan §6.1/§6.4): anydoc 0.2.5 selected
+# by the frozen-corpus evaluation for Office/ODF/RTF/EPUB (MIT; 144-package
+# closure with no MPL-2.0/GPL — see spikes/parser-phase6/). flate2 inflates
+# bounded ZIP classification entries in documents/detect.rs; encoding_rs
+# provides Bun's Windows-1252 decode fallback; base64 carries extracted
+# image bytes across the worker-process boundary. All pinned exact.
+anydoc = "=0.2.5"
+# Phase 6 Round B PDF adapter (plan §6.1): pdf_oxide 0.3.78 selected by the
+# frozen-corpus evaluation for PDF (1.000 token-Dice vs Bun in Round A).
+# Default features (icc, legacy-crypto) match the evaluated harness build.
+# pdf_oxide itself depends on office_oxide 0.1.17 (default-features off);
+# that transitive pin is recorded in Cargo.lock, not declared here.
+pdf_oxide = "=0.3.78"
+flate2 = "=1.1.10"
+encoding_rs = "=0.8.44"
+base64 = "=0.22.1"
 opener = "=0.9.0"
 # Read-only access to the settings table owned by the Bun server. Pinned to an
 # exact 0.43.0 release. `bundled` compiles SQLite from source so no system
