@@ -70,6 +70,11 @@ pub enum SpikeError {
 /// CLI flags for the shell (clap derive). Parsing is deliberately forgiving:
 /// unknown arguments fall back to defaults so existing launch behaviour
 /// (`--browser`, single-instance args) can never break startup.
+///
+/// After the Phase 9 cutover the shell hosts the backend in-process, so the
+/// port/browser flags describe the shell itself (they used to be passed down
+/// to `RTWikiServer.exe`). `--spike-port` is kept for the Phase 1 spike's own
+/// test scaffolding; the shell no longer starts the spike listener.
 #[derive(Parser, Debug, Default)]
 #[command(name = "rtwiki", about = "RTWiki desktop shell")]
 pub struct Cli {
@@ -79,6 +84,12 @@ pub struct Cli {
   /// Browser mode (existing shell behaviour; parsed for completeness).
   #[arg(long = "browser", help = "Browser mode")]
   pub browser: bool,
+  /// Suppress opening the system browser (browser mode only).
+  #[arg(long = "no-open", help = "Do not open the system browser")]
+  pub no_open: bool,
+  /// Override the listening port for this launch (`--port 8081`).
+  #[arg(long = "port", value_parser = clap::value_parser!(u16).range(1..), help = "Listening port override")]
+  pub port: Option<u16>,
 }
 
 impl Cli {

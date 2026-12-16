@@ -1,0 +1,370 @@
+//! Phase 9 shell/backend integration tests, headless and against real
+//! loopback sockets (never port 8080):
+//!
+//! - occupied port: Bun's clear message, no clean-exit marker, database closed;
+//! - missing web assets: named path, no database opened;
+//! - an existing RTWiki instance is borrowed and nothing is created;
+//! - configured-port change: the listener is rebound in place, the old port is
+//!   closed and the new one serves;
+//! - a failed rebind keeps the old listener;
+//! - clean shutdown: listener stops, database checkpoints and closes, marker
+//!   removed;
+//! - the HTTP shutdown route cancels the signal the shell watches.
+//!
+//! The Tauri window itself is owner-GUI-only and is not automated here.
+
+mod common;
+
+use rtwiki_lib::core::config::{RuntimePaths, CLEAN_EXIT_MARKER_FILENAME};
+use rtwiki_lib::shell::backend::{
+  start_backend, BackendError, BackendOptions, BackendStart, EmbeddedBackend,
+  LISTENER_DRAIN_TIMEOUT,
+};
+use rtwiki_lib::shell::lifecycle::{Lifecycle, ShutdownOutcome};
+use rtwiki_lib::shell::startup::{probe_existing_instance, ExistingInstanceProbe};
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::PathBuf;
+use std::sync::mpsc;
+use std::sync::Arc;
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+const HOST: &str = "127.0.0.1";
+const INDEX_HTML: &str =
+  "<!DOCTYPE html><html><head><title>RTWiki</title></head><body><div id=\"root\"></div></body></html>";
+const DEFAULT_THEME: &str =
+  r#"{"schemaVersion":1,"id":"default","name":"Test","primaryColor":"blue"}"#;
+
+struct Fixture {
+  _temp: common::TempDir,
+  paths: RuntimePaths,
+}
+
+impl Fixture {
+  fn new(with_web: bool) -> Self {
+    let temp = common::TempDir::new();
+    let base = temp.join("app");
+    std::fs::create_dir_all(base.join("data")).expect("data dir");
+    let paths = RuntimePaths::from_base(&base, true);
+    if with_web {
+      std::fs::create_dir_all(paths.frontend_dist_dir.join("themes")).expect("themes dir");
+      std::fs::write(paths.frontend_dist_dir.join("index.html"), INDEX_HTML).expect("index");
+      std::fs::write(
+        paths.frontend_dist_dir.join("themes").join("default.json"),
+        DEFAULT_THEME,
+      )
+      .expect("theme");
+    }
+    Self { _temp: temp, paths }
+  }
+
+  fn marker(&self) -> PathBuf {
+    self.paths.data_dir.join(CLEAN_EXIT_MARKER_FILENAME)
+  }
+
+  fn options(&self, port: u16) -> BackendOptions {
+    BackendOptions {
+      host: HOST.to_string(),
+      port,
+      // Keep the backup timers out of the way; shutdown still stops them.
+      schedule_check_interval: Some(Duration::from_secs(60)),
+      schedule_kickoff: Some(Duration::from_secs(60)),
+    }
+  }
+}
+
+/// A real loopback listener that stays bound (and answers HTTP) until it is
+/// dropped. Used both as "another RTWiki" and as "a foreign app".
+struct HeldPort {
+  port: u16,
+  stop: Option<mpsc::Sender<()>>,
+  handle: Option<JoinHandle<()>>,
+}
+
+impl HeldPort {
+  fn new(status: &'static str, body: &'static str) -> Self {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind held port");
+    listener.set_nonblocking(true).expect("nonblocking");
+    let port = listener.local_addr().expect("addr").port();
+    let (stop_tx, stop_rx) = mpsc::channel::<()>();
+    let handle = std::thread::spawn(move || loop {
+      if stop_rx.try_recv().is_ok() {
+        break;
+      }
+      match listener.accept() {
+        Ok((mut stream, _)) => {
+          let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+          let mut buffer = [0u8; 2048];
+          let _ = stream.read(&mut buffer);
+          let response = format!(
+            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+          );
+          let _ = stream.write_all(response.as_bytes());
+        }
+        Err(ref err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+          std::thread::sleep(Duration::from_millis(5));
+        }
+        Err(_) => break,
+      }
+    });
+    Self {
+      port,
+      stop: Some(stop_tx),
+      handle: Some(handle),
+    }
+  }
+}
+
+impl Drop for HeldPort {
+  fn drop(&mut self) {
+    if let Some(stop) = self.stop.take() {
+      let _ = stop.send(());
+    }
+    if let Some(handle) = self.handle.take() {
+      let _ = handle.join();
+    }
+  }
+}
+
+fn database_is_openable(path: &PathBuf) -> bool {
+  rusqlite::Connection::open(path)
+    .and_then(|conn| conn.query_row("PRAGMA integrity_check", [], |row| row.get::<_, String>(0)))
+    .map(|result| result == "ok")
+    .unwrap_or(false)
+}
+
+fn http_request(port: u16, request: &str) -> String {
+  let mut stream = TcpStream::connect((HOST, port)).expect("connect to backend");
+  stream
+    .set_read_timeout(Some(Duration::from_secs(5)))
+    .expect("read timeout");
+  stream.write_all(request.as_bytes()).expect("write request");
+  let mut raw = Vec::new();
+  stream.read_to_end(&mut raw).expect("read response");
+  String::from_utf8_lossy(&raw).into_owned()
+}
+
+fn http_get(port: u16, path: &str) -> String {
+  http_request(
+    port,
+    &format!("GET {path} HTTP/1.1\r\nHost: {HOST}:{port}\r\nConnection: close\r\n\r\n"),
+  )
+}
+
+fn response_body(response: &str) -> &str {
+  response.split_once("\r\n\r\n").map(|(_, body)| body).unwrap_or("")
+}
+
+async fn start_running(fixture: &Fixture) -> Arc<EmbeddedBackend> {
+  match start_backend(&fixture.paths, fixture.options(0))
+    .await
+    .expect("backend starts")
+  {
+    BackendStart::Running(backend) => backend,
+    BackendStart::ExistingInstance { url } => panic!("nothing should be running: {url}"),
+  }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn occupied_port_uses_buns_message_and_leaves_no_marker() {
+  let fixture = Fixture::new(true);
+  let foreign = HeldPort::new("418 I'm a teapot", r#"{"app":"Something else"}"#);
+  let error = start_backend(&fixture.paths, fixture.options(foreign.port))
+    .await
+    .expect_err("an occupied port must refuse to start");
+  match &error {
+    BackendError::PortInUse { port } => assert_eq!(*port, foreign.port),
+    other => panic!("expected PortInUse, got {other}"),
+  }
+  let message = error.to_string();
+  assert!(message.contains(&format!("port {} is already in use", foreign.port)));
+  assert!(message.contains("RTWiki has stopped."));
+  assert!(!fixture.marker().exists(), "the marker is never created on failure");
+  // Every failure path closes the worker: the database is not left locked.
+  assert!(
+    database_is_openable(&fixture.paths.database_path),
+    "the database must be closed and reopenable after a refused start"
+  );
+  drop(foreign);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn missing_web_assets_is_reported_before_the_database_opens() {
+  let fixture = Fixture::new(false);
+  let error = start_backend(&fixture.paths, fixture.options(0))
+    .await
+    .expect_err("missing assets must refuse to start");
+  assert!(matches!(error, BackendError::MissingWebAssets(_)), "{error}");
+  assert!(error.to_string().contains("web assets are missing"));
+  assert!(
+    !fixture.paths.database_path.exists(),
+    "the web check runs before any database file is created"
+  );
+  assert!(!fixture.marker().exists());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_existing_rtwiki_instance_is_borrowed_and_nothing_is_created() {
+  let fixture = Fixture::new(true);
+  let other = HeldPort::new("200 OK", r#"{"status":"ok","app":"RTWiki","version":"0.1.0"}"#);
+  match start_backend(&fixture.paths, fixture.options(other.port))
+    .await
+    .expect("existing instance is not an error")
+  {
+    BackendStart::ExistingInstance { url } => {
+      assert_eq!(url, format!("http://{HOST}:{}/", other.port));
+    }
+    BackendStart::Running(_) => panic!("a second backend must not start"),
+  }
+  assert!(!fixture.paths.database_path.exists(), "nothing is created");
+  assert!(!fixture.marker().exists());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn configured_port_change_rebinds_in_process_and_closes_the_old_listener() {
+  let fixture = Fixture::new(true);
+  let backend = start_running(&fixture).await;
+  let old_port = backend.current_port();
+  assert!(backend.is_listening());
+  assert_eq!(
+    probe_existing_instance(HOST, old_port),
+    ExistingInstanceProbe::Detected {
+      url: format!("http://{HOST}:{old_port}/")
+    }
+  );
+  assert!(fixture.marker().exists(), "started backend marks a clean run");
+
+  // A port that is free right now, chosen without touching 8080.
+  let new_port = {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    listener.local_addr().expect("addr").port()
+  };
+  let bound = backend
+    .restart_on_port(new_port, LISTENER_DRAIN_TIMEOUT)
+    .await
+    .expect("rebind succeeds");
+  assert_eq!(bound, new_port);
+  assert_eq!(backend.current_port(), new_port);
+
+  // Old listener closed, new one serving the same router/database.
+  assert_eq!(
+    probe_existing_instance(HOST, old_port),
+    ExistingInstanceProbe::Free,
+    "the old listener must be closed"
+  );
+  assert_eq!(
+    probe_existing_instance(HOST, new_port),
+    ExistingInstanceProbe::Detected {
+      url: format!("http://{HOST}:{new_port}/")
+    },
+    "the new listener must serve /health"
+  );
+  assert!(fixture.marker().exists(), "a rebind is not a restart of the run");
+
+  // The settings API reports the live port, exactly as Bun's `getCurrentPort`.
+  let settings_response = http_get(new_port, "/api/settings/server");
+  assert!(
+    settings_response.starts_with("HTTP/1.1 200"),
+    "{settings_response}"
+  );
+  let settings: serde_json::Value =
+    serde_json::from_str(response_body(&settings_response).trim()).expect("settings JSON");
+  assert_eq!(settings["port"], serde_json::json!(new_port));
+  assert_eq!(settings["restartRequired"], serde_json::json!(false));
+
+  let outcome = backend.shutdown(Lifecycle::default_shutdown_deadline()).await;
+  assert!(matches!(outcome, ShutdownOutcome::Ok { .. }), "{outcome:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_failed_rebind_keeps_the_old_listener_serving() {
+  let fixture = Fixture::new(true);
+  let backend = start_running(&fixture).await;
+  let old_port = backend.current_port();
+  let foreign = HeldPort::new("418 I'm a teapot", r#"{"app":"Something else"}"#);
+
+  let error = backend
+    .restart_on_port(foreign.port, LISTENER_DRAIN_TIMEOUT)
+    .await
+    .expect_err("an occupied new port must fail");
+  match &error {
+    BackendError::RestartRefused { port, old_port: kept, .. } => {
+      assert_eq!(*port, foreign.port);
+      assert_eq!(*kept, old_port);
+    }
+    other => panic!("expected RestartRefused, got {other}"),
+  }
+  let message = error.to_string();
+  assert!(message.contains(&format!("still running on port {old_port}")));
+  assert_eq!(
+    probe_existing_instance(HOST, old_port),
+    ExistingInstanceProbe::Detected {
+      url: format!("http://{HOST}:{old_port}/")
+    },
+    "the rollback must restore the old listener"
+  );
+
+  let outcome = backend.shutdown(Lifecycle::default_shutdown_deadline()).await;
+  assert!(matches!(outcome, ShutdownOutcome::Ok { .. }), "{outcome:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn clean_shutdown_stops_the_listener_checkpoints_and_removes_the_marker() {
+  let fixture = Fixture::new(true);
+  let backend = start_running(&fixture).await;
+  let port = backend.current_port();
+  assert!(fixture.marker().exists());
+  assert!(!backend.database_is_closed());
+
+  let outcome = backend.shutdown(Lifecycle::default_shutdown_deadline()).await;
+  assert!(
+    matches!(outcome, ShutdownOutcome::Ok { full_save_ok: Some(true) }),
+    "{outcome:?}"
+  );
+  assert!(!fixture.marker().exists(), "a clean exit removes the marker");
+  assert!(backend.database_is_closed());
+  assert_eq!(
+    probe_existing_instance(HOST, port),
+    ExistingInstanceProbe::Free,
+    "the listener is gone"
+  );
+  let wal = PathBuf::from(format!("{}-wal", fixture.paths.database_path.display()));
+  let wal_len = std::fs::metadata(&wal).map(|meta| meta.len()).unwrap_or(0);
+  assert_eq!(wal_len, 0, "no non-empty -wal survives a clean shutdown");
+  assert!(database_is_openable(&fixture.paths.database_path));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_http_shutdown_route_cancels_the_signal_the_shell_watches() {
+  let fixture = Fixture::new(true);
+  let backend = start_running(&fixture).await;
+  let port = backend.current_port();
+
+  let token_response = http_get(port, "/api/shutdown/token");
+  assert!(token_response.starts_with("HTTP/1.1 200"), "{token_response}");
+  let token_json: serde_json::Value =
+    serde_json::from_str(response_body(&token_response).trim()).expect("token JSON");
+  let token = token_json
+    .get("token")
+    .and_then(|value| value.as_str())
+    .expect("token string")
+    .to_string();
+
+  let signal = backend.shutdown_signal();
+  assert!(!signal.is_cancelled());
+  let response = http_request(
+    port,
+    &format!(
+      "POST /api/shutdown HTTP/1.1\r\nHost: {HOST}:{port}\r\nx-rtwiki-shutdown-token: {token}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    ),
+  );
+  assert!(response.starts_with("HTTP/1.1 202"), "{response}");
+  assert!(response_body(&response).contains("shutting_down"));
+  assert!(signal.is_cancelled(), "the shell's watcher observes this token");
+
+  // The test plays the shell: run the bounded shutdown after the signal.
+  let outcome = backend.shutdown(Lifecycle::default_shutdown_deadline()).await;
+  assert!(matches!(outcome, ShutdownOutcome::Ok { .. }), "{outcome:?}");
+}

@@ -8,7 +8,8 @@
 //! no HTTP client dependency.
 //!
 //! The listening port and window close behavior live in the SQLite `settings`
-//! table owned by the Bun server. The shell reads them fresh at point of use
+//! table owned by the RTWiki backend (Bun, or the embedded Rust backend after
+//! the Phase 9 cutover). The shell reads them fresh at point of use
 //! with a short busy timeout, falling back to the last-known in-memory value on
 //! any failure (missing DB, mid-restore swap, busy, corrupt value). Window
 //! geometry is the one setting the shell writes, best-effort.
@@ -35,6 +36,10 @@ pub const SIDECAR_FILENAME: &str = "RTWikiServer.exe";
 /// Database filename inside data/. Must match DATABASE_FILENAME in shared constants.
 pub const DATABASE_FILENAME: &str = "rtwiki.sqlite";
 // Setting keys. Must match SETTINGS_KEY_* in src/shared/constants/index.ts.
+// The port key and `configured_port` remain for the sidecar rollback path and
+// its unit tests; the embedded shell reads the port through
+// `shell::startup::probe_port` (the same read-only probe).
+#[allow(dead_code)]
 pub const SETTINGS_KEY_SERVER_PORT: &str = "server.port";
 pub const SETTINGS_KEY_CLOSE_BEHAVIOR: &str = "desktop.closeBehavior";
 pub const SETTINGS_KEY_WINDOW_GEOMETRY: &str = "window.geometry";
@@ -130,6 +135,9 @@ fn server_addr(port: u16) -> SocketAddr {
 
 /// Effective listening port: the settings-table value when valid, else the
 /// remembered value. A missing/corrupt/busy DB can never block startup.
+/// Kept for the sidecar rollback path; the embedded shell uses
+/// `shell::startup::probe_port`.
+#[allow(dead_code)]
 pub fn configured_port(exe_dir: &Path, remembered: u16) -> u16 {
   match read_setting(exe_dir, SETTINGS_KEY_SERVER_PORT) {
     Some(raw) => match serde_json::from_str::<u16>(&raw) {
@@ -193,6 +201,9 @@ fn adaptive_sleep(started: Instant) {
 }
 
 /// Blocks until the server is healthy or the boot timeout elapses.
+/// Kept for the sidecar rollback path; the shell's readiness wait also
+/// consults the embedded backend slot.
+#[allow(dead_code)]
 pub fn wait_for_healthy(port: u16, timeout: Duration) -> bool {
   let started = Instant::now();
   let deadline = started + timeout;

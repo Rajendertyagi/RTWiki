@@ -23,6 +23,7 @@ use crate::features::system::diagnostics::{
   RateLimiter, RotatingDebugEventSink, SharedDebugEventSink,
 };
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
@@ -31,6 +32,12 @@ use tokio_util::sync::CancellationToken;
 pub struct AppState {
   /// Typed configuration (host/port/paths/limits source).
   pub config: AppConfig,
+  /// The port the HTTP listener is actually serving on right now. Starts as
+  /// `config.port` and is updated by the shell after an in-process listener
+  /// rebind (`restart_server`), so `GET /api/settings/server` and its
+  /// `restartRequired` comparison keep reading the live port exactly as Bun's
+  /// `getCurrentPort` does. `config.port` stays the boot-time value.
+  running_port: Arc<AtomicU16>,
   /// The single DB worker (one writer connection, bounded queue).
   pub db: Arc<DbWorker>,
   /// Structured logger (JSONL, redacted, rotating).
@@ -112,12 +119,24 @@ impl AppState {
         crate::documents::worker::DEFAULT_PARSER_WORKER_CONCURRENCY,
       )),
       preview_store: Arc::new(PreviewStore::new()),
+      running_port: Arc::new(AtomicU16::new(config.port)),
       config,
       db,
       logger,
       frontend_dist_dir,
       themes_dir,
     }
+  }
+
+  /// The live listening port (updated on an in-process rebind).
+  pub fn current_port(&self) -> u16 {
+    self.running_port.load(Ordering::Acquire)
+  }
+
+  /// Records the port the listener is now serving on. Called by the shell
+  /// after a successful bind or rebind; never touches `config.port`.
+  pub fn set_current_port(&self, port: u16) {
+    self.running_port.store(port, Ordering::Release);
   }
 
   /// Overrides the parser worker pool (tests spawn the real binary).

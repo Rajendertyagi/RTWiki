@@ -144,7 +144,7 @@ pub(crate) async fn get_server_settings(
 ) -> Response {
   match service::read_server_port(&state.db).await {
     Ok(configured_port) => Json(json!({
-      "port": i64::from(state.config.port),
+      "port": i64::from(state.current_port()),
       "configuredPort": configured_port,
       "defaultPort": i64::from(DEFAULT_PORT),
       "restartRequired": false,
@@ -257,7 +257,7 @@ pub(crate) async fn put_server_settings(
   match service::write_server_port(&state.db, port).await {
     Ok(saved) => Json(json!({
       "port": saved,
-      "restartRequired": saved != i64::from(state.config.port),
+      "restartRequired": saved != i64::from(state.current_port()),
     }))
     .into_response(),
     Err(_) => internal_error_response(),

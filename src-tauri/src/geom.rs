@@ -1,9 +1,9 @@
 //! Portable window-geometry persistence (ADR-011, ADR-005).
 //!
 //! Geometry lives in the SQLite `settings` table (`window.geometry`) owned by
-//! the Bun server — one source of truth for all settings. The shell writes it
-//! best-effort: a busy or missing DB is skipped quietly and never blocks close.
-//! The value holds only integers and a boolean — never user content.
+//! the RTWiki backend — one source of truth for all settings. The shell writes
+//! it best-effort: a busy or missing DB is skipped quietly and never blocks
+//! close. The value holds only integers and a boolean — never user content.
 
 use crate::sidecar;
 use serde::{Deserialize, Serialize};
