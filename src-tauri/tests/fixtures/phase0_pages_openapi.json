@@ -1,5 +1,5 @@
 {
-  "_provenance": "Phase 0 capture slice: copied from D:/Coding/OpenCode/user/tmp/opencode/phase0/captures/openapi.json (Bun GET /openapi.json) on 2026-12-16 for Rust migration Phase 4 Round B parity tests; diagram paths added verbatim from the same capture in Round C (2026-12-16). Contains the twelve migrated pages paths (Round B + diagrams); the page-attachments operation (attachments slice, Phase 5) is intentionally excluded here and asserted absent in Rust until that round lands. Bun has no /health path in this document.",
+  "_provenance": "Phase 0 capture slice: copied from D:/Coding/OpenCode/user/tmp/opencode/phase0/captures/openapi.json (Bun GET /openapi.json) on 2026-12-16 for Rust migration Phase 4 Round B parity tests; diagram paths added verbatim from the same capture in Round C (2026-12-16); page-attachments path added verbatim in Phase 5 Round B (2026-12-16), completing the thirteen migrated pages paths. Bun has no /health path in this document.",
   "paths": {
     "/api/pages": {
       "get": {
@@ -339,7 +339,7 @@
           "ai-safe"
         ],
         "summary": "Move several pages to the trash",
-        "description": "Soft-deletes multiple pages in one transaction, deepest-first, so every requested living id is trashed \u2014 including a descendant whose ancestor is also in the batch. Unknown and already-trashed ids are skipped; skipped ids are those absent from trashedIds.",
+        "description": "Soft-deletes multiple pages in one transaction, deepest-first, so every requested living id is trashed — including a descendant whose ancestor is also in the batch. Unknown and already-trashed ids are skipped; skipped ids are those absent from trashedIds.",
         "requestBody": {
           "required": true,
           "content": {
@@ -659,6 +659,184 @@
         ]
       }
     },
+    "/api/pages/{id}/attachments": {
+      "get": {
+        "operationId": "getApiPagesByIdAttachments",
+        "tags": [
+          "ai-safe"
+        ],
+        "summary": "List the attachments a page references",
+        "description": "Returns metadata for living attachments referenced by the page content.",
+        "responses": {
+          "200": {
+            "description": "Attachment list"
+          },
+          "404": {
+            "description": "Not found"
+          }
+        },
+        "parameters": [
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "path",
+            "name": "id",
+            "required": true
+          }
+        ]
+      }
+    },
+    "/api/pages/{id}/diagrams": {
+      "get": {
+        "operationId": "getApiPagesByIdDiagrams",
+        "tags": [
+          "ai-safe"
+        ],
+        "summary": "List diagram sources on a page",
+        "description": "Returns diagram sources addressed by traversal index. Source only; nothing is rendered.",
+        "responses": {
+          "200": {
+            "description": "Diagram list"
+          },
+          "404": {
+            "description": "Not found"
+          },
+          "422": {
+            "description": "Stored content is malformed"
+          }
+        },
+        "parameters": [
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "path",
+            "name": "id",
+            "required": true
+          }
+        ]
+      }
+    },
+    "/api/pages/{id}/diagrams/{index}": {
+      "get": {
+        "operationId": "getApiPagesByIdDiagramsByIndex",
+        "tags": [
+          "ai-safe"
+        ],
+        "summary": "Read one diagram source by index",
+        "description": "Returns the diagram at the traversal index from the list endpoint.",
+        "responses": {
+          "200": {
+            "description": "Diagram"
+          },
+          "400": {
+            "description": "Invalid index"
+          },
+          "404": {
+            "description": "Not found"
+          },
+          "422": {
+            "description": "Stored content is malformed"
+          }
+        },
+        "parameters": [
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "path",
+            "name": "id",
+            "required": true
+          },
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "path",
+            "name": "index",
+            "required": true
+          }
+        ]
+      },
+      "patch": {
+        "operationId": "patchApiPagesByIdDiagramsByIndex",
+        "tags": [
+          "ai-safe"
+        ],
+        "summary": "Update one diagram source by index",
+        "description": "Rewrites the diagram source at the traversal index from the list endpoint. The version field is the optimistic-lock token from the same read.",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "index",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "version": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
+                  },
+                  "source": {
+                    "type": "string",
+                    "maxLength": 100000
+                  },
+                  "language": {
+                    "type": "string",
+                    "enum": [
+                      "mermaid",
+                      "plantuml",
+                      "graphviz"
+                    ]
+                  }
+                },
+                "required": [
+                  "version",
+                  "source"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Updated page"
+          },
+          "400": {
+            "description": "Invalid index or body"
+          },
+          "404": {
+            "description": "Not found"
+          },
+          "409": {
+            "description": "Version conflict"
+          },
+          "422": {
+            "description": "Stored content is malformed"
+          }
+        }
+      }
+    },
     "/api/pages/{id}/convert": {
       "post": {
         "operationId": "postApiPagesByIdConvert",
@@ -839,156 +1017,6 @@
             "required": true
           }
         ]
-      }
-    },
-    "/api/pages/{id}/diagrams": {
-      "get": {
-        "operationId": "getApiPagesByIdDiagrams",
-        "tags": [
-          "ai-safe"
-        ],
-        "summary": "List diagram sources on a page",
-        "description": "Returns diagram sources addressed by traversal index. Source only; nothing is rendered.",
-        "responses": {
-          "200": {
-            "description": "Diagram list"
-          },
-          "404": {
-            "description": "Not found"
-          },
-          "422": {
-            "description": "Stored content is malformed"
-          }
-        },
-        "parameters": [
-          {
-            "schema": {
-              "type": "string"
-            },
-            "in": "path",
-            "name": "id",
-            "required": true
-          }
-        ]
-      }
-    },
-    "/api/pages/{id}/diagrams/{index}": {
-      "get": {
-        "operationId": "getApiPagesByIdDiagramsByIndex",
-        "tags": [
-          "ai-safe"
-        ],
-        "summary": "Read one diagram source by index",
-        "description": "Returns the diagram at the traversal index from the list endpoint.",
-        "responses": {
-          "200": {
-            "description": "Diagram"
-          },
-          "400": {
-            "description": "Invalid index"
-          },
-          "404": {
-            "description": "Not found"
-          },
-          "422": {
-            "description": "Stored content is malformed"
-          }
-        },
-        "parameters": [
-          {
-            "schema": {
-              "type": "string"
-            },
-            "in": "path",
-            "name": "id",
-            "required": true
-          },
-          {
-            "schema": {
-              "type": "string"
-            },
-            "in": "path",
-            "name": "index",
-            "required": true
-          }
-        ]
-      },
-      "patch": {
-        "operationId": "patchApiPagesByIdDiagramsByIndex",
-        "tags": [
-          "ai-safe"
-        ],
-        "summary": "Update one diagram source by index",
-        "description": "Rewrites the diagram source at the traversal index from the list endpoint. The version field is the optimistic-lock token from the same read.",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "index",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "minimum": 0
-            }
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "properties": {
-                  "version": {
-                    "type": "integer",
-                    "minimum": 1,
-                    "maximum": 9007199254740991
-                  },
-                  "source": {
-                    "type": "string",
-                    "maxLength": 100000
-                  },
-                  "language": {
-                    "type": "string",
-                    "enum": [
-                      "mermaid",
-                      "plantuml",
-                      "graphviz"
-                    ]
-                  }
-                },
-                "required": [
-                  "version",
-                  "source"
-                ]
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Updated page"
-          },
-          "400": {
-            "description": "Invalid index or body"
-          },
-          "404": {
-            "description": "Not found"
-          },
-          "409": {
-            "description": "Version conflict"
-          },
-          "422": {
-            "description": "Stored content is malformed"
-          }
-        }
       }
     }
   }

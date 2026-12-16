@@ -33,6 +33,17 @@ pub const LOGS_DIR: &str = "logs";
 pub const LOG_FILENAME: &str = "rtwiki.log";
 pub const DEFAULT_HOST: &str = "127.0.0.1";
 pub const DEFAULT_PORT: u16 = 8080;
+
+/// User-configurable ports must stay in the unprivileged range
+/// (`MIN_USER_PORT`/`MAX_USER_PORT`, `src/shared/constants/index.ts:13-14`).
+/// Port 0 is reserved for test auto-assignment and is never accepted from
+/// settings.
+pub const MIN_USER_PORT: i64 = 1024;
+pub const MAX_USER_PORT: i64 = 65535;
+
+/// Window close behaviours for the desktop shell (`CLOSE_BEHAVIORS`,
+/// `src/shared/constants/index.ts:400`), in order.
+pub const CLOSE_BEHAVIORS: [&str; 3] = ["ask", "minimize", "quit"];
 pub const HEALTH_PATH: &str = "/health";
 pub const RENDER_COMPILER_WORKER_PATH: &str = "/render-compiler-worker.js";
 
@@ -66,6 +77,12 @@ pub const LOG_MAX_ROTATED_FILES: usize = 3;
 /// The three fixed backup slots, in seeding order.
 pub const BACKUP_SLOTS: [&str; 3] = ["daily", "weekly", "monthly"];
 
+/// Ceiling and floor on a configured backup interval, in hours
+/// (`MIN_BACKUP_INTERVAL_HOURS`/`MAX_BACKUP_INTERVAL_HOURS`,
+/// `src/shared/constants/index.ts:462-463`).
+pub const MIN_BACKUP_INTERVAL_HOURS: i64 = 1;
+pub const MAX_BACKUP_INTERVAL_HOURS: i64 = 24 * 365;
+
 /// Default interval (hours) at which each backup slot becomes due.
 pub fn backup_default_interval_hours(slot: &str) -> u64 {
   match slot {
@@ -95,6 +112,30 @@ pub const COMPILED_EXE_BASENAMES: [&str; 4] =
 /// Bounded time allowed for the full save at shutdown, in milliseconds
 /// (`SHUTDOWN_FULL_SAVE_TIMEOUT_MS`).
 pub const SHUTDOWN_FULL_SAVE_TIMEOUT_MS: u64 = 3_000;
+
+/// Header carrying the per-process shutdown token
+/// (`SHUTDOWN_TOKEN_HEADER`, `src/shared/constants/index.ts:291`).
+pub const SHUTDOWN_TOKEN_HEADER: &str = "x-rtwiki-shutdown-token";
+
+/// Sanitized frontend-error reporting endpoint limits
+/// (`MAX_CLIENT_ERROR_BODY_BYTES` / `CLIENT_ERROR_RATE_LIMIT_*`,
+/// `src/shared/constants/index.ts:300-302`): 8 KiB body, 20 reports/minute.
+pub const MAX_CLIENT_ERROR_BODY_BYTES: usize = 8 * 1024;
+pub const CLIENT_ERROR_RATE_LIMIT_MAX: usize = 20;
+pub const CLIENT_ERROR_RATE_LIMIT_WINDOW_MS: u64 = 60_000;
+
+/// Opt-in structured client debug logging (Debug Mode) limits and file
+/// (`DEBUG_LOG_FILENAME` / `DEBUG_LOG_MAX_*` / `MAX_CLIENT_DEBUG_BODY_BYTES`
+/// / `CLIENT_DEBUG_RATE_LIMIT_*` / `CLIENT_DEBUG_MAX_EVENTS_PER_BATCH`,
+/// `src/shared/constants/index.ts:307-314`): events append as JSONL to
+/// `logs/rtwiki-debug.jsonl` with the same bounded rotation as the main log.
+pub const DEBUG_LOG_FILENAME: &str = "rtwiki-debug.jsonl";
+pub const DEBUG_LOG_MAX_BYTES: u64 = 1_000_000;
+pub const DEBUG_LOG_MAX_ROTATED_FILES: usize = 3;
+pub const MAX_CLIENT_DEBUG_BODY_BYTES: usize = 32 * 1024;
+pub const CLIENT_DEBUG_RATE_LIMIT_MAX: usize = 120;
+pub const CLIENT_DEBUG_RATE_LIMIT_WINDOW_MS: u64 = 60_000;
+pub const CLIENT_DEBUG_MAX_EVENTS_PER_BATCH: usize = 100;
 
 // ---------------------------------------------------------------------------
 // AppConfig — port of `createConfig` / `AppConfig`

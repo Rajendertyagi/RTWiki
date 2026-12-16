@@ -1350,9 +1350,9 @@ const PAGES_OPENAPI_FIXTURE: &str = include_str!("fixtures/phase0_pages_openapi.
 const PAGES_TOOLS_FIXTURE: &str = include_str!("fixtures/phase0_pages_ai_tools.json");
 
 /// Tools Bun documents but Rust deliberately does not mount yet:
-/// only the page-attachments read (attachments slice, Phase 5
-/// task 3). The three diagram operations landed in Round C.
-const DEFERRED_TOOL_NAMES: [&str; 1] = ["getApiPagesByIdAttachments"];
+/// none in the pages group — the diagram operations landed in
+/// Round C and the page-attachments read in Phase 5 Round B.
+const DEFERRED_TOOL_NAMES: [&str; 0] = [];
 
 #[tokio::test]
 async fn openapi_pages_paths_match_phase0_capture() {
@@ -1364,7 +1364,7 @@ async fn openapi_pages_paths_match_phase0_capture() {
 
   let fixture: Value = serde_json::from_str(PAGES_OPENAPI_FIXTURE).expect("fixture parses");
   let bun_paths = fixture["paths"].as_object().expect("fixture paths");
-  assert_eq!(bun_paths.len(), 12, "fixture covers Round B + diagram paths");
+  assert_eq!(bun_paths.len(), 13, "fixture covers Round B + diagrams + page-attachments");
 
   for (path, bun_item) in bun_paths {
     let rust_item = rust_paths
@@ -1372,13 +1372,24 @@ async fn openapi_pages_paths_match_phase0_capture() {
       .unwrap_or_else(|| panic!("Rust spec must contain {path}: {rust_paths:?}"));
     assert_eq!(rust_item, bun_item, "operation mismatch for {path}");
   }
-  // No extra paths either: the migrated document is exactly the
-  // fixture set (Bun has no /health path; see below).
-  assert_eq!(rust_paths.len(), bun_paths.len(), "no extra spec paths");
+  // The document also carries the Phase 5 schedule/attachment/
+  // settings reads (asserted against their own fixtures in
+  // settings_api.rs / schedule_api.rs / attachments_api.rs); the
+  // pages slice is exactly the fixture set.
+  assert_eq!(rust_paths.len(), 24, "pages + schedule + attachments + settings paths");
 
   // Path order matches the Bun capture order (utoipa
-  // `preserve_path_order`; ApiDoc lists paths in capture order).
-  let rust_order: Vec<&str> = rust_paths.keys().map(String::as_str).collect();
+  // `preserve_path_order`). The fixture's paths are in true capture
+  // order — verified directly against the Phase 0 capture file
+  // (`captures/openapi.json`: {id}/attachments, {id}/diagrams,
+  // {id}/diagrams/{index}, {id}/convert, {id}/move, {id}/duplicate,
+  // {id}/restore) — so this compares the spec against the capture,
+  // not against ApiDoc's own registration order.
+  let rust_order: Vec<&str> = rust_paths
+    .keys()
+    .filter(|path| bun_paths.contains_key(path.as_str()))
+    .map(String::as_str)
+    .collect();
   let bun_order: Vec<&str> = bun_paths.keys().map(String::as_str).collect();
   assert_eq!(rust_order, bun_order, "spec path order must match Bun capture");
 
@@ -1387,9 +1398,8 @@ async fn openapi_pages_paths_match_phase0_capture() {
 
   // Deferred, undocumented and /health paths stay out of the
   // document, as Bun's generateSpecs skip leaves unannotated
-  // routes out (the page-attachments read is Phase 5).
+  // routes out.
   for absent in [
-    "/api/pages/{id}/attachments",
     "/health",
     "/api/pages/trash",
     "/api/pages/{id}/backlinks",
@@ -1416,7 +1426,20 @@ async fn ai_manifest_pages_group_matches_phase0_capture() {
   assert_eq!(res.status, StatusCode::OK, "{}", res.body);
   let body = json_body(&res);
   assert_eq!(body["enabled"], json!(true));
-  let rust_tools = body["tools"].as_array().expect("tools").clone();
+  // The manifest also carries the Phase 5 schedule/settings tools
+  // (asserted against their own fixtures in settings_api.rs /
+  // schedule_api.rs); this test compares the pages group.
+  let rust_tools: Vec<Value> = body["tools"]
+    .as_array()
+    .expect("tools")
+    .iter()
+    .filter(|tool| {
+      tool["path"]
+        .as_str()
+        .is_some_and(|path| path.starts_with("/api/pages"))
+    })
+    .cloned()
+    .collect();
 
   let fixture: Value = serde_json::from_str(PAGES_TOOLS_FIXTURE).expect("fixture parses");
   let bun_tools: Vec<Value> = fixture["tools"]
@@ -1428,10 +1451,15 @@ async fn ai_manifest_pages_group_matches_phase0_capture() {
     })
     .cloned()
     .collect();
-  assert_eq!(bun_tools.len(), 16, "ai-safe pages operations incl. diagrams");
+  assert_eq!(bun_tools.len(), 17, "ai-safe pages operations incl. diagrams + page-attachments");
 
-  // Exact set, field-by-field (order-insensitive: derivation order
-  // follows spec registration order on both sides).
+  // Exact set, field-by-field. Operation order within a path is
+  // not asserted (utoipa emits get/delete/patch for {id} where the
+  // capture is get/patch/delete), but path order is: derivation
+  // follows spec path order (`preserve_path_order`), and both the
+  // fixture and ApiDoc now follow the Phase 0 capture order
+  // (diagrams before convert), so the manifest path sequence
+  // matches the capture order.
   let by_name = |tools: &[Value]| -> std::collections::BTreeMap<String, Value> {
     tools
       .iter()
@@ -1439,8 +1467,18 @@ async fn ai_manifest_pages_group_matches_phase0_capture() {
       .collect()
   };
   assert_eq!(by_name(&rust_tools), by_name(&bun_tools));
+  let rust_paths: Vec<&str> = rust_tools
+    .iter()
+    .map(|tool| tool["path"].as_str().expect("tool path"))
+    .collect();
+  let bun_paths: Vec<&str> = bun_tools
+    .iter()
+    .map(|tool| tool["path"].as_str().expect("tool path"))
+    .collect();
+  assert_eq!(rust_paths, bun_paths, "manifest path order must match Bun capture");
 
-  // Pages group off: no pages tools survive filtering.
+  // Pages group off: no pages tools survive filtering (the Phase 5
+  // schedule/settings groups stay on and keep their tools).
   seed_setting(
     &fx.worker,
     "ai.tools",
@@ -1450,7 +1488,11 @@ async fn ai_manifest_pages_group_matches_phase0_capture() {
   let res = get(&fx.router, "/api/ai/tools").await;
   let body = json_body(&res);
   assert_eq!(body["enabled"], json!(true));
-  assert_eq!(body["tools"], json!([]));
+  assert!(body["tools"]
+    .as_array()
+    .expect("tools")
+    .iter()
+    .all(|tool| !tool["path"].as_str().is_some_and(|p| p.starts_with("/api/pages"))));
   assert_eq!(body["groups"]["pages"], json!(false));
 
   // Disabled entirely: empty tools regardless of groups.

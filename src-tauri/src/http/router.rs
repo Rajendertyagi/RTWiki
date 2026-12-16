@@ -24,7 +24,12 @@
 //! `notFound` body; handlers never panic on user input.
 
 use crate::core::state::AppState;
+use crate::features::attachments::routes::attachments_router;
 use crate::features::pages::routes::{pages_router, recovery_router};
+use crate::features::schedule::routes::schedule_router;
+use crate::features::settings::routes::settings_router;
+use crate::features::system::diagnostics::{client_debug_events_router, client_errors_router};
+use crate::features::system::shutdown::shutdown_router;
 use crate::http::middleware::{
   api_cache_middleware, document_csp_middleware, host_guard, nonce_middleware, origin_guard,
   security_headers_middleware,
@@ -53,7 +58,13 @@ pub fn build_router(state: Arc<AppState>) -> Router {
 
   Router::new()
     .nest("/api/pages", pages_router())
+    .nest("/api/attachments", attachments_router())
     .nest("/api/recovery", recovery_router())
+    .nest("/api/schedule", schedule_router())
+    .nest("/api/settings", settings_router())
+    .nest("/api/shutdown", shutdown_router())
+    .nest("/api/client-errors", client_errors_router())
+    .nest("/api/client-debug-events", client_debug_events_router())
     .route("/health", any(openapi::health))
     .route(
       "/openapi.json",

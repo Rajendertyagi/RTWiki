@@ -52,7 +52,7 @@ pub fn declares_json(content_type: Option<&str>) -> bool {
 /// parse rejects — exponent (`1e3`), fractional (`1.5`), and
 /// radix-prefixed (`0x10`, `0b101`, `0o17`) — plus surrounding
 /// whitespace and the empty string (`Number("") === 0`).
-fn declared_content_length(raw: &str) -> Option<f64> {
+pub(crate) fn declared_content_length(raw: &str) -> Option<f64> {
   let trimmed = raw.trim();
   if trimmed.is_empty() {
     return Some(0.0);

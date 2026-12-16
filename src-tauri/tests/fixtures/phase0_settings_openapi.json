@@ -1,0 +1,61 @@
+{
+  "_provenance": "Phase 0 capture slice: copied from D:/Coding/OpenCode/user/tmp/opencode/phase0/captures/openapi.json (Bun GET /openapi.json) on 2026-12-16 for Rust migration Phase 5 Round A parity tests. Contains the four documented ai-safe settings paths (GET reads only; Bun documents no settings writes).",
+  "paths": {
+    "/api/settings/server": {
+      "get": {
+        "operationId": "getApiSettingsServer",
+        "tags": [
+          "ai-safe"
+        ],
+        "summary": "Read server settings",
+        "responses": {
+          "200": {
+            "description": "Server settings"
+          }
+        }
+      }
+    },
+    "/api/settings/desktop": {
+      "get": {
+        "operationId": "getApiSettingsDesktop",
+        "tags": [
+          "ai-safe"
+        ],
+        "summary": "Read desktop settings",
+        "responses": {
+          "200": {
+            "description": "Desktop settings"
+          }
+        }
+      }
+    },
+    "/api/settings/appearance": {
+      "get": {
+        "operationId": "getApiSettingsAppearance",
+        "tags": [
+          "ai-safe"
+        ],
+        "summary": "Read appearance settings and available themes",
+        "responses": {
+          "200": {
+            "description": "Appearance settings"
+          }
+        }
+      }
+    },
+    "/api/settings/ai-tools": {
+      "get": {
+        "operationId": "getApiSettingsAiTools",
+        "tags": [
+          "ai-safe"
+        ],
+        "summary": "Read AI tool exposure settings",
+        "responses": {
+          "200": {
+            "description": "AI tool exposure settings"
+          }
+        }
+      }
+    }
+  }
+}

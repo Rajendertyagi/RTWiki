@@ -746,14 +746,17 @@ async fn openapi_info_exact_and_byte_stable() {
   );
   let paths = spec["paths"].as_object().expect("paths");
   // The ten Round B pages paths plus the two Round C diagram
-  // paths. Bun's document has no /health path (unannotated routes
+  // paths, the four Phase 5 schedule reads and the four settings
+  // reads. Bun's document has no /health path (unannotated routes
   // are skipped by generateSpecs), so neither does this one; the
   // /health handler itself is unchanged (see health_exact_shape).
-  assert_eq!(paths.len(), 12, "Round B + diagram paths: {paths:?}");
+  assert_eq!(paths.len(), 24, "pages + schedule + attachments + settings paths: {paths:?}");
   assert!(!paths.contains_key("/health"), "/health must be absent: {paths:?}");
   assert!(paths.contains_key("/api/pages"));
   assert!(paths.contains_key("/api/pages/{id}/diagrams"));
   assert!(paths.contains_key("/api/pages/{id}/diagrams/{index}"));
+  assert!(paths.contains_key("/api/schedule/entries"));
+  assert!(paths.contains_key("/api/settings/server"));
 }
 
 #[tokio::test]
@@ -790,8 +793,9 @@ async fn ai_tools_settings_envelope() {
   assert_eq!(body["tools"], json!([]));
   assert_eq!(body["groups"]["pages"], json!(false));
 
-  // Enabled with a group off: groups echo the stored map (tools are
-  // empty because the only migrated group — pages — is off).
+  // Enabled with a group off: groups echo the stored map; no pages
+  // tools survive, while the migrated schedule/settings groups
+  // (still on) keep theirs.
   seed_setting(
     &fx.worker,
     "ai.tools",
@@ -801,7 +805,14 @@ async fn ai_tools_settings_envelope() {
   let res = get(&fx.router, "/api/ai/tools").await;
   let body = json_body(&res);
   assert_eq!(body["enabled"], json!(true));
-  assert_eq!(body["tools"], json!([]));
+  let tools = body["tools"].as_array().expect("tools");
+  assert_eq!(tools.len(), 11, "schedule + attachment + settings reads: {tools:?}");
+  assert!(tools.iter().all(|tool| {
+    let path = tool["path"].as_str().expect("tool path");
+    path.starts_with("/api/schedule")
+      || path.starts_with("/api/attachments")
+      || path.starts_with("/api/settings")
+  }));
   assert_eq!(body["groups"]["pages"], json!(false));
   assert_eq!(body["groups"]["import"], json!(true));
 

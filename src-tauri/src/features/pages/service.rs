@@ -182,7 +182,7 @@ fn attachment_text_for_content_core(
 /// (LIKE prefilter, then regex confirmation — the same two-step Bun
 /// uses because a parameter cannot be interpolated into the pattern).
 /// Includes trashed pages, exactly as Bun's query does.
-fn page_ids_referencing_attachment_core(
+pub(crate) fn page_ids_referencing_attachment_core(
   conn: &mut Connection,
   attachment_id: &str,
 ) -> PageResult<Vec<String>> {

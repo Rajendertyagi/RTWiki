@@ -15,8 +15,13 @@
 //!
 //! Round A shipped only `/health` (untagged); Round B adds the
 //! thirteen documented `ai-safe` page operations from
-//! `features/pages/routes.rs` and Round C the three diagram
-//! operations. Undocumented operations are never annotated, so —
+//! `features/pages/routes.rs`, Round C the three diagram
+//! operations, Phase 5 Round A the four schedule reads and four
+//! settings reads (Bun documents no writes for either family), and
+//! Phase 5 Round B the page-attachments read plus the three
+//! attachment reads (upload and `/markdown` stay deferred to
+//! Phase 7, absent here exactly as they are unmounted).
+//! Undocumented operations are never annotated, so —
 //! as with Bun's `generateSpecs` skip — they stay out of the
 //! document and the manifest entirely. `/health` itself is
 //! unannotated too: Bun's document has no `/health` path at all
@@ -116,13 +121,25 @@ pub async fn health(State(state): State<Arc<AppState>>, req: Request<Body>) -> R
     crate::features::pages::routes::get_page,
     crate::features::pages::routes::update_page,
     crate::features::pages::routes::delete_page,
+    crate::features::attachments::routes::list_page_attachments,
+    crate::features::pages::routes::list_diagrams,
+    crate::features::pages::routes::get_diagram,
+    crate::features::pages::routes::update_diagram,
     crate::features::pages::routes::convert_page,
     crate::features::pages::routes::move_page,
     crate::features::pages::routes::duplicate_page,
     crate::features::pages::routes::restore_page,
-    crate::features::pages::routes::list_diagrams,
-    crate::features::pages::routes::get_diagram,
-    crate::features::pages::routes::update_diagram,
+    crate::features::schedule::routes::list_entries,
+    crate::features::schedule::routes::get_entry,
+    crate::features::schedule::routes::list_reminders,
+    crate::features::schedule::routes::get_reminder,
+    crate::features::attachments::routes::list_attachments,
+    crate::features::attachments::routes::download_attachment,
+    crate::features::attachments::routes::get_attachment_text,
+    crate::features::settings::routes::get_server_settings,
+    crate::features::settings::routes::get_desktop_settings,
+    crate::features::settings::routes::get_appearance_settings,
+    crate::features::settings::routes::get_ai_tools_settings,
   )
 )]
 struct ApiDoc;
@@ -436,18 +453,29 @@ mod tests {
     );
     let paths = spec["paths"].as_object().expect("paths");
     // The ten Round B pages paths plus the two Round C diagram
-    // paths (sixteen operations). Bun's document has no `/health`
-    // path (unannotated routes are skipped by `generateSpecs`), so
+    // paths (sixteen operations), the Phase 5 page-attachments read,
+    // the four Phase 5 schedule reads, the three Phase 5 attachment
+    // reads and the four settings reads (twenty-four paths,
+    // twenty-eight operations). Bun's document has no `/health` path
+    // (unannotated routes are skipped by `generateSpecs`), so
     // neither does this one.
-    assert_eq!(paths.len(), 12, "Round B + diagram paths: {paths:?}");
+    assert_eq!(paths.len(), 24, "pages + schedule + attachments + settings paths: {paths:?}");
     assert!(!paths.contains_key("/health"), "/health must be absent: {paths:?}");
     assert!(paths.contains_key("/api/pages/{id}/diagrams"));
     assert!(paths.contains_key("/api/pages/{id}/diagrams/{index}"));
+    assert!(paths.contains_key("/api/pages/{id}/attachments"));
+    assert!(paths.contains_key("/api/schedule/entries"));
+    assert!(paths.contains_key("/api/attachments"));
+    assert!(paths.contains_key("/api/attachments/{id}"));
+    assert!(paths.contains_key("/api/attachments/{id}/text"));
+    assert!(paths.contains_key("/api/settings/ai-tools"));
     // Bun emits top-level `"components": {}`; utoipa omits it, so
     // generate_spec adds it (see normalization above).
     assert_eq!(spec.get("components"), Some(&json!({})));
     // Path order matches the Phase 0 Bun capture (preserve_path_order
-    // feature; ApiDoc paths are listed in capture order).
+    // feature; ApiDoc paths are listed in capture order — verified
+    // directly against the capture file: attachments, diagrams,
+    // diagrams/{index}, then convert, move, duplicate, restore).
     let ordered: Vec<&str> = paths.keys().map(String::as_str).collect();
     assert_eq!(
       ordered,
@@ -458,24 +486,43 @@ mod tests {
         "/api/pages/batch-move",
         "/api/pages/batch-restore",
         "/api/pages/{id}",
+        "/api/pages/{id}/attachments",
+        "/api/pages/{id}/diagrams",
+        "/api/pages/{id}/diagrams/{index}",
         "/api/pages/{id}/convert",
         "/api/pages/{id}/move",
         "/api/pages/{id}/duplicate",
         "/api/pages/{id}/restore",
-        "/api/pages/{id}/diagrams",
-        "/api/pages/{id}/diagrams/{index}",
+        "/api/schedule/entries",
+        "/api/schedule/entries/{id}",
+        "/api/schedule/reminders",
+        "/api/schedule/reminders/{id}",
+        "/api/attachments",
+        "/api/attachments/{id}",
+        "/api/attachments/{id}/text",
+        "/api/settings/server",
+        "/api/settings/desktop",
+        "/api/settings/appearance",
+        "/api/settings/ai-tools",
       ],
       "spec path order must match the Bun capture"
     );
     // Byte-stable: regenerating yields the identical string.
     let (_, text2) = generate_spec();
     assert_eq!(text, text2);
-    // The derived manifest is exactly the sixteen ai-safe page
-    // operations (thirteen Round B + three diagrams).
+    // The derived manifest is exactly the twenty-eight ai-safe
+    // operations (seventeen pages incl. diagrams and page
+    // attachments, four schedule reads, three attachment reads,
+    // four settings reads).
     let tools = derive_ai_tools(&spec);
-    assert_eq!(tools.len(), 16, "ai-safe operations: {tools:?}");
+    assert_eq!(tools.len(), 28, "ai-safe operations: {tools:?}");
     assert!(tools.iter().all(|tool| tool["path"]
       .as_str()
-      .is_some_and(|path| path.starts_with("/api/pages"))));
+      .is_some_and(|path| {
+        path.starts_with("/api/pages")
+          || path.starts_with("/api/schedule")
+          || path.starts_with("/api/attachments")
+          || path.starts_with("/api/settings")
+      })));
   }
 }

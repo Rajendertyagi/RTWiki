@@ -549,7 +549,7 @@ async fn sweep_health_openapi_ai_tools() {
   assert!(!paths.contains_key("/health"), "Bun spec has no /health path");
   assert!(paths.contains_key("/api/pages/{id}/diagrams"));
   assert!(paths.contains_key("/api/pages/{id}/diagrams/{index}"));
-  assert!(!paths.contains_key("/api/pages/{id}/attachments"));
+  assert!(paths.contains_key("/api/pages/{id}/attachments"));
 
   // /api/ai/tools: default disabled envelope, then enabled manifest.
   let res = get(r, "/api/ai/tools").await;
@@ -568,8 +568,126 @@ async fn sweep_health_openapi_ai_tools() {
   let res = get(r, "/api/ai/tools").await;
   assert_ok(&res, StatusCode::OK, true, "GET /api/ai/tools (enabled)");
   let tools = json_body(&res)["tools"].as_array().expect("tools").clone();
-  assert_eq!(tools.len(), 16, "sixteen ai-safe pages tools incl. diagrams");
+  assert_eq!(tools.len(), 28, "ai-safe tools: pages incl. diagrams + page-attachments, schedule, attachment reads, settings reads");
   assert!(tools.iter().all(|tool| tool["path"]
     .as_str()
-    .is_some_and(|path| path.starts_with("/api/pages"))));
+    .is_some_and(|path| {
+      path.starts_with("/api/pages")
+        || path.starts_with("/api/schedule")
+        || path.starts_with("/api/attachments")
+        || path.starts_with("/api/settings")
+    })));
+}
+
+// ---------------------------------------------------------------------------
+// Phase 5 Round C: diagnostics/shutdown envelope + deferred-route 404s
+// (route reconciliation, tasks 9-10: every Bun-registered route is
+// either ported or an approved exclusion answering Bun's notFound)
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn sweep_diagnostics_shutdown_envelope() {
+  let fx = make_fixture();
+  let r = &fx.router;
+
+  // Shutdown token issuance: 200 envelope, UUID-shaped token.
+  let res = get(r, "/api/shutdown/token").await;
+  assert_ok(&res, StatusCode::OK, true, "GET /api/shutdown/token");
+  let token = json_body(&res)["token"].as_str().expect("token string").to_string();
+  assert_eq!(token.len(), 36, "per-process UUID token: {token}");
+
+  // Wrong token: 403 with Bun's exact body, still enveloped.
+  let res = send(
+    r,
+    Method::POST,
+    &url("/api/shutdown"),
+    Some("application/json"),
+    "{}",
+  )
+  .await;
+  assert_error(&res, StatusCode::FORBIDDEN, true, "POST /api/shutdown no token");
+  assert_eq!(json_body(&res), json!({"error": "Invalid shutdown token"}));
+
+  // Diagnostics roots: GET answers Bun's 405, enveloped.
+  let res = get(r, "/api/client-errors").await;
+  assert_error(&res, StatusCode::METHOD_NOT_ALLOWED, true, "GET /api/client-errors");
+  assert_eq!(json_body(&res), json!({"error": "Method not allowed"}));
+  let res = get(r, "/api/client-debug-events").await;
+  assert_error(&res, StatusCode::METHOD_NOT_ALLOWED, true, "GET /api/client-debug-events");
+
+  // Valid diagnostics posts: 200 envelopes with Bun's success bodies.
+  let res = post_json(
+    r,
+    "/api/client-errors",
+    &json!({"event": "window_error", "correlationId": "sweep1234"}),
+  )
+  .await;
+  assert_ok(&res, StatusCode::OK, true, "POST /api/client-errors");
+  assert_eq!(json_body(&res), json!({"ok": true, "id": "sweep1234"}));
+
+  let res = post_json(
+    r,
+    "/api/client-debug-events",
+    &json!({
+      "session": "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d",
+      "events": [{"ts": 1700000000000u64, "cat": "ui", "evt": "ui_tab_select"}]
+    }),
+  )
+  .await;
+  assert_ok(&res, StatusCode::OK, true, "POST /api/client-debug-events");
+  assert_eq!(json_body(&res), json!({"ok": true, "accepted": 1}));
+}
+
+#[tokio::test]
+async fn sweep_deferred_routes_answer_bun_not_found() {
+  let fx = make_fixture();
+  let r = &fx.router;
+
+  // Phase 7 (ingest pipeline + parser-dependent conversion):
+  // attachment upload, attachment markdown, and the import family.
+  let res = post_json(r, "/api/attachments", &json!({})).await;
+  assert_error(&res, StatusCode::NOT_FOUND, true, "POST /api/attachments (Phase 7)");
+  assert_eq!(json_body(&res), json!({"error": "Not found"}));
+
+  let res = get(r, &format!("/api/attachments/{MISSING}/markdown")).await;
+  assert_error(&res, StatusCode::NOT_FOUND, true, "GET attachment markdown (Phase 7)");
+  assert_eq!(json_body(&res), json!({"error": "Not found"}));
+
+  for path in [
+    "/api/import",
+    "/api/import/preview",
+    "/api/import/confirm",
+    "/api/import/file-note-revision",
+  ] {
+    let res = post_json(r, path, &json!({})).await;
+    assert_error(&res, StatusCode::NOT_FOUND, true, &format!("POST {path} (Phase 7)"));
+    assert_eq!(json_body(&res), json!({"error": "Not found"}));
+  }
+  let res = delete(r, &format!("/api/import/preview/{MISSING}")).await;
+  assert_error(&res, StatusCode::NOT_FOUND, true, "DELETE import preview (Phase 7)");
+  assert_eq!(json_body(&res), json!({"error": "Not found"}));
+
+  // Phase 8 (backup/restore lifecycle): the whole backup family.
+  let res = get(r, "/api/backup").await;
+  assert_error(&res, StatusCode::NOT_FOUND, true, "GET /api/backup (Phase 8)");
+  assert_eq!(json_body(&res), json!({"error": "Not found"}));
+
+  let res = get(r, "/api/backup/inspect?file=rtwiki-backup-daily").await;
+  assert_error(&res, StatusCode::NOT_FOUND, true, "GET /api/backup/inspect (Phase 8)");
+
+  let res = send(
+    r,
+    Method::PUT,
+    &url("/api/backup/settings"),
+    Some("application/json"),
+    "{}",
+  )
+  .await;
+  assert_error(&res, StatusCode::NOT_FOUND, true, "PUT /api/backup/settings (Phase 8)");
+
+  for path in ["/api/backup/run", "/api/backup/restore"] {
+    let res = post_json(r, path, &json!({})).await;
+    assert_error(&res, StatusCode::NOT_FOUND, true, &format!("POST {path} (Phase 8)"));
+    assert_eq!(json_body(&res), json!({"error": "Not found"}));
+  }
 }

@@ -1,0 +1,87 @@
+{
+  "_provenance": "Phase 0 capture slice: copied from D:/Coding/OpenCode/user/tmp/opencode/phase0/captures/openapi.json (Bun GET /openapi.json) on 2026-12-16 for Rust migration Phase 5 Round A parity tests. Contains the four documented ai-safe schedule paths (GET reads only; Bun documents no schedule writes and no preset operations).",
+  "paths": {
+    "/api/schedule/entries": {
+      "get": {
+        "operationId": "getApiScheduleEntries",
+        "tags": [
+          "ai-safe"
+        ],
+        "summary": "List schedule entries",
+        "responses": {
+          "200": {
+            "description": "Schedule entries"
+          }
+        }
+      }
+    },
+    "/api/schedule/entries/{id}": {
+      "get": {
+        "operationId": "getApiScheduleEntriesById",
+        "tags": [
+          "ai-safe"
+        ],
+        "summary": "Get a schedule entry by id",
+        "responses": {
+          "200": {
+            "description": "Schedule entry"
+          },
+          "404": {
+            "description": "Not found"
+          }
+        },
+        "parameters": [
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "path",
+            "name": "id",
+            "required": true
+          }
+        ]
+      }
+    },
+    "/api/schedule/reminders": {
+      "get": {
+        "operationId": "getApiScheduleReminders",
+        "tags": [
+          "ai-safe"
+        ],
+        "summary": "List reminders",
+        "responses": {
+          "200": {
+            "description": "Reminders"
+          }
+        }
+      }
+    },
+    "/api/schedule/reminders/{id}": {
+      "get": {
+        "operationId": "getApiScheduleRemindersById",
+        "tags": [
+          "ai-safe"
+        ],
+        "summary": "Get a reminder by id",
+        "responses": {
+          "200": {
+            "description": "Reminder"
+          },
+          "404": {
+            "description": "Not found"
+          }
+        },
+        "parameters": [
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "path",
+            "name": "id",
+            "required": true
+          }
+        ]
+      }
+    }
+  }
+}

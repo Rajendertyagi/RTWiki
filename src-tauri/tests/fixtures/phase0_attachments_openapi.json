@@ -1,0 +1,97 @@
+{
+  "_provenance": "Phase 0 capture slice: copied from D:/Coding/OpenCode/user/tmp/opencode/phase0/captures/openapi.json (Bun GET /openapi.json) on 2026-12-16 for Rust migration Phase 5 Round B parity tests. Contains the three ported ai-safe attachment read paths; the upload (POST /api/attachments) and markdown conversion (GET /api/attachments/{id}/markdown) operations are deferred to Phase 7 and intentionally excluded here.",
+  "paths": {
+    "/api/attachments": {
+      "get": {
+        "operationId": "getApiAttachments",
+        "tags": [
+          "ai-safe"
+        ],
+        "summary": "List living attachments",
+        "description": "Returns a bounded attachment list with metadata only. limit and offset control the window.",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Attachment list"
+          },
+          "400": {
+            "description": "Invalid query"
+          }
+        }
+      }
+    },
+    "/api/attachments/{id}": {
+      "get": {
+        "operationId": "getApiAttachmentsById",
+        "tags": [
+          "ai-safe"
+        ],
+        "summary": "Download an attachment by id",
+        "description": "Returns the stored bytes. Documents are forced downloads with a blocking CSP.",
+        "responses": {
+          "200": {
+            "description": "Attachment bytes"
+          },
+          "404": {
+            "description": "Not found"
+          }
+        },
+        "parameters": [
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "path",
+            "name": "id",
+            "required": true
+          }
+        ]
+      }
+    },
+    "/api/attachments/{id}/text": {
+      "get": {
+        "operationId": "getApiAttachmentsByIdText",
+        "tags": [
+          "ai-safe"
+        ],
+        "summary": "Read an attachment’s extracted text",
+        "description": "Returns extracted text as JSON, never as markup.",
+        "responses": {
+          "200": {
+            "description": "Extracted text"
+          },
+          "404": {
+            "description": "Not found"
+          }
+        },
+        "parameters": [
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "path",
+            "name": "id",
+            "required": true
+          }
+        ]
+      }
+    }
+  }
+}

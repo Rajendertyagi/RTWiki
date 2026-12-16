@@ -428,12 +428,14 @@ mod tests {
       const [dbPath, startMarker, doneMarker] = process.argv.slice(2);
       const db = new Database(dbPath);
       db.exec('PRAGMA busy_timeout = 250');
-      writeFileSync(startMarker, 'start');
       for (let i = 0; i < 120; i++) {
         db.run(
           'INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
           ['server.port', String(8100 + i)]
         );
+        // Signal start only after the first upsert has committed, so
+        // the reader can never observe the seeded 8080 value.
+        if (i === 0) writeFileSync(startMarker, 'start');
         await Bun.sleep(4);
       }
       db.close();

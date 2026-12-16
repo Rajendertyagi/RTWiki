@@ -1,0 +1,55 @@
+{
+  "_provenance": "Phase 0 capture slice: schedule-group tools copied from D:/Coding/OpenCode/user/tmp/opencode/phase0/captures/ai-tools-on-all.json (Bun GET /api/ai/tools with ai.tools enabled, all groups on) on 2026-12-16 for Rust migration Phase 5 Round A parity tests.",
+  "tools": [
+    {
+      "name": "getApiScheduleEntries",
+      "description": "List schedule entries",
+      "method": "GET",
+      "path": "/api/schedule/entries",
+      "parameters": [],
+      "requestBody": null
+    },
+    {
+      "name": "getApiScheduleEntriesById",
+      "description": "Get a schedule entry by id",
+      "method": "GET",
+      "path": "/api/schedule/entries/{id}",
+      "parameters": [
+        {
+          "schema": {
+            "type": "string"
+          },
+          "in": "path",
+          "name": "id",
+          "required": true
+        }
+      ],
+      "requestBody": null
+    },
+    {
+      "name": "getApiScheduleReminders",
+      "description": "List reminders",
+      "method": "GET",
+      "path": "/api/schedule/reminders",
+      "parameters": [],
+      "requestBody": null
+    },
+    {
+      "name": "getApiScheduleRemindersById",
+      "description": "Get a reminder by id",
+      "method": "GET",
+      "path": "/api/schedule/reminders/{id}",
+      "parameters": [
+        {
+          "schema": {
+            "type": "string"
+          },
+          "in": "path",
+          "name": "id",
+          "required": true
+        }
+      ],
+      "requestBody": null
+    }
+  ]
+}

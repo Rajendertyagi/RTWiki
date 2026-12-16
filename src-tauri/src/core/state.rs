@@ -8,13 +8,22 @@
 //! same worker — the convenience methods here are the one access path
 //! the HTTP layer uses this round (the full settings API is Phase 5).
 
-use crate::core::config::AppConfig;
+use crate::core::config::{
+  AppConfig, CLIENT_DEBUG_RATE_LIMIT_MAX, CLIENT_DEBUG_RATE_LIMIT_WINDOW_MS,
+  CLIENT_ERROR_RATE_LIMIT_MAX, CLIENT_ERROR_RATE_LIMIT_WINDOW_MS, DEBUG_LOG_FILENAME,
+  DEBUG_LOG_MAX_BYTES, DEBUG_LOG_MAX_ROTATED_FILES,
+};
 use crate::core::db::DbWorker;
 use crate::core::error::Result;
-use crate::core::logging::SharedLogger;
+use crate::core::logging::{LoggerOptions, SharedLogger};
 use crate::features::settings::repo::{self, AiToolsSettings, AppearanceSettings};
+use crate::features::system::diagnostics::{
+  RateLimiter, RotatingDebugEventSink, SharedDebugEventSink,
+};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
+use tokio_util::sync::CancellationToken;
 
 /// Shared backend state, injected into every handler/middleware.
 pub struct AppState {
@@ -32,6 +41,30 @@ pub struct AppState {
   /// `app.ts` default (`join(deps.frontendDistDir, 'themes')`,
   /// `app.ts:319,392`).
   pub themes_dir: PathBuf,
+  /// Per-process shutdown token (`randomUUID()` at bootstrap,
+  /// `bootstrap.ts:294`): issued by `GET /api/shutdown/token`,
+  /// required as the `x-rtwiki-shutdown-token` header on
+  /// `POST /api/shutdown`, and scrubbed from every accepted
+  /// diagnostics field before it reaches a log file. Never logged,
+  /// never in a URL, never in the DB (`shutdown.ts:36`).
+  pub shutdown_token: String,
+  /// The one shutdown signal (Phase 5 Round C): cancelling it is
+  /// the Rust counterpart of `coordinator.requestShutdown()`
+  /// (`shutdown.ts:60`). Phase 9's shell lifecycle observes this
+  /// token and runs the coordinator sequence (stop accepting →
+  /// drain → full save → close DB → clear clean-exit marker →
+  /// close logger); nothing here exits the process.
+  pub shutdown_signal: CancellationToken,
+  /// Opt-in client debug-event persistence (`DebugEventSink`,
+  /// `app.ts:122`): production appends to
+  /// `logs/rtwiki-debug.jsonl` through the rotating sink.
+  pub debug_event_sink: SharedDebugEventSink,
+  /// Rolling-window limiter for `POST /api/client-errors`
+  /// (20/minute, `client-errors.ts:59-62`).
+  pub client_error_limiter: Arc<RateLimiter>,
+  /// Rolling-window limiter for `POST /api/client-debug-events`
+  /// (120 batches/minute, `client-debug-events.ts:59-62`).
+  pub client_debug_limiter: Arc<RateLimiter>,
 }
 
 impl AppState {
@@ -44,13 +77,49 @@ impl AppState {
     logger: SharedLogger,
   ) -> Self {
     let themes_dir = frontend_dist_dir.join("themes");
+    // Production debug sink (`bootstrap.ts:456-468`): created eagerly
+    // beside the main log so enabling Debug Mode never creates files
+    // mid-session. The path derives from the typed config's log dir,
+    // never from the cwd.
+    let debug_event_sink: SharedDebugEventSink = Arc::new(RotatingDebugEventSink::new(
+      config.log_dir.join(DEBUG_LOG_FILENAME),
+      LoggerOptions {
+        max_bytes: DEBUG_LOG_MAX_BYTES,
+        max_rotated_files: DEBUG_LOG_MAX_ROTATED_FILES,
+      },
+    ));
     Self {
+      shutdown_token: uuid::Uuid::new_v4().to_string(),
+      shutdown_signal: CancellationToken::new(),
+      debug_event_sink,
+      client_error_limiter: Arc::new(RateLimiter::new(
+        CLIENT_ERROR_RATE_LIMIT_MAX,
+        Duration::from_millis(CLIENT_ERROR_RATE_LIMIT_WINDOW_MS),
+      )),
+      client_debug_limiter: Arc::new(RateLimiter::new(
+        CLIENT_DEBUG_RATE_LIMIT_MAX,
+        Duration::from_millis(CLIENT_DEBUG_RATE_LIMIT_WINDOW_MS),
+      )),
       config,
       db,
       logger,
       frontend_dist_dir,
       themes_dir,
     }
+  }
+
+  /// Overrides the generated shutdown token (tests; production
+  /// always uses the per-process UUID from [`AppState::new`]).
+  pub fn with_shutdown_token(mut self, token: impl Into<String>) -> Self {
+    self.shutdown_token = token.into();
+    self
+  }
+
+  /// Overrides the debug-event sink (tests inject collectors;
+  /// production uses the rotating file sink from [`AppState::new`]).
+  pub fn with_debug_event_sink(mut self, sink: SharedDebugEventSink) -> Self {
+    self.debug_event_sink = sink;
+    self
   }
 
   /// The configured bind host, admitted by the Host allowlist alongside

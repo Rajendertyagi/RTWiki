@@ -1,5 +1,5 @@
 {
-  "_provenance": "Phase 0 capture slice: pages-group tools copied from D:/Coding/OpenCode/user/tmp/opencode/phase0/captures/ai-tools-on-all.json (Bun GET /api/ai/tools with ai.tools enabled, all groups on) on 2026-12-16 for Rust migration Phase 4 Round B parity tests. Round C (2026-12-16) now mounts the three diagram tools, so the Rust manifest equals this list minus the still-deferred page-attachments entry (Phase 5).",
+  "_provenance": "Phase 0 capture slice: pages-group tools copied from D:/Coding/OpenCode/user/tmp/opencode/phase0/captures/ai-tools-on-all.json (Bun GET /api/ai/tools with ai.tools enabled, all groups on) on 2026-12-16 for Rust migration Phase 4 Round B parity tests. Round C (2026-12-16) mounted the three diagram tools; Phase 5 Round B (2026-12-16) mounted getApiPagesByIdAttachments, so the Rust manifest now equals this list exactly (17 tools).",
   "tools": [
     {
       "name": "getApiPages",

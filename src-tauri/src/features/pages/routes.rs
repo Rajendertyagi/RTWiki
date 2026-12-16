@@ -24,10 +24,10 @@
 //! them from `/openapi.json` — so no untagged route can enter the
 //! derived AI manifest.
 //!
-//! Deferred (not mounted): `GET /api/pages/{id}/attachments`,
-//! which needs the attachments slice (Phase 5 task 3). It stays
-//! absent from the spec and the manifest until that round lands;
-//! the parity tests assert its absence.
+//! `GET /api/pages/{id}/attachments` is owned by the attachments
+//! slice (Phase 5 Round B): its handler lives in
+//! `features/attachments/routes.rs` and is registered in
+//! `pages_router` below, under Bun's mount.
 
 use super::diagrams::{
   extract_diagrams, parse_diagram_index, update_diagram_source, DiagramEntry,
@@ -375,7 +375,7 @@ fn is_integer(value: f64) -> bool {
 // installed Zod build; field order is schema declaration order)
 // ---------------------------------------------------------------------------
 
-fn received(value: Option<&Value>) -> &'static str {
+pub(crate) fn received(value: Option<&Value>) -> &'static str {
   match value {
     None => "undefined",
     Some(Value::Null) => "null",
@@ -387,7 +387,7 @@ fn received(value: Option<&Value>) -> &'static str {
   }
 }
 
-fn expected_string(value: Option<&Value>) -> Result<String, String> {
+pub(crate) fn expected_string(value: Option<&Value>) -> Result<String, String> {
   match value.and_then(Value::as_str) {
     Some(s) => Ok(s.to_string()),
     None => Err(format!(
@@ -397,7 +397,7 @@ fn expected_string(value: Option<&Value>) -> Result<String, String> {
   }
 }
 
-fn body_object(body: &Value) -> Result<&Map<String, Value>, String> {
+pub(crate) fn body_object(body: &Value) -> Result<&Map<String, Value>, String> {
   body.as_object().ok_or_else(|| {
     format!(
       "Invalid input: expected object, received {}",
@@ -421,7 +421,7 @@ fn check_title(title: &str) -> Result<(), String> {
   Ok(())
 }
 
-fn enum_error(options: &[&str]) -> String {
+pub(crate) fn enum_error(options: &[&str]) -> String {
   let joined = options
     .iter()
     .map(|option| format!("\"{option}\""))
@@ -500,7 +500,7 @@ fn opt_bool(obj: &Map<String, Value>, key: &str) -> Result<Option<bool>, String>
 /// JSON number to `i64` when it is integral (Zod `.int()` accepts
 /// `1.0`/`1e2`); magnitudes past `i64` saturate, which preserves the
 /// comparisons the service makes (version conflict / position clamp).
-fn json_int(value: &Value) -> Option<i64> {
+pub(crate) fn json_int(value: &Value) -> Option<i64> {
   let number = value.as_number()?;
   if let Some(int) = number.as_i64() {
     return Some(int);
@@ -1564,6 +1564,11 @@ pub fn pages_router() -> Router<Arc<AppState>> {
       get(get_page)
         .patch(update_page)
         .delete(delete_page)
+        .fallback(method_not_found),
+    )
+    .route(
+      "/{id}/attachments",
+      get(crate::features::attachments::routes::list_page_attachments)
         .fallback(method_not_found),
     )
     .route("/{id}/diagrams", get(list_diagrams).fallback(method_not_found))
