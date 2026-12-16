@@ -568,11 +568,12 @@ async fn sweep_health_openapi_ai_tools() {
   let res = get(r, "/api/ai/tools").await;
   assert_ok(&res, StatusCode::OK, true, "GET /api/ai/tools (enabled)");
   let tools = json_body(&res)["tools"].as_array().expect("tools").clone();
-  assert_eq!(tools.len(), 28, "ai-safe tools: pages incl. diagrams + page-attachments, schedule, attachment reads, settings reads");
+  assert_eq!(tools.len(), 31, "ai-safe tools: pages incl. diagrams + page-attachments, import, schedule, attachments, settings");
   assert!(tools.iter().all(|tool| tool["path"]
     .as_str()
     .is_some_and(|path| {
       path.starts_with("/api/pages")
+        || path.starts_with("/api/import")
         || path.starts_with("/api/schedule")
         || path.starts_with("/api/attachments")
         || path.starts_with("/api/settings")
@@ -643,29 +644,32 @@ async fn sweep_deferred_routes_answer_bun_not_found() {
   let fx = make_fixture();
   let r = &fx.router;
 
-  // Phase 7 (ingest pipeline + parser-dependent conversion):
-  // attachment upload, attachment markdown, and the import family.
+  // Phase 7 routes are mounted now: their shared envelope and Bun's
+  // pre-parse refusals are exercised here; exact bodies live in
+  // `attachments_api.rs` / `import_api.rs`.
   let res = post_json(r, "/api/attachments", &json!({})).await;
-  assert_error(&res, StatusCode::NOT_FOUND, true, "POST /api/attachments (Phase 7)");
-  assert_eq!(json_body(&res), json!({"error": "Not found"}));
+  assert_error(&res, StatusCode::BAD_REQUEST, true, "POST /api/attachments");
+  assert_eq!(json_body(&res), json!({"error": "No file provided"}));
 
   let res = get(r, &format!("/api/attachments/{MISSING}/markdown")).await;
-  assert_error(&res, StatusCode::NOT_FOUND, true, "GET attachment markdown (Phase 7)");
+  assert_error(&res, StatusCode::NOT_FOUND, true, "GET attachment markdown");
   assert_eq!(json_body(&res), json!({"error": "Not found"}));
 
-  for path in [
-    "/api/import",
-    "/api/import/preview",
-    "/api/import/confirm",
-    "/api/import/file-note-revision",
-  ] {
+  for path in ["/api/import", "/api/import/preview", "/api/import/file-note-revision"] {
     let res = post_json(r, path, &json!({})).await;
-    assert_error(&res, StatusCode::NOT_FOUND, true, &format!("POST {path} (Phase 7)"));
-    assert_eq!(json_body(&res), json!({"error": "Not found"}));
+    assert_error(&res, StatusCode::UNSUPPORTED_MEDIA_TYPE, true, &format!("POST {path}"));
+    assert_eq!(
+      json_body(&res),
+      json!({"error": "This endpoint accepts a multipart file upload.", "code": "wrong_media_type"})
+    );
   }
+  let res = post_json(r, "/api/import/confirm", &json!({})).await;
+  assert_error(&res, StatusCode::BAD_REQUEST, true, "POST /api/import/confirm");
+  assert_eq!(json_body(&res)["code"], json!("invalid_field"));
+  // Discard is idempotent: an unknown preview id is a successful no-op.
   let res = delete(r, &format!("/api/import/preview/{MISSING}")).await;
-  assert_error(&res, StatusCode::NOT_FOUND, true, "DELETE import preview (Phase 7)");
-  assert_eq!(json_body(&res), json!({"error": "Not found"}));
+  assert_ok(&res, StatusCode::OK, true, "DELETE import preview");
+  assert_eq!(json_body(&res), json!({"ok": true}));
 
   // Phase 8 (backup/restore lifecycle): the whole backup family.
   let res = get(r, "/api/backup").await;

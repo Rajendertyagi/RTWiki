@@ -513,6 +513,32 @@ pub fn utf16_len(text: &str) -> usize {
   text.encode_utf16().count()
 }
 
+/// True for the ECMAScript `\s` set (WhiteSpace + LineTerminator + BOM),
+/// the one definition used by every JS-semantics flatten/trim in the
+/// backend (`/\s+/g` collapses, `String.prototype.trim`). Note this is
+/// deliberately *not* Rust's `char::is_whitespace`: JS includes U+FEFF and
+/// excludes U+0085.
+pub fn is_js_whitespace(c: char) -> bool {
+  matches!(
+    c,
+    '\u{0009}'
+      | '\u{000A}'
+      | '\u{000B}'
+      | '\u{000C}'
+      | '\u{000D}'
+      | '\u{0020}'
+      | '\u{00A0}'
+      | '\u{1680}'
+      | '\u{2000}'..='\u{200A}'
+      | '\u{2028}'
+      | '\u{2029}'
+      | '\u{202F}'
+      | '\u{205F}'
+      | '\u{3000}'
+      | '\u{FEFF}'
+  )
+}
+
 /// Flatten text for the search index exactly as Bun does
 /// (`.replace(/\s+/g, ' ').trim().slice(0, cap)`), returning the text and
 /// whether the cap truncated it. Slicing stops at a char boundary at or
@@ -523,7 +549,7 @@ pub fn flatten_search_text(raw: &str, max_units: usize) -> (String, bool) {
   let mut pending_space = false;
   let mut truncated = false;
   for ch in raw.chars() {
-    if ch.is_whitespace() {
+    if is_js_whitespace(ch) {
       pending_space = !out.is_empty();
       continue;
     }
@@ -659,6 +685,12 @@ mod tests {
     let (text, truncated) = flatten_search_text("  a \n\t b  c ", 100);
     assert_eq!(text, "a b c");
     assert!(!truncated);
+    // JS `\s` includes the BOM and excludes U+0085 NEL; Rust's
+    // `char::is_whitespace` is the other way round, so the shared JS set
+    // is what must be applied.
+    assert_eq!(flatten_search_text("a\u{feff}b", 100).0, "a b");
+    assert_eq!(flatten_search_text("\u{feff}a", 100).0, "a");
+    assert_eq!(flatten_search_text("a\u{85}b", 100).0, "a\u{85}b");
     let (text, truncated) = flatten_search_text("abcdef", 3);
     assert_eq!(text, "abc");
     assert!(truncated);

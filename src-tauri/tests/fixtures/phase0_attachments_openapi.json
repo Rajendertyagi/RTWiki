@@ -1,7 +1,43 @@
 {
-  "_provenance": "Phase 0 capture slice: copied from D:/Coding/OpenCode/user/tmp/opencode/phase0/captures/openapi.json (Bun GET /openapi.json) on 2026-12-16 for Rust migration Phase 5 Round B parity tests. Contains the three ported ai-safe attachment read paths; the upload (POST /api/attachments) and markdown conversion (GET /api/attachments/{id}/markdown) operations are deferred to Phase 7 and intentionally excluded here.",
+  "_provenance": "Phase 0 capture slice: copied from D:/Coding/OpenCode/user/tmp/opencode/phase0/captures/openapi.json (Bun GET /openapi.json) on 2026-12-16 for Rust migration parity tests. Updated in Phase 7 to include the upload (POST /api/attachments) and markdown conversion (GET /api/attachments/{id}/markdown) operations.",
   "paths": {
     "/api/attachments": {
+      "post": {
+        "operationId": "postApiAttachments",
+        "tags": [
+          "ai-safe"
+        ],
+        "summary": "Upload an attachment",
+        "description": "Stores an image or document through the single shared ingest pipeline.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "file": {
+                    "type": "string",
+                    "format": "binary",
+                    "description": "The file to upload."
+                  }
+                },
+                "required": [
+                  "file"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Stored attachment"
+          },
+          "415": {
+            "description": "Unsupported file"
+          }
+        }
+      },
       "get": {
         "operationId": "getApiAttachments",
         "tags": [
@@ -79,6 +115,46 @@
           },
           "404": {
             "description": "Not found"
+          }
+        },
+        "parameters": [
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "path",
+            "name": "id",
+            "required": true
+          }
+        ]
+      }
+    },
+    "/api/attachments/{id}/markdown": {
+      "get": {
+        "operationId": "getApiAttachmentsByIdMarkdown",
+        "tags": [
+          "ai-safe"
+        ],
+        "summary": "Convert an attachment to Markdown",
+        "description": "Returns JSON text (never markup) for any server-convertible document. Legacy Office files are not convertible.",
+        "responses": {
+          "200": {
+            "description": "Converted document"
+          },
+          "404": {
+            "description": "Not found"
+          },
+          "413": {
+            "description": "Attachment too large"
+          },
+          "415": {
+            "description": "Not a convertible document"
+          },
+          "422": {
+            "description": "Not convertible (legacy, empty, encrypted or failed)"
+          },
+          "503": {
+            "description": "Attachments unavailable"
           }
         },
         "parameters": [

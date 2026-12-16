@@ -252,6 +252,23 @@ pub fn delete_attachment_core(conn: &mut Connection, id: &str) -> AttachmentResu
   Ok(changed > 0)
 }
 
+/// The stored blob length of a living attachment (`getAttachmentByteSize`),
+/// or `None` when the row is missing or its `data` is NULL (a legacy
+/// signature-less row, ADR-023).
+pub fn get_attachment_byte_size_core(
+  conn: &mut Connection,
+  id: &str,
+) -> AttachmentResult<Option<i64>> {
+  let len: Option<Option<i64>> = conn
+    .query_row(
+      "SELECT length(data) FROM attachments WHERE id = ? AND deleted_at IS NULL",
+      params![id],
+      |row| row.get(0),
+    )
+    .optional()?;
+  Ok(len.flatten())
+}
+
 // ---------------------------------------------------------------------------
 // Import provenance reads (`provenance-repository.ts`, read half)
 // ---------------------------------------------------------------------------
@@ -293,4 +310,87 @@ pub fn get_import_source_by_page_core(
     .query_row(&sql, params![page_id], import_source_row_to_record)
     .optional()?;
   Ok(row)
+}
+
+// ---------------------------------------------------------------------------
+// Ingest write path (Phase 7): `insertAttachment` / `insertImportSource`
+// ---------------------------------------------------------------------------
+
+/// One new attachment row (`insertAttachment`'s record argument,
+/// `attachment-repository.ts:92-99`), with the bytes always present on the
+/// ingest path (ADR-023 D1-A).
+pub struct NewAttachment {
+  pub id: String,
+  pub mime_type: String,
+  pub byte_size: i64,
+  pub kind: String,
+  pub extracted_text: Option<String>,
+  pub original_name: Option<String>,
+  pub checksum: Option<String>,
+  pub data: Option<Vec<u8>>,
+  /// New rows are living unless a caller explicitly seeds a trashed fixture.
+  pub deleted_at: Option<String>,
+}
+
+/// Inserts one attachment: bytes and metadata in one statement, so an
+/// attachment can never exist as one without the other. `bytes_stored` is
+/// derived from `data`, never trusted from the caller.
+pub fn insert_attachment_core(
+  conn: &mut Connection,
+  record: &NewAttachment,
+) -> AttachmentResult<()> {
+  let bytes_stored: i64 = if record.data.is_none() { 0 } else { 1 };
+  conn.execute(
+    "INSERT INTO attachments (id, mime_type, byte_size, kind, extracted_text, original_name, checksum, data, bytes_stored, deleted_at) \
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    params![
+      record.id,
+      record.mime_type,
+      record.byte_size,
+      record.kind,
+      record.extracted_text,
+      record.original_name,
+      record.checksum,
+      record.data,
+      bytes_stored,
+      record.deleted_at,
+    ],
+  )?;
+  Ok(())
+}
+
+/// One new provenance snapshot (`insertImportSource`'s record,
+/// `provenance-repository.ts:53-75`).
+pub struct NewImportSource {
+  pub id: String,
+  pub page_id: String,
+  pub attachment_id: String,
+  pub source_kind: String,
+  pub original_name: String,
+  pub byte_size: i64,
+  pub checksum: String,
+  pub mime_type: String,
+}
+
+/// Writes one provenance snapshot. All values are bound parameters.
+pub fn insert_import_source_core(
+  conn: &mut Connection,
+  record: &NewImportSource,
+) -> AttachmentResult<()> {
+  conn.execute(
+    "INSERT INTO import_sources
+       (id, page_id, attachment_id, source_kind, original_name, byte_size, checksum, mime_type)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+    params![
+      record.id,
+      record.page_id,
+      record.attachment_id,
+      record.source_kind,
+      record.original_name,
+      record.byte_size,
+      record.checksum,
+      record.mime_type,
+    ],
+  )?;
+  Ok(())
 }

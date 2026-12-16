@@ -129,13 +129,16 @@ pub async fn health(State(state): State<Arc<AppState>>, req: Request<Body>) -> R
     crate::features::pages::routes::move_page,
     crate::features::pages::routes::duplicate_page,
     crate::features::pages::routes::restore_page,
+    crate::features::import::routes::import_file,
     crate::features::schedule::routes::list_entries,
     crate::features::schedule::routes::get_entry,
     crate::features::schedule::routes::list_reminders,
     crate::features::schedule::routes::get_reminder,
+    crate::features::attachments::routes::upload_attachment,
     crate::features::attachments::routes::list_attachments,
     crate::features::attachments::routes::download_attachment,
     crate::features::attachments::routes::get_attachment_text,
+    crate::features::attachments::routes::get_attachment_markdown,
     crate::features::settings::routes::get_server_settings,
     crate::features::settings::routes::get_desktop_settings,
     crate::features::settings::routes::get_appearance_settings,
@@ -452,22 +455,21 @@ mod tests {
       Some(OPENAPI_DESCRIPTION)
     );
     let paths = spec["paths"].as_object().expect("paths");
-    // The ten Round B pages paths plus the two Round C diagram
-    // paths (sixteen operations), the Phase 5 page-attachments read,
-    // the four Phase 5 schedule reads, the three Phase 5 attachment
-    // reads and the four settings reads (twenty-four paths,
-    // twenty-eight operations). Bun's document has no `/health` path
-    // (unannotated routes are skipped by `generateSpecs`), so
-    // neither does this one.
-    assert_eq!(paths.len(), 24, "pages + schedule + attachments + settings paths: {paths:?}");
+    // The Phase 4-5 paths plus the Phase 7 import and attachment upload /
+    // Markdown operations (twenty-six paths, thirty-one operations).
+    // Bun's document has no `/health` path (unannotated routes are skipped by
+    // `generateSpecs`), so neither does this one.
+    assert_eq!(paths.len(), 26, "pages + import + schedule + attachments + settings paths: {paths:?}");
     assert!(!paths.contains_key("/health"), "/health must be absent: {paths:?}");
     assert!(paths.contains_key("/api/pages/{id}/diagrams"));
     assert!(paths.contains_key("/api/pages/{id}/diagrams/{index}"));
     assert!(paths.contains_key("/api/pages/{id}/attachments"));
+    assert!(paths.contains_key("/api/import"));
     assert!(paths.contains_key("/api/schedule/entries"));
     assert!(paths.contains_key("/api/attachments"));
     assert!(paths.contains_key("/api/attachments/{id}"));
     assert!(paths.contains_key("/api/attachments/{id}/text"));
+    assert!(paths.contains_key("/api/attachments/{id}/markdown"));
     assert!(paths.contains_key("/api/settings/ai-tools"));
     // Bun emits top-level `"components": {}`; utoipa omits it, so
     // generate_spec adds it (see normalization above).
@@ -493,6 +495,7 @@ mod tests {
         "/api/pages/{id}/move",
         "/api/pages/{id}/duplicate",
         "/api/pages/{id}/restore",
+        "/api/import",
         "/api/schedule/entries",
         "/api/schedule/entries/{id}",
         "/api/schedule/reminders",
@@ -500,6 +503,7 @@ mod tests {
         "/api/attachments",
         "/api/attachments/{id}",
         "/api/attachments/{id}/text",
+        "/api/attachments/{id}/markdown",
         "/api/settings/server",
         "/api/settings/desktop",
         "/api/settings/appearance",
@@ -510,16 +514,16 @@ mod tests {
     // Byte-stable: regenerating yields the identical string.
     let (_, text2) = generate_spec();
     assert_eq!(text, text2);
-    // The derived manifest is exactly the twenty-eight ai-safe
-    // operations (seventeen pages incl. diagrams and page
-    // attachments, four schedule reads, three attachment reads,
-    // four settings reads).
+    // The derived manifest is exactly the thirty-one ai-safe operations
+    // (seventeen pages incl. diagrams and page attachments, the import,
+    // four schedule reads, five attachment operations, four settings reads).
     let tools = derive_ai_tools(&spec);
-    assert_eq!(tools.len(), 28, "ai-safe operations: {tools:?}");
+    assert_eq!(tools.len(), 31, "ai-safe operations: {tools:?}");
     assert!(tools.iter().all(|tool| tool["path"]
       .as_str()
       .is_some_and(|path| {
         path.starts_with("/api/pages")
+          || path.starts_with("/api/import")
           || path.starts_with("/api/schedule")
           || path.starts_with("/api/attachments")
           || path.starts_with("/api/settings")

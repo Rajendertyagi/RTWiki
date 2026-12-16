@@ -1374,9 +1374,10 @@ async fn openapi_pages_paths_match_phase0_capture() {
   }
   // The document also carries the Phase 5 schedule/attachment/
   // settings reads (asserted against their own fixtures in
-  // settings_api.rs / schedule_api.rs / attachments_api.rs); the
-  // pages slice is exactly the fixture set.
-  assert_eq!(rust_paths.len(), 24, "pages + schedule + attachments + settings paths");
+  // settings_api.rs / schedule_api.rs / attachments_api.rs) and the
+  // Phase 7 import and upload/markdown operations (import_api.rs /
+  // attachments_api.rs); the pages slice is exactly the fixture set.
+  assert_eq!(rust_paths.len(), 26, "pages + import + schedule + attachments + settings paths");
 
   // Path order matches the Bun capture order (utoipa
   // `preserve_path_order`). The fixture's paths are in true capture

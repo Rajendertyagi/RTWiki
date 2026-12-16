@@ -4,6 +4,7 @@
 //! the service layer is Round B.
 
 pub mod attachments;
+pub mod import;
 pub mod pages;
 pub mod schedule;
 pub mod settings;

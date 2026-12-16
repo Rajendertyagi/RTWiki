@@ -8,13 +8,13 @@
 //!
 //! | Bun route | Rust |
 //! |---|---|
-//! | `POST /api/attachments` (ai-safe upload) | **Deferred — Phase 7** (ingest pipeline); falls through to the router `notFound` body |
+//! | `POST /api/attachments` (ai-safe upload) | `upload_attachment` (Phase 7; one shared ingest pipeline) |
 //! | `GET /api/attachments` (ai-safe list) | `list_attachments` |
 //! | `GET /api/attachments/trash` | `list_trash` (undocumented, unannotated) |
 //! | `GET /api/attachments/{id}` (ai-safe download) | `download_attachment` |
 //! | `GET /api/attachments/{id}/view` | `view_attachment` (undocumented, unannotated) |
 //! | `GET /api/attachments/{id}/text` (ai-safe) | `get_attachment_text` |
-//! | `GET /api/attachments/{id}/markdown` (ai-safe) | **Deferred — Phase 7** (parser-dependent); unmounted |
+//! | `GET /api/attachments/{id}/markdown` (ai-safe) | `get_attachment_markdown` (Phase 7) |
 //! | `DELETE /api/attachments/{id}` | `soft_delete_attachment` (undocumented) |
 //! | `POST /api/attachments/{id}/restore` | `restore_attachment` (undocumented) |
 //! | `DELETE /api/attachments/{id}/permanent` | `permanent_delete_attachment` (undocumented) |
@@ -28,21 +28,27 @@
 //! has no Rust counterpart: the embedded backend always has its data
 //! directory, so the 503 branch is unreachable and unported.
 //!
-//! OpenAPI: the four ported `ai-safe` operations are annotated with the
-//! exact capture `operationId`s, summaries, descriptions and
-//! parameters (Phase 0 capture). The deferred ai-safe operations
-//! (`postApiAttachments`, `getApiAttachmentsByIdMarkdown`,
-//! `postApiImport`) stay absent from the spec and the manifest until
-//! Phase 7, and the undocumented operations stay unannotated, exactly
-//! as Bun's `generateSpecs` skip leaves them out.
+//! OpenAPI: the six ported `ai-safe` operations are annotated with the
+//! exact capture `operationId`s, summaries, descriptions, parameters and
+//! request bodies (Phase 0 capture). The undocumented operations stay
+//! unannotated, exactly as Bun's `generateSpecs` skip leaves them out.
 
 use super::models::{
-  accepted_document_format_for, content_disposition, has_extracted_text, is_servable_document,
-  AttachmentKind, DOCUMENT_CONTENT_SECURITY_POLICY, DOCUMENT_VIEW_CONTENT_SECURITY_POLICY,
+  accepted_document_format_for, content_disposition, has_extracted_text, is_legacy_office_mime_type,
+  is_servable_document, AttachmentKind, DOCUMENT_CONTENT_SECURITY_POLICY,
+  DOCUMENT_VIEW_CONTENT_SECURITY_POLICY,
 };
 use super::service::{self, AttachmentDownload};
 use crate::core::error::{internal_error_response, json_error, json_error_with_code, not_found_response};
 use crate::core::state::AppState;
+use crate::documents::trait_api::{DocumentParseError, ParseLimits};
+use crate::features::import::models::{
+  IngestDependencies, IngestFailure, IngestFileInput, IngestRejectionReason,
+};
+use crate::features::import::pipeline::{self, CommitError};
+use crate::features::import::routes::{
+  read_multipart_with_limit, MultipartPolicy, MultipartReadError,
+};
 use crate::features::pages::models::is_js_whitespace;
 use crate::http::with_document_csp;
 use axum::{
@@ -136,7 +142,7 @@ fn query_first<'a>(query: Option<&'a str>, name: &str) -> Option<String> {
 /// JS `Number(raw)` for the pagination parameters
 /// (`attachment-routes.ts:326-327`): whitespace-trimmed, empty is 0,
 /// `0x`/`0b`/`0o` literals accepted, anything unparseable is NaN.
-fn js_number(raw: &str) -> f64 {
+pub(crate) fn js_number(raw: &str) -> f64 {
   let trimmed = raw.trim_matches(is_js_whitespace);
   if trimmed.is_empty() {
     return 0.0;
@@ -150,7 +156,7 @@ fn js_number(raw: &str) -> f64 {
   trimmed.parse::<f64>().unwrap_or(f64::NAN)
 }
 
-fn is_integer(value: f64) -> bool {
+pub(crate) fn is_integer(value: f64) -> bool {
   value.is_finite() && value.fract() == 0.0
 }
 
@@ -322,6 +328,352 @@ pub(crate) async fn get_attachment_text(
   }
 }
 
+/// Documentation-only multipart schema for `POST /api/attachments`, matching
+/// Bun's `MULTIPART_FILE_REQUEST_BODY` exactly.
+struct AttachmentMultipartForm;
+impl utoipa::PartialSchema for AttachmentMultipartForm {
+  fn schema() -> utoipa::openapi::RefOr<utoipa::openapi::schema::Schema> {
+    crate::features::pages::routes::schema_from(json!({
+      "type": "object",
+      "properties": {
+        "file": {
+          "type": "string",
+          "format": "binary",
+          "description": "The file to upload."
+        }
+      },
+      "required": ["file"]
+    }))
+  }
+}
+impl utoipa::ToSchema for AttachmentMultipartForm {}
+
+/// The attachment-route answer for an ingest refusal
+/// (`rejectIngest`, `attachment-routes.ts:748-769`): only reasons this route
+/// has always had words for keep them; everything else is a safe generic 400.
+fn reject_ingest(failure: &IngestFailure) -> Response {
+  let (status, message): (StatusCode, String) = match failure.reason {
+    IngestRejectionReason::Empty => (StatusCode::BAD_REQUEST, "That file is empty".to_string()),
+    IngestRejectionReason::UnsupportedType => (
+      StatusCode::UNSUPPORTED_MEDIA_TYPE,
+      "That file type is not supported. Try an image, a PDF, or a Word, PowerPoint, Excel, OpenDocument or RTF file.".to_string(),
+    ),
+    IngestRejectionReason::SvgNotSupported => (
+      StatusCode::UNSUPPORTED_MEDIA_TYPE,
+      "SVG images are not supported. Use a PNG, JPEG, GIF, WebP, AVIF or BMP file.".to_string(),
+    ),
+    IngestRejectionReason::TooManyPixels => (
+      StatusCode::UNSUPPORTED_MEDIA_TYPE,
+      format!(
+        "Image is larger than the {} megapixel limit.",
+        crate::core::config::PROVISIONAL_MAX_IMAGE_PIXELS / 1_000_000
+      ),
+    ),
+    IngestRejectionReason::ExtractFailed => (
+      StatusCode::UNSUPPORTED_MEDIA_TYPE,
+      "That document could not be opened. It may be damaged, or too large to read — try opening it and saving a fresh copy.".to_string(),
+    ),
+    IngestRejectionReason::LegacyOffice => (
+      StatusCode::UNSUPPORTED_MEDIA_TYPE,
+      "Save as .docx, .xlsx or .pptx and try again.".to_string(),
+    ),
+    IngestRejectionReason::PasswordProtected => (
+      StatusCode::UNSUPPORTED_MEDIA_TYPE,
+      "This file is password-protected. Remove the password and try again.".to_string(),
+    ),
+    _ => {
+      return json_error_with_code(
+        StatusCode::BAD_REQUEST,
+        "That file could not be added",
+        "invalid_field",
+      )
+    }
+  };
+  json_error_with_code(status, &message, failure.reason.as_str())
+}
+
+/// `POST /api/attachments` (ai-safe upload, `attachment-routes.ts:228-300`):
+/// the one shared ingest pipeline, attachment-only. The body limit (100 MiB)
+/// applies before the multipart body is buffered.
+#[utoipa::path(
+  post,
+  path = "/api/attachments",
+  operation_id = "postApiAttachments",
+  tags = ["ai-safe"],
+  summary = "Upload an attachment",
+  description = "Stores an image or document through the single shared ingest pipeline.",
+  request_body(content = inline(AttachmentMultipartForm), content_type = "multipart/form-data"),
+  responses(
+    (status = 201, description = "Stored attachment"),
+    (status = 415, description = "Unsupported file"),
+  )
+)]
+pub(crate) async fn upload_attachment(
+  State(state): State<Arc<AppState>>,
+  req: Request<Body>,
+) -> Response {
+  let form = match read_multipart_with_limit(
+    req,
+    crate::core::config::PROVISIONAL_MAX_ATTACHMENT_SIZE_BYTES as usize,
+    MultipartPolicy::ParseOnlyMultipart,
+  )
+  .await
+  {
+    Ok(form) => form,
+    // The attachment route's onError body carries no code.
+    Err(MultipartReadError::TooLarge) => {
+      return json_error(StatusCode::PAYLOAD_TOO_LARGE, "That file is too large")
+    }
+    Err(MultipartReadError::WrongMediaType) => {
+      return json_error(StatusCode::BAD_REQUEST, "No file provided")
+    }
+    Err(MultipartReadError::Malformed) => return internal_error_response(),
+  };
+  let Some(file) = form.last_file("file") else {
+    return json_error(StatusCode::BAD_REQUEST, "No file provided");
+  };
+  if file.bytes.is_empty() {
+    return reject_ingest(&IngestFailure::reject(
+      IngestRejectionReason::Empty,
+      400,
+      "That file is empty.",
+    ));
+  }
+
+  let deps = IngestDependencies::new(state.parser_pool.clone());
+  let input = IngestFileInput::attachment(
+    file.bytes.clone(),
+    file.content_type.clone(),
+    file.file_name.clone(),
+  );
+  let committed = match pipeline::ingest_file(&state.db, input, &deps).await {
+    Ok(committed) => committed,
+    Err(CommitError::Refused(failure)) => return reject_ingest(&failure),
+    Err(CommitError::Validation(message)) => {
+      return json_error_with_code(StatusCode::BAD_REQUEST, &message, "invalid_field")
+    }
+    Err(CommitError::Internal(_)) => {
+      return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Could not store the file")
+    }
+  };
+
+  if committed
+    .warnings
+    .iter()
+    .any(|warning| warning.code == "document_size_warning")
+  {
+    state.logger.warn(
+      "Large document accepted",
+      &[
+        ("event", json!("document_size_warning")),
+        ("bytes", json!(committed.byte_size)),
+      ],
+    );
+  }
+
+  let record = match service::get_living(&state.db, &committed.attachment_id).await {
+    Ok(Some(record)) => record,
+    Ok(None) => {
+      return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Could not store the file")
+    }
+    Err(_) => return internal_error_response(),
+  };
+  let mut body = json!({ "attachment": service::to_response_value(&record) });
+  if let Some(warning) = committed.warnings.first() {
+    body["warning"] = json!({"code": warning.code, "message": warning.message});
+  }
+  (StatusCode::CREATED, Json(body)).into_response()
+}
+
+/// `GET /api/attachments/{id}/markdown` (ai-safe,
+/// `attachment-routes.ts:516-624`): structured Markdown as JSON text, never
+/// markup. Re-runs the conversion per request through the same parser
+/// boundary the ingest path uses.
+#[utoipa::path(
+  get,
+  path = "/api/attachments/{id}/markdown",
+  operation_id = "getApiAttachmentsByIdMarkdown",
+  tags = ["ai-safe"],
+  summary = "Convert an attachment to Markdown",
+  description = "Returns JSON text (never markup) for any server-convertible document. Legacy Office files are not convertible.",
+  params(("id" = String, Path)),
+  responses(
+    (status = 200, description = "Converted document"),
+    (status = 404, description = "Not found"),
+    (status = 413, description = "Attachment too large"),
+    (status = 415, description = "Not a convertible document"),
+    (status = 422, description = "Not convertible (legacy, empty, encrypted or failed)"),
+    (status = 503, description = "Attachments unavailable"),
+  )
+)]
+pub(crate) async fn get_attachment_markdown(
+  State(state): State<Arc<AppState>>,
+  Path(id): Path<String>,
+) -> Response {
+  let record = match service::get_living(&state.db, &id).await {
+    Ok(Some(record)) => record,
+    Ok(None) => return not_found(),
+    Err(_) => return internal_error_response(),
+  };
+  let format = accepted_document_format_for(Some(&record.mime_type));
+  if record.kind != AttachmentKind::Document {
+    return json_error(StatusCode::UNSUPPORTED_MEDIA_TYPE, "Only documents can be converted");
+  }
+  let legacy_body = || {
+    (
+      StatusCode::UNPROCESSABLE_ENTITY,
+      Json(json!({
+        "error": "Legacy Office files are view-only; save as a modern format to convert them.",
+        "code": "legacy_view_only",
+        "format": format.map(|format| format.ext),
+      })),
+    )
+      .into_response()
+  };
+  if is_legacy_office_mime_type(Some(&record.mime_type)) {
+    return legacy_body();
+  }
+  let byte_size = match service::get_byte_size(&state.db, &record.id).await {
+    Ok(size) => size,
+    Err(_) => return internal_error_response(),
+  };
+  let Some(byte_size) = byte_size else {
+    return json_error_with_code(
+      StatusCode::UNPROCESSABLE_ENTITY,
+      "The stored bytes are unavailable.",
+      "bytes_unavailable",
+    );
+  };
+  if byte_size as u64 > crate::core::config::PROVISIONAL_MAX_ATTACHMENT_SIZE_BYTES {
+    return json_error(
+      StatusCode::PAYLOAD_TOO_LARGE,
+      "This document is too large to convert.",
+    );
+  }
+  let bytes = match service::get_download(&state.db, &record.id).await {
+    Ok(Some(download)) if download.bytes.blob_len.is_some() => download.bytes.bytes,
+    Ok(_) => {
+      return json_error_with_code(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "The stored bytes are unavailable.",
+        "bytes_unavailable",
+      )
+    }
+    Err(_) => return internal_error_response(),
+  };
+
+  let limits = ParseLimits::default();
+  let detected =
+    match crate::documents::detect::detect_document(&bytes, Some(&record.mime_type), &limits) {
+      Ok(detected) => detected,
+      Err(DocumentParseError::UnsupportedType) => {
+        return json_error(
+          StatusCode::UNSUPPORTED_MEDIA_TYPE,
+          "This file is not a convertible document.",
+        )
+      }
+      Err(DocumentParseError::LegacyOffice) => {
+        return (
+          StatusCode::UNPROCESSABLE_ENTITY,
+          Json(json!({
+            "error": "Legacy Office files are view-only.",
+            "code": "legacy_view_only",
+            "format": format.map(|format| format.ext),
+          })),
+        )
+          .into_response();
+      }
+      Err(error) => {
+        let reason = error.rejection_reason();
+        return json_error_with_code(
+          StatusCode::UNPROCESSABLE_ENTITY,
+          &format!("The document could not be read ({reason})."),
+          reason,
+        );
+      }
+    };
+
+  let deps = IngestDependencies::new(state.parser_pool.clone());
+  let mut images: Vec<String> = Vec::new();
+  let mut warnings: Vec<serde_json::Value> = Vec::new();
+  let markdown: String = match detected {
+    crate::documents::detect::DetectedDocument::LegacyDocument { format } => {
+      return (
+        StatusCode::UNPROCESSABLE_ENTITY,
+        Json(json!({
+          "error": "Legacy Office files are view-only.",
+          "code": "legacy_view_only",
+          "format": format.ext(),
+        })),
+      )
+        .into_response()
+    }
+    crate::documents::detect::DetectedDocument::SignaturelessText {
+      format,
+      raw_text,
+      ..
+    } => {
+      if format.ext() == "csv" {
+        let (converted, converted_warnings) = pipeline::csv_to_markdown(&raw_text);
+        warnings.extend(converted_warnings.iter().map(|warning| {
+          json!({"code": warning.code, "message": warning.message})
+        }));
+        converted
+      } else {
+        raw_text
+      }
+    }
+    crate::documents::detect::DetectedDocument::Container { format } => {
+      let extracted = match pipeline::extract_through_worker(format, &bytes, &deps).await {
+        Ok(extracted) => extracted,
+        // Conversion refusal, exactly as Bun's `documentToMarkdown` failure
+        // branch: the route answers one code and one message regardless of
+        // the parser's internal reason (the ingest route is where the finer
+        // refusal codes belong).
+        Err(_) => {
+          return json_error_with_code(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "This document could not be converted into editable content.",
+            "conversion_failed",
+          )
+        }
+      };
+      for warning in &extracted.warnings {
+        warnings.push(json!({"code": warning.code, "message": warning.message}));
+      }
+      images = extracted
+        .images
+        .iter()
+        .map(|image| image.name.clone())
+        .collect();
+      match extracted
+        .markdown
+        .as_deref()
+        .filter(|markdown| !markdown.trim().is_empty())
+      {
+        Some(markdown) => markdown.to_string(),
+        None => {
+          return json_error_with_code(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "This document could not be converted into editable content.",
+            "conversion_failed",
+          )
+        }
+      }
+    }
+  };
+
+  let (sliced, truncated) =
+    pipeline::slice_utf16_units(&markdown, crate::core::config::MAX_TEXT_SOURCE_CHARS);
+  Json(json!({
+    "markdown": sliced,
+    "truncated": truncated,
+    "images": images,
+    "warnings": warnings,
+  }))
+  .into_response()
+}
+
 /// `GET /api/pages/{id}/attachments` (`pages.ts:384-412`): the living
 /// attachments a page references, in reference order. Registered in
 /// the pages router; the handler lives here with the slice that owns
@@ -457,12 +809,15 @@ pub(crate) async fn permanent_delete_attachment(
 // ---------------------------------------------------------------------------
 
 /// The attachments router (`app.route('/api/attachments', …)`,
-/// `app.ts:286`). `POST /` (upload) and `GET /{id}/markdown` are
-/// deliberately unmounted — Phase 7 — so they fall through to the
-/// router `notFound` body, asserted in tests.
+/// `app.ts:286`).
 pub fn attachments_router() -> Router<Arc<AppState>> {
   Router::new()
-    .route("/", get(list_attachments).fallback(method_not_found))
+    .route(
+      "/",
+      get(list_attachments)
+        .post(upload_attachment)
+        .fallback(method_not_found),
+    )
     .route("/trash", get(list_trash).fallback(method_not_found))
     .route(
       "/{id}",
@@ -474,6 +829,10 @@ pub fn attachments_router() -> Router<Arc<AppState>> {
     .route(
       "/{id}/text",
       get(get_attachment_text).fallback(method_not_found),
+    )
+    .route(
+      "/{id}/markdown",
+      get(get_attachment_markdown).fallback(method_not_found),
     )
     .route(
       "/{id}/restore",

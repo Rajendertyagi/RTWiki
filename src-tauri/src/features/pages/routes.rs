@@ -87,7 +87,7 @@ const VERSION_REQUIRED_MESSAGE: &str =
 const UUID_PATTERN: &str = "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$";
 const MAX_SAFE_INTEGER: i64 = 9_007_199_254_740_991;
 
-fn schema_from(value: Value) -> RefOr<Schema> {
+pub(crate) fn schema_from(value: Value) -> RefOr<Schema> {
   RefOr::T(serde_json::from_value::<Schema>(value).expect("inline body schema must deserialize"))
 }
 
@@ -408,7 +408,7 @@ pub(crate) fn body_object(body: &Value) -> Result<&Map<String, Value>, String> {
 
 /// Zod v4 string length counts Unicode code points (probed: 200
 /// astral characters pass the 200 cap), unlike JS `.length`.
-fn check_title(title: &str) -> Result<(), String> {
+pub(crate) fn check_title(title: &str) -> Result<(), String> {
   let len = title.chars().count();
   if len < 1 {
     return Err("Too small: expected string to have >=1 characters".to_string());

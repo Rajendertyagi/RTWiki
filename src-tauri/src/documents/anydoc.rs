@@ -380,10 +380,17 @@ impl DocumentParser for AnydocParser {
 
     let document = anydoc::to_document(bytes, fmt).map_err(map_error)?;
     let markdown = sanitize_markdown_links(&anydoc::to_markdown_bytes(bytes, fmt).map_err(map_error)?);
-    // Bun's converter refuses empty Markdown (document-to-markdown.ts:254).
-    if markdown.trim().is_empty() {
-      return Err(DocumentParseError::ConversionFailed);
-    }
+    // Bun's detector succeeds on a container even when no text can be read;
+    // its *converter* is what refuses empty Markdown
+    // (document-to-markdown.ts:254). Keep the stages separate: an empty
+    // extraction is a valid detection result (`markdown: None`) so an
+    // attachment-only upload stores it, while every page/conversion consumer
+    // refuses it with Bun's conversion message.
+    let markdown = if markdown.trim().is_empty() {
+      None
+    } else {
+      Some(markdown)
+    };
 
     let mut facts = WalkFacts {
       alt_by_asset: HashMap::new(),
@@ -438,7 +445,7 @@ impl DocumentParser for AnydocParser {
     Ok(ExtractedDocument {
       format,
       text,
-      markdown: Some(markdown),
+      markdown,
       metadata: DocumentMetadata::default(),
       images,
       warnings,

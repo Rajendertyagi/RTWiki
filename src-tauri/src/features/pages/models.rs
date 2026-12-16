@@ -178,27 +178,10 @@ pub fn utf16_len(s: &str) -> usize {
 }
 
 /// True for the ECMAScript `\s` set (WhiteSpace + LineTerminator + BOM),
-/// used by Bun's `/\s+/g` collapses and `String.prototype.trim`.
-pub fn is_js_whitespace(c: char) -> bool {
-  matches!(
-    c,
-    '\u{0009}'
-      | '\u{000A}'
-      | '\u{000B}'
-      | '\u{000C}'
-      | '\u{000D}'
-      | '\u{0020}'
-      | '\u{00A0}'
-      | '\u{1680}'
-      | '\u{2000}'..='\u{200A}'
-      | '\u{2028}'
-      | '\u{2029}'
-      | '\u{202F}'
-      | '\u{205F}'
-      | '\u{3000}'
-      | '\u{FEFF}'
-  )
-}
+/// used by Bun's `/\s+/g` collapses and `String.prototype.trim`. The one
+/// definition lives in the document text boundary; re-exported here so the
+/// page/search code keeps its existing path.
+pub use crate::documents::trait_api::is_js_whitespace;
 
 /// `String.prototype.trim` with the JS whitespace set.
 pub fn js_trim(s: &str) -> &str {

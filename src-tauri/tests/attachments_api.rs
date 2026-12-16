@@ -989,32 +989,62 @@ async fn provenance_reads_by_id_and_page() {
 }
 
 // ---------------------------------------------------------------------------
-// Deferred routes stay absent (Phase 7)
+// Phase 7 upload + markdown routes are mounted
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn deferred_upload_markdown_and_import_stay_unmounted() {
+async fn upload_markdown_and_import_routes_are_mounted() {
   let fx = make_fixture();
+
+  // Upload: a non-multipart body has no file field, exactly as Hono's
+  // parseBody returns {} for it (no content-type check on this route).
+  let res = send(&fx.router, Method::POST, "/api/attachments").await;
+  assert_eq!(res.status, StatusCode::BAD_REQUEST);
+  assert_eq!(json_body(&res), json!({"error": "No file provided"}));
+
+  // Markdown: unknown id is 404.
+  let res = get(&fx.router, "/api/attachments/missing/markdown").await;
+  assert_eq!(res.status, StatusCode::NOT_FOUND);
+  assert_eq!(json_body(&res), json!({"error": "Not found"}));
+
+  // Markdown: a legacy binary Office row is view-only (no parser needed).
   seed_attachment(
-    &fx.worker, "att1", "application/pdf", "document", Some("t"), Some("p.pdf"), Some(b"%PDF"), 1,
-    None, "2026-01-01T00:00:00.000Z",
+    &fx.worker, "legacy1", "application/msword", "document", Some(""), Some("old.doc"),
+    Some(b"legacy-bytes"), 1, None, "2026-01-01T00:00:00.000Z",
   )
   .await;
+  let res = get(&fx.router, "/api/attachments/legacy1/markdown").await;
+  assert_eq!(res.status, StatusCode::UNPROCESSABLE_ENTITY);
+  assert_eq!(
+    json_body(&res),
+    json!({
+      "error": "Legacy Office files are view-only; save as a modern format to convert them.",
+      "code": "legacy_view_only",
+      "format": "doc"
+    })
+  );
 
-  // Upload (POST /api/attachments) is Phase 7: falls through to notFound.
-  let res = send(&fx.router, Method::POST, "/api/attachments").await;
-  assert_eq!(res.status, StatusCode::NOT_FOUND, "upload deferred");
-  assert_eq!(json_body(&res), json!({"error": "Not found"}));
+  // Markdown: signature-less text converts in-process (no worker needed).
+  seed_attachment(
+    &fx.worker, "txt1", "text/markdown", "document", Some("hi"), Some("n.md"),
+    Some(b"# hello"), 1, None, "2026-01-01T00:00:00.000Z",
+  )
+  .await;
+  let res = get(&fx.router, "/api/attachments/txt1/markdown").await;
+  assert_eq!(res.status, StatusCode::OK);
+  let body = json_body(&res);
+  assert_eq!(body["markdown"], json!("# hello"));
+  assert_eq!(body["truncated"], json!(false));
+  assert_eq!(body["images"], json!([]));
+  assert_eq!(body["warnings"], json!([]));
 
-  // Markdown conversion is parser-dependent (Phase 7): unmounted.
-  let res = get(&fx.router, "/api/attachments/att1/markdown").await;
-  assert_eq!(res.status, StatusCode::NOT_FOUND, "markdown deferred");
-  assert_eq!(json_body(&res), json!({"error": "Not found"}));
-
-  // Import write path is Phase 7: unmounted.
+  // Import: the multipart media-type check runs before parsing.
   let res = send(&fx.router, Method::POST, "/api/import").await;
-  assert_eq!(res.status, StatusCode::NOT_FOUND, "import deferred");
-  assert_eq!(json_body(&res), json!({"error": "Not found"}));
+  assert_eq!(res.status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+  assert_eq!(
+    json_body(&res),
+    json!({"error": "This endpoint accepts a multipart file upload.", "code": "wrong_media_type"})
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -1034,22 +1064,13 @@ async fn openapi_attachment_paths_match_phase0_capture() {
 
   let fixture: Value = serde_json::from_str(ATTACHMENTS_OPENAPI_FIXTURE).expect("fixture parses");
   let bun_paths = fixture["paths"].as_object().expect("fixture paths");
-  assert_eq!(bun_paths.len(), 3, "fixture covers the three ported attachment reads");
+  assert_eq!(bun_paths.len(), 4, "fixture covers every documented attachment path");
   for (path, bun_item) in bun_paths {
     let rust_item = rust_paths
       .get(path)
       .unwrap_or_else(|| panic!("Rust spec must contain {path}: {rust_paths:?}"));
     assert_eq!(rust_item, bun_item, "operation mismatch for {path}");
   }
-
-  // Deferred operations stay out of the document until Phase 7.
-  assert!(
-    !rust_paths.contains_key("/api/attachments/{id}/markdown"),
-    "markdown deferred: {rust_paths:?}"
-  );
-  assert!(!rust_paths.contains_key("/api/import"), "import deferred: {rust_paths:?}");
-  let attachments_item = rust_paths["/api/attachments"].as_object().expect("attachments item");
-  assert!(!attachments_item.contains_key("post"), "upload deferred: {attachments_item:?}");
 }
 
 #[tokio::test]
@@ -1080,21 +1101,33 @@ async fn ai_manifest_attachments_group_matches_phase0_capture() {
 
   let fixture: Value = serde_json::from_str(ATTACHMENTS_TOOLS_FIXTURE).expect("fixture parses");
   let bun_tools: Vec<Value> = fixture["tools"].as_array().expect("fixture tools").clone();
-  assert_eq!(bun_tools.len(), 3, "ported ai-safe attachment reads");
+  assert_eq!(bun_tools.len(), 5, "every documented ai-safe attachment operation");
 
-  // Order-sensitive: derivation follows spec path order, which
-  // follows the Phase 0 capture order for this group.
-  assert_eq!(rust_tools, bun_tools);
+  // Tool equality is set-based within a path because utoipa emits
+  // get before post while the capture lists post first; path order is
+  // asserted separately and must match the capture.
+  let key = |tool: &Value| {
+    (
+      tool["path"].as_str().unwrap_or("").to_string(),
+      tool["method"].as_str().unwrap_or("").to_string(),
+    )
+  };
+  let mut rust_sorted = rust_tools.clone();
+  rust_sorted.sort_by_key(key);
+  let mut bun_sorted = bun_tools.clone();
+  bun_sorted.sort_by_key(key);
+  assert_eq!(rust_sorted, bun_sorted);
 
-  // Deferred tools absent; page-attachments present in the pages group.
-  let all_names: Vec<&str> = body["tools"]
-    .as_array()
-    .expect("tools")
-    .iter()
-    .map(|tool| tool["name"].as_str().expect("tool name"))
-    .collect();
-  for deferred in ["postApiAttachments", "getApiAttachmentsByIdMarkdown", "postApiImport"] {
-    assert!(!all_names.contains(&deferred), "{deferred} must stay deferred");
-  }
-  assert!(all_names.contains(&"getApiPagesByIdAttachments"));
+  let unique_paths = |tools: &[Value]| {
+    let mut paths: Vec<String> = Vec::new();
+    for tool in tools {
+      let path = tool["path"].as_str().unwrap_or("").to_string();
+      if paths.last() != Some(&path) {
+        paths.push(path);
+      }
+    }
+    paths
+  };
+  assert_eq!(unique_paths(&rust_tools), unique_paths(&bun_tools));
+  assert!(unique_paths(&rust_tools).contains(&"/api/attachments/{id}/markdown".to_string()));
 }

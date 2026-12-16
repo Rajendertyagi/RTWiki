@@ -38,6 +38,10 @@ pub const DEFAULT_UNREFERENCED_MIN_AGE_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 /// Milliseconds per day (`MS_PER_DAY` in Bun's retention module).
 pub const MS_PER_DAY: i64 = 24 * 60 * 60 * 1000;
 
+/// Longest stored display name, in UTF-16 units (`normaliseOriginalName`'s
+/// 120-character cap, `attachment-repository.ts:375`).
+pub const MAX_STORED_NAME_CHARS: usize = 120;
+
 /// The policy a **downloaded** document is served under
 /// (`DOCUMENT_CONTENT_SECURITY_POLICY`, `content-disposition.ts:13`).
 pub const DOCUMENT_CONTENT_SECURITY_POLICY: &str = "default-src 'none'; sandbox";

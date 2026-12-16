@@ -161,6 +161,21 @@ pub const DOCUMENT_PARSE_TIMEOUT_MS: u64 = 30_000;
 /// search-text truncation and the signature-less `truncated` flag).
 pub const MAX_TEXT_SOURCE_CHARS: usize = 100_000;
 
+/// Ceiling on total pixels (width × height) of an uploaded image
+/// (`PROVISIONAL_MAX_IMAGE_PIXELS`, `src/shared/constants/index.ts:290`):
+/// 50 MP. Read from the file's own header at ingest, never after a decode.
+pub const PROVISIONAL_MAX_IMAGE_PIXELS: u64 = 50_000_000;
+
+/// Import preview store bounds (`IMPORT_PREVIEW_*`,
+/// `src/shared/constants/index.ts:126-148`). A preview holds prepared bytes
+/// in memory until confirm consumes them: entries expire after the TTL,
+/// at most this many entries are retained, the aggregate byte budget evicts
+/// the oldest first, and one preview may hold at most this many files.
+pub const IMPORT_PREVIEW_TTL_MS: u64 = 10 * 60 * 1000;
+pub const IMPORT_PREVIEW_MAX_ENTRIES: usize = 32;
+pub const IMPORT_PREVIEW_MAX_TOTAL_BYTES: usize = 256 * 1024 * 1024;
+pub const IMPORT_PREVIEW_MAX_FILES_PER_PREVIEW: usize = 50;
+
 /// Largest number of data rows rendered into a Markdown table for a `.csv`
 /// (`CSV_TABLE_MAX_ROWS`, `src/shared/constants/index.ts:166`): 1,000. Beyond
 /// this the table is bounded with a `csv/truncated` warning, never silently.

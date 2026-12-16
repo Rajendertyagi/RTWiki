@@ -58,6 +58,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
 
   Router::new()
     .nest("/api/pages", pages_router())
+    .nest("/api/import", crate::features::import::routes::import_router())
     .nest("/api/attachments", attachments_router())
     .nest("/api/recovery", recovery_router())
     .nest("/api/schedule", schedule_router())

@@ -16,6 +16,8 @@ use crate::core::config::{
 use crate::core::db::DbWorker;
 use crate::core::error::Result;
 use crate::core::logging::{LoggerOptions, SharedLogger};
+use crate::documents::worker::ParserWorkerPool;
+use crate::features::import::service::PreviewStore;
 use crate::features::settings::repo::{self, AiToolsSettings, AppearanceSettings};
 use crate::features::system::diagnostics::{
   RateLimiter, RotatingDebugEventSink, SharedDebugEventSink,
@@ -65,6 +67,12 @@ pub struct AppState {
   /// Rolling-window limiter for `POST /api/client-debug-events`
   /// (120 batches/minute, `client-debug-events.ts:59-62`).
   pub client_debug_limiter: Arc<RateLimiter>,
+  /// The bounded parser worker pool (Phase 6): every document extraction
+  /// goes through it, so no HTTP path can run an unbounded parse.
+  pub parser_pool: Arc<ParserWorkerPool>,
+  /// Process-local preview store between `/api/import/preview` and
+  /// `/api/import/confirm` (one per app instance, never a global).
+  pub preview_store: Arc<PreviewStore>,
 }
 
 impl AppState {
@@ -100,12 +108,28 @@ impl AppState {
         CLIENT_DEBUG_RATE_LIMIT_MAX,
         Duration::from_millis(CLIENT_DEBUG_RATE_LIMIT_WINDOW_MS),
       )),
+      parser_pool: Arc::new(ParserWorkerPool::new(
+        crate::documents::worker::DEFAULT_PARSER_WORKER_CONCURRENCY,
+      )),
+      preview_store: Arc::new(PreviewStore::new()),
       config,
       db,
       logger,
       frontend_dist_dir,
       themes_dir,
     }
+  }
+
+  /// Overrides the parser worker pool (tests spawn the real binary).
+  pub fn with_parser_pool(mut self, pool: Arc<ParserWorkerPool>) -> Self {
+    self.parser_pool = pool;
+    self
+  }
+
+  /// Overrides the preview store (tests use explicit bounds).
+  pub fn with_preview_store(mut self, store: Arc<PreviewStore>) -> Self {
+    self.preview_store = store;
+    self
   }
 
   /// Overrides the generated shutdown token (tests; production

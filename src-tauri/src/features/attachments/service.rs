@@ -151,6 +151,16 @@ pub async fn get_living(
   .await
 }
 
+/// The stored blob length of a living attachment, or `None` when missing or
+/// NULL (legacy signature-less row).
+pub async fn get_byte_size(
+  worker: &DbWorker,
+  id: &str,
+) -> AttachmentResult<Option<i64>> {
+  let id = id.to_string();
+  repo::run(worker, move |conn| repo::get_attachment_byte_size_core(conn, &id)).await
+}
+
 /// A living attachment with its stored bytes, for the download/view
 /// routes. `bytes.blob_len` is `None` exactly when Bun's stream would
 /// be `null` (legacy NULL-data row) — the route answers 404.

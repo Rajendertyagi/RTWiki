@@ -1,0 +1,96 @@
+{
+  "_provenance": "Phase 0 capture slice: import-group tool copied from D:/Coding/OpenCode/user/tmp/opencode/phase0/captures/ai-tools-on-all.json (Bun GET /api/ai/tools with ai.tools enabled, all groups on) on 2026-12-16 for Rust migration Phase 7 parity tests (postApiImport).",
+  "tools": [
+    {
+      "name": "postApiImport",
+      "description": "Import a file into a page",
+      "method": "POST",
+      "path": "/api/import",
+      "parameters": [],
+      "requestBody": {
+        "required": true,
+        "content": {
+          "multipart/form-data": {
+            "schema": {
+              "type": "object",
+              "properties": {
+                "file": {
+                  "type": "string",
+                  "format": "binary",
+                  "description": "The file to upload."
+                },
+                "title": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200,
+                  "description": "Optional page title; defaults to the file name."
+                },
+                "parentId": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "format": "uuid",
+                  "description": "Optional living parent page id; omitted or null creates a root page."
+                },
+                "source": {
+                  "type": "string",
+                  "description": "Optional import source label."
+                },
+                "icon": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "enum": [
+                    "note",
+                    "book",
+                    "star",
+                    "heart",
+                    "idea",
+                    "question",
+                    "warning",
+                    "check",
+                    "code",
+                    "file",
+                    "folder",
+                    "calendar",
+                    "link",
+                    "photo",
+                    "music",
+                    "rocket"
+                  ],
+                  "description": "Optional per-page icon for a converted page."
+                },
+                "color": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "enum": [
+                    "gray",
+                    "red",
+                    "pink",
+                    "grape",
+                    "violet",
+                    "blue",
+                    "cyan",
+                    "teal",
+                    "green",
+                    "lime",
+                    "yellow",
+                    "orange"
+                  ],
+                  "description": "Optional per-page Mantine colour token for a converted page."
+                }
+              },
+              "required": [
+                "file"
+              ]
+            }
+          }
+        }
+      }
+    }
+  ]
+}
