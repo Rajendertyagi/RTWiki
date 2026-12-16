@@ -33,7 +33,25 @@ tauri-plugin-dialog = "2.8.4"
 tauri-plugin-notification = "2.8.1"
 tauri-plugin-single-instance = "2.5.5"
 serde = { version = "1", features = ["derive"] }
-serde_json = "=1.0.154"
+# Stored page JSON is parsed by a hand-written iterative parser in
+# `features/pages/models.rs` (serde_json's deserializer is recursive
+# descent and overflows on the deeply nested documents Bun's
+# JSON.parse accepts), so no depth feature is needed here.
+# `preserve_order` keeps object key order as written, matching JavaScript's
+# insertion-ordered objects: stored page content reserializes (diagram
+# targeted edits, starter documents) with the same key order as Bun's
+# `JSON.stringify` instead of alphabetically sorted keys. Number formatting
+# is NOT byte-identical to JS in all cases: serde_json keeps integers above
+# 2^53 exact (JS rounds them to the nearest double), `1.0`/exponent/`-0`
+# forms may differ from JS's shortest-round-trip output, and out-of-range
+# exponents such as `1e999` are rejected here where JS would parse them to
+# `Infinity` (which `JSON.stringify` then emits as `null`).
+serde_json = { version = "=1.0.154", features = ["preserve_order"] }
+# HTML search extraction (Phase 3): WHATWG-compliant parsing equivalent to
+# Bun's parse5 (plan §1.7 names scraper/html5ever). Essential for faithful
+# entity decoding, body scoping and malformed-HTML tolerance; a hand-rolled
+# tokenizer would diverge on exactly those cases.
+scraper = "0.24"
 opener = "=0.9.0"
 # Read-only access to the settings table owned by the Bun server. Pinned to an
 # exact 0.43.0 release. `bundled` compiles SQLite from source so no system

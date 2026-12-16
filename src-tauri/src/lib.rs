@@ -39,6 +39,10 @@
 /// 001–017 migration port. Public so `src-tauri/tests/` can exercise it
 /// in-process; the spike and shell are unchanged.
 pub mod core;
+/// Phase 3 Round A backend slices (plan §2.2 `features/`): pages
+/// models/repo/search. Public so `src-tauri/tests/` can exercise the
+/// repository and extraction in-process; no HTTP routes yet (Phase 4).
+pub mod features;
 
 mod geom;
 mod job;

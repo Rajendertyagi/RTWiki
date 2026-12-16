@@ -1,0 +1,180 @@
+{
+  "_generated": "Generated 2026-12-16 by D:\\Coding\\OpenCode\\user\\tmp\\opencode\\gen-bun-page-responses.ts (outside the repo, run with `bun run` from D:\\Temp\\RTWiki): fresh temp DB via the production Bun page service (createPageCore with fixed UUIDs inside one BEGIN IMMEDIATE, then updatePage), then dumped getPage, listPages, listPageRevisions and listRecoveryOperations. Normalization (identical in the Rust test): createdAt/updatedAt/capturedAt -> \"<timestamp>\", revision id -> \"<revision-id>\", operation id -> \"<operation-id>\" and its before/after revision ids -> \"<revision-id>\" when non-null, listPages pages sorted by id (list order is updated_at DESC, which the timestamp normalization makes volatile). Regenerate the same way; do not hand-edit to hide a diff — the Rust test normalizes both sides identically and fails on any remaining difference.",
+  "getPage": {
+    "target": {
+      "id": "11111111-1111-4111-8111-111111111111",
+      "title": "Golden Target",
+      "content": "[{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"target body\",\"styles\":{}}]}]",
+      "pageType": "rich",
+      "parentId": null,
+      "position": 0,
+      "createdAt": "<timestamp>",
+      "updatedAt": "<timestamp>",
+      "deletedAt": null,
+      "version": 1,
+      "icon": null,
+      "color": null,
+      "isTemplate": false,
+      "isSnippet": false
+    },
+    "linker": {
+      "id": "22222222-2222-4222-8222-222222222222",
+      "title": "Golden Linker",
+      "content": "[{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"see updated \",\"styles\":{}},{\"type\":\"link\",\"href\":\"#/page/11111111-1111-4111-8111-111111111111\",\"content\":[{\"type\":\"text\",\"text\":\"the target again\",\"styles\":{}}]}]}]",
+      "pageType": "rich",
+      "parentId": null,
+      "position": 1,
+      "createdAt": "<timestamp>",
+      "updatedAt": "<timestamp>",
+      "deletedAt": null,
+      "version": 2,
+      "icon": null,
+      "color": null,
+      "isTemplate": false,
+      "isSnippet": false
+    },
+    "template": {
+      "id": "33333333-3333-4333-8333-333333333333",
+      "title": "Golden Template",
+      "content": "[{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"template body\",\"styles\":{}}]}]",
+      "pageType": "rich",
+      "parentId": null,
+      "position": 2,
+      "createdAt": "<timestamp>",
+      "updatedAt": "<timestamp>",
+      "deletedAt": null,
+      "version": 1,
+      "icon": null,
+      "color": null,
+      "isTemplate": true,
+      "isSnippet": false
+    },
+    "identity": {
+      "id": "44444444-4444-4444-8444-444444444444",
+      "title": "Golden Identity",
+      "content": "[{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"identity body\",\"styles\":{}}]}]",
+      "pageType": "rich",
+      "parentId": null,
+      "position": 3,
+      "createdAt": "<timestamp>",
+      "updatedAt": "<timestamp>",
+      "deletedAt": null,
+      "version": 1,
+      "icon": "star",
+      "color": "teal",
+      "isTemplate": false,
+      "isSnippet": false
+    }
+  },
+  "listPages": {
+    "pages": [
+      {
+        "id": "11111111-1111-4111-8111-111111111111",
+        "title": "Golden Target",
+        "content": "[{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"target body\",\"styles\":{}}]}]",
+        "pageType": "rich",
+        "parentId": null,
+        "position": 0,
+        "createdAt": "<timestamp>",
+        "updatedAt": "<timestamp>",
+        "deletedAt": null,
+        "version": 1,
+        "icon": null,
+        "color": null,
+        "isTemplate": false,
+        "isSnippet": false,
+        "backlinkCount": 1
+      },
+      {
+        "id": "22222222-2222-4222-8222-222222222222",
+        "title": "Golden Linker",
+        "content": "[{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"see updated \",\"styles\":{}},{\"type\":\"link\",\"href\":\"#/page/11111111-1111-4111-8111-111111111111\",\"content\":[{\"type\":\"text\",\"text\":\"the target again\",\"styles\":{}}]}]}]",
+        "pageType": "rich",
+        "parentId": null,
+        "position": 1,
+        "createdAt": "<timestamp>",
+        "updatedAt": "<timestamp>",
+        "deletedAt": null,
+        "version": 2,
+        "icon": null,
+        "color": null,
+        "isTemplate": false,
+        "isSnippet": false,
+        "backlinkCount": 0
+      },
+      {
+        "id": "33333333-3333-4333-8333-333333333333",
+        "title": "Golden Template",
+        "content": "[{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"template body\",\"styles\":{}}]}]",
+        "pageType": "rich",
+        "parentId": null,
+        "position": 2,
+        "createdAt": "<timestamp>",
+        "updatedAt": "<timestamp>",
+        "deletedAt": null,
+        "version": 1,
+        "icon": null,
+        "color": null,
+        "isTemplate": true,
+        "isSnippet": false,
+        "backlinkCount": 0
+      },
+      {
+        "id": "44444444-4444-4444-8444-444444444444",
+        "title": "Golden Identity",
+        "content": "[{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"identity body\",\"styles\":{}}]}]",
+        "pageType": "rich",
+        "parentId": null,
+        "position": 3,
+        "createdAt": "<timestamp>",
+        "updatedAt": "<timestamp>",
+        "deletedAt": null,
+        "version": 1,
+        "icon": "star",
+        "color": "teal",
+        "isTemplate": false,
+        "isSnippet": false,
+        "backlinkCount": 0
+      }
+    ],
+    "total": 4
+  },
+  "listRevisions": {
+    "linker": [
+      {
+        "id": "<revision-id>",
+        "pageId": "22222222-2222-4222-8222-222222222222",
+        "version": 1,
+        "title": "Golden Linker",
+        "content": "[{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"see \",\"styles\":{}},{\"type\":\"link\",\"href\":\"#/page/11111111-1111-4111-8111-111111111111\",\"content\":[{\"type\":\"text\",\"text\":\"the target\",\"styles\":{}}]}]}]",
+        "pageType": "rich",
+        "parentId": null,
+        "position": 1,
+        "searchContent": "see the target",
+        "childrenSnapshot": null,
+        "linksSnapshot": null,
+        "captureKind": "before_update",
+        "actor": "local-client",
+        "capturedAt": "<timestamp>",
+        "createdAt": "<timestamp>",
+        "icon": null,
+        "color": null,
+        "isTemplate": false,
+        "isSnippet": false
+      }
+    ]
+  },
+  "listRecoveryOperations": [
+    {
+      "id": "<operation-id>",
+      "operationKind": "page.update",
+      "targetPageId": "22222222-2222-4222-8222-222222222222",
+      "targetAttachmentId": null,
+      "beforeRevisionId": "<revision-id>",
+      "afterRevisionId": null,
+      "actor": "local-client",
+      "status": "committed",
+      "createdAt": "<timestamp>"
+    }
+  ]
+}
