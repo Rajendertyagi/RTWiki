@@ -43,6 +43,12 @@ pub mod core;
 /// models/repo/search. Public so `src-tauri/tests/` can exercise the
 /// repository and extraction in-process; no HTTP routes yet (Phase 4).
 pub mod features;
+/// Phase 4 Round A HTTP infrastructure (plan §2.2 `http/`): router,
+/// middleware (Host allowlist, same-origin, headers/nonce/CSP, JSON
+/// limits), static SPA serving, `/health`, OpenAPI + AI-manifest
+/// plumbing. No listener is bound yet (Phase 9); the spike router is
+/// separate and untouched.
+pub mod http;
 
 mod geom;
 mod job;

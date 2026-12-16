@@ -4,3 +4,4 @@
 //! the service layer is Round B.
 
 pub mod pages;
+pub mod settings;

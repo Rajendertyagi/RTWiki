@@ -1,0 +1,995 @@
+{
+  "_provenance": "Phase 0 capture slice: copied from D:/Coding/OpenCode/user/tmp/opencode/phase0/captures/openapi.json (Bun GET /openapi.json) on 2026-12-16 for Rust migration Phase 4 Round B parity tests; diagram paths added verbatim from the same capture in Round C (2026-12-16). Contains the twelve migrated pages paths (Round B + diagrams); the page-attachments operation (attachments slice, Phase 5) is intentionally excluded here and asserted absent in Rust until that round lands. Bun has no /health path in this document.",
+  "paths": {
+    "/api/pages": {
+      "get": {
+        "operationId": "getApiPages",
+        "tags": [
+          "ai-safe"
+        ],
+        "summary": "List pages, optionally filtered by a search substring",
+        "description": "Returns a bounded page list. Pass q to search page text; limit and offset control the window.",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "template",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "snippet",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Page list"
+          },
+          "400": {
+            "description": "Invalid query"
+          }
+        }
+      },
+      "post": {
+        "operationId": "postApiPages",
+        "tags": [
+          "ai-safe"
+        ],
+        "summary": "Create a page",
+        "description": "Creates one page of any of the four canonical types. Content is validated against that type.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "title": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200
+                  },
+                  "pageType": {
+                    "default": "rich",
+                    "type": "string",
+                    "enum": [
+                      "rich",
+                      "html",
+                      "diagram",
+                      "markdown",
+                      "code",
+                      "file",
+                      "render"
+                    ]
+                  },
+                  "content": {
+                    "default": "",
+                    "type": "string"
+                  },
+                  "parentId": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "icon": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "enum": [
+                          "note",
+                          "book",
+                          "star",
+                          "heart",
+                          "idea",
+                          "question",
+                          "warning",
+                          "check",
+                          "code",
+                          "file",
+                          "folder",
+                          "calendar",
+                          "link",
+                          "photo",
+                          "music",
+                          "rocket"
+                        ]
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "color": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "enum": [
+                          "gray",
+                          "red",
+                          "pink",
+                          "grape",
+                          "violet",
+                          "blue",
+                          "cyan",
+                          "teal",
+                          "green",
+                          "lime",
+                          "yellow",
+                          "orange"
+                        ]
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "templateId": {
+                    "type": "string",
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  },
+                  "isTemplate": {
+                    "type": "boolean"
+                  },
+                  "isSnippet": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "title"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created page"
+          },
+          "400": {
+            "description": "Invalid input"
+          }
+        }
+      }
+    },
+    "/api/pages/batch": {
+      "post": {
+        "operationId": "postApiPagesBatch",
+        "tags": [
+          "ai-safe"
+        ],
+        "summary": "Create several related pages atomically",
+        "description": "Creates multiple pages in one transaction. If any item fails validation, no page is created.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "pages": {
+                    "minItems": 1,
+                    "maxItems": 100,
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "title": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 200
+                        },
+                        "pageType": {
+                          "default": "rich",
+                          "type": "string",
+                          "enum": [
+                            "rich",
+                            "html",
+                            "diagram",
+                            "markdown",
+                            "code",
+                            "file",
+                            "render"
+                          ]
+                        },
+                        "content": {
+                          "default": "",
+                          "type": "string"
+                        },
+                        "parentId": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "format": "uuid",
+                              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "icon": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "enum": [
+                                "note",
+                                "book",
+                                "star",
+                                "heart",
+                                "idea",
+                                "question",
+                                "warning",
+                                "check",
+                                "code",
+                                "file",
+                                "folder",
+                                "calendar",
+                                "link",
+                                "photo",
+                                "music",
+                                "rocket"
+                              ]
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "color": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "enum": [
+                                "gray",
+                                "red",
+                                "pink",
+                                "grape",
+                                "violet",
+                                "blue",
+                                "cyan",
+                                "teal",
+                                "green",
+                                "lime",
+                                "yellow",
+                                "orange"
+                              ]
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "templateId": {
+                          "type": "string",
+                          "format": "uuid",
+                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                        },
+                        "isTemplate": {
+                          "type": "boolean"
+                        },
+                        "isSnippet": {
+                          "type": "boolean"
+                        }
+                      },
+                      "required": [
+                        "title"
+                      ]
+                    }
+                  }
+                },
+                "required": [
+                  "pages"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created pages"
+          },
+          "400": {
+            "description": "Invalid input; nothing was created"
+          }
+        }
+      }
+    },
+    "/api/pages/batch-delete": {
+      "post": {
+        "operationId": "postApiPagesBatchDelete",
+        "tags": [
+          "ai-safe"
+        ],
+        "summary": "Move several pages to the trash",
+        "description": "Soft-deletes multiple pages in one transaction, deepest-first, so every requested living id is trashed \u2014 including a descendant whose ancestor is also in the batch. Unknown and already-trashed ids are skipped; skipped ids are those absent from trashedIds.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "ids": {
+                    "minItems": 1,
+                    "maxItems": 500,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "format": "uuid",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                    }
+                  }
+                },
+                "required": [
+                  "ids"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Trashed page ids ({ trashedIds, total })"
+          },
+          "400": {
+            "description": "Invalid input; nothing was trashed"
+          }
+        }
+      }
+    },
+    "/api/pages/batch-move": {
+      "post": {
+        "operationId": "postApiPagesBatchMove",
+        "tags": [
+          "ai-safe"
+        ],
+        "summary": "Move several pages in the hierarchy",
+        "description": "Moves multiple pages in one transaction. A move whose page is a descendant of another moved page is dropped (the ancestor move carries its subtree). If any move fails hierarchy validation, no page is moved.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "moves": {
+                    "minItems": 1,
+                    "maxItems": 500,
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "newParentId": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "format": "uuid",
+                              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "newPosition": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        "id": {
+                          "type": "string",
+                          "format": "uuid",
+                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                        }
+                      },
+                      "required": [
+                        "newParentId",
+                        "newPosition",
+                        "id"
+                      ]
+                    }
+                  }
+                },
+                "required": [
+                  "moves"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Moved page ids ({ movedIds, total })"
+          },
+          "400": {
+            "description": "Invalid input or hierarchy conflict; nothing was moved"
+          },
+          "404": {
+            "description": "Page or parent not found; nothing was moved"
+          }
+        }
+      }
+    },
+    "/api/pages/batch-restore": {
+      "post": {
+        "operationId": "postApiPagesBatchRestore",
+        "tags": [
+          "ai-safe"
+        ],
+        "summary": "Restore several trashed pages",
+        "description": "Restores multiple pages from the trash in one transaction, shallowest-first, so a restored parent is living again before its restored children land under it. Unknown and not-trashed ids are skipped; skipped ids are those absent from restoredIds.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "ids": {
+                    "minItems": 1,
+                    "maxItems": 500,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "format": "uuid",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                    }
+                  }
+                },
+                "required": [
+                  "ids"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Restored page ids ({ restoredIds, total })"
+          },
+          "400": {
+            "description": "Invalid input; nothing was restored"
+          },
+          "410": {
+            "description": "A pre-delete snapshot has expired; nothing was restored"
+          }
+        }
+      }
+    },
+    "/api/pages/{id}": {
+      "get": {
+        "operationId": "getApiPagesById",
+        "tags": [
+          "ai-safe"
+        ],
+        "summary": "Get a page by id",
+        "responses": {
+          "200": {
+            "description": "Page"
+          },
+          "404": {
+            "description": "Not found"
+          }
+        },
+        "parameters": [
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "path",
+            "name": "id",
+            "required": true
+          }
+        ]
+      },
+      "patch": {
+        "operationId": "patchApiPagesById",
+        "tags": [
+          "ai-safe"
+        ],
+        "summary": "Update a page title or content",
+        "description": "Updates an existing page. The version field is the optimistic-lock token.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "title": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200
+                  },
+                  "content": {
+                    "type": "string"
+                  },
+                  "version": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
+                  },
+                  "icon": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "enum": [
+                          "note",
+                          "book",
+                          "star",
+                          "heart",
+                          "idea",
+                          "question",
+                          "warning",
+                          "check",
+                          "code",
+                          "file",
+                          "folder",
+                          "calendar",
+                          "link",
+                          "photo",
+                          "music",
+                          "rocket"
+                        ]
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "color": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "enum": [
+                          "gray",
+                          "red",
+                          "pink",
+                          "grape",
+                          "violet",
+                          "blue",
+                          "cyan",
+                          "teal",
+                          "green",
+                          "lime",
+                          "yellow",
+                          "orange"
+                        ]
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "isTemplate": {
+                    "type": "boolean"
+                  },
+                  "isSnippet": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "version"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Updated page"
+          },
+          "400": {
+            "description": "Invalid input"
+          }
+        },
+        "parameters": [
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "path",
+            "name": "id",
+            "required": true
+          }
+        ]
+      },
+      "delete": {
+        "operationId": "deleteApiPagesById",
+        "tags": [
+          "ai-safe"
+        ],
+        "summary": "Move a page to the trash",
+        "description": "A reversible soft delete. The page and its recovery data are retained.",
+        "responses": {
+          "200": {
+            "description": "Moved to trash"
+          },
+          "404": {
+            "description": "Not found"
+          }
+        },
+        "parameters": [
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "path",
+            "name": "id",
+            "required": true
+          }
+        ]
+      }
+    },
+    "/api/pages/{id}/convert": {
+      "post": {
+        "operationId": "postApiPagesByIdConvert",
+        "tags": [
+          "ai-safe"
+        ],
+        "summary": "Convert a page to another type",
+        "description": "Version-checked conversion. The expectedVersion field is the optimistic-lock token. Only explicitly implemented pairs are accepted; a lossy conversion returns a warning and keeps the original in revision history.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "targetType": {
+                    "type": "string",
+                    "enum": [
+                      "rich",
+                      "html",
+                      "diagram",
+                      "markdown",
+                      "code",
+                      "file",
+                      "render"
+                    ]
+                  },
+                  "expectedVersion": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
+                  }
+                },
+                "required": [
+                  "targetType",
+                  "expectedVersion"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Converted page, with an optional warning for lossy pairs"
+          },
+          "400": {
+            "description": "Invalid input or unavailable pair"
+          },
+          "404": {
+            "description": "Not found"
+          },
+          "409": {
+            "description": "Version conflict"
+          }
+        },
+        "parameters": [
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "path",
+            "name": "id",
+            "required": true
+          }
+        ]
+      }
+    },
+    "/api/pages/{id}/move": {
+      "post": {
+        "operationId": "postApiPagesByIdMove",
+        "tags": [
+          "ai-safe"
+        ],
+        "summary": "Move a page in the hierarchy",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "newParentId": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "newPosition": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  }
+                },
+                "required": [
+                  "newParentId",
+                  "newPosition"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Move result"
+          },
+          "400": {
+            "description": "Invalid input"
+          }
+        },
+        "parameters": [
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "path",
+            "name": "id",
+            "required": true
+          }
+        ]
+      }
+    },
+    "/api/pages/{id}/duplicate": {
+      "post": {
+        "operationId": "postApiPagesByIdDuplicate",
+        "tags": [
+          "ai-safe"
+        ],
+        "summary": "Duplicate a page",
+        "responses": {
+          "201": {
+            "description": "Duplicated page"
+          },
+          "404": {
+            "description": "Not found"
+          }
+        },
+        "parameters": [
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "path",
+            "name": "id",
+            "required": true
+          }
+        ]
+      }
+    },
+    "/api/pages/{id}/restore": {
+      "post": {
+        "operationId": "postApiPagesByIdRestore",
+        "tags": [
+          "ai-safe"
+        ],
+        "summary": "Restore a trashed page",
+        "description": "Returns a page from the trash, recovering its hierarchy, links and search text.",
+        "responses": {
+          "200": {
+            "description": "Restored page"
+          },
+          "404": {
+            "description": "Not found in trash"
+          }
+        },
+        "parameters": [
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "path",
+            "name": "id",
+            "required": true
+          }
+        ]
+      }
+    },
+    "/api/pages/{id}/diagrams": {
+      "get": {
+        "operationId": "getApiPagesByIdDiagrams",
+        "tags": [
+          "ai-safe"
+        ],
+        "summary": "List diagram sources on a page",
+        "description": "Returns diagram sources addressed by traversal index. Source only; nothing is rendered.",
+        "responses": {
+          "200": {
+            "description": "Diagram list"
+          },
+          "404": {
+            "description": "Not found"
+          },
+          "422": {
+            "description": "Stored content is malformed"
+          }
+        },
+        "parameters": [
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "path",
+            "name": "id",
+            "required": true
+          }
+        ]
+      }
+    },
+    "/api/pages/{id}/diagrams/{index}": {
+      "get": {
+        "operationId": "getApiPagesByIdDiagramsByIndex",
+        "tags": [
+          "ai-safe"
+        ],
+        "summary": "Read one diagram source by index",
+        "description": "Returns the diagram at the traversal index from the list endpoint.",
+        "responses": {
+          "200": {
+            "description": "Diagram"
+          },
+          "400": {
+            "description": "Invalid index"
+          },
+          "404": {
+            "description": "Not found"
+          },
+          "422": {
+            "description": "Stored content is malformed"
+          }
+        },
+        "parameters": [
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "path",
+            "name": "id",
+            "required": true
+          },
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "path",
+            "name": "index",
+            "required": true
+          }
+        ]
+      },
+      "patch": {
+        "operationId": "patchApiPagesByIdDiagramsByIndex",
+        "tags": [
+          "ai-safe"
+        ],
+        "summary": "Update one diagram source by index",
+        "description": "Rewrites the diagram source at the traversal index from the list endpoint. The version field is the optimistic-lock token from the same read.",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "index",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "version": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
+                  },
+                  "source": {
+                    "type": "string",
+                    "maxLength": 100000
+                  },
+                  "language": {
+                    "type": "string",
+                    "enum": [
+                      "mermaid",
+                      "plantuml",
+                      "graphviz"
+                    ]
+                  }
+                },
+                "required": [
+                  "version",
+                  "source"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Updated page"
+          },
+          "400": {
+            "description": "Invalid index or body"
+          },
+          "404": {
+            "description": "Not found"
+          },
+          "409": {
+            "description": "Version conflict"
+          },
+          "422": {
+            "description": "Stored content is malformed"
+          }
+        }
+      }
+    }
+  }
+}

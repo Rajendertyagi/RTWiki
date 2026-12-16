@@ -33,6 +33,30 @@ pub const LOGS_DIR: &str = "logs";
 pub const LOG_FILENAME: &str = "rtwiki.log";
 pub const DEFAULT_HOST: &str = "127.0.0.1";
 pub const DEFAULT_PORT: u16 = 8080;
+pub const HEALTH_PATH: &str = "/health";
+pub const RENDER_COMPILER_WORKER_PATH: &str = "/render-compiler-worker.js";
+
+/// Ceiling for page create/update JSON bodies (`MAX_PAGE_JSON_BODY_BYTES`,
+/// `src/shared/constants/index.ts:20`): 4 MiB.
+pub const MAX_PAGE_JSON_BODY_BYTES: usize = 4 * 1024 * 1024;
+
+/// Ceiling for schedule entry/reminder/preset JSON bodies
+/// (`MAX_SCHEDULE_JSON_BODY_BYTES`, `src/shared/constants/index.ts:84`):
+/// 1 MiB. Also the shared JSON reader's default ceiling
+/// (`src/server/utils/read-json.ts:61`).
+pub const MAX_SCHEDULE_JSON_BODY_BYTES: usize = 1024 * 1024;
+
+/// Groups that can be exposed through the derived AI tool manifest
+/// (`AI_TOOL_GROUPS`, `src/shared/constants/index.ts:426`), in order.
+pub const AI_TOOL_GROUPS: [&str; 5] = ["pages", "attachments", "schedule", "settings", "import"];
+
+/// Valid colour-scheme choices (`COLOR_SCHEMES`,
+/// `src/shared/constants/index.ts:431`), in order.
+pub const COLOR_SCHEMES: [&str; 3] = ["auto", "light", "dark"];
+
+/// Default appearance values (`src/server/settings/index.ts:266-267`).
+pub const DEFAULT_THEME_ID: &str = "default";
+pub const DEFAULT_COLOR_SCHEME: &str = "auto";
 
 /// Bounded log rotation: current file plus at most this many rotated files
 /// (`rtwiki.1.log` .. `rtwiki.3.log`).

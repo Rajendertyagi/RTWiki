@@ -1,0 +1,813 @@
+{
+  "_provenance": "Phase 0 capture slice: pages-group tools copied from D:/Coding/OpenCode/user/tmp/opencode/phase0/captures/ai-tools-on-all.json (Bun GET /api/ai/tools with ai.tools enabled, all groups on) on 2026-12-16 for Rust migration Phase 4 Round B parity tests. Round C (2026-12-16) now mounts the three diagram tools, so the Rust manifest equals this list minus the still-deferred page-attachments entry (Phase 5).",
+  "tools": [
+    {
+      "name": "getApiPages",
+      "description": "List pages, optionally filtered by a search substring",
+      "method": "GET",
+      "path": "/api/pages",
+      "parameters": [
+        {
+          "in": "query",
+          "name": "q",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "in": "query",
+          "name": "limit",
+          "required": false,
+          "schema": {
+            "type": "integer"
+          }
+        },
+        {
+          "in": "query",
+          "name": "offset",
+          "required": false,
+          "schema": {
+            "type": "integer"
+          }
+        },
+        {
+          "in": "query",
+          "name": "template",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "in": "query",
+          "name": "snippet",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "requestBody": null
+    },
+    {
+      "name": "postApiPages",
+      "description": "Create a page",
+      "method": "POST",
+      "path": "/api/pages",
+      "parameters": [],
+      "requestBody": {
+        "required": true,
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "properties": {
+                "title": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                },
+                "pageType": {
+                  "default": "rich",
+                  "type": "string",
+                  "enum": [
+                    "rich",
+                    "html",
+                    "diagram",
+                    "markdown",
+                    "code",
+                    "file",
+                    "render"
+                  ]
+                },
+                "content": {
+                  "default": "",
+                  "type": "string"
+                },
+                "parentId": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "format": "uuid",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "icon": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "enum": [
+                        "note",
+                        "book",
+                        "star",
+                        "heart",
+                        "idea",
+                        "question",
+                        "warning",
+                        "check",
+                        "code",
+                        "file",
+                        "folder",
+                        "calendar",
+                        "link",
+                        "photo",
+                        "music",
+                        "rocket"
+                      ]
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "color": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "enum": [
+                        "gray",
+                        "red",
+                        "pink",
+                        "grape",
+                        "violet",
+                        "blue",
+                        "cyan",
+                        "teal",
+                        "green",
+                        "lime",
+                        "yellow",
+                        "orange"
+                      ]
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "templateId": {
+                  "type": "string",
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                },
+                "isTemplate": {
+                  "type": "boolean"
+                },
+                "isSnippet": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "title"
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "postApiPagesBatch",
+      "description": "Create several related pages atomically",
+      "method": "POST",
+      "path": "/api/pages/batch",
+      "parameters": [],
+      "requestBody": {
+        "required": true,
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "properties": {
+                "pages": {
+                  "minItems": 1,
+                  "maxItems": 100,
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "title": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 200
+                      },
+                      "pageType": {
+                        "default": "rich",
+                        "type": "string",
+                        "enum": [
+                          "rich",
+                          "html",
+                          "diagram",
+                          "markdown",
+                          "code",
+                          "file",
+                          "render"
+                        ]
+                      },
+                      "content": {
+                        "default": "",
+                        "type": "string"
+                      },
+                      "parentId": {
+                        "anyOf": [
+                          {
+                            "type": "string",
+                            "format": "uuid",
+                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "icon": {
+                        "anyOf": [
+                          {
+                            "type": "string",
+                            "enum": [
+                              "note",
+                              "book",
+                              "star",
+                              "heart",
+                              "idea",
+                              "question",
+                              "warning",
+                              "check",
+                              "code",
+                              "file",
+                              "folder",
+                              "calendar",
+                              "link",
+                              "photo",
+                              "music",
+                              "rocket"
+                            ]
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "color": {
+                        "anyOf": [
+                          {
+                            "type": "string",
+                            "enum": [
+                              "gray",
+                              "red",
+                              "pink",
+                              "grape",
+                              "violet",
+                              "blue",
+                              "cyan",
+                              "teal",
+                              "green",
+                              "lime",
+                              "yellow",
+                              "orange"
+                            ]
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "templateId": {
+                        "type": "string",
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                      },
+                      "isTemplate": {
+                        "type": "boolean"
+                      },
+                      "isSnippet": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "title"
+                    ]
+                  }
+                }
+              },
+              "required": [
+                "pages"
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "postApiPagesBatchDelete",
+      "description": "Move several pages to the trash",
+      "method": "POST",
+      "path": "/api/pages/batch-delete",
+      "parameters": [],
+      "requestBody": {
+        "required": true,
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "properties": {
+                "ids": {
+                  "minItems": 1,
+                  "maxItems": 500,
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  }
+                }
+              },
+              "required": [
+                "ids"
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "postApiPagesBatchMove",
+      "description": "Move several pages in the hierarchy",
+      "method": "POST",
+      "path": "/api/pages/batch-move",
+      "parameters": [],
+      "requestBody": {
+        "required": true,
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "properties": {
+                "moves": {
+                  "minItems": 1,
+                  "maxItems": 500,
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "newParentId": {
+                        "anyOf": [
+                          {
+                            "type": "string",
+                            "format": "uuid",
+                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "newPosition": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "id": {
+                        "type": "string",
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                      }
+                    },
+                    "required": [
+                      "newParentId",
+                      "newPosition",
+                      "id"
+                    ]
+                  }
+                }
+              },
+              "required": [
+                "moves"
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "postApiPagesBatchRestore",
+      "description": "Restore several trashed pages",
+      "method": "POST",
+      "path": "/api/pages/batch-restore",
+      "parameters": [],
+      "requestBody": {
+        "required": true,
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "properties": {
+                "ids": {
+                  "minItems": 1,
+                  "maxItems": 500,
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  }
+                }
+              },
+              "required": [
+                "ids"
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "getApiPagesById",
+      "description": "Get a page by id",
+      "method": "GET",
+      "path": "/api/pages/{id}",
+      "parameters": [
+        {
+          "schema": {
+            "type": "string"
+          },
+          "in": "path",
+          "name": "id",
+          "required": true
+        }
+      ],
+      "requestBody": null
+    },
+    {
+      "name": "patchApiPagesById",
+      "description": "Update a page title or content",
+      "method": "PATCH",
+      "path": "/api/pages/{id}",
+      "parameters": [
+        {
+          "schema": {
+            "type": "string"
+          },
+          "in": "path",
+          "name": "id",
+          "required": true
+        }
+      ],
+      "requestBody": {
+        "required": true,
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "properties": {
+                "title": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                },
+                "content": {
+                  "type": "string"
+                },
+                "version": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 9007199254740991
+                },
+                "icon": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "enum": [
+                        "note",
+                        "book",
+                        "star",
+                        "heart",
+                        "idea",
+                        "question",
+                        "warning",
+                        "check",
+                        "code",
+                        "file",
+                        "folder",
+                        "calendar",
+                        "link",
+                        "photo",
+                        "music",
+                        "rocket"
+                      ]
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "color": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "enum": [
+                        "gray",
+                        "red",
+                        "pink",
+                        "grape",
+                        "violet",
+                        "blue",
+                        "cyan",
+                        "teal",
+                        "green",
+                        "lime",
+                        "yellow",
+                        "orange"
+                      ]
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "isTemplate": {
+                  "type": "boolean"
+                },
+                "isSnippet": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "version"
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "deleteApiPagesById",
+      "description": "Move a page to the trash",
+      "method": "DELETE",
+      "path": "/api/pages/{id}",
+      "parameters": [
+        {
+          "schema": {
+            "type": "string"
+          },
+          "in": "path",
+          "name": "id",
+          "required": true
+        }
+      ],
+      "requestBody": null
+    },
+    {
+      "name": "getApiPagesByIdAttachments",
+      "description": "List the attachments a page references",
+      "method": "GET",
+      "path": "/api/pages/{id}/attachments",
+      "parameters": [
+        {
+          "schema": {
+            "type": "string"
+          },
+          "in": "path",
+          "name": "id",
+          "required": true
+        }
+      ],
+      "requestBody": null
+    },
+    {
+      "name": "getApiPagesByIdDiagrams",
+      "description": "List diagram sources on a page",
+      "method": "GET",
+      "path": "/api/pages/{id}/diagrams",
+      "parameters": [
+        {
+          "schema": {
+            "type": "string"
+          },
+          "in": "path",
+          "name": "id",
+          "required": true
+        }
+      ],
+      "requestBody": null
+    },
+    {
+      "name": "getApiPagesByIdDiagramsByIndex",
+      "description": "Read one diagram source by index",
+      "method": "GET",
+      "path": "/api/pages/{id}/diagrams/{index}",
+      "parameters": [
+        {
+          "schema": {
+            "type": "string"
+          },
+          "in": "path",
+          "name": "id",
+          "required": true
+        },
+        {
+          "schema": {
+            "type": "string"
+          },
+          "in": "path",
+          "name": "index",
+          "required": true
+        }
+      ],
+      "requestBody": null
+    },
+    {
+      "name": "patchApiPagesByIdDiagramsByIndex",
+      "description": "Update one diagram source by index",
+      "method": "PATCH",
+      "path": "/api/pages/{id}/diagrams/{index}",
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "in": "path",
+          "name": "index",
+          "required": true,
+          "schema": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      ],
+      "requestBody": {
+        "required": true,
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "properties": {
+                "version": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 9007199254740991
+                },
+                "source": {
+                  "type": "string",
+                  "maxLength": 100000
+                },
+                "language": {
+                  "type": "string",
+                  "enum": [
+                    "mermaid",
+                    "plantuml",
+                    "graphviz"
+                  ]
+                }
+              },
+              "required": [
+                "version",
+                "source"
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "postApiPagesByIdConvert",
+      "description": "Convert a page to another type",
+      "method": "POST",
+      "path": "/api/pages/{id}/convert",
+      "parameters": [
+        {
+          "schema": {
+            "type": "string"
+          },
+          "in": "path",
+          "name": "id",
+          "required": true
+        }
+      ],
+      "requestBody": {
+        "required": true,
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "properties": {
+                "targetType": {
+                  "type": "string",
+                  "enum": [
+                    "rich",
+                    "html",
+                    "diagram",
+                    "markdown",
+                    "code",
+                    "file",
+                    "render"
+                  ]
+                },
+                "expectedVersion": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 9007199254740991
+                }
+              },
+              "required": [
+                "targetType",
+                "expectedVersion"
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "postApiPagesByIdMove",
+      "description": "Move a page in the hierarchy",
+      "method": "POST",
+      "path": "/api/pages/{id}/move",
+      "parameters": [
+        {
+          "schema": {
+            "type": "string"
+          },
+          "in": "path",
+          "name": "id",
+          "required": true
+        }
+      ],
+      "requestBody": {
+        "required": true,
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "properties": {
+                "newParentId": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "format": "uuid",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "newPosition": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                }
+              },
+              "required": [
+                "newParentId",
+                "newPosition"
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "postApiPagesByIdDuplicate",
+      "description": "Duplicate a page",
+      "method": "POST",
+      "path": "/api/pages/{id}/duplicate",
+      "parameters": [
+        {
+          "schema": {
+            "type": "string"
+          },
+          "in": "path",
+          "name": "id",
+          "required": true
+        }
+      ],
+      "requestBody": null
+    },
+    {
+      "name": "postApiPagesByIdRestore",
+      "description": "Restore a trashed page",
+      "method": "POST",
+      "path": "/api/pages/{id}/restore",
+      "parameters": [
+        {
+          "schema": {
+            "type": "string"
+          },
+          "in": "path",
+          "name": "id",
+          "required": true
+        }
+      ],
+      "requestBody": null
+    }
+  ]
+}

@@ -929,6 +929,17 @@ pub async fn get_page_or_throw(worker: &DbWorker, id: &str) -> PageResult<Page> 
   repo::get_page_or_throw(worker, id).await
 }
 
+/// Whether any page row (living or trashed) carries `id`. The
+/// revision-history route probes this before listing, mirroring
+/// Bun's raw `SELECT 1 FROM pages WHERE id = ?` (`pages.ts:598`).
+pub async fn page_exists_including_trashed(worker: &DbWorker, id: &str) -> PageResult<bool> {
+  let id = id.to_string();
+  repo::run(worker, move |conn| {
+    Ok(repo::get_page_including_trashed(conn, &id)?.is_some())
+  })
+  .await
+}
+
 // ---------------------------------------------------------------------------
 // Update (optimistic concurrency, revision capture, link maintenance)
 // ---------------------------------------------------------------------------
@@ -2025,7 +2036,9 @@ pub async fn edit_diagram_source(
       "A page version is required: reload the page and try again".to_string(),
     ));
   }
-  if utf16_len(source) > MAX_TEXT_SOURCE_CHARS {
+  // Code-point counting, matching the route/Zod cap (Zod v4 counts
+  // code points): 100000 astral characters pass on both paths.
+  if source.chars().count() > MAX_TEXT_SOURCE_CHARS {
     return Err(PageError::Validation(format!(
       "source must contain at most {MAX_TEXT_SOURCE_CHARS} characters"
     )));

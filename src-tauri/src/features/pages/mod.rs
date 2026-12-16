@@ -3,12 +3,14 @@
 //! (searchable-text extraction), `diagrams` (diagram extraction +
 //! targeted edit content surgery) and `service` (business rules:
 //! content validation, revision capture, operation logging, batch
-//! operations, conversions, restore/prune). `routes.rs` arrives in
-//! Phase 4 and is deliberately absent here.
+//! operations, conversions, restore/prune) and `routes` (Phase 4
+//! Round B/C HTTP handlers over the service, including the three
+//! diagram routes).
 
 pub mod diagrams;
 pub mod models;
 pub mod repo;
+pub mod routes;
 pub mod search;
 pub mod service;
 
@@ -34,7 +36,8 @@ pub use service::{
   create_page, create_page_core, create_pages_batch, duplicate_page, edit_diagram_source,
   get_page, get_page_or_throw, is_visual_page_type, latest_pre_delete_revision_id, list_backlinks,
   list_outgoing_links, list_page_revisions, list_pages, list_recovery_operations,
-  list_trashed_pages, log_operation_core, move_page, move_pages, permanently_delete_page,
+  list_trashed_pages, log_operation_core, move_page, move_pages, page_exists_including_trashed,
+  permanently_delete_page,
   prune_recovery_data, reindex_pages_referencing_attachment, restore_page, restore_pages,
   search_content_for_page_core, soft_delete_page, soft_delete_pages, BacklinkEntry,
   ConversionInfo, ConvertPageResult, RestorePageInput, CONVERSION_LOSSY_WARNING,

@@ -7,17 +7,24 @@ pub mod config;
 pub mod db;
 pub mod error;
 pub mod logging;
+pub mod state;
 
 pub use config::{
   backup_default_interval_hours, create_config, find_project_root, resolve_runtime_paths,
-  runtime_paths_for_exe_path, AppConfig, CreateConfigOverrides, RuntimePaths, APP_NAME,
-  APP_VERSION, ATTACHMENTS_DIR, BACKUP_SLOTS, BACKUPS_DIR, COMPILED_EXE_BASENAMES,
-  DATABASE_FILENAME, DEFAULT_HOST, DEFAULT_PORT, LOG_FILENAME, LOG_MAX_BYTES,
-  LOG_MAX_ROTATED_FILES, LOGS_DIR, SETTINGS_KEY_AI_TOOLS, SETTINGS_KEY_BACKUP_SLOTS,
-  SETTINGS_KEY_CLOSE_BEHAVIOR, SETTINGS_KEY_COLOR_SCHEME, SETTINGS_KEY_REMEMBER_CLOSE_CHOICE,
-  SETTINGS_KEY_SERVER_PORT, SETTINGS_KEY_THEME_ID, SHUTDOWN_FULL_SAVE_TIMEOUT_MS,
+  runtime_paths_for_exe_path, AppConfig, CreateConfigOverrides, RuntimePaths, AI_TOOL_GROUPS,
+  APP_NAME, APP_VERSION, ATTACHMENTS_DIR, BACKUP_SLOTS, BACKUPS_DIR, COLOR_SCHEMES,
+  COMPILED_EXE_BASENAMES, DATABASE_FILENAME, DEFAULT_COLOR_SCHEME, DEFAULT_HOST, DEFAULT_PORT,
+  DEFAULT_THEME_ID, HEALTH_PATH, LOG_FILENAME, LOG_MAX_BYTES, LOG_MAX_ROTATED_FILES, LOGS_DIR,
+  MAX_PAGE_JSON_BODY_BYTES, MAX_SCHEDULE_JSON_BODY_BYTES, RENDER_COMPILER_WORKER_PATH,
+  SETTINGS_KEY_AI_TOOLS, SETTINGS_KEY_BACKUP_SLOTS, SETTINGS_KEY_CLOSE_BEHAVIOR,
+  SETTINGS_KEY_COLOR_SCHEME, SETTINGS_KEY_REMEMBER_CLOSE_CHOICE, SETTINGS_KEY_SERVER_PORT,
+  SETTINGS_KEY_THEME_ID, SHUTDOWN_FULL_SAVE_TIMEOUT_MS,
 };
-pub use error::{AppError, CoreError, Result};
+pub use error::{
+  forbidden_response, internal_error_response, json_error, json_error_with_code,
+  not_found_response, AppError, CoreError, Result, PAGE_VERSION_CONFLICT_MESSAGE,
+};
+pub use state::AppState;
 pub use logging::{
   create_console_logger, create_logger, sanitize_path_for_log, ConsoleLogger, FileLogger,
   LogLevel, Logger, LoggerOptions, PathRedactionContext, SharedLogger,

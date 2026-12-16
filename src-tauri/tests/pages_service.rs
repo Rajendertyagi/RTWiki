@@ -1583,6 +1583,18 @@ async fn diagram_edit_service_composition() {
     .expect_err("index 50 must not resolve");
   assert!(matches!(err, PageError::DiagramNotFound), "got {err:?}");
 
+  // Source cap counts code points, matching the route/Zod cap:
+  // 100000 astral characters (200000 UTF-16 units) pass, 100001 refuse.
+  let astral_at_cap = "\u{1F600}".repeat(100_000);
+  let edited = service::edit_diagram_source(&worker, &page.id, 0, &astral_at_cap, None, updated.version)
+    .await
+    .expect("100000 astral code points must pass the service cap");
+  let astral_over_cap = "\u{1F600}".repeat(100_001);
+  let err = service::edit_diagram_source(&worker, &page.id, 0, &astral_over_cap, None, edited.version)
+    .await
+    .expect_err("100001 code points must refuse");
+  assert!(matches!(err, PageError::Validation(_)), "got {err:?}");
+
   shutdown(worker).await;
 }
 

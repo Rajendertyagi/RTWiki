@@ -13,11 +13,12 @@
 //!   work on top of the repo cores in `repo.rs`)
 //! - page limits from `src/shared/constants/index.ts`, defined once here.
 //!
-//! Length rules count UTF-16 code units, exactly like JavaScript string
-//! `.length` and Zod's `.min/.max` on strings: a title of 100 astral-plane
-//! characters is 200 units and passes the 200 cap; 101 such characters
-//! (202 units) does not. Rust `char` counts would disagree, so every
-//! length check goes through [`utf16_len`].
+//! Length rules differ by site, exactly as in Bun. The title cap is a
+//! Zod `.min/.max` rule, and Zod v4 counts Unicode code points (probed
+//! against the installed build: 200 astral characters pass the 200 cap),
+//! so [`validate_title`] counts `chars()`. Search-extraction caps are
+//! plain JS `.length` checks in Bun and keep counting UTF-16 code units
+//! through [`utf16_len`] — a different rule, deliberately not unified.
 //!
 //! UUID validation for DTOs mirrors the installed Zod `.uuid()` rule,
 //! probed directly against the repo's Zod build: hyphenated 8-4-4-4-12
@@ -35,7 +36,8 @@ use thiserror::Error;
 // Central constants (single source of truth; `src/shared/constants/index.ts`)
 // ---------------------------------------------------------------------------
 
-/// Largest page title, in UTF-16 code units (`MAX_PAGE_TITLE_LENGTH`).
+/// Largest page title, in Unicode code points (`MAX_PAGE_TITLE_LENGTH`;
+/// Zod v4 string length — see the module docs).
 pub const MAX_PAGE_TITLE_LENGTH: usize = 200;
 
 /// The one shared 100,000-character text cap (`MAX_TEXT_SOURCE_CHARS`).
@@ -168,7 +170,9 @@ pub type PageResult<T> = std::result::Result<T, PageError>;
 // String-length helpers (JavaScript semantics)
 // ---------------------------------------------------------------------------
 
-/// Length in UTF-16 code units — JavaScript `.length`, Zod string length.
+/// Length in UTF-16 code units — JavaScript `.length` (the search
+/// extraction caps). Zod v4 string length counts code points instead;
+/// see [`validate_title`].
 pub fn utf16_len(s: &str) -> usize {
   s.encode_utf16().count()
 }
@@ -249,10 +253,16 @@ pub fn is_uuid(value: &str) -> bool {
 }
 
 /// The Zod `.uuid()` rule used by the page DTO schemas (probed against
-/// the installed Zod): loose shape plus version nibble `1`–`8` and
-/// variant nibble `8`/`9`/`a`/`b` (case-insensitive), or the nil UUID.
+/// the installed Zod 4.6.7 build with `z.uuid()`): loose shape plus
+/// version nibble `1`–`8` and variant nibble `8`/`9`/`a`/`b`
+/// (case-insensitive), or the nil UUID, or the max UUID
+/// `ffffffff-ffff-ffff-ffff-ffffffffffff` (lowercase only — the
+/// pattern's max alternative is a literal, so the uppercase form is
+/// rejected, as probed). This matches the captured `UUID_PATTERN`.
 pub fn is_schema_uuid(value: &str) -> bool {
-  if value == "00000000-0000-0000-0000-000000000000" {
+  if value == "00000000-0000-0000-0000-000000000000"
+    || value == "ffffffff-ffff-ffff-ffff-ffffffffffff"
+  {
     return true;
   }
   if !is_uuid(value) {
@@ -859,7 +869,9 @@ impl Default for ListPagesOptions {
 // ---------------------------------------------------------------------------
 
 fn validate_title(title: &str) -> Result<(), PageError> {
-  let len = utf16_len(title);
+  // Zod v4 counts code points here (probed Round B/C: 200 astral
+  // characters pass), unlike the JS `.length` caps in search extraction.
+  let len = title.chars().count();
   if len < 1 || len > MAX_PAGE_TITLE_LENGTH {
     return Err(PageError::Validation(format!(
       "title must be between 1 and {MAX_PAGE_TITLE_LENGTH} characters"
@@ -1786,17 +1798,19 @@ mod tests {
   }
 
   #[test]
-  fn title_length_counts_utf16_units_like_zod() {
-    // 100 astral characters = 200 UTF-16 units: exactly at the cap.
-    let at_cap = "\u{1F600}".repeat(100);
-    assert_eq!(utf16_len(&at_cap), 200);
+  fn title_length_counts_code_points_like_zod_v4() {
+    // Zod v4 string length counts Unicode code points (probed against
+    // the installed Bun build): 200 astral characters pass the 200 cap
+    // even though they are 400 UTF-16 units; 201 do not.
+    let at_cap = "\u{1F600}".repeat(200);
+    assert_eq!(utf16_len(&at_cap), 400);
     assert!(validate_title(&at_cap).is_ok());
-    // 101 astral characters = 202 units: over the cap, though only 101 chars.
-    let over_cap = "\u{1F600}".repeat(101);
+    let over_cap = "\u{1F600}".repeat(201);
     assert!(matches!(
       validate_title(&over_cap),
       Err(PageError::Validation(_))
     ));
+    // BMP boundary unchanged: code points and UTF-16 units coincide.
     assert!(validate_title("").is_err());
     assert!(validate_title(&"x".repeat(200)).is_ok());
     assert!(validate_title(&"x".repeat(201)).is_err());
@@ -1808,6 +1822,11 @@ mod tests {
     assert!(is_schema_uuid("11111111-1111-1111-8111-111111111111"));
     assert!(is_schema_uuid("11111111-1111-8111-b111-111111111111"));
     assert!(is_schema_uuid("00000000-0000-0000-0000-000000000000"));
+    // Max UUID: Zod 4.6.7 accepts the lowercase literal only (probed);
+    // the uppercase form does not match the pattern's literal alternative.
+    assert!(is_schema_uuid("ffffffff-ffff-ffff-ffff-ffffffffffff"));
+    assert!(!is_schema_uuid("FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFF"));
+    assert!(!is_schema_uuid("ffffffff-ffff-ffff-ffff-fffffffffffF"));
     assert!(is_schema_uuid("AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA"));
     // Rejected: version 0/9/a/f, variant 0/7/c/f, malformed shapes.
     assert!(!is_schema_uuid("11111111-1111-0111-8111-111111111111"));
