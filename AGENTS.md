@@ -81,9 +81,9 @@ Editor instances must be scoped to the active page. Ordinary services must use *
 
 RTWiki is a **modular monolith** built on the accepted architecture ([ADR-002](docs/adr/ADR-002-bun-hono-sqlite.md), [ADR-003](docs/adr/ADR-003-react-blocknote-mantine.md)):
 
-- Runtime: **Bun**
-- Backend: **Hono**
-- Database: **Bun SQLite** (`bun:sqlite`), accessed through hand-written parameterised SQL. **There is no ORM.** Drizzle ORM was named in [ADR-002](docs/adr/ADR-002-bun-hono-sqlite.md) and never adopted.
+- Runtime: **Rust** (Axum + Tokio) is the application runtime since the Phase 9 cutover ([ADR-060](docs/adr/ADR-060-rust-backend-embedded-server.md)); **Bun** remains the frontend build/test toolchain and the runtime of the retained rollback sidecar. No Node/Bun runtime is required by the shipped Rust application.
+- Backend: **Axum** in `src-tauri/src/`, embedded in the Tauri desktop shell. The **Hono** backend in `src/server/` is retained as a rollback path by the owner's 2026-12-16 decision (`RTWIKI_SHELL_BACKEND=sidecar`) and is not decommissioned.
+- Database: **SQLite**, accessed through hand-written parameterised SQL (`rusqlite` with bundled SQLite in the primary backend, `bun:sqlite` in the retained one). **There is no ORM.** Drizzle ORM was named in [ADR-002](docs/adr/ADR-002-bun-hono-sqlite.md) and never adopted.
 - Frontend: **React** + **Vite**
 - Editor: **BlockNote** with `@blocknote/math-block`. The diagram, mind-map, callout, linked-page and document blocks are **first-party**, under `src/web/features/rich-editor/blocks/`. `@blocknote/diagram-block` was named in [ADR-003](docs/adr/ADR-003-react-blocknote-mantine.md) and never adopted.
 - UI: **Mantine**

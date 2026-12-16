@@ -48,6 +48,20 @@ const BASE = `http://127.0.0.1:${PORT}`
 // staged elsewhere, which is what lets it run while `build/server/RTWiki.exe` is
 // in use by a running application and therefore cannot be rebuilt over.
 const BUILD_DIR = process.env.RTWiki_E2E_BUILD_DIR ?? join(import.meta.dir, '..', 'build', 'server')
+// The packaged primary application is the Tauri shell (`RTWiki.exe`, Rust
+// backend embedded); the retained Bun sidecar is also `RTWiki.exe` in its own
+// build tree. Override these two when the artifact is staged elsewhere, e.g. a
+// package directory holding RTWiki.exe + RTWikiServer.exe + web/.
+const EXE_PATH = process.env.RTWiki_E2E_EXE ?? join(BUILD_DIR, 'RTWiki.exe')
+const WEB_DIR = process.env.RTWiki_E2E_WEB_DIR ?? join(BUILD_DIR, 'web')
+// The Tauri shell needs `--browser` to run without a window (the Bun sidecar
+// does not know the flag). Set RTWiki_E2E_SHELL=1 when EXE_PATH is the shell.
+const SHELL_MODE = process.env.RTWiki_E2E_SHELL === '1'
+const SOURCE_PATH =
+  process.env.RTWiki_E2E_SOURCE ??
+  (SHELL_MODE
+    ? join(import.meta.dir, '..', 'src-tauri', 'src', 'lib.rs')
+    : join(import.meta.dir, '..', 'src', 'server', 'app.ts'))
 const ORIGIN = BASE
 
 let passed = 0
@@ -214,14 +228,18 @@ const REAL_PNG = new Uint8Array(
 // --- stage a throwaway copy of the built application ------------------------
 
 async function main(): Promise<void> {
-  if (!existsSync(join(BUILD_DIR, 'RTWiki.exe'))) {
-    console.log('SKIP: no build. Run `bun run build` first.')
+  if (!existsSync(EXE_PATH)) {
+    console.log(`SKIP: no build at ${EXE_PATH}. Run \`bun run build\` first.`)
     process.exit(0)
+  }
+  if (!existsSync(WEB_DIR)) {
+    console.log(`FAIL: no web assets at ${WEB_DIR}`)
+    process.exit(1)
   }
 
   const stage = mkdtempSync(join(tmpdir(), 'rtwiki-e2e-'))
-  cpSync(join(BUILD_DIR, 'RTWiki.exe'), join(stage, 'RTWiki.exe'))
-  cpSync(join(BUILD_DIR, 'web'), join(stage, 'web'), { recursive: true })
+  cpSync(EXE_PATH, join(stage, 'RTWiki.exe'))
+  cpSync(WEB_DIR, join(stage, 'web'), { recursive: true })
   // A *fresh* data directory. The workspace's own data directory is NOT copied:
   // it carries a populated database and a server.json, and this test must not
   // depend on either. An earlier version copied it, and the copy silently changed
@@ -240,10 +258,9 @@ async function main(): Promise<void> {
   // verified against an executable compiled *before* it, which made a correct
   // change look broken.
   const exeAge = Date.now() - statSync(join(stage, 'RTWiki.exe')).mtimeMs
-  const appAge =
-    Date.now() - statSync(join(import.meta.dir, '..', 'src', 'server', 'app.ts')).mtimeMs
+  const appAge = Date.now() - statSync(SOURCE_PATH).mtimeMs
   console.log(
-    `  exe is ${Math.round(exeAge / 1000)}s old; src/server/app.ts changed ${Math.round(appAge / 1000)}s ago` +
+    `  exe is ${Math.round(exeAge / 1000)}s old; ${SOURCE_PATH} changed ${Math.round(appAge / 1000)}s ago` +
       (appAge < exeAge ? '  <-- SOURCE IS NEWER THAN THE BUILD' : '')
   )
 
@@ -286,11 +303,15 @@ async function main(): Promise<void> {
   // launches the browser unless told not to. An earlier version of this script
   // omitted it and did exactly that, repeatedly.
   const NO_OPEN_FLAG = '--no-open'
-  const server = spawn(join(stage, 'RTWiki.exe'), [NO_OPEN_FLAG, '--port', String(PORT)], {
-    cwd: stage,
-    stdio: 'ignore',
-    windowsHide: true
-  })
+  const server = spawn(
+    join(stage, 'RTWiki.exe'),
+    [...(SHELL_MODE ? ['--browser'] : []), NO_OPEN_FLAG, '--port', String(PORT)],
+    {
+      cwd: stage,
+      stdio: 'ignore',
+      windowsHide: true
+    }
+  )
 
   let ready = false
   for (let i = 0; i < 60; i++) {
@@ -365,7 +386,206 @@ async function main(): Promise<void> {
     return { status: res.status, body }
   }
 
+  /**
+   * JSON helper for the ordinary API routes. The app rejects cross-origin
+   * requests, so every unsafe call carries the matching Origin.
+   */
+  const json = async (
+    route: string,
+    init?: RequestInit
+  ): Promise<{ status: number; body: Record<string, unknown> | null; headers: Headers }> => {
+    const res = await fetch(`${BASE}${route}`, {
+      ...init,
+      headers: { Origin: ORIGIN, ...(init?.headers ?? {}) }
+    })
+    const text = await res.text()
+    let body: Record<string, unknown> | null = null
+    try {
+      body = JSON.parse(text) as Record<string, unknown>
+    } catch {
+      body = null
+    }
+    return { status: res.status, body, headers: res.headers }
+  }
+
+  const newPage = async (title: string): Promise<number> => {
+    const res = await json('/api/pages', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      // Canonical empty BlockNote document: a plain string is rejected by the
+      // Rich Note validator, so this fixture must use valid rich content.
+      body: JSON.stringify({ title, pageType: 'rich', content: '[]' })
+    })
+    return res.status
+  }
+
   try {
+    console.log('\n=== HTTP surface: health, pages, OpenAPI, AI tools, static assets ===')
+    const health = await fetch(`${BASE}/health`)
+    const healthBody = (await health.json()) as Record<string, unknown>
+    const healthDb = healthBody.db as Record<string, unknown> | undefined
+    check('GET /health is 200', health.status === 200, `status ${health.status}`)
+    check(
+      'health reports ok with a ready database',
+      healthBody.status === 'ok' && healthDb?.ready === true,
+      JSON.stringify(healthBody).slice(0, 100)
+    )
+    check(
+      'health carries the app name and version',
+      healthBody.app === 'RTWiki' && typeof healthBody.version === 'string',
+      `${String(healthBody.app)} ${String(healthBody.version)}`
+    )
+
+    const created = await json('/api/pages', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ title: 'E2E page', pageType: 'rich', content: '[]' })
+    })
+    check(
+      'POST /api/pages creates a page (201)',
+      created.status === 201,
+      `status ${created.status}`
+    )
+    const createdPage = created.body?.page as Record<string, unknown> | undefined
+    const pageId = String(createdPage?.id ?? '')
+    check('the created page has an id', pageId.length > 0)
+
+    const fetched = await json(`/api/pages/${pageId}`)
+    const fetchedPage = fetched.body?.page as Record<string, unknown> | undefined
+    check(
+      'GET /api/pages/{id} returns it',
+      fetched.status === 200 && fetchedPage?.id === pageId,
+      `status ${fetched.status}`
+    )
+    const version = Number(fetchedPage?.version ?? 0)
+
+    const patched = await json(`/api/pages/${pageId}`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ title: 'E2E page renamed', version })
+    })
+    const patchedPage = patched.body?.page as Record<string, unknown> | undefined
+    check(
+      'PATCH /api/pages/{id} updates it',
+      patched.status === 200 && patchedPage?.title === 'E2E page renamed',
+      `status ${patched.status}`
+    )
+
+    const listed = await json(`/api/pages?q=${encodeURIComponent('E2E page renamed')}`)
+    check(
+      'GET /api/pages?q= finds it',
+      listed.status === 200 && JSON.stringify(listed.body ?? {}).includes(pageId),
+      `status ${listed.status}`
+    )
+    const missingPage = await json('/api/pages/00000000-0000-0000-0000-000000000000')
+    check('GET a missing page is 404', missingPage.status === 404, `status ${missingPage.status}`)
+    const trashed = await json(`/api/pages/${pageId}`, { method: 'DELETE' })
+    check(
+      'DELETE /api/pages/{id} trashes it',
+      trashed.status === 200 && trashed.body?.ok === true,
+      `status ${trashed.status}`
+    )
+
+    const spec1 = await (await fetch(`${BASE}/openapi.json`)).text()
+    const spec2 = await (await fetch(`${BASE}/openapi.json`)).text()
+    check('GET /openapi.json is served', spec1.length > 0)
+    check('the OpenAPI document is byte-identical across reads (cached)', spec1 === spec2)
+    const spec = JSON.parse(spec1) as {
+      openapi?: string
+      paths?: Record<string, unknown>
+    }
+    check('the document is OpenAPI 3.1.0', spec.openapi === '3.1.0', String(spec.openapi))
+    check(
+      'it declares the pages paths',
+      Boolean(spec.paths?.['/api/pages']) && Boolean(spec.paths?.['/api/pages/{id}'])
+    )
+    check('it does not expose /health (Bun parity)', spec.paths?.['/health'] === undefined)
+
+    const aiDefault = await json('/api/ai/tools')
+    const defaultTools = aiDefault.body?.tools as unknown[] | undefined
+    check('GET /api/ai/tools answers', aiDefault.status === 200, `status ${aiDefault.status}`)
+    check(
+      'AI tools are disabled by default',
+      aiDefault.body?.enabled === false && Array.isArray(defaultTools) && defaultTools.length === 0,
+      JSON.stringify(aiDefault.body).slice(0, 90)
+    )
+    const enableAi = await json('/api/settings/ai-tools', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ enabled: true })
+    })
+    check(
+      'AI tools can be enabled',
+      enableAi.status === 200 && enableAi.body?.enabled === true,
+      `status ${enableAi.status}`
+    )
+    const aiEnabled = await json('/api/ai/tools')
+    const tools = (aiEnabled.body?.tools ?? []) as Array<{
+      name?: string
+      method?: string
+      path?: string
+    }>
+    check(
+      'the manifest derives tools from the OpenAPI document',
+      tools.length > 0,
+      `${tools.length} tools`
+    )
+    check(
+      'a known pages tool is present',
+      tools.some((t) => t.name === 'getApiPages')
+    )
+    check(
+      'every tool carries a name, method and path',
+      tools.every(
+        (t) =>
+          typeof t.name === 'string' && typeof t.method === 'string' && typeof t.path === 'string'
+      )
+    )
+    await json('/api/settings/ai-tools', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ enabled: false })
+    })
+
+    const index = await fetch(`${BASE}/`)
+    const indexHtml = await index.text()
+    check(
+      'GET / serves the SPA document',
+      index.status === 200 && (index.headers.get('content-type') ?? '').includes('text/html'),
+      `status ${index.status}`
+    )
+    check(
+      'the document is no-store',
+      (index.headers.get('cache-control') ?? '').includes('no-store'),
+      index.headers.get('cache-control') ?? '(none)'
+    )
+    const assetPath = indexHtml.match(/\/assets\/[^"']+\.js/)?.[0] ?? ''
+    check('the document references a hashed JS asset', assetPath.length > 0)
+    const asset = await fetch(`${BASE}${assetPath}`)
+    check(
+      'the referenced JS asset is served',
+      assetPath.length > 0 && asset.status === 200,
+      `status ${asset.status}`
+    )
+    check(
+      'the hashed asset is immutable-cached',
+      (asset.headers.get('cache-control') ?? '').includes('immutable'),
+      asset.headers.get('cache-control') ?? '(none)'
+    )
+    const missingAsset = await fetch(`${BASE}/assets/does-not-exist.js`)
+    check(
+      'a missing asset is 404, not the SPA',
+      missingAsset.status === 404,
+      `status ${missingAsset.status}`
+    )
+    const spaFallback = await fetch(`${BASE}/some/deep/route`)
+    const spaHtml = await spaFallback.text()
+    check(
+      'an extensionless unknown path falls back to the SPA',
+      spaFallback.status === 200 && spaHtml.includes('<div id="root">'),
+      `status ${spaFallback.status}`
+    )
+
     console.log('=== documents, through the COMPILED server ===')
     const pdf = await upload(REAL_PDF, 'lecture.pdf', 'application/pdf')
     check('PDF accepted', pdf.status === 201, `status ${pdf.status}`)
@@ -708,36 +928,6 @@ async function main(): Promise<void> {
      * in after its first run.
      */
     console.log('\n=== backup and restore, through the COMPILED server ===')
-
-    const json = async (
-      route: string,
-      init?: RequestInit
-    ): Promise<{ status: number; body: Record<string, unknown> | null }> => {
-      const res = await fetch(`${BASE}${route}`, {
-        ...init,
-        // These endpoints reject cross-origin requests, so the Origin must match.
-        headers: { Origin: ORIGIN, ...(init?.headers ?? {}) }
-      })
-      const text = await res.text()
-      let body: Record<string, unknown> | null = null
-      try {
-        body = JSON.parse(text) as Record<string, unknown>
-      } catch {
-        body = null
-      }
-      return { status: res.status, body }
-    }
-
-    const newPage = async (title: string): Promise<number> => {
-      const res = await json('/api/pages', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        // Canonical empty BlockNote document: a plain string is rejected by the
-        // Rich Note validator, so this fixture must use valid rich content.
-        body: JSON.stringify({ title, pageType: 'rich', content: '[]' })
-      })
-      return res.status
-    }
 
     const titlesViaHttp = async (): Promise<string[]> => {
       const res = await json('/api/pages?limit=100')

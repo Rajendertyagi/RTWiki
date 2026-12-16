@@ -15,6 +15,18 @@ stabilized; packages not listed here have not yet been addressed.
 | `opener` | `=0.9.0` | Pinned (was `0.8`, locked `0.8.5`; 0.x minor bump, API verified) | 2026-11-21 |
 | `rusqlite` | `=0.43.0` | Pinned (was `0.32`, locked `0.32.1`; high-risk 11-version 0.x jump, API verified; bundled SQLite 3.54.1 via libsqlite3-sys 0.40.0) | 2026-11-21 |
 
+The backend stack added by the Rust migration is version-pinned in
+`src-tauri/Cargo.toml` and resolved in the committed `src-tauri/Cargo.lock`:
+`tauri` 2.12.7, `axum` 0.8.9, `tokio` 1.x, `tower-http` 0.7.1, `utoipa` 6.0.0,
+`utoipa-axum` 0.3.0, `serde_json` `=1.0.154`, `rusqlite` `=0.43.0`,
+`anydoc` `=0.2.5`, `pdf_oxide` `=0.3.78`, `flate2` `=1.1.10`,
+`encoding_rs` `=0.8.44`, `base64` `=0.22.1` and `opener` `=0.9.0`.
+`mimalloc` 0.1.52 stays an **optional, disabled** feature (`mimalloc-alloc`):
+the Phase 1 benchmark did not prove a win, so the default Windows heap ships.
+The Bun/Hono backend and `RTWikiServer.exe` sidecar remain in the tree as the
+rollback path (owner decision 2026-12-16); Bun is still the toolchain for the
+frontend build and the test suite.
+
 ## npm packages (`package.json`)
 
 | Package | Pinned Version | Status | Last Verified |

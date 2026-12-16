@@ -16,7 +16,7 @@ jobs:
   windows-smoke:
     name: Windows portable package smoke test
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -26,23 +26,45 @@ jobs:
           bun-version: "1.4.5"
       - name: Install dependencies (frozen lockfile)
         run: bun install --frozen-lockfile
-      - name: Build web
-        run: bun run build:web
-      - name: Build server (compile portable executable)
+
+      - name: Select Rust 1.100.0 toolchain
+        shell: pwsh
+        run: |
+          rustup toolchain install 1.100.0 --profile minimal
+          rustup default 1.100.0
+          rustc --version
+          cargo --version
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - name: Verify Cargo.lock is up to date (locked)
+        run: cargo metadata --locked --format-version 1 --manifest-path src-tauri/Cargo.toml > $null
+
+      - name: Build frontend and desktop shell (Tauri)
+        run: bun run build:desktop
+      - name: Build server sidecar (retained rollback path)
         run: bun run build:server
 
-      # Stage and validate the portable package (RTWiki.exe beside web/).
+      # Stage and validate the portable package (RTWiki.exe + web/ + the
+      # retained rollback RTWikiServer.exe).
       - name: Package portable Windows build
         shell: pwsh
-        run: ./scripts/ci/package-windows.ps1 -SourceDir build -DestDir package/RTWiki
+        run: >
+          ./scripts/ci/package-desktop.ps1
+          -ShellExe src-tauri/target/release/rtwiki.exe
+          -ServerExe build/server/RTWiki.exe
+          -WebDir build/web
+          -DestDir package/RTWiki-Portable
 
       # Launch the packaged application and verify it end to end.
       - name: Windows portable smoke test
         shell: pwsh
         run: >
-          ./scripts/ci/windows-smoke.ps1
-          -PackageDir package/RTWiki
-          -BuildExe build/server/RTWiki.exe
+          ./scripts/ci/windows-smoke-desktop.ps1
+          -PackageDir package/RTWiki-Portable
+          -ShellExe src-tauri/target/release/rtwiki.exe
+          -ServerExe build/server/RTWiki.exe
           -RunDir "${{ runner.temp }}/rtwiki-run"
           -DiagDir "${{ runner.temp }}/rtwiki-diag"
 
@@ -59,7 +81,7 @@ jobs:
         if: success()
         shell: pwsh
         run: |
-          $exe = Get-Item "package/RTWiki/RTWiki.exe"
+          $exe = Get-Item "package/RTWiki-Portable/RTWiki.exe"
           $exeHash = (Get-FileHash $exe.FullName -Algorithm SHA256).Hash
           Write-Host "ARTIFACT_NAME=RTWiki-0.1.0-windows-x64"
           Write-Host "EXE_SIZE_BYTES=$($exe.Length)"
@@ -70,6 +92,6 @@ jobs:
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: RTWiki-0.1.0-windows-x64
-          path: package/RTWiki/
+          path: package/RTWiki-Portable/
           if-no-files-found: error
           retention-days: 7

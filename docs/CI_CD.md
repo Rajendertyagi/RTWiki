@@ -4,8 +4,8 @@ This document describes the planned GitHub Actions workflow for RTWiki. It speci
 
 ## 1. Platform
 
-- **Runner:** `ubuntu-latest` for all checks except the Windows executable build, which uses `windows-latest`.
-- **Runtime:** Bun is installed by the pipeline itself from a pinned version URL. The user's PC does **not** need Bun, Node.js, Docker, or any compiler installed.
+- **Runner:** `windows-latest` for every product job (build, Rust tests, browser tests, packaging). The documentation verifier runs on `ubuntu-latest`, which is enough because it only reads Markdown. The product is a portable Windows artifact (ADR-005), and the WebView2 desktop shell is Windows-only, so a Linux runner cannot tell us whether a Windows build works.
+- **Toolchains:** Bun is installed by each workflow at the pinned version (`1.4.5`); Rust is pinned to `1.100.0` by `rust-toolchain.toml` and installed explicitly in the workflows that compile `src-tauri/`. The user's PC does **not** need Bun, Node.js, Docker, or any compiler installed; the shipped application needs no Node/Bun runtime (the Rust backend is embedded in `RTWiki.exe`). WebView2 ships with Windows 10 1803+.
 
 ## 2. Trigger Conditions
 
@@ -197,11 +197,15 @@ If future phases require signing or publishing credentials, they will be added a
 
 ## 8. Implemented Quality Gates
 
-The first implemented, runnable quality gate is the documentation verifier:
+The sections above are the original design; these are the workflows that exist.
 
-- **Workflow:** [`.github/workflows/docs-quality.yml`](../.github/workflows/docs-quality.yml) — runs on pull requests, pushes to `main`, and manual dispatch.
-- **Script:** [`scripts/verify-docs.ts`](../scripts/verify-docs.ts) — a dependency-free Bun script (requires Bun 1.3.14 or newer; CI pins 1.4.5).
-- **Checks:** Markdown link integrity, document structure, required-file presence, ADR status and index entries (all seven ADRs), project-status line, portable-layout rules, and requirement-ID integrity. The verifier also validates the new `AI_CONTENT_IMPORT.md` and `REFERENCE_RESEARCH.md` documents and the [ADR-006](adr/ADR-006-rich-content-and-import-contract.md)/[ADR-007](adr/ADR-007-sandboxed-custom-content.md) records.
-- The verifier runs in CI without `bun install` and without any third-party packages.
+| Workflow | Trigger | Gates |
+|---|---|---|
+| [`build.yml`](../.github/workflows/build.yml) | push to `main`/`develop`/`feature/**`, PR to `main` | **verify** job: diagram-runtime drift, format, lint, typecheck, frontend build, `bun test`, Bun server compile. **rust-tests** job: `cargo check --locked` and `cargo test --locked` on the pinned toolchain with `rust-cache`. **browser-tests** job: Playwright Chromium against the built application |
+| [`windows-desktop.yml`](../.github/workflows/windows-desktop.yml) | push to `main`/`develop`, manual | Rust toolchain + cache, icon validation, `cargo metadata --locked` (lockfile freshness), `build:desktop` (Vite frontend + Tauri shell with the embedded Rust backend), retained sidecar compile, portable staging (`RTWiki.exe` + `RTWikiServer.exe` + `web/`), desktop smoke test, portable ZIP, PDB symbol artifact upload |
+| [`windows-build.yml`](../.github/workflows/windows-build.yml) | push to `main`/`develop`, manual | Same build/package/smoke as above, plus compiled-executable gates: `verify-compiled-e2e.ts` against the packaged Rust app, `verify-compiled-openapi.ts` and `test:compiled-images` against the retained Bun sidecar; a failing gate blocks upload |
+| [`windows-smoke.yml`](../.github/workflows/windows-smoke.yml) | manual only | Diagnostic portable build + desktop smoke test; deliberately never gates normal builds |
+| [`docs-quality.yml`](../.github/workflows/docs-quality.yml) | push to `main`/`develop`/`feature/**` and PRs touching Markdown, `scripts/verify-docs.ts` or the workflow; manual | `bun scripts/verify-docs.ts`: Markdown link integrity, document structure, required-file presence, ADR status and index entries, project-status line, portable-layout rules and requirement-ID integrity |
 
-All other stages in sections 3–6 (format, lint, type-check, tests, builds, packaging) remain planned until implementation begins.
+Required gates never bypass a failure. Artifacts are uploaded only after the gates pass,
+with least-privilege `permissions: contents: read` in every workflow.

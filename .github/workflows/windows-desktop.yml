@@ -1,13 +1,14 @@
 name: Build Windows Desktop App
 
-# Desktop shell (Tauri 2 + WebView2) with the Bun server as a sidecar.
-# See ADR-011. Rust compiles only here — the development PC needs no
-# toolchain. Kept independent of every other workflow: no `needs:`, no
-# concurrency group, no auto-cancel of manual runs.
+# Desktop shell (Tauri 2 + WebView2) carrying the Rust backend in-process, with
+# the Bun server retained as the rollback sidecar (owner constraint 2026-12-16).
+# See ADR-060 and ADR-011. Rust compilation happens in the workflows that build
+# src-tauri (this one, windows-build, windows-smoke, and build.yml's rust-tests).
+# Kept independent of every other workflow: no `needs:`, no concurrency group,
+# no auto-cancel of manual runs.
 #
-# NOTE: the first successful run resolves and pins exact Rust dependency
-# versions. Commit the generated src-tauri/Cargo.lock afterwards so later
-# builds are reproducible.
+# `src-tauri/Cargo.lock` is committed, so the Rust dependency set is pinned;
+# the workflow verifies it with `cargo metadata --locked` before building.
 
 on:
   push:
@@ -32,10 +33,6 @@ jobs:
           bun-version: "1.4.5"
       - name: Install dependencies (frozen lockfile)
         run: bun install --frozen-lockfile
-      - name: Build web
-        run: bun run build:web
-      - name: Build server (compile portable executable)
-        run: bun run build:server
 
       # windows-latest images ship rustup; the exact version is pinned by
       # the committed rust-toolchain.toml. Install it explicitly here so
@@ -60,13 +57,26 @@ jobs:
       - name: Validate shell icon
         run: bun scripts/validate-ico.ts src-tauri/icons/icon.ico
 
+      # A committed lockfile that no longer matches Cargo.toml is a
+      # reproducibility bug; refuse before spending an hour compiling.
+      - name: Verify Cargo.lock is up to date (locked)
+        run: cargo metadata --locked --format-version 1 --manifest-path src-tauri/Cargo.toml > $null
+
+      # build:desktop = `bun run build:web && tauri build --no-bundle`: the
+      # Vite frontend, then the Tauri shell with the Rust backend embedded.
       # --no-bundle: no installer is built; the raw shell binary from
       # src-tauri/target/release is staged by package-desktop.ps1. End users
       # need nothing installed (WebView2 ships with Windows 10 1803+).
-      - name: Build desktop shell (Tauri)
+      - name: Build frontend and desktop shell (Tauri)
         run: bun run build:desktop
 
-      # Stage the portable desktop package (RTWiki.exe + RTWikiServer.exe + web/).
+      # The Bun backend is retained as the rollback sidecar (owner constraint
+      # 2026-12-16), so its portable executable is still compiled and shipped.
+      - name: Build server sidecar (compile portable executable)
+        run: bun run build:server
+
+      # Stage the portable desktop package (RTWiki.exe + RTWikiServer.exe +
+      # web/). The sidecar stays in the package by owner decision.
       - name: Package portable desktop build
         shell: pwsh
         run: >
@@ -87,6 +97,19 @@ jobs:
           -RunDir "${{ runner.temp }}/rtwiki-desktop-run"
           -DiagDir "${{ runner.temp }}/rtwiki-desktop-diag"
 
+      # Portable ZIP of exactly the staged tree (RTWiki.exe, RTWikiServer.exe,
+      # web/). Runtime data/ and logs/ are created by the application, never
+      # shipped.
+      - name: Create portable ZIP
+        shell: pwsh
+        run: |
+          $zip = "package/RTWiki-0.1.0-desktop-windows-x64.zip"
+          if (Test-Path $zip) { Remove-Item $zip -Force }
+          Compress-Archive -Path "package/RTWiki-Desktop/*" -DestinationPath $zip -CompressionLevel Optimal
+          $item = Get-Item $zip
+          Write-Host "ZIP_SIZE_BYTES=$($item.Length)"
+          Write-Host "ZIP_SHA256=$((Get-FileHash $item.FullName -Algorithm SHA256).Hash)"
+
       - name: Upload diagnostics on failure
         if: failure()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -96,15 +119,16 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-      # The first successful build resolves and pins the full Rust dependency
-      # tree. Upload it so it can be committed for reproducible later builds.
-      - name: Upload resolved Rust lockfile
+      # `strip = true` (Cargo.toml, plan §3.6) removes symbols from the
+      # shipped executable, so the linker's .pdb is the only crash-diagnosis
+      # artifact. Upload it separately; it is never part of the portable ZIP.
+      - name: Upload symbol artifact (PDB)
         if: success()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: rtwiki-cargo-lock
-          path: src-tauri/Cargo.lock
-          if-no-files-found: error
+          name: rtwiki-desktop-symbols-windows-x64
+          path: src-tauri/target/release/rtwiki.pdb
+          if-no-files-found: warn
           retention-days: 7
 
       - name: Report artifact hashes
@@ -124,8 +148,8 @@ jobs:
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: RTWiki-0.1.0-desktop-windows-x64
-          path: package/RTWiki-Desktop/
+          path: |
+            package/RTWiki-Desktop/
+            package/RTWiki-0.1.0-desktop-windows-x64.zip
           if-no-files-found: error
           retention-days: 7
-
-

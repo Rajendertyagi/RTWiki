@@ -10,8 +10,8 @@ RTWiki follows a **simple modular monolith** pattern. There is a single applicat
 
 ```mermaid
 graph TD
-    B[Browser] -->|REST API / JSON| H[Hono Backend]
-    DS[Desktop Shell<br/>Tauri + WebView2] -->|spawns + loads loopback URL| H
+    B[Browser] -->|REST API / JSON| H[Backend API]
+    DS[Desktop Shell<br/>Tauri + WebView2] -->|starts embedded Axum<br/>and loads loopback URL| H
     DS --> TR[Tray / Autostart / Window State]
     H --> HR[API Routes]
     H --> AS[Application Services]
@@ -205,9 +205,9 @@ An assertion made against a stale bundle measures the previous code.
 
 ### 3.5 Database Access
 
-- **Technology:** Drizzle ORM with Bun SQLite, versioned migrations
+- **Technology:** `rusqlite` with bundled SQLite, hand-written parameterised SQL, versioned migrations
 - **Responsibility:** Typed database queries with parameterized statements. Schema migrations are applied automatically at startup if needed.
-- **Constraint:** All queries use parameterized placeholders. No string concatenation for SQL. Every table maps to a Drizzle schema.
+- **Constraint:** All queries use parameterized placeholders. No string concatenation for SQL. Every table is owned by a repository module; there is no ORM.
 
 ### 3.6 Search
 
@@ -649,15 +649,7 @@ Frontend assets (the built `dist/` folder from Vite) are bundled alongside the b
 
 ### 6.1 Desktop Shell Package (ADR-011)
 
-The desktop distribution adds a thin Tauri shell (`RTWiki.exe`, Rust +
-WebView2) that spawns the Bun server as a sidecar (`RTWikiServer.exe`) and
-loads the same loopback URL a browser would. The shell owns only native
-concerns — window, tray icon, autostart registration, portable window geometry
-(`window.geometry` in the SQLite `settings` table), sidecar lifecycle, and startup error dialogs. All
-application logic stays in the Hono backend; the frontend reaches native
-features through a single guarded bridge module with browser fallbacks, so no
-native feature is ever required for the app to function. Browser mode remains
-available via the tray menu and `RTWiki.exe --browser`.
+The desktop distribution is a thin Tauri shell (`RTWiki.exe`, Rust + WebView2) that starts the Rust backend **in-process** (Axum on `tauri::async_runtime`, ADR-060) and loads the same loopback URL a browser would. The Bun server (`RTWikiServer.exe`) and its Hono backend are **retained as a rollback path** by the owner's 2026-12-16 decision: `RTWIKI_SHELL_BACKEND=sidecar` selects the previous process model, and both code paths stay compiled. The shell owns only native concerns — window, tray icon, autostart registration, portable window geometry (`window.geometry` in the SQLite `settings` table), backend lifecycle, and startup error dialogs. Application logic lives in the Rust backend (`src-tauri/src/`), with the Hono backend kept as the rollback reference; the frontend reaches native features through a single guarded bridge module with browser fallbacks, so no native feature is ever required for the app to function. Browser mode remains available via the tray menu and `RTWiki.exe --browser`.
 
 **Bootstrap (startup sequence)** and **graceful shutdown** are ordered, logged
 and bounded across both processes. Bootstrap detects a running copy first (with

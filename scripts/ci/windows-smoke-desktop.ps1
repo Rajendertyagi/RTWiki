@@ -41,6 +41,14 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
+# After the Phase 9 cutover the shell starts the embedded Rust backend by
+# default. This script's process-tree, ownership and shutdown assertions are
+# written for the retained rollback process model (the owner's 2026-12-16
+# constraint keeps the Bun sidecar and its supervision in the tree), so it
+# deliberately selects it. The embedded path is exercised end to end by
+# scripts/verify-compiled-e2e.ts against the packaged application.
+$env:RTWIKI_SHELL_BACKEND = 'sidecar'
+
 $Port = 8080
 $Base = "http://127.0.0.1:$Port"
 $out      = Join-Path $DiagDir 'desktop-smoke.out.txt'

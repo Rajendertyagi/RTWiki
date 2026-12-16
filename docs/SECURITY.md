@@ -581,7 +581,7 @@ twiki.3.log`, 1 MB threshold, oldest deleted first).
 
 ## 10A. Desktop Shell Trust Boundary (ADR-011)
 
-**Built but never executed here.** The Rust sources are real and tracked — `src-tauri/src/main.rs`, `sidecar.rs`, `Cargo.toml` — and the capability manifest is real. But `bun run build:desktop` requires a Rust toolchain that is not installed in this environment, and the compiled shell has never been built or run on this machine. Treat every control below as **verified by source reading only**, not by execution. The web application does not depend on any of it.
+**Built and executed, with the GUI check still CI/owner-only.** The Rust sources are real and tracked (`src-tauri/src/`), the capability manifests are real, and since the Phase 9 cutover the Rust backend is the **primary runtime** of the application (ADR-060). `cargo test --locked` passes on this machine (Phase 10: 534 passed, 1 ignored) and the Tauri shell compiles from source with the pinned toolchain (`rust-toolchain.toml`). What cannot be checked headlessly here is the live GUI window; the portable smoke test in CI covers the packaged application. Controls below are source-verified unless a line says otherwise.
 
 The Tauri shell extends the trust boundary with native OS capabilities. These
 rules keep the web content untrusted even inside the native window:

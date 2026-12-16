@@ -29,26 +29,75 @@ jobs:
           bun-version: "1.4.5"
       - name: Install dependencies (frozen lockfile)
         run: bun install --frozen-lockfile
-      - name: Build web
-        run: bun run build:web
-      - name: Build server (compile portable executable)
+
+      # The primary executable is the Tauri shell with the Rust backend
+      # embedded; the toolchain is pinned by rust-toolchain.toml.
+      - name: Select Rust 1.100.0 toolchain
+        shell: pwsh
+        run: |
+          rustup toolchain install 1.100.0 --profile minimal
+          rustup default 1.100.0
+          rustc --version
+          cargo --version
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - name: Validate shell icon
+        run: bun scripts/validate-ico.ts src-tauri/icons/icon.ico
+      - name: Verify Cargo.lock is up to date (locked)
+        run: cargo metadata --locked --format-version 1 --manifest-path src-tauri/Cargo.toml > $null
+
+      # build:desktop = `bun run build:web && tauri build --no-bundle`.
+      - name: Build frontend and desktop shell (Tauri)
+        run: bun run build:desktop
+
+      # The Bun backend is retained as the rollback sidecar (owner constraint
+      # 2026-12-16), so its portable executable is still compiled.
+      - name: Build server sidecar (compile portable executable)
         run: bun run build:server
 
-      # Stage and validate the portable package (RTWiki.exe beside web/).
+      # Stage and validate the portable package: RTWiki.exe (primary app) +
+      # web/ + the retained rollback RTWikiServer.exe.
       - name: Package portable Windows build
         shell: pwsh
-        run: ./scripts/ci/package-windows.ps1 -SourceDir build -DestDir package/RTWiki
+        run: >
+          ./scripts/ci/package-desktop.ps1
+          -ShellExe src-tauri/target/release/rtwiki.exe
+          -ServerExe build/server/RTWiki.exe
+          -WebDir build/web
+          -DestDir package/RTWiki-Portable
 
-      # Launch the packaged application and verify it end to end, against the
+      # Launch the packaged application and verify it end to end against the
       # staged package (not the build tree), before anything is uploaded.
       - name: Windows portable smoke test
         shell: pwsh
         run: >
-          ./scripts/ci/windows-smoke.ps1
-          -PackageDir package/RTWiki
-          -BuildExe build/server/RTWiki.exe
+          ./scripts/ci/windows-smoke-desktop.ps1
+          -PackageDir package/RTWiki-Portable
+          -ShellExe src-tauri/target/release/rtwiki.exe
+          -ServerExe build/server/RTWiki.exe
           -RunDir "${{ runner.temp }}/rtwiki-run"
           -DiagDir "${{ runner.temp }}/rtwiki-diag"
+
+      # Compiled-executable checks against the packaged Rust application. The
+      # script stages its own throwaway copy, binds its own port (8199) with
+      # --no-open, and exits non-zero on failure. RTWiki_E2E_SHELL=1 tells it to
+      # launch the Tauri shell in --browser mode (no window).
+      - name: Verify compiled executable end to end
+        run: bun scripts/verify-compiled-e2e.ts
+        env:
+          RTWiki_E2E_BUILD_DIR: ${{ github.workspace }}/package/RTWiki-Portable
+          RTWiki_E2E_SHELL: "1"
+
+      # The retained Bun sidecar keeps its own compiled OpenAPI gate.
+      - name: Verify compiled OpenAPI surface
+        run: bun scripts/verify-compiled-openapi.ts
+        env:
+          RTWiki_E2E_BUILD_DIR: ${{ github.workspace }}/build/server
+
+      - name: Verify compiled image/document detection
+        run: bun run test:compiled-images
 
       - name: Upload smoke diagnostics on failure
         if: failure()
@@ -59,37 +108,46 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-      # Compiled-executable checks against the built exe (build/server, whose
-      # web/ tree build:server staged beside RTWiki.exe). Each script stages
-      # its own throwaway copy, binds its own port (8199 / 8201) with
-      # --no-open, and exits non-zero on failure; RTWiki_E2E_BUILD_DIR is the
-      # env override both server scripts read.
-      - name: Verify compiled executable end to end
-        run: bun scripts/verify-compiled-e2e.ts
-        env:
-          RTWiki_E2E_BUILD_DIR: ${{ github.workspace }}/build/server
-
-      - name: Verify compiled OpenAPI surface
-        run: bun scripts/verify-compiled-openapi.ts
-        env:
-          RTWiki_E2E_BUILD_DIR: ${{ github.workspace }}/build/server
-
-      - name: Verify compiled image/document detection
-        run: bun run test:compiled-images
-
-      - name: Report artifact hash
+      - name: Create portable ZIP
+        if: success()
         shell: pwsh
         run: |
-          $exe = Get-Item "package/RTWiki/RTWiki.exe"
-          $exeHash = (Get-FileHash $exe.FullName -Algorithm SHA256).Hash
+          $zip = "package/RTWiki-0.1.0-windows-x64.zip"
+          if (Test-Path $zip) { Remove-Item $zip -Force }
+          Compress-Archive -Path "package/RTWiki-Portable/*" -DestinationPath $zip -CompressionLevel Optimal
+          $item = Get-Item $zip
+          Write-Host "ZIP_SIZE_BYTES=$($item.Length)"
+          Write-Host "ZIP_SHA256=$((Get-FileHash $item.FullName -Algorithm SHA256).Hash)"
+
+      # `strip = true` leaves the .pdb as the only crash-diagnosis artifact.
+      - name: Upload symbol artifact (PDB)
+        if: success()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: rtwiki-symbols-windows-x64
+          path: src-tauri/target/release/rtwiki.pdb
+          if-no-files-found: warn
+          retention-days: 7
+
+      - name: Report artifact hash
+        if: success()
+        shell: pwsh
+        run: |
+          $exe = Get-Item "package/RTWiki-Portable/RTWiki.exe"
+          $sidecar = Get-Item "package/RTWiki-Portable/RTWikiServer.exe"
           Write-Host "ARTIFACT_NAME=RTWiki-0.1.0-windows-x64"
           Write-Host "EXE_SIZE_BYTES=$($exe.Length)"
-          Write-Host "EXE_SHA256=$exeHash"
+          Write-Host "EXE_SHA256=$((Get-FileHash $exe.FullName -Algorithm SHA256).Hash)"
+          Write-Host "SIDECAR_SIZE_BYTES=$($sidecar.Length)"
+          Write-Host "SIDECAR_SHA256=$((Get-FileHash $sidecar.FullName -Algorithm SHA256).Hash)"
 
       - name: Upload portable package artifact
+        if: success()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: RTWiki-0.1.0-windows-x64
-          path: package/RTWiki/
+          path: |
+            package/RTWiki-Portable/
+            package/RTWiki-0.1.0-windows-x64.zip
           if-no-files-found: error
           retention-days: 7
