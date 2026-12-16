@@ -9,4 +9,4 @@ pub mod worker;
 pub use checkpoint::{full_save_to_main_file, FullSaveResult};
 pub use migrations::{required_migration_names, run_migrations};
 pub use pragmas::{apply_pragmas, check_integrity, ensure_storage_pragmas};
-pub use worker::DbWorker;
+pub use worker::{CloseResult, DbWorker};

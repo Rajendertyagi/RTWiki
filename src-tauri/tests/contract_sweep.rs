@@ -671,27 +671,11 @@ async fn sweep_deferred_routes_answer_bun_not_found() {
   assert_ok(&res, StatusCode::OK, true, "DELETE import preview");
   assert_eq!(json_body(&res), json!({"ok": true}));
 
-  // Phase 8 (backup/restore lifecycle): the whole backup family.
-  let res = get(r, "/api/backup").await;
-  assert_error(&res, StatusCode::NOT_FOUND, true, "GET /api/backup (Phase 8)");
-  assert_eq!(json_body(&res), json!({"error": "Not found"}));
-
-  let res = get(r, "/api/backup/inspect?file=rtwiki-backup-daily").await;
-  assert_error(&res, StatusCode::NOT_FOUND, true, "GET /api/backup/inspect (Phase 8)");
-
-  let res = send(
-    r,
-    Method::PUT,
-    &url("/api/backup/settings"),
-    Some("application/json"),
-    "{}",
-  )
-  .await;
-  assert_error(&res, StatusCode::NOT_FOUND, true, "PUT /api/backup/settings (Phase 8)");
-
-  for path in ["/api/backup/run", "/api/backup/restore"] {
-    let res = post_json(r, path, &json!({})).await;
-    assert_error(&res, StatusCode::NOT_FOUND, true, &format!("POST {path} (Phase 8)"));
-    assert_eq!(json_body(&res), json!({"error": "Not found"}));
-  }
+  // Phase 8 (backup/restore lifecycle): all five routes are mounted after
+  // Round B (covered by `backup_api.rs` and `backup_restore.rs`). Restore is
+  // token-gated before anything else, so the unauthenticated sweep request
+  // is a 403 -- never a 404 and never a destructive action.
+  let res = post_json(r, "/api/backup/restore", &json!({})).await;
+  assert_error(&res, StatusCode::FORBIDDEN, true, "POST /api/backup/restore (Phase 8)");
+  assert_eq!(json_body(&res), json!({"error": "Invalid shutdown token"}));
 }

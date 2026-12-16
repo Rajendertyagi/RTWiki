@@ -6,6 +6,7 @@
 
 pub mod middleware;
 pub mod openapi;
+pub mod query;
 pub mod router;
 pub mod static_assets;
 

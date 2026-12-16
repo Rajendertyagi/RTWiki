@@ -40,6 +40,11 @@ impl Drop for TempDir {
 
 /// Console logger for tests: JSONL to stdout (captured by the test
 /// harness), no filesystem side effects.
+///
+/// Each integration-test target compiles its own copy of this module, so
+/// targets that never log see this helper as dead code; it is used by most
+/// of the others.
+#[allow(dead_code)]
 pub fn test_logger() -> SharedLogger {
   create_console_logger()
 }

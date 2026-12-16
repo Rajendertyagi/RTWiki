@@ -25,6 +25,7 @@
 
 use crate::core::state::AppState;
 use crate::features::attachments::routes::attachments_router;
+use crate::features::backup::routes::backup_router;
 use crate::features::pages::routes::{pages_router, recovery_router};
 use crate::features::schedule::routes::schedule_router;
 use crate::features::settings::routes::settings_router;
@@ -60,6 +61,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
     .nest("/api/pages", pages_router())
     .nest("/api/import", crate::features::import::routes::import_router())
     .nest("/api/attachments", attachments_router())
+    .nest("/api/backup", backup_router())
     .nest("/api/recovery", recovery_router())
     .nest("/api/schedule", schedule_router())
     .nest("/api/settings", settings_router())

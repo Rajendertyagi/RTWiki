@@ -77,6 +77,21 @@ pub const LOG_MAX_ROTATED_FILES: usize = 3;
 /// The three fixed backup slots, in seeding order.
 pub const BACKUP_SLOTS: [&str; 3] = ["daily", "weekly", "monthly"];
 
+/// `rtwiki-backup-`: each slot file is the period name, not a timestamp
+/// (`BACKUP_FILENAME_PREFIX`, `src/shared/constants/index.ts:474`).
+pub const BACKUP_FILENAME_PREFIX: &str = "rtwiki-backup-";
+
+/// Suffix on the in-progress backup, moved onto the slot only after
+/// `VACUUM INTO` completes (`BACKUP_PARTIAL_SUFFIX`,
+/// `src/shared/constants/index.ts:471`).
+pub const BACKUP_PARTIAL_SUFFIX: &str = ".partial";
+
+/// Backup schedule cadence: a periodic check plus a kickoff shortly after
+/// startup (`BACKUP_CHECK_INTERVAL_MS` / `BACKUP_STARTUP_KICKOFF_MS`,
+/// `src/shared/constants/index.ts:487-488`).
+pub const BACKUP_CHECK_INTERVAL_MS: u64 = 4 * 60 * 60 * 1000;
+pub const BACKUP_STARTUP_KICKOFF_MS: u64 = 5 * 60 * 1000;
+
 /// Ceiling and floor on a configured backup interval, in hours
 /// (`MIN_BACKUP_INTERVAL_HOURS`/`MAX_BACKUP_INTERVAL_HOURS`,
 /// `src/shared/constants/index.ts:462-463`).
@@ -112,6 +127,21 @@ pub const COMPILED_EXE_BASENAMES: [&str; 4] =
 /// Bounded time allowed for the full save at shutdown, in milliseconds
 /// (`SHUTDOWN_FULL_SAVE_TIMEOUT_MS`).
 pub const SHUTDOWN_FULL_SAVE_TIMEOUT_MS: u64 = 3_000;
+
+/// Bounded time allowed to drain in-flight work at shutdown, in
+/// milliseconds (`SHUTDOWN_DRAIN_TIMEOUT_MS`).
+pub const SHUTDOWN_DRAIN_TIMEOUT_MS: u64 = 2_000;
+
+/// Marker written into `data/` once a startup has passed every check, and
+/// removed on a clean exit (`CLEAN_EXIT_MARKER_FILENAME`,
+/// `src/shared/constants/index.ts:388`). Its presence at the next start
+/// means the previous run did not close cleanly.
+pub const CLEAN_EXIT_MARKER_FILENAME: &str = "clean-exit";
+
+/// Prefix of the database copy a restore moves aside before replacing it
+/// (`PRE_RESTORE_FILENAME_PREFIX`, `src/shared/constants/index.ts:481`).
+/// The `-wal`/`-shm` sidecars are moved under the same base name.
+pub const PRE_RESTORE_FILENAME_PREFIX: &str = "rtwiki.pre-restore-";
 
 /// Header carrying the per-process shutdown token
 /// (`SHUTDOWN_TOKEN_HEADER`, `src/shared/constants/index.ts:291`).

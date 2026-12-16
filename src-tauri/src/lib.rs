@@ -54,6 +54,11 @@ pub mod features;
 /// plumbing. No listener is bound yet (Phase 9); the spike router is
 /// separate and untouched.
 pub mod http;
+/// Phase 8 Round B headless lifecycle (plan §2.2 `shell/`): clean-exit and
+/// startup markers, running-copy detection, the startup maintenance order
+/// and the bounded idempotent shutdown sequence. No Tauri dependency; the
+/// desktop shell wiring is Phase 9.
+pub mod shell;
 
 mod geom;
 mod job;

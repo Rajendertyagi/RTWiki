@@ -13,7 +13,7 @@
 mod common;
 
 use axum::body::Body;
-use axum::http::{header, HeaderMap, Method, Request, StatusCode};
+use axum::http::{header, Method, Request, StatusCode};
 use rtwiki_lib::core::config::{create_config, CreateConfigOverrides, MAX_SCHEDULE_JSON_BODY_BYTES};
 use rtwiki_lib::core::db::DbWorker;
 use rtwiki_lib::core::state::AppState;
@@ -75,7 +75,6 @@ fn make_fixture() -> Fixture {
 
 struct Response {
   status: StatusCode,
-  headers: HeaderMap,
   body: String,
 }
 
@@ -99,14 +98,12 @@ async fn send(
     .expect("oneshot must not time out")
     .expect("oneshot must succeed");
   let status = response.status();
-  let headers = response.headers().clone();
   let bytes = timeout(TIMEOUT, axum::body::to_bytes(response.into_body(), 16 * 1024 * 1024))
     .await
     .expect("collect must not time out")
     .expect("collect body");
   Response {
     status,
-    headers,
     body: String::from_utf8_lossy(&bytes).into_owned(),
   }
 }

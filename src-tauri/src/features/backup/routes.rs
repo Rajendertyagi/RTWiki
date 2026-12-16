@@ -1,0 +1,388 @@
+//! Backup HTTP routes (Phase 8) — port of
+//! `src/server/routes/backup.ts`, mounted at `/api/backup`.
+//!
+//! All five Bun routes are live after Round B:
+//!
+//! | Method | Path | |
+//! |---|---|---|
+//! | GET | `/api/backup` | overview |
+//! | GET | `/api/backup/inspect` | candidate validation |
+//! | PUT | `/api/backup/settings` | schedule settings |
+//! | POST | `/api/backup/run` | manual backup |
+//! | POST | `/api/backup/restore` | **replaces the database, then requests shutdown** |
+//!
+//! `POST /restore` is the destructive one: [`restore_preflight`] applies
+//! Bun's order (shutdown token → JSON body → filename), and
+//! [`perform_restore`](super::restore_service::perform_restore) validates the
+//! candidate before closing the database, swaps the files with rollback, and
+//! reopens after a rolled-back failure. On success the route cancels
+//! `AppState::shutdown_signal` -- the same fire-and-forget
+//! `coordinator.requestShutdown()` Bun's route performs -- and answers 202
+//! first, so Phase 9's shell lifecycle can stop the listener and process.
+//!
+//! Sits behind the app-wide cross-origin guard in `http/router.rs`, so the
+//! Host allowlist and the state-changing-method origin check both apply --
+//! exactly as Bun's app-level guard fires before these handlers.
+//!
+//! OpenAPI: Bun annotates none of these routes (`routes/backup.ts` has no
+//! `describeRoute`), so none is added to `ApiDoc`: they stay out of
+//! `/openapi.json` and the AI tool manifest, which only derives `ai-safe`
+//! operations. `POST /restore` is irreversible and must never be exposed as
+//! an AI tool.
+//!
+//! Every handler guards on the data directory itself rather than a blanket
+//! middleware, matching Bun: an empty data directory is the default test
+//! instance, which must report unavailability rather than write anywhere.
+
+use super::backup_service::{create_backup, list_backups, slot_filename};
+use super::models::{path_for_json, BackupOutcome, BackupSlot};
+use super::restore_service::{inspect_backup, perform_restore, RestoreOutcome};
+use super::schedule::due_slots;
+use crate::core::config::SHUTDOWN_TOKEN_HEADER;
+use crate::core::error::{internal_error_response, json_error, not_found_response};
+use crate::core::state::AppState;
+use crate::features::settings::repo::{
+  is_valid_backup_interval, json_integer, SettingsError,
+};
+use crate::features::settings::service as settings_service;
+use crate::features::system::shutdown::timing_safe_equal_strings;
+use crate::http::middleware::read_json;
+use crate::http::query::query_first;
+use axum::{
+  body::Body,
+  extract::{Request, State},
+  http::StatusCode,
+  response::{IntoResponse, Response},
+  routing::{get, post, put},
+  Json, Router,
+};
+use serde_json::{json, Map, Value};
+use std::sync::Arc;
+
+/// Wrong-method fallback: Bun has no 405 -- an unmatched method+path falls
+/// through to `app.notFound` (`app.ts:402`), the JSON not-found body.
+async fn method_not_found() -> Response {
+  not_found_response()
+}
+
+/// `{error: 'Backup is unavailable'}` at 503, the empty-data-directory case
+/// (`routes/backup.ts:50`).
+fn unavailable() -> Response {
+  json_error(StatusCode::SERVICE_UNAVAILABLE, "Backup is unavailable")
+}
+
+fn data_dir_unavailable(state: &AppState) -> bool {
+  state.config.data_dir.as_os_str().is_empty()
+}
+
+/// The message Bun's restore/settings catches would surface: the thrown
+/// `Error.message`.
+fn settings_error_message(err: &SettingsError) -> String {
+  match err {
+    SettingsError::Invalid(message) => message.clone(),
+    SettingsError::Database(core) => match core {
+      crate::core::error::CoreError::Database(sqlite) => sqlite.to_string(),
+      other => other.to_string(),
+    },
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Restore
+// ---------------------------------------------------------------------------
+
+/// The request-validation half of `POST /api/backup/restore`
+/// (`routes/backup.ts:130-143`): constant-time shutdown-token comparison,
+/// then the JSON body, then the required filename. Returns the filename for
+/// Round B's restore service.
+///
+/// The caller must check the data directory **first** (503), as Bun's route
+/// does, and is responsible for the restore itself and for requesting
+/// shutdown on success.
+pub async fn restore_preflight(
+  req: Request<Body>,
+  token: &str,
+) -> std::result::Result<String, Response> {
+  let provided = req
+    .headers()
+    .get(SHUTDOWN_TOKEN_HEADER)
+    .map(|value| value.to_str().unwrap_or(""))
+    .unwrap_or("");
+  if !timing_safe_equal_strings(provided, token) {
+    return Err(json_error(StatusCode::FORBIDDEN, "Invalid shutdown token"));
+  }
+  let parsed = read_json(req).await?;
+  let filename = parsed
+    .as_object()
+    .and_then(|body| body.get("file"))
+    .and_then(Value::as_str);
+  match filename {
+    Some(filename) if !filename.is_empty() => Ok(filename.to_string()),
+    _ => Err(json_error(
+      StatusCode::BAD_REQUEST,
+      "A backup file is required",
+    )),
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Handlers
+// ---------------------------------------------------------------------------
+
+/// `GET /api/backup` (`routes/backup.ts:52-61`): current slot files plus
+/// the schedule, for the settings panel.
+async fn get_backup(State(state): State<Arc<AppState>>) -> Response {
+  if data_dir_unavailable(&state) {
+    return unavailable();
+  }
+  let backups = list_backups(&state.config.data_dir);
+  let settings = match settings_service::read_backup_settings(&state.db).await {
+    Ok(settings) => settings,
+    Err(_) => return internal_error_response(),
+  };
+  let due = match due_slots(&state.db, chrono::Utc::now()).await {
+    Ok(due) => due,
+    Err(_) => return internal_error_response(),
+  };
+  let mut filenames = Map::new();
+  for slot in BackupSlot::all() {
+    filenames.insert(
+      slot.as_str().to_string(),
+      Value::String(slot_filename(slot)),
+    );
+  }
+  Json(json!({
+    "backups": backups.iter().map(|file| file.to_json()).collect::<Vec<_>>(),
+    "settings": settings.to_json(),
+    "due": due.iter().map(|slot| slot.as_str()).collect::<Vec<_>>(),
+    "filenames": Value::Object(filenames),
+  }))
+  .into_response()
+}
+
+/// `GET /api/backup/inspect` (`routes/backup.ts:63-69`): the user's
+/// confirmation dialog needs the verdict, date and size up front.
+async fn inspect_backup_route(
+  State(state): State<Arc<AppState>>,
+  req: Request<Body>,
+) -> Response {
+  if data_dir_unavailable(&state) {
+    return unavailable();
+  }
+  let filename = query_first(req.uri().query(), "file").unwrap_or_default();
+  if filename.is_empty() {
+    return json_error(StatusCode::BAD_REQUEST, "A backup file is required");
+  }
+  Json(
+    inspect_backup(
+      &state.config.data_dir,
+      &filename,
+      state.logger.as_ref(),
+    )
+    .to_json(),
+  )
+  .into_response()
+}
+
+/// `PUT /api/backup/settings` (`routes/backup.ts:71-101`): which periods
+/// run and how often. Intervals are validated here; each supplied field
+/// merges into the current schedule and the whole result is written.
+async fn put_backup_settings(
+  State(state): State<Arc<AppState>>,
+  req: Request<Body>,
+) -> Response {
+  if data_dir_unavailable(&state) {
+    return unavailable();
+  }
+  let parsed = match read_json(req).await {
+    Ok(body) => body,
+    Err(response) => return response,
+  };
+  let Some(body) = parsed.as_object() else {
+    return json_error(StatusCode::BAD_REQUEST, "Invalid settings");
+  };
+  let Some(raw_slots) = body.get("slots").and_then(Value::as_object) else {
+    return json_error(StatusCode::BAD_REQUEST, "Invalid settings");
+  };
+
+  let mut current = match settings_service::read_backup_settings(&state.db).await {
+    Ok(settings) => settings,
+    Err(_) => return internal_error_response(),
+  };
+  for (slot_name, raw) in raw_slots {
+    let Some(slot) = BackupSlot::parse(slot_name) else {
+      continue;
+    };
+    let Some(raw) = raw.as_object() else {
+      continue;
+    };
+    let Some(target) = current
+      .slots
+      .iter_mut()
+      .find(|(name, _)| name == slot.as_str())
+      .map(|(_, settings)| settings)
+    else {
+      continue;
+    };
+    if let Some(enabled) = raw.get("enabled").and_then(Value::as_bool) {
+      target.enabled = enabled;
+    }
+    if let Some(interval) = raw.get("intervalHours") {
+      if !is_valid_backup_interval(interval) {
+        return json_error(
+          StatusCode::BAD_REQUEST,
+          &format!("Invalid interval for {}", slot.as_str()),
+        );
+      }
+      if let Some(hours) = json_integer(interval) {
+        target.interval_hours = hours;
+      }
+    }
+  }
+
+  match settings_service::write_backup_settings(&state.db, current).await {
+    Ok(settings) => Json(settings.to_json()).into_response(),
+    // Bun catches the writer's throw and answers its message at 400.
+    Err(err) => json_error(StatusCode::BAD_REQUEST, &settings_error_message(&err)),
+  }
+}
+
+/// `POST /api/backup/run` (`routes/backup.ts:103-121`): "back up now" for
+/// one period.
+///
+/// Deliberately does **not** stamp `lastRunAt`: Bun's route takes the backup
+/// only, so the slot stays due and the schedule's own run will still happen.
+async fn post_run(State(state): State<Arc<AppState>>, req: Request<Body>) -> Response {
+  if data_dir_unavailable(&state) {
+    return unavailable();
+  }
+  let parsed = match read_json(req).await {
+    Ok(body) => body,
+    Err(response) => return response,
+  };
+  let slot = parsed
+    .as_object()
+    .and_then(|body| body.get("slot"))
+    .and_then(Value::as_str)
+    .and_then(BackupSlot::parse);
+  let Some(slot) = slot else {
+    return json_error(StatusCode::BAD_REQUEST, "Unknown backup period");
+  };
+
+  match create_backup(
+    &state.db,
+    &state.config.data_dir,
+    slot,
+    state.logger.as_ref(),
+  )
+  .await
+  {
+    Err(_) => internal_error_response(),
+    Ok(BackupOutcome::Ok {
+      slot, byte_size, ..
+    }) => Json(json!({
+      "ok": true,
+      "slot": slot.as_str(),
+      "byteSize": byte_size,
+    }))
+    .into_response(),
+    Ok(BackupOutcome::Err { reason, .. }) => {
+      state.logger.warn(
+        "Manual backup failed",
+        &[
+          ("event", json!("backup_manual_failed")),
+          ("slot", json!(slot.as_str())),
+          ("reason", json!(reason.as_str())),
+        ],
+      );
+      (
+        StatusCode::CONFLICT,
+        Json(json!({"ok": false, "reason": reason.as_str()})),
+      )
+        .into_response()
+    }
+  }
+}
+
+/// `POST /api/backup/restore` (`routes/backup.ts:130-161`): replace the
+/// database from a backup, then stop.
+///
+/// Token-gated for the same reason the shutdown route is: after this
+/// returns, the wiki the user is looking at is gone. The token is fetched by
+/// the client from `/api/shutdown/token`, which the origin check already
+/// protects. Bun has no "restore already in progress" refusal -- sequential
+/// handling is an accident of its single event loop -- so there is no extra
+/// 409 here either; the restore service serialises itself instead.
+async fn post_restore(State(state): State<Arc<AppState>>, req: Request<Body>) -> Response {
+  if data_dir_unavailable(&state) {
+    return unavailable();
+  }
+  let filename = match restore_preflight(req, &state.shutdown_token).await {
+    Ok(filename) => filename,
+    Err(response) => return response,
+  };
+
+  match perform_restore(
+    &state.db,
+    &state.config.data_dir,
+    &filename,
+    state.logger.as_ref(),
+    chrono::Utc::now(),
+  )
+  .await
+  {
+    RestoreOutcome::Err(reason) => {
+      state.logger.warn(
+        "Restore refused",
+        &[
+          ("event", json!("restore_refused")),
+          ("kind", json!(reason.kind())),
+        ],
+      );
+      (
+        StatusCode::CONFLICT,
+        Json(json!({"ok": false, "reason": reason.to_json()})),
+      )
+        .into_response()
+    }
+    RestoreOutcome::Ok { pre_restore_path } => {
+      state.logger.info(
+        "Restore accepted; shutting down so the user reopens RTWiki",
+        &[("event", json!("restore_accepted"))],
+      );
+      // Fire-and-forget, exactly as Bun's `void coordinator.requestShutdown()`:
+      // the response is sent first so the client is told to reopen before the
+      // process goes away. Phase 9's shell lifecycle observes this token.
+      state.shutdown_signal.cancel();
+      (
+        StatusCode::ACCEPTED,
+        Json(json!({"ok": true, "preRestore": path_for_json(&pre_restore_path)})),
+      )
+        .into_response()
+    }
+  }
+}
+
+/// The backup router (`app.route('/api/backup', …)`, `app.ts:296-305`).
+pub fn backup_router() -> Router<Arc<AppState>> {
+  Router::new()
+    .route("/", get(get_backup).fallback(method_not_found))
+    .route("/inspect", get(inspect_backup_route).fallback(method_not_found))
+    .route("/settings", put(put_backup_settings).fallback(method_not_found))
+    .route("/run", post(post_run).fallback(method_not_found))
+    .route("/restore", post(post_restore).fallback(method_not_found))
+}
+
+#[cfg(test)]
+mod tests {
+  use crate::features::backup::models::path_for_json;
+  use std::path::Path;
+
+  #[test]
+  fn paths_in_json_use_forward_slashes() {
+    assert_eq!(
+      path_for_json(Path::new("C:\\app\\data\\backups\\x")),
+      "C:/app/data/backups/x"
+    );
+  }
+}
