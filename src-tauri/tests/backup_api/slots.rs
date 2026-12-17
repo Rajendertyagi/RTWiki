@@ -1,0 +1,271 @@
+use super::*;
+
+// ---------------------------------------------------------------------------
+// Backup creation (tests/backup-service.test.ts)
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn backup_slot_is_a_bare_sqlite_file_with_the_committed_rows() {
+  let _guard = test_guard();
+  let fx = make_fixture();
+  set_marker(&fx.worker, "test.marker", "\"alpha\"").await;
+
+  let (path, byte_size) = take_backup(&fx, BackupSlot::Daily).await;
+  assert_eq!(path, backup_of(&fx, BackupSlot::Daily));
+  assert!(path.exists());
+  assert!(byte_size > 0);
+
+  // A single bare SQLite file: the header, then a normal rusqlite open.
+  let bytes = std::fs::read(&path).expect("read backup");
+  assert_eq!(&bytes[..16], b"SQLite format 3\0");
+  let backup = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY).expect("open");
+  let marker: String = backup
+    .query_row(
+      "SELECT value FROM settings WHERE key = 'test.marker'",
+      [],
+      |row| row.get(0),
+    )
+    .expect("marker present in the backup");
+  assert_eq!(marker, "\"alpha\"");
+  let integrity: Vec<String> = {
+    let mut stmt = backup.prepare("PRAGMA integrity_check").expect("prepare");
+    stmt
+      .query_map([], |row| row.get(0))
+      .expect("query")
+      .collect::<Result<_, _>>()
+      .expect("rows")
+  };
+  assert_eq!(integrity, ["ok"]);
+  drop(backup);
+
+  assert!(
+    !partial_path_for(&fx.data_dir(), BackupSlot::Daily).exists(),
+    "no .partial is left behind on success"
+  );
+}
+
+#[tokio::test]
+async fn backup_captures_rows_still_living_in_the_wal() {
+  let _guard = test_guard();
+  let fx = make_fixture();
+  set_marker(&fx.worker, "test.wal", "\"only-in-wal\"").await;
+  let wal = PathBuf::from(format!("{}-wal", fx.database_path().display()));
+  assert!(
+    wal.exists() && std::fs::metadata(&wal).expect("wal metadata").len() > 0,
+    "the fixture must really have a non-empty -wal before the backup"
+  );
+
+  // The whole reason a copy is not the mechanism: VACUUM INTO reads through
+  // the connection, so it sees committed WAL frames a file copy would miss.
+  let (path, _) = take_backup(&fx, BackupSlot::Daily).await;
+  let backup = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY).expect("open");
+  let value: String = backup
+    .query_row("SELECT value FROM settings WHERE key = 'test.wal'", [], |row| {
+      row.get(0)
+    })
+    .expect("row from the WAL is in the backup");
+  assert_eq!(value, "\"only-in-wal\"");
+}
+
+#[tokio::test]
+async fn taking_a_slot_leaves_the_other_slots_untouched() {
+  let _guard = test_guard();
+  let fx = make_fixture();
+  set_marker(&fx.worker, "test.marker", "\"one\"").await;
+  take_backup(&fx, BackupSlot::Weekly).await;
+  take_backup(&fx, BackupSlot::Monthly).await;
+
+  let weekly_before = std::fs::read(backup_of(&fx, BackupSlot::Weekly)).expect("weekly bytes");
+  let monthly_before = std::fs::read(backup_of(&fx, BackupSlot::Monthly)).expect("monthly bytes");
+
+  set_marker(&fx.worker, "test.marker", "\"two\"").await;
+  take_backup(&fx, BackupSlot::Daily).await;
+
+  assert_eq!(
+    std::fs::read(backup_of(&fx, BackupSlot::Weekly)).expect("weekly"),
+    weekly_before,
+    "the daily must not disturb the weekly"
+  );
+  assert_eq!(
+    std::fs::read(backup_of(&fx, BackupSlot::Monthly)).expect("monthly"),
+    monthly_before,
+    "the daily must not disturb the monthly"
+  );
+
+  // Taking it again, with no write in between, replaces only the daily.
+  let first_daily = std::fs::read(backup_of(&fx, BackupSlot::Daily)).expect("daily");
+  take_backup(&fx, BackupSlot::Daily).await;
+  assert_eq!(
+    std::fs::read(backup_of(&fx, BackupSlot::Daily)).expect("daily again"),
+    first_daily
+  );
+}
+
+#[tokio::test]
+async fn a_failed_write_preserves_the_previous_good_backup() {
+  let _guard = test_guard();
+  let fx = make_fixture();
+  set_marker(&fx.worker, "test.marker", "\"good\"").await;
+  let (path, _) = take_backup(&fx, BackupSlot::Daily).await;
+  let good_bytes = std::fs::read(&path).expect("good bytes");
+
+  // Leave a write transaction open on the worker connection. VACUUM refuses
+  // to run inside one ("cannot VACUUM from within a transaction") -- the
+  // documented hazard the Bun service comments about -- so this is a real
+  // failure of the VACUUM itself, after the previous backup is in place.
+  fx.worker
+    .submit(|conn| {
+      conn.execute_batch("BEGIN IMMEDIATE")?;
+      Ok(())
+    })
+    .await
+    .expect("open transaction");
+
+  let outcome = create_backup(
+    &fx.worker,
+    &fx.data_dir(),
+    BackupSlot::Daily,
+    shared_logger(&fx.logger).as_ref(),
+  )
+  .await
+  .expect("worker still answers");
+  match &outcome {
+    BackupOutcome::Err { reason, .. } => assert_eq!(*reason, BackupFailure::WriteFailed),
+    other => panic!("expected a write failure: {other:?}"),
+  }
+  assert!(!partial_path_for(&fx.data_dir(), BackupSlot::Daily).exists());
+
+  // The previous good backup is byte-for-byte intact and still opens.
+  assert_eq!(std::fs::read(&path).expect("slot"), good_bytes);
+  let survivor = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY).expect("open");
+  let marker: String = survivor
+    .query_row("SELECT value FROM settings WHERE key = 'test.marker'", [], |row| {
+      row.get(0)
+    })
+    .expect("marker");
+  assert_eq!(marker, "\"good\"");
+  drop(survivor);
+
+  // Roll the injected transaction back so the worker shuts down cleanly.
+  fx.worker
+    .submit(|conn| {
+      conn.execute_batch("ROLLBACK")?;
+      Ok(())
+    })
+    .await
+    .expect("rollback");
+}
+
+#[tokio::test]
+async fn a_stale_partial_for_the_slot_is_replaced() {
+  let _guard = test_guard();
+  let fx = make_fixture();
+  std::fs::create_dir_all(fx.backups_dir()).expect("backups dir");
+  let partial = partial_path_for(&fx.data_dir(), BackupSlot::Daily);
+  std::fs::write(&partial, "left over from a crash").expect("stale partial");
+  assert!(partial.exists());
+
+  take_backup(&fx, BackupSlot::Daily).await;
+  assert!(!partial.exists());
+}
+
+#[tokio::test]
+async fn concurrent_backups_of_the_same_slot_do_not_destroy_each_other() {
+  let _guard = test_guard();
+  let fx = make_fixture();
+  set_marker(&fx.worker, "test.marker", "\"concurrent\"").await;
+  let logger = shared_logger(&fx.logger);
+  let data_dir = fx.data_dir();
+
+  // Bun is safe here by accident of its event loop: VACUUM is synchronous, so
+  // the remove-partial / vacuum / rename sequence never interleaves. The Rust
+  // port awaits the worker in the middle, so the service serialises itself;
+  // without that, the second run deletes the first's in-progress file and the
+  // first rename fails.
+  let first = create_backup(&fx.worker, &data_dir, BackupSlot::Daily, logger.as_ref());
+  let second = create_backup(&fx.worker, &data_dir, BackupSlot::Daily, logger.as_ref());
+  let (first, second) = tokio::join!(first, second);
+  assert!(matches!(first, Ok(BackupOutcome::Ok { .. })), "{first:?}");
+  assert!(matches!(second, Ok(BackupOutcome::Ok { .. })), "{second:?}");
+  assert!(!partial_path_for(&fx.data_dir(), BackupSlot::Daily).exists());
+  let slot = Connection::open_with_flags(
+    backup_of(&fx, BackupSlot::Daily),
+    OpenFlags::SQLITE_OPEN_READ_ONLY,
+  )
+  .expect("slot opens");
+  let integrity: String = slot
+    .query_row("PRAGMA integrity_check", [], |row| row.get(0))
+    .expect("integrity");
+  assert_eq!(integrity, "ok");
+}
+
+#[tokio::test]
+async fn backup_refuses_while_the_attachment_migration_is_incomplete() {
+  let _guard = test_guard();
+  let fx = make_fixture();
+
+  // Reproduce the window between 007 (nullable `data`) and 008 (skipped
+  // while any row still has its bytes on disk): rebuild `attachments`
+  // with the nullable shape and one row holding only a stored name.
+  fx.worker
+    .submit(|conn| {
+      conn.execute_batch(
+        "PRAGMA foreign_keys = OFF;
+         ALTER TABLE attachments RENAME TO attachments_settled;
+         CREATE TABLE attachments (
+           id TEXT PRIMARY KEY,
+           mime_type TEXT NOT NULL,
+           byte_size INTEGER NOT NULL,
+           original_name TEXT,
+           checksum TEXT,
+           created_at TEXT NOT NULL,
+           stored_name TEXT NOT NULL,
+           data BLOB
+         );
+         INSERT INTO attachments (id, mime_type, byte_size, original_name, checksum, created_at, stored_name, data)
+         VALUES ('a1', 'image/png', 10, 'a.png', NULL, '2026-01-01T00:00:00.000Z', 'a1.png', NULL);
+         DROP TABLE attachments_settled;
+         PRAGMA foreign_keys = ON;",
+      )?;
+      Ok(())
+    })
+    .await
+    .expect("mid-migration fixture");
+
+  let outcome = create_backup(
+    &fx.worker,
+    &fx.data_dir(),
+    BackupSlot::Daily,
+    shared_logger(&fx.logger).as_ref(),
+  )
+  .await
+  .expect("worker answers");
+  assert!(matches!(
+    outcome,
+    BackupOutcome::Err {
+      reason: BackupFailure::MidMigrationAttachments,
+      ..
+    }
+  ));
+  assert!(!backup_of(&fx, BackupSlot::Daily).exists());
+  assert_eq!(fx.logger.count("warn", "backup_refused"), 1);
+}
+
+#[tokio::test]
+async fn a_fully_migrated_database_is_not_mistaken_for_a_mid_migration_one() {
+  let _guard = test_guard();
+  let fx = make_fixture();
+  // New rows carry bytes and bytes_stored = 1; a deliberate absence carries 0.
+  fx.worker
+    .submit(|conn| {
+      conn.execute(
+        "INSERT INTO attachments (id, mime_type, byte_size, original_name, checksum, created_at, data)
+         VALUES ('a2', 'image/png', 4, 'a.png', NULL, '2026-01-01T00:00:00.000Z', x'01020304')",
+        [],
+      )?;
+      Ok(())
+    })
+    .await
+    .expect("attachment row");
+  take_backup(&fx, BackupSlot::Daily).await;
+}

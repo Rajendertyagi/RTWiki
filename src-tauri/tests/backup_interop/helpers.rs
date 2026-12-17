@@ -1,110 +1,6 @@
-//! Phase 8 cross-version backup/restore interoperability (plan §4.7,
-//! Phase 8 task 4): the old Bun implementation and the new Rust one exchange
-//! real backups in both directions.
-//!
-//! - Bun creates a backup with the production `createBackup` on the Rust-made
-//!   database; Rust validates and restores it; the restored database holds
-//!   every row (pages, revisions, operation log, links, settings, schedule,
-//!   attachment BLOBs, import provenance).
-//! - Rust creates a backup; Bun validates and restores it with the production
-//!   `validateBackupFile`/`performRestore`; the restored database holds every
-//!   row.
-//!
-//! The Bun half is `scripts/verification/backup-interop.ts`, run with
-//! `bun run` (Bun must be on PATH, as the shell's existing cross-build test
-//! already requires). Each direction also asserts that Bun recognises the
-//! Rust schema: required and present migration sets agree in both directions,
-//! so no spurious migration is applied.
+use super::*;
 
-mod common;
-
-use rtwiki_lib::core::db::DbWorker;
-use rtwiki_lib::core::logging::{LogContext, Logger, SharedLogger};
-use rtwiki_lib::features::backup::{create_backup, perform_restore, BackupOutcome, BackupSlot};
-use rusqlite::{Connection, OpenFlags};
-use serde_json::{json, Map, Value};
-use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
-
-/// The tables the fingerprint compares. Kept in step with
-/// `scripts/verification/backup-interop.ts`.
-const TABLES: [&str; 11] = [
-  "pages",
-  "page_revisions",
-  "operation_log",
-  "page_links",
-  "settings",
-  "schedule_entries",
-  "schedule_presets",
-  "reminders",
-  "attachments",
-  "import_sources",
-  "search_index",
-];
-
-fn test_guard() -> std::sync::MutexGuard<'static, ()> {
-  static GUARD: Mutex<()> = Mutex::new(());
-  GUARD.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
-// ---------------------------------------------------------------------------
-// Logger / fixture
-// ---------------------------------------------------------------------------
-
-struct SilentLogger;
-
-impl Logger for SilentLogger {
-  fn info(&self, _message: &str, _context: LogContext<'_>) {}
-  fn warn(&self, _message: &str, _context: LogContext<'_>) {}
-  fn error(&self, _message: &str, _context: LogContext<'_>) {}
-}
-
-fn logger() -> SharedLogger {
-  Arc::new(SilentLogger)
-}
-
-struct Fixture {
-  base: PathBuf,
-  worker: Arc<DbWorker>,
-  _temp: common::TempDir,
-}
-
-fn make_fixture() -> Fixture {
-  let temp = common::TempDir::new();
-  let base = temp.join("app");
-  std::fs::create_dir_all(&base).expect("app base");
-  let worker = Arc::new(
-    DbWorker::start_blocking(
-      base.join("data").join("rtwiki.sqlite"),
-      base.join("data").join("attachments"),
-      logger(),
-    )
-    .expect("db worker starts"),
-  );
-  Fixture {
-    base,
-    worker,
-    _temp: temp,
-  }
-}
-
-impl Fixture {
-  fn data_dir(&self) -> PathBuf {
-    self.base.join("data")
-  }
-
-  fn database_path(&self) -> PathBuf {
-    self.data_dir().join("rtwiki.sqlite")
-  }
-
-  fn backup_path(&self) -> PathBuf {
-    self.data_dir().join("backups").join("rtwiki-backup-daily")
-  }
-}
-
-async fn exec(worker: &DbWorker, sql: &'static str) {
+pub(crate) async fn exec(worker: &DbWorker, sql: &'static str) {
   worker
     .submit(move |conn| {
       conn.execute_batch(sql)?;
@@ -116,7 +12,7 @@ async fn exec(worker: &DbWorker, sql: &'static str) {
 
 /// One row in every user-data family the plan names, so a restore that loses
 /// any of them is caught by the fingerprint.
-async fn seed_workspace(worker: &DbWorker) {
+pub(crate) async fn seed_workspace(worker: &DbWorker) {
   exec(
     worker,
     "INSERT INTO pages (id, title, content, page_type, parent_id, position, created_at, updated_at, version, structure_version, icon, color, is_template, is_snippet)
@@ -151,7 +47,7 @@ async fn seed_workspace(worker: &DbWorker) {
 /// The same shape the Bun helper emits: per-table counts plus the rows that
 /// would be silently lost (titles, attachment BLOB lengths, provenance,
 /// port).
-fn fingerprint(path: &Path) -> Value {
+pub(crate) fn fingerprint(path: &Path) -> Value {
   let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
     .unwrap_or_else(|err| panic!("open {path:?}: {err}"));
   let mut counts = Map::new();
@@ -336,14 +232,14 @@ fn fingerprint(path: &Path) -> Value {
 // Bun helper
 // ---------------------------------------------------------------------------
 
-fn repo_root() -> PathBuf {
+pub(crate) fn repo_root() -> PathBuf {
   Path::new(env!("CARGO_MANIFEST_DIR"))
     .parent()
     .expect("src-tauri has a parent")
     .to_path_buf()
 }
 
-fn run_bun(mode: &str, data_dir: &Path) -> (i32, Value) {
+pub(crate) fn run_bun(mode: &str, data_dir: &Path) -> (i32, Value) {
   let script = repo_root()
     .join("scripts")
     .join("verification")
@@ -370,7 +266,7 @@ fn run_bun(mode: &str, data_dir: &Path) -> (i32, Value) {
   (output.status.code().unwrap_or(-1), payload)
 }
 
-fn assert_migrations_recognised(payload: &Value) {
+pub(crate) fn assert_migrations_recognised(payload: &Value) {
   assert_eq!(
     payload["migrations"]["onlyRequired"],
     json!(true),
@@ -380,86 +276,5 @@ fn assert_migrations_recognised(payload: &Value) {
     payload["migrations"]["allRequired"],
     json!(true),
     "the Bun build missed a required migration: {payload}"
-  );
-}
-
-// ---------------------------------------------------------------------------
-// Directions
-// ---------------------------------------------------------------------------
-
-#[tokio::test]
-async fn bun_backup_is_validated_and_restored_by_rust() {
-  let _guard = test_guard();
-  let fx = make_fixture();
-  seed_workspace(&fx.worker).await;
-
-  // The production Bun backup service on the Rust-made database.
-  let (code, payload) = run_bun("backup", &fx.data_dir());
-  assert_eq!(code, 0, "{payload}");
-  assert_eq!(payload["backup"]["ok"], json!(true), "{payload}");
-  assert_migrations_recognised(&payload);
-  let backup = fx.backup_path();
-  assert!(backup.exists());
-
-  // The expected content is the backup itself (a clean single file).
-  let expected = fingerprint(&backup);
-
-  // The production Rust restore path validates, closes, swaps and keeps the
-  // slot.
-  let outcome = perform_restore(
-    &fx.worker,
-    &fx.data_dir(),
-    "rtwiki-backup-daily",
-    logger(),
-    chrono::Utc::now(),
-  )
-  .await;
-  assert!(outcome.is_ok(), "{outcome:?}");
-  assert!(backup.exists(), "the backup is copied, never consumed");
-
-  let actual = fingerprint(&fx.database_path());
-  assert_eq!(actual, expected, "every row survived the restore");
-}
-
-#[tokio::test]
-async fn rust_backup_is_validated_and_restored_by_bun() {
-  let _guard = test_guard();
-  let fx = make_fixture();
-  seed_workspace(&fx.worker).await;
-
-  // The production Rust backup service.
-  let backup = match create_backup(
-    &fx.worker,
-    &fx.data_dir(),
-    BackupSlot::Daily,
-    logger().as_ref(),
-  )
-  .await
-  {
-    Ok(BackupOutcome::Ok { path, .. }) => path,
-    other => panic!("backup failed: {other:?}"),
-  };
-  let expected = fingerprint(&backup);
-
-  // Change the wiki after the backup, so the Bun restore is visibly a
-  // rollback rather than a no-op.
-  exec(
-    &fx.worker,
-    "UPDATE pages SET title = 'Changed' WHERE id = 'p1';
-     UPDATE settings SET value = '\"minimize\"' WHERE key = 'desktop.closeBehavior';",
-  )
-  .await;
-  let close = fx.worker.close(Duration::from_secs(5)).await;
-  assert!(close.closed, "{close:?}");
-
-  // The production Bun validation and restore on the same data directory.
-  let (code, payload) = run_bun("restore", &fx.data_dir());
-  assert_eq!(code, 0, "{payload}");
-  assert_eq!(payload["validation"]["ok"], json!(true), "{payload}");
-  assert_eq!(payload["restore"]["ok"], json!(true), "{payload}");
-  assert_migrations_recognised(&payload);
-  assert_eq!(
-    payload["fingerprint"], expected,
-    "every row survived the Bun restore"
   );
 }
