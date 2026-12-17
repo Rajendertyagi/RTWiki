@@ -73,6 +73,9 @@ where
   inner
 }
 
+// Test helper: the arguments mirror `CreatePageCoreArgs` and keeping them
+// explicit makes each test read as the page it builds.
+#[allow(clippy::too_many_arguments)]
 async fn create(
   worker: &DbWorker,
   id: &str,

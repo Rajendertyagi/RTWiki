@@ -2,7 +2,7 @@ use super::*;
 
 #[tokio::test]
 async fn sweep_removes_every_partial_and_leaves_real_backups_alone() {
-  let _guard = test_guard();
+  let _guard = test_guard().await;
   let fx = make_fixture();
   std::fs::create_dir_all(fx.backups_dir()).expect("backups dir");
   std::fs::write(partial_path_for(&fx.data_dir(), BackupSlot::Daily), "incomplete").expect("daily");
@@ -27,7 +27,7 @@ async fn sweep_removes_every_partial_and_leaves_real_backups_alone() {
 
 #[tokio::test]
 async fn listing_reports_every_slot_including_absent_ones() {
-  let _guard = test_guard();
+  let _guard = test_guard().await;
   let fx = make_fixture();
   take_backup(&fx, BackupSlot::Weekly).await;
 
@@ -46,7 +46,7 @@ async fn listing_reports_every_slot_including_absent_ones() {
 
 #[tokio::test]
 async fn the_backup_is_the_database_only_and_never_contains_logs() {
-  let _guard = test_guard();
+  let _guard = test_guard().await;
   let fx = make_fixture();
   // Logs live beside `data/`, not inside it, but assert the invariant on the
   // bytes: a marker written to the log must not appear in any backup.

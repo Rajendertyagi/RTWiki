@@ -7,7 +7,7 @@ use super::rollback::*;
 
 #[tokio::test]
 async fn restore_moves_the_database_and_its_wal_sidecars_aside() {
-  let _guard = test_guard();
+  let _guard = test_guard().await;
   let fx = make_fixture();
   insert_page(&fx.worker, "p1", "Kept").await;
   take_backup(&fx).await;
@@ -61,7 +61,7 @@ async fn restore_moves_the_database_and_its_wal_sidecars_aside() {
 
 #[tokio::test]
 async fn a_second_restore_of_the_same_slot_is_possible() {
-  let _guard = test_guard();
+  let _guard = test_guard().await;
   let fx = make_fixture();
   insert_page(&fx.worker, "p1", "Kept").await;
   take_backup(&fx).await;

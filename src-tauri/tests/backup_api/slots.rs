@@ -6,7 +6,7 @@ use super::*;
 
 #[tokio::test]
 async fn backup_slot_is_a_bare_sqlite_file_with_the_committed_rows() {
-  let _guard = test_guard();
+  let _guard = test_guard().await;
   let fx = make_fixture();
   set_marker(&fx.worker, "test.marker", "\"alpha\"").await;
 
@@ -46,7 +46,7 @@ async fn backup_slot_is_a_bare_sqlite_file_with_the_committed_rows() {
 
 #[tokio::test]
 async fn backup_captures_rows_still_living_in_the_wal() {
-  let _guard = test_guard();
+  let _guard = test_guard().await;
   let fx = make_fixture();
   set_marker(&fx.worker, "test.wal", "\"only-in-wal\"").await;
   let wal = PathBuf::from(format!("{}-wal", fx.database_path().display()));
@@ -69,7 +69,7 @@ async fn backup_captures_rows_still_living_in_the_wal() {
 
 #[tokio::test]
 async fn taking_a_slot_leaves_the_other_slots_untouched() {
-  let _guard = test_guard();
+  let _guard = test_guard().await;
   let fx = make_fixture();
   set_marker(&fx.worker, "test.marker", "\"one\"").await;
   take_backup(&fx, BackupSlot::Weekly).await;
@@ -103,7 +103,7 @@ async fn taking_a_slot_leaves_the_other_slots_untouched() {
 
 #[tokio::test]
 async fn a_failed_write_preserves_the_previous_good_backup() {
-  let _guard = test_guard();
+  let _guard = test_guard().await;
   let fx = make_fixture();
   set_marker(&fx.worker, "test.marker", "\"good\"").await;
   let (path, _) = take_backup(&fx, BackupSlot::Daily).await;
@@ -158,7 +158,7 @@ async fn a_failed_write_preserves_the_previous_good_backup() {
 
 #[tokio::test]
 async fn a_stale_partial_for_the_slot_is_replaced() {
-  let _guard = test_guard();
+  let _guard = test_guard().await;
   let fx = make_fixture();
   std::fs::create_dir_all(fx.backups_dir()).expect("backups dir");
   let partial = partial_path_for(&fx.data_dir(), BackupSlot::Daily);
@@ -171,7 +171,7 @@ async fn a_stale_partial_for_the_slot_is_replaced() {
 
 #[tokio::test]
 async fn concurrent_backups_of_the_same_slot_do_not_destroy_each_other() {
-  let _guard = test_guard();
+  let _guard = test_guard().await;
   let fx = make_fixture();
   set_marker(&fx.worker, "test.marker", "\"concurrent\"").await;
   let logger = shared_logger(&fx.logger);
@@ -201,7 +201,7 @@ async fn concurrent_backups_of_the_same_slot_do_not_destroy_each_other() {
 
 #[tokio::test]
 async fn backup_refuses_while_the_attachment_migration_is_incomplete() {
-  let _guard = test_guard();
+  let _guard = test_guard().await;
   let fx = make_fixture();
 
   // Reproduce the window between 007 (nullable `data`) and 008 (skipped
@@ -253,7 +253,7 @@ async fn backup_refuses_while_the_attachment_migration_is_incomplete() {
 
 #[tokio::test]
 async fn a_fully_migrated_database_is_not_mistaken_for_a_mid_migration_one() {
-  let _guard = test_guard();
+  let _guard = test_guard().await;
   let fx = make_fixture();
   // New rows carry bytes and bytes_stored = 1; a deliberate absence carries 0.
   fx.worker

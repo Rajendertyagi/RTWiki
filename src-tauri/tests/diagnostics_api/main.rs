@@ -41,9 +41,11 @@ const TOKEN: &str = "test-shutdown-token-abc123";
 // Test doubles (Bun's MemoryLogger / MemorySink)
 // ---------------------------------------------------------------------------
 
+type LogLine = (String, String, Vec<(String, Value)>);
+
 #[derive(Default)]
 struct MemoryLogger {
-  lines: Mutex<Vec<(String, String, Vec<(String, Value)>)>>,
+  lines: Mutex<Vec<LogLine>>,
 }
 
 impl MemoryLogger {

@@ -34,6 +34,9 @@ pub fn declares_json(content_type: Option<&str>) -> bool {
 /// schedule ceiling at call sites that pass
 /// [`MAX_SCHEDULE_JSON_BODY_BYTES`]; page routes pass
 /// `MAX_PAGE_JSON_BODY_BYTES` (both defined once in `core/config.rs`).
+// The `Err` variant is the HTTP response returned to the client; boxing it
+// would ripple through every route's `?` without a real cost saving.
+#[allow(clippy::result_large_err)]
 pub async fn read_json_with_limit(
   req: Request<Body>,
   max_bytes: usize,
@@ -104,6 +107,9 @@ pub async fn read_json_with_limit(
 
 /// Reads a JSON body with the shared default ceiling
 /// (`MAX_SCHEDULE_JSON_BODY_BYTES`, `read-json.ts:61`).
+// The `Err` variant is the HTTP response returned to the client; boxing it
+// would ripple through every route's `?` without a real cost saving.
+#[allow(clippy::result_large_err)]
 pub async fn read_json(req: Request<Body>) -> JsonBodyResult {
   read_json_with_limit(req, MAX_SCHEDULE_JSON_BODY_BYTES).await
 }

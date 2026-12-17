@@ -66,10 +66,10 @@ pub(super) fn error_to_wire(err: &DocumentParseError) -> WireError {
 }
 
 pub(super) fn error_from_wire(wire: WireError) -> DocumentParseError {
-  let detail = wire.detail.as_deref().and_then(|d| match d {
-    "limit_exceeded" => Some(RefusalDetail::LimitExceeded),
-    "timeout" => Some(RefusalDetail::Timeout),
-    _ => Some(RefusalDetail::Malformed),
+  let detail = wire.detail.as_deref().map(|d| match d {
+    "limit_exceeded" => RefusalDetail::LimitExceeded,
+    "timeout" => RefusalDetail::Timeout,
+    _ => RefusalDetail::Malformed,
   });
   match wire.reason.as_str() {
     "empty" => DocumentParseError::Empty,

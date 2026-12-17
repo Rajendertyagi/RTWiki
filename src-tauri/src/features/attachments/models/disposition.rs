@@ -111,7 +111,7 @@ fn base_name(original_name: Option<&str>) -> String {
     return String::new();
   };
   let last_separator = original_name
-    .rfind(|c| c == '/' || c == '\\')
+    .rfind(['/', '\\'])
     .map(|index| index + 1)
     .unwrap_or(0);
   let trimmed = &original_name[last_separator..];

@@ -78,7 +78,7 @@ pub(crate) fn graceful_shutdown(app: &AppHandle, reason: &str) -> bool {
   log::info!("Graceful shutdown: window position saved");
 
   if state.backend_mode.uses_sidecar() {
-    let owns = state.owns_server.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let owns = *state.owns_server.lock().unwrap_or_else(|e| e.into_inner());
     if owns {
       let port = *state.port.lock().unwrap_or_else(|e| e.into_inner());
       let child = take_child_from_state(&state);

@@ -183,7 +183,7 @@ pub async fn start_backend(
           ("scheduleStarted", json!(report.schedule_started)),
         ],
       );
-      lifecycle
+      *lifecycle
     }
     Ok(StartupOutcome::ExistingInstance { url }) => {
       log::info!("Existing RTWiki instance detected at {url}; closing the opened database");

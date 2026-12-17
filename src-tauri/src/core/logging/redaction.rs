@@ -42,7 +42,7 @@ fn base_prefixes() -> &'static [(String, &'static str)] {
       (normalize_prefix(&std::env::temp_dir()), "%TEMP%"),
     ];
     rules.retain(|(prefix, _)| !prefix.is_empty());
-    rules.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
+    rules.sort_by_key(|(prefix, _)| std::cmp::Reverse(prefix.len()));
     rules
   })
 }
@@ -86,14 +86,14 @@ pub fn sanitize_path_for_log(path: &str, context: &PathRedactionContext) -> Stri
   if let Some(exe_dir) = &context.exe_dir {
     owned.push((normalize_prefix(exe_dir), "<exe-dir>"));
   }
-  owned.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
+  owned.sort_by_key(|(prefix, _)| std::cmp::Reverse(prefix.len()));
 
   let mut rules: Vec<(&str, &'static str)> = base_prefixes()
     .iter()
     .map(|(prefix, label)| (prefix.as_str(), *label))
     .collect();
   rules.extend(owned.iter().map(|(prefix, label)| (prefix.as_str(), *label)));
-  rules.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
+  rules.sort_by_key(|(prefix, _)| std::cmp::Reverse(prefix.len()));
 
   for (prefix, label) in rules {
     if prefix.is_empty() {

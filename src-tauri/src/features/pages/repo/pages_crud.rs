@@ -53,11 +53,8 @@ pub fn create_page_core(conn: &mut Connection, args: &CreatePageCoreArgs) -> Pag
 }
 
 /// Inserts a page and its search row (see [`create_page_core`]).
-pub fn create_page<'a>(
-  worker: &'a DbWorker,
-  args: CreatePageCoreArgs,
-) -> impl std::future::Future<Output = PageResult<Page>> + Send + 'a {
-  async move { run(worker, move |conn| create_page_core(conn, &args)).await }
+pub async fn create_page(worker: &DbWorker, args: CreatePageCoreArgs) -> PageResult<Page> {
+  run(worker, move |conn| create_page_core(conn, &args)).await
 }
 
 /// Next free position at the end of the given parent's living children.

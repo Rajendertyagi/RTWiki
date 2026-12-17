@@ -135,7 +135,6 @@ fn start_embedded_backend(app: AppHandle) {
   };
   let paths = state.paths.clone();
   let port = state.port.lock().ok().map(|guard| *guard).unwrap_or(sidecar::DEFAULT_PORT);
-  drop(state);
 
   std::thread::spawn(move || {
     let options = BackendOptions {
@@ -368,14 +367,12 @@ pub(crate) async fn restart_server(app: AppHandle, port: u16) -> Result<(), Stri
     .try_state::<ShellState>()
     .ok_or_else(|| "Shell state unavailable".to_string())?;
   if state.backend_mode.uses_sidecar() {
-    drop(state);
     return restart_sidecar_server(&app, port);
   }
   let entry = state
     .backend
     .wait(Duration::from_secs(10))
     .ok_or_else(|| "The RTWiki server is still starting".to_string())?;
-  drop(state);
   match entry {
     BackendEntry::Running(backend) => {
       let bound = backend

@@ -99,6 +99,9 @@ fn settings_error_message(err: &SettingsError) -> String {
 /// The caller must check the data directory **first** (503), as Bun's route
 /// does, and is responsible for the restore itself and for requesting
 /// shutdown on success.
+// The `Err` variant is the HTTP response returned to the client; boxing it
+// would ripple through every route's `?` without a real cost saving.
+#[allow(clippy::result_large_err)]
 pub async fn restore_preflight(
   req: Request<Body>,
   token: &str,

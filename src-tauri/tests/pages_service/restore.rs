@@ -162,7 +162,7 @@ async fn template_create_copies_and_refuses() {
   assert!(!created.is_template, "the copy is not itself a template");
   // Outgoing links are indexed from the copied rich content.
   let targets = repo::list_outgoing_link_targets(&worker, &created.id).await.expect("targets");
-  assert_eq!(targets, [target.id.clone()]);
+  assert_eq!(targets, std::slice::from_ref(&target.id));
 
   // Missing / non-template / trashed template ids all refuse with the
   // same message and create nothing.

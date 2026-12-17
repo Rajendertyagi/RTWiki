@@ -540,14 +540,12 @@ pub(super) async fn confirm_import(State(state): State<Arc<AppState>>, req: Requ
             }
         }
         if let Some(page) = &next.page {
-            if page.page_type == PageType::Rich {
-                if parse_rich_content(&page.content).is_err() {
-                    return json_error_with_code(
-                        StatusCode::UNPROCESSABLE_ENTITY,
-                        "This file could not be converted to a Rich Note. Please try again or choose a different target type.",
-                        "conversion_failed",
-                    );
-                }
+            if page.page_type == PageType::Rich && parse_rich_content(&page.content).is_err() {
+                return json_error_with_code(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "This file could not be converted to a Rich Note. Please try again or choose a different target type.",
+                    "conversion_failed",
+                );
             }
             if let Err(message) = check_title(&page.title) {
                 return json_error_with_code(StatusCode::BAD_REQUEST, &message, "invalid_field");

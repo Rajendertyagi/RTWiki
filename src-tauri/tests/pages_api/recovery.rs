@@ -155,9 +155,8 @@ async fn conversion_pairs_and_refusals() {
   )
   .await;
   assert_eq!(res.status, StatusCode::BAD_REQUEST);
-  assert_eq!(
-    json_body(&res)["error"].as_str().unwrap().starts_with("Invalid option: expected one of"),
-    true
+  assert!(
+    json_body(&res)["error"].as_str().unwrap().starts_with("Invalid option: expected one of")
   );
   let res = post_json(
     &fx.router,

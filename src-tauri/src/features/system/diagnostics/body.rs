@@ -12,6 +12,9 @@ use axum::{
 };
 use serde_json::Value;
 
+// The `Err` variant is the HTTP response returned to the client; boxing it
+// would ripple through every route's `?` without a real cost saving.
+#[allow(clippy::result_large_err)]
 pub(super) async fn read_diagnostics_body(
   req: Request<Body>,
   max_bytes: usize,

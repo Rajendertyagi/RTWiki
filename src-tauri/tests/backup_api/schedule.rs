@@ -6,7 +6,7 @@ use super::*;
 
 #[tokio::test]
 async fn due_slots_treat_never_taken_as_due_and_disabled_as_not() {
-  let _guard = test_guard();
+  let _guard = test_guard().await;
   let fx = make_fixture();
   assert_eq!(
     due_slots(&fx.worker, chrono::Utc::now()).await.expect("due"),
@@ -30,7 +30,7 @@ async fn due_slots_treat_never_taken_as_due_and_disabled_as_not() {
 
 #[tokio::test]
 async fn a_missed_run_is_caught_up_exactly_once() {
-  let _guard = test_guard();
+  let _guard = test_guard().await;
   let fx = make_fixture();
   // Three days closed: the daily is overdue by three days, but there is one
   // daily slot, so one backup -- not three identical files.
@@ -69,7 +69,7 @@ fn start_schedule(fx: &Fixture, check_interval: Duration, kickoff: Duration) -> 
 
 #[tokio::test]
 async fn the_overlap_guard_runs_one_backup_for_many_triggers() {
-  let _guard = test_guard();
+  let _guard = test_guard().await;
   let fx = make_fixture();
   only_daily_due(&fx.worker).await;
   let schedule = start_schedule(&fx, Duration::from_secs(3_600), Duration::from_secs(3_600));
@@ -96,7 +96,7 @@ async fn the_overlap_guard_runs_one_backup_for_many_triggers() {
 
 #[tokio::test]
 async fn the_overlap_guard_is_released_after_success_and_can_run_again() {
-  let _guard = test_guard();
+  let _guard = test_guard().await;
   let fx = make_fixture();
   only_daily_due(&fx.worker).await;
   let schedule = start_schedule(&fx, Duration::from_secs(3_600), Duration::from_secs(3_600));
@@ -117,7 +117,7 @@ async fn the_overlap_guard_is_released_after_success_and_can_run_again() {
 
 #[tokio::test]
 async fn a_failed_backup_stays_due_and_does_not_wedge_the_schedule() {
-  let _guard = test_guard();
+  let _guard = test_guard().await;
   let fx = make_fixture();
   only_daily_due(&fx.worker).await;
   let schedule = start_schedule(&fx, Duration::from_secs(3_600), Duration::from_secs(3_600));
@@ -145,7 +145,7 @@ async fn a_failed_backup_stays_due_and_does_not_wedge_the_schedule() {
 
 #[tokio::test]
 async fn the_kickoff_timer_runs_due_slots_and_stamps_them() {
-  let _guard = test_guard();
+  let _guard = test_guard().await;
   let fx = make_fixture();
   only_daily_due(&fx.worker).await;
   let schedule = start_schedule(
@@ -181,7 +181,7 @@ async fn the_kickoff_timer_runs_due_slots_and_stamps_them() {
 
 #[tokio::test]
 async fn stop_cancels_the_timers() {
-  let _guard = test_guard();
+  let _guard = test_guard().await;
   let fx = make_fixture();
   only_daily_due(&fx.worker).await;
   let schedule = start_schedule(
@@ -197,7 +197,7 @@ async fn stop_cancels_the_timers() {
 
 #[tokio::test]
 async fn no_schedule_without_a_data_directory() {
-  let _guard = test_guard();
+  let _guard = test_guard().await;
   let fx = make_fixture();
   let mut options = BackupScheduleOptions::new(
     PathBuf::new(),

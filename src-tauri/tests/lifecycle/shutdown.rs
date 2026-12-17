@@ -54,7 +54,7 @@ async fn shutdown_stops_the_schedule_checkpoints_removes_the_marker_and_closes()
   let wal = PathBuf::from(format!("{}-wal", fx.database_path().display()));
   let wal_len = std::fs::metadata(&wal).map(|meta| meta.len()).unwrap_or(0);
   assert_eq!(wal_len, 0, "no non-empty -wal survives a clean shutdown");
-  let conn = rusqlite::Connection::open(&fx.database_path()).expect("copy opens cleanly");
+  let conn = rusqlite::Connection::open(fx.database_path()).expect("copy opens cleanly");
   let title: String = conn
     .query_row("SELECT title FROM pages WHERE id = 'p1'", [], |row| row.get(0))
     .expect("row");

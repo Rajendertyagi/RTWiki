@@ -19,13 +19,13 @@ pub async fn soft_delete_attachment(worker: &DbWorker, id: &str) -> AttachmentRe
   let deleted = repo::run(worker, move |conn| {
     let id = &tx_id;
     repo::with_immediate_tx(conn, |c| {
-      if repo::get_attachment_core(c, &id, AttachmentVisibility::Living)?.is_none() {
+      if repo::get_attachment_core(c, id, AttachmentVisibility::Living)?.is_none() {
         return Ok(false);
       }
-      if !repo::soft_delete_attachment_core(c, &id)? {
+      if !repo::soft_delete_attachment_core(c, id)? {
         return Ok(false);
       }
-      log_attachment_operation_core(c, OperationKind::AttachmentTrash, &id, LOCAL_CLIENT_ACTOR)?;
+      log_attachment_operation_core(c, OperationKind::AttachmentTrash, id, LOCAL_CLIENT_ACTOR)?;
       Ok(true)
     })
   })
@@ -47,16 +47,16 @@ pub async fn restore_attachment(
   let restored = repo::run(worker, move |conn| {
     let id = &tx_id;
     repo::with_immediate_tx(conn, |c| {
-      if repo::get_attachment_core(c, &id, AttachmentVisibility::Trashed)?.is_none() {
+      if repo::get_attachment_core(c, id, AttachmentVisibility::Trashed)?.is_none() {
         return Ok(false);
       }
-      if !repo::restore_attachment_core(c, &id)? {
+      if !repo::restore_attachment_core(c, id)? {
         return Ok(false);
       }
       log_attachment_operation_core(
         c,
         OperationKind::AttachmentRestore,
-        &id,
+        id,
         LOCAL_CLIENT_ACTOR,
       )?;
       Ok(true)

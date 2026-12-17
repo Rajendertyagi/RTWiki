@@ -83,7 +83,7 @@ pub enum StartupOutcome {
   /// Another RTWiki already answers `/health`; nothing was started.
   ExistingInstance { url: String },
   Started {
-    lifecycle: Lifecycle,
+    lifecycle: Box<Lifecycle>,
     report: StartupReport,
   },
 }

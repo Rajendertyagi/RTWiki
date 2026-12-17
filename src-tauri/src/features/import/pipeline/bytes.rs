@@ -48,7 +48,7 @@ fn compress_block(h: &mut [u32; 8], block: &[u8]) {
         0xc67178f2,
     ];
     let mut w = [0u32; 64];
-    for (i, word) in block.chunks_exact(4).enumerate() {
+    for (i, word) in block.as_chunks::<4>().0.iter().enumerate() {
         w[i] = u32::from_be_bytes([word[0], word[1], word[2], word[3]]);
     }
     for i in 16..64 {
@@ -102,21 +102,20 @@ pub fn sha256(bytes: &[u8]) -> [u8; 32] {
         0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
         0x5be0cd19,
     ];
-    let mut blocks = bytes.chunks_exact(64);
-    for block in &mut blocks {
+    let (blocks, tail) = bytes.as_chunks::<64>();
+    for block in blocks {
         compress_block(&mut h, block);
     }
 
     // Tail: the remainder (< 64 bytes) plus 0x80 and the 64-bit bit length.
     // 56 is the largest remainder that still fits one padding block.
-    let tail = blocks.remainder();
     let mut last = [0u8; 128];
     last[..tail.len()].copy_from_slice(tail);
     last[tail.len()] = 0x80;
     let padded_len = if tail.len() < 56 { 64 } else { 128 };
     let bit_len = (bytes.len() as u64).wrapping_mul(8);
     last[padded_len - 8..padded_len].copy_from_slice(&bit_len.to_be_bytes());
-    for block in last[..padded_len].chunks_exact(64) {
+    for block in last[..padded_len].as_chunks::<64>().0 {
         compress_block(&mut h, block);
     }
 

@@ -59,7 +59,7 @@ async fn batch_move_semantics() {
   )
   .await
   .expect("batch move");
-  assert_eq!(moved, [p.id.clone()]);
+  assert_eq!(moved, std::slice::from_ref(&p.id));
   let c_after = service::get_page(&worker, &c.id).await.expect("get C").expect("exists");
   assert_eq!(c_after.parent_id, Some(p.id.clone()), "descendant rides along with the ancestor");
 
@@ -101,7 +101,7 @@ async fn batch_move_semantics() {
   )
   .await
   .expect("dedupe move");
-  assert_eq!(moved, [x.id.clone()]);
+  assert_eq!(moved, std::slice::from_ref(&x.id));
   let x_after = service::get_page(&worker, &x.id).await.expect("get X").expect("exists");
   assert_eq!(x_after.parent_id, Some(dest.id.clone()), "first move wins");
 

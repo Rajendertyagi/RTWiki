@@ -32,10 +32,7 @@ async fn manifest_includes_diagram_tools_and_excludes_attachments() {
   let fixture: Value = serde_json::from_str(PAGES_TOOLS_FIXTURE).expect("fixture parses");
   let bun_tools: Vec<Value> = fixture["tools"]
     .as_array()
-    .expect("fixture tools")
-    .iter()
-    .cloned()
-    .collect();
+    .expect("fixture tools").to_vec();
   assert_eq!(bun_tools.len(), 17, "capture pages tools incl. page-attachments (Phase 5 Round B)");
 
   // Path order is asserted order-sensitively (derivation follows

@@ -59,16 +59,14 @@ impl RestoreFileOps for FaultyOps {
   fn copy(&self, from: &Path, to: &Path) -> io::Result<u64> {
     match self.copy_failure {
       None => self.inner.copy(from, to),
-      Some(CopyFailure::BeforeCreating) => Err(io::Error::new(
-        io::ErrorKind::Other,
+      Some(CopyFailure::BeforeCreating) => Err(io::Error::other(
         "ENOSPC: no space left on device",
       )),
       Some(CopyFailure::AfterPartialWrite) => {
         self.inner.copy(from, to)?;
         let written = std::fs::read(to).expect("read copy");
         std::fs::write(to, &written[..200.min(written.len())]).expect("truncate copy");
-        Err(io::Error::new(
-          io::ErrorKind::Other,
+        Err(io::Error::other(
           "ENOSPC: no space left on device",
         ))
       }
@@ -133,7 +131,7 @@ impl RestoreFileOps for RecordingOps {
 
 #[tokio::test]
 async fn a_partial_copy_rolls_back_keeps_the_backup_and_reopens_the_database() {
-  let _guard = test_guard();
+  let _guard = test_guard().await;
   let fx = make_fixture();
   insert_page(&fx.worker, "p1", "Before").await;
   let backup = take_backup(&fx).await;
@@ -181,7 +179,7 @@ async fn a_partial_copy_rolls_back_keeps_the_backup_and_reopens_the_database() {
 
 #[tokio::test]
 async fn a_copy_that_never_creates_the_destination_also_rolls_back() {
-  let _guard = test_guard();
+  let _guard = test_guard().await;
   let fx = make_fixture();
   insert_page(&fx.worker, "p1", "Before").await;
   take_backup(&fx).await;
@@ -205,7 +203,7 @@ async fn a_copy_that_never_creates_the_destination_also_rolls_back() {
 
 #[tokio::test]
 async fn a_failed_rollback_leaves_the_database_closed_and_says_so() {
-  let _guard = test_guard();
+  let _guard = test_guard().await;
   let fx = make_fixture();
   insert_page(&fx.worker, "p1", "Before").await;
   take_backup(&fx).await;

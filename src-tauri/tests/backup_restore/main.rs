@@ -44,9 +44,9 @@ const DEADLINE: Duration = Duration::from_secs(5);
 
 /// The required-migration set is process-wide; keep this binary's tests
 /// sequential like `backup_api.rs` does.
-fn test_guard() -> std::sync::MutexGuard<'static, ()> {
-  static GUARD: Mutex<()> = Mutex::new(());
-  GUARD.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+async fn test_guard() -> tokio::sync::MutexGuard<'static, ()> {
+  static GUARD: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+  GUARD.lock().await
 }
 
 // ---------------------------------------------------------------------------

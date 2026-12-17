@@ -139,8 +139,10 @@ async fn worker_kills_and_reaps_a_child_that_misses_the_deadline() {
   // The slow-test parser sleeps 60 s in the worker; a 200 ms deadline must
   // kill it. Production never sets the env gate or requests this id.
   let pool = slow_pool(1);
-  let mut limits = ParseLimits::default();
-  limits.deadline = Duration::from_millis(200);
+  let limits = ParseLimits {
+    deadline: Duration::from_millis(200),
+    ..Default::default()
+  };
 
   let report = pool
     .parse_report(
@@ -185,8 +187,10 @@ async fn concurrent_parses_never_exceed_the_permit_bound() {
   // pool's high-water counter must stay at two. With one permit it would
   // be one, with no semaphore four.
   let pool = slow_pool(2);
-  let mut limits = ParseLimits::default();
-  limits.deadline = Duration::from_millis(150);
+  let limits = ParseLimits {
+    deadline: Duration::from_millis(150),
+    ..Default::default()
+  };
 
   let mut handles = Vec::new();
   for _ in 0..4 {
@@ -221,10 +225,14 @@ async fn permit_wait_counts_against_the_deadline() {
   // so it times out *without spawning* (pid 0) instead of queueing
   // unboundedly with a full byte copy held.
   let pool = slow_pool(1);
-  let mut first_limits = ParseLimits::default();
-  first_limits.deadline = Duration::from_millis(400);
-  let mut second_limits = ParseLimits::default();
-  second_limits.deadline = Duration::from_millis(150);
+  let first_limits = ParseLimits {
+    deadline: Duration::from_millis(400),
+    ..Default::default()
+  };
+  let second_limits = ParseLimits {
+    deadline: Duration::from_millis(150),
+    ..Default::default()
+  };
 
   let first = {
     let pool = Arc::clone(&pool);

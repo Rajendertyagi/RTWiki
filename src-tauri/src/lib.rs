@@ -174,7 +174,7 @@ pub fn run() {
     ))
     .plugin(tauri_plugin_notification::init())
     .plugin(tauri_plugin_dialog::init())
-    .on_menu_event(|app, event| on_menu(app, event))
+    .on_menu_event(on_menu)
     // Register the close-behaviour command so the frontend chrome can read
     // it fresh on every click (no restart needed).
     .invoke_handler(tauri::generate_handler![
@@ -388,14 +388,11 @@ pub fn run() {
     .build(tauri::generate_context!())
     .expect("RTWiki failed to build")
     .run(|app, event| {
-      match event {
-        RunEvent::ExitRequested { api, .. } => {
-          // Covers system shutdown and any exit path that did not go through
-          // quit_app (window close, quit menu, restart). Idempotent, so a
-          // normal quit that already shut down does no work twice.
-          on_exit_requested(app, &api);
-        }
-        _ => {}
+      if let RunEvent::ExitRequested { api, .. } = event {
+        // Covers system shutdown and any exit path that did not go through
+        // quit_app (window close, quit menu, restart). Idempotent, so a
+        // normal quit that already shut down does no work twice.
+        on_exit_requested(app, &api);
       }
     });
 }
@@ -424,8 +421,8 @@ mod tests {
     assert!((1..=8).contains(&SHELL_RUNTIME_WORKERS));
     // The blocking pool serves bounded DB-close joins and the restore's
     // blocking validation/copy: never Tauri's unbounded default of 512.
-    assert!(SHELL_RUNTIME_MAX_BLOCKING_THREADS >= 8);
-    assert!(SHELL_RUNTIME_MAX_BLOCKING_THREADS < 512);
+    const { assert!(SHELL_RUNTIME_MAX_BLOCKING_THREADS >= 8) };
+    const { assert!(SHELL_RUNTIME_MAX_BLOCKING_THREADS < 512) };
   }
 
   #[test]

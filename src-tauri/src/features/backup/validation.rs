@@ -305,8 +305,12 @@ fn column_exists(conn: &Connection, table: &str, column: &str) -> bool {
   let Ok(mapped) = stmt.query_map([], |row| row.get::<_, String>(1)) else {
     return false;
   };
-  let found = mapped.flatten().any(|name| name == column);
-  found
+  for name in mapped.flatten() {
+    if name == column {
+      return true;
+    }
+  }
+  false
 }
 
 #[cfg(test)]

@@ -66,7 +66,7 @@ pub fn decode_text(bytes: &[u8]) -> std::borrow::Cow<'_, str> {
 fn decode_utf16(bytes: &[u8], little_endian: bool) -> String {
   // Stream the code units through `char::decode_utf16` instead of
   // materialising a `Vec<u16>` for the whole buffer.
-  let units = bytes.chunks_exact(2).map(|pair| {
+  let units = bytes.as_chunks::<2>().0.iter().map(|pair| {
     if little_endian {
       u16::from_le_bytes([pair[0], pair[1]])
     } else {

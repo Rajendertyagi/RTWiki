@@ -18,7 +18,7 @@ async fn validation_fixture() -> ValidationFixture {
 
 #[tokio::test]
 async fn a_valid_backup_is_accepted_with_the_size_and_date_the_dialog_needs() {
-  let _guard = test_guard();
+  let _guard = test_guard().await;
   let fixture = validation_fixture().await;
   let outcome = validate_backup_file(&fixture.good_backup, shared_logger(&fixture.fx.logger).as_ref());
   match outcome {
@@ -33,7 +33,7 @@ async fn a_valid_backup_is_accepted_with_the_size_and_date_the_dialog_needs() {
 
 #[tokio::test]
 async fn a_freshly_migrated_backup_records_every_required_migration() {
-  let _guard = test_guard();
+  let _guard = test_guard().await;
   let fixture = validation_fixture().await;
   let conn = Connection::open_with_flags(&fixture.good_backup, OpenFlags::SQLITE_OPEN_READ_ONLY)
     .expect("open backup");
@@ -46,7 +46,7 @@ async fn a_freshly_migrated_backup_records_every_required_migration() {
 
 #[tokio::test]
 async fn not_a_file_and_not_a_database_are_refused() {
-  let _guard = test_guard();
+  let _guard = test_guard().await;
   let fixture = validation_fixture().await;
   let logger = shared_logger(&fixture.fx.logger);
 
@@ -83,7 +83,7 @@ async fn not_a_file_and_not_a_database_are_refused() {
 
 #[tokio::test]
 async fn corrupt_files_are_refused_where_integrity_check_throws_or_disagrees() {
-  let _guard = test_guard();
+  let _guard = test_guard().await;
   let fixture = validation_fixture().await;
   let logger = shared_logger(&fixture.fx.logger);
   let full = std::fs::read(&fixture.good_backup).expect("good bytes");
@@ -102,7 +102,7 @@ async fn corrupt_files_are_refused_where_integrity_check_throws_or_disagrees() {
 
 #[tokio::test]
 async fn an_orphaned_foreign_key_is_refused_even_when_integrity_is_ok() {
-  let _guard = test_guard();
+  let _guard = test_guard().await;
   let fixture = validation_fixture().await;
   let path = fixture.fx.backups_dir().join("orphan.sqlite");
   corrupt_into(&fixture.good_backup, &path, |target| {
@@ -147,7 +147,7 @@ async fn an_orphaned_foreign_key_is_refused_even_when_integrity_is_ok() {
 
 #[tokio::test]
 async fn the_schema_must_match_the_build_in_both_directions() {
-  let _guard = test_guard();
+  let _guard = test_guard().await;
   let fixture = validation_fixture().await;
   let logger = shared_logger(&fixture.fx.logger);
 

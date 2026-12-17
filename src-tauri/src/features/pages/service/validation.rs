@@ -49,9 +49,9 @@ pub(super) fn reject_unknown_keys(
   Ok(())
 }
 
-pub(super) fn expected_object<'a>(
-  value: &'a Value,
-) -> Result<&'a serde_json::Map<String, Value>, String> {
+pub(super) fn expected_object(
+  value: &Value,
+) -> Result<&serde_json::Map<String, Value>, String> {
   value.as_object().ok_or_else(|| {
     format!(
       "Invalid input: expected object, received {}",

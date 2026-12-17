@@ -248,8 +248,10 @@ fn multi_page_search_text_is_capped_incrementally() {
   // across the whole document with the same cross-page whitespace
   // semantics (the \x0c separator is JS whitespace).
   let bytes = three_page_pdf(&page_object(9));
-  let mut limits = ParseLimits::default();
-  limits.max_text_source_chars = 10;
+  let limits = ParseLimits {
+    max_text_source_chars: 10,
+    ..Default::default()
+  };
   let doc = PdfParser
     .extract(&bytes, DocumentFormat::Pdf, &limits)
     .expect("valid pdf");

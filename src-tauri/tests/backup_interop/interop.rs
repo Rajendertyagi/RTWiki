@@ -7,7 +7,7 @@ use super::helpers::*;
 
 #[tokio::test]
 async fn bun_backup_is_validated_and_restored_by_rust() {
-  let _guard = test_guard();
+  let _guard = test_guard().await;
   let fx = make_fixture();
   seed_workspace(&fx.worker).await;
 
@@ -41,7 +41,7 @@ async fn bun_backup_is_validated_and_restored_by_rust() {
 
 #[tokio::test]
 async fn rust_backup_is_validated_and_restored_by_bun() {
-  let _guard = test_guard();
+  let _guard = test_guard().await;
   let fx = make_fixture();
   seed_workspace(&fx.worker).await;
 

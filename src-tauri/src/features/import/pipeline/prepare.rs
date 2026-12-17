@@ -220,7 +220,7 @@ pub async fn prepare_import(
         let id = image_ids
             .get(&index)
             .cloned()
-            .ok_or_else(|| conversion_failed())?;
+            .ok_or_else(conversion_failed)?;
         let checksum = checksum_of(&image.bytes);
         let byte_size = image.bytes.len() as i64;
         images.push(PreparedImage {
@@ -339,7 +339,7 @@ fn format_thousands(value: u64) -> String {
     let digits = value.to_string();
     let mut out = String::new();
     for (index, ch) in digits.chars().enumerate() {
-        if index > 0 && (digits.len() - index) % 3 == 0 {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
             out.push(',');
         }
         out.push(ch);

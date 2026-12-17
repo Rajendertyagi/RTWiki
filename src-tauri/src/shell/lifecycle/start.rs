@@ -96,10 +96,11 @@ impl Lifecycle {
       &[("detected", json!(false)), ("port", json!(port))],
     );
 
-    let mut report = StartupReport::default();
-
     // 3. Crash marker: only after the running-copy check.
-    report.previous_run_unclean = markers::previous_run_was_unclean(&data_dir);
+    let mut report = StartupReport {
+      previous_run_unclean: markers::previous_run_was_unclean(&data_dir),
+      ..Default::default()
+    };
     if report.previous_run_unclean {
       logger.warn(
         "Previous run did not close cleanly",
@@ -228,7 +229,7 @@ impl Lifecycle {
     report.schedule_started = schedule.is_some();
 
     Ok(StartupOutcome::Started {
-      lifecycle: Self {
+      lifecycle: Box::new(Self {
         data_dir,
         worker,
         logger,
@@ -238,7 +239,7 @@ impl Lifecycle {
         stopped: AtomicBool::new(false),
         restore_gate: restore_gate.unwrap_or_else(|| crate::features::backup::restore_gate().clone()),
         shutdown: AsyncMutex::new(None),
-      },
+      }),
       report,
     })
   }

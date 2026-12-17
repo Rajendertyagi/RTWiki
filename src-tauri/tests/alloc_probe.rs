@@ -5,8 +5,8 @@
 //! (`PROCESS_MEMORY_COUNTERS_EX2`) at three states:
 //!   1. `idle`           — at test start, before the workload
 //!   2. `after_workload` — right after a heavy synthetic document-import
-//!                         workload (large allocations + parse-like churn),
-//!                         with every buffer dropped
+//!      workload (large allocations + parse-like churn),
+//!      with every buffer dropped
 //!   3. `after_settle`   — after a short idle settle (2 s)
 //!
 //! Run in release mode twice and compare the same three states:

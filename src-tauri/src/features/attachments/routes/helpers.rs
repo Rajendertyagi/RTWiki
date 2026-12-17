@@ -68,7 +68,7 @@ fn percent_decode(input: &str) -> String {
   String::from_utf8_lossy(&out).into_owned()
 }
 
-pub(super) fn query_first<'a>(query: Option<&'a str>, name: &str) -> Option<String> {
+pub(super) fn query_first(query: Option<&str>, name: &str) -> Option<String> {
   let query = query?;
   for pair in query.split('&') {
     if pair.is_empty() {

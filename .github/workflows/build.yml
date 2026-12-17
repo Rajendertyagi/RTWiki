@@ -89,7 +89,7 @@ jobs:
       - name: Select Rust 1.100.0 toolchain
         shell: pwsh
         run: |
-          rustup toolchain install 1.100.0 --profile minimal
+          rustup toolchain install 1.100.0 --profile minimal --component clippy
           rustup default 1.100.0
           rustc --version
           cargo --version
@@ -99,6 +99,9 @@ jobs:
           workspaces: src-tauri
       - name: Check (locked, warning-free)
         run: cargo check --locked
+        working-directory: src-tauri
+      - name: Clippy (locked, all targets, warnings denied)
+        run: cargo clippy --locked --all-targets -- -D warnings
         working-directory: src-tauri
       - name: Test (locked)
         run: cargo test --locked

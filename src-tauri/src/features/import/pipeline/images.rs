@@ -175,13 +175,11 @@ fn webp_dimensions(bytes: &[u8]) -> (Option<u64>, Option<u64>) {
                     return (width, height);
                 }
             }
-            b"VP8L" => {
-                if bytes.get(data) == Some(&0x2f) {
-                    let bits = u32le(bytes, data + 1).unwrap_or(0);
-                    let width = u64::from(bits & 0x3fff) + 1;
-                    let height = u64::from((bits >> 14) & 0x3fff) + 1;
-                    return (Some(width), Some(height));
-                }
+            b"VP8L" if bytes.get(data) == Some(&0x2f) => {
+                let bits = u32le(bytes, data + 1).unwrap_or(0);
+                let width = u64::from(bits & 0x3fff) + 1;
+                let height = u64::from((bits >> 14) & 0x3fff) + 1;
+                return (Some(width), Some(height));
             }
             _ => {}
         }
@@ -448,10 +446,8 @@ pub fn detect_media_format(bytes: &[u8]) -> Option<AcceptedMediaFormat> {
     {
         // `file-type`'s QuickTime variants that do not start with an ftyp box.
         "video/quicktime"
-    } else if let Some(ftyp_mime) = iso_ftyp_mime(bytes) {
-        ftyp_mime
     } else {
-        return None;
+        iso_ftyp_mime(bytes)?
     };
     accepted_media_format_for(mime)
 }

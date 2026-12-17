@@ -17,7 +17,7 @@ async fn duplicate_service_end_to_end() {
   assert!(!copy.is_template, "flags are not cloned");
   assert_eq!(copy.icon, Some(NoteIcon::Rocket));
   let targets = repo::list_outgoing_link_targets(&worker, &copy.id).await.expect("targets");
-  assert_eq!(targets, [target.id.clone()]);
+  assert_eq!(targets, std::slice::from_ref(&target.id));
   assert!(search_row(&worker, &copy.id).await.is_some());
 
   let missing = service::duplicate_page(&worker, &pid(999)).await.expect("duplicate missing");

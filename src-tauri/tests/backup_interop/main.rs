@@ -29,7 +29,7 @@ use rusqlite::{Connection, OpenFlags};
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 /// The tables the fingerprint compares. Kept in step with
@@ -48,9 +48,9 @@ const TABLES: [&str; 11] = [
   "search_index",
 ];
 
-fn test_guard() -> std::sync::MutexGuard<'static, ()> {
-  static GUARD: Mutex<()> = Mutex::new(());
-  GUARD.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+async fn test_guard() -> tokio::sync::MutexGuard<'static, ()> {
+  static GUARD: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+  GUARD.lock().await
 }
 
 // ---------------------------------------------------------------------------

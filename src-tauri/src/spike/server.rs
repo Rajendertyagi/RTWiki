@@ -70,17 +70,14 @@ pub fn start(app: AppHandle, exe_dir: &Path, cli_port: Option<u16>) {
   let router = build_router(web_dir);
 
   tauri::async_runtime::spawn(async move {
-    match bind_listener(addr).await {
-      Ok(listener) => {
-        log::info!("Spike backend listening on http://{addr}");
-        match serve_on(listener, router, token).await {
-          Ok(()) => log::info!("Spike backend stopped"),
-          Err(err) => log::error!("Spike backend serve error: {err}"),
-        }
+    if let Ok(listener) = bind_listener(addr).await {
+      log::info!("Spike backend listening on http://{addr}");
+      match serve_on(listener, router, token).await {
+        Ok(()) => log::info!("Spike backend stopped"),
+        Err(err) => log::error!("Spike backend serve error: {err}"),
       }
-      // Already logged by `bind_listener`; never panic the shell.
-      Err(_) => {}
     }
+    // Errors are already logged by `bind_listener`; never panic the shell.
   });
 }
 

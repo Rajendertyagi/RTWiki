@@ -19,7 +19,7 @@ async fn crash_recovery_replays_the_leftover_wal_and_sweeps_a_partial_backup() {
   let crashed = fx.base.join("crashed");
   std::fs::create_dir_all(crashed.join("data")).expect("crash dir");
   let crashed_db = crashed.join("data").join("rtwiki.sqlite");
-  std::fs::copy(&fx.database_path(), &crashed_db).expect("copy db");
+  std::fs::copy(fx.database_path(), &crashed_db).expect("copy db");
   std::fs::copy(&wal, PathBuf::from(format!("{}-wal", crashed_db.display()))).expect("copy wal");
   // A crashed backup and a crashed run's marker.
   std::fs::create_dir_all(crashed.join("data").join("backups")).expect("backups");

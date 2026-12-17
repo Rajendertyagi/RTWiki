@@ -51,9 +51,9 @@ const ORIGIN: &str = "http://127.0.0.1:8080";
 /// second fixture's migration run must not clear the set while another
 /// test validates a candidate. Cargo runs each integration file as its
 /// own process, so this serialises only this binary.
-fn test_guard() -> std::sync::MutexGuard<'static, ()> {
-  static GUARD: Mutex<()> = Mutex::new(());
-  GUARD.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+async fn test_guard() -> tokio::sync::MutexGuard<'static, ()> {
+  static GUARD: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+  GUARD.lock().await
 }
 
 // ---------------------------------------------------------------------------

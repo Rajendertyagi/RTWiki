@@ -6,7 +6,7 @@ use super::*;
 
 #[tokio::test]
 async fn get_overview_returns_slots_settings_due_and_filenames() {
-  let _guard = test_guard();
+  let _guard = test_guard().await;
   let fx = make_fixture();
   let response = get(&fx.router, "/api/backup").await;
   assert_eq!(response.status, StatusCode::OK);
@@ -23,7 +23,7 @@ async fn get_overview_returns_slots_settings_due_and_filenames() {
 
 #[tokio::test]
 async fn every_backup_route_reports_unavailable_without_a_data_directory() {
-  let _guard = test_guard();
+  let _guard = test_guard().await;
   let fx = make_fixture_with(true);
   for response in [
     get(&fx.router, "/api/backup").await,
@@ -38,7 +38,7 @@ async fn every_backup_route_reports_unavailable_without_a_data_directory() {
 
 #[tokio::test]
 async fn settings_round_trip_and_scheduler_enable_disable() {
-  let _guard = test_guard();
+  let _guard = test_guard().await;
   let fx = make_fixture();
 
   // Enable only the monthly at a custom interval.
@@ -77,7 +77,7 @@ async fn settings_round_trip_and_scheduler_enable_disable() {
 
 #[tokio::test]
 async fn a_settings_put_merges_every_slot_in_one_write() {
-  let _guard = test_guard();
+  let _guard = test_guard().await;
   let fx = make_fixture();
   let response = put_json(
     &fx.router,
@@ -111,7 +111,7 @@ async fn a_settings_put_merges_every_slot_in_one_write() {
 
 #[tokio::test]
 async fn settings_refusals_match_bun() {
-  let _guard = test_guard();
+  let _guard = test_guard().await;
   let fx = make_fixture();
 
   for body in [json!({}), json!({"slots": []}), json!({"slots": 3})] {
@@ -146,7 +146,7 @@ async fn settings_refusals_match_bun() {
 
 #[tokio::test]
 async fn run_takes_a_backup_and_follows_bun_by_not_stamping_last_run() {
-  let _guard = test_guard();
+  let _guard = test_guard().await;
   let fx = make_fixture();
   let response = post_json(&fx.router, "/api/backup/run", &json!({"slot": "daily"})).await;
   assert_eq!(response.status, StatusCode::OK);
@@ -186,7 +186,7 @@ async fn run_takes_a_backup_and_follows_bun_by_not_stamping_last_run() {
 
 #[tokio::test]
 async fn inspect_route_reports_verdicts_and_path_refusals() {
-  let _guard = test_guard();
+  let _guard = test_guard().await;
   let fx = make_fixture();
   take_backup(&fx, BackupSlot::Daily).await;
 
@@ -218,7 +218,7 @@ async fn inspect_route_reports_verdicts_and_path_refusals() {
 
 #[tokio::test]
 async fn wrong_methods_fall_through_to_buns_not_found() {
-  let _guard = test_guard();
+  let _guard = test_guard().await;
   let fx = make_fixture();
   for (method, path) in [
     (Method::DELETE, "/api/backup/run"),
@@ -234,7 +234,7 @@ async fn wrong_methods_fall_through_to_buns_not_found() {
 
 #[tokio::test]
 async fn restore_request_preflight_matches_bun() {
-  let _guard = test_guard();
+  let _guard = test_guard().await;
   let fx = make_fixture();
 
   // The route itself (202 swap, 409 refusals, rollback) is covered by

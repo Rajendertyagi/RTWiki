@@ -3,7 +3,7 @@ use super::rollback::*;
 
 #[tokio::test]
 async fn a_reopen_failure_after_a_successful_rollback_is_surfaced() {
-  let _guard = test_guard();
+  let _guard = test_guard().await;
   let fx = make_fixture();
   insert_page(&fx.worker, "p1", "Before").await;
   take_backup(&fx).await;

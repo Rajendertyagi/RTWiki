@@ -3,9 +3,10 @@ use super::*;
 /// Canonical page types (`PAGE_TYPES` in `schemas/pages.ts`, in order).
 /// `mindmap` is deliberately absent: migration 010 rewrites surviving
 /// rows to `diagram`, so a stored `mindmap` is corruption, not a type.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 pub enum PageType {
   #[serde(rename = "rich")]
+  #[default]
   Rich,
   #[serde(rename = "html")]
   Html,
@@ -19,12 +20,6 @@ pub enum PageType {
   File,
   #[serde(rename = "render")]
   Render,
-}
-
-impl Default for PageType {
-  fn default() -> Self {
-    PageType::Rich
-  }
 }
 
 impl PageType {

@@ -20,10 +20,10 @@ async fn batch_restore_child_whose_parent_stays_trashed_restores_to_root() {
 
   // Only the child is requested: its recorded parent is still trashed,
   // so the root fallback applies.
-  let restored = service::restore_pages(&worker, &[child.id.clone()], None)
+  let restored = service::restore_pages(&worker, std::slice::from_ref(&child.id), None)
     .await
     .expect("batch restore child only");
-  assert_eq!(restored, [child.id.clone()]);
+  assert_eq!(restored, std::slice::from_ref(&child.id));
   let child_after = service::get_page(&worker, &child.id).await.expect("get child").expect("child living");
   assert_eq!(child_after.parent_id, None, "child restores to the root");
   assert!(service::get_page(&worker, &parent.id).await.expect("get parent").is_none(), "parent stays trashed");
@@ -62,10 +62,10 @@ async fn batch_restore_aged_snapshot_falls_back_to_legacy_not_410() {
     "aged snapshot must be excluded by the latest-snapshot filter"
   );
 
-  let restored = service::restore_pages(&worker, &[page.id.clone()], None)
+  let restored = service::restore_pages(&worker, std::slice::from_ref(&page.id), None)
     .await
     .expect("batch restore of an aged snapshot must not 410");
-  assert_eq!(restored, [page.id.clone()]);
+  assert_eq!(restored, std::slice::from_ref(&page.id));
   let after = service::get_page(&worker, &page.id).await.expect("get").expect("restored living");
   assert_eq!(after.content, rich_doc("aged body"), "legacy restore keeps the stored row content");
   assert_eq!(after.deleted_at, None);

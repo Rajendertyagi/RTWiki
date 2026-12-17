@@ -40,7 +40,7 @@ pub fn origin_of(url: &str) -> Option<String> {
   let scheme = scheme.to_lowercase();
   // Authority ends at the first path/query/fragment delimiter.
   let authority_end = rest
-    .find(|c| c == '/' || c == '?' || c == '#')
+    .find(['/', '?', '#'])
     .unwrap_or(rest.len());
   let authority = &rest[..authority_end];
   if authority.is_empty() || authority.contains('@') || authority.chars().any(|c| c.is_whitespace()) {

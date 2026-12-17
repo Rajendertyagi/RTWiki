@@ -6,7 +6,7 @@ use super::*;
 
 #[tokio::test]
 async fn restore_route_swaps_the_database_keeps_the_backup_and_requests_shutdown() {
-  let _guard = test_guard();
+  let _guard = test_guard().await;
   let fx = make_fixture();
   insert_page(&fx.worker, "p1", "Alpha").await;
   let backup = take_backup(&fx).await;
@@ -41,7 +41,7 @@ async fn restore_route_swaps_the_database_keeps_the_backup_and_requests_shutdown
 
 #[tokio::test]
 async fn restore_route_refusals_match_bun() {
-  let _guard = test_guard();
+  let _guard = test_guard().await;
 
   // 503: empty data directory, checked before the token.
   let empty = make_fixture_with(true);
@@ -94,7 +94,7 @@ async fn restore_route_refusals_match_bun() {
 
 #[tokio::test]
 async fn restore_brings_settings_back_from_the_backup() {
-  let _guard = test_guard();
+  let _guard = test_guard().await;
   let fx = make_fixture();
   exec(
     &fx.worker,

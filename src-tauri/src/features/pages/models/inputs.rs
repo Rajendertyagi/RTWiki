@@ -4,7 +4,7 @@ pub(super) fn validate_title(title: &str) -> Result<(), PageError> {
   // Zod v4 counts code points here (probed Round B/C: 200 astral
   // characters pass), unlike the JS `.length` caps in search extraction.
   let len = title.chars().count();
-  if len < 1 || len > MAX_PAGE_TITLE_LENGTH {
+  if !(1..=MAX_PAGE_TITLE_LENGTH).contains(&len) {
     return Err(PageError::Validation(format!(
       "title must be between 1 and {MAX_PAGE_TITLE_LENGTH} characters"
     )));

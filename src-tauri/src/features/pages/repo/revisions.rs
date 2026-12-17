@@ -170,9 +170,6 @@ pub fn list_operations_core(conn: &mut Connection, limit: i64) -> PageResult<Vec
 }
 
 /// Newest-first, bounded recent operations.
-pub fn list_operations<'a>(
-  worker: &'a DbWorker,
-  limit: i64,
-) -> impl std::future::Future<Output = PageResult<Vec<OperationRecord>>> + Send + 'a {
-  async move { run(worker, move |conn| list_operations_core(conn, limit)).await }
+pub async fn list_operations(worker: &DbWorker, limit: i64) -> PageResult<Vec<OperationRecord>> {
+  run(worker, move |conn| list_operations_core(conn, limit)).await
 }

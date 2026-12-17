@@ -133,8 +133,6 @@ pub fn list_trashed_pages_core(conn: &mut Connection) -> PageResult<PageListResu
 }
 
 /// All soft-deleted pages, newest-deleted first.
-pub fn list_trashed_pages<'a>(
-  worker: &'a DbWorker,
-) -> impl std::future::Future<Output = PageResult<PageListResult>> + Send + 'a {
-  async move { run(worker, |conn| list_trashed_pages_core(conn)).await }
+pub async fn list_trashed_pages(worker: &DbWorker) -> PageResult<PageListResult> {
+  run(worker, list_trashed_pages_core).await
 }

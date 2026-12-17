@@ -1,5 +1,9 @@
 use super::*;
 
+type MasterRow = (String, String, String, Option<String>);
+type SettingRow = (String, String);
+type CountMap = BTreeMap<String, i64>;
+
 // (1) Fresh DB: exactly the 17 migrations, required set, tables,
 //     settings defaults, PRAGMA readbacks.
 #[tokio::test]
@@ -123,11 +127,7 @@ async fn fresh_db_matches_bun_golden_snapshot() {
   let (db_path, attachments_dir) = db_and_attachments(&temp);
   let worker = start_worker(&db_path, &attachments_dir).await;
 
-  let (master, settings, counts): (
-    Vec<(String, String, String, Option<String>)>,
-    Vec<(String, String)>,
-    BTreeMap<String, i64>,
-  ) = worker
+  let (master, settings, counts): (Vec<MasterRow>, Vec<SettingRow>, CountMap) = worker
     .submit(|conn| {
       let mut stmt = conn.prepare(
         "SELECT type, name, tbl_name, sql FROM sqlite_master ORDER BY type, name, tbl_name",

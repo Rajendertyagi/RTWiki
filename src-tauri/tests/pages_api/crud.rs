@@ -70,7 +70,7 @@ async fn create_get_list_search_and_filters() {
   assert_eq!(first_window["total"], json!(4));
   let res = get(
     &fx.router,
-    &format!("/api/pages?limit=2&offset=2"),
+    "/api/pages?limit=2&offset=2",
   )
   .await;
   let second_window = json_body(&res);
@@ -334,9 +334,8 @@ async fn update_cas_and_validation() {
   assert_eq!(res.status, StatusCode::OK, "{}", res.body);
   let res = patch_json(&fx.router, &path, &json!({"version": 5, "icon": "bogus"})).await;
   assert_eq!(res.status, StatusCode::BAD_REQUEST);
-  assert_eq!(
-    json_body(&res)["error"].as_str().unwrap().starts_with("Invalid option: expected one of"),
-    true
+  assert!(
+    json_body(&res)["error"].as_str().unwrap().starts_with("Invalid option: expected one of")
   );
 
   // Missing page: 404 Page not found (after validation passes).

@@ -419,7 +419,7 @@ fn reap(child: &mut Child) -> bool {
       Ok(None) => {
         if Instant::now() >= deadline {
           let _ = child.kill();
-          return matches!(child.wait(), Ok(_));
+          return child.wait().is_ok();
         }
         std::thread::sleep(Duration::from_millis(5));
       }

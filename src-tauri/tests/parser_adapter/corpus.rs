@@ -110,23 +110,29 @@ fn zip_limits_refuse_pre_parse_under_small_overrides() {
 
   // Decompressed-size bomb: 5 MiB declared, 1 MiB cap.
   let bytes = corpus_bytes("zip-bomb.docx");
-  let mut limits = ParseLimits::default();
-  limits.max_uncompressed_bytes = 1024 * 1024;
+  let limits = ParseLimits {
+    max_uncompressed_bytes: 1024 * 1024,
+    ..Default::default()
+  };
   let err = parse_document(&bytes, Some(&manifest_mime("zip-bomb.docx")), &limits, &refs)
     .unwrap_err();
   assert_eq!(err.refusal_detail(), Some(RefusalDetail::LimitExceeded));
 
   // Entry-count bomb: 1200 entries, cap of 10.
   let bytes = corpus_bytes("bomb-entries.zip");
-  let mut limits = ParseLimits::default();
-  limits.max_zip_entries = 10;
+  let limits = ParseLimits {
+    max_zip_entries: 10,
+    ..Default::default()
+  };
   let err = parse_document(&bytes, Some("application/zip"), &limits, &refs).unwrap_err();
   assert_eq!(err.refusal_detail(), Some(RefusalDetail::LimitExceeded));
 
   // Input-size cap.
   let bytes = corpus_bytes("sample.docx");
-  let mut limits = ParseLimits::default();
-  limits.max_input_bytes = 1024;
+  let limits = ParseLimits {
+    max_input_bytes: 1024,
+    ..Default::default()
+  };
   let err = parse_document(&bytes, Some(&manifest_mime("sample.docx")), &limits, &refs)
     .unwrap_err();
   assert_eq!(err.refusal_detail(), Some(RefusalDetail::LimitExceeded));
