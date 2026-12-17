@@ -22,10 +22,10 @@ use crate::features::settings::repo::{self, AiToolsSettings, AppearanceSettings}
 use crate::features::system::diagnostics::{
   RateLimiter, RotatingDebugEventSink, SharedDebugEventSink,
 };
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU16, Ordering};
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime};
 use tokio_util::sync::CancellationToken;
 
 /// Shared backend state, injected into every handler/middleware.
@@ -46,6 +46,13 @@ pub struct AppState {
   /// (`<exeDir>/web` compiled, `<repo>/build/web` in development —
   /// resolved by `core/config.rs`, never from the cwd).
   pub frontend_dist_dir: PathBuf,
+  /// [`frontend_dist_dir`](Self::frontend_dist_dir) with `.`/`..`
+  /// resolved once at construction, so the static fallback does not
+  /// re-normalise the root on every request.
+  frontend_root: PathBuf,
+  /// The configured bind host lowercased once for the Host allowlist
+  /// (the header hostname is lowercased per request).
+  configured_host_lowercase: String,
   /// Theme JSON directory: `<frontendDistDir>/themes`, mirroring the
   /// `app.ts` default (`join(deps.frontendDistDir, 'themes')`,
   /// `app.ts:319,392`).
@@ -80,6 +87,9 @@ pub struct AppState {
   /// Process-local preview store between `/api/import/preview` and
   /// `/api/import/confirm` (one per app instance, never a global).
   pub preview_store: Arc<PreviewStore>,
+  /// Shared cache for the pre-paint theme bootstrap injected into the SPA
+  /// document (only the per-request nonce changes between navigations).
+  pub theme_bootstrap_cache: ThemeBootstrapCache,
 }
 
 impl AppState {
@@ -92,6 +102,8 @@ impl AppState {
     logger: SharedLogger,
   ) -> Self {
     let themes_dir = frontend_dist_dir.join("themes");
+    let frontend_root = crate::core::config::normalize_path(&frontend_dist_dir);
+    let configured_host_lowercase = config.host.to_lowercase();
     // Production debug sink (`bootstrap.ts:456-468`): created eagerly
     // beside the main log so enabling Debug Mode never creates files
     // mid-session. The path derives from the typed config's log dir,
@@ -119,11 +131,14 @@ impl AppState {
         crate::documents::worker::DEFAULT_PARSER_WORKER_CONCURRENCY,
       )),
       preview_store: Arc::new(PreviewStore::new()),
+      theme_bootstrap_cache: ThemeBootstrapCache::default(),
       running_port: Arc::new(AtomicU16::new(config.port)),
       config,
       db,
       logger,
       frontend_dist_dir,
+      frontend_root,
+      configured_host_lowercase,
       themes_dir,
     }
   }
@@ -171,6 +186,18 @@ impl AppState {
     &self.config.host
   }
 
+  /// The configured bind host lowercased once at construction, for the
+  /// per-request Host comparison.
+  pub fn configured_host_lowercase(&self) -> &str {
+    &self.configured_host_lowercase
+  }
+
+  /// The frontend root normalised once at construction; the static
+  /// fallback joins request paths onto it without re-normalising.
+  pub fn frontend_root(&self) -> &Path {
+    &self.frontend_root
+  }
+
   /// Reads the `ai.tools` settings (Bun defaults on unset/invalid).
   /// Errors only when the DB worker itself is unavailable; the
   /// `/api/ai/tools` handler maps that to Bun's catch-all
@@ -184,5 +211,99 @@ impl AppState {
   /// without an available-theme set at `app.ts:393`).
   pub async fn read_appearance_settings(&self) -> Result<AppearanceSettings> {
     repo::read_appearance_settings(&self.db).await
+  }
+}
+
+/// One cached pre-paint theme bootstrap plus the key it was built for.
+struct CachedThemeBootstrap {
+  theme_id: String,
+  color_scheme: String,
+  theme_mtime: Option<SystemTime>,
+  default_mtime: Option<SystemTime>,
+  script: String,
+  style: String,
+}
+
+/// Shared cache for the SPA pre-paint theme bootstrap (`html_response`):
+/// rebuilding ~68 CSS variables and two scheme blocks on every
+/// navigation is wasted work when only the per-request nonce changes.
+/// What it avoids is the theme-file read/parse and the CSS assembly and
+/// script build, not the database read: `read_appearance_settings` and
+/// the theme-file mtime stats still run on every HTML response, because
+/// the key itself comes from them.
+///
+/// Keyed by theme id, colour scheme and the mtimes of the theme file and
+/// the `default` fallback, so editing a theme invalidates naturally;
+/// `PUT /api/settings/appearance` also clears it explicitly.
+///
+/// Known limitation: the mtime half of the key is all the cache sees of
+/// the theme files' contents. A rewrite that preserves the mtime (a tool
+/// restoring timestamps, a same-second edit on a coarse filesystem, or
+/// an in-place content change with the timestamp copied back) is a cache
+/// hit, so the stale bootstrap is served until the appearance PUT
+/// invalidates the entry or the mtime changes. Content hashing was
+/// deliberately not used: it would read every theme file on each HTML
+/// response, the cost this cache exists to avoid.
+#[derive(Default)]
+pub struct ThemeBootstrapCache {
+  cached: Mutex<Option<CachedThemeBootstrap>>,
+}
+
+impl ThemeBootstrapCache {
+  /// The cached `(script, style)` when every key component matches.
+  pub fn get(
+    &self,
+    theme_id: &str,
+    color_scheme: &str,
+    theme_mtime: Option<SystemTime>,
+    default_mtime: Option<SystemTime>,
+  ) -> Option<(String, String)> {
+    let guard = self
+      .cached
+      .lock()
+      .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let entry = guard.as_ref()?;
+    if entry.theme_id == theme_id
+      && entry.color_scheme == color_scheme
+      && entry.theme_mtime == theme_mtime
+      && entry.default_mtime == default_mtime
+    {
+      Some((entry.script.clone(), entry.style.clone()))
+    } else {
+      None
+    }
+  }
+
+  /// Stores a freshly built bootstrap under its key.
+  pub fn insert(
+    &self,
+    theme_id: &str,
+    color_scheme: &str,
+    theme_mtime: Option<SystemTime>,
+    default_mtime: Option<SystemTime>,
+    script: String,
+    style: String,
+  ) {
+    let mut guard = self
+      .cached
+      .lock()
+      .unwrap_or_else(|poisoned| poisoned.into_inner());
+    *guard = Some(CachedThemeBootstrap {
+      theme_id: theme_id.to_string(),
+      color_scheme: color_scheme.to_string(),
+      theme_mtime,
+      default_mtime,
+      script,
+      style,
+    });
+  }
+
+  /// Drops the entry (appearance settings changed).
+  pub fn invalidate(&self) {
+    let mut guard = self
+      .cached
+      .lock()
+      .unwrap_or_else(|poisoned| poisoned.into_inner());
+    *guard = None;
   }
 }

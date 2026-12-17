@@ -92,6 +92,16 @@ pub fn extract_hostname(host_header: &str) -> Option<String> {
 /// host, or something not recognised well enough to judge. Port of
 /// `isAllowedHost` (`request-host.ts:82-111`).
 pub fn is_allowed_host(host_header: Option<&str>, configured_host: &str) -> bool {
+  is_allowed_host_prepared(host_header, &configured_host.to_lowercase())
+}
+
+/// [`is_allowed_host`] with the configured host already lowercased
+/// (precomputed once in `AppState`), so the request path allocates only
+/// for the header's own hostname.
+pub(crate) fn is_allowed_host_prepared(
+  host_header: Option<&str>,
+  configured_host_lowercase: &str,
+) -> bool {
   // Fail open: a browser always sends a well-formed Host, so an absent
   // or unparseable value is an unfamiliar client, not rebinding.
   let Some(host_header) = host_header else {
@@ -104,7 +114,7 @@ pub fn is_allowed_host(host_header: Option<&str>, configured_host: &str) -> bool
   if is_loopback_hostname(&candidate) {
     return true;
   }
-  if candidate == configured_host.to_lowercase() {
+  if candidate == configured_host_lowercase {
     return true;
   }
   // Any bracketed value is admitted (see the Bun comment at
@@ -137,7 +147,7 @@ pub async fn host_guard(
     .get(axum::http::header::HOST)
     .and_then(|v| v.to_str().ok())
     .map(str::to_string);
-  if !is_allowed_host(host_header.as_deref(), state.configured_host()) {
+  if !is_allowed_host_prepared(host_header.as_deref(), state.configured_host_lowercase()) {
     let method = req.method().to_string();
     let host_for_log = host_header.clone();
     state.logger.warn(
@@ -207,6 +217,15 @@ mod tests {
     assert!(is_allowed_host(Some("192.168.1.50:8080"), "192.168.1.50"));
     assert!(is_allowed_host(Some("nas.local"), "nas.local"));
     assert!(!is_allowed_host(Some("attacker.example"), "192.168.1.50"));
+  }
+
+  #[test]
+  fn prepared_host_check_matches_mixed_case() {
+    // The middleware passes the AppState-precomputed lowercase host.
+    assert!(is_allowed_host_prepared(Some("Nas.Local:8080"), "nas.local"));
+    assert!(is_allowed_host_prepared(Some("[::1]"), "nas.local"));
+    assert!(is_allowed_host_prepared(None, "nas.local"));
+    assert!(!is_allowed_host_prepared(Some("attacker.example"), "nas.local"));
   }
 
   #[test]

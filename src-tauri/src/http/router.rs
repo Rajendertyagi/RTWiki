@@ -50,10 +50,12 @@ use std::sync::Arc;
 /// and served byte-identically on every read.
 pub fn build_router(state: Arc<AppState>) -> Router {
   let (spec, spec_json) = openapi::generate_spec();
-  let spec = Arc::new(spec);
-  let spec_json = Arc::new(spec_json);
+  // Spec text as O(1)-cloneable `Bytes`; the tool manifest derived once
+  // here instead of per `/api/ai/tools` request.
+  let spec_json = axum::body::Bytes::from(spec_json);
+  let all_tools = Arc::new(openapi::derive_ai_tools(&spec));
 
-  let spec_for_tools = spec.clone();
+  let all_tools_for_handler = all_tools.clone();
   let state_for_tools = state.clone();
   let spec_json_for_handler = spec_json.clone();
 
@@ -79,9 +81,9 @@ pub fn build_router(state: Arc<AppState>) -> Router {
     .route(
       "/api/ai/tools",
       any(move |req: Request<Body>| {
-        let spec = spec_for_tools.clone();
+        let tools = all_tools_for_handler.clone();
         let state = state_for_tools.clone();
-        async move { openapi::ai_tools(spec, state, req).await }
+        async move { openapi::ai_tools(tools, state, req).await }
       }),
     )
     .fallback(any(static_assets::serve_static))

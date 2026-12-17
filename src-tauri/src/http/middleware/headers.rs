@@ -66,25 +66,56 @@ pub struct PreviewNonce(pub String);
 /// `crossOriginEmbedderPolicy` defaults false in Hono and stays absent;
 /// no `contentSecurityPolicy` option is passed, so no CSP header is
 /// sent (ADR-046). Values are Hono's `HEADERS_MAP` defaults
-/// (`hono/dist/middleware/secure-headers/secure-headers.js:3-16`).
-pub const SECURITY_HEADERS: [(&str, &str); 12] = [
-  ("cross-origin-resource-policy", "same-origin"),
-  ("cross-origin-opener-policy", "same-origin"),
-  ("origin-agent-cluster", "?1"),
-  ("referrer-policy", "no-referrer"),
+/// (`hono/dist/middleware/secure-headers/secure-headers.js:3-16`),
+/// parsed once into static names/values instead of per response.
+pub const SECURITY_HEADERS: [(HeaderName, HeaderValue); 12] = [
   (
-    "strict-transport-security",
-    "max-age=15552000; includeSubDomains",
+    HeaderName::from_static("cross-origin-resource-policy"),
+    HeaderValue::from_static("same-origin"),
   ),
-  ("x-content-type-options", "nosniff"),
-  ("x-dns-prefetch-control", "off"),
-  ("x-download-options", "noopen"),
-  ("x-frame-options", "DENY"),
-  ("x-permitted-cross-domain-policies", "none"),
-  ("x-xss-protection", "0"),
   (
-    "permissions-policy",
-    "geolocation=(), microphone=(), camera=()",
+    HeaderName::from_static("cross-origin-opener-policy"),
+    HeaderValue::from_static("same-origin"),
+  ),
+  (
+    HeaderName::from_static("origin-agent-cluster"),
+    HeaderValue::from_static("?1"),
+  ),
+  (
+    HeaderName::from_static("referrer-policy"),
+    HeaderValue::from_static("no-referrer"),
+  ),
+  (
+    HeaderName::from_static("strict-transport-security"),
+    HeaderValue::from_static("max-age=15552000; includeSubDomains"),
+  ),
+  (
+    HeaderName::from_static("x-content-type-options"),
+    HeaderValue::from_static("nosniff"),
+  ),
+  (
+    HeaderName::from_static("x-dns-prefetch-control"),
+    HeaderValue::from_static("off"),
+  ),
+  (
+    HeaderName::from_static("x-download-options"),
+    HeaderValue::from_static("noopen"),
+  ),
+  (
+    HeaderName::from_static("x-frame-options"),
+    HeaderValue::from_static("DENY"),
+  ),
+  (
+    HeaderName::from_static("x-permitted-cross-domain-policies"),
+    HeaderValue::from_static("none"),
+  ),
+  (
+    HeaderName::from_static("x-xss-protection"),
+    HeaderValue::from_static("0"),
+  ),
+  (
+    HeaderName::from_static("permissions-policy"),
+    HeaderValue::from_static("geolocation=(), microphone=(), camera=()"),
   ),
 ];
 
@@ -146,12 +177,7 @@ pub async fn nonce_middleware(mut req: Request<Body>, next: Next) -> Response {
 pub async fn security_headers_middleware(req: Request<Body>, next: Next) -> Response {
   let mut response = next.run(req).await;
   for (name, value) in SECURITY_HEADERS {
-    if let (Ok(name), Ok(value)) = (
-      HeaderName::from_bytes(name.as_bytes()),
-      HeaderValue::from_str(value),
-    ) {
-      response.headers_mut().insert(name, value);
-    }
+    response.headers_mut().insert(name, value);
   }
   response.headers_mut().remove("x-powered-by");
   response
@@ -207,6 +233,42 @@ mod tests {
     assert!(!should_fill_api_no_store("/api", &headers));
     headers.insert(CACHE_CONTROL, HeaderValue::from_static("private, no-cache"));
     assert!(!should_fill_api_no_store("/api/attachments/x", &headers));
+  }
+
+  #[test]
+  fn security_headers_table_matches_hono_defaults() {
+    let table = SECURITY_HEADERS;
+    let pairs: Vec<(&str, &str)> = table
+      .iter()
+      .map(|(name, value)| (name.as_str(), value.to_str().expect("static value")))
+      .collect();
+    assert_eq!(pairs.len(), 12);
+    for expected in [
+      ("cross-origin-resource-policy", "same-origin"),
+      ("cross-origin-opener-policy", "same-origin"),
+      ("origin-agent-cluster", "?1"),
+      ("referrer-policy", "no-referrer"),
+      (
+        "strict-transport-security",
+        "max-age=15552000; includeSubDomains",
+      ),
+      ("x-content-type-options", "nosniff"),
+      ("x-dns-prefetch-control", "off"),
+      ("x-download-options", "noopen"),
+      ("x-frame-options", "DENY"),
+      ("x-permitted-cross-domain-policies", "none"),
+      ("x-xss-protection", "0"),
+      (
+        "permissions-policy",
+        "geolocation=(), microphone=(), camera=()",
+      ),
+    ] {
+      assert!(pairs.contains(&expected), "{expected:?} missing");
+    }
+    // ADR-046: no main-app CSP in this table.
+    assert!(!pairs
+      .iter()
+      .any(|(name, _)| *name == "content-security-policy"));
   }
 
   #[test]

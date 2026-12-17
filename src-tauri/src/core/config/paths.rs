@@ -1,6 +1,6 @@
 use super::constants::{ATTACHMENTS_DIR, BACKUPS_DIR, DATABASE_FILENAME, LOG_FILENAME, LOGS_DIR};
 use crate::core::error::{CoreError, Result};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 /// Basenames identifying a compiled portable executable (browser-first
 /// artifact and desktop sidecar). Single source of truth for compiled-mode
@@ -97,6 +97,28 @@ pub fn resolve_runtime_paths() -> Result<RuntimePaths> {
   let exe_path = std::env::current_exe()
     .map_err(|e| CoreError::Config(format!("could not determine executable path: {e}")))?;
   runtime_paths_for_exe_path(&exe_path)
+}
+
+/// Lexical normalisation (`.`/`..` resolved without touching the
+/// filesystem), standing in for Node `path.join` normalisation. Shared
+/// by the static-file fallback (per-request resolved paths) and
+/// `AppState` (the frontend root, normalised once at construction).
+pub fn normalize_path(path: &Path) -> PathBuf {
+  let mut out = PathBuf::new();
+  for component in path.components() {
+    match component {
+      Component::RootDir => out.push(Path::new("/")),
+      Component::Prefix(prefix) => out.push(prefix.as_os_str()),
+      Component::CurDir => {}
+      Component::ParentDir => {
+        if !out.pop() {
+          out.push("..");
+        }
+      }
+      Component::Normal(part) => out.push(part),
+    }
+  }
+  out
 }
 
 /// Walk up from `start` to the directory containing `package.json`.

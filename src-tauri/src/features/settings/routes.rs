@@ -361,11 +361,16 @@ pub(crate) async fn put_appearance_settings(
       .unwrap_or(current.color_scheme),
   };
   match service::write_appearance_settings(&state.db, next).await {
-    Ok(written) => Json(json!({
-      "themeId": written.theme_id,
-      "colorScheme": written.color_scheme,
-    }))
-    .into_response(),
+    Ok(written) => {
+      // The pre-paint bootstrap is cached by theme id/scheme/mtimes;
+      // an appearance change must not serve the previous one.
+      state.theme_bootstrap_cache.invalidate();
+      Json(json!({
+        "themeId": written.theme_id,
+        "colorScheme": written.color_scheme,
+      }))
+      .into_response()
+    }
     Err(_) => internal_error_response(),
   }
 }

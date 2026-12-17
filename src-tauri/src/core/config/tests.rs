@@ -83,6 +83,16 @@ fn create_config_defaults_match_shared_constants() {
 }
 
 #[test]
+fn normalize_path_resolves_dot_segments_lexically() {
+  // Shared by AppState (frontend root, once) and the static fallback
+  // (resolved request paths, per request).
+  assert_eq!(
+    normalize_path(Path::new("/web/./assets/../index.html")),
+    PathBuf::from("/web/index.html")
+  );
+}
+
+#[test]
 fn backup_intervals_and_settings_keys_are_the_shared_values() {
   assert_eq!(BACKUP_SLOTS, ["daily", "weekly", "monthly"]);
   assert_eq!(backup_default_interval_hours("daily"), 24);
