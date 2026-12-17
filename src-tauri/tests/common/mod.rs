@@ -2,6 +2,7 @@
 //! per test via `std::env::temp_dir` + uuid, with best-effort cleanup.
 //!
 //! Included from integration tests with `mod common;`.
+#![allow(dead_code)]
 
 use std::path::{Path, PathBuf};
 
@@ -49,3 +50,182 @@ pub fn test_logger() -> SharedLogger {
   create_console_logger()
 }
 
+// ---------------------------------------------------------------------------
+// HTTP route-test harness shared by the import and attachment suites
+// (plan Phase 6): multipart builders, response wrapper and request helpers,
+// moved here unchanged. Every integration-test target compiles its own copy,
+// so the whole module allows dead code for targets that do not use it.
+// ---------------------------------------------------------------------------
+
+use axum::body::Body;
+use axum::http::{HeaderMap, Method, Request, StatusCode};
+use serde_json::Value;
+use std::time::Duration;
+use tokio::time::timeout;
+use tower::ServiceExt;
+
+pub(crate) const TIMEOUT: Duration = Duration::from_secs(120);
+
+pub(crate) const HOST: &str = "127.0.0.1:8080";
+
+pub(crate) const ORIGIN: &str = "http://127.0.0.1:8080";
+
+// ---------------------------------------------------------------------------
+// Multipart builder + request helpers
+// ---------------------------------------------------------------------------
+
+pub(crate) enum Part {
+  File {
+    name: &'static str,
+    filename: String,
+    content_type: Option<String>,
+    bytes: Vec<u8>,
+  },
+  Text {
+    name: &'static str,
+    value: String,
+  },
+}
+
+pub(crate) fn file_part(name: &'static str, filename: &str, content_type: &str, bytes: &[u8]) -> Part {
+  Part::File {
+    name,
+    filename: filename.to_string(),
+    content_type: Some(content_type.to_string()),
+    bytes: bytes.to_vec(),
+  }
+}
+
+pub(crate) fn text_part(name: &'static str, value: impl Into<String>) -> Part {
+  Part::Text {
+    name,
+    value: value.into(),
+  }
+}
+
+pub(crate) const BOUNDARY: &str = "rtwiki-test-boundary-7d3a";
+
+pub(crate) fn multipart_body(parts: &[Part]) -> Vec<u8> {
+  let mut body: Vec<u8> = Vec::new();
+  for part in parts {
+    body.extend_from_slice(format!("--{BOUNDARY}\r\n").as_bytes());
+    match part {
+      Part::File {
+        name,
+        filename,
+        content_type,
+        bytes,
+      } => {
+        body.extend_from_slice(
+          format!("Content-Disposition: form-data; name=\"{name}\"; filename=\"{filename}\"\r\n")
+            .as_bytes(),
+        );
+        if let Some(content_type) = content_type {
+          body.extend_from_slice(format!("Content-Type: {content_type}\r\n").as_bytes());
+        }
+        body.extend_from_slice(b"\r\n");
+        body.extend_from_slice(bytes);
+        body.extend_from_slice(b"\r\n");
+      }
+      Part::Text { name, value } => {
+        body.extend_from_slice(
+          format!("Content-Disposition: form-data; name=\"{name}\"\r\n\r\n").as_bytes(),
+        );
+        body.extend_from_slice(value.as_bytes());
+        body.extend_from_slice(b"\r\n");
+      }
+    }
+  }
+  body.extend_from_slice(format!("--{BOUNDARY}--\r\n").as_bytes());
+  body
+}
+
+pub(crate) fn multipart_content_type() -> String {
+  format!("multipart/form-data; boundary={BOUNDARY}")
+}
+
+pub(crate) struct Response {
+  pub(crate) status: StatusCode,
+  pub(crate) headers: HeaderMap,
+  pub(crate) body: Vec<u8>,
+}
+
+impl Response {
+  pub(crate) fn json(&self) -> Value {
+    serde_json::from_slice(&self.body).unwrap_or_else(|err| {
+      panic!(
+        "body must be JSON: {err}; body: {}",
+        String::from_utf8_lossy(&self.body)
+      )
+    })
+  }
+
+  pub(crate) fn header(&self, name: &str) -> Option<&str> {
+    self.headers.get(name).and_then(|value| value.to_str().ok())
+  }
+}
+
+pub(crate) async fn send(
+  router: &axum::Router,
+  method: Method,
+  path: &str,
+  content_type: Option<&str>,
+  body: Vec<u8>,
+) -> Response {
+  let mut builder = Request::builder()
+    .method(method)
+    .uri(format!("{ORIGIN}{path}"))
+    .header("host", HOST);
+  if let Some(content_type) = content_type {
+    builder = builder.header("content-type", content_type);
+  }
+  let request = builder.body(Body::from(body)).expect("build request");
+  let response = timeout(TIMEOUT, router.clone().oneshot(request))
+    .await
+    .expect("oneshot must not time out")
+    .expect("oneshot must succeed");
+  let status = response.status();
+  let headers = response.headers().clone();
+  let bytes = timeout(
+    TIMEOUT,
+    axum::body::to_bytes(response.into_body(), 512 * 1024 * 1024),
+  )
+  .await
+  .expect("collect must not time out")
+  .expect("collect body");
+  Response {
+    status,
+    headers,
+    body: bytes.to_vec(),
+  }
+}
+
+pub(crate) async fn post_multipart(router: &axum::Router, path: &str, parts: &[Part]) -> Response {
+  send(
+    router,
+    Method::POST,
+    path,
+    Some(&multipart_content_type()),
+    multipart_body(parts),
+  )
+  .await
+}
+
+pub(crate) async fn post_json(router: &axum::Router, path: &str, body: Value) -> Response {
+  send(
+    router,
+    Method::POST,
+    path,
+    Some("application/json"),
+    body.to_string().into_bytes(),
+  )
+  .await
+}
+
+pub(crate) async fn get(router: &axum::Router, path: &str) -> Response {
+  send(router, Method::GET, path, None, Vec::new()).await
+}
+
+pub(crate) async fn delete(router: &axum::Router, path: &str) -> Response {
+  send(router, Method::DELETE, path, None, Vec::new()).await
+}
