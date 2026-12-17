@@ -347,7 +347,7 @@ Use a measured policy for small versus large diagrams if worker startup overhead
 
 Official source: [Rendering in a Web Worker with a timeout](https://mermaid.js.org/config/web-worker.html).
 
-### 4.3 Diagram Studio product architecture
+### 4.4 Diagram Studio product architecture
 
 The target Studio should be assembled from RTWiki-owned components, not from a second diagram product:
 
