@@ -37,7 +37,8 @@ pub use settings::{
 };
 #[cfg(test)]
 pub use settings::{
-  configured_port, database_path, SETTINGS_KEY_CLOSE_BEHAVIOR, SETTINGS_KEY_SERVER_PORT,
+  configured_port, database_path, read_setting_with_gate, write_setting_with_gate,
+  SETTINGS_KEY_CLOSE_BEHAVIOR, SETTINGS_KEY_SERVER_PORT,
 };
 #[allow(unused_imports)]
 pub use settings::{DATABASE_FILENAME, SETTINGS_BUSY_TIMEOUT};

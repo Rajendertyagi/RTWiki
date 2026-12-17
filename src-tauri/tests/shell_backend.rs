@@ -168,6 +168,75 @@ async fn start_running(fixture: &Fixture) -> Arc<EmbeddedBackend> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_interrupted_restore_refuses_to_create_an_empty_database() {
+  let fixture = Fixture::new(true);
+  // A restore crashed after moving the old database aside and before the new
+  // one landed: no live database, but a preserved copy.
+  std::fs::write(
+    fixture
+      .paths
+      .data_dir
+      .join("rtwiki.pre-restore-2026-01-01T00-00-00-000Zrtwiki.sqlite"),
+    b"previous wiki",
+  )
+  .expect("pre-restore file");
+
+  let error = start_backend(&fixture.paths, fixture.options(0))
+    .await
+    .expect_err("an interrupted restore must refuse startup");
+  assert!(matches!(error, BackendError::InterruptedRestore(_)), "{error}");
+  assert!(error.to_string().contains("did not finish"), "{error}");
+  assert!(
+    !fixture.paths.database_path.exists(),
+    "refusing must not create (and later migrate) an empty database"
+  );
+  assert!(!fixture.marker().exists());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn kept_pre_restore_files_from_a_completed_restore_do_not_block_startup() {
+  let fixture = Fixture::new(true);
+  // A completed restore keeps its previous database; the live one exists.
+  drop(rusqlite::Connection::open(&fixture.paths.database_path).expect("live database"));
+  std::fs::write(
+    fixture
+      .paths
+      .data_dir
+      .join("rtwiki.pre-restore-2026-01-01T00-00-00-000Zrtwiki.sqlite"),
+    b"previous wiki",
+  )
+  .expect("pre-restore file");
+
+  let backend = start_running(&fixture).await;
+  let outcome = backend.shutdown(Lifecycle::default_shutdown_deadline()).await;
+  assert!(matches!(outcome, ShutdownOutcome::Ok { .. }), "{outcome:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_watched_signal_runs_the_bounded_shutdown() {
+  let fixture = Fixture::new(true);
+  let backend = start_running(&fixture).await;
+  let signal = backend.shutdown_signal();
+
+  let waiter = {
+    let backend = backend.clone();
+    tokio::spawn(async move {
+      backend
+        .shutdown_on_signal(Lifecycle::default_shutdown_deadline())
+        .await
+    })
+  };
+  tokio::time::sleep(Duration::from_millis(50)).await;
+  assert!(!waiter.is_finished(), "the routine waits for the signal");
+
+  signal.cancel();
+  let outcome = waiter.await.expect("shutdown task");
+  assert!(matches!(outcome, ShutdownOutcome::Ok { .. }), "{outcome:?}");
+  assert!(backend.database_is_closed());
+  assert!(!fixture.marker().exists(), "a clean shutdown removes the marker");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn occupied_port_uses_buns_message_and_leaves_no_marker() {
   let fixture = Fixture::new(true);
   let foreign = HeldPort::new("418 I'm a teapot", r#"{"app":"Something else"}"#);

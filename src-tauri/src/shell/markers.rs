@@ -18,11 +18,12 @@
 //!   open; nothing here deletes them.
 //! - A backup `.partial`: swept by
 //!   [`crate::features::backup::sweep_partial_backups`] at startup.
-//! - Pre-restore files (`rtwiki.pre-restore-*`): **deliberately kept**.
-//!   They are the previous wiki a failed or interrupted restore preserved
-//!   for manual recovery; Bun has no startup sweep for them and neither
-//!   does this port. There is no `.partial` database-restore file: Bun's
-//!   restore copies the validated backup straight onto the live path.
+//! - Pre-restore files (`rtwiki.pre-restore-*`) and a restore partial
+//!   (`rtwiki.restore-partial`): **deliberately kept**. They are the previous
+//!   wiki a failed or interrupted restore preserved for manual recovery.
+//!   Startup refuses to create (and migrate) an empty database when the live
+//!   one is missing and one of these exists, and reports them otherwise
+//!   ([`crate::features::backup::assess_restore_leftovers`]).
 //!
 //! Guard: an empty data directory (the default test instance) is never
 //! written to. Bun's `joinPaths('', 'clean-exit')` would resolve relative to

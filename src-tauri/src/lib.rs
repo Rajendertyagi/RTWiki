@@ -86,7 +86,39 @@ use std::time::{Duration, Instant};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, RunEvent};
 
+/// Tokio worker threads for the shell runtime.
+pub(crate) const SHELL_RUNTIME_WORKERS: usize = 4;
+/// Upper bound on the shell runtime's blocking pool. It serves the bounded
+/// DB-close joins and the restore's blocking validation/copy, never a pool of
+/// long-lived threads.
+pub(crate) const SHELL_RUNTIME_MAX_BLOCKING_THREADS: usize = 64;
+
+/// Installs the shell's Tokio runtime as Tauri's async runtime.
+///
+/// The runtime is intentionally kept for the whole process: Tauri holds only
+/// its `Handle`, so dropping it would shut the runtime down under every task.
+fn install_shell_runtime() {
+  static RUNTIME: std::sync::OnceLock<tokio::runtime::Runtime> = std::sync::OnceLock::new();
+  let runtime = RUNTIME.get_or_init(|| {
+    tokio::runtime::Builder::new_multi_thread()
+      .worker_threads(SHELL_RUNTIME_WORKERS)
+      .max_blocking_threads(SHELL_RUNTIME_MAX_BLOCKING_THREADS)
+      .thread_name("rtwiki-async")
+      .enable_all()
+      .build()
+      .expect("RTWiki failed to build its Tokio runtime")
+  });
+  tauri::async_runtime::set(runtime.handle().clone());
+}
+
 pub fn run() {
+  // The one process-wide async runtime, installed before Tauri's first async
+  // use. Tauri's default is one worker per logical CPU and up to 512 blocking
+  // threads; the shell's async work is a handful of tasks (the Axum listener,
+  // two backup timers, the shutdown watcher, bounded DB-close joins), so a
+  // small fixed pool bounds the footprint without starving it.
+  install_shell_runtime();
+
   // CLI flags (clap derive). Unknown args fall back to defaults instead of
   // failing startup: the shell must keep launching exactly as before (the
   // single-instance callback and `--browser` handling read raw args).
@@ -117,11 +149,19 @@ pub fn run() {
     .plugin(tauri_plugin_single_instance::init(
       |app: &AppHandle, args: Vec<String>, _cwd: String| {
         // Second launch: the plugin keeps one process, so this runs in the
-        // first instance. It focuses/opens the already-running backend.
-        if args.iter().any(|a| a == "--browser") && !args.iter().any(|a| a == "--no-open") {
-          sidecar::open_in_browser(shell_port(app));
+        // first instance. With no main window (browser mode) there is
+        // nothing to focus, so open the running backend in the browser
+        // instead of a no-op.
+        let no_open = args.iter().any(|a| a == "--no-open");
+        match shell::browser_mode::second_launch_action(main_window(app).is_some(), no_open) {
+          shell::browser_mode::SecondLaunchAction::FocusWindow => show_main(app),
+          shell::browser_mode::SecondLaunchAction::OpenBrowser => {
+            sidecar::open_in_browser(shell_port(app));
+          }
+          shell::browser_mode::SecondLaunchAction::Nothing => {
+            log::info!("Second launch with --no-open: not opening the browser");
+          }
         }
-        show_main(app);
       },
     ))
     .plugin(tauri_plugin_autostart::init(
@@ -369,6 +409,18 @@ mod tests {
   // Ownership is now a process relationship (Job Object + child handle), not a
   // file, so the old marker/PID-verification tests are gone. The OS-level
   // guarantees are proven by the real-folder smoke tests in scripts/ci.
+
+  #[test]
+  fn the_shell_runtime_is_small_but_not_starved() {
+    // A handful of async tasks: the listener, two backup timers, the shutdown
+    // watcher and Tauri's own. Enough workers to keep them responsive, far
+    // below one per logical CPU on a big machine.
+    assert!((1..=8).contains(&SHELL_RUNTIME_WORKERS));
+    // The blocking pool serves bounded DB-close joins and the restore's
+    // blocking validation/copy: never Tauri's unbounded default of 512.
+    assert!(SHELL_RUNTIME_MAX_BLOCKING_THREADS >= 8);
+    assert!(SHELL_RUNTIME_MAX_BLOCKING_THREADS < 512);
+  }
 
   #[test]
   fn health_probe_bounds_connect_short_but_allows_a_slow_reply() {

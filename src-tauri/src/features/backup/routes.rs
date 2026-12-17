@@ -173,15 +173,16 @@ async fn inspect_backup_route(
   if filename.is_empty() {
     return json_error(StatusCode::BAD_REQUEST, "A backup file is required");
   }
-  Json(
-    inspect_backup(
-      &state.config.data_dir,
-      &filename,
-      state.logger.as_ref(),
-    )
-    .to_json(),
-  )
-  .into_response()
+  // Whole-candidate validation (`integrity_check` + `foreign_key_check`) can
+  // run for minutes on a multi-GB backup: keep it off the Tokio workers.
+  let data_dir = state.config.data_dir.clone();
+  let logger = state.logger.clone();
+  match tokio::task::spawn_blocking(move || inspect_backup(&data_dir, &filename, logger.as_ref()))
+    .await
+  {
+    Ok(outcome) => Json(outcome.to_json()).into_response(),
+    Err(_) => internal_error_response(),
+  }
 }
 
 /// `PUT /api/backup/settings` (`routes/backup.ts:71-101`): which periods
@@ -205,10 +206,10 @@ async fn put_backup_settings(
     return json_error(StatusCode::BAD_REQUEST, "Invalid settings");
   };
 
-  let mut current = match settings_service::read_backup_settings(&state.db).await {
-    Ok(settings) => settings,
-    Err(_) => return internal_error_response(),
-  };
+  // Parse what the client asked for (pure), then let one DB closure read,
+  // merge, validate and write: two concurrent PUTs can no longer interleave
+  // between the read and the write and lose an update.
+  let mut updates = Vec::new();
   for (slot_name, raw) in raw_slots {
     let Some(slot) = BackupSlot::parse(slot_name) else {
       continue;
@@ -216,17 +217,6 @@ async fn put_backup_settings(
     let Some(raw) = raw.as_object() else {
       continue;
     };
-    let Some(target) = current
-      .slots
-      .iter_mut()
-      .find(|(name, _)| name == slot.as_str())
-      .map(|(_, settings)| settings)
-    else {
-      continue;
-    };
-    if let Some(enabled) = raw.get("enabled").and_then(Value::as_bool) {
-      target.enabled = enabled;
-    }
     if let Some(interval) = raw.get("intervalHours") {
       if !is_valid_backup_interval(interval) {
         return json_error(
@@ -234,13 +224,15 @@ async fn put_backup_settings(
           &format!("Invalid interval for {}", slot.as_str()),
         );
       }
-      if let Some(hours) = json_integer(interval) {
-        target.interval_hours = hours;
-      }
     }
+    updates.push(settings_service::BackupSlotUpdate {
+      slot: slot.as_str().to_string(),
+      enabled: raw.get("enabled").and_then(Value::as_bool),
+      interval_hours: raw.get("intervalHours").and_then(json_integer),
+    });
   }
 
-  match settings_service::write_backup_settings(&state.db, current).await {
+  match settings_service::merge_backup_settings(&state.db, updates).await {
     Ok(settings) => Json(settings.to_json()).into_response(),
     // Bun catches the writer's throw and answers its message at 400.
     Err(err) => json_error(StatusCode::BAD_REQUEST, &settings_error_message(&err)),
@@ -326,7 +318,7 @@ async fn post_restore(State(state): State<Arc<AppState>>, req: Request<Body>) ->
     &state.db,
     &state.config.data_dir,
     &filename,
-    state.logger.as_ref(),
+    state.logger.clone(),
     chrono::Utc::now(),
   )
   .await

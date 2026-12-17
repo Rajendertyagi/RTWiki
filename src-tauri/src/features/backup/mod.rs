@@ -63,8 +63,10 @@ pub use models::{
   BACKUP_PARTIAL_SUFFIX,
 };
 pub use restore_service::{
-  inspect_backup, perform_restore, perform_restore_with, pre_restore_path, pre_restore_stamp,
-  resolve_backup_candidate, RestoreFailure, RestoreFileOps, RestoreOutcome, RealRestoreFileOps,
+  assess_restore_leftovers, durable_copy, inspect_backup, interrupted_restore_message,
+  perform_restore, perform_restore_with, pre_restore_path, pre_restore_stamp, resolve_backup_candidate,
+  restore_gate, RestoreFailure, RestoreFileOps, RestoreGate, RestoreLeftover, RestoreOutcome,
+  RealRestoreFileOps, RESTORE_PARTIAL_FILENAME,
 };
 pub use routes::{backup_router, restore_preflight};
 pub use schedule::{
@@ -72,6 +74,6 @@ pub use schedule::{
   BackupScheduleOptions,
 };
 pub use validation::{
-  count_attachments_awaiting_bytes, validate_backup_file,
+  count_attachments_awaiting_bytes, quick_check_file, validate_backup_file,
   validate_backup_file_with_required,
 };

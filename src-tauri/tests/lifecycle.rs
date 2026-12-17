@@ -429,8 +429,11 @@ async fn shutdown_stops_the_schedule_checkpoints_removes_the_marker_and_closes()
   let stopped_accepting = Arc::new(AtomicBool::new(false));
   let flag = stopped_accepting.clone();
   options.stop_accepting = Some(Arc::new(move || {
-    flag.store(true, Ordering::SeqCst);
-    Ok(())
+    let flag = flag.clone();
+    Box::pin(async move {
+      flag.store(true, Ordering::SeqCst);
+      Ok(())
+    })
   }));
 
   let outcome = Lifecycle::start(options).await.expect("start");
@@ -497,7 +500,7 @@ async fn shutdown_stops_the_schedule_checkpoints_removes_the_marker_and_closes()
 async fn a_failing_listener_stop_is_the_server_stage_and_skips_the_save() {
   let fx = make_fixture();
   let mut options = fx.options(free_port());
-  options.stop_accepting = Some(Arc::new(|| Err("drain failed".to_string())));
+  options.stop_accepting = Some(Arc::new(|| Box::pin(async { Err("drain failed".to_string()) })));
   let outcome = Lifecycle::start(options).await.expect("start");
   let StartupOutcome::Started { lifecycle, .. } = outcome else {
     panic!("expected start");
@@ -580,6 +583,75 @@ async fn a_shutdown_that_cannot_close_in_time_is_reported_and_keeps_the_marker()
   let _ = slow.await;
   // Let the detached worker finish draining before the fixture is dropped.
   tokio::time::sleep(Duration::from_millis(500)).await;
+}
+
+#[tokio::test]
+async fn a_restore_in_progress_defers_shutdown_until_it_finishes() {
+  use rtwiki_lib::features::backup::RestoreGate;
+
+  let fx = make_fixture();
+  let gate = RestoreGate::new();
+  let mut options = fx.options(free_port());
+  options.restore_gate = Some(gate.clone());
+  let outcome = Lifecycle::start(options).await.expect("start");
+  let StartupOutcome::Started { lifecycle, .. } = outcome else {
+    panic!("expected start");
+  };
+  assert!(lifecycle.mark_listener_ready());
+  assert!(fx.marker().exists());
+
+  let held = gate.acquire().await;
+  let deferred = lifecycle.request_shutdown(Duration::from_millis(50)).await;
+  assert_eq!(
+    deferred,
+    ShutdownOutcome::Deferred {
+      restore_in_progress: true
+    },
+    "a restore holding the gate defers the shutdown"
+  );
+  // Nothing was stopped or closed under the restore, and the marker stays.
+  assert!(!fx.worker.is_shutdown());
+  assert!(fx.marker().exists());
+  drop(held);
+
+  let outcome = lifecycle
+    .request_shutdown(Lifecycle::default_shutdown_deadline())
+    .await;
+  assert!(matches!(outcome, ShutdownOutcome::Ok { .. }), "{outcome:?}");
+  assert!(fx.worker.is_shutdown());
+}
+
+#[tokio::test]
+async fn a_busy_full_save_is_reported_but_keeps_the_marker() {
+  let fx = make_fixture();
+  insert_page(&fx.worker, "p1", "Durable").await;
+  let outcome = Lifecycle::start(fx.options(free_port())).await.expect("start");
+  let StartupOutcome::Started { lifecycle, .. } = outcome else {
+    panic!("expected start");
+  };
+  assert!(lifecycle.mark_listener_ready());
+  assert!(fx.marker().exists());
+
+  // A second connection holding a read transaction keeps the WAL from being
+  // truncated: `wal_checkpoint(TRUNCATE)` reports busy instead of waiting.
+  let reader = rusqlite::Connection::open(fx.database_path()).expect("reader");
+  reader
+    .execute_batch("BEGIN; SELECT count(*) FROM pages;")
+    .expect("read transaction");
+
+  let result = lifecycle
+    .request_shutdown(Lifecycle::default_shutdown_deadline())
+    .await;
+  match &result {
+    ShutdownOutcome::Ok { full_save_ok } => {
+      assert_eq!(*full_save_ok, Some(false), "a busy checkpoint is reported: {result:?}");
+    }
+    other => panic!("expected a completed shutdown with a busy save: {other:?}"),
+  }
+  // Not a clean exit: the marker survives so the next start reports it.
+  assert!(fx.marker().exists(), "a busy full save must not count as clean");
+  assert!(fx.worker.is_shutdown());
+  reader.execute_batch("COMMIT").expect("release the reader");
 }
 
 // ---------------------------------------------------------------------------

@@ -1,104 +1,70 @@
-//! Backup scheduling (Phase 8 Round A) — port of
-//! `src/server/backup/schedule.ts` (`docs/BACKUP_PLAN.md` §8).
-//!
-//! The smallest shape that is honest about the fixed-slot model:
-//!
-//! - A periodic check plus a kickoff shortly after startup. Because each
-//!   slot is one file that overwrites itself, catching up overwrites rather
-//!   than accumulates, so a long startup delay costs nothing and a short
-//!   interval buys no accuracy.
-//! - A missed run is caught up exactly once. Three days closed produces one
-//!   daily backup, not three: the other two would be byte-identical copies
-//!   of the same database taken seconds apart, and there is nowhere to put
-//!   them.
-//! - Each slot keeps its own last-run timestamp, so enabling the monthly
-//!   does not disturb the daily.
-//! - An in-flight backup is never overlapped by the next check.
-//!
-//! Bun's scheduler is timer-driven (`setTimeout` + `setInterval`); here it
-//! is two Tokio tasks cancelled by a [`CancellationToken`]. [`run_due`] is
-//! exposed so tests can drive a run explicitly without waiting for a timer,
-//! exactly as the Bun tests call `schedule.runDue()`.
-//!
-//! Lifecycle: [`start_backup_schedule`] is not called from Tauri startup in
-//! Round A. Round B / Phase 9's lifecycle module starts it after the
-//! database is open and stops it at the beginning of shutdown, as
-//! `bootstrap.ts:545-560` does.
-
-use super::backup_service::create_backup;
-use super::models::{BackupOutcome, BackupSlot};
+use super::due::due_slots;
+use super::super::backup_service::create_backup;
+use super::super::models::BackupOutcome;
 use crate::core::config::{BACKUP_CHECK_INTERVAL_MS, BACKUP_STARTUP_KICKOFF_MS};
 use crate::core::db::DbWorker;
 use crate::core::logging::SharedLogger;
-use crate::features::settings::repo::{BackupSettings, SettingsError};
 use crate::features::settings::service as settings_service;
 use serde_json::json;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::sync::Mutex as AsyncMutex;
+use tokio::sync::{Mutex as AsyncMutex, Notify};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
-/// Which slots are due at `now`, ignoring whether one is already running
-/// (`dueSlots`, `schedule.ts:49-68`).
-///
-/// - Never taken: due immediately. On a fresh install this fires all three
-///   slots once, which establishes them.
-/// - Otherwise due when at least `intervalHours` have elapsed.
-///
-/// A stored timestamp that cannot be parsed is treated as not due, which is
-/// what JavaScript's `NaN >= interval` comparison does.
-pub fn due_slots_from_settings(
-  settings: &BackupSettings,
-  now: chrono::DateTime<chrono::Utc>,
-) -> Vec<BackupSlot> {
-  let mut due = Vec::new();
-  for (name, config) in &settings.slots {
-    let Some(slot) = BackupSlot::parse(name) else {
-      continue;
-    };
-    if !config.enabled {
-      continue;
-    }
-    let Some(last_run_at) = config.last_run_at.as_deref() else {
-      due.push(slot);
-      continue;
-    };
-    let Some(last) = parse_stored_timestamp(last_run_at) else {
-      continue;
-    };
-    let elapsed_ms = (now - last).num_milliseconds();
-    if elapsed_ms >= config.interval_hours.saturating_mul(3_600_000) {
-      due.push(slot);
-    }
-  }
-  due
+/// Counts the runs (and pending timer wakes) still alive, so shutdown can
+/// wait for an in-flight scheduled backup before closing the database and the
+/// logger. Without that wait the run's final `record_backup_run` fails against
+/// a closed database and its error log goes into a closed logger.
+pub(super) struct Activity {
+  active: AtomicUsize,
+  idle: Notify,
 }
 
-/// Reads the schedule and returns every due slot (`dueSlots(getDb)`,
-/// `schedule.ts:49-68`).
-pub async fn due_slots(
-  worker: &DbWorker,
-  now: chrono::DateTime<chrono::Utc>,
-) -> Result<Vec<BackupSlot>, SettingsError> {
-  let settings = settings_service::read_backup_settings(worker).await?;
-  Ok(due_slots_from_settings(&settings, now))
+impl Activity {
+  pub(super) fn new() -> Self {
+    Self {
+      active: AtomicUsize::new(0),
+      idle: Notify::new(),
+    }
+  }
+
+  /// Counts one run/timer wake as active until the guard drops.
+  pub(super) fn enter(&self) -> ActiveRun<'_> {
+    self.active.fetch_add(1, Ordering::SeqCst);
+    ActiveRun { activity: self }
+  }
+
+  /// Waits until nothing is active, at most `timeout`.
+  pub(super) async fn wait_idle(&self, timeout: Duration) -> bool {
+    let deadline = tokio::time::Instant::now() + timeout;
+    loop {
+      // Register before checking, so a completion between the check and the
+      // await cannot be lost.
+      let notified = self.idle.notified();
+      if self.active.load(Ordering::SeqCst) == 0 {
+        return true;
+      }
+      if tokio::time::timeout_at(deadline, notified).await.is_err() {
+        return false;
+      }
+    }
+  }
 }
 
-/// Parses a stored `lastRunAt` the way `Date.parse` accepted it when the
-/// setting was read: `toISOString()` output, or the date-only form.
-fn parse_stored_timestamp(value: &str) -> Option<chrono::DateTime<chrono::Utc>> {
-  if let Ok(parsed) = chrono::DateTime::parse_from_rfc3339(value) {
-    return Some(parsed.with_timezone(&chrono::Utc));
-  }
-  let date = chrono::NaiveDate::parse_from_str(value, "%Y-%m-%d").ok()?;
-  let midnight = date.and_hms_opt(0, 0, 0)?;
-  Some(chrono::DateTime::from_naive_utc_and_offset(
-    midnight,
-    chrono::Utc,
-  ))
+pub(super) struct ActiveRun<'a> {
+  activity: &'a Activity,
 }
+
+impl Drop for ActiveRun<'_> {
+  fn drop(&mut self) {
+    self.activity.active.fetch_sub(1, Ordering::SeqCst);
+    self.activity.idle.notify_waiters();
+  }
+}
+
 
 /// The shared body of the scheduler. `run_due` is the overlap-guarded entry
 /// point; the gate is a Tokio mutex so a second trigger waits for the
@@ -109,6 +75,7 @@ struct ScheduleInner {
   worker: Arc<DbWorker>,
   logger: SharedLogger,
   gate: AsyncMutex<()>,
+  activity: Activity,
 }
 
 impl ScheduleInner {
@@ -218,9 +185,16 @@ impl BackupSchedule {
 
   /// Stops the timers (`stop`, `schedule.ts:159-162`). A backup already
   /// running is not cancelled, exactly as clearing Bun's timers does not
-  /// cancel an in-flight promise.
+  /// cancel an in-flight promise; use [`BackupSchedule::wait_idle`] to wait
+  /// for it before closing the database or the logger.
   pub fn stop(&self) {
     self.stop.cancel();
+  }
+
+  /// Waits until no scheduled run is in flight, at most `timeout`. Returns
+  /// true when the schedule is idle.
+  pub async fn wait_idle(&self, timeout: Duration) -> bool {
+    self.inner.activity.wait_idle(timeout).await
   }
 }
 
@@ -263,6 +237,7 @@ pub fn start_backup_schedule(options: BackupScheduleOptions) -> Option<BackupSch
     worker,
     logger: logger.clone(),
     gate: AsyncMutex::new(()),
+    activity: Activity::new(),
   });
   let stop = CancellationToken::new();
   let mut tasks = Vec::new();
@@ -272,6 +247,7 @@ pub fn start_backup_schedule(options: BackupScheduleOptions) -> Option<BackupSch
     let inner = inner.clone();
     let stop = stop.clone();
     tasks.push(tokio::spawn(async move {
+      let _active = inner.activity.enter();
       tokio::select! {
         _ = stop.cancelled() => return,
         _ = tokio::time::sleep(kickoff) => {}
@@ -286,6 +262,10 @@ pub fn start_backup_schedule(options: BackupScheduleOptions) -> Option<BackupSch
     let stop = stop.clone();
     tasks.push(tokio::spawn(async move {
       loop {
+        // Counted across the sleep and the run: after `stop`, the sleep
+        // cancels at once and the count drops, so `wait_idle` never misses
+        // a run that is about to start.
+        let _active = inner.activity.enter();
         tokio::select! {
           _ = stop.cancelled() => return,
           _ = tokio::time::sleep(check_interval) => {}
@@ -309,102 +289,4 @@ pub fn start_backup_schedule(options: BackupScheduleOptions) -> Option<BackupSch
     stop,
     tasks: Mutex::new(tasks),
   })
-}
-
-#[cfg(test)]
-mod tests {
-  use super::*;
-  use crate::features::settings::repo::{default_backup_settings, BackupSlotSettings};
-
-  fn settings_with(
-    daily: BackupSlotSettings,
-    weekly: BackupSlotSettings,
-    monthly: BackupSlotSettings,
-  ) -> BackupSettings {
-    BackupSettings {
-      slots: vec![
-        ("daily".to_string(), daily),
-        ("weekly".to_string(), weekly),
-        ("monthly".to_string(), monthly),
-      ],
-    }
-  }
-
-  fn slot(enabled: bool, interval_hours: i64, last_run_at: Option<&str>) -> BackupSlotSettings {
-    BackupSlotSettings {
-      enabled,
-      interval_hours,
-      last_run_at: last_run_at.map(str::to_string),
-    }
-  }
-
-  fn at(iso: &str) -> chrono::DateTime<chrono::Utc> {
-    chrono::DateTime::parse_from_rfc3339(iso)
-      .expect("valid timestamp")
-      .with_timezone(&chrono::Utc)
-  }
-
-  #[test]
-  fn never_taken_slots_are_all_due() {
-    let defaults = default_backup_settings();
-    assert_eq!(
-      due_slots_from_settings(&defaults, at("2026-01-01T00:00:00.000Z")),
-      vec![BackupSlot::Daily, BackupSlot::Weekly, BackupSlot::Monthly]
-    );
-  }
-
-  #[test]
-  fn a_missed_run_is_caught_up_exactly_once() {
-    // Three days closed: only the daily's 24h interval has elapsed. One
-    // due slot means one backup, not one per missed period.
-    let settings = settings_with(
-      slot(true, 24, Some("2025-12-29T00:00:00.000Z")),
-      slot(true, 168, Some("2025-12-29T00:00:00.000Z")),
-      slot(true, 720, Some("2025-12-29T00:00:00.000Z")),
-    );
-    assert_eq!(
-      due_slots_from_settings(&settings, at("2026-01-01T00:00:00.000Z")),
-      vec![BackupSlot::Daily]
-    );
-  }
-
-  #[test]
-  fn disabled_slots_and_unparseable_stamps_are_not_due() {
-    let settings = settings_with(
-      slot(false, 24, None),
-      slot(true, 168, None),
-      slot(true, 720, Some("not-a-date")),
-    );
-    assert_eq!(
-      due_slots_from_settings(&settings, at("2026-01-01T00:00:00.000Z")),
-      vec![BackupSlot::Weekly]
-    );
-  }
-
-  #[test]
-  fn exactly_at_the_interval_is_due() {
-    let settings = settings_with(
-      slot(true, 24, Some("2025-12-31T00:00:00.000Z")),
-      slot(false, 168, None),
-      slot(false, 720, None),
-    );
-    assert_eq!(
-      due_slots_from_settings(&settings, at("2026-01-01T00:00:00.000Z")),
-      vec![BackupSlot::Daily]
-    );
-    // A future stamp is a negative elapsed time: not due.
-    let settings = settings_with(
-      slot(true, 24, Some("2026-01-02T00:00:00.000Z")),
-      slot(false, 168, None),
-      slot(false, 720, None),
-    );
-    assert!(due_slots_from_settings(&settings, at("2026-01-01T00:00:00.000Z")).is_empty());
-  }
-
-  #[test]
-  fn date_only_stamps_parse_as_utc_midnight() {
-    let parsed = parse_stored_timestamp("2026-01-02").expect("date-only parses");
-    assert_eq!(parsed, at("2026-01-02T00:00:00.000Z"));
-    assert_eq!(parse_stored_timestamp("nope"), None);
-  }
 }

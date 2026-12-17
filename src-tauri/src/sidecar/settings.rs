@@ -1,3 +1,4 @@
+use crate::features::backup::{restore_gate, RestoreGate};
 use rusqlite::{Connection, OpenFlags};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -38,6 +39,19 @@ pub fn database_path(exe_dir: &Path) -> PathBuf {
 /// A read-only connection with a short busy timeout keeps this off the close
 /// path's critical section and never panics.
 pub fn read_setting(exe_dir: &Path, key: &str) -> Option<String> {
+  read_setting_with_gate(exe_dir, key, restore_gate())
+}
+
+/// [`read_setting`] against an explicit restore gate (tests pass an isolated
+/// one). While a restore is swapping the database file this fails fast
+/// instead of opening a half-renamed database: the caller falls back to its
+/// remembered value, and the shell never creates `-wal`/`-shm` inside the
+/// copy window. In sidecar mode the restore runs in the sidecar process, so
+/// the shell's gate is never held and behaviour is unchanged.
+pub fn read_setting_with_gate(exe_dir: &Path, key: &str, gate: &RestoreGate) -> Option<String> {
+  if gate.is_swapping() {
+    return None;
+  }
   let path = database_path(exe_dir);
   // Restore swaps the DB file out from under us; check existence first so an
   // absent file is a clean fallback, not an error we have to unwrap around.
@@ -55,6 +69,15 @@ pub fn read_setting(exe_dir: &Path, key: &str) -> Option<String> {
 /// Writes one setting value (upsert). Best-effort: returns false on any error
 /// so callers can skip quietly. Used only for window geometry by the shell.
 pub fn write_setting(exe_dir: &Path, key: &str, value: &str) -> bool {
+  write_setting_with_gate(exe_dir, key, value, restore_gate())
+}
+
+/// [`write_setting`] against an explicit restore gate; see
+/// [`read_setting_with_gate`] for why the swap fails fast.
+pub fn write_setting_with_gate(exe_dir: &Path, key: &str, value: &str, gate: &RestoreGate) -> bool {
+  if gate.is_swapping() {
+    return false;
+  }
   let path = database_path(exe_dir);
   if !path.exists() {
     return false;

@@ -1,0 +1,61 @@
+//! Restore execution (Phase 8 Round B) — port of
+//! `src/server/backup/restore-service.ts` (`docs/BACKUP_PLAN.md` §7).
+//!
+//! A restore replaces a live wiki, so this module is deliberately the most
+//! conservative code in the feature:
+//!
+//! - The candidate is validated by [`validate_backup_file`] before anything
+//!   is moved, through its own read-only connection.
+//! - The current database is **moved aside**, never deleted, so a bad
+//!   restore is recoverable by hand (SECURITY.md §8).
+//! - The WAL sidecars move with it. RTWiki runs in WAL mode, so a working
+//!   database is three files: the main file plus `-wal` and `-shm`.
+//!   Replacing only the main file would leave the previous database's
+//!   `-wal` beside the new one, and SQLite treats a WAL whose contents do
+//!   not match its database as a hot journal -- it replays it, writing the
+//!   old wiki's pages straight back over the one just restored. The
+//!   failure is silent and the restore appears to have worked.
+//! - The backup file is copied, not consumed, so restoring a slot leaves
+//!   that slot intact and a second restore of the same file is possible. The
+//!   copy goes through `rtwiki.restore-partial`, is fsynced and only then
+//!   renamed onto the live path: a crash leaves either the old database or
+//!   the complete new one, and startup refuses to migrate an empty database
+//!   when a preserved copy exists.
+//! - The database connection is closed **before** anything moves (on
+//!   Windows SQLite does not open its files with `FILE_SHARE_DELETE`, so a
+//!   rename of an open database fails with `EBUSY`/`EPERM`), and reopened
+//!   after a failed restore that rolled back, so the running server stays
+//!   usable. On success it stays closed for the shutdown the route requests.
+//!
+//! There is no relaunch. Nothing respawns this process, so the user is
+//! told plainly to close and reopen RTWiki.
+//!
+//! Nothing is recorded in the database -- Bun cannot record history here,
+//! because the database is closed for the swap; the only record is the log
+//! (`restore_written`, `restore_rollback`, `restore_rollback_failed`,
+//! `restore_reopen_failed`) and the preserved pre-restore file.
+
+/// The live database's own sidecars, moved aside alongside it
+/// (`PRE_RESTORE_SIDECARS`, `restore-service.ts:47`).
+const PRE_RESTORE_SIDECARS: [&str; 3] = ["", "-wal", "-shm"];
+
+mod candidate;
+mod file_ops;
+mod gate;
+mod leftovers;
+mod perform;
+mod types;
+
+pub use candidate::{inspect_backup, resolve_backup_candidate};
+pub use file_ops::{durable_copy, RealRestoreFileOps, RestoreFileOps, RESTORE_PARTIAL_FILENAME};
+pub use gate::{restore_gate, RestoreGate, RestoreGuard, SwapGuard};
+pub use leftovers::{
+  assess_restore_leftovers, interrupted_restore_message, RestoreLeftover,
+};
+pub use perform::{perform_restore, perform_restore_with};
+pub use types::{
+  default_restore_deadline, pre_restore_path, pre_restore_stamp, RestoreFailure, RestoreOutcome,
+};
+
+#[cfg(test)]
+mod tests;

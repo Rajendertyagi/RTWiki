@@ -1170,6 +1170,40 @@ async fn settings_round_trip_and_scheduler_enable_disable() {
 }
 
 #[tokio::test]
+async fn a_settings_put_merges_every_slot_in_one_write() {
+  let _guard = test_guard();
+  let fx = make_fixture();
+  let response = put_json(
+    &fx.router,
+    "/api/backup/settings",
+    &json!({"slots": {
+      "daily": {"enabled": false, "intervalHours": 5},
+      "weekly": {"enabled": false},
+      "monthly": {"intervalHours": 720}
+    }}),
+  )
+  .await;
+  assert_eq!(response.status, StatusCode::OK);
+  let body = response.json();
+  for slot in ["daily", "weekly", "monthly"] {
+    assert_eq!(
+      body["slots"][slot]["enabled"],
+      json!(slot == "monthly"),
+      "{slot}"
+    );
+  }
+  assert_eq!(body["slots"]["daily"]["intervalHours"], json!(5));
+  assert_eq!(body["slots"]["weekly"]["intervalHours"], json!(168));
+  assert_eq!(body["slots"]["monthly"]["intervalHours"], json!(720));
+
+  // The persisted row is exactly the response: the merge ran in one closure,
+  // so no update can be lost between a read and a write.
+  let settings = read_settings(&fx.worker).await;
+  assert_eq!(settings.slots[0].1.interval_hours, 5);
+  assert!(!settings.slots[1].1.enabled);
+}
+
+#[tokio::test]
 async fn settings_refusals_match_bun() {
   let _guard = test_guard();
   let fx = make_fixture();

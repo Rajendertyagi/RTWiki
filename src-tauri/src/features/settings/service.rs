@@ -109,6 +109,45 @@ pub async fn write_backup_settings(
   .await
 }
 
+/// One slot's requested change from `PUT /api/backup/settings`. `None`
+/// fields are left as stored.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BackupSlotUpdate {
+  pub slot: String,
+  pub enabled: Option<bool>,
+  pub interval_hours: Option<i64>,
+}
+
+/// Reads, merges, validates and writes the backup schedule in one DB closure,
+/// so two concurrent PUTs cannot interleave between the read and the write and
+/// lose an update.
+pub async fn merge_backup_settings(
+  worker: &DbWorker,
+  updates: Vec<BackupSlotUpdate>,
+) -> SettingsResult<BackupSettings> {
+  repo::run(worker, move |conn| {
+    let mut current = repo::read_backup_settings_core(conn);
+    for update in &updates {
+      let Some(target) = current
+        .slots
+        .iter_mut()
+        .find(|(name, _)| name == &update.slot)
+        .map(|(_, settings)| settings)
+      else {
+        continue;
+      };
+      if let Some(enabled) = update.enabled {
+        target.enabled = enabled;
+      }
+      if let Some(hours) = update.interval_hours {
+        target.interval_hours = hours;
+      }
+    }
+    repo::write_backup_settings_core(conn, &current)
+  })
+  .await
+}
+
 /// Stamps a backup slot as taken (`recordBackupRun`): the stamp is
 /// `new Date().toISOString()` at call time, as Bun takes it.
 pub async fn record_backup_run(

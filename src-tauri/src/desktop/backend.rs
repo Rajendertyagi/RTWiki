@@ -189,38 +189,39 @@ fn start_embedded_backend(app: AppHandle) {
   });
 }
 /// Watches the HTTP shutdown signal (set by `POST /api/shutdown` or a
-/// successful restore) and runs the bounded shutdown sequence.
+/// successful restore) and runs the bounded shutdown sequence through the
+/// extracted [`EmbeddedBackend::shutdown_on_signal`].
 ///
-/// The shutdown itself is handed to a plain thread: the listener drain waits
-/// synchronously for the serve task, which must never be starved of runtime
-/// workers. The app stays open afterwards (the restore UI tells the user to
-/// reopen RTWiki), exactly as the sidecar model left the shell running when its
-/// child exited.
+/// The drain is now async (oneshot + timeout), so it runs on the runtime
+/// instead of parking a thread. The app stays open afterwards (the restore UI
+/// tells the user to reopen RTWiki), exactly as the sidecar model left the
+/// shell running when its child exited.
 fn watch_embedded_shutdown(app: AppHandle, backend: Arc<EmbeddedBackend>) {
-  let signal = backend.shutdown_signal();
   tauri::async_runtime::spawn(async move {
-    signal.cancelled().await;
+    let outcome = backend.shutdown_on_signal(Lifecycle::default_shutdown_deadline()).await;
     log::info!("Backend shutdown requested through the HTTP API");
-    std::thread::spawn(move || {
-      let outcome = tauri::async_runtime::block_on(
-        backend.shutdown(Lifecycle::default_shutdown_deadline()),
-      );
-      match outcome {
-        ShutdownOutcome::Ok { full_save_ok } => {
-          log::info!("Backend stopped after the HTTP request (full save: {full_save_ok:?})");
-        }
-        ShutdownOutcome::Failed {
-          stage,
-          error,
-          full_save_ok,
-        } => {
-          log::error!(
-            "Backend shutdown after the HTTP request failed at {stage:?}: {error} (full save: {full_save_ok:?})"
-          );
-        }
+    match outcome {
+      ShutdownOutcome::Ok { full_save_ok } => {
+        log::info!("Backend stopped after the HTTP request (full save: {full_save_ok:?})");
       }
-      let _ = app.emit(BACKEND_STOPPED_EVENT, ());
-    });
+      ShutdownOutcome::Failed {
+        stage,
+        error,
+        full_save_ok,
+      } => {
+        log::error!(
+          "Backend shutdown after the HTTP request failed at {stage:?}: {error} (full save: {full_save_ok:?})"
+        );
+      }
+      ShutdownOutcome::Deferred {
+        restore_in_progress,
+      } => {
+        log::warn!(
+          "Backend shutdown after the HTTP request was deferred (restore in progress: {restore_in_progress})"
+        );
+      }
+    }
+    let _ = app.emit(BACKEND_STOPPED_EVENT, ());
   });
 }
 

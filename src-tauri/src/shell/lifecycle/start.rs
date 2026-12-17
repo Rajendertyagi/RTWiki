@@ -1,0 +1,255 @@
+use super::super::markers;
+use super::super::startup::{self, StartupDecision};
+use super::types::{Lifecycle, LifecycleOptions, StartupOutcome, StartupReport};
+use crate::core::config::{
+  APP_VERSION, ATTACHMENTS_DIR, BACKUPS_DIR,
+};
+use crate::core::error::{CoreError, Result as CoreResult};
+use crate::core::logging::SharedLogger;
+use crate::features::attachments::models::{
+  DEFAULT_UNREFERENCED_MIN_AGE_MS, TRASHED_ATTACHMENT_RETENTION_DAYS,
+};
+use crate::features::attachments::service as attachments_service;
+use crate::features::backup::{
+  start_backup_schedule, sweep_partial_backups, BackupScheduleOptions,
+};
+use crate::features::pages::service as pages_service;
+use serde_json::json;
+use std::sync::atomic::AtomicBool;
+use std::sync::Mutex;
+use tokio::sync::Mutex as AsyncMutex;
+
+impl Lifecycle {
+  /// Runs the startup maintenance sequence and starts the backup schedule
+  /// (see the module docs for the order).
+  pub async fn start(options: LifecycleOptions) -> CoreResult<StartupOutcome> {
+    let LifecycleOptions {
+      data_dir,
+      worker,
+      logger,
+      host,
+      port,
+      schedule_check_interval,
+      schedule_kickoff,
+      stop_accepting,
+      existing_instance_probe,
+      restore_gate,
+    } = options;
+
+    // 1. Running-copy probe before touching anything. The caller may have
+    // probed already (the shell does, before opening the database), so reuse
+    // that result instead of paying for a second 2 s-bounded probe.
+    let probe = existing_instance_probe
+      .unwrap_or_else(|| startup::probe_existing_instance(&host, port));
+    match startup::decide_startup(&probe) {
+      StartupDecision::ExitExistingInstance { url } => {
+        logger.info(
+          "Existing RTWiki instance detected",
+          &[
+            ("event", json!("single_instance")),
+            ("port", json!(port)),
+            ("detected", json!(true)),
+          ],
+        );
+        logger.info(
+          "Exiting: existing RTWiki instance already running",
+          &[("event", json!("single_instance"))],
+        );
+        return Ok(StartupOutcome::ExistingInstance { url });
+      }
+      StartupDecision::WarnPortOccupied { status } => {
+        logger.warn(
+          "Port occupied by a different application",
+          &[
+            ("event", json!("single_instance")),
+            ("port", json!(port)),
+            ("detected", json!(false)),
+            ("status", json!(status)),
+          ],
+        );
+      }
+      StartupDecision::Continue => {}
+    }
+
+    // 2. Runtime directories (never for the empty test instance).
+    if !data_dir.as_os_str().is_empty() {
+      for dir in [
+        data_dir.clone(),
+        data_dir.join(ATTACHMENTS_DIR),
+        data_dir.join(BACKUPS_DIR),
+      ] {
+        std::fs::create_dir_all(&dir).map_err(CoreError::Io)?;
+      }
+    }
+    // Bun logs the data directory redacted; the redaction context (exe dir)
+    // is only available to Phase 9's shell wiring, so no path is logged here.
+    logger.info(
+      "RTWiki starting",
+      &[
+        ("event", json!("startup")),
+        ("version", json!(APP_VERSION)),
+      ],
+    );
+    step(
+      &logger,
+      "single_instance_check",
+      &[("detected", json!(false)), ("port", json!(port))],
+    );
+
+    let mut report = StartupReport::default();
+
+    // 3. Crash marker: only after the running-copy check.
+    report.previous_run_unclean = markers::previous_run_was_unclean(&data_dir);
+    if report.previous_run_unclean {
+      logger.warn(
+        "Previous run did not close cleanly",
+        &[("event", json!("startup_unclean_previous_run"))],
+      );
+      // Report once, then clear so later clean starts do not repeat it.
+      markers::clear_clean_exit_marker(&data_dir);
+    }
+
+    // 4. Leftover backup `.partial` files.
+    step(&logger, "sweep_partial_backups", &[]);
+    if !data_dir.as_os_str().is_empty() {
+      report.partial_backups_removed = sweep_partial_backups(&data_dir, logger.as_ref())
+        .map_err(CoreError::Io)?;
+    }
+
+    // 5. Recovery prune then trashed purge, one guarded step.
+    step(&logger, "recovery_prune", &[]);
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let recovery: std::result::Result<_, String> = async {
+      let pruned = pages_service::prune_recovery_data(&worker)
+        .await
+        .map_err(|err| err.to_string())?;
+      let purged = attachments_service::purge_expired_trashed_attachments(
+        &worker,
+        now_ms,
+        TRASHED_ATTACHMENT_RETENTION_DAYS,
+      )
+      .await
+      .map_err(|err| err.to_string())?;
+      Ok((pruned, purged))
+    }
+    .await;
+    match recovery {
+      Ok((pruned, purged)) => {
+        report.operations_pruned = pruned.operations_deleted;
+        report.revisions_pruned = pruned.revisions_deleted;
+        report.trashed_attachments_purged = purged.purged.len();
+        if report.operations_pruned > 0
+          || report.revisions_pruned > 0
+          || report.trashed_attachments_purged > 0
+        {
+          logger.info(
+            "Recovery prune completed",
+            &[
+              ("event", json!("startup")),
+              ("action", json!("recovery_prune")),
+              ("operationsDeleted", json!(pruned.operations_deleted)),
+              ("revisionsDeleted", json!(pruned.revisions_deleted)),
+              ("attachmentsPurged", json!(purged.purged.len())),
+              ("bytesReclaimed", json!(purged.bytes)),
+            ],
+          );
+        }
+      }
+      Err(detail) => {
+        // A failed pass rolls its own transaction back; stale recovery data
+        // is not a reason to refuse to start.
+        report.recovery_failed = true;
+        logger.warn(
+          "Recovery prune failed",
+          &[
+            ("event", json!("startup")),
+            ("action", json!("recovery_prune")),
+            ("detail", json!(detail)),
+          ],
+        );
+      }
+    }
+
+    // 6. Unreferenced-attachment reclaim.
+    step(&logger, "reclaim_attachments", &[]);
+    match attachments_service::reclaim_unreferenced_attachments(
+      &worker,
+      DEFAULT_UNREFERENCED_MIN_AGE_MS,
+      now_ms,
+    )
+    .await
+    {
+      Ok(reclaimed) => {
+        report.attachments_reclaimed = reclaimed.reclaimed.len();
+        if !reclaimed.reclaimed.is_empty() || !reclaimed.failed.is_empty() {
+          logger.info(
+            "Reclaimed unreferenced attachments",
+            &[
+              ("event", json!("startup")),
+              ("action", json!("reclaim_attachments")),
+              ("reclaimed", json!(reclaimed.reclaimed.len())),
+              ("bytes", json!(reclaimed.bytes)),
+              ("failed", json!(reclaimed.failed.len())),
+              ("tooYoung", json!(reclaimed.too_young.len())),
+            ],
+          );
+        }
+        for failure in &reclaimed.failed {
+          logger.warn(
+            "Could not reclaim an unreferenced attachment",
+            &[
+              ("event", json!("startup")),
+              ("action", json!("reclaim_attachments")),
+              ("detail", json!(failure.reason)),
+            ],
+          );
+        }
+      }
+      Err(err) => {
+        report.reclaim_failed = true;
+        logger.warn(
+          "Attachment reclaim pass failed",
+          &[
+            ("event", json!("startup")),
+            ("action", json!("reclaim_attachments")),
+            ("detail", json!(err.to_string())),
+          ],
+        );
+      }
+    }
+
+    // 7. Backup schedule (stopped first thing at shutdown).
+    step(&logger, "backup_schedule", &[]);
+    let mut schedule_options =
+      BackupScheduleOptions::new(data_dir.clone(), worker.clone(), logger.clone());
+    schedule_options.check_interval = schedule_check_interval;
+    schedule_options.kickoff = schedule_kickoff;
+    let schedule = start_backup_schedule(schedule_options);
+    report.schedule_started = schedule.is_some();
+
+    Ok(StartupOutcome::Started {
+      lifecycle: Self {
+        data_dir,
+        worker,
+        logger,
+        port,
+        schedule: Mutex::new(schedule),
+        stop_accepting,
+        stopped: AtomicBool::new(false),
+        restore_gate: restore_gate.unwrap_or_else(|| crate::features::backup::restore_gate().clone()),
+        shutdown: AsyncMutex::new(None),
+      },
+      report,
+    })
+  }
+}
+
+/// Bun's `step(name, detail)` helper (`bootstrap.ts:360-362`).
+pub(super) fn step(logger: &SharedLogger, name: &str, detail: &[(&str, serde_json::Value)]) {
+  let mut context: Vec<(&str, serde_json::Value)> = vec![
+    ("event", json!("bootstrap_step")),
+    ("step", json!(name)),
+  ];
+  context.extend(detail.iter().cloned());
+  logger.info(&format!("Bootstrap step: {name}"), &context);
+}

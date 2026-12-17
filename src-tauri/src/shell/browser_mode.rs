@@ -31,6 +31,31 @@ pub fn should_open_browser(browser_mode: bool, no_open: bool) -> bool {
   browser_mode && !no_open
 }
 
+/// What a second launch does in the already-running instance.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SecondLaunchAction {
+  /// A main window exists: bring it forward.
+  FocusWindow,
+  /// No main window (browser mode): open the system browser at the running
+  /// backend's port, so the user sees something instead of a no-op.
+  OpenBrowser,
+  /// No main window and `--no-open`: deliberately open nothing.
+  Nothing,
+}
+
+/// The second-launch decision. A main window always wins: it is focused
+/// whatever the flags say. Without one, the running backend is opened in the
+/// browser, unless `--no-open` asks for nothing.
+pub fn second_launch_action(has_main_window: bool, no_open: bool) -> SecondLaunchAction {
+  if has_main_window {
+    SecondLaunchAction::FocusWindow
+  } else if no_open {
+    SecondLaunchAction::Nothing
+  } else {
+    SecondLaunchAction::OpenBrowser
+  }
+}
+
 #[cfg(test)]
 mod tests {
   use super::*;
@@ -49,5 +74,16 @@ mod tests {
     // Desktop mode never opens the browser, whatever --no-open says.
     assert!(!should_open_browser(false, false));
     assert!(!should_open_browser(false, true));
+  }
+
+  #[test]
+  fn a_second_launch_focuses_the_window_or_opens_the_browser_when_there_is_none() {
+    // Windowed instance: focus wins, whatever the flags say.
+    assert_eq!(second_launch_action(true, false), SecondLaunchAction::FocusWindow);
+    assert_eq!(second_launch_action(true, true), SecondLaunchAction::FocusWindow);
+    // Browser mode has no window: open the browser at the running backend,
+    // and honour --no-open.
+    assert_eq!(second_launch_action(false, false), SecondLaunchAction::OpenBrowser);
+    assert_eq!(second_launch_action(false, true), SecondLaunchAction::Nothing);
   }
 }

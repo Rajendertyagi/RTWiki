@@ -111,8 +111,7 @@ fn has_foreign_key_violations(conn: &Connection) -> rusqlite::Result<bool> {
   Ok(rows.next()?.is_some())
 }
 
-/// Step 6: the backup's `_migrations` against the running build's required
-/// set (`schemaMatchesBuild`, `validation.ts:110-153`).
+/// Step 6: the backup's `_migrations` against the running build's required/// set (`schemaMatchesBuild`, `validation.ts:110-153`).
 ///
 /// Rejects in both directions. A backup carrying a migration this build has
 /// never heard of was written by a newer RTWiki, and restoring it would run
@@ -256,6 +255,19 @@ pub fn validate_backup_file_with_required(
   }
 }
 
+/// `PRAGMA quick_check` on a finished backup file, through its own read-only
+/// connection (rusqlite 0.43's [`Connection::pragma_query_value`]).
+///
+/// `quick_check` is the cheap counterpart of `integrity_check`: it verifies
+/// the b-tree structure but skips the index-order checks. It is enough to
+/// stop a corrupted `VACUUM INTO` output from replacing a good slot. A throw
+/// is a failure, exactly as in [`passes_integrity_check`].
+pub fn quick_check_file(path: &Path) -> rusqlite::Result<bool> {
+  let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+  let first_row: String = conn.pragma_query_value(None, "quick_check", |row| row.get(0))?;
+  Ok(first_row == "ok")
+}
+
 /// Whether the live database is mid-migration, in which case a one-file
 /// backup would silently omit attachment bytes that still live in
 /// `data/attachments/` (`countAttachmentsAwaitingBytes`,
@@ -340,6 +352,38 @@ mod tests {
       validate_backup_file_with_required(&empty, &[], logger().as_ref()),
       ValidationOutcome::Err(BackupValidationReason::NotADatabase)
     );
+    let _ = std::fs::remove_dir_all(&dir);
+  }
+
+  #[test]
+  fn quick_check_accepts_a_valid_database_and_refuses_corruption() {
+    let dir = std::env::temp_dir().join(format!("rtwiki-quickcheck-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let good = dir.join("good.sqlite");
+    {
+      let conn = Connection::open(&good).expect("db");
+      conn
+        .execute_batch("CREATE TABLE t (x); INSERT INTO t VALUES (1);")
+        .expect("schema");
+    }
+    assert_eq!(quick_check_file(&good), Ok(true));
+
+    // Truncated past the header: the pragma throws, and a throw is a failure.
+    let bytes = std::fs::read(&good).expect("read");
+    let truncated = dir.join("truncated.sqlite");
+    std::fs::write(&truncated, &bytes[..bytes.len() / 2]).expect("truncate");
+    assert!(
+      !matches!(quick_check_file(&truncated), Ok(true)),
+      "a truncated database never passes"
+    );
+
+    // Not a database at all: an error, never a pass.
+    let garbage = dir.join("garbage.sqlite");
+    std::fs::write(&garbage, b"not a database at all").expect("garbage");
+    assert!(quick_check_file(&garbage).is_err());
+
+    // Missing file: an error too.
+    assert!(quick_check_file(&dir.join("missing.sqlite")).is_err());
     let _ = std::fs::remove_dir_all(&dir);
   }
 

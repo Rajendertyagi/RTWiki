@@ -52,17 +52,20 @@ fn try_shutdown_child(child: &mut Child, port: u16) -> Result<(), String> {
 /// close → marker removal → logger close). Sidecar rollback mode keeps the
 /// previous ownership story: the Job Object ties the child to this shell and a
 /// borrowed server is never touched.
-pub(crate) fn graceful_shutdown(app: &AppHandle, reason: &str) {
+///
+/// Returns false when the shutdown was deferred because a restore is still
+/// swapping the database: the caller must then keep the process alive.
+pub(crate) fn graceful_shutdown(app: &AppHandle, reason: &str) -> bool {
   let Some(state) = app.try_state::<ShellState>() else {
     log::warn!("Graceful shutdown ({reason}) with no shell state");
-    return;
+    return true;
   };
   if state
     .shutdown_done
     .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
     .is_err()
   {
-    return;
+    return true;
   }
   log::info!("Graceful shutdown started ({reason})");
   set_quitting(&state);
@@ -88,10 +91,10 @@ pub(crate) fn graceful_shutdown(app: &AppHandle, reason: &str) {
       log::info!("Graceful shutdown: using a borrowed server; leaving it running");
     }
     log::info!("Graceful shutdown complete ({reason})");
-    return;
+    return true;
   }
 
-  match state.backend.wait(BACKEND_STARTUP_QUIT_GRACE) {
+  let completed = match state.backend.wait(BACKEND_STARTUP_QUIT_GRACE) {
     Some(BackendEntry::Running(backend)) => {
       let outcome = tauri::async_runtime::block_on(
         backend.shutdown(Lifecycle::default_shutdown_deadline()),
@@ -99,6 +102,7 @@ pub(crate) fn graceful_shutdown(app: &AppHandle, reason: &str) {
       match outcome {
         ShutdownOutcome::Ok { full_save_ok } => {
           log::info!("Graceful shutdown: embedded backend stopped (full save: {full_save_ok:?})");
+          true
         }
         ShutdownOutcome::Failed {
           stage,
@@ -108,28 +112,50 @@ pub(crate) fn graceful_shutdown(app: &AppHandle, reason: &str) {
           log::error!(
             "Graceful shutdown: embedded backend failed at {stage:?}: {error} (full save: {full_save_ok:?})"
           );
+          true
+        }
+        ShutdownOutcome::Deferred {
+          restore_in_progress,
+        } => {
+          log::warn!(
+            "Graceful shutdown deferred: a restore is still running (restore in progress: {restore_in_progress})"
+          );
+          false
         }
       }
     }
     Some(BackendEntry::Borrowed { url }) => {
       log::info!("Graceful shutdown: using a borrowed server at {url}; leaving it running");
+      true
     }
     Some(BackendEntry::Failed(message)) => {
       log::warn!("Graceful shutdown: the embedded backend did not start: {message}");
+      true
     }
     None => {
       log::warn!(
         "Graceful shutdown: the embedded backend was still starting; its thread completes the shutdown"
       );
+      true
     }
-  }
+  };
   log::info!("Graceful shutdown complete ({reason})");
+  completed
 }
 
 pub(crate) fn quit_app(app: &AppHandle) {
-  graceful_shutdown(app, "quit");
-  permit_exit();
-  app.exit(0);
+  if graceful_shutdown(app, "quit") {
+    permit_exit();
+    app.exit(0);
+  } else {
+    // The restore is still swapping files: exiting now could kill it mid-
+    // swap. Stay open; the restore's own completion requests shutdown, and a
+    // later quit attempt may run the sequence again.
+    log::warn!("Quit deferred: a restore is still running; RTWiki stays open to protect the database");
+    if let Some(state) = app.try_state::<ShellState>() {
+      state.shutdown_done.store(false, Ordering::Release);
+    }
+  }
 }
 
 /// Set just before a programmatic exit, so the `ExitRequested` event that
@@ -151,9 +177,19 @@ pub(crate) fn on_exit_requested(app: &AppHandle, api: &tauri::ExitRequestApi) {
   api.prevent_exit();
   let app = app.clone();
   std::thread::spawn(move || {
-    graceful_shutdown(&app, "exit-requested");
-    permit_exit();
-    app.exit(0);
+    if graceful_shutdown(&app, "exit-requested") {
+      permit_exit();
+      app.exit(0);
+    } else {
+      // A restore is still running: do not exit under it. The restore's own
+      // completion requests shutdown; a later exit attempt can retry.
+      log::warn!(
+        "Exit deferred: a restore is still running; RTWiki stays open to protect the database"
+      );
+      if let Some(state) = app.try_state::<ShellState>() {
+        state.shutdown_done.store(false, Ordering::Release);
+      }
+    }
   });
 }
 

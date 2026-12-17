@@ -121,6 +121,28 @@ fn interop_shell_reads_and_writes_same_db() {
 }
 
 #[test]
+fn settings_fail_fast_while_a_restore_is_swapping() {
+  // The shell's synchronous settings access must not open the database file
+  // while a restore is moving/copying it. An isolated gate keeps this test
+  // independent of the process-wide one.
+  let db = TestDb::new();
+  db.set(SETTINGS_KEY_WINDOW_GEOMETRY, "{\"x\":10}");
+  let gate = crate::features::backup::RestoreGate::new();
+  let swap = gate.begin_swap();
+  assert_eq!(read_setting_with_gate(&db.dir, SETTINGS_KEY_WINDOW_GEOMETRY, &gate), None);
+  assert!(!write_setting_with_gate(&db.dir, SETTINGS_KEY_WINDOW_GEOMETRY, "{\"x\":20}", &gate));
+  // Nothing was written during the swap.
+  assert_eq!(read_setting(&db.dir, SETTINGS_KEY_WINDOW_GEOMETRY).as_deref(), Some("{\"x\":10}"));
+  drop(swap);
+  // Once the swap ends both work again.
+  assert!(write_setting_with_gate(&db.dir, SETTINGS_KEY_WINDOW_GEOMETRY, "{\"x\":20}", &gate));
+  assert_eq!(
+    read_setting_with_gate(&db.dir, SETTINGS_KEY_WINDOW_GEOMETRY, &gate).as_deref(),
+    Some("{\"x\":20}")
+  );
+}
+
+#[test]
 fn cross_build_interop_bun_writes_rusqlite_reads() {
   // Real cross-build proof (plan §6.4): the server's bun:sqlite writes the
   // settings table while the shell's rusqlite reads the SAME file at the same

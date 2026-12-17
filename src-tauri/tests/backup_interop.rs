@@ -410,7 +410,7 @@ async fn bun_backup_is_validated_and_restored_by_rust() {
     &fx.worker,
     &fx.data_dir(),
     "rtwiki-backup-daily",
-    logger().as_ref(),
+    logger(),
     chrono::Utc::now(),
   )
   .await;
