@@ -2,8 +2,9 @@
 
 | Field | Value |
 |---|---|
-| Status | Proposed — research and implementation plan only |
+| Status | Proposed — revised direction; plan only, no application implementation |
 | Date | 2026-12-18 |
+| Plan revision | 2 — Mermaid v13 + RTWiki Diagram Studio direction |
 | Repository | Rajendertyagi/RTWiki |
 | Audited branch | feature/rust-backend-migration |
 | Audited commit | 0bfb38d8f15a2fc86b4e7c0d2847dbd3239d82fb |
@@ -29,7 +30,15 @@ The target experience should provide:
 7. Consistent behaviour on every host render surface and a clear, deliberate boundary for the inert File Note preview.
 8. Full fidelity, compatibility and security verification—not merely a test that an SVG element exists.
 
-**Recommendation:** keep RTWiki a text-first diagram system. Improve the editor and preview around the source; do not replace Mermaid with a separate freeform canvas. Preserve RTWiki's existing resize, pan, zoom, fit, fullscreen and multi-block workspace behaviour.
+**Recommendation:** evolve this into an RTWiki-native, knowledge-base-aware **Diagram Studio**, with Mermaid remaining the primary editable source format. The Studio should combine a professional source editor, interactive preview, source-to-diagram navigation, useful examples, robust exports and links back into the wiki. Preserve the existing resize, pan, zoom, fit, fullscreen, multi-block, reorder and autosave behaviour.
+
+This is deliberately not a proposal to replace Mermaid with a freeform canvas or to embed another complete diagramming product. The work is staged:
+
+1. **Core v13 migration (M0–M7):** secure renderer, full package coverage, CodeMirror language tooling, cross-surface consistency and presentation/export quality.
+2. **RTWiki-native Studio capabilities (M8):** page-aware node references/backlinks, improved navigation and user-invoked AI assistance, built on existing RTWiki services where possible.
+3. **Optional visual-copy bridge (M9):** evaluate converting selected Mermaid diagrams into separate editable Excalidraw/draw.io copies. This is not required for v13 completion and must never overwrite the original source.
+
+The core experience remains source-first and offline-capable. New capabilities must preserve strict rendering security, predictable resource use and the current storage model unless a separately reviewed ADR approves a change.
 
 ## 2. Audit baseline: what exists today
 
@@ -338,6 +347,24 @@ Use a measured policy for small versus large diagrams if worker startup overhead
 
 Official source: [Rendering in a Web Worker with a timeout](https://mermaid.js.org/config/web-worker.html).
 
+### 4.3 Diagram Studio product architecture
+
+The target Studio should be assembled from RTWiki-owned components, not from a second diagram product:
+
+| Layer | Responsibility | Contract |
+|---|---|---|
+| Source editor | CodeMirror 6, language service, formatting, snippets and diagnostics | One shared component for Rich Note and Diagram page |
+| Renderer | The single Mermaid v13 service and shared diagram dispatcher | Typed render result; strict security; bounded work |
+| Preview/navigation | SVG preview, source ↔ diagram selection, node search/focus and viewport controls | Operates only on sanitised output; capability-gated by diagram grammar |
+| Catalogue | Searchable, categorised templates and practical examples | Generated from one manifest; every visible example has a passing fixture |
+| Knowledge integration | Explicit links from diagram symbols to RTWiki pages and derived backlinks | RTWiki-owned target resolver; no arbitrary external URL trust |
+| Assistance | User-invoked explanation, repair and generation actions | Existing AI integration where available; validate and diff before applying |
+| Export/interchange | SVG, PNG, source and supported text formats; optional editable-copy experiment | Never mutates the saved Mermaid source |
+
+Do not duplicate the renderer, invent a parallel autosave system, or introduce a second configuration in an individual surface. New page-reference metadata or persistence must be designed against the actual page/link model and approved through an ADR before a schema change.
+
+**Security boundary:** Mermaid text remains untrusted input. Keep securityLevel set to strict; do not enable JavaScript callbacks, arbitrary navigation, loose mode or HTML labels to implement wiki links. Resolve any RTWiki page target through a narrow allowlisted application service. If strict-mode Mermaid output cannot express the desired link safely, keep the mapping outside the Mermaid source and attach it in the host layer after sanitisation.
+
 ## 5. Theme, layout and compatibility policy
 
 ### 5.1 Preserve existing stored diagrams
@@ -602,6 +629,41 @@ Relevant interaction patterns include a clear infinite-canvas pan/zoom model, ke
 
 RTWiki already has pan/zoom and a text-first Mermaid model. Borrow keyboard reachability, discoverability and navigation ideas where appropriate. Do not introduce Excalidraw as a replacement for Mermaid or add a freeform graph editor as part of this upgrade.
 
+### 11.3 Excalidraw and Mermaid-to-Excalidraw
+
+Repositories studied: [Excalidraw](https://github.com/excalidraw/excalidraw) and [Mermaid to Excalidraw](https://github.com/excalidraw/mermaid-to-excalidraw).
+
+Useful product patterns:
+- Infinite-canvas navigation, a minimap, keyboard-first flowchart creation, command search, reusable shape libraries and PNG/SVG/clipboard export.
+- Mermaid-to-Excalidraw creates editable shapes, arrows and text for a bounded subset rather than simply embedding an SVG.
+- The current documented converter supports editable conversion for Flowchart (including Swimlanes), Sequence, Class, ER and State diagrams. Other supported parser cases may be inserted as an image; this is not universal, lossless conversion.
+
+RTWiki should borrow navigation and discoverability patterns. The converter is a candidate for the isolated M9 experiment only. A conversion must create a new visual copy, disclose unsupported/lossy cases and preserve the original Mermaid source unchanged.
+
+Excalidraw's editor package is MIT licensed. The converter's exact dependency and asset licences must still be checked at the version selected for any implementation.
+
+### 11.4 draw.io
+
+Repository and workflow studied: [jgraph/drawio](https://github.com/jgraph/drawio) and [draw.io Mermaid editing documentation](https://www.drawio.com/docs/manual/mermaid/).
+
+draw.io can convert Mermaid into native editable shapes inside a Mermaid container group while retaining the source for later regeneration. Style changes can survive regeneration, but manual geometry and connector routing are discarded when the source is regenerated. That trade-off must be explicit in any RTWiki conversion workflow.
+
+The repository's application source is Apache-2.0, but its icon sets, stencils and templates carry additional terms. Do not copy or redistribute those assets without checking each applicable licence. Evaluate draw.io as an optional interchange path, not as a second embedded editor in the core Studio.
+
+### 11.5 Obsidian Excalidraw integration
+
+Repository studied: [obsidian-excalidraw-plugin](https://github.com/zsviczian/obsidian-excalidraw-plugin).
+
+Useful knowledge-base patterns include diagrams stored as first-class vault documents, links/backlinks between drawings and notes, metadata/tags, embedded note content and predictable image exports. These are product-design references for RTWiki's M8 knowledge integration.
+
+The plugin repository is AGPL-3.0. Use it to study behaviour and UX only; do not copy code or assets into RTWiki without a separate licence review.
+
+### 11.6 D2 and tldraw: explicit non-goals
+
+[D2](https://github.com/d2lang/d2) is a separate text-to-diagram language with validation, structured diagnostics, formatting and multiple layout/output capabilities. Its project is MPL-2.0. It is worth revisiting as a separate renderer only after Mermaid v13 and the existing Mermaid/PlantUML/Graphviz dispatcher are stable. Do not add D2 to this migration.
+
+[tldraw](https://github.com/tldraw/tldraw) offers a capable infinite-canvas SDK, but its current SDK licence requires a valid trial, commercial or hobby key for production use. It is not an approved RTWiki dependency unless the owner explicitly accepts that licensing and operational requirement.
+
 ## 12. Phased implementation plan
 
 Each phase should be independently reviewable. No phase is complete because its code compiles; it must satisfy its acceptance gate.
@@ -710,6 +772,8 @@ Each phase should be independently reviewable. No phase is complete because its 
 - Build one shared MermaidSourceEditor.
 - Replace the two Mantine textareas without duplicating draft/render logic.
 - Add diagnostics, autocomplete, hover, folding, go-to-definition/references, rename and source-to-SVG mapping where supported.
+- Implement two-way source/preview navigation for supported grammars: cursor/selection highlights the matching visual symbol, and selecting a visual symbol moves the editor to its source range.
+- Add source-aware diagnostics and a clear capability matrix. Do not imply symbol navigation works for a grammar when the upstream service does not provide the required mapping.
 - Provide a plain-text fallback for grammars without official language-service support.
 - Preserve editor state, keyboard behaviour, autosave and lifecycle disposal.
 
@@ -725,9 +789,11 @@ Each phase should be independently reviewable. No phase is complete because its 
 **Work**
 - Display structured syntax errors and non-fatal warnings.
 - Preserve the last valid preview and show when it is stale.
-- Add a searchable, categorised examples library backed by the single manifest.
+- Add a searchable, categorised examples library backed by the single manifest. Include concise descriptions, practical examples and preview thumbnails; keep the catalogue discoverable rather than exposing all diagram families as one crowded toolbar.
 - Add explicit diagram themes and safe layout selection where appropriate.
-- Expand SVG/PNG/source/ASCII export and local source-file import.
+- Add node/text search with focus/zoom-to-result and a keyboard-accessible symbol outline. Evaluate a minimap for genuinely large diagrams; do not add one to every small preview by default.
+- Expand SVG/PNG/source/ASCII export, PNG sizing options and local .mmd/.mermaid source-file import. Keep SVG/PNG export based on the sanitised renderer output.
+- Add formatting and reusable snippets where the grammar/language service supports them; show a source diff before applying format or bulk changes.
 - Improve keyboard navigation, accessibility labels, focus states and small-screen editor/preview layout.
 - Preserve all existing resize/fit/zoom/pan/fullscreen/reorder/autosave semantics.
 
@@ -758,6 +824,63 @@ Each phase should be independently reviewable. No phase is complete because its 
 
 **Gate**
 - Full test suite green, no security regression, no unexplained visual change to old sources, and all acceptance criteria below met.
+
+### Phase M8 — RTWiki knowledge-aware Studio and AI assistance
+
+**Entry gate:** M0–M7 are complete, independently audited and green. M8 is a separate product increment; it must not delay or weaken the Mermaid v13 migration.
+
+**Work**
+
+- Audit the current RTWiki page-link, backlink, search, page-rename/delete and AI integration contracts before designing new storage or endpoints. Reuse existing services where they fit; do not invent parallel link or AI infrastructure.
+- Design a reviewed node-to-page reference contract. A reference must identify a real RTWiki page through the application's own resolver, survive page rename/move according to the chosen ID contract, and be visible/manageable by the user.
+- Prefer an RTWiki-owned symbol-reference map or equivalent structured metadata over trusting arbitrary URL directives in Mermaid source. If a source-level syntax is explored, accept only validated internal page targets and reject external schemes, malformed IDs and missing/unauthorised pages.
+- Derive page backlinks from explicit diagram references through the existing backlink mechanism, or document the reason a separately indexed relationship is required. Avoid duplicate backlink sources of truth.
+- Make referenced symbols keyboard accessible and visibly distinguish linked/unlinked symbols. Selecting one opens the corresponding RTWiki page through the normal page-navigation service.
+- Add explicit user-invoked AI actions where the existing AI integration supports them: create a diagram from selected note text, explain a diagram, repair syntax, suggest layout/readability improvements and convert selected prose into a diagram.
+- AI results must be returned as candidate source, validated by the normal Mermaid parser/renderer, shown as a diff with preview, and applied only after an explicit user action. Never silently replace a saved diagram. Respect existing AI permissions, provider selection, privacy controls and offline/error states.
+- Add lifecycle tests for page rename, move, deletion, missing references, permission failures, stale source, cancelled AI calls and concurrent edits.
+- Record any persistence/API decision in a new ADR. Do not edit accepted ADRs in place or introduce an automatic migration of existing Mermaid source.
+
+**Deliverables**
+
+- Reviewed page-reference contract and ADR if persistence or API behaviour changes.
+- Working node-to-page navigation and backlinks for the supported diagram families.
+- User-invoked AI assistance with validated preview/diff/apply flow, if existing AI services pass the integration audit.
+- Cross-surface and lifecycle regression tests.
+
+**Gate**
+
+- No arbitrary external navigation can be introduced through diagram text.
+- No AI output is applied without explicit user approval.
+- Page rename/move/delete cannot leave silently broken references.
+- Existing note/page navigation, backlink counts and permission checks remain correct.
+
+### Phase M9 — Optional editable visual-copy experiment
+
+**Entry gate:** M0–M8 are stable, and the owner explicitly approves this separate experiment. M9 is not part of Mermaid v13 acceptance or the default delivery commitment.
+
+**Work**
+
+- Prototype Mermaid-to-Excalidraw conversion for the documented editable subset: Flowchart/Swimlanes, Sequence, Class, ER and State. Measure unsupported syntax, layout fidelity, edge routing, labels, style preservation and conversion failures.
+- Compare a draw.io interchange path. Confirm which source formats can be generated/consumed offline in RTWiki's WebView, how the Mermaid source is retained, and what happens to manual geometry on regeneration.
+- Build a conversion capability matrix. Unsupported diagram families must remain source-backed Mermaid/SVG or be clearly marked as flattened images; never imply they are editable native shapes.
+- Keep the original Mermaid block untouched. Conversion creates a separate copy/artifact with its own undo, save and export lifecycle. Never perform in-place or automatic lossy conversion.
+- Verify artifact persistence, file import/export, restore/backup behaviour, offline operation, bundle size, security boundary and accessibility before considering a user-facing feature.
+- Review the selected package versions, transitive dependencies, fonts, icons, stencils and templates against their licences. Do not copy AGPL plugin code or draw.io restricted assets. Do not use tldraw unless production licensing is explicitly approved.
+- Produce an architecture/UX/size/licensing decision record. Do not add a conversion dependency or schema until that decision is reviewed.
+
+**Deliverables**
+
+- A small technical spike and measured conversion matrix.
+- Licence and offline/runtime assessment.
+- A GO/NO-GO recommendation. A NO-GO result is a valid completion.
+
+**Gate**
+
+- Original source remains byte-for-byte unchanged.
+- Unsupported types degrade honestly and safely.
+- No unapproved licence or asset is introduced.
+- No persistence/schema or production dependency is added by the experiment alone.
 
 ## 13. Acceptance criteria
 
@@ -802,6 +925,23 @@ The work is complete only when all of the following are true.
 - [ ] Cold/warm rendering and bundle costs are measured against M0.
 - [ ] Large or adversarial diagrams remain bounded and do not freeze the editing surface.
 
+### Knowledge integration and AI (M8)
+
+- [ ] Symbol-to-page references use the RTWiki page resolver and cannot navigate to arbitrary external schemes.
+- [ ] Backlinks are derived from one authoritative relationship source and remain correct through rename, move, delete and permission changes.
+- [ ] Supported source/preview symbol mapping has keyboard-accessible selection and an explicit unsupported-grammar fallback.
+- [ ] AI actions are user-triggered, permission-aware and use existing RTWiki AI integration where suitable.
+- [ ] AI output is parsed/rendered, diffed and previewed before explicit apply; no silent overwrite occurs.
+- [ ] Existing source remains unchanged when AI is cancelled, invalid, stale or rejected.
+
+### Optional editable-copy experiment (M9; not a v13 release gate)
+
+- [ ] Conversion capability is documented per diagram family and syntax subset.
+- [ ] Unsupported content is visibly flattened or left as Mermaid; it is never falsely described as editable.
+- [ ] Conversion creates a separate artifact; original Mermaid source is unchanged.
+- [ ] The chosen converter, its transitive dependencies and all assets pass licence review.
+- [ ] No production package or schema change is approved without a separate owner decision and ADR.
+
 ## 14. Required verification matrix
 
 | Area | Unit/integration | Browser/e2e |
@@ -819,6 +959,12 @@ The work is complete only when all of the following are true.
 | Inert File Note preview | Runtime drift | Confirm Mermaid stays ordinary code |
 | Export | SVG dimensions and format tests | PNG/SVG/source/text export |
 | UI regression | Component tests | Resize, zoom, pan, fullscreen, reorder, autosave |
+| Source ↔ preview navigation | Language-service mapping tests | Cursor-to-symbol and symbol-to-source for supported grammars; fallbacks for unsupported types |
+| Node search and outline | Search/selection tests | Keyboard navigation, focus, zoom-to-result, large diagram performance |
+| Catalogue and import/export | Manifest, format and file tests | Search/category/preview, .mmd import, SVG/PNG/source/text export |
+| RTWiki page references (M8) | Resolver, permission and backlink tests | Open page, rename/move/delete, missing target and cross-surface behaviour |
+| AI assistance (M8) | Request cancellation, validation and diff tests | Explicit invoke, candidate preview, reject/apply and stale-edit protection |
+| Editable-copy experiment (M9) | Converter fidelity/licence checks | Separate artifact round-trip, unsupported-family fallback and original-source preservation |
 
 Do not reduce the acceptance criteria to "SVG exists". The existing tracker already demonstrates why that assertion is insufficient.
 
@@ -855,6 +1001,14 @@ The precise split can change after M1, but likely application scope includes:
 
 No persistence migration is expected. Mermaid source remains plain text in the current Rich Note and Visual Page structures.
 
+**Additional Studio scope expected only after M7 (M8/M9):**
+- Existing page-reference/backlink services and their tests, after an implementation audit identifies the actual owner paths.
+- Existing AI integration and UI entry points, after confirming supported actions and permission/privacy contracts.
+- A dedicated structured reference mapping or persistence change only if a reviewed ADR requires it.
+- Any Excalidraw/draw.io adapter, artifact schema or package only after M9 receives explicit GO approval.
+
+Do not assume these paths exist or create parallel services before auditing the current implementation.
+
 ## 16. Implementation discipline
 
 1. Follow the repository's established project protocol: plan review first, bounded implementation phases, then a separate verification/audit pass.
@@ -867,6 +1021,12 @@ No persistence migration is expected. Mermaid source remains plain text in the c
 8. Do not claim an untested surface is supported.
 9. Keep the plan and ADR history accurate; correct prior assumptions in new records rather than silently rewriting history.
 10. The final audit must be independent from the implementation agent and must inspect the complete changed tree, not just the files named in the original plan.
+11. Treat M0–M7 as the core Mermaid v13 release. M8 is a separate RTWiki product increment; M9 is an optional experiment, not a hidden dependency of M0–M7.
+12. Before M8, inspect actual page-link/backlink, permissions, search and AI implementations. Reuse them; do not guess file paths or add duplicate infrastructure.
+13. Keep diagram source untrusted. Any node-to-page feature must pass through an RTWiki-owned allowlisted resolver and must not require Mermaid loose mode.
+14. Any AI-generated or formatted source must be validated and presented as a diff before explicit apply. User-authored source is never silently overwritten.
+15. Any Mermaid-to-canvas conversion must create a separate artifact, declare unsupported/lossy conversions and pass dependency/asset licence review. Never replace the original Mermaid source.
+16. Do not introduce D2, a full draw.io editor, tldraw, or a second general-purpose canvas as part of the v13 migration.
 
 ## 17. Reference material
 
@@ -887,7 +1047,13 @@ No persistence migration is expected. Mermaid source remains plain text in the c
 ### Open-source implementation references
 
 - [Official Mermaid Live Editor](https://github.com/mermaid-js/mermaid-live-editor)
-- [Excalidraw](https://github.com/excalidraw/excalidraw)
+- [Excalidraw](https://github.com/excalidraw/excalidraw) — MIT editor; minimap, keyboard-first flowcharts, search/command palette and export patterns.
+- [Mermaid to Excalidraw](https://github.com/excalidraw/mermaid-to-excalidraw) — editable conversion subset; review support matrix and licence at the selected version.
+- [draw.io](https://github.com/jgraph/drawio) — Apache-2.0 source with separate asset terms.
+- [draw.io Mermaid conversion documentation](https://www.drawio.com/docs/manual/mermaid/) — native shape conversion and regeneration trade-offs.
+- [Obsidian Excalidraw plugin](https://github.com/zsviczian/obsidian-excalidraw-plugin) — knowledge-base integration patterns; AGPL-3.0, study UX only.
+- [D2](https://github.com/d2lang/d2) — separate text-diagram language, MPL-2.0; future evaluation only.
+- [tldraw SDK licence](https://github.com/tldraw/tldraw/blob/main/LICENSE.md) — production use requires an applicable licence key.
 
 ### RTWiki architecture/decisions
 
@@ -904,4 +1070,4 @@ No persistence migration is expected. Mermaid source remains plain text in the c
 
 ---
 
-**Decision requested before implementation:** approve the phase plan and M1 package-selection spike. Do not approve a blind mermaid 12.3.0 → 13.0.0 dependency-only change.
+**Decision requested before implementation:** review this revised direction and approve M0–M7 plus the M1 package-selection spike as the core Mermaid v13 work. M8 remains a separately gated RTWiki product increment; M9 remains optional and requires an explicit GO decision. Do not approve a blind mermaid 12.3.0 → 13.0.0 dependency-only change.
