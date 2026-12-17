@@ -25,15 +25,16 @@ describe('browser-mode restart message', () => {
 })
 
 describe('restart command guards', () => {
-  const main = readFileSync('src-tauri/src/lib.rs', 'utf8')
+  // The restart command lives in the split desktop backend module.
+  const backend = readFileSync('src-tauri/src/desktop/backend.rs', 'utf8')
 
   it('validates the port is a user port', () => {
-    expect(main).toContain('(1024..=65535).contains(&port)')
+    expect(backend).toContain('(1024..=65535).contains(&port)')
   })
 
   it('refuses to restart a borrowed server', () => {
-    expect(main).toContain('This server was started elsewhere and cannot be restarted here')
-    expect(main).toContain('if !owns')
+    expect(backend).toContain('This server was started elsewhere and cannot be restarted here')
+    expect(backend).toContain('if !owns')
   })
 
   it('is granted only to the app window origin', () => {
@@ -43,18 +44,31 @@ describe('restart command guards', () => {
 })
 
 describe('ownership is a process relationship, not a file', () => {
-  const sidecar = readFileSync('src-tauri/src/sidecar.rs', 'utf8')
-  const main = readFileSync('src-tauri/src/lib.rs', 'utf8')
+  // Both modules were split into folders; read every part.
+  const sidecar = [
+    'src-tauri/src/sidecar/mod.rs',
+    'src-tauri/src/sidecar/settings.rs',
+    'src-tauri/src/sidecar/health.rs',
+    'src-tauri/src/sidecar/process.rs',
+  ]
+    .map((path) => readFileSync(path, 'utf8'))
+    .join('\n')
+  const shell = [
+    'src-tauri/src/lib.rs',
+    'src-tauri/src/desktop/backend.rs',
+  ]
+    .map((path) => readFileSync(path, 'utf8'))
+    .join('\n')
 
   it('no owner marker or handshake flags remain', () => {
     expect(sidecar).not.toContain('SIDECAR_OWNER_FILENAME')
     expect(sidecar).not.toContain('restart-requested')
     expect(sidecar).not.toContain('shutdown-requested')
-    expect(main).not.toContain('read_sidecar_owner')
+    expect(shell).not.toContain('read_sidecar_owner')
   })
 
   it('the shell assigns its server to a Job Object', () => {
-    expect(main).toContain('SidecarJob::create()')
-    expect(main).toContain('assign(child.id())')
+    expect(shell).toContain('SidecarJob::create()')
+    expect(shell).toContain('assign(child.id())')
   })
 })

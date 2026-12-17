@@ -52,7 +52,7 @@
 //! repeated requests return the same outcome and log once.
 
 use super::markers;
-use super::startup::{self, StartupDecision};
+use super::startup::{self, ExistingInstanceProbe, StartupDecision};
 use crate::core::config::{
   APP_VERSION, ATTACHMENTS_DIR, BACKUPS_DIR, SHUTDOWN_DRAIN_TIMEOUT_MS,
   SHUTDOWN_FULL_SAVE_TIMEOUT_MS,
@@ -91,6 +91,9 @@ pub struct LifecycleOptions {
   pub schedule_check_interval: Option<Duration>,
   pub schedule_kickoff: Option<Duration>,
   pub stop_accepting: Option<StopAccepting>,
+  /// A running-copy probe the caller already took (the shell probes before
+  /// opening the database); `None` makes [`Lifecycle::start`] probe itself.
+  pub existing_instance_probe: Option<ExistingInstanceProbe>,
 }
 
 impl LifecycleOptions {
@@ -110,6 +113,7 @@ impl LifecycleOptions {
       schedule_check_interval: None,
       schedule_kickoff: None,
       stop_accepting: None,
+      existing_instance_probe: None,
     }
   }
 }
@@ -193,10 +197,14 @@ impl Lifecycle {
       schedule_check_interval,
       schedule_kickoff,
       stop_accepting,
+      existing_instance_probe,
     } = options;
 
-    // 1. Running-copy probe before touching anything.
-    let probe = startup::probe_existing_instance(&host, port);
+    // 1. Running-copy probe before touching anything. The caller may have
+    // probed already (the shell does, before opening the database), so reuse
+    // that result instead of paying for a second 2 s-bounded probe.
+    let probe = existing_instance_probe
+      .unwrap_or_else(|| startup::probe_existing_instance(&host, port));
     match startup::decide_startup(&probe) {
       StartupDecision::ExitExistingInstance { url } => {
         logger.info(

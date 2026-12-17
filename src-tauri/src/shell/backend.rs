@@ -410,10 +410,13 @@ pub async fn start_backend(
   let port = options.port;
 
   // 1. Running-copy probe before anything is created (`bootstrap.ts:287-345`).
-  match startup::probe_existing_instance(&host, port) {
+  // Taken once: the lifecycle below reuses this result instead of probing
+  // again after the database is open.
+  let probe = startup::probe_existing_instance(&host, port);
+  match &probe {
     ExistingInstanceProbe::Detected { url } => {
       log::info!("Existing RTWiki instance detected at {url}; not starting a second backend");
-      return Ok(BackendStart::ExistingInstance { url });
+      return Ok(BackendStart::ExistingInstance { url: url.clone() });
     }
     ExistingInstanceProbe::OccupiedByOther { status } => {
       // Bun warns and continues; the bind below reports the clear error.
@@ -504,6 +507,7 @@ pub async fn start_backend(
   lifecycle_options.schedule_check_interval = options.schedule_check_interval;
   lifecycle_options.schedule_kickoff = options.schedule_kickoff;
   lifecycle_options.stop_accepting = Some(stop_listener);
+  lifecycle_options.existing_instance_probe = Some(probe);
 
   let lifecycle = match Lifecycle::start(lifecycle_options).await {
     Ok(StartupOutcome::Started { lifecycle, report }) => {

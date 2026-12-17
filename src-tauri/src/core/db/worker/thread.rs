@@ -1,0 +1,293 @@
+use super::{CloseResult, DbWorker, Job, WorkerSpec, DB_WORKER_QUEUE_CAPACITY};
+use crate::core::config::SHUTDOWN_FULL_SAVE_TIMEOUT_MS;
+use crate::core::db::checkpoint::{full_save_to_main_file, FullSaveResult};
+use crate::core::db::migrations::run_migrations;
+use crate::core::db::pragmas::{apply_pragmas, check_integrity};
+use crate::core::error::{CoreError, Result};
+use rusqlite::Connection;
+use serde_json::json;
+use std::cell::RefCell;
+use std::sync::OnceLock;
+use std::time::Duration;
+use tokio::sync::mpsc;
+
+/// Spawns the worker thread. The thread owns its connection, drains the job
+/// queue until every sender is dropped, then runs the bounded full save and
+/// closes.
+pub(super) fn spawn_thread(
+  spec: WorkerSpec,
+) -> (
+  mpsc::Sender<Job>,
+  std::thread::JoinHandle<FullSaveResult>,
+  std::sync::mpsc::Receiver<Result<()>>,
+  std::sync::mpsc::Receiver<FullSaveResult>,
+) {
+  let WorkerSpec {
+    db_path,
+    attachments_dir,
+    logger,
+  } = spec;
+  let (sender, mut receiver) = mpsc::channel::<Job>(DB_WORKER_QUEUE_CAPACITY);
+  let (startup_tx, startup_rx) = std::sync::mpsc::sync_channel::<Result<()>>(1);
+  let (done_tx, done_rx) = std::sync::mpsc::channel::<FullSaveResult>();
+  let thread_logger = logger;
+  let handle = std::thread::spawn(move || -> FullSaveResult {
+    // --- Startup, on this thread, in bootstrap order ---
+    let startup: Result<Connection> = (|| {
+      if let Some(parent) = db_path.parent() {
+        if !parent.as_os_str().is_empty() {
+          std::fs::create_dir_all(parent)?;
+        }
+      }
+      let mut conn = Connection::open(&db_path)?;
+      let stale = apply_pragmas(&conn)?;
+      if !stale.is_empty() {
+        thread_logger.warn(
+          "Storage settings could not be fully applied to this database",
+          &[
+            ("event", json!("db_storage_pragmas_stale")),
+            ("pragmas", json!(stale.join(","))),
+          ],
+        );
+      }
+      thread_logger.info("Database connection established", &[("event", json!("db_init"))]);
+      run_migrations(&mut conn, &attachments_dir, thread_logger.as_ref())?;
+      if !check_integrity(&conn) {
+        thread_logger.error(
+          "Database integrity check failed",
+          &[("event", json!("db_integrity"))],
+        );
+        return Err(CoreError::IntegrityFailed(
+          "integrity_check did not report a single ok row".to_string(),
+        ));
+      }
+      Ok(conn)
+    })();
+
+    let mut conn = match startup {
+      Ok(conn) => {
+        let _ = startup_tx.send(Ok(()));
+        conn
+      }
+      Err(err) => {
+        let _ = startup_tx.send(Err(err));
+        return FullSaveResult::failure("database startup failed");
+      }
+    };
+
+    // --- Job loop: drain until every sender is dropped ---
+    // Each job is contained: a panic must not take the worker (and every
+    // later request) down with it.
+    ensure_panic_location_hook();
+    while let Some(job) = receiver.blocking_recv() {
+      if let Err(payload) =
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job(&mut conn)))
+      {
+        let location = take_panic_location().unwrap_or_else(|| "unknown location".to_string());
+        let message = panic_payload_message(payload.as_ref());
+        // A panicked job may have left a transaction open; roll it back so
+        // the next job starts from a clean connection state.
+        let rolled_back = if conn.is_autocommit() {
+          None
+        } else {
+          Some(conn.execute_batch("ROLLBACK").is_ok())
+        };
+        thread_logger.error(
+          "Database job panicked; the worker continues serving",
+          &[
+            ("event", json!("db_job_panicked")),
+            ("payload", json!(message)),
+            ("location", json!(location)),
+            ("rolledBack", json!(rolled_back)),
+          ],
+        );
+      }
+    }
+
+    // --- Shutdown: bounded full save, then close even on failure ---
+    // Refresh the query planner's statistics for this long-lived connection
+    // before the final checkpoint. Bounded by a short busy timeout (optimize
+    // may need a write lock for its stat tables) and non-fatal: a failure is
+    // logged and the checkpoint still runs with the configured timeout.
+    let configured_busy: i64 = conn
+      .query_row("PRAGMA busy_timeout", [], |row| row.get(0))
+      .unwrap_or(0);
+    let _ = conn.busy_timeout(Duration::from_millis(250));
+    if let Err(err) = conn.execute_batch("PRAGMA optimize") {
+      thread_logger.warn(
+        "PRAGMA optimize failed before shutdown",
+        &[
+          ("event", json!("db_optimize_failed")),
+          ("error", json!(err.to_string())),
+        ],
+      );
+    }
+    let _ = conn.busy_timeout(Duration::from_millis(configured_busy.max(0) as u64));
+    let result = full_save_to_main_file(&conn, SHUTDOWN_FULL_SAVE_TIMEOUT_MS);
+    if !result.ok {
+      thread_logger.error(
+        "Database full save failed",
+        &[
+          ("event", json!("db_full_save_failed")),
+          (
+            "detail",
+            json!(result.detail.clone().unwrap_or_else(|| "unknown".to_string())),
+          ),
+        ],
+      );
+    }
+    drop(conn);
+    let _ = done_tx.send(result.clone());
+    result
+  });
+
+  (sender, handle, startup_rx, done_rx)
+}
+
+/// A bounded wait for a worker thread: the close outcome, plus the thread's
+/// completion channel when it did not finish in time. The caller keeps the
+/// channel to observe the detached thread later (it must never be received
+/// from twice); on success it is consumed and `None` is returned.
+pub(super) type BoundedJoin = (CloseResult, Option<std::sync::mpsc::Receiver<FullSaveResult>>);
+
+/// The shared timeout outcome: the thread is detached and still running.
+fn close_timed_out(deadline: Duration) -> CloseResult {
+  CloseResult {
+    full_save: FullSaveResult::failure(format!(
+      "database worker did not shut down within {}ms",
+      deadline.as_millis()
+    )),
+    closed: false,
+  }
+}
+
+/// Waits for the worker thread at most `deadline`, returning whether it
+/// finished. Waiting uses the thread's own completion channel, so no polling
+/// is needed. On timeout the handle is dropped, which detaches the thread; it
+/// still drains and closes on its own, and the returned channel lets the
+/// caller wait for that.
+pub(super) fn join_bounded(
+  handle: std::thread::JoinHandle<FullSaveResult>,
+  done: std::sync::mpsc::Receiver<FullSaveResult>,
+  deadline: Duration,
+) -> BoundedJoin {
+  match done.recv_timeout(deadline) {
+    Ok(full_save) => {
+      let _ = handle.join();
+      (
+        CloseResult {
+          full_save,
+          closed: true,
+        },
+        None,
+      )
+    }
+    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => (close_timed_out(deadline), Some(done)),
+    // The thread died before reporting (startup failure or a panic): join it
+    // to collect the outcome instead of waiting forever.
+    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+      let full_save = handle.join().unwrap_or_else(|_| {
+        FullSaveResult::failure("database worker thread panicked during shutdown")
+      });
+      (
+        CloseResult {
+          full_save,
+          closed: true,
+        },
+        None,
+      )
+    }
+  }
+}
+
+/// Waits at most `deadline` for an already-detached close to report. The
+/// thread still owns the connection until it sends, so a timeout hands the
+/// channel back instead of dropping it: the caller can wait again later.
+pub(super) fn wait_for_detached(
+  done: std::sync::mpsc::Receiver<FullSaveResult>,
+  deadline: Duration,
+) -> BoundedJoin {
+  match done.recv_timeout(deadline) {
+    Ok(full_save) => (
+      CloseResult {
+        full_save,
+        closed: true,
+      },
+      None,
+    ),
+    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => (close_timed_out(deadline), Some(done)),
+    // The thread exited without reporting (startup failure or a panic):
+    // nothing owns the connection any more, so the close counts as finished.
+    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => (
+      CloseResult {
+        full_save: FullSaveResult::failure(
+          "database worker exited without reporting its full save",
+        ),
+        closed: true,
+      },
+      None,
+    ),
+  }
+}
+
+thread_local! {
+  /// Location of the most recent panic on this thread, filled by the chained
+  /// panic hook installed for the worker.
+  static LAST_PANIC_LOCATION: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+/// Installs (once per process) a panic hook that records the panic location
+/// per thread and then delegates to the previous hook. `catch_unwind` only
+/// hands back the payload; this is how the location reaches the log line
+/// without disturbing other threads' panic output.
+fn ensure_panic_location_hook() {
+  static INSTALLED: OnceLock<()> = OnceLock::new();
+  INSTALLED.get_or_init(|| {
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+      if let Some(location) = info.location() {
+        let location = format!("{}:{}:{}", location.file(), location.line(), location.column());
+        let _ = LAST_PANIC_LOCATION.try_with(|slot| {
+          if let Ok(mut slot) = slot.try_borrow_mut() {
+            *slot = Some(location);
+          }
+        });
+      }
+      previous(info);
+    }));
+  });
+}
+
+fn take_panic_location() -> Option<String> {
+  LAST_PANIC_LOCATION.with(|slot| slot.borrow_mut().take())
+}
+
+/// Best-effort text for a panic payload (`panic!("...")`, `panic!("{}", x)` or
+/// a non-string payload).
+fn panic_payload_message(payload: &(dyn std::any::Any + Send)) -> String {
+  if let Some(text) = payload.downcast_ref::<&str>() {
+    (*text).to_string()
+  } else if let Some(text) = payload.downcast_ref::<String>() {
+    text.clone()
+  } else {
+    "non-string panic payload".to_string()
+  }
+}
+
+impl std::fmt::Debug for DbWorker {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.debug_struct("DbWorker")
+      .field("shutdown", &self.is_shutdown())
+      .finish_non_exhaustive()
+  }
+}
+
+impl Drop for DbWorker {
+  fn drop(&mut self) {
+    // Dropping the sender lets the worker drain, checkpoint and close
+    // on its own thread; the JoinHandle is detached.
+    if let Ok(mut guard) = self.sender.lock() {
+      let _ = guard.take();
+    }
+  }
+}

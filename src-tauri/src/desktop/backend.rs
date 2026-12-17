@@ -1,0 +1,434 @@
+use super::lifecycle::{fatal, report_error, BACKEND_CRASHED_EVENT, BACKEND_STOPPED_EVENT};
+use super::state::{
+  backend_entry, shell_backend_mode, shell_port, take_child_from_state, BackendEntry, ShellState,
+};
+use super::window::{main_window, reveal_main_window};
+use crate::core::config::DEFAULT_HOST;
+use crate::geom;
+use crate::job;
+use crate::shell;
+use crate::shell::backend::{
+  BackendMode, BackendOptions, BackendStart, EmbeddedBackend, LISTENER_DRAIN_TIMEOUT,
+};
+use crate::shell::browser_mode::{loopback_url, should_open_browser};
+use crate::shell::lifecycle::{Lifecycle, ShutdownOutcome};
+use crate::sidecar;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tauri::{AppHandle, Emitter, Manager};
+
+/// Spawns a server this shell owns, puts it in the Job Object, records it in
+/// state, and waits for health. Returns true on success. The caller must have
+/// established that no server is already answering (a borrowed server is never
+/// replaced).
+fn spawn_owned_server(app: &AppHandle, port: u16) -> bool {
+  let exe_dir = match app.try_state::<ShellState>() {
+    Some(state) => state.paths.exe_dir.clone(),
+    None => return false,
+  };
+  match sidecar::spawn_sidecar(&exe_dir, port) {
+    Ok(mut child) => {
+      // Wait for health while ALSO watching our child. If the child exits at
+      // any point (e.g. the port was taken by a server the fast probe missed),
+      // fall back to borrowed mode instead of waiting the full boot timeout or
+      // claiming ownership of a server we did not start.
+      let started = Instant::now();
+      let deadline = started + sidecar::boot_timeout();
+      let mut child_exited = false;
+      let mut healthy = false;
+      loop {
+        if let Ok(Some(_)) = child.try_wait() { child_exited = true; break; }
+        if sidecar::health_ok(port) { healthy = true; break; }
+        if Instant::now() >= deadline { break; }
+        std::thread::sleep(Duration::from_millis(10));
+      }
+
+      if child_exited {
+        // Our server died. If another server is answering, borrow it; otherwise
+        // fail with a clear message. Never hang hidden waiting for health.
+        if sidecar::health_ok(port) {
+          if let Some(state) = app.try_state::<ShellState>() {
+            if let Ok(mut guard) = state.owns_server.lock() { *guard = false; }
+          }
+          log::info!("Spawned server exited (port in use); using the existing server on port {port} without owning it");
+          return true;
+        }
+        report_error(app, "The server exited and no existing server is answering. Check logs/rtwiki.log.");
+        return false;
+      }
+      if !healthy {
+        report_error(app, "The server did not become healthy in time. Check logs/rtwiki.log.");
+        return false;
+      }
+
+      // Our child is alive and healthy: tie it to this shell via the Job Object.
+      let job = job::SidecarJob::create();
+      let assigned = job.as_ref().map(|j| j.assign(child.id())).unwrap_or(false);
+      if let Some(state) = app.try_state::<ShellState>() {
+        if let Ok(mut guard) = state.job.lock() { *guard = job; }
+        if let Ok(mut guard) = state.child.lock() { *guard = Some(child); }
+        if let Ok(mut guard) = state.port.lock() { *guard = port; }
+        if let Ok(mut guard) = state.owns_server.lock() { *guard = true; }
+      }
+      if !assigned {
+        log::warn!("Could not assign the server to the Job Object; OS-level kill-on-exit is unavailable");
+      } else {
+        log::info!("Server assigned to the shell's Job Object");
+      }
+      true
+    }
+    Err(err) => {
+      report_error(app, &format!("Failed to spawn sidecar: {err}"));
+      false
+    }
+  }
+}
+
+/// Minimal crash detection: if the server this shell owns exits unexpectedly
+/// (not during shutdown or restart), emit an event so the UI can show a clear
+/// message with a Restart button. No respawn, no flags — the user decides.
+fn watch_owned_server(app: AppHandle) {
+  loop {
+    std::thread::sleep(Duration::from_secs(1));
+    let state = match app.try_state::<ShellState>() { Some(s) => s, None => break };
+    let quitting = state.quitting.lock().ok().map(|g| *g).unwrap_or(true);
+    if quitting { break; }
+    let owns = state.owns_server.lock().ok().map(|g| *g).unwrap_or(false);
+    if !owns { break; }
+    let exited = match state.child.lock() {
+      Ok(mut guard) => match guard.as_mut() {
+        Some(child) => matches!(child.try_wait(), Ok(Some(_))),
+        None => false,
+      },
+      Err(_) => false,
+    };
+    if exited {
+      log::warn!("Owned server exited unexpectedly; notifying the UI");
+      let _ = app.emit(BACKEND_CRASHED_EVENT, ());
+      break;
+    }
+  }
+}
+
+/// Starts (or borrows) the backend. Runs in parallel with WebView2 window
+/// creation so the slow window engine and the backend boot overlap. Never shows
+/// a dialog: on failure it logs (and the slot carries the message), and
+/// `navigate_and_reveal` (which runs after the window exists) shows a clear
+/// message instead of leaving a hidden window.
+pub(crate) fn start_server(app: AppHandle) {
+  let mode = app
+    .try_state::<ShellState>()
+    .map(|state| state.backend_mode)
+    .unwrap_or(BackendMode::Embedded);
+  if mode.uses_sidecar() {
+    start_sidecar_server(app);
+  } else {
+    start_embedded_backend(app);
+  }
+}
+/// Starts the embedded Rust backend on a worker thread and publishes it into
+/// the shell's [`BackendSlot`]. The Tauri window is created meanwhile; nothing
+/// is navigated until `/health` answers (or a failure is known).
+fn start_embedded_backend(app: AppHandle) {
+  let Some(state) = app.try_state::<ShellState>() else {
+    return;
+  };
+  let paths = state.paths.clone();
+  let port = state.port.lock().ok().map(|guard| *guard).unwrap_or(sidecar::DEFAULT_PORT);
+  drop(state);
+
+  std::thread::spawn(move || {
+    let options = BackendOptions {
+      host: DEFAULT_HOST.to_string(),
+      port,
+      schedule_check_interval: None,
+      schedule_kickoff: None,
+    };
+    let result = tauri::async_runtime::block_on(shell::backend::start_backend(&paths, options));
+    let entry = match result {
+      Ok(BackendStart::Running(backend)) => {
+        log::info!("Embedded Rust backend listening on {}", backend.url());
+        BackendEntry::Running(backend)
+      }
+      Ok(BackendStart::ExistingInstance { url }) => {
+        log::info!("Using an existing RTWiki server at {url}; this shell does not own it");
+        BackendEntry::Borrowed { url }
+      }
+      Err(err) => {
+        let message = err.to_string();
+        report_error(&app, &message);
+        BackendEntry::Failed(message)
+      }
+    };
+
+    // A quit that raced the startup: complete the shutdown here instead of
+    // leaving the database open until process exit.
+    let quitting = app
+      .try_state::<ShellState>()
+      .map(|state| *state.quitting.lock().unwrap_or_else(|e| e.into_inner()))
+      .unwrap_or(true);
+    if quitting {
+      if let BackendEntry::Running(backend) = &entry {
+        log::info!("Backend finished starting while quitting; shutting it down");
+        let _ = tauri::async_runtime::block_on(
+          backend.shutdown(Lifecycle::default_shutdown_deadline()),
+        );
+      }
+      return;
+    }
+
+    if let Some(state) = app.try_state::<ShellState>() {
+      if let BackendEntry::Running(backend) = &entry {
+        if let Ok(mut guard) = state.port.lock() {
+          *guard = backend.current_port();
+        }
+        watch_embedded_shutdown(app.clone(), backend.clone());
+      }
+      state.backend.publish(entry);
+    }
+  });
+}
+/// Watches the HTTP shutdown signal (set by `POST /api/shutdown` or a
+/// successful restore) and runs the bounded shutdown sequence.
+///
+/// The shutdown itself is handed to a plain thread: the listener drain waits
+/// synchronously for the serve task, which must never be starved of runtime
+/// workers. The app stays open afterwards (the restore UI tells the user to
+/// reopen RTWiki), exactly as the sidecar model left the shell running when its
+/// child exited.
+fn watch_embedded_shutdown(app: AppHandle, backend: Arc<EmbeddedBackend>) {
+  let signal = backend.shutdown_signal();
+  tauri::async_runtime::spawn(async move {
+    signal.cancelled().await;
+    log::info!("Backend shutdown requested through the HTTP API");
+    std::thread::spawn(move || {
+      let outcome = tauri::async_runtime::block_on(
+        backend.shutdown(Lifecycle::default_shutdown_deadline()),
+      );
+      match outcome {
+        ShutdownOutcome::Ok { full_save_ok } => {
+          log::info!("Backend stopped after the HTTP request (full save: {full_save_ok:?})");
+        }
+        ShutdownOutcome::Failed {
+          stage,
+          error,
+          full_save_ok,
+        } => {
+          log::error!(
+            "Backend shutdown after the HTTP request failed at {stage:?}: {error} (full save: {full_save_ok:?})"
+          );
+        }
+      }
+      let _ = app.emit(BACKEND_STOPPED_EVENT, ());
+    });
+  });
+}
+
+/// Previous process model (rollback path): start or borrow `RTWikiServer.exe`.
+fn start_sidecar_server(app: AppHandle) {
+  let (exe_dir, port) = match app.try_state::<ShellState>() {
+    Some(state) => (state.paths.exe_dir.clone(), state.port.lock().ok().map(|g| *g).unwrap_or(sidecar::DEFAULT_PORT)),
+    None => return,
+  };
+
+  // The borrowed-server check MUST happen before starting a new server: if a
+  // server is already answering (e.g. browser mode), use it but never own,
+  // stop, or restart it.
+  if sidecar::health_ok(port) {
+    log::info!("Using an existing server on port {port}; this shell does not own it");
+    if let Some(state) = app.try_state::<ShellState>() {
+      if let Ok(mut guard) = state.owns_server.lock() { *guard = false; }
+    }
+  } else {
+    if !exe_dir.join(sidecar::SIDECAR_FILENAME).exists() {
+      log::error!("{} was not found beside the application", sidecar::SIDECAR_FILENAME);
+      return;
+    }
+    if !spawn_owned_server(&app, port) {
+      log::error!("The RTWiki server did not start in time");
+      return;
+    }
+    let handle = app.clone();
+    std::thread::spawn(move || watch_owned_server(handle));
+  }
+}
+/// Waits until the backend is really serving. In embedded mode the startup
+/// slot is authoritative (it is published only after the listener bound), so
+/// this waits on the slot and then does one `/health` probe instead of polling
+/// every 50 ms; sidecar mode keeps the original `/health`-only poll.
+fn wait_for_backend_ready(app: &AppHandle, port: u16, timeout: Duration) -> Result<(), String> {
+  let deadline = Instant::now() + timeout;
+  if !shell_backend_mode(app).uses_sidecar() {
+    // Fast path when a result is already published; otherwise wait on the
+    // slot's condvar instead of polling /health.
+    let entry = backend_entry(app)
+      .or_else(|| app.try_state::<ShellState>().and_then(|state| state.backend.wait(timeout)));
+    match entry {
+      Some(BackendEntry::Failed(message)) => return Err(message),
+      Some(BackendEntry::Running(_)) | Some(BackendEntry::Borrowed { .. }) => {
+        // Published after the listener bound: one probe confirms it answers.
+        if sidecar::health_ok(port) {
+          return Ok(());
+        }
+      }
+      // No slot yet (or no shell state): fall through to the bounded poll.
+      None => {}
+    }
+  }
+  while Instant::now() < deadline {
+    if sidecar::health_ok(port) {
+      return Ok(());
+    }
+    std::thread::sleep(Duration::from_millis(50));
+  }
+  Err(startup_timeout_message())
+}
+
+fn startup_timeout_message() -> String {
+  "The RTWiki server did not start in time.\n\nCheck logs/rtwiki.log for details, then try again."
+    .to_string()
+}
+
+/// Navigates the window to the app once the server is healthy and reveals it
+/// only after the frontend confirms it rendered. Runs after the window exists.
+pub(crate) fn navigate_and_reveal(app: AppHandle, browser_mode: bool, no_open: bool) {
+  let port = shell_port(&app);
+  // If the server never became healthy, show a clear message now that a window
+  // exists — never leave the window hidden with no explanation.
+  if let Err(message) = wait_for_backend_ready(&app, port, Duration::from_secs(10)) {
+    fatal(&app, message);
+  }
+
+  let ui_app = app.clone();
+  let _ = app.run_on_main_thread(move || {
+    if browser_mode {
+      if should_open_browser(browser_mode, no_open) {
+        sidecar::open_in_browser(shell_port(&ui_app));
+      } else {
+        log::info!("Browser mode with --no-open: not opening the system browser");
+      }
+      return;
+    }
+    if let Some(window) = ui_app.get_webview_window("main") {
+      if let Some(state) = ui_app.try_state::<ShellState>() {
+        if let Some(saved) = geom::load(&state.paths.exe_dir) { geom::apply(&window, &saved); }
+      }
+      // The server is healthy now. Navigate to the real app; the window stays
+      // hidden until the page-load handler confirms the app finished loading.
+      let url: tauri::Url = match sidecar::base_url(shell_port(&ui_app)).parse() {
+        Ok(url) => url,
+        Err(err) => {
+          log::error!("Invalid server URL: {err}");
+          return;
+        }
+      };
+      if let Err(err) = window.navigate(url) {
+        log::error!("Failed to navigate to the app: {err}");
+      }
+    }
+  });
+  // Fallback for the case where the frontend never calls `app_ready` (e.g. a
+  // webview issue). Unlike the old unconditional 5s timer, this only reveals
+  // once the server is confirmed healthy — so a connection-refused error page
+  // can never be shown. It retries navigation briefly if the server is not yet
+  // answering, then gives up with a clear log rather than showing an error.
+  let fallback_app = app.clone();
+  let fallback_port = shell_port(&app);
+  std::thread::spawn(move || {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline {
+      std::thread::sleep(Duration::from_millis(500));
+      if sidecar::health_ok(fallback_port) {
+        // Server is healthy; if the frontend mounted it will have called
+        // app_ready already. Reveal now as the bounded fallback.
+        reveal_main_window(&fallback_app);
+        return;
+      }
+    }
+    log::warn!("Server never became healthy; leaving the window hidden rather than showing a connection error");
+  });
+}
+/// Restarts the backend this shell owns on a new port. The frontend calls this
+/// directly instead of writing a flag file. Guarded two ways: the port must be
+/// a valid user port, and the shell must actually own the current server (a
+/// borrowed server cannot be restarted). The capability system restricts this
+/// command to the app's own loopback origin, so no window parameter is needed.
+///
+/// Embedded mode rebinds the Axum listener in place (no process restart, the
+/// database stays open) and navigates the window to the new origin. On failure
+/// the old port is rebound and the error says where RTWiki is still reachable.
+#[tauri::command]
+pub(crate) async fn restart_server(app: AppHandle, port: u16) -> Result<(), String> {
+  log::info!("restart_server invoked for port {port}");
+  if !(1024..=65535).contains(&port) {
+    return Err("Port must be between 1024 and 65535".to_string());
+  }
+  let state = app
+    .try_state::<ShellState>()
+    .ok_or_else(|| "Shell state unavailable".to_string())?;
+  if state.backend_mode.uses_sidecar() {
+    drop(state);
+    return restart_sidecar_server(&app, port);
+  }
+  let entry = state
+    .backend
+    .wait(Duration::from_secs(10))
+    .ok_or_else(|| "The RTWiki server is still starting".to_string())?;
+  drop(state);
+  match entry {
+    BackendEntry::Running(backend) => {
+      let bound = backend
+        .restart_on_port(port, LISTENER_DRAIN_TIMEOUT)
+        .await
+        .map_err(|err| err.to_string())?;
+      if let Some(state) = app.try_state::<ShellState>() {
+        if let Ok(mut guard) = state.port.lock() {
+          *guard = bound;
+        }
+      }
+      // Reload the WebView on the new origin. The frontend also navigates
+      // after its own health check; doing it here covers a frontend that did
+      // not, and both target the same URL.
+      if let Some(window) = main_window(&app) {
+        match loopback_url(bound).parse() {
+          Ok(url) => {
+            if let Err(err) = window.navigate(url) {
+              log::error!("Failed to navigate to the restarted server: {err}");
+            }
+          }
+          Err(err) => log::error!("Invalid restarted server URL: {err}"),
+        }
+      }
+      Ok(())
+    }
+    BackendEntry::Borrowed { .. } => {
+      Err("This server was started elsewhere and cannot be restarted here".to_string())
+    }
+    BackendEntry::Failed(message) => Err(format!("The RTWiki server is not running: {message}")),
+  }
+}
+
+/// Rollback path: stop the owned sidecar and spawn a replacement on `port`.
+fn restart_sidecar_server(app: &AppHandle, port: u16) -> Result<(), String> {
+  let state = app
+    .try_state::<ShellState>()
+    .ok_or_else(|| "Shell state unavailable".to_string())?;
+  let owns = *state.owns_server.lock().map_err(|e| e.to_string())?;
+  if !owns {
+    return Err("This server was started elsewhere and cannot be restarted here".to_string());
+  }
+
+  // Stop the current owned server within a bounded budget.
+  let old_port = *state.port.lock().map_err(|e| e.to_string())?;
+  if let Some(mut child) = take_child_from_state(&state) {
+    let _ = sidecar::shutdown_sidecar(&mut child, old_port);
+  }
+  *state.owns_server.lock().map_err(|e| e.to_string())? = false;
+
+  // Spawn the replacement on the new port and re-establish ownership.
+  if !spawn_owned_server(app, port) {
+    return Err("The server did not become healthy on the new port".to_string());
+  }
+  log::info!("Server restarted on port {port}");
+  Ok(())
+}

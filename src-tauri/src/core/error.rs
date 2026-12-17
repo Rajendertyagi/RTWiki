@@ -60,6 +60,11 @@ pub enum CoreError {
   #[error("database worker is shut down")]
   WorkerShutdown,
 
+  /// A bounded close did not finish in time, so the worker thread still owns
+  /// the connection. Reopening (or moving the database file) would race it.
+  #[error("database worker did not close in time: {0}")]
+  WorkerNotClosed(String),
+
   /// Filesystem failure outside SQLite (e.g. reading a legacy
   /// attachment file during the 007 backfill is handled per-row and
   /// does not use this variant; path creation at startup does).
