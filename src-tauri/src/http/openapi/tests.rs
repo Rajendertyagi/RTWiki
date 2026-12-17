@@ -70,7 +70,7 @@ fn derivation_fallbacks_and_order() {
 
 #[test]
 fn generated_spec_info_is_exact_and_health_absent() {
-  let (spec, text) = generate_spec();
+  let (spec, text) = generate_spec().expect("the spec generates");
   assert_eq!(spec.get("openapi").and_then(Value::as_str), Some("3.1.0"));
   let info = &spec["info"];
   assert_eq!(info.get("title").and_then(Value::as_str), Some("RTWiki API"));
@@ -137,7 +137,7 @@ fn generated_spec_info_is_exact_and_health_absent() {
     "spec path order must match the Bun capture"
   );
   // Byte-stable: regenerating yields the identical string.
-  let (_, text2) = generate_spec();
+  let (_, text2) = generate_spec().expect("the spec generates");
   assert_eq!(text, text2);
   // The derived manifest is exactly the thirty-one ai-safe operations
   // (seventeen pages incl. diagrams and page attachments, the import,

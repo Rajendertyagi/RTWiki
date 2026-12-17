@@ -74,7 +74,7 @@ fn make_fixture() -> Fixture {
     worker.clone(),
     common::test_logger(),
   ));
-  let router = build_router(state.clone());
+  let router = build_router(state.clone()).expect("build router");
   Fixture {
     _temp: temp,
     worker,

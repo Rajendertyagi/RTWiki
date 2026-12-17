@@ -290,7 +290,7 @@ async fn client_error_written_to_log_file_shape() {
   let state = Arc::new(
     AppState::new(config, web_dir, worker, file_logger).with_shutdown_token(TOKEN),
   );
-  let router = build_router(state);
+  let router = build_router(state).expect("build router");
   let mut report = valid_report();
   report["component"] = json!(format!("Comp {TOKEN}"));
   let res = post_json(&router, "/api/client-errors", &report).await;

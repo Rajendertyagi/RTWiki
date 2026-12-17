@@ -61,7 +61,7 @@ fn make_fixture_with_token(token: &str) -> Fixture {
     AppState::new(config, web_dir, worker.clone(), common::test_logger())
       .with_shutdown_token(token),
   );
-  let router = build_router(state.clone());
+  let router = build_router(state.clone()).expect("build router");
   Fixture {
     _temp: temp,
     _worker: worker,
@@ -188,8 +188,8 @@ async fn generated_tokens_are_uuids_and_unique_per_instance() {
   assert_ne!(state_a.shutdown_token, state_b.shutdown_token);
 
   // Each instance issues and accepts only its own token.
-  let router_a = build_router(state_a.clone());
-  let router_b = build_router(state_b.clone());
+  let router_a = build_router(state_a.clone()).expect("build router");
+  let router_b = build_router(state_b.clone()).expect("build router");
   for (router, state) in [(&router_a, &state_a), (&router_b, &state_b)] {
     let res = send(router, Method::GET, &url("/api/shutdown/token"), &[], "").await;
     assert_eq!(res.status, StatusCode::OK);

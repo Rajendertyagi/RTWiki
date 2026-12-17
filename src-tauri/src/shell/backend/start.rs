@@ -139,7 +139,17 @@ pub async fn start_backend(
     worker.clone(),
     logger.clone(),
   ));
-  let router = build_router(state.clone());
+  let router = match build_router(state.clone()) {
+    Ok(router) => router,
+    Err(err) => {
+      // A spec that cannot be generated is a startup failure, never an
+      // empty served contract.
+      let error = fail(&logger, BackendError::Lifecycle(err.to_string()));
+      let _ = worker.close(Duration::from_secs(5)).await;
+      logger.close();
+      return Err(error);
+    }
+  };
 
   // 6. The Phase 8 lifecycle: maintenance, backup schedule, and the shutdown
   // sequence whose first stage drains the listener through this hook.

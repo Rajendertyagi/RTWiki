@@ -81,6 +81,59 @@ impl BackendSlot {
   }
 }
 
+/// One-shot readiness handshake between the in-app close dialog and the
+/// shell's close handler.
+///
+/// Readiness is a latch (set once, never cleared) guarded by a mutex, and a
+/// condvar wakes the handler's retry thread. The mutex is what makes the
+/// waiter's check-then-wait atomic: a notification sent between the two
+/// would otherwise be lost and the waiter would sit out its whole timeout.
+pub(crate) struct ClosePromptSignal {
+  ready: Mutex<bool>,
+  wake: Condvar,
+}
+
+impl ClosePromptSignal {
+  pub(crate) fn new() -> Self {
+    Self {
+      ready: Mutex::new(false),
+      wake: Condvar::new(),
+    }
+  }
+
+  pub(crate) fn is_ready(&self) -> bool {
+    *self.ready.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+  }
+
+  /// Marks the dialog listener ready and wakes every waiter.
+  pub(crate) fn set_ready(&self) {
+    let mut ready = self.ready.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    *ready = true;
+    self.wake.notify_all();
+  }
+
+  /// Waits up to `timeout` for readiness: immediately when already ready,
+  /// otherwise until notified or the timeout expires (`false`).
+  pub(crate) fn wait_timeout(&self, timeout: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
+    let mut ready = self.ready.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    loop {
+      if *ready {
+        return true;
+      }
+      let now = Instant::now();
+      if now >= deadline {
+        return false;
+      }
+      ready = self
+        .wake
+        .wait_timeout(ready, deadline - now)
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .0;
+    }
+  }
+}
+
 /// Shared shell state stored in Tauri's managed state.
 pub(crate) struct ShellState {
   /// Executable-relative portable paths (same source the backend uses).
@@ -102,7 +155,7 @@ pub(crate) struct ShellState {
   pub(crate) last_geometry_save: Mutex<Instant>,
   /// Set by the in-app close dialog on mount; without a listener, emitting a
   /// close request would show nothing and leave the press unanswered.
-  pub(crate) close_prompt_ready: AtomicBool,
+  pub(crate) close_prompt_signal: ClosePromptSignal,
   /// Timestamp of an outstanding close prompt, used to ignore duplicate presses
   /// and to expire a prompt that never reached a listener.
   pub(crate) close_prompt_open: Mutex<Option<Instant>>,
@@ -143,4 +196,44 @@ pub(crate) fn backend_entry(app: &AppHandle) -> Option<BackendEntry> {
   app
     .try_state::<ShellState>()
     .and_then(|state| state.backend.try_get())
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use std::thread;
+
+  #[test]
+  fn ready_before_wait_returns_immediately() {
+    let signal = ClosePromptSignal::new();
+    signal.set_ready();
+    let started = Instant::now();
+    assert!(signal.wait_timeout(Duration::from_secs(5)));
+    assert!(
+      started.elapsed() < Duration::from_millis(500),
+      "an already-ready signal must not wait"
+    );
+  }
+
+  #[test]
+  fn ready_during_wait_wakes_the_waiter() {
+    let signal = Arc::new(ClosePromptSignal::new());
+    let waiter = {
+      let signal = Arc::clone(&signal);
+      thread::spawn(move || signal.wait_timeout(Duration::from_secs(5)))
+    };
+    thread::sleep(Duration::from_millis(100));
+    signal.set_ready();
+    assert!(waiter.join().expect("waiter thread finishes"));
+  }
+
+  #[test]
+  fn wait_is_bounded_by_the_timeout() {
+    let signal = ClosePromptSignal::new();
+    let started = Instant::now();
+    assert!(!signal.wait_timeout(Duration::from_millis(150)));
+    let elapsed = started.elapsed();
+    assert!(elapsed >= Duration::from_millis(150), "{elapsed:?}");
+    assert!(elapsed < Duration::from_secs(5), "bounded, not a hang: {elapsed:?}");
+  }
 }

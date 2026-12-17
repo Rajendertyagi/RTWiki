@@ -23,6 +23,7 @@
 //! `core/error.rs` / `http/mod.rs` and the static fallback's
 //! `notFound` body; handlers never panic on user input.
 
+use crate::core::error::Result;
 use crate::core::state::AppState;
 use crate::features::attachments::routes::attachments_router;
 use crate::features::backup::routes::backup_router;
@@ -47,9 +48,10 @@ use std::sync::Arc;
 
 /// Builds the production router for `state`. The OpenAPI document is
 /// generated once here (Bun caches one generation, `app.ts:344-355`)
-/// and served byte-identically on every read.
-pub fn build_router(state: Arc<AppState>) -> Router {
-  let (spec, spec_json) = openapi::generate_spec();
+/// and served byte-identically on every read. Returns the generation
+/// error instead of serving an empty contract.
+pub fn build_router(state: Arc<AppState>) -> Result<Router> {
+  let (spec, spec_json) = openapi::generate_spec()?;
   // Spec text as O(1)-cloneable `Bytes`; the tool manifest derived once
   // here instead of per `/api/ai/tools` request.
   let spec_json = axum::body::Bytes::from(spec_json);
@@ -59,7 +61,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
   let state_for_tools = state.clone();
   let spec_json_for_handler = spec_json.clone();
 
-  Router::new()
+  Ok(Router::new()
     .nest("/api/pages", pages_router())
     .nest("/api/import", crate::features::import::routes::import_router())
     .nest("/api/attachments", attachments_router())
@@ -95,5 +97,5 @@ pub fn build_router(state: Arc<AppState>) -> Router {
     .layer(middleware::from_fn(api_cache_middleware))
     .layer(middleware::from_fn(security_headers_middleware))
     .layer(middleware::from_fn(nonce_middleware))
-    .layer(middleware::from_fn(document_csp_middleware))
+    .layer(middleware::from_fn(document_csp_middleware)))
 }

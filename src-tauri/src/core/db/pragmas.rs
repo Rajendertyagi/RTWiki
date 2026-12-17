@@ -13,8 +13,9 @@
 //!    `synchronous = FULL` (FULL, not NORMAL: it is what makes
 //!    `VACUUM INTO` fsync its output — see `database/index.ts`).
 
-use crate::core::error::Result;
+use crate::core::error::{CoreError, Result};
 use rusqlite::Connection;
+use std::time::Duration;
 
 /// `page_size` value (ADR-014: one of SQLite's two recommended sizes for
 /// large BLOB I/O).
@@ -30,6 +31,15 @@ pub const SYNCHRONOUS_FULL: i64 = 2;
 const STORAGE_PRAGMAS: [(&str, &str, i64); 2] = [
   ("page_size = 8192", "page_size", PAGE_SIZE),
   ("auto_vacuum = INCREMENTAL", "auto_vacuum", AUTO_VACUUM_INCREMENTAL),
+];
+
+/// Connection pragmas applied after WAL, with the value each must read
+/// back. A mismatch is a warning, never fatal: Bun tolerates SQLite
+/// clamping silently, but the log line makes it visible.
+const CONNECTION_PRAGMAS: [(&str, i64); 3] = [
+  ("foreign_keys", 1),
+  ("busy_timeout", BUSY_TIMEOUT_MS),
+  ("synchronous", SYNCHRONOUS_FULL),
 ];
 
 /// Reads a single-value pragma. Returns `None` when there is no row or
@@ -66,12 +76,57 @@ pub fn apply_pragmas(conn: &Connection) -> Result<Vec<String>> {
 
   let journal_mode: String =
     conn.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))?;
-  debug_assert_eq!(journal_mode.to_lowercase(), "wal");
+  // WAL is a hard requirement in every build profile: without it the
+  // database silently runs in another journal mode (the old
+  // debug_assert_eq! was compiled out of release builds).
+  if !journal_mode.eq_ignore_ascii_case("wal") {
+    return Err(CoreError::Config(format!(
+      "SQLite could not enable WAL journal mode (journal_mode is '{journal_mode}')"
+    )));
+  }
   conn.execute_batch("PRAGMA foreign_keys = ON")?;
-  conn.execute_batch(&format!("PRAGMA busy_timeout = {BUSY_TIMEOUT_MS}"))?;
+  // Typed setter instead of formatted SQL: the value is the same 5000 ms.
+  conn.busy_timeout(Duration::from_millis(BUSY_TIMEOUT_MS as u64))?;
   // FULL, not NORMAL, and not left unset (see module docs).
   conn.execute_batch("PRAGMA synchronous = FULL")?;
+  for mismatch in readback_mismatches(conn) {
+    log::warn!("SQLite pragma did not take effect: {mismatch}");
+  }
   Ok(stale)
+}
+
+/// Reads back the connection pragmas and describes every mismatch as
+/// `pragma expected X, got Y` (no user content). Empty when all applied.
+fn readback_mismatches(conn: &Connection) -> Vec<String> {
+  CONNECTION_PRAGMAS
+    .iter()
+    .filter_map(|(name, expected)| {
+      let actual = read_pragma(conn, name);
+      (actual != Some(*expected)).then(|| {
+        format!(
+          "{name} expected {expected}, got {}",
+          actual.map_or_else(|| "no value".to_string(), |value| value.to_string())
+        )
+      })
+    })
+    .collect()
+}
+
+/// Judges an `integrity_check` row stream: exactly one row, exactly `ok`.
+/// Pulls at most two rows, so a corrupted database fails fast instead of
+/// being collected in full.
+fn integrity_rows_ok<I>(mut rows: I) -> bool
+where
+  I: Iterator<Item = std::result::Result<String, rusqlite::Error>>,
+{
+  match rows.next() {
+    Some(Ok(first)) if first == "ok" => {}
+    // Zero rows, a query error, or a non-ok first row.
+    _ => return false,
+  }
+  // SQLite reports a healthy database as the single row `ok`; a second
+  // row means corruption.
+  rows.next().is_none()
 }
 
 /// Runs `PRAGMA integrity_check`. Returns true only when SQLite reports a
@@ -81,17 +136,116 @@ pub fn apply_pragmas(conn: &Connection) -> Result<Vec<String>> {
 /// validator must refuse both. Mirrors `checkIntegrity` in
 /// `database/index.ts`; the caller logs/reports the failure.
 pub fn check_integrity(conn: &Connection) -> bool {
-  let rows: std::result::Result<Vec<String>, rusqlite::Error> = (|| {
-    let mut stmt = conn.prepare("PRAGMA integrity_check")?;
-    let mapped = stmt.query_map([], |row| row.get::<_, String>(0))?;
-    let mut out = Vec::new();
-    for row in mapped {
-      out.push(row?);
-    }
-    Ok(out)
-  })();
-  match rows {
-    Ok(rows) => rows.len() == 1 && rows[0] == "ok",
+  // `integrity_check(1)` stops after the first error: corruption is judged
+  // from the first rows, never by collecting the whole report.
+  let Ok(mut stmt) = conn.prepare("PRAGMA integrity_check(1)") else {
+    return false;
+  };
+  let verdict = match stmt.query_map([], |row| row.get::<_, String>(0)) {
+    Ok(rows) => integrity_rows_ok(rows),
     Err(_) => false,
+  };
+  verdict
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn wal_is_a_hard_error_when_it_cannot_be_enabled() {
+    // WAL cannot be enabled on an in-memory database, so this is the one
+    // connection that reliably fails. Asserted in a normal run, not only
+    // under debug assertions.
+    let conn = Connection::open_in_memory().expect("in-memory db");
+    let err = apply_pragmas(&conn).expect_err("non-WAL connection is refused");
+    assert!(matches!(err, CoreError::Config(_)), "{err:?}");
+    assert!(err.to_string().contains("WAL"), "{err}");
+  }
+
+  #[test]
+  fn readback_mismatches_names_a_tampered_pragma() {
+    let conn = Connection::open_in_memory().expect("in-memory db");
+    conn
+      .execute_batch(
+        "PRAGMA foreign_keys = ON;\
+         PRAGMA busy_timeout = 5000;\
+         PRAGMA synchronous = FULL;",
+      )
+      .expect("apply connection pragmas");
+    assert!(readback_mismatches(&conn).is_empty());
+
+    conn
+      .execute_batch("PRAGMA busy_timeout = 1")
+      .expect("tamper with busy_timeout");
+    let mismatches = readback_mismatches(&conn);
+    assert_eq!(mismatches.len(), 1, "{mismatches:?}");
+    assert!(mismatches[0].contains("busy_timeout"), "{mismatches:?}");
+    assert!(mismatches[0].contains("expected 5000"), "{mismatches:?}");
+    assert!(mismatches[0].contains("got 1"), "{mismatches:?}");
+  }
+
+  #[test]
+  fn check_integrity_accepts_a_healthy_database() {
+    let conn = Connection::open_in_memory().expect("in-memory db");
+    conn
+      .execute_batch("CREATE TABLE probe (id INTEGER PRIMARY KEY, body TEXT); INSERT INTO probe (body) VALUES ('x');")
+      .expect("create schema");
+    assert!(check_integrity(&conn));
+  }
+
+  #[test]
+  fn check_integrity_rejects_garbage_and_truncated_files() {
+    let base = std::env::temp_dir();
+    let garbage_path = base.join(format!(
+      "rtwiki-integrity-garbage-{}.sqlite",
+      std::process::id()
+    ));
+    std::fs::write(&garbage_path, b"this is not a database").expect("write garbage");
+    let conn = Connection::open(&garbage_path).expect("open garbage lazily");
+    assert!(!check_integrity(&conn), "garbage is not a database");
+    drop(conn);
+    let _ = std::fs::remove_file(&garbage_path);
+
+    // A truncated copy of a valid database: the pragma either errors or
+    // reports non-ok rows, and both must be refused.
+    let truncated_path = base.join(format!(
+      "rtwiki-integrity-truncated-{}.sqlite",
+      std::process::id()
+    ));
+    {
+      let conn = Connection::open(&truncated_path).expect("create valid db");
+      conn
+        .execute_batch(
+          "CREATE TABLE probe (id INTEGER PRIMARY KEY, body TEXT);\
+           INSERT INTO probe (body) SELECT hex(randomblob(512)) FROM (SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 3);",
+        )
+        .expect("create schema");
+    }
+    let bytes = std::fs::read(&truncated_path).expect("read valid db");
+    std::fs::write(&truncated_path, &bytes[..bytes.len() / 3]).expect("write truncated copy");
+    let conn = Connection::open(&truncated_path).expect("open truncated lazily");
+    assert!(!check_integrity(&conn), "truncation is refused");
+    drop(conn);
+    let _ = std::fs::remove_file(&truncated_path);
+  }
+
+  #[test]
+  fn integrity_verdict_fails_fast_on_multi_row_output() {
+    // Zero rows is a failure.
+    assert!(!integrity_rows_ok(std::iter::empty()));
+
+    // A first non-ok row stops the stream immediately.
+    let pulled = std::cell::Cell::new(0);
+    let rows = std::iter::from_fn(|| {
+      pulled.set(pulled.get() + 1);
+      Some(Ok::<_, rusqlite::Error>("not ok".to_string()))
+    });
+    assert!(!integrity_rows_ok(rows));
+    assert_eq!(pulled.get(), 1, "only the first row is pulled");
+
+    // `ok` followed by a second row means corruption: fail fast after it.
+    let rows = vec![Ok("ok".to_string()), Ok("second error".to_string())].into_iter();
+    assert!(!integrity_rows_ok(rows));
   }
 }

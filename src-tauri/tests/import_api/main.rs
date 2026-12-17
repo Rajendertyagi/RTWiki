@@ -89,7 +89,7 @@ fn make_fixture() -> Fixture {
     AppState::new(config, web_dir, worker.clone(), common::test_logger())
       .with_parser_pool(pool),
   );
-  let router = build_router(state.clone());
+  let router = build_router(state.clone()).expect("build router");
   Fixture {
     worker,
     _state: state,

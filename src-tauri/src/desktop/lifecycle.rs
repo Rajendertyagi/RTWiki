@@ -15,6 +15,9 @@ pub(crate) const CLOSE_REQUEST_EVENT: &str = "rtwiki:close-request";
 /// How long a close prompt may go unanswered before it is treated as lost and
 /// the safe default (hide to tray) is applied. Prevents a dead close button.
 pub(crate) const CLOSE_PROMPT_GRACE: Duration = Duration::from_secs(10);
+/// How long a close press waits for the in-app dialog to signal readiness
+/// before falling back to hiding to the tray.
+pub(crate) const CLOSE_PROMPT_READY_TIMEOUT: Duration = Duration::from_millis(1500);
 /// Event carrying a backend failure to the frontend. The old name was
 /// `sidecar:error`; `src/web` has no listener for either name (checked), so
 /// the rename is safe and the event now covers both process models.

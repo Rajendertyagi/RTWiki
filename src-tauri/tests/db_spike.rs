@@ -91,10 +91,29 @@ fn spike_opens_copy_applies_pragmas_queries_fts5_and_vacuums() {
   if is_new_db {
     create_synthetic_db(&copy_path);
   } else {
-    std::fs::copy(&source, &copy_path).expect("copy live db into temp dir");
+    // A live database can have committed pages still in its WAL, so a plain
+    // file copy may capture an inconsistent snapshot. VACUUM INTO from a
+    // read-only connection reads through the WAL and writes one consistent
+    // database.
+    let source_conn = Connection::open_with_flags(
+      &source,
+      rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .expect("open live db read-only");
+    let vacuum_sql = format!(
+      "VACUUM INTO '{}'",
+      copy_path.to_string_lossy().replace('\'', "''")
+    );
+    source_conn
+      .execute(&vacuum_sql, [])
+      .expect("consistent copy of the live db");
   }
 
   let conn = Connection::open(&copy_path).expect("open db copy");
+  let page_count: i64 = conn
+    .query_row("PRAGMA page_count", [], |row| row.get(0))
+    .expect("read page count of the copy");
+  assert!(page_count > 0, "the copied database has pages ({page_count})");
 
   // Production pragmas on the copy (plan §1.6/§3.2). page_size/auto_vacuum are
   // storage pragmas for NEW databases only and were set at creation above.

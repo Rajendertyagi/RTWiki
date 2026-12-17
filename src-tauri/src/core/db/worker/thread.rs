@@ -115,7 +115,8 @@ pub(super) fn spawn_thread(
     // Refresh the query planner's statistics for this long-lived connection
     // before the final checkpoint. Bounded by a short busy timeout (optimize
     // may need a write lock for its stat tables) and non-fatal: a failure is
-    // logged and the checkpoint still runs with the configured timeout.
+    // logged and the checkpoint still runs with its own shutdown timeout.
+    // The connection's configured timeout is read first and restored after.
     let configured_busy: i64 = conn
       .query_row("PRAGMA busy_timeout", [], |row| row.get(0))
       .unwrap_or(0);

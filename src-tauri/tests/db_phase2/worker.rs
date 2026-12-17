@@ -152,6 +152,29 @@ fn checkpoint_truncate_empties_wal_while_connection_open() {
   );
 }
 
+// (7d) The checkpoint restores the connection's actual prior
+// busy_timeout, not the hardcoded default: the worker may be configured
+// with a different value and must keep it after the bounded full save.
+#[test]
+fn full_save_restores_the_prior_busy_timeout() {
+  let temp = TempDir::new();
+  let db_path = temp.join("data/rtwiki.sqlite");
+  std::fs::create_dir_all(db_path.parent().expect("db parent")).expect("create db parent");
+  let conn = Connection::open(&db_path).expect("open db");
+  apply_pragmas(&conn).expect("apply pragmas");
+  conn
+    .execute_batch("PRAGMA busy_timeout = 1234")
+    .expect("set a non-default prior timeout");
+
+  let result = full_save_to_main_file(&conn, 3000);
+  assert!(result.ok, "checkpoint succeeds: {result:?}");
+
+  let after: i64 = conn
+    .query_row("PRAGMA busy_timeout", [], |row| row.get(0))
+    .expect("read busy_timeout back");
+  assert_eq!(after, 1234, "the prior busy_timeout is restored exactly");
+}
+
 // Jobs after shutdown begins are rejected with a typed error.
 #[tokio::test]
 async fn submit_after_shutdown_is_rejected_not_panic() {

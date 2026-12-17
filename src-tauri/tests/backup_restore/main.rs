@@ -152,7 +152,7 @@ fn make_fixture_with(empty_data_dir: bool) -> Fixture {
     worker.clone(),
     shared_logger(&logger),
   ));
-  let router = build_router(state.clone());
+  let router = build_router(state.clone()).expect("build router");
   Fixture {
     base,
     worker,

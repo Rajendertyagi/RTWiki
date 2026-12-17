@@ -243,7 +243,7 @@ async fn debug_events_file_shape_and_rotation() {
       .with_shutdown_token(TOKEN)
       .with_debug_event_sink(sink),
   );
-  let router = build_router(state);
+  let router = build_router(state).expect("build router");
 
   let mut batch = valid_batch();
   batch["events"][0]["pageId"] = json!(format!("page-{TOKEN}-tail"));
@@ -302,7 +302,7 @@ async fn debug_events_rotation_is_bounded() {
       .with_shutdown_token(TOKEN)
       .with_debug_event_sink(sink),
   );
-  let router = build_router(state);
+  let router = build_router(state).expect("build router");
   for _ in 0..30 {
     let res = post_json(&router, "/api/client-debug-events", &valid_batch()).await;
     assert_eq!(res.status, StatusCode::OK, "{}", res.body);

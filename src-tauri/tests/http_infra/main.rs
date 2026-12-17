@@ -83,7 +83,7 @@ fn make_fixture(with_web: bool) -> Fixture {
     worker.clone(),
     common::test_logger(),
   ));
-  let router = build_router(state.clone());
+  let router = build_router(state.clone()).expect("build router");
   Fixture {
     _temp: temp,
     web_dir,

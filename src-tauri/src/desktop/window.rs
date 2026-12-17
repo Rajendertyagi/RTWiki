@@ -100,7 +100,7 @@ pub(crate) fn app_ready(app: AppHandle) {
 pub(crate) fn close_dialog_ready(app: AppHandle) {
   log::info!("close_dialog_ready invoked");
   if let Some(state) = app.try_state::<ShellState>() {
-    state.close_prompt_ready.store(true, Ordering::Release);
+    state.close_prompt_signal.set_ready();
     if let Ok(mut guard) = state.close_prompt_open.lock() {
       *guard = None;
     }

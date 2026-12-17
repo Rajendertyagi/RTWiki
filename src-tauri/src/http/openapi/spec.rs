@@ -2,7 +2,8 @@
 //! one-time spec generation with Bun-shape normalisation.
 
 use crate::core::config::APP_VERSION;
-use serde_json::{json, Map, Value};
+use crate::core::error::{CoreError, Result};
+use serde_json::{Map, Value};
 use utoipa::OpenApi;
 
 /// The one tag that marks an operation safe to expose to external AI
@@ -67,9 +68,13 @@ struct ApiDoc;
 /// Generates the OpenAPI document once (Bun caches one generation so
 /// two reads are byte-identical, `app.ts:344-355`). Returns the spec
 /// as a JSON value and its serialised string; the router serves the
-/// string verbatim.
-pub fn generate_spec() -> (Value, String) {
-  let mut spec = serde_json::to_value(ApiDoc::openapi()).unwrap_or_else(|_| json!({}));
+/// string verbatim. A serialisation failure is returned, never
+/// swallowed: the caller aborts startup with a clear message instead of
+/// serving an empty `{}` contract.
+pub fn generate_spec() -> Result<(Value, String)> {
+  let mut spec = serde_json::to_value(ApiDoc::openapi()).map_err(|err| {
+    CoreError::Config(format!("the OpenAPI document could not be serialised: {err}"))
+  })?;
   // Re-assert the single-definition info/openapi fields.
   if let Some(obj) = spec.as_object_mut() {
     obj.insert(
@@ -138,6 +143,8 @@ pub fn generate_spec() -> (Value, String) {
       }
     }
   }
-  let text = serde_json::to_string(&spec).unwrap_or_else(|_| "{}".to_string());
-  (spec, text)
+  let text = serde_json::to_string(&spec).map_err(|err| {
+    CoreError::Config(format!("the OpenAPI document could not be serialised: {err}"))
+  })?;
+  Ok((spec, text))
 }

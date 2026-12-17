@@ -80,9 +80,9 @@ use crate::core::config::{resolve_runtime_paths, RuntimePaths};
 use crate::shell::backend::BackendMode;
 use crate::shell::startup;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, RunEvent};
 
@@ -97,18 +97,21 @@ pub(crate) const SHELL_RUNTIME_MAX_BLOCKING_THREADS: usize = 64;
 ///
 /// The runtime is intentionally kept for the whole process: Tauri holds only
 /// its `Handle`, so dropping it would shut the runtime down under every task.
+/// Tauri panics when its async runtime is set a second time, so the setter
+/// runs inside the once-initialised block: a second call is a no-op.
 fn install_shell_runtime() {
   static RUNTIME: std::sync::OnceLock<tokio::runtime::Runtime> = std::sync::OnceLock::new();
-  let runtime = RUNTIME.get_or_init(|| {
-    tokio::runtime::Builder::new_multi_thread()
+  let _ = RUNTIME.get_or_init(|| {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
       .worker_threads(SHELL_RUNTIME_WORKERS)
       .max_blocking_threads(SHELL_RUNTIME_MAX_BLOCKING_THREADS)
       .thread_name("rtwiki-async")
       .enable_all()
       .build()
-      .expect("RTWiki failed to build its Tokio runtime")
+      .expect("RTWiki failed to build its Tokio runtime");
+    tauri::async_runtime::set(runtime.handle().clone());
+    runtime
   });
-  tauri::async_runtime::set(runtime.handle().clone());
 }
 
 pub fn run() {
@@ -119,12 +122,13 @@ pub fn run() {
   // small fixed pool bounds the footprint without starving it.
   install_shell_runtime();
 
-  // CLI flags (clap derive). Unknown args fall back to defaults instead of
-  // failing startup: the shell must keep launching exactly as before (the
-  // single-instance callback and `--browser` handling read raw args).
-  let cli = spike::Cli::try_parse_or_default();
-  let browser_arg = cli.browser || std::env::args().any(|a| a == "--browser");
-  let no_open_arg = cli.no_open || std::env::args().any(|a| a == "--no-open");
+  // CLI flags (tolerant scan in `shell::cli`): unknown arguments are skipped
+  // without discarding a recognised flag, so the shell keeps launching exactly
+  // as before. The single-instance callback reads the *second* process's raw
+  // argv, so it keeps its own `--no-open` check.
+  let cli = shell::cli::Cli::try_parse_or_default();
+  let browser_arg = cli.browser;
+  let no_open_arg = cli.no_open;
   let port_override = cli.port;
 
   // Executable-relative portable paths: the same source the embedded backend
@@ -202,7 +206,7 @@ pub fn run() {
         quitting: Mutex::new(false),
         // Allow the first move/resize event to save immediately.
         last_geometry_save: Mutex::new(Instant::now() - geom::SAVE_THROTTLE),
-        close_prompt_ready: AtomicBool::new(false),
+        close_prompt_signal: ClosePromptSignal::new(),
         close_prompt_open: Mutex::new(None),
         window_revealed: AtomicBool::new(false),
         close_behavior: Mutex::new(remembered_behavior),
@@ -316,7 +320,7 @@ pub fn run() {
                   let state = app.try_state::<ShellState>();
                   let ready = state
                     .as_ref()
-                    .map(|s| s.close_prompt_ready.load(Ordering::Acquire))
+                    .map(|s| s.close_prompt_signal.is_ready())
                     .unwrap_or(false);
                   // Claim the prompt: a second press while a dialog is up is a
                   // duplicate; an unanswered prompt past the grace is lost.
@@ -342,27 +346,20 @@ pub fn run() {
                     }
                     ClosePromptClaim::Granted => {
                       // The readiness handshake has not completed yet (the
-                      // dialog mounts after the page loads). Retry briefly
-                      // instead of silently hiding to tray, so a click during
-                      // boot still shows the dialog.
+                      // dialog mounts after the page loads). Wait on the
+                      // dialog's readiness signal instead of polling, so a
+                      // click during boot still shows the dialog.
                       let retry_app = app.clone();
                       let retry_win = win.clone();
                       let retry_dir = exe_dir.clone();
                       std::thread::spawn(move || {
-                        let deadline = Instant::now() + Duration::from_millis(1500);
-                        loop {
-                          let is_ready = retry_app
-                            .try_state::<ShellState>()
-                            .map(|s| s.close_prompt_ready.load(Ordering::Acquire))
-                            .unwrap_or(false);
-                          if is_ready && retry_app.emit(CLOSE_REQUEST_EVENT, ()).is_ok() {
-                            log::info!("Close dialog handshake completed on retry");
-                            return;
-                          }
-                          if Instant::now() >= deadline {
-                            break;
-                          }
-                          std::thread::sleep(Duration::from_millis(50));
+                        let ready = retry_app
+                          .try_state::<ShellState>()
+                          .map(|s| s.close_prompt_signal.wait_timeout(CLOSE_PROMPT_READY_TIMEOUT))
+                          .unwrap_or(false);
+                        if ready && retry_app.emit(CLOSE_REQUEST_EVENT, ()).is_ok() {
+                          log::info!("Close dialog handshake completed on retry");
+                          return;
                         }
                         // Still no listener: log the failure and apply the safe
                         // default rather than failing silently.
@@ -409,6 +406,15 @@ mod tests {
   // Ownership is now a process relationship (Job Object + child handle), not a
   // file, so the old marker/PID-verification tests are gone. The OS-level
   // guarantees are proven by the real-folder smoke tests in scripts/ci.
+
+  #[test]
+  fn installing_the_shell_runtime_twice_is_a_no_op() {
+    // Tauri panics when its async runtime is set a second time; the
+    // once-initialised block must make the second call return the existing
+    // runtime instead of calling the setter again.
+    install_shell_runtime();
+    install_shell_runtime();
+  }
 
   #[test]
   fn the_shell_runtime_is_small_but_not_starved() {

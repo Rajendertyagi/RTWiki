@@ -166,7 +166,7 @@ fn make_fixture_with_host(host: &str) -> Fixture {
       .with_shutdown_token(TOKEN)
       .with_debug_event_sink(shared_sink),
   );
-  let router = build_router(state.clone());
+  let router = build_router(state.clone()).expect("build router");
   Fixture {
     _temp: temp,
     _worker: worker,
