@@ -20,6 +20,7 @@ use super::models::{
 };
 use crate::core::db::DbWorker;
 use crate::core::error::CoreError;
+use bytes::Bytes;
 use rusqlite::{params, Connection, OptionalExtension};
 use std::collections::HashSet;
 
@@ -327,7 +328,9 @@ pub struct NewAttachment {
   pub extracted_text: Option<String>,
   pub original_name: Option<String>,
   pub checksum: Option<String>,
-  pub data: Option<Vec<u8>>,
+  /// Shared upload bytes: the ingest path moves one buffer here instead of
+  /// copying the file again.
+  pub data: Option<Bytes>,
   /// New rows are living unless a caller explicitly seeds a trashed fixture.
   pub deleted_at: Option<String>,
 }
@@ -351,7 +354,8 @@ pub fn insert_attachment_core(
       record.extracted_text,
       record.original_name,
       record.checksum,
-      record.data,
+      // rusqlite binds slices; `Bytes` derefs to `&[u8]` without copying.
+      record.data.as_deref(),
       bytes_stored,
       record.deleted_at,
     ],

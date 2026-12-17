@@ -49,7 +49,7 @@ Relevant code:
 
 - [Tauri Cargo manifest](../src-tauri/Cargo.toml)
 - [Tauri shell](../src-tauri/src/main.rs)
-- [Current sidecar lifecycle](../src-tauri/src/sidecar.rs)
+- [Current sidecar lifecycle](../src-tauri/src/sidecar/mod.rs)
 - [Current server bootstrap](../src/server/bootstrap.ts)
 - [Current Hono application composition](../src/server/app.ts)
 - [Server executable build script](../scripts/build.ts)
@@ -978,7 +978,7 @@ Every format receives one of:
   | epub | anydoc | **Pass** | Dice 0.833 — exact difference: anydoc repeats the book title as an H1 (`# Spike EPUB`) where Bun carries it only in frontmatter; no content lost (see cross-cutting item 2) |
   | txt / md / html / csv | RTWiki `text_csv` | **Pass** | Exact Markdown, search-text and warning equality with Bun |
   | doc / xls / ppt (legacy CFB) | detection only | **Not applicable** | Bun policy (ADR-044, Track A2): stored view-only, no extraction — reference rows are `legacy-document` with `conversion_failed` and empty search text; Rust matches (`markdown: None`). No legacy adapter added: extracting would diverge from Bun |
-  | odg | RTWiki disposition (`odg.rs`) | **Pass** | Bun parses the package but Markdown generation yields nothing → `conversion_failed`; Rust identical. anydoc 0.2.5 has no ODG format. Real-world ODG text extraction is unproven on both sides (the corpus graphics document yields nothing in Bun) |
+  | odg | RTWiki disposition (`odg.rs`) | **Pass** (disposition corrected) | Bun's detector succeeds on the package (stored with empty search text) and only Markdown conversion refuses. The Rust port had collapsed both stages and refused storage outright (415/422); corrected under the owner's authorization to execute the audit plan, which restores Bun parity: detection now returns empty text with `markdown: None`, so attachment-only ingests store it, while page/convert and `/markdown` answer `conversion_failed`. Nothing is lost — both sides produce no ODG text. anydoc 0.2.5 has no ODG format. Real-world ODG text extraction is unproven on both sides (the corpus graphics document yields nothing in Bun) |
   | tex | RTWiki `TexParser` | **Pass** | Exact Markdown/search-text equality on the corpus. Limitation stated: body isolation + command stripping only, no macro expansion |
   | Encrypted OOXML (CFB) | CFB stream-name classification | **Pass** | Real `encrypted.docx` and the synthetic shape → `password_protected`, never `legacy_office` |
   | Corrupt / truncated / bomb classes | detection + adapters | **Pass** | `extract_failed`/`malformed` and `limit_exceeded` codes match every reference row (zip-bomb, entry-bomb, nested/plain zip, truncated docx/pdf, corrupt pdf) |
@@ -1362,7 +1362,7 @@ This migration does not authorize:
 - [Document conversion](../src/server/ingest/document-to-markdown.ts)
 - [Current Hono application](../src/server/app.ts)
 - [Current AI/OpenAPI adapter](../src/server/openapi/index.ts)
-- [Current Tauri sidecar](../src-tauri/src/sidecar.rs)
+- [Current Tauri sidecar](../src-tauri/src/sidecar/mod.rs)
 - [Current Windows desktop workflow](../.github/workflows/windows-desktop.yml)
 - [Current Windows smoke workflow](../.github/workflows/windows-smoke.yml)
 - [Current CI workflow](../.github/workflows/build.yml)

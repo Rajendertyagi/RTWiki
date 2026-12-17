@@ -8,10 +8,12 @@
 //!   bounded time AND the child must be dead — `wait()` collected its
 //!   status (`reaped`), so no zombie/orphan survives;
 //! - four concurrent slow parses on a two-permit pool never exceed two
-//!   in flight (proved by the pool's high-water counter, not by timing).
+//!   in flight (proved by the pool's high-water counter, not by timing);
+//! - a queued parse's permit wait counts against its deadline, so it
+//!   times out without ever spawning a worker.
 
 use rtwiki_lib::documents::trait_api::{
-  DocumentFormat, DocumentParseError, ParseLimits, RefusalDetail,
+  DocumentFormat, DocumentParseError, ExtractionWants, ParseLimits, RefusalDetail,
 };
 use rtwiki_lib::documents::worker::{ParserWorkerPool, SLOW_TEST_PARSER_ID};
 use std::path::PathBuf;
@@ -25,20 +27,23 @@ fn corpus(name: &str) -> Vec<u8> {
   std::fs::read(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
 }
 
-fn pool() -> ParserWorkerPool {
+fn pool() -> Arc<ParserWorkerPool> {
   let exe = PathBuf::from(env!("CARGO_BIN_EXE_rtwiki"));
-  ParserWorkerPool::with_exe(exe, 2)
+  Arc::new(ParserWorkerPool::with_exe(exe, 2))
 }
 
-#[test]
-fn worker_round_trips_a_normal_parse_and_reaps_the_child() {
+#[tokio::test]
+async fn worker_round_trips_a_normal_parse_and_reaps_the_child() {
   let bytes = corpus("sample.docx");
-  let report = pool().parse_report(
-    "anydoc",
-    DocumentFormat::Docx,
-    &bytes,
-    &ParseLimits::default(),
-  );
+  let report = pool()
+    .parse_report(
+      "anydoc",
+      DocumentFormat::Docx,
+      &bytes,
+      &ParseLimits::default(),
+      ExtractionWants::ALL,
+    )
+    .await;
   assert!(report.pid > 0, "worker pid recorded");
   assert!(report.reaped, "child exit status collected");
   assert!(!report.timed_out);
@@ -52,10 +57,42 @@ fn worker_round_trips_a_normal_parse_and_reaps_the_child() {
   assert_eq!(document.images.len(), 1, "Bun extracts one docx image");
 }
 
-#[test]
-fn worker_round_trips_pdf_through_pdf_oxide() {
+#[tokio::test]
+async fn attachment_only_wants_skip_markdown_and_images() {
+  let bytes = corpus("sample.docx");
+  let report = pool()
+    .parse_report(
+      "anydoc",
+      DocumentFormat::Docx,
+      &bytes,
+      &ParseLimits::default(),
+      ExtractionWants::TEXT_ONLY,
+    )
+    .await;
+  let document = report.result.expect("docx parse succeeds through worker");
+  assert_eq!(document.format, DocumentFormat::Docx);
+  assert_eq!(document.markdown, None, "Markdown not rendered when discarded");
+  assert!(document.images.is_empty(), "images not extracted when discarded");
+  assert!(document.warnings.is_empty(), "no image warnings for skipped work");
+  assert!(
+    document.text.contains("SPIKE_TOKEN_DOCX"),
+    "search text still extracted: {}",
+    document.text
+  );
+}
+
+#[tokio::test]
+async fn worker_round_trips_pdf_through_pdf_oxide() {
   let bytes = corpus("sample.pdf");
-  let report = pool().parse_report("pdf-oxide", DocumentFormat::Pdf, &bytes, &ParseLimits::default());
+  let report = pool()
+    .parse_report(
+      "pdf-oxide",
+      DocumentFormat::Pdf,
+      &bytes,
+      &ParseLimits::default(),
+      ExtractionWants::ALL,
+    )
+    .await;
   assert!(report.pid > 0, "worker pid recorded");
   assert!(report.reaped, "child exit status collected");
   assert!(!report.timed_out);
@@ -69,10 +106,18 @@ fn worker_round_trips_pdf_through_pdf_oxide() {
   assert_eq!(document.images.len(), 0, "Bun extracts no pdf images here");
 }
 
-#[test]
-fn worker_round_trips_signatureless_text() {
+#[tokio::test]
+async fn worker_round_trips_signatureless_text() {
   let bytes = corpus("sample.txt");
-  let report = pool().parse_report("text-csv", DocumentFormat::Txt, &bytes, &ParseLimits::default());
+  let report = pool()
+    .parse_report(
+      "text-csv",
+      DocumentFormat::Txt,
+      &bytes,
+      &ParseLimits::default(),
+      ExtractionWants::ALL,
+    )
+    .await;
   assert!(report.reaped);
   let document = report.result.expect("txt parse succeeds through worker");
   assert_eq!(
@@ -81,17 +126,31 @@ fn worker_round_trips_signatureless_text() {
   );
 }
 
-#[test]
-fn worker_kills_and_reaps_a_child_that_misses_the_deadline() {
+fn slow_pool(permits: usize) -> Arc<ParserWorkerPool> {
+  let exe = PathBuf::from(env!("CARGO_BIN_EXE_rtwiki"));
+  Arc::new(
+    ParserWorkerPool::with_exe(exe, permits)
+      .with_env("RTWIKI_PARSER_WORKER_ALLOW_SLOW_TEST", "1"),
+  )
+}
+
+#[tokio::test]
+async fn worker_kills_and_reaps_a_child_that_misses_the_deadline() {
   // The slow-test parser sleeps 60 s in the worker; a 200 ms deadline must
   // kill it. Production never sets the env gate or requests this id.
-  let exe = PathBuf::from(env!("CARGO_BIN_EXE_rtwiki"));
-  let pool = ParserWorkerPool::with_exe(exe, 1)
-    .with_env("RTWIKI_PARSER_WORKER_ALLOW_SLOW_TEST", "1");
+  let pool = slow_pool(1);
   let mut limits = ParseLimits::default();
   limits.deadline = Duration::from_millis(200);
 
-  let report = pool.parse_report(SLOW_TEST_PARSER_ID, DocumentFormat::Docx, b"not even a real docx", &limits);
+  let report = pool
+    .parse_report(
+      SLOW_TEST_PARSER_ID,
+      DocumentFormat::Docx,
+      b"not even a real docx",
+      &limits,
+      ExtractionWants::ALL,
+    )
+    .await;
 
   assert!(report.timed_out, "deadline expiry reported as timeout");
   assert_eq!(
@@ -119,30 +178,34 @@ fn worker_kills_and_reaps_a_child_that_misses_the_deadline() {
   );
 }
 
-#[test]
-fn concurrent_parses_never_exceed_the_permit_bound() {
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_parses_never_exceed_the_permit_bound() {
   // Four slow-test parses racing on a two-permit pool. Each worker sleeps
   // far past the deadline, so a parse without a permit would overlap; the
   // pool's high-water counter must stay at two. With one permit it would
   // be one, with no semaphore four.
-  let exe = PathBuf::from(env!("CARGO_BIN_EXE_rtwiki"));
-  let pool = Arc::new(
-    ParserWorkerPool::with_exe(exe, 2).with_env("RTWIKI_PARSER_WORKER_ALLOW_SLOW_TEST", "1"),
-  );
+  let pool = slow_pool(2);
   let mut limits = ParseLimits::default();
   limits.deadline = Duration::from_millis(150);
 
-  let handles: Vec<_> = (0..4)
-    .map(|_| {
-      let pool = Arc::clone(&pool);
-      let limits = limits.clone();
-      std::thread::spawn(move || {
-        pool.parse_report(SLOW_TEST_PARSER_ID, DocumentFormat::Docx, b"x", &limits)
-      })
-    })
-    .collect();
+  let mut handles = Vec::new();
+  for _ in 0..4 {
+    let pool = Arc::clone(&pool);
+    let limits = limits.clone();
+    handles.push(tokio::spawn(async move {
+      pool
+        .parse_report(
+          SLOW_TEST_PARSER_ID,
+          DocumentFormat::Docx,
+          b"x",
+          &limits,
+          ExtractionWants::ALL,
+        )
+        .await
+    }));
+  }
   for handle in handles {
-    let report = handle.join().expect("thread");
+    let report = handle.await.expect("task");
     assert!(report.timed_out, "slow worker hits the deadline");
   }
 
@@ -151,9 +214,72 @@ fn concurrent_parses_never_exceed_the_permit_bound() {
   assert_eq!(peak, 2, "the test actually exercised concurrent parses");
 }
 
-#[test]
-fn worker_refuses_an_unknown_parser_id() {
-  let report = pool().parse_report("no-such-parser", DocumentFormat::Docx, b"bytes", &ParseLimits::default());
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn permit_wait_counts_against_the_deadline() {
+  // One permit, two slow parses. The first holds the permit far past the
+  // second's deadline; the second's permit wait consumes its own deadline,
+  // so it times out *without spawning* (pid 0) instead of queueing
+  // unboundedly with a full byte copy held.
+  let pool = slow_pool(1);
+  let mut first_limits = ParseLimits::default();
+  first_limits.deadline = Duration::from_millis(400);
+  let mut second_limits = ParseLimits::default();
+  second_limits.deadline = Duration::from_millis(150);
+
+  let first = {
+    let pool = Arc::clone(&pool);
+    tokio::spawn(async move {
+      pool
+        .parse_report(
+          SLOW_TEST_PARSER_ID,
+          DocumentFormat::Docx,
+          b"x",
+          &first_limits,
+          ExtractionWants::ALL,
+        )
+        .await
+    })
+  };
+  // Give the first parse the permit before queueing the second.
+  tokio::time::sleep(Duration::from_millis(50)).await;
+  let second = {
+    let pool = Arc::clone(&pool);
+    tokio::spawn(async move {
+      pool
+        .parse_report(
+          SLOW_TEST_PARSER_ID,
+          DocumentFormat::Docx,
+          b"x",
+          &second_limits,
+          ExtractionWants::ALL,
+        )
+        .await
+    })
+  };
+
+  let first = first.await.expect("task");
+  let second = second.await.expect("task");
+  assert!(first.timed_out);
+  assert!(second.timed_out, "permit wait is inside the deadline");
+  assert_eq!(second.pid, 0, "no worker was spawned for the queued parse");
+  assert!(
+    second.elapsed >= Duration::from_millis(150),
+    "waited out the deadline: {:?}",
+    second.elapsed
+  );
+}
+
+#[tokio::test]
+async fn worker_refuses_an_unknown_parser_id() {
+  let report = pool()
+    .parse_report(
+      "no-such-parser",
+      DocumentFormat::Docx,
+      b"bytes",
+      &ParseLimits::default(),
+      ExtractionWants::ALL,
+    )
+    .await;
   assert!(report.reaped);
   assert!(matches!(
     report.result,

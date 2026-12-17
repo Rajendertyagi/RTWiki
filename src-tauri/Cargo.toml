@@ -84,6 +84,19 @@ rusqlite = { version = "=0.43.0", features = ["bundled", "cache"] }
 # task-10 parity spike needs the real `Multipart` extractor for its
 # `POST /api/spike/attachments` analogue of Bun `POST /api/attachments`.
 axum = { version = "0.8.9", features = ["multipart"] }
+# Phase 5 Round C: shared byte buffers and a bounded request body. Both are
+# already compiled into the tree by axum (`cargo tree -i` shows them), so
+# declaring them directly adds no compiled code: `bytes::Bytes` lets one
+# upload buffer be shared by reference instead of copied at every stage, and
+# `http_body_util::Limited` enforces the upload ceiling while the multipart
+# reader consumes the body instead of after buffering it whole.
+bytes = "1"
+http-body-util = "0.1"
+# `buffered(2)` orders the multi-file preview's preparations without queueing
+# every file at once. Already compiled for this target through axum/multer; the
+# features are narrowed to the set the tree already enables so this adds no
+# new compiled code.
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
 tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "time", "macros"] }
 tower-http = { version = "0.7.1", features = ["fs", "trace", "set-header", "limit"] }
 utoipa = { version = "6.0.0", features = ["preserve_path_order"] }

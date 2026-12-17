@@ -5,7 +5,7 @@
 //! third-party AST reaches HTTP routes. Round A registers the anydoc
 //! adapter (Office/ODF/RTF/EPUB) and the RTWiki-owned text/CSV handlers;
 //! Round B adds the pdf_oxide adapter (PDF), the RTWiki-owned TEX handler,
-//! and the ODG conversion-failure disposition. Parses run in a worker
+//! and the ODG empty-extraction disposition (stored, never converted). Parses run in a worker
 //! process (`worker.rs`) so the deadline is a hard kill, per plan §6.3.
 
 pub mod anydoc;

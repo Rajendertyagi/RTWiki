@@ -111,3 +111,13 @@ fn backup_intervals_and_settings_keys_are_the_shared_values() {
   assert_eq!(LOG_MAX_BYTES, 1_000_000);
   assert_eq!(LOG_MAX_ROTATED_FILES, 3);
 }
+#[test]
+fn document_size_warning_has_one_definition() {
+  // Strict `>` against the threshold, shared by every producer.
+  assert!(exceeds_document_size_warning(51, 50));
+  assert!(!exceeds_document_size_warning(50, 50));
+  assert_eq!(
+    crate::documents::trait_api::ExtractionWarning::document_size_warning().message,
+    DOCUMENT_SIZE_WARNING_MESSAGE
+  );
+}

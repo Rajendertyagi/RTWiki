@@ -243,8 +243,8 @@ fn pdf_tex_odg_match_bun_dispositions() {
   let reference = reference();
 
   // Detection parity (Round A) retained; extraction dispositions are
-  // Round B's: PDF via pdf_oxide, TEX via the RTWiki handler, ODG
-  // conversion refusal.
+  // Round B's: PDF via pdf_oxide, TEX via the RTWiki handler, ODG empty
+  // extraction (conversion refuses downstream).
   let cases: &[(&str, DocumentFormat)] = &[
     ("sample.pdf", DocumentFormat::Pdf),
     ("sample.tex", DocumentFormat::Tex),
@@ -294,13 +294,13 @@ fn pdf_tex_odg_match_bun_dispositions() {
     "sample.tex search text must equal Bun's exactly"
   );
 
-  // ODG: Bun parses the package but Markdown generation yields nothing,
-  // so conversion refuses — mirrored exactly.
-  assert_eq!(
-    parse("sample.odg").unwrap_err(),
-    DocumentParseError::ConversionFailed,
-    "sample.odg must refuse conversion_failed like Bun"
-  );
+  // ODG: Bun parses the package but Markdown generation yields nothing.
+  // Detection therefore succeeds (an attachment-only ingest stores it with
+  // empty text) and only conversion refuses `markdown: None` downstream.
+  let odg = parse("sample.odg").expect("sample.odg detection succeeds like Bun");
+  assert_eq!(odg.text, "", "sample.odg has no search text");
+  assert_eq!(odg.markdown, None, "sample.odg has no Markdown, like Bun");
+  assert!(odg.warnings.is_empty());
 
   assert!(!AnydocParser.supports(DocumentFormat::Pdf));
   assert!(TextCsvParser.supports(DocumentFormat::Csv));

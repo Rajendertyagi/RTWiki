@@ -140,6 +140,17 @@ pub const PROVISIONAL_MAX_ATTACHMENT_SIZE_BYTES: u64 = 100 * 1024 * 1024;
 /// `document_size_warning` ingest warning.
 pub const DOCUMENT_SIZE_WARNING_BYTES: u64 = 50 * 1024 * 1024;
 
+/// The one `document_size_warning` message and threshold check, shared by
+/// the parser boundary (`ExtractionWarning`) and the import pipeline
+/// (`IngestWarning`) so the two copies cannot drift apart.
+pub const DOCUMENT_SIZE_WARNING_MESSAGE: &str =
+  "This document is large. It was added, but it may be slow to open and search.";
+
+/// Bun's check is a strict `>` against the threshold.
+pub fn exceeds_document_size_warning(byte_len: u64, threshold: u64) -> bool {
+  byte_len > threshold
+}
+
 /// Ceiling on the uncompressed size of a document's ZIP container, in bytes
 /// (`DOCUMENT_MAX_UNCOMPRESSED_BYTES`, `src/shared/constants/index.ts:244`):
 /// 512 MiB. Enforced pre-parse from the ZIP central directory (Phase 6).

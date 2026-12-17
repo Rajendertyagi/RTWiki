@@ -597,6 +597,36 @@ async fn upload_legacy_office_is_accepted_view_only() {
 }
 
 #[tokio::test]
+async fn upload_odg_stores_bytes_with_empty_text() {
+  // Bun parity: ODG detection succeeds (empty search text, no Markdown), so
+  // the attachment route stores it; conversion refuses it elsewhere.
+  let fx = make_fixture();
+  let bytes = corpus("sample.odg");
+  let res = post_multipart(
+    &fx.router,
+    "/api/attachments",
+    &[file_part(
+      "file",
+      "drawing.odg",
+      "application/vnd.oasis.opendocument.graphics",
+      &bytes,
+    )],
+  )
+  .await;
+  assert_eq!(res.status, StatusCode::CREATED, "{:?}", res.json());
+  let body = res.json();
+  assert_eq!(body["attachment"]["kind"], json!("document"));
+  assert_eq!(
+    body["attachment"]["mimeType"],
+    json!("application/vnd.oasis.opendocument.graphics")
+  );
+  let id = body["attachment"]["id"].as_str().expect("id").to_string();
+  let (_, _, extracted, _, _, data_len) = attachment_snapshot(&fx.worker, &id).await.expect("row");
+  assert_eq!(extracted.as_deref(), Some(""), "Bun stores empty search text");
+  assert_eq!(data_len, Some(bytes.len() as i64), "bytes are kept");
+}
+
+#[tokio::test]
 async fn upload_empty_file_is_400_empty() {
   let fx = make_fixture();
   let res = post_multipart(
@@ -964,6 +994,37 @@ async fn import_docx_conversion_stores_extracted_images() {
 }
 
 #[tokio::test]
+async fn attachment_only_docx_stores_text_without_extracted_images() {
+  // The attachment-only route discards Markdown and images, so the parser is
+  // told not to produce them: one stored attachment (the file itself), no
+  // image attachments, search text still extracted.
+  let fx = make_fixture();
+  let bytes = corpus("sample.docx");
+  let res = post_multipart(
+    &fx.router,
+    "/api/attachments",
+    &[file_part(
+      "file",
+      "notes.docx",
+      "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      &bytes,
+    )],
+  )
+  .await;
+  assert_eq!(res.status, StatusCode::CREATED, "{:?}", res.json());
+  assert_eq!(scalar(&fx.worker, "SELECT count(*) FROM attachments").await, 1);
+  assert_eq!(
+    scalar(&fx.worker, "SELECT count(*) FROM attachments WHERE kind = 'image'").await,
+    0
+  );
+  let id = res.json()["attachment"]["id"].as_str().expect("id").to_string();
+  let (_, _, extracted, _, _, _) = attachment_snapshot(&fx.worker, &id).await.expect("row");
+  assert!(extracted
+    .as_deref()
+    .is_some_and(|text| text.contains("SPIKE_TOKEN_DOCX")));
+}
+
+#[tokio::test]
 async fn preview_with_more_than_fifty_files_is_refused() {
   let fx = make_fixture();
   let parts: Vec<Part> = (0..51)
@@ -1126,6 +1187,44 @@ async fn import_intent_matrix() {
     res.json()["error"],
     json!("This document could not be converted into editable content.")
   );
+
+  // ODG: Bun parses the package but yields no Markdown. The default route
+  // stores it as an attachment (page null); an explicit convert refuses.
+  let odg = corpus("sample.odg");
+  let res = post_multipart(
+    &fx.router,
+    "/api/import",
+    &[file_part(
+      "file",
+      "drawing.odg",
+      "application/vnd.oasis.opendocument.graphics",
+      &odg,
+    )],
+  )
+  .await;
+  assert_eq!(res.status, StatusCode::CREATED, "{:?}", res.json());
+  let body = res.json();
+  assert_eq!(body["page"], Value::Null);
+  assert_eq!(
+    body["attachment"]["mimeType"],
+    json!("application/vnd.oasis.opendocument.graphics")
+  );
+  let res = post_multipart(
+    &fx.router,
+    "/api/import",
+    &[
+      file_part(
+        "file",
+        "drawing.odg",
+        "application/vnd.oasis.opendocument.graphics",
+        &odg,
+      ),
+      text_part("intent", "convert"),
+    ],
+  )
+  .await;
+  assert_eq!(res.status, StatusCode::UNPROCESSABLE_ENTITY, "{:?}", res.json());
+  assert_eq!(res.json()["code"], json!("conversion_failed"));
 }
 
 #[tokio::test]
@@ -1513,6 +1612,25 @@ async fn markdown_route_converts_documents_and_refuses_legacy_and_unknown() {
   assert_eq!(body["code"], json!("legacy_view_only"));
   assert_eq!(body["format"], json!("doc"));
 
+  // ODG stores but has no Markdown to convert -> 422 conversion_failed.
+  let odg = corpus("sample.odg");
+  let res = post_multipart(
+    &fx.router,
+    "/api/attachments",
+    &[file_part(
+      "file",
+      "drawing.odg",
+      "application/vnd.oasis.opendocument.graphics",
+      &odg,
+    )],
+  )
+  .await;
+  assert_eq!(res.status, StatusCode::CREATED, "{:?}", res.json());
+  let odg_id = res.json()["attachment"]["id"].as_str().expect("id").to_string();
+  let md = get(&fx.router, &format!("/api/attachments/{odg_id}/markdown")).await;
+  assert_eq!(md.status, StatusCode::UNPROCESSABLE_ENTITY);
+  assert_eq!(md.json()["code"], json!("conversion_failed"));
+
   // Unknown id -> 404.
   let md = get(&fx.router, &format!("/api/attachments/{MISSING_UUID}/markdown")).await;
   assert_eq!(md.status, StatusCode::NOT_FOUND);
@@ -1600,4 +1718,69 @@ async fn import_openapi_and_manifest_match_phase0_capture() {
     .cloned()
     .collect();
   assert_eq!(actual, expected);
+}
+
+// ---------------------------------------------------------------------------
+// Round C: bytes end to end, preview order
+// ---------------------------------------------------------------------------
+
+async fn stored_blob(worker: &DbWorker, id: &str) -> Option<Vec<u8>> {
+  let id = id.to_string();
+  worker
+    .submit(move |conn| {
+      let blob = conn
+        .query_row(
+          "SELECT data FROM attachments WHERE id = ?",
+          rusqlite::params![id],
+          |row| row.get::<_, Option<Vec<u8>>>(0),
+        )
+        .ok()
+        .flatten();
+      Ok(blob)
+    })
+    .await
+    .expect("blob read")
+}
+
+#[tokio::test]
+async fn stored_blob_equals_the_uploaded_bytes_exactly() {
+  let fx = make_fixture();
+  let res = post_multipart(
+    &fx.router,
+    "/api/attachments",
+    &[file_part("file", "tiny.png", "image/png", REAL_PNG)],
+  )
+  .await;
+  assert_eq!(res.status, StatusCode::CREATED, "{:?}", res.json());
+  let id = res.json()["attachment"]["id"].as_str().expect("id").to_string();
+  let stored = stored_blob(&fx.worker, &id).await.expect("blob");
+  // Byte for byte, NUL bytes included: the BLOB round-trips the upload.
+  assert_eq!(stored, REAL_PNG);
+}
+
+#[tokio::test]
+async fn preview_preserves_file_order_and_keeps_markdown_in_the_response() {
+  let fx = make_fixture();
+  let parts: Vec<Part> = (0..3)
+    .map(|index| {
+      file_part(
+        "file",
+        &format!("f{index}.md"),
+        "text/markdown",
+        format!("# {index}").as_bytes(),
+      )
+    })
+    .collect();
+  let res = post_multipart(&fx.router, "/api/import/preview", &parts).await;
+  assert_eq!(res.status, StatusCode::OK, "{:?}", res.json());
+  let body = res.json();
+  let pages = body["pages"].as_array().expect("pages");
+  let titles: Vec<&str> = pages
+    .iter()
+    .map(|page| page["title"].as_str().expect("title"))
+    .collect();
+  // Two preparations run at a time but results keep submission order.
+  assert_eq!(titles, vec!["f0", "f1", "f2"]);
+  // The Markdown is in the response even though the stored preview drops it.
+  assert_eq!(pages[1]["markdown"], json!("# 1"));
 }

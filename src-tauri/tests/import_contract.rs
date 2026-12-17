@@ -993,7 +993,7 @@ async fn confirm_rejects_an_injected_bad_descriptor() {
     let prepared = prepare_import(
         &IngestFileInput {
             source_kind: "file".to_string(),
-            bytes: b"# Bad\n\nbody".to_vec(),
+            bytes: b"# Bad\n\nbody".to_vec().into(),
             reported_type: Some("text/markdown".to_string()),
             original_name: "bad.md".to_string(),
             title: None,
@@ -1609,7 +1609,7 @@ async fn markdown_route_envelope_and_refusals() {
                     extracted_text: Some("broken".to_string()),
                     original_name: Some("broken.docx".to_string()),
                     checksum: Some("broken".to_string()),
-                    data: Some(broken_docx),
+                    data: Some(broken_docx.into()),
                     deleted_at: None,
                 },
             )
