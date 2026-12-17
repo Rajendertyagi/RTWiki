@@ -40,9 +40,11 @@ pub(crate) async fn create_preset(
     Err(message) => return validation_error(&message),
   };
   match service::create_preset(&state.db, name, data).await {
-    Ok(preset) => {
-      (StatusCode::CREATED, Json(serde_json::json!({"preset": preset}))).into_response()
-    }
+    Ok(preset) => (
+      StatusCode::CREATED,
+      Json(serde_json::json!({"preset": preset})),
+    )
+      .into_response(),
     Err(err) => schedule_error_response(&err),
   }
 }
@@ -96,7 +98,9 @@ pub(crate) async fn apply_preset(
     Ok(parsed) => parsed,
     Err(message) => return validation_error(&message),
   };
-  if mode == PresetApplyMode::Replace && query_confirm(query.as_deref()).as_deref() != Some("permanent") {
+  if mode == PresetApplyMode::Replace
+    && query_confirm(query.as_deref()).as_deref() != Some("permanent")
+  {
     return json_error_with_code(
       StatusCode::BAD_REQUEST,
       "Replacing the timetable requires confirmation",

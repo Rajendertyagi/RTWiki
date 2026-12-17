@@ -48,7 +48,11 @@ pub(crate) async fn create_entry(
     Err(message) => return validation_error(&message),
   };
   match service::create_schedule_entry(&state.db, input).await {
-    Ok(entry) => (StatusCode::CREATED, Json(serde_json::json!({"entry": entry}))).into_response(),
+    Ok(entry) => (
+      StatusCode::CREATED,
+      Json(serde_json::json!({"entry": entry})),
+    )
+      .into_response(),
     Err(err) => schedule_error_response(&err),
   }
 }
@@ -144,9 +148,11 @@ pub(crate) async fn create_reminder(
     Err(message) => return validation_error(&message),
   };
   match service::create_reminder(&state.db, input).await {
-    Ok(reminder) => {
-      (StatusCode::CREATED, Json(serde_json::json!({"reminder": reminder}))).into_response()
-    }
+    Ok(reminder) => (
+      StatusCode::CREATED,
+      Json(serde_json::json!({"reminder": reminder})),
+    )
+      .into_response(),
     Err(err) => schedule_error_response(&err),
   }
 }

@@ -32,7 +32,10 @@ pub fn attachments_router() -> Router<Arc<AppState>> {
         .delete(soft_delete_attachment)
         .fallback(method_not_found),
     )
-    .route("/{id}/view", get(view_attachment).fallback(method_not_found))
+    .route(
+      "/{id}/view",
+      get(view_attachment).fallback(method_not_found),
+    )
     .route(
       "/{id}/text",
       get(get_attachment_text).fallback(method_not_found),

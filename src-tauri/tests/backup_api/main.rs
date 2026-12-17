@@ -186,7 +186,11 @@ impl Fixture {
   }
 }
 
-fn slot_settings(enabled: bool, interval_hours: i64, last_run_at: Option<&str>) -> BackupSlotSettings {
+fn slot_settings(
+  enabled: bool,
+  interval_hours: i64,
+  last_run_at: Option<&str>,
+) -> BackupSlotSettings {
   BackupSlotSettings {
     enabled,
     interval_hours,
@@ -253,8 +257,17 @@ fn backup_of(fx: &Fixture, slot: BackupSlot) -> PathBuf {
 }
 
 async fn take_backup(fx: &Fixture, slot: BackupSlot) -> (PathBuf, u64) {
-  match create_backup(&fx.worker, &fx.data_dir(), slot, shared_logger(&fx.logger).as_ref()).await {
-    Ok(BackupOutcome::Ok { path, byte_size, .. }) => (path, byte_size),
+  match create_backup(
+    &fx.worker,
+    &fx.data_dir(),
+    slot,
+    shared_logger(&fx.logger).as_ref(),
+  )
+  .await
+  {
+    Ok(BackupOutcome::Ok {
+      path, byte_size, ..
+    }) => (path, byte_size),
     other => panic!("backup failed: {other:?}"),
   }
 }
@@ -268,7 +281,9 @@ fn corrupt_into(source: &Path, target: &Path, mutate: impl FnOnce(&Connection)) 
 }
 
 fn migration_names(conn: &Connection) -> Vec<String> {
-  let mut stmt = conn.prepare("SELECT name FROM _migrations").expect("prepare");
+  let mut stmt = conn
+    .prepare("SELECT name FROM _migrations")
+    .expect("prepare");
   let rows = stmt
     .query_map([], |row| row.get::<_, String>(0))
     .expect("query")
@@ -301,7 +316,10 @@ async fn send(
   content_type: Option<&str>,
   body: &str,
 ) -> HttpResponse {
-  let mut builder = Request::builder().method(method).uri(uri).header("host", HOST);
+  let mut builder = Request::builder()
+    .method(method)
+    .uri(uri)
+    .header("host", HOST);
   if let Some(content_type) = content_type {
     builder = builder.header(header::CONTENT_TYPE, content_type);
   }

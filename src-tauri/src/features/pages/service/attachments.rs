@@ -59,10 +59,7 @@ pub(super) fn attachment_text_for_content_core(
     );
     let mut stmt = conn.prepare(&sql)?;
     let mapped = stmt.query_map(rusqlite::params_from_iter(chunk.iter()), |row| {
-      Ok((
-        row.get::<_, String>(0)?,
-        row.get::<_, Option<String>>(1)?,
-      ))
+      Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
     })?;
     for row in mapped {
       let (id, text) = row?;
@@ -99,7 +96,10 @@ pub(crate) fn page_ids_referencing_attachment_core(
   let mut confirmed = Vec::new();
   for row in mapped {
     let (id, content) = row?;
-    if attachment_ids_in_content(&content).iter().any(|found| found == attachment_id) {
+    if attachment_ids_in_content(&content)
+      .iter()
+      .any(|found| found == attachment_id)
+    {
       confirmed.push(id);
     }
   }

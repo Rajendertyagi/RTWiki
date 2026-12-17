@@ -88,7 +88,10 @@ pub const PAGE_VERSION_CONFLICT_MESSAGE: &str = "This page was changed in anothe
 /// The one generic 500 body (`internalErrorResponse`, `utils/shared.ts:53`;
 /// app-wide `onError`, `app.ts:399`).
 pub fn internal_error_response() -> Response {
-  (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": "Internal server error" })))
+  (
+    StatusCode::INTERNAL_SERVER_ERROR,
+    Json(json!({ "error": "Internal server error" })),
+  )
     .into_response()
 }
 

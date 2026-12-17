@@ -14,8 +14,8 @@ mod prepared;
 mod upload;
 
 pub use formats::{
-  accepted_image_format_for, accepted_media_format_for, AcceptedImageFormat,
-  AcceptedMediaFormat, ACCEPTED_IMAGE_FORMATS, ACCEPTED_MEDIA_FORMATS,
+  accepted_image_format_for, accepted_media_format_for, AcceptedImageFormat, AcceptedMediaFormat,
+  ACCEPTED_IMAGE_FORMATS, ACCEPTED_MEDIA_FORMATS,
 };
 pub use intent::{ImportIntent, IngestFailure, IngestRejectionReason, IngestWarning};
 pub use prepared::{

@@ -206,7 +206,11 @@ async fn spike_upload_attachment(
 ) -> Result<(StatusCode, Json<SpikeUploadResponse>), StatusCode> {
   let mut filename: Option<String> = None;
   let mut size: u64 = 0;
-  while let Some(field) = multipart.next_field().await.map_err(|_| StatusCode::BAD_REQUEST)? {
+  while let Some(field) = multipart
+    .next_field()
+    .await
+    .map_err(|_| StatusCode::BAD_REQUEST)?
+  {
     if field.name() == Some("file") {
       filename = field.file_name().map(str::to_string);
       let bytes = field.bytes().await.map_err(|_| StatusCode::BAD_REQUEST)?;

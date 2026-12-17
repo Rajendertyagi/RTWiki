@@ -23,10 +23,7 @@ fn is_uri_scheme(scheme: &str) -> bool {
 /// characters that could break out of `](...)`.
 fn sanitize_markdown_target(target: &str, allow_data_image: bool) -> String {
   let trimmed = target.trim();
-  let stripped: String = trimmed
-    .chars()
-    .filter(|c| !c.is_ascii_control())
-    .collect();
+  let stripped: String = trimmed.chars().filter(|c| !c.is_ascii_control()).collect();
   let normalized = if let Some(rest) = stripped.strip_prefix("//") {
     if rest.starts_with('/') {
       return String::new();
@@ -117,10 +114,7 @@ pub(super) fn sanitize_markdown_links(markdown: &str) -> String {
           Some(offset) => {
             let end = start + offset;
             let span_start = out.len();
-            out.push_str(&sanitize_markdown_target(
-              &markdown[start..end],
-              is_image,
-            ));
+            out.push_str(&sanitize_markdown_target(&markdown[start..end], is_image));
             destinations.push((span_start, out.len()));
             i = end + 1;
             continue;
@@ -203,8 +197,7 @@ pub(super) fn plain_text_blocks(blocks: &[Block], out: &mut SearchTextFlattener)
   for block in blocks {
     let keep_going = match block {
       Block::Heading { content, .. } | Block::Paragraph(content) => {
-        out.push_str(&anydoc::model::inlines_to_plain_text(content))
-          && out.push_str("\n")
+        out.push_str(&anydoc::model::inlines_to_plain_text(content)) && out.push_str("\n")
       }
       Block::List(list) => {
         let mut keep_going = true;

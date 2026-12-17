@@ -30,7 +30,11 @@ fn warning_parity_matches_bun_on_every_corpus_file() {
     let doc = parse(name).unwrap_or_else(|e| panic!("{name} should parse: {e:?}"));
     let expected_warnings: Vec<String> = expected["warnings"]
       .as_array()
-      .map(|a| a.iter().filter_map(|w| w.as_str().map(str::to_string)).collect())
+      .map(|a| {
+        a.iter()
+          .filter_map(|w| w.as_str().map(str::to_string))
+          .collect()
+      })
       .unwrap_or_default();
     assert_eq!(
       warning_codes(&doc),
@@ -39,7 +43,10 @@ fn warning_parity_matches_bun_on_every_corpus_file() {
     );
     checked += 1;
   }
-  assert!(checked >= 10, "warning parity covered {checked} corpus files");
+  assert!(
+    checked >= 10,
+    "warning parity covered {checked} corpus files"
+  );
 }
 
 #[test]
@@ -102,6 +109,14 @@ fn container_search_text_difference_is_recorded() {
   assert!(bun_text.contains("[Image: image1.png]"), "{bun_text}");
   assert!(bun_text.contains('|'), "{bun_text}");
   let doc = parse("sample.docx").expect("sample.docx parses");
-  assert!(!doc.text.contains("[Image:"), "Rust flattens image markers: {}", doc.text);
-  assert!(!doc.text.contains('|'), "Rust flattens table pipes: {}", doc.text);
+  assert!(
+    !doc.text.contains("[Image:"),
+    "Rust flattens image markers: {}",
+    doc.text
+  );
+  assert!(
+    !doc.text.contains('|'),
+    "Rust flattens table pipes: {}",
+    doc.text
+  );
 }

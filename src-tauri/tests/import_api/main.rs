@@ -9,12 +9,12 @@
 #[path = "../common/mod.rs"]
 mod common;
 
-mod upload;
+mod file_notes;
 mod import_routes;
 mod intent;
-mod file_notes;
-mod refusals_markdown;
 mod manifest;
+mod refusals_markdown;
+mod upload;
 
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
@@ -86,8 +86,7 @@ fn make_fixture() -> Fixture {
     2,
   ));
   let state = Arc::new(
-    AppState::new(config, web_dir, worker.clone(), common::test_logger())
-      .with_parser_pool(pool),
+    AppState::new(config, web_dir, worker.clone(), common::test_logger()).with_parser_pool(pool),
   );
   let router = build_router(state.clone()).expect("build router");
   Fixture {
@@ -104,9 +103,7 @@ fn make_fixture() -> Fixture {
 
 async fn scalar(worker: &DbWorker, sql: &'static str) -> i64 {
   worker
-    .submit(move |conn| {
-      Ok(conn.query_row(sql, [], |row| row.get::<_, i64>(0))?)
-    })
+    .submit(move |conn| Ok(conn.query_row(sql, [], |row| row.get::<_, i64>(0))?))
     .await
     .expect("scalar query")
 }
@@ -114,7 +111,14 @@ async fn scalar(worker: &DbWorker, sql: &'static str) -> i64 {
 async fn attachment_snapshot(
   worker: &DbWorker,
   id: &str,
-) -> Option<(String, String, Option<String>, Option<String>, Option<String>, Option<i64>)> {
+) -> Option<(
+  String,
+  String,
+  Option<String>,
+  Option<String>,
+  Option<String>,
+  Option<i64>,
+)> {
   let id = id.to_string();
   worker
     .submit(move |conn| {
@@ -140,10 +144,7 @@ async fn attachment_snapshot(
     .expect("attachment snapshot")
 }
 
-async fn page_row(
-  worker: &DbWorker,
-  id: &str,
-) -> Option<(String, String, Option<String>, i64)> {
+async fn page_row(worker: &DbWorker, id: &str) -> Option<(String, String, Option<String>, i64)> {
   let id = id.to_string();
   worker
     .submit(move |conn| {

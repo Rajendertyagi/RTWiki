@@ -13,10 +13,10 @@ mod common;
 
 mod bytes;
 mod lists;
-mod trash;
-mod retention;
-mod provenance;
 mod manifest;
+mod provenance;
+mod retention;
+mod trash;
 
 use axum::http::{Method, StatusCode};
 use rtwiki_lib::core::config::{create_config, CreateConfigOverrides};
@@ -30,9 +30,9 @@ use rtwiki_lib::features::attachments::service::{
   purge_expired_trashed_attachments, reclaim_unreferenced_attachments, TrashedRetentionReason,
 };
 use rtwiki_lib::http::build_router;
+use rusqlite::OptionalExtension;
 use serde_json::{json, Value};
 use std::sync::Arc;
-use rusqlite::OptionalExtension;
 
 use common::{get, Response};
 
@@ -88,8 +88,12 @@ fn make_fixture() -> Fixture {
 }
 
 fn json_body(response: &Response) -> Value {
-  serde_json::from_slice(&response.body)
-    .unwrap_or_else(|err| panic!("body must be JSON: {err}; body: {}", String::from_utf8_lossy(&response.body)))
+  serde_json::from_slice(&response.body).unwrap_or_else(|err| {
+    panic!(
+      "body must be JSON: {err}; body: {}",
+      String::from_utf8_lossy(&response.body)
+    )
+  })
 }
 
 fn header_str<'a>(response: &'a Response, name: &str) -> Option<&'a str> {

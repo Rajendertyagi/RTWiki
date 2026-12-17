@@ -25,7 +25,12 @@ async fn schedule_body_ceiling_at_exact_boundary() {
     &exact,
   )
   .await;
-  assert_eq!(res.status, StatusCode::CREATED, "at-ceiling body must pass: {}", res.body);
+  assert_eq!(
+    res.status,
+    StatusCode::CREATED,
+    "at-ceiling body must pass: {}",
+    res.body
+  );
   assert_eq!(entry_count(&fx.router).await, 1);
 
   // One byte over refuses 413 before parsing; nothing is stored.

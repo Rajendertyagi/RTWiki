@@ -25,7 +25,10 @@ async fn presets_list_create_update_delete() {
   // Built-ins first, in Bun's order, with null timestamps.
   let res = get(&fx.router, "/api/schedule/presets").await;
   assert_eq!(res.status, StatusCode::OK, "{}", res.body);
-  let presets = json_body(&res)["presets"].as_array().expect("presets").clone();
+  let presets = json_body(&res)["presets"]
+    .as_array()
+    .expect("presets")
+    .clone();
   assert_eq!(presets.len(), 3);
   assert_eq!(presets[0]["id"], json!("builtin:blank"));
   assert_eq!(presets[0]["name"], json!("Blank timetable"));
@@ -35,7 +38,10 @@ async fn presets_list_create_update_delete() {
   assert_eq!(presets[0]["data"], json!({"periods": [], "reminders": []}));
   assert_eq!(presets[1]["id"], json!("builtin:school"));
   assert_eq!(presets[1]["data"]["periods"].as_array().unwrap().len(), 4);
-  assert_eq!(presets[1]["data"]["periods"][0]["title"], json!("Mathematics"));
+  assert_eq!(
+    presets[1]["data"]["periods"][0]["title"],
+    json!("Mathematics")
+  );
   assert_eq!(
     presets[1]["data"]["periods"][0]["notifications"],
     serde_json::from_str::<Value>(DEFAULT_PERIOD_NOTIFICATIONS).expect("default parses")
@@ -59,7 +65,10 @@ async fn presets_list_create_update_delete() {
 
   // It lists after the built-ins.
   let res = get(&fx.router, "/api/schedule/presets").await;
-  let presets = json_body(&res)["presets"].as_array().expect("presets").clone();
+  let presets = json_body(&res)["presets"]
+    .as_array()
+    .expect("presets")
+    .clone();
   assert_eq!(presets.len(), 4);
   assert_eq!(presets[3]["id"], json!(preset_id));
 
@@ -74,18 +83,32 @@ async fn presets_list_create_update_delete() {
   let patched = json_body(&res)["preset"].clone();
   assert_eq!(patched["name"], json!("Autumn term (revised)"));
   assert_eq!(patched["data"], preset["data"]);
-  let res = patch_json(&fx.router, &format!("/api/schedule/presets/{preset_id}"), &json!({})).await;
+  let res = patch_json(
+    &fx.router,
+    &format!("/api/schedule/presets/{preset_id}"),
+    &json!({}),
+  )
+  .await;
   assert_eq!(res.status, StatusCode::OK, "{}", res.body);
-  assert_eq!(json_body(&res)["preset"]["name"], json!("Autumn term (revised)"));
+  assert_eq!(
+    json_body(&res)["preset"]["name"],
+    json!("Autumn term (revised)")
+  );
 
   // Validation.
   for (body, message) in [
-    (json!({"name": "", "data": {"periods": [], "reminders": []}}), "Name is required"),
+    (
+      json!({"name": "", "data": {"periods": [], "reminders": []}}),
+      "Name is required",
+    ),
     (
       json!({"name": "x".repeat(121), "data": {"periods": [], "reminders": []}}),
       "Too big: expected string to have <=120 characters",
     ),
-    (json!({"name": "n"}), "Invalid input: expected object, received undefined"),
+    (
+      json!({"name": "n"}),
+      "Invalid input: expected object, received undefined",
+    ),
     (
       json!({"name": "n", "data": {"periods": 5}}),
       "Invalid input: expected array, received number",
@@ -215,7 +238,10 @@ async fn preset_apply_add_and_replace() {
   // A custom preset applies its periods and reminders.
   let res = post_json(&fx.router, "/api/schedule/presets", &custom_preset_body()).await;
   assert_eq!(res.status, StatusCode::CREATED, "{}", res.body);
-  let preset_id = json_body(&res)["preset"]["id"].as_str().expect("id").to_string();
+  let preset_id = json_body(&res)["preset"]["id"]
+    .as_str()
+    .expect("id")
+    .to_string();
   let res = post_json(
     &fx.router,
     "/api/schedule/presets/apply",
@@ -239,7 +265,8 @@ async fn preset_apply_replace_percent_decoded_confirm() {
   let fx = make_fixture();
   create_entry_ok(&fx.router, weekly_entry()).await;
   assert_eq!(entry_count(&fx.router).await, 1);
-  let blank_replace = json!({"source": {"type": "builtin", "key": "builtin:blank"}, "mode": "replace"});
+  let blank_replace =
+    json!({"source": {"type": "builtin", "key": "builtin:blank"}, "mode": "replace"});
 
   // Wrong value: refused, nothing changes.
   let res = post_json(
@@ -285,7 +312,10 @@ async fn preset_apply_replace_percent_decoded_confirm() {
 async fn preset_apply_validation_and_resolution() {
   let fx = make_fixture();
   for (body, message) in [
-    (json!({}), "Invalid input: expected object, received undefined"),
+    (
+      json!({}),
+      "Invalid input: expected object, received undefined",
+    ),
     (
       json!({"source": {"type": "weird", "key": "x"}, "mode": "add"}),
       "Invalid discriminator value. Expected 'builtin' | 'custom'",
@@ -324,7 +354,10 @@ async fn preset_apply_validation_and_resolution() {
   )
   .await;
   assert_eq!(res.status, StatusCode::BAD_REQUEST, "{}", res.body);
-  assert_eq!(json_body(&res), json!({"error": "Unknown built-in preset: builtin:nope"}));
+  assert_eq!(
+    json_body(&res),
+    json!({"error": "Unknown built-in preset: builtin:nope"})
+  );
 
   let missing = "00000000-0000-4000-8000-000000000000";
   let res = post_json(
@@ -334,6 +367,13 @@ async fn preset_apply_validation_and_resolution() {
   )
   .await;
   assert_eq!(res.status, StatusCode::BAD_REQUEST, "{}", res.body);
-  assert_eq!(json_body(&res), json!({"error": format!("Preset not found: {missing}")}));
-  assert_eq!(entry_count(&fx.router).await, 0, "a refused apply stores nothing");
+  assert_eq!(
+    json_body(&res),
+    json!({"error": format!("Preset not found: {missing}")})
+  );
+  assert_eq!(
+    entry_count(&fx.router).await,
+    0,
+    "a refused apply stores nothing"
+  );
 }

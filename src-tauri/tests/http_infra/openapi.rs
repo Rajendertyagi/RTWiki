@@ -16,7 +16,10 @@ async fn openapi_info_exact_and_byte_stable() {
   let spec = json_body(&first);
   assert_eq!(spec.get("openapi").and_then(Value::as_str), Some("3.1.0"));
   let info = &spec["info"];
-  assert_eq!(info.get("title").and_then(Value::as_str), Some("RTWiki API"));
+  assert_eq!(
+    info.get("title").and_then(Value::as_str),
+    Some("RTWiki API")
+  );
   assert_eq!(info.get("version").and_then(Value::as_str), Some("0.1.0"));
   assert_eq!(
     info.get("description").and_then(Value::as_str),
@@ -27,8 +30,15 @@ async fn openapi_info_exact_and_byte_stable() {
   // Markdown operations (twenty-six paths). Bun's document has no /health
   // path (unannotated routes are skipped by generateSpecs), so neither does
   // this one; the /health handler itself is unchanged (see health_exact_shape).
-  assert_eq!(paths.len(), 26, "pages + import + schedule + attachments + settings paths: {paths:?}");
-  assert!(!paths.contains_key("/health"), "/health must be absent: {paths:?}");
+  assert_eq!(
+    paths.len(),
+    26,
+    "pages + import + schedule + attachments + settings paths: {paths:?}"
+  );
+  assert!(
+    !paths.contains_key("/health"),
+    "/health must be absent: {paths:?}"
+  );
   assert!(paths.contains_key("/api/pages"));
   assert!(paths.contains_key("/api/pages/{id}/diagrams"));
   assert!(paths.contains_key("/api/pages/{id}/diagrams/{index}"));
@@ -83,7 +93,11 @@ async fn ai_tools_settings_envelope() {
   let body = json_body(&res);
   assert_eq!(body["enabled"], json!(true));
   let tools = body["tools"].as_array().expect("tools");
-  assert_eq!(tools.len(), 14, "import + schedule + attachment + settings operations: {tools:?}");
+  assert_eq!(
+    tools.len(),
+    14,
+    "import + schedule + attachment + settings operations: {tools:?}"
+  );
   assert!(tools.iter().all(|tool| {
     let path = tool["path"].as_str().expect("tool path");
     path.starts_with("/api/schedule")
@@ -95,7 +109,12 @@ async fn ai_tools_settings_envelope() {
   assert_eq!(body["groups"]["import"], json!(true));
 
   // Partial stored value: missing groups fall back to default true.
-  seed_setting(&fx.worker, "ai.tools", r#"{"enabled":true,"groups":{"pages":false}}"#).await;
+  seed_setting(
+    &fx.worker,
+    "ai.tools",
+    r#"{"enabled":true,"groups":{"pages":false}}"#,
+  )
+  .await;
   let res = get(&fx.router, "/api/ai/tools").await;
   let body = json_body(&res);
   assert_eq!(body["groups"]["pages"], json!(false));
@@ -140,8 +159,14 @@ fn derive_ai_tools_synthetic_spec() {
   let tools = derive_ai_tools(&synthetic);
   assert_eq!(tools.len(), 2, "only ai-safe operations: {tools:?}");
   // Insertion order preserved (Bun does not sort).
-  assert_eq!(tools[0].get("path").and_then(Value::as_str), Some("/api/zeta"));
-  assert_eq!(tools[0].get("name").and_then(Value::as_str), Some("post_api_zeta"));
+  assert_eq!(
+    tools[0].get("path").and_then(Value::as_str),
+    Some("/api/zeta")
+  );
+  assert_eq!(
+    tools[0].get("name").and_then(Value::as_str),
+    Some("post_api_zeta")
+  );
   assert_eq!(
     tools[0].get("description").and_then(Value::as_str),
     Some("Only a description")

@@ -33,17 +33,19 @@ pub fn origin_of(url: &str) -> Option<String> {
     || !scheme
       .chars()
       .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
-    || !scheme.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
+    || !scheme
+      .chars()
+      .next()
+      .is_some_and(|c| c.is_ascii_alphabetic())
   {
     return None;
   }
   let scheme = scheme.to_lowercase();
   // Authority ends at the first path/query/fragment delimiter.
-  let authority_end = rest
-    .find(['/', '?', '#'])
-    .unwrap_or(rest.len());
+  let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
   let authority = &rest[..authority_end];
-  if authority.is_empty() || authority.contains('@') || authority.chars().any(|c| c.is_whitespace()) {
+  if authority.is_empty() || authority.contains('@') || authority.chars().any(|c| c.is_whitespace())
+  {
     // Userinfo (`http://user@host`) has an empty origin host in URL
     // terms for our comparison purposes only when the host part is
     // taken after `@`; Bun's URL parser keeps the host. Handle it by
@@ -52,9 +54,15 @@ pub fn origin_of(url: &str) -> Option<String> {
     if hostport.is_empty() {
       return None;
     }
-    return Some(format!("{scheme}://{}", normalize_authority(hostport, &scheme)));
+    return Some(format!(
+      "{scheme}://{}",
+      normalize_authority(hostport, &scheme)
+    ));
   }
-  Some(format!("{scheme}://{}", normalize_authority(authority, &scheme)))
+  Some(format!(
+    "{scheme}://{}",
+    normalize_authority(authority, &scheme)
+  ))
 }
 
 /// Lowercases the host and drops a default port (80/http, 443/https),
@@ -75,9 +83,7 @@ fn normalize_authority(authority: &str, scheme: &str) -> String {
     }
   }
   match authority.rsplit_once(':') {
-    Some((host, port))
-      if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) =>
-    {
+    Some((host, port)) if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) => {
       let host_lc = host.to_lowercase();
       if is_default_port(scheme, port) {
         host_lc
@@ -221,9 +227,18 @@ mod tests {
       origin_of("http://127.0.0.1:8080/api/pages?q=1"),
       Some("http://127.0.0.1:8080".to_string())
     );
-    assert_eq!(origin_of("http://LOCALHOST:80/x"), Some("http://localhost".to_string()));
-    assert_eq!(origin_of("https://Example.COM:443/"), Some("https://example.com".to_string()));
-    assert_eq!(origin_of("http://[::1]:8080/x"), Some("http://[::1]:8080".to_string()));
+    assert_eq!(
+      origin_of("http://LOCALHOST:80/x"),
+      Some("http://localhost".to_string())
+    );
+    assert_eq!(
+      origin_of("https://Example.COM:443/"),
+      Some("https://example.com".to_string())
+    );
+    assert_eq!(
+      origin_of("http://[::1]:8080/x"),
+      Some("http://[::1]:8080".to_string())
+    );
     assert_eq!(origin_of("not a url"), None);
     assert_eq!(origin_of(""), None);
   }

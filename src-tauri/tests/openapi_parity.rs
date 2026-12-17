@@ -15,7 +15,9 @@
 
 use axum::http::{Method, Request, StatusCode};
 use axum::Router;
-use rtwiki_lib::spike::{build_router, tool_group_for_path, tools_from_spec, tools_from_spec_for_group};
+use rtwiki_lib::spike::{
+  build_router, tool_group_for_path, tools_from_spec, tools_from_spec_for_group,
+};
 use serde_json::{json, Value};
 use std::time::Duration;
 use tokio::time::timeout;
@@ -51,7 +53,8 @@ async fn get(router: Router, uri: &str) -> (StatusCode, String) {
 }
 
 fn parse_json(body: &str, what: &str) -> Value {
-  serde_json::from_str(body).unwrap_or_else(|err| panic!("{what} must be JSON: {err}; body: {body}"))
+  serde_json::from_str(body)
+    .unwrap_or_else(|err| panic!("{what} must be JSON: {err}; body: {body}"))
 }
 
 fn tool_by_path<'a>(tools: &'a [Value], path: &str) -> &'a Value {
@@ -89,7 +92,10 @@ async fn openapi_and_tools_reproduce_bun_structure() {
   assert_eq!(status, StatusCode::OK);
   let (status, spec_body_2) = get(router.clone(), "/openapi.json").await;
   assert_eq!(status, StatusCode::OK);
-  assert_eq!(spec_body_1, spec_body_2, "/openapi.json reads must be byte-identical");
+  assert_eq!(
+    spec_body_1, spec_body_2,
+    "/openapi.json reads must be byte-identical"
+  );
   write_capture("openapi.json", &spec_body_1);
 
   let spec = parse_json(&spec_body_1, "/openapi.json");
@@ -104,12 +110,17 @@ async fn openapi_and_tools_reproduce_bun_structure() {
     "/api/spike/pages",
     "/api/spike/attachments",
   ] {
-    assert!(paths.contains_key(expected), "spec paths must contain {expected}: {paths:?}");
+    assert!(
+      paths.contains_key(expected),
+      "spec paths must contain {expected}: {paths:?}"
+    );
   }
   // /health is present in the spec but untagged.
   let health_tags = paths["/health"]["get"].get("tags");
   assert!(
-    health_tags.is_none_or(|tags| !tags.as_array().is_some_and(|a| a.iter().any(|t| t.as_str() == Some("ai-safe")))),
+    health_tags.is_none_or(|tags| !tags
+      .as_array()
+      .is_some_and(|a| a.iter().any(|t| t.as_str() == Some("ai-safe")))),
     "/health must not be ai-safe tagged: {health_tags:?}"
   );
 
@@ -130,16 +141,34 @@ async fn openapi_and_tools_reproduce_bun_structure() {
   for tool in &tools {
     let name = tool.get("name").and_then(Value::as_str).unwrap_or("");
     assert!(!name.is_empty(), "tool name must be non-empty: {tool}");
-    let description = tool.get("description").and_then(Value::as_str).unwrap_or("");
-    assert!(!description.is_empty(), "tool description must be non-empty: {tool}");
+    let description = tool
+      .get("description")
+      .and_then(Value::as_str)
+      .unwrap_or("");
     assert!(
-      matches!(tool.get("method").and_then(Value::as_str), Some("GET" | "POST")),
+      !description.is_empty(),
+      "tool description must be non-empty: {tool}"
+    );
+    assert!(
+      matches!(
+        tool.get("method").and_then(Value::as_str),
+        Some("GET" | "POST")
+      ),
       "tool method must be GET/POST: {tool}"
     );
     let path = tool.get("path").and_then(Value::as_str).unwrap_or("");
-    assert!(path.starts_with("/api/spike/"), "tool path must be a spike path: {tool}");
-    assert!(tool.get("parameters").is_some_and(Value::is_array), "parameters array: {tool}");
-    assert!(tool.get("requestBody").is_some(), "requestBody key must exist: {tool}");
+    assert!(
+      path.starts_with("/api/spike/"),
+      "tool path must be a spike path: {tool}"
+    );
+    assert!(
+      tool.get("parameters").is_some_and(Value::is_array),
+      "parameters array: {tool}"
+    );
+    assert!(
+      tool.get("requestBody").is_some(),
+      "requestBody key must exist: {tool}"
+    );
     assert_ne!(path, "/health", "/health must be excluded from tools");
   }
 
@@ -155,31 +184,54 @@ async fn openapi_and_tools_reproduce_bun_structure() {
   let id = param_by_name(get_page, "id");
   assert_eq!(id.get("in").and_then(Value::as_str), Some("path"));
   assert_eq!(id.get("required").and_then(Value::as_bool), Some(true));
-  assert!(id.get("schema").is_some_and(|s| s.get("type").is_some()), "id schema: {id}");
+  assert!(
+    id.get("schema").is_some_and(|s| s.get("type").is_some()),
+    "id schema: {id}"
+  );
   let q = param_by_name(get_page, "q");
   assert_eq!(q.get("in").and_then(Value::as_str), Some("query"));
-  assert_eq!(q.get("required").and_then(Value::as_bool), Some(false), "q param: {q}");
+  assert_eq!(
+    q.get("required").and_then(Value::as_bool),
+    Some(false),
+    "q param: {q}"
+  );
   let limit = param_by_name(get_page, "limit");
   assert_eq!(limit.get("in").and_then(Value::as_str), Some("query"));
-  assert_eq!(limit.get("required").and_then(Value::as_bool), Some(false), "limit param: {limit}");
   assert_eq!(
-    limit.get("schema").and_then(|s| s.get("type")).and_then(Value::as_str),
+    limit.get("required").and_then(Value::as_bool),
+    Some(false),
+    "limit param: {limit}"
+  );
+  assert_eq!(
+    limit
+      .get("schema")
+      .and_then(|s| s.get("type"))
+      .and_then(Value::as_str),
     Some("integer"),
     "limit schema type: {limit}"
   );
-  assert!(get_page.get("requestBody").is_some_and(Value::is_null), "GET requestBody must be null: {get_page}");
+  assert!(
+    get_page.get("requestBody").is_some_and(Value::is_null),
+    "GET requestBody must be null: {get_page}"
+  );
 
   // POST with JSON body (Bun analogue: POST /api/pages).
   let create = tool_by_path(&tools, "/api/spike/pages");
   assert_eq!(create.get("method").and_then(Value::as_str), Some("POST"));
   let json_schema = &create["requestBody"]["content"]["application/json"]["schema"];
-  assert_eq!(json_schema.get("type").and_then(Value::as_str), Some("object"), "JSON body schema must be inline object: {json_schema}");
+  assert_eq!(
+    json_schema.get("type").and_then(Value::as_str),
+    Some("object"),
+    "JSON body schema must be inline object: {json_schema}"
+  );
   assert!(
     json_schema["properties"].get("title").is_some(),
     "JSON body must carry title property: {json_schema}"
   );
   assert!(
-    json_schema["required"].as_array().is_some_and(|r| r.iter().any(|v| v.as_str() == Some("title"))),
+    json_schema["required"]
+      .as_array()
+      .is_some_and(|r| r.iter().any(|v| v.as_str() == Some("title"))),
     "JSON body must require title: {json_schema}"
   );
 
@@ -187,12 +239,26 @@ async fn openapi_and_tools_reproduce_bun_structure() {
   let upload = tool_by_path(&tools, "/api/spike/attachments");
   assert_eq!(upload.get("method").and_then(Value::as_str), Some("POST"));
   let mp_schema = &upload["requestBody"]["content"]["multipart/form-data"]["schema"];
-  assert_eq!(mp_schema.get("type").and_then(Value::as_str), Some("object"), "multipart schema must be inline object: {mp_schema}");
+  assert_eq!(
+    mp_schema.get("type").and_then(Value::as_str),
+    Some("object"),
+    "multipart schema must be inline object: {mp_schema}"
+  );
   let file = &mp_schema["properties"]["file"];
-  assert_eq!(file.get("type").and_then(Value::as_str), Some("string"), "file property: {file}");
-  assert_eq!(file.get("format").and_then(Value::as_str), Some("binary"), "file property: {file}");
+  assert_eq!(
+    file.get("type").and_then(Value::as_str),
+    Some("string"),
+    "file property: {file}"
+  );
+  assert_eq!(
+    file.get("format").and_then(Value::as_str),
+    Some("binary"),
+    "file property: {file}"
+  );
   assert!(
-    mp_schema["required"].as_array().is_some_and(|r| r.iter().any(|v| v.as_str() == Some("file"))),
+    mp_schema["required"]
+      .as_array()
+      .is_some_and(|r| r.iter().any(|v| v.as_str() == Some("file"))),
     "multipart body must require file: {mp_schema}"
   );
 
@@ -202,7 +268,10 @@ async fn openapi_and_tools_reproduce_bun_structure() {
   write_capture("ai-tools-group-spike.json", &spike_body);
   let spike_tools = parse_json(&spike_body, "/api/ai/tools?group=spike");
   assert_eq!(
-    spike_tools.get("tools").and_then(Value::as_array).map(Vec::len),
+    spike_tools
+      .get("tools")
+      .and_then(Value::as_array)
+      .map(Vec::len),
     Some(4),
     "group=spike must keep every spike tool: {spike_tools}"
   );
@@ -212,7 +281,10 @@ async fn openapi_and_tools_reproduce_bun_structure() {
   write_capture("ai-tools-group-pages.json", &pages_body);
   let pages_tools = parse_json(&pages_body, "/api/ai/tools?group=pages");
   assert_eq!(
-    pages_tools.get("tools").and_then(Value::as_array).map(Vec::len),
+    pages_tools
+      .get("tools")
+      .and_then(Value::as_array)
+      .map(Vec::len),
     Some(0),
     "group=pages must match no spike tool: {pages_tools}"
   );
@@ -222,8 +294,17 @@ async fn openapi_and_tools_reproduce_bun_structure() {
   assert_eq!(status, StatusCode::OK);
   write_capture("ai-tools-disabled.json", &disabled_body);
   let disabled = parse_json(&disabled_body, "/api/ai/tools?enabled=false");
-  assert_eq!(disabled.get("enabled").and_then(Value::as_bool), Some(false));
-  assert_eq!(disabled.get("tools").and_then(Value::as_array).map(Vec::len), Some(0));
+  assert_eq!(
+    disabled.get("enabled").and_then(Value::as_bool),
+    Some(false)
+  );
+  assert_eq!(
+    disabled
+      .get("tools")
+      .and_then(Value::as_array)
+      .map(Vec::len),
+    Some(0)
+  );
 }
 
 #[test]
@@ -248,8 +329,14 @@ fn manifest_is_derived_from_spec_not_a_hand_list() {
   });
   let tools = tools_from_spec(&synthetic);
   assert_eq!(tools.len(), 1, "only the ai-safe operation: {tools:?}");
-  assert_eq!(tools[0].get("name").and_then(Value::as_str), Some("get_api_pages_id_"));
-  assert_eq!(tools[0].get("description").and_then(Value::as_str), Some("Synthetic page read"));
+  assert_eq!(
+    tools[0].get("name").and_then(Value::as_str),
+    Some("get_api_pages_id_")
+  );
+  assert_eq!(
+    tools[0].get("description").and_then(Value::as_str),
+    Some("Synthetic page read")
+  );
   assert_eq!(tools[0].get("method").and_then(Value::as_str), Some("GET"));
   assert!(tools[0].get("requestBody").is_some_and(Value::is_null));
 
@@ -257,8 +344,14 @@ fn manifest_is_derived_from_spec_not_a_hand_list() {
   assert_eq!(tool_group_for_path("/api/pages/{id}"), "pages");
   assert_eq!(tool_group_for_path("/api/spike/pages"), "spike");
   assert_eq!(tool_group_for_path("/health"), "");
-  assert_eq!(tools_from_spec_for_group(&synthetic, Some("pages")).len(), 1);
-  assert_eq!(tools_from_spec_for_group(&synthetic, Some("attachments")).len(), 0);
+  assert_eq!(
+    tools_from_spec_for_group(&synthetic, Some("pages")).len(),
+    1
+  );
+  assert_eq!(
+    tools_from_spec_for_group(&synthetic, Some("attachments")).len(),
+    0
+  );
   assert_eq!(tools_from_spec_for_group(&synthetic, None).len(), 1);
 }
 
@@ -283,7 +376,12 @@ async fn parity_handlers_answer_real_requests() {
     .expect("build POST JSON request");
   let (status, body) = oneshot(router.clone(), request).await;
   assert_eq!(status, StatusCode::CREATED, "body: {body}");
-  assert_eq!(parse_json(&body, "POST spike page").get("title").and_then(Value::as_str), Some("Spike"));
+  assert_eq!(
+    parse_json(&body, "POST spike page")
+      .get("title")
+      .and_then(Value::as_str),
+    Some("Spike")
+  );
 
   // POST multipart with one file field.
   let boundary = "spike-boundary-42";
@@ -293,12 +391,18 @@ async fn parity_handlers_answer_real_requests() {
   let request = Request::builder()
     .method(Method::POST)
     .uri("/api/spike/attachments")
-    .header("content-type", format!("multipart/form-data; boundary={boundary}"))
+    .header(
+      "content-type",
+      format!("multipart/form-data; boundary={boundary}"),
+    )
     .body(axum::body::Body::from(payload))
     .expect("build POST multipart request");
   let (status, body) = oneshot(router, request).await;
   assert_eq!(status, StatusCode::CREATED, "body: {body}");
   let json = parse_json(&body, "POST spike attachment");
-  assert_eq!(json.get("filename").and_then(Value::as_str), Some("note.txt"));
+  assert_eq!(
+    json.get("filename").and_then(Value::as_str),
+    Some("note.txt")
+  );
   assert_eq!(json.get("size").and_then(Value::as_u64), Some(11));
 }

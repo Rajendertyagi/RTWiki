@@ -65,7 +65,12 @@ pub(crate) fn get_close_behavior(app: AppHandle) -> String {
   let (exe_dir, remembered) = match app.try_state::<ShellState>() {
     Some(state) => (
       state.paths.exe_dir.clone(),
-      state.close_behavior.lock().ok().map(|g| *g).unwrap_or(sidecar::CloseBehavior::Ask),
+      state
+        .close_behavior
+        .lock()
+        .ok()
+        .map(|g| *g)
+        .unwrap_or(sidecar::CloseBehavior::Ask),
     ),
     None => (PathBuf::new(), sidecar::CloseBehavior::Ask),
   };
@@ -77,8 +82,8 @@ pub(crate) fn get_close_behavior(app: AppHandle) -> String {
   }
   match behavior {
     sidecar::CloseBehavior::Minimize => "minimize".to_string(),
-    sidecar::CloseBehavior::Quit    => "quit".to_string(),
-    sidecar::CloseBehavior::Ask     => "ask".to_string(),
+    sidecar::CloseBehavior::Quit => "quit".to_string(),
+    sidecar::CloseBehavior::Ask => "ask".to_string(),
   }
 }
 /// Called by the frontend once React has actually mounted and rendered. This

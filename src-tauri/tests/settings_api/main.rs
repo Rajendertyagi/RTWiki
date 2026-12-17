@@ -58,8 +58,11 @@ fn make_fixture() -> Fixture {
   .expect("index");
   // One declared name, one filename-derived fallback, one plain.
   std::fs::write(themes_dir.join("default.json"), r#"{"name":"Default"}"#).expect("default theme");
-  std::fs::write(themes_dir.join("mono-zinc.json"), r#"{"colorScheme":"dark"}"#)
-    .expect("mono-zinc theme");
+  std::fs::write(
+    themes_dir.join("mono-zinc.json"),
+    r#"{"colorScheme":"dark"}"#,
+  )
+  .expect("mono-zinc theme");
   std::fs::write(
     themes_dir.join("classic-indigo.json"),
     r#"{"name":"Classic Indigo"}"#,
@@ -122,10 +125,13 @@ async fn send(
     .expect("oneshot must not time out")
     .expect("oneshot must succeed");
   let status = response.status();
-  let bytes = timeout(TIMEOUT, axum::body::to_bytes(response.into_body(), 8 * 1024 * 1024))
-    .await
-    .expect("collect must not time out")
-    .expect("collect body");
+  let bytes = timeout(
+    TIMEOUT,
+    axum::body::to_bytes(response.into_body(), 8 * 1024 * 1024),
+  )
+  .await
+  .expect("collect must not time out")
+  .expect("collect body");
   Response {
     status,
     body: String::from_utf8_lossy(&bytes).into_owned(),
@@ -177,11 +183,15 @@ async fn stored_setting(worker: &DbWorker, key: &str) -> Option<String> {
   let key = key.to_string();
   worker
     .submit(move |conn| {
-      Ok(conn
-        .query_row("SELECT value FROM settings WHERE key = ?1", rusqlite::params![key], |row| {
-          row.get::<_, String>(0)
-        })
-        .ok())
+      Ok(
+        conn
+          .query_row(
+            "SELECT value FROM settings WHERE key = ?1",
+            rusqlite::params![key],
+            |row| row.get::<_, String>(0),
+          )
+          .ok(),
+      )
     })
     .await
     .expect("read setting")

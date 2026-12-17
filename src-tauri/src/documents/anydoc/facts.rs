@@ -16,7 +16,10 @@ pub(super) fn collect_inline_facts(inlines: &[Inline], facts: &mut WalkFacts) {
       Inline::Link { content, .. } => collect_inline_facts(content, facts),
       Inline::Image { alt, source } => match source {
         ImageSource::Asset(id) => {
-          facts.alt_by_asset.entry(id.0).or_insert_with(|| alt.clone());
+          facts
+            .alt_by_asset
+            .entry(id.0)
+            .or_insert_with(|| alt.clone());
         }
         ImageSource::Unavailable => facts.unavailable_images += 1,
         ImageSource::External(_) => {}

@@ -38,8 +38,8 @@ pub type ScheduleResult<T> = std::result::Result<T, ScheduleError>;
 /// Allowed event colours (`SCHEDULE_COLORS`,
 /// `src/shared/constants/index.ts:339-352`): Mantine theme colour keys.
 pub const SCHEDULE_COLORS: [&str; 12] = [
-  "blue", "grape", "violet", "indigo", "cyan", "teal", "green", "lime", "yellow", "orange",
-  "red", "pink",
+  "blue", "grape", "violet", "indigo", "cyan", "teal", "green", "lime", "yellow", "orange", "red",
+  "pink",
 ];
 
 /// Per-period notification choices (`PeriodNotificationPrefs`,
@@ -107,7 +107,10 @@ impl RecurrenceKind {
 
   /// Exact-match parse; `None` outside the union.
   pub fn from_str_exact(value: &str) -> Option<RecurrenceKind> {
-    RecurrenceKind::ALL.iter().copied().find(|k| k.as_str() == value)
+    RecurrenceKind::ALL
+      .iter()
+      .copied()
+      .find(|k| k.as_str() == value)
   }
 }
 

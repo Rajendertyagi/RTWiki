@@ -111,14 +111,22 @@ async fn single_restore_and_permanent_delete() {
   );
 
   // A living page cannot be permanently deleted even with confirm.
-  let res = delete(&fx.router, &format!("/api/pages/{id}/permanent?confirm=permanent")).await;
+  let res = delete(
+    &fx.router,
+    &format!("/api/pages/{id}/permanent?confirm=permanent"),
+  )
+  .await;
   assert_eq!(res.status, StatusCode::NOT_FOUND);
   assert_eq!(json_body(&res), json!({"error": "Page not found in trash"}));
 
   // Trashed + confirm: gone for good, revisions included.
   let res = delete(&fx.router, &format!("/api/pages/{id}")).await;
   assert_eq!(res.status, StatusCode::OK);
-  let res = delete(&fx.router, &format!("/api/pages/{id}/permanent?confirm=permanent")).await;
+  let res = delete(
+    &fx.router,
+    &format!("/api/pages/{id}/permanent?confirm=permanent"),
+  )
+  .await;
   assert_eq!(res.status, StatusCode::OK);
   assert_eq!(json_body(&res), json!({"ok": true}));
   let res = get(&fx.router, &format!("/api/pages/{id}/revisions")).await;
@@ -156,7 +164,12 @@ async fn single_trash_restore_corrupt_snapshot_is_generic_500() {
 
   // Single restore: generic 500, no leaked detail, page stays trashed.
   let res = post_json(&fx.router, &format!("/api/pages/{id}/restore"), &json!({})).await;
-  assert_eq!(res.status, StatusCode::INTERNAL_SERVER_ERROR, "{}", res.body);
+  assert_eq!(
+    res.status,
+    StatusCode::INTERNAL_SERVER_ERROR,
+    "{}",
+    res.body
+  );
   assert_eq!(json_body(&res), json!({"error": "Internal server error"}));
 
   // Batch restore of the same page: the mapped 410 shape.

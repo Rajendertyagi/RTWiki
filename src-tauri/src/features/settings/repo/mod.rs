@@ -19,29 +19,27 @@ mod raw;
 mod reads;
 mod validation;
 
-pub use models::{
-  AiToolsSettings, AppearanceSettings, BackupSettings, BackupSlotSettings, DesktopSettings,
-  SettingsError, SettingsReadResult, SettingsResult,
-};
-pub use validation::{
-  is_close_behavior, is_record, is_valid_ai_tools_settings, is_valid_backup_interval,
-  is_valid_color_scheme, is_valid_theme_id, is_valid_user_port, json_integer,
-};
-pub use raw::{
-  read_raw_core, read_server_port_core, write_raw_core, write_server_port_core,
-};
-pub use desktop::{
-  default_desktop_settings, read_desktop_settings_core, write_desktop_settings_core,
-};
 pub use appearance_ai::{write_ai_tools_settings_core, write_appearance_settings_core};
 pub use backup::{
   default_backup_settings, read_backup_settings_core, record_backup_run_core,
   write_backup_settings_core,
 };
+pub use desktop::{
+  default_desktop_settings, read_desktop_settings_core, write_desktop_settings_core,
+};
+pub use models::{
+  AiToolsSettings, AppearanceSettings, BackupSettings, BackupSlotSettings, DesktopSettings,
+  SettingsError, SettingsReadResult, SettingsResult,
+};
+pub use raw::{read_raw_core, read_server_port_core, write_raw_core, write_server_port_core};
 pub use reads::{
   default_ai_tools_settings, read_ai_tools_settings, read_ai_tools_settings_core,
   read_all_settings_core, read_appearance_settings, read_appearance_settings_core,
   read_appearance_settings_with_available_core, read_setting_raw,
+};
+pub use validation::{
+  is_close_behavior, is_record, is_valid_ai_tools_settings, is_valid_backup_interval,
+  is_valid_color_scheme, is_valid_theme_id, is_valid_user_port, json_integer,
 };
 
 pub(crate) use raw::run;

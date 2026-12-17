@@ -17,8 +17,8 @@ async fn patch_rich_diagram_preserves_form_and_props() {
   let updated = json_body(&res)["page"].clone();
   assert_eq!(updated["version"], json!(version + 1));
 
-  let blocks: Value = serde_json::from_str(updated["content"].as_str().expect("content"))
-    .expect("content parses");
+  let blocks: Value =
+    serde_json::from_str(updated["content"].as_str().expect("content")).expect("content parses");
   // Untouched bare-string block keeps its form and props.
   assert_eq!(blocks[0]["content"], json!("@startuml\nA --> B"));
   assert_eq!(
@@ -30,7 +30,10 @@ async fn patch_rich_diagram_preserves_form_and_props() {
     blocks[1]["children"][0]["content"],
     json!([{"type": "text", "text": "graph LR\n  P --> Q", "styles": {}}])
   );
-  assert_eq!(blocks[1]["children"][0]["props"], json!({"language": "graphviz"}));
+  assert_eq!(
+    blocks[1]["children"][0]["props"],
+    json!({"language": "graphviz"})
+  );
 
   // The pre-edit snapshot is the newest revision (shared update path).
   let res = get(&fx.router, &format!("/api/pages/{page_id}/revisions")).await;
@@ -47,9 +50,12 @@ async fn patch_rich_diagram_preserves_form_and_props() {
   )
   .await;
   assert_eq!(res.status, StatusCode::OK, "{}", res.body);
-  let blocks: Value =
-    serde_json::from_str(json_body(&res)["page"]["content"].as_str().expect("content"))
-      .expect("content parses");
+  let blocks: Value = serde_json::from_str(
+    json_body(&res)["page"]["content"]
+      .as_str()
+      .expect("content"),
+  )
+  .expect("content parses");
   assert_eq!(
     blocks[0]["props"],
     json!({"language": "plantuml", "backgroundColor": "red"})
@@ -86,9 +92,12 @@ async fn patch_diagram_page_v2_and_v1_rewrite() {
   )
   .await;
   assert_eq!(res.status, StatusCode::OK, "{}", res.body);
-  let content: Value =
-    serde_json::from_str(json_body(&res)["page"]["content"].as_str().expect("content"))
-      .expect("content parses");
+  let content: Value = serde_json::from_str(
+    json_body(&res)["page"]["content"]
+      .as_str()
+      .expect("content"),
+  )
+  .expect("content parses");
   assert_eq!(
     content,
     json!({
@@ -120,9 +129,12 @@ async fn patch_diagram_page_v2_and_v1_rewrite() {
   )
   .await;
   assert_eq!(res.status, StatusCode::OK, "{}", res.body);
-  let content: Value =
-    serde_json::from_str(json_body(&res)["page"]["content"].as_str().expect("content"))
-      .expect("content parses");
+  let content: Value = serde_json::from_str(
+    json_body(&res)["page"]["content"]
+      .as_str()
+      .expect("content"),
+  )
+  .expect("content parses");
   assert_eq!(
     content,
     json!({
@@ -163,4 +175,3 @@ async fn patch_stale_version_answers_409_and_changes_nothing() {
   assert_eq!(after_stale["content"], after_first["content"]);
   assert_eq!(after_stale["version"], after_first["version"]);
 }
-

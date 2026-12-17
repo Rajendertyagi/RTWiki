@@ -87,7 +87,10 @@ pub fn read_backup_settings_core(conn: &Connection) -> BackupSettings {
         .slot(slot)
         .expect("default carries every slot")
         .clone();
-      (slot.to_string(), read_slot(stored_slots.get(*slot), &fallback))
+      (
+        slot.to_string(),
+        read_slot(stored_slots.get(*slot), &fallback),
+      )
     })
     .collect();
   BackupSettings { slots }

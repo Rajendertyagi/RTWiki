@@ -54,7 +54,10 @@ pub(crate) async fn create_pages_batch(
     (status = 400, description = "Invalid input; nothing was trashed"),
   )
 )]
-pub(crate) async fn batch_delete(State(state): State<Arc<AppState>>, req: Request<Body>) -> Response {
+pub(crate) async fn batch_delete(
+  State(state): State<Arc<AppState>>,
+  req: Request<Body>,
+) -> Response {
   let body = match read_page_body(req).await {
     Ok(body) => body,
     Err(response) => return response,
@@ -143,7 +146,10 @@ pub(crate) async fn batch_move(State(state): State<Arc<AppState>>, req: Request<
     (status = 410, description = "A pre-delete snapshot has expired; nothing was restored"),
   )
 )]
-pub(crate) async fn batch_restore(State(state): State<Arc<AppState>>, req: Request<Body>) -> Response {
+pub(crate) async fn batch_restore(
+  State(state): State<Arc<AppState>>,
+  req: Request<Body>,
+) -> Response {
   let body = match read_page_body(req).await {
     Ok(body) => body,
     Err(response) => return response,

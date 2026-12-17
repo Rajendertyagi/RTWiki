@@ -5,17 +5,28 @@ async fn sweep_removes_every_partial_and_leaves_real_backups_alone() {
   let _guard = test_guard().await;
   let fx = make_fixture();
   std::fs::create_dir_all(fx.backups_dir()).expect("backups dir");
-  std::fs::write(partial_path_for(&fx.data_dir(), BackupSlot::Daily), "incomplete").expect("daily");
-  std::fs::write(partial_path_for(&fx.data_dir(), BackupSlot::Weekly), "incomplete").expect("weekly");
+  std::fs::write(
+    partial_path_for(&fx.data_dir(), BackupSlot::Daily),
+    "incomplete",
+  )
+  .expect("daily");
+  std::fs::write(
+    partial_path_for(&fx.data_dir(), BackupSlot::Weekly),
+    "incomplete",
+  )
+  .expect("weekly");
   let keep = backup_of(&fx, BackupSlot::Monthly);
   std::fs::write(&keep, "a real backup").expect("real slot");
 
-  let removed = sweep_partial_backups(&fx.data_dir(), shared_logger(&fx.logger).as_ref())
-    .expect("sweep");
+  let removed =
+    sweep_partial_backups(&fx.data_dir(), shared_logger(&fx.logger).as_ref()).expect("sweep");
   assert_eq!(removed, 2);
   assert!(!partial_path_for(&fx.data_dir(), BackupSlot::Daily).exists());
   assert!(!partial_path_for(&fx.data_dir(), BackupSlot::Weekly).exists());
-  assert_eq!(std::fs::read_to_string(&keep).expect("kept"), "a real backup");
+  assert_eq!(
+    std::fs::read_to_string(&keep).expect("kept"),
+    "a real backup"
+  );
   assert_eq!(fx.logger.count("info", "backup_sweep"), 1);
 
   // No directory: nothing to do, no error.
@@ -35,10 +46,17 @@ async fn listing_reports_every_slot_including_absent_ones() {
   let names: Vec<&str> = listed.iter().map(|file| file.slot.as_str()).collect();
   assert_eq!(names, BACKUP_SLOTS);
   assert_eq!(
-    listed.iter().find(|f| f.slot == BackupSlot::Daily).unwrap().byte_size,
+    listed
+      .iter()
+      .find(|f| f.slot == BackupSlot::Daily)
+      .unwrap()
+      .byte_size,
     None
   );
-  let weekly = listed.iter().find(|f| f.slot == BackupSlot::Weekly).unwrap();
+  let weekly = listed
+    .iter()
+    .find(|f| f.slot == BackupSlot::Weekly)
+    .unwrap();
   assert!(weekly.byte_size.unwrap() > 0);
   assert_eq!(weekly.filename, "rtwiki-backup-weekly");
   assert!(weekly.modified_at.is_some());

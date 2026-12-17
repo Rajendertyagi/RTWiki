@@ -106,7 +106,10 @@ impl RotatingJsonlSink {
     };
     // Two unbuffered writes keep the line intact under the sink lock without
     // allocating a combined string.
-    match file.write_all(line.as_bytes()).and_then(|_| file.write_all(b"\n")) {
+    match file
+      .write_all(line.as_bytes())
+      .and_then(|_| file.write_all(b"\n"))
+    {
       Ok(()) => true,
       Err(_) => {
         inner.file = None;
@@ -149,9 +152,7 @@ impl RotatingJsonlSink {
         return;
       }
     }
-    if std::fs::rename(&self.file_path, self.rotated_path(1)).is_err()
-      && !inner.warning_emitted
-    {
+    if std::fs::rename(&self.file_path, self.rotated_path(1)).is_err() && !inner.warning_emitted {
       inner.warning_emitted = true;
       eprint_line("RTWiki logging warning: could not rotate log file; continuing to append");
     }

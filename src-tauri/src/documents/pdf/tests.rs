@@ -186,7 +186,11 @@ fn build_pdf(objects: &[String]) -> Vec<u8> {
 
 fn page_stream(text: &str) -> String {
   let content = format!("BT /F1 24 Tf 72 700 Td ({text}) Tj ET");
-  format!("<< /Length {} >>\nstream\n{}\nendstream", content.len(), content)
+  format!(
+    "<< /Length {} >>\nstream\n{}\nendstream",
+    content.len(),
+    content
+  )
 }
 
 fn page_object(contents: u32) -> String {

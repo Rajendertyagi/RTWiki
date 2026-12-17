@@ -2,11 +2,13 @@
 //! the same parser boundary the ingest path uses.
 
 use super::helpers::not_found;
-use crate::features::attachments::models::{accepted_document_format_for, is_legacy_office_mime_type, AttachmentKind};
-use crate::features::attachments::service;
 use crate::core::error::{internal_error_response, json_error, json_error_with_code};
 use crate::core::state::AppState;
 use crate::documents::trait_api::{DocumentParseError, ExtractionWants, ParseLimits};
+use crate::features::attachments::models::{
+  accepted_document_format_for, is_legacy_office_mime_type, AttachmentKind,
+};
+use crate::features::attachments::service;
 use crate::features::import::models::IngestDependencies;
 use crate::features::import::pipeline;
 use axum::{
@@ -50,7 +52,10 @@ pub(crate) async fn get_attachment_markdown(
   };
   let format = accepted_document_format_for(Some(&record.mime_type));
   if record.kind != AttachmentKind::Document {
-    return json_error(StatusCode::UNSUPPORTED_MEDIA_TYPE, "Only documents can be converted");
+    return json_error(
+      StatusCode::UNSUPPORTED_MEDIA_TYPE,
+      "Only documents can be converted",
+    );
   }
   let legacy_body = || {
     (
@@ -142,15 +147,15 @@ pub(crate) async fn get_attachment_markdown(
         .into_response()
     }
     crate::documents::detect::DetectedDocument::SignaturelessText {
-      format,
-      raw_text,
-      ..
+      format, raw_text, ..
     } => {
       if format.ext() == "csv" {
         let (converted, converted_warnings) = pipeline::csv_to_markdown(&raw_text);
-        warnings.extend(converted_warnings.iter().map(|warning| {
-          json!({"code": warning.code, "message": warning.message})
-        }));
+        warnings.extend(
+          converted_warnings
+            .iter()
+            .map(|warning| json!({"code": warning.code, "message": warning.message})),
+        );
         converted
       } else {
         raw_text

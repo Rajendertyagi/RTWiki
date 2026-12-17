@@ -8,15 +8,20 @@ async fn import_intent_matrix() {
   let res = post_multipart(
     &fx.router,
     "/api/import",
-    &[file_part("file", "page.html", "text/html", b"<html><script>x</script></html>")],
+    &[file_part(
+      "file",
+      "page.html",
+      "text/html",
+      b"<html><script>x</script></html>",
+    )],
   )
   .await;
   assert_eq!(res.status, StatusCode::CREATED, "{:?}", res.json());
   let body = res.json();
   assert_eq!(body["page"]["pageType"], json!("html"));
-  assert!(body["warnings"]
-    .as_array()
-    .is_some_and(|warnings| warnings.iter().any(|w| w["code"] == json!("html_scripts_disabled"))));
+  assert!(body["warnings"].as_array().is_some_and(|warnings| warnings
+    .iter()
+    .any(|w| w["code"] == json!("html_scripts_disabled"))));
   let page_id = body["page"]["id"].as_str().expect("id");
   let (_, content, _, _) = page_row(&fx.worker, page_id).await.expect("page");
   let parsed: Value = serde_json::from_str(&content).expect("content");
@@ -51,7 +56,10 @@ async fn import_intent_matrix() {
     .await
     .expect("page");
   let parsed: Value = serde_json::from_str(&content).expect("content");
-  assert_eq!(parsed["markdown"], json!("| a | b |\n| --- | --- |\n| 1 | 2 |"));
+  assert_eq!(
+    parsed["markdown"],
+    json!("| a | b |\n| --- | --- |\n| 1 | 2 |")
+  );
 
   // File Note intent -> file page referencing the stored attachment.
   let res = post_multipart(
@@ -88,7 +96,10 @@ async fn import_intent_matrix() {
   assert_eq!(body["page"], Value::Null);
   assert_eq!(body["provenance"], Value::Null);
   assert_eq!(body["attachment"]["mimeType"], json!("application/pdf"));
-  assert_eq!(scalar(&fx.worker, "SELECT count(*) FROM pages").await, pages_before);
+  assert_eq!(
+    scalar(&fx.worker, "SELECT count(*) FROM pages").await,
+    pages_before
+  );
 
   // PDF with explicit convert -> markdown page plus the lossy warning.
   let res = post_multipart(
@@ -103,9 +114,9 @@ async fn import_intent_matrix() {
   assert_eq!(res.status, StatusCode::CREATED, "{:?}", res.json());
   let body = res.json();
   assert_eq!(body["page"]["pageType"], json!("markdown"));
-  assert!(body["warnings"]
-    .as_array()
-    .is_some_and(|warnings| warnings.iter().any(|w| w["code"] == json!("lossy_conversion"))));
+  assert!(body["warnings"].as_array().is_some_and(|warnings| warnings
+    .iter()
+    .any(|w| w["code"] == json!("lossy_conversion"))));
   // An image cannot become a note: explicit convert is refused with an
   // actionable message, while the default routes it to an attachment.
   let res = post_multipart(
@@ -117,7 +128,12 @@ async fn import_intent_matrix() {
     ],
   )
   .await;
-  assert_eq!(res.status, StatusCode::UNPROCESSABLE_ENTITY, "{:?}", res.json());
+  assert_eq!(
+    res.status,
+    StatusCode::UNPROCESSABLE_ENTITY,
+    "{:?}",
+    res.json()
+  );
   assert_eq!(res.json()["code"], json!("conversion_failed"));
   assert_eq!(
     res.json()["error"],
@@ -136,7 +152,12 @@ async fn import_intent_matrix() {
     ],
   )
   .await;
-  assert_eq!(res.status, StatusCode::UNPROCESSABLE_ENTITY, "{:?}", res.json());
+  assert_eq!(
+    res.status,
+    StatusCode::UNPROCESSABLE_ENTITY,
+    "{:?}",
+    res.json()
+  );
   assert_eq!(res.json()["code"], json!("conversion_failed"));
   assert_eq!(
     res.json()["error"],
@@ -178,7 +199,12 @@ async fn import_intent_matrix() {
     ],
   )
   .await;
-  assert_eq!(res.status, StatusCode::UNPROCESSABLE_ENTITY, "{:?}", res.json());
+  assert_eq!(
+    res.status,
+    StatusCode::UNPROCESSABLE_ENTITY,
+    "{:?}",
+    res.json()
+  );
   assert_eq!(res.json()["code"], json!("conversion_failed"));
 }
 
@@ -296,7 +322,12 @@ async fn attach_to_existing_page_uses_versioned_save() {
     json!({"previewId": preview_id}),
   )
   .await;
-  assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{:?}", refused.json());
+  assert_eq!(
+    refused.status,
+    StatusCode::BAD_REQUEST,
+    "{:?}",
+    refused.json()
+  );
   assert_eq!(refused.json()["code"], json!("invalid_field"));
   assert!(refused.json()["error"]
     .as_str()

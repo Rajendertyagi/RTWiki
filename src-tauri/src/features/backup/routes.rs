@@ -41,9 +41,7 @@ use super::schedule::due_slots;
 use crate::core::config::SHUTDOWN_TOKEN_HEADER;
 use crate::core::error::{internal_error_response, json_error, not_found_response};
 use crate::core::state::AppState;
-use crate::features::settings::repo::{
-  is_valid_backup_interval, json_integer, SettingsError,
-};
+use crate::features::settings::repo::{is_valid_backup_interval, json_integer, SettingsError};
 use crate::features::settings::service as settings_service;
 use crate::features::system::shutdown::timing_safe_equal_strings;
 use crate::http::middleware::read_json;
@@ -165,10 +163,7 @@ async fn get_backup(State(state): State<Arc<AppState>>) -> Response {
 
 /// `GET /api/backup/inspect` (`routes/backup.ts:63-69`): the user's
 /// confirmation dialog needs the verdict, date and size up front.
-async fn inspect_backup_route(
-  State(state): State<Arc<AppState>>,
-  req: Request<Body>,
-) -> Response {
+async fn inspect_backup_route(State(state): State<Arc<AppState>>, req: Request<Body>) -> Response {
   if data_dir_unavailable(&state) {
     return unavailable();
   }
@@ -191,10 +186,7 @@ async fn inspect_backup_route(
 /// `PUT /api/backup/settings` (`routes/backup.ts:71-101`): which periods
 /// run and how often. Intervals are validated here; each supplied field
 /// merges into the current schedule and the whole result is written.
-async fn put_backup_settings(
-  State(state): State<Arc<AppState>>,
-  req: Request<Body>,
-) -> Response {
+async fn put_backup_settings(State(state): State<Arc<AppState>>, req: Request<Body>) -> Response {
   if data_dir_unavailable(&state) {
     return unavailable();
   }
@@ -362,8 +354,14 @@ async fn post_restore(State(state): State<Arc<AppState>>, req: Request<Body>) ->
 pub fn backup_router() -> Router<Arc<AppState>> {
   Router::new()
     .route("/", get(get_backup).fallback(method_not_found))
-    .route("/inspect", get(inspect_backup_route).fallback(method_not_found))
-    .route("/settings", put(put_backup_settings).fallback(method_not_found))
+    .route(
+      "/inspect",
+      get(inspect_backup_route).fallback(method_not_found),
+    )
+    .route(
+      "/settings",
+      put(put_backup_settings).fallback(method_not_found),
+    )
     .route("/run", post(post_run).fallback(method_not_found))
     .route("/restore", post(post_restore).fallback(method_not_found))
 }

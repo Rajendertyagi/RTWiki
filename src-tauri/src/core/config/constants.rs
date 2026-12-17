@@ -97,7 +97,6 @@ pub const SETTINGS_KEY_THEME_ID: &str = "appearance.themeId";
 pub const SETTINGS_KEY_COLOR_SCHEME: &str = "appearance.colorScheme";
 pub const SETTINGS_KEY_AI_TOOLS: &str = "ai.tools";
 
-
 /// Bounded time allowed for the full save at shutdown, in milliseconds
 /// (`SHUTDOWN_FULL_SAVE_TIMEOUT_MS`).
 pub const SHUTDOWN_FULL_SAVE_TIMEOUT_MS: u64 = 3_000;

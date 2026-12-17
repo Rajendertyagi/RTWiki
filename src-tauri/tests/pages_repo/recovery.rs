@@ -29,7 +29,11 @@ async fn prune_retention_pass() {
     is_snippet: false,
   };
   submit_page(&worker, move |conn| {
-    for (n, captured) in [(60u32, "2020-01-01T00:00:00.000Z"), (61, "2020-06-01T00:00:00.000Z"), (62, "2026-01-01T00:00:00.000Z")] {
+    for (n, captured) in [
+      (60u32, "2020-01-01T00:00:00.000Z"),
+      (61, "2020-06-01T00:00:00.000Z"),
+      (62, "2026-01-01T00:00:00.000Z"),
+    ] {
       repo::insert_revision_core(conn, &revision(pid(n), captured))?;
     }
     repo::insert_operation_core(
@@ -73,10 +77,14 @@ async fn prune_retention_pass() {
     .expect("prune");
   assert_eq!(result.operations_deleted, 1);
   assert_eq!(result.revisions_deleted, 2);
-  let remaining = repo::list_revisions(&worker, &pid(1), 10).await.expect("revisions");
+  let remaining = repo::list_revisions(&worker, &pid(1), 10)
+    .await
+    .expect("revisions");
   assert_eq!(remaining.len(), 1);
   assert_eq!(remaining[0].id, pid(62));
-  let ops = repo::list_operations(&worker, 10).await.expect("operations");
+  let ops = repo::list_operations(&worker, 10)
+    .await
+    .expect("operations");
   assert_eq!(ops.len(), 1);
   assert_eq!(ops[0].id, pid(71));
 

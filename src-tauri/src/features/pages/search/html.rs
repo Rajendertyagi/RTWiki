@@ -290,8 +290,8 @@ static BODY_SELECTOR: std::sync::OnceLock<scraper::Selector> = std::sync::OnceLo
 pub fn extract_searchable_html(html: &str) -> String {
   let document = scraper::Html::parse_document(html);
   let mut chunks: Vec<String> = Vec::new();
-  let body_selector =
-    BODY_SELECTOR.get_or_init(|| scraper::Selector::parse("body").expect("static selector is valid"));
+  let body_selector = BODY_SELECTOR
+    .get_or_init(|| scraper::Selector::parse("body").expect("static selector is valid"));
   match document.select(body_selector).next() {
     Some(body) => collect_html_text(body, &mut chunks),
     None => collect_html_text(document.root_element(), &mut chunks),

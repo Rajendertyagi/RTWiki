@@ -25,11 +25,11 @@ mod health;
 mod process;
 mod settings;
 
+#[allow(unused_imports)]
+pub use health::wait_for_healthy;
 pub use health::{base_url, boot_timeout, health_ok};
 #[cfg(test)]
 pub use health::{HEALTH_CONNECT_TIMEOUT, IO_TIMEOUT_FOR_TEST};
-#[allow(unused_imports)]
-pub use health::wait_for_healthy;
 pub use process::{open_in_browser, shutdown_sidecar, spawn_sidecar};
 pub use settings::{
   close_behavior, read_setting, write_setting, CloseBehavior, DEFAULT_PORT,

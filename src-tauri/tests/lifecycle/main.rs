@@ -14,9 +14,7 @@ mod paths;
 mod shutdown;
 mod startup;
 
-use rtwiki_lib::core::config::{
-  runtime_paths_for_exe_path, CLEAN_EXIT_MARKER_FILENAME,
-};
+use rtwiki_lib::core::config::{runtime_paths_for_exe_path, CLEAN_EXIT_MARKER_FILENAME};
 use rtwiki_lib::core::db::DbWorker;
 use rtwiki_lib::core::logging::{LogContext, Logger, SharedLogger};
 use rtwiki_lib::features::backup::partial_path_for;
@@ -74,7 +72,11 @@ impl RecordingLogger {
   }
 
   fn count(&self, needle: &str) -> usize {
-    self.lines().iter().filter(|line| line.contains(needle)).count()
+    self
+      .lines()
+      .iter()
+      .filter(|line| line.contains(needle))
+      .count()
   }
 }
 

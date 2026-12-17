@@ -49,9 +49,7 @@ pub(super) fn reject_unknown_keys(
   Ok(())
 }
 
-pub(super) fn expected_object(
-  value: &Value,
-) -> Result<&serde_json::Map<String, Value>, String> {
+pub(super) fn expected_object(value: &Value) -> Result<&serde_json::Map<String, Value>, String> {
   value.as_object().ok_or_else(|| {
     format!(
       "Invalid input: expected object, received {}",
@@ -133,7 +131,9 @@ pub(super) fn resolve_created_content(page_type: &PageType, content: &str) -> Pa
 /// note with a template because a write arrived empty is data loss.
 pub(super) fn validate_replacement_content(page_type: &PageType, content: &str) -> PageResult<()> {
   match page_type {
-    PageType::Html => parse_html_content(content).map_err(page_validation).map(|_| ()),
+    PageType::Html => parse_html_content(content)
+      .map_err(page_validation)
+      .map(|_| ()),
     PageType::Diagram => parse_visual_page_content(content)
       .map_err(page_validation)
       .map(|_| ()),
@@ -146,9 +146,15 @@ pub(super) fn validate_replacement_content(page_type: &PageType, content: &str) 
       }
       parse_rich_content(content).map_err(page_validation)
     }
-    PageType::File => parse_file_content(content).map_err(page_validation).map(|_| ()),
-    PageType::Code => parse_code_content(content).map_err(page_validation).map(|_| ()),
-    PageType::Render => parse_render_content(content).map_err(page_validation).map(|_| ()),
+    PageType::File => parse_file_content(content)
+      .map_err(page_validation)
+      .map(|_| ()),
+    PageType::Code => parse_code_content(content)
+      .map_err(page_validation)
+      .map(|_| ()),
+    PageType::Render => parse_render_content(content)
+      .map_err(page_validation)
+      .map(|_| ()),
   }
 }
 

@@ -20,7 +20,11 @@ pub(super) fn scrub_field(value: &str, secrets: &[String]) -> String {
   let mut out = String::with_capacity(scrubbed.len());
   let mut in_space = false;
   for ch in scrubbed.chars() {
-    let ch = if (ch <= '\u{1f}') || ch == '\u{7f}' { ' ' } else { ch };
+    let ch = if (ch <= '\u{1f}') || ch == '\u{7f}' {
+      ' '
+    } else {
+      ch
+    };
     if ch.is_whitespace() {
       if !in_space {
         out.push(' ');

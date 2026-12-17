@@ -56,13 +56,12 @@ fn make_fixture(with_web: bool) -> Fixture {
     std::fs::create_dir_all(web_dir.join("assets")).expect("assets dir");
     std::fs::create_dir_all(web_dir.join("themes")).expect("themes dir");
     std::fs::write(web_dir.join("index.html"), INDEX_HTML).expect("index");
-    std::fs::write(web_dir.join("assets").join("app.js"), "console.log(\"app\")")
-      .expect("asset");
     std::fs::write(
-      web_dir.join("themes").join("default.json"),
-      DEFAULT_THEME,
+      web_dir.join("assets").join("app.js"),
+      "console.log(\"app\")",
     )
-    .expect("theme");
+    .expect("asset");
+    std::fs::write(web_dir.join("themes").join("default.json"), DEFAULT_THEME).expect("theme");
   }
   let db_path = temp.join("data").join("rtwiki.sqlite");
   let attachments_dir = temp.join("data").join("attachments");
@@ -126,17 +125,22 @@ async fn send(
   for (name, value) in headers {
     builder = builder.header(*name, *value);
   }
-  let request = builder.body(Body::from(body.to_string())).expect("build request");
+  let request = builder
+    .body(Body::from(body.to_string()))
+    .expect("build request");
   let response = timeout(TIMEOUT, router.clone().oneshot(request))
     .await
     .expect("oneshot must not time out")
     .expect("oneshot must succeed");
   let status = response.status();
   let headers = response.headers().clone();
-  let bytes = timeout(TIMEOUT, axum::body::to_bytes(response.into_body(), 4 * 1024 * 1024))
-    .await
-    .expect("collect must not time out")
-    .expect("collect body");
+  let bytes = timeout(
+    TIMEOUT,
+    axum::body::to_bytes(response.into_body(), 4 * 1024 * 1024),
+  )
+  .await
+  .expect("collect must not time out")
+  .expect("collect body");
   Response {
     status,
     headers,
@@ -145,7 +149,14 @@ async fn send(
 }
 
 async fn get(router: &axum::Router, path: &str) -> Response {
-  send(router, Method::GET, &format!("{ORIGIN}{path}"), &[("host", HOST)], "").await
+  send(
+    router,
+    Method::GET,
+    &format!("{ORIGIN}{path}"),
+    &[("host", HOST)],
+    "",
+  )
+  .await
 }
 
 fn json_body(response: &Response) -> Value {

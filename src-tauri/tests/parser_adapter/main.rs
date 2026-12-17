@@ -15,18 +15,17 @@
 //! - Limits: ZIP entry/decompressed ceilings and the input cap refuse
 //!   pre-parse under small overrides.
 
-mod formats;
-mod refusals;
-mod images_links;
-mod warnings;
 mod corpus;
+mod formats;
+mod images_links;
+mod refusals;
+mod warnings;
 
 use rtwiki_lib::documents::detect::{detect_document, DetectedDocument};
 use rtwiki_lib::documents::trait_api::{
-  parse_document, DocumentFormat, DocumentParseError, DocumentParser, ParseLimits,
-  RefusalDetail,
+  parse_document, DocumentFormat, DocumentParseError, DocumentParser, ParseLimits, RefusalDetail,
 };
-use rtwiki_lib::documents::{all_parsers, text_csv::TextCsvParser, anydoc::AnydocParser};
+use rtwiki_lib::documents::{all_parsers, anydoc::AnydocParser, text_csv::TextCsvParser};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -36,8 +35,8 @@ fn corpus_dir() -> PathBuf {
 }
 
 fn reference() -> HashMap<String, Value> {
-  let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-    .join("tests/fixtures/parser-corpus-reference.json");
+  let path =
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/parser-corpus-reference.json");
   let raw = std::fs::read_to_string(&path).expect("read Bun reference");
   let rows: Vec<Value> = serde_json::from_str(&raw).expect("reference parses");
   let mut by_name = HashMap::new();
@@ -66,7 +65,9 @@ fn corpus_bytes(name: &str) -> Vec<u8> {
   std::fs::read(corpus_dir().join(name)).unwrap_or_else(|e| panic!("read {name}: {e}"))
 }
 
-fn parse(name: &str) -> Result<rtwiki_lib::documents::trait_api::ExtractedDocument, DocumentParseError> {
+fn parse(
+  name: &str,
+) -> Result<rtwiki_lib::documents::trait_api::ExtractedDocument, DocumentParseError> {
   let parsers: Vec<Box<dyn DocumentParser>> = all_parsers();
   let refs: Vec<&dyn DocumentParser> = parsers.iter().map(|p| p.as_ref()).collect();
   let bytes = corpus_bytes(name);

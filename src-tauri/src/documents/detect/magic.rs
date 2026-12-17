@@ -124,8 +124,8 @@ mod tests {
       }
     );
     // Binary renamed .tex is not decoded as LaTeX.
-    let err = detect_document(&[0u8, 1, 2, 3, 4, 5], Some("application/x-tex"), &limits())
-      .unwrap_err();
+    let err =
+      detect_document(&[0u8, 1, 2, 3, 4, 5], Some("application/x-tex"), &limits()).unwrap_err();
     assert_eq!(err, DocumentParseError::UnsupportedType);
   }
 
@@ -142,7 +142,13 @@ mod tests {
   fn decode_text_honours_boms_and_falls_back_to_windows1252() {
     assert_eq!(decode_text(&[0xef, 0xbb, 0xbf, b'a']), "a");
     let mut le = vec![0xff, 0xfe];
-    le.extend_from_slice("hé".encode_utf16().flat_map(|u| u.to_le_bytes()).collect::<Vec<_>>().as_slice());
+    le.extend_from_slice(
+      "hé"
+        .encode_utf16()
+        .flat_map(|u| u.to_le_bytes())
+        .collect::<Vec<_>>()
+        .as_slice(),
+    );
     assert_eq!(decode_text(&le), "hé");
     // 0x93/0x94 are curly quotes in Windows-1252, invalid UTF-8 alone.
     assert_eq!(decode_text(&[0x93, b'a', 0x94]), "\u{201C}a\u{201D}");

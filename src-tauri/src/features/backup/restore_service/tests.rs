@@ -1,8 +1,6 @@
 use super::*;
 use crate::core::logging::create_console_logger;
-use crate::features::backup::models::{
-  BackupValidationReason, InspectOutcome, ValidationOutcome,
-};
+use crate::features::backup::models::{BackupValidationReason, InspectOutcome, ValidationOutcome};
 use serde_json::json;
 use std::path::{Path, PathBuf};
 
@@ -157,8 +155,11 @@ fn restore_leftovers_are_only_fatal_when_the_live_database_is_gone() {
   assert_eq!(assess_restore_leftovers(&dir), None);
 
   // A completed restore keeps its previous database while the live one exists.
-  std::fs::write(dir.join("rtwiki.pre-restore-2026-01-01T00-00-00-000Zrtwiki.sqlite"), b"old")
-    .expect("pre-restore");
+  std::fs::write(
+    dir.join("rtwiki.pre-restore-2026-01-01T00-00-00-000Zrtwiki.sqlite"),
+    b"old",
+  )
+  .expect("pre-restore");
   assert!(matches!(
     assess_restore_leftovers(&dir),
     Some(RestoreLeftover::Interrupted { .. })

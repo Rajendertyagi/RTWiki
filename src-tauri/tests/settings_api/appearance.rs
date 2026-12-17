@@ -30,7 +30,10 @@ async fn appearance_listing_merge_and_validation() {
   )
   .await;
   assert_eq!(res.status, StatusCode::OK, "{}", res.body);
-  assert_eq!(json_body(&res), json!({"themeId": "default", "colorScheme": "dark"}));
+  assert_eq!(
+    json_body(&res),
+    json!({"themeId": "default", "colorScheme": "dark"})
+  );
   let res = put_json(
     &fx.router,
     "/api/settings/appearance",
@@ -42,7 +45,9 @@ async fn appearance_listing_merge_and_validation() {
     json!({"themeId": "mono-zinc", "colorScheme": "dark"})
   );
   assert_eq!(
-    stored_setting(&fx.worker, "appearance.themeId").await.as_deref(),
+    stored_setting(&fx.worker, "appearance.themeId")
+      .await
+      .as_deref(),
     Some("\"mono-zinc\"")
   );
 
@@ -72,7 +77,9 @@ async fn appearance_listing_merge_and_validation() {
   let res = get(&fx.router, "/api/settings/appearance").await;
   assert_eq!(json_body(&res)["themeId"], json!("default"));
   assert_eq!(
-    stored_setting(&fx.worker, "appearance.themeId").await.as_deref(),
+    stored_setting(&fx.worker, "appearance.themeId")
+      .await
+      .as_deref(),
     Some("\"ghost\"")
   );
 }

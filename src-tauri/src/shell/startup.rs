@@ -98,7 +98,11 @@ pub fn probe_existing_instance(host: &str, port: u16) -> ExistingInstanceProbe {
   // not a fresh 2 s for each of connect and read.
   let timeout = Duration::from_millis(HEALTH_PROBE_TIMEOUT_MS);
   let started = std::time::Instant::now();
-  let remaining = || timeout.saturating_sub(started.elapsed()).max(Duration::from_millis(1));
+  let remaining = || {
+    timeout
+      .saturating_sub(started.elapsed())
+      .max(Duration::from_millis(1))
+  };
   let Some(address) = resolve_address(host, port) else {
     return ExistingInstanceProbe::Free;
   };
@@ -107,9 +111,7 @@ pub fn probe_existing_instance(host: &str, port: u16) -> ExistingInstanceProbe {
   };
   let _ = stream.set_read_timeout(Some(remaining()));
   let _ = stream.set_write_timeout(Some(remaining()));
-  let request = format!(
-    "GET /health HTTP/1.1\r\nHost: {host}:{port}\r\nConnection: close\r\n\r\n"
-  );
+  let request = format!("GET /health HTTP/1.1\r\nHost: {host}:{port}\r\nConnection: close\r\n\r\n");
   if stream.write_all(request.as_bytes()).is_err() {
     return ExistingInstanceProbe::Free;
   }

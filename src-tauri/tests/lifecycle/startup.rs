@@ -57,8 +57,13 @@ async fn a_free_port_continues_to_start() {
   let fx = make_fixture();
   let probe = shell_startup::probe_existing_instance("127.0.0.1", free_port());
   assert_eq!(probe, ExistingInstanceProbe::Free);
-  assert_eq!(shell_startup::decide_startup(&probe), StartupDecision::Continue);
-  let outcome = Lifecycle::start(fx.options(free_port())).await.expect("start");
+  assert_eq!(
+    shell_startup::decide_startup(&probe),
+    StartupDecision::Continue
+  );
+  let outcome = Lifecycle::start(fx.options(free_port()))
+    .await
+    .expect("start");
   assert!(matches!(outcome, StartupOutcome::Started { .. }));
 }
 

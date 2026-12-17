@@ -132,9 +132,7 @@ impl DocumentFormat {
         "application/vnd.openxmlformats-officedocument.presentationml.slideshow"
       }
       DocumentFormat::Ppsm => "application/vnd.ms-powerpoint.slideshow.macroEnabled.12",
-      DocumentFormat::Xlsx => {
-        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-      }
+      DocumentFormat::Xlsx => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
       DocumentFormat::Xlsm => "application/vnd.ms-excel.sheet.macroEnabled.12",
       DocumentFormat::Xltx => {
         "application/vnd.openxmlformats-officedocument.spreadsheetml.template"
@@ -162,10 +160,7 @@ impl DocumentFormat {
   pub fn signatureless(&self) -> bool {
     matches!(
       self,
-      DocumentFormat::Txt
-        | DocumentFormat::Md
-        | DocumentFormat::Html
-        | DocumentFormat::Csv
+      DocumentFormat::Txt | DocumentFormat::Md | DocumentFormat::Html | DocumentFormat::Csv
     )
   }
 
@@ -181,7 +176,10 @@ impl DocumentFormat {
   /// Resolve a bare format key (`pdf`, `docx`, …), case-insensitively.
   pub fn from_ext(ext: &str) -> Option<DocumentFormat> {
     let lower = ext.to_ascii_lowercase();
-    DocumentFormat::ALL.iter().copied().find(|f| f.ext() == lower)
+    DocumentFormat::ALL
+      .iter()
+      .copied()
+      .find(|f| f.ext() == lower)
   }
 
   /// Resolve a media type, normalising parameters and case exactly as Bun's

@@ -18,19 +18,19 @@ mod validation;
 mod versioning;
 
 use common::{test_logger, TempDir};
-use rusqlite::{params, Connection, OptionalExtension};
 use rtwiki_lib::core::db::DbWorker;
 use rtwiki_lib::core::error::CoreError;
 use rtwiki_lib::features::pages::models::{
   ChildSnapshot, CreatePageInput, ListPagesOptions, NoteColor, NoteIcon, OperationKind,
-  OperationRecord, OperationStatus, Page, PageError, PageType, RecoveryActor,
-  RevisionCaptureKind, RevisionSnapshot,
+  OperationRecord, OperationStatus, Page, PageError, PageType, RecoveryActor, RevisionCaptureKind,
+  RevisionSnapshot,
 };
 use rtwiki_lib::features::pages::repo::{
   self, CreatePageCoreArgs, RestoreLivingPageCoreOptions, RestorePageCoreOptions,
   UpdatePageCoreFields,
 };
 use rtwiki_lib::features::pages::search::extract_searchable_content;
+use rusqlite::{params, Connection, OptionalExtension};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -110,13 +110,15 @@ async fn search_row(worker: &DbWorker, id: &str) -> Option<(String, String)> {
   let id = id.to_string();
   worker
     .submit(move |conn| {
-      Ok(conn
-        .query_row(
-          "SELECT title, content FROM search_index WHERE page_id = ?1",
-          params![id],
-          |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
-        )
-        .optional())
+      Ok(
+        conn
+          .query_row(
+            "SELECT title, content FROM search_index WHERE page_id = ?1",
+            params![id],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+          )
+          .optional(),
+      )
     })
     .await
     .expect("search row query")

@@ -87,16 +87,16 @@ pub fn update_diagram_source(
           };
           // A bare-string content stays a string; a `PlainContent[]`
           // becomes a single text node. Every other prop is preserved.
-          let content_is_array = obj
-            .get("content")
-            .map(Value::is_array)
-            .unwrap_or(false);
+          let content_is_array = obj.get("content").map(Value::is_array).unwrap_or(false);
           if content_is_array {
             let mut text_node = Map::new();
             text_node.insert("type".to_string(), Value::String("text".to_string()));
             text_node.insert("text".to_string(), Value::String(source.to_string()));
             text_node.insert("styles".to_string(), Value::Object(Map::new()));
-            obj.insert("content".to_string(), Value::Array(vec![Value::Object(text_node)]));
+            obj.insert(
+              "content".to_string(),
+              Value::Array(vec![Value::Object(text_node)]),
+            );
           } else {
             obj.insert("content".to_string(), Value::String(source.to_string()));
           }

@@ -29,13 +29,22 @@ fn conn_with(settings: &[(&str, &str)]) -> Connection {
 #[test]
 fn ai_tools_defaults_when_unset_or_invalid() {
   let conn = conn_with(&[]);
-  assert_eq!(read_ai_tools_settings_core(&conn), default_ai_tools_settings());
+  assert_eq!(
+    read_ai_tools_settings_core(&conn),
+    default_ai_tools_settings()
+  );
 
   let conn = conn_with(&[(SETTINGS_KEY_AI_TOOLS, "not json")]);
-  assert_eq!(read_ai_tools_settings_core(&conn), default_ai_tools_settings());
+  assert_eq!(
+    read_ai_tools_settings_core(&conn),
+    default_ai_tools_settings()
+  );
 
   let conn = conn_with(&[(SETTINGS_KEY_AI_TOOLS, "[1,2]")]);
-  assert_eq!(read_ai_tools_settings_core(&conn), default_ai_tools_settings());
+  assert_eq!(
+    read_ai_tools_settings_core(&conn),
+    default_ai_tools_settings()
+  );
 }
 
 #[test]
@@ -47,8 +56,14 @@ fn ai_tools_fields_fall_back_independently() {
   let read = read_ai_tools_settings_core(&conn);
   assert!(read.enabled);
   assert!(!read.group_enabled("pages"));
-  assert!(read.group_enabled("schedule"), "non-boolean group falls back to default true");
-  assert!(read.group_enabled("import"), "missing group falls back to default true");
+  assert!(
+    read.group_enabled("schedule"),
+    "non-boolean group falls back to default true"
+  );
+  assert!(
+    read.group_enabled("import"),
+    "missing group falls back to default true"
+  );
 }
 
 #[test]
@@ -65,7 +80,10 @@ fn appearance_fields_fall_back_independently() {
     (SETTINGS_KEY_THEME_ID, r#""Bad Theme!""#),
     (SETTINGS_KEY_COLOR_SCHEME, r#""neon""#),
   ]);
-  assert_eq!(read_appearance_settings_core(&conn), AppearanceSettings::default());
+  assert_eq!(
+    read_appearance_settings_core(&conn),
+    AppearanceSettings::default()
+  );
 }
 
 #[test]
@@ -81,27 +99,52 @@ fn theme_id_pattern_matches_shared_definition() {
 #[test]
 fn server_port_round_trip_and_invalid_write() {
   let conn = conn_with(&[]);
-  assert_eq!(read_server_port_core(&conn), 8080, "unset falls back to the default");
-  assert_eq!(write_server_port_core(&conn, 8090).expect("valid port"), 8090);
+  assert_eq!(
+    read_server_port_core(&conn),
+    8080,
+    "unset falls back to the default"
+  );
+  assert_eq!(
+    write_server_port_core(&conn, 8090).expect("valid port"),
+    8090
+  );
   assert_eq!(read_server_port_core(&conn), 8090);
   for invalid in [0, 80, 1023, 65536] {
     assert!(
-      matches!(write_server_port_core(&conn, invalid), Err(SettingsError::Invalid(_))),
+      matches!(
+        write_server_port_core(&conn, invalid),
+        Err(SettingsError::Invalid(_))
+      ),
       "{invalid} must be refused"
     );
   }
-  assert_eq!(read_server_port_core(&conn), 8090, "refused writes store nothing");
+  assert_eq!(
+    read_server_port_core(&conn),
+    8090,
+    "refused writes store nothing"
+  );
 
   let conn = conn_with(&[(SETTINGS_KEY_SERVER_PORT, "\"8090\"")]);
-  assert_eq!(read_server_port_core(&conn), 8080, "a string port resets to the default");
+  assert_eq!(
+    read_server_port_core(&conn),
+    8080,
+    "a string port resets to the default"
+  );
   let conn = conn_with(&[(SETTINGS_KEY_SERVER_PORT, "8080.5")]);
-  assert_eq!(read_server_port_core(&conn), 8080, "a fractional port resets");
+  assert_eq!(
+    read_server_port_core(&conn),
+    8080,
+    "a fractional port resets"
+  );
 }
 
 #[test]
 fn desktop_settings_round_trip_and_independent_fallback() {
   let conn = conn_with(&[]);
-  assert_eq!(read_desktop_settings_core(&conn), DesktopSettings::default());
+  assert_eq!(
+    read_desktop_settings_core(&conn),
+    DesktopSettings::default()
+  );
   let written = write_desktop_settings_core(
     &conn,
     &DesktopSettings {
@@ -211,7 +254,10 @@ fn backup_settings_defaults_fallbacks_and_writes() {
   assert_eq!(defaults, default_backup_settings());
   assert_eq!(defaults.slot("daily").expect("daily").interval_hours, 24);
   assert_eq!(defaults.slot("weekly").expect("weekly").interval_hours, 168);
-  assert_eq!(defaults.slot("monthly").expect("monthly").interval_hours, 720);
+  assert_eq!(
+    defaults.slot("monthly").expect("monthly").interval_hours,
+    720
+  );
   assert!(defaults.slot("daily").expect("daily").enabled);
   assert_eq!(defaults.slot("daily").expect("daily").last_run_at, None);
 
@@ -228,7 +274,10 @@ fn backup_settings_defaults_fallbacks_and_writes() {
   assert_eq!(daily.last_run_at, None, "unparseable stamp resets to null");
   let weekly = read.slot("weekly").expect("weekly");
   assert_eq!(weekly.interval_hours, 48);
-  assert_eq!(weekly.last_run_at.as_deref(), Some("2026-01-02T03:04:05.000Z"));
+  assert_eq!(
+    weekly.last_run_at.as_deref(),
+    Some("2026-01-02T03:04:05.000Z")
+  );
   assert_eq!(
     read.slot("monthly").expect("monthly").interval_hours,
     720,
@@ -250,10 +299,13 @@ fn backup_settings_defaults_fallbacks_and_writes() {
   assert_eq!(read_backup_settings_core(&conn), written);
 
   // recordBackupRun stamps only the named slot.
-  let stamped = record_backup_run_core(&conn, "weekly", "2026-02-03T04:05:06.000Z")
-    .expect("stamp");
+  let stamped = record_backup_run_core(&conn, "weekly", "2026-02-03T04:05:06.000Z").expect("stamp");
   assert_eq!(
-    stamped.slot("weekly").expect("weekly").last_run_at.as_deref(),
+    stamped
+      .slot("weekly")
+      .expect("weekly")
+      .last_run_at
+      .as_deref(),
     Some("2026-02-03T04:05:06.000Z")
   );
   assert_eq!(stamped.slot("daily").expect("daily").last_run_at, None);
@@ -338,7 +390,9 @@ fn statement_cache_keeps_settings_reads_and_writes_correct_under_churn() {
 
   // A SQL error still reads as "no setting" (and is logged): after the
   // table is gone both the cached read and the upsert fail softly.
-  conn.execute("DROP TABLE settings", []).expect("drop settings");
+  conn
+    .execute("DROP TABLE settings", [])
+    .expect("drop settings");
   assert_eq!(read_raw_core(&conn, "churn"), None);
 }
 
@@ -370,7 +424,10 @@ fn multi_key_settings_writes_are_one_transaction() {
     Some("\"quit\""),
     "the first upsert rolled back with the second"
   );
-  assert_eq!(read_raw_core(&conn, SETTINGS_KEY_REMEMBER_CLOSE_CHOICE), None);
+  assert_eq!(
+    read_raw_core(&conn, SETTINGS_KEY_REMEMBER_CLOSE_CHOICE),
+    None
+  );
   conn
     .execute_batch("DROP TRIGGER fail_remember; DROP TRIGGER fail_remember_update;")
     .expect("drop desktop triggers");

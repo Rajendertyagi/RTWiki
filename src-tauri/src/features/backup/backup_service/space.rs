@@ -16,7 +16,11 @@ pub(super) async fn expected_output_bytes(worker: &DbWorker) -> u64 {
   let (page_size, page_count, freelist_count) = worker
     .submit(|conn| {
       let read = |pragma: &str| read_pragma(conn, pragma).unwrap_or(0);
-      Ok((read("page_size"), read("page_count"), read("freelist_count")))
+      Ok((
+        read("page_size"),
+        read("page_count"),
+        read("freelist_count"),
+      ))
     })
     .await
     .unwrap_or((0, 0, 0));
@@ -55,9 +59,8 @@ pub(super) fn free_space_bytes(dir: &Path) -> Option<u64> {
   let mut available: u64 = 0;
   let mut total: u64 = 0;
   let mut free: u64 = 0;
-  let ok = unsafe {
-    get_disk_free_space_ex_w(wide.as_ptr(), &mut available, &mut total, &mut free)
-  };
+  let ok =
+    unsafe { get_disk_free_space_ex_w(wide.as_ptr(), &mut available, &mut total, &mut free) };
   if ok == 0 {
     None
   } else {

@@ -76,8 +76,8 @@ fn collect_own_block_text(block: &Value, out: &mut Vec<String>, depth: usize) {
   }
 
   match block_type {
-    "paragraph" | "heading" | "quote" | "bulletListItem" | "numberedListItem"
-    | "checkListItem" | "callout" => {
+    "paragraph" | "heading" | "quote" | "bulletListItem" | "numberedListItem" | "checkListItem"
+    | "callout" => {
       if let Some(c) = content {
         collect_inline(c, out, depth);
       }
@@ -221,9 +221,10 @@ pub fn extract_searchable_content(page_type: &PageType, stored_content: &str) ->
       let html = parsed
         .as_object()
         .filter(|obj| {
-          obj.get("version").map(|v| {
-            v.as_i64() == Some(3) || v.as_f64() == Some(3.0)
-          }).unwrap_or(false)
+          obj
+            .get("version")
+            .map(|v| v.as_i64() == Some(3) || v.as_f64() == Some(3.0))
+            .unwrap_or(false)
         })
         .and_then(|obj| obj.get("html"))
         .and_then(Value::as_str)

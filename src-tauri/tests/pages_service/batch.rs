@@ -6,12 +6,16 @@ async fn batch_create_order_positions_and_rollback() {
   let temp = TempDir::new();
   let worker = start_worker(&temp).await;
 
-  let parent = service::create_page(&worker, &create_input("Parent", PageType::Rich, "")).await.expect("parent");
+  let parent = service::create_page(&worker, &create_input("Parent", PageType::Rich, ""))
+    .await
+    .expect("parent");
   let mut a = create_input("A", PageType::Rich, &rich_doc("a"));
   a.parent_id = Some(parent.id.clone());
   let mut b = create_input("B", PageType::Rich, &rich_doc("b"));
   b.parent_id = Some(parent.id.clone());
-  let pages = service::create_pages_batch(&worker, &[a, b]).await.expect("batch");
+  let pages = service::create_pages_batch(&worker, &[a, b])
+    .await
+    .expect("batch");
   assert_eq!(pages.len(), 2);
   assert_eq!(pages[0].title, "A");
   assert_eq!(pages[0].position, 0);
@@ -22,11 +26,21 @@ async fn batch_create_order_positions_and_rollback() {
   let before = count_sql(&worker, "SELECT COUNT(*) FROM pages").await;
   let bad = create_input("Bad", PageType::Html, "<div>not json</div>");
   let good = create_input("Good", PageType::Rich, &rich_doc("good"));
-  let err = service::create_pages_batch(&worker, &[good, bad]).await.expect_err("batch must fail");
+  let err = service::create_pages_batch(&worker, &[good, bad])
+    .await
+    .expect_err("batch must fail");
   assert!(matches!(err, PageError::PageValidation(_)), "got {err:?}");
-  assert_eq!(count_sql(&worker, "SELECT COUNT(*) FROM pages").await, before);
-  let list = service::list_pages(&worker, &ListPagesOptions::default()).await.expect("list");
-  assert!(!titles(&list.pages).contains(&"Good"), "rolled-back page must not exist");
+  assert_eq!(
+    count_sql(&worker, "SELECT COUNT(*) FROM pages").await,
+    before
+  );
+  let list = service::list_pages(&worker, &ListPagesOptions::default())
+    .await
+    .expect("list");
+  assert!(
+    !titles(&list.pages).contains(&"Good"),
+    "rolled-back page must not exist"
+  );
 
   shutdown(worker).await;
 }
@@ -39,8 +53,12 @@ async fn batch_move_semantics() {
   let temp = TempDir::new();
   let worker = start_worker(&temp).await;
 
-  let root = service::create_page(&worker, &create_input("Root", PageType::Rich, "")).await.expect("root");
-  let dest = service::create_page(&worker, &create_input("Dest", PageType::Rich, "")).await.expect("dest");
+  let root = service::create_page(&worker, &create_input("Root", PageType::Rich, ""))
+    .await
+    .expect("root");
+  let dest = service::create_page(&worker, &create_input("Dest", PageType::Rich, ""))
+    .await
+    .expect("dest");
   let mut p_in = create_input("P", PageType::Rich, "");
   p_in.parent_id = Some(root.id.clone());
   let p = service::create_page(&worker, &p_in).await.expect("P");
@@ -53,36 +71,76 @@ async fn batch_move_semantics() {
   let moved = service::move_pages(
     &worker,
     &[
-      BatchMovePageInput { id: c.id.clone(), new_parent_id: Some(dest.id.clone()), new_position: 0 },
-      BatchMovePageInput { id: p.id.clone(), new_parent_id: Some(dest.id.clone()), new_position: 0 },
+      BatchMovePageInput {
+        id: c.id.clone(),
+        new_parent_id: Some(dest.id.clone()),
+        new_position: 0,
+      },
+      BatchMovePageInput {
+        id: p.id.clone(),
+        new_parent_id: Some(dest.id.clone()),
+        new_position: 0,
+      },
     ],
   )
   .await
   .expect("batch move");
   assert_eq!(moved, std::slice::from_ref(&p.id));
-  let c_after = service::get_page(&worker, &c.id).await.expect("get C").expect("exists");
-  assert_eq!(c_after.parent_id, Some(p.id.clone()), "descendant rides along with the ancestor");
+  let c_after = service::get_page(&worker, &c.id)
+    .await
+    .expect("get C")
+    .expect("exists");
+  assert_eq!(
+    c_after.parent_id,
+    Some(p.id.clone()),
+    "descendant rides along with the ancestor"
+  );
 
   // A cycle combination rolls back even the earlier valid move.
-  let x = service::create_page(&worker, &create_input("X", PageType::Rich, "")).await.expect("X");
-  let y = service::create_page(&worker, &create_input("Y", PageType::Rich, "")).await.expect("Y");
+  let x = service::create_page(&worker, &create_input("X", PageType::Rich, ""))
+    .await
+    .expect("X");
+  let y = service::create_page(&worker, &create_input("Y", PageType::Rich, ""))
+    .await
+    .expect("Y");
   let err = service::move_pages(
     &worker,
     &[
-      BatchMovePageInput { id: x.id.clone(), new_parent_id: Some(y.id.clone()), new_position: 0 },
-      BatchMovePageInput { id: y.id.clone(), new_parent_id: Some(x.id.clone()), new_position: 0 },
+      BatchMovePageInput {
+        id: x.id.clone(),
+        new_parent_id: Some(y.id.clone()),
+        new_position: 0,
+      },
+      BatchMovePageInput {
+        id: y.id.clone(),
+        new_parent_id: Some(x.id.clone()),
+        new_position: 0,
+      },
     ],
   )
   .await
   .expect_err("cycle batch must fail");
-  assert!(matches!(err, PageError::Hierarchy { status: 400, .. }), "got {err:?}");
-  let x_after = service::get_page(&worker, &x.id).await.expect("get X").expect("exists");
-  assert_eq!(x_after.parent_id, None, "earlier valid move must roll back too");
+  assert!(
+    matches!(err, PageError::Hierarchy { status: 400, .. }),
+    "got {err:?}"
+  );
+  let x_after = service::get_page(&worker, &x.id)
+    .await
+    .expect("get X")
+    .expect("exists");
+  assert_eq!(
+    x_after.parent_id, None,
+    "earlier valid move must roll back too"
+  );
 
   // Unknown page: 404, nothing committed.
   let err = service::move_pages(
     &worker,
-    &[BatchMovePageInput { id: pid(999), new_parent_id: None, new_position: 0 }],
+    &[BatchMovePageInput {
+      id: pid(999),
+      new_parent_id: None,
+      new_position: 0,
+    }],
   )
   .await
   .expect_err("unknown page");
@@ -95,14 +153,25 @@ async fn batch_move_semantics() {
   let moved = service::move_pages(
     &worker,
     &[
-      BatchMovePageInput { id: x.id.clone(), new_parent_id: Some(dest.id.clone()), new_position: 5 },
-      BatchMovePageInput { id: x.id.clone(), new_parent_id: None, new_position: 0 },
+      BatchMovePageInput {
+        id: x.id.clone(),
+        new_parent_id: Some(dest.id.clone()),
+        new_position: 5,
+      },
+      BatchMovePageInput {
+        id: x.id.clone(),
+        new_parent_id: None,
+        new_position: 0,
+      },
     ],
   )
   .await
   .expect("dedupe move");
   assert_eq!(moved, std::slice::from_ref(&x.id));
-  let x_after = service::get_page(&worker, &x.id).await.expect("get X").expect("exists");
+  let x_after = service::get_page(&worker, &x.id)
+    .await
+    .expect("get X")
+    .expect("exists");
   assert_eq!(x_after.parent_id, Some(dest.id.clone()), "first move wins");
 
   shutdown(worker).await;
@@ -121,11 +190,21 @@ async fn batch_trash_deepest_first() {
     input.parent_id = parent;
     input
   };
-  let r = service::create_page(&worker, &mk("R", None)).await.expect("R");
-  let g = service::create_page(&worker, &mk("G", Some(r.id.clone()))).await.expect("G");
-  let p = service::create_page(&worker, &mk("P", Some(g.id.clone()))).await.expect("P");
-  let c = service::create_page(&worker, &mk("C", Some(p.id.clone()))).await.expect("C");
-  let u = service::create_page(&worker, &mk("U", Some(p.id.clone()))).await.expect("U unselected");
+  let r = service::create_page(&worker, &mk("R", None))
+    .await
+    .expect("R");
+  let g = service::create_page(&worker, &mk("G", Some(r.id.clone())))
+    .await
+    .expect("G");
+  let p = service::create_page(&worker, &mk("P", Some(g.id.clone())))
+    .await
+    .expect("P");
+  let c = service::create_page(&worker, &mk("C", Some(p.id.clone())))
+    .await
+    .expect("C");
+  let u = service::create_page(&worker, &mk("U", Some(p.id.clone())))
+    .await
+    .expect("U unselected");
 
   // Input order is deliberately shallowest-first; the service must
   // trash deepest-first so every named page is trashed.
@@ -138,16 +217,36 @@ async fn batch_trash_deepest_first() {
   .expect("batch trash");
   assert_eq!(trashed, [c.id.clone(), p.id.clone(), g.id.clone()]);
   for page in [&g, &p, &c] {
-    assert!(service::get_page(&worker, &page.id).await.expect("get").is_none(), "{} must be trashed", page.title);
-    let revs = service::list_page_revisions(&worker, &page.id, None).await.expect("revs");
+    assert!(
+      service::get_page(&worker, &page.id)
+        .await
+        .expect("get")
+        .is_none(),
+      "{} must be trashed",
+      page.title
+    );
+    let revs = service::list_page_revisions(&worker, &page.id, None)
+      .await
+      .expect("revs");
     assert_eq!(revs.len(), 1);
     assert_eq!(revs[0].capture_kind, RevisionCaptureKind::BeforeSoftDelete);
   }
-  let ops = service::list_recovery_operations(&worker, 10).await.expect("ops");
-  assert_eq!(ops.iter().filter(|o| o.operation_kind == OperationKind::PageTrash).count(), 3);
+  let ops = service::list_recovery_operations(&worker, 10)
+    .await
+    .expect("ops");
+  assert_eq!(
+    ops
+      .iter()
+      .filter(|o| o.operation_kind == OperationKind::PageTrash)
+      .count(),
+    3
+  );
 
   // The unselected child was promoted twice (P -> G -> R) and lives under R.
-  let u_after = service::get_page(&worker, &u.id).await.expect("get U").expect("U lives");
+  let u_after = service::get_page(&worker, &u.id)
+    .await
+    .expect("get U")
+    .expect("U lives");
   assert_eq!(u_after.parent_id, Some(r.id.clone()));
 
   // Already-trashed and unknown ids are skipped; all-unknown is empty.
@@ -171,10 +270,18 @@ async fn batch_restore_shallowest_first_and_skips() {
     input.parent_id = parent;
     input
   };
-  let g = service::create_page(&worker, &mk("G", None)).await.expect("G");
-  let p = service::create_page(&worker, &mk("P", Some(g.id.clone()))).await.expect("P");
-  let c = service::create_page(&worker, &mk("C", Some(p.id.clone()))).await.expect("C");
-  let living = service::create_page(&worker, &mk("Living", None)).await.expect("Living");
+  let g = service::create_page(&worker, &mk("G", None))
+    .await
+    .expect("G");
+  let p = service::create_page(&worker, &mk("P", Some(g.id.clone())))
+    .await
+    .expect("P");
+  let c = service::create_page(&worker, &mk("C", Some(p.id.clone())))
+    .await
+    .expect("C");
+  let living = service::create_page(&worker, &mk("Living", None))
+    .await
+    .expect("Living");
 
   service::soft_delete_pages(&worker, &[g.id.clone(), p.id.clone(), c.id.clone()], None)
     .await
@@ -184,19 +291,33 @@ async fn batch_restore_shallowest_first_and_skips() {
   // shallowest-first, skips dropped.
   let restored = service::restore_pages(
     &worker,
-    &[c.id.clone(), pid(999), living.id.clone(), g.id.clone(), p.id.clone()],
+    &[
+      c.id.clone(),
+      pid(999),
+      living.id.clone(),
+      g.id.clone(),
+      p.id.clone(),
+    ],
     None,
   )
   .await
   .expect("batch restore");
   assert_eq!(restored, [g.id.clone(), p.id.clone(), c.id.clone()]);
-  let c_after = service::get_page(&worker, &c.id).await.expect("get C").expect("C restored");
+  let c_after = service::get_page(&worker, &c.id)
+    .await
+    .expect("get C")
+    .expect("C restored");
   assert_eq!(c_after.parent_id, Some(p.id.clone()));
-  let p_after = service::get_page(&worker, &p.id).await.expect("get P").expect("P restored");
+  let p_after = service::get_page(&worker, &p.id)
+    .await
+    .expect("get P")
+    .expect("P restored");
   assert_eq!(p_after.parent_id, Some(g.id.clone()));
 
   // All-unknown batch: empty list, not an error.
-  let none = service::restore_pages(&worker, &[pid(997), pid(996)], None).await.expect("restore none");
+  let none = service::restore_pages(&worker, &[pid(997), pid(996)], None)
+    .await
+    .expect("restore none");
   assert!(none.is_empty());
 
   shutdown(worker).await;
@@ -213,10 +334,22 @@ async fn batch_restore_410_rolls_back() {
   let temp = TempDir::new();
   let worker = start_worker(&temp).await;
 
-  let valid = service::create_page(&worker, &create_input("Valid", PageType::Rich, &rich_doc("v"))).await.expect("valid");
-  let invalid = service::create_page(&worker, &create_input("Invalid", PageType::Rich, &rich_doc("i"))).await.expect("invalid");
+  let valid = service::create_page(
+    &worker,
+    &create_input("Valid", PageType::Rich, &rich_doc("v")),
+  )
+  .await
+  .expect("valid");
+  let invalid = service::create_page(
+    &worker,
+    &create_input("Invalid", PageType::Rich, &rich_doc("i")),
+  )
+  .await
+  .expect("invalid");
   for page in [&valid, &invalid] {
-    service::soft_delete_page(&worker, &page.id, None).await.expect("trash");
+    service::soft_delete_page(&worker, &page.id, None)
+      .await
+      .expect("trash");
   }
   // Corrupt ONE pre-delete snapshot's children JSON (non-NULL, so it
   // passes the latest-snapshot filter and reaches strict validation).
@@ -238,7 +371,10 @@ async fn batch_restore_410_rolls_back() {
 
   // Whole transaction rolled back: both still trashed, no restore ops.
   for page in [&valid, &invalid] {
-    assert!(service::get_page(&worker, &page.id).await.expect("get").is_none());
+    assert!(service::get_page(&worker, &page.id)
+      .await
+      .expect("get")
+      .is_none());
   }
   assert_eq!(
     count_sql(

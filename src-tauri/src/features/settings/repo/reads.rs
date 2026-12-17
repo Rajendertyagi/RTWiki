@@ -3,9 +3,7 @@
 
 use super::backup::read_backup_settings_core;
 use super::desktop::read_desktop_settings_core;
-use super::models::{
-  AiToolsSettings, AppearanceSettings, SettingsReadResult,
-};
+use super::models::{AiToolsSettings, AppearanceSettings, SettingsReadResult};
 use super::raw::{parse_json, read_raw_core, read_server_port_core};
 use super::validation::{
   is_close_behavior, is_record, is_valid_ai_tools_settings, is_valid_color_scheme,
@@ -69,9 +67,10 @@ pub fn read_all_settings_core(conn: &Connection) -> SettingsReadResult {
   }
 
   let backup_raw = parse_json(read_raw_core(conn, SETTINGS_KEY_BACKUP_SLOTS).as_deref());
-  if !backup_raw.as_ref().is_some_and(|raw| {
-    is_record(raw) && raw.get("slots").is_some_and(is_record)
-  }) {
+  if !backup_raw
+    .as_ref()
+    .is_some_and(|raw| is_record(raw) && raw.get("slots").is_some_and(is_record))
+  {
     reset_keys.push(SETTINGS_KEY_BACKUP_SLOTS.to_string());
   }
 

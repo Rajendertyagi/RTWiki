@@ -185,39 +185,34 @@ pub fn run_migrations(
     Ok(true)
   })?;
 
-  apply_migration(
-    conn,
-    "011_signatureless_attachment_bytes",
-    logger,
-    |db| {
-      // `bytes_stored` is added unconditionally and idempotently *before*
-      // the stand-down check, and `stored_name` is made nullable
-      // (preserving values) so an insert omitting it can succeed while
-      // the backfill is still pending.
-      ensure_bytes_stored_column(db)?;
-      let stored_name_column = attachment_columns(db)?
-        .into_iter()
-        .find(|c| c.name == "stored_name");
-      if let Some(column) = stored_name_column {
-        if column.notnull == 1 {
-          rebuild_attachments(db, None, &["stored_name"])?;
-        }
-        // Stand down: commit idempotent work, record nothing.
-        return Ok(false);
+  apply_migration(conn, "011_signatureless_attachment_bytes", logger, |db| {
+    // `bytes_stored` is added unconditionally and idempotently *before*
+    // the stand-down check, and `stored_name` is made nullable
+    // (preserving values) so an insert omitting it can succeed while
+    // the backfill is still pending.
+    ensure_bytes_stored_column(db)?;
+    let stored_name_column = attachment_columns(db)?
+      .into_iter()
+      .find(|c| c.name == "stored_name");
+    if let Some(column) = stored_name_column {
+      if column.notnull == 1 {
+        rebuild_attachments(db, None, &["stored_name"])?;
       }
-      // `stored_name` is gone. Make `data` nullable when 008 left it
-      // NOT NULL, preserving every column present now.
-      let data_column = attachment_columns(db)?
-        .into_iter()
-        .find(|c| c.name == "data");
-      if let Some(column) = data_column {
-        if column.notnull == 1 {
-          rebuild_attachments(db, None, &["data"])?;
-        }
+      // Stand down: commit idempotent work, record nothing.
+      return Ok(false);
+    }
+    // `stored_name` is gone. Make `data` nullable when 008 left it
+    // NOT NULL, preserving every column present now.
+    let data_column = attachment_columns(db)?
+      .into_iter()
+      .find(|c| c.name == "data");
+    if let Some(column) = data_column {
+      if column.notnull == 1 {
+        rebuild_attachments(db, None, &["data"])?;
       }
-      Ok(true)
-    },
-  )?;
+    }
+    Ok(true)
+  })?;
 
   apply_migration(conn, "012_create_settings", logger, |db| {
     db.execute_batch(
@@ -318,9 +313,7 @@ pub fn run_migrations(
        )",
     )?;
     db.execute_batch("CREATE INDEX idx_operation_log_created_at ON operation_log(created_at)")?;
-    db.execute_batch(
-      "ALTER TABLE pages ADD COLUMN structure_version INTEGER NOT NULL DEFAULT 0",
-    )?;
+    db.execute_batch("ALTER TABLE pages ADD COLUMN structure_version INTEGER NOT NULL DEFAULT 0")?;
     Ok(true)
   })?;
 

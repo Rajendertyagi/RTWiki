@@ -5,7 +5,9 @@ use super::handlers_entries::{
   create_entry, create_reminder, delete_entry, delete_reminder, get_entry, get_reminder,
   list_entries, list_reminders, update_entry, update_reminder,
 };
-use super::handlers_presets::{apply_preset, create_preset, delete_preset, list_presets, update_preset};
+use super::handlers_presets::{
+  apply_preset, create_preset, delete_preset, list_presets, update_preset,
+};
 use super::validation::method_not_found;
 use crate::core::state::AppState;
 use axum::{

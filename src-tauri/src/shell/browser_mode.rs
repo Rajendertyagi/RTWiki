@@ -79,11 +79,23 @@ mod tests {
   #[test]
   fn a_second_launch_focuses_the_window_or_opens_the_browser_when_there_is_none() {
     // Windowed instance: focus wins, whatever the flags say.
-    assert_eq!(second_launch_action(true, false), SecondLaunchAction::FocusWindow);
-    assert_eq!(second_launch_action(true, true), SecondLaunchAction::FocusWindow);
+    assert_eq!(
+      second_launch_action(true, false),
+      SecondLaunchAction::FocusWindow
+    );
+    assert_eq!(
+      second_launch_action(true, true),
+      SecondLaunchAction::FocusWindow
+    );
     // Browser mode has no window: open the browser at the running backend,
     // and honour --no-open.
-    assert_eq!(second_launch_action(false, false), SecondLaunchAction::OpenBrowser);
-    assert_eq!(second_launch_action(false, true), SecondLaunchAction::Nothing);
+    assert_eq!(
+      second_launch_action(false, false),
+      SecondLaunchAction::OpenBrowser
+    );
+    assert_eq!(
+      second_launch_action(false, true),
+      SecondLaunchAction::Nothing
+    );
   }
 }

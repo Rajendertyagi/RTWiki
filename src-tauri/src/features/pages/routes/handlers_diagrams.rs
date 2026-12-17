@@ -148,16 +148,11 @@ pub(crate) async fn update_diagram(
   let Some(index) = parse_diagram_index(&index) else {
     return validation_error("Diagram index must be a non-negative integer");
   };
-  let new_content = match update_diagram_source(
-    &page.page_type,
-    &page.content,
-    index,
-    &source,
-    language,
-  ) {
-    Ok(content) => content,
-    Err(err) => return page_error_response(&err),
-  };
+  let new_content =
+    match update_diagram_source(&page.page_type, &page.content, index, &source, language) {
+      Ok(content) => content,
+      Err(err) => return page_error_response(&err),
+    };
   let input = UpdatePageInput {
     title: None,
     content: Some(new_content),

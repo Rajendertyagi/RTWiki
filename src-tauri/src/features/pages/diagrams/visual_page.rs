@@ -151,7 +151,10 @@ fn parse_visual_block(value: &Value) -> Option<VisualPageBlock> {
 /// Stored type markers accepted on read, including the retired
 /// `mindmap` (normalised away to Diagram).
 fn is_stored_visual_type(value: Option<&Value>) -> bool {
-  matches!(value.and_then(Value::as_str), Some("diagram") | Some("mindmap"))
+  matches!(
+    value.and_then(Value::as_str),
+    Some("diagram") | Some("mindmap")
+  )
 }
 
 /// Parses stored visual-page content into blocks, accepting both

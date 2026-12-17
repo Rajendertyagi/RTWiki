@@ -3,10 +3,7 @@
 
 use crate::core::error::{json_error, not_found_response};
 use crate::features::pages::models::is_js_whitespace;
-use axum::{
-  http::StatusCode,
-  response::Response,
-};
+use axum::{http::StatusCode, response::Response};
 
 /// Pagination window (`attachment-routes.ts:326-327`).
 pub(super) const DEFAULT_ATTACHMENT_LIMIT: f64 = 50.0;

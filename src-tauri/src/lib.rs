@@ -251,22 +251,18 @@ pub fn run() {
         // Created hidden on the bundled placeholder page. The loopback URL is
         // navigated to only after /health answers, so WebView2 never renders a
         // connection-error page during the backend's boot gap.
-        let builder = tauri::WebviewWindowBuilder::new(
-          app,
-          "main",
-          tauri::WebviewUrl::default(),
-        )
-        .title("RTWiki")
-        .inner_size(1280.0, 860.0)
-        .min_inner_size(800.0, 600.0)
-        .visible(false)
-        // The webview may only show the loopback app origin; any other
-        // navigation is cancelled so web content cannot steer the window.
-        .on_navigation(|url| {
-          let scheme_ok = url.scheme() == "http";
-          let host_ok = matches!(url.host_str(), Some("127.0.0.1") | Some("tauri.localhost"));
-          scheme_ok && host_ok
-        });
+        let builder = tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::default())
+          .title("RTWiki")
+          .inner_size(1280.0, 860.0)
+          .min_inner_size(800.0, 600.0)
+          .visible(false)
+          // The webview may only show the loopback app origin; any other
+          // navigation is cancelled so web content cannot steer the window.
+          .on_navigation(|url| {
+            let scheme_ok = url.scheme() == "http";
+            let host_ok = matches!(url.host_str(), Some("127.0.0.1") | Some("tauri.localhost"));
+            scheme_ok && host_ok
+          });
         // Reveal is driven by the frontend's `app_ready` command, not by
         // PageLoadEvent::Finished: WebView2 fires Finished even for an
         // ERR_CONNECTION_REFUSED error page, which caused a connection-error
@@ -294,7 +290,12 @@ pub fn run() {
               let (exe_dir, remembered) = match app.try_state::<ShellState>() {
                 Some(state) => (
                   state.paths.exe_dir.clone(),
-                  state.close_behavior.lock().ok().map(|g| *g).unwrap_or(sidecar::CloseBehavior::Ask),
+                  state
+                    .close_behavior
+                    .lock()
+                    .ok()
+                    .map(|g| *g)
+                    .unwrap_or(sidecar::CloseBehavior::Ask),
                 ),
                 None => (PathBuf::new(), sidecar::CloseBehavior::Ask),
               };
@@ -327,7 +328,10 @@ pub fn run() {
                   let claim = if let Some(s) = state.as_ref() {
                     match s.close_prompt_open.lock() {
                       Ok(mut guard) => {
-                        if guard.map(|at| at.elapsed() < CLOSE_PROMPT_GRACE).unwrap_or(false) {
+                        if guard
+                          .map(|at| at.elapsed() < CLOSE_PROMPT_GRACE)
+                          .unwrap_or(false)
+                        {
                           ClosePromptClaim::Duplicate
                         } else {
                           *guard = Some(Instant::now());
@@ -341,7 +345,9 @@ pub fn run() {
                   };
                   match claim {
                     ClosePromptClaim::Duplicate => {} // a dialog is already open
-                    ClosePromptClaim::Granted if ready && app.emit(CLOSE_REQUEST_EVENT, ()).is_ok() => {
+                    ClosePromptClaim::Granted
+                      if ready && app.emit(CLOSE_REQUEST_EVENT, ()).is_ok() =>
+                    {
                       // The in-app dialog owns this press and will resolve it.
                     }
                     ClosePromptClaim::Granted => {
@@ -355,7 +361,10 @@ pub fn run() {
                       std::thread::spawn(move || {
                         let ready = retry_app
                           .try_state::<ShellState>()
-                          .map(|s| s.close_prompt_signal.wait_timeout(CLOSE_PROMPT_READY_TIMEOUT))
+                          .map(|s| {
+                            s.close_prompt_signal
+                              .wait_timeout(CLOSE_PROMPT_READY_TIMEOUT)
+                          })
                           .unwrap_or(false);
                         if ready && retry_app.emit(CLOSE_REQUEST_EVENT, ()).is_ok() {
                           log::info!("Close dialog handshake completed on retry");

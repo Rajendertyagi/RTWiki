@@ -261,4 +261,3 @@ mod tests {
     assert!(reported.ok);
   }
 }
-

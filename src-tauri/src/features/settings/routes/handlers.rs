@@ -1,13 +1,13 @@
 //! The eight `/api/settings` handlers: four ai-safe reads and the
 //! undocumented writes.
 
-use super::body::{body_object, read_settings_body, validation_error};
-use super::themes::list_themes;
 use super::super::repo::{
   is_close_behavior, is_valid_color_scheme, is_valid_theme_id, is_valid_user_port, json_integer,
   AiToolsSettings, DesktopSettings,
 };
 use super::super::service;
+use super::body::{body_object, read_settings_body, validation_error};
+use super::themes::list_themes;
 use crate::core::config::{AI_TOOL_GROUPS, DEFAULT_PORT};
 use crate::core::error::internal_error_response;
 use crate::core::state::AppState;
@@ -32,9 +32,7 @@ use std::sync::Arc;
     (status = 200, description = "Server settings"),
   )
 )]
-pub(crate) async fn get_server_settings(
-  State(state): State<Arc<AppState>>,
-) -> Response {
+pub(crate) async fn get_server_settings(State(state): State<Arc<AppState>>) -> Response {
   match service::read_server_port(&state.db).await {
     Ok(configured_port) => Json(json!({
       "port": i64::from(state.current_port()),
@@ -58,9 +56,7 @@ pub(crate) async fn get_server_settings(
     (status = 200, description = "Desktop settings"),
   )
 )]
-pub(crate) async fn get_desktop_settings(
-  State(state): State<Arc<AppState>>,
-) -> Response {
+pub(crate) async fn get_desktop_settings(State(state): State<Arc<AppState>>) -> Response {
   match service::read_desktop_settings(&state.db).await {
     Ok(settings) => Json(json!({
       "closeBehavior": settings.close_behavior,
@@ -82,9 +78,7 @@ pub(crate) async fn get_desktop_settings(
     (status = 200, description = "Appearance settings"),
   )
 )]
-pub(crate) async fn get_appearance_settings(
-  State(state): State<Arc<AppState>>,
-) -> Response {
+pub(crate) async fn get_appearance_settings(State(state): State<Arc<AppState>>) -> Response {
   let themes = list_themes(&state.themes_dir);
   let available: HashSet<String> = themes.iter().map(|(id, _)| id.clone()).collect();
   match service::read_appearance_settings_with_available(&state.db, available).await {
@@ -112,9 +106,7 @@ pub(crate) async fn get_appearance_settings(
     (status = 200, description = "AI tool exposure settings"),
   )
 )]
-pub(crate) async fn get_ai_tools_settings(
-  State(state): State<Arc<AppState>>,
-) -> Response {
+pub(crate) async fn get_ai_tools_settings(State(state): State<Arc<AppState>>) -> Response {
   match service::read_ai_tools_settings(&state.db).await {
     Ok(settings) => Json(json!({
       "enabled": settings.enabled,
@@ -235,7 +227,10 @@ pub(crate) async fn put_appearance_settings(
   }
   if let Some(value) = theme_id {
     let wanted = value.as_str().expect("validated above");
-    if !list_themes(&state.themes_dir).iter().any(|(id, _)| id == wanted) {
+    if !list_themes(&state.themes_dir)
+      .iter()
+      .any(|(id, _)| id == wanted)
+    {
       return validation_error("Unknown theme");
     }
   }

@@ -106,10 +106,13 @@ async fn send(
     .expect("oneshot must succeed");
   let status = response.status();
   let headers = response.headers().clone();
-  let bytes = timeout(TIMEOUT, axum::body::to_bytes(response.into_body(), 8 * 1024 * 1024))
-    .await
-    .expect("collect must not time out")
-    .expect("collect body");
+  let bytes = timeout(
+    TIMEOUT,
+    axum::body::to_bytes(response.into_body(), 8 * 1024 * 1024),
+  )
+  .await
+  .expect("collect must not time out")
+  .expect("collect body");
   Response {
     status,
     headers,

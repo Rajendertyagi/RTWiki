@@ -44,8 +44,7 @@ fn run_worker_inner() -> Result<(), Box<dyn std::error::Error>> {
 
   // Documented test hook (see SLOW_TEST_PARSER_ID): sleep past any test
   // deadline so the parent's kill path is exercised. Env-gated.
-  if request.parser_id == SLOW_TEST_PARSER_ID
-    && std::env::var(SLOW_TEST_ENV).as_deref() == Ok("1")
+  if request.parser_id == SLOW_TEST_PARSER_ID && std::env::var(SLOW_TEST_ENV).as_deref() == Ok("1")
   {
     std::thread::sleep(Duration::from_secs(60));
   }

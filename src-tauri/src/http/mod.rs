@@ -15,7 +15,9 @@ pub use middleware::{
   read_json, read_json_with_limit, security_headers_middleware, with_document_csp, DocumentCsp,
   PreviewNonce, RENDER_COMPILER_WORKER_CSP,
 };
-pub use openapi::{ai_tools, derive_ai_tools, generate_spec, health, openapi_json, tool_group_for_path};
+pub use openapi::{
+  ai_tools, derive_ai_tools, generate_spec, health, openapi_json, tool_group_for_path,
+};
 pub use router::build_router;
 
 use crate::core::error::{
@@ -59,15 +61,11 @@ pub fn page_error_response(err: &PageError) -> Response {
       let code = StatusCode::from_u16(*status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
       json_error(code, message)
     }
-    PageError::RecoveryDataExpired => json_error_with_code(
-      StatusCode::GONE,
-      &err.to_string(),
-      "recovery_data_expired",
-    ),
-    PageError::DiagramNotFound => json_error(StatusCode::NOT_FOUND, "Diagram not found"),
-    PageError::DiagramMalformed(message) => {
-      json_error(StatusCode::UNPROCESSABLE_ENTITY, message)
+    PageError::RecoveryDataExpired => {
+      json_error_with_code(StatusCode::GONE, &err.to_string(), "recovery_data_expired")
     }
+    PageError::DiagramNotFound => json_error(StatusCode::NOT_FOUND, "Diagram not found"),
+    PageError::DiagramMalformed(message) => json_error(StatusCode::UNPROCESSABLE_ENTITY, message),
     PageError::UnknownPageType(_)
     | PageError::UnknownNoteIdentity(_)
     | PageError::PruneDanglingReferences => internal_error_response(),
@@ -96,16 +94,15 @@ mod tests {
     let bytes = axum::body::to_bytes(response.into_body(), 4096)
       .await
       .expect("collect");
-    (
-      status,
-      serde_json::from_slice(&bytes).expect("json body"),
-    )
+    (status, serde_json::from_slice(&bytes).expect("json body"))
   }
 
   #[tokio::test]
   async fn page_error_shapes_match_bun_routes() {
-    let (status, body) =
-      body_json(page_error_response(&PageError::PageValidation("bad content".into()))).await;
+    let (status, body) = body_json(page_error_response(&PageError::PageValidation(
+      "bad content".into(),
+    )))
+    .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(body, serde_json::json!({"error": "bad content"}));
 
@@ -130,7 +127,10 @@ mod tests {
     }))
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert_eq!(body, serde_json::json!({"error": "Cannot move a page into itself"}));
+    assert_eq!(
+      body,
+      serde_json::json!({"error": "Cannot move a page into itself"})
+    );
 
     let (status, body) = body_json(page_error_response(&PageError::RecoveryDataExpired)).await;
     assert_eq!(status, StatusCode::GONE);
@@ -139,8 +139,10 @@ mod tests {
       serde_json::json!({"error": "This change is too old to undo.", "code": "recovery_data_expired"})
     );
 
-    let (status, body) =
-      body_json(page_error_response(&PageError::DiagramMalformed("broken".into()))).await;
+    let (status, body) = body_json(page_error_response(&PageError::DiagramMalformed(
+      "broken".into(),
+    )))
+    .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(body, serde_json::json!({"error": "broken"}));
 

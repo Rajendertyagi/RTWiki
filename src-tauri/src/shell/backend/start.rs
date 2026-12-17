@@ -1,4 +1,4 @@
-use super::embedded::{BindOutcome, BackendStart, EmbeddedBackend};
+use super::embedded::{BackendStart, BindOutcome, EmbeddedBackend};
 use super::listener::ListenerControl;
 use super::mode::LISTENER_DRAIN_TIMEOUT;
 use super::options::{BackendError, BackendOptions};
@@ -63,10 +63,7 @@ pub async fn start_backend(
     let message = crate::core::logging::sanitize_path_for_log(&error.to_string(), &redaction);
     logger.error(
       "Fatal startup failure",
-      &[
-        ("event", json!("startup_fatal")),
-        ("error", json!(message)),
-      ],
+      &[("event", json!("startup_fatal")), ("error", json!(message))],
     );
     error
   };
@@ -94,7 +91,10 @@ pub async fn start_backend(
       logger.close();
       return Err(error);
     }
-    Some(RestoreLeftover::Completed { pre_restore, partial }) => {
+    Some(RestoreLeftover::Completed {
+      pre_restore,
+      partial,
+    }) => {
       log::warn!(
         "Kept {} previous database file(s) from an earlier restore{} for manual recovery",
         pre_restore.len(),
@@ -164,8 +164,13 @@ pub async fn start_backend(
       })
     })
   };
-  let mut lifecycle_options =
-    LifecycleOptions::new(paths.data_dir.clone(), worker.clone(), logger.clone(), host.clone(), port);
+  let mut lifecycle_options = LifecycleOptions::new(
+    paths.data_dir.clone(),
+    worker.clone(),
+    logger.clone(),
+    host.clone(),
+    port,
+  );
   lifecycle_options.schedule_check_interval = options.schedule_check_interval;
   lifecycle_options.schedule_kickoff = options.schedule_kickoff;
   lifecycle_options.stop_accepting = Some(stop_listener);
@@ -179,7 +184,10 @@ pub async fn start_backend(
           ("event", json!("startup")),
           ("action", json!("maintenance_complete")),
           ("previousRunUnclean", json!(report.previous_run_unclean)),
-          ("partialBackupsRemoved", json!(report.partial_backups_removed)),
+          (
+            "partialBackupsRemoved",
+            json!(report.partial_backups_removed),
+          ),
           ("scheduleStarted", json!(report.schedule_started)),
         ],
       );

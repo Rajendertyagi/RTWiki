@@ -18,9 +18,7 @@ use axum::body::Body;
 use axum::http::{header, HeaderMap, Method, Request, StatusCode};
 use rtwiki_lib::core::config::{create_config, CreateConfigOverrides};
 use rtwiki_lib::core::db::DbWorker;
-use rtwiki_lib::core::logging::{
-  FileLogger, LogContext, Logger, LoggerOptions, SharedLogger,
-};
+use rtwiki_lib::core::logging::{FileLogger, LogContext, Logger, LoggerOptions, SharedLogger};
 use rtwiki_lib::core::state::AppState;
 use rtwiki_lib::features::system::diagnostics::{
   DebugEventSink, RotatingDebugEventSink, SharedDebugEventSink,
@@ -207,10 +205,13 @@ async fn send(
     .expect("oneshot must succeed");
   let status = response.status();
   let headers = response.headers().clone();
-  let bytes = timeout(TIMEOUT, axum::body::to_bytes(response.into_body(), 8 * 1024 * 1024))
-    .await
-    .expect("collect must not time out")
-    .expect("collect body");
+  let bytes = timeout(
+    TIMEOUT,
+    axum::body::to_bytes(response.into_body(), 8 * 1024 * 1024),
+  )
+  .await
+  .expect("collect must not time out")
+  .expect("collect body");
   Response {
     status,
     headers,
@@ -222,12 +223,7 @@ fn url(path: &str) -> String {
   format!("{ORIGIN}{path}")
 }
 
-async fn post_raw(
-  router: &axum::Router,
-  path: &str,
-  content_type: &str,
-  body: &str,
-) -> Response {
+async fn post_raw(router: &axum::Router, path: &str, content_type: &str, body: &str) -> Response {
   send(
     router,
     Method::POST,
@@ -279,11 +275,18 @@ fn valid_batch() -> Value {
 /// Pads a JSON object body with insignificant whitespace to exactly
 /// `target` bytes (whitespace before the closing brace).
 fn padded_to(base: &str, target: usize) -> String {
-  assert!(base.len() <= target, "base {} over target {target}", base.len());
+  assert!(
+    base.len() <= target,
+    "base {} over target {target}",
+    base.len()
+  );
   let spaces = target - base.len();
   format!("{}{}}}", &base[..base.len() - 1], " ".repeat(spaces))
 }
 
 fn context_value(context: &[(String, Value)], key: &str) -> Option<Value> {
-  context.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone())
+  context
+    .iter()
+    .find(|(k, _)| k == key)
+    .map(|(_, v)| v.clone())
 }

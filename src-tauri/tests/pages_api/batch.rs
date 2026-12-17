@@ -10,7 +10,12 @@ async fn duplicate_and_single_delete() {
   .await;
   let id = page["id"].as_str().unwrap().to_string();
 
-  let res = post_json(&fx.router, &format!("/api/pages/{id}/duplicate"), &json!({})).await;
+  let res = post_json(
+    &fx.router,
+    &format!("/api/pages/{id}/duplicate"),
+    &json!({}),
+  )
+  .await;
   // Duplicate takes no body; an empty JSON object is not required —
   // Bun's handler never reads one. (Sent here as {} for uniformity;
   // the no-body form is exercised below via DELETE-free path.)

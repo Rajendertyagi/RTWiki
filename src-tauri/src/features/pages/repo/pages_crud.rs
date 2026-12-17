@@ -105,7 +105,10 @@ pub fn get_page<'a>(
 /// Page by id in any state (including trashed); restore cores read
 /// through this. Not a Bun export — Bun's restore cores query inline.
 /// `pub(crate)` for the Round B service layer (visibility only).
-pub(crate) fn get_page_including_trashed(conn: &mut Connection, id: &str) -> PageResult<Option<Page>> {
+pub(crate) fn get_page_including_trashed(
+  conn: &mut Connection,
+  id: &str,
+) -> PageResult<Option<Page>> {
   let sql = format!("SELECT {PAGE_COLUMNS} FROM pages WHERE id = ?");
   let mut stmt = conn.prepare_cached(&sql)?;
   let mut rows = stmt.query(params![id])?;
@@ -213,7 +216,10 @@ pub fn update_page_core(
   values.push(SqlValue::Text(id.to_string()));
   values.push(SqlValue::Integer(fields.version));
 
-  let sql = format!("UPDATE pages SET {} WHERE id = ? AND version = ?", sets.join(", "));
+  let sql = format!(
+    "UPDATE pages SET {} WHERE id = ? AND version = ?",
+    sets.join(", ")
+  );
   let changes = conn
     .prepare_cached(&sql)?
     .execute(rusqlite::params_from_iter(values))?;
@@ -336,7 +342,11 @@ pub fn duplicate_page_core(
     )?;
     conn.execute(
       "INSERT INTO search_index (page_id, title, content) VALUES (?, ?, ?)",
-      params![new_id, copy_title, search_content.unwrap_or(&source.content)],
+      params![
+        new_id,
+        copy_title,
+        search_content.unwrap_or(&source.content)
+      ],
     )?;
     if source.page_type == PageType::Rich {
       copy_outgoing_links_core(conn, id, &new_id)?;

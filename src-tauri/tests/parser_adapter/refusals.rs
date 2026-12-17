@@ -59,7 +59,11 @@ fn pdf_tex_odg_match_bun_dispositions() {
   eprintln!("sample.pdf: token-Dice vs Bun = {similarity:.3}");
   assert!(similarity >= 0.95, "sample.pdf similarity {similarity:.3}");
   assert_eq!(doc.images.len(), 0, "sample.pdf has no embedded images");
-  assert!(doc.warnings.is_empty(), "sample.pdf warnings: {:?}", warning_codes(&doc));
+  assert!(
+    doc.warnings.is_empty(),
+    "sample.pdf warnings: {:?}",
+    warning_codes(&doc)
+  );
   assert!(
     doc.text.contains("SPIKE_TOKEN_PDF"),
     "search text carries the fixture token: {}",

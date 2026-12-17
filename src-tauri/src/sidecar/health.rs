@@ -52,14 +52,20 @@ pub(super) fn status_ok(response: &str) -> bool {
 
 /// True when the server answers `GET /health` with 200.
 pub fn health_ok(port: u16) -> bool {
-  let request = format!("GET /health HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
-  http_exchange_with_timeout(port, &request, HEALTH_CONNECT_TIMEOUT).is_some_and(|res| status_ok(&res))
+  let request =
+    format!("GET /health HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
+  http_exchange_with_timeout(port, &request, HEALTH_CONNECT_TIMEOUT)
+    .is_some_and(|res| status_ok(&res))
 }
 
 /// Sleeps fast at first (10ms) then backs off (100ms) after a short window, so
 /// the common fast path is snappy without burning CPU if something is slow.
 pub(super) fn adaptive_sleep(started: Instant) {
-  let sleep = if started.elapsed() < FAST_POLL_WINDOW { FAST_POLL } else { SLOW_POLL };
+  let sleep = if started.elapsed() < FAST_POLL_WINDOW {
+    FAST_POLL
+  } else {
+    SLOW_POLL
+  };
   std::thread::sleep(sleep);
 }
 

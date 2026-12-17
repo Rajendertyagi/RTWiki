@@ -43,7 +43,10 @@ pub(super) fn migrate_attachment_bytes_to_blobs(
     if !has_attachment_column(conn, "data")? {
       conn.execute_batch("ALTER TABLE attachments ADD COLUMN data BLOB")?;
     }
-    conn.execute("INSERT OR IGNORE INTO _migrations (name) VALUES (?1)", params![name])?;
+    conn.execute(
+      "INSERT OR IGNORE INTO _migrations (name) VALUES (?1)",
+      params![name],
+    )?;
     conn.execute(
       "INSERT OR IGNORE INTO _migrations (name) VALUES (?1)",
       params![drop_name],
@@ -61,7 +64,10 @@ pub(super) fn migrate_attachment_bytes_to_blobs(
       &[("event", json!("migration")), ("name", json!(name))],
     );
   }
-  conn.execute("INSERT OR IGNORE INTO _migrations (name) VALUES (?1)", params![name])?;
+  conn.execute(
+    "INSERT OR IGNORE INTO _migrations (name) VALUES (?1)",
+    params![name],
+  )?;
 
   // Step 3: copy the bytes, checking each against its recorded size.
   // Pending = legacy row still pointing at a file. A signature-less row
@@ -70,9 +76,7 @@ pub(super) fn migrate_attachment_bytes_to_blobs(
     let mut stmt = conn.prepare(
       "SELECT id, stored_name, byte_size FROM attachments WHERE data IS NULL AND stored_name IS NOT NULL",
     )?;
-    let mapped = stmt.query_map([], |row| {
-      Ok((row.get(0)?, row.get(1)?, row.get(2)?))
-    })?;
+    let mapped = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
     let mut out = Vec::new();
     for row in mapped {
       out.push(row?);
@@ -128,7 +132,12 @@ pub(super) fn migrate_attachment_bytes_to_blobs(
         ("pending", json!(still_missing.to_string())),
         (
           "failures",
-          json!(failures.iter().take(10).cloned().collect::<Vec<_>>().join("; ")),
+          json!(failures
+            .iter()
+            .take(10)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("; ")),
         ),
       ],
     );

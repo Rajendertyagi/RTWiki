@@ -37,7 +37,9 @@ async fn title_only_update_reuses_the_search_extraction() {
 
   let expected =
     rtwiki_lib::features::pages::search::extract_searchable_content(&PageType::Rich, &content);
-  let revs = service::list_page_revisions(&worker, &page.id, None).await.expect("revs");
+  let revs = service::list_page_revisions(&worker, &page.id, None)
+    .await
+    .expect("revs");
   assert_eq!(revs[0].capture_kind, RevisionCaptureKind::BeforeUpdate);
   assert_eq!(revs[0].search_content.as_deref(), Some(expected.as_str()));
 
@@ -52,16 +54,39 @@ async fn list_backlink_counts_and_snippets() {
   let temp = TempDir::new();
   let worker = start_worker(&temp).await;
 
-  let b = service::create_page(&worker, &create_input("B", PageType::Rich, &rich_doc("b"))).await.expect("B");
-  let a = service::create_page(&worker, &create_input("A", PageType::Rich, &rich_link_doc(&b.id, "Before ", "the link"))).await.expect("A");
-  let c = service::create_page(&worker, &create_input("C", PageType::Rich, &rich_link_doc(&b.id, "See ", "B page"))).await.expect("C");
-  // B links back to A.
-  service::update_page(&worker, &b.id, &update_input(&rich_link_doc(&a.id, "Back to ", "A"), 1), None)
+  let b = service::create_page(&worker, &create_input("B", PageType::Rich, &rich_doc("b")))
     .await
-    .expect("update B")
-    .expect("updated");
+    .expect("B");
+  let a = service::create_page(
+    &worker,
+    &create_input(
+      "A",
+      PageType::Rich,
+      &rich_link_doc(&b.id, "Before ", "the link"),
+    ),
+  )
+  .await
+  .expect("A");
+  let c = service::create_page(
+    &worker,
+    &create_input("C", PageType::Rich, &rich_link_doc(&b.id, "See ", "B page")),
+  )
+  .await
+  .expect("C");
+  // B links back to A.
+  service::update_page(
+    &worker,
+    &b.id,
+    &update_input(&rich_link_doc(&a.id, "Back to ", "A"), 1),
+    None,
+  )
+  .await
+  .expect("update B")
+  .expect("updated");
 
-  let list = service::list_pages(&worker, &ListPagesOptions::default()).await.expect("list");
+  let list = service::list_pages(&worker, &ListPagesOptions::default())
+    .await
+    .expect("list");
   let count_of = |id: &str| {
     list
       .pages
@@ -75,16 +100,26 @@ async fn list_backlink_counts_and_snippets() {
   assert_eq!(count_of(&c.id), 0);
 
   // Single-page reads do not carry the merged count (Bun parity).
-  let single = service::get_page(&worker, &b.id).await.expect("get").expect("exists");
+  let single = service::get_page(&worker, &b.id)
+    .await
+    .expect("get")
+    .expect("exists");
   assert_eq!(single.backlink_count, None);
 
-  let backlinks = service::list_backlinks(&worker, &b.id).await.expect("backlinks");
+  let backlinks = service::list_backlinks(&worker, &b.id)
+    .await
+    .expect("backlinks");
   assert_eq!(backlinks.len(), 2);
-  let a_entry = backlinks.iter().find(|e: &&BacklinkEntry| e.id == a.id).expect("A entry");
+  let a_entry = backlinks
+    .iter()
+    .find(|e: &&BacklinkEntry| e.id == a.id)
+    .expect("A entry");
   assert_eq!(a_entry.title, "A");
   assert_eq!(a_entry.snippet.as_deref(), Some("Before  the link"));
 
-  let outgoing = service::list_outgoing_links(&worker, &a.id).await.expect("outgoing");
+  let outgoing = service::list_outgoing_links(&worker, &a.id)
+    .await
+    .expect("outgoing");
   assert_eq!(outgoing.len(), 1);
   assert_eq!(outgoing[0].id, b.id);
   assert_eq!(outgoing[0].snippet, None);
@@ -115,14 +150,21 @@ async fn search_composition_with_attachment_text() {
   // The attachment's words find the page through the LIKE index.
   let found = service::list_pages(
     &worker,
-    &ListPagesOptions { search: Some("zebra".to_string()), ..Default::default() },
+    &ListPagesOptions {
+      search: Some("zebra".to_string()),
+      ..Default::default()
+    },
   )
   .await
   .expect("search");
   assert_eq!(titles(&found.pages), ["WithDoc"]);
 
   // Deleting the attachment row + reindex removes its words.
-  exec_sql(&worker, format!("DELETE FROM attachments WHERE id = '{attachment_id}'")).await;
+  exec_sql(
+    &worker,
+    format!("DELETE FROM attachments WHERE id = '{attachment_id}'"),
+  )
+  .await;
   let reindexed = service::reindex_pages_referencing_attachment(&worker, &attachment_id)
     .await
     .expect("reindex");
@@ -141,20 +183,30 @@ async fn prune_retention_service_pass() {
   let temp = TempDir::new();
   let worker = start_worker(&temp).await;
 
-  let page = service::create_page(&worker, &create_input("Pruned", PageType::Rich, &rich_doc("one")))
-    .await
-    .expect("create");
+  let page = service::create_page(
+    &worker,
+    &create_input("Pruned", PageType::Rich, &rich_doc("one")),
+  )
+  .await
+  .expect("create");
   service::update_page(&worker, &page.id, &update_input(&rich_doc("two"), 1), None)
     .await
     .expect("update 1")
     .expect("updated");
-  service::update_page(&worker, &page.id, &update_input(&rich_doc("three"), 2), None)
-    .await
-    .expect("update 2")
-    .expect("updated");
+  service::update_page(
+    &worker,
+    &page.id,
+    &update_input(&rich_doc("three"), 2),
+    None,
+  )
+  .await
+  .expect("update 2")
+  .expect("updated");
 
   // Age the FIRST revision + its operation beyond the retention window.
-  let revs = service::list_page_revisions(&worker, &page.id, None).await.expect("revs");
+  let revs = service::list_page_revisions(&worker, &page.id, None)
+    .await
+    .expect("revs");
   assert_eq!(revs.len(), 2);
   let oldest_rev = revs[1].id.clone();
   exec_sql(
@@ -164,7 +216,8 @@ async fn prune_retention_service_pass() {
   .await;
   exec_sql(
     &worker,
-    "UPDATE operation_log SET created_at = '2020-01-01T00:00:00.000Z' WHERE before_revision_id = '".to_string()
+    "UPDATE operation_log SET created_at = '2020-01-01T00:00:00.000Z' WHERE before_revision_id = '"
+      .to_string()
       + &oldest_rev
       + "'",
   )
@@ -176,7 +229,9 @@ async fn prune_retention_service_pass() {
   // only referencing operation expired first: it is deleted. The
   // newest revision always survives.
   assert_eq!(result.revisions_deleted, 1);
-  let remaining = service::list_page_revisions(&worker, &page.id, None).await.expect("revs");
+  let remaining = service::list_page_revisions(&worker, &page.id, None)
+    .await
+    .expect("revs");
   assert_eq!(remaining.len(), 1);
   assert_eq!(remaining[0].id, revs[0].id);
 
@@ -207,22 +262,51 @@ async fn count_backlinks_by_target_over_500_ids_chunks_correctly() {
     ));
   }
   for target in &ids {
-    sql.push_str(&format!("INSERT INTO page_links (source_id, target_id) VALUES ('{source_id}', '{target}');"));
+    sql.push_str(&format!(
+      "INSERT INTO page_links (source_id, target_id) VALUES ('{source_id}', '{target}');"
+    ));
   }
   // Second living source links the first and the 501st target (the
   // latter sits alone in the second 500-id chunk).
-  sql.push_str(&format!("INSERT INTO page_links (source_id, target_id) VALUES ('{source2_id}', '{}');", ids[0]));
-  sql.push_str(&format!("INSERT INTO page_links (source_id, target_id) VALUES ('{source2_id}', '{}');", ids[500]));
+  sql.push_str(&format!(
+    "INSERT INTO page_links (source_id, target_id) VALUES ('{source2_id}', '{}');",
+    ids[0]
+  ));
+  sql.push_str(&format!(
+    "INSERT INTO page_links (source_id, target_id) VALUES ('{source2_id}', '{}');",
+    ids[500]
+  ));
   // A trashed source linking the first target must not count.
-  sql.push_str(&format!("INSERT INTO page_links (source_id, target_id) VALUES ('{trashed_source_id}', '{}');", ids[0]));
+  sql.push_str(&format!(
+    "INSERT INTO page_links (source_id, target_id) VALUES ('{trashed_source_id}', '{}');",
+    ids[0]
+  ));
   exec_sql(&worker, sql).await;
 
-  let counts = repo::count_backlinks_by_target(&worker, &ids).await.expect("counts");
-  assert_eq!(counts.len(), 501, "every target has at least one living backlink");
-  assert_eq!(counts.get(&ids[0]), Some(&2), "first target: two living sources, trashed source excluded");
-  assert_eq!(counts.get(&ids[500]), Some(&2), "501st target (second chunk): two living sources");
+  let counts = repo::count_backlinks_by_target(&worker, &ids)
+    .await
+    .expect("counts");
+  assert_eq!(
+    counts.len(),
+    501,
+    "every target has at least one living backlink"
+  );
+  assert_eq!(
+    counts.get(&ids[0]),
+    Some(&2),
+    "first target: two living sources, trashed source excluded"
+  );
+  assert_eq!(
+    counts.get(&ids[500]),
+    Some(&2),
+    "501st target (second chunk): two living sources"
+  );
   assert_eq!(counts.get(&ids[250]), Some(&1));
-  assert_eq!(counts.get(&ids[499]), Some(&1), "last target of the first chunk");
+  assert_eq!(
+    counts.get(&ids[499]),
+    Some(&1),
+    "last target of the first chunk"
+  );
   let total: i64 = counts.values().sum();
   assert_eq!(total, 503, "501 + 2 extra living links");
 

@@ -109,7 +109,12 @@ async fn patch_precedence_body_guard_and_validator_before_handler() {
     "{\"version\":1,\"source\":\"x\"}",
   )
   .await;
-  assert_eq!(res.status, StatusCode::UNSUPPORTED_MEDIA_TYPE, "{}", res.body);
+  assert_eq!(
+    res.status,
+    StatusCode::UNSUPPORTED_MEDIA_TYPE,
+    "{}",
+    res.body
+  );
   assert_eq!(
     json_body(&res),
     json!({"error": "Content-Type must be application/json"})
@@ -196,4 +201,3 @@ async fn patch_not_found_cases() {
   assert_eq!(res.status, StatusCode::NOT_FOUND, "{}", res.body);
   assert_eq!(json_body(&res), json!({"error": "Page not found"}));
 }
-

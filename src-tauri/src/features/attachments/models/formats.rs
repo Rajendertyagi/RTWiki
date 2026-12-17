@@ -18,7 +18,11 @@ pub struct AcceptedDocumentFormat {
 /// Formats accepted for document attachment, in Bun's list order
 /// (`ACCEPTED_DOCUMENT_FORMATS`, `document-formats.ts:77-185`).
 pub const ACCEPTED_DOCUMENT_FORMATS: &[AcceptedDocumentFormat] = &[
-  AcceptedDocumentFormat { mime: "application/pdf", ext: "pdf", signatureless: false },
+  AcceptedDocumentFormat {
+    mime: "application/pdf",
+    ext: "pdf",
+    signatureless: false,
+  },
   AcceptedDocumentFormat {
     mime: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
     ext: "docx",
@@ -89,8 +93,16 @@ pub const ACCEPTED_DOCUMENT_FORMATS: &[AcceptedDocumentFormat] = &[
     ext: "xltm",
     signatureless: false,
   },
-  AcceptedDocumentFormat { mime: "application/msword", ext: "doc", signatureless: false },
-  AcceptedDocumentFormat { mime: "application/vnd.ms-excel", ext: "xls", signatureless: false },
+  AcceptedDocumentFormat {
+    mime: "application/msword",
+    ext: "doc",
+    signatureless: false,
+  },
+  AcceptedDocumentFormat {
+    mime: "application/vnd.ms-excel",
+    ext: "xls",
+    signatureless: false,
+  },
   AcceptedDocumentFormat {
     mime: "application/vnd.ms-powerpoint",
     ext: "ppt",
@@ -116,13 +128,41 @@ pub const ACCEPTED_DOCUMENT_FORMATS: &[AcceptedDocumentFormat] = &[
     ext: "odg",
     signatureless: false,
   },
-  AcceptedDocumentFormat { mime: "application/rtf", ext: "rtf", signatureless: false },
-  AcceptedDocumentFormat { mime: "application/epub+zip", ext: "epub", signatureless: false },
-  AcceptedDocumentFormat { mime: "application/x-tex", ext: "tex", signatureless: false },
-  AcceptedDocumentFormat { mime: "text/plain", ext: "txt", signatureless: true },
-  AcceptedDocumentFormat { mime: "text/markdown", ext: "md", signatureless: true },
-  AcceptedDocumentFormat { mime: "text/html", ext: "html", signatureless: true },
-  AcceptedDocumentFormat { mime: "text/csv", ext: "csv", signatureless: true },
+  AcceptedDocumentFormat {
+    mime: "application/rtf",
+    ext: "rtf",
+    signatureless: false,
+  },
+  AcceptedDocumentFormat {
+    mime: "application/epub+zip",
+    ext: "epub",
+    signatureless: false,
+  },
+  AcceptedDocumentFormat {
+    mime: "application/x-tex",
+    ext: "tex",
+    signatureless: false,
+  },
+  AcceptedDocumentFormat {
+    mime: "text/plain",
+    ext: "txt",
+    signatureless: true,
+  },
+  AcceptedDocumentFormat {
+    mime: "text/markdown",
+    ext: "md",
+    signatureless: true,
+  },
+  AcceptedDocumentFormat {
+    mime: "text/html",
+    ext: "html",
+    signatureless: true,
+  },
+  AcceptedDocumentFormat {
+    mime: "text/csv",
+    ext: "csv",
+    signatureless: true,
+  },
 ];
 
 /// The legacy binary Office MIME types (Track A2): stored and previewed

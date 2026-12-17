@@ -49,11 +49,9 @@ pub fn soft_delete_page_core(
       parent_id: existing.parent_id.clone(),
       position: existing.position,
       search_content: Some(search_content.to_string()),
-      children_snapshot: Some(
-        serde_json::to_string(&children_snapshot).map_err(|e| {
-          PageError::Validation(format!("children snapshot serialisation failed: {e}"))
-        })?,
-      ),
+      children_snapshot: Some(serde_json::to_string(&children_snapshot).map_err(|e| {
+        PageError::Validation(format!("children snapshot serialisation failed: {e}"))
+      })?),
       links_snapshot: Some(
         serde_json::to_string(&links_snapshot).map_err(|e| {
           PageError::Validation(format!("links snapshot serialisation failed: {e}"))

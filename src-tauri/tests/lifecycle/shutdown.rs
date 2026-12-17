@@ -42,13 +42,21 @@ async fn shutdown_stops_the_schedule_checkpoints_removes_the_marker_and_closes()
     started.elapsed()
   );
   assert!(
-    matches!(result, ShutdownOutcome::Ok { full_save_ok: Some(true) }),
+    matches!(
+      result,
+      ShutdownOutcome::Ok {
+        full_save_ok: Some(true)
+      }
+    ),
     "{result:?}"
   );
   assert!(stopped_accepting.load(Ordering::SeqCst));
   assert!(!fx.marker().exists(), "clean exit removes the marker");
   assert!(fx.worker.is_shutdown());
-  assert!(!lifecycle.schedule_is_running(), "the schedule is stopped first");
+  assert!(
+    !lifecycle.schedule_is_running(),
+    "the schedule is stopped first"
+  );
 
   // Clean close: the WAL is checkpointed, and the database opens with its data.
   let wal = PathBuf::from(format!("{}-wal", fx.database_path().display()));
@@ -56,7 +64,9 @@ async fn shutdown_stops_the_schedule_checkpoints_removes_the_marker_and_closes()
   assert_eq!(wal_len, 0, "no non-empty -wal survives a clean shutdown");
   let conn = rusqlite::Connection::open(fx.database_path()).expect("copy opens cleanly");
   let title: String = conn
-    .query_row("SELECT title FROM pages WHERE id = 'p1'", [], |row| row.get(0))
+    .query_row("SELECT title FROM pages WHERE id = 'p1'", [], |row| {
+      row.get(0)
+    })
     .expect("row");
   assert_eq!(title, "Durable");
   drop(conn);
@@ -75,20 +85,24 @@ async fn shutdown_stops_the_schedule_checkpoints_removes_the_marker_and_closes()
   let positions: Vec<usize> = order
     .iter()
     .map(|event| {
-      fx
-        .logger
+      fx.logger
         .position(event)
         .unwrap_or_else(|| panic!("{event} missing: {:?}", fx.logger.lines()))
     })
     .collect();
-  assert!(positions.windows(2).all(|pair| pair[0] < pair[1]), "{positions:?}");
+  assert!(
+    positions.windows(2).all(|pair| pair[0] < pair[1]),
+    "{positions:?}"
+  );
 }
 
 #[tokio::test]
 async fn a_failing_listener_stop_is_the_server_stage_and_skips_the_save() {
   let fx = make_fixture();
   let mut options = fx.options(free_port());
-  options.stop_accepting = Some(Arc::new(|| Box::pin(async { Err("drain failed".to_string()) })));
+  options.stop_accepting = Some(Arc::new(|| {
+    Box::pin(async { Err("drain failed".to_string()) })
+  }));
   let outcome = Lifecycle::start(options).await.expect("start");
   let StartupOutcome::Started { lifecycle, .. } = outcome else {
     panic!("expected start");
@@ -115,7 +129,9 @@ async fn a_failing_listener_stop_is_the_server_stage_and_skips_the_save() {
 #[tokio::test]
 async fn repeated_shutdown_returns_the_same_outcome_and_does_no_work_twice() {
   let fx = make_fixture();
-  let outcome = Lifecycle::start(fx.options(free_port())).await.expect("start");
+  let outcome = Lifecycle::start(fx.options(free_port()))
+    .await
+    .expect("start");
   let StartupOutcome::Started { lifecycle, .. } = outcome else {
     panic!("expected start");
   };
@@ -135,7 +151,9 @@ async fn repeated_shutdown_returns_the_same_outcome_and_does_no_work_twice() {
 #[tokio::test]
 async fn a_shutdown_that_cannot_close_in_time_is_reported_and_keeps_the_marker() {
   let fx = make_fixture();
-  let outcome = Lifecycle::start(fx.options(free_port())).await.expect("start");
+  let outcome = Lifecycle::start(fx.options(free_port()))
+    .await
+    .expect("start");
   let StartupOutcome::Started { lifecycle, .. } = outcome else {
     panic!("expected start");
   };
@@ -213,7 +231,9 @@ async fn a_restore_in_progress_defers_shutdown_until_it_finishes() {
 async fn a_busy_full_save_is_reported_but_keeps_the_marker() {
   let fx = make_fixture();
   insert_page(&fx.worker, "p1", "Durable").await;
-  let outcome = Lifecycle::start(fx.options(free_port())).await.expect("start");
+  let outcome = Lifecycle::start(fx.options(free_port()))
+    .await
+    .expect("start");
   let StartupOutcome::Started { lifecycle, .. } = outcome else {
     panic!("expected start");
   };
@@ -232,12 +252,19 @@ async fn a_busy_full_save_is_reported_but_keeps_the_marker() {
     .await;
   match &result {
     ShutdownOutcome::Ok { full_save_ok } => {
-      assert_eq!(*full_save_ok, Some(false), "a busy checkpoint is reported: {result:?}");
+      assert_eq!(
+        *full_save_ok,
+        Some(false),
+        "a busy checkpoint is reported: {result:?}"
+      );
     }
     other => panic!("expected a completed shutdown with a busy save: {other:?}"),
   }
   // Not a clean exit: the marker survives so the next start reports it.
-  assert!(fx.marker().exists(), "a busy full save must not count as clean");
+  assert!(
+    fx.marker().exists(),
+    "a busy full save must not count as clean"
+  );
   assert!(fx.worker.is_shutdown());
   reader.execute_batch("COMMIT").expect("release the reader");
 }

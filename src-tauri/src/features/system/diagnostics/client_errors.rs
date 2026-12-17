@@ -78,7 +78,14 @@ fn is_correlation_id(value: &str) -> bool {
 /// (2024-02-30 and 2023-02-29 refuse; 2000-02-29 passes).
 pub(super) fn is_valid_zod_datetime(value: &str) -> bool {
   let b = value.as_bytes();
-  if b.len() < 20 || b[4] != b'-' || b[7] != b'-' || b[10] != b'T' || b[13] != b':' || b[16] != b':' || b[b.len() - 1] != b'Z' {
+  if b.len() < 20
+    || b[4] != b'-'
+    || b[7] != b'-'
+    || b[10] != b'T'
+    || b[13] != b':'
+    || b[16] != b':'
+    || b[b.len() - 1] != b'Z'
+  {
     return false;
   }
   let digits = |range: std::ops::Range<usize>| -> Option<u32> {
@@ -103,7 +110,10 @@ pub(super) fn is_valid_zod_datetime(value: &str) -> bool {
   };
   if b.len() > 20 {
     // Fractional seconds: '.' plus at least one digit before the Z.
-    if b[19] != b'.' || b[20..b.len() - 1].is_empty() || !b[20..b.len() - 1].iter().all(|c| c.is_ascii_digit()) {
+    if b[19] != b'.'
+      || b[20..b.len() - 1].is_empty()
+      || !b[20..b.len() - 1].iter().all(|c| c.is_ascii_digit())
+    {
       return false;
     }
   }
@@ -200,7 +210,10 @@ pub(crate) async fn post_client_error(
     context.push(("errorMessage", json!(scrub_field(error_message, &secrets))));
   }
   if let Some(stack_location) = &report.stack_location {
-    context.push(("stackLocation", json!(scrub_field(stack_location, &secrets))));
+    context.push((
+      "stackLocation",
+      json!(scrub_field(stack_location, &secrets)),
+    ));
   }
   context.push(("correlationId", json!(report.correlation_id)));
   state.logger.warn("Client error report", &context);

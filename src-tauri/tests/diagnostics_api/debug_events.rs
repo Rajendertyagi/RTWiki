@@ -15,9 +15,15 @@ async fn debug_events_accept_valid_batch_with_session_merged() {
   assert_eq!(records.len(), 1);
   let record = &records[0];
   assert_eq!(record["evt"], json!("editor_transaction"));
-  assert_eq!(record["session"], json!("a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d"));
+  assert_eq!(
+    record["session"],
+    json!("a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d")
+  );
   assert_eq!(record["cat"], json!("editor"));
-  assert_eq!(record["pageId"], json!("0f0a7c1e-8d21-4c9a-b2e3-5f6a7b8c9d01"));
+  assert_eq!(
+    record["pageId"],
+    json!("0f0a7c1e-8d21-4c9a-b2e3-5f6a7b8c9d01")
+  );
   assert_eq!(record["rev"], json!(4));
   // Session is merged last, after the event fields (Bun spread order).
   let keys: Vec<&str> = record
@@ -56,9 +62,18 @@ async fn debug_events_refusals_match_bun_bodies() {
   )
   .await;
   assert_eq!(res.status, StatusCode::BAD_REQUEST);
-  assert_eq!(json_body(&res), json!({"error": "Expected application/json"}));
+  assert_eq!(
+    json_body(&res),
+    json!({"error": "Expected application/json"})
+  );
 
-  let res = post_raw(&fx.router, "/api/client-debug-events", "application/json", "{ not json").await;
+  let res = post_raw(
+    &fx.router,
+    "/api/client-debug-events",
+    "application/json",
+    "{ not json",
+  )
+  .await;
   assert_eq!(res.status, StatusCode::BAD_REQUEST);
   assert_eq!(json_body(&res), json!({"error": "Invalid JSON"}));
 
@@ -85,10 +100,22 @@ async fn debug_events_body_cap_boundary() {
   let base = valid_batch().to_string();
   let at_cap = padded_to(&base, 32 * 1024);
   assert_eq!(at_cap.len(), 32 * 1024);
-  let res = post_raw(&fx.router, "/api/client-debug-events", "application/json", &at_cap).await;
+  let res = post_raw(
+    &fx.router,
+    "/api/client-debug-events",
+    "application/json",
+    &at_cap,
+  )
+  .await;
   assert_eq!(res.status, StatusCode::OK, "{}", res.body);
   let over = padded_to(&base, 32 * 1024 + 1);
-  let res = post_raw(&fx.router, "/api/client-debug-events", "application/json", &over).await;
+  let res = post_raw(
+    &fx.router,
+    "/api/client-debug-events",
+    "application/json",
+    &over,
+  )
+  .await;
   assert_eq!(res.status, StatusCode::PAYLOAD_TOO_LARGE, "{}", res.body);
   assert_eq!(json_body(&res), json!({"error": "Payload too large"}));
 
@@ -129,7 +156,12 @@ async fn debug_events_validation_edges() {
     json!({"ts": 1, "cat": "ui", "evt": "ui_tab_select", "pageId": null}),
     json!({"ts": 1, "cat": "ui", "evt": "ui_tab_select", "code": "a.b"}),
   ] {
-    let res = post_json(&fx.router, "/api/client-debug-events", &with_event(event.clone())).await;
+    let res = post_json(
+      &fx.router,
+      "/api/client-debug-events",
+      &with_event(event.clone()),
+    )
+    .await;
     assert_eq!(res.status, StatusCode::BAD_REQUEST, "{event}: {}", res.body);
     assert_eq!(json_body(&res), json!({"error": "Invalid batch"}));
   }
@@ -200,11 +232,25 @@ async fn debug_events_rate_limit() {
 #[tokio::test]
 async fn debug_events_method_refusals() {
   let fx = make_fixture();
-  let res = send(&fx.router, Method::GET, &url("/api/client-debug-events"), &[], "").await;
+  let res = send(
+    &fx.router,
+    Method::GET,
+    &url("/api/client-debug-events"),
+    &[],
+    "",
+  )
+  .await;
   assert_eq!(res.status, StatusCode::METHOD_NOT_ALLOWED, "{}", res.body);
   assert_eq!(json_body(&res), json!({"error": "Method not allowed"}));
 
-  let res = send(&fx.router, Method::GET, &url("/logs/rtwiki-debug.jsonl"), &[], "").await;
+  let res = send(
+    &fx.router,
+    Method::GET,
+    &url("/logs/rtwiki-debug.jsonl"),
+    &[],
+    "",
+  )
+  .await;
   assert_eq!(res.status, StatusCode::NOT_FOUND);
 }
 
@@ -255,7 +301,10 @@ async fn debug_events_file_shape_and_rotation() {
   assert_eq!(json_body(&res), json!({"ok": true, "accepted": 2}));
 
   let text = std::fs::read_to_string(&debug_path).expect("debug log exists");
-  assert!(!text.contains(TOKEN), "token must never reach the debug log: {text}");
+  assert!(
+    !text.contains(TOKEN),
+    "token must never reach the debug log: {text}"
+  );
   let lines: Vec<Value> = text
     .lines()
     .map(|l| serde_json::from_str(l).expect("JSONL line"))
@@ -263,9 +312,15 @@ async fn debug_events_file_shape_and_rotation() {
   assert_eq!(lines.len(), 2);
   assert_eq!(lines[0]["evt"], json!("editor_transaction"));
   assert_eq!(lines[0]["pageId"], json!("page-[redacted]-tail"));
-  assert_eq!(lines[0]["session"], json!("a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d"));
+  assert_eq!(
+    lines[0]["session"],
+    json!("a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d")
+  );
   assert_eq!(lines[1]["evt"], json!("ui_tab_select"));
-  assert_eq!(lines[1]["session"], json!("a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d"));
+  assert_eq!(
+    lines[1]["session"],
+    json!("a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d")
+  );
 }
 
 #[tokio::test]
@@ -309,8 +364,14 @@ async fn debug_events_rotation_is_bounded() {
   }
   let logs = temp.join("logs");
   assert!(debug_path.exists(), "current debug log exists");
-  assert!(logs.join("rtwiki-debug.1.jsonl").exists(), "first rotation exists");
-  assert!(logs.join("rtwiki-debug.2.jsonl").exists(), "second rotation exists");
+  assert!(
+    logs.join("rtwiki-debug.1.jsonl").exists(),
+    "first rotation exists"
+  );
+  assert!(
+    logs.join("rtwiki-debug.2.jsonl").exists(),
+    "second rotation exists"
+  );
   assert!(
     !logs.join("rtwiki-debug.3.jsonl").exists(),
     "retention bounded at max_rotated_files=2"

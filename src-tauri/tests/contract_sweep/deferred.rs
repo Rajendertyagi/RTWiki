@@ -16,16 +16,30 @@ async fn sweep_deferred_routes_answer_bun_not_found() {
   assert_error(&res, StatusCode::NOT_FOUND, true, "GET attachment markdown");
   assert_eq!(json_body(&res), json!({"error": "Not found"}));
 
-  for path in ["/api/import", "/api/import/preview", "/api/import/file-note-revision"] {
+  for path in [
+    "/api/import",
+    "/api/import/preview",
+    "/api/import/file-note-revision",
+  ] {
     let res = post_json(r, path, &json!({})).await;
-    assert_error(&res, StatusCode::UNSUPPORTED_MEDIA_TYPE, true, &format!("POST {path}"));
+    assert_error(
+      &res,
+      StatusCode::UNSUPPORTED_MEDIA_TYPE,
+      true,
+      &format!("POST {path}"),
+    );
     assert_eq!(
       json_body(&res),
       json!({"error": "This endpoint accepts a multipart file upload.", "code": "wrong_media_type"})
     );
   }
   let res = post_json(r, "/api/import/confirm", &json!({})).await;
-  assert_error(&res, StatusCode::BAD_REQUEST, true, "POST /api/import/confirm");
+  assert_error(
+    &res,
+    StatusCode::BAD_REQUEST,
+    true,
+    "POST /api/import/confirm",
+  );
   assert_eq!(json_body(&res)["code"], json!("invalid_field"));
   // Discard is idempotent: an unknown preview id is a successful no-op.
   let res = delete(r, &format!("/api/import/preview/{MISSING}")).await;
@@ -37,6 +51,11 @@ async fn sweep_deferred_routes_answer_bun_not_found() {
   // token-gated before anything else, so the unauthenticated sweep request
   // is a 403 -- never a 404 and never a destructive action.
   let res = post_json(r, "/api/backup/restore", &json!({})).await;
-  assert_error(&res, StatusCode::FORBIDDEN, true, "POST /api/backup/restore (Phase 8)");
+  assert_error(
+    &res,
+    StatusCode::FORBIDDEN,
+    true,
+    "POST /api/backup/restore (Phase 8)",
+  );
   assert_eq!(json_body(&res), json!({"error": "Invalid shutdown token"}));
 }

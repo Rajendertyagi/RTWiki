@@ -24,7 +24,9 @@ use uuid::Uuid;
 
 /// `nowIso` (`schedule-service.ts:24-26`): `new Date().toISOString()`.
 fn now_iso() -> String {
-  chrono::Utc::now().format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string()
+  chrono::Utc::now()
+    .format("%Y-%m-%dT%H:%M:%S%.3fZ")
+    .to_string()
 }
 
 fn to_entry(input: &ScheduleEntryInput, id: String, created_at: String) -> ScheduleEntry {
@@ -128,10 +130,7 @@ pub async fn get_reminder(worker: &DbWorker, id: &str) -> ScheduleResult<Option<
 }
 
 /// `createReminder` (`schedule-service.ts:105-111`).
-pub async fn create_reminder(
-  worker: &DbWorker,
-  input: ReminderInput,
-) -> ScheduleResult<Reminder> {
+pub async fn create_reminder(worker: &DbWorker, input: ReminderInput) -> ScheduleResult<Reminder> {
   repo::run(worker, move |conn| {
     let reminder = to_reminder(&input, Uuid::new_v4().to_string(), now_iso());
     repo::insert_reminder(conn, &reminder)?;
@@ -236,9 +235,7 @@ fn resolve_preset_data(
   match source {
     PresetSource::Builtin { key } => presets::get_builtin_preset(key)
       .map(|preset| preset.data)
-      .ok_or_else(|| {
-        ScheduleError::Validation(format!("Unknown built-in preset: {key}"))
-      }),
+      .ok_or_else(|| ScheduleError::Validation(format!("Unknown built-in preset: {key}"))),
     PresetSource::Custom { id } => {
       let preset = repo::get_custom_preset(conn, id)?;
       preset

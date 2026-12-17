@@ -78,8 +78,8 @@ pub(super) fn color_value(value: &Value) -> Result<NoteColor, String> {
   match value.as_str().and_then(NoteColor::from_str_exact) {
     Some(color) => Ok(color),
     None => Err(enum_error(&[
-      "gray", "red", "pink", "grape", "violet", "blue", "cyan", "teal", "green", "lime",
-      "yellow", "orange",
+      "gray", "red", "pink", "grape", "violet", "blue", "cyan", "teal", "green", "lime", "yellow",
+      "orange",
     ])),
   }
 }
@@ -93,7 +93,10 @@ pub(super) fn uuid_string(value: &Value) -> Result<String, String> {
 }
 
 /// Optional nullable UUID (`parentId`): absent or `null` is `None`.
-pub(super) fn opt_nullable_uuid(obj: &Map<String, Value>, key: &str) -> Result<Option<String>, String> {
+pub(super) fn opt_nullable_uuid(
+  obj: &Map<String, Value>,
+  key: &str,
+) -> Result<Option<String>, String> {
   match obj.get(key) {
     None | Some(Value::Null) => Ok(None),
     Some(value) => Ok(Some(uuid_string(value)?)),
@@ -161,7 +164,9 @@ pub(super) fn int_field(
     )));
   }
   let Some(int) = json_int(value) else {
-    return Err(fail("Invalid input: expected int, received number".to_string()));
+    return Err(fail(
+      "Invalid input: expected int, received number".to_string(),
+    ));
   };
   if int < minimum {
     return Err(fail(format!(
@@ -291,9 +296,7 @@ pub(super) fn parse_convert_page(body: &Value) -> Result<ConvertPageInput, Strin
 
 /// `newParentId` (required key, nullable) then `newPosition` — the
 /// single-move field order, reused as the batch item's first two.
-pub(super) fn parse_move_fields(
-  obj: &Map<String, Value>,
-) -> Result<(Option<String>, i64), String> {
+pub(super) fn parse_move_fields(obj: &Map<String, Value>) -> Result<(Option<String>, i64), String> {
   let new_parent_id = match obj.get("newParentId") {
     None => {
       return Err(format!(

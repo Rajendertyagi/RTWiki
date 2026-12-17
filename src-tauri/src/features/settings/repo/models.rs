@@ -125,7 +125,8 @@ impl BackupSettings {
       entry.insert("intervalHours".to_string(), json!(slot.interval_hours));
       entry.insert(
         "lastRunAt".to_string(),
-        slot.last_run_at
+        slot
+          .last_run_at
           .as_ref()
           .map(|at| Value::String(at.clone()))
           .unwrap_or(Value::Null),

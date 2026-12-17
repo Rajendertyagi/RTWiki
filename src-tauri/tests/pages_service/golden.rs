@@ -6,21 +6,37 @@ async fn duplicate_service_end_to_end() {
   let temp = TempDir::new();
   let worker = start_worker(&temp).await;
 
-  let target = service::create_page(&worker, &create_input("Target", PageType::Rich, &rich_doc("t"))).await.expect("target");
-  let mut input = create_input("Source", PageType::Rich, &rich_link_doc(&target.id, "see ", "target"));
+  let target = service::create_page(
+    &worker,
+    &create_input("Target", PageType::Rich, &rich_doc("t")),
+  )
+  .await
+  .expect("target");
+  let mut input = create_input(
+    "Source",
+    PageType::Rich,
+    &rich_link_doc(&target.id, "see ", "target"),
+  );
   input.is_template = Some(true);
   input.icon = Some(NoteIcon::Rocket);
   let source = service::create_page(&worker, &input).await.expect("source");
 
-  let copy = service::duplicate_page(&worker, &source.id).await.expect("duplicate").expect("copy");
+  let copy = service::duplicate_page(&worker, &source.id)
+    .await
+    .expect("duplicate")
+    .expect("copy");
   assert_eq!(copy.title, "Source - Copy");
   assert!(!copy.is_template, "flags are not cloned");
   assert_eq!(copy.icon, Some(NoteIcon::Rocket));
-  let targets = repo::list_outgoing_link_targets(&worker, &copy.id).await.expect("targets");
+  let targets = repo::list_outgoing_link_targets(&worker, &copy.id)
+    .await
+    .expect("targets");
   assert_eq!(targets, std::slice::from_ref(&target.id));
   assert!(search_row(&worker, &copy.id).await.is_some());
 
-  let missing = service::duplicate_page(&worker, &pid(999)).await.expect("duplicate missing");
+  let missing = service::duplicate_page(&worker, &pid(999))
+    .await
+    .expect("duplicate missing");
   assert!(missing.is_none());
 
   shutdown(worker).await;
@@ -35,21 +51,40 @@ async fn move_to_current_position_is_idempotent() {
   let temp = TempDir::new();
   let worker = start_worker(&temp).await;
 
-  let a = service::create_page(&worker, &create_input("A", PageType::Rich, "")).await.expect("A");
-  let b = service::create_page(&worker, &create_input("B", PageType::Rich, "")).await.expect("B");
-  let before = service::get_page(&worker, &b.id).await.expect("get B").expect("B exists");
+  let a = service::create_page(&worker, &create_input("A", PageType::Rich, ""))
+    .await
+    .expect("A");
+  let b = service::create_page(&worker, &create_input("B", PageType::Rich, ""))
+    .await
+    .expect("B");
+  let before = service::get_page(&worker, &b.id)
+    .await
+    .expect("get B")
+    .expect("B exists");
   assert_eq!(before.position, 1);
 
-  let result = service::move_page(&worker, &b.id, None, 1).await.expect("move to current position");
-  let order: Vec<&str> = result.destination_siblings.iter().map(|s| s.id.as_str()).collect();
+  let result = service::move_page(&worker, &b.id, None, 1)
+    .await
+    .expect("move to current position");
+  let order: Vec<&str> = result
+    .destination_siblings
+    .iter()
+    .map(|s| s.id.as_str())
+    .collect();
   assert_eq!(order, [a.id.as_str(), b.id.as_str()]);
-  assert_eq!(result.page.version, before.version, "no version change for a no-op move");
+  assert_eq!(
+    result.page.version, before.version,
+    "no version change for a no-op move"
+  );
   assert_eq!(
     result.page.structure_version, before.structure_version,
     "no structure_version change for a no-op move"
   );
 
-  let after = service::get_page(&worker, &b.id).await.expect("get B after").expect("B exists");
+  let after = service::get_page(&worker, &b.id)
+    .await
+    .expect("get B after")
+    .expect("B exists");
   assert_eq!(after.version, before.version);
   assert_eq!(after.structure_version, before.structure_version);
   assert_eq!(after.position, 1);
@@ -72,11 +107,17 @@ async fn golden_bun_page_responses_match() {
   const TEMPLATE: &str = "33333333-3333-4333-8333-333333333333";
   const IDENTITY: &str = "44444444-4444-4444-8444-444444444444";
 
-  let target_content = json!([{"type":"paragraph","content":[{"type":"text","text":"target body","styles":{}}]}]).to_string();
+  let target_content =
+    json!([{"type":"paragraph","content":[{"type":"text","text":"target body","styles":{}}]}])
+      .to_string();
   let linker_v1 = json!([{"type":"paragraph","content":[{"type":"text","text":"see ","styles":{}},{"type":"link","href":format!("#/page/{TARGET}"),"content":[{"type":"text","text":"the target","styles":{}}]}]}]).to_string();
   let linker_v2 = json!([{"type":"paragraph","content":[{"type":"text","text":"see updated ","styles":{}},{"type":"link","href":format!("#/page/{TARGET}"),"content":[{"type":"text","text":"the target again","styles":{}}]}]}]).to_string();
-  let template_content = json!([{"type":"paragraph","content":[{"type":"text","text":"template body","styles":{}}]}]).to_string();
-  let identity_content = json!([{"type":"paragraph","content":[{"type":"text","text":"identity body","styles":{}}]}]).to_string();
+  let template_content =
+    json!([{"type":"paragraph","content":[{"type":"text","text":"template body","styles":{}}]}])
+      .to_string();
+  let identity_content =
+    json!([{"type":"paragraph","content":[{"type":"text","text":"identity body","styles":{}}]}])
+      .to_string();
 
   let mut template_in = create_input("Golden Template", PageType::Rich, &template_content);
   template_in.is_template = Some(true);
@@ -84,8 +125,14 @@ async fn golden_bun_page_responses_match() {
   identity_in.icon = Some(NoteIcon::Star);
   identity_in.color = Some(NoteColor::Teal);
   let inputs: Vec<(String, CreatePageInput)> = vec![
-    (TARGET.to_string(), create_input("Golden Target", PageType::Rich, &target_content)),
-    (LINKER.to_string(), create_input("Golden Linker", PageType::Rich, &linker_v1)),
+    (
+      TARGET.to_string(),
+      create_input("Golden Target", PageType::Rich, &target_content),
+    ),
+    (
+      LINKER.to_string(),
+      create_input("Golden Linker", PageType::Rich, &linker_v1),
+    ),
     (TEMPLATE.to_string(), template_in),
     (IDENTITY.to_string(), identity_in),
   ];
@@ -123,13 +170,31 @@ async fn golden_bun_page_responses_match() {
     .expect("golden update")
     .expect("golden updated");
 
-  let target_page = service::get_page(&worker, TARGET).await.expect("get target").expect("target exists");
-  let linker_page = service::get_page(&worker, LINKER).await.expect("get linker").expect("linker exists");
-  let template_page = service::get_page(&worker, TEMPLATE).await.expect("get template").expect("template exists");
-  let identity_page = service::get_page(&worker, IDENTITY).await.expect("get identity").expect("identity exists");
-  let list = service::list_pages(&worker, &ListPagesOptions::default()).await.expect("list pages");
-  let revisions = service::list_page_revisions(&worker, LINKER, None).await.expect("list revisions");
-  let operations = service::list_recovery_operations(&worker, 10).await.expect("list operations");
+  let target_page = service::get_page(&worker, TARGET)
+    .await
+    .expect("get target")
+    .expect("target exists");
+  let linker_page = service::get_page(&worker, LINKER)
+    .await
+    .expect("get linker")
+    .expect("linker exists");
+  let template_page = service::get_page(&worker, TEMPLATE)
+    .await
+    .expect("get template")
+    .expect("template exists");
+  let identity_page = service::get_page(&worker, IDENTITY)
+    .await
+    .expect("get identity")
+    .expect("identity exists");
+  let list = service::list_pages(&worker, &ListPagesOptions::default())
+    .await
+    .expect("list pages");
+  let revisions = service::list_page_revisions(&worker, LINKER, None)
+    .await
+    .expect("list revisions");
+  let operations = service::list_recovery_operations(&worker, 10)
+    .await
+    .expect("list operations");
 
   fn normalize_page(value: &mut Value) {
     if let Some(obj) = value.as_object_mut() {
@@ -180,7 +245,11 @@ async fn golden_bun_page_responses_match() {
     },
     "listRecoveryOperations": serde_json::to_value(&operations).expect("operations serialize"),
   });
-  for page in rust_value["getPage"].as_object_mut().expect("getPage object").values_mut() {
+  for page in rust_value["getPage"]
+    .as_object_mut()
+    .expect("getPage object")
+    .values_mut()
+  {
     normalize_page(page);
   }
   if let Some(pages) = rust_value["listPages"]["pages"].as_array_mut() {
@@ -188,20 +257,32 @@ async fn golden_bun_page_responses_match() {
       normalize_page(page);
     }
     pages.sort_by(|a, b| {
-      a["id"].as_str().unwrap_or_default().cmp(b["id"].as_str().unwrap_or_default())
+      a["id"]
+        .as_str()
+        .unwrap_or_default()
+        .cmp(b["id"].as_str().unwrap_or_default())
     });
   }
-  for revision in rust_value["listRevisions"]["linker"].as_array_mut().expect("revisions array") {
+  for revision in rust_value["listRevisions"]["linker"]
+    .as_array_mut()
+    .expect("revisions array")
+  {
     normalize_revision(revision);
   }
-  for operation in rust_value["listRecoveryOperations"].as_array_mut().expect("operations array") {
+  for operation in rust_value["listRecoveryOperations"]
+    .as_array_mut()
+    .expect("operations array")
+  {
     normalize_operation(operation);
   }
 
   let mut fixture: Value =
     serde_json::from_str(include_str!("../fixtures/bun_page_responses.json"))
       .expect("golden fixture parses as JSON");
-  fixture.as_object_mut().expect("fixture object").remove("_generated");
+  fixture
+    .as_object_mut()
+    .expect("fixture object")
+    .remove("_generated");
 
   if rust_value != fixture {
     panic!(

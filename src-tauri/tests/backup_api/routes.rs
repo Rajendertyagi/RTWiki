@@ -14,7 +14,10 @@ async fn get_overview_returns_slots_settings_due_and_filenames() {
   assert_eq!(body["backups"].as_array().expect("backups").len(), 3);
   assert_eq!(body["backups"][0]["slot"], json!("daily"));
   assert_eq!(body["backups"][0]["byteSize"], Value::Null);
-  assert_eq!(body["settings"]["slots"]["daily"]["intervalHours"], json!(24));
+  assert_eq!(
+    body["settings"]["slots"]["daily"]["intervalHours"],
+    json!(24)
+  );
   assert_eq!(body["due"], json!(["daily", "weekly", "monthly"]));
   assert_eq!(body["filenames"]["daily"], json!("rtwiki-backup-daily"));
   assert_eq!(body["filenames"]["weekly"], json!("rtwiki-backup-weekly"));
@@ -61,7 +64,10 @@ async fn settings_round_trip_and_scheduler_enable_disable() {
   // Persisted, and the scheduler's due list respects it: weekly and monthly
   // have never run, daily is disabled.
   let overview = get(&fx.router, "/api/backup").await.json();
-  assert_eq!(overview["settings"]["slots"]["monthly"]["intervalHours"], json!(48));
+  assert_eq!(
+    overview["settings"]["slots"]["monthly"]["intervalHours"],
+    json!(48)
+  );
   assert_eq!(overview["due"], json!(["weekly", "monthly"]));
 
   // Unknown slots and non-record entries are ignored, as Bun's loop skips them.
@@ -127,7 +133,10 @@ async fn settings_refusals_match_bun() {
   )
   .await;
   assert_eq!(response.status, StatusCode::BAD_REQUEST);
-  assert_eq!(response.json(), json!({"error": "Invalid interval for daily"}));
+  assert_eq!(
+    response.json(),
+    json!({"error": "Invalid interval for daily"})
+  );
 
   let response = put_json(
     &fx.router,
@@ -136,7 +145,10 @@ async fn settings_refusals_match_bun() {
   )
   .await;
   assert_eq!(response.status, StatusCode::BAD_REQUEST);
-  assert_eq!(response.json(), json!({"error": "Invalid interval for weekly"}));
+  assert_eq!(
+    response.json(),
+    json!({"error": "Invalid interval for weekly"})
+  );
 
   // Nothing was persisted by any refusal.
   let settings = read_settings(&fx.worker).await;
@@ -158,10 +170,7 @@ async fn run_takes_a_backup_and_follows_bun_by_not_stamping_last_run() {
 
   // Bun's run route calls createBackup only: the slot stays due and is NOT
   // stamped. (The task brief expected a stamp; the Bun source is authoritative.)
-  assert_eq!(
-    read_settings(&fx.worker).await.slots[0].1.last_run_at,
-    None
-  );
+  assert_eq!(read_settings(&fx.worker).await.slots[0].1.last_run_at, None);
   assert!(get(&fx.router, "/api/backup").await.json()["due"]
     .as_array()
     .expect("due")
@@ -180,7 +189,10 @@ async fn run_takes_a_backup_and_follows_bun_by_not_stamping_last_run() {
   std::fs::write(fx.backups_dir(), "not a directory").expect("backups as file");
   let response = post_json(&fx.router, "/api/backup/run", &json!({"slot": "weekly"})).await;
   assert_eq!(response.status, StatusCode::CONFLICT);
-  assert_eq!(response.json(), json!({"ok": false, "reason": "unavailable"}));
+  assert_eq!(
+    response.json(),
+    json!({"ok": false, "reason": "unavailable"})
+  );
   assert_eq!(fx.logger.count("warn", "backup_manual_failed"), 1);
 }
 
@@ -202,7 +214,10 @@ async fn inspect_route_reports_verdicts_and_path_refusals() {
 
   let response = get(&fx.router, "/api/backup/inspect").await;
   assert_eq!(response.status, StatusCode::BAD_REQUEST);
-  assert_eq!(response.json(), json!({"error": "A backup file is required"}));
+  assert_eq!(
+    response.json(),
+    json!({"error": "A backup file is required"})
+  );
 
   let response = get(&fx.router, "/api/backup/inspect?file=..%2Frtwiki.sqlite").await;
   assert_eq!(response.status, StatusCode::OK);
@@ -213,7 +228,10 @@ async fn inspect_route_reports_verdicts_and_path_refusals() {
 
   let response = get(&fx.router, "/api/backup/inspect?file=rtwiki-backup-monthly").await;
   assert_eq!(response.status, StatusCode::OK);
-  assert_eq!(response.json(), json!({"ok": false, "reason": "not-a-file"}));
+  assert_eq!(
+    response.json(),
+    json!({"ok": false, "reason": "not-a-file"})
+  );
 }
 
 #[tokio::test]
@@ -228,7 +246,11 @@ async fn wrong_methods_fall_through_to_buns_not_found() {
   ] {
     let response = send(&fx.router, method.clone(), &url(path), None, "").await;
     assert_eq!(response.status, StatusCode::NOT_FOUND, "{method} {path}");
-    assert_eq!(response.json(), json!({"error": "Not found"}), "{method} {path}");
+    assert_eq!(
+      response.json(),
+      json!({"error": "Not found"}),
+      "{method} {path}"
+    );
   }
 }
 
@@ -255,9 +277,12 @@ async fn restore_request_preflight_matches_bun() {
   };
 
   let token = fx.state.shutdown_token.clone();
-  let response = rtwiki_lib::features::backup::restore_preflight(request(None, "{}", Some("application/json")), &token)
-    .await
-    .expect_err("no token");
+  let response = rtwiki_lib::features::backup::restore_preflight(
+    request(None, "{}", Some("application/json")),
+    &token,
+  )
+  .await
+  .expect_err("no token");
   assert_eq!(response.status(), StatusCode::FORBIDDEN);
 
   let response = rtwiki_lib::features::backup::restore_preflight(

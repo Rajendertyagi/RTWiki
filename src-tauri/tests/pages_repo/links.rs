@@ -6,9 +6,39 @@ async fn links_backlinks_counts_and_duplicate_rules() {
   let temp = TempDir::new();
   let worker = start_worker(&temp).await;
 
-  create(&worker, &pid(1), "Source", PageType::Rich, &rich_doc("s"), "s", None, 0).await;
-  create(&worker, &pid(2), "Target", PageType::Rich, &rich_doc("t"), "t", None, 1).await;
-  create(&worker, &pid(3), "Doc", PageType::Markdown, "md", "md", None, 2).await;
+  create(
+    &worker,
+    &pid(1),
+    "Source",
+    PageType::Rich,
+    &rich_doc("s"),
+    "s",
+    None,
+    0,
+  )
+  .await;
+  create(
+    &worker,
+    &pid(2),
+    "Target",
+    PageType::Rich,
+    &rich_doc("t"),
+    "t",
+    None,
+    1,
+  )
+  .await;
+  create(
+    &worker,
+    &pid(3),
+    "Doc",
+    PageType::Markdown,
+    "md",
+    "md",
+    None,
+    2,
+  )
+  .await;
 
   async fn replace_links(worker: &DbWorker, source: String, targets: Vec<String>) {
     submit_page(worker, move |conn| {
@@ -20,10 +50,14 @@ async fn links_backlinks_counts_and_duplicate_rules() {
   replace_links(&worker, pid(1), vec![pid(2)]).await;
 
   assert_eq!(
-    repo::list_outgoing_link_targets(&worker, &pid(1)).await.expect("targets"),
+    repo::list_outgoing_link_targets(&worker, &pid(1))
+      .await
+      .expect("targets"),
     [pid(2)]
   );
-  let backlinks = repo::list_backlinks(&worker, &pid(2)).await.expect("backlinks");
+  let backlinks = repo::list_backlinks(&worker, &pid(2))
+    .await
+    .expect("backlinks");
   assert_eq!(backlinks.len(), 1);
   assert_eq!(backlinks[0].id, pid(1));
   assert_eq!(backlinks[0].title, "Source");
@@ -50,41 +84,68 @@ async fn links_backlinks_counts_and_duplicate_rules() {
     joined.iter().all(|(_, same)| *same),
     "JOIN content must equal the stored page content"
   );
-  let outgoing = repo::list_outgoing_links(&worker, &pid(1)).await.expect("outgoing");
+  let outgoing = repo::list_outgoing_links(&worker, &pid(1))
+    .await
+    .expect("outgoing");
   assert_eq!(outgoing.len(), 1);
   assert_eq!(outgoing[0].id, pid(2));
 
-  let counts = repo::count_backlinks_by_target(&worker, &[pid(2), pid(999)]).await.expect("counts");
+  let counts = repo::count_backlinks_by_target(&worker, &[pid(2), pid(999)])
+    .await
+    .expect("counts");
   assert_eq!(counts.get(&pid(2)), Some(&1));
-  assert!(!counts.contains_key(&pid(999)), "zero-count targets are absent");
+  assert!(
+    !counts.contains_key(&pid(999)),
+    "zero-count targets are absent"
+  );
 
   // Broken link: target need not exist; the living source still lists.
   replace_links(&worker, pid(1), vec![pid(999)]).await;
-  let backlinks = repo::list_backlinks(&worker, &pid(999)).await.expect("backlinks");
+  let backlinks = repo::list_backlinks(&worker, &pid(999))
+    .await
+    .expect("backlinks");
   assert_eq!(backlinks.len(), 1);
   assert_eq!(backlinks[0].id, pid(1));
 
   // Duplicate of a rich page copies outgoing links.
   replace_links(&worker, pid(1), vec![pid(2)]).await;
-  let copy = repo::duplicate_page(&worker, &pid(1), None).await.expect("duplicate").expect("copy");
+  let copy = repo::duplicate_page(&worker, &pid(1), None)
+    .await
+    .expect("duplicate")
+    .expect("copy");
   assert_eq!(copy.title, "Source - Copy");
   assert_eq!(
-    repo::list_outgoing_link_targets(&worker, &copy.id).await.expect("copy targets"),
+    repo::list_outgoing_link_targets(&worker, &copy.id)
+      .await
+      .expect("copy targets"),
     [pid(2)]
   );
 
   // Duplicate of a non-rich page does NOT copy links (Bun rich-only rule).
   replace_links(&worker, pid(3), vec![pid(2)]).await;
-  let doc_copy = repo::duplicate_page(&worker, &pid(3), None).await.expect("duplicate doc").expect("copy");
+  let doc_copy = repo::duplicate_page(&worker, &pid(3), None)
+    .await
+    .expect("duplicate doc")
+    .expect("copy");
   assert!(
-    repo::list_outgoing_link_targets(&worker, &doc_copy.id).await.expect("targets").is_empty(),
+    repo::list_outgoing_link_targets(&worker, &doc_copy.id)
+      .await
+      .expect("targets")
+      .is_empty(),
     "non-rich duplicate must not copy links"
   );
 
   // Soft-deleting the source removes its outgoing rows (backlink gone).
-  repo::soft_delete_page(&worker, &pid(1), "s", RecoveryActor::LocalClient).await.expect("trash source");
-  let backlinks = repo::list_backlinks(&worker, &pid(2)).await.expect("backlinks");
-  assert!(backlinks.iter().all(|b| b.id != pid(1)), "trashed source must not list: {backlinks:?}");
+  repo::soft_delete_page(&worker, &pid(1), "s", RecoveryActor::LocalClient)
+    .await
+    .expect("trash source");
+  let backlinks = repo::list_backlinks(&worker, &pid(2))
+    .await
+    .expect("backlinks");
+  assert!(
+    backlinks.iter().all(|b| b.id != pid(1)),
+    "trashed source must not list: {backlinks:?}"
+  );
 
   shutdown(worker).await;
 }
@@ -118,13 +179,33 @@ async fn template_snippet_flags_and_identity() {
   assert_eq!(flagged.color, Some(NoteColor::Orange));
   create(&worker, &pid(2), "Plain", PageType::Rich, "", "", None, 1).await;
 
-  let templates = repo::list_pages(&worker, &ListPagesOptions { template: true, ..Default::default() }).await.expect("templates");
+  let templates = repo::list_pages(
+    &worker,
+    &ListPagesOptions {
+      template: true,
+      ..Default::default()
+    },
+  )
+  .await
+  .expect("templates");
   assert_eq!(titles(&templates.pages), ["Tpl"]);
-  let snippets = repo::list_pages(&worker, &ListPagesOptions { snippet: true, ..Default::default() }).await.expect("snippets");
+  let snippets = repo::list_pages(
+    &worker,
+    &ListPagesOptions {
+      snippet: true,
+      ..Default::default()
+    },
+  )
+  .await
+  .expect("snippets");
   assert_eq!(titles(&snippets.pages), ["Tpl"]);
   let both = repo::list_pages(
     &worker,
-    &ListPagesOptions { template: true, snippet: true, ..Default::default() },
+    &ListPagesOptions {
+      template: true,
+      snippet: true,
+      ..Default::default()
+    },
   )
   .await
   .expect("both flags");
@@ -149,8 +230,14 @@ async fn template_snippet_flags_and_identity() {
   assert_eq!(updated.version, 2);
 
   // Duplicate: flags NOT copied, icon/colour copied, version copied.
-  let copy = repo::duplicate_page(&worker, &pid(1), None).await.expect("duplicate").expect("copy");
-  assert!(!copy.is_template && !copy.is_snippet, "flags must not be cloned");
+  let copy = repo::duplicate_page(&worker, &pid(1), None)
+    .await
+    .expect("duplicate")
+    .expect("copy");
+  assert!(
+    !copy.is_template && !copy.is_snippet,
+    "flags must not be cloned"
+  );
   assert_eq!(copy.icon, None);
   assert_eq!(copy.color, Some(NoteColor::Cyan));
   assert_eq!(copy.version, 2);

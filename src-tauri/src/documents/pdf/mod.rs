@@ -75,7 +75,7 @@
 
 use crate::documents::trait_api::{
   DocumentFormat, DocumentMetadata, DocumentParseError, DocumentParser, ExtractedDocument,
-  ExtractedImage, ExtractionWarning, ExtractionWants, ParseLimits, RefusalDetail,
+  ExtractedImage, ExtractionWants, ExtractionWarning, ParseLimits, RefusalDetail,
   SearchTextFlattener,
 };
 use pdf_oxide::converters::ConversionOptions;

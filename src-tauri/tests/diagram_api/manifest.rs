@@ -30,10 +30,12 @@ async fn manifest_includes_diagram_tools_and_excludes_attachments() {
     .collect();
 
   let fixture: Value = serde_json::from_str(PAGES_TOOLS_FIXTURE).expect("fixture parses");
-  let bun_tools: Vec<Value> = fixture["tools"]
-    .as_array()
-    .expect("fixture tools").to_vec();
-  assert_eq!(bun_tools.len(), 17, "capture pages tools incl. page-attachments (Phase 5 Round B)");
+  let bun_tools: Vec<Value> = fixture["tools"].as_array().expect("fixture tools").to_vec();
+  assert_eq!(
+    bun_tools.len(),
+    17,
+    "capture pages tools incl. page-attachments (Phase 5 Round B)"
+  );
 
   // Path order is asserted order-sensitively (derivation follows
   // spec path order, and both the fixture and ApiDoc follow the
@@ -49,11 +51,19 @@ async fn manifest_includes_diagram_tools_and_excludes_attachments() {
     .iter()
     .map(|tool| tool["path"].as_str().expect("tool path"))
     .collect();
-  assert_eq!(rust_paths, bun_paths, "manifest path order must match Bun capture");
+  assert_eq!(
+    rust_paths, bun_paths,
+    "manifest path order must match Bun capture"
+  );
   let by_name = |tools: &[Value]| -> std::collections::BTreeMap<String, Value> {
     tools
       .iter()
-      .map(|tool| (tool["name"].as_str().expect("tool name").to_string(), tool.clone()))
+      .map(|tool| {
+        (
+          tool["name"].as_str().expect("tool name").to_string(),
+          tool.clone(),
+        )
+      })
       .collect()
   };
   assert_eq!(by_name(&rust_tools), by_name(&bun_tools));
@@ -64,7 +74,10 @@ async fn manifest_includes_diagram_tools_and_excludes_attachments() {
     "getApiPagesByIdDiagramsByIndex",
     "patchApiPagesByIdDiagramsByIndex",
   ] {
-    assert!(by_name(&rust_tools).contains_key(name), "{name} must be in the manifest");
+    assert!(
+      by_name(&rust_tools).contains_key(name),
+      "{name} must be in the manifest"
+    );
   }
   assert!(by_name(&rust_tools).contains_key("getApiPagesByIdAttachments"));
 }
@@ -85,7 +98,10 @@ async fn attachments_route_mounted_since_phase_5() {
   assert_eq!(res.status, StatusCode::OK, "{}", res.body);
   let spec = json_body(&res);
   assert!(
-    spec["paths"].as_object().expect("paths").contains_key("/api/pages/{id}/attachments"),
+    spec["paths"]
+      .as_object()
+      .expect("paths")
+      .contains_key("/api/pages/{id}/attachments"),
     "attachments path must be in the spec since Phase 5 Round B"
   );
 }

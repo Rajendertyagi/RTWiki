@@ -57,7 +57,10 @@ pub(super) fn spawn_thread(
           ],
         );
       }
-      thread_logger.info("Database connection established", &[("event", json!("db_init"))]);
+      thread_logger.info(
+        "Database connection established",
+        &[("event", json!("db_init"))],
+      );
       run_migrations(&mut conn, &attachments_dir, thread_logger.as_ref())?;
       if !check_integrity(&conn) {
         thread_logger.error(
@@ -139,7 +142,10 @@ pub(super) fn spawn_thread(
           ("event", json!("db_full_save_failed")),
           (
             "detail",
-            json!(result.detail.clone().unwrap_or_else(|| "unknown".to_string())),
+            json!(result
+              .detail
+              .clone()
+              .unwrap_or_else(|| "unknown".to_string())),
           ),
         ],
       );
@@ -156,7 +162,10 @@ pub(super) fn spawn_thread(
 /// completion channel when it did not finish in time. The caller keeps the
 /// channel to observe the detached thread later (it must never be received
 /// from twice); on success it is consumed and `None` is returned.
-pub(super) type BoundedJoin = (CloseResult, Option<std::sync::mpsc::Receiver<FullSaveResult>>);
+pub(super) type BoundedJoin = (
+  CloseResult,
+  Option<std::sync::mpsc::Receiver<FullSaveResult>>,
+);
 
 /// The shared timeout outcome: the thread is detached and still running.
 fn close_timed_out(deadline: Duration) -> CloseResult {
@@ -254,7 +263,12 @@ fn ensure_panic_location_hook() {
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
       if let Some(location) = info.location() {
-        let location = format!("{}:{}:{}", location.file(), location.line(), location.column());
+        let location = format!(
+          "{}:{}:{}",
+          location.file(),
+          location.line(),
+          location.column()
+        );
         let _ = LAST_PANIC_LOCATION.try_with(|slot| {
           if let Ok(mut slot) = slot.try_borrow_mut() {
             *slot = Some(location);

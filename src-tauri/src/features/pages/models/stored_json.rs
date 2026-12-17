@@ -187,11 +187,7 @@ fn json_parse_number(b: &[u8], i: &mut usize) -> Option<Value> {
 
 /// Attaches a completed value to the innermost open container (or as
 /// the root). Object attachment consumes the pending key.
-fn json_attach(
-  stack: &mut [JsonFrame],
-  root: &mut Option<Value>,
-  value: Value,
-) -> Option<()> {
+fn json_attach(stack: &mut [JsonFrame], root: &mut Option<Value>, value: Value) -> Option<()> {
   match stack.last_mut() {
     None => {
       *root = Some(value);

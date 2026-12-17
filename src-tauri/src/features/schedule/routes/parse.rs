@@ -255,15 +255,12 @@ pub(super) fn parse_apply_preset(body: &Value) -> Result<(PresetSource, PresetAp
       }
       PresetSource::Custom { id }
     }
-    _ => {
-      return Err(
-        "Invalid discriminator value. Expected 'builtin' | 'custom'".to_string(),
-      )
-    }
+    _ => return Err("Invalid discriminator value. Expected 'builtin' | 'custom'".to_string()),
   };
   let mode = match obj.get("mode").and_then(Value::as_str) {
-    Some(text) => PresetApplyMode::from_str_exact(text)
-      .ok_or_else(|| enum_error(&["replace", "add"]))?,
+    Some(text) => {
+      PresetApplyMode::from_str_exact(text).ok_or_else(|| enum_error(&["replace", "add"]))?
+    }
     None => return Err(enum_error(&["replace", "add"])),
   };
   Ok((source, mode))

@@ -99,7 +99,9 @@ pub use queries::{
   list_pages, list_recovery_operations, list_trashed_pages, permanently_delete_page,
   prune_recovery_data, BacklinkEntry,
 };
-pub use restore::{restore_page, restore_page_from_latest_snapshot, restore_pages, RestorePageInput};
+pub use restore::{
+  restore_page, restore_page_from_latest_snapshot, restore_pages, RestorePageInput,
+};
 pub use revision_log::{capture_revision_core, log_operation_core};
 pub use validation::is_visual_page_type;
 
@@ -107,4 +109,3 @@ pub(crate) use attachments::page_ids_referencing_attachment_core;
 
 use common::*;
 use validation::*;
-

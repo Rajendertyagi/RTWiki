@@ -80,8 +80,13 @@ async fn file_note_revision_is_atomic() {
     json!({"title": "Not a document", "pageType": "markdown", "content": json!({"version": 1, "markdown": "# hi"}).to_string()}),
   )
   .await;
-  let markdown_id = markdown.json()["page"]["id"].as_str().expect("id").to_string();
-  let markdown_version = markdown.json()["page"]["version"].as_i64().expect("version");
+  let markdown_id = markdown.json()["page"]["id"]
+    .as_str()
+    .expect("id")
+    .to_string();
+  let markdown_version = markdown.json()["page"]["version"]
+    .as_i64()
+    .expect("version");
   let res = post_multipart(
     &fx.router,
     "/api/import/file-note-revision",
@@ -112,13 +117,20 @@ async fn import_text_too_long_and_parent_missing() {
   let res = post_multipart(
     &fx.router,
     "/api/import",
-    &[file_part("file", "huge.md", "text/markdown", over_limit.as_bytes())],
+    &[file_part(
+      "file",
+      "huge.md",
+      "text/markdown",
+      over_limit.as_bytes(),
+    )],
   )
   .await;
   assert_eq!(res.status, StatusCode::PAYLOAD_TOO_LARGE);
   let body = res.json();
   assert_eq!(body["code"], json!("text_too_long"));
-  assert!(body["error"].as_str().is_some_and(|text| text.contains("100,000")));
+  assert!(body["error"]
+    .as_str()
+    .is_some_and(|text| text.contains("100,000")));
   assert_eq!(scalar(&fx.worker, "SELECT count(*) FROM pages").await, 0);
 
   let res = post_multipart(

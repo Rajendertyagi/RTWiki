@@ -17,16 +17,29 @@ async fn server_port_defaults_round_trip_and_restart_flag() {
 
   let res = put_json(&fx.router, "/api/settings/server", &json!({"port": 8090})).await;
   assert_eq!(res.status, StatusCode::OK, "{}", res.body);
-  assert_eq!(json_body(&res), json!({"port": 8090, "restartRequired": true}));
-  assert_eq!(stored_setting(&fx.worker, "server.port").await.as_deref(), Some("8090"));
+  assert_eq!(
+    json_body(&res),
+    json!({"port": 8090, "restartRequired": true})
+  );
+  assert_eq!(
+    stored_setting(&fx.worker, "server.port").await.as_deref(),
+    Some("8090")
+  );
 
   let res = get(&fx.router, "/api/settings/server").await;
   assert_eq!(json_body(&res)["configuredPort"], json!(8090));
-  assert_eq!(json_body(&res)["port"], json!(8080), "the running port is unchanged");
+  assert_eq!(
+    json_body(&res)["port"],
+    json!(8080),
+    "the running port is unchanged"
+  );
 
   // Writing the running port reports no restart needed.
   let res = put_json(&fx.router, "/api/settings/server", &json!({"port": 8080})).await;
-  assert_eq!(json_body(&res), json!({"port": 8080, "restartRequired": false}));
+  assert_eq!(
+    json_body(&res),
+    json!({"port": 8080, "restartRequired": false})
+  );
 }
 
 #[tokio::test]
@@ -52,7 +65,10 @@ async fn server_port_validation_and_body_reader() {
     assert_eq!(res.status, StatusCode::OK, "{port}: {}", res.body);
   }
   // Nothing invalid was stored along the way (last valid write wins).
-  assert_eq!(stored_setting(&fx.worker, "server.port").await.as_deref(), Some("65535"));
+  assert_eq!(
+    stored_setting(&fx.worker, "server.port").await.as_deref(),
+    Some("65535")
+  );
 
   // Non-object bodies answer Bun's Invalid JSON.
   for raw in ["null", "[]", "\"x\"", "5"] {
@@ -123,6 +139,12 @@ async fn server_port_validation_and_body_reader() {
   )
   .await;
   assert_eq!(res.status, StatusCode::FORBIDDEN);
-  assert_eq!(json_body(&res), json!({"error": "Forbidden", "code": "forbidden"}));
-  assert_eq!(stored_setting(&fx.worker, "server.port").await.as_deref(), Some("65535"));
+  assert_eq!(
+    json_body(&res),
+    json!({"error": "Forbidden", "code": "forbidden"})
+  );
+  assert_eq!(
+    stored_setting(&fx.worker, "server.port").await.as_deref(),
+    Some("65535")
+  );
 }

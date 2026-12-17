@@ -62,14 +62,12 @@ pub(super) fn restore_trashed_page_core(
     {
       return Err(PageError::RecoveryDataExpired);
     }
-    let parsed_children: Vec<ChildSnapshot> = serde_json::from_str(
-      found.children_snapshot.as_deref().expect("checked above"),
-    )
-    .map_err(|_| PageError::RecoveryDataExpired)?;
-    let parsed_links: Vec<String> = serde_json::from_str(
-      found.links_snapshot.as_deref().expect("checked above"),
-    )
-    .map_err(|_| PageError::RecoveryDataExpired)?;
+    let parsed_children: Vec<ChildSnapshot> =
+      serde_json::from_str(found.children_snapshot.as_deref().expect("checked above"))
+        .map_err(|_| PageError::RecoveryDataExpired)?;
+    let parsed_links: Vec<String> =
+      serde_json::from_str(found.links_snapshot.as_deref().expect("checked above"))
+        .map_err(|_| PageError::RecoveryDataExpired)?;
     children = Some(parsed_children);
     links = Some(parsed_links);
     // The snapshot's search text is immutable history and may carry
@@ -194,8 +192,7 @@ pub async fn restore_page(
           return Err(PageError::RecoveryDataExpired);
         }
         // Capture the current living state so the undo itself is undoable.
-        let current_search =
-          search_content_for_page_core(c, &page_type, &current_content)?;
+        let current_search = search_content_for_page_core(c, &page_type, &current_content)?;
         let before_revision_id = capture_revision_core(
           c,
           &existing,
@@ -324,8 +321,7 @@ pub async fn restore_pages(
           }
           visited.insert(parent.clone());
           depth += 1;
-          cursor = stored_parent_and_deleted(c, &parent)?
-            .and_then(|(p, _)| p);
+          cursor = stored_parent_and_deleted(c, &parent)?.and_then(|(p, _)| p);
         }
         candidates.push((id.clone(), index, depth));
       }
@@ -333,15 +329,8 @@ pub async fn restore_pages(
 
       let mut restored_ids: Vec<String> = Vec::new();
       for (id, _, _) in &candidates {
-        let revision_id = repo::find_latest_pre_delete_revision_core(c, id)?
-          .map(|r| r.id);
-        let page = restore_trashed_page_core(
-          c,
-          id,
-          resolved_actor,
-          revision_id.as_deref(),
-          false,
-        )?;
+        let revision_id = repo::find_latest_pre_delete_revision_core(c, id)?.map(|r| r.id);
+        let page = restore_trashed_page_core(c, id, resolved_actor, revision_id.as_deref(), false)?;
         if page.is_some() {
           restored_ids.push(id.clone());
         }

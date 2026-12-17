@@ -157,7 +157,9 @@ pub async fn document_csp_middleware(req: Request<Body>, next: Next) -> Response
   let mut response = next.run(req).await;
   if let Some(DocumentCsp(csp)) = response.extensions().get::<DocumentCsp>().cloned() {
     if let Ok(value) = HeaderValue::from_str(&csp) {
-      response.headers_mut().insert(CONTENT_SECURITY_POLICY, value);
+      response
+        .headers_mut()
+        .insert(CONTENT_SECURITY_POLICY, value);
     }
   }
   response
@@ -166,8 +168,7 @@ pub async fn document_csp_middleware(req: Request<Body>, next: Next) -> Response
 /// Nonce layer (`app.ts:167-170`): generates the request nonce before
 /// any handler runs and carries it in request extensions.
 pub async fn nonce_middleware(mut req: Request<Body>, next: Next) -> Response {
-  req.extensions_mut()
-    .insert(PreviewNonce(generate_nonce()));
+  req.extensions_mut().insert(PreviewNonce(generate_nonce()));
   next.run(req).await
 }
 

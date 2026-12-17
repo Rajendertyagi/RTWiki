@@ -60,7 +60,9 @@ fn hostile_markdown_targets_are_neutralised_like_bun() {
     "[js link]()"
   );
   assert_eq!(
-    sanitize_markdown_links("[data link](data:text/html;base64,PHNjcmlwdD5hbGVydCgxKTwvc2NyaXB0Pg==)"),
+    sanitize_markdown_links(
+      "[data link](data:text/html;base64,PHNjcmlwdD5hbGVydCgxKTwvc2NyaXB0Pg==)"
+    ),
     "[data link]()"
   );
   assert_eq!(
@@ -150,7 +152,10 @@ fn multi_block_search_text_is_incremental_and_stops_at_the_cap() {
   // one space exactly as the one-shot flattening does.
   let mut flat = SearchTextFlattener::new(1000);
   assert!(plain_text_blocks(&blocks, &mut flat));
-  assert_eq!(flat.finish(), ("first block second block".to_string(), false));
+  assert_eq!(
+    flat.finish(),
+    ("first block second block".to_string(), false)
+  );
 
   // Once the cap is reached the walk stops instead of building more text.
   let mut flat = SearchTextFlattener::new(5);

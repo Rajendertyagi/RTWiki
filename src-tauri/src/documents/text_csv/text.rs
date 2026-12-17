@@ -21,10 +21,7 @@ impl DocumentParser for TextCsvParser {
   fn supports(&self, format: DocumentFormat) -> bool {
     matches!(
       format,
-      DocumentFormat::Txt
-        | DocumentFormat::Md
-        | DocumentFormat::Html
-        | DocumentFormat::Csv
+      DocumentFormat::Txt | DocumentFormat::Md | DocumentFormat::Html | DocumentFormat::Csv
     )
   }
 

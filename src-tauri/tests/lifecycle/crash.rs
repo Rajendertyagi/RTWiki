@@ -40,7 +40,11 @@ async fn crash_recovery_replays_the_leftover_wal_and_sweeps_a_partial_backup() {
     )
     .expect("recovered worker starts"),
   );
-  assert_eq!(page_count(&worker).await, 1, "committed WAL frames are recovered");
+  assert_eq!(
+    page_count(&worker).await,
+    1,
+    "committed WAL frames are recovered"
+  );
 
   // The lifecycle reports the unclean run and sweeps the partial backup.
   let options = LifecycleOptions::new(

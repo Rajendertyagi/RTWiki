@@ -131,7 +131,10 @@ fn sanitize_is_stable_across_repeated_calls() {
   let first = sanitize_path_for_log("C:\\work\\rtwiki\\logs\\a.log", &ctx);
   assert_eq!(first, "<repo>/logs/a.log");
   for _ in 0..5 {
-    assert_eq!(sanitize_path_for_log("C:\\work\\rtwiki\\logs\\a.log", &ctx), first);
+    assert_eq!(
+      sanitize_path_for_log("C:\\work\\rtwiki\\logs\\a.log", &ctx),
+      first
+    );
   }
 }
 
@@ -164,6 +167,11 @@ fn sink_keeps_appending_after_rotation_reopens_the_file() {
     assert!(sink.append_line(&format!("line {i} padded to force rotation quickly")));
   }
   assert!(root.join("rtwiki.1.log").exists());
-  assert!(std::fs::metadata(&log_path).expect("current log exists").len() > 0);
+  assert!(
+    std::fs::metadata(&log_path)
+      .expect("current log exists")
+      .len()
+      > 0
+  );
   let _ = std::fs::remove_dir_all(&root);
 }

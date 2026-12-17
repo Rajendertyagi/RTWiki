@@ -6,7 +6,10 @@ use std::time::Duration;
 fn backend_mode_defaults_to_embedded_and_only_sidecar_rolls_back() {
   assert_eq!(BackendMode::from_env_value(None), BackendMode::Embedded);
   assert_eq!(BackendMode::from_env_value(Some("")), BackendMode::Embedded);
-  assert_eq!(BackendMode::from_env_value(Some("rust")), BackendMode::Embedded);
+  assert_eq!(
+    BackendMode::from_env_value(Some("rust")),
+    BackendMode::Embedded
+  );
   assert_eq!(
     BackendMode::from_env_value(Some("sidecar")),
     BackendMode::Sidecar
@@ -22,10 +25,7 @@ fn backend_mode_defaults_to_embedded_and_only_sidecar_rolls_back() {
 #[test]
 fn unwritable_directory_is_reported_with_its_path() {
   // A file where the directory belongs makes create_dir_all fail.
-  let base = std::env::temp_dir().join(format!(
-    "rtwiki-writable-test-{}",
-    uuid::Uuid::new_v4()
-  ));
+  let base = std::env::temp_dir().join(format!("rtwiki-writable-test-{}", uuid::Uuid::new_v4()));
   std::fs::create_dir_all(&base).expect("base");
   let blocked = base.join("data");
   std::fs::write(&blocked, "not a directory").expect("file");
@@ -39,10 +39,7 @@ fn unwritable_directory_is_reported_with_its_path() {
 
 #[test]
 fn writable_directory_is_accepted_and_the_probe_is_removed() {
-  let dir = std::env::temp_dir().join(format!(
-    "rtwiki-writable-ok-{}",
-    uuid::Uuid::new_v4()
-  ));
+  let dir = std::env::temp_dir().join(format!("rtwiki-writable-ok-{}", uuid::Uuid::new_v4()));
   ensure_writable_dir(&dir).expect("writable");
   assert!(dir.is_dir());
   let leftovers: Vec<_> = std::fs::read_dir(&dir)
@@ -50,7 +47,10 @@ fn writable_directory_is_accepted_and_the_probe_is_removed() {
     .filter_map(Result::ok)
     .map(|entry| entry.file_name())
     .collect();
-  assert!(leftovers.is_empty(), "probe file must be removed: {leftovers:?}");
+  assert!(
+    leftovers.is_empty(),
+    "probe file must be removed: {leftovers:?}"
+  );
   let _ = std::fs::remove_dir_all(&dir);
 }
 

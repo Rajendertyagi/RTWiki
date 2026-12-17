@@ -211,8 +211,7 @@ pub async fn convert_page(
         &existing.content,
       )?;
       validate_converted_content(&input.target_type, &built.content)?;
-      let search_content =
-        search_content_for_page_core(c, &input.target_type, &built.content)?;
+      let search_content = search_content_for_page_core(c, &input.target_type, &built.content)?;
       let existing_search =
         search_content_for_page_core(c, &existing.page_type, &existing.content)?;
       let before_revision_id = capture_revision_core(

@@ -34,10 +34,8 @@ async fn media_type_gate() {
     StatusCode::OK
   );
   assert_eq!(
-    status_of(
-      read_json_with_limit(request(Some("application/vnd.api+json"), "{}"), 1024).await
-    )
-    .await,
+    status_of(read_json_with_limit(request(Some("application/vnd.api+json"), "{}"), 1024).await)
+      .await,
     StatusCode::OK
   );
   assert_eq!(

@@ -64,14 +64,13 @@ pub use models::{
 };
 pub use restore_service::{
   assess_restore_leftovers, durable_copy, inspect_backup, interrupted_restore_message,
-  perform_restore, perform_restore_with, pre_restore_path, pre_restore_stamp, resolve_backup_candidate,
-  restore_gate, RestoreFailure, RestoreFileOps, RestoreGate, RestoreLeftover, RestoreOutcome,
-  RealRestoreFileOps, RESTORE_PARTIAL_FILENAME,
+  perform_restore, perform_restore_with, pre_restore_path, pre_restore_stamp,
+  resolve_backup_candidate, restore_gate, RealRestoreFileOps, RestoreFailure, RestoreFileOps,
+  RestoreGate, RestoreLeftover, RestoreOutcome, RESTORE_PARTIAL_FILENAME,
 };
 pub use routes::{backup_router, restore_preflight};
 pub use schedule::{
-  due_slots, due_slots_from_settings, start_backup_schedule, BackupSchedule,
-  BackupScheduleOptions,
+  due_slots, due_slots_from_settings, start_backup_schedule, BackupSchedule, BackupScheduleOptions,
 };
 pub use validation::{
   count_attachments_awaiting_bytes, quick_check_file, validate_backup_file,

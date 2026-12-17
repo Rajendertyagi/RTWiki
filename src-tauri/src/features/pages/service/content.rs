@@ -49,10 +49,7 @@ pub fn serialize_html_content(content: &HtmlContent) -> String {
   let mut map = serde_json::Map::new();
   map.insert("version".to_string(), Value::Number(3.into()));
   map.insert("html".to_string(), Value::String(content.html.clone()));
-  map.insert(
-    "jsEnabled".to_string(),
-    Value::Bool(content.js_enabled),
-  );
+  map.insert("jsEnabled".to_string(), Value::Bool(content.js_enabled));
   serde_json::to_string(&Value::Object(map)).unwrap_or_default()
 }
 
@@ -188,8 +185,12 @@ pub(super) fn parse_render_value(parsed: &Value) -> Result<RenderContent, String
     return Err(invalid());
   };
   let version = obj.get("version");
-  let is_v1 = version.map(|v| crate::features::pages::diagrams::json_number_eq(v, 1)).unwrap_or(false);
-  let is_v2 = version.map(|v| crate::features::pages::diagrams::json_number_eq(v, 2)).unwrap_or(false);
+  let is_v1 = version
+    .map(|v| crate::features::pages::diagrams::json_number_eq(v, 1))
+    .unwrap_or(false);
+  let is_v2 = version
+    .map(|v| crate::features::pages::diagrams::json_number_eq(v, 2))
+    .unwrap_or(false);
   if !is_v1 && !is_v2 {
     return Err(invalid());
   }
@@ -255,10 +256,7 @@ pub const MARKDOWN_STARTER_SOURCE: &str = "# Topic Title\n\n> A one-line summary
 pub fn serialize_markdown_content(markdown: &str) -> String {
   let mut map = serde_json::Map::new();
   map.insert("version".to_string(), Value::Number(1.into()));
-  map.insert(
-    "markdown".to_string(),
-    Value::String(markdown.to_string()),
-  );
+  map.insert("markdown".to_string(), Value::String(markdown.to_string()));
   serde_json::to_string(&Value::Object(map)).unwrap_or_default()
 }
 

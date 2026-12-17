@@ -155,7 +155,11 @@ fn bun_extension(path: &Path) -> String {
   let text = path.to_string_lossy();
   match text.rfind('.') {
     Some(pos) => text[pos..].to_string(),
-    None => text.chars().last().map(|c| c.to_string()).unwrap_or_default(),
+    None => text
+      .chars()
+      .last()
+      .map(|c| c.to_string())
+      .unwrap_or_default(),
   }
 }
 
@@ -214,10 +218,7 @@ async fn html_response(
   // read/parsed and the CSS/script built on a cache miss: the result is
   // cached in `AppState` keyed by (theme id, colour scheme, theme-file
   // mtimes), and only the per-request nonce is injected here.
-  let appearance = state
-    .read_appearance_settings()
-    .await
-    .unwrap_or_default();
+  let appearance = state.read_appearance_settings().await.unwrap_or_default();
   let (theme_mtime, default_mtime) =
     theme_cache_mtimes(&state.themes_dir, &appearance.theme_id).await;
   let bootstrap = match state.theme_bootstrap_cache.get(
@@ -290,10 +291,9 @@ async fn html_response(
     header::CONTENT_TYPE,
     HeaderValue::from_static("text/html; charset=utf-8"),
   );
-  response.headers_mut().insert(
-    header::CACHE_CONTROL,
-    HeaderValue::from_static("no-store"),
-  );
+  response
+    .headers_mut()
+    .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
   response
 }
 
@@ -301,14 +301,12 @@ async fn html_response(
 /// (GET) or its length is announced only (HEAD).
 fn asset_response(body: Body, content_type: &'static str, content_length: u64) -> Response {
   let mut response = Response::new(body);
-  response.headers_mut().insert(
-    header::CONTENT_TYPE,
-    HeaderValue::from_static(content_type),
-  );
-  response.headers_mut().insert(
-    header::CONTENT_LENGTH,
-    HeaderValue::from(content_length),
-  );
+  response
+    .headers_mut()
+    .insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
+  response
+    .headers_mut()
+    .insert(header::CONTENT_LENGTH, HeaderValue::from(content_length));
   response.headers_mut().insert(
     header::CACHE_CONTROL,
     HeaderValue::from_static("public, max-age=31536000, immutable"),
@@ -318,10 +316,7 @@ fn asset_response(body: Body, content_type: &'static str, content_length: u64) -
 
 /// The static fallback handler (`serveStatic`, `static.ts:182-274`),
 /// mounted as the router fallback after every API route.
-pub async fn serve_static(
-  State(state): State<Arc<AppState>>,
-  req: Request<Body>,
-) -> Response {
+pub async fn serve_static(State(state): State<Arc<AppState>>, req: Request<Body>) -> Response {
   let raw_pathname = req.uri().path().to_string();
   // API and health endpoints are never served as static files; in
   // the Axum router they are matched first, so reaching here means
@@ -329,10 +324,7 @@ pub async fn serve_static(
   if raw_pathname.starts_with("/api") || raw_pathname == HEALTH_PATH {
     return not_found_response();
   }
-  let nonce = req
-    .extensions()
-    .get::<PreviewNonce>()
-    .map(|n| n.0.clone());
+  let nonce = req.extensions().get::<PreviewNonce>().map(|n| n.0.clone());
   let is_head = req.method() == Method::HEAD;
   let root = state.frontend_root();
 

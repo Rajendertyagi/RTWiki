@@ -37,10 +37,7 @@ pub fn declares_json(content_type: Option<&str>) -> bool {
 // The `Err` variant is the HTTP response returned to the client; boxing it
 // would ripple through every route's `?` without a real cost saving.
 #[allow(clippy::result_large_err)]
-pub async fn read_json_with_limit(
-  req: Request<Body>,
-  max_bytes: usize,
-) -> JsonBodyResult {
+pub async fn read_json_with_limit(req: Request<Body>, max_bytes: usize) -> JsonBodyResult {
   let content_type = req
     .headers()
     .get(header::CONTENT_TYPE)

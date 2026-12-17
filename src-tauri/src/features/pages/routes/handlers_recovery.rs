@@ -11,9 +11,7 @@ pub(crate) async fn list_trash(State(state): State<Arc<AppState>>) -> Response {
 pub(super) fn backlink_entries(entries: &[service::BacklinkEntry]) -> Vec<Value> {
   entries
     .iter()
-    .map(|entry| {
-      json!({"id": entry.id, "title": entry.title, "snippet": entry.snippet})
-    })
+    .map(|entry| json!({"id": entry.id, "title": entry.title, "snippet": entry.snippet}))
     .collect()
 }
 

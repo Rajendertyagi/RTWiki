@@ -61,7 +61,9 @@ pub fn read_setting_with_gate(exe_dir: &Path, key: &str, gate: &RestoreGate) -> 
   let conn = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
   conn.busy_timeout(SETTINGS_BUSY_TIMEOUT).ok()?;
   let value: String = conn
-    .query_row("SELECT value FROM settings WHERE key = ?1", [key], |row| row.get(0))
+    .query_row("SELECT value FROM settings WHERE key = ?1", [key], |row| {
+      row.get(0)
+    })
     .ok()?;
   Some(value)
 }

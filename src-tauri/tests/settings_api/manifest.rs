@@ -20,7 +20,11 @@ async fn openapi_settings_paths_match_phase0_capture() {
       .unwrap_or_else(|| panic!("Rust spec must contain {path}: {rust_paths:?}"));
     assert_eq!(rust_item, bun_item, "operation mismatch for {path}");
     // Bun documents the GET reads only: no write operations.
-    assert_eq!(rust_item.as_object().expect("operations").len(), 1, "{path}");
+    assert_eq!(
+      rust_item.as_object().expect("operations").len(),
+      1,
+      "{path}"
+    );
     assert!(rust_item.get("get").is_some(), "{path}");
   }
   // Relative order matches the capture (schedule paths sit between
@@ -31,7 +35,10 @@ async fn openapi_settings_paths_match_phase0_capture() {
     .map(String::as_str)
     .collect();
   let bun_order: Vec<&str> = bun_paths.keys().map(String::as_str).collect();
-  assert_eq!(rust_order, bun_order, "settings path order must match Bun capture");
+  assert_eq!(
+    rust_order, bun_order,
+    "settings path order must match Bun capture"
+  );
 }
 
 #[tokio::test]
@@ -78,5 +85,7 @@ async fn ai_manifest_settings_group_matches_phase0_capture() {
     .as_array()
     .expect("tools")
     .iter()
-    .all(|tool| !tool["path"].as_str().is_some_and(|p| p.starts_with("/api/settings"))));
+    .all(|tool| !tool["path"]
+      .as_str()
+      .is_some_and(|p| p.starts_with("/api/settings"))));
 }

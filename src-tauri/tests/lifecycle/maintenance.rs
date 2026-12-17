@@ -41,7 +41,9 @@ async fn startup_runs_sweep_recovery_reclaim_schedule_in_order_and_creates_no_ma
   .expect("partial");
   seed_expired_data(&fx.worker).await;
 
-  let outcome = Lifecycle::start(fx.options(free_port())).await.expect("start");
+  let outcome = Lifecycle::start(fx.options(free_port()))
+    .await
+    .expect("start");
   let StartupOutcome::Started { lifecycle, report } = outcome else {
     panic!("expected a started lifecycle");
   };
@@ -67,7 +69,11 @@ async fn startup_runs_sweep_recovery_reclaim_schedule_in_order_and_creates_no_ma
     })
     .await
     .expect("attachments");
-  assert_eq!(surviving, Vec::<String>::new(), "purge and reclaim both acted");
+  assert_eq!(
+    surviving,
+    Vec::<String>::new(),
+    "purge and reclaim both acted"
+  );
   let old_revision_gone: i64 = fx
     .worker
     .submit(|conn| {
@@ -82,17 +88,24 @@ async fn startup_runs_sweep_recovery_reclaim_schedule_in_order_and_creates_no_ma
   assert_eq!(old_revision_gone, 0, "the expired revision was pruned");
 
   // The documented order is the executed order.
-  let order = ["sweep_partial_backups", "recovery_prune", "reclaim_attachments", "backup_schedule"];
+  let order = [
+    "sweep_partial_backups",
+    "recovery_prune",
+    "reclaim_attachments",
+    "backup_schedule",
+  ];
   let positions: Vec<usize> = order
     .iter()
     .map(|step| {
-      fx
-        .logger
+      fx.logger
         .position(step)
         .unwrap_or_else(|| panic!("step {step} not logged: {:?}", fx.logger.lines()))
     })
     .collect();
-  assert!(positions.windows(2).all(|pair| pair[0] < pair[1]), "{positions:?}");
+  assert!(
+    positions.windows(2).all(|pair| pair[0] < pair[1]),
+    "{positions:?}"
+  );
 
   // Bun creates the clean-exit marker only after the server is healthy; the
   // headless lifecycle has no listener, so start() must not create it.
@@ -108,7 +121,9 @@ async fn an_unclean_previous_run_is_reported_once_then_cleared() {
   markers::create_clean_exit_marker(&fx.data_dir());
   assert!(markers::previous_run_was_unclean(&fx.data_dir()));
 
-  let outcome = Lifecycle::start(fx.options(free_port())).await.expect("start");
+  let outcome = Lifecycle::start(fx.options(free_port()))
+    .await
+    .expect("start");
   let StartupOutcome::Started { report, .. } = outcome else {
     panic!("expected start");
   };
@@ -116,9 +131,14 @@ async fn an_unclean_previous_run_is_reported_once_then_cleared() {
   assert!(!fx.marker().exists(), "reported once, then cleared");
   assert_eq!(fx.logger.count("|startup_unclean_previous_run|"), 1);
 
-  let outcome = Lifecycle::start(fx.options(free_port())).await.expect("start again");
+  let outcome = Lifecycle::start(fx.options(free_port()))
+    .await
+    .expect("start again");
   let StartupOutcome::Started { report, .. } = outcome else {
     panic!("expected start");
   };
-  assert!(!report.previous_run_unclean, "not repeated by the next start");
+  assert!(
+    !report.previous_run_unclean,
+    "not repeated by the next start"
+  );
 }

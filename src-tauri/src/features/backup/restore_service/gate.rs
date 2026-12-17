@@ -67,7 +67,10 @@ impl RestoreGate {
   pub async fn acquire(&self) -> RestoreGuard<'_> {
     let lock = self.inner.lock.lock().await;
     self.inner.in_progress.store(true, Ordering::SeqCst);
-    RestoreGuard { gate: self, _lock: lock }
+    RestoreGuard {
+      gate: self,
+      _lock: lock,
+    }
   }
 
   /// Whether a restore currently holds the gate.

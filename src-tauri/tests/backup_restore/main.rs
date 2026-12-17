@@ -89,7 +89,6 @@ impl RecordingLogger {
       .filter(|line| line.level == level && line.event.as_deref() == Some(event))
       .count()
   }
-
 }
 
 impl Logger for RecordingLogger {
@@ -264,7 +263,10 @@ async fn send(
   token: Option<&str>,
   body: &str,
 ) -> HttpResponse {
-  let mut builder = Request::builder().method(method).uri(uri).header("host", HOST);
+  let mut builder = Request::builder()
+    .method(method)
+    .uri(uri)
+    .header("host", HOST);
   if let Some(content_type) = content_type {
     builder = builder.header(header::CONTENT_TYPE, content_type);
   }
@@ -298,11 +300,7 @@ fn url(path: &str) -> String {
   format!("{ORIGIN}{path}")
 }
 
-async fn post_restore(
-  fx: &Fixture,
-  token: Option<&str>,
-  body: &Value,
-) -> HttpResponse {
+async fn post_restore(fx: &Fixture, token: Option<&str>, body: &Value) -> HttpResponse {
   send(
     &fx.router,
     Method::POST,

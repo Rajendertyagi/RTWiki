@@ -85,7 +85,14 @@ async fn host_refusal_body_headers_and_cache() {
     assert_eq!(res.status, StatusCode::OK, "host {host}");
   }
   // Missing Host header: fail open (no header set at all).
-  let res = send(&fx.router, Method::GET, &format!("{ORIGIN}/health"), &[], "").await;
+  let res = send(
+    &fx.router,
+    Method::GET,
+    &format!("{ORIGIN}/health"),
+    &[],
+    "",
+  )
+  .await;
   assert_eq!(res.status, StatusCode::OK);
 }
 

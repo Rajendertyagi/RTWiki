@@ -29,7 +29,10 @@ async fn sweep_health_openapi_ai_tools() {
   assert_eq!(first.body, second.body, "repeated reads byte-identical");
   let spec = json_body(&first);
   let paths = spec["paths"].as_object().expect("paths");
-  assert!(!paths.contains_key("/health"), "Bun spec has no /health path");
+  assert!(
+    !paths.contains_key("/health"),
+    "Bun spec has no /health path"
+  );
   assert!(paths.contains_key("/api/pages/{id}/diagrams"));
   assert!(paths.contains_key("/api/pages/{id}/diagrams/{index}"));
   assert!(paths.contains_key("/api/pages/{id}/attachments"));
@@ -52,9 +55,9 @@ async fn sweep_health_openapi_ai_tools() {
   assert_ok(&res, StatusCode::OK, true, "GET /api/ai/tools (enabled)");
   let tools = json_body(&res)["tools"].as_array().expect("tools").clone();
   assert_eq!(tools.len(), 31, "ai-safe tools: pages incl. diagrams + page-attachments, import, schedule, attachments, settings");
-  assert!(tools.iter().all(|tool| tool["path"]
-    .as_str()
-    .is_some_and(|path| {
+  assert!(tools
+    .iter()
+    .all(|tool| tool["path"].as_str().is_some_and(|path| {
       path.starts_with("/api/pages")
         || path.starts_with("/api/import")
         || path.starts_with("/api/schedule")
@@ -77,7 +80,10 @@ async fn sweep_diagnostics_shutdown_envelope() {
   // Shutdown token issuance: 200 envelope, UUID-shaped token.
   let res = get(r, "/api/shutdown/token").await;
   assert_ok(&res, StatusCode::OK, true, "GET /api/shutdown/token");
-  let token = json_body(&res)["token"].as_str().expect("token string").to_string();
+  let token = json_body(&res)["token"]
+    .as_str()
+    .expect("token string")
+    .to_string();
   assert_eq!(token.len(), 36, "per-process UUID token: {token}");
 
   // Wrong token: 403 with Bun's exact body, still enveloped.
@@ -89,15 +95,30 @@ async fn sweep_diagnostics_shutdown_envelope() {
     "{}",
   )
   .await;
-  assert_error(&res, StatusCode::FORBIDDEN, true, "POST /api/shutdown no token");
+  assert_error(
+    &res,
+    StatusCode::FORBIDDEN,
+    true,
+    "POST /api/shutdown no token",
+  );
   assert_eq!(json_body(&res), json!({"error": "Invalid shutdown token"}));
 
   // Diagnostics roots: GET answers Bun's 405, enveloped.
   let res = get(r, "/api/client-errors").await;
-  assert_error(&res, StatusCode::METHOD_NOT_ALLOWED, true, "GET /api/client-errors");
+  assert_error(
+    &res,
+    StatusCode::METHOD_NOT_ALLOWED,
+    true,
+    "GET /api/client-errors",
+  );
   assert_eq!(json_body(&res), json!({"error": "Method not allowed"}));
   let res = get(r, "/api/client-debug-events").await;
-  assert_error(&res, StatusCode::METHOD_NOT_ALLOWED, true, "GET /api/client-debug-events");
+  assert_error(
+    &res,
+    StatusCode::METHOD_NOT_ALLOWED,
+    true,
+    "GET /api/client-debug-events",
+  );
 
   // Valid diagnostics posts: 200 envelopes with Bun's success bodies.
   let res = post_json(

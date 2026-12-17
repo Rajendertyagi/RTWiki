@@ -21,7 +21,9 @@ mod reminders;
 
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
-use rtwiki_lib::core::config::{create_config, CreateConfigOverrides, MAX_SCHEDULE_JSON_BODY_BYTES};
+use rtwiki_lib::core::config::{
+  create_config, CreateConfigOverrides, MAX_SCHEDULE_JSON_BODY_BYTES,
+};
 use rtwiki_lib::core::db::DbWorker;
 use rtwiki_lib::core::state::AppState;
 use rtwiki_lib::http::build_router;
@@ -34,7 +36,8 @@ use tower::ServiceExt;
 const TIMEOUT: Duration = Duration::from_secs(15);
 const ORIGIN: &str = "http://127.0.0.1:8080";
 const HOST: &str = "127.0.0.1:8080";
-const DEFAULT_PERIOD_NOTIFICATIONS: &str = r#"{"enabled":true,"start":true,"fiveMinBefore":true,"customOffsets":[]}"#;
+const DEFAULT_PERIOD_NOTIFICATIONS: &str =
+  r#"{"enabled":true,"start":true,"fiveMinBefore":true,"customOffsets":[]}"#;
 
 struct Fixture {
   _temp: common::TempDir,
@@ -105,10 +108,13 @@ async fn send(
     .expect("oneshot must not time out")
     .expect("oneshot must succeed");
   let status = response.status();
-  let bytes = timeout(TIMEOUT, axum::body::to_bytes(response.into_body(), 16 * 1024 * 1024))
-    .await
-    .expect("collect must not time out")
-    .expect("collect body");
+  let bytes = timeout(
+    TIMEOUT,
+    axum::body::to_bytes(response.into_body(), 16 * 1024 * 1024),
+  )
+  .await
+  .expect("collect must not time out")
+  .expect("collect body");
   Response {
     status,
     body: String::from_utf8_lossy(&bytes).into_owned(),
@@ -124,11 +130,25 @@ async fn get(router: &axum::Router, path: &str) -> Response {
 }
 
 async fn post_json(router: &axum::Router, path: &str, body: &Value) -> Response {
-  send(router, Method::POST, &url(path), Some("application/json"), &body.to_string()).await
+  send(
+    router,
+    Method::POST,
+    &url(path),
+    Some("application/json"),
+    &body.to_string(),
+  )
+  .await
 }
 
 async fn patch_json(router: &axum::Router, path: &str, body: &Value) -> Response {
-  send(router, Method::PATCH, &url(path), Some("application/json"), &body.to_string()).await
+  send(
+    router,
+    Method::PATCH,
+    &url(path),
+    Some("application/json"),
+    &body.to_string(),
+  )
+  .await
 }
 
 async fn delete(router: &axum::Router, path: &str) -> Response {
@@ -152,26 +172,42 @@ fn weekly_entry() -> Value {
 
 async fn create_entry_ok(router: &axum::Router, body: Value) -> Value {
   let res = post_json(router, "/api/schedule/entries", &body).await;
-  assert_eq!(res.status, StatusCode::CREATED, "create entry: {}", res.body);
+  assert_eq!(
+    res.status,
+    StatusCode::CREATED,
+    "create entry: {}",
+    res.body
+  );
   json_body(&res)["entry"].clone()
 }
 
 async fn create_reminder_ok(router: &axum::Router, body: Value) -> Value {
   let res = post_json(router, "/api/schedule/reminders", &body).await;
-  assert_eq!(res.status, StatusCode::CREATED, "create reminder: {}", res.body);
+  assert_eq!(
+    res.status,
+    StatusCode::CREATED,
+    "create reminder: {}",
+    res.body
+  );
   json_body(&res)["reminder"].clone()
 }
 
 async fn entry_count(router: &axum::Router) -> usize {
   let res = get(router, "/api/schedule/entries").await;
   assert_eq!(res.status, StatusCode::OK, "{}", res.body);
-  json_body(&res)["entries"].as_array().expect("entries").len()
+  json_body(&res)["entries"]
+    .as_array()
+    .expect("entries")
+    .len()
 }
 
 async fn reminder_count(router: &axum::Router) -> usize {
   let res = get(router, "/api/schedule/reminders").await;
   assert_eq!(res.status, StatusCode::OK, "{}", res.body);
-  json_body(&res)["reminders"].as_array().expect("reminders").len()
+  json_body(&res)["reminders"]
+    .as_array()
+    .expect("reminders")
+    .len()
 }
 
 // ---------------------------------------------------------------------------

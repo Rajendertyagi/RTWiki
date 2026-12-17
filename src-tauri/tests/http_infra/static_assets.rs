@@ -41,7 +41,10 @@ async fn static_index_nonce_bootstrap_and_freshness() {
     first.body
   );
   assert!(first.body.contains("<style>"), "bootstrap style present");
-  assert!(first.body.contains("<title>RTWiki</title>"), "document intact");
+  assert!(
+    first.body.contains("<title>RTWiki</title>"),
+    "document intact"
+  );
 
   let second = get(&fx.router, "/").await;
   let nonce2 = extract_meta_nonce(&second.body).expect("meta nonce present");
@@ -59,7 +62,9 @@ async fn theme_bootstrap_cache_reuses_and_invalidates() {
 
   // 1. First navigation builds and caches the bootstrap (light blue[6]).
   let first = get(&fx.router, "/").await;
-  let first_style = extract_style(&first.body).expect("bootstrap style").to_string();
+  let first_style = extract_style(&first.body)
+    .expect("bootstrap style")
+    .to_string();
   assert!(
     first_style.contains("--mantine-primary-color-filled:#228be6"),
     "blue[6] expected: {first_style}"
@@ -98,7 +103,11 @@ async fn theme_bootstrap_cache_reuses_and_invalidates() {
   assert_eq!(res.status, StatusCode::OK, "{}", res.body);
   let third = get(&fx.router, "/").await;
   let third_style = extract_style(&third.body).expect("bootstrap style");
-  assert_ne!(third_style, first_style.as_str(), "appearance PUT must invalidate");
+  assert_ne!(
+    third_style,
+    first_style.as_str(),
+    "appearance PUT must invalidate"
+  );
   assert!(
     third_style.contains("--mantine-primary-color-filled:#12b886"),
     "teal[6] expected after invalidation: {third_style}"

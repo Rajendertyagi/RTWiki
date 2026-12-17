@@ -10,8 +10,7 @@ pub async fn duplicate_page(worker: &DbWorker, id: &str) -> PageResult<Option<Pa
     let Some(source) = repo::get_page_core(conn, &id)? else {
       return Ok(None);
     };
-    let search_content =
-      search_content_for_page_core(conn, &source.page_type, &source.content)?;
+    let search_content = search_content_for_page_core(conn, &source.page_type, &source.content)?;
     repo::duplicate_page_core(conn, &id, Some(&search_content))
   })
   .await
@@ -127,10 +126,8 @@ pub async fn soft_delete_page(
       let Some(existing) = repo::get_page_core(c, &id)? else {
         return Ok(false);
       };
-      let search_content =
-        search_content_for_page_core(c, &existing.page_type, &existing.content)?;
-      let Some(revision_id) =
-        repo::soft_delete_page_core(c, &id, &search_content, resolved_actor)?
+      let search_content = search_content_for_page_core(c, &existing.page_type, &existing.content)?;
+      let Some(revision_id) = repo::soft_delete_page_core(c, &id, &search_content, resolved_actor)?
       else {
         return Ok(false);
       };

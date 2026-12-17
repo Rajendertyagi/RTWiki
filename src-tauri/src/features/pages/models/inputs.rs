@@ -88,9 +88,7 @@ impl CreatePageInput {
 /// present value yields `Some(Some(v))` ("set"). Bun's Zod schema
 /// (`icon: NoteIconSchema.nullable().optional()`) makes exactly this
 /// distinction, and the update service relies on it.
-fn deserialize_double_option<'de, D, T>(
-  deserializer: D,
-) -> Result<Option<Option<T>>, D::Error>
+fn deserialize_double_option<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
 where
   D: serde::Deserializer<'de>,
   T: Deserialize<'de>,
@@ -266,9 +264,7 @@ impl BatchMovePageInput {
   /// Schema-level validation (page/parent UUIDs, position ≥ 0).
   pub fn validate(&self) -> Result<(), PageError> {
     if !is_schema_uuid(&self.id) {
-      return Err(PageError::Validation(
-        "id must be a valid UUID".to_string(),
-      ));
+      return Err(PageError::Validation("id must be a valid UUID".to_string()));
     }
     PageMoveInput {
       new_parent_id: self.new_parent_id.clone(),

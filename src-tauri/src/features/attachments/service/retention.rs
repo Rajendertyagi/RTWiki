@@ -2,11 +2,9 @@
 //! expired-trashed purge, cores plus async wrappers.
 
 use super::common::{log_attachment_operation_core, SYSTEM_ACTOR};
-use crate::features::attachments::models::{
-  AttachmentResult, AttachmentVisibility, MS_PER_DAY,
-};
-use crate::features::attachments::repo;
 use crate::core::db::DbWorker;
+use crate::features::attachments::models::{AttachmentResult, AttachmentVisibility, MS_PER_DAY};
+use crate::features::attachments::repo;
 use crate::features::pages::models::OperationKind;
 use crate::features::pages::service::{
   attachment_ids_in_content, page_ids_referencing_attachment_core,
@@ -187,7 +185,10 @@ pub fn reclaim_unreferenced_attachments_core(
   let mut result = RetentionResult::default();
   for orphan in find_unreferenced_attachments_core(conn, now_ms)? {
     // An unknown age is never old enough — even at min_age_ms 0.
-    if orphan.age_since_upload_ms.is_none_or(|age| age < min_age_ms) {
+    if orphan
+      .age_since_upload_ms
+      .is_none_or(|age| age < min_age_ms)
+    {
       result.too_young.push(orphan);
       continue;
     }
@@ -228,12 +229,16 @@ fn revision_ids_referencing_attachment_core(
   let mut confirmed = Vec::new();
   for row in mapped {
     let (id, content, search_content) = row?;
-    let in_content = content
-      .as_deref()
-      .is_some_and(|c| attachment_ids_in_content(c).iter().any(|found| found == attachment_id));
-    let in_search = search_content
-      .as_deref()
-      .is_some_and(|c| attachment_ids_in_content(c).iter().any(|found| found == attachment_id));
+    let in_content = content.as_deref().is_some_and(|c| {
+      attachment_ids_in_content(c)
+        .iter()
+        .any(|found| found == attachment_id)
+    });
+    let in_search = search_content.as_deref().is_some_and(|c| {
+      attachment_ids_in_content(c)
+        .iter()
+        .any(|found| found == attachment_id)
+    });
     if in_content || in_search {
       confirmed.push(id);
     }
@@ -262,10 +267,7 @@ pub fn purge_expired_trashed_attachments_core(
   repo::with_immediate_tx(conn, |c| {
     let mut result = TrashedPurgeResult::default();
     for attachment in &trashed {
-      let deleted_ms = attachment
-        .deleted_at
-        .as_deref()
-        .and_then(parse_epoch_ms);
+      let deleted_ms = attachment.deleted_at.as_deref().and_then(parse_epoch_ms);
       if deleted_ms.is_none_or(|deleted| deleted >= cutoff) {
         result.retained.push(RetainedTrashed {
           id: attachment.id.clone(),
@@ -308,7 +310,10 @@ pub async fn find_unreferenced_attachments(
   worker: &DbWorker,
   now_ms: i64,
 ) -> AttachmentResult<Vec<UnreferencedAttachment>> {
-  repo::run(worker, move |conn| find_unreferenced_attachments_core(conn, now_ms)).await
+  repo::run(worker, move |conn| {
+    find_unreferenced_attachments_core(conn, now_ms)
+  })
+  .await
 }
 
 /// Deletes unreferenced attachments at least `min_age_ms` old.

@@ -28,9 +28,19 @@ async fn sweep_diagram_routes_envelope() {
   let res = get(r, &format!("/api/pages/{id}/diagrams/abc")).await;
   assert_error(&res, StatusCode::BAD_REQUEST, true, "GET diagram bad index");
   let res = get(r, &format!("/api/pages/{id}/diagrams/9")).await;
-  assert_error(&res, StatusCode::NOT_FOUND, true, "GET diagram out of range");
+  assert_error(
+    &res,
+    StatusCode::NOT_FOUND,
+    true,
+    "GET diagram out of range",
+  );
   let res = get(r, &format!("/api/pages/{MISSING}/diagrams")).await;
-  assert_error(&res, StatusCode::NOT_FOUND, true, "GET diagrams missing page");
+  assert_error(
+    &res,
+    StatusCode::NOT_FOUND,
+    true,
+    "GET diagrams missing page",
+  );
 
   let res = patch_json(
     r,
@@ -52,5 +62,10 @@ async fn sweep_diagram_routes_envelope() {
     &json!({"source": "x"}),
   )
   .await;
-  assert_error(&res, StatusCode::BAD_REQUEST, true, "PATCH diagram invalid body");
+  assert_error(
+    &res,
+    StatusCode::BAD_REQUEST,
+    true,
+    "PATCH diagram invalid body",
+  );
 }

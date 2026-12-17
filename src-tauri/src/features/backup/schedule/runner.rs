@@ -1,6 +1,6 @@
-use super::due::due_slots;
 use super::super::backup_service::create_backup;
 use super::super::models::BackupOutcome;
+use super::due::due_slots;
 use crate::core::config::{BACKUP_CHECK_INTERVAL_MS, BACKUP_STARTUP_KICKOFF_MS};
 use crate::core::db::DbWorker;
 use crate::core::logging::SharedLogger;
@@ -65,7 +65,6 @@ impl Drop for ActiveRun<'_> {
   }
 }
 
-
 /// The shared body of the scheduler. `run_due` is the overlap-guarded entry
 /// point; the gate is a Tokio mutex so a second trigger waits for the
 /// in-flight run and then does nothing, mirroring Bun's second call joining
@@ -107,8 +106,7 @@ impl ScheduleInner {
           // so it is retried on the next check instead of being silently
           // skipped for a whole interval -- a schedule that quietly stops
           // is the failure this feature exists to prevent.
-          if let Err(err) = settings_service::record_backup_run(&self.worker, slot.as_str()).await
-          {
+          if let Err(err) = settings_service::record_backup_run(&self.worker, slot.as_str()).await {
             // Bun's bookkeeping throw aborts the remaining slots; only the
             // reporting differs (the run body must not reject).
             self.log_error(&err.to_string());
@@ -228,8 +226,7 @@ pub fn start_backup_schedule(options: BackupScheduleOptions) -> Option<BackupSch
   if data_dir.as_os_str().is_empty() {
     return None;
   }
-  let check_interval =
-    check_interval.unwrap_or(Duration::from_millis(BACKUP_CHECK_INTERVAL_MS));
+  let check_interval = check_interval.unwrap_or(Duration::from_millis(BACKUP_CHECK_INTERVAL_MS));
   let kickoff = kickoff.unwrap_or(Duration::from_millis(BACKUP_STARTUP_KICKOFF_MS));
 
   let inner = Arc::new(ScheduleInner {

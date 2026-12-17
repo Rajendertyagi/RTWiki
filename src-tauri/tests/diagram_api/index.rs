@@ -13,7 +13,11 @@ async fn missing_and_trashed_page_answer_404_before_index() {
   ] {
     let res = get(&fx.router, &path).await;
     assert_eq!(res.status, StatusCode::NOT_FOUND, "{path}: {}", res.body);
-    assert_eq!(json_body(&res), json!({"error": "Page not found"}), "{path}");
+    assert_eq!(
+      json_body(&res),
+      json!({"error": "Page not found"}),
+      "{path}"
+    );
   }
   // Same precedence on edit, with a valid body.
   let res = patch_json(
@@ -35,7 +39,11 @@ async fn missing_and_trashed_page_answer_404_before_index() {
   ] {
     let res = get(&fx.router, &path).await;
     assert_eq!(res.status, StatusCode::NOT_FOUND, "{path}: {}", res.body);
-    assert_eq!(json_body(&res), json!({"error": "Page not found"}), "{path}");
+    assert_eq!(
+      json_body(&res),
+      json!({"error": "Page not found"}),
+      "{path}"
+    );
   }
 }
 
@@ -50,36 +58,75 @@ async fn index_parsing_and_out_of_range() {
   // Non-decimal forms refuse on read and edit alike (400).
   for bad in ["-1", "1.5", "abc", "0x10", "1e1", "%20%20"] {
     let res = get(&fx.router, &format!("/api/pages/{page_id}/diagrams/{bad}")).await;
-    assert_eq!(res.status, StatusCode::BAD_REQUEST, "GET {bad}: {}", res.body);
-    assert_eq!(json_body(&res), json!({"error": INDEX_MESSAGE}), "GET {bad}");
+    assert_eq!(
+      res.status,
+      StatusCode::BAD_REQUEST,
+      "GET {bad}: {}",
+      res.body
+    );
+    assert_eq!(
+      json_body(&res),
+      json!({"error": INDEX_MESSAGE}),
+      "GET {bad}"
+    );
     let res = patch_json(
       &fx.router,
       &patch_diagram_path(&page_id, bad),
       &json!({"version": version, "source": "graph TD\n A --> B"}),
     )
     .await;
-    assert_eq!(res.status, StatusCode::BAD_REQUEST, "PATCH {bad}: {}", res.body);
-    assert_eq!(json_body(&res), json!({"error": INDEX_MESSAGE}), "PATCH {bad}");
+    assert_eq!(
+      res.status,
+      StatusCode::BAD_REQUEST,
+      "PATCH {bad}: {}",
+      res.body
+    );
+    assert_eq!(
+      json_body(&res),
+      json!({"error": INDEX_MESSAGE}),
+      "PATCH {bad}"
+    );
   }
 
   // Valid integers past the end are 404, including digit strings
   // beyond the safe-integer range (still a valid address format).
   for index in ["2", "99", "99999999999999999999999999"] {
-    let res = get(&fx.router, &format!("/api/pages/{page_id}/diagrams/{index}")).await;
-    assert_eq!(res.status, StatusCode::NOT_FOUND, "GET {index}: {}", res.body);
-    assert_eq!(json_body(&res), json!({"error": "Diagram not found"}), "GET {index}");
+    let res = get(
+      &fx.router,
+      &format!("/api/pages/{page_id}/diagrams/{index}"),
+    )
+    .await;
+    assert_eq!(
+      res.status,
+      StatusCode::NOT_FOUND,
+      "GET {index}: {}",
+      res.body
+    );
+    assert_eq!(
+      json_body(&res),
+      json!({"error": "Diagram not found"}),
+      "GET {index}"
+    );
     let res = patch_json(
       &fx.router,
       &patch_diagram_path(&page_id, index),
       &json!({"version": version, "source": "x"}),
     )
     .await;
-    assert_eq!(res.status, StatusCode::NOT_FOUND, "PATCH {index}: {}", res.body);
-    assert_eq!(json_body(&res), json!({"error": "Diagram not found"}), "PATCH {index}");
+    assert_eq!(
+      res.status,
+      StatusCode::NOT_FOUND,
+      "PATCH {index}: {}",
+      res.body
+    );
+    assert_eq!(
+      json_body(&res),
+      json!({"error": "Diagram not found"}),
+      "PATCH {index}"
+    );
   }
 }
 
 // ---------------------------------------------------------------------------
 // Targeted edit
 // ---------------------------------------------------------------------------
-

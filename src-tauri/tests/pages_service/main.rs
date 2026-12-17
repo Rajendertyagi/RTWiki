@@ -24,7 +24,6 @@ mod restore;
 mod restore_edges;
 
 use common::{test_logger, TempDir};
-use rusqlite::{params, OptionalExtension};
 use rtwiki_lib::core::db::DbWorker;
 use rtwiki_lib::features::pages::diagrams::{
   extract_diagrams, parse_diagram_index, update_diagram_source, VisualPageDiagramLanguage,
@@ -38,6 +37,7 @@ use rtwiki_lib::features::pages::repo;
 use rtwiki_lib::features::pages::service::{
   self, BacklinkEntry, RestorePageInput as ServiceRestorePageInput,
 };
+use rusqlite::{params, OptionalExtension};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::time::Duration;
@@ -109,13 +109,15 @@ async fn search_row(worker: &DbWorker, id: &str) -> Option<(String, String)> {
   let id = id.to_string();
   worker
     .submit(move |conn| {
-      Ok(conn
-        .query_row(
-          "SELECT title, content FROM search_index WHERE page_id = ?1",
-          params![id],
-          |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
-        )
-        .optional())
+      Ok(
+        conn
+          .query_row(
+            "SELECT title, content FROM search_index WHERE page_id = ?1",
+            params![id],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+          )
+          .optional(),
+      )
     })
     .await
     .expect("search row query")
@@ -140,12 +142,7 @@ async fn count_sql(worker: &DbWorker, sql: &str) -> i64 {
     .expect("count query")
 }
 
-async fn seed_attachment(
-  worker: &DbWorker,
-  id: &str,
-  extracted_text: &str,
-  original_name: &str,
-) {
+async fn seed_attachment(worker: &DbWorker, id: &str, extracted_text: &str, original_name: &str) {
   let (id, extracted_text, original_name) = (
     id.to_string(),
     extracted_text.to_string(),

@@ -1,12 +1,12 @@
 //! Read composition over the repository cores: lists, metadata and the
 //! download/view pair, plus the post-trash reindex.
 
+use crate::core::db::DbWorker;
 use crate::features::attachments::models::{
   to_ai_attachment_summary, AiAttachmentSummary, AttachmentRecord, AttachmentResult,
   AttachmentVisibility,
 };
 use crate::features::attachments::repo::{self, AttachmentBytes};
-use crate::core::db::DbWorker;
 use crate::features::pages::service::{
   attachment_ids_in_content, reindex_pages_referencing_attachment_core,
 };
@@ -20,12 +20,8 @@ pub async fn list_living_page(
   offset: i64,
 ) -> AttachmentResult<(Vec<AiAttachmentSummary>, i64)> {
   repo::run(worker, move |conn| {
-    let records = repo::list_attachments_page_core(
-      conn,
-      limit,
-      offset,
-      AttachmentVisibility::Living,
-    )?;
+    let records =
+      repo::list_attachments_page_core(conn, limit, offset, AttachmentVisibility::Living)?;
     let total = repo::count_attachments_core(conn, AttachmentVisibility::Living)?;
     Ok((
       records.iter().map(to_ai_attachment_summary).collect(),
@@ -45,10 +41,7 @@ pub async fn list_trashed(worker: &DbWorker) -> AttachmentResult<Vec<AttachmentR
 }
 
 /// A living attachment's metadata by id, or `None`.
-pub async fn get_living(
-  worker: &DbWorker,
-  id: &str,
-) -> AttachmentResult<Option<AttachmentRecord>> {
+pub async fn get_living(worker: &DbWorker, id: &str) -> AttachmentResult<Option<AttachmentRecord>> {
   let id = id.to_string();
   repo::run(worker, move |conn| {
     repo::get_attachment_core(conn, &id, AttachmentVisibility::Living)
@@ -58,12 +51,12 @@ pub async fn get_living(
 
 /// The stored blob length of a living attachment, or `None` when missing or
 /// NULL (legacy signature-less row).
-pub async fn get_byte_size(
-  worker: &DbWorker,
-  id: &str,
-) -> AttachmentResult<Option<i64>> {
+pub async fn get_byte_size(worker: &DbWorker, id: &str) -> AttachmentResult<Option<i64>> {
   let id = id.to_string();
-  repo::run(worker, move |conn| repo::get_attachment_byte_size_core(conn, &id)).await
+  repo::run(worker, move |conn| {
+    repo::get_attachment_byte_size_core(conn, &id)
+  })
+  .await
 }
 
 /// A living attachment with its stored bytes, for the download/view
@@ -81,8 +74,7 @@ pub async fn get_download(
 ) -> AttachmentResult<Option<AttachmentDownload>> {
   let id = id.to_string();
   repo::run(worker, move |conn| {
-    let Some(record) = repo::get_attachment_core(conn, &id, AttachmentVisibility::Living)?
-    else {
+    let Some(record) = repo::get_attachment_core(conn, &id, AttachmentVisibility::Living)? else {
       return Ok(None);
     };
     let bytes = repo::get_attachment_bytes_core(conn, &id, AttachmentVisibility::Living)?
@@ -111,10 +103,7 @@ pub async fn list_page_attachments(
       .iter()
       .map(|record| (record.id.clone(), to_ai_attachment_summary(record)))
       .collect();
-    let ordered = ids
-      .iter()
-      .filter_map(|id| by_id.get(id).cloned())
-      .collect();
+    let ordered = ids.iter().filter_map(|id| by_id.get(id).cloned()).collect();
     Ok(Some(ordered))
   })
   .await

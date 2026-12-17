@@ -6,7 +6,17 @@ async fn version_cas_succeeds_conflicts_and_noops() {
   let temp = TempDir::new();
   let worker = start_worker(&temp).await;
 
-  let page = create(&worker, &pid(1), "CAS", PageType::Rich, &rich_doc("v1"), "v1word", None, 0).await;
+  let page = create(
+    &worker,
+    &pid(1),
+    "CAS",
+    PageType::Rich,
+    &rich_doc("v1"),
+    "v1word",
+    None,
+    0,
+  )
+  .await;
   assert_eq!(page.version, 1);
 
   let updated = repo::update_page(
@@ -39,9 +49,21 @@ async fn version_cas_succeeds_conflicts_and_noops() {
   )
   .await
   .expect_err("stale write must conflict");
-  assert!(matches!(err, PageError::VersionConflict { expected: 1, actual: 2 }), "got {err:?}");
+  assert!(
+    matches!(
+      err,
+      PageError::VersionConflict {
+        expected: 1,
+        actual: 2
+      }
+    ),
+    "got {err:?}"
+  );
   assert!(format!("{err}").contains("expected version 1"), "{err}");
-  let after = repo::get_page(&worker, &pid(1)).await.expect("get").expect("exists");
+  let after = repo::get_page(&worker, &pid(1))
+    .await
+    .expect("get")
+    .expect("exists");
   assert_eq!(after.title, "CAS");
   assert_eq!(after.content, rich_doc("v2"));
   assert_eq!(after.version, 2);
@@ -51,7 +73,10 @@ async fn version_cas_succeeds_conflicts_and_noops() {
   let noop = repo::update_page(
     &worker,
     &pid(1),
-    UpdatePageCoreFields { version: 2, ..Default::default() },
+    UpdatePageCoreFields {
+      version: 2,
+      ..Default::default()
+    },
   )
   .await
   .expect("noop update")
@@ -62,7 +87,11 @@ async fn version_cas_succeeds_conflicts_and_noops() {
   let missing = repo::update_page(
     &worker,
     &pid(999),
-    UpdatePageCoreFields { title: Some("x".to_string()), version: 1, ..Default::default() },
+    UpdatePageCoreFields {
+      title: Some("x".to_string()),
+      version: 1,
+      ..Default::default()
+    },
   )
   .await
   .expect("missing update");
@@ -80,38 +109,100 @@ async fn structure_version_only_on_parent_or_position_change() {
   let worker = start_worker(&temp).await;
 
   create(&worker, &pid(1), "P", PageType::Rich, "", "", None, 0).await;
-  create(&worker, &pid(2), "A", PageType::Rich, &rich_doc("a"), "a", Some(&pid(1)), 0).await;
-  create(&worker, &pid(3), "B", PageType::Rich, &rich_doc("b"), "b", Some(&pid(1)), 1).await;
-  create(&worker, &pid(4), "C", PageType::Rich, &rich_doc("c"), "c", Some(&pid(1)), 2).await;
+  create(
+    &worker,
+    &pid(2),
+    "A",
+    PageType::Rich,
+    &rich_doc("a"),
+    "a",
+    Some(&pid(1)),
+    0,
+  )
+  .await;
+  create(
+    &worker,
+    &pid(3),
+    "B",
+    PageType::Rich,
+    &rich_doc("b"),
+    "b",
+    Some(&pid(1)),
+    1,
+  )
+  .await;
+  create(
+    &worker,
+    &pid(4),
+    "C",
+    PageType::Rich,
+    &rich_doc("c"),
+    "c",
+    Some(&pid(1)),
+    2,
+  )
+  .await;
 
   // Content-only update: structure_version untouched, version bumps.
   repo::update_page(
     &worker,
     &pid(2),
-    UpdatePageCoreFields { content: Some(rich_doc("a2")), search_content: Some("a2".to_string()), version: 1, ..Default::default() },
+    UpdatePageCoreFields {
+      content: Some(rich_doc("a2")),
+      search_content: Some("a2".to_string()),
+      version: 1,
+      ..Default::default()
+    },
   )
   .await
   .expect("content update");
-  assert_eq!(repo::get_structure_version(&worker, &pid(2)).await.expect("sv"), 0);
-  let a = repo::get_page(&worker, &pid(2)).await.expect("get").expect("exists");
+  assert_eq!(
+    repo::get_structure_version(&worker, &pid(2))
+      .await
+      .expect("sv"),
+    0
+  );
+  let a = repo::get_page(&worker, &pid(2))
+    .await
+    .expect("get")
+    .expect("exists");
   assert_eq!(a.version, 2);
   assert_eq!(a.structure_version, 0);
 
   // Same-parent reorder A: 0 -> 2. A, B, C each shift once (+1 each);
   // version does NOT bump on a same-parent move (Bun reindex path).
-  repo::move_page(&worker, &pid(2), Some(&pid(1)), 2).await.expect("same-parent move");
+  repo::move_page(&worker, &pid(2), Some(&pid(1)), 2)
+    .await
+    .expect("same-parent move");
   for (id, expected_sv) in [(&pid(2), 1), (&pid(3), 1), (&pid(4), 1)] {
-    assert_eq!(repo::get_structure_version(&worker, id).await.expect("sv"), expected_sv, "sv for {id}");
+    assert_eq!(
+      repo::get_structure_version(&worker, id).await.expect("sv"),
+      expected_sv,
+      "sv for {id}"
+    );
   }
-  let a = repo::get_page(&worker, &pid(2)).await.expect("get").expect("exists");
+  let a = repo::get_page(&worker, &pid(2))
+    .await
+    .expect("get")
+    .expect("exists");
   assert_eq!(a.version, 2, "same-parent move must not bump version");
   assert_eq!(a.position, 2);
 
   // Cross-parent move A -> root: exactly +1 structure_version (2 total,
   // not 3), version +1.
-  repo::move_page(&worker, &pid(2), None, 0).await.expect("cross-parent move");
-  assert_eq!(repo::get_structure_version(&worker, &pid(2)).await.expect("sv"), 2);
-  let a = repo::get_page(&worker, &pid(2)).await.expect("get").expect("exists");
+  repo::move_page(&worker, &pid(2), None, 0)
+    .await
+    .expect("cross-parent move");
+  assert_eq!(
+    repo::get_structure_version(&worker, &pid(2))
+      .await
+      .expect("sv"),
+    2
+  );
+  let a = repo::get_page(&worker, &pid(2))
+    .await
+    .expect("get")
+    .expect("exists");
   assert_eq!(a.version, 3);
   assert_eq!(a.parent_id, None);
 
@@ -170,9 +261,21 @@ async fn transaction_rollback_leaves_no_partial_rows() {
     matches!(outcome, Err(PageError::Hierarchy { status: 400, .. })),
     "self-move must fail the unit: {outcome:?}"
   );
-  assert!(repo::get_page(&worker, &pid(2)).await.expect("get").is_none(), "rolled-back page must not exist");
-  assert!(search_row(&worker, &pid(2)).await.is_none(), "rolled-back search row must not exist");
-  assert_eq!(count_sql(&worker, "SELECT COUNT(*) FROM pages").await, before);
+  assert!(
+    repo::get_page(&worker, &pid(2))
+      .await
+      .expect("get")
+      .is_none(),
+    "rolled-back page must not exist"
+  );
+  assert!(
+    search_row(&worker, &pid(2)).await.is_none(),
+    "rolled-back search row must not exist"
+  );
+  assert_eq!(
+    count_sql(&worker, "SELECT COUNT(*) FROM pages").await,
+    before
+  );
 
   shutdown(worker).await;
 }
@@ -218,7 +321,11 @@ async fn duplicate_commit_failure_rolls_back_and_leaves_connection_usable() {
   // No partial rows: no copy, no shifted sibling position, no search row.
   assert_eq!(count_sql(&worker, "SELECT COUNT(*) FROM pages").await, 2);
   assert_eq!(
-    count_sql(&worker, "SELECT COUNT(*) FROM search_index WHERE title LIKE '% - Copy'").await,
+    count_sql(
+      &worker,
+      "SELECT COUNT(*) FROM search_index WHERE title LIKE '% - Copy'"
+    )
+    .await,
     0
   );
   let sibling_position = worker
@@ -231,7 +338,10 @@ async fn duplicate_commit_failure_rolls_back_and_leaves_connection_usable() {
     })
     .await
     .expect("sibling position");
-  assert_eq!(sibling_position, 1, "the position shift must be rolled back");
+  assert_eq!(
+    sibling_position, 1,
+    "the position shift must be rolled back"
+  );
 
   // The connection is still usable for the next job.
   let fetched_id = pid(1);

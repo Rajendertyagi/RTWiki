@@ -9,13 +9,26 @@ async fn soft_delete_hides_but_preserves_bytes_then_restore() {
   let fx = make_fixture();
   let png: &[u8] = b"png-bytes-to-keep";
   seed_attachment(
-    &fx.worker, "att1", "image/png", "image", None, Some("keep.png"), Some(png), 1, None,
+    &fx.worker,
+    "att1",
+    "image/png",
+    "image",
+    None,
+    Some("keep.png"),
+    Some(png),
+    1,
+    None,
     "2026-01-01T00:00:00.000Z",
   )
   .await;
 
   let res = send(&fx.router, Method::DELETE, "/api/attachments/att1").await;
-  assert_eq!(res.status, StatusCode::OK, "{}", String::from_utf8_lossy(&res.body));
+  assert_eq!(
+    res.status,
+    StatusCode::OK,
+    "{}",
+    String::from_utf8_lossy(&res.body)
+  );
   assert_eq!(json_body(&res), json!({"ok": true}));
 
   // Bytes preserved, deleted_at set.
@@ -37,7 +50,12 @@ async fn soft_delete_hides_but_preserves_bytes_then_restore() {
 
   // Restore brings it back with the same bytes.
   let res = send(&fx.router, Method::POST, "/api/attachments/att1/restore").await;
-  assert_eq!(res.status, StatusCode::OK, "{}", String::from_utf8_lossy(&res.body));
+  assert_eq!(
+    res.status,
+    StatusCode::OK,
+    "{}",
+    String::from_utf8_lossy(&res.body)
+  );
   let body = json_body(&res);
   assert_eq!(body["attachment"]["id"], json!("att1"));
   assert_eq!(body["attachment"]["deletedAt"], Value::Null);
@@ -58,13 +76,26 @@ async fn soft_delete_hides_but_preserves_bytes_then_restore() {
 async fn permanent_delete_requires_confirm_and_purges() {
   let fx = make_fixture();
   seed_attachment(
-    &fx.worker, "att1", "image/png", "image", None, Some("x.png"), Some(b"x"), 1,
-    Some("2026-02-01T00:00:00.000Z"), "2026-01-01T00:00:00.000Z",
+    &fx.worker,
+    "att1",
+    "image/png",
+    "image",
+    None,
+    Some("x.png"),
+    Some(b"x"),
+    1,
+    Some("2026-02-01T00:00:00.000Z"),
+    "2026-01-01T00:00:00.000Z",
   )
   .await;
 
   // No confirm: 400 with code, row untouched.
-  let res = send(&fx.router, Method::DELETE, "/api/attachments/att1/permanent").await;
+  let res = send(
+    &fx.router,
+    Method::DELETE,
+    "/api/attachments/att1/permanent",
+  )
+  .await;
   assert_eq!(res.status, StatusCode::BAD_REQUEST);
   assert_eq!(
     json_body(&res),
@@ -88,7 +119,12 @@ async fn permanent_delete_requires_confirm_and_purges() {
     "/api/attachments/att1/permanent?confirm=permanent",
   )
   .await;
-  assert_eq!(res.status, StatusCode::OK, "{}", String::from_utf8_lossy(&res.body));
+  assert_eq!(
+    res.status,
+    StatusCode::OK,
+    "{}",
+    String::from_utf8_lossy(&res.body)
+  );
   assert_eq!(json_body(&res), json!({"ok": true}));
   assert!(attachment_row(&fx.worker, "att1").await.is_none());
   assert_eq!(
@@ -104,13 +140,29 @@ async fn permanent_delete_percent_decoded_confirm() {
   // gate exactly as the plain form does; a wrong value still refuses.
   let fx = make_fixture();
   seed_attachment(
-    &fx.worker, "att-enc", "image/png", "image", None, Some("x.png"), Some(b"x"), 1,
-    Some("2026-02-01T00:00:00.000Z"), "2026-01-01T00:00:00.000Z",
+    &fx.worker,
+    "att-enc",
+    "image/png",
+    "image",
+    None,
+    Some("x.png"),
+    Some(b"x"),
+    1,
+    Some("2026-02-01T00:00:00.000Z"),
+    "2026-01-01T00:00:00.000Z",
   )
   .await;
   seed_attachment(
-    &fx.worker, "att-plain", "image/png", "image", None, Some("y.png"), Some(b"y"), 1,
-    Some("2026-02-01T00:00:00.000Z"), "2026-01-01T00:00:00.000Z",
+    &fx.worker,
+    "att-plain",
+    "image/png",
+    "image",
+    None,
+    Some("y.png"),
+    Some(b"y"),
+    1,
+    Some("2026-02-01T00:00:00.000Z"),
+    "2026-01-01T00:00:00.000Z",
   )
   .await;
 
@@ -135,7 +187,12 @@ async fn permanent_delete_percent_decoded_confirm() {
     "/api/attachments/att-enc/permanent?con%66irm=permanent",
   )
   .await;
-  assert_eq!(res.status, StatusCode::OK, "{}", String::from_utf8_lossy(&res.body));
+  assert_eq!(
+    res.status,
+    StatusCode::OK,
+    "{}",
+    String::from_utf8_lossy(&res.body)
+  );
   assert_eq!(json_body(&res), json!({"ok": true}));
   assert!(attachment_row(&fx.worker, "att-enc").await.is_none());
 
@@ -146,7 +203,12 @@ async fn permanent_delete_percent_decoded_confirm() {
     "/api/attachments/att-plain/permanent?confirm=permanent",
   )
   .await;
-  assert_eq!(res.status, StatusCode::OK, "{}", String::from_utf8_lossy(&res.body));
+  assert_eq!(
+    res.status,
+    StatusCode::OK,
+    "{}",
+    String::from_utf8_lossy(&res.body)
+  );
   assert_eq!(json_body(&res), json!({"ok": true}));
   assert!(attachment_row(&fx.worker, "att-plain").await.is_none());
 }

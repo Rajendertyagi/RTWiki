@@ -98,10 +98,13 @@ async fn send(
     .expect("oneshot must succeed");
   let status = response.status();
   let headers = response.headers().clone();
-  let bytes = timeout(TIMEOUT, axum::body::to_bytes(response.into_body(), 8 * 1024 * 1024))
-    .await
-    .expect("collect must not time out")
-    .expect("collect body");
+  let bytes = timeout(
+    TIMEOUT,
+    axum::body::to_bytes(response.into_body(), 8 * 1024 * 1024),
+  )
+  .await
+  .expect("collect must not time out")
+  .expect("collect body");
   Response {
     status,
     headers,
@@ -146,7 +149,14 @@ async fn token_issuance_shape_and_cli_path() {
   assert_eq!(json_body(&res), json!({"token": TOKEN}));
 
   // No browser headers (CLI path) → also 200; issuance needs no token.
-  let res = send(&fx.router, Method::GET, &url("/api/shutdown/token"), &[], "").await;
+  let res = send(
+    &fx.router,
+    Method::GET,
+    &url("/api/shutdown/token"),
+    &[],
+    "",
+  )
+  .await;
   assert_eq!(res.status, StatusCode::OK, "{}", res.body);
   assert_eq!(json_body(&res), json!({"token": TOKEN}));
 }
@@ -183,8 +193,16 @@ async fn generated_tokens_are_uuids_and_unique_per_instance() {
   };
   let (_t1, state_a) = make_state();
   let (_t2, state_b) = make_state();
-  assert!(is_uuid_shape(&state_a.shutdown_token), "{}", state_a.shutdown_token);
-  assert!(is_uuid_shape(&state_b.shutdown_token), "{}", state_b.shutdown_token);
+  assert!(
+    is_uuid_shape(&state_a.shutdown_token),
+    "{}",
+    state_a.shutdown_token
+  );
+  assert!(
+    is_uuid_shape(&state_b.shutdown_token),
+    "{}",
+    state_b.shutdown_token
+  );
   assert_ne!(state_a.shutdown_token, state_b.shutdown_token);
 
   // Each instance issues and accepts only its own token.
@@ -222,8 +240,20 @@ async fn token_issuance_cross_origin_refused() {
     vec![("sec-fetch-site", "none")],
     vec![(header::ORIGIN.as_str(), "http://localhost")],
   ] {
-    let res = send(&fx.router, Method::GET, &url("/api/shutdown/token"), &headers, "").await;
-    assert_eq!(res.status, StatusCode::FORBIDDEN, "{headers:?}: {}", res.body);
+    let res = send(
+      &fx.router,
+      Method::GET,
+      &url("/api/shutdown/token"),
+      &headers,
+      "",
+    )
+    .await;
+    assert_eq!(
+      res.status,
+      StatusCode::FORBIDDEN,
+      "{headers:?}: {}",
+      res.body
+    );
     assert_eq!(json_body(&res), json!({"error": "Forbidden"}));
   }
 }
@@ -329,7 +359,12 @@ async fn shutdown_method_refusals() {
   let fx = make_fixture();
   for method in [Method::GET, Method::PUT, Method::DELETE, Method::PATCH] {
     let res = send(&fx.router, method.clone(), &url("/api/shutdown"), &[], "").await;
-    assert_eq!(res.status, StatusCode::METHOD_NOT_ALLOWED, "{method}: {}", res.body);
+    assert_eq!(
+      res.status,
+      StatusCode::METHOD_NOT_ALLOWED,
+      "{method}: {}",
+      res.body
+    );
     assert_eq!(json_body(&res), json!({"error": "Method not allowed"}));
   }
   assert!(!fx.state.shutdown_signal.is_cancelled());

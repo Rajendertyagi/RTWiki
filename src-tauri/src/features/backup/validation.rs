@@ -18,9 +18,7 @@
 //! hand-written list. Tests that cannot rely on the process-wide set use
 //! [`validate_backup_file_with_required`].
 
-use super::models::{
-  BackupCandidate, BackupValidationReason, ValidationOutcome,
-};
+use super::models::{BackupCandidate, BackupValidationReason, ValidationOutcome};
 use crate::core::db::migrations::required_migration_names;
 use crate::core::logging::Logger;
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
@@ -251,7 +249,11 @@ pub fn validate_backup_file_with_required(
     Ok(Some(reason)) => refuse(reason, None, logger),
     // A throw from any step is a refusal, never a pass. Same rule as
     // `integrity_check` itself, applied to the whole sequence.
-    Err(err) => refuse(BackupValidationReason::Corrupt, Some(&err.to_string()), logger),
+    Err(err) => refuse(
+      BackupValidationReason::Corrupt,
+      Some(&err.to_string()),
+      logger,
+    ),
   }
 }
 
@@ -342,7 +344,9 @@ mod tests {
     let photo = dir.join("holiday.png");
     std::fs::write(
       &photo,
-      [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0, 0, 0, 0, 0],
+      [
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0, 0, 0, 0, 0,
+      ],
     )
     .expect("write png header");
     assert_eq!(

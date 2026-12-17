@@ -97,12 +97,7 @@ pub fn find_link_context(stored_content: &str, target_id: &str) -> Option<String
   };
   let mut result: Option<String> = None;
 
-  fn visit(
-    items: &[Value],
-    target_id: &str,
-    result: &mut Option<String>,
-    depth: usize,
-  ) {
+  fn visit(items: &[Value], target_id: &str, result: &mut Option<String>, depth: usize) {
     if result.is_some() || depth > MAX_DEPTH {
       return;
     }
@@ -147,12 +142,7 @@ pub fn find_link_context(stored_content: &str, target_id: &str) -> Option<String
     }
   }
 
-  fn walk_blocks(
-    blocks: &[Value],
-    target_id: &str,
-    result: &mut Option<String>,
-    depth: usize,
-  ) {
+  fn walk_blocks(blocks: &[Value], target_id: &str, result: &mut Option<String>, depth: usize) {
     if result.is_some() || depth > MAX_DEPTH {
       return;
     }

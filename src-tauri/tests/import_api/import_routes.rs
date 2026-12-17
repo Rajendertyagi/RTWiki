@@ -11,7 +11,12 @@ async fn import_single_markdown_creates_page_attachment_provenance_and_search() 
   let res = post_multipart(
     &fx.router,
     "/api/import",
-    &[file_part("file", "note.md", "text/markdown", source.as_bytes())],
+    &[file_part(
+      "file",
+      "note.md",
+      "text/markdown",
+      source.as_bytes(),
+    )],
   )
   .await;
   assert_eq!(res.status, StatusCode::CREATED, "{:?}", res.json());
@@ -31,10 +36,17 @@ async fn import_single_markdown_creates_page_attachment_provenance_and_search() 
   assert_eq!(parsed["version"], json!(1));
   assert_eq!(parsed["markdown"], json!(source));
   assert_eq!(
-    scalar(&fx.worker, "SELECT count(*) FROM search_index WHERE page_id = (SELECT id FROM pages LIMIT 1)").await,
+    scalar(
+      &fx.worker,
+      "SELECT count(*) FROM search_index WHERE page_id = (SELECT id FROM pages LIMIT 1)"
+    )
+    .await,
     1
   );
-  assert_eq!(scalar(&fx.worker, "SELECT count(*) FROM import_sources").await, 1);
+  assert_eq!(
+    scalar(&fx.worker, "SELECT count(*) FROM import_sources").await,
+    1
+  );
 }
 
 #[tokio::test]
@@ -61,7 +73,10 @@ async fn import_multi_file_preview_then_confirm() {
   assert_eq!(preview_body["pages"][0]["intent"], json!("convert"));
   assert_eq!(preview_body["pages"][0]["targetType"], json!("markdown"));
   // Preview writes nothing.
-  assert_eq!(scalar(&fx.worker, "SELECT count(*) FROM pages").await, before_pages);
+  assert_eq!(
+    scalar(&fx.worker, "SELECT count(*) FROM pages").await,
+    before_pages
+  );
   assert_eq!(
     scalar(&fx.worker, "SELECT count(*) FROM attachments").await,
     before_attachments
@@ -77,13 +92,22 @@ async fn import_multi_file_preview_then_confirm() {
   assert_eq!(confirm.status, StatusCode::CREATED, "{:?}", confirm.json());
   let confirmed = confirm.json();
   assert_eq!(confirmed["pages"].as_array().map(Vec::len), Some(2));
-  assert_eq!(scalar(&fx.worker, "SELECT count(*) FROM pages").await, before_pages + 2);
+  assert_eq!(
+    scalar(&fx.worker, "SELECT count(*) FROM pages").await,
+    before_pages + 2
+  );
   assert_eq!(
     scalar(&fx.worker, "SELECT count(*) FROM attachments").await,
     before_attachments + 2
   );
-  assert_eq!(scalar(&fx.worker, "SELECT count(*) FROM import_sources").await, 2);
-  assert_eq!(scalar(&fx.worker, "SELECT count(*) FROM search_index").await, 2);
+  assert_eq!(
+    scalar(&fx.worker, "SELECT count(*) FROM import_sources").await,
+    2
+  );
+  assert_eq!(
+    scalar(&fx.worker, "SELECT count(*) FROM search_index").await,
+    2
+  );
 }
 
 #[tokio::test]
@@ -92,7 +116,12 @@ async fn discard_preview_releases_it_and_confirm_then_fails() {
   let preview = post_multipart(
     &fx.router,
     "/api/import/preview",
-    &[file_part("file", "discard.md", "text/markdown", b"# Discard")],
+    &[file_part(
+      "file",
+      "discard.md",
+      "text/markdown",
+      b"# Discard",
+    )],
   )
   .await;
   let preview_id = last_preview_id(&preview).await;
@@ -142,7 +171,10 @@ async fn multi_file_confirm_rolls_back_everything_on_one_failure() {
   )
   .await;
   assert_eq!(target.status, StatusCode::CREATED);
-  let target_id = target.json()["page"]["id"].as_str().expect("id").to_string();
+  let target_id = target.json()["page"]["id"]
+    .as_str()
+    .expect("id")
+    .to_string();
 
   let before_pages = scalar(&fx.worker, "SELECT count(*) FROM pages").await;
   let before_attachments = scalar(&fx.worker, "SELECT count(*) FROM attachments").await;
@@ -176,12 +208,18 @@ async fn multi_file_confirm_rolls_back_everything_on_one_failure() {
   assert_eq!(confirm.status, StatusCode::CONFLICT, "{:?}", confirm.json());
   assert_eq!(confirm.json()["code"], json!("version_conflict"));
 
-  assert_eq!(scalar(&fx.worker, "SELECT count(*) FROM pages").await, before_pages);
+  assert_eq!(
+    scalar(&fx.worker, "SELECT count(*) FROM pages").await,
+    before_pages
+  );
   assert_eq!(
     scalar(&fx.worker, "SELECT count(*) FROM attachments").await,
     before_attachments
   );
-  assert_eq!(scalar(&fx.worker, "SELECT count(*) FROM import_sources").await, before_sources);
+  assert_eq!(
+    scalar(&fx.worker, "SELECT count(*) FROM import_sources").await,
+    before_sources
+  );
   assert_eq!(
     scalar(&fx.worker, "SELECT count(*) FROM page_revisions").await,
     before_revisions
@@ -225,7 +263,10 @@ async fn paste_and_api_sources_are_refused() {
     assert_eq!(preview.json()["code"], json!("unsupported_source"));
   }
   assert_eq!(scalar(&fx.worker, "SELECT count(*) FROM pages").await, 0);
-  assert_eq!(scalar(&fx.worker, "SELECT count(*) FROM attachments").await, 0);
+  assert_eq!(
+    scalar(&fx.worker, "SELECT count(*) FROM attachments").await,
+    0
+  );
 }
 
 #[tokio::test]
@@ -286,16 +327,29 @@ async fn rtwiki_zip_is_not_a_package_import() {
   let res = post_multipart(
     &fx.router,
     "/api/import",
-    &[file_part("file", "backup.rtwiki.zip", "application/zip", &zip)],
+    &[file_part(
+      "file",
+      "backup.rtwiki.zip",
+      "application/zip",
+      &zip,
+    )],
   )
   .await;
-  assert_eq!(res.status, StatusCode::UNPROCESSABLE_ENTITY, "{:?}", res.json());
+  assert_eq!(
+    res.status,
+    StatusCode::UNPROCESSABLE_ENTITY,
+    "{:?}",
+    res.json()
+  );
   assert_eq!(
     res.json(),
     json!({"error": "That document could not be opened.", "code": "extract_failed"})
   );
   assert_eq!(scalar(&fx.worker, "SELECT count(*) FROM pages").await, 0);
-  assert_eq!(scalar(&fx.worker, "SELECT count(*) FROM attachments").await, 0);
+  assert_eq!(
+    scalar(&fx.worker, "SELECT count(*) FROM attachments").await,
+    0
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -322,9 +376,16 @@ async fn import_docx_conversion_stores_extracted_images() {
   .await;
   assert_eq!(res.status, StatusCode::CREATED, "{:?}", res.json());
   // Primary attachment plus the one embedded image, both committed.
-  assert_eq!(scalar(&fx.worker, "SELECT count(*) FROM attachments").await, 2);
   assert_eq!(
-    scalar(&fx.worker, "SELECT count(*) FROM attachments WHERE kind = 'image'").await,
+    scalar(&fx.worker, "SELECT count(*) FROM attachments").await,
+    2
+  );
+  assert_eq!(
+    scalar(
+      &fx.worker,
+      "SELECT count(*) FROM attachments WHERE kind = 'image'"
+    )
+    .await,
     1
   );
   assert_eq!(scalar(&fx.worker, "SELECT count(*) FROM pages").await, 1);
@@ -347,7 +408,9 @@ async fn preview_with_more_than_fifty_files_is_refused() {
   assert_eq!(res.status, StatusCode::BAD_REQUEST);
   let body = res.json();
   assert_eq!(body["code"], json!("invalid_field"));
-  assert!(body["error"].as_str().is_some_and(|text| text.contains("50")));
+  assert!(body["error"]
+    .as_str()
+    .is_some_and(|text| text.contains("50")));
   assert_eq!(scalar(&fx.worker, "SELECT count(*) FROM pages").await, 0);
 }
 

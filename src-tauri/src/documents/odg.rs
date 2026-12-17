@@ -67,7 +67,11 @@ mod tests {
     assert!(OdgParser.supports(DocumentFormat::Odg));
     assert!(!OdgParser.supports(DocumentFormat::Odt));
     let document = OdgParser
-      .extract(b"PK\x03\x04 bytes", DocumentFormat::Odg, &ParseLimits::default())
+      .extract(
+        b"PK\x03\x04 bytes",
+        DocumentFormat::Odg,
+        &ParseLimits::default(),
+      )
       .expect("ODG detection succeeds: Bun stores it");
     assert_eq!(document.text, "");
     assert_eq!(document.markdown, None);

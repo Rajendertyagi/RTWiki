@@ -120,7 +120,10 @@ mod tests {
 
   #[test]
   fn unknown_arguments_never_discard_a_recognised_flag() {
-    assert_eq!(parse(&["--port", "8081", "--unknown-flag"]).port, Some(8081));
+    assert_eq!(
+      parse(&["--port", "8081", "--unknown-flag"]).port,
+      Some(8081)
+    );
     assert!(parse(&["--browser", "--unknown-flag"]).browser);
     assert!(parse(&["--no-open", "--unknown-flag"]).no_open);
   }

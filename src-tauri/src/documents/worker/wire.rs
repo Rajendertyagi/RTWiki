@@ -85,9 +85,6 @@ pub(super) fn error_from_wire(wire: WireError) -> DocumentParseError {
     "extract_failed" => DocumentParseError::ExtractFailed {
       detail: detail.unwrap_or(RefusalDetail::Malformed),
     },
-    _ => DocumentParseError::WorkerFailed(format!(
-      "unrecognised worker refusal: {}",
-      wire.reason
-    )),
+    _ => DocumentParseError::WorkerFailed(format!("unrecognised worker refusal: {}", wire.reason)),
   }
 }

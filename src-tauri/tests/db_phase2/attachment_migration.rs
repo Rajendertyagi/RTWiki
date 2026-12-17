@@ -104,9 +104,11 @@ async fn pre007_backfill_copies_bytes_drops_stored_name_and_records() {
   );
   let data: Vec<u8> = worker
     .submit(|conn| {
-      Ok(conn.query_row("SELECT data FROM attachments WHERE id = 'att1'", [], |r| {
-        r.get::<_, Vec<u8>>(0)
-      })?)
+      Ok(
+        conn.query_row("SELECT data FROM attachments WHERE id = 'att1'", [], |r| {
+          r.get::<_, Vec<u8>>(0)
+        })?,
+      )
     })
     .await
     .expect("read backfilled blob");
@@ -145,7 +147,9 @@ async fn pre007_incomplete_backfill_stands_down_without_throwing() {
     "008 unrecorded while incomplete: {names:?}"
   );
   assert!(
-    !names.iter().any(|n| n == "011_signatureless_attachment_bytes"),
+    !names
+      .iter()
+      .any(|n| n == "011_signatureless_attachment_bytes"),
     "011 stands down while stored_name exists: {names:?}"
   );
   let (stored_name, data): (String, Option<Vec<u8>>) = worker
@@ -254,9 +258,11 @@ async fn pre014_vacuum_branch_enables_auto_vacuum_and_backfills() {
   );
   let data: Vec<u8> = worker
     .submit(|conn| {
-      Ok(conn.query_row("SELECT data FROM attachments WHERE id = 'att1'", [], |r| {
-        r.get::<_, Vec<u8>>(0)
-      })?)
+      Ok(
+        conn.query_row("SELECT data FROM attachments WHERE id = 'att1'", [], |r| {
+          r.get::<_, Vec<u8>>(0)
+        })?,
+      )
     })
     .await
     .expect("read backfilled blob");

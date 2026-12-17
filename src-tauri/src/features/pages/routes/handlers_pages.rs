@@ -20,10 +20,7 @@ use super::*;
     (status = 400, description = "Invalid query"),
   )
 )]
-pub(crate) async fn list_pages(
-  State(state): State<Arc<AppState>>,
-  req: Request<Body>,
-) -> Response {
+pub(crate) async fn list_pages(State(state): State<Arc<AppState>>, req: Request<Body>) -> Response {
   let query = req.uri().query().map(str::to_string);
   // `c.req.query('q') || undefined`: an empty value is no search.
   let search = query_first(query.as_deref(), "q").filter(|value| !value.is_empty());
@@ -86,7 +83,10 @@ pub(crate) async fn list_pages(
     (status = 400, description = "Invalid input"),
   )
 )]
-pub(crate) async fn create_page(State(state): State<Arc<AppState>>, req: Request<Body>) -> Response {
+pub(crate) async fn create_page(
+  State(state): State<Arc<AppState>>,
+  req: Request<Body>,
+) -> Response {
   let body = match read_page_body(req).await {
     Ok(body) => body,
     Err(response) => return response,

@@ -26,13 +26,13 @@
 #[path = "../common/mod.rs"]
 mod common;
 
+mod ai_reads;
 mod envelopes;
+mod file_notes;
+mod manifest;
+mod markdown;
 mod preview_confirm;
 mod routing;
-mod ai_reads;
-mod markdown;
-mod manifest;
-mod file_notes;
 
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
@@ -41,7 +41,7 @@ use rtwiki_lib::core::db::DbWorker;
 use rtwiki_lib::core::state::AppState;
 use rtwiki_lib::documents::worker::ParserWorkerPool;
 use rtwiki_lib::features::import::models::{
-    IngestDependencies, IngestFileInput, IngestRejectionReason,
+  IngestDependencies, IngestFileInput, IngestRejectionReason,
 };
 use rtwiki_lib::features::import::pipeline::prepare_import;
 use rtwiki_lib::http::build_router;
@@ -68,63 +68,62 @@ const REAL_PNG: &[u8] = &[
 ];
 
 fn corpus(name: &str) -> Vec<u8> {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/parser-corpus")
-        .join(name);
-    std::fs::read(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
+  let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+    .join("tests/fixtures/parser-corpus")
+    .join(name);
+  std::fs::read(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
 }
 
 fn png_with_dimensions(width: u32, height: u32) -> Vec<u8> {
-    let mut png = REAL_PNG.to_vec();
-    png[16..20].copy_from_slice(&width.to_be_bytes());
-    png[20..24].copy_from_slice(&height.to_be_bytes());
-    png
+  let mut png = REAL_PNG.to_vec();
+  png[16..20].copy_from_slice(&width.to_be_bytes());
+  png[20..24].copy_from_slice(&height.to_be_bytes());
+  png
 }
 
 struct Fixture {
-    worker: Arc<DbWorker>,
-    state: Arc<AppState>,
-    router: axum::Router,
-    _temp: common::TempDir,
+  worker: Arc<DbWorker>,
+  state: Arc<AppState>,
+  router: axum::Router,
+  _temp: common::TempDir,
 }
 
 fn make_fixture() -> Fixture {
-    let temp = common::TempDir::new();
-    let web_dir = temp.join("web");
-    std::fs::create_dir_all(&web_dir).expect("web dir");
-    std::fs::write(
-        web_dir.join("index.html"),
-        "<!DOCTYPE html><html><head><title>RTWiki</title></head><body></body></html>",
-    )
-    .expect("index");
-    let db_path = temp.join("data").join("rtwiki.sqlite");
-    let attachments_dir = temp.join("data").join("attachments");
-    let worker = Arc::new(
-        DbWorker::start_blocking(db_path, attachments_dir, common::test_logger())
-            .expect("db worker starts"),
-    );
-    let config = create_config(
-        &temp.join("base"),
-        CreateConfigOverrides {
-            host: Some("127.0.0.1".to_string()),
-            port: Some(8080),
-        },
-    );
-    let pool = Arc::new(ParserWorkerPool::with_exe(
-        PathBuf::from(env!("CARGO_BIN_EXE_rtwiki")),
-        2,
-    ));
-    let state = Arc::new(
-        AppState::new(config, web_dir, worker.clone(), common::test_logger())
-            .with_parser_pool(pool),
-    );
-    let router = build_router(state.clone()).expect("build router");
-    Fixture {
-        worker,
-        state,
-        router,
-        _temp: temp,
-    }
+  let temp = common::TempDir::new();
+  let web_dir = temp.join("web");
+  std::fs::create_dir_all(&web_dir).expect("web dir");
+  std::fs::write(
+    web_dir.join("index.html"),
+    "<!DOCTYPE html><html><head><title>RTWiki</title></head><body></body></html>",
+  )
+  .expect("index");
+  let db_path = temp.join("data").join("rtwiki.sqlite");
+  let attachments_dir = temp.join("data").join("attachments");
+  let worker = Arc::new(
+    DbWorker::start_blocking(db_path, attachments_dir, common::test_logger())
+      .expect("db worker starts"),
+  );
+  let config = create_config(
+    &temp.join("base"),
+    CreateConfigOverrides {
+      host: Some("127.0.0.1".to_string()),
+      port: Some(8080),
+    },
+  );
+  let pool = Arc::new(ParserWorkerPool::with_exe(
+    PathBuf::from(env!("CARGO_BIN_EXE_rtwiki")),
+    2,
+  ));
+  let state = Arc::new(
+    AppState::new(config, web_dir, worker.clone(), common::test_logger()).with_parser_pool(pool),
+  );
+  let router = build_router(state.clone()).expect("build router");
+  Fixture {
+    worker,
+    state,
+    router,
+    _temp: temp,
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -133,68 +132,68 @@ fn make_fixture() -> Fixture {
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 struct Counts {
-    pages: i64,
-    attachments: i64,
-    import_sources: i64,
-    search_index: i64,
-    page_revisions: i64,
-    operation_log: i64,
+  pages: i64,
+  attachments: i64,
+  import_sources: i64,
+  search_index: i64,
+  page_revisions: i64,
+  operation_log: i64,
 }
 
 async fn counts(worker: &DbWorker) -> Counts {
-    worker
-        .submit(|conn| {
-            let scalar = |table: &str| {
-                conn.query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
-                    row.get::<_, i64>(0)
-                })
-            };
-            Ok(Counts {
-                pages: scalar("pages")?,
-                attachments: scalar("attachments")?,
-                import_sources: scalar("import_sources")?,
-                search_index: scalar("search_index")?,
-                page_revisions: scalar("page_revisions")?,
-                operation_log: scalar("operation_log")?,
-            })
+  worker
+    .submit(|conn| {
+      let scalar = |table: &str| {
+        conn.query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
+          row.get::<_, i64>(0)
         })
-        .await
-        .expect("counts")
+      };
+      Ok(Counts {
+        pages: scalar("pages")?,
+        attachments: scalar("attachments")?,
+        import_sources: scalar("import_sources")?,
+        search_index: scalar("search_index")?,
+        page_revisions: scalar("page_revisions")?,
+        operation_log: scalar("operation_log")?,
+      })
+    })
+    .await
+    .expect("counts")
 }
 
 async fn scalar(worker: &DbWorker, sql: &'static str) -> i64 {
-    worker
-        .submit(move |conn| Ok(conn.query_row(sql, [], |row| row.get::<_, i64>(0))?))
-        .await
-        .expect("scalar")
+  worker
+    .submit(move |conn| Ok(conn.query_row(sql, [], |row| row.get::<_, i64>(0))?))
+    .await
+    .expect("scalar")
 }
 
 async fn page_row(worker: &DbWorker, id: &str) -> Option<(String, String, Option<String>, i64)> {
-    let id = id.to_string();
-    worker
-        .submit(move |conn| {
-            let row = conn
-                .query_row(
-                    "SELECT page_type, content, parent_id, version FROM pages WHERE id = ?",
-                    rusqlite::params![id],
-                    |row| {
-                        Ok((
-                            row.get::<_, String>(0)?,
-                            row.get::<_, String>(1)?,
-                            row.get::<_, Option<String>>(2)?,
-                            row.get::<_, i64>(3)?,
-                        ))
-                    },
-                )
-                .ok();
-            Ok(row)
-        })
-        .await
-        .expect("page row")
+  let id = id.to_string();
+  worker
+    .submit(move |conn| {
+      let row = conn
+        .query_row(
+          "SELECT page_type, content, parent_id, version FROM pages WHERE id = ?",
+          rusqlite::params![id],
+          |row| {
+            Ok((
+              row.get::<_, String>(0)?,
+              row.get::<_, String>(1)?,
+              row.get::<_, Option<String>>(2)?,
+              row.get::<_, i64>(3)?,
+            ))
+          },
+        )
+        .ok();
+      Ok(row)
+    })
+    .await
+    .expect("page row")
 }
 
 async fn enable_ai_tools(worker: &DbWorker) {
-    worker
+  worker
         .submit(|conn| {
             conn.execute(
                 "INSERT INTO settings (key, value) VALUES ('ai.tools', ?1) \
@@ -210,115 +209,115 @@ async fn enable_ai_tools(worker: &DbWorker) {
 }
 
 async fn upload(router: &axum::Router, name: &str, mime: &str, bytes: &[u8]) -> (String, Value) {
-    let res = post_multipart(
-        router,
-        "/api/attachments",
-        &[file_part("file", name, mime, bytes)],
-    )
-    .await;
-    assert_eq!(
-        res.status,
-        StatusCode::CREATED,
-        "upload {name}: {:?}",
-        res.json()
-    );
-    let body = res.json();
-    let id = body["attachment"]["id"]
-        .as_str()
-        .expect("attachment id")
-        .to_string();
-    (id, body)
+  let res = post_multipart(
+    router,
+    "/api/attachments",
+    &[file_part("file", name, mime, bytes)],
+  )
+  .await;
+  assert_eq!(
+    res.status,
+    StatusCode::CREATED,
+    "upload {name}: {:?}",
+    res.json()
+  );
+  let body = res.json();
+  let id = body["attachment"]["id"]
+    .as_str()
+    .expect("attachment id")
+    .to_string();
+  (id, body)
 }
 
 async fn preview_id_of(preview: &Response) -> String {
-    assert_eq!(
-        preview.status,
-        StatusCode::OK,
-        "preview: {:?}",
-        preview.json()
-    );
-    preview.json()["previewId"]
-        .as_str()
-        .expect("preview id")
-        .to_string()
+  assert_eq!(
+    preview.status,
+    StatusCode::OK,
+    "preview: {:?}",
+    preview.json()
+  );
+  preview.json()["previewId"]
+    .as_str()
+    .expect("preview id")
+    .to_string()
 }
 
 async fn confirm(router: &axum::Router, preview_id: &str, extra: Value) -> Response {
-    let mut body = json!({"previewId": preview_id});
-    if let Some(object) = extra.as_object() {
-        for (key, value) in object {
-            body[key] = value.clone();
-        }
+  let mut body = json!({"previewId": preview_id});
+  if let Some(object) = extra.as_object() {
+    for (key, value) in object {
+      body[key] = value.clone();
     }
-    post_json(router, "/api/import/confirm", body).await
+  }
+  post_json(router, "/api/import/confirm", body).await
 }
 
 /// A minimal stored ZIP.
 fn zip_with_entries(entries: &[(&str, Vec<u8>)]) -> Vec<u8> {
-    fn crc32(data: &[u8]) -> u32 {
-        let mut crc = 0xffff_ffffu32;
-        for &byte in data {
-            crc ^= byte as u32;
-            for _ in 0..8 {
-                crc = if crc & 1 != 0 {
-                    (crc >> 1) ^ 0xedb8_8320
-                } else {
-                    crc >> 1
-                };
-            }
-        }
-        !crc
+  fn crc32(data: &[u8]) -> u32 {
+    let mut crc = 0xffff_ffffu32;
+    for &byte in data {
+      crc ^= byte as u32;
+      for _ in 0..8 {
+        crc = if crc & 1 != 0 {
+          (crc >> 1) ^ 0xedb8_8320
+        } else {
+          crc >> 1
+        };
+      }
     }
-    let mut bytes: Vec<u8> = Vec::new();
-    let mut central: Vec<u8> = Vec::new();
-    for (name, data) in entries {
-        let offset = bytes.len() as u32;
-        let name = name.as_bytes();
-        let crc = crc32(data);
-        // Local header.
-        bytes.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
-        bytes.extend_from_slice(&20u16.to_le_bytes());
-        bytes.extend_from_slice(&0u16.to_le_bytes());
-        bytes.extend_from_slice(&0u16.to_le_bytes());
-        bytes.extend_from_slice(&0u16.to_le_bytes());
-        bytes.extend_from_slice(&0u16.to_le_bytes());
-        bytes.extend_from_slice(&crc.to_le_bytes());
-        bytes.extend_from_slice(&(data.len() as u32).to_le_bytes());
-        bytes.extend_from_slice(&(data.len() as u32).to_le_bytes());
-        bytes.extend_from_slice(&(name.len() as u16).to_le_bytes());
-        bytes.extend_from_slice(&0u16.to_le_bytes());
-        bytes.extend_from_slice(name);
-        bytes.extend_from_slice(data);
-        // Central directory entry.
-        central.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
-        central.extend_from_slice(&20u16.to_le_bytes());
-        central.extend_from_slice(&20u16.to_le_bytes());
-        central.extend_from_slice(&0u16.to_le_bytes());
-        central.extend_from_slice(&0u16.to_le_bytes());
-        central.extend_from_slice(&0u16.to_le_bytes());
-        central.extend_from_slice(&0u16.to_le_bytes());
-        central.extend_from_slice(&crc.to_le_bytes());
-        central.extend_from_slice(&(data.len() as u32).to_le_bytes());
-        central.extend_from_slice(&(data.len() as u32).to_le_bytes());
-        central.extend_from_slice(&(name.len() as u16).to_le_bytes());
-        central.extend_from_slice(&0u16.to_le_bytes());
-        central.extend_from_slice(&0u16.to_le_bytes());
-        central.extend_from_slice(&0u16.to_le_bytes());
-        central.extend_from_slice(&0u16.to_le_bytes());
-        central.extend_from_slice(&0u32.to_le_bytes());
-        central.extend_from_slice(&offset.to_le_bytes());
-        central.extend_from_slice(name);
-    }
-    let cd_offset = bytes.len() as u32;
-    let cd_size = central.len() as u32;
-    bytes.extend_from_slice(&central);
-    bytes.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+    !crc
+  }
+  let mut bytes: Vec<u8> = Vec::new();
+  let mut central: Vec<u8> = Vec::new();
+  for (name, data) in entries {
+    let offset = bytes.len() as u32;
+    let name = name.as_bytes();
+    let crc = crc32(data);
+    // Local header.
+    bytes.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+    bytes.extend_from_slice(&20u16.to_le_bytes());
     bytes.extend_from_slice(&0u16.to_le_bytes());
     bytes.extend_from_slice(&0u16.to_le_bytes());
-    bytes.extend_from_slice(&(entries.len() as u16).to_le_bytes());
-    bytes.extend_from_slice(&(entries.len() as u16).to_le_bytes());
-    bytes.extend_from_slice(&cd_size.to_le_bytes());
-    bytes.extend_from_slice(&cd_offset.to_le_bytes());
     bytes.extend_from_slice(&0u16.to_le_bytes());
-    bytes
+    bytes.extend_from_slice(&0u16.to_le_bytes());
+    bytes.extend_from_slice(&crc.to_le_bytes());
+    bytes.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    bytes.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    bytes.extend_from_slice(&(name.len() as u16).to_le_bytes());
+    bytes.extend_from_slice(&0u16.to_le_bytes());
+    bytes.extend_from_slice(name);
+    bytes.extend_from_slice(data);
+    // Central directory entry.
+    central.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+    central.extend_from_slice(&20u16.to_le_bytes());
+    central.extend_from_slice(&20u16.to_le_bytes());
+    central.extend_from_slice(&0u16.to_le_bytes());
+    central.extend_from_slice(&0u16.to_le_bytes());
+    central.extend_from_slice(&0u16.to_le_bytes());
+    central.extend_from_slice(&0u16.to_le_bytes());
+    central.extend_from_slice(&crc.to_le_bytes());
+    central.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    central.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    central.extend_from_slice(&(name.len() as u16).to_le_bytes());
+    central.extend_from_slice(&0u16.to_le_bytes());
+    central.extend_from_slice(&0u16.to_le_bytes());
+    central.extend_from_slice(&0u16.to_le_bytes());
+    central.extend_from_slice(&0u16.to_le_bytes());
+    central.extend_from_slice(&0u32.to_le_bytes());
+    central.extend_from_slice(&offset.to_le_bytes());
+    central.extend_from_slice(name);
+  }
+  let cd_offset = bytes.len() as u32;
+  let cd_size = central.len() as u32;
+  bytes.extend_from_slice(&central);
+  bytes.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+  bytes.extend_from_slice(&0u16.to_le_bytes());
+  bytes.extend_from_slice(&0u16.to_le_bytes());
+  bytes.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+  bytes.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+  bytes.extend_from_slice(&cd_size.to_le_bytes());
+  bytes.extend_from_slice(&cd_offset.to_le_bytes());
+  bytes.extend_from_slice(&0u16.to_le_bytes());
+  bytes
 }

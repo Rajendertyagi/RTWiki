@@ -1,16 +1,15 @@
 //! Import handlers: the single-file import plus the preview/confirm flow.
 
 use super::fields::{
-    expected_json_int, expected_json_string, page_type_enum_error, parse_items, parse_source,
-    resolve_options, validate_import_fields, FieldValuePolicy, ImportItemFields,
-    DEFAULT_SOURCE_TEXT,
+  expected_json_int, expected_json_string, page_type_enum_error, parse_items, parse_source,
+  resolve_options, validate_import_fields, FieldValuePolicy, ImportItemFields, DEFAULT_SOURCE_TEXT,
 };
 use super::multipart::{
-    import_multipart_error_response, read_multipart_with_limit, MultipartPolicy,
+  import_multipart_error_response, read_multipart_with_limit, MultipartPolicy,
 };
 use super::response::{
-    attachment_json, deps_for, failure_response, ingest_input, page_json, provenance_json,
-    warnings_json, ImportMultipartForm,
+  attachment_json, deps_for, failure_response, ingest_input, page_json, provenance_json,
+  warnings_json, ImportMultipartForm,
 };
 use crate::core::config;
 use crate::core::error::json_error_with_code;
@@ -21,13 +20,13 @@ use crate::features::pages::diagrams::parse_rich_content;
 use crate::features::pages::models::{is_schema_uuid, PageType};
 use crate::features::pages::routes::{check_title, enum_error, received};
 use crate::http::read_json_with_limit;
-use futures_util::StreamExt;
 use axum::{
-    extract::{Request, State},
-    http::StatusCode,
-    response::{IntoResponse, Response},
-    Json,
+  extract::{Request, State},
+  http::StatusCode,
+  response::{IntoResponse, Response},
+  Json,
 };
+use futures_util::StreamExt;
 use serde_json::{json, Value};
 use std::sync::Arc;
 
@@ -46,609 +45,587 @@ use std::sync::Arc;
     )
 )]
 pub(crate) async fn import_file(State(state): State<Arc<AppState>>, req: Request) -> Response {
-    let form = match read_multipart_with_limit(
-        req,
-        config::PROVISIONAL_MAX_ATTACHMENT_SIZE_BYTES as usize,
-        MultipartPolicy::RequireMultipart,
-    )
-    .await
-    {
-        Ok(form) => form,
-        Err(err) => return import_multipart_error_response(err),
-    };
+  let form = match read_multipart_with_limit(
+    req,
+    config::PROVISIONAL_MAX_ATTACHMENT_SIZE_BYTES as usize,
+    MultipartPolicy::RequireMultipart,
+  )
+  .await
+  {
+    Ok(form) => form,
+    Err(err) => return import_multipart_error_response(err),
+  };
 
-    let Some(file) = form.last_file("file") else {
-        return json_error_with_code(StatusCode::BAD_REQUEST, "No file was provided.", "no_file");
-    };
-    let fields = match validate_import_fields(&form, FieldValuePolicy::Last) {
-        Ok(fields) => fields,
-        Err(message) => {
-            return json_error_with_code(StatusCode::BAD_REQUEST, &message, "invalid_field")
-        }
-    };
-    let items = match parse_items(fields.items.as_deref()) {
-        Ok(items) => items,
-        Err(message) => {
-            return json_error_with_code(StatusCode::BAD_REQUEST, &message, "invalid_field")
-        }
-    };
-    let options = resolve_options(&fields, items.first());
-
-    if let Err((message, code)) =
-        parse_source(fields.source.as_deref().unwrap_or(DEFAULT_SOURCE_TEXT))
-    {
-        return json_error_with_code(StatusCode::BAD_REQUEST, &message, code);
+  let Some(file) = form.last_file("file") else {
+    return json_error_with_code(StatusCode::BAD_REQUEST, "No file was provided.", "no_file");
+  };
+  let fields = match validate_import_fields(&form, FieldValuePolicy::Last) {
+    Ok(fields) => fields,
+    Err(message) => {
+      return json_error_with_code(StatusCode::BAD_REQUEST, &message, "invalid_field")
     }
+  };
+  let items = match parse_items(fields.items.as_deref()) {
+    Ok(items) => items,
+    Err(message) => {
+      return json_error_with_code(StatusCode::BAD_REQUEST, &message, "invalid_field")
+    }
+  };
+  let options = resolve_options(&fields, items.first());
 
-    let input = ingest_input(
-        file,
-        &options,
-        fields.parent_id.clone(),
-        fields.icon,
-        fields.color,
+  if let Err((message, code)) =
+    parse_source(fields.source.as_deref().unwrap_or(DEFAULT_SOURCE_TEXT))
+  {
+    return json_error_with_code(StatusCode::BAD_REQUEST, &message, code);
+  }
+
+  let input = ingest_input(
+    file,
+    &options,
+    fields.parent_id.clone(),
+    fields.icon,
+    fields.color,
+  );
+  let deps = deps_for(&state);
+  let committed = match pipeline::ingest_file(&state.db, input, &deps).await {
+    Ok(committed) => committed,
+    Err(CommitError::Refused(failure)) => return failure_response(&failure),
+    Err(CommitError::Validation(message)) => {
+      return json_error_with_code(StatusCode::BAD_REQUEST, &message, "invalid_field")
+    }
+    Err(CommitError::Internal(_)) => {
+      return json_error_with_code(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "The import could not be completed.",
+        "internal",
+      )
+    }
+  };
+
+  // An `attach` import legitimately creates no page; only an explicit
+  // page-creating intent treats a missing page id as an internal failure.
+  if committed.page_id.is_none()
+    && matches!(
+      options.intent,
+      Some(ImportIntent::Convert) | Some(ImportIntent::FileNote)
+    )
+  {
+    return json_error_with_code(
+      StatusCode::INTERNAL_SERVER_ERROR,
+      "The import did not create a page.",
+      "internal",
     );
-    let deps = deps_for(&state);
-    let committed = match pipeline::ingest_file(&state.db, input, &deps).await {
-        Ok(committed) => committed,
-        Err(CommitError::Refused(failure)) => return failure_response(&failure),
-        Err(CommitError::Validation(message)) => {
-            return json_error_with_code(StatusCode::BAD_REQUEST, &message, "invalid_field")
-        }
-        Err(CommitError::Internal(_)) => {
-            return json_error_with_code(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "The import could not be completed.",
-                "internal",
-            )
-        }
-    };
+  }
 
-    // An `attach` import legitimately creates no page; only an explicit
-    // page-creating intent treats a missing page id as an internal failure.
-    if committed.page_id.is_none()
-        && matches!(options.intent, Some(ImportIntent::Convert) | Some(ImportIntent::FileNote))
-    {
-        return json_error_with_code(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "The import did not create a page.",
-            "internal",
-        );
-    }
+  // Readback is diagnostic: the commit already succeeded, so a miss here
+  // must not turn a successful import into a 500 that invites a duplicate.
+  // The three records are read in ONE database job: each submit is a round
+  // trip through the single worker, and they share one consistent snapshot.
+  let page_id = committed.page_id.clone();
+  let attachment_id = committed.attachment_id.clone();
+  let (page, attachment, provenance) = state
+    .db
+    .submit(move |conn| {
+      use crate::features::attachments::models::AttachmentVisibility;
+      use crate::features::attachments::repo as attachments_repo;
+      let page = page_id.as_deref().and_then(|id| {
+        crate::features::pages::repo::get_page_core(conn, id)
+          .ok()
+          .flatten()
+      });
+      let attachment =
+        attachments_repo::get_attachment_core(conn, &attachment_id, AttachmentVisibility::Living)
+          .ok()
+          .flatten();
+      let provenance = page_id.as_deref().and_then(|id| {
+        attachments_repo::get_import_source_by_page_core(conn, id)
+          .ok()
+          .flatten()
+      });
+      Ok::<_, crate::core::error::CoreError>((page, attachment, provenance))
+    })
+    .await
+    .unwrap_or((None, None, None));
+  // Diagnostics only: the commit already succeeded, so a miss is logged and
+  // the ids are still answered (Bun's `import_readback_incomplete`).
+  if attachment.is_none()
+    || (committed.page_id.is_some() && (page.is_none() || provenance.is_none()))
+  {
+    state.logger.warn(
+      "Import readback incomplete after commit",
+      &[
+        ("event", json!("import_readback_incomplete")),
+        ("pageFound", json!(page.is_some())),
+        ("attachmentFound", json!(attachment.is_some())),
+        ("provenanceFound", json!(provenance.is_some())),
+      ],
+    );
+  }
 
-    // Readback is diagnostic: the commit already succeeded, so a miss here
-    // must not turn a successful import into a 500 that invites a duplicate.
-    // The three records are read in ONE database job: each submit is a round
-    // trip through the single worker, and they share one consistent snapshot.
-    let page_id = committed.page_id.clone();
-    let attachment_id = committed.attachment_id.clone();
-    let (page, attachment, provenance) = state
-        .db
-        .submit(move |conn| {
-            use crate::features::attachments::models::AttachmentVisibility;
-            use crate::features::attachments::repo as attachments_repo;
-            let page = page_id.as_deref().and_then(|id| {
-                crate::features::pages::repo::get_page_core(conn, id)
-                    .ok()
-                    .flatten()
-            });
-            let attachment = attachments_repo::get_attachment_core(
-                conn,
-                &attachment_id,
-                AttachmentVisibility::Living,
-            )
-            .ok()
-            .flatten();
-            let provenance = page_id.as_deref().and_then(|id| {
-                attachments_repo::get_import_source_by_page_core(conn, id)
-                    .ok()
-                    .flatten()
-            });
-            Ok::<_, crate::core::error::CoreError>((page, attachment, provenance))
-        })
-        .await
-        .unwrap_or((None, None, None));
-    // Diagnostics only: the commit already succeeded, so a miss is logged and
-    // the ids are still answered (Bun's `import_readback_incomplete`).
-    if attachment.is_none()
-        || (committed.page_id.is_some() && (page.is_none() || provenance.is_none()))
-    {
-        state.logger.warn(
-            "Import readback incomplete after commit",
-            &[
-                ("event", json!("import_readback_incomplete")),
-                ("pageFound", json!(page.is_some())),
-                ("attachmentFound", json!(attachment.is_some())),
-                ("provenanceFound", json!(provenance.is_some())),
-            ],
-        );
-    }
+  let page_value = match (&page, &committed.page_id) {
+    (Some(page), _) => page_json(page),
+    (None, Some(id)) => json!({"id": id}),
+    (None, None) => Value::Null,
+  };
+  let attachment_value = match &attachment {
+    Some(record) => attachment_json(record),
+    None => json!({
+        "id": committed.attachment_id,
+        "mimeType": committed.mime_type,
+        "byteSize": committed.byte_size,
+    }),
+  };
+  let provenance_value = match (&provenance, &committed.page_id) {
+    (Some(record), _) => provenance_json(record),
+    (None, Some(id)) => json!({
+        "pageId": id,
+        "attachmentId": committed.attachment_id,
+        "sourceKind": "file",
+        "originalName": file.file_name,
+    }),
+    (None, None) => Value::Null,
+  };
 
-    let page_value = match (&page, &committed.page_id) {
-        (Some(page), _) => page_json(page),
-        (None, Some(id)) => json!({"id": id}),
-        (None, None) => Value::Null,
-    };
-    let attachment_value = match &attachment {
-        Some(record) => attachment_json(record),
-        None => json!({
-            "id": committed.attachment_id,
-            "mimeType": committed.mime_type,
-            "byteSize": committed.byte_size,
-        }),
-    };
-    let provenance_value = match (&provenance, &committed.page_id) {
-        (Some(record), _) => provenance_json(record),
-        (None, Some(id)) => json!({
-            "pageId": id,
-            "attachmentId": committed.attachment_id,
-            "sourceKind": "file",
-            "originalName": file.file_name,
-        }),
-        (None, None) => Value::Null,
-    };
-
-    (
-        StatusCode::CREATED,
-        Json(json!({
-            "page": page_value,
-            "attachment": attachment_value,
-            "provenance": provenance_value,
-            "warnings": warnings_json(&committed.warnings),
-        })),
-    )
-        .into_response()
+  (
+    StatusCode::CREATED,
+    Json(json!({
+        "page": page_value,
+        "attachment": attachment_value,
+        "provenance": provenance_value,
+        "warnings": warnings_json(&committed.warnings),
+    })),
+  )
+    .into_response()
 }
 
 /// `POST /api/import/preview` (undocumented): runs the real detection and
 /// conversion stage without opening the database, then holds the prepared
 /// descriptors in the process-local store.
 fn preview_page_json(prepared: &mut PreparedImport) -> Value {
-    let mut page = serde_json::Map::new();
-    page.insert(
-        "title".to_string(),
-        json!(prepared
-            .page
-            .as_ref()
-            .map(|page| page.title.clone())
-            .unwrap_or_else(|| prepared.attachment.original_name.clone())),
-    );
-    page.insert(
-        "pageType".to_string(),
-        json!(prepared
-            .page
-            .as_ref()
-            .map(|page| page.page_type.as_str())
-            .unwrap_or("markdown")),
-    );
-    page.insert("byteSize".to_string(), json!(prepared.byte_size));
-    page.insert(
-        "originalName".to_string(),
-        json!(prepared.attachment.original_name),
-    );
-    page.insert("mimeType".to_string(), json!(prepared.mime_type));
-    page.insert("warnings".to_string(), warnings_json(&prepared.warnings));
-    page.insert(
-        "intent".to_string(),
-        json!(prepared
-            .intent
-            .unwrap_or(if prepared.page.is_none() {
-                ImportIntent::Attach
-            } else {
-                ImportIntent::Convert
-            })
-            .as_str()),
-    );
-    page.insert(
-        "targetType".to_string(),
-        match &prepared.page {
-            Some(page) => json!(page.page_type.as_str()),
-            None => Value::Null,
-        },
-    );
-    if let Some(detected) = &prepared.detected_format {
-        page.insert("detectedFormat".to_string(), json!(detected));
+  let mut page = serde_json::Map::new();
+  page.insert(
+    "title".to_string(),
+    json!(prepared
+      .page
+      .as_ref()
+      .map(|page| page.title.clone())
+      .unwrap_or_else(|| prepared.attachment.original_name.clone())),
+  );
+  page.insert(
+    "pageType".to_string(),
+    json!(prepared
+      .page
+      .as_ref()
+      .map(|page| page.page_type.as_str())
+      .unwrap_or("markdown")),
+  );
+  page.insert("byteSize".to_string(), json!(prepared.byte_size));
+  page.insert(
+    "originalName".to_string(),
+    json!(prepared.attachment.original_name),
+  );
+  page.insert("mimeType".to_string(), json!(prepared.mime_type));
+  page.insert("warnings".to_string(), warnings_json(&prepared.warnings));
+  page.insert(
+    "intent".to_string(),
+    json!(prepared
+      .intent
+      .unwrap_or(if prepared.page.is_none() {
+        ImportIntent::Attach
+      } else {
+        ImportIntent::Convert
+      })
+      .as_str()),
+  );
+  page.insert(
+    "targetType".to_string(),
+    match &prepared.page {
+      Some(page) => json!(page.page_type.as_str()),
+      None => Value::Null,
+    },
+  );
+  if let Some(detected) = &prepared.detected_format {
+    page.insert("detectedFormat".to_string(), json!(detected));
+  }
+  // Taken, not cloned: the stored descriptor never needs the Markdown
+  // (confirm does not read it), so the response owns it from here on.
+  if let Some(markdown) = prepared.markdown.take() {
+    if !markdown.is_empty() {
+      page.insert("markdown".to_string(), json!(markdown));
     }
-    // Taken, not cloned: the stored descriptor never needs the Markdown
-    // (confirm does not read it), so the response owns it from here on.
-    if let Some(markdown) = prepared.markdown.take() {
-        if !markdown.is_empty() {
-            page.insert("markdown".to_string(), json!(markdown));
-        }
-    }
-    Value::Object(page)
+  }
+  Value::Object(page)
 }
 
 pub(super) async fn preview_import(State(state): State<Arc<AppState>>, req: Request) -> Response {
-    let form = match read_multipart_with_limit(
-        req,
-        config::PROVISIONAL_MAX_ATTACHMENT_SIZE_BYTES as usize,
-        MultipartPolicy::RequireMultipart,
-    )
-    .await
-    {
-        Ok(form) => form,
-        Err(err) => return import_multipart_error_response(err),
-    };
+  let form = match read_multipart_with_limit(
+    req,
+    config::PROVISIONAL_MAX_ATTACHMENT_SIZE_BYTES as usize,
+    MultipartPolicy::RequireMultipart,
+  )
+  .await
+  {
+    Ok(form) => form,
+    Err(err) => return import_multipart_error_response(err),
+  };
 
-    let files = form.files("file");
-    if files.is_empty() {
-        return json_error_with_code(StatusCode::BAD_REQUEST, "No file was provided.", "no_file");
+  let files = form.files("file");
+  if files.is_empty() {
+    return json_error_with_code(StatusCode::BAD_REQUEST, "No file was provided.", "no_file");
+  }
+  // Refused before anything is detected or converted: the store would
+  // refuse the batch anyway, only after every file had been parsed.
+  let max_files = state.preview_store.max_files_per_preview();
+  if files.len() > max_files {
+    return json_error_with_code(
+      StatusCode::BAD_REQUEST,
+      &format!("A preview may contain at most {max_files} files."),
+      "invalid_field",
+    );
+  }
+  let fields = match validate_import_fields(&form, FieldValuePolicy::First) {
+    Ok(fields) => fields,
+    Err(message) => {
+      return json_error_with_code(StatusCode::BAD_REQUEST, &message, "invalid_field")
     }
-    // Refused before anything is detected or converted: the store would
-    // refuse the batch anyway, only after every file had been parsed.
-    let max_files = state.preview_store.max_files_per_preview();
-    if files.len() > max_files {
-        return json_error_with_code(
-            StatusCode::BAD_REQUEST,
-            &format!("A preview may contain at most {max_files} files."),
-            "invalid_field",
-        );
+  };
+  let items = match parse_items(fields.items.as_deref()) {
+    Ok(items) => items,
+    Err(message) => {
+      return json_error_with_code(StatusCode::BAD_REQUEST, &message, "invalid_field")
     }
-    let fields = match validate_import_fields(&form, FieldValuePolicy::First) {
-        Ok(fields) => fields,
-        Err(message) => {
-            return json_error_with_code(StatusCode::BAD_REQUEST, &message, "invalid_field")
-        }
-    };
-    let items = match parse_items(fields.items.as_deref()) {
-        Ok(items) => items,
-        Err(message) => {
-            return json_error_with_code(StatusCode::BAD_REQUEST, &message, "invalid_field")
-        }
-    };
-    if let Err((message, code)) =
-        parse_source(fields.source.as_deref().unwrap_or(DEFAULT_SOURCE_TEXT))
-    {
-        return json_error_with_code(StatusCode::BAD_REQUEST, &message, code);
-    }
+  };
+  if let Err((message, code)) =
+    parse_source(fields.source.as_deref().unwrap_or(DEFAULT_SOURCE_TEXT))
+  {
+    return json_error_with_code(StatusCode::BAD_REQUEST, &message, code);
+  }
 
-    let deps = deps_for(&state);
-    let inputs: Vec<IngestFileInput> = files
-        .iter()
-        .enumerate()
-        .map(|(index, file)| {
-            let options = resolve_options(&fields, items.get(index));
-            ingest_input(
-                file,
-                &options,
-                fields.parent_id.clone(),
-                fields.icon,
-                fields.color,
-            )
-        })
-        .collect();
-    // Two preparations at a time, in submission order: the parser pool is the
-    // real bound, and this stops one request from queueing every file at once.
-    // A failure ends the stream and is answered exactly as before.
-    let results: Vec<_> = futures_util::stream::iter(inputs)
-        .map(|input| {
-            let deps = &deps;
-            async move { pipeline::prepare_import(&input, deps).await }
-        })
-        .buffered(2)
-        .collect()
-        .await;
-    let mut prepareds: Vec<PreparedImport> = Vec::with_capacity(results.len());
-    for result in results {
-        match result {
-            Ok(prepared) => prepareds.push(prepared),
-            Err(failure) => return failure_response(&failure),
-        }
+  let deps = deps_for(&state);
+  let inputs: Vec<IngestFileInput> = files
+    .iter()
+    .enumerate()
+    .map(|(index, file)| {
+      let options = resolve_options(&fields, items.get(index));
+      ingest_input(
+        file,
+        &options,
+        fields.parent_id.clone(),
+        fields.icon,
+        fields.color,
+      )
+    })
+    .collect();
+  // Two preparations at a time, in submission order: the parser pool is the
+  // real bound, and this stops one request from queueing every file at once.
+  // A failure ends the stream and is answered exactly as before.
+  let results: Vec<_> = futures_util::stream::iter(inputs)
+    .map(|input| {
+      let deps = &deps;
+      async move { pipeline::prepare_import(&input, deps).await }
+    })
+    .buffered(2)
+    .collect()
+    .await;
+  let mut prepareds: Vec<PreparedImport> = Vec::with_capacity(results.len());
+  for result in results {
+    match result {
+      Ok(prepared) => prepareds.push(prepared),
+      Err(failure) => return failure_response(&failure),
     }
+  }
 
-    // `preview_page_json` takes the Markdown out of each descriptor, so the
-    // stored preview keeps only what confirm needs.
-    let pages_value: Vec<Value> = prepareds.iter_mut().map(preview_page_json).collect();
-    let Some(preview_id) = state.preview_store.store(prepareds) else {
-        return json_error_with_code(
-            StatusCode::BAD_REQUEST,
-            &format!("A preview may contain at most {max_files} files."),
-            "invalid_field",
-        );
-    };
-    (
-        StatusCode::OK,
-        Json(json!({
-            "previewId": preview_id,
-            "pages": pages_value,
-        })),
-    )
-        .into_response()
+  // `preview_page_json` takes the Markdown out of each descriptor, so the
+  // stored preview keeps only what confirm needs.
+  let pages_value: Vec<Value> = prepareds.iter_mut().map(preview_page_json).collect();
+  let Some(preview_id) = state.preview_store.store(prepareds) else {
+    return json_error_with_code(
+      StatusCode::BAD_REQUEST,
+      &format!("A preview may contain at most {max_files} files."),
+      "invalid_field",
+    );
+  };
+  (
+    StatusCode::OK,
+    Json(json!({
+        "previewId": preview_id,
+        "pages": pages_value,
+    })),
+  )
+    .into_response()
 }
 
 /// `DELETE /api/import/preview/{id}` (undocumented): releases a cancelled
 /// preview. Idempotent; unknown ids are a successful no-op.
 pub(super) async fn discard_preview(
-    State(state): State<Arc<AppState>>,
-    axum::extract::Path(id): axum::extract::Path<String>,
+  State(state): State<Arc<AppState>>,
+  axum::extract::Path(id): axum::extract::Path<String>,
 ) -> Response {
-    let _ = state.preview_store.discard(&id);
-    Json(json!({"ok": true})).into_response()
+  let _ = state.preview_store.discard(&id);
+  Json(json!({"ok": true})).into_response()
 }
 
 /// `POST /api/import/confirm` (undocumented): consumes a preview and commits
 /// every prepared item in ONE transaction.
 pub(super) async fn confirm_import(State(state): State<Arc<AppState>>, req: Request) -> Response {
-    let read = match read_json_with_limit(req, config::MAX_PAGE_JSON_BODY_BYTES).await {
-        Ok(value) => value,
-        Err(response) => return response,
-    };
-    let body = match read.as_object() {
-        Some(object) => object,
-        None => {
-            return json_error_with_code(
-                StatusCode::BAD_REQUEST,
-                &format!(
-                    "Invalid input: expected object, received {}",
-                    received(Some(&read))
-                ),
-                "invalid_field",
-            )
-        }
-    };
-
-    // ConfirmImportSchema: previewId, parentId?, items? (declaration order).
-    let preview_id = match body.get("previewId") {
-        None => {
-            return json_error_with_code(
-                StatusCode::BAD_REQUEST,
-                "Invalid input: expected string, received undefined",
-                "invalid_field",
-            )
-        }
-        Some(Value::String(text)) => {
-            if !is_schema_uuid(text) {
-                return json_error_with_code(
-                    StatusCode::BAD_REQUEST,
-                    "Invalid UUID",
-                    "invalid_field",
-                );
-            }
-            text.clone()
-        }
-        Some(other) => {
-            return json_error_with_code(
-                StatusCode::BAD_REQUEST,
-                &format!(
-                    "Invalid input: expected string, received {}",
-                    received(Some(other))
-                ),
-                "invalid_field",
-            )
-        }
-    };
-    let mut parent_override: Option<Option<String>> = None;
-    match body.get("parentId") {
-        None => {}
-        Some(Value::Null) => parent_override = Some(None),
-        Some(Value::String(text)) => {
-            if !is_schema_uuid(text) {
-                return json_error_with_code(
-                    StatusCode::BAD_REQUEST,
-                    "Invalid UUID",
-                    "invalid_field",
-                );
-            }
-            parent_override = Some(Some(text.clone()));
-        }
-        Some(other) => {
-            return json_error_with_code(
-                StatusCode::BAD_REQUEST,
-                &format!(
-                    "Invalid input: expected string, received {}",
-                    received(Some(other))
-                ),
-                "invalid_field",
-            )
-        }
+  let read = match read_json_with_limit(req, config::MAX_PAGE_JSON_BODY_BYTES).await {
+    Ok(value) => value,
+    Err(response) => return response,
+  };
+  let body = match read.as_object() {
+    Some(object) => object,
+    None => {
+      return json_error_with_code(
+        StatusCode::BAD_REQUEST,
+        &format!(
+          "Invalid input: expected object, received {}",
+          received(Some(&read))
+        ),
+        "invalid_field",
+      )
     }
-    let items: Vec<ImportItemFields> = match body.get("items") {
-        None => Vec::new(),
-        Some(Value::Array(values)) => {
-            let mut parsed = Vec::with_capacity(values.len());
-            for value in values {
-                match parse_confirm_item(value) {
-                    Ok(item) => parsed.push(item),
-                    Err(message) => {
-                        return json_error_with_code(
-                            StatusCode::BAD_REQUEST,
-                            &message,
-                            "invalid_field",
-                        )
-                    }
-                }
-            }
-            parsed
-        }
-        Some(other) => {
-            return json_error_with_code(
-                StatusCode::BAD_REQUEST,
-                &format!(
-                    "Invalid input: expected array, received {}",
-                    received(Some(other))
-                ),
-                "invalid_field",
-            )
-        }
-    };
+  };
 
-    // Consumed on read: a second confirm cannot duplicate the pages.
-    let Some(prepareds) = state.preview_store.take(&preview_id) else {
-        return json_error_with_code(
+  // ConfirmImportSchema: previewId, parentId?, items? (declaration order).
+  let preview_id = match body.get("previewId") {
+    None => {
+      return json_error_with_code(
+        StatusCode::BAD_REQUEST,
+        "Invalid input: expected string, received undefined",
+        "invalid_field",
+      )
+    }
+    Some(Value::String(text)) => {
+      if !is_schema_uuid(text) {
+        return json_error_with_code(StatusCode::BAD_REQUEST, "Invalid UUID", "invalid_field");
+      }
+      text.clone()
+    }
+    Some(other) => {
+      return json_error_with_code(
+        StatusCode::BAD_REQUEST,
+        &format!(
+          "Invalid input: expected string, received {}",
+          received(Some(other))
+        ),
+        "invalid_field",
+      )
+    }
+  };
+  let mut parent_override: Option<Option<String>> = None;
+  match body.get("parentId") {
+    None => {}
+    Some(Value::Null) => parent_override = Some(None),
+    Some(Value::String(text)) => {
+      if !is_schema_uuid(text) {
+        return json_error_with_code(StatusCode::BAD_REQUEST, "Invalid UUID", "invalid_field");
+      }
+      parent_override = Some(Some(text.clone()));
+    }
+    Some(other) => {
+      return json_error_with_code(
+        StatusCode::BAD_REQUEST,
+        &format!(
+          "Invalid input: expected string, received {}",
+          received(Some(other))
+        ),
+        "invalid_field",
+      )
+    }
+  }
+  let items: Vec<ImportItemFields> = match body.get("items") {
+    None => Vec::new(),
+    Some(Value::Array(values)) => {
+      let mut parsed = Vec::with_capacity(values.len());
+      for value in values {
+        match parse_confirm_item(value) {
+          Ok(item) => parsed.push(item),
+          Err(message) => {
+            return json_error_with_code(StatusCode::BAD_REQUEST, &message, "invalid_field")
+          }
+        }
+      }
+      parsed
+    }
+    Some(other) => {
+      return json_error_with_code(
+        StatusCode::BAD_REQUEST,
+        &format!(
+          "Invalid input: expected array, received {}",
+          received(Some(other))
+        ),
+        "invalid_field",
+      )
+    }
+  };
+
+  // Consumed on read: a second confirm cannot duplicate the pages.
+  let Some(prepareds) = state.preview_store.take(&preview_id) else {
+    return json_error_with_code(
+      StatusCode::BAD_REQUEST,
+      "This preview has expired. Preview the file again.",
+      "invalid_field",
+    );
+  };
+
+  // Revalidate the server-produced descriptor against the same page schema
+  // the create route uses before the transaction opens.
+  let mut renamed: Vec<PreparedImport> = Vec::with_capacity(prepareds.len());
+  for (index, prepared) in prepareds.into_iter().enumerate() {
+    let item = items.get(index);
+    if let Some(item) = item {
+      if let Some(intent) = item.intent {
+        if Some(intent) != prepared.intent {
+          return json_error_with_code(
             StatusCode::BAD_REQUEST,
-            "This preview has expired. Preview the file again.",
+            "The import intent changed. Preview the file again.",
             "invalid_field",
-        );
-    };
-
-    // Revalidate the server-produced descriptor against the same page schema
-    // the create route uses before the transaction opens.
-    let mut renamed: Vec<PreparedImport> = Vec::with_capacity(prepareds.len());
-    for (index, prepared) in prepareds.into_iter().enumerate() {
-        let item = items.get(index);
-        if let Some(item) = item {
-            if let Some(intent) = item.intent {
-                if Some(intent) != prepared.intent {
-                    return json_error_with_code(
-                        StatusCode::BAD_REQUEST,
-                        "The import intent changed. Preview the file again.",
-                        "invalid_field",
-                    );
-                }
-            }
-            if let Some(target) = item.target_type {
-                if let Some(page) = &prepared.page {
-                    if target != page.page_type {
-                        return json_error_with_code(
-                            StatusCode::BAD_REQUEST,
-                            "The import target changed. Preview the file again.",
-                            "invalid_field",
-                        );
-                    }
-                }
-            }
+          );
         }
-        let mut next = prepared;
-        if let Some(title) = item.and_then(|item| item.title.clone()) {
-            if next.page.is_some() {
-                if let Err(message) = check_title(&title) {
-                    return json_error_with_code(StatusCode::BAD_REQUEST, &message, "invalid_field");
-                }
-                if let Some(page) = next.page.as_mut() {
-                    page.title = title;
-                }
-            }
+      }
+      if let Some(target) = item.target_type {
+        if let Some(page) = &prepared.page {
+          if target != page.page_type {
+            return json_error_with_code(
+              StatusCode::BAD_REQUEST,
+              "The import target changed. Preview the file again.",
+              "invalid_field",
+            );
+          }
         }
-        if let Some(content) = item.and_then(|item| item.content.clone()) {
-            if let Some(page) = next.page.as_mut() {
-                if page.page_type == PageType::Rich {
-                    if let Err(error) = parse_rich_content(&content) {
-                        return json_error_with_code(
-                            StatusCode::BAD_REQUEST,
-                            &error,
-                            "invalid_field",
-                        );
-                    }
-                    page.content = content;
-                } else {
-                    return json_error_with_code(
-                        StatusCode::BAD_REQUEST,
-                        "Pre-converted content is only supported for Rich Note imports.",
-                        "invalid_field",
-                    );
-                }
-            }
+      }
+    }
+    let mut next = prepared;
+    if let Some(title) = item.and_then(|item| item.title.clone()) {
+      if next.page.is_some() {
+        if let Err(message) = check_title(&title) {
+          return json_error_with_code(StatusCode::BAD_REQUEST, &message, "invalid_field");
         }
-        if let Some(page) = &next.page {
-            if page.page_type == PageType::Rich && parse_rich_content(&page.content).is_err() {
-                return json_error_with_code(
+        if let Some(page) = next.page.as_mut() {
+          page.title = title;
+        }
+      }
+    }
+    if let Some(content) = item.and_then(|item| item.content.clone()) {
+      if let Some(page) = next.page.as_mut() {
+        if page.page_type == PageType::Rich {
+          if let Err(error) = parse_rich_content(&content) {
+            return json_error_with_code(StatusCode::BAD_REQUEST, &error, "invalid_field");
+          }
+          page.content = content;
+        } else {
+          return json_error_with_code(
+            StatusCode::BAD_REQUEST,
+            "Pre-converted content is only supported for Rich Note imports.",
+            "invalid_field",
+          );
+        }
+      }
+    }
+    if let Some(page) = &next.page {
+      if page.page_type == PageType::Rich && parse_rich_content(&page.content).is_err() {
+        return json_error_with_code(
                     StatusCode::UNPROCESSABLE_ENTITY,
                     "This file could not be converted to a Rich Note. Please try again or choose a different target type.",
                     "conversion_failed",
                 );
-            }
-            if let Err(message) = check_title(&page.title) {
-                return json_error_with_code(StatusCode::BAD_REQUEST, &message, "invalid_field");
-            }
-            if let Some(parent) = &page.parent_id {
-                if !is_schema_uuid(parent) {
-                    return json_error_with_code(
-                        StatusCode::BAD_REQUEST,
-                        "Invalid UUID",
-                        "invalid_field",
-                    );
-                }
-            }
+      }
+      if let Err(message) = check_title(&page.title) {
+        return json_error_with_code(StatusCode::BAD_REQUEST, &message, "invalid_field");
+      }
+      if let Some(parent) = &page.parent_id {
+        if !is_schema_uuid(parent) {
+          return json_error_with_code(StatusCode::BAD_REQUEST, "Invalid UUID", "invalid_field");
         }
-        renamed.push(next);
+      }
     }
+    renamed.push(next);
+  }
 
-    let to_commit: Vec<PreparedImport> = match parent_override {
-        None => renamed,
-        Some(override_parent) => renamed
-            .into_iter()
-            .map(|mut prepared| {
-                if let Some(page) = prepared.page.as_mut() {
-                    page.parent_id = override_parent.clone();
-                }
-                prepared
-            })
-            .collect(),
-    };
+  let to_commit: Vec<PreparedImport> = match parent_override {
+    None => renamed,
+    Some(override_parent) => renamed
+      .into_iter()
+      .map(|mut prepared| {
+        if let Some(page) = prepared.page.as_mut() {
+          page.parent_id = override_parent.clone();
+        }
+        prepared
+      })
+      .collect(),
+  };
 
-    let committed = match pipeline::commit_prepared_imports(&state.db, to_commit).await {
-        Ok(committed) => committed,
-        Err(CommitError::Refused(failure)) => return failure_response(&failure),
-        Err(CommitError::Validation(message)) => {
-            return json_error_with_code(StatusCode::BAD_REQUEST, &message, "invalid_field")
-        }
-        Err(CommitError::Internal(_)) => {
-            return json_error_with_code(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "The import could not be completed.",
-                "internal",
-            )
-        }
-    };
-
-    let mut pages: Vec<Value> = Vec::new();
-    let mut warnings: Vec<Value> = Vec::new();
-    for item in &committed {
-        if let Some(page_id) = &item.page_id {
-            if let Ok(Some(page)) = crate::features::pages::service::get_page(&state.db, page_id).await
-            {
-                pages.push(page_json(&page));
-            }
-        }
-        if let Value::Array(entries) = warnings_json(&item.warnings) {
-            warnings.extend(entries);
-        }
+  let committed = match pipeline::commit_prepared_imports(&state.db, to_commit).await {
+    Ok(committed) => committed,
+    Err(CommitError::Refused(failure)) => return failure_response(&failure),
+    Err(CommitError::Validation(message)) => {
+      return json_error_with_code(StatusCode::BAD_REQUEST, &message, "invalid_field")
     }
-    (
-        StatusCode::CREATED,
-        Json(json!({"pages": pages, "warnings": warnings})),
-    )
-        .into_response()
+    Err(CommitError::Internal(_)) => {
+      return json_error_with_code(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "The import could not be completed.",
+        "internal",
+      )
+    }
+  };
+
+  let mut pages: Vec<Value> = Vec::new();
+  let mut warnings: Vec<Value> = Vec::new();
+  for item in &committed {
+    if let Some(page_id) = &item.page_id {
+      if let Ok(Some(page)) = crate::features::pages::service::get_page(&state.db, page_id).await {
+        pages.push(page_json(&page));
+      }
+    }
+    if let Value::Array(entries) = warnings_json(&item.warnings) {
+      warnings.extend(entries);
+    }
+  }
+  (
+    StatusCode::CREATED,
+    Json(json!({"pages": pages, "warnings": warnings})),
+  )
+    .into_response()
 }
 
 /// One confirm-time item (`ImportItemFieldsSchema`).
 fn parse_confirm_item(value: &Value) -> Result<ImportItemFields, String> {
-    let Value::Object(object) = value else {
-        return Err(format!(
-            "Invalid input: expected object, received {}",
-            received(Some(value))
-        ));
-    };
-    let mut fields = ImportItemFields::default();
-    if let Some(value) = object.get("title") {
-        let title = expected_json_string(value)?;
-        check_title(&title)?;
-        fields.title = Some(title);
+  let Value::Object(object) = value else {
+    return Err(format!(
+      "Invalid input: expected object, received {}",
+      received(Some(value))
+    ));
+  };
+  let mut fields = ImportItemFields::default();
+  if let Some(value) = object.get("title") {
+    let title = expected_json_string(value)?;
+    check_title(&title)?;
+    fields.title = Some(title);
+  }
+  if let Some(value) = object.get("intent") {
+    let text = expected_json_string(value)?;
+    fields.intent = Some(
+      ImportIntent::from_str_exact(&text)
+        .ok_or_else(|| enum_error(&["convert", "attach", "file-note"]))?,
+    );
+  }
+  if let Some(value) = object.get("targetType") {
+    let text = expected_json_string(value)?;
+    fields.target_type = Some(PageType::from_str_exact(&text).ok_or_else(page_type_enum_error)?);
+  }
+  if let Some(value) = object.get("targetPageId") {
+    let text = expected_json_string(value)?;
+    if !is_schema_uuid(&text) {
+      return Err("Invalid UUID".to_string());
     }
-    if let Some(value) = object.get("intent") {
-        let text = expected_json_string(value)?;
-        fields.intent = Some(
-            ImportIntent::from_str_exact(&text)
-                .ok_or_else(|| enum_error(&["convert", "attach", "file-note"]))?,
-        );
-    }
-    if let Some(value) = object.get("targetType") {
-        let text = expected_json_string(value)?;
-        fields.target_type =
-            Some(PageType::from_str_exact(&text).ok_or_else(page_type_enum_error)?);
-    }
-    if let Some(value) = object.get("targetPageId") {
-        let text = expected_json_string(value)?;
-        if !is_schema_uuid(&text) {
-            return Err("Invalid UUID".to_string());
-        }
-        fields.target_page_id = Some(text);
-    }
-    if let Some(value) = object.get("expectedVersion") {
-        fields.expected_version = Some(expected_json_int(value, 1)?);
-    }
-    if let Some(value) = object.get("content") {
-        fields.content = Some(expected_json_string(value)?);
-    }
-    Ok(fields)
+    fields.target_page_id = Some(text);
+  }
+  if let Some(value) = object.get("expectedVersion") {
+    fields.expected_version = Some(expected_json_int(value, 1)?);
+  }
+  if let Some(value) = object.get("content") {
+    fields.content = Some(expected_json_string(value)?);
+  }
+  Ok(fields)
 }

@@ -154,7 +154,10 @@ fn http_get(port: u16, path: &str) -> String {
 }
 
 fn response_body(response: &str) -> &str {
-  response.split_once("\r\n\r\n").map(|(_, body)| body).unwrap_or("")
+  response
+    .split_once("\r\n\r\n")
+    .map(|(_, body)| body)
+    .unwrap_or("")
 }
 
 async fn start_running(fixture: &Fixture) -> Arc<EmbeddedBackend> {
@@ -184,7 +187,10 @@ async fn an_interrupted_restore_refuses_to_create_an_empty_database() {
   let error = start_backend(&fixture.paths, fixture.options(0))
     .await
     .expect_err("an interrupted restore must refuse startup");
-  assert!(matches!(error, BackendError::InterruptedRestore(_)), "{error}");
+  assert!(
+    matches!(error, BackendError::InterruptedRestore(_)),
+    "{error}"
+  );
   assert!(error.to_string().contains("did not finish"), "{error}");
   assert!(
     !fixture.paths.database_path.exists(),
@@ -208,7 +214,9 @@ async fn kept_pre_restore_files_from_a_completed_restore_do_not_block_startup() 
   .expect("pre-restore file");
 
   let backend = start_running(&fixture).await;
-  let outcome = backend.shutdown(Lifecycle::default_shutdown_deadline()).await;
+  let outcome = backend
+    .shutdown(Lifecycle::default_shutdown_deadline())
+    .await;
   assert!(matches!(outcome, ShutdownOutcome::Ok { .. }), "{outcome:?}");
 }
 
@@ -233,7 +241,10 @@ async fn the_watched_signal_runs_the_bounded_shutdown() {
   let outcome = waiter.await.expect("shutdown task");
   assert!(matches!(outcome, ShutdownOutcome::Ok { .. }), "{outcome:?}");
   assert!(backend.database_is_closed());
-  assert!(!fixture.marker().exists(), "a clean shutdown removes the marker");
+  assert!(
+    !fixture.marker().exists(),
+    "a clean shutdown removes the marker"
+  );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -250,7 +261,10 @@ async fn occupied_port_uses_buns_message_and_leaves_no_marker() {
   let message = error.to_string();
   assert!(message.contains(&format!("port {} is already in use", foreign.port)));
   assert!(message.contains("RTWiki has stopped."));
-  assert!(!fixture.marker().exists(), "the marker is never created on failure");
+  assert!(
+    !fixture.marker().exists(),
+    "the marker is never created on failure"
+  );
   // Every failure path closes the worker: the database is not left locked.
   assert!(
     database_is_openable(&fixture.paths.database_path),
@@ -265,7 +279,10 @@ async fn missing_web_assets_is_reported_before_the_database_opens() {
   let error = start_backend(&fixture.paths, fixture.options(0))
     .await
     .expect_err("missing assets must refuse to start");
-  assert!(matches!(error, BackendError::MissingWebAssets(_)), "{error}");
+  assert!(
+    matches!(error, BackendError::MissingWebAssets(_)),
+    "{error}"
+  );
   assert!(error.to_string().contains("web assets are missing"));
   assert!(
     !fixture.paths.database_path.exists(),
@@ -277,7 +294,10 @@ async fn missing_web_assets_is_reported_before_the_database_opens() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_existing_rtwiki_instance_is_borrowed_and_nothing_is_created() {
   let fixture = Fixture::new(true);
-  let other = HeldPort::new("200 OK", r#"{"status":"ok","app":"RTWiki","version":"0.1.0"}"#);
+  let other = HeldPort::new(
+    "200 OK",
+    r#"{"status":"ok","app":"RTWiki","version":"0.1.0"}"#,
+  );
   match start_backend(&fixture.paths, fixture.options(other.port))
     .await
     .expect("existing instance is not an error")
@@ -303,7 +323,10 @@ async fn configured_port_change_rebinds_in_process_and_closes_the_old_listener()
       url: format!("http://{HOST}:{old_port}/")
     }
   );
-  assert!(fixture.marker().exists(), "started backend marks a clean run");
+  assert!(
+    fixture.marker().exists(),
+    "started backend marks a clean run"
+  );
 
   // A port that is free right now, chosen without touching 8080.
   let new_port = {
@@ -330,7 +353,10 @@ async fn configured_port_change_rebinds_in_process_and_closes_the_old_listener()
     },
     "the new listener must serve /health"
   );
-  assert!(fixture.marker().exists(), "a rebind is not a restart of the run");
+  assert!(
+    fixture.marker().exists(),
+    "a rebind is not a restart of the run"
+  );
 
   // The settings API reports the live port, exactly as Bun's `getCurrentPort`.
   let settings_response = http_get(new_port, "/api/settings/server");
@@ -343,7 +369,9 @@ async fn configured_port_change_rebinds_in_process_and_closes_the_old_listener()
   assert_eq!(settings["port"], serde_json::json!(new_port));
   assert_eq!(settings["restartRequired"], serde_json::json!(false));
 
-  let outcome = backend.shutdown(Lifecycle::default_shutdown_deadline()).await;
+  let outcome = backend
+    .shutdown(Lifecycle::default_shutdown_deadline())
+    .await;
   assert!(matches!(outcome, ShutdownOutcome::Ok { .. }), "{outcome:?}");
 }
 
@@ -359,7 +387,11 @@ async fn a_failed_rebind_keeps_the_old_listener_serving() {
     .await
     .expect_err("an occupied new port must fail");
   match &error {
-    BackendError::RestartRefused { port, old_port: kept, .. } => {
+    BackendError::RestartRefused {
+      port,
+      old_port: kept,
+      ..
+    } => {
       assert_eq!(*port, foreign.port);
       assert_eq!(*kept, old_port);
     }
@@ -375,7 +407,9 @@ async fn a_failed_rebind_keeps_the_old_listener_serving() {
     "the rollback must restore the old listener"
   );
 
-  let outcome = backend.shutdown(Lifecycle::default_shutdown_deadline()).await;
+  let outcome = backend
+    .shutdown(Lifecycle::default_shutdown_deadline())
+    .await;
   assert!(matches!(outcome, ShutdownOutcome::Ok { .. }), "{outcome:?}");
 }
 
@@ -387,12 +421,22 @@ async fn clean_shutdown_stops_the_listener_checkpoints_and_removes_the_marker() 
   assert!(fixture.marker().exists());
   assert!(!backend.database_is_closed());
 
-  let outcome = backend.shutdown(Lifecycle::default_shutdown_deadline()).await;
+  let outcome = backend
+    .shutdown(Lifecycle::default_shutdown_deadline())
+    .await;
   assert!(
-    matches!(outcome, ShutdownOutcome::Ok { full_save_ok: Some(true) }),
+    matches!(
+      outcome,
+      ShutdownOutcome::Ok {
+        full_save_ok: Some(true)
+      }
+    ),
     "{outcome:?}"
   );
-  assert!(!fixture.marker().exists(), "a clean exit removes the marker");
+  assert!(
+    !fixture.marker().exists(),
+    "a clean exit removes the marker"
+  );
   assert!(backend.database_is_closed());
   assert_eq!(
     probe_existing_instance(HOST, port),
@@ -412,7 +456,10 @@ async fn the_http_shutdown_route_cancels_the_signal_the_shell_watches() {
   let port = backend.current_port();
 
   let token_response = http_get(port, "/api/shutdown/token");
-  assert!(token_response.starts_with("HTTP/1.1 200"), "{token_response}");
+  assert!(
+    token_response.starts_with("HTTP/1.1 200"),
+    "{token_response}"
+  );
   let token_json: serde_json::Value =
     serde_json::from_str(response_body(&token_response).trim()).expect("token JSON");
   let token = token_json
@@ -431,9 +478,14 @@ async fn the_http_shutdown_route_cancels_the_signal_the_shell_watches() {
   );
   assert!(response.starts_with("HTTP/1.1 202"), "{response}");
   assert!(response_body(&response).contains("shutting_down"));
-  assert!(signal.is_cancelled(), "the shell's watcher observes this token");
+  assert!(
+    signal.is_cancelled(),
+    "the shell's watcher observes this token"
+  );
 
   // The test plays the shell: run the bounded shutdown after the signal.
-  let outcome = backend.shutdown(Lifecycle::default_shutdown_deadline()).await;
+  let outcome = backend
+    .shutdown(Lifecycle::default_shutdown_deadline())
+    .await;
   assert!(matches!(outcome, ShutdownOutcome::Ok { .. }), "{outcome:?}");
 }

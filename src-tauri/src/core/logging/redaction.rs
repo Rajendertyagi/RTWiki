@@ -92,7 +92,11 @@ pub fn sanitize_path_for_log(path: &str, context: &PathRedactionContext) -> Stri
     .iter()
     .map(|(prefix, label)| (prefix.as_str(), *label))
     .collect();
-  rules.extend(owned.iter().map(|(prefix, label)| (prefix.as_str(), *label)));
+  rules.extend(
+    owned
+      .iter()
+      .map(|(prefix, label)| (prefix.as_str(), *label)),
+  );
   rules.sort_by_key(|(prefix, _)| std::cmp::Reverse(prefix.len()));
 
   for (prefix, label) in rules {

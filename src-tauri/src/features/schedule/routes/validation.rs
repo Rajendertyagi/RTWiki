@@ -55,7 +55,8 @@ pub(super) fn is_date_string(value: &str) -> bool {
   b.len() == 10
     && b[4] == b'-'
     && b[7] == b'-'
-    && b.iter()
+    && b
+      .iter()
       .enumerate()
       .all(|(i, c)| i == 4 || i == 7 || c.is_ascii_digit())
 }
@@ -63,10 +64,7 @@ pub(super) fn is_date_string(value: &str) -> bool {
 /// `YYYY-MM-DDTHH:mm` (`dateTimeString`, `schemas/schedule.ts:12-17`).
 pub(super) fn is_datetime_string(value: &str) -> bool {
   let b = value.as_bytes();
-  b.len() == 16
-    && b[10] == b'T'
-    && is_date_string(&value[..10])
-    && is_time_string(&value[11..])
+  b.len() == 16 && b[10] == b'T' && is_date_string(&value[..10]) && is_time_string(&value[11..])
 }
 
 /// Zod v4 string length counts Unicode code points (probed in
@@ -80,9 +78,11 @@ pub(super) fn check_string_length(
 ) -> Result<(), String> {
   let len = value.chars().count();
   if len < min {
-    return Err(min_message
-      .map(str::to_string)
-      .unwrap_or_else(|| format!("Too small: expected string to have >={min} characters")));
+    return Err(
+      min_message
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("Too small: expected string to have >={min} characters")),
+    );
   }
   if len > max {
     return Err(format!(
@@ -210,8 +210,9 @@ pub(super) fn time_field(obj: &Map<String, Value>, key: &str) -> Result<String, 
 
 pub(super) fn recurrence_kind_field(obj: &Map<String, Value>) -> Result<RecurrenceKind, String> {
   match obj.get("recurrenceKind").and_then(Value::as_str) {
-    Some(text) => RecurrenceKind::from_str_exact(text)
-      .ok_or_else(|| enum_error(&["weekly", "oneoff"])),
+    Some(text) => {
+      RecurrenceKind::from_str_exact(text).ok_or_else(|| enum_error(&["weekly", "oneoff"]))
+    }
     None => Err(enum_error(&["weekly", "oneoff"])),
   }
 }

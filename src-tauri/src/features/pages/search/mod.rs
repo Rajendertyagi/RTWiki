@@ -37,9 +37,11 @@ use html::{
 };
 
 pub use compose::compose_searchable_content;
-pub use html::{extract_searchable_html, SEARCH_EXTRACTION_MAX_CHARS, SEARCH_INDEX_MAX_CHARS, SEARCH_MAX_BLOCK_DEPTH};
+pub use html::{
+  extract_searchable_html, SEARCH_EXTRACTION_MAX_CHARS, SEARCH_INDEX_MAX_CHARS,
+  SEARCH_MAX_BLOCK_DEPTH,
+};
 pub use rich::{extract_searchable_content, extract_searchable_rich};
 
 #[cfg(test)]
 mod tests;
-

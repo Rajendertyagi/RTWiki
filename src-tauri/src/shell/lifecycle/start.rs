@@ -1,9 +1,7 @@
 use super::super::markers;
 use super::super::startup::{self, StartupDecision};
 use super::types::{Lifecycle, LifecycleOptions, StartupOutcome, StartupReport};
-use crate::core::config::{
-  APP_VERSION, ATTACHMENTS_DIR, BACKUPS_DIR,
-};
+use crate::core::config::{APP_VERSION, ATTACHMENTS_DIR, BACKUPS_DIR};
 use crate::core::error::{CoreError, Result as CoreResult};
 use crate::core::logging::SharedLogger;
 use crate::features::attachments::models::{
@@ -39,8 +37,8 @@ impl Lifecycle {
     // 1. Running-copy probe before touching anything. The caller may have
     // probed already (the shell does, before opening the database), so reuse
     // that result instead of paying for a second 2 s-bounded probe.
-    let probe = existing_instance_probe
-      .unwrap_or_else(|| startup::probe_existing_instance(&host, port));
+    let probe =
+      existing_instance_probe.unwrap_or_else(|| startup::probe_existing_instance(&host, port));
     match startup::decide_startup(&probe) {
       StartupDecision::ExitExistingInstance { url } => {
         logger.info(
@@ -85,10 +83,7 @@ impl Lifecycle {
     // is only available to Phase 9's shell wiring, so no path is logged here.
     logger.info(
       "RTWiki starting",
-      &[
-        ("event", json!("startup")),
-        ("version", json!(APP_VERSION)),
-      ],
+      &[("event", json!("startup")), ("version", json!(APP_VERSION))],
     );
     step(
       &logger,
@@ -113,8 +108,8 @@ impl Lifecycle {
     // 4. Leftover backup `.partial` files.
     step(&logger, "sweep_partial_backups", &[]);
     if !data_dir.as_os_str().is_empty() {
-      report.partial_backups_removed = sweep_partial_backups(&data_dir, logger.as_ref())
-        .map_err(CoreError::Io)?;
+      report.partial_backups_removed =
+        sweep_partial_backups(&data_dir, logger.as_ref()).map_err(CoreError::Io)?;
     }
 
     // 5. Recovery prune then trashed purge, one guarded step.
@@ -237,7 +232,8 @@ impl Lifecycle {
         schedule: Mutex::new(schedule),
         stop_accepting,
         stopped: AtomicBool::new(false),
-        restore_gate: restore_gate.unwrap_or_else(|| crate::features::backup::restore_gate().clone()),
+        restore_gate: restore_gate
+          .unwrap_or_else(|| crate::features::backup::restore_gate().clone()),
         shutdown: AsyncMutex::new(None),
       }),
       report,
@@ -247,10 +243,8 @@ impl Lifecycle {
 
 /// Bun's `step(name, detail)` helper (`bootstrap.ts:360-362`).
 pub(super) fn step(logger: &SharedLogger, name: &str, detail: &[(&str, serde_json::Value)]) {
-  let mut context: Vec<(&str, serde_json::Value)> = vec![
-    ("event", json!("bootstrap_step")),
-    ("step", json!(name)),
-  ];
+  let mut context: Vec<(&str, serde_json::Value)> =
+    vec![("event", json!("bootstrap_step")), ("step", json!(name))];
   context.extend(detail.iter().cloned());
   logger.info(&format!("Bootstrap step: {name}"), &context);
 }

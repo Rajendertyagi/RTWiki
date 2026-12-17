@@ -20,7 +20,10 @@ fn txt_and_md_pass_through_verbatim() {
 fn html_keeps_raw_markup_as_markdown() {
   let html = b"<html><body><h1>Title</h1></body></html>\n";
   let doc = extract(DocumentFormat::Html, html).unwrap();
-  assert_eq!(doc.markdown.as_deref(), Some(std::str::from_utf8(html).unwrap()));
+  assert_eq!(
+    doc.markdown.as_deref(),
+    Some(std::str::from_utf8(html).unwrap())
+  );
 }
 
 #[test]
@@ -95,7 +98,10 @@ fn parse_csv_validates_the_whole_file_but_keeps_bounded_rows() {
     late_bad.push_str(&format!("r{i},x\n"));
   }
   late_bad.push_str("bad\"quote,y\n");
-  assert!(parse_csv(&late_bad, 5).is_none(), "late malformed quote must still fail");
+  assert!(
+    parse_csv(&late_bad, 5).is_none(),
+    "late malformed quote must still fail"
+  );
 
   // Row count is the full file's, while only the bounded prefix is stored.
   let mut many = String::from("h\n");
@@ -123,7 +129,10 @@ fn tex_extracts_document_body_like_bun() {
   let doc = TexParser
     .extract(tex, DocumentFormat::Tex, &ParseLimits::default())
     .unwrap();
-  assert_eq!(doc.markdown.as_deref(), Some("SPIKE_TOKEN_TEX LaTeX body text."));
+  assert_eq!(
+    doc.markdown.as_deref(),
+    Some("SPIKE_TOKEN_TEX LaTeX body text.")
+  );
   assert_eq!(doc.text, "SPIKE_TOKEN_TEX LaTeX body text.");
   assert!(doc.warnings.is_empty());
 }

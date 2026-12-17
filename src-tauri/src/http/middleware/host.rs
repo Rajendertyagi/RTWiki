@@ -192,7 +192,10 @@ mod tests {
       "127.1.2.3:9999",
       "  127.0.0.1:8080  ",
     ] {
-      assert!(is_allowed_host(Some(host), CONFIGURED), "{host} must be allowed");
+      assert!(
+        is_allowed_host(Some(host), CONFIGURED),
+        "{host} must be allowed"
+      );
     }
   }
 
@@ -208,7 +211,10 @@ mod tests {
       "127.0.0.1.evil.example",
       "127.0.0.1evil.example",
     ] {
-      assert!(!is_allowed_host(Some(host), CONFIGURED), "{host} must be refused");
+      assert!(
+        !is_allowed_host(Some(host), CONFIGURED),
+        "{host} must be refused"
+      );
     }
   }
 
@@ -222,10 +228,16 @@ mod tests {
   #[test]
   fn prepared_host_check_matches_mixed_case() {
     // The middleware passes the AppState-precomputed lowercase host.
-    assert!(is_allowed_host_prepared(Some("Nas.Local:8080"), "nas.local"));
+    assert!(is_allowed_host_prepared(
+      Some("Nas.Local:8080"),
+      "nas.local"
+    ));
     assert!(is_allowed_host_prepared(Some("[::1]"), "nas.local"));
     assert!(is_allowed_host_prepared(None, "nas.local"));
-    assert!(!is_allowed_host_prepared(Some("attacker.example"), "nas.local"));
+    assert!(!is_allowed_host_prepared(
+      Some("attacker.example"),
+      "nas.local"
+    ));
   }
 
   #[test]
@@ -249,10 +261,21 @@ mod tests {
     // loopback by name, not bracketed, not the configured host.
     assert!(!is_allowed_host(Some("::1:8080"), CONFIGURED));
     for host in ["[1.2.3.4]", "[attacker.example]", "[anything]", "[::2]"] {
-      assert!(is_allowed_host(Some(host), CONFIGURED), "{host} bracketed fallback");
+      assert!(
+        is_allowed_host(Some(host), CONFIGURED),
+        "{host} bracketed fallback"
+      );
     }
-    for host in ["attacker.example", "attacker.example:8080", "::2", "2001:db8::1"] {
-      assert!(!is_allowed_host(Some(host), CONFIGURED), "{host} must be refused");
+    for host in [
+      "attacker.example",
+      "attacker.example:8080",
+      "::2",
+      "2001:db8::1",
+    ] {
+      assert!(
+        !is_allowed_host(Some(host), CONFIGURED),
+        "{host} must be refused"
+      );
     }
   }
 

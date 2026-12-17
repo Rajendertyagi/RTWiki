@@ -19,7 +19,11 @@ async fn openapi_schedule_paths_match_phase0_capture() {
       .get(path)
       .unwrap_or_else(|| panic!("Rust spec must contain {path}: {rust_paths:?}"));
     assert_eq!(rust_item, bun_item, "operation mismatch for {path}");
-    assert_eq!(rust_item.as_object().expect("operations").len(), 1, "{path}");
+    assert_eq!(
+      rust_item.as_object().expect("operations").len(),
+      1,
+      "{path}"
+    );
   }
   // No preset operations are documented, exactly as Bun.
   assert!(!rust_paths.contains_key("/api/schedule/presets"));
@@ -32,7 +36,10 @@ async fn openapi_schedule_paths_match_phase0_capture() {
     .map(String::as_str)
     .collect();
   let bun_order: Vec<&str> = bun_paths.keys().map(String::as_str).collect();
-  assert_eq!(rust_order, bun_order, "schedule path order must match Bun capture");
+  assert_eq!(
+    rust_order, bun_order,
+    "schedule path order must match Bun capture"
+  );
 }
 
 #[tokio::test]

@@ -58,7 +58,10 @@ fn diagram_update_pure_cases() {
   )
   .expect("update language");
   let blocks: Value = serde_json::from_str(&updated).expect("parse");
-  assert_eq!(blocks[0]["props"], json!({"language":"plantuml","backgroundColor":"red"}));
+  assert_eq!(
+    blocks[0]["props"],
+    json!({"language":"plantuml","backgroundColor":"red"})
+  );
 
   let updated = update_diagram_source(
     &PageType::Rich,

@@ -1,5 +1,5 @@
-use super::*;
 use super::rollback::*;
+use super::*;
 
 #[tokio::test]
 async fn a_reopen_failure_after_a_successful_rollback_is_surfaced() {
@@ -21,9 +21,9 @@ async fn a_reopen_failure_after_a_successful_rollback_is_surfaced() {
   )
   .await;
   match &outcome {
-    RestoreOutcome::Err(RestoreFailure::SwapFailed {
-      reopen_error, ..
-    }) => assert!(reopen_error.is_some(), "{reopen_error:?}"),
+    RestoreOutcome::Err(RestoreFailure::SwapFailed { reopen_error, .. }) => {
+      assert!(reopen_error.is_some(), "{reopen_error:?}")
+    }
     other => panic!("expected swap-failed: {other:?}"),
   }
   assert_eq!(fx.logger.count("error", "restore_reopen_failed"), 1);

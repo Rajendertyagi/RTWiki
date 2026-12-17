@@ -72,7 +72,8 @@ impl ExtractionWarning {
   pub fn empty_extraction() -> Self {
     ExtractionWarning {
       code: "empty_extraction".to_string(),
-      message: "Little or no text could be read from this document. It may be a scan needing OCR.".to_string(),
+      message: "Little or no text could be read from this document. It may be a scan needing OCR."
+        .to_string(),
     }
   }
 

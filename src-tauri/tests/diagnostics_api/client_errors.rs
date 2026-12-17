@@ -18,7 +18,10 @@ async fn client_error_accepts_valid_report_and_logs_it() {
   assert_eq!(context_value(ctx, "correlationId"), Some(json!("abcd1234")));
   assert_eq!(context_value(ctx, "report"), Some(json!("window_error")));
   assert_eq!(context_value(ctx, "pageType"), Some(json!("rich")));
-  assert_eq!(context_value(ctx, "component"), Some(json!("TestComponent")));
+  assert_eq!(
+    context_value(ctx, "component"),
+    Some(json!("TestComponent"))
+  );
 }
 
 #[tokio::test]
@@ -33,10 +36,19 @@ async fn client_error_refusals_match_bun_bodies() {
   )
   .await;
   assert_eq!(res.status, StatusCode::BAD_REQUEST, "{}", res.body);
-  assert_eq!(json_body(&res), json!({"error": "Expected application/json"}));
+  assert_eq!(
+    json_body(&res),
+    json!({"error": "Expected application/json"})
+  );
 
   // Malformed JSON.
-  let res = post_raw(&fx.router, "/api/client-errors", "application/json", "{ definitely not json").await;
+  let res = post_raw(
+    &fx.router,
+    "/api/client-errors",
+    "application/json",
+    "{ definitely not json",
+  )
+  .await;
   assert_eq!(res.status, StatusCode::BAD_REQUEST);
   assert_eq!(json_body(&res), json!({"error": "Invalid JSON"}));
 
@@ -59,7 +71,10 @@ async fn client_error_refusals_match_bun_bodies() {
   assert_eq!(res.status, StatusCode::BAD_REQUEST);
   assert_eq!(json_body(&res), json!({"error": "Invalid report"}));
 
-  assert!(fx.logger.client_error_contexts().is_empty(), "nothing logged");
+  assert!(
+    fx.logger.client_error_contexts().is_empty(),
+    "nothing logged"
+  );
 }
 
 #[tokio::test]
@@ -69,7 +84,13 @@ async fn client_error_body_cap_boundary() {
   // Exactly at the 8 KiB cap: accepted.
   let at_cap = padded_to(&base, 8 * 1024);
   assert_eq!(at_cap.len(), 8 * 1024);
-  let res = post_raw(&fx.router, "/api/client-errors", "application/json", &at_cap).await;
+  let res = post_raw(
+    &fx.router,
+    "/api/client-errors",
+    "application/json",
+    &at_cap,
+  )
+  .await;
   assert_eq!(res.status, StatusCode::OK, "{}", res.body);
   // One byte over: refused before parsing.
   let over = padded_to(&base, 8 * 1024 + 1);
@@ -221,7 +242,10 @@ async fn client_error_validation_edges() {
   let res = post_json(&fx.router, "/api/client-errors", &report).await;
   assert_eq!(res.status, StatusCode::OK, "{}", res.body);
   let contexts = fx.logger.client_error_contexts();
-  assert_eq!(context_value(&contexts[0], "pageType"), Some(json!("unknown")));
+  assert_eq!(
+    context_value(&contexts[0], "pageType"),
+    Some(json!("unknown"))
+  );
 
   // Present-but-null optional fields refuse (probed Zod behaviour).
   for key in ["pageType", "component", "clientTimestamp"] {
@@ -287,9 +311,8 @@ async fn client_error_written_to_log_file_shape() {
       max_rotated_files: 3,
     },
   ));
-  let state = Arc::new(
-    AppState::new(config, web_dir, worker, file_logger).with_shutdown_token(TOKEN),
-  );
+  let state =
+    Arc::new(AppState::new(config, web_dir, worker, file_logger).with_shutdown_token(TOKEN));
   let router = build_router(state).expect("build router");
   let mut report = valid_report();
   report["component"] = json!(format!("Comp {TOKEN}"));
@@ -297,7 +320,10 @@ async fn client_error_written_to_log_file_shape() {
   assert_eq!(res.status, StatusCode::OK, "{}", res.body);
 
   let text = std::fs::read_to_string(&log_path).expect("log file exists");
-  assert!(!text.contains(TOKEN), "token must never reach the log file: {text}");
+  assert!(
+    !text.contains(TOKEN),
+    "token must never reach the log file: {text}"
+  );
   let line = text
     .lines()
     .find(|l| l.contains("\"client_error\""))
@@ -324,7 +350,10 @@ async fn content_type_check_is_case_sensitive_like_bun() {
   )
   .await;
   assert_eq!(res.status, StatusCode::BAD_REQUEST, "{}", res.body);
-  assert_eq!(json_body(&res), json!({"error": "Expected application/json"}));
+  assert_eq!(
+    json_body(&res),
+    json!({"error": "Expected application/json"})
+  );
 
   // A parameterised media type still contains the substring and passes.
   let res = post_raw(

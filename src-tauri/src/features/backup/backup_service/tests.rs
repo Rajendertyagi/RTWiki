@@ -91,7 +91,10 @@ async fn the_slot_rename_reports_failure_when_the_hold_outlasts_the_retries() {
   let error = rename_with_retry(&from, &to, 2, Duration::from_millis(10))
     .await
     .expect_err("the hold outlasts the retries");
-  assert!(error.raw_os_error().is_some(), "a real sharing error: {error}");
+  assert!(
+    error.raw_os_error().is_some(),
+    "a real sharing error: {error}"
+  );
   drop(held);
   // The previous slot survives untouched.
   assert_eq!(std::fs::read(&to).expect("slot"), b"old");

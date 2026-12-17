@@ -19,10 +19,20 @@ fn round_c_coverage_fixtures_match_bun_dispositions() {
     "SPIKE_TOKEN_PDF_PAGE2",
     "SPIKE_TOKEN_PDF_PAGE3",
   ] {
-    assert!(doc.text.contains(token), "search text lost {token}: {}", doc.text);
+    assert!(
+      doc.text.contains(token),
+      "search text lost {token}: {}",
+      doc.text
+    );
   }
   assert!(
-    doc.markdown.as_deref().unwrap_or("").matches("\n---\n").count() >= 2,
+    doc
+      .markdown
+      .as_deref()
+      .unwrap_or("")
+      .matches("\n---\n")
+      .count()
+      >= 2,
     "page separators preserved: {:?}",
     doc.markdown
   );
@@ -54,7 +64,11 @@ fn round_c_coverage_fixtures_match_bun_dispositions() {
     "encrypted-aes-256.pdf",
   ] {
     let expected = reference.get(name).expect("reference row");
-    assert_eq!(expected["reason"].as_str(), Some("extract_failed"), "{name} Bun");
+    assert_eq!(
+      expected["reason"].as_str(),
+      Some("extract_failed"),
+      "{name} Bun"
+    );
     assert_eq!(expected["detail"].as_str(), Some("malformed"), "{name} Bun");
     assert_eq!(
       parse(name).unwrap_err(),
@@ -93,7 +107,11 @@ fn round_c_coverage_fixtures_match_bun_dispositions() {
   // sides leave comments and header/footer text out of the Markdown body.
   let doc = parse("comments-headers.docx").expect("docx parses");
   assert!(doc.text.contains("SPIKE_TOKEN_DOCX_BODY"));
-  assert!(!doc.markdown.as_deref().unwrap_or("").contains("SPIKE_TOKEN_DOCX_HEADER"));
+  assert!(!doc
+    .markdown
+    .as_deref()
+    .unwrap_or("")
+    .contains("SPIKE_TOKEN_DOCX_HEADER"));
   assert!(similarity("comments-headers.docx", &doc) >= 0.95);
 
   // PPTX speaker notes: notes text is extracted by both sides (Bun renders
@@ -114,8 +132,13 @@ fn zip_limits_refuse_pre_parse_under_small_overrides() {
     max_uncompressed_bytes: 1024 * 1024,
     ..Default::default()
   };
-  let err = parse_document(&bytes, Some(&manifest_mime("zip-bomb.docx")), &limits, &refs)
-    .unwrap_err();
+  let err = parse_document(
+    &bytes,
+    Some(&manifest_mime("zip-bomb.docx")),
+    &limits,
+    &refs,
+  )
+  .unwrap_err();
   assert_eq!(err.refusal_detail(), Some(RefusalDetail::LimitExceeded));
 
   // Entry-count bomb: 1200 entries, cap of 10.
@@ -133,7 +156,7 @@ fn zip_limits_refuse_pre_parse_under_small_overrides() {
     max_input_bytes: 1024,
     ..Default::default()
   };
-  let err = parse_document(&bytes, Some(&manifest_mime("sample.docx")), &limits, &refs)
-    .unwrap_err();
+  let err =
+    parse_document(&bytes, Some(&manifest_mime("sample.docx")), &limits, &refs).unwrap_err();
   assert_eq!(err.refusal_detail(), Some(RefusalDetail::LimitExceeded));
 }

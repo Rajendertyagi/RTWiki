@@ -145,14 +145,21 @@ async fn malformed_stored_content_answers_422() {
     format!("/api/pages/{page_id}/diagrams/0"),
   ] {
     let res = get(&fx.router, &path).await;
-    assert_eq!(res.status, StatusCode::UNPROCESSABLE_ENTITY, "{path}: {}", res.body);
+    assert_eq!(
+      res.status,
+      StatusCode::UNPROCESSABLE_ENTITY,
+      "{path}: {}",
+      res.body
+    );
     assert_eq!(
       json_body(&res),
       json!({"error": "Stored rich content is not valid JSON."}),
       "{path}"
     );
   }
-  let version = get_page_ok(&fx.router, &page_id).await["version"].as_i64().expect("version");
+  let version = get_page_ok(&fx.router, &page_id).await["version"]
+    .as_i64()
+    .expect("version");
   let res = patch_json(
     &fx.router,
     &patch_diagram_path(&page_id, "0"),
@@ -191,7 +198,12 @@ async fn malformed_stored_content_answers_422() {
     format!("/api/pages/{diagram_id}/diagrams/0"),
   ] {
     let res = get(&fx.router, &path).await;
-    assert_eq!(res.status, StatusCode::UNPROCESSABLE_ENTITY, "{path}: {}", res.body);
+    assert_eq!(
+      res.status,
+      StatusCode::UNPROCESSABLE_ENTITY,
+      "{path}: {}",
+      res.body
+    );
     assert!(json_body(&res)["error"].is_string(), "{path}");
   }
   let version = get_page_ok(&fx.router, &diagram_id).await["version"]
@@ -205,4 +217,3 @@ async fn malformed_stored_content_answers_422() {
   .await;
   assert_eq!(res.status, StatusCode::UNPROCESSABLE_ENTITY, "{}", res.body);
 }
-

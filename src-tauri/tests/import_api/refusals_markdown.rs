@@ -82,7 +82,10 @@ async fn markdown_route_converts_documents_and_refuses_legacy_and_unknown() {
     )],
   )
   .await;
-  let docx_id = res.json()["attachment"]["id"].as_str().expect("id").to_string();
+  let docx_id = res.json()["attachment"]["id"]
+    .as_str()
+    .expect("id")
+    .to_string();
   let md = get(&fx.router, &format!("/api/attachments/{docx_id}/markdown")).await;
   assert_eq!(md.status, StatusCode::OK, "{:?}", md.json());
   let body = md.json();
@@ -100,7 +103,10 @@ async fn markdown_route_converts_documents_and_refuses_legacy_and_unknown() {
     &[file_part("file", "report.pdf", "application/pdf", &pdf)],
   )
   .await;
-  let pdf_id = res.json()["attachment"]["id"].as_str().expect("id").to_string();
+  let pdf_id = res.json()["attachment"]["id"]
+    .as_str()
+    .expect("id")
+    .to_string();
   let md = get(&fx.router, &format!("/api/attachments/{pdf_id}/markdown")).await;
   assert_eq!(md.status, StatusCode::OK, "{:?}", md.json());
   assert!(md.json()["markdown"]
@@ -115,8 +121,15 @@ async fn markdown_route_converts_documents_and_refuses_legacy_and_unknown() {
     &[file_part("file", "old.doc", "application/msword", &legacy)],
   )
   .await;
-  let legacy_id = res.json()["attachment"]["id"].as_str().expect("id").to_string();
-  let md = get(&fx.router, &format!("/api/attachments/{legacy_id}/markdown")).await;
+  let legacy_id = res.json()["attachment"]["id"]
+    .as_str()
+    .expect("id")
+    .to_string();
+  let md = get(
+    &fx.router,
+    &format!("/api/attachments/{legacy_id}/markdown"),
+  )
+  .await;
   assert_eq!(md.status, StatusCode::UNPROCESSABLE_ENTITY);
   let body = md.json();
   assert_eq!(body["code"], json!("legacy_view_only"));
@@ -136,13 +149,20 @@ async fn markdown_route_converts_documents_and_refuses_legacy_and_unknown() {
   )
   .await;
   assert_eq!(res.status, StatusCode::CREATED, "{:?}", res.json());
-  let odg_id = res.json()["attachment"]["id"].as_str().expect("id").to_string();
+  let odg_id = res.json()["attachment"]["id"]
+    .as_str()
+    .expect("id")
+    .to_string();
   let md = get(&fx.router, &format!("/api/attachments/{odg_id}/markdown")).await;
   assert_eq!(md.status, StatusCode::UNPROCESSABLE_ENTITY);
   assert_eq!(md.json()["code"], json!("conversion_failed"));
 
   // Unknown id -> 404.
-  let md = get(&fx.router, &format!("/api/attachments/{MISSING_UUID}/markdown")).await;
+  let md = get(
+    &fx.router,
+    &format!("/api/attachments/{MISSING_UUID}/markdown"),
+  )
+  .await;
   assert_eq!(md.status, StatusCode::NOT_FOUND);
   assert_eq!(md.json(), json!({"error": "Not found"}));
 
@@ -153,10 +173,16 @@ async fn markdown_route_converts_documents_and_refuses_legacy_and_unknown() {
     &[file_part("file", "photo.png", "image/png", REAL_PNG)],
   )
   .await;
-  let image_id = res.json()["attachment"]["id"].as_str().expect("id").to_string();
+  let image_id = res.json()["attachment"]["id"]
+    .as_str()
+    .expect("id")
+    .to_string();
   let md = get(&fx.router, &format!("/api/attachments/{image_id}/markdown")).await;
   assert_eq!(md.status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
-  assert_eq!(md.json(), json!({"error": "Only documents can be converted"}));
+  assert_eq!(
+    md.json(),
+    json!({"error": "Only documents can be converted"})
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -170,10 +196,18 @@ async fn long_file_name_title_is_clamped_consistently() {
   let res = post_multipart(
     &fx.router,
     "/api/import",
-    &[file_part("file", &long_name, "text/markdown", b"# Long name\n\nBody")],
+    &[file_part(
+      "file",
+      &long_name,
+      "text/markdown",
+      b"# Long name\n\nBody",
+    )],
   )
   .await;
   assert_eq!(res.status, StatusCode::CREATED, "{:?}", res.json());
-  let title = res.json()["page"]["title"].as_str().expect("title").to_string();
+  let title = res.json()["page"]["title"]
+    .as_str()
+    .expect("title")
+    .to_string();
   assert!(title.chars().count() <= 200);
 }

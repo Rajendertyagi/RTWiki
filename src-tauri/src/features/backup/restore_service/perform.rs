@@ -1,3 +1,4 @@
+use super::super::models::{BackupCandidate, InspectOutcome, ValidationOutcome};
 use super::candidate::inspect_backup;
 use super::file_ops::{RealRestoreFileOps, RestoreFileOps};
 use super::gate::restore_gate;
@@ -5,7 +6,6 @@ use super::types::{
   default_restore_deadline, pre_restore_path, with_suffix, RestoreFailure, RestoreOutcome,
 };
 use super::PRE_RESTORE_SIDECARS;
-use super::super::models::{BackupCandidate, InspectOutcome, ValidationOutcome};
 use crate::core::config::DATABASE_FILENAME;
 use crate::core::db::DbWorker;
 use crate::core::logging::SharedLogger;
@@ -68,28 +68,25 @@ pub async fn perform_restore_with(
   // Serialised like Bun's event loop serialises two restore requests.
   let _gate = restore_gate().acquire().await;
 
-  let candidate: BackupCandidate = match inspect_backup_blocking(
-    data_dir.to_path_buf(),
-    filename.to_string(),
-    logger.clone(),
-  )
-  .await
-  {
-    Ok(InspectOutcome::Validation(ValidationOutcome::Ok(candidate))) => candidate,
-    Ok(InspectOutcome::Validation(outcome @ ValidationOutcome::Err(_))) => {
-      return RestoreOutcome::Err(RestoreFailure::Invalid(outcome));
-    }
-    Ok(InspectOutcome::Unavailable) => return RestoreOutcome::Err(RestoreFailure::Unavailable),
-    Ok(InspectOutcome::PathOutsideBackups(filename)) => {
-      return RestoreOutcome::Err(RestoreFailure::PathOutsideBackups(filename));
-    }
-    Err(join) => {
-      return RestoreOutcome::Err(RestoreFailure::SwapFailed {
-        detail: format!("backup validation task failed: {join}"),
-        reopen_error: None,
-      });
-    }
-  };
+  let candidate: BackupCandidate =
+    match inspect_backup_blocking(data_dir.to_path_buf(), filename.to_string(), logger.clone())
+      .await
+    {
+      Ok(InspectOutcome::Validation(ValidationOutcome::Ok(candidate))) => candidate,
+      Ok(InspectOutcome::Validation(outcome @ ValidationOutcome::Err(_))) => {
+        return RestoreOutcome::Err(RestoreFailure::Invalid(outcome));
+      }
+      Ok(InspectOutcome::Unavailable) => return RestoreOutcome::Err(RestoreFailure::Unavailable),
+      Ok(InspectOutcome::PathOutsideBackups(filename)) => {
+        return RestoreOutcome::Err(RestoreFailure::PathOutsideBackups(filename));
+      }
+      Err(join) => {
+        return RestoreOutcome::Err(RestoreFailure::SwapFailed {
+          detail: format!("backup validation task failed: {join}"),
+          reopen_error: None,
+        });
+      }
+    };
   let source = candidate.path;
   let live = data_dir.join(DATABASE_FILENAME);
   let pre_restore = pre_restore_path(data_dir, now);
@@ -258,11 +255,7 @@ async fn copy_candidate(
   }
   let source = source.to_path_buf();
   let destination = destination.to_path_buf();
-  tokio::task::spawn_blocking(move || {
-    RealRestoreFileOps
-      .copy(&source, &destination)
-      .map(|_| ())
-  })
-  .await
-  .map_err(|err| std::io::Error::other(format!("restore copy task failed: {err}")))?
+  tokio::task::spawn_blocking(move || RealRestoreFileOps.copy(&source, &destination).map(|_| ()))
+    .await
+    .map_err(|err| std::io::Error::other(format!("restore copy task failed: {err}")))?
 }

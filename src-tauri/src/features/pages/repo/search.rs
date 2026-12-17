@@ -38,7 +38,11 @@ pub fn list_pages_core(
     format!(" AND {}", flag_conditions.join(" AND "))
   };
 
-  let search_term = options.search.as_deref().map(js_trim).filter(|t| !t.is_empty());
+  let search_term = options
+    .search
+    .as_deref()
+    .map(js_trim)
+    .filter(|t| !t.is_empty());
   if let Some(term) = search_term {
     let like_term = format!("%{}%", escape_like_term(term));
     let sql = format!(
@@ -70,7 +74,8 @@ pub fn list_pages_core(
   while let Some(row) = rows.next()? {
     pages.push(row_to_page(row)?);
   }
-  let count_sql = format!("SELECT COUNT(*) as count FROM pages WHERE deleted_at IS NULL{flag_suffix}");
+  let count_sql =
+    format!("SELECT COUNT(*) as count FROM pages WHERE deleted_at IS NULL{flag_suffix}");
   let total: i64 = conn.query_row(&count_sql, [], |row| row.get(0))?;
   Ok(PageListResult { pages, total })
 }

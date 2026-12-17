@@ -1,4 +1,4 @@
-use super::constants::{ATTACHMENTS_DIR, BACKUPS_DIR, DATABASE_FILENAME, LOG_FILENAME, LOGS_DIR};
+use super::constants::{ATTACHMENTS_DIR, BACKUPS_DIR, DATABASE_FILENAME, LOGS_DIR, LOG_FILENAME};
 use crate::core::error::{CoreError, Result};
 use std::path::{Component, Path, PathBuf};
 

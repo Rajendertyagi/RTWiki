@@ -34,14 +34,13 @@ mod visual_page;
 pub use edit::{parse_diagram_index, update_diagram_source};
 pub use extraction::{extract_diagrams, DiagramEntry};
 pub use validation::{parse_rich_content, validate_rich_document, MAX_RICH_BLOCK_DEPTH};
+pub(crate) use visual_page::json_number_eq;
 pub use visual_page::{
   create_starter_visual_content, parse_visual_page_content, serialize_visual_page_blocks,
   NormalisedVisualPage, VisualPageBlock, VisualPageDiagramLanguage, DIAGRAM_STARTER_SOURCE,
   MAX_SAFE_INTEGER, MAX_VISUAL_PAGE_BLOCKS,
 };
-pub(crate) use visual_page::json_number_eq;
 
 use extraction::walk_diagram_blocks;
 use validation::first_utf16_units;
 use visual_page::normalize_language;
-

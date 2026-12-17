@@ -13,7 +13,16 @@ async fn living_list_paginates_newest_first_and_refuses_bad_windows() {
     ("att-new", "2026-03-01T00:00:00.000Z"),
   ] {
     seed_attachment(
-      &fx.worker, id, "image/png", "image", None, Some("p.png"), Some(b"png"), 1, None, created,
+      &fx.worker,
+      id,
+      "image/png",
+      "image",
+      None,
+      Some("p.png"),
+      Some(b"png"),
+      1,
+      None,
+      created,
     )
     .await;
   }
@@ -32,23 +41,48 @@ async fn living_list_paginates_newest_first_and_refuses_bad_windows() {
   .await;
 
   let res = get(&fx.router, "/api/attachments").await;
-  assert_eq!(res.status, StatusCode::OK, "{}", String::from_utf8_lossy(&res.body));
+  assert_eq!(
+    res.status,
+    StatusCode::OK,
+    "{}",
+    String::from_utf8_lossy(&res.body)
+  );
   let body = json_body(&res);
-  assert_eq!(body["total"], json!(3), "trashed excluded from total: {body}");
+  assert_eq!(
+    body["total"],
+    json!(3),
+    "trashed excluded from total: {body}"
+  );
   let ids: Vec<&str> = body["attachments"]
     .as_array()
     .expect("attachments")
     .iter()
     .map(|a| a["id"].as_str().expect("id"))
     .collect();
-  assert_eq!(ids, ["att-new", "att-mid", "att-old"], "created_at DESC: {body}");
+  assert_eq!(
+    ids,
+    ["att-new", "att-mid", "att-old"],
+    "created_at DESC: {body}"
+  );
   // AI summary shape: exactly the six metadata fields, no text leak.
   let first = &body["attachments"][0];
-  let mut keys: Vec<&str> = first.as_object().expect("summary").keys().map(String::as_str).collect();
+  let mut keys: Vec<&str> = first
+    .as_object()
+    .expect("summary")
+    .keys()
+    .map(String::as_str)
+    .collect();
   keys.sort();
   assert_eq!(
     keys,
-    ["byteSize", "hasExtractedText", "id", "kind", "mimeType", "originalName"]
+    [
+      "byteSize",
+      "hasExtractedText",
+      "id",
+      "kind",
+      "mimeType",
+      "originalName"
+    ]
   );
   assert_eq!(first["hasExtractedText"], json!(false));
 
@@ -61,10 +95,20 @@ async fn living_list_paginates_newest_first_and_refuses_bad_windows() {
   let second_page = json_body(&res);
   assert_eq!(second_page["attachments"][0]["id"], json!("att-mid"));
 
-  for query in ["limit=0", "limit=101", "limit=abc", "offset=-1", "offset=1.5"] {
+  for query in [
+    "limit=0",
+    "limit=101",
+    "limit=abc",
+    "offset=-1",
+    "offset=1.5",
+  ] {
     let res = get(&fx.router, &format!("/api/attachments?{query}")).await;
     assert_eq!(res.status, StatusCode::BAD_REQUEST, "{query}");
-    assert_eq!(json_body(&res), json!({"error": PAGINATION_MESSAGE}), "{query}");
+    assert_eq!(
+      json_body(&res),
+      json!({"error": PAGINATION_MESSAGE}),
+      "{query}"
+    );
   }
 }
 
@@ -72,7 +116,15 @@ async fn living_list_paginates_newest_first_and_refuses_bad_windows() {
 async fn trash_list_contains_only_trashed_with_response_shape() {
   let fx = make_fixture();
   seed_attachment(
-    &fx.worker, "att-live", "image/png", "image", None, Some("live.png"), Some(b"x"), 1, None,
+    &fx.worker,
+    "att-live",
+    "image/png",
+    "image",
+    None,
+    Some("live.png"),
+    Some(b"x"),
+    1,
+    None,
     "2026-01-01T00:00:00.000Z",
   )
   .await;
@@ -102,11 +154,25 @@ async fn trash_list_contains_only_trashed_with_response_shape() {
   assert_eq!(entry["signatureless"], json!(true));
   assert_eq!(entry["originalName"], json!("notes.txt"));
   assert_eq!(entry["deletedAt"], json!("2026-02-01T00:00:00.000Z"));
-  let mut keys: Vec<&str> = entry.as_object().expect("entry").keys().map(String::as_str).collect();
+  let mut keys: Vec<&str> = entry
+    .as_object()
+    .expect("entry")
+    .keys()
+    .map(String::as_str)
+    .collect();
   keys.sort();
   assert_eq!(
     keys,
-    ["byteSize", "deletedAt", "id", "kind", "mimeType", "originalName", "signatureless", "url"]
+    [
+      "byteSize",
+      "deletedAt",
+      "id",
+      "kind",
+      "mimeType",
+      "originalName",
+      "signatureless",
+      "url"
+    ]
   );
 }
 
@@ -118,18 +184,42 @@ async fn trash_list_contains_only_trashed_with_response_shape() {
 async fn page_attachments_list_in_reference_order() {
   let fx = make_fixture();
   seed_attachment(
-    &fx.worker, "att1", "image/png", "image", None, Some("one.png"), Some(b"1"), 1, None,
+    &fx.worker,
+    "att1",
+    "image/png",
+    "image",
+    None,
+    Some("one.png"),
+    Some(b"1"),
+    1,
+    None,
     "2026-01-01T00:00:00.000Z",
   )
   .await;
   seed_attachment(
-    &fx.worker, "att2", "application/pdf", "document", Some("two text"), Some("two.pdf"),
-    Some(b"22"), 1, None, "2026-01-02T00:00:00.000Z",
+    &fx.worker,
+    "att2",
+    "application/pdf",
+    "document",
+    Some("two text"),
+    Some("two.pdf"),
+    Some(b"22"),
+    1,
+    None,
+    "2026-01-02T00:00:00.000Z",
   )
   .await;
   seed_attachment(
-    &fx.worker, "att3", "image/png", "image", None, Some("three.png"), Some(b"333"), 1,
-    Some("2026-02-01T00:00:00.000Z"), "2026-01-03T00:00:00.000Z",
+    &fx.worker,
+    "att3",
+    "image/png",
+    "image",
+    None,
+    Some("three.png"),
+    Some(b"333"),
+    1,
+    Some("2026-02-01T00:00:00.000Z"),
+    "2026-01-03T00:00:00.000Z",
   )
   .await;
   // Reference order att2, att1, att2 (dup), att3 (trashed), missing.
@@ -150,7 +240,12 @@ async fn page_attachments_list_in_reference_order() {
   .await;
 
   let res = get(&fx.router, "/api/pages/page1/attachments").await;
-  assert_eq!(res.status, StatusCode::OK, "{}", String::from_utf8_lossy(&res.body));
+  assert_eq!(
+    res.status,
+    StatusCode::OK,
+    "{}",
+    String::from_utf8_lossy(&res.body)
+  );
   let body = json_body(&res);
   assert_eq!(body["total"], json!(2));
   let ids: Vec<&str> = body["attachments"]
@@ -159,7 +254,11 @@ async fn page_attachments_list_in_reference_order() {
     .iter()
     .map(|a| a["id"].as_str().expect("id"))
     .collect();
-  assert_eq!(ids, ["att2", "att1"], "reference order, trashed/missing skipped: {body}");
+  assert_eq!(
+    ids,
+    ["att2", "att1"],
+    "reference order, trashed/missing skipped: {body}"
+  );
   assert_eq!(body["attachments"][0]["hasExtractedText"], json!(true));
   assert_eq!(body["attachments"][1]["hasExtractedText"], json!(false));
 
@@ -169,6 +268,10 @@ async fn page_attachments_list_in_reference_order() {
   for page in ["page-missing", "page-trashed"] {
     let res = get(&fx.router, &format!("/api/pages/{page}/attachments")).await;
     assert_eq!(res.status, StatusCode::NOT_FOUND, "{page}");
-    assert_eq!(json_body(&res), json!({"error": "Page not found"}), "{page}");
+    assert_eq!(
+      json_body(&res),
+      json!({"error": "Page not found"}),
+      "{page}"
+    );
   }
 }

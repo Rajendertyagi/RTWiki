@@ -16,7 +16,11 @@ impl Lifecycle {
       return false;
     }
     let created = markers::create_clean_exit_marker(&self.data_dir);
-    step(&self.logger, "server_healthy", &[("port", json!(self.port))]);
+    step(
+      &self.logger,
+      "server_healthy",
+      &[("port", json!(self.port))],
+    );
     created
   }
 
@@ -65,9 +69,10 @@ impl Lifecycle {
     }
 
     self.stopped.store(true, Ordering::SeqCst);
-    self
-      .logger
-      .info("Shutdown requested", &[("event", json!("shutdown_requested"))]);
+    self.logger.info(
+      "Shutdown requested",
+      &[("event", json!("shutdown_requested"))],
+    );
     self
       .logger
       .info("Shutting down", &[("event", json!("shutdown"))]);
@@ -144,9 +149,10 @@ impl Lifecycle {
       *settled = Some(outcome.clone());
       return outcome;
     }
-    self
-      .logger
-      .info("Database closed", &[("event", json!("shutdown_database_closed"))]);
+    self.logger.info(
+      "Database closed",
+      &[("event", json!("shutdown_database_closed"))],
+    );
 
     // Phase 4: only a run whose WAL was fully saved is a clean exit. A busy
     // checkpoint leaves the marker in place, so the next start still reports
@@ -162,9 +168,10 @@ impl Lifecycle {
     }
 
     // Phase 5: completion is logged while the logger is still open.
-    self
-      .logger
-      .info("Shutdown complete", &[("event", json!("shutdown_complete"))]);
+    self.logger.info(
+      "Shutdown complete",
+      &[("event", json!("shutdown_complete"))],
+    );
 
     // Phase 6: flush and close the logger. Writes are synchronous, so this
     // cannot fail -- `ShutdownStage::Logger` exists for parity but is

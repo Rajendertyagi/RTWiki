@@ -42,8 +42,7 @@ pub fn read_cfb_stream_names(bytes: &[u8]) -> Option<HashSet<String>> {
   let max_sectors = bytes.len().div_ceil(sector_size) + 1;
   let sector_offset = |sector: u32| (sector as usize + 1) * sector_size;
   let sector_in_file = |sector: u32| -> bool {
-    (sector as usize) < max_sectors
-      && sector_offset(sector) + sector_size <= bytes.len()
+    (sector as usize) < max_sectors && sector_offset(sector) + sector_size <= bytes.len()
   };
 
   let declared_fat_sectors = u32_at(44)?;
@@ -201,8 +200,10 @@ mod tests {
     let sector = 512usize;
     let mut header = vec![0u8; sector];
     header[0..8].copy_from_slice(&CFB_SIGNATURE);
-    let put16 = |buf: &mut [u8], at: usize, v: u16| buf[at..at + 2].copy_from_slice(&v.to_le_bytes());
-    let put32 = |buf: &mut [u8], at: usize, v: u32| buf[at..at + 4].copy_from_slice(&v.to_le_bytes());
+    let put16 =
+      |buf: &mut [u8], at: usize, v: u16| buf[at..at + 2].copy_from_slice(&v.to_le_bytes());
+    let put32 =
+      |buf: &mut [u8], at: usize, v: u32| buf[at..at + 4].copy_from_slice(&v.to_le_bytes());
     put16(&mut header, 24, 0x003e);
     put16(&mut header, 26, 3);
     put16(&mut header, 28, 0xfffe);
@@ -260,8 +261,10 @@ mod tests {
     let fat_sectors = directory_sectors.div_ceil(sector / 4);
     let mut header = vec![0u8; sector];
     header[0..8].copy_from_slice(&CFB_SIGNATURE);
-    let put16 = |buf: &mut [u8], at: usize, v: u16| buf[at..at + 2].copy_from_slice(&v.to_le_bytes());
-    let put32 = |buf: &mut [u8], at: usize, v: u32| buf[at..at + 4].copy_from_slice(&v.to_le_bytes());
+    let put16 =
+      |buf: &mut [u8], at: usize, v: u16| buf[at..at + 2].copy_from_slice(&v.to_le_bytes());
+    let put32 =
+      |buf: &mut [u8], at: usize, v: u32| buf[at..at + 4].copy_from_slice(&v.to_le_bytes());
     put16(&mut header, 24, 0x003e);
     put16(&mut header, 26, 3);
     put16(&mut header, 28, 0xfffe);
@@ -281,7 +284,10 @@ mod tests {
 
     let mut directory = vec![0u8; directory_sectors * sector];
     let mut entry = vec![0u8; 128];
-    let mut encoded: Vec<u8> = "WordDocument".encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
+    let mut encoded: Vec<u8> = "WordDocument"
+      .encode_utf16()
+      .flat_map(|u| u.to_le_bytes())
+      .collect();
     encoded.extend_from_slice(&[0, 0]);
     entry[0..encoded.len()].copy_from_slice(&encoded);
     entry[64..66].copy_from_slice(&(encoded.len() as u16).to_le_bytes());

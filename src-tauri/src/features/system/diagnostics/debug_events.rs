@@ -20,7 +20,8 @@ use axum::{
 use serde_json::{json, Map, Value};
 use std::sync::Arc;
 
-const DEBUG_EVENT_CATEGORIES: [&str; 6] = ["ui", "editor", "autosave", "preview", "navigation", "error"];
+const DEBUG_EVENT_CATEGORIES: [&str; 6] =
+  ["ui", "editor", "autosave", "preview", "navigation", "error"];
 
 const DEBUG_SOURCE_FIELDS: [&str; 4] = ["preview", "html", "css", "javascript"];
 
@@ -119,8 +120,8 @@ const DEBUG_EVENT_NAMES: [(&str, &[&str]); 6] = [
 /// Event fields in schema declaration order (the persisted record
 /// order, before `session` is merged last).
 const DEBUG_EVENT_FIELDS: [&str; 14] = [
-  "ts", "cat", "evt", "pageId", "targetId", "tabId", "field", "rev", "gen", "len", "hash",
-  "durMs", "result", "code",
+  "ts", "cat", "evt", "pageId", "targetId", "tabId", "field", "rev", "gen", "len", "hash", "durMs",
+  "result", "code",
 ];
 
 /// Token fields scrubbed before persisting (`SCRUBBED_FIELDS`,
@@ -137,12 +138,18 @@ fn debug_event_category(event: &str) -> Option<&'static str> {
 /// `^[A-Za-z0-9-]{8,64}$` (`idToken`, `debug-events.ts:132`).
 fn is_id_token(value: &str) -> bool {
   let len = value.chars().count();
-  (8..=64).contains(&len) && value.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+  (8..=64).contains(&len)
+    && value
+      .bytes()
+      .all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
 
 /// `^[0-9a-f]{8}$` (`safeHash`, `debug-events.ts:135`).
 fn is_safe_hash(value: &str) -> bool {
-  value.len() == 8 && value.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+  value.len() == 8
+    && value
+      .bytes()
+      .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 /// `^[A-Za-z0-9_-]{1,64}$` (`codeToken`, `debug-events.ts:138`).
@@ -173,11 +180,7 @@ fn optional_id_token(obj: &Map<String, Value>, key: &str) -> Option<()> {
   }
 }
 
-fn optional_safe_int(
-  obj: &Map<String, Value>,
-  key: &str,
-  nonnegative: bool,
-) -> Option<()> {
+fn optional_safe_int(obj: &Map<String, Value>, key: &str, nonnegative: bool) -> Option<()> {
   match obj.get(key) {
     None => Some(()),
     Some(value) => {
@@ -192,7 +195,10 @@ fn optional_safe_int(
 
 fn validate_debug_event(event: &Value) -> Option<()> {
   let obj = event.as_object()?;
-  if obj.keys().any(|key| !DEBUG_EVENT_FIELDS.contains(&key.as_str())) {
+  if obj
+    .keys()
+    .any(|key| !DEBUG_EVENT_FIELDS.contains(&key.as_str()))
+  {
     return None;
   }
   // ts: int, positive.

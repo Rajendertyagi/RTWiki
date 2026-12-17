@@ -39,11 +39,17 @@ async fn reminders_crud_and_validation() {
   let updated = json_body(&res)["reminder"].clone();
   assert_eq!(updated["title"], json!("Bring lab notes + kit"));
   assert_eq!(updated["message"], json!("Room 4"));
-  assert_eq!(updated["notifications"], json!({"enabled": false, "customOffsets": [-15]}));
+  assert_eq!(
+    updated["notifications"],
+    json!({"enabled": false, "customOffsets": [-15]})
+  );
   assert_eq!(updated["createdAt"], reminder["createdAt"]);
 
   let cases: Vec<(Value, &str)> = vec![
-    (json!({}), "Invalid input: expected string, received undefined"),
+    (
+      json!({}),
+      "Invalid input: expected string, received undefined",
+    ),
     (
       json!({"title": "", "dueDatetime": "2026-10-01T09:00"}),
       "Title is required",

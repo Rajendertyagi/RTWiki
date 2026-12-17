@@ -11,12 +11,23 @@ async fn ai_tools_merge_validation_and_manifest_effect() {
     "pages": true, "attachments": true, "schedule": true, "settings": true, "import": true
   });
   let res = get(&fx.router, "/api/settings/ai-tools").await;
-  assert_eq!(json_body(&res), json!({"enabled": false, "groups": all_true}));
+  assert_eq!(
+    json_body(&res),
+    json!({"enabled": false, "groups": all_true})
+  );
 
   // Partial merges: enabled first, then one group.
-  let res = put_json(&fx.router, "/api/settings/ai-tools", &json!({"enabled": true})).await;
+  let res = put_json(
+    &fx.router,
+    "/api/settings/ai-tools",
+    &json!({"enabled": true}),
+  )
+  .await;
   assert_eq!(res.status, StatusCode::OK, "{}", res.body);
-  assert_eq!(json_body(&res), json!({"enabled": true, "groups": all_true}));
+  assert_eq!(
+    json_body(&res),
+    json!({"enabled": true, "groups": all_true})
+  );
   let res = put_json(
     &fx.router,
     "/api/settings/ai-tools",
@@ -25,10 +36,18 @@ async fn ai_tools_merge_validation_and_manifest_effect() {
   .await;
   let mut expected_groups = all_true.clone();
   expected_groups["schedule"] = json!(false);
-  assert_eq!(json_body(&res), json!({"enabled": true, "groups": expected_groups}));
+  assert_eq!(
+    json_body(&res),
+    json!({"enabled": true, "groups": expected_groups})
+  );
 
   // `enabled: null` coalesces to the stored value (Bun `??`).
-  let res = put_json(&fx.router, "/api/settings/ai-tools", &json!({"enabled": null})).await;
+  let res = put_json(
+    &fx.router,
+    "/api/settings/ai-tools",
+    &json!({"enabled": null}),
+  )
+  .await;
   assert_eq!(res.status, StatusCode::OK, "{}", res.body);
   assert_eq!(json_body(&res)["enabled"], json!(true));
 
@@ -37,7 +56,10 @@ async fn ai_tools_merge_validation_and_manifest_effect() {
     (json!({"enabled": 1}), "enabled must be a boolean"),
     (json!({"groups": 5}), "groups must be an object"),
     (json!({"groups": null}), "groups must be an object"),
-    (json!({"groups": {"bogus": true}}), "Unknown AI tool group: bogus"),
+    (
+      json!({"groups": {"bogus": true}}),
+      "Unknown AI tool group: bogus",
+    ),
     (
       json!({"groups": {"pages": "yes"}}),
       "AI tool group pages must be a boolean",
@@ -59,10 +81,16 @@ async fn ai_tools_merge_validation_and_manifest_effect() {
   assert_eq!(body["groups"]["schedule"], json!(false));
   let tools = body["tools"].as_array().expect("tools");
   assert!(tools.iter().all(|tool| {
-    !tool["path"].as_str().is_some_and(|p| p.starts_with("/api/schedule"))
+    !tool["path"]
+      .as_str()
+      .is_some_and(|p| p.starts_with("/api/schedule"))
   }));
-  assert!(tools.iter().any(|tool| tool["name"] == json!("getApiSettingsServer")));
-  assert!(tools.iter().any(|tool| tool["name"] == json!("getApiPages")));
+  assert!(tools
+    .iter()
+    .any(|tool| tool["name"] == json!("getApiSettingsServer")));
+  assert!(tools
+    .iter()
+    .any(|tool| tool["name"] == json!("getApiPages")));
 }
 
 /// The manifest is derived once at router construction but filtered by the
@@ -73,7 +101,12 @@ async fn ai_tools_manifest_reflects_put_immediately_and_restores() {
   let fx = make_fixture();
 
   // Enabled with every group on: the full manifest is the baseline.
-  let res = put_json(&fx.router, "/api/settings/ai-tools", &json!({"enabled": true})).await;
+  let res = put_json(
+    &fx.router,
+    "/api/settings/ai-tools",
+    &json!({"enabled": true}),
+  )
+  .await;
   assert_eq!(res.status, StatusCode::OK, "{}", res.body);
   let res = get(&fx.router, "/api/ai/tools").await;
   assert_eq!(res.status, StatusCode::OK, "{}", res.body);
@@ -95,14 +128,22 @@ async fn ai_tools_manifest_reflects_put_immediately_and_restores() {
   assert_eq!(filtered["enabled"], json!(true));
   assert_eq!(filtered["groups"]["schedule"], json!(false));
   let tools = filtered["tools"].as_array().expect("tools");
-  assert!(tools.len() < baseline_tools, "schedule tools removed: {tools:?}");
-  assert!(tools
-    .iter()
-    .all(|tool| !tool["path"].as_str().is_some_and(|p| p.starts_with("/api/schedule"))));
+  assert!(
+    tools.len() < baseline_tools,
+    "schedule tools removed: {tools:?}"
+  );
+  assert!(tools.iter().all(|tool| !tool["path"]
+    .as_str()
+    .is_some_and(|p| p.starts_with("/api/schedule"))));
 
   // Disable the feature: `enabled` false and no tools at all, while the
   // stored group map is still echoed.
-  let res = put_json(&fx.router, "/api/settings/ai-tools", &json!({"enabled": false})).await;
+  let res = put_json(
+    &fx.router,
+    "/api/settings/ai-tools",
+    &json!({"enabled": false}),
+  )
+  .await;
   assert_eq!(res.status, StatusCode::OK, "{}", res.body);
   let res = get(&fx.router, "/api/ai/tools").await;
   let disabled = json_body(&res);
@@ -121,5 +162,8 @@ async fn ai_tools_manifest_reflects_put_immediately_and_restores() {
   let res = get(&fx.router, "/api/ai/tools").await;
   let restored = json_body(&res);
   assert_eq!(restored["enabled"], json!(true));
-  assert_eq!(restored["tools"], baseline["tools"], "re-enabling restores the manifest");
+  assert_eq!(
+    restored["tools"], baseline["tools"],
+    "re-enabling restores the manifest"
+  );
 }

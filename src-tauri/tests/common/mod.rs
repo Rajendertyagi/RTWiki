@@ -87,7 +87,12 @@ pub(crate) enum Part {
   },
 }
 
-pub(crate) fn file_part(name: &'static str, filename: &str, content_type: &str, bytes: &[u8]) -> Part {
+pub(crate) fn file_part(
+  name: &'static str,
+  filename: &str,
+  content_type: &str,
+  bytes: &[u8],
+) -> Part {
   Part::File {
     name,
     filename: filename.to_string(),

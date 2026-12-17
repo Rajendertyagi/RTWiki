@@ -19,8 +19,16 @@ async fn update_icon_color_null_clears_omitted_leaves_value_sets() {
     .expect("omitted update")
     .expect("updated");
   assert_eq!(after.title, "Renamed");
-  assert_eq!(after.icon, Some(NoteIcon::Star), "omitted icon leaves it untouched");
-  assert_eq!(after.color, Some(NoteColor::Teal), "omitted colour leaves it untouched");
+  assert_eq!(
+    after.icon,
+    Some(NoteIcon::Star),
+    "omitted icon leaves it untouched"
+  );
+  assert_eq!(
+    after.color,
+    Some(NoteColor::Teal),
+    "omitted colour leaves it untouched"
+  );
   assert_eq!(after.version, 2);
 
   // JSON null clears the icon only.
@@ -35,9 +43,8 @@ async fn update_icon_color_null_clears_omitted_leaves_value_sets() {
   assert_eq!(after.version, 3);
 
   // A value sets the icon; JSON null clears the colour.
-  let upd: UpdatePageInput =
-    serde_json::from_str(r#"{"version":3,"icon":"rocket","color":null}"#)
-      .expect("set/clear parses");
+  let upd: UpdatePageInput = serde_json::from_str(r#"{"version":3,"icon":"rocket","color":null}"#)
+    .expect("set/clear parses");
   let after = service::update_page(&worker, &page.id, &upd, None)
     .await
     .expect("set/clear update")

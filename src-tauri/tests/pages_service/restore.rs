@@ -6,30 +6,48 @@ async fn single_restore_expired_and_living_undo() {
   let temp = TempDir::new();
   let worker = start_worker(&temp).await;
 
-  let page = service::create_page(&worker, &create_input("Doc", PageType::Rich, &rich_doc("orig")))
-    .await
-    .expect("create");
-  service::update_page(&worker, &page.id, &update_input(&rich_doc("newer"), 1), None)
-    .await
-    .expect("update")
-    .expect("updated");
+  let page = service::create_page(
+    &worker,
+    &create_input("Doc", PageType::Rich, &rich_doc("orig")),
+  )
+  .await
+  .expect("create");
+  service::update_page(
+    &worker,
+    &page.id,
+    &update_input(&rich_doc("newer"), 1),
+    None,
+  )
+  .await
+  .expect("update")
+  .expect("updated");
 
   // Living-page undo to the before_update revision.
-  let revs = service::list_page_revisions(&worker, &page.id, None).await.expect("revs");
+  let revs = service::list_page_revisions(&worker, &page.id, None)
+    .await
+    .expect("revs");
   let undo = service::restore_page(
     &worker,
     &page.id,
-    &ServiceRestorePageInput { revision_id: Some(revs[0].id.clone()), actor: None, require_trashed: false },
+    &ServiceRestorePageInput {
+      revision_id: Some(revs[0].id.clone()),
+      actor: None,
+      require_trashed: false,
+    },
   )
   .await
   .expect("undo")
   .expect("undone");
   assert_eq!(undo.content, rich_doc("orig"));
   assert_eq!(undo.version, 3, "undo bumps the version");
-  let ops = service::list_recovery_operations(&worker, 10).await.expect("ops");
+  let ops = service::list_recovery_operations(&worker, 10)
+    .await
+    .expect("ops");
   assert_eq!(ops[0].operation_kind, OperationKind::PageRevisionRestore);
   // The undo itself captured a before_restore revision.
-  let revs = service::list_page_revisions(&worker, &page.id, None).await.expect("revs");
+  let revs = service::list_page_revisions(&worker, &page.id, None)
+    .await
+    .expect("revs");
   assert_eq!(revs[0].capture_kind, RevisionCaptureKind::BeforeRestore);
   assert_eq!(revs[0].content, rich_doc("newer"));
 
@@ -37,7 +55,11 @@ async fn single_restore_expired_and_living_undo() {
   let refused = service::restore_page(
     &worker,
     &page.id,
-    &ServiceRestorePageInput { revision_id: None, actor: None, require_trashed: true },
+    &ServiceRestorePageInput {
+      revision_id: None,
+      actor: None,
+      require_trashed: true,
+    },
   )
   .await
   .expect("refused restore");
@@ -45,7 +67,9 @@ async fn single_restore_expired_and_living_undo() {
 
   // Expired revision: 410 with no mutation (trash first, then age the
   // pre-delete snapshot past the 30-day retention window).
-  service::soft_delete_page(&worker, &page.id, None).await.expect("trash");
+  service::soft_delete_page(&worker, &page.id, None)
+    .await
+    .expect("trash");
   let pre_delete = service::latest_pre_delete_revision_id(&worker, &page.id)
     .await
     .expect("latest")
@@ -60,21 +84,46 @@ async fn single_restore_expired_and_living_undo() {
   let err = service::restore_page(
     &worker,
     &page.id,
-    &ServiceRestorePageInput { revision_id: Some(pre_delete.clone()), actor: None, require_trashed: false },
+    &ServiceRestorePageInput {
+      revision_id: Some(pre_delete.clone()),
+      actor: None,
+      require_trashed: false,
+    },
   )
   .await
   .expect_err("expired restore must 410");
   assert!(matches!(err, PageError::RecoveryDataExpired), "got {err:?}");
-  assert!(service::get_page(&worker, &page.id).await.expect("get").is_none(), "still trashed");
-  assert_eq!(count_sql(&worker, "SELECT COUNT(*) FROM operation_log").await, ops_before);
-  assert_eq!(count_sql(&worker, "SELECT COUNT(*) FROM page_revisions").await, revs_before);
+  assert!(
+    service::get_page(&worker, &page.id)
+      .await
+      .expect("get")
+      .is_none(),
+    "still trashed"
+  );
+  assert_eq!(
+    count_sql(&worker, "SELECT COUNT(*) FROM operation_log").await,
+    ops_before
+  );
+  assert_eq!(
+    count_sql(&worker, "SELECT COUNT(*) FROM page_revisions").await,
+    revs_before
+  );
 
   // A revision belonging to a different page is also 410.
-  let other = service::create_page(&worker, &create_input("Other", PageType::Rich, &rich_doc("o"))).await.expect("other");
+  let other = service::create_page(
+    &worker,
+    &create_input("Other", PageType::Rich, &rich_doc("o")),
+  )
+  .await
+  .expect("other");
   let err = service::restore_page(
     &worker,
     &other.id,
-    &ServiceRestorePageInput { revision_id: Some(pre_delete), actor: None, require_trashed: false },
+    &ServiceRestorePageInput {
+      revision_id: Some(pre_delete),
+      actor: None,
+      require_trashed: false,
+    },
   )
   .await
   .expect_err("wrong-page revision must 410");
@@ -92,14 +141,24 @@ async fn latest_snapshot_restore_resolves_and_restores_in_one_job() {
   let temp = TempDir::new();
   let worker = start_worker(&temp).await;
 
-  let page = service::create_page(&worker, &create_input("Doc", PageType::Rich, &rich_doc("orig")))
+  let page = service::create_page(
+    &worker,
+    &create_input("Doc", PageType::Rich, &rich_doc("orig")),
+  )
+  .await
+  .expect("create");
+  service::update_page(
+    &worker,
+    &page.id,
+    &update_input(&rich_doc("newer"), 1),
+    None,
+  )
+  .await
+  .expect("update")
+  .expect("updated");
+  service::soft_delete_page(&worker, &page.id, None)
     .await
-    .expect("create");
-  service::update_page(&worker, &page.id, &update_input(&rich_doc("newer"), 1), None)
-    .await
-    .expect("update")
-    .expect("updated");
-  service::soft_delete_page(&worker, &page.id, None).await.expect("trash");
+    .expect("trash");
 
   // The old route resolved the snapshot in one job...
   let stale = service::latest_pre_delete_revision_id(&worker, &page.id)
@@ -107,7 +166,11 @@ async fn latest_snapshot_restore_resolves_and_restores_in_one_job() {
     .expect("latest")
     .expect("snapshot");
   // ...and a concurrent prune could delete it before the restore job.
-  exec_sql(&worker, format!("DELETE FROM page_revisions WHERE id = '{stale}'")).await;
+  exec_sql(
+    &worker,
+    format!("DELETE FROM page_revisions WHERE id = '{stale}'"),
+  )
+  .await;
   let err = service::restore_page(
     &worker,
     &page.id,
@@ -129,7 +192,10 @@ async fn latest_snapshot_restore_resolves_and_restores_in_one_job() {
     .expect("restored");
   assert_eq!(restored.id, page.id);
   assert_eq!(restored.content, rich_doc("newer"));
-  assert!(service::get_page(&worker, &page.id).await.expect("get").is_some());
+  assert!(service::get_page(&worker, &page.id)
+    .await
+    .expect("get")
+    .is_some());
 
   shutdown(worker).await;
 }
@@ -143,25 +209,55 @@ async fn template_create_copies_and_refuses() {
   let temp = TempDir::new();
   let worker = start_worker(&temp).await;
 
-  let target = service::create_page(&worker, &create_input("Target", PageType::Rich, &rich_doc("t"))).await.expect("target");
-  let mut tpl_in = create_input("Tpl", PageType::Rich, &rich_link_doc(&target.id, "see ", "the target"));
+  let target = service::create_page(
+    &worker,
+    &create_input("Target", PageType::Rich, &rich_doc("t")),
+  )
+  .await
+  .expect("target");
+  let mut tpl_in = create_input(
+    "Tpl",
+    PageType::Rich,
+    &rich_link_doc(&target.id, "see ", "the target"),
+  );
   tpl_in.icon = Some(NoteIcon::Star);
   tpl_in.color = Some(NoteColor::Teal);
   tpl_in.is_template = Some(true);
-  let template = service::create_page(&worker, &tpl_in).await.expect("template");
+  let template = service::create_page(&worker, &tpl_in)
+    .await
+    .expect("template");
 
-  let mut from_tpl = create_input("FromTpl", PageType::Markdown, "client markdown that must lose");
+  let mut from_tpl = create_input(
+    "FromTpl",
+    PageType::Markdown,
+    "client markdown that must lose",
+  );
   from_tpl.template_id = Some(template.id.clone());
   from_tpl.icon = Some(NoteIcon::Rocket);
-  let created = service::create_page(&worker, &from_tpl).await.expect("create from template");
-  assert_eq!(created.title, "FromTpl", "title always comes from the input");
-  assert_eq!(created.page_type, PageType::Rich, "type comes from the template");
+  let created = service::create_page(&worker, &from_tpl)
+    .await
+    .expect("create from template");
+  assert_eq!(
+    created.title, "FromTpl",
+    "title always comes from the input"
+  );
+  assert_eq!(
+    created.page_type,
+    PageType::Rich,
+    "type comes from the template"
+  );
   assert_eq!(created.content, template.content, "content copied verbatim");
-  assert_eq!(created.icon, Some(NoteIcon::Star), "icon comes from the template");
+  assert_eq!(
+    created.icon,
+    Some(NoteIcon::Star),
+    "icon comes from the template"
+  );
   assert_eq!(created.color, Some(NoteColor::Teal));
   assert!(!created.is_template, "the copy is not itself a template");
   // Outgoing links are indexed from the copied rich content.
-  let targets = repo::list_outgoing_link_targets(&worker, &created.id).await.expect("targets");
+  let targets = repo::list_outgoing_link_targets(&worker, &created.id)
+    .await
+    .expect("targets");
   assert_eq!(targets, std::slice::from_ref(&target.id));
 
   // Missing / non-template / trashed template ids all refuse with the
@@ -169,18 +265,27 @@ async fn template_create_copies_and_refuses() {
   for bad_id in [pid(999), target.id.clone()] {
     let mut input = create_input("Nope", PageType::Rich, "");
     input.template_id = Some(bad_id);
-    let err = service::create_page(&worker, &input).await.expect_err("bad template");
+    let err = service::create_page(&worker, &input)
+      .await
+      .expect_err("bad template");
     assert!(
       matches!(&err, PageError::PageValidation(m) if m == "The selected template is not available."),
       "got {err:?}"
     );
   }
-  service::soft_delete_page(&worker, &template.id, None).await.expect("trash template");
+  service::soft_delete_page(&worker, &template.id, None)
+    .await
+    .expect("trash template");
   let mut input = create_input("Nope2", PageType::Rich, "");
   input.template_id = Some(template.id.clone());
-  let err = service::create_page(&worker, &input).await.expect_err("trashed template");
+  let err = service::create_page(&worker, &input)
+    .await
+    .expect_err("trashed template");
   assert!(matches!(err, PageError::PageValidation(_)), "got {err:?}");
-  assert_eq!(count_sql(&worker, "SELECT COUNT(*) FROM pages WHERE title = 'Nope2'").await, 0);
+  assert_eq!(
+    count_sql(&worker, "SELECT COUNT(*) FROM pages WHERE title = 'Nope2'").await,
+    0
+  );
 
   shutdown(worker).await;
 }
@@ -192,27 +297,62 @@ async fn soft_delete_promotion_and_restore_service() {
   let temp = TempDir::new();
   let worker = start_worker(&temp).await;
 
-  let target = service::create_page(&worker, &create_input("Target", PageType::Rich, &rich_doc("t"))).await.expect("target");
+  let target = service::create_page(
+    &worker,
+    &create_input("Target", PageType::Rich, &rich_doc("t")),
+  )
+  .await
+  .expect("target");
   let mk = |title: &str, parent: Option<String>, content: String| {
     let mut input = create_input(title, PageType::Rich, &content);
     input.parent_id = parent;
     input
   };
-  let g = service::create_page(&worker, &mk("G", None, rich_doc("g"))).await.expect("G");
-  let p = service::create_page(&worker, &mk("P", Some(g.id.clone()), rich_link_doc(&target.id, "see ", "target"))).await.expect("P");
-  let s = service::create_page(&worker, &mk("S", Some(g.id.clone()), rich_doc("s"))).await.expect("S");
-  let c1 = service::create_page(&worker, &mk("C1", Some(p.id.clone()), rich_doc("c1"))).await.expect("C1");
-  let c2 = service::create_page(&worker, &mk("C2", Some(p.id.clone()), rich_doc("c2"))).await.expect("C2");
+  let g = service::create_page(&worker, &mk("G", None, rich_doc("g")))
+    .await
+    .expect("G");
+  let p = service::create_page(
+    &worker,
+    &mk(
+      "P",
+      Some(g.id.clone()),
+      rich_link_doc(&target.id, "see ", "target"),
+    ),
+  )
+  .await
+  .expect("P");
+  let s = service::create_page(&worker, &mk("S", Some(g.id.clone()), rich_doc("s")))
+    .await
+    .expect("S");
+  let c1 = service::create_page(&worker, &mk("C1", Some(p.id.clone()), rich_doc("c1")))
+    .await
+    .expect("C1");
+  let c2 = service::create_page(&worker, &mk("C2", Some(p.id.clone()), rich_doc("c2")))
+    .await
+    .expect("C2");
 
-  assert_eq!(service::list_backlinks(&worker, &target.id).await.expect("backlinks").len(), 1);
+  assert_eq!(
+    service::list_backlinks(&worker, &target.id)
+      .await
+      .expect("backlinks")
+      .len(),
+    1
+  );
 
-  assert!(service::soft_delete_page(&worker, &p.id, None).await.expect("trash P"));
+  assert!(service::soft_delete_page(&worker, &p.id, None)
+    .await
+    .expect("trash P"));
   // Children promoted to G at P's former position, order preserved.
-  let children = repo::list_child_refs(&worker, Some(&g.id)).await.expect("G children");
+  let children = repo::list_child_refs(&worker, Some(&g.id))
+    .await
+    .expect("G children");
   let order: Vec<&str> = children.iter().map(|c| c.id.as_str()).collect();
   assert_eq!(order, [c1.id.as_str(), c2.id.as_str(), s.id.as_str()]);
   // Outgoing links die with the source; search row removed.
-  assert!(service::list_backlinks(&worker, &target.id).await.expect("backlinks").is_empty());
+  assert!(service::list_backlinks(&worker, &target.id)
+    .await
+    .expect("backlinks")
+    .is_empty());
   assert!(search_row(&worker, &p.id).await.is_none());
 
   // Normal trash restore resolves the newest pre-delete snapshot.
@@ -223,23 +363,39 @@ async fn soft_delete_promotion_and_restore_service() {
   let restored = service::restore_page(
     &worker,
     &p.id,
-    &ServiceRestorePageInput { revision_id: Some(revision_id), actor: None, require_trashed: true },
+    &ServiceRestorePageInput {
+      revision_id: Some(revision_id),
+      actor: None,
+      require_trashed: true,
+    },
   )
   .await
   .expect("restore")
   .expect("restored");
   assert_eq!(restored.parent_id, Some(g.id.clone()));
   assert_eq!(restored.position, 0);
-  let children = repo::list_child_refs(&worker, Some(&p.id)).await.expect("P children");
+  let children = repo::list_child_refs(&worker, Some(&p.id))
+    .await
+    .expect("P children");
   let order: Vec<&str> = children.iter().map(|c| c.id.as_str()).collect();
   assert_eq!(order, [c1.id.as_str(), c2.id.as_str()]);
-  assert_eq!(service::list_backlinks(&worker, &target.id).await.expect("backlinks").len(), 1);
+  assert_eq!(
+    service::list_backlinks(&worker, &target.id)
+      .await
+      .expect("backlinks")
+      .len(),
+    1
+  );
   assert!(search_row(&worker, &p.id).await.is_some());
 
   // The restore logged page.revision.restore with a before_restore capture.
-  let ops = service::list_recovery_operations(&worker, 10).await.expect("ops");
+  let ops = service::list_recovery_operations(&worker, 10)
+    .await
+    .expect("ops");
   assert_eq!(ops[0].operation_kind, OperationKind::PageRevisionRestore);
-  let revs = service::list_page_revisions(&worker, &p.id, None).await.expect("revs");
+  let revs = service::list_page_revisions(&worker, &p.id, None)
+    .await
+    .expect("revs");
   assert_eq!(revs[0].capture_kind, RevisionCaptureKind::BeforeRestore);
 
   shutdown(worker).await;
@@ -267,7 +423,11 @@ async fn legacy_trash_restore_service() {
   let restored = service::restore_page(
     &worker,
     &id,
-    &ServiceRestorePageInput { revision_id: None, actor: None, require_trashed: true },
+    &ServiceRestorePageInput {
+      revision_id: None,
+      actor: None,
+      require_trashed: true,
+    },
   )
   .await
   .expect("legacy restore")
@@ -278,16 +438,23 @@ async fn legacy_trash_restore_service() {
   // Search row recreated from the stored content.
   let found = service::list_pages(
     &worker,
-    &ListPagesOptions { search: Some("LEGACY_TRASH_NEEDLE".to_string()), ..Default::default() },
+    &ListPagesOptions {
+      search: Some("LEGACY_TRASH_NEEDLE".to_string()),
+      ..Default::default()
+    },
   )
   .await
   .expect("search");
   assert_eq!(found.pages.len(), 1);
   // Legacy restore logs page.restore (no revision).
-  let ops = service::list_recovery_operations(&worker, 10).await.expect("ops");
+  let ops = service::list_recovery_operations(&worker, 10)
+    .await
+    .expect("ops");
   assert_eq!(ops[0].operation_kind, OperationKind::PageRestore);
   // The undo capture reuses the same extraction as the restore itself.
-  let revs = service::list_page_revisions(&worker, &id, None).await.expect("revs");
+  let revs = service::list_page_revisions(&worker, &id, None)
+    .await
+    .expect("revs");
   assert_eq!(revs[0].capture_kind, RevisionCaptureKind::BeforeRestore);
   assert_eq!(
     revs[0].search_content.as_deref(),
@@ -330,10 +497,16 @@ async fn restore_identity_overwrite_rule() {
   .await
   .expect("icon update")
   .expect("updated");
-  service::soft_delete_page(&worker, &page.id, None).await.expect("trash");
+  service::soft_delete_page(&worker, &page.id, None)
+    .await
+    .expect("trash");
 
   // Simulate the row's identity diverging while trashed.
-  exec_sql(&worker, format!("UPDATE pages SET icon = 'note' WHERE id = '{}'", page.id)).await;
+  exec_sql(
+    &worker,
+    format!("UPDATE pages SET icon = 'note' WHERE id = '{}'", page.id),
+  )
+  .await;
 
   // Normal trash restore (require_trashed): identity NOT overwritten.
   let revision_id = service::latest_pre_delete_revision_id(&worker, &page.id)
@@ -343,17 +516,31 @@ async fn restore_identity_overwrite_rule() {
   let restored = service::restore_page(
     &worker,
     &page.id,
-    &ServiceRestorePageInput { revision_id: Some(revision_id), actor: None, require_trashed: true },
+    &ServiceRestorePageInput {
+      revision_id: Some(revision_id),
+      actor: None,
+      require_trashed: true,
+    },
   )
   .await
   .expect("normal restore")
   .expect("restored");
-  assert_eq!(restored.icon, Some(NoteIcon::Note), "normal restore keeps the row identity");
+  assert_eq!(
+    restored.icon,
+    Some(NoteIcon::Note),
+    "normal restore keeps the row identity"
+  );
 
   // Trash again (snapshot captures 'note'), diverge the row to star,
   // then an explicit revision restore overwrites back to 'note'.
-  service::soft_delete_page(&worker, &page.id, None).await.expect("trash again");
-  exec_sql(&worker, format!("UPDATE pages SET icon = 'star' WHERE id = '{}'", page.id)).await;
+  service::soft_delete_page(&worker, &page.id, None)
+    .await
+    .expect("trash again");
+  exec_sql(
+    &worker,
+    format!("UPDATE pages SET icon = 'star' WHERE id = '{}'", page.id),
+  )
+  .await;
   let revision_id = service::latest_pre_delete_revision_id(&worker, &page.id)
     .await
     .expect("latest")
@@ -361,12 +548,20 @@ async fn restore_identity_overwrite_rule() {
   let restored = service::restore_page(
     &worker,
     &page.id,
-    &ServiceRestorePageInput { revision_id: Some(revision_id), actor: None, require_trashed: false },
+    &ServiceRestorePageInput {
+      revision_id: Some(revision_id),
+      actor: None,
+      require_trashed: false,
+    },
   )
   .await
   .expect("explicit restore")
   .expect("restored");
-  assert_eq!(restored.icon, Some(NoteIcon::Note), "explicit restore overwrites identity from the snapshot");
+  assert_eq!(
+    restored.icon,
+    Some(NoteIcon::Note),
+    "explicit restore overwrites identity from the snapshot"
+  );
 
   shutdown(worker).await;
 }

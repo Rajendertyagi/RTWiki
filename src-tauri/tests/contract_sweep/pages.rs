@@ -14,7 +14,12 @@ async fn sweep_pages_crud_batch_trash_restore() {
   assert_ok(&res, StatusCode::OK, true, "GET /api/pages");
   assert_eq!(json_body(&res)["total"], json!(0));
   let res = get(r, "/api/pages?limit=0").await;
-  assert_error(&res, StatusCode::BAD_REQUEST, true, "GET /api/pages?limit=0");
+  assert_error(
+    &res,
+    StatusCode::BAD_REQUEST,
+    true,
+    "GET /api/pages?limit=0",
+  );
 
   // Create + validation refusal.
   let page = create_ok(r, json!({"title": "Sweep Page"})).await;
@@ -25,9 +30,17 @@ async fn sweep_pages_crud_batch_trash_restore() {
   // Batch create + refusal.
   let res = post_json(r, "/api/pages/batch", &json!({"pages": [{"title": "B1"}]})).await;
   assert_ok(&res, StatusCode::CREATED, true, "POST /api/pages/batch");
-  let batch_id = json_body(&res)["pages"][0]["id"].as_str().expect("id").to_string();
+  let batch_id = json_body(&res)["pages"][0]["id"]
+    .as_str()
+    .expect("id")
+    .to_string();
   let res = post_json(r, "/api/pages/batch", &json!({"pages": []})).await;
-  assert_error(&res, StatusCode::BAD_REQUEST, true, "POST /api/pages/batch []");
+  assert_error(
+    &res,
+    StatusCode::BAD_REQUEST,
+    true,
+    "POST /api/pages/batch []",
+  );
 
   // Batch move (root → root is a valid no-op move) + refusal.
   let res = post_json(
@@ -39,7 +52,12 @@ async fn sweep_pages_crud_batch_trash_restore() {
   assert_ok(&res, StatusCode::OK, true, "POST /api/pages/batch-move");
   assert_eq!(json_body(&res)["movedIds"], json!([batch_id]));
   let res = post_json(r, "/api/pages/batch-move", &json!({"moves": []})).await;
-  assert_error(&res, StatusCode::BAD_REQUEST, true, "POST /api/pages/batch-move []");
+  assert_error(
+    &res,
+    StatusCode::BAD_REQUEST,
+    true,
+    "POST /api/pages/batch-move []",
+  );
 
   // Get + missing.
   let res = get(r, &format!("/api/pages/{id}")).await;
@@ -49,11 +67,26 @@ async fn sweep_pages_crud_batch_trash_restore() {
   assert_eq!(json_body(&res), json!({"error": "Page not found"}));
 
   // Update + CAS + validation.
-  let res = patch_json(r, &format!("/api/pages/{id}"), &json!({"title": "Renamed", "version": 1})).await;
+  let res = patch_json(
+    r,
+    &format!("/api/pages/{id}"),
+    &json!({"title": "Renamed", "version": 1}),
+  )
+  .await;
   assert_ok(&res, StatusCode::OK, true, "PATCH /api/pages/{id}");
-  let res = patch_json(r, &format!("/api/pages/{id}"), &json!({"title": "Stale", "version": 1})).await;
+  let res = patch_json(
+    r,
+    &format!("/api/pages/{id}"),
+    &json!({"title": "Stale", "version": 1}),
+  )
+  .await;
   assert_error(&res, StatusCode::CONFLICT, true, "PATCH stale version");
-  let res = patch_json(r, &format!("/api/pages/{id}"), &json!({"title": "NoVersion"})).await;
+  let res = patch_json(
+    r,
+    &format!("/api/pages/{id}"),
+    &json!({"title": "NoVersion"}),
+  )
+  .await;
   assert_error(&res, StatusCode::BAD_REQUEST, true, "PATCH without version");
 
   // Duplicate + missing duplicate.
@@ -75,20 +108,42 @@ async fn sweep_pages_crud_batch_trash_restore() {
   assert_ok(&res, StatusCode::OK, true, "POST /api/pages/batch-restore");
   assert_eq!(json_body(&res)["restoredIds"], json!([batch_id]));
   let res = post_json(r, "/api/pages/batch-restore", &json!({"ids": []})).await;
-  assert_error(&res, StatusCode::BAD_REQUEST, true, "POST /api/pages/batch-restore []");
+  assert_error(
+    &res,
+    StatusCode::BAD_REQUEST,
+    true,
+    "POST /api/pages/batch-restore []",
+  );
   let res = post_json(r, "/api/pages/batch-delete", &json!({"ids": [batch_id]})).await;
   assert_ok(&res, StatusCode::OK, true, "POST /api/pages/batch-delete");
   assert_eq!(json_body(&res)["trashedIds"], json!([batch_id]));
   let res = post_json(r, "/api/pages/batch-delete", &json!({"ids": []})).await;
-  assert_error(&res, StatusCode::BAD_REQUEST, true, "POST /api/pages/batch-delete []");
+  assert_error(
+    &res,
+    StatusCode::BAD_REQUEST,
+    true,
+    "POST /api/pages/batch-delete []",
+  );
   let res = post_json(r, &format!("/api/pages/{batch_id}/restore"), &json!({})).await;
   assert_ok(&res, StatusCode::OK, true, "POST /api/pages/{id}/restore");
   let res = post_json(r, &format!("/api/pages/{batch_id}/restore"), &json!({})).await;
-  assert_error(&res, StatusCode::NOT_FOUND, true, "POST restore living page");
+  assert_error(
+    &res,
+    StatusCode::NOT_FOUND,
+    true,
+    "POST restore living page",
+  );
   assert_eq!(json_body(&res), json!({"error": "Page not found in trash"}));
 
   // Wrong method on a known path: Bun falls through to notFound.
-  let res = send(r, Method::PUT, &url("/api/pages"), Some("application/json"), "{}").await;
+  let res = send(
+    r,
+    Method::PUT,
+    &url("/api/pages"),
+    Some("application/json"),
+    "{}",
+  )
+  .await;
   assert_error(&res, StatusCode::NOT_FOUND, true, "PUT /api/pages");
   assert_eq!(json_body(&res), json!({"error": "Not found"}));
 }
@@ -104,11 +159,7 @@ async fn sweep_hierarchy_conversion_revisions_recovery() {
 
   let parent = create_ok(r, json!({"title": "Parent"})).await;
   let parent_id = parent["id"].as_str().expect("id").to_string();
-  let child = create_ok(
-    r,
-    json!({"title": "Child", "parentId": parent_id}),
-  )
-  .await;
+  let child = create_ok(r, json!({"title": "Child", "parentId": parent_id})).await;
   let child_id = child["id"].as_str().expect("id").to_string();
 
   // Move: to root succeeds; into itself refuses (hierarchy 400).
@@ -120,7 +171,9 @@ async fn sweep_hierarchy_conversion_revisions_recovery() {
   .await;
   assert_ok(&res, StatusCode::OK, true, "POST move");
   assert!(json_body(&res)["page"].is_object());
-  let child_version = json_body(&res)["page"]["version"].as_i64().expect("version");
+  let child_version = json_body(&res)["page"]["version"]
+    .as_i64()
+    .expect("version");
   let res = post_json(
     r,
     &format!("/api/pages/{child_id}/move"),
@@ -161,7 +214,12 @@ async fn sweep_hierarchy_conversion_revisions_recovery() {
     &json!({"targetType": "html", "expectedVersion": converted_version}),
   )
   .await;
-  assert_error(&res, StatusCode::BAD_REQUEST, true, "POST convert unavailable pair");
+  assert_error(
+    &res,
+    StatusCode::BAD_REQUEST,
+    true,
+    "POST convert unavailable pair",
+  );
   let _ = child_version;
   let res = post_json(
     r,
@@ -190,9 +248,15 @@ async fn sweep_hierarchy_conversion_revisions_recovery() {
   assert_ok(&res, StatusCode::OK, true, "PATCH for revision");
   let res = get(r, &format!("/api/pages/{parent_id}/revisions")).await;
   assert_ok(&res, StatusCode::OK, true, "GET revisions");
-  let revisions = json_body(&res)["revisions"].as_array().expect("revisions").clone();
+  let revisions = json_body(&res)["revisions"]
+    .as_array()
+    .expect("revisions")
+    .clone();
   assert!(!revisions.is_empty(), "update must capture a revision");
-  let rev_id = revisions[0]["id"].as_str().expect("revision id").to_string();
+  let rev_id = revisions[0]["id"]
+    .as_str()
+    .expect("revision id")
+    .to_string();
   let res = post_json(
     r,
     &format!("/api/pages/{parent_id}/revisions/{rev_id}/restore"),
@@ -201,7 +265,12 @@ async fn sweep_hierarchy_conversion_revisions_recovery() {
   .await;
   assert_ok(&res, StatusCode::OK, true, "POST revision restore");
   let res = get(r, &format!("/api/pages/{MISSING}/revisions")).await;
-  assert_error(&res, StatusCode::NOT_FOUND, true, "GET revisions missing page");
+  assert_error(
+    &res,
+    StatusCode::NOT_FOUND,
+    true,
+    "GET revisions missing page",
+  );
   let res = post_json(
     r,
     &format!("/api/pages/{parent_id}/revisions/{MISSING}/restore"),
@@ -210,19 +279,33 @@ async fn sweep_hierarchy_conversion_revisions_recovery() {
   .await;
   // An unknown snapshot is expired recovery data (410 + code), as
   // Bun's revision-restore route maps it (pages.ts:621-623).
-  assert_error(&res, StatusCode::GONE, true, "POST revision restore unknown");
+  assert_error(
+    &res,
+    StatusCode::GONE,
+    true,
+    "POST revision restore unknown",
+  );
   assert_eq!(json_body(&res)["code"], json!("recovery_data_expired"));
 
   // Permanent delete: confirmation gate, then success after trashing.
   let res = delete(r, &format!("/api/pages/{child_id}/permanent")).await;
-  assert_error(&res, StatusCode::BAD_REQUEST, true, "DELETE permanent unconfirmed");
+  assert_error(
+    &res,
+    StatusCode::BAD_REQUEST,
+    true,
+    "DELETE permanent unconfirmed",
+  );
   assert_eq!(
     json_body(&res),
     json!({"error": "Permanent deletion requires confirmation", "code": "confirmation_required"})
   );
   let res = delete(r, &format!("/api/pages/{child_id}")).await;
   assert_ok(&res, StatusCode::OK, true, "DELETE trash before permanent");
-  let res = delete(r, &format!("/api/pages/{child_id}/permanent?confirm=permanent")).await;
+  let res = delete(
+    r,
+    &format!("/api/pages/{child_id}/permanent?confirm=permanent"),
+  )
+  .await;
   assert_ok(&res, StatusCode::OK, true, "DELETE permanent confirmed");
   assert_eq!(json_body(&res), json!({"ok": true}));
 

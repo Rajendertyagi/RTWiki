@@ -28,8 +28,9 @@ async fn upload_docx_stores_bytes_text_and_metadata() {
   assert_eq!(attachment["originalName"], json!("notes.docx"));
   let id = attachment["id"].as_str().expect("id").to_string();
 
-  let (mime, kind, extracted, name, checksum, data_len) =
-    attachment_snapshot(&fx.worker, &id).await.expect("stored row");
+  let (mime, kind, extracted, name, checksum, data_len) = attachment_snapshot(&fx.worker, &id)
+    .await
+    .expect("stored row");
   assert!(mime.contains("wordprocessingml"));
   assert_eq!(kind, "document");
   assert!(extracted.as_deref().is_some_and(|text| !text.is_empty()));
@@ -41,7 +42,9 @@ async fn upload_docx_stores_bytes_text_and_metadata() {
   let served = get(&fx.router, &format!("/api/attachments/{id}")).await;
   assert_eq!(served.status, StatusCode::OK);
   assert_eq!(served.body, bytes);
-  assert!(served.header("content-disposition").is_some_and(|value| value.starts_with("attachment;")));
+  assert!(served
+    .header("content-disposition")
+    .is_some_and(|value| value.starts_with("attachment;")));
 }
 
 #[tokio::test]
@@ -59,7 +62,9 @@ async fn upload_pdf_stores_bytes_and_text() {
   assert_eq!(body["attachment"]["mimeType"], json!("application/pdf"));
   let id = body["attachment"]["id"].as_str().expect("id").to_string();
   let (_, _, extracted, _, _, _) = attachment_snapshot(&fx.worker, &id).await.expect("row");
-  assert!(extracted.as_deref().is_some_and(|text| text.contains("SPIKE_TOKEN_PDF")));
+  assert!(extracted
+    .as_deref()
+    .is_some_and(|text| text.contains("SPIKE_TOKEN_PDF")));
 }
 
 #[tokio::test]
@@ -78,14 +83,26 @@ async fn upload_signatureless_formats_store_text_and_mark_document() {
       &[file_part("file", filename, mime, bytes)],
     )
     .await;
-    assert_eq!(res.status, StatusCode::CREATED, "{filename}: {:?}", res.json());
+    assert_eq!(
+      res.status,
+      StatusCode::CREATED,
+      "{filename}: {:?}",
+      res.json()
+    );
     let body = res.json();
-    assert_eq!(body["attachment"]["signatureless"], json!(true), "{filename}");
+    assert_eq!(
+      body["attachment"]["signatureless"],
+      json!(true),
+      "{filename}"
+    );
     assert_eq!(body["attachment"]["kind"], json!("document"), "{filename}");
     let id = body["attachment"]["id"].as_str().expect("id").to_string();
-    let (_, _, extracted, _, _, data_len) = attachment_snapshot(&fx.worker, &id).await.expect("row");
+    let (_, _, extracted, _, _, data_len) =
+      attachment_snapshot(&fx.worker, &id).await.expect("row");
     assert!(
-      extracted.as_deref().is_some_and(|text| text.contains(needle)),
+      extracted
+        .as_deref()
+        .is_some_and(|text| text.contains(needle)),
       "{filename}: {extracted:?}"
     );
     // ADR-023: new signature-less imports store their original bytes.
@@ -103,7 +120,10 @@ async fn signatureless_bytes_stay_downloadable_as_forced_download() {
     &[file_part("file", "note.txt", "text/plain", bytes)],
   )
   .await;
-  let id = res.json()["attachment"]["id"].as_str().expect("id").to_string();
+  let id = res.json()["attachment"]["id"]
+    .as_str()
+    .expect("id")
+    .to_string();
   let served = get(&fx.router, &format!("/api/attachments/{id}")).await;
   assert_eq!(served.status, StatusCode::OK);
   assert_eq!(served.body, bytes.to_vec());
@@ -152,8 +172,14 @@ async fn upload_oversized_image_is_refused_from_the_header() {
   .await;
   assert_eq!(res.status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
   assert_eq!(res.json()["code"], json!("too_many_pixels"));
-  assert_eq!(res.json()["error"], json!("Image is larger than the 50 megapixel limit."));
-  assert_eq!(scalar(&fx.worker, "SELECT count(*) FROM attachments").await, 0);
+  assert_eq!(
+    res.json()["error"],
+    json!("Image is larger than the 50 megapixel limit.")
+  );
+  assert_eq!(
+    scalar(&fx.worker, "SELECT count(*) FROM attachments").await,
+    0
+  );
 }
 
 #[tokio::test]
@@ -169,7 +195,10 @@ async fn upload_over_long_text_is_accepted_with_capped_search_text() {
   )
   .await;
   assert_eq!(res.status, StatusCode::CREATED, "{:?}", res.json());
-  let id = res.json()["attachment"]["id"].as_str().expect("id").to_string();
+  let id = res.json()["attachment"]["id"]
+    .as_str()
+    .expect("id")
+    .to_string();
   let (_, _, extracted, _, _, data_len) = attachment_snapshot(&fx.worker, &id).await.expect("row");
   let extracted = extracted.expect("text");
   assert_eq!(extracted.encode_utf16().count(), 100_000);
@@ -186,10 +215,7 @@ async fn upload_over_limit_is_413_before_buffering() {
     .uri(format!("{ORIGIN}/api/attachments"))
     .header("host", HOST)
     .header("content-type", multipart_content_type())
-    .header(
-      "content-length",
-      (100 * 1024 * 1024i64 + 1).to_string(),
-    )
+    .header("content-length", (100 * 1024 * 1024i64 + 1).to_string())
     .body(Body::from(multipart_body(&[file_part(
       "file",
       "small.png",
@@ -268,7 +294,11 @@ async fn upload_legacy_office_is_accepted_view_only() {
   assert_eq!(body["attachment"]["mimeType"], json!("application/msword"));
   let id = body["attachment"]["id"].as_str().expect("id").to_string();
   let (_, _, extracted, _, _, _) = attachment_snapshot(&fx.worker, &id).await.expect("row");
-  assert_eq!(extracted.as_deref(), Some(""), "view-only, no extracted text");
+  assert_eq!(
+    extracted.as_deref(),
+    Some(""),
+    "view-only, no extracted text"
+  );
 }
 
 #[tokio::test]
@@ -297,7 +327,11 @@ async fn upload_odg_stores_bytes_with_empty_text() {
   );
   let id = body["attachment"]["id"].as_str().expect("id").to_string();
   let (_, _, extracted, _, _, data_len) = attachment_snapshot(&fx.worker, &id).await.expect("row");
-  assert_eq!(extracted.as_deref(), Some(""), "Bun stores empty search text");
+  assert_eq!(
+    extracted.as_deref(),
+    Some(""),
+    "Bun stores empty search text"
+  );
   assert_eq!(data_len, Some(bytes.len() as i64), "bytes are kept");
 }
 
@@ -315,7 +349,10 @@ async fn upload_empty_file_is_400_empty() {
     res.json(),
     json!({"error": "That file is empty", "code": "empty"})
   );
-  assert_eq!(scalar(&fx.worker, "SELECT count(*) FROM attachments").await, 0);
+  assert_eq!(
+    scalar(&fx.worker, "SELECT count(*) FROM attachments").await,
+    0
+  );
 }
 
 #[tokio::test]
@@ -324,7 +361,12 @@ async fn upload_traversal_filename_is_cleaned_data() {
   let res = post_multipart(
     &fx.router,
     "/api/attachments",
-    &[file_part("file", "../../../etc/passwd", "image/png", REAL_PNG)],
+    &[file_part(
+      "file",
+      "../../../etc/passwd",
+      "image/png",
+      REAL_PNG,
+    )],
   )
   .await;
   assert_eq!(res.status, StatusCode::CREATED, "{:?}", res.json());
@@ -357,12 +399,22 @@ async fn attachment_only_docx_stores_text_without_extracted_images() {
   )
   .await;
   assert_eq!(res.status, StatusCode::CREATED, "{:?}", res.json());
-  assert_eq!(scalar(&fx.worker, "SELECT count(*) FROM attachments").await, 1);
   assert_eq!(
-    scalar(&fx.worker, "SELECT count(*) FROM attachments WHERE kind = 'image'").await,
+    scalar(&fx.worker, "SELECT count(*) FROM attachments").await,
+    1
+  );
+  assert_eq!(
+    scalar(
+      &fx.worker,
+      "SELECT count(*) FROM attachments WHERE kind = 'image'"
+    )
+    .await,
     0
   );
-  let id = res.json()["attachment"]["id"].as_str().expect("id").to_string();
+  let id = res.json()["attachment"]["id"]
+    .as_str()
+    .expect("id")
+    .to_string();
   let (_, _, extracted, _, _, _) = attachment_snapshot(&fx.worker, &id).await.expect("row");
   assert!(extracted
     .as_deref()
@@ -401,7 +453,10 @@ async fn stored_blob_equals_the_uploaded_bytes_exactly() {
   )
   .await;
   assert_eq!(res.status, StatusCode::CREATED, "{:?}", res.json());
-  let id = res.json()["attachment"]["id"].as_str().expect("id").to_string();
+  let id = res.json()["attachment"]["id"]
+    .as_str()
+    .expect("id")
+    .to_string();
   let stored = stored_blob(&fx.worker, &id).await.expect("blob");
   // Byte for byte, NUL bytes included: the BLOB round-trips the upload.
   assert_eq!(stored, REAL_PNG);

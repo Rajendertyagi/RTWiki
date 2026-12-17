@@ -1,10 +1,9 @@
 //! Shared actors, error conversion and the operation-log/response helpers.
 
-use crate::features::attachments::models::{
-  accepted_document_format_for, AttachmentError, AttachmentKind, AttachmentRecord,
-  AttachmentResult,
-};
 use crate::core::error::CoreError;
+use crate::features::attachments::models::{
+  accepted_document_format_for, AttachmentError, AttachmentKind, AttachmentRecord, AttachmentResult,
+};
 use crate::features::pages::models::{
   OperationKind, OperationRecord, OperationStatus, PageError, RecoveryActor,
 };

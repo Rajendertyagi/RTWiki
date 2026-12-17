@@ -23,7 +23,10 @@ fn derivation_matches_bun_on_synthetic_spec() {
   });
   let tools = derive_ai_tools(&synthetic);
   assert_eq!(tools.len(), 1, "only the ai-safe operation: {tools:?}");
-  assert_eq!(tools[0].get("name").and_then(Value::as_str), Some("get_api_pages_id_"));
+  assert_eq!(
+    tools[0].get("name").and_then(Value::as_str),
+    Some("get_api_pages_id_")
+  );
   assert_eq!(
     tools[0].get("description").and_then(Value::as_str),
     Some("Synthetic page read")
@@ -57,15 +60,24 @@ fn derivation_fallbacks_and_order() {
   });
   let tools = derive_ai_tools(&synthetic);
   assert_eq!(tools.len(), 2);
-  assert_eq!(tools[0].get("path").and_then(Value::as_str), Some("/api/zeta"));
+  assert_eq!(
+    tools[0].get("path").and_then(Value::as_str),
+    Some("/api/zeta")
+  );
   assert_eq!(
     tools[0].get("description").and_then(Value::as_str),
     Some("Only a description")
   );
   assert_eq!(tools[0].get("parameters"), Some(&json!([])));
   assert!(tools[0].get("requestBody").is_some_and(|v| !v.is_null()));
-  assert_eq!(tools[1].get("description").and_then(Value::as_str), Some(""));
-  assert_eq!(tools[1].get("name").and_then(Value::as_str), Some("get_api_alpha"));
+  assert_eq!(
+    tools[1].get("description").and_then(Value::as_str),
+    Some("")
+  );
+  assert_eq!(
+    tools[1].get("name").and_then(Value::as_str),
+    Some("get_api_alpha")
+  );
 }
 
 #[test]
@@ -73,7 +85,10 @@ fn generated_spec_info_is_exact_and_health_absent() {
   let (spec, text) = generate_spec().expect("the spec generates");
   assert_eq!(spec.get("openapi").and_then(Value::as_str), Some("3.1.0"));
   let info = &spec["info"];
-  assert_eq!(info.get("title").and_then(Value::as_str), Some("RTWiki API"));
+  assert_eq!(
+    info.get("title").and_then(Value::as_str),
+    Some("RTWiki API")
+  );
   assert_eq!(info.get("version").and_then(Value::as_str), Some("0.1.0"));
   assert_eq!(
     info.get("description").and_then(Value::as_str),
@@ -84,8 +99,15 @@ fn generated_spec_info_is_exact_and_health_absent() {
   // Markdown operations (twenty-six paths, thirty-one operations).
   // Bun's document has no `/health` path (unannotated routes are skipped by
   // `generateSpecs`), so neither does this one.
-  assert_eq!(paths.len(), 26, "pages + import + schedule + attachments + settings paths: {paths:?}");
-  assert!(!paths.contains_key("/health"), "/health must be absent: {paths:?}");
+  assert_eq!(
+    paths.len(),
+    26,
+    "pages + import + schedule + attachments + settings paths: {paths:?}"
+  );
+  assert!(
+    !paths.contains_key("/health"),
+    "/health must be absent: {paths:?}"
+  );
   assert!(paths.contains_key("/api/pages/{id}/diagrams"));
   assert!(paths.contains_key("/api/pages/{id}/diagrams/{index}"));
   assert!(paths.contains_key("/api/pages/{id}/attachments"));
@@ -144,9 +166,9 @@ fn generated_spec_info_is_exact_and_health_absent() {
   // four schedule reads, five attachment operations, four settings reads).
   let tools = derive_ai_tools(&spec);
   assert_eq!(tools.len(), 31, "ai-safe operations: {tools:?}");
-  assert!(tools.iter().all(|tool| tool["path"]
-    .as_str()
-    .is_some_and(|path| {
+  assert!(tools
+    .iter()
+    .all(|tool| tool["path"].as_str().is_some_and(|path| {
       path.starts_with("/api/pages")
         || path.starts_with("/api/import")
         || path.starts_with("/api/schedule")

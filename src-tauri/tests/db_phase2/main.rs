@@ -21,12 +21,12 @@ mod migrations;
 mod worker;
 
 use common::{test_logger, TempDir};
-use rusqlite::{params, Connection};
 use rtwiki_lib::core::db::checkpoint::full_save_to_main_file;
 use rtwiki_lib::core::db::migrations::required_migration_names;
 use rtwiki_lib::core::db::pragmas::{apply_pragmas, check_integrity};
 use rtwiki_lib::core::db::DbWorker;
 use rtwiki_lib::core::error::CoreError;
+use rusqlite::{params, Connection};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -68,9 +68,13 @@ fn db_and_attachments(temp: &TempDir) -> (PathBuf, PathBuf) {
 }
 
 async fn start_worker(db_path: &Path, attachments_dir: &Path) -> DbWorker {
-  DbWorker::start(db_path.to_path_buf(), attachments_dir.to_path_buf(), test_logger())
-    .await
-    .expect("worker startup must succeed")
+  DbWorker::start(
+    db_path.to_path_buf(),
+    attachments_dir.to_path_buf(),
+    test_logger(),
+  )
+  .await
+  .expect("worker startup must succeed")
 }
 
 async fn migration_names(worker: &DbWorker) -> Vec<String> {

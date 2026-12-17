@@ -48,7 +48,10 @@ fn entry_superrefine_rules_in_source_order() {
       "recurrenceKind": "weekly", "title": "t", "weekdays": [1],
       "startTime": "08:00", "endTime": "09:00"
     });
-    body.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+    body
+      .as_object_mut()
+      .unwrap()
+      .extend(extra.as_object().unwrap().clone());
     body
   };
   assert_eq!(
@@ -107,7 +110,10 @@ fn entry_item_and_enum_messages() {
       "recurrenceKind": "weekly", "title": "t", "weekdays": [1],
       "startTime": "08:00", "endTime": "09:00"
     });
-    body.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+    body
+      .as_object_mut()
+      .unwrap()
+      .extend(extra.as_object().unwrap().clone());
     body
   };
   assert_eq!(
@@ -183,7 +189,10 @@ fn reminder_and_preset_messages() {
     "Too small: expected string to have >=1 characters"
   );
   // Update preset: empty patch passes; empty name takes standard msg.
-  assert_eq!(parse_update_preset(&json!({})).expect("empty patch"), (None, None));
+  assert_eq!(
+    parse_update_preset(&json!({})).expect("empty patch"),
+    (None, None)
+  );
   assert_eq!(
     parse_update_preset(&json!({"name": ""})).expect_err("must refuse"),
     "Too small: expected string to have >=1 characters"
@@ -224,6 +233,11 @@ fn apply_preset_messages() {
     "source": {"type": "builtin", "key": "builtin:blank"}, "mode": "replace"
   }))
   .expect("valid apply");
-  assert_eq!(source, PresetSource::Builtin { key: "builtin:blank".to_string() });
+  assert_eq!(
+    source,
+    PresetSource::Builtin {
+      key: "builtin:blank".to_string()
+    }
+  );
   assert_eq!(mode, PresetApplyMode::Replace);
 }

@@ -1,9 +1,9 @@
+use super::super::models::{BackupFailure, BackupOutcome, BackupSlot};
+use super::super::validation::{count_attachments_awaiting_bytes, quick_check_file};
 use super::paths::{backups_dir_for, ensure_backups_dir, partial_path_for, slot_path};
 use super::space::{
   error_code, error_detail, expected_output_bytes, has_room_for, is_disk_full, remove_if_present,
 };
-use super::super::models::{BackupFailure, BackupOutcome, BackupSlot};
-use super::super::validation::{count_attachments_awaiting_bytes, quick_check_file};
 use crate::core::db::DbWorker;
 use crate::core::error::{CoreError, Result};
 use crate::core::logging::Logger;

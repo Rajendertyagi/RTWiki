@@ -78,7 +78,9 @@ pub fn write_raw_core(conn: &Connection, key: &str, value: &str) -> SettingsResu
 pub fn read_server_port_core(conn: &Connection) -> i64 {
   let raw = read_raw_core(conn, SETTINGS_KEY_SERVER_PORT);
   match parse_json(raw.as_deref()) {
-    Some(value) if is_valid_user_port(&value) => json_integer(&value).unwrap_or(i64::from(DEFAULT_PORT)),
+    Some(value) if is_valid_user_port(&value) => {
+      json_integer(&value).unwrap_or(i64::from(DEFAULT_PORT))
+    }
     _ => i64::from(DEFAULT_PORT),
   }
 }

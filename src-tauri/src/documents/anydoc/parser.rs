@@ -2,7 +2,7 @@
 
 use crate::documents::trait_api::{
   DocumentFormat, DocumentMetadata, DocumentParseError, DocumentParser, ExtractedDocument,
-  ExtractedImage, ExtractionWarning, ExtractionWants, ParseLimits, RefusalDetail,
+  ExtractedImage, ExtractionWants, ExtractionWarning, ParseLimits, RefusalDetail,
   SearchTextFlattener,
 };
 use std::collections::HashMap;
@@ -15,14 +15,12 @@ pub struct AnydocParser;
 
 fn anydoc_format(format: DocumentFormat) -> Option<anydoc::Format> {
   Some(match format {
-    DocumentFormat::Docx
-    | DocumentFormat::Docm
-    | DocumentFormat::Dotx
-    | DocumentFormat::Dotm => anydoc::Format::Docx,
-    DocumentFormat::Xlsx
-    | DocumentFormat::Xlsm
-    | DocumentFormat::Xltx
-    | DocumentFormat::Xltm => anydoc::Format::Excel,
+    DocumentFormat::Docx | DocumentFormat::Docm | DocumentFormat::Dotx | DocumentFormat::Dotm => {
+      anydoc::Format::Docx
+    }
+    DocumentFormat::Xlsx | DocumentFormat::Xlsm | DocumentFormat::Xltx | DocumentFormat::Xltm => {
+      anydoc::Format::Excel
+    }
     DocumentFormat::Pptx
     | DocumentFormat::Pptm
     | DocumentFormat::Potx

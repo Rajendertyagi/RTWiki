@@ -70,7 +70,14 @@ pub fn capture(window: &WebviewWindow) -> Option<WindowState> {
 fn is_on_screen(state: &WindowState, monitors: &[tauri::Monitor]) -> bool {
   let rects: Vec<(i32, i32, u32, u32)> = monitors
     .iter()
-    .map(|m| (m.position().x, m.position().y, m.size().width, m.size().height))
+    .map(|m| {
+      (
+        m.position().x,
+        m.position().y,
+        m.size().width,
+        m.size().height,
+      )
+    })
     .collect();
   rect_on_screen(state.x, state.y, state.width, state.height, &rects)
 }
@@ -134,28 +141,73 @@ mod tests {
 
   #[test]
   fn on_screen_position_is_kept() {
-    let state = WindowState { x: 100, y: 100, width: 800, height: 600, maximized: false };
-    assert!(rect_on_screen(state.x, state.y, state.width, state.height, &[(0, 0, 1920, 1080)]));
+    let state = WindowState {
+      x: 100,
+      y: 100,
+      width: 800,
+      height: 600,
+      maximized: false,
+    };
+    assert!(rect_on_screen(
+      state.x,
+      state.y,
+      state.width,
+      state.height,
+      &[(0, 0, 1920, 1080)]
+    ));
   }
 
   #[test]
   fn off_screen_position_is_rejected() {
-    let state = WindowState { x: 5000, y: 5000, width: 800, height: 600, maximized: false };
-    assert!(!rect_on_screen(state.x, state.y, state.width, state.height, &[(0, 0, 1920, 1080)]));
+    let state = WindowState {
+      x: 5000,
+      y: 5000,
+      width: 800,
+      height: 600,
+      maximized: false,
+    };
+    assert!(!rect_on_screen(
+      state.x,
+      state.y,
+      state.width,
+      state.height,
+      &[(0, 0, 1920, 1080)]
+    ));
   }
 
   #[test]
   fn second_monitor_position_is_kept() {
-    let state = WindowState { x: 2000, y: 100, width: 800, height: 600, maximized: false };
+    let state = WindowState {
+      x: 2000,
+      y: 100,
+      width: 800,
+      height: 600,
+      maximized: false,
+    };
     assert!(rect_on_screen(
-      state.x, state.y, state.width, state.height,
+      state.x,
+      state.y,
+      state.width,
+      state.height,
       &[(0, 0, 1920, 1080), (1920, 0, 1920, 1080)]
     ));
   }
 
   #[test]
   fn barely_clipping_corner_is_rejected() {
-    let state = WindowState { x: 1900, y: 1050, width: 800, height: 600, maximized: false };
-    assert!(!rect_on_screen(state.x, state.y, state.width, state.height, &[(0, 0, 1920, 1080)]));
+    let state = WindowState {
+      x: 1900,
+      y: 1050,
+      width: 800,
+      height: 600,
+      maximized: false,
+    };
+    assert!(!rect_on_screen(
+      state.x,
+      state.y,
+      state.width,
+      state.height,
+      &[(0, 0, 1920, 1080)]
+    ));
   }
 }

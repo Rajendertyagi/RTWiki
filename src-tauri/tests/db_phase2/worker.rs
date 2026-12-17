@@ -34,9 +34,7 @@ async fn concurrent_submits_all_succeed_with_exact_count() {
   }
 
   let count: i64 = worker
-    .submit(|conn| {
-      Ok(conn.query_row("SELECT count(*) FROM pages", [], |r| r.get::<_, i64>(0))?)
-    })
+    .submit(|conn| Ok(conn.query_row("SELECT count(*) FROM pages", [], |r| r.get::<_, i64>(0))?))
     .await
     .expect("count pages");
   assert_eq!(count, (TASKS * PER_TASK) as i64);
@@ -92,7 +90,10 @@ async fn checkpoint_busy_is_reported_within_deadline() {
     elapsed < Duration::from_secs(5),
     "busy checkpoint must not hang (took {elapsed:?})"
   );
-  assert!(!result.ok, "busy checkpoint is a reported failure: {result:?}");
+  assert!(
+    !result.ok,
+    "busy checkpoint is a reported failure: {result:?}"
+  );
   let detail = result.detail.clone().unwrap_or_default();
   assert!(
     detail.contains("busy"),

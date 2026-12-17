@@ -2,12 +2,12 @@
 //! provenance reads.
 
 use super::common::{log_attachment_operation_core, LOCAL_CLIENT_ACTOR};
+use super::reads::{get_living, reindex_after_trash_change};
+use crate::core::db::DbWorker;
 use crate::features::attachments::models::{
   AttachmentRecord, AttachmentResult, AttachmentVisibility, ImportSourceRecord,
 };
-use super::reads::{get_living, reindex_after_trash_change};
 use crate::features::attachments::repo;
-use crate::core::db::DbWorker;
 use crate::features::pages::models::OperationKind;
 
 /// Soft delete (`DELETE /api/attachments/{id}`): the mutation and its
@@ -53,12 +53,7 @@ pub async fn restore_attachment(
       if !repo::restore_attachment_core(c, id)? {
         return Ok(false);
       }
-      log_attachment_operation_core(
-        c,
-        OperationKind::AttachmentRestore,
-        id,
-        LOCAL_CLIENT_ACTOR,
-      )?;
+      log_attachment_operation_core(c, OperationKind::AttachmentRestore, id, LOCAL_CLIENT_ACTOR)?;
       Ok(true)
     })
   })
@@ -111,5 +106,8 @@ pub async fn get_import_source_by_page(
   page_id: &str,
 ) -> AttachmentResult<Option<ImportSourceRecord>> {
   let page_id = page_id.to_string();
-  repo::run(worker, move |conn| repo::get_import_source_by_page_core(conn, &page_id)).await
+  repo::run(worker, move |conn| {
+    repo::get_import_source_by_page_core(conn, &page_id)
+  })
+  .await
 }

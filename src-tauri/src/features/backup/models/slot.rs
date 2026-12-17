@@ -14,7 +14,10 @@ pub enum BackupSlot {
 impl BackupSlot {
   /// Every slot, in [`BACKUP_SLOTS`] order.
   pub fn all() -> Vec<BackupSlot> {
-    BACKUP_SLOTS.iter().filter_map(|name| Self::parse(name)).collect()
+    BACKUP_SLOTS
+      .iter()
+      .filter_map(|name| Self::parse(name))
+      .collect()
   }
 
   /// The stored/displayed period name.
@@ -61,7 +64,10 @@ impl BackupSlotFile {
   /// Bun's field order: slot, filename, path, byteSize, modifiedAt.
   pub fn to_json(&self) -> Value {
     let mut object = Map::new();
-    object.insert("slot".to_string(), Value::String(self.slot.as_str().to_string()));
+    object.insert(
+      "slot".to_string(),
+      Value::String(self.slot.as_str().to_string()),
+    );
     object.insert("filename".to_string(), Value::String(self.filename.clone()));
     object.insert("path".to_string(), Value::String(path_for_json(&self.path)));
     object.insert(

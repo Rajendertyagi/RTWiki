@@ -93,10 +93,7 @@ impl DbWorker {
     T: Send + 'static,
   {
     let sender = {
-      let guard = self
-        .sender
-        .lock()
-        .map_err(|_| CoreError::WorkerShutdown)?;
+      let guard = self.sender.lock().map_err(|_| CoreError::WorkerShutdown)?;
       guard.clone().ok_or(CoreError::WorkerShutdown)?
     };
     let (tx, rx) = oneshot::channel::<Result<T>>();
@@ -133,11 +130,7 @@ impl DbWorker {
 
   /// True once shutdown has begun (no further jobs are accepted).
   pub fn is_shutdown(&self) -> bool {
-    self
-      .sender
-      .lock()
-      .map(|g| g.is_none())
-      .unwrap_or(true)
+    self.sender.lock().map(|g| g.is_none()).unwrap_or(true)
   }
 
   /// Bounded close on a shared handle: stop accepting jobs, drain the

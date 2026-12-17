@@ -10,10 +10,7 @@ pub struct BacklinkEntry {
 
 /// Living pages whose Rich Note content links to `target_id`, each with
 /// a short snippet of the surrounding inline text.
-pub async fn list_backlinks(
-  worker: &DbWorker,
-  target_id: &str,
-) -> PageResult<Vec<BacklinkEntry>> {
+pub async fn list_backlinks(worker: &DbWorker, target_id: &str) -> PageResult<Vec<BacklinkEntry>> {
   let target_id = target_id.to_string();
   repo::run(worker, move |conn| {
     let rows = repo::list_backlinks_core(conn, &target_id)?;
@@ -39,14 +36,16 @@ pub async fn list_outgoing_links(
   let source_id = source_id.to_string();
   repo::run(worker, move |conn| {
     let rows = repo::list_outgoing_links_core(conn, &source_id)?;
-    Ok(rows
-      .into_iter()
-      .map(|row| BacklinkEntry {
-        id: row.id,
-        title: row.title,
-        snippet: None,
-      })
-      .collect())
+    Ok(
+      rows
+        .into_iter()
+        .map(|row| BacklinkEntry {
+          id: row.id,
+          title: row.title,
+          snippet: None,
+        })
+        .collect(),
+    )
   })
   .await
 }
@@ -119,9 +118,11 @@ pub async fn latest_pre_delete_revision_id(
   worker: &DbWorker,
   id: &str,
 ) -> PageResult<Option<String>> {
-  Ok(repo::find_latest_pre_delete_revision(worker, id)
-    .await?
-    .map(|r| r.id))
+  Ok(
+    repo::find_latest_pre_delete_revision(worker, id)
+      .await?
+      .map(|r| r.id),
+  )
 }
 
 /// Bounded newest-first recent operations for the recovery view.

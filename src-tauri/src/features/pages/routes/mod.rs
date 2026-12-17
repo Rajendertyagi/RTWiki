@@ -99,4 +99,3 @@ use validation::*;
 
 #[cfg(test)]
 mod tests;
-

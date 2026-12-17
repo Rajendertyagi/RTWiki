@@ -53,7 +53,9 @@ pub(crate) fn fingerprint(path: &Path) -> Value {
   let mut counts = Map::new();
   for table in TABLES {
     let count: i64 = conn
-      .query_row(&format!("SELECT count(*) FROM {table}"), [], |row| row.get(0))
+      .query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
+        row.get(0)
+      })
       .unwrap_or_else(|err| panic!("count {table}: {err}"));
     counts.insert(table.to_string(), json!(count));
   }
@@ -259,9 +261,7 @@ pub(crate) fn run_bun(mode: &str, data_dir: &Path) -> (i32, Value) {
     .lines()
     .rev()
     .find(|line| line.starts_with("INTEROP:"))
-    .unwrap_or_else(|| {
-      panic!("no INTEROP line from {mode}.\nstdout: {stdout}\nstderr: {stderr}")
-    });
+    .unwrap_or_else(|| panic!("no INTEROP line from {mode}.\nstdout: {stdout}\nstderr: {stderr}"));
   let payload = serde_json::from_str(&line["INTEROP:".len()..]).expect("INTEROP JSON");
   (output.status.code().unwrap_or(-1), payload)
 }

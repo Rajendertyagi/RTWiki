@@ -73,7 +73,9 @@ struct ApiDoc;
 /// serving an empty `{}` contract.
 pub fn generate_spec() -> Result<(Value, String)> {
   let mut spec = serde_json::to_value(ApiDoc::openapi()).map_err(|err| {
-    CoreError::Config(format!("the OpenAPI document could not be serialised: {err}"))
+    CoreError::Config(format!(
+      "the OpenAPI document could not be serialised: {err}"
+    ))
   })?;
   // Re-assert the single-definition info/openapi fields.
   if let Some(obj) = spec.as_object_mut() {
@@ -82,7 +84,10 @@ pub fn generate_spec() -> Result<(Value, String)> {
       Value::String(OPENAPI_SPEC_VERSION.to_string()),
     );
     let mut info = Map::new();
-    info.insert("title".to_string(), Value::String(OPENAPI_TITLE.to_string()));
+    info.insert(
+      "title".to_string(),
+      Value::String(OPENAPI_TITLE.to_string()),
+    );
     info.insert(
       "version".to_string(),
       Value::String(OPENAPI_VERSION.to_string()),
@@ -128,10 +133,7 @@ pub fn generate_spec() -> Result<(Value, String)> {
             // capture shapes exactly.
             if let Some(params) = op.get_mut("parameters").and_then(Value::as_array_mut) {
               for param in params.iter_mut() {
-                if let Some(schema) = param
-                  .get_mut("schema")
-                  .and_then(Value::as_object_mut)
-                {
+                if let Some(schema) = param.get_mut("schema").and_then(Value::as_object_mut) {
                   if schema.get("format").and_then(Value::as_str) == Some("int64") {
                     schema.shift_remove("format");
                   }
@@ -144,7 +146,9 @@ pub fn generate_spec() -> Result<(Value, String)> {
     }
   }
   let text = serde_json::to_string(&spec).map_err(|err| {
-    CoreError::Config(format!("the OpenAPI document could not be serialised: {err}"))
+    CoreError::Config(format!(
+      "the OpenAPI document could not be serialised: {err}"
+    ))
   })?;
   Ok((spec, text))
 }

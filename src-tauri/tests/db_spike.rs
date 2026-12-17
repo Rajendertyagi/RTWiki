@@ -95,11 +95,9 @@ fn spike_opens_copy_applies_pragmas_queries_fts5_and_vacuums() {
     // file copy may capture an inconsistent snapshot. VACUUM INTO from a
     // read-only connection reads through the WAL and writes one consistent
     // database.
-    let source_conn = Connection::open_with_flags(
-      &source,
-      rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )
-    .expect("open live db read-only");
+    let source_conn =
+      Connection::open_with_flags(&source, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .expect("open live db read-only");
     let vacuum_sql = format!(
       "VACUUM INTO '{}'",
       copy_path.to_string_lossy().replace('\'', "''")
@@ -113,7 +111,10 @@ fn spike_opens_copy_applies_pragmas_queries_fts5_and_vacuums() {
   let page_count: i64 = conn
     .query_row("PRAGMA page_count", [], |row| row.get(0))
     .expect("read page count of the copy");
-  assert!(page_count > 0, "the copied database has pages ({page_count})");
+  assert!(
+    page_count > 0,
+    "the copied database has pages ({page_count})"
+  );
 
   // Production pragmas on the copy (plan §1.6/§3.2). page_size/auto_vacuum are
   // storage pragmas for NEW databases only and were set at creation above.
@@ -190,7 +191,9 @@ fn spike_opens_copy_applies_pragmas_queries_fts5_and_vacuums() {
     "VACUUM INTO '{}'",
     vacuum_path.to_string_lossy().replace('\'', "''")
   );
-  conn.execute(&vacuum_sql, []).expect("VACUUM INTO must succeed");
+  conn
+    .execute(&vacuum_sql, [])
+    .expect("VACUUM INTO must succeed");
   assert!(vacuum_path.exists(), "vacuum output must exist");
 
   let vacuum_conn = Connection::open(&vacuum_path).expect("open vacuumed db");

@@ -56,7 +56,9 @@ pub fn write_ai_tools_settings_core(
     "groups": settings.groups_json(),
   });
   if !is_valid_ai_tools_settings(&candidate) {
-    return Err(SettingsError::Invalid("Invalid AI tools settings".to_string()));
+    return Err(SettingsError::Invalid(
+      "Invalid AI tools settings".to_string(),
+    ));
   }
   let groups = AI_TOOL_GROUPS
     .iter()

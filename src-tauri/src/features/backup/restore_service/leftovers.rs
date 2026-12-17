@@ -72,9 +72,15 @@ pub fn assess_restore_leftovers(data_dir: &Path) -> Option<RestoreLeftover> {
   }
   pre_restore.sort();
   if data_dir.join(DATABASE_FILENAME).is_file() {
-    Some(RestoreLeftover::Completed { pre_restore, partial })
+    Some(RestoreLeftover::Completed {
+      pre_restore,
+      partial,
+    })
   } else {
-    Some(RestoreLeftover::Interrupted { pre_restore, partial })
+    Some(RestoreLeftover::Interrupted {
+      pre_restore,
+      partial,
+    })
   }
 }
 

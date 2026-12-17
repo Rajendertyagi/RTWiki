@@ -91,17 +91,18 @@ pub use search::{list_pages, list_pages_core};
 pub use structure::{
   get_structure_version, get_structure_version_core, prune_recovery_data, prune_recovery_data_core,
 };
-pub use trash::{list_trashed_pages, list_trashed_pages_core, soft_delete_page, soft_delete_page_core};
+pub use trash::{
+  list_trashed_pages, list_trashed_pages_core, soft_delete_page, soft_delete_page_core,
+};
 
 pub(crate) use common::{now_iso, run, with_immediate_tx};
 pub(crate) use pages_crud::get_page_including_trashed;
 
-use hierarchy::{write_sibling_order, RestoreOverride};
 use common::{
   operation_row_to_record, revision_row_to_snapshot, row_to_page, OPERATION_COLUMNS, PAGE_COLUMNS,
   REVISION_COLUMNS,
 };
+use hierarchy::{write_sibling_order, RestoreOverride};
 
 #[cfg(test)]
 mod tests;
-

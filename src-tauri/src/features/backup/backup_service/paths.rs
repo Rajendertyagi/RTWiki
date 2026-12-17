@@ -73,7 +73,10 @@ pub fn sweep_partial_backups(data_dir: &Path, logger: &dyn Logger) -> std::io::R
   if removed > 0 {
     logger.info(
       "Removed incomplete backups from a previous run",
-      &[("event", json!("backup_sweep")), ("removed", json!(removed))],
+      &[
+        ("event", json!("backup_sweep")),
+        ("removed", json!(removed)),
+      ],
     );
   }
   Ok(removed)

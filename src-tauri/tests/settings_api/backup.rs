@@ -42,7 +42,9 @@ async fn backup_slot_settings_shape_and_writes() {
     .expect_err("interval ceiling must refuse");
   assert!(matches!(err, SettingsError::Invalid(_)), "{err:?}");
   assert_eq!(
-    settings_service::read_backup_settings(&fx.worker).await.expect("reread"),
+    settings_service::read_backup_settings(&fx.worker)
+      .await
+      .expect("reread"),
     written
   );
 

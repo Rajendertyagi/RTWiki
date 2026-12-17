@@ -11,10 +11,7 @@ use std::sync::Arc;
 /// The client-errors router (`app.route('/api/client-errors', …)`,
 /// `app.ts:325-328`).
 pub fn client_errors_router() -> Router<Arc<AppState>> {
-  Router::new().route(
-    "/",
-    post(post_client_error).fallback(method_not_allowed),
-  )
+  Router::new().route("/", post(post_client_error).fallback(method_not_allowed))
 }
 
 /// The client-debug-events router

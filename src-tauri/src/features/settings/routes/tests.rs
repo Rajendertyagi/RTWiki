@@ -4,7 +4,10 @@ use super::themes::{filename_display_name, list_themes};
 fn filename_display_name_matches_bun_derivation() {
   assert_eq!(filename_display_name("default"), "Default");
   assert_eq!(filename_display_name("mono-zinc"), "Mono Zinc");
-  assert_eq!(filename_display_name("classic-indigo-blue"), "Classic Indigo Blue");
+  assert_eq!(
+    filename_display_name("classic-indigo-blue"),
+    "Classic Indigo Blue"
+  );
   assert_eq!(filename_display_name("a"), "A");
   assert_eq!(filename_display_name("0abc"), "0abc");
   assert_eq!(filename_display_name("a--b"), "A- B");
@@ -28,7 +31,10 @@ fn themes_listing_reads_declared_names_and_sorts() {
     ]
   );
   let _ = std::fs::remove_dir_all(&dir);
-  assert!(list_themes(&dir).is_empty(), "a missing directory lists nothing");
+  assert!(
+    list_themes(&dir).is_empty(),
+    "a missing directory lists nothing"
+  );
 }
 
 #[test]

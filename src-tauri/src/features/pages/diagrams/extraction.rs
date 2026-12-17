@@ -155,20 +155,22 @@ pub fn extract_diagrams(page_type: &PageType, content: &str) -> PageResult<Vec<D
   match page_type {
     PageType::Diagram => {
       let parsed = parse_visual_page_content(content).map_err(PageError::DiagramMalformed)?;
-      Ok(parsed
-        .blocks
-        .iter()
-        .take(MAX_VISUAL_PAGE_BLOCKS)
-        .enumerate()
-        .map(|(index, block)| {
-          to_entry(
-            index,
-            Some(block.id.clone()),
-            block.language,
-            block.source.clone(),
-          )
-        })
-        .collect())
+      Ok(
+        parsed
+          .blocks
+          .iter()
+          .take(MAX_VISUAL_PAGE_BLOCKS)
+          .enumerate()
+          .map(|(index, block)| {
+            to_entry(
+              index,
+              Some(block.id.clone()),
+              block.language,
+              block.source.clone(),
+            )
+          })
+          .collect(),
+      )
     }
     PageType::Rich => {
       if content.is_empty() {

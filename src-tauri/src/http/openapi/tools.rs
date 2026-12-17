@@ -48,10 +48,7 @@ pub fn derive_ai_tools(spec: &Value) -> Vec<Value> {
       let mut tool = Map::new();
       tool.insert("name".to_string(), Value::String(name));
       tool.insert("description".to_string(), description);
-      tool.insert(
-        "method".to_string(),
-        Value::String(method.to_uppercase()),
-      );
+      tool.insert("method".to_string(), Value::String(method.to_uppercase()));
       tool.insert("path".to_string(), Value::String(path.clone()));
       tool.insert("parameters".to_string(), parameters);
       tool.insert("requestBody".to_string(), request_body);

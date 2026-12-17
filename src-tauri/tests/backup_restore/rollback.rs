@@ -59,16 +59,12 @@ impl RestoreFileOps for FaultyOps {
   fn copy(&self, from: &Path, to: &Path) -> io::Result<u64> {
     match self.copy_failure {
       None => self.inner.copy(from, to),
-      Some(CopyFailure::BeforeCreating) => Err(io::Error::other(
-        "ENOSPC: no space left on device",
-      )),
+      Some(CopyFailure::BeforeCreating) => Err(io::Error::other("ENOSPC: no space left on device")),
       Some(CopyFailure::AfterPartialWrite) => {
         self.inner.copy(from, to)?;
         let written = std::fs::read(to).expect("read copy");
         std::fs::write(to, &written[..200.min(written.len())]).expect("truncate copy");
-        Err(io::Error::other(
-          "ENOSPC: no space left on device",
-        ))
+        Err(io::Error::other("ENOSPC: no space left on device"))
       }
     }
   }
@@ -196,7 +192,10 @@ async fn a_copy_that_never_creates_the_destination_also_rolls_back() {
     DEADLINE,
   )
   .await;
-  assert!(matches!(outcome, RestoreOutcome::Err(RestoreFailure::SwapFailed { .. })));
+  assert!(matches!(
+    outcome,
+    RestoreOutcome::Err(RestoreFailure::SwapFailed { .. })
+  ));
   assert_eq!(page_titles(&fx.database_path()), ["After", "Before"]);
   assert!(!fx.worker.is_shutdown());
 }

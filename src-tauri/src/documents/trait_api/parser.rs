@@ -2,9 +2,9 @@
 
 use crate::core::config;
 
+use super::error::DocumentParseError;
 use super::format::DocumentFormat;
 use super::limits::ParseLimits;
-use super::error::DocumentParseError;
 use super::types::{DocumentMetadata, ExtractedDocument, ExtractionWarning};
 
 /// What the consumer will actually use from an extraction. Attachment-only
@@ -99,12 +99,11 @@ pub fn parse_document(
       truncated: false,
     }),
     DetectedDocument::Container { format } | DetectedDocument::SignaturelessText { format, .. } => {
-      let parser = parsers
-        .iter()
-        .find(|p| p.supports(format))
-        .ok_or_else(|| DocumentParseError::UnsupportedParser {
+      let parser = parsers.iter().find(|p| p.supports(format)).ok_or_else(|| {
+        DocumentParseError::UnsupportedParser {
           parser_id: format.ext().to_string(),
-        })?;
+        }
+      })?;
       let mut extracted = parser.extract(bytes, format, limits).map_err(|err| {
         // Bun quirk, preserved deliberately: RTF and TEX have no container
         // magic `looksLikeAContainer` recognises (document-detect.ts:147-152),
@@ -130,7 +129,9 @@ pub fn parse_document(
           .iter()
           .any(|w| w.code == "document_size_warning")
       {
-        extracted.warnings.push(ExtractionWarning::document_size_warning());
+        extracted
+          .warnings
+          .push(ExtractionWarning::document_size_warning());
       }
       Ok(extracted)
     }

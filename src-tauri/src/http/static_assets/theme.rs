@@ -36,9 +36,7 @@ pub(super) struct Canvas {
 }
 
 fn is_hex_color(value: &str) -> bool {
-  value.len() == 7
-    && value.starts_with('#')
-    && value[1..].bytes().all(|b| b.is_ascii_hexdigit())
+  value.len() == 7 && value.starts_with('#') && value[1..].bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 fn shade_index(value: &Value) -> Option<u32> {
@@ -55,7 +53,10 @@ fn shade_index(value: &Value) -> Option<u32> {
   }
 }
 
-fn reject_unknown_keys(obj: &serde_json::Map<String, Value>, allowed: &[&str]) -> Result<(), String> {
+fn reject_unknown_keys(
+  obj: &serde_json::Map<String, Value>,
+  allowed: &[&str],
+) -> Result<(), String> {
   for key in obj.keys() {
     if !allowed.contains(&key.as_str()) {
       return Err(format!("Unrecognized key: \"{key}\""));
@@ -185,7 +186,9 @@ pub(super) fn parse_theme_definition(input: &Value) -> Result<ThemeDefinition, S
       let light = match canvas_obj.get("light") {
         None => None,
         Some(v) => {
-          let hex = v.as_str().ok_or_else(|| "canvas.light must be a string".to_string())?;
+          let hex = v
+            .as_str()
+            .ok_or_else(|| "canvas.light must be a string".to_string())?;
           if !is_hex_color(hex) {
             return Err("canvas.light must be #rrggbb".to_string());
           }
@@ -195,7 +198,9 @@ pub(super) fn parse_theme_definition(input: &Value) -> Result<ThemeDefinition, S
       let dark = match canvas_obj.get("dark") {
         None => None,
         Some(v) => {
-          let hex = v.as_str().ok_or_else(|| "canvas.dark must be a string".to_string())?;
+          let hex = v
+            .as_str()
+            .ok_or_else(|| "canvas.dark must be a string".to_string())?;
           if !is_hex_color(hex) {
             return Err("canvas.dark must be #rrggbb".to_string());
           }

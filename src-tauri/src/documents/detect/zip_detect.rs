@@ -4,8 +4,7 @@
 use crate::documents::trait_api::{DocumentFormat, DocumentParseError, ParseLimits};
 
 use super::zip::{
-  read_zip_entry_bounded, scan_zip_central_directory, CONTENT_TYPES_READ_CAP,
-  MIMETYPE_READ_CAP,
+  read_zip_entry_bounded, scan_zip_central_directory, CONTENT_TYPES_READ_CAP, MIMETYPE_READ_CAP,
 };
 use super::DetectedDocument;
 
@@ -217,20 +216,62 @@ mod tests {
     // an xlsm must not be reported as xlsx (the macro bit changes the stored
     // format), for documents, templates and slideshows alike.
     let cases: &[(&str, DocumentFormat)] = &[
-      ("application/vnd.ms-word.document.macroEnabled.main+xml", DocumentFormat::Docm),
-      ("application/vnd.ms-word.template.macroEnabled.main+xml", DocumentFormat::Dotm),
-      ("application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml", DocumentFormat::Docx),
-      ("application/vnd.openxmlformats-officedocument.wordprocessingml.template.main+xml", DocumentFormat::Dotx),
-      ("application/vnd.ms-excel.sheet.macroEnabled.main+xml", DocumentFormat::Xlsm),
-      ("application/vnd.ms-excel.template.macroEnabled.main+xml", DocumentFormat::Xltm),
-      ("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml", DocumentFormat::Xlsx),
-      ("application/vnd.openxmlformats-officedocument.spreadsheetml.template.main+xml", DocumentFormat::Xltx),
-      ("application/vnd.ms-powerpoint.presentation.macroEnabled.main+xml", DocumentFormat::Pptm),
-      ("application/vnd.ms-powerpoint.template.macroEnabled.main+xml", DocumentFormat::Potm),
-      ("application/vnd.ms-powerpoint.slideshow.macroEnabled.main+xml", DocumentFormat::Ppsm),
-      ("application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml", DocumentFormat::Pptx),
-      ("application/vnd.openxmlformats-officedocument.presentationml.template.main+xml", DocumentFormat::Potx),
-      ("application/vnd.openxmlformats-officedocument.presentationml.slideshow.main+xml", DocumentFormat::Ppsx),
+      (
+        "application/vnd.ms-word.document.macroEnabled.main+xml",
+        DocumentFormat::Docm,
+      ),
+      (
+        "application/vnd.ms-word.template.macroEnabled.main+xml",
+        DocumentFormat::Dotm,
+      ),
+      (
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml",
+        DocumentFormat::Docx,
+      ),
+      (
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.template.main+xml",
+        DocumentFormat::Dotx,
+      ),
+      (
+        "application/vnd.ms-excel.sheet.macroEnabled.main+xml",
+        DocumentFormat::Xlsm,
+      ),
+      (
+        "application/vnd.ms-excel.template.macroEnabled.main+xml",
+        DocumentFormat::Xltm,
+      ),
+      (
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml",
+        DocumentFormat::Xlsx,
+      ),
+      (
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.template.main+xml",
+        DocumentFormat::Xltx,
+      ),
+      (
+        "application/vnd.ms-powerpoint.presentation.macroEnabled.main+xml",
+        DocumentFormat::Pptm,
+      ),
+      (
+        "application/vnd.ms-powerpoint.template.macroEnabled.main+xml",
+        DocumentFormat::Potm,
+      ),
+      (
+        "application/vnd.ms-powerpoint.slideshow.macroEnabled.main+xml",
+        DocumentFormat::Ppsm,
+      ),
+      (
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml",
+        DocumentFormat::Pptx,
+      ),
+      (
+        "application/vnd.openxmlformats-officedocument.presentationml.template.main+xml",
+        DocumentFormat::Potx,
+      ),
+      (
+        "application/vnd.openxmlformats-officedocument.presentationml.slideshow.main+xml",
+        DocumentFormat::Ppsx,
+      ),
     ];
     for (content_type, expected) in cases {
       let xml = format!(

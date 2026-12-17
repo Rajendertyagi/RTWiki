@@ -45,13 +45,19 @@ pub(super) async fn read_diagnostics_body(
     .and_then(declared_content_length)
   {
     if declared > max_bytes as f64 {
-      return Err(json_error(StatusCode::PAYLOAD_TOO_LARGE, "Payload too large"));
+      return Err(json_error(
+        StatusCode::PAYLOAD_TOO_LARGE,
+        "Payload too large",
+      ));
     }
   }
   let bytes = match axum::body::to_bytes(req.into_body(), max_bytes).await {
     Ok(bytes) => bytes,
     Err(_) => {
-      return Err(json_error(StatusCode::PAYLOAD_TOO_LARGE, "Payload too large"));
+      return Err(json_error(
+        StatusCode::PAYLOAD_TOO_LARGE,
+        "Payload too large",
+      ));
     }
   };
   if !limiter.allow() {

@@ -26,7 +26,10 @@ async fn trash_attachment(worker: &DbWorker, attachment_id: &str) {
 async fn search_total(worker: &DbWorker, needle: &str) -> i64 {
   service::list_pages(
     worker,
-    &ListPagesOptions { search: Some(needle.to_string()), ..Default::default() },
+    &ListPagesOptions {
+      search: Some(needle.to_string()),
+      ..Default::default()
+    },
   )
   .await
   .expect("search")
@@ -51,14 +54,20 @@ async fn trashed_attachment_text_not_resurrected_on_restore_or_undo() {
   seed_attachment(&worker, &attachment_id, needle, "doc.txt").await;
   let page = service::create_page(
     &worker,
-    &create_input("With trashed doc", PageType::Rich, &rich_attachment_doc(&attachment_id, "document follows")),
+    &create_input(
+      "With trashed doc",
+      PageType::Rich,
+      &rich_attachment_doc(&attachment_id, "document follows"),
+    ),
   )
   .await
   .expect("create");
   assert_eq!(search_total(&worker, needle).await, 1);
 
   // Trash the page: its pre-delete revision still holds the attachment text.
-  service::soft_delete_page(&worker, &page.id, None).await.expect("trash page");
+  service::soft_delete_page(&worker, &page.id, None)
+    .await
+    .expect("trash page");
   let revision_id = service::latest_pre_delete_revision_id(&worker, &page.id)
     .await
     .expect("latest")
@@ -70,7 +79,10 @@ async fn trashed_attachment_text_not_resurrected_on_restore_or_undo() {
     .find(|r| r.id == revision_id)
     .and_then(|r| r.search_content)
     .expect("snapshot search content");
-  assert!(snapshot_search.contains(needle), "snapshot holds the text: {snapshot_search}");
+  assert!(
+    snapshot_search.contains(needle),
+    "snapshot holds the text: {snapshot_search}"
+  );
 
   // Trash the attachment: its text stops being findable everywhere.
   trash_attachment(&worker, &attachment_id).await;
@@ -80,14 +92,24 @@ async fn trashed_attachment_text_not_resurrected_on_restore_or_undo() {
   let restored = service::restore_page(
     &worker,
     &page.id,
-    &ServiceRestorePageInput { revision_id: Some(revision_id.clone()), actor: None, require_trashed: true },
+    &ServiceRestorePageInput {
+      revision_id: Some(revision_id.clone()),
+      actor: None,
+      require_trashed: true,
+    },
   )
   .await
   .expect("restore")
   .expect("restored");
   assert_eq!(restored.id, page.id);
-  let row = search_row(&worker, &page.id).await.expect("search row after restore");
-  assert!(!row.1.contains(needle), "restored search must not resurrect trashed text: {}", row.1);
+  let row = search_row(&worker, &page.id)
+    .await
+    .expect("search row after restore");
+  assert!(
+    !row.1.contains(needle),
+    "restored search must not resurrect trashed text: {}",
+    row.1
+  );
   assert_eq!(search_total(&worker, needle).await, 0);
 
   // The immutable snapshot is untouched.
@@ -105,12 +127,9 @@ async fn trashed_attachment_text_not_resurrected_on_restore_or_undo() {
   let attachment2_id = pid(921);
   seed_attachment(&worker, &attachment2_id, needle2, "doc2.txt").await;
   let with_doc = rich_attachment_doc(&attachment2_id, "document follows");
-  let living = service::create_page(
-    &worker,
-    &create_input("Living", PageType::Rich, &with_doc),
-  )
-  .await
-  .expect("create living");
+  let living = service::create_page(&worker, &create_input("Living", PageType::Rich, &with_doc))
+    .await
+    .expect("create living");
   assert_eq!(search_total(&worker, needle2).await, 1);
 
   // Move the living page off the attachment; the before-update revision
@@ -130,8 +149,13 @@ async fn trashed_attachment_text_not_resurrected_on_restore_or_undo() {
     .into_iter()
     .find(|r| r.capture_kind == RevisionCaptureKind::BeforeUpdate)
     .expect("before-update revision");
-  assert!(before_update.content.contains(&format!("/api/attachments/{attachment2_id}")));
-  let snapshot2_search = before_update.search_content.clone().expect("snapshot search");
+  assert!(before_update
+    .content
+    .contains(&format!("/api/attachments/{attachment2_id}")));
+  let snapshot2_search = before_update
+    .search_content
+    .clone()
+    .expect("snapshot search");
   assert!(snapshot2_search.contains(needle2));
 
   // Trash the attachment while the page is living and no longer references it.
@@ -151,8 +175,14 @@ async fn trashed_attachment_text_not_resurrected_on_restore_or_undo() {
   .expect("undo")
   .expect("undone");
   assert_eq!(undone.content, with_doc);
-  let row = search_row(&worker, &living.id).await.expect("search row after undo");
-  assert!(!row.1.contains(needle2), "undo must not resurrect trashed text: {}", row.1);
+  let row = search_row(&worker, &living.id)
+    .await
+    .expect("search row after undo");
+  assert!(
+    !row.1.contains(needle2),
+    "undo must not resurrect trashed text: {}",
+    row.1
+  );
   assert_eq!(search_total(&worker, needle2).await, 0);
 
   // The immutable snapshot is untouched.
@@ -188,15 +218,25 @@ async fn depth65_diagram_read_omits_edit_is_malformed() {
 
   // Depth 64: read finds it, edit succeeds.
   let at_cap_content = json!([nested_diagram(64, "at-cap source")]).to_string();
-  let at_cap = service::create_page(&worker, &create_input("AtCap", PageType::Rich, &at_cap_content))
-    .await
-    .expect("create depth-64 page");
+  let at_cap = service::create_page(
+    &worker,
+    &create_input("AtCap", PageType::Rich, &at_cap_content),
+  )
+  .await
+  .expect("create depth-64 page");
   let listed = extract_diagrams(&PageType::Rich, &at_cap.content).expect("extract depth-64");
   assert_eq!(listed.len(), 1);
   assert_eq!(listed[0].source, "at-cap source");
-  let edited = service::edit_diagram_source(&worker, &at_cap.id, 0, "at-cap updated", None, at_cap.version)
-    .await
-    .expect("edit depth-64");
+  let edited = service::edit_diagram_source(
+    &worker,
+    &at_cap.id,
+    0,
+    "at-cap updated",
+    None,
+    at_cap.version,
+  )
+  .await
+  .expect("edit depth-64");
   assert_eq!(edited.version, at_cap.version + 1);
 
   // Depth 65: stored directly (creation validation rejects it, as in Bun).
@@ -213,12 +253,18 @@ async fn depth65_diagram_read_omits_edit_is_malformed() {
     ),
   )
   .await;
-  let stored = service::get_page(&worker, &beyond.id).await.expect("get").expect("exists");
+  let stored = service::get_page(&worker, &beyond.id)
+    .await
+    .expect("get")
+    .expect("exists");
   assert_eq!(stored.content, beyond_content);
 
   // Read omits it.
   let listed = extract_diagrams(&PageType::Rich, &stored.content).expect("extract depth-65");
-  assert!(listed.is_empty(), "depth-65 diagram must be omitted on read");
+  assert!(
+    listed.is_empty(),
+    "depth-65 diagram must be omitted on read"
+  );
 
   // Edit is malformed (422-class), pure and service paths alike, and
   // the stored content/version are unchanged.
@@ -230,8 +276,14 @@ async fn depth65_diagram_read_omits_edit_is_malformed() {
     .await
     .expect_err("depth-65 edit must be malformed");
   assert!(matches!(err, PageError::DiagramMalformed(_)), "got {err:?}");
-  let after = service::get_page(&worker, &beyond.id).await.expect("get after").expect("exists");
-  assert_eq!(after.content, beyond_content, "failed edit leaves stored content unchanged");
+  let after = service::get_page(&worker, &beyond.id)
+    .await
+    .expect("get after")
+    .expect("exists");
+  assert_eq!(
+    after.content, beyond_content,
+    "failed edit leaves stored content unchanged"
+  );
   assert_eq!(after.version, stored.version);
 
   shutdown(worker).await;

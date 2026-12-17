@@ -4,7 +4,10 @@
 
 use super::theme::{PrimaryShade, ThemeDefinition};
 
-fn color_tuple<'a>(colors: &'a Option<Vec<(String, Vec<String>)>>, name: &str) -> Option<&'a [String]> {
+fn color_tuple<'a>(
+  colors: &'a Option<Vec<(String, Vec<String>)>>,
+  name: &str,
+) -> Option<&'a [String]> {
   colors
     .as_ref()
     .and_then(|list| list.iter().find(|(n, _)| n == name))
@@ -209,9 +212,8 @@ pub(super) fn scheme_variables(
     "color-mix(in srgb, var(--mantine-color-text) 6%, transparent)"
   };
   let selected_pct = if scheme == "light" { "12%" } else { "18%" };
-  let selected = format!(
-    "color-mix(in srgb, var(--mantine-primary-color-filled) {selected_pct}, transparent)"
-  );
+  let selected =
+    format!("color-mix(in srgb, var(--mantine-primary-color-filled) {selected_pct}, transparent)");
   let pairs: [(&str, String); 17] = [
     ("--mantine-color-body", surfaces.canvas.clone()),
     ("--rtwiki-surface-chrome", surfaces.chrome.clone()),
@@ -223,22 +225,25 @@ pub(super) fn scheme_variables(
     ("--mantine-color-bright", surfaces.text.clone()),
     ("--mantine-color-dimmed", surfaces.text_muted.clone()),
     ("--mantine-color-placeholder", surfaces.text_muted.clone()),
-    ("--mantine-color-disabled-color", surfaces.text_muted.clone()),
+    (
+      "--mantine-color-disabled-color",
+      surfaces.text_muted.clone(),
+    ),
     ("--mantine-color-default-hover", hover.to_string()),
     ("--rtwiki-surface-selected", selected),
     ("--mantine-color-default", surfaces.default_surface.clone()),
     ("--mantine-color-disabled", surfaces.disabled.clone()),
-    ("--mantine-color-disabled-border", surfaces.disabled_border.clone()),
+    (
+      "--mantine-color-disabled-border",
+      surfaces.disabled_border.clone(),
+    ),
     ("--mantine-primary-color-filled", filled.clone()),
   ];
   let mut out: Vec<(String, String)> = pairs
     .into_iter()
     .map(|(name, value)| (name.to_string(), value))
     .collect();
-  out.push((
-    "--mantine-color-anchor".to_string(),
-    filled,
-  ));
+  out.push(("--mantine-color-anchor".to_string(), filled));
   out
 }
 
@@ -295,7 +300,10 @@ pub(super) fn shared_variables() -> Vec<(String, String)> {
     ("--rtwiki-status-bar-action-gap", px(3)),
     ("--rtwiki-status-bar-action-height", px(22)),
     ("--rtwiki-status-bar-action-pad-inline", "0.4em".to_string()),
-    ("--rtwiki-status-bar-action-text-font-size", "0.95em".to_string()),
+    (
+      "--rtwiki-status-bar-action-text-font-size",
+      "0.95em".to_string(),
+    ),
     ("--rtwiki-status-bar-backlinks-min-width", px(240)),
     ("--rtwiki-status-bar-backlinks-max-width", px(360)),
     ("--rtwiki-status-bar-dropdown-header-margin-bottom", px(4)),

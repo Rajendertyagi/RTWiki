@@ -56,17 +56,13 @@ pub fn full_save_to_main_file(conn: &Connection, timeout_ms: u64) -> FullSaveRes
     if let Err(err) = conn.busy_timeout(Duration::from_millis(timeout_ms)) {
       return FullSaveResult::failure(err.to_string());
     }
-    let row = conn.query_row(
-      "PRAGMA wal_checkpoint(TRUNCATE)",
-      [],
-      |row| {
-        Ok((
-          row.get::<_, i64>(0)?,
-          row.get::<_, i64>(1)?,
-          row.get::<_, i64>(2)?,
-        ))
-      },
-    );
+    let row = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
+      Ok((
+        row.get::<_, i64>(0)?,
+        row.get::<_, i64>(1)?,
+        row.get::<_, i64>(2)?,
+      ))
+    });
     match row {
       Ok((busy, log, checkpointed)) => {
         if busy != 0 {

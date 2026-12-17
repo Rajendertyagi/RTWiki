@@ -18,7 +18,11 @@ fn signatureless_formats_match_bun_exactly() {
     );
     let expected_warnings: Vec<String> = expected["warnings"]
       .as_array()
-      .map(|a| a.iter().filter_map(|w| w.as_str().map(str::to_string)).collect())
+      .map(|a| {
+        a.iter()
+          .filter_map(|w| w.as_str().map(str::to_string))
+          .collect()
+      })
       .unwrap_or_default();
     assert_eq!(warning_codes(&doc), expected_warnings, "{name} warnings");
   }
@@ -43,10 +47,7 @@ fn container_formats_match_bun_within_similarity_and_exact_images() {
     let doc = parse(name).unwrap_or_else(|e| panic!("{name} should parse: {e:?}"));
     let expected_md = expected["markdown"].as_str().expect("Bun markdown");
     let actual_md = doc.markdown.as_deref().expect("Rust markdown");
-    let similarity = dice(
-      &normalise_tokens(expected_md),
-      &normalise_tokens(actual_md),
-    );
+    let similarity = dice(&normalise_tokens(expected_md), &normalise_tokens(actual_md));
     eprintln!("{name}: token-Dice vs Bun = {similarity:.3} (threshold {threshold})");
     assert!(
       similarity >= *threshold,

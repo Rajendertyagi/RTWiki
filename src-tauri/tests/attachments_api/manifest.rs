@@ -21,8 +21,16 @@ async fn upload_markdown_and_import_routes_are_mounted() {
 
   // Markdown: a legacy binary Office row is view-only (no parser needed).
   seed_attachment(
-    &fx.worker, "legacy1", "application/msword", "document", Some(""), Some("old.doc"),
-    Some(b"legacy-bytes"), 1, None, "2026-01-01T00:00:00.000Z",
+    &fx.worker,
+    "legacy1",
+    "application/msword",
+    "document",
+    Some(""),
+    Some("old.doc"),
+    Some(b"legacy-bytes"),
+    1,
+    None,
+    "2026-01-01T00:00:00.000Z",
   )
   .await;
   let res = get(&fx.router, "/api/attachments/legacy1/markdown").await;
@@ -38,8 +46,16 @@ async fn upload_markdown_and_import_routes_are_mounted() {
 
   // Markdown: signature-less text converts in-process (no worker needed).
   seed_attachment(
-    &fx.worker, "txt1", "text/markdown", "document", Some("hi"), Some("n.md"),
-    Some(b"# hello"), 1, None, "2026-01-01T00:00:00.000Z",
+    &fx.worker,
+    "txt1",
+    "text/markdown",
+    "document",
+    Some("hi"),
+    Some("n.md"),
+    Some(b"# hello"),
+    1,
+    None,
+    "2026-01-01T00:00:00.000Z",
   )
   .await;
   let res = get(&fx.router, "/api/attachments/txt1/markdown").await;
@@ -63,9 +79,11 @@ async fn upload_markdown_and_import_routes_are_mounted() {
 // OpenAPI + AI manifest parity (attachments group)
 // ---------------------------------------------------------------------------
 
-const ATTACHMENTS_OPENAPI_FIXTURE: &str = include_str!("../fixtures/phase0_attachments_openapi.json");
+const ATTACHMENTS_OPENAPI_FIXTURE: &str =
+  include_str!("../fixtures/phase0_attachments_openapi.json");
 
-const ATTACHMENTS_TOOLS_FIXTURE: &str = include_str!("../fixtures/phase0_attachments_ai_tools.json");
+const ATTACHMENTS_TOOLS_FIXTURE: &str =
+  include_str!("../fixtures/phase0_attachments_ai_tools.json");
 
 #[tokio::test]
 async fn openapi_attachment_paths_match_phase0_capture() {
@@ -77,7 +95,11 @@ async fn openapi_attachment_paths_match_phase0_capture() {
 
   let fixture: Value = serde_json::from_str(ATTACHMENTS_OPENAPI_FIXTURE).expect("fixture parses");
   let bun_paths = fixture["paths"].as_object().expect("fixture paths");
-  assert_eq!(bun_paths.len(), 4, "fixture covers every documented attachment path");
+  assert_eq!(
+    bun_paths.len(),
+    4,
+    "fixture covers every documented attachment path"
+  );
   for (path, bun_item) in bun_paths {
     let rust_item = rust_paths
       .get(path)
@@ -96,7 +118,12 @@ async fn ai_manifest_attachments_group_matches_phase0_capture() {
   )
   .await;
   let res = get(&fx.router, "/api/ai/tools").await;
-  assert_eq!(res.status, StatusCode::OK, "{}", String::from_utf8_lossy(&res.body));
+  assert_eq!(
+    res.status,
+    StatusCode::OK,
+    "{}",
+    String::from_utf8_lossy(&res.body)
+  );
   let body = json_body(&res);
   assert_eq!(body["enabled"], json!(true));
 
@@ -114,7 +141,11 @@ async fn ai_manifest_attachments_group_matches_phase0_capture() {
 
   let fixture: Value = serde_json::from_str(ATTACHMENTS_TOOLS_FIXTURE).expect("fixture parses");
   let bun_tools: Vec<Value> = fixture["tools"].as_array().expect("fixture tools").clone();
-  assert_eq!(bun_tools.len(), 5, "every documented ai-safe attachment operation");
+  assert_eq!(
+    bun_tools.len(),
+    5,
+    "every documented ai-safe attachment operation"
+  );
 
   // Tool equality is set-based within a path because utoipa emits
   // get before post while the capture lists post first; path order is

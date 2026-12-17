@@ -71,10 +71,9 @@ pub fn scan_zip_central_directory(
   }
   let eocd_at = eocd_at.ok_or_else(DocumentParseError::malformed)?;
 
-  let mut total_entries = u16le(bytes, eocd_at + 10)
-    .ok_or_else(DocumentParseError::malformed)? as u64;
-  let mut cd_offset = u32le(bytes, eocd_at + 16)
-    .ok_or_else(DocumentParseError::malformed)? as u64;
+  let mut total_entries =
+    u16le(bytes, eocd_at + 10).ok_or_else(DocumentParseError::malformed)? as u64;
+  let mut cd_offset = u32le(bytes, eocd_at + 16).ok_or_else(DocumentParseError::malformed)? as u64;
 
   // ZIP64: sentinel values mean the real numbers live in the ZIP64 EOCD.
   if total_entries == 0xffff || cd_offset == 0xffff_ffff {
@@ -82,15 +81,13 @@ pub fn scan_zip_central_directory(
       .checked_sub(20)
       .filter(|&at| u32le(bytes, at) == Some(ZIP64_LOCATOR_SIGNATURE))
       .ok_or_else(DocumentParseError::malformed)?;
-    let record_offset = u64le(bytes, locator_at + 8)
-      .ok_or_else(DocumentParseError::malformed)? as usize;
+    let record_offset =
+      u64le(bytes, locator_at + 8).ok_or_else(DocumentParseError::malformed)? as usize;
     if u32le(bytes, record_offset) != Some(ZIP64_EOCD_SIGNATURE) {
       return Err(DocumentParseError::malformed());
     }
-    total_entries = u64le(bytes, record_offset + 32)
-      .ok_or_else(DocumentParseError::malformed)?;
-    cd_offset = u64le(bytes, record_offset + 48)
-      .ok_or_else(DocumentParseError::malformed)?;
+    total_entries = u64le(bytes, record_offset + 32).ok_or_else(DocumentParseError::malformed)?;
+    cd_offset = u64le(bytes, record_offset + 48).ok_or_else(DocumentParseError::malformed)?;
   }
 
   if total_entries as usize > limits.max_zip_entries {
@@ -105,16 +102,15 @@ pub fn scan_zip_central_directory(
       return Err(DocumentParseError::malformed());
     }
     let method = u16le(bytes, cursor + 10).ok_or_else(DocumentParseError::malformed)?;
-    let mut compressed_size = u32le(bytes, cursor + 20)
-      .ok_or_else(DocumentParseError::malformed)? as u64;
-    let mut uncompressed_size = u32le(bytes, cursor + 24)
-      .ok_or_else(DocumentParseError::malformed)? as u64;
+    let mut compressed_size =
+      u32le(bytes, cursor + 20).ok_or_else(DocumentParseError::malformed)? as u64;
+    let mut uncompressed_size =
+      u32le(bytes, cursor + 24).ok_or_else(DocumentParseError::malformed)? as u64;
     let name_len = u16le(bytes, cursor + 28).ok_or_else(DocumentParseError::malformed)? as usize;
     let extra_len = u16le(bytes, cursor + 30).ok_or_else(DocumentParseError::malformed)? as usize;
-    let comment_len =
-      u16le(bytes, cursor + 32).ok_or_else(DocumentParseError::malformed)? as usize;
-    let mut local_offset = u32le(bytes, cursor + 42)
-      .ok_or_else(DocumentParseError::malformed)? as u64;
+    let comment_len = u16le(bytes, cursor + 32).ok_or_else(DocumentParseError::malformed)? as usize;
+    let mut local_offset =
+      u32le(bytes, cursor + 42).ok_or_else(DocumentParseError::malformed)? as u64;
     let name_start = cursor + 46;
     let name_end = name_start
       .checked_add(name_len)
@@ -200,7 +196,10 @@ pub(super) fn read_zip_entry_bounded(
   }
   let name_len = u16le(bytes, offset + 26)? as usize;
   let extra_len = u16le(bytes, offset + 28)? as usize;
-  let data_start = offset.checked_add(30)?.checked_add(name_len)?.checked_add(extra_len)?;
+  let data_start = offset
+    .checked_add(30)?
+    .checked_add(name_len)?
+    .checked_add(extra_len)?;
   let data_end = data_start.checked_add(entry.compressed_size as usize)?;
   let compressed = bytes.get(data_start..data_end)?;
   match entry.method {
@@ -340,7 +339,9 @@ pub(crate) mod tests {
     let mut small = limits();
     small.max_zip_entries = 1;
     assert_eq!(
-      detect_document(&zip, None, &small).unwrap_err().refusal_detail(),
+      detect_document(&zip, None, &small)
+        .unwrap_err()
+        .refusal_detail(),
       Some(RefusalDetail::LimitExceeded)
     );
 
@@ -382,15 +383,15 @@ pub(crate) mod tests {
   fn zip_limits_refuse_before_classification() {
     // Entry-count ceiling with a small override.
     let many: Vec<(String, Vec<u8>)> = (0..50).map(|i| (format!("e{i}.txt"), Vec::new())).collect();
-    let refs: Vec<(&str, &[u8])> = many.iter().map(|(n, d)| (n.as_str(), d.as_slice())).collect();
+    let refs: Vec<(&str, &[u8])> = many
+      .iter()
+      .map(|(n, d)| (n.as_str(), d.as_slice()))
+      .collect();
     let zip = build_zip(&refs);
     let mut small = limits();
     small.max_zip_entries = 10;
     let err = detect_document(&zip, None, &small).unwrap_err();
-    assert_eq!(
-      err.refusal_detail(),
-      Some(RefusalDetail::LimitExceeded)
-    );
+    assert_eq!(err.refusal_detail(), Some(RefusalDetail::LimitExceeded));
 
     // Decompressed-size ceiling: one 2 MiB stored entry, 1 MiB cap.
     let big = vec![b'A'; 2 * 1024 * 1024];
@@ -398,9 +399,6 @@ pub(crate) mod tests {
     let mut small = limits();
     small.max_uncompressed_bytes = 1024 * 1024;
     let err = detect_document(&zip, None, &small).unwrap_err();
-    assert_eq!(
-      err.refusal_detail(),
-      Some(RefusalDetail::LimitExceeded)
-    );
+    assert_eq!(err.refusal_detail(), Some(RefusalDetail::LimitExceeded));
   }
 }

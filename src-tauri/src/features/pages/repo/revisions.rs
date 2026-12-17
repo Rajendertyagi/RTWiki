@@ -107,7 +107,12 @@ pub fn list_revisions<'a>(
   limit: i64,
 ) -> impl std::future::Future<Output = PageResult<Vec<RevisionSnapshot>>> + Send + 'a {
   let page_id = page_id.to_string();
-  async move { run(worker, move |conn| list_revisions_core(conn, &page_id, limit)).await }
+  async move {
+    run(worker, move |conn| {
+      list_revisions_core(conn, &page_id, limit)
+    })
+    .await
+  }
 }
 
 /// Newest eligible pre-delete snapshot for a page, or `None` when the

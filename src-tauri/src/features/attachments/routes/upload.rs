@@ -1,10 +1,10 @@
 //! Upload handler over the shared ingest pipeline, and the ingest-refusal
 //! response mapping.
 
-use crate::features::attachments::service;
 use crate::core::error::{internal_error_response, json_error, json_error_with_code};
 use crate::core::logging::Logger;
 use crate::core::state::AppState;
+use crate::features::attachments::service;
 use crate::features::import::models::{
   IngestDependencies, IngestFailure, IngestFileInput, IngestRejectionReason,
 };
@@ -150,7 +150,10 @@ pub(crate) async fn upload_attachment(
     Err(MultipartReadError::Malformed) => return internal_error_response(),
     // A body the client failed to send intact is a client error, not a 413.
     Err(MultipartReadError::BodyMalformed) => {
-      return json_error(StatusCode::BAD_REQUEST, "The request body could not be read.")
+      return json_error(
+        StatusCode::BAD_REQUEST,
+        "The request body could not be read.",
+      )
     }
   };
   let Some(file) = form.last_file("file") else {
@@ -176,7 +179,10 @@ pub(crate) async fn upload_attachment(
       return json_error_with_code(StatusCode::BAD_REQUEST, &message, "invalid_field")
     }
     Err(CommitError::Internal(_)) => {
-      return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Could not store the file")
+      return json_error(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "Could not store the file",
+      )
     }
   };
 
@@ -197,7 +203,10 @@ pub(crate) async fn upload_attachment(
   let record = match service::get_living(&state.db, &committed.attachment_id).await {
     Ok(Some(record)) => record,
     Ok(None) => {
-      return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Could not store the file")
+      return json_error(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "Could not store the file",
+      )
     }
     Err(_) => return internal_error_response(),
   };
@@ -246,8 +255,14 @@ mod tests {
     assert_eq!(
       *logger.lines.lock().unwrap(),
       vec![
-        ("Document container refused".to_string(), "extract_failed".to_string()),
-        ("Attachment rejected".to_string(), "extract_failed".to_string()),
+        (
+          "Document container refused".to_string(),
+          "extract_failed".to_string()
+        ),
+        (
+          "Attachment rejected".to_string(),
+          "extract_failed".to_string()
+        ),
       ]
     );
 
@@ -272,7 +287,10 @@ mod tests {
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     assert_eq!(
       *logger.lines.lock().unwrap(),
-      vec![("Attachment ingest rejected".to_string(), "conversion_failed".to_string())]
+      vec![(
+        "Attachment ingest rejected".to_string(),
+        "conversion_failed".to_string()
+      )]
     );
   }
 }

@@ -28,7 +28,10 @@ async fn restore_route_swaps_the_database_keeps_the_backup_and_requests_shutdown
   // The database is now the backup's content, the backup file survives, and
   // the previous database is kept aside.
   assert_eq!(page_titles(&fx.database_path()), ["Alpha"]);
-  assert_eq!(std::fs::read(&backup).expect("backup still there"), backup_bytes);
+  assert_eq!(
+    std::fs::read(&backup).expect("backup still there"),
+    backup_bytes
+  );
   assert!(Path::new(preserved).exists());
   assert_eq!(page_titles(Path::new(preserved)), ["After", "Alpha"]);
   // The route requested shutdown (Bun's fire-and-forget coordinator call).
@@ -76,7 +79,10 @@ async fn restore_route_refusals_match_bun() {
   for body in [json!({}), json!({"file": ""}), json!({"file": 7})] {
     let response = post_restore(&fx, Some(&token), &body).await;
     assert_eq!(response.status, StatusCode::BAD_REQUEST, "{body}");
-    assert_eq!(response.json(), json!({"error": "A backup file is required"}));
+    assert_eq!(
+      response.json(),
+      json!({"error": "A backup file is required"})
+    );
   }
 
   // 409: an invalid candidate (Bun answers every restore failure at 409).

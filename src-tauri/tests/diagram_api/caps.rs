@@ -32,7 +32,9 @@ async fn count_and_depth_caps_on_read_and_edit() {
   )
   .await;
   assert_eq!(res.status, StatusCode::OK, "{}", res.body);
-  let updated_version = json_body(&res)["page"]["version"].as_i64().expect("version");
+  let updated_version = json_body(&res)["page"]["version"]
+    .as_i64()
+    .expect("version");
   let res = patch_json(
     &fx.router,
     &patch_diagram_path(&page_id, "50"),
@@ -108,7 +110,10 @@ async fn oversized_stored_source_reads_truncated() {
   assert_eq!(res.status, StatusCode::OK, "{}", res.body);
   let diagram = json_body(&res)["diagram"].clone();
   assert_eq!(diagram["truncated"], json!(true));
-  assert_eq!(diagram["source"].as_str().expect("source").chars().count(), 100_000);
+  assert_eq!(
+    diagram["source"].as_str().expect("source").chars().count(),
+    100_000
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -154,7 +159,9 @@ async fn title_length_counts_code_points_end_to_end() {
   )
   .await;
   assert_eq!(res.status, StatusCode::OK, "{}", res.body);
-  let version = json_body(&res)["page"]["version"].as_i64().expect("version");
+  let version = json_body(&res)["page"]["version"]
+    .as_i64()
+    .expect("version");
   let res = send(
     &fx.router,
     Method::PATCH,
@@ -173,4 +180,3 @@ async fn title_length_counts_code_points_end_to_end() {
 // ---------------------------------------------------------------------------
 // Manifest parity incl. diagrams; attachments route deferred (Phase 5)
 // ---------------------------------------------------------------------------
-

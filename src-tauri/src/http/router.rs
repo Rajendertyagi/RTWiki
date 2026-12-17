@@ -37,13 +37,7 @@ use crate::http::middleware::{
   security_headers_middleware,
 };
 use crate::http::{openapi, static_assets};
-use axum::{
-  body::Body,
-  extract::Request,
-  middleware,
-  routing::any,
-  Router,
-};
+use axum::{body::Body, extract::Request, middleware, routing::any, Router};
 use std::sync::Arc;
 
 /// Builds the production router for `state`. The OpenAPI document is
@@ -61,41 +55,46 @@ pub fn build_router(state: Arc<AppState>) -> Result<Router> {
   let state_for_tools = state.clone();
   let spec_json_for_handler = spec_json.clone();
 
-  Ok(Router::new()
-    .nest("/api/pages", pages_router())
-    .nest("/api/import", crate::features::import::routes::import_router())
-    .nest("/api/attachments", attachments_router())
-    .nest("/api/backup", backup_router())
-    .nest("/api/recovery", recovery_router())
-    .nest("/api/schedule", schedule_router())
-    .nest("/api/settings", settings_router())
-    .nest("/api/shutdown", shutdown_router())
-    .nest("/api/client-errors", client_errors_router())
-    .nest("/api/client-debug-events", client_debug_events_router())
-    .route("/health", any(openapi::health))
-    .route(
-      "/openapi.json",
-      any(move |req: Request<Body>| {
-        let spec_json = spec_json_for_handler.clone();
-        async move { openapi::openapi_json(spec_json, req).await }
-      }),
-    )
-    .route(
-      "/api/ai/tools",
-      any(move |req: Request<Body>| {
-        let tools = all_tools_for_handler.clone();
-        let state = state_for_tools.clone();
-        async move { openapi::ai_tools(tools, state, req).await }
-      }),
-    )
-    .fallback(any(static_assets::serve_static))
-    .with_state(state.clone())
-    // Innermost first (see the order table above): origin guard,
-    // Host guard, /api cache fill, secure headers, nonce, document CSP.
-    .layer(middleware::from_fn(origin_guard))
-    .layer(middleware::from_fn_with_state(state.clone(), host_guard))
-    .layer(middleware::from_fn(api_cache_middleware))
-    .layer(middleware::from_fn(security_headers_middleware))
-    .layer(middleware::from_fn(nonce_middleware))
-    .layer(middleware::from_fn(document_csp_middleware)))
+  Ok(
+    Router::new()
+      .nest("/api/pages", pages_router())
+      .nest(
+        "/api/import",
+        crate::features::import::routes::import_router(),
+      )
+      .nest("/api/attachments", attachments_router())
+      .nest("/api/backup", backup_router())
+      .nest("/api/recovery", recovery_router())
+      .nest("/api/schedule", schedule_router())
+      .nest("/api/settings", settings_router())
+      .nest("/api/shutdown", shutdown_router())
+      .nest("/api/client-errors", client_errors_router())
+      .nest("/api/client-debug-events", client_debug_events_router())
+      .route("/health", any(openapi::health))
+      .route(
+        "/openapi.json",
+        any(move |req: Request<Body>| {
+          let spec_json = spec_json_for_handler.clone();
+          async move { openapi::openapi_json(spec_json, req).await }
+        }),
+      )
+      .route(
+        "/api/ai/tools",
+        any(move |req: Request<Body>| {
+          let tools = all_tools_for_handler.clone();
+          let state = state_for_tools.clone();
+          async move { openapi::ai_tools(tools, state, req).await }
+        }),
+      )
+      .fallback(any(static_assets::serve_static))
+      .with_state(state.clone())
+      // Innermost first (see the order table above): origin guard,
+      // Host guard, /api cache fill, secure headers, nonce, document CSP.
+      .layer(middleware::from_fn(origin_guard))
+      .layer(middleware::from_fn_with_state(state.clone(), host_guard))
+      .layer(middleware::from_fn(api_cache_middleware))
+      .layer(middleware::from_fn(security_headers_middleware))
+      .layer(middleware::from_fn(nonce_middleware))
+      .layer(middleware::from_fn(document_csp_middleware)),
+  )
 }

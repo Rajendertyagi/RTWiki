@@ -51,7 +51,10 @@ impl BackupCandidate {
     let mut object = Map::new();
     object.insert("path".to_string(), Value::String(path_for_json(&self.path)));
     object.insert("byteSize".to_string(), Value::from(self.byte_size));
-    object.insert("modifiedAt".to_string(), Value::String(self.modified_at.clone()));
+    object.insert(
+      "modifiedAt".to_string(),
+      Value::String(self.modified_at.clone()),
+    );
     Value::Object(object)
   }
 }

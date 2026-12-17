@@ -93,7 +93,14 @@ async fn fresh_db_applies_exactly_17_migrations_with_exact_defaults_and_pragmas(
       let foreign_keys: i64 = conn.query_row("PRAGMA foreign_keys", [], |r| r.get(0))?;
       let synchronous: i64 = conn.query_row("PRAGMA synchronous", [], |r| r.get(0))?;
       let busy_timeout: i64 = conn.query_row("PRAGMA busy_timeout", [], |r| r.get(0))?;
-      Ok((page_size, auto_vacuum, journal_mode, foreign_keys, synchronous, busy_timeout))
+      Ok((
+        page_size,
+        auto_vacuum,
+        journal_mode,
+        foreign_keys,
+        synchronous,
+        busy_timeout,
+      ))
     })
     .await
     .expect("pragma readbacks");
@@ -177,7 +184,10 @@ async fn fresh_db_matches_bun_golden_snapshot() {
       (
         row["type"].as_str().expect("fixture type").to_string(),
         row["name"].as_str().expect("fixture name").to_string(),
-        row["tbl_name"].as_str().expect("fixture tbl_name").to_string(),
+        row["tbl_name"]
+          .as_str()
+          .expect("fixture tbl_name")
+          .to_string(),
         row["sql"].as_str().map(normalize_sql),
       )
     })
@@ -209,8 +219,14 @@ async fn fresh_db_matches_bun_golden_snapshot() {
     .iter()
     .map(|row| {
       (
-        row["key"].as_str().expect("fixture settings key").to_string(),
-        row["value"].as_str().expect("fixture settings value").to_string(),
+        row["key"]
+          .as_str()
+          .expect("fixture settings key")
+          .to_string(),
+        row["value"]
+          .as_str()
+          .expect("fixture settings value")
+          .to_string(),
       )
     })
     .collect();
@@ -220,8 +236,14 @@ async fn fresh_db_matches_bun_golden_snapshot() {
   );
 
   let mut fixture_counts = BTreeMap::new();
-  for (key, value) in fixture["counts"].as_object().expect("fixture counts object") {
-    fixture_counts.insert(key.clone(), value.as_i64().expect("fixture count is an integer"));
+  for (key, value) in fixture["counts"]
+    .as_object()
+    .expect("fixture counts object")
+  {
+    fixture_counts.insert(
+      key.clone(),
+      value.as_i64().expect("fixture count is an integer"),
+    );
   }
   assert_eq!(
     counts, fixture_counts,
@@ -248,9 +270,11 @@ async fn reopen_recognises_migrations_and_preserves_rows() {
   assert_eq!(after, EXPECTED_MIGRATIONS.to_vec());
   let title: String = worker
     .submit(|conn| {
-      Ok(conn.query_row("SELECT title FROM pages WHERE id = 'page-1'", [], |r| {
-        r.get::<_, String>(0)
-      })?)
+      Ok(
+        conn.query_row("SELECT title FROM pages WHERE id = 'page-1'", [], |r| {
+          r.get::<_, String>(0)
+        })?,
+      )
     })
     .await
     .expect("read surviving page");
@@ -272,7 +296,13 @@ async fn final_schema_shape_matches_bun_end_state() {
     !attachment_cols.iter().any(|c| c == "stored_name"),
     "stored_name dropped by 008: {attachment_cols:?}"
   );
-  for expected in ["data", "kind", "extracted_text", "bytes_stored", "deleted_at"] {
+  for expected in [
+    "data",
+    "kind",
+    "extracted_text",
+    "bytes_stored",
+    "deleted_at",
+  ] {
     assert!(
       attachment_cols.iter().any(|c| c == expected),
       "attachments.{expected} present: {attachment_cols:?}"

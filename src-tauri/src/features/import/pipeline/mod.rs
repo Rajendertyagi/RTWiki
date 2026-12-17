@@ -37,21 +37,21 @@ mod prepare;
 
 pub use bytes::{checksum_of, sha256, slice_utf16_units};
 pub use commit::{
-    commit_prepared_import, commit_prepared_import_core, commit_prepared_imports, CommitError,
+  commit_prepared_import, commit_prepared_import_core, commit_prepared_imports, CommitError,
 };
 pub use content::{document_to_markdown, imported_note_title};
 pub use csv::csv_to_markdown;
 pub use detect::{
-    classify_upload, detect_upload, extract_through_worker, resolve_upload, ClassifiedInput,
-    ClassifiedUpload,
+  classify_upload, detect_upload, extract_through_worker, resolve_upload, ClassifiedInput,
+  ClassifiedUpload,
 };
 pub use file_notes::{ingest_file, replace_file_note_attachment, FileNoteRevisionInput};
 pub use formats::{
-    accepted_format_for_extension, extension_of, hinted_text_type_for, route_import,
-    source_code_language_for, ImportRoute,
+  accepted_format_for_extension, extension_of, hinted_text_type_for, route_import,
+  source_code_language_for, ImportRoute,
 };
 pub use images::{
-    detect_image_format, detect_media_format, looks_like_svg, pixel_count, read_dimensions,
+  detect_image_format, detect_media_format, looks_like_svg, pixel_count, read_dimensions,
 };
 pub use prepare::{normalise_original_name, prepare_import};
 

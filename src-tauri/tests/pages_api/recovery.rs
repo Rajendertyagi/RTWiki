@@ -76,8 +76,8 @@ async fn revisions_list_undo_and_expiry() {
 #[tokio::test]
 async fn conversion_pairs_and_refusals() {
   let fx = make_fixture();
-  let code_content = json!({"version": 1, "language": "markdown", "source": "# Heading\n\nBody."})
-    .to_string();
+  let code_content =
+    json!({"version": 1, "language": "markdown", "source": "# Heading\n\nBody."}).to_string();
   let page = create_ok(
     &fx.router,
     json!({"title": "Code Page", "pageType": "code", "content": code_content}),
@@ -155,9 +155,10 @@ async fn conversion_pairs_and_refusals() {
   )
   .await;
   assert_eq!(res.status, StatusCode::BAD_REQUEST);
-  assert!(
-    json_body(&res)["error"].as_str().unwrap().starts_with("Invalid option: expected one of")
-  );
+  assert!(json_body(&res)["error"]
+    .as_str()
+    .unwrap()
+    .starts_with("Invalid option: expected one of"));
   let res = post_json(
     &fx.router,
     &format!("/api/pages/{js_id}/convert"),

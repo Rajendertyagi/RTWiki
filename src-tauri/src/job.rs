@@ -17,12 +17,7 @@ mod win {
   #[link(name = "kernel32")]
   extern "system" {
     fn CreateJobObjectW(attributes: *mut c_void, name: *const u16) -> *mut c_void;
-    fn SetInformationJobObject(
-      job: *mut c_void,
-      class: i32,
-      info: *mut c_void,
-      len: u32,
-    ) -> i32;
+    fn SetInformationJobObject(job: *mut c_void, class: i32, info: *mut c_void, len: u32) -> i32;
     fn AssignProcessToJobObject(job: *mut c_void, process: *mut c_void) -> i32;
     fn OpenProcess(desired_access: u32, inherit_handle: i32, process_id: u32) -> *mut c_void;
     fn CloseHandle(handle: *mut c_void) -> i32;

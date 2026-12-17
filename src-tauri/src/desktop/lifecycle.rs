@@ -99,9 +99,8 @@ pub(crate) fn graceful_shutdown(app: &AppHandle, reason: &str) -> bool {
 
   let completed = match state.backend.wait(BACKEND_STARTUP_QUIT_GRACE) {
     Some(BackendEntry::Running(backend)) => {
-      let outcome = tauri::async_runtime::block_on(
-        backend.shutdown(Lifecycle::default_shutdown_deadline()),
-      );
+      let outcome =
+        tauri::async_runtime::block_on(backend.shutdown(Lifecycle::default_shutdown_deadline()));
       match outcome {
         ShutdownOutcome::Ok { full_save_ok } => {
           log::info!("Graceful shutdown: embedded backend stopped (full save: {full_save_ok:?})");
@@ -154,7 +153,9 @@ pub(crate) fn quit_app(app: &AppHandle) {
     // The restore is still swapping files: exiting now could kill it mid-
     // swap. Stay open; the restore's own completion requests shutdown, and a
     // later quit attempt may run the sequence again.
-    log::warn!("Quit deferred: a restore is still running; RTWiki stays open to protect the database");
+    log::warn!(
+      "Quit deferred: a restore is still running; RTWiki stays open to protect the database"
+    );
     if let Some(state) = app.try_state::<ShellState>() {
       state.shutdown_done.store(false, Ordering::Release);
     }

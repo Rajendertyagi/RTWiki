@@ -113,7 +113,9 @@ pub enum ShutdownOutcome {
   /// A restore still held the database swap past the deadline. Nothing was
   /// stopped or closed, the clean-exit marker was kept, and a later call may
   /// retry once the restore has finished.
-  Deferred { restore_in_progress: bool },
+  Deferred {
+    restore_in_progress: bool,
+  },
 }
 
 /// A started backend lifecycle: the backup schedule and the one shutdown

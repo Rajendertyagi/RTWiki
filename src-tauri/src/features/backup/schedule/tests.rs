@@ -107,12 +107,16 @@ async fn wait_idle_waits_for_the_in_flight_run_and_is_bounded() {
   let activity = Activity::new();
   let run = activity.enter();
   assert!(
-    !activity.wait_idle(std::time::Duration::from_millis(20)).await,
+    !activity
+      .wait_idle(std::time::Duration::from_millis(20))
+      .await,
     "an in-flight run is not idle"
   );
   drop(run);
   assert!(
-    activity.wait_idle(std::time::Duration::from_millis(20)).await,
+    activity
+      .wait_idle(std::time::Duration::from_millis(20))
+      .await,
     "after the run ends the wait completes"
   );
 }

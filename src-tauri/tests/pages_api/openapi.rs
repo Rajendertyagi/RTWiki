@@ -18,7 +18,11 @@ async fn openapi_pages_paths_match_phase0_capture() {
 
   let fixture: Value = serde_json::from_str(PAGES_OPENAPI_FIXTURE).expect("fixture parses");
   let bun_paths = fixture["paths"].as_object().expect("fixture paths");
-  assert_eq!(bun_paths.len(), 13, "fixture covers Round B + diagrams + page-attachments");
+  assert_eq!(
+    bun_paths.len(),
+    13,
+    "fixture covers Round B + diagrams + page-attachments"
+  );
 
   for (path, bun_item) in bun_paths {
     let rust_item = rust_paths
@@ -31,7 +35,11 @@ async fn openapi_pages_paths_match_phase0_capture() {
   // settings_api.rs / schedule_api.rs / attachments_api.rs) and the
   // Phase 7 import and upload/markdown operations (import_api.rs /
   // attachments_api.rs); the pages slice is exactly the fixture set.
-  assert_eq!(rust_paths.len(), 26, "pages + import + schedule + attachments + settings paths");
+  assert_eq!(
+    rust_paths.len(),
+    26,
+    "pages + import + schedule + attachments + settings paths"
+  );
 
   // Path order matches the Bun capture order (utoipa
   // `preserve_path_order`). The fixture's paths are in true capture
@@ -46,7 +54,10 @@ async fn openapi_pages_paths_match_phase0_capture() {
     .map(String::as_str)
     .collect();
   let bun_order: Vec<&str> = bun_paths.keys().map(String::as_str).collect();
-  assert_eq!(rust_order, bun_order, "spec path order must match Bun capture");
+  assert_eq!(
+    rust_order, bun_order,
+    "spec path order must match Bun capture"
+  );
 
   // Bun emits top-level `"components": {}`.
   assert_eq!(spec.get("components"), Some(&json!({})));
@@ -101,12 +112,14 @@ async fn ai_manifest_pages_group_matches_phase0_capture() {
     .as_array()
     .expect("fixture tools")
     .iter()
-    .filter(|tool| {
-      !DEFERRED_TOOL_NAMES.contains(&tool["name"].as_str().unwrap_or(""))
-    })
+    .filter(|tool| !DEFERRED_TOOL_NAMES.contains(&tool["name"].as_str().unwrap_or("")))
     .cloned()
     .collect();
-  assert_eq!(bun_tools.len(), 17, "ai-safe pages operations incl. diagrams + page-attachments");
+  assert_eq!(
+    bun_tools.len(),
+    17,
+    "ai-safe pages operations incl. diagrams + page-attachments"
+  );
 
   // Exact set, field-by-field. Operation order within a path is
   // not asserted (utoipa emits get/delete/patch for {id} where the
@@ -118,7 +131,12 @@ async fn ai_manifest_pages_group_matches_phase0_capture() {
   let by_name = |tools: &[Value]| -> std::collections::BTreeMap<String, Value> {
     tools
       .iter()
-      .map(|tool| (tool["name"].as_str().expect("tool name").to_string(), tool.clone()))
+      .map(|tool| {
+        (
+          tool["name"].as_str().expect("tool name").to_string(),
+          tool.clone(),
+        )
+      })
       .collect()
   };
   assert_eq!(by_name(&rust_tools), by_name(&bun_tools));
@@ -130,7 +148,10 @@ async fn ai_manifest_pages_group_matches_phase0_capture() {
     .iter()
     .map(|tool| tool["path"].as_str().expect("tool path"))
     .collect();
-  assert_eq!(rust_paths, bun_paths, "manifest path order must match Bun capture");
+  assert_eq!(
+    rust_paths, bun_paths,
+    "manifest path order must match Bun capture"
+  );
 
   // Pages group off: no pages tools survive filtering (the Phase 5
   // schedule/settings groups stay on and keep their tools).
@@ -147,7 +168,9 @@ async fn ai_manifest_pages_group_matches_phase0_capture() {
     .as_array()
     .expect("tools")
     .iter()
-    .all(|tool| !tool["path"].as_str().is_some_and(|p| p.starts_with("/api/pages"))));
+    .all(|tool| !tool["path"]
+      .as_str()
+      .is_some_and(|p| p.starts_with("/api/pages"))));
   assert_eq!(body["groups"]["pages"], json!(false));
 
   // Disabled entirely: empty tools regardless of groups.

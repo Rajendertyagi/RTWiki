@@ -56,8 +56,7 @@ impl PageType {
   /// [`PageType::from_str_exact`] as a typed error (Bun's
   /// `UnknownPageTypeError`).
   pub fn parse(value: &str) -> Result<PageType, PageError> {
-    PageType::from_str_exact(value)
-      .ok_or_else(|| PageError::UnknownPageType(value.to_string()))
+    PageType::from_str_exact(value).ok_or_else(|| PageError::UnknownPageType(value.to_string()))
   }
 }
 
@@ -159,8 +158,7 @@ impl NoteIcon {
   /// [`NoteIcon::from_str_exact`] as a typed error (Bun's
   /// `UnknownNoteIdentityError`).
   pub fn parse(value: &str) -> Result<NoteIcon, PageError> {
-    NoteIcon::from_str_exact(value)
-      .ok_or_else(|| PageError::UnknownNoteIdentity(value.to_string()))
+    NoteIcon::from_str_exact(value).ok_or_else(|| PageError::UnknownNoteIdentity(value.to_string()))
   }
 }
 

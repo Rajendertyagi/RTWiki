@@ -15,7 +15,12 @@ async fn desktop_defaults_merge_and_validation() {
   );
 
   // Partial updates merge with the stored values.
-  let res = put_json(&fx.router, "/api/settings/desktop", &json!({"closeBehavior": "quit"})).await;
+  let res = put_json(
+    &fx.router,
+    "/api/settings/desktop",
+    &json!({"closeBehavior": "quit"}),
+  )
+  .await;
   assert_eq!(res.status, StatusCode::OK, "{}", res.body);
   assert_eq!(
     json_body(&res),
@@ -33,20 +38,39 @@ async fn desktop_defaults_merge_and_validation() {
   );
   // The shell reads these exact stored JSON scalars.
   assert_eq!(
-    stored_setting(&fx.worker, "desktop.closeBehavior").await.as_deref(),
+    stored_setting(&fx.worker, "desktop.closeBehavior")
+      .await
+      .as_deref(),
     Some("\"quit\"")
   );
   assert_eq!(
-    stored_setting(&fx.worker, "desktop.rememberCloseChoice").await.as_deref(),
+    stored_setting(&fx.worker, "desktop.rememberCloseChoice")
+      .await
+      .as_deref(),
     Some("true")
   );
 
   for (body, message) in [
-    (json!({"closeBehavior": "tray"}), "closeBehavior must be one of: ask, minimize, quit"),
-    (json!({"closeBehavior": null}), "closeBehavior must be one of: ask, minimize, quit"),
-    (json!({"closeBehavior": 5}), "closeBehavior must be one of: ask, minimize, quit"),
-    (json!({"rememberCloseChoice": "yes"}), "rememberCloseChoice must be a boolean"),
-    (json!({"rememberCloseChoice": null}), "rememberCloseChoice must be a boolean"),
+    (
+      json!({"closeBehavior": "tray"}),
+      "closeBehavior must be one of: ask, minimize, quit",
+    ),
+    (
+      json!({"closeBehavior": null}),
+      "closeBehavior must be one of: ask, minimize, quit",
+    ),
+    (
+      json!({"closeBehavior": 5}),
+      "closeBehavior must be one of: ask, minimize, quit",
+    ),
+    (
+      json!({"rememberCloseChoice": "yes"}),
+      "rememberCloseChoice must be a boolean",
+    ),
+    (
+      json!({"rememberCloseChoice": null}),
+      "rememberCloseChoice must be a boolean",
+    ),
   ] {
     let res = put_json(&fx.router, "/api/settings/desktop", &body).await;
     assert_eq!(res.status, StatusCode::BAD_REQUEST, "{body}");
@@ -91,9 +115,14 @@ async fn corrupt_stored_values_reset_on_read_only() {
   );
 
   // Reset is in-memory only: the corrupt rows are untouched.
-  assert_eq!(stored_setting(&fx.worker, "server.port").await.as_deref(), Some("\"nope\""));
   assert_eq!(
-    stored_setting(&fx.worker, "desktop.closeBehavior").await.as_deref(),
+    stored_setting(&fx.worker, "server.port").await.as_deref(),
+    Some("\"nope\"")
+  );
+  assert_eq!(
+    stored_setting(&fx.worker, "desktop.closeBehavior")
+      .await
+      .as_deref(),
     Some("\"bogus\"")
   );
 }

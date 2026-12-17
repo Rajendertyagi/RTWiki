@@ -20,12 +20,22 @@ fn rate_limiter_matches_bun_rolling_window() {
 #[test]
 fn scrub_field_matches_bun() {
   let secrets = vec!["tok123".to_string()];
-  assert_eq!(scrub_field("Comp tok123 tail", &secrets), "Comp [redacted] tail");
+  assert_eq!(
+    scrub_field("Comp tok123 tail", &secrets),
+    "Comp [redacted] tail"
+  );
   assert_eq!(scrub_field("a\u{1}b\t c  d", &secrets), "a b c d");
   assert_eq!(scrub_field("  padded  ", &secrets), "padded");
   assert_eq!(scrub_field("", &secrets), "");
-  assert_eq!(scrub_token("page-tok123-tail", &secrets), "page-[redacted]-tail");
-  assert_eq!(scrub_token("a\u{1}b", &secrets), "a\u{1}b", "token scrub keeps controls");
+  assert_eq!(
+    scrub_token("page-tok123-tail", &secrets),
+    "page-[redacted]-tail"
+  );
+  assert_eq!(
+    scrub_token("a\u{1}b", &secrets),
+    "a\u{1}b",
+    "token scrub keeps controls"
+  );
 }
 
 #[test]
@@ -65,7 +75,10 @@ fn zod_datetime_matches_probed_shape() {
 fn client_error_validation_matches_probed_schema() {
   let base = json!({"event": "window_error", "correlationId": "abcd1234"});
   assert!(parse_client_error(&base).is_some());
-  assert_eq!(parse_client_error(&base).expect("valid").page_type, "unknown");
+  assert_eq!(
+    parse_client_error(&base).expect("valid").page_type,
+    "unknown"
+  );
   for bad in [
     json!({"event": "nope", "correlationId": "abcd1234"}),
     json!({"event": "window_error", "correlationId": "abc"}),
@@ -114,8 +127,14 @@ fn debug_batch_validation_matches_probed_schema() {
   ] {
     assert!(parse_debug_batch(&bad).is_none(), "{bad}");
   }
-  assert!(parse_debug_batch(&batch(json!([{"ts": 9007199254740991u64, "cat": "ui", "evt": "ui_tab_select"}]))).is_some());
-  assert!(parse_debug_batch(&batch(json!([{"ts": 1, "cat": "ui", "evt": "ui_tab_select", "durMs": 0, "rev": -0.0}]))).is_some());
+  assert!(parse_debug_batch(&batch(
+    json!([{"ts": 9007199254740991u64, "cat": "ui", "evt": "ui_tab_select"}])
+  ))
+  .is_some());
+  assert!(parse_debug_batch(&batch(
+    json!([{"ts": 1, "cat": "ui", "evt": "ui_tab_select", "durMs": 0, "rev": -0.0}])
+  ))
+  .is_some());
   let hundred: Vec<Value> = (0..100).map(|_| ev.clone()).collect();
   assert!(parse_debug_batch(&batch(json!(hundred))).is_some());
   let hundred_one: Vec<Value> = (0..101).map(|_| ev.clone()).collect();

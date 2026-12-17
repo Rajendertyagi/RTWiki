@@ -54,8 +54,7 @@ fn format_lookups_match_bun_policy() {
     accepted_document_format_for(Some("Text/Plain;charset=utf-8")).map(|f| f.ext),
     Some("txt")
   );
-  assert!(accepted_document_format_for(Some("text/plain"))
-    .is_some_and(|f| f.signatureless));
+  assert!(accepted_document_format_for(Some("text/plain")).is_some_and(|f| f.signatureless));
   assert_eq!(accepted_document_format_for(Some("image/png")), None);
   assert!(is_legacy_office_mime_type(Some("application/msword")));
   assert!(!is_legacy_office_mime_type(Some("application/pdf")));
@@ -67,7 +66,10 @@ fn format_lookups_match_bun_policy() {
 
 #[test]
 fn kind_mapping_matches_bun_torecord() {
-  assert_eq!(AttachmentKind::from_stored("document"), AttachmentKind::Document);
+  assert_eq!(
+    AttachmentKind::from_stored("document"),
+    AttachmentKind::Document
+  );
   assert_eq!(AttachmentKind::from_stored("media"), AttachmentKind::Media);
   assert_eq!(AttachmentKind::from_stored("image"), AttachmentKind::Image);
   assert_eq!(AttachmentKind::from_stored("bogus"), AttachmentKind::Image);

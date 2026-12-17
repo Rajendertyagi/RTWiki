@@ -2,13 +2,13 @@
 //! mutations, inline view, and the page attachment list.
 
 use super::helpers::{not_found, query_first};
+use super::read::serve_bytes;
+use crate::core::error::{internal_error_response, json_error, json_error_with_code};
+use crate::core::state::AppState;
 use crate::features::attachments::models::{
   is_servable_document, AttachmentKind, DOCUMENT_VIEW_CONTENT_SECURITY_POLICY,
 };
-use super::read::serve_bytes;
 use crate::features::attachments::service;
-use crate::core::error::{internal_error_response, json_error, json_error_with_code};
-use crate::core::state::AppState;
 use axum::{
   body::Body,
   extract::{Path, Request, State},
@@ -84,11 +84,7 @@ pub(crate) async fn view_attachment(
       if download.bytes.blob_len.is_none() {
         return not_found();
       }
-      serve_bytes(
-        download,
-        "inline",
-        DOCUMENT_VIEW_CONTENT_SECURITY_POLICY,
-      )
+      serve_bytes(download, "inline", DOCUMENT_VIEW_CONTENT_SECURITY_POLICY)
     }
     Ok(None) => not_found(),
     Err(_) => internal_error_response(),

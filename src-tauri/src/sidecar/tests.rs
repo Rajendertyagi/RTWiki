@@ -22,7 +22,10 @@ impl TestDb {
     fs::create_dir_all(dir.join("data")).unwrap();
     let conn = Connection::open(database_path(&dir)).unwrap();
     conn
-      .execute("CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)", [])
+      .execute(
+        "CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
+        [],
+      )
       .unwrap();
     drop(conn);
     Self { dir }
@@ -52,7 +55,10 @@ fn reads_port_and_close_behavior_from_db() {
   db.set(SETTINGS_KEY_SERVER_PORT, "8090");
   db.set(SETTINGS_KEY_CLOSE_BEHAVIOR, "\"quit\"");
   assert_eq!(configured_port(&db.dir, DEFAULT_PORT), 8090);
-  assert_eq!(close_behavior(&db.dir, CloseBehavior::Ask), CloseBehavior::Quit);
+  assert_eq!(
+    close_behavior(&db.dir, CloseBehavior::Ask),
+    CloseBehavior::Quit
+  );
 }
 
 #[test]
@@ -62,7 +68,10 @@ fn falls_back_to_remembered_value_when_db_missing() {
   let _ = fs::remove_dir_all(&dir);
   fs::create_dir_all(dir.join("data")).unwrap();
   assert_eq!(configured_port(&dir, 7777), 7777);
-  assert_eq!(close_behavior(&dir, CloseBehavior::Minimize), CloseBehavior::Minimize);
+  assert_eq!(
+    close_behavior(&dir, CloseBehavior::Minimize),
+    CloseBehavior::Minimize
+  );
   let _ = fs::remove_dir_all(&dir);
 }
 
@@ -72,7 +81,10 @@ fn falls_back_when_value_is_corrupt() {
   db.set(SETTINGS_KEY_SERVER_PORT, "not-a-number");
   db.set(SETTINGS_KEY_CLOSE_BEHAVIOR, "\"bogus\"");
   assert_eq!(configured_port(&db.dir, 8080), 8080);
-  assert_eq!(close_behavior(&db.dir, CloseBehavior::Ask), CloseBehavior::Ask);
+  assert_eq!(
+    close_behavior(&db.dir, CloseBehavior::Ask),
+    CloseBehavior::Ask
+  );
 }
 
 #[test]
@@ -101,7 +113,10 @@ fn close_path_is_bounded_when_db_is_busy() {
   let elapsed = start.elapsed();
   drop(conn);
   // The short busy timeout (250ms) bounds this well under a second.
-  assert!(elapsed < Duration::from_secs(2), "close read took too long: {elapsed:?}");
+  assert!(
+    elapsed < Duration::from_secs(2),
+    "close read took too long: {elapsed:?}"
+  );
   // With the lock held the read may fail and fall back, or succeed — either
   // is fine; the point is it returned promptly and did not panic.
   let _ = behavior;
@@ -113,7 +128,11 @@ fn interop_shell_reads_and_writes_same_db() {
   // helper, read it back, and confirm the server-style settings row coexists.
   let db = TestDb::new();
   db.set(SETTINGS_KEY_SERVER_PORT, "8090");
-  assert!(write_setting(&db.dir, SETTINGS_KEY_WINDOW_GEOMETRY, "{\"x\":10}"));
+  assert!(write_setting(
+    &db.dir,
+    SETTINGS_KEY_WINDOW_GEOMETRY,
+    "{\"x\":10}"
+  ));
   let raw = read_setting(&db.dir, SETTINGS_KEY_WINDOW_GEOMETRY).unwrap();
   assert_eq!(raw, "{\"x\":10}");
   // The port row is untouched by the geometry write.
@@ -129,13 +148,29 @@ fn settings_fail_fast_while_a_restore_is_swapping() {
   db.set(SETTINGS_KEY_WINDOW_GEOMETRY, "{\"x\":10}");
   let gate = crate::features::backup::RestoreGate::new();
   let swap = gate.begin_swap();
-  assert_eq!(read_setting_with_gate(&db.dir, SETTINGS_KEY_WINDOW_GEOMETRY, &gate), None);
-  assert!(!write_setting_with_gate(&db.dir, SETTINGS_KEY_WINDOW_GEOMETRY, "{\"x\":20}", &gate));
+  assert_eq!(
+    read_setting_with_gate(&db.dir, SETTINGS_KEY_WINDOW_GEOMETRY, &gate),
+    None
+  );
+  assert!(!write_setting_with_gate(
+    &db.dir,
+    SETTINGS_KEY_WINDOW_GEOMETRY,
+    "{\"x\":20}",
+    &gate
+  ));
   // Nothing was written during the swap.
-  assert_eq!(read_setting(&db.dir, SETTINGS_KEY_WINDOW_GEOMETRY).as_deref(), Some("{\"x\":10}"));
+  assert_eq!(
+    read_setting(&db.dir, SETTINGS_KEY_WINDOW_GEOMETRY).as_deref(),
+    Some("{\"x\":10}")
+  );
   drop(swap);
   // Once the swap ends both work again.
-  assert!(write_setting_with_gate(&db.dir, SETTINGS_KEY_WINDOW_GEOMETRY, "{\"x\":20}", &gate));
+  assert!(write_setting_with_gate(
+    &db.dir,
+    SETTINGS_KEY_WINDOW_GEOMETRY,
+    "{\"x\":20}",
+    &gate
+  ));
   assert_eq!(
     read_setting_with_gate(&db.dir, SETTINGS_KEY_WINDOW_GEOMETRY, &gate).as_deref(),
     Some("{\"x\":20}")
@@ -205,7 +240,10 @@ fn cross_build_interop_bun_writes_rusqlite_reads() {
   let status = child.wait().unwrap();
   assert!(status.success(), "bun writer failed");
   assert!(done_marker.exists(), "bun writer did not finish in time");
-  assert!(!observed.is_empty(), "rusqlite never observed a value while bun wrote");
+  assert!(
+    !observed.is_empty(),
+    "rusqlite never observed a value while bun wrote"
+  );
   assert!(
     observed.iter().all(|p| (8100..=8219).contains(p)),
     "torn read observed: {observed:?}"

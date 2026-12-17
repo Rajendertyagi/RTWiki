@@ -13,10 +13,7 @@ use serde_json::Value;
 /// Runs `f` on the DB worker thread, flattening the worker's
 /// `CoreError` channel into [`ScheduleError::Database`] (the pages
 /// slice's `run` shape).
-pub(crate) async fn run<T, F>(
-  worker: &crate::core::db::DbWorker,
-  f: F,
-) -> ScheduleResult<T>
+pub(crate) async fn run<T, F>(worker: &crate::core::db::DbWorker, f: F) -> ScheduleResult<T>
 where
   F: FnOnce(&mut Connection) -> ScheduleResult<T> + Send + 'static,
   T: Send + 'static,
@@ -81,15 +78,13 @@ pub(super) fn row_to_entry(row: &rusqlite::Row) -> ScheduleResult<ScheduleEntry>
   let weekdays_raw: Option<String> = row.get(3)?;
   let weekdays = match weekdays_raw {
     None => None,
-    Some(raw) => serde_json::from_str::<Value>(&raw)
-      .ok()
-      .and_then(|value| {
-        if value.is_null() {
-          None
-        } else {
-          serde_json::from_value::<Vec<i64>>(value).ok()
-        }
-      }),
+    Some(raw) => serde_json::from_str::<Value>(&raw).ok().and_then(|value| {
+      if value.is_null() {
+        None
+      } else {
+        serde_json::from_value::<Vec<i64>>(value).ok()
+      }
+    }),
   };
   let notifications_raw: Option<String> = row.get(11)?;
   let enabled_raw: Option<i64> = row.get(12)?;

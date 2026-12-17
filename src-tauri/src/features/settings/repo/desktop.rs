@@ -60,7 +60,11 @@ pub fn write_desktop_settings_core(
   write_raw_core(
     &tx,
     SETTINGS_KEY_REMEMBER_CLOSE_CHOICE,
-    if settings.remember_close_choice { "true" } else { "false" },
+    if settings.remember_close_choice {
+      "true"
+    } else {
+      "false"
+    },
   )?;
   tx.commit()?;
   Ok(settings.clone())

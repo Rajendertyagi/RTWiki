@@ -20,11 +20,7 @@ fn depth_fail() -> String {
   format!("Rich Note content is nested too deeply (maximum {MAX_RICH_BLOCK_DEPTH} levels).")
 }
 
-fn validate_inline_content(
-  value: &Value,
-  depth: usize,
-  path: &str,
-) -> Result<(), String> {
+fn validate_inline_content(value: &Value, depth: usize, path: &str) -> Result<(), String> {
   if depth > MAX_RICH_BLOCK_DEPTH {
     return Err(depth_fail());
   }
@@ -33,7 +29,11 @@ fn validate_inline_content(
   };
   match obj.get("type").and_then(Value::as_str) {
     Some(t) if !t.is_empty() => {}
-    _ => return Err(format!("{path} has a missing or invalid inline content type.")),
+    _ => {
+      return Err(format!(
+        "{path} has a missing or invalid inline content type."
+      ))
+    }
   }
   if let Some(text) = obj.get("text") {
     if !text.is_string() {
@@ -112,9 +112,7 @@ fn validate_table_content(
             validate_inline_content(
               item,
               depth + 1,
-              &format!(
-                "{path}.rows[{row_index}].cells[{cell_index}].content[{item_index}]"
-              ),
+              &format!("{path}.rows[{row_index}].cells[{cell_index}].content[{item_index}]"),
             )?;
           }
         }
@@ -154,9 +152,7 @@ fn validate_block(value: &Value, depth: usize, path: &str) -> Result<(), String>
   if let Some(children) = obj.get("children") {
     if !children.is_null() {
       let Some(items) = children.as_array() else {
-        return Err(format!(
-          "{path} has invalid children (expected an array)."
-        ));
+        return Err(format!("{path} has invalid children (expected an array)."));
       };
       for (index, child) in items.iter().enumerate() {
         validate_block(child, depth + 1, &format!("{path}.children[{index}]"))?;

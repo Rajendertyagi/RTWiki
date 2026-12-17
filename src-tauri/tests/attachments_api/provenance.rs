@@ -37,6 +37,12 @@ async fn provenance_reads_by_id_and_page() {
     .expect("row exists");
   assert_eq!(by_id.page_id, "page1");
 
-  assert!(get_import_source_by_page(&fx.worker, "nope").await.expect("read").is_none());
-  assert!(get_import_source(&fx.worker, "nope").await.expect("read").is_none());
+  assert!(get_import_source_by_page(&fx.worker, "nope")
+    .await
+    .expect("read")
+    .is_none());
+  assert!(get_import_source(&fx.worker, "nope")
+    .await
+    .expect("read")
+    .is_none());
 }

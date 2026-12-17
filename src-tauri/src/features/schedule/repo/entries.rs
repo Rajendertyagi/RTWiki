@@ -36,9 +36,10 @@ pub fn get_schedule_entry(conn: &Connection, id: &str) -> ScheduleResult<Option<
 fn entry_params(entry: &ScheduleEntry) -> (String, Option<String>, String) {
   (
     entry.recurrence_kind.as_str().to_string(),
-    entry.weekdays.as_ref().map(|days| {
-      serde_json::to_string(days).unwrap_or_else(|_| "null".to_string())
-    }),
+    entry
+      .weekdays
+      .as_ref()
+      .map(|days| serde_json::to_string(days).unwrap_or_else(|_| "null".to_string())),
     serde_json::to_string(&entry.notifications).unwrap_or_else(|_| "{}".to_string()),
   )
 }

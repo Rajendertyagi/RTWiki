@@ -111,9 +111,19 @@ pub fn restore_page_core(
       page_order.extend_from_slice(&promoted_siblings[..insert_at]);
       page_order.push(id.to_string());
       page_order.extend_from_slice(&promoted_siblings[insert_at..]);
-      write_sibling_order(conn, target_parent_id.as_deref(), &page_order, Some(&restore))?;
+      write_sibling_order(
+        conn,
+        target_parent_id.as_deref(),
+        &page_order,
+        Some(&restore),
+      )?;
     } else {
-      write_sibling_order(conn, promoted_parent_id.as_deref(), &promoted_siblings, None)?;
+      write_sibling_order(
+        conn,
+        promoted_parent_id.as_deref(),
+        &promoted_siblings,
+        None,
+      )?;
       let siblings: Vec<String> = list_child_refs_core(conn, target_parent_id.as_deref())?
         .into_iter()
         .map(|s| s.id)
@@ -123,7 +133,12 @@ pub fn restore_page_core(
       page_order.extend_from_slice(&siblings[..insert_at]);
       page_order.push(id.to_string());
       page_order.extend_from_slice(&siblings[insert_at..]);
-      write_sibling_order(conn, target_parent_id.as_deref(), &page_order, Some(&restore))?;
+      write_sibling_order(
+        conn,
+        target_parent_id.as_deref(),
+        &page_order,
+        Some(&restore),
+      )?;
     }
 
     let restored_search = options
@@ -288,12 +303,11 @@ pub fn restore_living_page_core(
 
   // A parent change leaves a hole in the origin sibling list; compact it.
   if origin_parent_id != target_parent_id {
-    let origin_siblings: Vec<String> =
-      list_child_refs_core(conn, origin_parent_id.as_deref())?
-        .into_iter()
-        .map(|s| s.id)
-        .filter(|sibling_id| sibling_id != id)
-        .collect();
+    let origin_siblings: Vec<String> = list_child_refs_core(conn, origin_parent_id.as_deref())?
+      .into_iter()
+      .map(|s| s.id)
+      .filter(|sibling_id| sibling_id != id)
+      .collect();
     write_sibling_order(conn, origin_parent_id.as_deref(), &origin_siblings, None)?;
   }
 

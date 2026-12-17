@@ -22,8 +22,8 @@ fn temp_root(label: &str) -> PathBuf {
 
 #[test]
 fn compiled_exe_resolves_beside_executable() {
-  let paths = runtime_paths_for_exe_path(Path::new("C:/app/RTWiki.exe"))
-    .expect("compiled paths resolve");
+  let paths =
+    runtime_paths_for_exe_path(Path::new("C:/app/RTWiki.exe")).expect("compiled paths resolve");
   assert!(paths.compiled);
   assert_eq!(paths.exe_dir, PathBuf::from("C:/app"));
   assert_eq!(paths.data_dir, PathBuf::from("C:/app/data"));
@@ -57,7 +57,10 @@ fn dev_fallback_walks_up_to_package_json_root() {
   let paths = runtime_paths_for_exe_path(&exe).expect("dev paths resolve");
   assert!(!paths.compiled);
   assert_eq!(paths.exe_dir, root);
-  assert_eq!(paths.database_path, root.join("data").join(DATABASE_FILENAME));
+  assert_eq!(
+    paths.database_path,
+    root.join("data").join(DATABASE_FILENAME)
+  );
   assert_eq!(
     paths.frontend_dist_dir,
     root.join("build").join("web"),

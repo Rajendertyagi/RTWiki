@@ -9,7 +9,7 @@
 
 use axum::http::{HeaderMap, Method, Request, StatusCode};
 use axum::Router;
-use rtwiki_lib::spike::{build_router, bind_listener, serve_on, SpikeError};
+use rtwiki_lib::spike::{bind_listener, build_router, serve_on, SpikeError};
 use serde_json::Value;
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -56,11 +56,16 @@ async fn get(router: Router, uri: &str) -> (StatusCode, HeaderMap, String) {
   .await
   .unwrap_or_else(|_| panic!("reading body of {uri} timed out"))
   .expect("response body must collect");
-  (status, headers, String::from_utf8_lossy(&bytes).into_owned())
+  (
+    status,
+    headers,
+    String::from_utf8_lossy(&bytes).into_owned(),
+  )
 }
 
 fn parse_json(body: &str, what: &str) -> Value {
-  serde_json::from_str(body).unwrap_or_else(|err| panic!("{what} must be JSON: {err}; body: {body}"))
+  serde_json::from_str(body)
+    .unwrap_or_else(|err| panic!("{what} must be JSON: {err}; body: {body}"))
 }
 
 #[tokio::test]
@@ -114,7 +119,11 @@ async fn ai_tools_includes_only_ai_safe_spike_route() {
     .expect("tools manifest must have a tools array");
   // Phase 1 task 10 parity extension: ping + the three representative
   // ai-safe spike routes (GET page, POST page, POST attachment).
-  assert_eq!(tools.len(), 4, "exactly four ai-safe tools expected: {tools:?}");
+  assert_eq!(
+    tools.len(),
+    4,
+    "exactly four ai-safe tools expected: {tools:?}"
+  );
   assert_eq!(json.get("count").and_then(Value::as_u64), Some(4));
   assert_eq!(json.get("enabled").and_then(Value::as_bool), Some(true));
   let ping = tools
@@ -123,7 +132,9 @@ async fn ai_tools_includes_only_ai_safe_spike_route() {
     .expect("ping tool must be present");
   assert_eq!(ping.get("method").and_then(Value::as_str), Some("GET"));
   assert!(
-    tools.iter().all(|t| t.get("path").and_then(Value::as_str) != Some("/health")),
+    tools
+      .iter()
+      .all(|t| t.get("path").and_then(Value::as_str) != Some("/health")),
     "untagged /health must never appear in the AI manifest: {tools:?}"
   );
 }
@@ -169,8 +180,7 @@ async fn static_root_serves_index_html_and_rejects_traversal() {
 
 #[tokio::test]
 async fn unknown_path_returns_404() {
-  let (status, _headers, _body) =
-    get(build_router(None), "/definitely-not-a-spike-route").await;
+  let (status, _headers, _body) = get(build_router(None), "/definitely-not-a-spike-route").await;
   assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
@@ -276,7 +286,9 @@ async fn in_process_rebind_serves_on_new_port_after_cancel() {
   let joined1 = timeout(TIMEOUT, handle1)
     .await
     .expect("first serve task must stop within timeout");
-  joined1.expect("first serve task must not panic").expect("first serve must exit cleanly");
+  joined1
+    .expect("first serve task must not panic")
+    .expect("first serve must exit cleanly");
 
   // Bind a NEW listener on the NEW port and serve again in-process (§2.3
   // listener-swap mechanism; the WebView reload wiring stays owner-verified).
@@ -295,7 +307,9 @@ async fn in_process_rebind_serves_on_new_port_after_cancel() {
   let joined2 = timeout(TIMEOUT, handle2)
     .await
     .expect("second serve task must stop within timeout");
-  joined2.expect("second serve task must not panic").expect("second serve must exit cleanly");
+  joined2
+    .expect("second serve task must not panic")
+    .expect("second serve must exit cleanly");
 }
 
 /// Phase 1 task 8 drain proof: cancelling the shutdown token while a slow
@@ -342,5 +356,7 @@ async fn graceful_shutdown_drains_in_flight_slow_request() {
   let joined = timeout(TIMEOUT, handle)
     .await
     .expect("serve task must end within timeout after drain");
-  joined.expect("serve task must not panic").expect("serve must exit cleanly");
+  joined
+    .expect("serve task must not panic")
+    .expect("serve must exit cleanly");
 }

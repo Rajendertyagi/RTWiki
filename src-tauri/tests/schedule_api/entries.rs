@@ -36,7 +36,12 @@ async fn entries_crud_round_trip_with_defaults() {
   replacement["title"] = json!("Physics");
   replacement["color"] = json!("teal");
   replacement["category"] = json!("Subject");
-  let res = patch_json(&fx.router, &format!("/api/schedule/entries/{id}"), &replacement).await;
+  let res = patch_json(
+    &fx.router,
+    &format!("/api/schedule/entries/{id}"),
+    &replacement,
+  )
+  .await;
   assert_eq!(res.status, StatusCode::OK, "{}", res.body);
   let updated = json_body(&res)["entry"].clone();
   assert_eq!(updated["title"], json!("Physics"));
@@ -189,8 +194,11 @@ async fn entry_validation_messages() {
 async fn statement_cache_keeps_schedule_reads_correct_under_churn() {
   let fx = make_fixture();
   let entry = create_entry_ok(&fx.router, weekly_entry()).await;
-  let reminder =
-    create_reminder_ok(&fx.router, json!({"title": "R", "dueDatetime": "2026-10-01T09:00"})).await;
+  let reminder = create_reminder_ok(
+    &fx.router,
+    json!({"title": "R", "dueDatetime": "2026-10-01T09:00"}),
+  )
+  .await;
   let entry_id = entry["id"].as_str().expect("entry id").to_string();
   let reminder_id = reminder["id"].as_str().expect("reminder id").to_string();
   for _ in 0..20 {
@@ -199,11 +207,21 @@ async fn statement_cache_keeps_schedule_reads_correct_under_churn() {
     assert_eq!(json_body(&res)["entry"], entry);
     let res = get(&fx.router, "/api/schedule/entries").await;
     assert_eq!(json_body(&res)["entries"], json!([entry]));
-    let res = get(&fx.router, &format!("/api/schedule/reminders/{reminder_id}")).await;
+    let res = get(
+      &fx.router,
+      &format!("/api/schedule/reminders/{reminder_id}"),
+    )
+    .await;
     assert_eq!(json_body(&res)["reminder"], reminder);
     let res = get(&fx.router, "/api/schedule/reminders").await;
     assert_eq!(json_body(&res)["reminders"], json!([reminder]));
     let res = get(&fx.router, "/api/schedule/presets").await;
-    assert_eq!(json_body(&res)["presets"].as_array().expect("presets").len(), 3);
+    assert_eq!(
+      json_body(&res)["presets"]
+        .as_array()
+        .expect("presets")
+        .len(),
+      3
+    );
   }
 }

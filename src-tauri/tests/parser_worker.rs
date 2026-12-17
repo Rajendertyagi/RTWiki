@@ -71,9 +71,18 @@ async fn attachment_only_wants_skip_markdown_and_images() {
     .await;
   let document = report.result.expect("docx parse succeeds through worker");
   assert_eq!(document.format, DocumentFormat::Docx);
-  assert_eq!(document.markdown, None, "Markdown not rendered when discarded");
-  assert!(document.images.is_empty(), "images not extracted when discarded");
-  assert!(document.warnings.is_empty(), "no image warnings for skipped work");
+  assert_eq!(
+    document.markdown, None,
+    "Markdown not rendered when discarded"
+  );
+  assert!(
+    document.images.is_empty(),
+    "images not extracted when discarded"
+  );
+  assert!(
+    document.warnings.is_empty(),
+    "no image warnings for skipped work"
+  );
   assert!(
     document.text.contains("SPIKE_TOKEN_DOCX"),
     "search text still extracted: {}",
@@ -129,8 +138,7 @@ async fn worker_round_trips_signatureless_text() {
 fn slow_pool(permits: usize) -> Arc<ParserWorkerPool> {
   let exe = PathBuf::from(env!("CARGO_BIN_EXE_rtwiki"));
   Arc::new(
-    ParserWorkerPool::with_exe(exe, permits)
-      .with_env("RTWIKI_PARSER_WORKER_ALLOW_SLOW_TEST", "1"),
+    ParserWorkerPool::with_exe(exe, permits).with_env("RTWIKI_PARSER_WORKER_ALLOW_SLOW_TEST", "1"),
   )
 }
 

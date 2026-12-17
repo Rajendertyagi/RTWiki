@@ -44,9 +44,7 @@ pub async fn write_desktop_settings(
 
 /// Appearance preferences without an available-theme set
 /// (`readAppearanceSettings(getDb)`).
-pub async fn read_appearance_settings(
-  worker: &DbWorker,
-) -> SettingsResult<AppearanceSettings> {
+pub async fn read_appearance_settings(worker: &DbWorker) -> SettingsResult<AppearanceSettings> {
   repo::run(worker, |conn| Ok(repo::read_appearance_settings_core(conn))).await
 }
 
@@ -150,12 +148,11 @@ pub async fn merge_backup_settings(
 
 /// Stamps a backup slot as taken (`recordBackupRun`): the stamp is
 /// `new Date().toISOString()` at call time, as Bun takes it.
-pub async fn record_backup_run(
-  worker: &DbWorker,
-  slot: &str,
-) -> SettingsResult<BackupSettings> {
+pub async fn record_backup_run(worker: &DbWorker, slot: &str) -> SettingsResult<BackupSettings> {
   let slot = slot.to_string();
-  let at_iso = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string();
+  let at_iso = chrono::Utc::now()
+    .format("%Y-%m-%dT%H:%M:%S%.3fZ")
+    .to_string();
   repo::run(worker, move |conn| {
     repo::record_backup_run_core(conn, &slot, &at_iso)
   })

@@ -70,7 +70,14 @@ fn diagram_extraction_pure_cases() {
     .iter()
     .map(|d| (d.index, d.block_id.as_deref(), d.source.as_str()))
     .collect();
-  assert_eq!(addressed, [(0, Some("dup"), "one"), (1, Some("dup"), "two"), (2, None, "three")]);
+  assert_eq!(
+    addressed,
+    [
+      (0, Some("dup"), "one"),
+      (1, Some("dup"), "two"),
+      (2, None, "three")
+    ]
+  );
 
   // Language normalization: bogus and non-string default to mermaid.
   let result = extract_diagrams(
@@ -103,11 +110,17 @@ fn diagram_extraction_pure_cases() {
     }
     block
   }
-  let at_cap = extract_diagrams(&PageType::Rich, &json!([nested_diagram(64, "deep")]).to_string())
-    .expect("at cap");
+  let at_cap = extract_diagrams(
+    &PageType::Rich,
+    &json!([nested_diagram(64, "deep")]).to_string(),
+  )
+  .expect("at cap");
   assert_eq!(at_cap.len(), 1);
-  let beyond = extract_diagrams(&PageType::Rich, &json!([nested_diagram(65, "deep")]).to_string())
-    .expect("beyond cap");
+  let beyond = extract_diagrams(
+    &PageType::Rich,
+    &json!([nested_diagram(65, "deep")]).to_string(),
+  )
+  .expect("beyond cap");
   assert!(beyond.is_empty());
 
   // 50-entry cap.
@@ -134,8 +147,12 @@ fn diagram_extraction_pure_cases() {
   assert!(!exact[0].truncated);
 
   // Empty rich content reads as no diagrams; malformed refuses.
-  assert!(extract_diagrams(&PageType::Rich, "").expect("empty").is_empty());
-  assert!(extract_diagrams(&PageType::Rich, "[]").expect("empty array").is_empty());
+  assert!(extract_diagrams(&PageType::Rich, "")
+    .expect("empty")
+    .is_empty());
+  assert!(extract_diagrams(&PageType::Rich, "[]")
+    .expect("empty array")
+    .is_empty());
   assert!(matches!(
     extract_diagrams(&PageType::Rich, "not json"),
     Err(PageError::DiagramMalformed(_))
@@ -154,7 +171,9 @@ fn diagram_extraction_pure_cases() {
   }])
   .to_string();
   assert!(
-    extract_diagrams(&PageType::Rich, &table_doc).expect("table").is_empty(),
+    extract_diagrams(&PageType::Rich, &table_doc)
+      .expect("table")
+      .is_empty(),
     "table-cell diagrams must not be extracted"
   );
 
@@ -185,8 +204,16 @@ fn diagram_extraction_pure_cases() {
   ));
 
   // Other page types carry no diagrams.
-  for ty in [PageType::Markdown, PageType::Html, PageType::Code, PageType::File, PageType::Render] {
-    assert!(extract_diagrams(&ty, "anything").expect("other types").is_empty());
+  for ty in [
+    PageType::Markdown,
+    PageType::Html,
+    PageType::Code,
+    PageType::File,
+    PageType::Render,
+  ] {
+    assert!(extract_diagrams(&ty, "anything")
+      .expect("other types")
+      .is_empty());
   }
 }
 
@@ -195,7 +222,9 @@ fn diagram_index_parsing() {
   assert_eq!(parse_diagram_index("0"), Some(0));
   assert_eq!(parse_diagram_index("1"), Some(1));
   assert_eq!(parse_diagram_index("49"), Some(49));
-  for raw in ["0x10", "1e1", "  ", "-1", "1.5", "abc", "", " 1", "1 ", "+1"] {
+  for raw in [
+    "0x10", "1e1", "  ", "-1", "1.5", "abc", "", " 1", "1 ", "+1",
+  ] {
     assert_eq!(parse_diagram_index(raw), None, "must refuse {raw:?}");
   }
   assert_eq!(
@@ -234,16 +263,24 @@ async fn diagram_edit_service_composition() {
   let blocks: Value = serde_json::from_str(&updated.content).expect("parse");
   // Untouched block keeps its form and props exactly.
   assert_eq!(blocks[0]["content"], json!("@startuml\nA --> B"));
-  assert_eq!(blocks[0]["props"], json!({"language":"plantuml","backgroundColor":"red"}));
+  assert_eq!(
+    blocks[0]["props"],
+    json!({"language":"plantuml","backgroundColor":"red"})
+  );
   // Edited block: single text node + new language.
   assert_eq!(
     blocks[1]["children"][0]["content"],
     json!([{"type":"text","text":"graph LR\n  P --> Q","styles":{}}])
   );
-  assert_eq!(blocks[1]["children"][0]["props"], json!({"language":"graphviz"}));
+  assert_eq!(
+    blocks[1]["children"][0]["props"],
+    json!({"language":"graphviz"})
+  );
 
   // The pre-edit snapshot is the newest revision.
-  let revs = service::list_page_revisions(&worker, &page.id, None).await.expect("revs");
+  let revs = service::list_page_revisions(&worker, &page.id, None)
+    .await
+    .expect("revs");
   assert_eq!(revs[0].content, content);
 
   // Unknown page: not-found before the index is examined.
@@ -268,12 +305,23 @@ async fn diagram_edit_service_composition() {
   )
   .await
   .expect("create many");
-  let edited = service::edit_diagram_source(&worker, &many_page.id, 49, "source 49 updated", None, many_page.version)
-    .await
-    .expect("edit 49");
+  let edited = service::edit_diagram_source(
+    &worker,
+    &many_page.id,
+    49,
+    "source 49 updated",
+    None,
+    many_page.version,
+  )
+  .await
+  .expect("edit 49");
   let blocks: Value = serde_json::from_str(&edited.content).expect("parse");
   assert_eq!(blocks[49]["content"], json!("source 49 updated"));
-  assert_eq!(blocks[50]["content"], json!("source 50"), "the 51st block is untouched");
+  assert_eq!(
+    blocks[50]["content"],
+    json!("source 50"),
+    "the 51st block is untouched"
+  );
   let err = service::edit_diagram_source(&worker, &many_page.id, 50, "nope", None, edited.version)
     .await
     .expect_err("index 50 must not resolve");
@@ -282,13 +330,15 @@ async fn diagram_edit_service_composition() {
   // Source cap counts code points, matching the route/Zod cap:
   // 100000 astral characters (200000 UTF-16 units) pass, 100001 refuse.
   let astral_at_cap = "\u{1F600}".repeat(100_000);
-  let edited = service::edit_diagram_source(&worker, &page.id, 0, &astral_at_cap, None, updated.version)
-    .await
-    .expect("100000 astral code points must pass the service cap");
+  let edited =
+    service::edit_diagram_source(&worker, &page.id, 0, &astral_at_cap, None, updated.version)
+      .await
+      .expect("100000 astral code points must pass the service cap");
   let astral_over_cap = "\u{1F600}".repeat(100_001);
-  let err = service::edit_diagram_source(&worker, &page.id, 0, &astral_over_cap, None, edited.version)
-    .await
-    .expect_err("100001 code points must refuse");
+  let err =
+    service::edit_diagram_source(&worker, &page.id, 0, &astral_over_cap, None, edited.version)
+      .await
+      .expect_err("100001 code points must refuse");
   assert!(matches!(err, PageError::Validation(_)), "got {err:?}");
 
   shutdown(worker).await;

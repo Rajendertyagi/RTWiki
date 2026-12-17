@@ -4,13 +4,18 @@ use std::io::Write;
 
 fn timestamp_now() -> String {
   // TypeScript `new Date().toISOString()` shape: millisecond precision, Z.
-  chrono::Utc::now().format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string()
+  chrono::Utc::now()
+    .format("%Y-%m-%dT%H:%M:%S%.3fZ")
+    .to_string()
 }
 
 pub(super) fn render_line(level: LogLevel, message: &str, context: LogContext<'_>) -> String {
   let mut object = Map::new();
   object.insert("timestamp".to_string(), Value::String(timestamp_now()));
-  object.insert("level".to_string(), Value::String(level.as_str().to_string()));
+  object.insert(
+    "level".to_string(),
+    Value::String(level.as_str().to_string()),
+  );
   object.insert("message".to_string(), Value::String(message.to_string()));
   for (key, value) in context {
     object.insert((*key).to_string(), value.clone());

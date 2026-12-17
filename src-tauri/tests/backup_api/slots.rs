@@ -60,9 +60,11 @@ async fn backup_captures_rows_still_living_in_the_wal() {
   let (path, _) = take_backup(&fx, BackupSlot::Daily).await;
   let backup = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY).expect("open");
   let value: String = backup
-    .query_row("SELECT value FROM settings WHERE key = 'test.wal'", [], |row| {
-      row.get(0)
-    })
+    .query_row(
+      "SELECT value FROM settings WHERE key = 'test.wal'",
+      [],
+      |row| row.get(0),
+    )
     .expect("row from the WAL is in the backup");
   assert_eq!(value, "\"only-in-wal\"");
 }
@@ -137,11 +139,14 @@ async fn a_failed_write_preserves_the_previous_good_backup() {
 
   // The previous good backup is byte-for-byte intact and still opens.
   assert_eq!(std::fs::read(&path).expect("slot"), good_bytes);
-  let survivor = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY).expect("open");
+  let survivor =
+    Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY).expect("open");
   let marker: String = survivor
-    .query_row("SELECT value FROM settings WHERE key = 'test.marker'", [], |row| {
-      row.get(0)
-    })
+    .query_row(
+      "SELECT value FROM settings WHERE key = 'test.marker'",
+      [],
+      |row| row.get(0),
+    )
     .expect("marker");
   assert_eq!(marker, "\"good\"");
   drop(survivor);

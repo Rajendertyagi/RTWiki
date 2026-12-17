@@ -68,11 +68,7 @@ async fn create_get_list_search_and_filters() {
   let first_window = json_body(&res);
   assert_eq!(first_window["pages"].as_array().unwrap().len(), 2);
   assert_eq!(first_window["total"], json!(4));
-  let res = get(
-    &fx.router,
-    "/api/pages?limit=2&offset=2",
-  )
-  .await;
+  let res = get(&fx.router, "/api/pages?limit=2&offset=2").await;
   let second_window = json_body(&res);
   assert_eq!(second_window["pages"].as_array().unwrap().len(), 2);
   let first_ids: Vec<&str> = first_window["pages"]
@@ -126,7 +122,11 @@ async fn list_query_validation() {
   ] {
     let res = get(&fx.router, &format!("/api/pages?{query}")).await;
     assert_eq!(res.status, StatusCode::BAD_REQUEST, "{query}");
-    assert_eq!(json_body(&res), json!({"error": PAGINATION_MESSAGE}), "{query}");
+    assert_eq!(
+      json_body(&res),
+      json!({"error": PAGINATION_MESSAGE}),
+      "{query}"
+    );
   }
 
   for query in ["template=yes", "template=false", "template=", "snippet=1"] {
@@ -266,7 +266,12 @@ async fn update_cas_and_validation() {
   let path = format!("/api/pages/{id}");
 
   // Happy path: title update bumps the version; omitted icon untouched.
-  let res = patch_json(&fx.router, &path, &json!({"title": "Updated", "version": 1})).await;
+  let res = patch_json(
+    &fx.router,
+    &path,
+    &json!({"title": "Updated", "version": 1}),
+  )
+  .await;
   assert_eq!(res.status, StatusCode::OK, "{}", res.body);
   let updated = json_body(&res)["page"].clone();
   assert_eq!(updated["title"], json!("Updated"));
@@ -290,7 +295,11 @@ async fn update_cas_and_validation() {
   ] {
     let res = patch_json(&fx.router, &path, &body).await;
     assert_eq!(res.status, StatusCode::BAD_REQUEST, "{body}");
-    assert_eq!(json_body(&res), json!({"error": VERSION_REQUIRED}), "{body}");
+    assert_eq!(
+      json_body(&res),
+      json!({"error": VERSION_REQUIRED}),
+      "{body}"
+    );
   }
 
   // Presence rejections run before schema parsing.
@@ -305,12 +314,7 @@ async fn update_cas_and_validation() {
     json_body(&res),
     json!({"error": "Page type conversion is not supported"})
   );
-  let res = patch_json(
-    &fx.router,
-    &path,
-    &json!({"version": 2, "parentId": null}),
-  )
-  .await;
+  let res = patch_json(&fx.router, &path, &json!({"version": 2, "parentId": null})).await;
   assert_eq!(res.status, StatusCode::BAD_REQUEST);
   assert_eq!(
     json_body(&res),
@@ -334,9 +338,10 @@ async fn update_cas_and_validation() {
   assert_eq!(res.status, StatusCode::OK, "{}", res.body);
   let res = patch_json(&fx.router, &path, &json!({"version": 5, "icon": "bogus"})).await;
   assert_eq!(res.status, StatusCode::BAD_REQUEST);
-  assert!(
-    json_body(&res)["error"].as_str().unwrap().starts_with("Invalid option: expected one of")
-  );
+  assert!(json_body(&res)["error"]
+    .as_str()
+    .unwrap()
+    .starts_with("Invalid option: expected one of"));
 
   // Missing page: 404 Page not found (after validation passes).
   let res = patch_json(

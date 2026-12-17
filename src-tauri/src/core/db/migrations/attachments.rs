@@ -53,12 +53,9 @@ pub(super) fn ensure_bytes_stored_column(conn: &Connection) -> Result<()> {
   if columns.is_empty() || columns.iter().any(|c| c.name == "bytes_stored") {
     return Ok(());
   }
-  conn.execute_batch(
-    "ALTER TABLE attachments ADD COLUMN bytes_stored INTEGER NOT NULL DEFAULT 1",
-  )?;
-  if columns.iter().any(|c| c.name == "data")
-    && columns.iter().any(|c| c.name == "stored_name")
-  {
+  conn
+    .execute_batch("ALTER TABLE attachments ADD COLUMN bytes_stored INTEGER NOT NULL DEFAULT 1")?;
+  if columns.iter().any(|c| c.name == "data") && columns.iter().any(|c| c.name == "stored_name") {
     conn.execute_batch(
       "UPDATE attachments SET bytes_stored = 0 WHERE data IS NULL AND stored_name IS NULL",
     )?;
@@ -241,7 +238,10 @@ pub(super) fn drop_stored_name(conn: &Connection, logger: &dyn Logger) -> Result
   let name = "008_drop_stored_name";
   required_add(name);
   if !has_attachment_column(conn, "stored_name")? {
-    conn.execute("INSERT OR IGNORE INTO _migrations (name) VALUES (?1)", params![name])?;
+    conn.execute(
+      "INSERT OR IGNORE INTO _migrations (name) VALUES (?1)",
+      params![name],
+    )?;
     return Ok(());
   }
   // Recorded only on a committed drop, so a record here with the column
@@ -273,7 +273,10 @@ pub(super) fn drop_stored_name(conn: &Connection, logger: &dyn Logger) -> Result
   let result: Result<i64> = (|| {
     let before: i64 = conn.query_row("SELECT count(*) FROM attachments", [], |r| r.get(0))?;
     rebuild_attachments(conn, Some("stored_name"), &[])?;
-    conn.execute("INSERT OR IGNORE INTO _migrations (name) VALUES (?1)", params![name])?;
+    conn.execute(
+      "INSERT OR IGNORE INTO _migrations (name) VALUES (?1)",
+      params![name],
+    )?;
     conn.execute_batch("COMMIT")?;
     Ok(before)
   })();

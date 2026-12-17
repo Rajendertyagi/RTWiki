@@ -3,12 +3,7 @@
 use super::MAX_SETTINGS_BODY_BYTES;
 use crate::core::error::{json_error, not_found_response};
 use crate::http::middleware::read_json_with_limit;
-use axum::{
-  body::Body,
-  extract::Request,
-  http::StatusCode,
-  response::Response,
-};
+use axum::{body::Body, extract::Request, http::StatusCode, response::Response};
 use serde_json::{Map, Value};
 
 /// Wrong-method fallback: Bun has no 405 — an unmatched method+path

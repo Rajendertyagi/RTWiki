@@ -20,7 +20,10 @@ async fn validation_fixture() -> ValidationFixture {
 async fn a_valid_backup_is_accepted_with_the_size_and_date_the_dialog_needs() {
   let _guard = test_guard().await;
   let fixture = validation_fixture().await;
-  let outcome = validate_backup_file(&fixture.good_backup, shared_logger(&fixture.fx.logger).as_ref());
+  let outcome = validate_backup_file(
+    &fixture.good_backup,
+    shared_logger(&fixture.fx.logger).as_ref(),
+  );
   match outcome {
     rtwiki_lib::features::backup::ValidationOutcome::Ok(candidate) => {
       assert!(candidate.byte_size > 0);
@@ -41,7 +44,11 @@ async fn a_freshly_migrated_backup_records_every_required_migration() {
   drop(conn);
   assert!(names.contains(&"013_create_import_sources".to_string()));
   assert!(names.contains(&"017_template_snippet_flags".to_string()));
-  assert!(validate_backup_file(&fixture.good_backup, shared_logger(&fixture.fx.logger).as_ref()).is_ok());
+  assert!(validate_backup_file(
+    &fixture.good_backup,
+    shared_logger(&fixture.fx.logger).as_ref()
+  )
+  .is_ok());
 }
 
 #[tokio::test]
@@ -70,7 +77,9 @@ async fn not_a_file_and_not_a_database_are_refused() {
   let photo = fixture.fx.backups_dir().join("holiday.png");
   std::fs::write(
     &photo,
-    [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0, 0, 0, 0, 0],
+    [
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0, 0, 0, 0, 0,
+    ],
   )
   .expect("photo");
   assert_eq!(
@@ -154,7 +163,10 @@ async fn the_schema_must_match_the_build_in_both_directions() {
   let newer = fixture.fx.backups_dir().join("newer.sqlite");
   corrupt_into(&fixture.good_backup, &newer, |target| {
     target
-      .execute("INSERT INTO _migrations (name) VALUES ('999_from_the_future')", [])
+      .execute(
+        "INSERT INTO _migrations (name) VALUES ('999_from_the_future')",
+        [],
+      )
       .expect("insert future migration");
   });
   assert_eq!(
@@ -167,7 +179,10 @@ async fn the_schema_must_match_the_build_in_both_directions() {
   let behind = fixture.fx.backups_dir().join("behind.sqlite");
   corrupt_into(&fixture.good_backup, &behind, |target| {
     target
-      .execute("DELETE FROM _migrations WHERE name = '003_page_hierarchy'", [])
+      .execute(
+        "DELETE FROM _migrations WHERE name = '003_page_hierarchy'",
+        [],
+      )
       .expect("delete migration");
   });
   assert_eq!(

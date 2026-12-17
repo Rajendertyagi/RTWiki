@@ -52,11 +52,7 @@ impl BackendSlot {
   }
 
   pub(crate) fn try_get(&self) -> Option<BackendEntry> {
-    self
-      .entry
-      .lock()
-      .ok()
-      .and_then(|guard| guard.clone())
+    self.entry.lock().ok().and_then(|guard| guard.clone())
   }
 
   /// Waits up to `timeout` for the startup thread to publish. `None` means it
@@ -102,12 +98,18 @@ impl ClosePromptSignal {
   }
 
   pub(crate) fn is_ready(&self) -> bool {
-    *self.ready.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    *self
+      .ready
+      .lock()
+      .unwrap_or_else(|poisoned| poisoned.into_inner())
   }
 
   /// Marks the dialog listener ready and wakes every waiter.
   pub(crate) fn set_ready(&self) {
-    let mut ready = self.ready.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut ready = self
+      .ready
+      .lock()
+      .unwrap_or_else(|poisoned| poisoned.into_inner());
     *ready = true;
     self.wake.notify_all();
   }
@@ -116,7 +118,10 @@ impl ClosePromptSignal {
   /// otherwise until notified or the timeout expires (`false`).
   pub(crate) fn wait_timeout(&self, timeout: Duration) -> bool {
     let deadline = Instant::now() + timeout;
-    let mut ready = self.ready.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut ready = self
+      .ready
+      .lock()
+      .unwrap_or_else(|poisoned| poisoned.into_inner());
     loop {
       if *ready {
         return true;
@@ -234,6 +239,9 @@ mod tests {
     assert!(!signal.wait_timeout(Duration::from_millis(150)));
     let elapsed = started.elapsed();
     assert!(elapsed >= Duration::from_millis(150), "{elapsed:?}");
-    assert!(elapsed < Duration::from_secs(5), "bounded, not a hang: {elapsed:?}");
+    assert!(
+      elapsed < Duration::from_secs(5),
+      "bounded, not a hang: {elapsed:?}"
+    );
   }
 }

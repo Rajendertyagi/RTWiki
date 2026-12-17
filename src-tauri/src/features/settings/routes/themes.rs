@@ -23,7 +23,9 @@ static THEME_CACHE: Mutex<Option<HashMap<PathBuf, ThemeCacheEntry>>> = Mutex::ne
 /// directory, permission failure) — a distinct state that never equals
 /// a cached `Some` mtime, so a later-created directory is rescanned.
 fn dir_mtime(dir: &Path) -> Option<SystemTime> {
-  std::fs::metadata(dir).ok().and_then(|meta| meta.modified().ok())
+  std::fs::metadata(dir)
+    .ok()
+    .and_then(|meta| meta.modified().ok())
 }
 
 /// The available themes (`listThemes`, `routes/settings.ts:152-177`):

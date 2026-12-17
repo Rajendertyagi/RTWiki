@@ -30,7 +30,11 @@ pub const SYNCHRONOUS_FULL: i64 = 2;
 /// Storage pragmas applied together, before anything else.
 const STORAGE_PRAGMAS: [(&str, &str, i64); 2] = [
   ("page_size = 8192", "page_size", PAGE_SIZE),
-  ("auto_vacuum = INCREMENTAL", "auto_vacuum", AUTO_VACUUM_INCREMENTAL),
+  (
+    "auto_vacuum = INCREMENTAL",
+    "auto_vacuum",
+    AUTO_VACUUM_INCREMENTAL,
+  ),
 ];
 
 /// Connection pragmas applied after WAL, with the value each must read
@@ -74,8 +78,7 @@ pub fn apply_pragmas(conn: &Connection) -> Result<Vec<String>> {
   // BEFORE journal_mode = WAL, and before any table.
   let stale = ensure_storage_pragmas(conn)?;
 
-  let journal_mode: String =
-    conn.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))?;
+  let journal_mode: String = conn.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))?;
   // WAL is a hard requirement in every build profile: without it the
   // database silently runs in another journal mode (the old
   // debug_assert_eq! was compiled out of release builds).

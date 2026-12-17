@@ -2,16 +2,16 @@
 //! text.
 
 use super::helpers::{
-  is_integer, js_number, not_found, query_first, DEFAULT_ATTACHMENT_LIMIT,
-  MAX_ATTACHMENT_LIMIT, MIN_ATTACHMENT_LIMIT, MIN_ATTACHMENT_OFFSET,
+  is_integer, js_number, not_found, query_first, DEFAULT_ATTACHMENT_LIMIT, MAX_ATTACHMENT_LIMIT,
+  MIN_ATTACHMENT_LIMIT, MIN_ATTACHMENT_OFFSET,
 };
+use crate::core::error::{internal_error_response, json_error};
+use crate::core::state::AppState;
 use crate::features::attachments::models::{
   accepted_document_format_for, content_disposition, has_extracted_text, AttachmentKind,
   DOCUMENT_CONTENT_SECURITY_POLICY,
 };
 use crate::features::attachments::service::{self, AttachmentDownload};
-use crate::core::error::{internal_error_response, json_error};
-use crate::core::state::AppState;
 use crate::http::with_document_csp;
 use axum::{
   body::Body,
@@ -110,8 +110,11 @@ pub(super) fn serve_bytes(
     let fallback_ext = accepted_document_format_for(Some(&record.mime_type))
       .map(|format| format.ext)
       .unwrap_or("bin");
-    let disposition =
-      content_disposition(disposition_kind, record.original_name.as_deref(), fallback_ext);
+    let disposition = content_disposition(
+      disposition_kind,
+      record.original_name.as_deref(),
+      fallback_ext,
+    );
     if let Ok(value) = HeaderValue::from_str(&disposition) {
       headers.insert(header::CONTENT_DISPOSITION, value);
     }

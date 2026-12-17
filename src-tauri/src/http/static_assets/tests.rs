@@ -10,7 +10,9 @@ use std::time::{Duration, SystemTime};
 fn bootstrap_cache_is_keyed_and_invalidatable() {
   let cache = ThemeBootstrapCache::default();
   let mtime = SystemTime::UNIX_EPOCH;
-  assert!(cache.get("default", "light", Some(mtime), Some(mtime)).is_none());
+  assert!(cache
+    .get("default", "light", Some(mtime), Some(mtime))
+    .is_none());
 
   cache.insert(
     "default",
@@ -26,19 +28,26 @@ fn bootstrap_cache_is_keyed_and_invalidatable() {
     Some(("script".to_string(), "style".to_string()))
   );
   // Any key component differing is a miss.
-  assert!(cache.get("other", "light", Some(mtime), Some(mtime)).is_none());
-  assert!(cache.get("default", "dark", Some(mtime), Some(mtime)).is_none());
+  assert!(cache
+    .get("other", "light", Some(mtime), Some(mtime))
+    .is_none());
+  assert!(cache
+    .get("default", "dark", Some(mtime), Some(mtime))
+    .is_none());
   assert!(cache.get("default", "light", None, Some(mtime)).is_none());
-  assert!(cache.get(
-    "default",
-    "light",
-    Some(mtime + Duration::from_secs(1)),
-    Some(mtime)
-  )
-  .is_none());
+  assert!(cache
+    .get(
+      "default",
+      "light",
+      Some(mtime + Duration::from_secs(1)),
+      Some(mtime)
+    )
+    .is_none());
   // An appearance change clears it explicitly.
   cache.invalidate();
-  assert!(cache.get("default", "light", Some(mtime), Some(mtime)).is_none());
+  assert!(cache
+    .get("default", "light", Some(mtime), Some(mtime))
+    .is_none());
 }
 
 #[test]
@@ -53,8 +62,14 @@ fn percent_decoding_is_strict() {
 #[test]
 fn traversal_check_matches_bun() {
   let root = normalize_path(Path::new("/web"));
-  assert!(is_inside_root(&normalize_path(Path::new("/web/index.html")), &root));
-  assert!(!is_inside_root(&normalize_path(Path::new("/web/../secret")), &root));
+  assert!(is_inside_root(
+    &normalize_path(Path::new("/web/index.html")),
+    &root
+  ));
+  assert!(!is_inside_root(
+    &normalize_path(Path::new("/web/../secret")),
+    &root
+  ));
   assert!(!is_inside_root(&root, &root));
   assert!(!is_inside_root(
     &normalize_path(Path::new("/web/..foo/x")),
@@ -105,7 +120,9 @@ async fn bootstrap_theme_values_match_web_sources() {
     .expect("classic-indigo bootstrap");
   // Dark accent is cyan at shade 6: tokens.ts BUILTIN_CYAN_TUPLE[6].
   assert!(
-    classic.style.contains("--mantine-primary-color-filled:#15aabf"),
+    classic
+      .style
+      .contains("--mantine-primary-color-filled:#15aabf"),
     "classic-indigo dark primary fill must be cyan[6] #15aabf: {}",
     classic.style
   );
@@ -122,7 +139,9 @@ async fn bootstrap_theme_values_match_web_sources() {
     .expect("warm-stone bootstrap");
   // Dark primary is teal at shade 5: tokens.ts BUILTIN_TEAL_TUPLE[5].
   assert!(
-    warm.style.contains("--mantine-primary-color-filled:#20c997"),
+    warm
+      .style
+      .contains("--mantine-primary-color-filled:#20c997"),
     "warm-stone dark primary fill must be teal[5] #20c997: {}",
     warm.style
   );

@@ -14,7 +14,9 @@ pub(super) const OPERATION_COLUMNS: &str = "id, operation_kind, target_page_id, 
 /// `pub(crate)` for the Round B service layer (visibility only; the
 /// Round A logic is unchanged).
 pub(crate) fn now_iso() -> String {
-  chrono::Utc::now().format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string()
+  chrono::Utc::now()
+    .format("%Y-%m-%dT%H:%M:%S%.3fZ")
+    .to_string()
 }
 
 /// Runs `f` on the DB worker thread, flattening the worker's
@@ -119,17 +121,15 @@ pub(super) fn operation_row_to_record(row: &rusqlite::Row) -> PageResult<Operati
   let non_empty = |v: Option<String>| v.filter(|s| !s.is_empty());
   Ok(OperationRecord {
     id: row.get(0)?,
-    operation_kind: OperationKind::from_str_exact(&kind_raw).ok_or_else(|| {
-      PageError::Validation(format!("unknown operation kind: {kind_raw}"))
-    })?,
+    operation_kind: OperationKind::from_str_exact(&kind_raw)
+      .ok_or_else(|| PageError::Validation(format!("unknown operation kind: {kind_raw}")))?,
     target_page_id: non_empty(row.get(2)?),
     target_attachment_id: non_empty(row.get(3)?),
     before_revision_id: non_empty(row.get(4)?),
     after_revision_id: non_empty(row.get(5)?),
     actor: actor_raw.and_then(|s| RecoveryActor::from_str_exact(&s)),
-    status: OperationStatus::from_str_exact(&status_raw).ok_or_else(|| {
-      PageError::Validation(format!("unknown operation status: {status_raw}"))
-    })?,
+    status: OperationStatus::from_str_exact(&status_raw)
+      .ok_or_else(|| PageError::Validation(format!("unknown operation status: {status_raw}")))?,
     created_at: row.get(8)?,
   })
 }

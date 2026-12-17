@@ -5,8 +5,8 @@ pub fn list_outgoing_link_targets_core(
   conn: &mut Connection,
   source_id: &str,
 ) -> PageResult<Vec<String>> {
-  let mut stmt =
-    conn.prepare_cached("SELECT target_id FROM page_links WHERE source_id = ? ORDER BY target_id")?;
+  let mut stmt = conn
+    .prepare_cached("SELECT target_id FROM page_links WHERE source_id = ? ORDER BY target_id")?;
   let mapped = stmt.query_map(params![source_id], |row| row.get::<_, String>(0))?;
   let mut out = Vec::new();
   for row in mapped {
@@ -41,9 +41,8 @@ pub fn replace_outgoing_links_core(
   conn
     .prepare_cached("DELETE FROM page_links WHERE source_id = ?")?
     .execute(params![source_id])?;
-  let mut insert = conn.prepare_cached(
-    "INSERT OR IGNORE INTO page_links (source_id, target_id) VALUES (?, ?)",
-  )?;
+  let mut insert =
+    conn.prepare_cached("INSERT OR IGNORE INTO page_links (source_id, target_id) VALUES (?, ?)")?;
   for target_id in target_ids {
     insert.execute(params![source_id, target_id])?;
   }
@@ -147,7 +146,12 @@ pub fn list_outgoing_links<'a>(
   source_id: &str,
 ) -> impl std::future::Future<Output = PageResult<Vec<BacklinkRef>>> + Send + 'a {
   let source_id = source_id.to_string();
-  async move { run(worker, move |conn| list_outgoing_links_core(conn, &source_id)).await }
+  async move {
+    run(worker, move |conn| {
+      list_outgoing_links_core(conn, &source_id)
+    })
+    .await
+  }
 }
 
 /// Incoming-link counts for a set of target pages, from ONE aggregate

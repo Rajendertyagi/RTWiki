@@ -155,7 +155,9 @@ impl ParserWorkerPool {
     let bytes = bytes.to_vec();
     let limits = limits.clone();
     tokio::task::spawn_blocking(move || {
-      pool.run_blocking(permit, started, remaining, &parser_id, format, &bytes, &limits, wants)
+      pool.run_blocking(
+        permit, started, remaining, &parser_id, format, &bytes, &limits, wants,
+      )
     })
     .await
     .unwrap_or_else(|err| WorkerReport {
