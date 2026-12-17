@@ -1,132 +1,25 @@
-//! Settings HTTP routes (Phase 5 Round A) — port of
-//! `src/server/routes/settings.ts`, mounted at `/api/settings`.
-//!
-//! HTTP/extractors only: every PUT reads the body through the shared
-//! Round A reader under the settings family's private 4 KiB ceiling
-//! (`MAX_SETTINGS_BODY_BYTES`, `routes/settings.ts:29`), validates
-//! with Bun's exact hand-written messages and merge semantics, then
-//! calls the service. The same-origin refusal Bun repeats per-route
-//! (`routes/settings.ts:81` etc.) is already applied app-wide by the
-//! origin guard in `http/router.rs`, exactly as Bun's app-level guard
-//! (`app.ts:238-240`) fires before these handlers — so it is not
-//! duplicated here.
-//!
-//! OpenAPI: Bun documents only the four GET reads (`ai-safe`); the
-//! PUT writes carry no `describeRoute` metadata and stay out of
-//! `/openapi.json` and the AI manifest, exactly as Bun omits them.
+//! The eight `/api/settings` handlers: four ai-safe reads and the
+//! undocumented writes.
 
-use super::repo::{
+use super::body::{body_object, read_settings_body, validation_error};
+use super::themes::list_themes;
+use super::super::repo::{
   is_close_behavior, is_valid_color_scheme, is_valid_theme_id, is_valid_user_port, json_integer,
   AiToolsSettings, DesktopSettings,
 };
-use super::service;
+use super::super::service;
 use crate::core::config::{AI_TOOL_GROUPS, DEFAULT_PORT};
-use crate::core::error::{internal_error_response, json_error, not_found_response};
+use crate::core::error::internal_error_response;
 use crate::core::state::AppState;
-use crate::http::middleware::read_json_with_limit;
 use axum::{
   body::Body,
   extract::{Request, State},
-  http::StatusCode,
   response::{IntoResponse, Response},
-  routing::get,
-  Json, Router,
+  Json,
 };
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 use std::collections::HashSet;
-use std::path::Path;
 use std::sync::Arc;
-
-/// Small bodies only: a port number and a close-behavior string never
-/// need more than a few bytes; anything larger is rejected before
-/// parsing (`MAX_SETTINGS_BODY_BYTES`, `routes/settings.ts:29`).
-const MAX_SETTINGS_BODY_BYTES: usize = 4096;
-
-/// Wrong-method fallback: Bun has no 405 — an unmatched method+path
-/// falls through to `app.notFound` (`app.ts:402`).
-async fn method_not_found() -> Response {
-  not_found_response()
-}
-
-fn validation_error(message: &str) -> Response {
-  json_error(StatusCode::BAD_REQUEST, message)
-}
-
-/// The available themes (`listThemes`, `routes/settings.ts:152-177`):
-/// the JSON files in the themes directory, display name from the
-/// declared JSON `name` (ADR-054) with the filename derivation only
-/// as a fallback on read error, sorted by id. Any directory failure
-/// yields an empty list.
-fn list_themes(themes_dir: &Path) -> Vec<(String, String)> {
-  let Ok(entries) = std::fs::read_dir(themes_dir) else {
-    return Vec::new();
-  };
-  let mut themes: Vec<(String, String)> = Vec::new();
-  for entry in entries.flatten() {
-    let name = entry.file_name().to_string_lossy().into_owned();
-    let Some(id) = name.strip_suffix(".json") else {
-      continue;
-    };
-    let id = id.to_string();
-    let mut display_name = filename_display_name(&id);
-    if let Ok(text) = std::fs::read_to_string(entry.path()) {
-      if let Ok(parsed) = serde_json::from_str::<Value>(&text) {
-        if let Some(declared) = parsed.get("name").and_then(Value::as_str) {
-          if !declared.is_empty() {
-            display_name = declared.to_string();
-          }
-        }
-      }
-    }
-    themes.push((id, display_name));
-  }
-  themes.sort_by(|a, b| a.0.cmp(&b.0));
-  themes
-}
-
-/// The filename fallback (`routes/settings.ts:158-160`):
-/// `id.replace(/(^|-)(\w)/g, …)` — a word character at the start or
-/// after a hyphen is uppercased, the hyphen becoming a space.
-fn filename_display_name(id: &str) -> String {
-  let chars: Vec<char> = id.chars().collect();
-  let mut out = String::with_capacity(id.len());
-  let mut i = 0;
-  while i < chars.len() {
-    let c = chars[i];
-    if i == 0 && (c.is_ascii_alphanumeric() || c == '_') {
-      out.extend(c.to_uppercase());
-      i += 1;
-    } else if c == '-'
-      && i + 1 < chars.len()
-      && (chars[i + 1].is_ascii_alphanumeric() || chars[i + 1] == '_')
-    {
-      out.push(' ');
-      out.extend(chars[i + 1].to_uppercase());
-      i += 2;
-    } else {
-      out.push(c);
-      i += 1;
-    }
-  }
-  out
-}
-
-async fn read_settings_body(req: Request<Body>) -> Result<Value, Response> {
-  read_json_with_limit(req, MAX_SETTINGS_BODY_BYTES).await
-}
-
-/// The request body as an object, or Bun's `Invalid JSON` refusal
-/// (`routes/settings.ts:84-86` and siblings): a parsed non-object is
-/// still a 400 with that message.
-fn body_object(body: &Value) -> Result<&Map<String, Value>, Response> {
-  body
-    .as_object()
-    .ok_or_else(|| validation_error("Invalid JSON"))
-}
-
-// ---------------------------------------------------------------------------
-// Handlers — ai-safe reads (annotated; see module docs)
-// ---------------------------------------------------------------------------
 
 /// `GET /api/settings/server` (`routes/settings.ts:59-78`).
 #[utoipa::path(
@@ -350,7 +243,7 @@ pub(crate) async fn put_appearance_settings(
     Ok(current) => current,
     Err(_) => return internal_error_response(),
   };
-  let next = super::repo::AppearanceSettings {
+  let next = super::super::repo::AppearanceSettings {
     theme_id: theme_id
       .and_then(Value::as_str)
       .map(str::to_string)
@@ -436,70 +329,5 @@ pub(crate) async fn put_ai_tools_settings(
     }))
     .into_response(),
     Err(_) => internal_error_response(),
-  }
-}
-
-/// The settings router (`app.route('/api/settings', …)`, `app.ts:313-322`).
-pub fn settings_router() -> Router<Arc<AppState>> {
-  Router::new()
-    .route(
-      "/server",
-      get(get_server_settings)
-        .put(put_server_settings)
-        .fallback(method_not_found),
-    )
-    .route(
-      "/desktop",
-      get(get_desktop_settings)
-        .put(put_desktop_settings)
-        .fallback(method_not_found),
-    )
-    .route(
-      "/appearance",
-      get(get_appearance_settings)
-        .put(put_appearance_settings)
-        .fallback(method_not_found),
-    )
-    .route(
-      "/ai-tools",
-      get(get_ai_tools_settings)
-        .put(put_ai_tools_settings)
-        .fallback(method_not_found),
-    )
-}
-
-#[cfg(test)]
-mod tests {
-  use super::*;
-
-  #[test]
-  fn filename_display_name_matches_bun_derivation() {
-    assert_eq!(filename_display_name("default"), "Default");
-    assert_eq!(filename_display_name("mono-zinc"), "Mono Zinc");
-    assert_eq!(filename_display_name("classic-indigo-blue"), "Classic Indigo Blue");
-    assert_eq!(filename_display_name("a"), "A");
-    assert_eq!(filename_display_name("0abc"), "0abc");
-    assert_eq!(filename_display_name("a--b"), "A- B");
-    assert_eq!(filename_display_name("trailing-"), "Trailing-");
-  }
-
-  #[test]
-  fn themes_listing_reads_declared_names_and_sorts() {
-    let dir = std::env::temp_dir().join(format!("rtwiki-themes-test-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).expect("themes dir");
-    std::fs::write(dir.join("zeta.json"), r#"{"name":"Zeta Theme"}"#).expect("zeta");
-    std::fs::write(dir.join("mono-zinc.json"), r#"{"colorScheme":"dark"}"#).expect("mono");
-    std::fs::write(dir.join("notes.txt"), "ignored").expect("txt");
-    let themes = list_themes(&dir);
-    assert_eq!(
-      themes,
-      [
-        ("mono-zinc".to_string(), "Mono Zinc".to_string()),
-        ("zeta".to_string(), "Zeta Theme".to_string()),
-      ]
-    );
-    let _ = std::fs::remove_dir_all(&dir);
-    assert!(list_themes(&dir).is_empty(), "a missing directory lists nothing");
   }
 }

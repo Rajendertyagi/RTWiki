@@ -1,0 +1,110 @@
+//! Schedule preset handlers (`/api/schedule/presets`) — all
+//! undocumented in Bun; never annotated.
+
+use super::super::models::PresetApplyMode;
+use super::super::service;
+use super::parse::{parse_apply_preset, parse_create_preset, parse_update_preset};
+use super::query::query_confirm;
+use super::validation::{schedule_error_response, validation_error};
+use crate::core::error::{json_error, json_error_with_code};
+use crate::core::state::AppState;
+use crate::http::middleware::read_json;
+use axum::{
+  body::Body,
+  extract::{Path, Request, State},
+  http::StatusCode,
+  response::{IntoResponse, Response},
+  Json,
+};
+use std::sync::Arc;
+
+/// `GET /api/schedule/presets` (`schedule-presets.ts:20-27`).
+pub(crate) async fn list_presets(State(state): State<Arc<AppState>>) -> Response {
+  match service::list_presets(&state.db).await {
+    Ok(presets) => Json(serde_json::json!({"presets": presets})).into_response(),
+    Err(err) => schedule_error_response(&err),
+  }
+}
+
+/// `POST /api/schedule/presets` (`schedule-presets.ts:29-46`).
+pub(crate) async fn create_preset(
+  State(state): State<Arc<AppState>>,
+  req: Request<Body>,
+) -> Response {
+  let body = match read_json(req).await {
+    Ok(body) => body,
+    Err(response) => return response,
+  };
+  let (name, data) = match parse_create_preset(&body) {
+    Ok(parsed) => parsed,
+    Err(message) => return validation_error(&message),
+  };
+  match service::create_preset(&state.db, name, data).await {
+    Ok(preset) => {
+      (StatusCode::CREATED, Json(serde_json::json!({"preset": preset}))).into_response()
+    }
+    Err(err) => schedule_error_response(&err),
+  }
+}
+
+/// `PATCH /api/schedule/presets/{id}` (`schedule-presets.ts:48-66`).
+pub(crate) async fn update_preset(
+  State(state): State<Arc<AppState>>,
+  Path(id): Path<String>,
+  req: Request<Body>,
+) -> Response {
+  let body = match read_json(req).await {
+    Ok(body) => body,
+    Err(response) => return response,
+  };
+  let (name, data) = match parse_update_preset(&body) {
+    Ok(parsed) => parsed,
+    Err(message) => return validation_error(&message),
+  };
+  match service::update_preset(&state.db, &id, name, data).await {
+    Ok(Some(preset)) => Json(serde_json::json!({"preset": preset})).into_response(),
+    Ok(None) => json_error(StatusCode::NOT_FOUND, "Preset not found"),
+    Err(err) => schedule_error_response(&err),
+  }
+}
+
+/// `DELETE /api/schedule/presets/{id}` (`schedule-presets.ts:68-77`).
+pub(crate) async fn delete_preset(
+  State(state): State<Arc<AppState>>,
+  Path(id): Path<String>,
+) -> Response {
+  match service::delete_preset(&state.db, &id).await {
+    Ok(true) => Json(serde_json::json!({"ok": true})).into_response(),
+    Ok(false) => json_error(StatusCode::NOT_FOUND, "Preset not found"),
+    Err(err) => schedule_error_response(&err),
+  }
+}
+
+/// `POST /api/schedule/presets/apply` (`schedule-presets.ts:80-109`):
+/// `replace` requires `?confirm=permanent` before anything is
+/// deleted; the apply itself is the service's single transaction.
+pub(crate) async fn apply_preset(
+  State(state): State<Arc<AppState>>,
+  req: Request<Body>,
+) -> Response {
+  let query = req.uri().query().map(str::to_string);
+  let body = match read_json(req).await {
+    Ok(body) => body,
+    Err(response) => return response,
+  };
+  let (source, mode) = match parse_apply_preset(&body) {
+    Ok(parsed) => parsed,
+    Err(message) => return validation_error(&message),
+  };
+  if mode == PresetApplyMode::Replace && query_confirm(query.as_deref()).as_deref() != Some("permanent") {
+    return json_error_with_code(
+      StatusCode::BAD_REQUEST,
+      "Replacing the timetable requires confirmation",
+      "confirmation_required",
+    );
+  }
+  match service::apply_preset(&state.db, source, mode).await {
+    Ok(()) => Json(serde_json::json!({"ok": true})).into_response(),
+    Err(err) => schedule_error_response(&err),
+  }
+}

@@ -909,3 +909,29 @@ async fn debug_events_rotation_is_bounded() {
     "retention bounded at max_rotated_files=2"
   );
 }
+
+#[tokio::test]
+async fn content_type_check_is_case_sensitive_like_bun() {
+  let fx = make_fixture();
+  // Bun: `contentType?.includes('application/json')` is case-sensitive,
+  // so a differently-cased media type is refused.
+  let res = post_raw(
+    &fx.router,
+    "/api/client-errors",
+    "Application/JSON",
+    &valid_report().to_string(),
+  )
+  .await;
+  assert_eq!(res.status, StatusCode::BAD_REQUEST, "{}", res.body);
+  assert_eq!(json_body(&res), json!({"error": "Expected application/json"}));
+
+  // A parameterised media type still contains the substring and passes.
+  let res = post_raw(
+    &fx.router,
+    "/api/client-errors",
+    "application/json; charset=utf-8",
+    &valid_report().to_string(),
+  )
+  .await;
+  assert_eq!(res.status, StatusCode::OK, "{}", res.body);
+}

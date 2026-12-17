@@ -1,0 +1,73 @@
+//! Diagnostics body reader (Bun order; see the module docs).
+
+use super::rate_limit::RateLimiter;
+use crate::core::error::json_error;
+use crate::http::middleware::limits::declared_content_length;
+use crate::http::middleware::origin::is_same_origin;
+use axum::{
+  body::Body,
+  extract::Request,
+  http::{header, StatusCode},
+  response::Response,
+};
+use serde_json::Value;
+
+pub(super) async fn read_diagnostics_body(
+  req: Request<Body>,
+  max_bytes: usize,
+  limiter: &RateLimiter,
+  too_many_message: &str,
+) -> Result<Value, Response> {
+  if !is_same_origin(&req) {
+    return Err(json_error(StatusCode::FORBIDDEN, "Forbidden"));
+  }
+  // Exact parity with Bun's `contentType?.includes('application/json')`
+  // (`client-errors.ts:71`): the check is case-sensitive, so
+  // `Application/JSON` is refused exactly as in Bun. Do not lowercase.
+  let content_type = req
+    .headers()
+    .get(header::CONTENT_TYPE)
+    .and_then(|v| v.to_str().ok())
+    .unwrap_or("");
+  if !content_type.contains("application/json") {
+    return Err(json_error(
+      StatusCode::BAD_REQUEST,
+      "Expected application/json",
+    ));
+  }
+  if let Some(declared) = req
+    .headers()
+    .get(header::CONTENT_LENGTH)
+    .and_then(|v| v.to_str().ok())
+    .and_then(declared_content_length)
+  {
+    if declared > max_bytes as f64 {
+      return Err(json_error(StatusCode::PAYLOAD_TOO_LARGE, "Payload too large"));
+    }
+  }
+  let bytes = match axum::body::to_bytes(req.into_body(), max_bytes).await {
+    Ok(bytes) => bytes,
+    Err(_) => {
+      return Err(json_error(StatusCode::PAYLOAD_TOO_LARGE, "Payload too large"));
+    }
+  };
+  if !limiter.allow() {
+    return Err(json_error(StatusCode::TOO_MANY_REQUESTS, too_many_message));
+  }
+  // Bun decodes with replacement semantics (`c.req.text()`), so
+  // invalid UTF-8 inside a JSON string parses with U+FFFD; an empty
+  // body fails JSON.parse and answers `Invalid JSON` here (unlike
+  // the shared reader's `Empty request body`).
+  let text = String::from_utf8_lossy(&bytes);
+  match serde_json::from_str::<Value>(&text) {
+    Ok(value) => Ok(value),
+    Err(_) => Err(json_error(StatusCode::BAD_REQUEST, "Invalid JSON")),
+  }
+}
+
+/// Wrong-method fallback for the diagnostics roots: Bun answers
+/// every non-POST method on `/` with 405 (`client-errors.ts:116-119`,
+/// `client-debug-events.ts:115-118`).
+pub(super) async fn method_not_allowed() -> Response {
+  json_error(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed")
+}
