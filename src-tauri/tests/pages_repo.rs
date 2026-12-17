@@ -629,6 +629,29 @@ async fn links_backlinks_counts_and_duplicate_rules() {
   assert_eq!(backlinks.len(), 1);
   assert_eq!(backlinks[0].id, pid(1));
   assert_eq!(backlinks[0].title, "Source");
+  // The JOIN carries each source page's content: the old per-row
+  // get_page_core lookup is gone and the value is identical.
+  let target = pid(2);
+  let joined = submit_page(&worker, move |conn| {
+    let rows = repo::list_backlinks_core(conn, &target)?;
+    let mut out = Vec::new();
+    for (row, content) in rows {
+      let stored: String = conn.query_row(
+        "SELECT content FROM pages WHERE id = ?1",
+        params![&row.id],
+        |r| r.get(0),
+      )?;
+      out.push((row.id, content == stored));
+    }
+    Ok(out)
+  })
+  .await
+  .expect("joined backlinks");
+  assert_eq!(joined.len(), 1);
+  assert!(
+    joined.iter().all(|(_, same)| *same),
+    "JOIN content must equal the stored page content"
+  );
   let outgoing = repo::list_outgoing_links(&worker, &pid(1)).await.expect("outgoing");
   assert_eq!(outgoing.len(), 1);
   assert_eq!(outgoing[0].id, pid(2));
@@ -793,6 +816,72 @@ async fn transaction_rollback_leaves_no_partial_rows() {
   assert!(repo::get_page(&worker, &pid(2)).await.expect("get").is_none(), "rolled-back page must not exist");
   assert!(search_row(&worker, &pid(2)).await.is_none(), "rolled-back search row must not exist");
   assert_eq!(count_sql(&worker, "SELECT COUNT(*) FROM pages").await, before);
+
+  shutdown(worker).await;
+}
+
+/// (10b) A failed `COMMIT` inside `duplicate_page_core` (here: a deferred
+/// foreign key checked at commit time, created by a trigger on the copy's
+/// search row) must roll back every write of the unit and leave the
+/// worker connection in autocommit, ready for the next job.
+#[tokio::test]
+async fn duplicate_commit_failure_rolls_back_and_leaves_connection_usable() {
+  let _guard = MIGRATION_LOCK.lock().await;
+  let temp = TempDir::new();
+  let worker = start_worker(&temp).await;
+
+  create(&worker, &pid(1), "Source", PageType::Rich, "", "", None, 0).await;
+  create(&worker, &pid(2), "Sibling", PageType::Rich, "", "", None, 1).await;
+
+  let source_id = pid(1);
+  let observed = worker
+    .submit(move |conn| {
+      conn.execute_batch(
+        "CREATE TABLE fk_parent (id TEXT PRIMARY KEY);
+         CREATE TABLE fk_child (
+           id TEXT PRIMARY KEY,
+           parent_id TEXT REFERENCES fk_parent(id) DEFERRABLE INITIALLY DEFERRED
+         );
+         CREATE TRIGGER duplicate_commit_failure AFTER INSERT ON search_index
+         BEGIN INSERT INTO fk_child VALUES ('forced', 'missing'); END;",
+      )?;
+      let duplicate = repo::duplicate_page_core(conn, &source_id, None);
+      let is_autocommit = conn.is_autocommit();
+      conn.execute_batch("DROP TRIGGER duplicate_commit_failure;")?;
+      Ok((duplicate.is_err(), is_autocommit))
+    })
+    .await
+    .expect("worker submit");
+  assert!(observed.0, "the deferred FK must fail the COMMIT");
+  assert!(
+    observed.1,
+    "connection must not be left inside a transaction after a failed COMMIT"
+  );
+
+  // No partial rows: no copy, no shifted sibling position, no search row.
+  assert_eq!(count_sql(&worker, "SELECT COUNT(*) FROM pages").await, 2);
+  assert_eq!(
+    count_sql(&worker, "SELECT COUNT(*) FROM search_index WHERE title LIKE '% - Copy'").await,
+    0
+  );
+  let sibling_position = worker
+    .submit(|conn| {
+      Ok(conn.query_row(
+        "SELECT position FROM pages WHERE id = ?1",
+        params![pid(2)],
+        |row| row.get::<_, i64>(0),
+      )?)
+    })
+    .await
+    .expect("sibling position");
+  assert_eq!(sibling_position, 1, "the position shift must be rolled back");
+
+  // The connection is still usable for the next job.
+  let fetched_id = pid(1);
+  let fetched = submit_page(&worker, move |conn| repo::get_page_core(conn, &fetched_id))
+    .await
+    .expect("get after rollback");
+  assert!(fetched.is_some());
 
   shutdown(worker).await;
 }
@@ -1277,4 +1366,28 @@ fn dto_validation_gates() {
   input.title = "Ok".to_string();
   input.template_id = Some("not-a-uuid".to_string());
   assert!(matches!(input.validate(), Err(PageError::Validation(_))));
+}
+
+// (14b) The prepared-statement cache keeps results correct under churn:
+// more repeated statements than the default capacity, then the hot
+// readers still answer exactly.
+#[tokio::test]
+async fn prepared_statement_cache_keeps_reads_correct_under_churn() {
+  let _guard = MIGRATION_LOCK.lock().await;
+  let temp = TempDir::new();
+  let worker = start_worker(&temp).await;
+
+  create(&worker, &pid(1), "One", PageType::Rich, &rich_doc("one"), "one", None, 0).await;
+  create(&worker, &pid(2), "Two", PageType::Rich, &rich_doc("two"), "two", None, 1).await;
+
+  for _ in 0..20 {
+    assert!(repo::get_page(&worker, &pid(1)).await.expect("get").is_some());
+    let listed = repo::list_pages(&worker, &ListPagesOptions::default()).await.expect("list");
+    assert_eq!(listed.pages.len(), 2);
+    assert!(repo::list_backlinks(&worker, &pid(1)).await.expect("backlinks").is_empty());
+  }
+  let page = repo::get_page(&worker, &pid(2)).await.expect("get").expect("page");
+  assert_eq!(page.title, "Two");
+
+  shutdown(worker).await;
 }

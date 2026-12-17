@@ -70,8 +70,13 @@ pub fn page_error_response(err: &PageError) -> Response {
     }
     PageError::UnknownPageType(_)
     | PageError::UnknownNoteIdentity(_)
-    | PageError::PruneDanglingReferences
-    | PageError::Database(_) => internal_error_response(),
+    | PageError::PruneDanglingReferences => internal_error_response(),
+    PageError::Database(core) => {
+      // The detail (SQLite text, worker state) is for the log only; the
+      // response is Bun's generic 500 body.
+      log::error!("pages request failed: {core}");
+      internal_error_response()
+    }
   }
 }
 
@@ -146,5 +151,13 @@ mod tests {
     .await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(body, serde_json::json!({"error": "Internal server error"}));
+
+    // The service-visible Display is stable and the raw error stays
+    // reachable only as the `source` (for logs/diagnostics).
+    let db_error = PageError::Database(crate::core::error::CoreError::Database(
+      rusqlite::Error::InvalidQuery,
+    ));
+    assert_eq!(db_error.to_string(), "Internal server error");
+    assert!(std::error::Error::source(&db_error).is_some());
   }
 }

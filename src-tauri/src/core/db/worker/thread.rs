@@ -40,6 +40,13 @@ pub(super) fn spawn_thread(
         }
       }
       let mut conn = Connection::open(&db_path)?;
+      // Prepared-statement cache: the default capacity (16) is smaller
+      // than the pages slice's hot set alone (page get/list/update,
+      // search upsert, link reads/writes, structure-version reads, and
+      // the dynamic list/update shapes), so statements would be evicted
+      // and re-prepared constantly. 64 entries is bounded to a few
+      // hundred KiB and covers every slice's steady state.
+      conn.set_prepared_statement_cache_capacity(64);
       let stale = apply_pragmas(&conn)?;
       if !stale.is_empty() {
         thread_logger.warn(

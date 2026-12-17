@@ -741,6 +741,104 @@ async fn single_restore_expired_and_living_undo() {
   shutdown(worker).await;
 }
 
+// (9b) The trash restore resolves the newest snapshot inside the SAME job
+// as the restore. A prune that runs between what used to be two jobs can no
+// longer turn a would-be restore into a spurious 410.
+#[tokio::test]
+async fn latest_snapshot_restore_resolves_and_restores_in_one_job() {
+  let _guard = MIGRATION_LOCK.lock().await;
+  let temp = TempDir::new();
+  let worker = start_worker(&temp).await;
+
+  let page = service::create_page(&worker, &create_input("Doc", PageType::Rich, &rich_doc("orig")))
+    .await
+    .expect("create");
+  service::update_page(&worker, &page.id, &update_input(&rich_doc("newer"), 1), None)
+    .await
+    .expect("update")
+    .expect("updated");
+  service::soft_delete_page(&worker, &page.id, None).await.expect("trash");
+
+  // The old route resolved the snapshot in one job...
+  let stale = service::latest_pre_delete_revision_id(&worker, &page.id)
+    .await
+    .expect("latest")
+    .expect("snapshot");
+  // ...and a concurrent prune could delete it before the restore job.
+  exec_sql(&worker, format!("DELETE FROM page_revisions WHERE id = '{stale}'")).await;
+  let err = service::restore_page(
+    &worker,
+    &page.id,
+    &ServiceRestorePageInput {
+      revision_id: Some(stale),
+      actor: None,
+      require_trashed: true,
+    },
+  )
+  .await
+  .expect_err("the two-step path 410s once the snapshot is gone");
+  assert!(matches!(err, PageError::RecoveryDataExpired), "got {err:?}");
+
+  // The one-job entry point looks the snapshot up after the prune and
+  // restores instead (legacy fallback: no eligible snapshot remains).
+  let restored = service::restore_page_from_latest_snapshot(&worker, &page.id, None)
+    .await
+    .expect("one-job restore")
+    .expect("restored");
+  assert_eq!(restored.id, page.id);
+  assert_eq!(restored.content, rich_doc("newer"));
+  assert!(service::get_page(&worker, &page.id).await.expect("get").is_some());
+
+  shutdown(worker).await;
+}
+
+// (9c) A title-only update computes the searchable text once: the stored
+// search row and the captured before_update revision both carry the full
+// extraction of the unchanged content.
+#[tokio::test]
+async fn title_only_update_reuses_the_search_extraction() {
+  let _guard = MIGRATION_LOCK.lock().await;
+  let temp = TempDir::new();
+  let worker = start_worker(&temp).await;
+
+  let content = rich_doc("alpha beta");
+  let page = service::create_page(&worker, &create_input("Old", PageType::Rich, &content))
+    .await
+    .expect("create");
+  let search_before = search_row(&worker, &page.id).await.expect("search row");
+
+  let updated = service::update_page(
+    &worker,
+    &page.id,
+    &UpdatePageInput {
+      title: Some("New".to_string()),
+      content: None,
+      version: 1,
+      icon: None,
+      color: None,
+      is_template: None,
+      is_snippet: None,
+    },
+    None,
+  )
+  .await
+  .expect("update")
+  .expect("updated");
+  assert_eq!(updated.title, "New");
+  assert_eq!(updated.content, content, "content untouched");
+  let search_after = search_row(&worker, &page.id).await.expect("search row");
+  assert_eq!(search_after.0, "New");
+  assert_eq!(search_after.1, search_before.1, "search text unchanged");
+
+  let expected =
+    rtwiki_lib::features::pages::search::extract_searchable_content(&PageType::Rich, &content);
+  let revs = service::list_page_revisions(&worker, &page.id, None).await.expect("revs");
+  assert_eq!(revs[0].capture_kind, RevisionCaptureKind::BeforeUpdate);
+  assert_eq!(revs[0].search_content.as_deref(), Some(expected.as_str()));
+
+  shutdown(worker).await;
+}
+
 // (10) Template-based create copies type/content/icon/colour verbatim;
 // the template wins over client fields; unavailable templates refuse.
 #[tokio::test]
@@ -1803,6 +1901,16 @@ async fn legacy_trash_restore_service() {
   // Legacy restore logs page.restore (no revision).
   let ops = service::list_recovery_operations(&worker, 10).await.expect("ops");
   assert_eq!(ops[0].operation_kind, OperationKind::PageRestore);
+  // The undo capture reuses the same extraction as the restore itself.
+  let revs = service::list_page_revisions(&worker, &id, None).await.expect("revs");
+  assert_eq!(revs[0].capture_kind, RevisionCaptureKind::BeforeRestore);
+  assert_eq!(
+    revs[0].search_content.as_deref(),
+    Some(
+      rtwiki_lib::features::pages::search::extract_searchable_content(&PageType::Rich, &content)
+        .as_str()
+    )
+  );
 
   shutdown(worker).await;
 }
