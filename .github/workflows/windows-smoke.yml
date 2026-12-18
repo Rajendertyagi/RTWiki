@@ -27,6 +27,12 @@ jobs:
       - name: Install dependencies (frozen lockfile)
         run: bun install --frozen-lockfile
 
+      # One version for every artifact name. The script fails if
+      # package.json, tauri.conf.json and Cargo.toml disagree.
+      - name: Read and verify app version
+        id: version
+        run: bun scripts/ci/app-version.ts --github-output
+
       - name: Select Rust 1.100.0 toolchain
         shell: pwsh
         run: |
@@ -43,6 +49,7 @@ jobs:
           shared-key: rtwiki-rust-release
           cache-on-failure: true
       - name: Verify Cargo.lock is up to date (locked)
+        shell: pwsh
         run: cargo metadata --locked --format-version 1 --manifest-path src-tauri/Cargo.toml > $null
 
       - name: Build frontend and desktop shell (Tauri)
@@ -87,7 +94,7 @@ jobs:
         run: |
           $exe = Get-Item "package/RTWiki-Portable/RTWiki.exe"
           $exeHash = (Get-FileHash $exe.FullName -Algorithm SHA256).Hash
-          Write-Host "ARTIFACT_NAME=RTWiki-0.1.0-windows-x64"
+          Write-Host "ARTIFACT_NAME=RTWiki-${{ steps.version.outputs.version }}-windows-x64"
           Write-Host "EXE_SIZE_BYTES=$($exe.Length)"
           Write-Host "EXE_SHA256=$exeHash"
 
@@ -95,7 +102,7 @@ jobs:
         if: success()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: RTWiki-0.1.0-windows-x64
+          name: RTWiki-${{ steps.version.outputs.version }}-windows-x64
           path: package/RTWiki-Portable/
           if-no-files-found: error
           retention-days: 7

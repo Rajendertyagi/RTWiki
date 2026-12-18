@@ -49,6 +49,11 @@ jobs:
           bun-version: "1.4.5"
       - name: Install dependencies (frozen lockfile)
         run: bun install --frozen-lockfile
+      # The packaging manifests and the runtime APP_VERSION constants must
+      # agree; drift fails here on every push and PR, not only when a package
+      # is built.
+      - name: Check app version consistency
+        run: bun scripts/ci/app-version.ts
       # Must run before `build:web`, which regenerates diagram-runtime.js and
       # would mask drift in the committed generated source.
       - name: Check diagram runtime drift
