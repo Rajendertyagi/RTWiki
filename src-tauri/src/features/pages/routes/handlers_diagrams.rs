@@ -42,7 +42,7 @@ pub(crate) async fn list_diagrams(
   let page = match service::get_page(&state.db, &id).await {
     Ok(Some(page)) => page,
     Ok(None) => return json_error(StatusCode::NOT_FOUND, "Page not found"),
-    Err(err) => return page_error_response(&err),
+    Err(err) => return page_error_response_with_logger(&err, &state.logger),
   };
   match extract_diagrams(&page.page_type, &page.content) {
     Ok(diagrams) => {
@@ -50,7 +50,7 @@ pub(crate) async fn list_diagrams(
       let diagrams: Vec<Value> = diagrams.iter().map(diagram_entry_json).collect();
       Json(json!({"diagrams": diagrams, "total": total})).into_response()
     }
-    Err(err) => page_error_response(&err),
+    Err(err) => page_error_response_with_logger(&err, &state.logger),
   }
 }
 
@@ -83,7 +83,7 @@ pub(crate) async fn get_diagram(
   let page = match service::get_page(&state.db, &id).await {
     Ok(Some(page)) => page,
     Ok(None) => return json_error(StatusCode::NOT_FOUND, "Page not found"),
-    Err(err) => return page_error_response(&err),
+    Err(err) => return page_error_response_with_logger(&err, &state.logger),
   };
   let Some(index) = parse_diagram_index(&index) else {
     return validation_error("Diagram index must be a non-negative integer");
@@ -93,7 +93,7 @@ pub(crate) async fn get_diagram(
       Some(diagram) => Json(json!({"diagram": diagram_entry_json(diagram)})).into_response(),
       None => json_error(StatusCode::NOT_FOUND, "Diagram not found"),
     },
-    Err(err) => page_error_response(&err),
+    Err(err) => page_error_response_with_logger(&err, &state.logger),
   }
 }
 
@@ -143,7 +143,7 @@ pub(crate) async fn update_diagram(
   let page = match service::get_page(&state.db, &id).await {
     Ok(Some(page)) => page,
     Ok(None) => return json_error(StatusCode::NOT_FOUND, "Page not found"),
-    Err(err) => return page_error_response(&err),
+    Err(err) => return page_error_response_with_logger(&err, &state.logger),
   };
   let Some(index) = parse_diagram_index(&index) else {
     return validation_error("Diagram index must be a non-negative integer");
@@ -151,7 +151,7 @@ pub(crate) async fn update_diagram(
   let new_content =
     match update_diagram_source(&page.page_type, &page.content, index, &source, language) {
       Ok(content) => content,
-      Err(err) => return page_error_response(&err),
+      Err(err) => return page_error_response_with_logger(&err, &state.logger),
     };
   let input = UpdatePageInput {
     title: None,
@@ -165,7 +165,7 @@ pub(crate) async fn update_diagram(
   match service::update_page(&state.db, &page.id, &input, None).await {
     Ok(Some(updated)) => Json(json!({"page": updated})).into_response(),
     Ok(None) => json_error(StatusCode::NOT_FOUND, "Page not found"),
-    Err(err) => page_error_response(&err),
+    Err(err) => page_error_response_with_logger(&err, &state.logger),
   }
 }
 

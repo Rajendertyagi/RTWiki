@@ -36,7 +36,7 @@ pub(crate) async fn create_pages_batch(
   };
   match service::create_pages_batch(&state.db, &inputs).await {
     Ok(pages) => (StatusCode::CREATED, Json(json!({"pages": pages}))).into_response(),
-    Err(err) => page_error_response(&err),
+    Err(err) => page_error_response_with_logger(&err, &state.logger),
   }
 }
 
@@ -71,7 +71,7 @@ pub(crate) async fn batch_delete(
       let total = trashed_ids.len();
       Json(json!({"trashedIds": trashed_ids, "total": total})).into_response()
     }
-    Err(err) => page_error_response(&err),
+    Err(err) => page_error_response_with_logger(&err, &state.logger),
   }
 }
 
@@ -127,7 +127,7 @@ pub(crate) async fn batch_move(State(state): State<Arc<AppState>>, req: Request<
       let total = moved_ids.len();
       Json(json!({"movedIds": moved_ids, "total": total})).into_response()
     }
-    Err(err) => page_error_response(&err),
+    Err(err) => page_error_response_with_logger(&err, &state.logger),
   }
 }
 
@@ -163,6 +163,6 @@ pub(crate) async fn batch_restore(
       let total = restored_ids.len();
       Json(json!({"restoredIds": restored_ids, "total": total})).into_response()
     }
-    Err(err) => page_error_response(&err),
+    Err(err) => page_error_response_with_logger(&err, &state.logger),
   }
 }

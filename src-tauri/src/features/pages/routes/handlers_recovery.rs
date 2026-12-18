@@ -4,7 +4,7 @@ use super::*;
 pub(crate) async fn list_trash(State(state): State<Arc<AppState>>) -> Response {
   match service::list_trashed_pages(&state.db).await {
     Ok(result) => Json(json!({"pages": result.pages, "total": result.total})).into_response(),
-    Err(err) => page_error_response(&err),
+    Err(err) => page_error_response_with_logger(&err, &state.logger),
   }
 }
 
@@ -22,7 +22,7 @@ pub(crate) async fn list_backlinks(
 ) -> Response {
   match service::list_backlinks(&state.db, &id).await {
     Ok(entries) => Json(json!({"backlinks": backlink_entries(&entries)})).into_response(),
-    Err(err) => page_error_response(&err),
+    Err(err) => page_error_response_with_logger(&err, &state.logger),
   }
 }
 
@@ -33,7 +33,7 @@ pub(crate) async fn list_links(
 ) -> Response {
   match service::list_outgoing_links(&state.db, &id).await {
     Ok(entries) => Json(json!({"links": backlink_entries(&entries)})).into_response(),
-    Err(err) => page_error_response(&err),
+    Err(err) => page_error_response_with_logger(&err, &state.logger),
   }
 }
 
@@ -47,11 +47,11 @@ pub(crate) async fn list_revisions(
   match service::page_exists_including_trashed(&state.db, &id).await {
     Ok(true) => {}
     Ok(false) => return json_error(StatusCode::NOT_FOUND, "Page not found"),
-    Err(err) => return page_error_response(&err),
+    Err(err) => return page_error_response_with_logger(&err, &state.logger),
   }
   match service::list_page_revisions(&state.db, &id, None).await {
     Ok(revisions) => Json(json!({"revisions": revisions})).into_response(),
-    Err(err) => page_error_response(&err),
+    Err(err) => page_error_response_with_logger(&err, &state.logger),
   }
 }
 
@@ -68,7 +68,7 @@ pub(crate) async fn restore_revision(
   match service::restore_page(&state.db, &id, &input).await {
     Ok(Some(page)) => Json(json!({"page": page})).into_response(),
     Ok(None) => json_error(StatusCode::NOT_FOUND, "Page not found in trash"),
-    Err(err) => page_error_response(&err),
+    Err(err) => page_error_response_with_logger(&err, &state.logger),
   }
 }
 
@@ -88,7 +88,7 @@ pub(crate) async fn permanent_delete(
   match service::permanently_delete_page(&state.db, &id, None).await {
     Ok(true) => Json(json!({"ok": true})).into_response(),
     Ok(false) => json_error(StatusCode::NOT_FOUND, "Page not found in trash"),
-    Err(err) => page_error_response(&err),
+    Err(err) => page_error_response_with_logger(&err, &state.logger),
   }
 }
 
@@ -96,7 +96,7 @@ pub(crate) async fn permanent_delete(
 pub(crate) async fn list_operations(State(state): State<Arc<AppState>>) -> Response {
   match service::list_recovery_operations(&state.db, MAX_OPERATIONS_RETURNED).await {
     Ok(operations) => Json(json!({"operations": operations})).into_response(),
-    Err(err) => page_error_response(&err),
+    Err(err) => page_error_response_with_logger(&err, &state.logger),
   }
 }
 

@@ -23,11 +23,13 @@ pub use router::build_router;
 use crate::core::error::{
   internal_error_response, json_error, json_error_with_code, PAGE_VERSION_CONFLICT_MESSAGE,
 };
+use crate::core::logging::SharedLogger;
 use crate::features::pages::models::PageError;
 use axum::{
   http::StatusCode,
   response::{IntoResponse, Response},
 };
+use serde_json::json;
 
 /// Maps a pages-slice error to its Bun HTTP shape — the single place
 /// (`src/server/routes/pages.ts`):
@@ -48,6 +50,14 @@ use axum::{
 ///   failures → the generic 500. Bun's routes catch only the typed
 ///   cases above and answer everything else with
 ///   `internalErrorResponse`, so SQLite/parser internals never leak.
+///
+/// State-less fallback: call sites that hold the shared
+/// [`AppState`](crate::core::state::AppState) should prefer
+/// [`page_error_response_with_logger`], which reports a database failure
+/// through the injected logger instead of the `log` facade (whose records
+/// the headless backend drops). This function stays for the
+/// [`IntoResponse`] impl and for call sites without state; its database
+/// branch keeps the `log::error!` line.
 pub fn page_error_response(err: &PageError) -> Response {
   match err {
     PageError::Validation(message) | PageError::PageValidation(message) => {
@@ -81,6 +91,29 @@ pub fn page_error_response(err: &PageError) -> Response {
 impl IntoResponse for PageError {
   fn into_response(self) -> Response {
     page_error_response(&self)
+  }
+}
+
+/// State-aware variant of [`page_error_response`] for handlers holding the
+/// shared [`AppState`](crate::core::state::AppState). A
+/// `PageError::Database` failure emits one structured error event through
+/// the injected logger (the one the app writes to `logs/rtwiki.log`), with
+/// the detail kept for the log only, and still answers Bun's generic 500
+/// body. Every other variant builds exactly the response
+/// [`page_error_response`] does, without logging.
+pub fn page_error_response_with_logger(err: &PageError, logger: &SharedLogger) -> Response {
+  match err {
+    PageError::Database(core) => {
+      logger.error(
+        "pages request failed",
+        &[
+          ("event", json!("pages_request_failed")),
+          ("detail", json!(core.to_string())),
+        ],
+      );
+      internal_error_response()
+    }
+    other => page_error_response(other),
   }
 }
 
@@ -161,5 +194,90 @@ mod tests {
     ));
     assert_eq!(db_error.to_string(), "Internal server error");
     assert!(std::error::Error::source(&db_error).is_some());
+  }
+
+  /// Captures structured logger events as `level|message|key=value …`.
+  #[derive(Clone, Default)]
+  struct CapturingLogger {
+    events: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+  }
+
+  impl CapturingLogger {
+    fn events(&self) -> Vec<String> {
+      self.events.lock().expect("log lock").clone()
+    }
+  }
+
+  impl crate::core::logging::Logger for CapturingLogger {
+    fn info(&self, _message: &str, _context: crate::core::logging::LogContext<'_>) {}
+    fn warn(&self, _message: &str, _context: crate::core::logging::LogContext<'_>) {}
+    fn error(&self, message: &str, context: crate::core::logging::LogContext<'_>) {
+      let fields = context
+        .iter()
+        .map(|(key, value)| format!("{key}={value}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+      self
+        .events
+        .lock()
+        .expect("log lock")
+        .push(format!("error|{message}|{fields}"));
+    }
+  }
+
+  #[tokio::test]
+  async fn database_errors_log_through_the_injected_logger() {
+    let logger = CapturingLogger::default();
+    let shared: SharedLogger = std::sync::Arc::new(logger.clone());
+
+    let (status, body) = body_json(page_error_response_with_logger(
+      &PageError::Database(crate::core::error::CoreError::WorkerShutdown),
+      &shared,
+    ))
+    .await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(body, serde_json::json!({"error": "Internal server error"}));
+    let events = logger.events();
+    assert_eq!(events.len(), 1, "one structured event: {events:?}");
+    assert!(
+      events[0].starts_with("error|pages request failed|"),
+      "{}",
+      events[0]
+    );
+    assert!(
+      events[0].contains("event=\"pages_request_failed\""),
+      "{}",
+      events[0]
+    );
+    assert!(
+      events[0].contains("detail=\"database worker is shut down\""),
+      "the detail is the CoreError Display: {}",
+      events[0]
+    );
+
+    // Every other variant maps its response without logging.
+    for err in [
+      PageError::PageValidation("bad content".into()),
+      PageError::NotFound("abc".into()),
+      PageError::VersionConflict {
+        expected: 1,
+        actual: 2,
+      },
+      PageError::Hierarchy {
+        message: "Cannot move a page into itself".into(),
+        status: 400,
+      },
+      PageError::RecoveryDataExpired,
+      PageError::DiagramNotFound,
+      PageError::DiagramMalformed("broken".into()),
+    ] {
+      let _ = page_error_response_with_logger(&err, &shared).into_body();
+    }
+    assert_eq!(
+      logger.events().len(),
+      1,
+      "only the Database variant logs: {:?}",
+      logger.events()
+    );
   }
 }

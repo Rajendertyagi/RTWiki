@@ -314,6 +314,17 @@ fn asset_response(body: Body, content_type: &'static str, content_length: u64) -
   response
 }
 
+/// Async regular-file probe: `None` for a missing path, a directory or an
+/// unreadable entry, so callers keep exactly the fall-through the old
+/// synchronous `is_file()` gave them. Returns the metadata so a HEAD
+/// request can announce the length without a second stat.
+async fn regular_file_metadata(path: &Path) -> Option<std::fs::Metadata> {
+  match tokio::fs::metadata(path).await {
+    Ok(metadata) if metadata.is_file() => Some(metadata),
+    _ => None,
+  }
+}
+
 /// The static fallback handler (`serveStatic`, `static.ts:182-274`),
 /// mounted as the router fallback after every API route.
 pub async fn serve_static(State(state): State<Arc<AppState>>, req: Request<Body>) -> Response {
@@ -347,8 +358,8 @@ pub async fn serve_static(State(state): State<Arc<AppState>>, req: Request<Body>
   // logic below. (Directory difference, deliberately kept: Bun's
   // `existsSync(directory)` is true, so a directory request reaches
   // `Bun.file(...).text()`/Response construction and throws → 500;
-  // Rust's `is_file()` is false for a directory, so it falls through
-  // to 404/SPA fallback instead. Rust behaviour is kept.)
+  // Rust's metadata probe is not a file for a directory, so it falls
+  // through to 404/SPA fallback instead. Rust behaviour is kept.)
   let is_worker = pathname == RENDER_COMPILER_WORKER_PATH;
   let finish = |response: Response| -> Response {
     if is_worker {
@@ -375,7 +386,9 @@ pub async fn serve_static(State(state): State<Arc<AppState>>, req: Request<Body>
     return finish(json_error(StatusCode::FORBIDDEN, "Forbidden"));
   }
 
-  if resolved.is_file() {
+  // Async probe instead of the blocking `is_file()`: the metadata is
+  // kept so HEAD reuses its length below (one stat per request).
+  if let Some(metadata) = regular_file_metadata(&resolved).await {
     let ext = bun_extension(&resolved);
     if ext == ".html" {
       return finish(html_response(&state, &resolved, &pathname, nonce).await);
@@ -395,14 +408,11 @@ pub async fn serve_static(State(state): State<Arc<AppState>>, req: Request<Body>
       );
       internal_error_response()
     };
-    // HEAD announces the headers only: metadata resolves readable-ness
-    // and the length without opening the file, so no handle is held and
-    // no body is ever produced. Only GET opens the file for streaming.
+    // HEAD announces the headers only: the metadata above already
+    // resolved readable-ness and the length without opening the file,
+    // so no handle is held and no body is ever produced. Only GET opens
+    // the file for streaming.
     if is_head {
-      let metadata = match tokio::fs::metadata(&resolved).await {
-        Ok(metadata) => metadata,
-        Err(err) => return finish(serve_failure(&err)),
-      };
       return finish(asset_response(Body::empty(), content_type, metadata.len()));
     }
     let file = match tokio::fs::File::open(&resolved).await {
@@ -441,7 +451,12 @@ pub async fn serve_static(State(state): State<Arc<AppState>>, req: Request<Body>
     ],
   );
   let index_file = root.join("index.html");
-  if index_file.is_file() {
+  // Same async probe: only a regular index.html is served; anything
+  // else keeps the existing 404.
+  if matches!(
+    tokio::fs::metadata(&index_file).await,
+    Ok(metadata) if metadata.is_file()
+  ) {
     return finish(html_response(&state, &index_file, &pathname, nonce).await);
   }
   finish(not_found_response())

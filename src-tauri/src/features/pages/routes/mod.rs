@@ -8,7 +8,9 @@
 //! field-declaration order, unknown keys stripped, `version`'s
 //! custom message for every invalid form), then calls the service.
 //! No SQL and no Axum types below this layer; service errors map
-//! through the one `page_error_response` in `http/mod.rs`, with the
+//! through the one `page_error_response_with_logger` in `http/mod.rs`
+//! (the state-less `page_error_response` remains only as the
+//! `IntoResponse` fallback), with the
 //! single per-route exception Bun itself makes (the trash-restore
 //! route does not catch `RecoveryDataExpiredError`, so a corrupt
 //! snapshot answers the generic 500 there — `pages.ts:827-829`).
@@ -46,7 +48,7 @@ use crate::core::error::{
 };
 use crate::core::state::AppState;
 use crate::http::middleware::read_json_with_limit;
-use crate::http::page_error_response;
+use crate::http::page_error_response_with_logger;
 use axum::{
   body::Body,
   extract::{Path, Request, State},

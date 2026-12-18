@@ -65,7 +65,7 @@ pub(crate) async fn list_pages(State(state): State<Arc<AppState>>, req: Request<
   };
   match service::list_pages(&state.db, &options).await {
     Ok(result) => Json(json!({"pages": result.pages, "total": result.total})).into_response(),
-    Err(err) => page_error_response(&err),
+    Err(err) => page_error_response_with_logger(&err, &state.logger),
   }
 }
 
@@ -97,7 +97,7 @@ pub(crate) async fn create_page(
   };
   match service::create_page(&state.db, &input).await {
     Ok(page) => (StatusCode::CREATED, Json(json!({"page": page}))).into_response(),
-    Err(err) => page_error_response(&err),
+    Err(err) => page_error_response_with_logger(&err, &state.logger),
   }
 }
 
@@ -121,7 +121,7 @@ pub(crate) async fn get_page(
   match service::get_page(&state.db, &id).await {
     Ok(Some(page)) => Json(json!({"page": page})).into_response(),
     Ok(None) => json_error(StatusCode::NOT_FOUND, "Page not found"),
-    Err(err) => page_error_response(&err),
+    Err(err) => page_error_response_with_logger(&err, &state.logger),
   }
 }
 
@@ -166,7 +166,7 @@ pub(crate) async fn update_page(
   match service::update_page(&state.db, &id, &input, None).await {
     Ok(Some(page)) => Json(json!({"page": page})).into_response(),
     Ok(None) => json_error(StatusCode::NOT_FOUND, "Page not found"),
-    Err(err) => page_error_response(&err),
+    Err(err) => page_error_response_with_logger(&err, &state.logger),
   }
 }
 
@@ -191,7 +191,7 @@ pub(crate) async fn delete_page(
   match service::soft_delete_page(&state.db, &id, None).await {
     Ok(true) => Json(json!({"ok": true})).into_response(),
     Ok(false) => json_error(StatusCode::NOT_FOUND, "Page not found"),
-    Err(err) => page_error_response(&err),
+    Err(err) => page_error_response_with_logger(&err, &state.logger),
   }
 }
 
@@ -246,7 +246,7 @@ pub(crate) async fn convert_page(
       Json(Value::Object(out)).into_response()
     }
     Ok(None) => json_error(StatusCode::NOT_FOUND, "Page not found"),
-    Err(err) => page_error_response(&err),
+    Err(err) => page_error_response_with_logger(&err, &state.logger),
   }
 }
 
@@ -289,7 +289,7 @@ pub(crate) async fn move_page(
       "destinationSiblings": result.destination_siblings.iter().map(|s| json!({"id": s.id, "position": s.position})).collect::<Vec<_>>(),
     }))
     .into_response(),
-    Err(err) => page_error_response(&err),
+    Err(err) => page_error_response_with_logger(&err, &state.logger),
   }
 }
 
@@ -313,7 +313,7 @@ pub(crate) async fn duplicate_page(
   match service::duplicate_page(&state.db, &id).await {
     Ok(Some(page)) => (StatusCode::CREATED, Json(json!({"page": page}))).into_response(),
     Ok(None) => json_error(StatusCode::NOT_FOUND, "Page not found"),
-    Err(err) => page_error_response(&err),
+    Err(err) => page_error_response_with_logger(&err, &state.logger),
   }
 }
 
@@ -342,7 +342,7 @@ pub(crate) async fn restore_page(
     // not map `RecoveryDataExpiredError` (only the revision-restore
     // and batch-restore routes do). Preserved, not "fixed".
     Err(PageError::RecoveryDataExpired) => internal_error_response(),
-    Err(err) => page_error_response(&err),
+    Err(err) => page_error_response_with_logger(&err, &state.logger),
   }
 }
 
