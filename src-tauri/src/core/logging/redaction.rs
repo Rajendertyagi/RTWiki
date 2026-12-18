@@ -59,7 +59,98 @@ fn strip_prefix_ci<'a>(path: &'a str, prefix: &str) -> Option<&'a str> {
     }
     end = index + found.len_utf8();
   }
-  Some(&path[end..])
+  let rest = &path[end..];
+  // Only a whole path component may be replaced: the prefix `C:/Users/Raj`
+  // must not rewrite the unrelated sibling `C:/Users/Rajendra/wiki.db`.
+  if rest.is_empty() || rest.starts_with('/') {
+    Some(rest)
+  } else {
+    None
+  }
+}
+
+/// Matches `prefix` at the start of `text`, case-insensitively, treating `/`
+/// and `\` as equivalent separators. Returns the byte length consumed.
+fn match_prefix_at(text: &str, prefix: &str) -> Option<usize> {
+  let mut text_chars = text.char_indices();
+  let mut consumed = 0;
+  for wanted in prefix.chars() {
+    let (index, found) = text_chars.next()?;
+    let matches = if wanted == '/' {
+      found == '/' || found == '\\'
+    } else {
+      found.to_lowercase().eq(wanted.to_lowercase())
+    };
+    if !matches {
+      return None;
+    }
+    consumed = index + found.len_utf8();
+  }
+  Some(consumed)
+}
+
+/// True when `rest` starts a new path component or ends the path: the prefix
+/// `C:/Users/Raj` must not match inside `C:/Users/Rajendra`.
+fn has_directory_boundary(rest: &str) -> bool {
+  match rest.chars().next() {
+    None => true,
+    Some(next) => !(next.is_alphanumeric() || matches!(next, '_' | '-' | '.')),
+  }
+}
+
+/// Redacts sensitive path prefixes wherever they appear inside a whole log
+/// message (not just at its start), for both separator forms, longest prefix
+/// first, with directory boundaries so a prefix never corrupts a sibling
+/// directory (`C:/Users/Raj` vs `C:/Users/Rajendra`).
+pub fn redact_paths_in_text(text: &str, context: &PathRedactionContext) -> String {
+  if text.is_empty() {
+    return String::new();
+  }
+  let mut owned: Vec<(String, &'static str)> = Vec::new();
+  if let Some(repo) = &context.repo_root {
+    owned.push((normalize_prefix(repo), "<repo>"));
+  }
+  if let Some(exe_dir) = &context.exe_dir {
+    owned.push((normalize_prefix(exe_dir), "<exe-dir>"));
+  }
+  let mut rules: Vec<(&str, &'static str)> = base_prefixes()
+    .iter()
+    .map(|(prefix, label)| (prefix.as_str(), *label))
+    .collect();
+  rules.extend(
+    owned
+      .iter()
+      .map(|(prefix, label)| (prefix.as_str(), *label)),
+  );
+  rules.retain(|(prefix, _)| !prefix.is_empty());
+  rules.sort_by_key(|(prefix, _)| std::cmp::Reverse(prefix.len()));
+
+  let mut out = String::with_capacity(text.len());
+  let mut index = 0;
+  while index < text.len() {
+    let rest = &text[index..];
+    let mut matched: Option<(usize, &'static str)> = None;
+    for (prefix, label) in &rules {
+      if let Some(len) = match_prefix_at(rest, prefix) {
+        if has_directory_boundary(&rest[len..]) {
+          matched = Some((len, *label));
+          break;
+        }
+      }
+    }
+    match matched {
+      Some((len, label)) => {
+        out.push_str(label);
+        index += len;
+      }
+      None => {
+        let next = rest.chars().next().expect("non-empty remainder");
+        out.push(next);
+        index += next.len_utf8();
+      }
+    }
+  }
+  out
 }
 
 /// Renders a filesystem path for a log line without leaking identifying

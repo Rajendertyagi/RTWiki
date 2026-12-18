@@ -60,6 +60,9 @@ impl Logger for FileLogger {
   }
   fn close(&self) {
     self.closed.store(true, Ordering::SeqCst);
+    // Release the file handle now, not when the last `Arc<dyn Logger>`
+    // clone drops: on Windows an open handle blocks renames and deletes.
+    self.sink.close();
   }
 }
 

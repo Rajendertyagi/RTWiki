@@ -26,8 +26,14 @@ mod redaction;
 mod rotating;
 
 pub use loggers::{ConsoleLogger, FileLogger};
-pub use redaction::{event_context, sanitize_path_for_log, PathRedactionContext};
+pub use redaction::{
+  event_context, redact_paths_in_text, sanitize_path_for_log, PathRedactionContext,
+};
 pub use rotating::{rotated_path_for, RotatingJsonlSink};
+
+/// The TypeScript `new Date().toISOString()` shape (`…Z`, millisecond
+/// precision), shared with the shell logger so both logs use one stamp format.
+pub(crate) use format::timestamp_now as iso_timestamp_now;
 
 #[cfg(test)]
 mod tests;

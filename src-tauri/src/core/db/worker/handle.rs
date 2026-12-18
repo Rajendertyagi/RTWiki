@@ -37,7 +37,7 @@ impl DbWorker {
   ) -> Result<Self> {
     let worker = Self {
       lifecycle: Mutex::new(LifecycleState::Closed),
-      lifecycle_changed: std::sync::Condvar::new(),
+      lifecycle_changed: std::sync::Arc::new(tokio::sync::Notify::new()),
       sender: Mutex::new(None),
       handle: Mutex::new(None),
       detached_close: Mutex::new(None),
@@ -72,7 +72,21 @@ impl DbWorker {
       Ok(mut state) => *state = next,
       Err(poisoned) => *poisoned.into_inner() = next,
     }
-    self.lifecycle_changed.notify_all();
+    self.lifecycle_changed.notify_waiters();
+  }
+
+  /// Settles the lifecycle after a cancelled or panicked join. The old worker
+  /// thread's exit is unconfirmed and its completion channel was lost with the
+  /// blocking task, so the state becomes [`LifecycleState::DetachedUnconfirmed`]
+  /// and every later reopen is refused rather than risking a second owner of
+  /// the same SQLite file.
+  fn settle_join_error(&self) {
+    let mut state = match self.lifecycle.lock() {
+      Ok(state) => state,
+      Err(poisoned) => poisoned.into_inner(),
+    };
+    *state = LifecycleState::DetachedUnconfirmed;
+    self.lifecycle_changed.notify_waiters();
   }
 
   /// Spawns a worker thread from the stored spec and installs its slots. The
@@ -239,7 +253,7 @@ impl DbWorker {
   pub async fn close(&self, deadline: Duration) -> CloseResult {
     let started = Instant::now();
     loop {
-      let transition = match self.decide_close(started, deadline) {
+      let transition = match self.decide_close(started, deadline).await {
         Ok(transition) => transition,
         Err(close) => return close,
       };
@@ -263,10 +277,15 @@ impl DbWorker {
               self.settle_after_join(detached);
               close
             }
-            Err(_) => CloseResult {
-              full_save: FullSaveResult::failure("database worker shutdown task failed"),
-              closed: false,
-            },
+            Err(_) => {
+              // The join was cancelled or panicked: the old thread's exit is
+              // unconfirmed, so record that instead of stranding `Closing`.
+              self.settle_join_error();
+              CloseResult {
+                full_save: FullSaveResult::failure("database worker shutdown task failed"),
+                closed: false,
+              }
+            }
           };
         }
         Transition::SettleDetached(done) => {
@@ -279,10 +298,13 @@ impl DbWorker {
               self.settle_after_join(still_running);
               close
             }
-            Err(_) => CloseResult {
-              full_save: FullSaveResult::failure("database worker shutdown task failed"),
-              closed: false,
-            },
+            Err(_) => {
+              self.settle_join_error();
+              CloseResult {
+                full_save: FullSaveResult::failure("database worker shutdown task failed"),
+                closed: false,
+              }
+            }
           };
         }
         Transition::Spawn => unreachable!("close never spawns a worker"),
@@ -294,62 +316,96 @@ impl DbWorker {
   /// Decides the next close step under the lifecycle lock:
   /// `Ok(Transition)` to act on it, `Err(CloseResult)` when the deadline left
   /// no time to wait, or a poisoned lifecycle.
-  fn decide_close(
+  async fn decide_close(
     &self,
     started: Instant,
     deadline: Duration,
   ) -> std::result::Result<Transition, CloseResult> {
-    let mut state = match self.lifecycle.lock() {
-      Ok(state) => state,
-      Err(_) => {
-        return Err(CloseResult {
-          full_save: FullSaveResult::failure("database worker lifecycle lock poisoned"),
-          closed: false,
-        })
-      }
-    };
-    match *state {
-      LifecycleState::Closed => Ok(Transition::Closed),
-      LifecycleState::Detached => match self.take_detached_close() {
-        Some(done) => Ok(Transition::SettleDetached(done)),
-        None => {
-          // Detached always keeps the completion channel; a missing one
-          // means the thread is gone, so the slot is closed.
-          *state = LifecycleState::Closed;
-          self.lifecycle_changed.notify_all();
-          Ok(Transition::Closed)
+    // The lifecycle guard is confined to this block: it is never held across
+    // the await below (a std MutexGuard is not Send, so it would break every
+    // Axum handler future that reaches this path).
+    let wait = {
+      let mut state = match self.lifecycle.lock() {
+        Ok(state) => state,
+        Err(_) => {
+          return Err(CloseResult {
+            full_save: FullSaveResult::failure("database worker lifecycle lock poisoned"),
+            closed: false,
+          })
         }
-      },
-      LifecycleState::Running => {
-        *state = LifecycleState::Closing;
-        let sender = self.sender.lock().ok().and_then(|mut guard| guard.take());
-        drop(sender);
-        match self.handle.lock().ok().and_then(|mut guard| guard.take()) {
-          Some(worker) => Ok(Transition::Join(worker)),
+      };
+      match *state {
+        LifecycleState::Closed => return Ok(Transition::Closed),
+        LifecycleState::Detached => match self.take_detached_close() {
+          Some(done) => {
+            // Claim the settlement like any other transition: a second
+            // caller must wait on Notify, not conclude the channel is lost.
+            *state = LifecycleState::Closing;
+            return Ok(Transition::SettleDetached(done));
+          }
           None => {
-            *state = LifecycleState::Closed;
-            self.lifecycle_changed.notify_all();
-            Ok(Transition::Closed)
+            // Detached always keeps the completion channel; a missing one
+            // means the exit is unconfirmed, so the slot cannot claim closed.
+            *state = LifecycleState::DetachedUnconfirmed;
+            self.lifecycle_changed.notify_waiters();
+            return Err(CloseResult {
+              full_save: FullSaveResult::failure(
+                "the previous database worker close lost its completion channel",
+              ),
+              closed: false,
+            });
+          }
+        },
+        LifecycleState::DetachedUnconfirmed => {
+          return Err(CloseResult {
+            full_save: FullSaveResult::failure(
+              "the previous database worker exit is unconfirmed; refusing to close",
+            ),
+            closed: false,
+          })
+        }
+        LifecycleState::Running => {
+          *state = LifecycleState::Closing;
+          let sender = self.sender.lock().ok().and_then(|mut guard| guard.take());
+          drop(sender);
+          match self.handle.lock().ok().and_then(|mut guard| guard.take()) {
+            Some(worker) => return Ok(Transition::Join(worker)),
+            None => {
+              *state = LifecycleState::Closed;
+              self.lifecycle_changed.notify_waiters();
+              return Ok(Transition::Closed);
+            }
           }
         }
-      }
-      LifecycleState::Closing | LifecycleState::Reopening => {
-        let remaining = deadline
-          .checked_sub(started.elapsed())
-          .unwrap_or(Duration::ZERO);
-        if remaining.is_zero() {
-          return Err(CloseResult {
-            full_save: FullSaveResult::failure(format!(
-              "database worker lifecycle transition did not finish within {}ms",
-              deadline.as_millis()
-            )),
-            closed: false,
-          });
+        LifecycleState::Closing | LifecycleState::Reopening => {
+          let remaining = deadline
+            .checked_sub(started.elapsed())
+            .unwrap_or(Duration::ZERO);
+          if remaining.is_zero() {
+            return Err(CloseResult {
+              full_save: FullSaveResult::failure(format!(
+                "database worker lifecycle transition did not finish within {}ms",
+                deadline.as_millis()
+              )),
+              closed: false,
+            });
+          }
+          // Registered while the lifecycle lock is held, so a settle that
+          // notifies in between cannot be missed; awaited after this block.
+          Some({
+            let mut notified = Box::pin(self.lifecycle_changed.clone().notified_owned());
+            // Register the waiter before the guard is released: enable() is what
+            // makes a notify_waiters() from a settling caller observable.
+            notified.as_mut().enable();
+            (notified, remaining)
+          })
         }
-        let _ = self.lifecycle_changed.wait_timeout(state, remaining);
-        Ok(Transition::Wait)
       }
+    };
+    if let Some((notified, remaining)) = wait {
+      let _ = tokio::time::timeout(remaining, notified).await;
     }
+    Ok(Transition::Wait)
   }
 
   /// Records the outcome of a bounded join: a detached thread keeps its
@@ -366,7 +422,7 @@ impl DbWorker {
       }
       None => *state = LifecycleState::Closed,
     }
-    self.lifecycle_changed.notify_all();
+    self.lifecycle_changed.notify_waiters();
   }
 
   /// Takes the pending detached-close channel, if a close timed out earlier.
@@ -437,15 +493,28 @@ impl DbWorker {
   pub async fn reopen(&self, close_deadline: Duration) -> Result<()> {
     let started = Instant::now();
     loop {
-      match self.decide_reopen(started, close_deadline)? {
+      match self.decide_reopen(started, close_deadline).await? {
         Transition::Join((handle, done)) => {
           let remaining = close_deadline
             .checked_sub(started.elapsed())
             .unwrap_or(Duration::ZERO);
-          let (close, detached) =
-            tokio::task::spawn_blocking(move || join_bounded(handle, done, remaining))
-              .await
-              .map_err(|_| CoreError::WorkerShutdown)?;
+          let (close, detached) = match tokio::task::spawn_blocking(move || {
+            join_bounded(handle, done, remaining)
+          })
+          .await
+          {
+            Ok(joined) => joined,
+            Err(_) => {
+              // The join was cancelled or panicked: settle so `Closing` is
+              // never stranded, and refuse the reopen because the old
+              // thread's exit is unconfirmed. One error contract for every
+              // refusal inside reopen().
+              self.settle_join_error();
+              return Err(CoreError::WorkerNotClosed(
+                "database worker shutdown task failed; refusing to reopen".to_string(),
+              ));
+            }
+          };
           self.settle_after_join(detached);
           if !close.closed {
             return Err(CoreError::WorkerNotClosed(format!(
@@ -463,9 +532,15 @@ impl DbWorker {
             .checked_sub(started.elapsed())
             .unwrap_or(Duration::ZERO);
           let (close, still_running) =
-            tokio::task::spawn_blocking(move || wait_for_detached(done, remaining))
-              .await
-              .map_err(|_| CoreError::WorkerShutdown)?;
+            match tokio::task::spawn_blocking(move || wait_for_detached(done, remaining)).await {
+              Ok(waited) => waited,
+              Err(_) => {
+                self.settle_join_error();
+                return Err(CoreError::WorkerNotClosed(
+                  "database worker shutdown task failed; refusing to reopen".to_string(),
+                ));
+              }
+            };
           self.settle_after_join(still_running);
           if !close.closed {
             return Err(CoreError::WorkerNotClosed(format!(
@@ -488,48 +563,79 @@ impl DbWorker {
   /// Decides the next reopen step under the lifecycle lock. Only `Spawn`
   /// leaves the lifecycle in `Reopening`; every other return either waits or
   /// has already settled back to `Closed`/`Detached`.
-  fn decide_reopen(&self, started: Instant, close_deadline: Duration) -> Result<Transition> {
-    let mut state = self.lock_lifecycle()?;
-    match *state {
-      LifecycleState::Running => {
-        *state = LifecycleState::Closing;
-        let sender = self.sender.lock().ok().and_then(|mut guard| guard.take());
-        drop(sender);
-        match self.handle.lock().ok().and_then(|mut guard| guard.take()) {
-          Some(worker) => Ok(Transition::Join(worker)),
-          None => {
-            *state = LifecycleState::Closed;
-            self.lifecycle_changed.notify_all();
-            Ok(Transition::Spawn)
+  async fn decide_reopen(&self, started: Instant, close_deadline: Duration) -> Result<Transition> {
+    // The lifecycle guard is confined to this block and never held across the
+    // await below (a std MutexGuard is not Send).
+    let wait = {
+      let mut state = self.lock_lifecycle()?;
+      match *state {
+        LifecycleState::Running => {
+          *state = LifecycleState::Closing;
+          let sender = self.sender.lock().ok().and_then(|mut guard| guard.take());
+          drop(sender);
+          match self.handle.lock().ok().and_then(|mut guard| guard.take()) {
+            Some(worker) => return Ok(Transition::Join(worker)),
+            None => {
+              // Only `Spawn` may leave the lifecycle in `Reopening`, so a
+              // concurrent caller waits here instead of spawning a second owner.
+              *state = LifecycleState::Reopening;
+              return Ok(Transition::Spawn);
+            }
           }
         }
-      }
-      LifecycleState::Detached => match self.take_detached_close() {
-        Some(done) => Ok(Transition::SettleDetached(done)),
-        None => {
-          *state = LifecycleState::Closed;
-          self.lifecycle_changed.notify_all();
-          Ok(Transition::Spawn)
+        LifecycleState::Detached => match self.take_detached_close() {
+          Some(done) => {
+            // Claim the settlement like any other transition: a second
+            // caller must wait on Notify, not conclude the channel is lost.
+            *state = LifecycleState::Closing;
+            return Ok(Transition::SettleDetached(done));
+          }
+          None => {
+            // The completion channel is lost: the old thread's exit is
+            // unconfirmed, so a second owner must never be spawned.
+            *state = LifecycleState::DetachedUnconfirmed;
+            self.lifecycle_changed.notify_waiters();
+            return Err(CoreError::WorkerNotClosed(
+              "the previous database worker close lost its completion channel; refusing to reopen"
+                .to_string(),
+            ));
+          }
+        },
+        LifecycleState::DetachedUnconfirmed => {
+          return Err(CoreError::WorkerNotClosed(
+            "the previous database worker exit is unconfirmed; refusing to reopen".to_string(),
+          ))
         }
-      },
-      LifecycleState::Closed => {
-        *state = LifecycleState::Reopening;
-        Ok(Transition::Spawn)
-      }
-      LifecycleState::Closing | LifecycleState::Reopening => {
-        let remaining = close_deadline
-          .checked_sub(started.elapsed())
-          .unwrap_or(Duration::ZERO);
-        if remaining.is_zero() {
-          return Err(CoreError::WorkerNotClosed(format!(
-            "another database worker lifecycle transition did not finish within {}ms; refusing to reopen",
-            close_deadline.as_millis()
-          )));
+        LifecycleState::Closed => {
+          *state = LifecycleState::Reopening;
+          return Ok(Transition::Spawn);
         }
-        let _ = self.lifecycle_changed.wait_timeout(state, remaining);
-        Ok(Transition::Wait)
+        LifecycleState::Closing | LifecycleState::Reopening => {
+          let remaining = close_deadline
+            .checked_sub(started.elapsed())
+            .unwrap_or(Duration::ZERO);
+          if remaining.is_zero() {
+            return Err(CoreError::WorkerNotClosed(format!(
+              "another database worker lifecycle transition did not finish within {}ms; refusing to reopen",
+              close_deadline.as_millis()
+            )));
+          }
+          // Registered while the lifecycle lock is held, so a settle that
+          // notifies in between cannot be missed; awaited after this block.
+          Some({
+            let mut notified = Box::pin(self.lifecycle_changed.clone().notified_owned());
+            // Register the waiter before the guard is released: enable() is what
+            // makes a notify_waiters() from a settling caller observable.
+            notified.as_mut().enable();
+            (notified, remaining)
+          })
+        }
       }
+    };
+    if let Some((notified, remaining)) = wait {
+      let _ = tokio::time::timeout(remaining, notified).await;
     }
+    Ok(Transition::Wait)
   }
 
   /// Spawns and waits for startup while owning the lifecycle in `Reopening`.
@@ -601,6 +707,196 @@ impl DbWorker {
       }
       None => *state = LifecycleState::Closed,
     }
-    self.lifecycle_changed.notify_all();
+    self.lifecycle_changed.notify_waiters();
+  }
+}
+
+#[cfg(test)]
+mod lifecycle_tests {
+  use super::*;
+  use crate::core::logging::create_console_logger;
+  use std::sync::atomic::{AtomicU64, Ordering};
+  use std::sync::Arc;
+
+  static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+  fn temp_dir(label: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+      "rtwiki-handle-test-{label}-{}-{}",
+      std::process::id(),
+      COUNTER.fetch_add(1, Ordering::SeqCst)
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    dir
+  }
+
+  async fn start_worker(dir: &std::path::Path) -> DbWorker {
+    DbWorker::start(
+      dir.join("rtwiki.sqlite"),
+      dir.join("attachments"),
+      create_console_logger(),
+    )
+    .await
+    .expect("worker starts")
+  }
+
+  /// Without its completion channel a detached close cannot be proven
+  /// finished, so a reopen must refuse instead of spawning a second owner of
+  /// the same SQLite file, and the refusal persists.
+  #[tokio::test]
+  async fn a_detached_close_without_its_channel_refuses_reopen() {
+    let dir = temp_dir("t1");
+    let worker = start_worker(&dir).await;
+    {
+      *worker.lifecycle.lock().expect("lifecycle") = LifecycleState::Detached;
+    }
+
+    let err = worker
+      .reopen(Duration::from_millis(100))
+      .await
+      .expect_err("a detached close without its channel must refuse");
+    assert!(matches!(err, CoreError::WorkerNotClosed(_)), "{err:?}");
+    assert_eq!(
+      *worker.lifecycle.lock().expect("lifecycle"),
+      LifecycleState::DetachedUnconfirmed
+    );
+
+    let err = worker
+      .reopen(Duration::from_millis(100))
+      .await
+      .expect_err("the refusal persists");
+    assert!(matches!(err, CoreError::WorkerNotClosed(_)), "{err:?}");
+
+    // Restore the real lifecycle and close the live worker.
+    {
+      *worker.lifecycle.lock().expect("lifecycle") = LifecycleState::Running;
+    }
+    let close = worker.close(Duration::from_secs(10)).await;
+    assert!(close.closed, "{close:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+  }
+
+  /// A lost join (cancelled/panicked blocking task) settles as unconfirmed,
+  /// never as `Closed`, and every later reopen is refused.
+  #[tokio::test]
+  async fn a_lost_join_settles_unconfirmed_and_never_reopens() {
+    let dir = temp_dir("t2");
+    let worker = start_worker(&dir).await;
+    {
+      *worker.lifecycle.lock().expect("lifecycle") = LifecycleState::Reopening;
+    }
+    worker.settle_join_error();
+    assert_eq!(
+      *worker.lifecycle.lock().expect("lifecycle"),
+      LifecycleState::DetachedUnconfirmed
+    );
+
+    let err = worker
+      .reopen(Duration::from_millis(100))
+      .await
+      .expect_err("an unconfirmed exit must refuse a reopen");
+    assert!(matches!(err, CoreError::WorkerNotClosed(_)), "{err:?}");
+    let close = worker.close(Duration::from_millis(100)).await;
+    assert!(
+      !close.closed,
+      "an unconfirmed exit is never reported closed"
+    );
+
+    // Clean up the still-live worker: stop admission and join it.
+    if let Ok(mut sender) = worker.sender.lock() {
+      let _ = sender.take();
+    }
+    let worker_thread = worker.handle.lock().ok().and_then(|mut guard| guard.take());
+    if let Some((handle, _done)) = worker_thread {
+      let _ = handle.join();
+    }
+    {
+      *worker.lifecycle.lock().expect("lifecycle") = LifecycleState::Closed;
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+  }
+
+  /// A `Reopening` decision must leave the lifecycle in `Reopening` (only
+  /// `Spawn` may do that), so a concurrent caller waits instead of spawning.
+  #[tokio::test]
+  async fn a_running_state_without_a_handle_enters_reopening_before_spawn() {
+    let dir = temp_dir("t3");
+    let worker = start_worker(&dir).await;
+    let taken = worker.handle.lock().ok().and_then(|mut guard| guard.take());
+    assert!(taken.is_some());
+
+    let transition = worker
+      .decide_reopen(Instant::now(), Duration::from_secs(1))
+      .await
+      .expect("decides");
+    assert!(matches!(transition, Transition::Spawn));
+    assert_eq!(
+      *worker.lifecycle.lock().expect("lifecycle"),
+      LifecycleState::Reopening
+    );
+
+    // Clean up: stop admission, join the still-running thread.
+    if let Ok(mut sender) = worker.sender.lock() {
+      let _ = sender.take();
+    }
+    if let Some((handle, _done)) = taken {
+      let _ = handle.join();
+    }
+    {
+      *worker.lifecycle.lock().expect("lifecycle") = LifecycleState::Closed;
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+  }
+
+  /// The wait for another transition must yield, not block the runtime: on a
+  /// current-thread runtime the waker task can only run if `decide_reopen`
+  /// awaits instead of blocking on a condition variable.
+  #[tokio::test(flavor = "current_thread")]
+  async fn waiting_for_another_transition_yields_on_a_current_thread_runtime() {
+    let dir = temp_dir("t4");
+    let worker = Arc::new(start_worker(&dir).await);
+    {
+      *worker.lifecycle.lock().expect("lifecycle") = LifecycleState::Closing;
+    }
+    let waker = {
+      let worker = worker.clone();
+      tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let mut state = worker.lifecycle.lock().expect("lifecycle");
+        *state = LifecycleState::Closed;
+        worker.lifecycle_changed.notify_waiters();
+      })
+    };
+
+    let started = Instant::now();
+    // `decide_reopen` returns `Wait` after one wait iteration (the loop lives
+    // in `reopen`), so drive it until it decides.
+    let mut transition = worker
+      .decide_reopen(started, Duration::from_secs(2))
+      .await
+      .expect("decides");
+    let mut rounds = 0;
+    while matches!(transition, Transition::Wait) {
+      rounds += 1;
+      assert!(rounds < 100, "the wait never settled");
+      transition = worker
+        .decide_reopen(started, Duration::from_secs(2))
+        .await
+        .expect("decides");
+    }
+    assert!(matches!(transition, Transition::Spawn));
+    assert!(
+      started.elapsed() < Duration::from_secs(1),
+      "the wait returned when notified, not at the deadline"
+    );
+    waker.await.expect("the waker task ran: the wait yielded");
+
+    {
+      *worker.lifecycle.lock().expect("lifecycle") = LifecycleState::Running;
+    }
+    let close = worker.close(Duration::from_secs(10)).await;
+    assert!(close.closed, "{close:?}");
+    let _ = std::fs::remove_dir_all(&dir);
   }
 }

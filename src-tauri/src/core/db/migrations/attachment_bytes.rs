@@ -2,7 +2,7 @@ use super::attachments::{
   attachment_columns, drop_stored_name, ensure_auto_vacuum, ensure_bytes_stored_column,
   ensure_stored_name_nullable, has_attachment_column,
 };
-use super::registry::required_add;
+use super::registry::record_required;
 use crate::core::error::Result;
 use crate::core::logging::Logger;
 use rusqlite::{params, Connection};
@@ -17,16 +17,18 @@ use std::path::Path;
 pub(super) fn migrate_attachment_bytes_to_blobs(
   conn: &Connection,
   attachments_dir: &Path,
+  required: &mut Vec<String>,
   logger: &dyn Logger,
 ) -> Result<()> {
   let name = "007_attachment_blobs";
   let drop_name = "008_drop_stored_name";
-  // Both migrations this function owns are added to the required set at
-  // entry, unconditionally. They are recorded in `_migrations` only when
-  // their work is done, so a mid-migration database is refused by backup
-  // validation and retried on the next boot.
-  required_add(name);
-  required_add(drop_name);
+  // Both migrations this function owns are added to this run's local
+  // required list at entry, unconditionally. They are recorded in
+  // `_migrations` only when their work is done, so a mid-migration
+  // database is refused by backup validation and retried on the next
+  // boot.
+  record_required(required, name);
+  record_required(required, drop_name);
 
   // Step 1: the pragma, then the VACUUM that makes it stick. Every boot.
   ensure_auto_vacuum(conn, logger)?;
@@ -85,7 +87,7 @@ pub(super) fn migrate_attachment_bytes_to_blobs(
   };
 
   if pending.is_empty() {
-    return drop_stored_name(conn, logger);
+    return drop_stored_name(conn, required, logger);
   }
 
   let mut failures: Vec<String> = Vec::new();
@@ -93,8 +95,29 @@ pub(super) fn migrate_attachment_bytes_to_blobs(
   for (id, stored_name, byte_size) in &pending {
     // Per-row failures record only the id and a generic error name —
     // no filenames, no paths, no user content in the log (as in TS).
-    match std::fs::read(attachments_dir.join(stored_name)) {
+    let path = attachments_dir.join(stored_name);
+    // Size first, so a mismatch is reported without allocating the read.
+    // A metadata failure keeps the old read-error outcome ("Error"), so a
+    // missing file still stands the backfill down instead of aborting
+    // startup.
+    match std::fs::metadata(&path) {
+      Ok(meta) if meta.len() as i64 != *byte_size => {
+        failures.push(format!(
+          "{id}: {} bytes on disk, {byte_size} recorded",
+          meta.len()
+        ));
+        continue;
+      }
+      Ok(_) => {}
+      Err(_) => {
+        failures.push(format!("{id}: Error"));
+        continue;
+      }
+    }
+    match std::fs::read(&path) {
       Ok(bytes) => {
+        // Still checked after the read: the file can change between the
+        // two calls.
         if bytes.len() as i64 != *byte_size {
           failures.push(format!(
             "{id}: {} bytes on disk, {byte_size} recorded",
@@ -177,5 +200,5 @@ pub(super) fn migrate_attachment_bytes_to_blobs(
   );
 
   // Only now, with every row proven to hold its bytes.
-  drop_stored_name(conn, logger)
+  drop_stored_name(conn, required, logger)
 }

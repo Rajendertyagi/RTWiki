@@ -110,11 +110,17 @@ pub fn normalize_path(path: &Path) -> PathBuf {
       Component::RootDir => out.push(Path::new("/")),
       Component::Prefix(prefix) => out.push(prefix.as_os_str()),
       Component::CurDir => {}
-      Component::ParentDir => {
-        if !out.pop() {
-          out.push("..");
+      Component::ParentDir => match out.components().next_back() {
+        // Pop a real directory component.
+        Some(Component::Normal(_)) => {
+          out.pop();
         }
-      }
+        // Clamp at a root or drive prefix, like Node's `path.join`
+        // (`C:\..\..\x` and `/../../x` both stay rooted).
+        Some(Component::RootDir | Component::Prefix(_)) => {}
+        // A leading `..` on a relative path is kept (`../..` stays `../..`).
+        _ => out.push(".."),
+      },
       Component::Normal(part) => out.push(part),
     }
   }

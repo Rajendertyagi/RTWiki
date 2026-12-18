@@ -1,6 +1,6 @@
 use super::attachment_bytes::migrate_attachment_bytes_to_blobs;
 use super::attachments::{attachment_columns, ensure_bytes_stored_column, rebuild_attachments};
-use super::registry::{apply_migration, clear_required, required_migration_names};
+use super::registry::{apply_migration, publish_required};
 use crate::core::config::{
   backup_default_interval_hours, BACKUP_SLOTS, DEFAULT_PORT, SETTINGS_KEY_BACKUP_SLOTS,
   SETTINGS_KEY_CLOSE_BEHAVIOR, SETTINGS_KEY_REMEMBER_CLOSE_CHOICE, SETTINGS_KEY_SERVER_PORT,
@@ -16,17 +16,19 @@ use std::path::Path;
 
 /// Runs every migration in order. Returns the required migration names
 /// in application order (also available afterwards via
-/// [`required_migration_names`]).
+/// [`super::required_migration_names`], which keeps the first completed
+/// run's list).
 pub fn run_migrations(
   conn: &mut Connection,
   attachments_dir: &Path,
   logger: &dyn Logger,
 ) -> Result<Vec<String>> {
-  // Recomputed per run so a second bootstrap in one process reports its
-  // own migrations, not the previous instance's.
-  clear_required();
+  // Local to this run: concurrent runs on separate databases cannot
+  // observe or clear each other's progress. Published once, only when
+  // the run completes, so a reader never sees a partial list.
+  let mut required: Vec<String> = Vec::new();
 
-  apply_migration(conn, "001_create_pages", logger, |db| {
+  apply_migration(conn, "001_create_pages", &mut required, logger, |db| {
     db.execute_batch(
       "CREATE TABLE IF NOT EXISTS _migrations (\n\
          id INTEGER PRIMARY KEY AUTOINCREMENT,\n\
@@ -63,12 +65,12 @@ pub fn run_migrations(
     Ok(true)
   })?;
 
-  apply_migration(conn, "002_add_page_type", logger, |db| {
+  apply_migration(conn, "002_add_page_type", &mut required, logger, |db| {
     db.execute_batch("ALTER TABLE pages ADD COLUMN page_type TEXT NOT NULL DEFAULT 'rich'")?;
     Ok(true)
   })?;
 
-  apply_migration(conn, "003_page_hierarchy", logger, |db| {
+  apply_migration(conn, "003_page_hierarchy", &mut required, logger, |db| {
     db.execute_batch(
       "ALTER TABLE pages ADD COLUMN parent_id TEXT REFERENCES pages(id) ON DELETE SET NULL",
     )?;
@@ -96,7 +98,7 @@ pub fn run_migrations(
     Ok(true)
   })?;
 
-  apply_migration(conn, "004_page_links", logger, |db| {
+  apply_migration(conn, "004_page_links", &mut required, logger, |db| {
     db.execute_batch(
       "CREATE TABLE IF NOT EXISTS page_links (\n\
          source_id TEXT NOT NULL,\n\
@@ -108,7 +110,7 @@ pub fn run_migrations(
     Ok(true)
   })?;
 
-  apply_migration(conn, "005_schedule", logger, |db| {
+  apply_migration(conn, "005_schedule", &mut required, logger, |db| {
     db.execute_batch(
       "CREATE TABLE IF NOT EXISTS schedule_entries (\n\
          id TEXT PRIMARY KEY,\n\
@@ -155,7 +157,7 @@ pub fn run_migrations(
     Ok(true)
   })?;
 
-  apply_migration(conn, "006_attachments", logger, |db| {
+  apply_migration(conn, "006_attachments", &mut required, logger, |db| {
     db.execute_batch(
       "CREATE TABLE IF NOT EXISTS attachments (\n\
          id TEXT PRIMARY KEY,\n\
@@ -172,49 +174,67 @@ pub fn run_migrations(
   })?;
 
   // 007/008: outside applyMigration (see migrate_attachment_bytes_to_blobs).
-  migrate_attachment_bytes_to_blobs(conn, attachments_dir, logger)?;
+  migrate_attachment_bytes_to_blobs(conn, attachments_dir, &mut required, logger)?;
 
-  apply_migration(conn, "009_document_attachments", logger, |db| {
-    db.execute_batch("ALTER TABLE attachments ADD COLUMN kind TEXT NOT NULL DEFAULT 'image'")?;
-    db.execute_batch("ALTER TABLE attachments ADD COLUMN extracted_text TEXT")?;
-    Ok(true)
-  })?;
+  apply_migration(
+    conn,
+    "009_document_attachments",
+    &mut required,
+    logger,
+    |db| {
+      db.execute_batch("ALTER TABLE attachments ADD COLUMN kind TEXT NOT NULL DEFAULT 'image'")?;
+      db.execute_batch("ALTER TABLE attachments ADD COLUMN extracted_text TEXT")?;
+      Ok(true)
+    },
+  )?;
 
-  apply_migration(conn, "010_mindmap_pages_to_diagram", logger, |db| {
-    db.execute_batch("UPDATE pages SET page_type = 'diagram' WHERE page_type = 'mindmap'")?;
-    Ok(true)
-  })?;
+  apply_migration(
+    conn,
+    "010_mindmap_pages_to_diagram",
+    &mut required,
+    logger,
+    |db| {
+      db.execute_batch("UPDATE pages SET page_type = 'diagram' WHERE page_type = 'mindmap'")?;
+      Ok(true)
+    },
+  )?;
 
-  apply_migration(conn, "011_signatureless_attachment_bytes", logger, |db| {
-    // `bytes_stored` is added unconditionally and idempotently *before*
-    // the stand-down check, and `stored_name` is made nullable
-    // (preserving values) so an insert omitting it can succeed while
-    // the backfill is still pending.
-    ensure_bytes_stored_column(db)?;
-    let stored_name_column = attachment_columns(db)?
-      .into_iter()
-      .find(|c| c.name == "stored_name");
-    if let Some(column) = stored_name_column {
-      if column.notnull == 1 {
-        rebuild_attachments(db, None, &["stored_name"])?;
+  apply_migration(
+    conn,
+    "011_signatureless_attachment_bytes",
+    &mut required,
+    logger,
+    |db| {
+      // `bytes_stored` is added unconditionally and idempotently *before*
+      // the stand-down check, and `stored_name` is made nullable
+      // (preserving values) so an insert omitting it can succeed while
+      // the backfill is still pending.
+      ensure_bytes_stored_column(db)?;
+      let stored_name_column = attachment_columns(db)?
+        .into_iter()
+        .find(|c| c.name == "stored_name");
+      if let Some(column) = stored_name_column {
+        if column.notnull == 1 {
+          rebuild_attachments(db, None, &["stored_name"])?;
+        }
+        // Stand down: commit idempotent work, record nothing.
+        return Ok(false);
       }
-      // Stand down: commit idempotent work, record nothing.
-      return Ok(false);
-    }
-    // `stored_name` is gone. Make `data` nullable when 008 left it
-    // NOT NULL, preserving every column present now.
-    let data_column = attachment_columns(db)?
-      .into_iter()
-      .find(|c| c.name == "data");
-    if let Some(column) = data_column {
-      if column.notnull == 1 {
-        rebuild_attachments(db, None, &["data"])?;
+      // `stored_name` is gone. Make `data` nullable when 008 left it
+      // NOT NULL, preserving every column present now.
+      let data_column = attachment_columns(db)?
+        .into_iter()
+        .find(|c| c.name == "data");
+      if let Some(column) = data_column {
+        if column.notnull == 1 {
+          rebuild_attachments(db, None, &["data"])?;
+        }
       }
-    }
-    Ok(true)
-  })?;
+      Ok(true)
+    },
+  )?;
 
-  apply_migration(conn, "012_create_settings", logger, |db| {
+  apply_migration(conn, "012_create_settings", &mut required, logger, |db| {
     db.execute_batch(
       "CREATE TABLE IF NOT EXISTS settings (\n\
          key TEXT PRIMARY KEY,\n\
@@ -249,9 +269,14 @@ pub fn run_migrations(
     Ok(true)
   })?;
 
-  apply_migration(conn, "013_create_import_sources", logger, |db| {
-    db.execute_batch(
-      "CREATE TABLE IF NOT EXISTS import_sources (\n\
+  apply_migration(
+    conn,
+    "013_create_import_sources",
+    &mut required,
+    logger,
+    |db| {
+      db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS import_sources (\n\
          id TEXT PRIMARY KEY,\n\
          page_id TEXT NOT NULL,\n\
          attachment_id TEXT NOT NULL,\n\
@@ -262,20 +287,27 @@ pub fn run_migrations(
          mime_type TEXT NOT NULL,\n\
          created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))\n\
        )",
-    )?;
-    db.execute_batch(
-      "CREATE INDEX IF NOT EXISTS idx_import_sources_page ON import_sources(page_id)",
-    )?;
-    Ok(true)
-  })?;
+      )?;
+      db.execute_batch(
+        "CREATE INDEX IF NOT EXISTS idx_import_sources_page ON import_sources(page_id)",
+      )?;
+      Ok(true)
+    },
+  )?;
 
-  apply_migration(conn, "014_soft_delete_attachments", logger, |db| {
-    db.execute_batch("ALTER TABLE attachments ADD COLUMN deleted_at TEXT")?;
-    db.execute_batch("CREATE INDEX idx_attachments_deleted_at ON attachments(deleted_at)")?;
-    Ok(true)
-  })?;
+  apply_migration(
+    conn,
+    "014_soft_delete_attachments",
+    &mut required,
+    logger,
+    |db| {
+      db.execute_batch("ALTER TABLE attachments ADD COLUMN deleted_at TEXT")?;
+      db.execute_batch("CREATE INDEX idx_attachments_deleted_at ON attachments(deleted_at)")?;
+      Ok(true)
+    },
+  )?;
 
-  apply_migration(conn, "015_recovery_data", logger, |db| {
+  apply_migration(conn, "015_recovery_data", &mut required, logger, |db| {
     db.execute_batch(
       "CREATE TABLE page_revisions (\n\
          id TEXT PRIMARY KEY,\n\
@@ -317,7 +349,7 @@ pub fn run_migrations(
     Ok(true)
   })?;
 
-  apply_migration(conn, "016_note_identity", logger, |db| {
+  apply_migration(conn, "016_note_identity", &mut required, logger, |db| {
     db.execute_batch("ALTER TABLE pages ADD COLUMN icon TEXT")?;
     db.execute_batch("ALTER TABLE pages ADD COLUMN color TEXT")?;
     db.execute_batch("ALTER TABLE page_revisions ADD COLUMN icon TEXT")?;
@@ -325,17 +357,24 @@ pub fn run_migrations(
     Ok(true)
   })?;
 
-  apply_migration(conn, "017_template_snippet_flags", logger, |db| {
-    db.execute_batch("ALTER TABLE pages ADD COLUMN is_template INTEGER NOT NULL DEFAULT 0")?;
-    db.execute_batch("ALTER TABLE pages ADD COLUMN is_snippet INTEGER NOT NULL DEFAULT 0")?;
-    db.execute_batch(
-      "ALTER TABLE page_revisions ADD COLUMN is_template INTEGER NOT NULL DEFAULT 0",
-    )?;
-    db.execute_batch(
-      "ALTER TABLE page_revisions ADD COLUMN is_snippet INTEGER NOT NULL DEFAULT 0",
-    )?;
-    Ok(true)
-  })?;
+  apply_migration(
+    conn,
+    "017_template_snippet_flags",
+    &mut required,
+    logger,
+    |db| {
+      db.execute_batch("ALTER TABLE pages ADD COLUMN is_template INTEGER NOT NULL DEFAULT 0")?;
+      db.execute_batch("ALTER TABLE pages ADD COLUMN is_snippet INTEGER NOT NULL DEFAULT 0")?;
+      db.execute_batch(
+        "ALTER TABLE page_revisions ADD COLUMN is_template INTEGER NOT NULL DEFAULT 0",
+      )?;
+      db.execute_batch(
+        "ALTER TABLE page_revisions ADD COLUMN is_snippet INTEGER NOT NULL DEFAULT 0",
+      )?;
+      Ok(true)
+    },
+  )?;
 
-  Ok(required_migration_names())
+  publish_required(required.clone());
+  Ok(required)
 }

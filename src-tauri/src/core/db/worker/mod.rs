@@ -37,8 +37,8 @@ use crate::core::db::checkpoint::FullSaveResult;
 use crate::core::logging::SharedLogger;
 use rusqlite::Connection;
 use std::path::PathBuf;
-use std::sync::{Condvar, Mutex};
-use tokio::sync::mpsc;
+use std::sync::Mutex;
+use tokio::sync::{mpsc, Notify};
 
 /// Bounded number of jobs queued for the DB worker before submitters
 /// wait. One desktop user; this bounds memory, not throughput.
@@ -91,6 +91,11 @@ enum LifecycleState {
   /// A close timed out: the detached thread still owns the connection until
   /// its completion is received from `detached_close`.
   Detached,
+  /// A join was cancelled or panicked, so the old thread's exit is
+  /// unconfirmed and its completion channel is gone. Spawning a second owner
+  /// of the same SQLite file is never safe in this state, so a reopen is
+  /// refused (SQLite's concurrent-handle/close rules).
+  DetachedUnconfirmed,
   /// No live worker and no detached thread pending; a reopen may spawn.
   Closed,
 }
@@ -107,8 +112,10 @@ enum LifecycleState {
 pub struct DbWorker {
   lifecycle: Mutex<LifecycleState>,
   /// Signalled whenever `lifecycle` changes, so a close/reopen that has to
-  /// wait for another transition can sleep instead of polling.
-  lifecycle_changed: Condvar,
+  /// wait for another transition can await instead of polling. `Notify`
+  /// rather than `Condvar`: the waiters are async, and blocking a Tokio
+  /// worker thread on a condition variable would starve the runtime.
+  lifecycle_changed: std::sync::Arc<Notify>,
   sender: Mutex<Option<mpsc::Sender<Job>>>,
   handle: Mutex<Option<WorkerThread>>,
   /// Completion channel of a close that timed out. The detached thread still
@@ -340,14 +347,19 @@ mod tests {
       // is still joining an older worker.
       match reopen_result {
         Ok(()) => {
-          let probe = worker
+          // Reopen finished first, but the racing close may legitimately have
+          // closed the new worker afterwards: the probe either serves (1) or
+          // observes a shut-down worker. No other error is acceptable.
+          match worker
             .submit(|conn| Ok(conn.query_row("SELECT 1", [], |row| row.get::<_, i64>(0))?))
-            .await;
-          assert_eq!(
-            probe.expect("the reopened worker serves"),
-            1,
-            "round {round}"
-          );
+            .await
+          {
+            Ok(value) => assert_eq!(value, 1, "round {round}"),
+            Err(err) => assert!(
+              matches!(err, CoreError::WorkerShutdown),
+              "round {round}: unexpected probe error: {err:?}"
+            ),
+          }
         }
         Err(err) => {
           assert!(
@@ -385,6 +397,59 @@ mod tests {
     let moved = dir.join("rtwiki.released.sqlite");
     std::fs::rename(&database, &moved)
       .expect("no worker may still hold the database file open after the final close");
+    let _ = std::fs::remove_dir_all(&dir);
+  }
+
+  /// Two callers settling the same detached close: the one that takes the
+  /// completion channel must claim the lifecycle (`Closing`), so the other
+  /// waits instead of concluding the channel was lost and bricking the handle.
+  #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+  async fn two_callers_settling_a_detached_close_do_not_brick_the_handle() {
+    let dir = temp_root("detached-race");
+    let worker = Arc::new(start_worker(&dir).await);
+
+    // Create a real detached close: hold the worker in a job past a tiny deadline.
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let held = {
+      let worker = worker.clone();
+      tokio::spawn(async move {
+        worker
+          .submit(move |conn| {
+            let _ = release_rx.recv();
+            conn.execute_batch("SELECT 1")?;
+            Ok(())
+          })
+          .await
+      })
+    };
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let first = worker.close(Duration::from_millis(10)).await;
+    assert!(!first.closed, "the held job outlives the deadline");
+    assert_eq!(
+      *worker.lifecycle.lock().expect("lifecycle"),
+      LifecycleState::Detached
+    );
+
+    let closer = {
+      let worker = worker.clone();
+      tokio::spawn(async move { worker.close(Duration::from_millis(50)).await })
+    };
+    let reopener = {
+      let worker = worker.clone();
+      tokio::spawn(async move { worker.reopen(Duration::from_millis(50)).await })
+    };
+    release_tx.send(()).expect("release the held job");
+    let _ = held.await.expect("held task joins");
+    let _ = closer.await.expect("closer joins");
+    let _ = reopener.await.expect("reopener joins");
+
+    // Neither caller may have concluded the channel was lost: a later reopen works.
+    worker
+      .reopen(Duration::from_secs(10))
+      .await
+      .expect("the handle is not bricked by a concurrent settlement");
+    let close = worker.close(Duration::from_secs(10)).await;
+    assert!(close.closed);
     let _ = std::fs::remove_dir_all(&dir);
   }
 

@@ -1,4 +1,65 @@
 use super::*;
+use rtwiki_lib::core::logging::{LogContext, Logger, SharedLogger};
+
+/// Records every log line (message + stringified context) so a test can
+/// assert which per-row failure the backfill reported.
+#[derive(Default)]
+struct CapturingLogger {
+  lines: std::sync::Mutex<Vec<String>>,
+}
+
+impl CapturingLogger {
+  fn record(&self, message: &str, context: LogContext<'_>) {
+    let context = context
+      .iter()
+      .map(|(key, value)| format!("{key}={value}"))
+      .collect::<Vec<_>>()
+      .join(" ");
+    self
+      .lines
+      .lock()
+      .expect("captured lines")
+      .push(format!("{message} {context}"));
+  }
+
+  fn joined(&self) -> String {
+    self.lines.lock().expect("captured lines").join("\n")
+  }
+}
+
+impl Logger for CapturingLogger {
+  fn info(&self, message: &str, context: LogContext<'_>) {
+    self.record(message, context);
+  }
+  fn warn(&self, message: &str, context: LogContext<'_>) {
+    self.record(message, context);
+  }
+  fn error(&self, message: &str, context: LogContext<'_>) {
+    self.record(message, context);
+  }
+}
+
+/// Makes new handles to `path` unreadable while `metadata` still works.
+/// The returned value must stay alive while the read would happen.
+#[cfg(windows)]
+fn deny_read(path: &Path) -> std::fs::File {
+  use std::os::windows::fs::OpenOptionsExt;
+  std::fs::OpenOptions::new()
+    .read(true)
+    .share_mode(0)
+    .open(path)
+    .expect("open deny-read handle")
+}
+
+#[cfg(unix)]
+fn deny_read(path: &Path) -> std::fs::File {
+  use std::os::unix::fs::PermissionsExt;
+  let handle = std::fs::File::open(path).expect("open before denying reads");
+  let mut permissions = std::fs::metadata(path).expect("metadata").permissions();
+  permissions.set_mode(0o000);
+  std::fs::set_permissions(path, permissions).expect("deny reads");
+  handle
+}
 
 /// Hand-builds a pre-007 database: post-006 schema, `_migrations`
 /// 001–006 recorded, one legacy attachment row pointing at a file.
@@ -271,6 +332,60 @@ async fn pre014_vacuum_branch_enables_auto_vacuum_and_backfills() {
   assert_eq!(names, EXPECTED_MIGRATIONS.to_vec());
   assert!(names.iter().any(|n| n == "007_attachment_blobs"));
   assert!(names.iter().any(|n| n == "008_drop_stored_name"));
+
+  let result = worker.shutdown(Duration::from_secs(5)).await;
+  assert!(result.ok, "shutdown: {result:?}");
+}
+
+// (5d) Group D finding 10: the metadata size is checked before the file is
+// read. The file is held unreadable, so a read would fail with "att1:
+// Error"; the size-mismatch message proves no read was attempted.
+#[tokio::test]
+async fn pre007_size_mismatch_is_reported_without_reading_the_file() {
+  let _guard = MIGRATION_LOCK.lock().await;
+  let temp = TempDir::new();
+  let (db_path, attachments_dir) = db_and_attachments(&temp);
+  build_pre007_db(&db_path, &attachments_dir, true, true);
+
+  // The row records 5 bytes; grow the file to 8, then deny new reads.
+  let path = attachments_dir.join("img1.png");
+  std::fs::write(&path, [1u8, 2, 3, 4, 5, 6, 7, 8]).expect("grow legacy file");
+  let deny_read = deny_read(&path);
+
+  let captured = Arc::new(CapturingLogger::default());
+  let logger: SharedLogger = captured.clone();
+  let worker = DbWorker::start(db_path, attachments_dir, logger)
+    .await
+    .expect("startup must succeed despite the unreadable file");
+
+  drop(deny_read);
+
+  let cols = table_columns(&worker, "attachments").await;
+  assert!(
+    cols.iter().any(|c| c == "stored_name"),
+    "stored_name retained while the backfill is incomplete: {cols:?}"
+  );
+  let data: Option<Vec<u8>> = worker
+    .submit(|conn| {
+      Ok(
+        conn.query_row("SELECT data FROM attachments WHERE id = 'att1'", [], |r| {
+          r.get(0)
+        })?,
+      )
+    })
+    .await
+    .expect("read pending row");
+  assert_eq!(data, None, "no bytes copied on a size mismatch");
+
+  let lines = captured.joined();
+  assert!(
+    lines.contains("att1: 8 bytes on disk, 5 recorded"),
+    "the mismatch is reported from metadata: {lines}"
+  );
+  assert!(
+    !lines.contains("att1: Error"),
+    "the file was never read (a read would have failed): {lines}"
+  );
 
   let result = worker.shutdown(Duration::from_secs(5)).await;
   assert!(result.ok, "shutdown: {result:?}");

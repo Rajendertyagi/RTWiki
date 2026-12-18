@@ -16,13 +16,16 @@
 //!   the migration, so the next boot retries it.
 //!
 //! `applyMigration` itself: `BEGIN IMMEDIATE`, create `_migrations` if
-//! absent, populate the required set on **both** paths (already-applied
-//! and newly applied), record only on completion, stand-down commits
-//! without recording, error → `ROLLBACK` + log + propagate.
+//! absent, record the name in the run's local required list on **both**
+//! paths (already-applied and newly applied), record only on completion,
+//! stand-down commits without recording, error → `ROLLBACK` + log +
+//! propagate.
 //!
-//! The required set is *derived from the calls* (populated as
-//! `run_migrations` walks them, cleared per run), never a hand-written
-//! second list — see [`required_migration_names`].
+//! The required list is *derived from the calls* (threaded through the
+//! run as a local `Vec`), never a hand-written second list. It is
+//! published once process-wide when a run completes, so
+//! [`required_migration_names`] is empty before the first run and never
+//! exposes a partial list.
 
 mod attachment_bytes;
 mod attachments;

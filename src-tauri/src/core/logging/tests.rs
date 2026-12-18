@@ -123,6 +123,54 @@ fn file_logger_console_mirror_is_opt_in() {
 }
 
 #[test]
+fn file_logger_close_releases_the_file_handle() {
+  let root = temp_root("logger-close");
+  let path = root.join("rtwiki.log");
+  let logger = std::sync::Arc::new(FileLogger::new(path.clone(), LoggerOptions::default()));
+  let clone = logger.clone();
+  logger.info("before close", &[("event", json!("test"))]);
+  logger.close();
+  clone.info("after close", &[("event", json!("test"))]);
+  // Windows: an open handle blocks the rename; close() must release it even
+  // while another Arc clone of the logger is alive.
+  std::fs::rename(&path, root.join("moved.log")).expect("the handle was released");
+  let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn rotation_uses_the_tracked_size() {
+  let root = temp_root("sink-size");
+  let log_path = root.join("rtwiki.log");
+  let sink = RotatingJsonlSink::new(
+    log_path.clone(),
+    LoggerOptions {
+      max_bytes: 60,
+      max_rotated_files: 2,
+    },
+  );
+  // 20-byte lines plus the newline are 21 bytes each: two fit (42), the third
+  // crosses 60 only if the size is tracked rather than re-stat'ed stale.
+  assert!(sink.append_line(&"a".repeat(20)));
+  assert!(sink.append_line(&"b".repeat(20)));
+  assert!(!rotated_path_for(&log_path, 1).exists());
+  assert!(sink.append_line(&"c".repeat(20)));
+  assert!(
+    rotated_path_for(&log_path, 1).exists(),
+    "rotation happened at the tracked bound"
+  );
+  let current = std::fs::metadata(&log_path).map(|m| m.len()).unwrap_or(0);
+  assert_eq!(
+    current, 21,
+    "the tracked size matches the file after rotation"
+  );
+  let rotated = std::fs::metadata(rotated_path_for(&log_path, 1))
+    .map(|m| m.len())
+    .unwrap_or(0);
+  assert_eq!(rotated, 42, "the rotated file holds the two earlier lines");
+  let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
 fn sanitize_is_stable_across_repeated_calls() {
   let ctx = PathRedactionContext {
     repo_root: Some(PathBuf::from("C:/work/rtwiki")),
@@ -136,6 +184,48 @@ fn sanitize_is_stable_across_repeated_calls() {
       first
     );
   }
+}
+
+#[test]
+fn sanitize_respects_directory_boundaries() {
+  let ctx = PathRedactionContext {
+    repo_root: Some(PathBuf::from("D:/work/notes")),
+    exe_dir: None,
+  };
+  // A sibling whose name merely starts with the prefix is not rewritten.
+  assert_eq!(
+    sanitize_path_for_log("D:/work/notes-old/wiki.db", &ctx),
+    "D:/work/notes-old/wiki.db"
+  );
+  // The exact directory and its children are redacted, in both separator forms.
+  assert_eq!(
+    sanitize_path_for_log("D:\\work\\notes\\wiki.db", &ctx),
+    "<repo>/wiki.db"
+  );
+  assert_eq!(sanitize_path_for_log("d:/WORK/NOTES", &ctx), "<repo>");
+}
+
+#[test]
+fn redact_paths_in_text_handles_embedded_paths_and_boundaries() {
+  let ctx = PathRedactionContext {
+    repo_root: Some(PathBuf::from("D:/work/notes")),
+    exe_dir: Some(PathBuf::from("D:/work/app")),
+  };
+  // Paths mid-sentence, in both separator forms, case-insensitively.
+  assert_eq!(
+    redact_paths_in_text("failed to open D:\\work\\notes\\data\\wiki.db", &ctx),
+    "failed to open <repo>\\data\\wiki.db"
+  );
+  assert_eq!(
+    redact_paths_in_text("failed to open d:/WORK/NOTES/data/wiki.db", &ctx),
+    "failed to open <repo>/data/wiki.db"
+  );
+  // Sibling directories sharing the prefix are not corrupted.
+  assert_eq!(
+    redact_paths_in_text("see D:/work/notes-old/x and D:/work/app2/y", &ctx),
+    "see D:/work/notes-old/x and D:/work/app2/y"
+  );
+  assert_eq!(redact_paths_in_text("no paths here", &ctx), "no paths here");
 }
 
 #[test]

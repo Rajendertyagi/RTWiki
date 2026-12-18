@@ -2,40 +2,41 @@ use crate::core::error::Result;
 use crate::core::logging::Logger;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::json;
-use std::sync::{Mutex, OnceLock};
+use std::sync::OnceLock;
 
 // ---------------------------------------------------------------------------
 // Required-migration set (derived from the calls, as in TypeScript)
 // ---------------------------------------------------------------------------
 
-fn required_set() -> &'static Mutex<Vec<String>> {
-  static REQUIRED: OnceLock<Mutex<Vec<String>>> = OnceLock::new();
-  REQUIRED.get_or_init(|| Mutex::new(Vec::new()))
-}
+/// The required-migration list of the first [`run_migrations`] that
+/// completed in this process. Nothing writes it while a run is in
+/// flight, so a reader can only see the empty pre-run value or one
+/// complete list — never a partial one. A later run's identical list is
+/// discarded.
+static REQUIRED: OnceLock<Vec<String>> = OnceLock::new();
 
-pub(super) fn required_add(name: &str) {
-  if let Ok(mut set) = required_set().lock() {
-    if !set.iter().any(|n| n == name) {
-      set.push(name.to_string());
-    }
+/// Adds `name` to this run's local required list. Deduplicated because
+/// 008 is reached both at 007/008 entry and again from
+/// [`super::attachments::drop_stored_name`].
+pub(super) fn record_required(required: &mut Vec<String>, name: &str) {
+  if !required.iter().any(|n| n == name) {
+    required.push(name.to_string());
   }
 }
 
-pub(super) fn clear_required() {
-  if let Ok(mut set) = required_set().lock() {
-    set.clear();
-  }
+/// Publishes a completed run's required list. `OnceLock::set` keeps the
+/// first completed run's list; a later run's `Err` is deliberately
+/// ignored because every run in one build derives the same list.
+pub(super) fn publish_required(required: Vec<String>) {
+  let _ = REQUIRED.set(required);
 }
 
-/// Migration names this build requires, in application order. Populated
-/// by [`run_migrations`] as it walks the migrations (including 007/008 at
-/// entry to the blob backfill), so it reflects what this build insists
-/// on rather than what a list claims — it cannot drift from the calls.
+/// Migration names this build requires, in application order. Published
+/// once by the first completed [`run_migrations`]; **empty before any run
+/// in the process**. Derivation stays in the calls (see
+/// [`record_required`]), so it cannot drift from them.
 pub fn required_migration_names() -> Vec<String> {
-  required_set()
-    .lock()
-    .map(|set| set.clone())
-    .unwrap_or_default()
+  REQUIRED.get().cloned().unwrap_or_default()
 }
 // ---------------------------------------------------------------------------
 // applyMigration
@@ -48,6 +49,7 @@ pub fn required_migration_names() -> Vec<String> {
 pub(super) fn apply_migration<F>(
   conn: &mut Connection,
   name: &str,
+  required: &mut Vec<String>,
   logger: &dyn Logger,
   up: F,
 ) -> Result<()>
@@ -72,7 +74,7 @@ where
       .optional()?;
     // Recorded on both paths: an already-applied migration is just as
     // much part of the required set as one applied a moment ago.
-    required_add(name);
+    record_required(required, name);
     if existing.is_some() {
       conn.execute_batch("COMMIT")?;
       logger.info(

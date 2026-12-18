@@ -1,4 +1,4 @@
-use super::registry::required_add;
+use super::registry::record_required;
 use crate::core::db::pragmas::ensure_storage_pragmas;
 use crate::core::error::{CoreError, Result};
 use crate::core::logging::Logger;
@@ -234,9 +234,13 @@ pub(super) fn ensure_auto_vacuum(conn: &Connection, logger: &dyn Logger) -> Resu
 /// Recorded in `_migrations` only when the drop actually commits. A
 /// failure inside the rebuild transaction is logged, not thrown: the
 /// database is still correct and the application still works.
-pub(super) fn drop_stored_name(conn: &Connection, logger: &dyn Logger) -> Result<()> {
+pub(super) fn drop_stored_name(
+  conn: &Connection,
+  required: &mut Vec<String>,
+  logger: &dyn Logger,
+) -> Result<()> {
   let name = "008_drop_stored_name";
-  required_add(name);
+  record_required(required, name);
   if !has_attachment_column(conn, "stored_name")? {
     conn.execute(
       "INSERT OR IGNORE INTO _migrations (name) VALUES (?1)",

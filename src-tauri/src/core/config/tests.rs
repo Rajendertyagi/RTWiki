@@ -96,6 +96,33 @@ fn normalize_path_resolves_dot_segments_lexically() {
 }
 
 #[test]
+fn normalize_path_clamps_at_roots_and_keeps_relative_parents() {
+  // Relative paths keep every leading `..` (Node keeps them too).
+  assert_eq!(normalize_path(Path::new("../..")), PathBuf::from("../.."));
+  assert_eq!(
+    normalize_path(Path::new("../../x")),
+    PathBuf::from("../../x")
+  );
+  // Rooted paths clamp at the root instead of pushing `..` onto it.
+  assert_eq!(normalize_path(Path::new("/../../x")), PathBuf::from("/x"));
+  // Windows drive roots clamp for odd and even `..` counts alike.
+  assert_eq!(
+    normalize_path(Path::new("C:\\..\\..\\x")),
+    PathBuf::from("C:/x")
+  );
+  assert_eq!(
+    normalize_path(Path::new("C:\\..\\..\\..\\x")),
+    PathBuf::from("C:/x")
+  );
+  // Mixed `.`/`..`: only real directory components are popped.
+  assert_eq!(normalize_path(Path::new("./a/../b/..")), PathBuf::from(""));
+  assert_eq!(
+    normalize_path(Path::new("a/../../b")),
+    PathBuf::from("../b")
+  );
+}
+
+#[test]
 fn backup_intervals_and_settings_keys_are_the_shared_values() {
   assert_eq!(BACKUP_SLOTS, ["daily", "weekly", "monthly"]);
   assert_eq!(backup_default_interval_hours("daily"), 24);

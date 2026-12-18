@@ -2,7 +2,7 @@ use super::{LogContext, LogLevel};
 use serde_json::{Map, Value};
 use std::io::Write;
 
-fn timestamp_now() -> String {
+pub(crate) fn timestamp_now() -> String {
   // TypeScript `new Date().toISOString()` shape: millisecond precision, Z.
   chrono::Utc::now()
     .format("%Y-%m-%dT%H:%M:%S%.3fZ")

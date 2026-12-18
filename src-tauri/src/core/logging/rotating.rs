@@ -15,6 +15,12 @@ struct RotatingInner {
   /// termination still loses nothing already written; closed only around
   /// rotation (Windows cannot rename an open file).
   file: Option<std::fs::File>,
+  /// Bytes in the current file, tracked while the handle is held so the size
+  /// check costs no syscall per line. Resynchronised from the file whenever a
+  /// handle is opened.
+  current_size: u64,
+  /// Set by [`RotatingJsonlSink::close`]: no further writes, and no reopening.
+  closed: bool,
 }
 impl RotatingInner {
   fn disable(&mut self, operation: &str) {
@@ -47,6 +53,8 @@ impl RotatingJsonlSink {
         enabled: true,
         warning_emitted: false,
         file: None,
+        current_size: 0,
+        closed: false,
       }),
     };
     sink.initialize_file();
@@ -64,8 +72,10 @@ impl RotatingJsonlSink {
         .create(true)
         .append(true)
         .open(&self.file_path)?;
+      let size = file.metadata().map(|m| m.len()).unwrap_or(0);
       if let Ok(mut inner) = self.inner.lock() {
         inner.file = Some(file);
+        inner.current_size = size;
       }
       Ok(())
     })();
@@ -83,7 +93,7 @@ impl RotatingJsonlSink {
       Ok(guard) => guard,
       Err(_) => return false,
     };
-    if !inner.enabled {
+    if !inner.enabled || inner.closed {
       return false;
     }
     let incoming = line.len() as u64 + 1;
@@ -94,7 +104,10 @@ impl RotatingJsonlSink {
         .append(true)
         .open(&self.file_path)
       {
-        Ok(file) => inner.file = Some(file),
+        Ok(file) => {
+          inner.current_size = file.metadata().map(|m| m.len()).unwrap_or(0);
+          inner.file = Some(file);
+        }
         Err(_) => {
           inner.disable("open log file");
           return false;
@@ -110,7 +123,10 @@ impl RotatingJsonlSink {
       .write_all(line.as_bytes())
       .and_then(|_| file.write_all(b"\n"))
     {
-      Ok(()) => true,
+      Ok(()) => {
+        inner.current_size += incoming;
+        true
+      }
       Err(_) => {
         inner.file = None;
         inner.disable("append to log file");
@@ -124,16 +140,13 @@ impl RotatingJsonlSink {
   /// would be exceeded. A failed shift aborts rotation (appending
   /// continues); a failed final rename warns once.
   fn rotate_if_needed(&self, incoming_bytes: u64, inner: &mut RotatingInner) {
-    let size = match std::fs::metadata(&self.file_path) {
-      Ok(meta) => meta.len(),
-      Err(_) => return,
-    };
-    if size + incoming_bytes <= self.max_bytes {
+    if inner.current_size + incoming_bytes <= self.max_bytes {
       return;
     }
     // Windows cannot rename an open file: drop the cached handle around the
     // rotation; the next append reopens (or recreates) the file.
     inner.file = None;
+    inner.current_size = 0;
     if self.max_rotated_files == 0 {
       // No rotated files retained: drop the current file so the bound holds.
       let _ = std::fs::remove_file(&self.file_path);
@@ -162,6 +175,17 @@ impl RotatingJsonlSink {
   /// `rtwiki-debug.jsonl` → `rtwiki-debug.1.jsonl`.
   fn rotated_path(&self, index: usize) -> PathBuf {
     rotated_path_for(&self.file_path, index)
+  }
+
+  /// Releases the open file handle and refuses further appends. On Windows an
+  /// open handle blocks renaming or deleting the log file, so a caller that
+  /// is finished with the sink (the `FileLogger` after `close`) must call
+  /// this rather than wait for every clone to drop.
+  pub fn close(&self) {
+    if let Ok(mut inner) = self.inner.lock() {
+      inner.closed = true;
+      inner.file = None;
+    }
   }
 }
 
