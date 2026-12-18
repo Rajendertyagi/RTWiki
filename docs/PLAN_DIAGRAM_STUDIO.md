@@ -17,19 +17,17 @@ This is the one plan to implement. The two older plan paths remain as short redi
 
 ## 1. Product decision
 
-RTWiki will have **one dedicated Diagram Studio and one visual canvas editor**.
+RTWiki will have **3 distinct page types in the New Page menu and sidebar tree**, powered by **one shared engine layer underneath** (no duplicate editor or converter code):
 
-- Excalidraw is the editor users create and modify diagrams in.
-- Mermaid 13 renders and edits Mermaid source diagrams.
-- Mermaid-to-Excalidraw converts the Mermaid families it supports into editable canvas elements.
-- Excaliplant converts supported PlantUML diagrams and a subset of Graphviz DOT into editable Excalidraw elements.
-- RTWiki owns the Studio shell, document persistence, templates, libraries, wiki links, import/export, AI actions and application integration.
+1. **Diagram page (existing — stays):** A **multi-diagram document/board** for notes where users can add multiple different diagrams, place them anywhere, resize them, and replace them freely (mixing Mermaid, PlantUML, Graphviz, and visual blocks).
+2. **Excalidraw page (new dedicated page type):** A full-page **single visual canvas** for creating and editing one Excalidraw diagram.
+3. **Excaliplant page (new dedicated page type):** A full-page **single PlantUML/DOT** page for writing, testing, converting, and editing one Excaliplant diagram.
 
-These are parts of one product, not four editors. Excaliplant and Mermaid-to-Excalidraw are converters, not pages or editor wrappers. No iframe, remote editor, separate diagram application, React Flow canvas or custom canvas engine is planned.
+Under the hood, all 3 page types share **one** Excalidraw React component/adapter, **one** Mermaid 13 source-render path, **one** converter module (`mermaid-to-excalidraw` + `excaliplant`), and **one** RTWiki persistence/autosave contract. No iframe, remote editor, React Flow canvas, or custom canvas engine is planned.
 
 ### Core rules
 
-1. **Visual-first:** a new Diagram page opens in the full canvas editor, not a source-text card grid.
+1. **Three clear page types (Option A):** *Diagram* (multi-diagram document for notes), *Excalidraw* (single freeform canvas), and *Excaliplant* (single PlantUML/DOT page) each appear separately in New Page and the sidebar tree — sharing one engine layer underneath.
 2. **Editable native document:** the Excalidraw scene is the canonical representation of a new visual diagram. SVG and PNG are exports/previews, not the saved editable document.
 3. **Source remains useful:** Mermaid, PlantUML and Graphviz source can be rendered and imported. Keep the original source with import metadata; do not pretend a manually edited canvas can always be converted back to identical source.
 4. **One shared pipeline per responsibility:** one Excalidraw adapter, one Mermaid source-render integration, one import adapter interface, one autosave path and one RTWiki document schema.
@@ -185,11 +183,14 @@ Keep the schema Zod-validated and versioned. Unknown future versions must not be
 
 ### Diagram pages and Rich Notes
 
-- New Diagram pages open directly into one editable Studio scene. Use frames for sections and presentation order rather than rebuilding the old source-card grid.
-- Read existing visual-page v1/v2 source documents through the current compatibility path. New native scenes use a new visual-page schema version.
+- Keep the **existing Diagram page** as a multi-diagram document/board (place, move, resize, and replace multiple diagrams anywhere on the page).
+- New **Excalidraw** and **Excaliplant** pages open directly into a single dedicated full-page scene.
+- Register both new page types consistently across **Rust (`src-tauri/`)** and **TypeScript (`src/shared/`, `src/web/`)**: page-type enums, sidebar icons, New Page dialog, filters, search, and templates.
+- Read existing visual-page source documents only if encountered; RTWiki is still under active development, so use **one clean native diagram format** going forward without heavy v1/v2 compatibility scaffolding.
 - Do not automatically convert stored Mermaid, PlantUML or Graphviz source on read or application startup. Add an explicit Import/Convert action that previews the result before applying it.
 - Add one native visual-diagram block to Rich Notes. It shows a compact preview and an **Open in Studio** action; the full editor is not embedded in every note.
-- Decide during D0/D1 whether a Rich Note stores a compact scene inline or references a Diagram page. Prefer one canonical document, not duplicated scene copies.
+- **Rich Note storage decision (locked):** Store each diagram once as one canonical Diagram document and embed a preview/link inside Rich Notes (no duplicated scene JSON).
+- **Rust backend & save limit (update together with TS):** Update `src-tauri/src/features/pages/diagrams/visual_page.rs`, `edit.rs`, and `extraction.rs` alongside `src/shared/schemas/visual-page-content.ts`. Raise `MAX_PAGE_JSON_BODY_BYTES` (`src-tauri/src/core/config/constants.rs`, currently `4 * 1024 * 1024`) if needed for large scenes; keep image binaries in attachments.
 - Keep page rename, move, trash, restore, revisions, backlinks, search and attachment lifecycle aligned with the existing page model.
 
 ### Embedded preview sizing contract
@@ -240,15 +241,19 @@ The existing `renderDiagramSvg` dispatcher remains the source-render seam for Me
 
 Use the official `@excalidraw/mermaid-to-excalidraw` v3 API behind the shared import adapter. The typical flow parses Mermaid into element data, converts those elements into Excalidraw elements, then loads them into the active scene through the Excalidraw API.
 
-**Editable coverage confirmed by the official support matrix:**
+**Editable coverage verified by official docs & test-repo spike (`@excalidraw/mermaid-to-excalidraw@3.6.0`, MIT, 2026-11-04):**
 
-- Flowcharts, including its swimlane support.
-- Sequence diagrams.
-- Class diagrams.
-- ER diagrams.
-- State diagrams.
+- Flowcharts, including its swimlane support (`4/4` arrows bound in spike).
+- Sequence diagrams (`0/4` arrows bound in spike).
+- Class diagrams (`2/2` arrows bound in spike).
+- ER diagrams (`2/2` arrows bound in spike).
+- State diagrams (`6/6` arrows bound in spike).
+- Gantt charts (native shapes in spike, `26` elements).
+- Quadrant charts (native shapes in spike, `17` elements).
 
-The converter can represent other supported Mermaid types as an image rather than individually editable objects. That is a valid import fallback, but it must be visibly reported as an image/static import. Do not claim that all 34 Mermaid types become editable through this library.
+Pie and Mindmap returned labeled image fallbacks (`1` image element, `imageFallback: true`). The converter can represent other supported Mermaid types as an image rather than individually editable objects. That is a valid import fallback, but it must be visibly reported as an image/static import. Do not claim that all 34 Mermaid types become editable through this library.
+
+*Rejected alternatives (do not retry):* `svg-to-excalidraw@0.0.2` (unmaintained since 2021; turns all text labels into raw paths with `0` text elements) and `@swiftlysingh/excalidraw-cli@1.7.0` (Node-only CLI; DOT failed under Bun; no PlantUML support).
 
 Import workflow:
 1. Detect/parse the Mermaid source and show the inferred diagram family.
@@ -270,7 +275,7 @@ Use `@grethel-labs/excaliplant` as the first PlantUML and DOT-to-Excalidraw adap
 - Its Graphviz DOT parser is a subset: graph/digraph, common node/edge attributes, chains, defaults, clusters and rank direction. It uses ELK layout rather than Graphviz, so layout and some grammar semantics will differ. Do not describe this as complete Graphviz support.
 - Preserve diagnostics and show unsupported constructs. Never silently claim that a partial conversion is exact.
 
-**Package availability needs a real check before pinning:** at this research snapshot GitHub shows an Excaliplant v1.15.1 release, while the npm package listing still reports 0.19.5 as its latest indexed package version. Confirm the actual npm registry version and tarball contents with the release metadata before adding the dependency. The repository package declares Node.js 20+ and has a lazily loaded native PNG renderer; test the root conversion API in RTWiki's Bun/Vite environment and avoid importing the PNG-only path into the browser unless required.
+**Verified package availability (test-repo spike, 2026-12-19):** `@grethel-labs/excaliplant@1.15.1` (MIT, published `2026-12-13`) is live on npm and passed browser/Vite PlantUML and DOT conversion when aliasing/stubbing `@resvg/resvg-js` in `vite.config.ts`. In Bun/Node probes `renderPlantUml` returned `0` elements — use the browser conversion path only.
 
 The existing RTWiki PlantUML and Graphviz renderer engines remain in place for rendering source-based documents. Excaliplant is an import/conversion library; it does not replace `@plantuml/core`, `@viz-js/viz`, the shared dispatcher or their existing display behaviour.
 
@@ -368,7 +373,7 @@ Each phase is a separately reviewed change. Do not implement the entire Studio a
 - Define the versioned RTWiki diagram schema and Zod validators.
 - Define one canvas adapter so page components do not import Excalidraw internals directly.
 - Add scene serialization/restore, stable document IDs, object `customData`, source-artifact records and attachment references.
-- Add the new visual-page schema version while keeping the existing v1/v2 source readers.
+- Add the new visual-page schema version in **both** TypeScript (`src/shared/schemas/visual-page-content.ts`) and Rust (`src-tauri/src/features/pages/diagrams/visual_page.rs`, `edit.rs`, `extraction.rs`), raising `MAX_PAGE_JSON_BODY_BYTES` (`src-tauri/src/core/config/constants.rs`) if needed. Use one clean native format going forward without heavy v1/v2 compatibility scaffolding.
 - Connect scene changes to the existing autosave/CAS/revision/backup lifecycle.
 - Add test fixtures for empty scenes, shapes, bound arrows, groups, frames, images, imports and unknown schema versions.
 
@@ -401,6 +406,7 @@ Each phase is a separately reviewed change. Do not implement the entire Studio a
 ### Phase D3 — Mermaid 13 source workflow
 
 **Work**
+- **First (before code changes):** Publish a superseding ADR for `ADR-012` and update `AGENTS.md` §9 to authorize trusted local `securityLevel: 'loose'`, `htmlLabels`, and `interactions`.
 - Upgrade Mermaid 12.3.0 to exact-pinned Mermaid 13.0.0 / mermaid-max after D0 verification.
 - Refactor the shared Mermaid adapter for v13 configuration, errors, themes, optional plugins and rendering lifecycle.
 - Add the optional source editor/preview to the Studio using CodeMirror where appropriate.
@@ -494,7 +500,7 @@ Each phase is a separately reviewed change. Do not implement the entire Studio a
 ## 9. Acceptance checklist
 
 ### Product and editing
-- [ ] One dedicated full-page Diagram Studio; Excalidraw is the only visual canvas.
+- [ ] Three distinct page types (*Diagram* multi-diagram document, *Excalidraw* canvas, *Excaliplant* PlantUML/DOT) sharing one Excalidraw component and one converter/renderer layer.
 - [ ] New diagrams are native editable scenes, not source cards or screenshots.
 - [ ] Shapes, text, images, groups, frames, connectors, bound arrows, selection and undo/redo work.
 - [ ] Useful technical shape libraries and templates are editable and reusable.
@@ -512,7 +518,7 @@ Each phase is a separately reviewed change. Do not implement the entire Studio a
 
 ### RTWiki integration and durability
 - [ ] Versioned native document with restore/unknown-version behaviour.
-- [ ] Existing source-page v1/v2 readers continue to work.
+- [ ] Single clean native diagram format going forward (Rust + TS updated together; no heavy v1/v2 compatibility layer).
 - [ ] Autosave/CAS, revisions, backup, restore and attachment lifecycle work.
 - [ ] Rich Note preview opens the same canonical diagram in Studio.
 - [ ] Internal page links, backlinks and search use existing RTWiki identity systems.
