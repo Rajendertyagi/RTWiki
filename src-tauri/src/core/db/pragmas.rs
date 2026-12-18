@@ -71,12 +71,23 @@ pub fn ensure_storage_pragmas(conn: &Connection) -> Result<Vec<String>> {
   Ok(stale)
 }
 
-/// Applies every startup pragma in the Bun order and returns the stale
-/// storage-pragma labels (see [`ensure_storage_pragmas`]). The caller
-/// logs the stale warning, mirroring `initDatabase`.
-pub fn apply_pragmas(conn: &Connection) -> Result<Vec<String>> {
+/// Outcome of applying the startup pragmas.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct PragmaReport {
+  /// Storage-pragma labels that did not take effect (see
+  /// [`ensure_storage_pragmas`]); the caller logs them.
+  pub storage_stale: Vec<String>,
+  /// Connection pragmas whose readback disagreed (`pragma expected X, got Y`);
+  /// the caller logs them through the same injected logger.
+  pub connection_mismatches: Vec<String>,
+}
+
+/// Applies every startup pragma in the Bun order and reports what did not
+/// take effect. The caller logs both lists through its injected logger,
+/// mirroring `initDatabase`.
+pub fn apply_pragmas(conn: &Connection) -> Result<PragmaReport> {
   // BEFORE journal_mode = WAL, and before any table.
-  let stale = ensure_storage_pragmas(conn)?;
+  let storage_stale = ensure_storage_pragmas(conn)?;
 
   let journal_mode: String = conn.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))?;
   // WAL is a hard requirement in every build profile: without it the
@@ -92,10 +103,10 @@ pub fn apply_pragmas(conn: &Connection) -> Result<Vec<String>> {
   conn.busy_timeout(Duration::from_millis(BUSY_TIMEOUT_MS as u64))?;
   // FULL, not NORMAL, and not left unset (see module docs).
   conn.execute_batch("PRAGMA synchronous = FULL")?;
-  for mismatch in readback_mismatches(conn) {
-    log::warn!("SQLite pragma did not take effect: {mismatch}");
-  }
-  Ok(stale)
+  Ok(PragmaReport {
+    storage_stale,
+    connection_mismatches: readback_mismatches(conn),
+  })
 }
 
 /// Reads back the connection pragmas and describes every mismatch as

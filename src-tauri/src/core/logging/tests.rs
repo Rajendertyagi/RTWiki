@@ -226,6 +226,15 @@ fn redact_paths_in_text_handles_embedded_paths_and_boundaries() {
     "see D:/work/notes-old/x and D:/work/app2/y"
   );
   assert_eq!(redact_paths_in_text("no paths here", &ctx), "no paths here");
+  // A sentence period ends the path; a dot continuing the name does not.
+  assert_eq!(
+    redact_paths_in_text("opened D:/work/notes.", &ctx),
+    "opened <repo>."
+  );
+  assert_eq!(
+    redact_paths_in_text("kept D:/work/notes.old", &ctx),
+    "kept D:/work/notes.old"
+  );
 }
 
 #[test]

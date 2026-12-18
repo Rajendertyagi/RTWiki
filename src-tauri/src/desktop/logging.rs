@@ -47,11 +47,19 @@ static SHELL_LOGGER: ShellLogger = ShellLogger {
 /// Shifts `rtwiki-shell.N.log` upward and the current file to `.1.log`, using
 /// the shared TypeScript-compatible naming (`rotated_path_for`).
 fn rotate_shell_logs(base: &Path) {
+  // Mirror `RotatingJsonlSink::rotate_if_needed`: drop the oldest first so the
+  // bound holds, and abort the shift on a failed rename rather than overwriting.
+  let oldest = rotated_path_for(base, SHELL_LOG_MAX_ROTATED_FILES);
+  if oldest.exists() {
+    let _ = std::fs::remove_file(&oldest);
+  }
   for index in (1..SHELL_LOG_MAX_ROTATED_FILES).rev() {
     let from = rotated_path_for(base, index);
-    let to = rotated_path_for(base, index + 1);
-    if from.exists() {
-      let _ = std::fs::rename(&from, &to);
+    if !from.exists() {
+      continue;
+    }
+    if std::fs::rename(&from, rotated_path_for(base, index + 1)).is_err() {
+      return;
     }
   }
   let first = rotated_path_for(base, 1);

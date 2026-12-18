@@ -48,13 +48,22 @@ pub(super) fn spawn_thread(
       // and re-prepared constantly. 64 entries is bounded to a few
       // hundred KiB and covers every slice's steady state.
       conn.set_prepared_statement_cache_capacity(64);
-      let stale = apply_pragmas(&conn)?;
-      if !stale.is_empty() {
+      let pragmas = apply_pragmas(&conn)?;
+      if !pragmas.storage_stale.is_empty() {
         thread_logger.warn(
           "Storage settings could not be fully applied to this database",
           &[
             ("event", json!("db_storage_pragmas_stale")),
-            ("pragmas", json!(stale.join(","))),
+            ("pragmas", json!(pragmas.storage_stale.join(","))),
+          ],
+        );
+      }
+      if !pragmas.connection_mismatches.is_empty() {
+        thread_logger.warn(
+          "Connection settings did not read back as applied",
+          &[
+            ("event", json!("db_connection_pragmas_stale")),
+            ("pragmas", json!(pragmas.connection_mismatches.join("; "))),
           ],
         );
       }

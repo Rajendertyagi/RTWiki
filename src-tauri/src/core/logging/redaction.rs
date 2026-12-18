@@ -92,9 +92,16 @@ fn match_prefix_at(text: &str, prefix: &str) -> Option<usize> {
 /// True when `rest` starts a new path component or ends the path: the prefix
 /// `C:/Users/Raj` must not match inside `C:/Users/Rajendra`.
 fn has_directory_boundary(rest: &str) -> bool {
-  match rest.chars().next() {
+  let mut chars = rest.chars();
+  match chars.next() {
     None => true,
-    Some(next) => !(next.is_alphanumeric() || matches!(next, '_' | '-' | '.')),
+    // A dot continues a name (`Raj.old`) but also ends a sentence
+    // (`Raj.` at end of string or before whitespace).
+    Some('.') => match chars.next() {
+      None => true,
+      Some(next) => next.is_whitespace(),
+    },
+    Some(next) => !(next.is_alphanumeric() || matches!(next, '_' | '-')),
   }
 }
 

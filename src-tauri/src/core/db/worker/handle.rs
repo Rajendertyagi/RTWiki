@@ -450,6 +450,14 @@ impl DbWorker {
 
   /// Synchronous bounded shutdown (see [`DbWorker::shutdown`]).
   pub fn shutdown_blocking(self, deadline: Duration) -> FullSaveResult {
+    // A lost join channel means the old thread's exit is unconfirmed: report
+    // it as a failure, exactly as `close()`/`reopen()` do, instead of
+    // claiming success because no handle or channel is left.
+    if let Ok(state) = self.lifecycle.lock() {
+      if matches!(*state, LifecycleState::DetachedUnconfirmed) {
+        return FullSaveResult::failure("the previous database worker exit is unconfirmed");
+      }
+    }
     // The handle is consumed, so no other caller can race this: taking the
     // slots directly needs no lifecycle transition.
     // Stop accepting new jobs; the worker drains what is queued, then
@@ -846,6 +854,30 @@ mod lifecycle_tests {
     {
       *worker.lifecycle.lock().expect("lifecycle") = LifecycleState::Closed;
     }
+    let _ = std::fs::remove_dir_all(&dir);
+  }
+
+  /// A consumed handle whose previous close lost its completion channel must
+  /// report the failure, not a false success.
+  #[tokio::test]
+  async fn shutdown_blocking_reports_an_unconfirmed_exit() {
+    let dir = temp_dir("t5");
+    let worker = start_worker(&dir).await;
+    {
+      *worker.lifecycle.lock().expect("lifecycle") = LifecycleState::DetachedUnconfirmed;
+    }
+    let result = worker.shutdown_blocking(Duration::from_secs(10));
+    assert!(
+      !result.ok,
+      "an unconfirmed exit is not a successful shutdown"
+    );
+    assert!(
+      result
+        .detail
+        .as_deref()
+        .is_some_and(|detail| detail.contains("unconfirmed")),
+      "{result:?}"
+    );
     let _ = std::fs::remove_dir_all(&dir);
   }
 

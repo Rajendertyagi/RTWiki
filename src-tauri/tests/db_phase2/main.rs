@@ -55,9 +55,9 @@ const EXPECTED_MIGRATIONS: [&str; 17] = [
   "017_template_snippet_flags",
 ];
 
-/// Serializes tests that run migrations: the required-migration set is
-/// process-global (as in the TypeScript original, cleared per run), so
-/// parallel migration runs would race its assertions.
+/// Serializes tests that run migrations: the required-migration list is
+/// published once into a process-wide `OnceLock`, so parallel runs are safe,
+/// but serializing keeps assertions about that published state deterministic.
 static MIGRATION_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 fn db_and_attachments(temp: &TempDir) -> (PathBuf, PathBuf) {
