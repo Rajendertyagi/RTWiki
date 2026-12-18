@@ -25,11 +25,11 @@ This is the single authoritative plan to implement. Accepted ADRs remain histori
 | **Accepted** | Split `svg-sanitize.ts`: `normalizeDiagramSvgSize()` **always runs** for diagram SVG output; `sanitizeDiagramSvg()` stays exclusively for sandboxed/untrusted preview content (`src/web/features/html/diagram-frame-runtime.ts:67`). |
 | **Accepted** | Reuse existing `GraphvizWorkerHost`, `PlantumlEngineHost`, `DiagramSvgCache` (`diagram-render.ts`), and `PAGE_TYPE_REGISTRY` lazy loading (`src/web/features/pages/page-type-registry.ts`). |
 | **Accepted** | Retain **Hono (`src/server/`) alignment** with Rust — verified active rollback sidecar (`RTWikiServer.exe`, `RTWIKI_SHELL_BACKEND=sidecar`, CI workflows, `package.json` scripts). Do not leave a partially supported backend. |
-| **Accepted** | Keep `010_mindmap_pages_to_diagram` migration, inner-JSON `mindmap` read compatibility, v1/v2 read compatibility, and `LEGACY_SINGLE_BLOCK_ID` until an actual DB inventory or complete tested migration covering `pages` + `page_revisions` justifies removal. |
+| **Accepted** | **Clean-slate removal of obsolete diagram legacy code (pre-release):** In D1, remove `LEGACY_VISUAL_PAGE_TYPES = ['mindmap']`, `VisualPageContentV1Schema`, the Rust v1 fallback parser, `LEGACY_SINGLE_BLOCK_ID` (updating `createStarterVisualContent()` / `create_starter_visual_content()` to the new canonical format at the same time), and any v2 compatibility layer superseded by the new canonical design. Retain historical migration `010_mindmap_pages_to_diagram` in migration history unless a deliberate pre-release DB reset/squash is chosen. |
 | **Accepted** | Keep CSP (`tauri.conf.json`), Tauri config, and `vite.config.ts` `target: 'es2024'` unchanged in this doc update; verify `es2024` compatibility with Mermaid 13 in **D0**. |
 | **Conditional** | Mermaid 13 `securityLevel: 'loose'`, `htmlLabels`, and `interactions`: enabled for trusted local authoring **only after** a superseding ADR replaces `ADR-012` and updates `AGENTS.md` §9 (first step of D4). |
 | **Conditional** | Raising `MAX_PAGE_JSON_BODY_BYTES` (`4 MB` in `src-tauri/src/core/config/constants.rs:29-31` and `src/shared/constants/index.ts`): raise only if D0/D1 real-scene measurements show headroom is needed (500-node spike serialized to ~1.47 MB). |
-| **Conditional** | Retiring legacy `mindmap` inner-JSON / v1/v2 compatibility: only after real DB/backup inventory confirms zero remaining rows (no inventory results are assumed here). |
+| **Conditional** | Deleting/squashing historical migration `010_mindmap_pages_to_diagram`: only as part of a deliberate pre-release DB reset/squash (existing dev DBs may already have applied it). |
 | **Deferred** | Separate complete retirement of the Hono rollback sidecar (`src/server/`). |
 | **Deferred** | Tauri/WebView2 persistence, autosave/CAS/backup, and Tauri file-export verification (verified in browser only so far; scheduled in D0/D1/D6). |
 | **Deferred** | Optional inline drawing canvas inside Rich Notes, `.drawio` interchange, and extra editable converters for `mindmap`/`pie`/`kanban`. |
@@ -196,12 +196,15 @@ Executed in throwaway Vite/browser test repo (`D:\Test\chat-suggest`, React `19.
 2. **Excalidraw (`excalidraw`):** One native Excalidraw scene wrapped in a versioned RTWiki document envelope (format id, schema version, engine version, elements, minimal persisted `appState`, attachment file refs, provenance, wiki refs).
 3. **PlantUML/DOT (`excaliplant`):** Source-authoring document containing source text, `kind`, theme/style/aspect-ratio settings, diagnostics, and optional converted Excalidraw scene + provenance.
 
-### Legacy Compatibility (Retained Until Verified Inventory)
-- **Keep migration `010_mindmap_pages_to_diagram`** (`src-tauri/src/core/db/migrations/runner.rs:191-200`). Never delete historical migrations.
-- **Keep inner-JSON `mindmap` read compatibility** (`LEGACY_VISUAL_PAGE_TYPES = ['mindmap']` at `visual-page-content.ts:45` and `Some("mindmap")` at `visual_page.rs:156`) because migration `010` only updated `pages.page_type` and did **not** rewrite inner JSON `"type": "mindmap"`.
-- **Keep v1/v2 read compatibility** (`VisualPageContentV1Schema` / `VisualPageContentV2Schema`) until an actual database & recovery-history inventory (covering both `pages` and `page_revisions`) confirms safe retirement or a complete tested migration exists.
-- **Keep `LEGACY_SINGLE_BLOCK_ID = 'main'`** — it is actively referenced by **new starter content** (`createStarterVisualContent()` at `visual-page-content.ts:222` and `create_starter_visual_content()` at `visual_page.rs:265`).
-- New documents use one clean canonical format; no automatic rewrite on page read and no speculative migration framework.
+### Legacy Cleanup (Pre-Release Clean Slate)
+RTWiki is still under active development with no shipped legacy Diagram pages. Build one clean canonical format now instead of carrying unused compatibility code:
+- **Remove in D1:**
+  - `LEGACY_VISUAL_PAGE_TYPES = ['mindmap']` (`visual-page-content.ts:45`) and `Some("mindmap")` (`visual_page.rs:156`).
+  - `VisualPageContentV1Schema` (`visual-page-content.ts:108`) and the Rust v1 fallback parser (`visual_page.rs:205`).
+  - `LEGACY_SINGLE_BLOCK_ID = 'main'` (TS `:120`, Rust `:14`) — update `createStarterVisualContent()` (`:222`) and `create_starter_visual_content()` (`:265`) to emit the new canonical format at the same time.
+  - v2 compatibility layer where superseded by the new canonical design.
+- **Review before removal:** Keep historical migration `010_mindmap_pages_to_diagram` (`src-tauri/src/core/db/migrations/runner.rs:191-200`) in migration history so existing dev DBs stay consistent; remove only during a deliberate pre-release DB reset/squash.
+- Simplify TypeScript, Rust, and Hono schemas/tests/fixtures around the single canonical format.
 
 ### Persistence & Asset Rules
 - Mirror Zod/Rust validation across TS, Rust, and Hono; unknown future schema versions fail visibly without overwriting data.
@@ -219,7 +222,7 @@ Each phase is reviewed and gated independently. Do not combine multiple phases i
 | Phase | Scope | Key deliverables & gate |
 |---|---|---|
 | **D0 — Current-state audit & real RTWiki integration proof** | Refresh branch HEAD; verify `@excalidraw/excalidraw@0.18.1`, `mermaid-to-excalidraw@3.6.0`, `excaliplant@1.15.1` (`@resvg/resvg-js` stub), and `mermaid@13.0.0` (incl. `vite.config.ts` `es2024` target) inside **real RTWiki Bun/Vite/Tauri WebView2**. Confirm Tauri persistence/export, offline fonts, and existing DB/revision inventory before deciding any legacy retirement. | Baseline audit + Tauri runtime proof + `es2024`/package check + ADRs to supersede. |
-| **D1 — Shared document models, adapters, persistence & parity** | Register `excalidraw` and `excaliplant` across **TS (`PAGE_TYPES`), Rust (`PageType`), Hono (`src/server/`)**, and `PAGE_TYPE_REGISTRY` (no SQLite migration needed). Define versioned schemas, one Excalidraw adapter, one converter interface, attachment file-map bridge, and keep v1/v2/`mindmap`/`LEGACY_SINGLE_BLOCK_ID` intact. Review `MAX_PAGE_JSON_BODY_BYTES`. | Schemas + TS/Rust/Hono parity tests + CAS/backup/restore tests (incl. images & unknown versions). |
+| **D1 — Shared document models, adapters, persistence & parity** | Register `excalidraw` and `excaliplant` across **TS (`PAGE_TYPES`), Rust (`PageType`), Hono (`src/server/`)**, and `PAGE_TYPE_REGISTRY` (no SQLite migration needed). Define one clean canonical format per page type, remove obsolete `mindmap`/v1/`LEGACY_SINGLE_BLOCK_ID`/superseded-v2 compatibility code (updating starter-content builders & tests together), keep migration `010` in history, add one Excalidraw adapter, one converter interface, and attachment file-map bridge. Review `MAX_PAGE_JSON_BODY_BYTES`. | Clean schemas + TS/Rust/Hono parity tests + CAS/backup/restore tests (incl. images & unknown versions). |
 | **D2 — Diagram board & dedicated Excalidraw page** | Build the shared Excalidraw Studio shell (top bar, collapsible tool/library rail, contextual inspector, object outline, command palette, theme sync, clean default style). Wire **Diagram** (multi-diagram board with frames/regions) and **Excalidraw** (single canvas). | Both page types create, edit, move, resize, group, Ctrl+Z/Y, save, close, reopen, and export cleanly. |
 | **D3 — PlantUML/DOT workbench & Excaliplant conversion** | Build dedicated **PlantUML/DOT** page (source editor, live/triggered preview, explicit `kind` selector, examples, themes, sketch/clean, aspect ratio, diagnostics, SVG/PNG export, one-click convert to Excalidraw + provenance). Reuse `GraphvizWorkerHost`, `PlantumlEngineHost`, and `DiagramSvgCache`. | Source edit, preview, diagnostics, kind override, conversion with preserved source & out-of-sync verified. |
 | **D4 — SVG split, Mermaid 13 & editable Mermaid imports** | **First:** publish superseding ADR for `ADR-012` & update `AGENTS.md` §9. Split `svg-sanitize.ts` into `normalizeDiagramSvgSize()` (always runs) and `sanitizeDiagramSvg()` (untrusted iframe only). Upgrade `mermaid@12.3.0` → `13.0.0` (`mount()`/`bindFunctions()`, HTML labels, interactions). Wire `mermaid-to-excalidraw@3.6.0` with sequence `0/2` diagnostic and Mindmap/Pie/Kanban labeled fallback. | v13 fixtures, callbacks after mount/theme/resize, sizing preserved, inert preview still sanitized. |
@@ -246,7 +249,7 @@ Each phase is reviewed and gated independently. Do not combine multiple phases i
 - [ ] Global search indexes visible labels/text only (no raw JSON/SVG/syntax noise) in **both** Rust (`src-tauri/src/features/pages/search/`) and Hono (`src/server/services/search-extraction.ts`), matching parity fixtures.
 
 ### Persistence, Legacy & Exports
-- [ ] Historical migration `010`, inner-JSON `mindmap` compatibility, v1/v2 readers, and `LEGACY_SINGLE_BLOCK_ID` remain intact until a verified DB/revision inventory justifies removal.
+- [ ] Obsolete `mindmap`/v1/`LEGACY_SINGLE_BLOCK_ID`/superseded-v2 compatibility code removed (starter content & tests updated); historical migration `010` retained in migration history unless a deliberate pre-release DB reset/squash is performed.
 - [ ] Image binaries stored in attachments and included in backup/restore; unknown future schema versions fail visibly without overwriting data.
 - [ ] Rich Note preview references one canonical diagram (no duplicate JSON); outer size persists, pan/zoom stays transient.
 - [ ] Drag-from-tree linking and `Ctrl+K` / `onLinkOpen` navigate via stable RTWiki page IDs.
@@ -264,7 +267,7 @@ Each phase is reviewed and gated independently. Do not combine multiple phases i
 | PlantUML/DOT page (`excaliplant`) | Kind override, diagnostics, provenance, out-of-sync | Source edit, live preview, themes, convert to scene |
 | SVG split & Mermaid 13 | Sizing vs sanitize split, plugins, `bindFunctions` | HTML labels, click callbacks, sizing, inert preview |
 | Dual-backend search | Rust + Hono label extraction parity & no-JSON/SVG | Search finds visible diagram/frame/node labels |
-| Legacy & Hono sidecar | `010`/`mindmap`/v1/v2/starter id + Hono parity | Sidecar rollback smoke (`RTWIKI_SHELL_BACKEND=sidecar`) |
+| Legacy cleanup & Hono sidecar | `mindmap`/v1/starter-id removed cleanly; `010` kept + Hono parity | Sidecar rollback smoke (`RTWIKI_SHELL_BACKEND=sidecar`) |
 | Persistence & Tauri | TS/Rust/Hono schema parity, CAS, body limit, backup | Save/close/reopen/restart/restore in WebView2 |
 | Rich Notes, links & exports | Canonical ref, backlinks, `exportWithDarkMode` | Open in Studio, drag-from-tree, PNG/SVG/JSON/PDF visual |
 
