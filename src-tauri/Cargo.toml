@@ -68,6 +68,11 @@ pdf_oxide = "=0.3.78"
 flate2 = "=1.1.10"
 encoding_rs = "=0.8.44"
 base64 = "=0.22.1"
+# Phase 4 hardening: OS-RNG bytes for the per-request preview nonce (the
+# `fill` API is the 0.3/0.4 form). getrandom 0.4.3 is already in the
+# lockfile through uuid/lopdf, so declaring it directly adds no compiled
+# code; the exact pin keeps that locked version.
+getrandom = "=0.4.3"
 opener = "=0.9.0"
 # Read-only access to the settings table owned by the Bun server. Pinned to an
 # exact 0.43.0 release. `bundled` compiles SQLite from source so no system

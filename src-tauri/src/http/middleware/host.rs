@@ -145,17 +145,15 @@ pub async fn host_guard(
   let host_header = req
     .headers()
     .get(axum::http::header::HOST)
-    .and_then(|v| v.to_str().ok())
-    .map(str::to_string);
-  if !is_allowed_host_prepared(host_header.as_deref(), state.configured_host_lowercase()) {
+    .and_then(|v| v.to_str().ok());
+  if !is_allowed_host_prepared(host_header, state.configured_host_lowercase()) {
     let method = req.method().to_string();
-    let host_for_log = host_header.clone();
     state.logger.warn(
       "Rejected request with an unrecognised Host header",
       &[
         ("event", serde_json::json!("request_host_rejected")),
         ("method", serde_json::json!(method)),
-        ("host", serde_json::json!(host_for_log)),
+        ("host", serde_json::json!(host_header)),
       ],
     );
     return forbidden_response();

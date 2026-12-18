@@ -146,6 +146,40 @@ async fn list_query_validation() {
   }
 }
 
+/// The pages routes use the one shared `http::query::query_first`
+/// (Phase 4 hardening, finding 6): Hono's `c.req.query` semantics are
+/// first value wins, `+` decodes to a space, percent escapes decode
+/// (keys included) and malformed escapes stay literal.
+#[tokio::test]
+async fn list_query_parsing_matches_url_search_params() {
+  let fx = make_fixture();
+  create_ok(
+    &fx.router,
+    json!({"title": "100% Literal", "content": rich_doc("needle")}),
+  )
+  .await;
+
+  // Percent-encoded value decodes before the search runs.
+  let res = get(&fx.router, "/api/pages?q=100%25").await;
+  assert_eq!(json_body(&res)["total"], json!(1));
+  // `+` is a space too.
+  let res = get(&fx.router, "/api/pages?q=100%25+Literal").await;
+  assert_eq!(json_body(&res)["total"], json!(1));
+  // The key is decoded as well (`%71` is `q`).
+  let res = get(&fx.router, "/api/pages?%71=needle").await;
+  assert_eq!(json_body(&res)["total"], json!(1));
+  // First value wins: the second `q` is ignored.
+  let res = get(&fx.router, "/api/pages?q=needle&q=missing").await;
+  assert_eq!(json_body(&res)["total"], json!(1));
+  let res = get(&fx.router, "/api/pages?q=missing&q=needle").await;
+  assert_eq!(json_body(&res)["total"], json!(0));
+  // A malformed escape stays literal: `100%` matches the title's `100%`.
+  let res = get(&fx.router, "/api/pages?q=100%").await;
+  assert_eq!(json_body(&res)["total"], json!(1));
+  let res = get(&fx.router, "/api/pages?q=%zz").await;
+  assert_eq!(json_body(&res)["total"], json!(0));
+}
+
 // ---------------------------------------------------------------------------
 // Create validation (Zod first-issue messages)
 // ---------------------------------------------------------------------------

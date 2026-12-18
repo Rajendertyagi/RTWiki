@@ -41,9 +41,8 @@ pub async fn read_json_with_limit(req: Request<Body>, max_bytes: usize) -> JsonB
   let content_type = req
     .headers()
     .get(header::CONTENT_TYPE)
-    .and_then(|v| v.to_str().ok())
-    .map(str::to_string);
-  if !declares_json(content_type.as_deref()) {
+    .and_then(|v| v.to_str().ok());
+  if !declares_json(content_type) {
     return Err(json_error(
       StatusCode::UNSUPPORTED_MEDIA_TYPE,
       "Content-Type must be application/json",
@@ -112,12 +111,10 @@ pub async fn read_json(req: Request<Body>) -> JsonBodyResult {
 }
 
 /// Collects a body, failing as soon as more than `max_bytes` arrive.
-/// A body-read error is reported as over-limit only when the ceiling
-/// was crossed; otherwise it surfaces as an empty/invalid body at the
-/// caller's parse step — Bun's `c.req.text()` rejection would reach
-/// `onError` (500), which a truncated stream here approximates as
-/// `Invalid JSON` via the partial bytes. Kept simple: any read error
-/// before the ceiling returns the bytes read so far.
+/// Any body-read error is reported as `Err(())` as well, so the caller
+/// answers 413 for both an over-limit body and a truncated stream.
+/// Bun's `c.req.text()` rejection would reach `onError` (500), so this
+/// is a refusal either way, never a silent partial parse.
 async fn collect_body_limited(body: Body, max_bytes: usize) -> Result<Bytes, ()> {
   // `to_bytes` with a limit refuses (without buffering past it) a body
   // larger than the ceiling — the same refusal Bun reaches by

@@ -26,6 +26,7 @@ use axum::{
   middleware::Next,
   response::Response,
 };
+use base64::Engine as _;
 
 /// Context key a route uses to ask for a stricter per-response CSP
 /// (`DOCUMENT_CSP_KEY`, `src/server/utils/document-csp.ts:10`). The Rust
@@ -119,35 +120,19 @@ pub const SECURITY_HEADERS: [(HeaderName, HeaderValue); 12] = [
   ),
 ];
 
-/// Base64 (standard alphabet, padded) — Hono's `encodeBase64` of the
-/// 16 random nonce bytes (`secure-headers.js:34-38`).
-pub fn base64_encode(bytes: &[u8]) -> String {
-  const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-  let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-  for chunk in bytes.chunks(3) {
-    let b0 = chunk[0] as u32;
-    let b1 = *chunk.get(1).unwrap_or(&0) as u32;
-    let b2 = *chunk.get(2).unwrap_or(&0) as u32;
-    let triple = (b0 << 16) | (b1 << 8) | b2;
-    out.push(ALPHABET[(triple >> 18) as usize & 63] as char);
-    out.push(ALPHABET[(triple >> 12) as usize & 63] as char);
-    out.push(if chunk.len() > 1 {
-      ALPHABET[(triple >> 6) as usize & 63] as char
-    } else {
-      '='
-    });
-    out.push(if chunk.len() > 2 {
-      ALPHABET[triple as usize & 63] as char
-    } else {
-      '='
-    });
-  }
-  out
-}
+/// Random bytes in the per-request preview nonce: W3C CSP3 recommends
+/// at least 128 bits of entropy for a nonce.
+const NONCE_BYTES: usize = 16;
 
-/// A fresh per-request nonce: 16 random bytes, base64 (`NONCE`).
+/// A fresh per-request nonce: 16 random bytes from the OS RNG, encoded
+/// as standard padded base64 (`NONCE`, 24 characters).
 pub fn generate_nonce() -> String {
-  base64_encode(uuid::Uuid::new_v4().as_bytes())
+  let mut bytes = [0u8; NONCE_BYTES];
+  // A failed OS RNG is fatal, as it already was through
+  // `Uuid::new_v4()` (uuid panics on RNG failure): continuing with a
+  // weak nonce would silently weaken the CSP.
+  getrandom::fill(&mut bytes).expect("operating-system RNG unavailable");
+  base64::engine::general_purpose::STANDARD.encode(bytes)
 }
 
 /// Outermost layer (`app.ts:153-157`): after the handler and every
@@ -218,11 +203,15 @@ mod tests {
     let second = generate_nonce();
     assert_eq!(first.len(), 24, "16 bytes -> 24 base64 chars: {first}");
     assert!(first.ends_with("=="), "padded: {first}");
-    assert_ne!(first, second);
-    assert_eq!(base64_encode(b""), "");
-    assert_eq!(base64_encode(b"f"), "Zg==");
-    assert_eq!(base64_encode(b"fo"), "Zm8=");
-    assert_eq!(base64_encode(b"foo"), "Zm9v");
+    assert_ne!(first, second, "nonces must differ across calls");
+    // Standard padded base64 that decodes back to 16 random bytes.
+    let decoded = base64::engine::general_purpose::STANDARD
+      .decode(&first)
+      .expect("standard padded base64");
+    assert_eq!(decoded.len(), NONCE_BYTES);
+    assert!(first
+      .bytes()
+      .all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/' || b == b'='));
   }
 
   #[test]

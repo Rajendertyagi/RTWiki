@@ -4,8 +4,9 @@
 //!
 //! Extracted here because the backup routes need the same behaviour the
 //! pages and attachments routes already hand-rolled privately; new code
-//! uses this one definition. (The two earlier private copies are known debt
-//! and should be folded into this module in a dedicated change.)
+//! uses this one definition. The pages copy has since been folded in here;
+//! the attachments and schedule private copies remain known debt to fold in
+//! a dedicated change.
 
 /// `URLSearchParams`-style percent decoding.
 pub fn percent_decode(input: &str) -> String {

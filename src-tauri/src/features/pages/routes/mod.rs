@@ -49,6 +49,7 @@ use crate::core::error::{
 use crate::core::state::AppState;
 use crate::http::middleware::read_json_with_limit;
 use crate::http::page_error_response_with_logger;
+use crate::http::query::query_first;
 use axum::{
   body::Body,
   extract::{Path, Request, State},
