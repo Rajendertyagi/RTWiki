@@ -160,11 +160,26 @@ impl BackupGate {
   /// gate, and returns it held. The caller keeps the guard while it closes the
   /// database or swaps files, so no backup can start in between. `None` when
   /// the backup did not release the gate within `timeout`.
+  ///
+  /// The interrupt is retried on the [`INTERRUPT_RETRY`] cadence, like
+  /// [`Self::wait_vacuum_idle`]: a backup that has taken the gate but not yet
+  /// installed its interrupt handle (still counting attachments or opening the
+  /// connection) would otherwise miss the single early interrupt and run to
+  /// completion while restore or quit waits.
   pub async fn lock_after_interrupt(&self, timeout: Duration) -> Option<BackupGuard<'_>> {
-    self.interrupt();
-    match tokio::time::timeout(timeout, self.inner.lock.lock()).await {
-      Ok(guard) => Some(BackupGuard { _lock: guard }),
-      Err(_) => None,
+    let deadline = tokio::time::Instant::now() + timeout;
+    loop {
+      self.interrupt();
+      let wake = deadline.min(tokio::time::Instant::now() + INTERRUPT_RETRY);
+      match tokio::time::timeout_at(wake, self.inner.lock.lock()).await {
+        Ok(guard) => return Some(BackupGuard { _lock: guard }),
+        // Timed out: either the retry tick (interrupt again) or the deadline.
+        Err(_) => {
+          if tokio::time::Instant::now() >= deadline {
+            return None;
+          }
+        }
+      }
     }
   }
 }
@@ -227,6 +242,79 @@ mod tests {
       gate.wait_vacuum_idle(Duration::from_millis(50)).await,
       "after the last vacuum ends the wait completes"
     );
+  }
+
+  /// The interrupt is retried while the gate is held: a backup that has
+  /// taken the gate but not yet installed its handle is still interrupted
+  /// once it does, instead of the one early interrupt being lost.
+  #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+  async fn a_late_registered_interrupt_handle_is_still_interrupted() {
+    use std::future::Future;
+    use std::task::Poll;
+
+    let gate = BackupGate::new();
+    let conn = Connection::open_in_memory().expect("memory db");
+    conn
+      .execute_batch("CREATE TABLE t (x); INSERT INTO t VALUES (1);")
+      .expect("fixture");
+    let handle = conn.get_interrupt_handle();
+    let (done_tx, mut done_rx) = tokio::sync::oneshot::channel::<()>();
+    let worker = std::thread::spawn(move || {
+      let result = conn.query_row(
+        "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 1000000000)
+         SELECT count(*) FROM c",
+        [],
+        |row| row.get::<_, i64>(0),
+      );
+      let _ = done_tx.send(());
+      result
+    });
+
+    // Stands in for a backup that holds the gate while still counting
+    // attachments or opening its connection: no handle registered yet.
+    let held = gate.acquire().await;
+
+    // Poll the wait once: its first interrupt runs before the handle below
+    // is registered, so only a retry can reach it.
+    let mut wait = Box::pin(gate.lock_after_interrupt(Duration::from_secs(5)));
+    let first = std::future::poll_fn(|cx| Poll::Ready(wait.as_mut().poll(cx))).await;
+    assert!(matches!(first, Poll::Pending), "the gate is held");
+
+    let id = gate.install_interrupt(handle);
+
+    // Drive the wait while the statement is expected to abort: the retry loop
+    // only interrupts while its future is polled, and the gate is still held,
+    // so only a retried interrupt can stop the statement.
+    let interrupted = tokio::time::timeout(Duration::from_secs(1), async {
+      tokio::select! {
+        _ = &mut done_rx => true,
+        _ = &mut wait => false,
+      }
+    })
+    .await
+    .unwrap_or(false);
+    if !interrupted {
+      // Stop the runaway statement before joining on a failed run.
+      gate.interrupt();
+    }
+    let worker_result = worker.join().expect("worker joins");
+    assert!(
+      interrupted,
+      "the retried interrupt reached the late-registered handle"
+    );
+    match worker_result {
+      Err(rusqlite::Error::SqliteFailure(code, _)) => {
+        assert_eq!(code.code, rusqlite::ErrorCode::OperationInterrupted)
+      }
+      other => panic!("expected an interrupted statement, got {other:?}"),
+    }
+
+    drop(held);
+    assert!(
+      wait.await.is_some(),
+      "the gate is acquired once the holder releases it"
+    );
+    gate.clear_interrupt(id);
   }
 
   /// The interrupt handle really aborts the statement it belongs to: a long

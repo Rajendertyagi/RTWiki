@@ -5,12 +5,15 @@
 //! authorises exactly that, but a delete of the user's whole timetable should
 //! still be recoverable, so a verified database snapshot is taken first:
 //!
-//! 1. `VACUUM INTO data/backups/rtwiki-pre-preset-<timestamp>.sqlite`
-//!    (the same one-statement mechanism as the slot backups).
+//! 1. `VACUUM INTO data/backups/rtwiki-pre-preset-<timestamp>.sqlite.partial`
+//!    (the same one-statement mechanism as the slot backups, and the same
+//!    `.partial`-then-rename dance: `VACUUM INTO` can leave a half-written
+//!    file on failure, and the final name must never hold one).
 //! 2. `PRAGMA quick_check` on the new file, through its own read-only
-//!    connection. A throw or any non-`ok` row refuses.
-//! 3. Only then the delete-and-insert transaction runs. A failure at either
-//!    of the first two steps refuses the replace; nothing is deleted.
+//!    connection. A throw or any non-`ok` row refuses and removes it.
+//! 3. Only then is it renamed to the final name and the delete-and-insert
+//!    transaction runs. A failure at any of the first steps refuses the
+//!    replace; nothing is deleted.
 //!
 //! The snapshot is an ordinary bare SQLite file inside `data/backups/`, so
 //! the existing `GET /api/backup/inspect?file=<name>` and
@@ -25,6 +28,7 @@ use super::models::{ScheduleError, ScheduleResult};
 use crate::core::config::{PRE_PRESET_SNAPSHOT_PREFIX, PRE_PRESET_SNAPSHOT_SUFFIX};
 use crate::features::backup::{
   backups_dir_for, list_pre_preset_snapshots, pre_restore_stamp, quick_check_file,
+  BACKUP_PARTIAL_SUFFIX,
 };
 use rusqlite::{params, Connection};
 use std::path::{Path, PathBuf};
@@ -64,6 +68,15 @@ fn unique_snapshot_path(dir: &Path, filename: &str) -> PathBuf {
     .expect("an unused snapshot name always exists")
 }
 
+/// The in-progress sibling of a snapshot (`...sqlite.partial`). It is never a
+/// listed recovery point: [`list_pre_preset_snapshots`] accepts only names
+/// ending in the final suffix.
+fn partial_snapshot_path(target: &Path) -> PathBuf {
+  let mut name = target.as_os_str().to_os_string();
+  name.push(BACKUP_PARTIAL_SUFFIX);
+  PathBuf::from(name)
+}
+
 /// Deletes all but the newest `keep` snapshots. Returns how many were
 /// removed. Best effort: a file that cannot be deleted now (still held open)
 /// is retried on the next rotation.
@@ -82,37 +95,53 @@ pub fn prune_pre_preset_snapshots(data_dir: &Path, keep: usize) -> usize {
 /// other database work can interleave between the snapshot and the replace
 /// that follows it.
 ///
-/// Refuses -- without writing a file that would be trusted -- when the
+/// Refuses -- without leaving a file that would be trusted -- when the
 /// directory cannot be created, `VACUUM INTO` fails, or `quick_check` does
-/// not report exactly `ok`. The caller must not delete anything after an
-/// error.
+/// not report exactly `ok`. The write goes to a `.partial` sibling and the
+/// final name appears only after it verifies, so a failed or interrupted
+/// `VACUUM INTO` can never be listed as a recovery point. The caller must
+/// not delete anything after an error.
 pub fn create_pre_preset_snapshot(
   conn: &Connection,
   data_dir: &Path,
   at: chrono::DateTime<chrono::Utc>,
 ) -> ScheduleResult<PathBuf> {
+  let refuse = || ScheduleError::Snapshot(SNAPSHOT_FAILED_MESSAGE.to_string());
   if data_dir.as_os_str().is_empty() {
-    return Err(ScheduleError::Snapshot(SNAPSHOT_FAILED_MESSAGE.to_string()));
+    return Err(refuse());
   }
   let dir = backups_dir_for(data_dir);
   // Every failure below is the same refusal to the user: the replace is not
   // safe without a verified snapshot. The detail stays in the SQLite layer,
   // never in the response.
-  std::fs::create_dir_all(&dir)
-    .map_err(|_| ScheduleError::Snapshot(SNAPSHOT_FAILED_MESSAGE.to_string()))?;
+  std::fs::create_dir_all(&dir).map_err(|_| refuse())?;
   let target = unique_snapshot_path(&dir, &snapshot_filename(at));
-  conn
+  let partial = partial_snapshot_path(&target);
+
+  if conn
     .execute(
       "VACUUM INTO ?1",
-      params![target.to_string_lossy().to_string()],
+      params![partial.to_string_lossy().to_string()],
     )
-    .map_err(|_| ScheduleError::Snapshot(SNAPSHOT_FAILED_MESSAGE.to_string()))?;
+    .is_err()
+  {
+    // SQLite documents that a failed VACUUM INTO output "might be incomplete
+    // and corrupt": it must never survive, neither as the partial nor under
+    // the final name.
+    let _ = std::fs::remove_file(&partial);
+    return Err(refuse());
+  }
 
   // Verified before it may count as a recovery point: a truncated or
   // corrupt output is worse than none, because the replace would trust it.
-  if !matches!(quick_check_file(&target), Ok(true)) {
-    let _ = std::fs::remove_file(&target);
-    return Err(ScheduleError::Snapshot(SNAPSHOT_FAILED_MESSAGE.to_string()));
+  if !matches!(quick_check_file(&partial), Ok(true)) {
+    let _ = std::fs::remove_file(&partial);
+    return Err(refuse());
+  }
+
+  if std::fs::rename(&partial, &target).is_err() {
+    let _ = std::fs::remove_file(&partial);
+    return Err(refuse());
   }
 
   prune_pre_preset_snapshots(data_dir, PRE_PRESET_SNAPSHOT_KEEP);
@@ -179,6 +208,51 @@ mod tests {
       .expect("row copied");
     assert_eq!(title, "Mathematics");
     assert_eq!(quick_check_file(&path), Ok(true));
+    assert!(
+      std::fs::read_dir(backups_dir_for(&data_dir))
+        .expect("backups dir")
+        .filter_map(|entry| entry.ok())
+        .all(|entry| !entry
+          .file_name()
+          .to_string_lossy()
+          .ends_with(BACKUP_PARTIAL_SUFFIX)),
+      "the verified snapshot was renamed; no partial remains"
+    );
+
+    let _ = std::fs::remove_dir_all(&data_dir);
+  }
+
+  #[test]
+  fn a_failed_vacuum_leaves_no_partial_or_listed_snapshot() {
+    let data_dir = temp_dir("vacuum-failed");
+    let conn = source_with_one_entry();
+    let dir = backups_dir_for(&data_dir);
+    std::fs::create_dir_all(&dir).expect("backups dir");
+    let target = unique_snapshot_path(&dir, &snapshot_filename(at(0)));
+    let partial = partial_snapshot_path(&target);
+    // A leftover half-written file from an earlier failed attempt.
+    std::fs::write(&partial, b"half-written").expect("stale partial");
+    assert!(
+      list_pre_preset_snapshots(&data_dir).is_empty(),
+      "a .partial is never a listed recovery point"
+    );
+
+    // VACUUM INTO cannot run inside a transaction: a deterministic failure.
+    conn.execute_batch("BEGIN").expect("transaction");
+    let error = create_pre_preset_snapshot(&conn, &data_dir, at(0))
+      .expect_err("must refuse when the vacuum fails");
+    assert!(
+      matches!(error, ScheduleError::Snapshot(_)),
+      "a clear refusal: {error:?}"
+    );
+    assert!(!partial.exists(), "the half-written partial is removed");
+    assert!(!target.exists(), "no unverified final-named file");
+    assert!(list_pre_preset_snapshots(&data_dir).is_empty());
+    assert_eq!(
+      std::fs::read_dir(&dir).expect("backups dir").count(),
+      0,
+      "nothing at all is left in the backups directory"
+    );
 
     let _ = std::fs::remove_dir_all(&data_dir);
   }
