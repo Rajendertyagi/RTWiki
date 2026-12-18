@@ -76,6 +76,19 @@ pub enum CoreError {
   Logging(String),
 }
 
+/// The most specific message in an error's `source` chain, for the log only.
+/// Feature error types keep a stable, generic `Display` at the service
+/// boundary (`PageError::Database` is "Internal server error"), while the
+/// useful detail (SQLite text, worker state) lives at the end of the chain;
+/// walking it records that detail without ever changing a response body.
+pub fn error_detail(err: &dyn std::error::Error) -> String {
+  let mut detail = err;
+  while let Some(source) = detail.source() {
+    detail = source;
+  }
+  detail.to_string()
+}
+
 /// Alias matching the plan's `AppError` name (§2.2). Phase 4 adds the
 /// HTTP mapping for this same type rather than introducing a second one.
 pub type AppError = CoreError;

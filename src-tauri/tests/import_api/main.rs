@@ -9,6 +9,7 @@
 #[path = "../common/mod.rs"]
 mod common;
 
+mod errors;
 mod file_notes;
 mod import_routes;
 mod intent;
@@ -54,6 +55,7 @@ fn corpus(name: &str) -> Vec<u8> {
 
 struct Fixture {
   worker: Arc<DbWorker>,
+  logger: common::CapturingLogger,
   _state: Arc<AppState>,
   router: axum::Router,
   _temp: common::TempDir,
@@ -85,12 +87,16 @@ fn make_fixture() -> Fixture {
     PathBuf::from(env!("CARGO_BIN_EXE_rtwiki")),
     2,
   ));
+  // The DB worker keeps the console logger; AppState's is captured so the
+  // 500 tests can assert the typed detail reached the server log.
+  let logger = common::CapturingLogger::default();
   let state = Arc::new(
-    AppState::new(config, web_dir, worker.clone(), common::test_logger()).with_parser_pool(pool),
+    AppState::new(config, web_dir, worker.clone(), logger.shared()).with_parser_pool(pool),
   );
   let router = build_router(state.clone()).expect("build router");
   Fixture {
     worker,
+    logger,
     _state: state,
     router,
     _temp: temp,

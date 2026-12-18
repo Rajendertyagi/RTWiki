@@ -1,9 +1,9 @@
 //! Undocumented (mounted, never annotated) handlers: trash list and
 //! mutations, inline view, and the page attachment list.
 
-use super::helpers::{not_found, query_first};
+use super::helpers::{attachment_error_response, not_found, query_first};
 use super::read::serve_bytes;
-use crate::core::error::{internal_error_response, json_error, json_error_with_code};
+use crate::core::error::{json_error, json_error_with_code};
 use crate::core::state::AppState;
 use crate::features::attachments::models::{
   is_servable_document, AttachmentKind, DOCUMENT_VIEW_CONTENT_SECURITY_POLICY,
@@ -46,7 +46,7 @@ pub(crate) async fn list_page_attachments(
       Json(json!({"attachments": attachments, "total": total})).into_response()
     }
     Ok(None) => json_error(StatusCode::NOT_FOUND, "Page not found"),
-    Err(_) => internal_error_response(),
+    Err(err) => attachment_error_response(&err, &state.logger),
   }
 }
 
@@ -61,7 +61,7 @@ pub(crate) async fn list_trash(State(state): State<Arc<AppState>>) -> Response {
         records.iter().map(service::to_response_value).collect();
       Json(json!({"attachments": attachments, "total": total})).into_response()
     }
-    Err(_) => internal_error_response(),
+    Err(err) => attachment_error_response(&err, &state.logger),
   }
 }
 
@@ -89,10 +89,11 @@ pub(crate) async fn view_attachment(
         download,
         "inline",
         DOCUMENT_VIEW_CONTENT_SECURITY_POLICY,
+        &state.logger,
       )
     }
     Ok(None) => not_found(),
-    Err(_) => internal_error_response(),
+    Err(err) => attachment_error_response(&err, &state.logger),
   }
 }
 
@@ -105,7 +106,7 @@ pub(crate) async fn soft_delete_attachment(
   match service::soft_delete_attachment(&state.db, &id).await {
     Ok(true) => Json(json!({"ok": true})).into_response(),
     Ok(false) => not_found(),
-    Err(_) => internal_error_response(),
+    Err(err) => attachment_error_response(&err, &state.logger),
   }
 }
 
@@ -119,7 +120,7 @@ pub(crate) async fn restore_attachment(
       Json(json!({"attachment": service::to_response_value(&record)})).into_response()
     }
     Ok(None) => not_found(),
-    Err(_) => internal_error_response(),
+    Err(err) => attachment_error_response(&err, &state.logger),
   }
 }
 
@@ -142,6 +143,6 @@ pub(crate) async fn permanent_delete_attachment(
   match service::permanent_delete_attachment(&state.db, &id).await {
     Ok(true) => Json(json!({"ok": true})).into_response(),
     Ok(false) => not_found(),
-    Err(_) => internal_error_response(),
+    Err(err) => attachment_error_response(&err, &state.logger),
   }
 }

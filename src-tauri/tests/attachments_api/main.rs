@@ -12,6 +12,7 @@
 mod common;
 
 mod bytes;
+mod errors;
 mod lists;
 mod manifest;
 mod markdown;
@@ -47,6 +48,7 @@ const NOW_ISO: &str = "2026-09-29T12:00:00.000Z";
 struct Fixture {
   _temp: common::TempDir,
   worker: Arc<DbWorker>,
+  logger: common::CapturingLogger,
   _state: Arc<AppState>,
   router: axum::Router,
 }
@@ -73,16 +75,20 @@ fn make_fixture() -> Fixture {
       port: Some(8080),
     },
   );
+  // The DB worker keeps the console logger; AppState's is captured so the
+  // 500 tests can assert the typed detail reached the server log.
+  let logger = common::CapturingLogger::default();
   let state = Arc::new(AppState::new(
     config,
     web_dir,
     worker.clone(),
-    common::test_logger(),
+    logger.shared(),
   ));
   let router = build_router(state.clone()).expect("build router");
   Fixture {
     _temp: temp,
     worker,
+    logger,
     _state: state,
     router,
   }

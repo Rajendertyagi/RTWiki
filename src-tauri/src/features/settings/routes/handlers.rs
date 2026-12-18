@@ -3,12 +3,14 @@
 
 use super::super::repo::{
   is_close_behavior, is_valid_color_scheme, is_valid_theme_id, is_valid_user_port, json_integer,
+  SettingsError,
 };
 use super::super::service;
 use super::body::{body_object, read_settings_body, validation_error};
 use super::themes::list_themes;
 use crate::core::config::{AI_TOOL_GROUPS, DEFAULT_PORT};
 use crate::core::error::internal_error_response;
+use crate::core::logging::SharedLogger;
 use crate::core::state::AppState;
 use axum::{
   body::Body,
@@ -19,6 +21,21 @@ use axum::{
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::sync::Arc;
+
+/// The one answer for a settings failure: Bun's writers throw plain
+/// `Error`s and the route catch-all answers the generic 500
+/// (`utils/shared.ts:53`). The typed detail is for the log only, through
+/// the injected logger (the headless backend drops `log` facade records).
+fn settings_error_response(err: &SettingsError, logger: &SharedLogger) -> Response {
+  logger.error(
+    "settings request failed",
+    &[
+      ("event", json!("settings_request_failed")),
+      ("detail", json!(err.to_string())),
+    ],
+  );
+  internal_error_response()
+}
 
 /// `GET /api/settings/server` (`routes/settings.ts:59-78`).
 #[utoipa::path(
@@ -40,7 +57,7 @@ pub(crate) async fn get_server_settings(State(state): State<Arc<AppState>>) -> R
       "restartRequired": false,
     }))
     .into_response(),
-    Err(_) => internal_error_response(),
+    Err(err) => settings_error_response(&err, &state.logger),
   }
 }
 
@@ -62,7 +79,7 @@ pub(crate) async fn get_desktop_settings(State(state): State<Arc<AppState>>) -> 
       "rememberCloseChoice": settings.remember_close_choice,
     }))
     .into_response(),
-    Err(_) => internal_error_response(),
+    Err(err) => settings_error_response(&err, &state.logger),
   }
 }
 
@@ -90,7 +107,7 @@ pub(crate) async fn get_appearance_settings(State(state): State<Arc<AppState>>) 
         .collect::<Vec<_>>(),
     }))
     .into_response(),
-    Err(_) => internal_error_response(),
+    Err(err) => settings_error_response(&err, &state.logger),
   }
 }
 
@@ -112,7 +129,7 @@ pub(crate) async fn get_ai_tools_settings(State(state): State<Arc<AppState>>) ->
       "groups": settings.groups_json(),
     }))
     .into_response(),
-    Err(_) => internal_error_response(),
+    Err(err) => settings_error_response(&err, &state.logger),
   }
 }
 
@@ -144,7 +161,7 @@ pub(crate) async fn put_server_settings(
       "restartRequired": saved != i64::from(state.current_port()),
     }))
     .into_response(),
-    Err(_) => internal_error_response(),
+    Err(err) => settings_error_response(&err, &state.logger),
   }
 }
 
@@ -189,7 +206,7 @@ pub(crate) async fn put_desktop_settings(
       "rememberCloseChoice": written.remember_close_choice,
     }))
     .into_response(),
-    Err(_) => internal_error_response(),
+    Err(err) => settings_error_response(&err, &state.logger),
   }
 }
 
@@ -249,7 +266,7 @@ pub(crate) async fn put_appearance_settings(
       }))
       .into_response()
     }
-    Err(_) => internal_error_response(),
+    Err(err) => settings_error_response(&err, &state.logger),
   }
 }
 
@@ -309,6 +326,6 @@ pub(crate) async fn put_ai_tools_settings(
       "groups": written.groups_json(),
     }))
     .into_response(),
-    Err(_) => internal_error_response(),
+    Err(err) => settings_error_response(&err, &state.logger),
   }
 }

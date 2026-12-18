@@ -23,7 +23,9 @@ pub enum ScheduleError {
   Validation(String),
   /// A pre-replace recovery snapshot could not be created or verified, so
   /// the destructive replace was refused and the timetable is untouched.
-  /// The message is user-facing and carries no path or SQLite text.
+  /// The payload is the underlying io/SQLite detail for the log only: the
+  /// route always answers `SNAPSHOT_FAILED_MESSAGE`, which is user-facing
+  /// and carries no path or SQLite text.
   #[error("{0}")]
   Snapshot(String),
   /// Any core/database failure, wrapped so rusqlite types never leak.

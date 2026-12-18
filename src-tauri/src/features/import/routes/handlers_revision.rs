@@ -4,7 +4,7 @@
 use super::multipart::{
   import_multipart_error_response, read_multipart_with_limit, MultipartForm, MultipartPolicy,
 };
-use super::response::{attachment_json, deps_for, failure_response, page_json};
+use super::response::{attachment_json, deps_for, failure_response, log_import_failure, page_json};
 use crate::core::config;
 use crate::core::error::json_error_with_code;
 use crate::core::state::AppState;
@@ -179,10 +179,13 @@ pub(crate) async fn file_note_revision(
     Err(CommitError::Validation(message)) => {
       json_error_with_code(StatusCode::BAD_REQUEST, &message, "invalid_field")
     }
-    Err(CommitError::Internal(_)) => json_error_with_code(
-      StatusCode::INTERNAL_SERVER_ERROR,
-      "The revision could not be completed.",
-      "internal",
-    ),
+    Err(CommitError::Internal(err)) => {
+      log_import_failure(&state, "import_revision_failed", &err);
+      json_error_with_code(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "The revision could not be completed.",
+        "internal",
+      )
+    }
   }
 }

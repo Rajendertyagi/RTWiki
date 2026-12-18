@@ -9,9 +9,22 @@ use crate::features::attachments::models::{AttachmentRecord, ImportSourceRecord}
 use crate::features::import::models::{
   ImportIntent, IngestDependencies, IngestFailure, IngestFileInput, IngestWarning,
 };
-use crate::features::pages::models::{NoteColor, NoteIcon, Page};
+use crate::features::pages::models::{NoteColor, NoteIcon, Page, PageError};
 use axum::{http::StatusCode, response::Response};
 use serde_json::{json, Value};
+
+/// Logs an internal import failure through the injected logger. The route
+/// keeps Bun's body (never the detail); the log gets the event and the most
+/// specific message from the error's source chain.
+pub(super) fn log_import_failure(state: &AppState, event: &str, err: &PageError) {
+  state.logger.error(
+    "import request failed",
+    &[
+      ("event", json!(event)),
+      ("detail", json!(crate::core::error::error_detail(err))),
+    ],
+  );
+}
 
 pub(super) fn attachment_json(record: &AttachmentRecord) -> Value {
   json!({

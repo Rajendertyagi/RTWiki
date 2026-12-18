@@ -8,11 +8,12 @@ use super::multipart::{
   import_multipart_error_response, read_multipart_with_limit, MultipartPolicy,
 };
 use super::response::{
-  attachment_json, deps_for, failure_response, ingest_input, page_json, provenance_json,
-  warnings_json, ImportMultipartForm,
+  attachment_json, deps_for, failure_response, ingest_input, log_import_failure, page_json,
+  provenance_json, warnings_json, ImportMultipartForm,
 };
 use crate::core::config;
 use crate::core::error::json_error_with_code;
+use crate::core::logging::SharedLogger;
 use crate::core::state::AppState;
 use crate::features::import::models::{ImportIntent, IngestFileInput, PreparedImport};
 use crate::features::import::pipeline::{self, CommitError};
@@ -93,12 +94,13 @@ pub(crate) async fn import_file(State(state): State<Arc<AppState>>, req: Request
     Err(CommitError::Validation(message)) => {
       return json_error_with_code(StatusCode::BAD_REQUEST, &message, "invalid_field")
     }
-    Err(CommitError::Internal(_)) => {
+    Err(CommitError::Internal(err)) => {
+      log_import_failure(&state, "import_request_failed", &err);
       return json_error_with_code(
         StatusCode::INTERNAL_SERVER_ERROR,
         "The import could not be completed.",
         "internal",
-      )
+      );
     }
   };
 
@@ -110,11 +112,7 @@ pub(crate) async fn import_file(State(state): State<Arc<AppState>>, req: Request
       Some(ImportIntent::Convert) | Some(ImportIntent::FileNote)
     )
   {
-    return json_error_with_code(
-      StatusCode::INTERNAL_SERVER_ERROR,
-      "The import did not create a page.",
-      "internal",
-    );
+    return missing_page_invariant_response(&state.logger, &committed.attachment_id);
   }
 
   // Readback is diagnostic: the commit already succeeded, so a miss here
@@ -196,6 +194,28 @@ pub(crate) async fn import_file(State(state): State<Arc<AppState>>, req: Request
     })),
   )
     .into_response()
+}
+
+/// The post-commit invariant: a page-creating import must have created its
+/// page. A breach is a bug, not a client error; it is logged with the
+/// committed ids (never content) and answered with Bun's body.
+fn missing_page_invariant_response(logger: &SharedLogger, attachment_id: &str) -> Response {
+  logger.error(
+    "Import invariant failed after commit",
+    &[
+      ("event", json!("import_post_commit_invariant")),
+      (
+        "detail",
+        json!("a page-creating import committed without a page id"),
+      ),
+      ("attachmentId", json!(attachment_id)),
+    ],
+  );
+  json_error_with_code(
+    StatusCode::INTERNAL_SERVER_ERROR,
+    "The import did not create a page.",
+    "internal",
+  )
 }
 
 /// `POST /api/import/preview` (undocumented): runs the real detection and
@@ -561,12 +581,13 @@ pub(super) async fn confirm_import(State(state): State<Arc<AppState>>, req: Requ
     Err(CommitError::Validation(message)) => {
       return json_error_with_code(StatusCode::BAD_REQUEST, &message, "invalid_field")
     }
-    Err(CommitError::Internal(_)) => {
+    Err(CommitError::Internal(err)) => {
+      log_import_failure(&state, "import_request_failed", &err);
       return json_error_with_code(
         StatusCode::INTERNAL_SERVER_ERROR,
         "The import could not be completed.",
         "internal",
-      )
+      );
     }
   };
 
@@ -628,4 +649,71 @@ fn parse_confirm_item(value: &Value) -> Result<ImportItemFields, String> {
     fields.content = Some(expected_json_string(value)?);
   }
   Ok(fields)
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use crate::core::logging::{LogContext, Logger};
+  use std::sync::{Arc, Mutex};
+
+  /// Captures error events as `message|key=value …`.
+  #[derive(Clone, Default)]
+  struct CapturingLogger {
+    events: Arc<Mutex<Vec<String>>>,
+  }
+
+  impl Logger for CapturingLogger {
+    fn info(&self, _message: &str, _context: LogContext<'_>) {}
+    fn warn(&self, _message: &str, _context: LogContext<'_>) {}
+    fn error(&self, message: &str, context: LogContext<'_>) {
+      let fields = context
+        .iter()
+        .map(|(key, value)| format!("{key}={value}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+      self
+        .events
+        .lock()
+        .expect("log lock")
+        .push(format!("error|{message}|{fields}"));
+    }
+  }
+
+  /// The invariant is defensive: the commit builds `page_id` from the same
+  /// descriptor the intent check reads, so no route input can breach it
+  /// deterministically. The helper is therefore tested directly.
+  #[tokio::test]
+  async fn the_post_commit_invariant_logs_its_breach_and_keeps_the_public_body() {
+    let logger = CapturingLogger::default();
+    let shared: SharedLogger = Arc::new(logger.clone());
+
+    let response = missing_page_invariant_response(&shared, "attachment-1");
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let bytes = axum::body::to_bytes(response.into_body(), 4096)
+      .await
+      .expect("collect");
+    assert_eq!(
+      serde_json::from_slice::<Value>(&bytes).expect("json"),
+      json!({"error": "The import did not create a page.", "code": "internal"})
+    );
+
+    let events = logger.events.lock().expect("log lock").clone();
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert!(
+      events[0].starts_with("error|Import invariant failed after commit|"),
+      "{}",
+      events[0]
+    );
+    assert!(
+      events[0].contains("event=\"import_post_commit_invariant\""),
+      "{}",
+      events[0]
+    );
+    assert!(
+      events[0].contains("attachmentId=\"attachment-1\""),
+      "{}",
+      events[0]
+    );
+  }
 }

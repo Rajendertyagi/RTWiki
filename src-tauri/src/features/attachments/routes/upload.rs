@@ -1,6 +1,7 @@
 //! Upload handler over the shared ingest pipeline, and the ingest-refusal
 //! response mapping.
 
+use super::helpers::{attachment_error_response, log_attachment_failure};
 use crate::core::error::{internal_error_response, json_error, json_error_with_code};
 use crate::core::logging::Logger;
 use crate::core::state::AppState;
@@ -147,7 +148,16 @@ pub(crate) async fn upload_attachment(
     Err(MultipartReadError::WrongMediaType) => {
       return json_error(StatusCode::BAD_REQUEST, "No file provided")
     }
-    Err(MultipartReadError::Malformed) => return internal_error_response(),
+    Err(MultipartReadError::Malformed) => {
+      // Bun's uncaught `formData()` throw: the multipart reader has no
+      // finer reason than "boundary/headers unparseable".
+      log_attachment_failure(
+        &state.logger,
+        "attachment_multipart_malformed",
+        "the multipart body could not be parsed",
+      );
+      return internal_error_response();
+    }
     // A body the client failed to send intact is a client error, not a 413.
     Err(MultipartReadError::BodyMalformed) => {
       return json_error(
@@ -178,11 +188,16 @@ pub(crate) async fn upload_attachment(
     Err(CommitError::Validation(message)) => {
       return json_error_with_code(StatusCode::BAD_REQUEST, &message, "invalid_field")
     }
-    Err(CommitError::Internal(_)) => {
+    Err(CommitError::Internal(err)) => {
+      log_attachment_failure(
+        &state.logger,
+        "attachment_commit_failed",
+        &crate::core::error::error_detail(&err),
+      );
       return json_error(
         StatusCode::INTERNAL_SERVER_ERROR,
         "Could not store the file",
-      )
+      );
     }
   };
 
@@ -203,12 +218,22 @@ pub(crate) async fn upload_attachment(
   let record = match service::get_living(&state.db, &committed.attachment_id).await {
     Ok(Some(record)) => record,
     Ok(None) => {
+      // The commit succeeded, so a missing living row is an invariant
+      // breach, not a client error. The id is safe to log; no user content.
+      log_attachment_failure(
+        &state.logger,
+        "attachment_readback_missing",
+        &format!(
+          "committed attachment {} is not readable as living",
+          committed.attachment_id
+        ),
+      );
       return json_error(
         StatusCode::INTERNAL_SERVER_ERROR,
         "Could not store the file",
-      )
+      );
     }
-    Err(_) => return internal_error_response(),
+    Err(err) => return attachment_error_response(&err, &state.logger),
   };
   let mut body = json!({ "attachment": service::to_response_value(&record) });
   if let Some(warning) = committed.warnings.first() {

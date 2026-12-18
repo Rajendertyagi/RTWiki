@@ -106,42 +106,54 @@ pub fn create_pre_preset_snapshot(
   data_dir: &Path,
   at: chrono::DateTime<chrono::Utc>,
 ) -> ScheduleResult<PathBuf> {
-  let refuse = || ScheduleError::Snapshot(SNAPSHOT_FAILED_MESSAGE.to_string());
+  // The refusal the user sees is always [`SNAPSHOT_FAILED_MESSAGE`] (the
+  // route maps it); the payload here is the underlying io/SQLite detail for
+  // the log only, so a failed replace can be diagnosed.
+  let refuse_with = |detail: String| ScheduleError::Snapshot(detail);
   if data_dir.as_os_str().is_empty() {
-    return Err(refuse());
+    return Err(refuse_with("no data directory is configured".to_string()));
   }
   let dir = backups_dir_for(data_dir);
   // Every failure below is the same refusal to the user: the replace is not
-  // safe without a verified snapshot. The detail stays in the SQLite layer,
-  // never in the response.
-  std::fs::create_dir_all(&dir).map_err(|_| refuse())?;
+  // safe without a verified snapshot. The detail stays in the log, never in
+  // the response.
+  std::fs::create_dir_all(&dir)
+    .map_err(|err| refuse_with(format!("could not create the backups directory: {err}")))?;
   let target = unique_snapshot_path(&dir, &snapshot_filename(at));
   let partial = partial_snapshot_path(&target);
 
-  if conn
-    .execute(
-      "VACUUM INTO ?1",
-      params![partial.to_string_lossy().to_string()],
-    )
-    .is_err()
-  {
+  if let Err(err) = conn.execute(
+    "VACUUM INTO ?1",
+    params![partial.to_string_lossy().to_string()],
+  ) {
     // SQLite documents that a failed VACUUM INTO output "might be incomplete
     // and corrupt": it must never survive, neither as the partial nor under
     // the final name.
     let _ = std::fs::remove_file(&partial);
-    return Err(refuse());
+    return Err(refuse_with(format!("VACUUM INTO failed: {err}")));
   }
 
   // Verified before it may count as a recovery point: a truncated or
   // corrupt output is worse than none, because the replace would trust it.
-  if !matches!(quick_check_file(&partial), Ok(true)) {
-    let _ = std::fs::remove_file(&partial);
-    return Err(refuse());
+  match quick_check_file(&partial) {
+    Ok(true) => {}
+    Ok(false) => {
+      let _ = std::fs::remove_file(&partial);
+      return Err(refuse_with(
+        "quick_check did not report the snapshot as ok".to_string(),
+      ));
+    }
+    Err(err) => {
+      let _ = std::fs::remove_file(&partial);
+      return Err(refuse_with(format!("quick_check failed: {err}")));
+    }
   }
 
-  if std::fs::rename(&partial, &target).is_err() {
+  if let Err(err) = std::fs::rename(&partial, &target) {
     let _ = std::fs::remove_file(&partial);
-    return Err(refuse());
+    return Err(refuse_with(format!(
+      "could not move the verified snapshot into place: {err}"
+    )));
   }
 
   prune_pre_preset_snapshots(data_dir, PRE_PRESET_SNAPSHOT_KEEP);

@@ -23,7 +23,7 @@ use std::sync::Arc;
 pub(crate) async fn list_presets(State(state): State<Arc<AppState>>) -> Response {
   match service::list_presets(&state.db).await {
     Ok(presets) => Json(serde_json::json!({"presets": presets})).into_response(),
-    Err(err) => schedule_error_response(&err),
+    Err(err) => schedule_error_response(&err, &state.logger),
   }
 }
 
@@ -46,7 +46,7 @@ pub(crate) async fn create_preset(
       Json(serde_json::json!({"preset": preset})),
     )
       .into_response(),
-    Err(err) => schedule_error_response(&err),
+    Err(err) => schedule_error_response(&err, &state.logger),
   }
 }
 
@@ -67,7 +67,7 @@ pub(crate) async fn update_preset(
   match service::update_preset(&state.db, &id, name, data).await {
     Ok(Some(preset)) => Json(serde_json::json!({"preset": preset})).into_response(),
     Ok(None) => json_error(StatusCode::NOT_FOUND, "Preset not found"),
-    Err(err) => schedule_error_response(&err),
+    Err(err) => schedule_error_response(&err, &state.logger),
   }
 }
 
@@ -79,7 +79,7 @@ pub(crate) async fn delete_preset(
   match service::delete_preset(&state.db, &id).await {
     Ok(true) => Json(serde_json::json!({"ok": true})).into_response(),
     Ok(false) => json_error(StatusCode::NOT_FOUND, "Preset not found"),
-    Err(err) => schedule_error_response(&err),
+    Err(err) => schedule_error_response(&err, &state.logger),
   }
 }
 
@@ -130,6 +130,6 @@ pub(crate) async fn apply_preset(
       }
       Json(serde_json::json!({"ok": true})).into_response()
     }
-    Err(err) => schedule_error_response(&err),
+    Err(err) => schedule_error_response(&err, &state.logger),
   }
 }

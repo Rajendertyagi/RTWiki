@@ -2,11 +2,12 @@
 //! text.
 
 use super::helpers::{
-  is_integer, js_number, not_found, query_first, DEFAULT_ATTACHMENT_LIMIT, MAX_ATTACHMENT_LIMIT,
-  MIN_ATTACHMENT_LIMIT, MIN_ATTACHMENT_OFFSET,
+  attachment_error_response, is_integer, js_number, not_found, query_first,
+  DEFAULT_ATTACHMENT_LIMIT, MAX_ATTACHMENT_LIMIT, MIN_ATTACHMENT_LIMIT, MIN_ATTACHMENT_OFFSET,
 };
 use crate::core::db::DbWorker;
-use crate::core::error::{internal_error_response, json_error};
+use crate::core::error::json_error;
+use crate::core::logging::SharedLogger;
 use crate::core::state::AppState;
 use crate::features::attachments::models::{
   accepted_document_format_for, content_disposition, has_extracted_text, AttachmentKind,
@@ -73,18 +74,21 @@ pub(crate) async fn list_attachments(
     Ok((attachments, total)) => {
       Json(json!({"attachments": attachments, "total": total})).into_response()
     }
-    Err(_) => internal_error_response(),
+    Err(err) => attachment_error_response(&err, &state.logger),
   }
 }
 
 /// Streams a stored BLOB as [`repo::BLOB_STREAM_CHUNK_BYTES`] slices, one DB
 /// job per slice, so the worker is free between slices and a 100 MB download
 /// never holds it. The channel is bounded to one slice: a slow client
-/// applies backpressure instead of buffering the file.
+/// applies backpressure instead of buffering the file. A mid-stream read
+/// failure is logged with its detail through `logger`; the client only ever
+/// sees the opaque stream error.
 fn blob_stream(
   worker: Arc<DbWorker>,
   id: String,
   blob_len: i64,
+  logger: SharedLogger,
 ) -> impl Stream<Item = Result<Bytes, std::io::Error>> + Send + 'static {
   let (sender, mut receiver) = tokio::sync::mpsc::channel(1);
   tokio::spawn(async move {
@@ -99,9 +103,17 @@ fn blob_stream(
         Ok(Some(chunk)) if !chunk.is_empty() => chunk,
         // Row gone, NULL data or an empty slice: Bun closes the stream.
         Ok(_) => return,
-        Err(_) => {
+        Err(err) => {
           // The 200 and its headers are already committed; the only honest
-          // signal left is a failed body, without SQLite internals.
+          // signal left is a failed body, without SQLite internals. The
+          // detail goes to the log.
+          logger.error(
+            "attachment stream failed mid-transfer",
+            &[
+              ("event", json!("attachment_stream_failed")),
+              ("detail", json!(err.to_string())),
+            ],
+          );
           let _ = sender
             .send(Err(std::io::Error::other("attachment read failed")))
             .await;
@@ -130,6 +142,7 @@ pub(super) fn serve_bytes(
   download: AttachmentDownload,
   disposition_kind: &str,
   csp: &str,
+  logger: &SharedLogger,
 ) -> Response {
   let record = &download.record;
   let blob_len = download.blob_len.expect("checked by caller");
@@ -137,6 +150,7 @@ pub(super) fn serve_bytes(
     worker,
     record.id.clone(),
     blob_len,
+    logger.clone(),
   )));
   let headers = response.headers_mut();
   let mime = HeaderValue::from_str(&record.mime_type)
@@ -205,10 +219,11 @@ pub(crate) async fn download_attachment(
         download,
         "attachment",
         DOCUMENT_CONTENT_SECURITY_POLICY,
+        &state.logger,
       )
     }
     Ok(None) => not_found(),
-    Err(_) => internal_error_response(),
+    Err(err) => attachment_error_response(&err, &state.logger),
   }
 }
 
@@ -246,16 +261,50 @@ pub(crate) async fn get_attachment_text(
       .into_response()
     }
     Ok(None) => not_found(),
-    Err(_) => internal_error_response(),
+    Err(err) => attachment_error_response(&err, &state.logger),
   }
 }
 
 #[cfg(test)]
 mod tests {
   use super::*;
+  use crate::core::logging::{LogContext, Logger};
   use crate::features::attachments::repo::NewAttachment;
   use crate::features::attachments::test_support::TestWorker;
   use http_body_util::BodyExt;
+
+  /// Captures error events as `message|key=value …`.
+  #[derive(Clone, Default)]
+  struct CapturingLogger {
+    events: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+  }
+
+  impl CapturingLogger {
+    fn events(&self) -> Vec<String> {
+      self.events.lock().expect("log lock").clone()
+    }
+
+    fn shared(&self) -> SharedLogger {
+      std::sync::Arc::new(self.clone())
+    }
+  }
+
+  impl Logger for CapturingLogger {
+    fn info(&self, _message: &str, _context: LogContext<'_>) {}
+    fn warn(&self, _message: &str, _context: LogContext<'_>) {}
+    fn error(&self, message: &str, context: LogContext<'_>) {
+      let fields = context
+        .iter()
+        .map(|(key, value)| format!("{key}={value}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+      self
+        .events
+        .lock()
+        .expect("log lock")
+        .push(format!("error|{message}|{fields}"));
+    }
+  }
 
   fn pattern(len: usize) -> Vec<u8> {
     (0..len)
@@ -335,6 +384,7 @@ mod tests {
       download,
       "attachment",
       DOCUMENT_CONTENT_SECURITY_POLICY,
+      &CapturingLogger::default().shared(),
     );
     assert_eq!(
       response.headers()[header::CONTENT_LENGTH]
@@ -379,6 +429,7 @@ mod tests {
       download,
       "attachment",
       DOCUMENT_CONTENT_SECURITY_POLICY,
+      &CapturingLogger::default().shared(),
     )
     .into_body();
 
@@ -425,7 +476,8 @@ mod tests {
   }
 
   /// The mid-stream failure path: the 200 is already committed, so the
-  /// body reports one opaque error and never SQLite internals. Dropping the
+  /// body reports one opaque error and never SQLite internals, while the
+  /// detail reaches the server log through the injected logger. Dropping the
   /// table is a deterministic stand-in for a failing read, because the
   /// stream has no fault-injection hook between slices.
   #[tokio::test]
@@ -439,11 +491,13 @@ mod tests {
       .await
       .expect("download read")
       .expect("row");
+    let logger = CapturingLogger::default();
     let mut body = serve_bytes(
       env.worker.clone(),
       download,
       "attachment",
       DOCUMENT_CONTENT_SECURITY_POLICY,
+      &logger.shared(),
     )
     .into_body();
 
@@ -478,6 +532,26 @@ mod tests {
     assert!(!message.contains("no such table"), "{message}");
     assert!(!message.contains("attachments"), "{message}");
     assert!(!message.to_lowercase().contains("sqlite"), "{message}");
+
+    // The detail went to the server log instead: the dropped table is named
+    // there, with the event that marks a mid-stream failure.
+    let events = logger.events();
+    assert_eq!(events.len(), 1, "one logged failure: {events:?}");
+    assert!(
+      events[0].starts_with("error|attachment stream failed mid-transfer|"),
+      "{}",
+      events[0]
+    );
+    assert!(
+      events[0].contains("event=\"attachment_stream_failed\""),
+      "{}",
+      events[0]
+    );
+    assert!(
+      events[0].contains("no such table: attachments"),
+      "the SQLite detail is kept for the log: {}",
+      events[0]
+    );
 
     // Still a healthy worker: the failure was in the read, not the worker.
     let one = repo::run(&env.worker, |conn| {

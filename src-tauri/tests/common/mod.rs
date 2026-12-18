@@ -5,8 +5,9 @@
 #![allow(dead_code)]
 
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
-use rtwiki_lib::core::logging::{create_console_logger, SharedLogger};
+use rtwiki_lib::core::logging::{create_console_logger, LogContext, Logger, SharedLogger};
 
 /// A unique temporary directory, removed (best-effort) on drop.
 pub struct TempDir {
@@ -48,6 +49,42 @@ impl Drop for TempDir {
 #[allow(dead_code)]
 pub fn test_logger() -> SharedLogger {
   create_console_logger()
+}
+
+/// Captures logger events as `level|message|key=value …`, so route tests can
+/// assert what reached the server log without touching a log file. Pass a
+/// clone's [`shared`](Self::shared) handle to `AppState::new` and keep the
+/// original to read the events afterwards.
+#[derive(Clone, Default)]
+pub struct CapturingLogger {
+  events: Arc<Mutex<Vec<String>>>,
+}
+
+impl CapturingLogger {
+  pub fn events(&self) -> Vec<String> {
+    self.events.lock().expect("log lock").clone()
+  }
+
+  pub fn shared(&self) -> SharedLogger {
+    Arc::new(self.clone())
+  }
+}
+
+impl Logger for CapturingLogger {
+  fn info(&self, _message: &str, _context: LogContext<'_>) {}
+  fn warn(&self, _message: &str, _context: LogContext<'_>) {}
+  fn error(&self, message: &str, context: LogContext<'_>) {
+    let fields = context
+      .iter()
+      .map(|(key, value)| format!("{key}={value}"))
+      .collect::<Vec<_>>()
+      .join(" ");
+    self
+      .events
+      .lock()
+      .expect("log lock")
+      .push(format!("error|{message}|{fields}"));
+  }
 }
 
 // ---------------------------------------------------------------------------

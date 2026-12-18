@@ -30,7 +30,7 @@ use std::sync::Arc;
 pub(crate) async fn list_entries(State(state): State<Arc<AppState>>) -> Response {
   match service::list_schedule_entries(&state.db).await {
     Ok(entries) => Json(serde_json::json!({"entries": entries})).into_response(),
-    Err(err) => schedule_error_response(&err),
+    Err(err) => schedule_error_response(&err, &state.logger),
   }
 }
 
@@ -53,7 +53,7 @@ pub(crate) async fn create_entry(
       Json(serde_json::json!({"entry": entry})),
     )
       .into_response(),
-    Err(err) => schedule_error_response(&err),
+    Err(err) => schedule_error_response(&err, &state.logger),
   }
 }
 
@@ -79,7 +79,7 @@ pub(crate) async fn get_entry(
   match service::get_schedule_entry(&state.db, &id).await {
     Ok(Some(entry)) => Json(serde_json::json!({"entry": entry})).into_response(),
     Ok(None) => json_error(StatusCode::NOT_FOUND, "Entry not found"),
-    Err(err) => schedule_error_response(&err),
+    Err(err) => schedule_error_response(&err, &state.logger),
   }
 }
 
@@ -100,7 +100,7 @@ pub(crate) async fn update_entry(
   match service::update_schedule_entry(&state.db, &id, input).await {
     Ok(Some(entry)) => Json(serde_json::json!({"entry": entry})).into_response(),
     Ok(None) => json_error(StatusCode::NOT_FOUND, "Entry not found"),
-    Err(err) => schedule_error_response(&err),
+    Err(err) => schedule_error_response(&err, &state.logger),
   }
 }
 
@@ -112,7 +112,7 @@ pub(crate) async fn delete_entry(
   match service::delete_schedule_entry(&state.db, &id).await {
     Ok(true) => Json(serde_json::json!({"ok": true})).into_response(),
     Ok(false) => json_error(StatusCode::NOT_FOUND, "Entry not found"),
-    Err(err) => schedule_error_response(&err),
+    Err(err) => schedule_error_response(&err, &state.logger),
   }
 }
 
@@ -130,7 +130,7 @@ pub(crate) async fn delete_entry(
 pub(crate) async fn list_reminders(State(state): State<Arc<AppState>>) -> Response {
   match service::list_reminders(&state.db).await {
     Ok(reminders) => Json(serde_json::json!({"reminders": reminders})).into_response(),
-    Err(err) => schedule_error_response(&err),
+    Err(err) => schedule_error_response(&err, &state.logger),
   }
 }
 
@@ -153,7 +153,7 @@ pub(crate) async fn create_reminder(
       Json(serde_json::json!({"reminder": reminder})),
     )
       .into_response(),
-    Err(err) => schedule_error_response(&err),
+    Err(err) => schedule_error_response(&err, &state.logger),
   }
 }
 
@@ -179,7 +179,7 @@ pub(crate) async fn get_reminder(
   match service::get_reminder(&state.db, &id).await {
     Ok(Some(reminder)) => Json(serde_json::json!({"reminder": reminder})).into_response(),
     Ok(None) => json_error(StatusCode::NOT_FOUND, "Reminder not found"),
-    Err(err) => schedule_error_response(&err),
+    Err(err) => schedule_error_response(&err, &state.logger),
   }
 }
 
@@ -200,7 +200,7 @@ pub(crate) async fn update_reminder(
   match service::update_reminder(&state.db, &id, input).await {
     Ok(Some(reminder)) => Json(serde_json::json!({"reminder": reminder})).into_response(),
     Ok(None) => json_error(StatusCode::NOT_FOUND, "Reminder not found"),
-    Err(err) => schedule_error_response(&err),
+    Err(err) => schedule_error_response(&err, &state.logger),
   }
 }
 
@@ -212,6 +212,6 @@ pub(crate) async fn delete_reminder(
   match service::delete_reminder(&state.db, &id).await {
     Ok(true) => Json(serde_json::json!({"ok": true})).into_response(),
     Ok(false) => json_error(StatusCode::NOT_FOUND, "Reminder not found"),
-    Err(err) => schedule_error_response(&err),
+    Err(err) => schedule_error_response(&err, &state.logger),
   }
 }

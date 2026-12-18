@@ -7,11 +7,13 @@ use super::super::models::{
   default_period_notifications, default_reminder_notifications, PeriodNotificationPrefs,
   RecurrenceKind, ReminderNotificationPrefs, ScheduleError, SCHEDULE_COLORS,
 };
+use super::super::snapshot::SNAPSHOT_FAILED_MESSAGE;
 use crate::core::error::{internal_error_response, json_error};
+use crate::core::logging::SharedLogger;
 use crate::features::pages::models::is_schema_uuid;
 use crate::features::pages::routes::{enum_error, expected_string, json_int, received};
 use axum::{http::StatusCode, response::Response};
-use serde_json::{Map, Value};
+use serde_json::{json, Map, Value};
 
 /// Wrong-method fallback: Bun has no 405 — an unmatched method+path
 /// falls through to `app.notFound` (`app.ts:402`).
@@ -25,16 +27,36 @@ pub(super) fn validation_error(message: &str) -> Response {
 
 /// Maps a schedule-slice error to its Bun HTTP shape: the service's
 /// `ScheduleValidationError` answers 400 with its message
-/// (`schedule.ts:54-56` and siblings); everything else is the
-/// generic 500, so SQLite internals never leak.
-pub(super) fn schedule_error_response(err: &ScheduleError) -> Response {
+/// (`schedule.ts:54-56` and siblings); everything else is the generic 500
+/// family, so SQLite internals never leak into the body. The typed detail
+/// goes to the injected logger instead (the headless backend drops `log`
+/// facade records).
+pub(super) fn schedule_error_response(err: &ScheduleError, logger: &SharedLogger) -> Response {
   match err {
     ScheduleError::Validation(message) => validation_error(message),
-    // A refused replace: the message is deliberate and user-facing (it
-    // explains that nothing was deleted), so it is returned, unlike a
-    // database detail.
-    ScheduleError::Snapshot(message) => json_error(StatusCode::INTERNAL_SERVER_ERROR, message),
-    ScheduleError::Database(_) => internal_error_response(),
+    // The refusal is deliberate and user-facing: the replace was refused
+    // and nothing was deleted. The underlying io/SQLite detail is logged,
+    // never returned.
+    ScheduleError::Snapshot(detail) => {
+      logger.error(
+        "schedule snapshot failed",
+        &[
+          ("event", json!("schedule_snapshot_failed")),
+          ("detail", json!(detail)),
+        ],
+      );
+      json_error(StatusCode::INTERNAL_SERVER_ERROR, SNAPSHOT_FAILED_MESSAGE)
+    }
+    ScheduleError::Database(core) => {
+      logger.error(
+        "schedule request failed",
+        &[
+          ("event", json!("schedule_request_failed")),
+          ("detail", json!(core.to_string())),
+        ],
+      );
+      internal_error_response()
+    }
   }
 }
 

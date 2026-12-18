@@ -43,6 +43,7 @@ const PORT_MESSAGE: &str = "Port must be an integer between 1024 and 65535";
 struct Fixture {
   _temp: common::TempDir,
   worker: Arc<DbWorker>,
+  logger: common::CapturingLogger,
   _state: Arc<AppState>,
   router: axum::Router,
 }
@@ -82,16 +83,21 @@ fn make_fixture() -> Fixture {
       port: Some(8080),
     },
   );
+  // The DB worker keeps the console logger: its startup/migration lines are
+  // not route events. AppState's logger is captured so a 500 test can assert
+  // the typed detail reached the server log.
+  let logger = common::CapturingLogger::default();
   let state = Arc::new(AppState::new(
     config,
     web_dir,
     worker.clone(),
-    common::test_logger(),
+    logger.shared(),
   ));
   let router = build_router(state.clone()).expect("build router");
   Fixture {
     _temp: temp,
     worker,
+    logger,
     _state: state,
     router,
   }

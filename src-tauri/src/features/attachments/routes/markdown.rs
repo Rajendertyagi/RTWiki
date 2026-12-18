@@ -1,8 +1,8 @@
 //! Markdown conversion handler: re-runs the conversion per request through
 //! the same parser boundary the ingest path uses.
 
-use super::helpers::not_found;
-use crate::core::error::{internal_error_response, json_error, json_error_with_code};
+use super::helpers::{attachment_error_response, not_found};
+use crate::core::error::{json_error, json_error_with_code};
 use crate::core::state::AppState;
 use crate::documents::trait_api::{DocumentParseError, ExtractionWants, ParseLimits};
 use crate::features::attachments::models::{
@@ -50,7 +50,7 @@ pub(crate) async fn get_attachment_markdown(
   let download = match service::get_download(&state.db, &id).await {
     Ok(Some(download)) => download,
     Ok(None) => return not_found(),
-    Err(_) => return internal_error_response(),
+    Err(err) => return attachment_error_response(&err, &state.logger),
   };
   let record = download.record;
   let blob_len = download.blob_len;
@@ -97,7 +97,7 @@ pub(crate) async fn get_attachment_markdown(
         "bytes_unavailable",
       )
     }
-    Err(_) => return internal_error_response(),
+    Err(err) => return attachment_error_response(&err, &state.logger),
   };
 
   let limits = ParseLimits::default();
