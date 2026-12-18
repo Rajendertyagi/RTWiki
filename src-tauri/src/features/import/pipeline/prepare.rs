@@ -1,7 +1,7 @@
 //! Preparing one import (`prepareImport`) and the name helpers it uses.
 
 use crate::core::config;
-use crate::documents::trait_api::{flatten_search_text, ExtractionWants};
+use crate::documents::trait_api::ExtractionWants;
 use crate::features::attachments::models::MAX_STORED_NAME_CHARS;
 use crate::features::import::models::{
   DetectedUpload, ImportIntent, IngestDependencies, IngestFailure, IngestFileInput,
@@ -56,6 +56,7 @@ pub async fn prepare_import(input: &IngestFileInput, deps: &IngestDependencies) 
   let classification = classify_upload(&input.bytes, reported_type.as_deref(), deps).await?;
   let checksum = classification.checksum;
   let csv_table = classification.csv_table;
+  let search_text = classification.search_text;
   let classified = &classification.upload;
 
   let explicit_intent = input.intent;
@@ -201,24 +202,22 @@ pub async fn prepare_import(input: &IngestFileInput, deps: &IngestDependencies) 
       DetectedUpload::Document { extracted, .. } => Some(extracted.text.clone()),
       _ => None,
     },
-    UploadKind::Text => match &detected {
-      DetectedUpload::Text { raw_text, .. } => {
-        Some(flatten_search_text(raw_text, deps.limits.max_text_source_chars).0)
-      }
-      _ => None,
-    },
+    UploadKind::Text => search_text,
     // Stored view-only with no extracted text (Track A2).
     UploadKind::LegacyDocument => Some(String::new()),
     UploadKind::Image | UploadKind::Media => None,
   };
 
   let mut images: Vec<PreparedImage> = Vec::new();
-  for (index, image) in extracted_images.into_iter().enumerate() {
+  for (index, (image, checksum)) in checksum_images(extracted_images)
+    .await?
+    .into_iter()
+    .enumerate()
+  {
     let id = image_ids
       .get(&index)
       .cloned()
       .ok_or_else(conversion_failed)?;
-    let checksum = checksum_of(&image.bytes);
     let byte_size = image.bytes.len() as i64;
     images.push(PreparedImage {
       id,
@@ -331,6 +330,29 @@ pub async fn prepare_import(input: &IngestFileInput, deps: &IngestDependencies) 
   })
 }
 
+/// SHA-256 for every extracted image in ONE blocking job: hashing a
+/// document's images is CPU work and must not run on an async worker. The
+/// images come back alongside their checksums so the caller keeps ownership
+/// of the bytes without copying them.
+async fn checksum_images(
+  images: Vec<crate::documents::trait_api::ExtractedImage>,
+) -> Result<Vec<(crate::documents::trait_api::ExtractedImage, String)>, IngestFailure> {
+  if images.is_empty() {
+    return Ok(Vec::new());
+  }
+  tokio::task::spawn_blocking(move || {
+    images
+      .into_iter()
+      .map(|image| {
+        let checksum = checksum_of(&image.bytes);
+        (image, checksum)
+      })
+      .collect()
+  })
+  .await
+  .map_err(|_| conversion_failed())
+}
+
 /// `100000` -> `"100,000"` (JS `toLocaleString('en-US')` for integers).
 fn format_thousands(value: u64) -> String {
   let digits = value.to_string();
@@ -365,4 +387,38 @@ pub fn normalise_original_name(raw: &str) -> Option<String> {
   }
   let units: Vec<u16> = trimmed.encode_utf16().take(MAX_STORED_NAME_CHARS).collect();
   Some(String::from_utf16_lossy(&units))
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use crate::documents::trait_api::ExtractedImage;
+
+  /// The checksums computed in the blocking job must equal the inline
+  /// hashes, and the images must come back unchanged and in order.
+  #[tokio::test]
+  async fn offloaded_image_checksums_equal_the_inline_hash() {
+    let images = vec![
+      ExtractedImage {
+        name: "a.png".to_string(),
+        mime_type: "image/png".to_string(),
+        bytes: b"first image".to_vec(),
+        alt_text: None,
+      },
+      ExtractedImage {
+        name: "b.jpg".to_string(),
+        mime_type: "image/jpeg".to_string(),
+        bytes: b"second image".to_vec(),
+        alt_text: Some("alt".to_string()),
+      },
+    ];
+    let expected: Vec<String> = images
+      .iter()
+      .map(|image| checksum_of(&image.bytes))
+      .collect();
+    let hashed = checksum_images(images.clone()).await.expect("hashed");
+    let (returned, actual): (Vec<ExtractedImage>, Vec<String>) = hashed.into_iter().unzip();
+    assert_eq!(actual, expected);
+    assert_eq!(returned, images, "images come back unchanged and in order");
+  }
 }

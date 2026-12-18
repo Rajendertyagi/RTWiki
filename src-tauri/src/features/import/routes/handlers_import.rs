@@ -18,7 +18,7 @@ use crate::core::state::AppState;
 use crate::features::import::models::{ImportIntent, IngestFileInput, PreparedImport};
 use crate::features::import::pipeline::{self, CommitError};
 use crate::features::pages::diagrams::parse_rich_content;
-use crate::features::pages::models::{is_schema_uuid, PageType};
+use crate::features::pages::models::{is_schema_uuid, Page, PageType};
 use crate::features::pages::routes::{check_title, enum_error, received};
 use crate::http::read_json_with_limit;
 use axum::{
@@ -29,6 +29,7 @@ use axum::{
 };
 use futures_util::StreamExt;
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 /// `POST /api/import` (ai-safe, `postApiImport`): full ingest of one file.
@@ -385,6 +386,31 @@ pub(super) async fn discard_preview(
   Json(json!({"ok": true})).into_response()
 }
 
+/// Reads every committed page in ONE database job (one round trip through the
+/// single worker, one consistent snapshot instead of one job per page).
+/// Returns them keyed by id; a page that cannot be read back (missing id,
+/// query error) is simply absent, because the commit already succeeded and a
+/// readback miss is diagnostic, never a reason to fail the request.
+async fn read_committed_pages(
+  db: &crate::core::db::DbWorker,
+  page_ids: Vec<String>,
+) -> HashMap<String, Page> {
+  if page_ids.is_empty() {
+    return HashMap::new();
+  }
+  db.submit(move |conn| {
+    let mut found = HashMap::with_capacity(page_ids.len());
+    for id in &page_ids {
+      if let Ok(Some(page)) = crate::features::pages::repo::get_page_core(conn, id) {
+        found.insert(id.clone(), page);
+      }
+    }
+    Ok::<_, crate::core::error::CoreError>(found)
+  })
+  .await
+  .unwrap_or_default()
+}
+
 /// `POST /api/import/confirm` (undocumented): consumes a preview and commits
 /// every prepared item in ONE transaction.
 pub(super) async fn confirm_import(State(state): State<Arc<AppState>>, req: Request) -> Response {
@@ -591,13 +617,20 @@ pub(super) async fn confirm_import(State(state): State<Arc<AppState>>, req: Requ
     }
   };
 
+  // Readback is diagnostic: the commit already succeeded, so a miss here
+  // must not turn a successful confirm into a 500 that invites a duplicate.
+  // Every page is read in ONE database job, and the response keeps commit
+  // order by walking `committed` and looking each id up.
+  let page_ids: Vec<String> = committed
+    .iter()
+    .filter_map(|item| item.page_id.clone())
+    .collect();
+  let pages_by_id = read_committed_pages(&state.db, page_ids).await;
   let mut pages: Vec<Value> = Vec::new();
   let mut warnings: Vec<Value> = Vec::new();
   for item in &committed {
-    if let Some(page_id) = &item.page_id {
-      if let Ok(Some(page)) = crate::features::pages::service::get_page(&state.db, page_id).await {
-        pages.push(page_json(&page));
-      }
+    if let Some(page) = item.page_id.as_ref().and_then(|id| pages_by_id.get(id)) {
+      pages.push(page_json(page));
     }
     if let Value::Array(entries) = warnings_json(&item.warnings) {
       warnings.extend(entries);
@@ -715,5 +748,61 @@ mod tests {
       "{}",
       events[0]
     );
+  }
+
+  /// The batched readback must behave exactly like the per-page loop it
+  /// replaced: every found page, in the caller's order, and a missing id
+  /// skipped rather than reported.
+  #[tokio::test]
+  async fn batched_readback_keeps_order_and_skips_missing_ids() {
+    use crate::core::db::DbWorker;
+    use crate::core::logging::create_console_logger;
+    use crate::features::pages::models::CreatePageInput;
+    use crate::features::pages::service;
+
+    let dir = std::env::temp_dir().join(format!("rtwiki-import-readback-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).expect("dir");
+    let worker = Arc::new(
+      DbWorker::start_blocking(
+        dir.join("rtwiki.sqlite"),
+        dir.join("attachments"),
+        create_console_logger(),
+      )
+      .expect("worker"),
+    );
+    let mut ids: Vec<String> = Vec::new();
+    for title in ["first", "second", "third"] {
+      let page = service::create_page(
+        &worker,
+        &CreatePageInput {
+          title: title.to_string(),
+          page_type: PageType::default(),
+          content: String::new(),
+          parent_id: None,
+          icon: None,
+          color: None,
+          template_id: None,
+          is_template: None,
+          is_snippet: None,
+        },
+      )
+      .await
+      .expect("page created");
+      ids.push(page.id);
+    }
+
+    let requested = vec![ids[2].clone(), "missing-page".to_string(), ids[0].clone()];
+    let readback = read_committed_pages(&worker, requested.clone()).await;
+    assert_eq!(readback.len(), 2, "the missing id is skipped");
+    assert!(!readback.contains_key("missing-page"));
+    let titles: Vec<&str> = requested
+      .iter()
+      .filter_map(|id| readback.get(id))
+      .map(|page| page.title.as_str())
+      .collect();
+    assert_eq!(titles, vec!["third", "first"], "request order preserved");
+
+    let _ = worker.close(std::time::Duration::from_secs(5)).await;
+    let _ = std::fs::remove_dir_all(&dir);
   }
 }

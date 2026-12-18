@@ -8,7 +8,7 @@
 //! with the resulting [`ExtractionWants`].
 
 use crate::documents::trait_api::{
-  DocumentFormat, DocumentParseError, ExtractedDocument, ExtractionWants,
+  flatten_search_text, DocumentFormat, DocumentParseError, ExtractedDocument, ExtractionWants,
 };
 use crate::features::import::models::{
   AcceptedImageFormat, AcceptedMediaFormat, DetectedUpload, IngestDependencies, IngestFailure,
@@ -248,16 +248,29 @@ fn classify_blocking(
 }
 
 /// Everything the blocking detect stage produces: the classification, the
-/// file checksum, and (for CSV text) the bounded table conversion.
+/// file checksum, (for CSV text) the bounded table conversion, and (for any
+/// text) the flattened search text.
 pub struct ClassifiedInput {
   pub upload: ClassifiedUpload,
   pub checksum: String,
   pub csv_table: Option<(String, Vec<crate::features::import::models::IngestWarning>)>,
+  /// `flatten_search_text` output for text uploads, computed here because
+  /// the raw text is already decoded on this blocking thread.
+  pub search_text: Option<String>,
+}
+
+/// Flattened search text for a classified upload: only text carries it.
+fn search_text_for(upload: &ClassifiedUpload, max_units: usize) -> Option<String> {
+  match upload {
+    ClassifiedUpload::Text { raw_text, .. } => Some(flatten_search_text(raw_text, max_units).0),
+    _ => None,
+  }
 }
 
 /// Classify an upload without parsing any container. The CPU-heavy work
-/// (ZIP/CFB inspection, full text decoding, SHA-256, CSV table conversion)
-/// runs in one blocking stage that owns the bytes, never on a Tokio worker.
+/// (ZIP/CFB inspection, full text decoding, SHA-256, CSV table conversion,
+/// search-text flattening) runs in one blocking stage that owns the bytes,
+/// never on a Tokio worker.
 pub async fn classify_upload(
   bytes: &bytes::Bytes,
   reported_type: Option<&str>,
@@ -276,10 +289,12 @@ pub async fn classify_upload(
       } if *format == DocumentFormat::Csv => Some(super::csv::csv_to_markdown(raw_text)),
       _ => None,
     };
+    let search_text = search_text_for(&upload, deps.limits.max_text_source_chars);
     Ok(ClassifiedInput {
       upload,
       checksum,
       csv_table,
+      search_text,
     })
   })
   .await
@@ -346,6 +361,32 @@ pub async fn detect_upload(
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  /// The search text computed in the blocking stage must equal the inline
+  /// `flatten_search_text` the old async-thread code produced.
+  #[tokio::test]
+  async fn blocking_stage_search_text_equals_the_inline_flatten() {
+    use crate::documents::worker::ParserWorkerPool;
+    use crate::features::import::models::IngestDependencies;
+    use std::sync::Arc;
+
+    // The pool is never used: a signatureless text upload never reaches it.
+    let deps = IngestDependencies::new(Arc::new(ParserWorkerPool::with_exe(
+      std::path::PathBuf::new(),
+      1,
+    )));
+    for raw in ["  a\tb \n\n c  ", "plain", "héllo wörld"] {
+      let bytes = bytes::Bytes::from(raw.as_bytes().to_vec());
+      let classified = classify_upload(&bytes, Some("text/plain"), &deps)
+        .await
+        .expect("text classifies");
+      assert_eq!(
+        classified.search_text,
+        Some(flatten_search_text(raw, deps.limits.max_text_source_chars).0),
+        "{raw:?}"
+      );
+    }
+  }
 
   /// A container that opened but held nothing convertible is Bun's
   /// `conversion_failed`, not "could not be opened"; transport failures

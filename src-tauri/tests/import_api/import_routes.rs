@@ -111,6 +111,79 @@ async fn import_multi_file_preview_then_confirm() {
 }
 
 #[tokio::test]
+async fn confirm_returns_pages_in_commit_order() {
+  let fx = make_fixture();
+  let preview = post_multipart(
+    &fx.router,
+    "/api/import/preview",
+    &[
+      file_part("file", "alpha.md", "text/markdown", b"# Alpha"),
+      file_part("file", "beta.md", "text/markdown", b"# Beta"),
+      file_part("file", "gamma.md", "text/markdown", b"# Gamma"),
+    ],
+  )
+  .await;
+  assert_eq!(preview.status, StatusCode::OK, "{:?}", preview.json());
+  let preview_id = last_preview_id(&preview).await;
+  let confirm = post_json(
+    &fx.router,
+    "/api/import/confirm",
+    json!({"previewId": preview_id}),
+  )
+  .await;
+  assert_eq!(confirm.status, StatusCode::CREATED, "{:?}", confirm.json());
+  let titles: Vec<String> = confirm.json()["pages"]
+    .as_array()
+    .expect("pages")
+    .iter()
+    .map(|page| page["title"].as_str().unwrap_or_default().to_string())
+    .collect();
+  // The batched readback preserves commit (submission) order.
+  assert_eq!(titles, vec!["alpha", "beta", "gamma"]);
+}
+
+#[tokio::test]
+async fn confirm_readback_skips_items_without_a_page() {
+  let fx = make_fixture();
+  let target = post_json(
+    &fx.router,
+    "/api/pages",
+    json!({"title": "Attach target", "content": "[]"}),
+  )
+  .await;
+  assert_eq!(target.status, StatusCode::CREATED);
+  let target_id = target.json()["page"]["id"]
+    .as_str()
+    .expect("id")
+    .to_string();
+  let items = json!([{}, {"intent": "attach", "targetPageId": target_id}]);
+  let preview = post_multipart(
+    &fx.router,
+    "/api/import/preview",
+    &[
+      file_part("file", "note.md", "text/markdown", b"# Note"),
+      file_part("file", "extra.txt", "text/plain", b"extra text"),
+      text_part("items", items.to_string()),
+    ],
+  )
+  .await;
+  assert_eq!(preview.status, StatusCode::OK, "{:?}", preview.json());
+  let preview_id = last_preview_id(&preview).await;
+  let confirm = post_json(
+    &fx.router,
+    "/api/import/confirm",
+    json!({"previewId": preview_id}),
+  )
+  .await;
+  assert_eq!(confirm.status, StatusCode::CREATED, "{:?}", confirm.json());
+  let pages = confirm.json();
+  let pages = pages["pages"].as_array().expect("pages");
+  // The attach item has no page id: it is skipped, exactly as before.
+  assert_eq!(pages.len(), 1);
+  assert_eq!(pages[0]["title"], json!("note"));
+}
+
+#[tokio::test]
 async fn discard_preview_releases_it_and_confirm_then_fails() {
   let fx = make_fixture();
   let preview = post_multipart(
