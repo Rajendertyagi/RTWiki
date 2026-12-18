@@ -44,24 +44,25 @@ pub fn origin_of(url: &str) -> Option<String> {
   // Authority ends at the first path/query/fragment delimiter.
   let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
   let authority = &rest[..authority_end];
-  if authority.is_empty() || authority.contains('@') || authority.chars().any(|c| c.is_whitespace())
-  {
-    // Userinfo (`http://user@host`) has an empty origin host in URL
-    // terms for our comparison purposes only when the host part is
-    // taken after `@`; Bun's URL parser keeps the host. Handle it by
-    // taking the part after the last `@`.
-    let hostport = authority.rsplit('@').next().unwrap_or(authority);
-    if hostport.is_empty() {
-      return None;
-    }
-    return Some(format!(
-      "{scheme}://{}",
-      normalize_authority(hostport, &scheme)
-    ));
+  // Whitespace anywhere in the authority makes it malformed (a URL
+  // parser refuses it); checked before userinfo so an authority like
+  // `[invalid URL] bar` cannot slip through as a "host".
+  if authority.is_empty() || authority.chars().any(char::is_whitespace) {
+    return None;
+  }
+  // Userinfo (`http://user@host`) is dropped: the origin host is what
+  // follows the last `@`. An empty hostport after `@` (`http://user@`)
+  // is malformed.
+  let hostport = match authority.rsplit_once('@') {
+    Some((_, hostport)) => hostport,
+    None => authority,
+  };
+  if hostport.is_empty() {
+    return None;
   }
   Some(format!(
     "{scheme}://{}",
-    normalize_authority(authority, &scheme)
+    normalize_authority(hostport, &scheme)
   ))
 }
 
@@ -116,9 +117,17 @@ pub fn request_origin(uri: &Uri, host_header: Option<&str>) -> String {
 }
 
 /// Port of `isSameOrigin(req)` (`request-origin.ts:16-44`).
+///
+/// A header that is present but not valid UTF-8 fails closed: it is
+/// indistinguishable from a hostile value, so it is refused rather
+/// than skipped (`to_str().ok()` would have treated it as absent).
 pub fn is_same_origin(req: &Request<Body>) -> bool {
   let headers = req.headers();
-  if let Some(fetch_site) = headers.get("sec-fetch-site").and_then(|v| v.to_str().ok()) {
+  if let Some(value) = headers.get("sec-fetch-site") {
+    let fetch_site = match value.to_str() {
+      Ok(text) => text,
+      Err(_) => return false,
+    };
     if fetch_site != "same-origin" {
       return false;
     }
@@ -126,7 +135,11 @@ pub fn is_same_origin(req: &Request<Body>) -> bool {
   let host_header = headers.get(header::HOST).and_then(|v| v.to_str().ok());
   let request_origin = request_origin(req.uri(), host_header);
 
-  if let Some(origin) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
+  if let Some(value) = headers.get(header::ORIGIN) {
+    let origin = match value.to_str() {
+      Ok(text) => text,
+      Err(_) => return false,
+    };
     if origin == "null" {
       return false;
     }
@@ -136,7 +149,11 @@ pub fn is_same_origin(req: &Request<Body>) -> bool {
     };
   }
 
-  if let Some(referer) = headers.get(header::REFERER).and_then(|v| v.to_str().ok()) {
+  if let Some(value) = headers.get(header::REFERER) {
+    let referer = match value.to_str() {
+      Ok(text) => text,
+      Err(_) => return false,
+    };
     return match origin_of(referer) {
       Some(parsed) => parsed == request_origin,
       None => false,
@@ -159,7 +176,7 @@ pub async fn origin_guard(req: Request<Body>, next: Next) -> Response {
 #[cfg(test)]
 mod tests {
   use super::*;
-  use axum::http::Request as HttpRequest;
+  use axum::http::{HeaderValue, Request as HttpRequest};
 
   fn request(uri: &str, headers: &[(&str, &str)]) -> Request<Body> {
     let mut builder = HttpRequest::builder().method("POST").uri(uri);
@@ -167,6 +184,18 @@ mod tests {
       builder = builder.header(*name, *value);
     }
     builder.body(Body::empty()).expect("build request")
+  }
+
+  /// A request carrying a header value built from raw bytes, for values
+  /// that are legal header bytes but not valid UTF-8.
+  fn request_with_bytes(uri: &str, name: &str, value: &[u8]) -> Request<Body> {
+    let header_value = HeaderValue::from_bytes(value).expect("valid header bytes");
+    HttpRequest::builder()
+      .method("POST")
+      .uri(uri)
+      .header(name, header_value)
+      .body(Body::empty())
+      .expect("build request")
   }
 
   const URL: &str = "http://127.0.0.1:8080/api/pages";
@@ -241,5 +270,52 @@ mod tests {
     );
     assert_eq!(origin_of("not a url"), None);
     assert_eq!(origin_of(""), None);
+  }
+
+  #[test]
+  fn origin_rejects_malformed_authorities() {
+    // No scheme: not an absolute URL.
+    assert_eq!(origin_of("[invalid URL] bar"), None);
+    // Whitespace inside the authority is malformed, even when the rest of
+    // the URL looks parseable. (The whitespace must actually be in the
+    // authority, before the first `/`, `?` or `#`.)
+    assert_eq!(origin_of("https://[invalid URL] bar"), None);
+    assert_eq!(origin_of("http://127.0.0.1 :8080/x"), None);
+    assert_eq!(
+      origin_of("https://www.google.com :443/search?q=http://127.0.0.1:8080"),
+      None
+    );
+    // Empty host after userinfo.
+    assert_eq!(origin_of("http://user@"), None);
+    assert_eq!(origin_of("http://@"), None);
+    // Userinfo itself is still dropped, not refused.
+    assert_eq!(
+      origin_of("http://user:pass@Example.com:80/x"),
+      Some("http://example.com".to_string())
+    );
+  }
+
+  #[test]
+  fn non_utf8_browser_headers_fail_closed() {
+    // 0xFF is a legal header byte (obs-text) but never valid UTF-8, so
+    // these values are present-but-unreadable: they must be refused, not
+    // treated as absent.
+    assert!(!is_same_origin(&request_with_bytes(
+      URL,
+      "origin",
+      b"http://ex\xffample.com"
+    )));
+    assert!(!is_same_origin(&request_with_bytes(
+      URL,
+      "referer",
+      b"http://ex\xffample.com/x"
+    )));
+    assert!(!is_same_origin(&request_with_bytes(
+      URL,
+      "sec-fetch-site",
+      b"same-origin\xff"
+    )));
+    // Absence still takes the CLI path.
+    assert!(is_same_origin(&request(URL, &[])));
   }
 }
