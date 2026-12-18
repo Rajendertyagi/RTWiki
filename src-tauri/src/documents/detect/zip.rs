@@ -43,6 +43,17 @@ fn u64le(bytes: &[u8], offset: usize) -> Option<u64> {
     .map(|s| u64::from_le_bytes([s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7]]))
 }
 
+/// Convert an untrusted 64-bit ZIP offset to an index into `bytes`.
+/// Refuses values a 32-bit `usize` cannot hold (`try_from`, never a cast)
+/// and values past the end of the file, so a later `offset + constant`
+/// read can never overflow.
+fn zip_offset(value: u64, bytes: &[u8]) -> Result<usize, DocumentParseError> {
+  match usize::try_from(value) {
+    Ok(offset) if offset <= bytes.len() => Ok(offset),
+    _ => Err(DocumentParseError::malformed()),
+  }
+}
+
 /// Scan the ZIP central directory without extracting anything. Refuses with
 /// `limit_exceeded` when the declared entry count or total uncompressed
 /// size crosses `limits` — before any parser sees the bytes — and with
@@ -81,8 +92,10 @@ pub fn scan_zip_central_directory(
       .checked_sub(20)
       .filter(|&at| u32le(bytes, at) == Some(ZIP64_LOCATOR_SIGNATURE))
       .ok_or_else(DocumentParseError::malformed)?;
-    let record_offset =
-      u64le(bytes, locator_at + 8).ok_or_else(DocumentParseError::malformed)? as usize;
+    let record_offset = zip_offset(
+      u64le(bytes, locator_at + 8).ok_or_else(DocumentParseError::malformed)?,
+      bytes,
+    )?;
     if u32le(bytes, record_offset) != Some(ZIP64_EOCD_SIGNATURE) {
       return Err(DocumentParseError::malformed());
     }
@@ -90,14 +103,18 @@ pub fn scan_zip_central_directory(
     cd_offset = u64le(bytes, record_offset + 48).ok_or_else(DocumentParseError::malformed)?;
   }
 
-  if total_entries as usize > limits.max_zip_entries {
+  // A 64-bit entry count that does not fit `usize` (32-bit hosts) is far
+  // above any configured ceiling: a limit refusal, never a truncating cast.
+  let entry_count =
+    usize::try_from(total_entries).map_err(|_| DocumentParseError::limit_exceeded())?;
+  if entry_count > limits.max_zip_entries {
     return Err(DocumentParseError::limit_exceeded());
   }
 
   let mut entries: Vec<ZipEntryInfo> = Vec::new();
   let mut total_uncompressed: u64 = 0;
-  let mut cursor = cd_offset as usize;
-  for _ in 0..total_entries {
+  let mut cursor = zip_offset(cd_offset, bytes)?;
+  for _ in 0..entry_count {
     if u32le(bytes, cursor) != Some(CENTRAL_DIRECTORY_SIGNATURE) {
       return Err(DocumentParseError::malformed());
     }
@@ -134,19 +151,26 @@ pub fn scan_zip_central_directory(
       let tag = u16le(extra, field_cursor).unwrap_or(0);
       let size = u16le(extra, field_cursor + 2).unwrap_or(0) as usize;
       let data_start = field_cursor + 4;
-      let data_end = data_start + size;
+      let data_end = data_start
+        .checked_add(size)
+        .ok_or_else(DocumentParseError::malformed)?;
+      // Bound reads to this field's own declared size: a truncated ZIP64
+      // field must never read bytes belonging to the field that follows.
+      let field = extra
+        .get(data_start..data_end)
+        .ok_or_else(DocumentParseError::malformed)?;
       if tag == 0x0001 {
-        let mut p = data_start;
+        let mut p = 0usize;
         if uncompressed_size == 0xffff_ffff {
-          uncompressed_size = u64le(extra, p).ok_or_else(DocumentParseError::malformed)?;
+          uncompressed_size = u64le(field, p).ok_or_else(DocumentParseError::malformed)?;
           p += 8;
         }
         if compressed_size == 0xffff_ffff {
-          compressed_size = u64le(extra, p).ok_or_else(DocumentParseError::malformed)?;
+          compressed_size = u64le(field, p).ok_or_else(DocumentParseError::malformed)?;
           p += 8;
         }
         if local_offset == 0xffff_ffff {
-          local_offset = u64le(extra, p).ok_or_else(DocumentParseError::malformed)?;
+          local_offset = u64le(field, p).ok_or_else(DocumentParseError::malformed)?;
         }
       }
       field_cursor = data_end;
@@ -181,16 +205,18 @@ pub(super) fn read_zip_entry_bounded(
   entry: &ZipEntryInfo,
   cap: usize,
 ) -> Option<Vec<u8>> {
-  if entry.uncompressed_size as usize > cap {
+  let uncompressed_size = usize::try_from(entry.uncompressed_size).ok()?;
+  if uncompressed_size > cap {
     return None;
   }
   // A stored entry is returned verbatim, so its *compressed* size is what
   // gets copied: cap it too, or a hostile central directory declaring a tiny
   // uncompressed size while storing the whole upload would bypass the cap.
-  if entry.compressed_size as usize > cap {
+  let compressed_size = usize::try_from(entry.compressed_size).ok()?;
+  if compressed_size > cap {
     return None;
   }
-  let offset = entry.local_header_offset as usize;
+  let offset = zip_offset(entry.local_header_offset, bytes).ok()?;
   if u32le(bytes, offset) != Some(LOCAL_HEADER_SIGNATURE) {
     return None;
   }
@@ -200,13 +226,13 @@ pub(super) fn read_zip_entry_bounded(
     .checked_add(30)?
     .checked_add(name_len)?
     .checked_add(extra_len)?;
-  let data_end = data_start.checked_add(entry.compressed_size as usize)?;
+  let data_end = data_start.checked_add(compressed_size)?;
   let compressed = bytes.get(data_start..data_end)?;
   match entry.method {
     0 => Some(compressed.to_vec()),
     8 => {
       let mut decoder = flate2::read::DeflateDecoder::new(compressed);
-      let mut out = Vec::with_capacity(entry.uncompressed_size as usize);
+      let mut out = Vec::with_capacity(uncompressed_size);
       decoder
         .by_ref()
         .take((cap + 1) as u64)
@@ -400,5 +426,91 @@ pub(crate) mod tests {
     small.max_uncompressed_bytes = 1024 * 1024;
     let err = detect_document(&zip, None, &small).unwrap_err();
     assert_eq!(err.refusal_detail(), Some(RefusalDetail::LimitExceeded));
+  }
+
+  /// One central-directory entry whose extra field is exactly `extra`, with
+  /// the 32-bit uncompressed-size slot set to `uncompressed` (0xFFFFFFFF is
+  /// the ZIP64 sentinel that forces the extra field to be read). No local
+  /// header: the central-directory scan never looks at one.
+  fn zip_with_central_extra(extra: &[u8], uncompressed: u32) -> Vec<u8> {
+    let name = b"mimetype";
+    let mut out: Vec<u8> = Vec::new();
+    let cd_offset = out.len() as u32;
+    out.extend_from_slice(&CENTRAL_DIRECTORY_SIGNATURE.to_le_bytes());
+    out.extend_from_slice(&20u16.to_le_bytes()); // version made by
+    out.extend_from_slice(&20u16.to_le_bytes()); // version needed
+    out.extend_from_slice(&0u16.to_le_bytes()); // flags
+    out.extend_from_slice(&0u16.to_le_bytes()); // method: stored
+    out.extend_from_slice(&0u16.to_le_bytes()); // time
+    out.extend_from_slice(&0u16.to_le_bytes()); // date
+    out.extend_from_slice(&0u32.to_le_bytes()); // crc
+    out.extend_from_slice(&1u32.to_le_bytes()); // compressed size
+    out.extend_from_slice(&uncompressed.to_le_bytes()); // uncompressed size
+    out.extend_from_slice(&(name.len() as u16).to_le_bytes());
+    out.extend_from_slice(&(extra.len() as u16).to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes()); // comment
+    out.extend_from_slice(&0u16.to_le_bytes()); // disk
+    out.extend_from_slice(&0u16.to_le_bytes()); // internal attrs
+    out.extend_from_slice(&0u32.to_le_bytes()); // external attrs
+    out.extend_from_slice(&0u32.to_le_bytes()); // local header offset
+    out.extend_from_slice(name);
+    out.extend_from_slice(extra);
+    let cd_size = out.len() as u32 - cd_offset;
+    out.extend_from_slice(&EOCD_SIGNATURE.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes()); // disk
+    out.extend_from_slice(&0u16.to_le_bytes()); // cd disk
+    out.extend_from_slice(&1u16.to_le_bytes()); // entries on disk
+    out.extend_from_slice(&1u16.to_le_bytes()); // entries total
+    out.extend_from_slice(&cd_size.to_le_bytes());
+    out.extend_from_slice(&cd_offset.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes()); // comment
+    out
+  }
+
+  #[test]
+  fn truncated_zip64_extra_field_is_malformed_and_never_reads_the_next_field() {
+    // The ZIP64 field declares 4 data bytes (a u64 needs 8), followed by a
+    // well-formed field whose payload would satisfy a u64 read. Reading past
+    // the first field's end would silently succeed, so this pins the bound.
+    let mut extra: Vec<u8> = Vec::new();
+    extra.extend_from_slice(&0x0001u16.to_le_bytes()); // ZIP64 tag
+    extra.extend_from_slice(&4u16.to_le_bytes()); // truncated: < 8
+    extra.extend_from_slice(&0xAAAA_AAAAu32.to_le_bytes());
+    extra.extend_from_slice(&0x0002u16.to_le_bytes()); // next field
+    extra.extend_from_slice(&8u16.to_le_bytes());
+    extra.extend_from_slice(&0x1111_2222_3333_4444u64.to_le_bytes());
+    let zip = zip_with_central_extra(&extra, 0xffff_ffff);
+    assert_eq!(
+      scan_zip_central_directory(&zip, &limits()).unwrap_err(),
+      DocumentParseError::malformed()
+    );
+  }
+
+  #[test]
+  fn zip64_offset_wider_than_usize_or_past_the_file_is_refused() {
+    // Both ZIP64 offsets are untrusted u64 values. On 32-bit they exceed
+    // usize; on 64-bit they fit but point far past the file. Either way the
+    // conversion must refuse as malformed, never truncate or slice.
+    let zip = with_zip64_eocd(build_zip(&[("mimetype", b"x")]));
+    let eocd_at = zip.len() - 22;
+    let locator_at = eocd_at - 20;
+    let zip64_at =
+      u64::from_le_bytes(zip[locator_at + 8..locator_at + 16].try_into().unwrap()) as usize;
+
+    // Central-directory offset inside the ZIP64 EOCD record.
+    let mut bad_cd_offset = zip.clone();
+    bad_cd_offset[zip64_at + 48..zip64_at + 56].copy_from_slice(&u64::MAX.to_le_bytes());
+    assert_eq!(
+      detect_document(&bad_cd_offset, None, &limits()).unwrap_err(),
+      DocumentParseError::malformed()
+    );
+
+    // ZIP64 EOCD record offset inside the locator.
+    let mut bad_record_offset = zip;
+    bad_record_offset[locator_at + 8..locator_at + 16].copy_from_slice(&u64::MAX.to_le_bytes());
+    assert_eq!(
+      detect_document(&bad_record_offset, None, &limits()).unwrap_err(),
+      DocumentParseError::malformed()
+    );
   }
 }
