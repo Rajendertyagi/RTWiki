@@ -839,6 +839,30 @@ Tasks:
 - Deviations accepted: number formatting is not byte-identical to JS `JSON.stringify` in all cases — serde_json keeps integers above 2^53 exact (JS rounds them), `1.0`/exponent/`-0` forms may differ, and `1e999` is rejected where JS yields `Infinity` (documented in `Cargo.toml`); `find_link_context` stops descending past depth 512 where Bun recurses uncapped (pathological documents only, documented in code); the golden fixture sorts `listPages` by id because list order is `updated_at DESC` and timestamps are normalized away.
 - Licence: scraper closure adds MPL-2.0 (cssparser/selectors) and ISC (scraper/ego-tree) outside the MIT/Apache/BSD policy; plan §1.7 names scraper while §3.3 restricts licences — **waived by owner decision (2026-12-16)**: the policy is extended to allow MPL-2.0 and ISC for this closure (MPL-2.0 was already in the tree via Tauri deps). If `cargo-deny` is ever re-added, allow MPL-2.0/ISC explicitly or exclude scraper.
 
+#### Phase 3 hardening (planned 2026-12-18)
+
+From a from-scratch line-by-line audit of the Phase 3 production files under `src-tauri/src/features/pages/`. Every finding was re-verified against the current tree. Planning only: no code changed for this plan. Invariants: `src/web`/`src/server` untouched, no `cargo-deny`, `mimalloc` off, `preserve_order` and the hand-written iterative page JSON parser semantics preserved. Baseline: `cargo test --locked` 688 passed / 1 ignored.
+
+**Verified findings**
+
+| # | Location | Verified issue |
+|---|---|---|
+| 1 | `features/pages/models/stored_json.rs:208-351` (`parse_json_iterative`) | `stack: Vec<JsonFrame>` and `root: Option<Value>` are plain locals. Every error return (`return None`, `?`) drops them recursively, so a malformed 100,000-deep document (unclosed, or trailing garbage after deep closers) overflows the stack and aborts the process. The existing deep test covers only a valid document. |
+| 2 | `repo/search.rs:71`; `repo/links.rs:185`; `repo/pages_crud.rs:224`; `service/restore.rs:255`; `service/revision_log.rs:58`; `service/conversion.rs:38`; `service/attachments.rs:88` | The 64-slot prepared-statement LRU is used backwards: dynamic SQL (`IN (?, …)` up to 500 placeholders, dynamic `UPDATE … SET` with up to 127 shapes) goes through `prepare_cached`, evicting the hot set; hot fixed SQL (the list query, batch-restore parent lookup, operation-log insert, conversion and attachment reads) uses bare `prepare`/`query_row`/`execute`. |
+| 3 | `features/pages/search/rich.rs:60-66` vs `:81-83`, `:88-98` | Each array-content block collects its inline chunks once only to test `UNSUPPORTED_BLOCK_MARKER` and discards them, then collects again for the prose arms and again for `codeBlock`. |
+| 4 | `features/pages/service/restore.rs:216` | Living-page undo always runs `extract_page_links(&revision.content)`, even for non-rich revisions (HTML/Code/Markdown/Render), parsing the whole JSON blob to produce an empty vector; `create_page_core` and `update_page` gate on `PageType::Rich`. |
+| 5 | `features/pages/search/html.rs:260-265` | `collect_html_text` walks every descendant (including inside `script`/`style`/`template`) and runs `node.ancestors().any(...)` per text node: O(nodes × depth) with excluded subtrees fully traversed. |
+| 6 | `repo/common.rs:39`; `service/pages_crud.rs:203-220`; `search/html.rs:23` + `diagrams/validation.rs:11` vs `models/text.rs:23` | Stale doc comment claims an RAII `rusqlite::Transaction`; `log_operation_core` runs before the `updated.is_some()` check (unreachable today under `BEGIN IMMEDIATE`, but inconsistent with `conversion.rs`/`restore.rs`); `slice_utf16_units` and `first_utf16_units` duplicate each other and belong beside `last_utf16_units`. |
+
+**Implementation order (one small, independently audited task at a time)**
+
+- **Task 1 (High, finding 1).** Make every exit from the iterative parser drop-safe: keep `stack`/`root` owned by an RAII guard whose `Drop` dismantles them iteratively (move `JsonFrame` children into a worklist, emptying each value before it drops), so both error returns and panics cannot recurse. Reuse the `release_stored_json` discipline. Regression tests: 100k-deep unclosed JSON and 100k-deep JSON with trailing garbage both return `None` without overflow; the valid deep document still parses and releases.
+- **Task 2 (Medium, finding 2).** Dynamic placeholder/column SQL uses `conn.prepare`; the hot fixed statements listed above use `prepare_cached` (scope each `CachedStatement` borrow). Add a comment at each dynamic site explaining why it is not cached, and a test exercising the hottest path under repetition (cache churn test pattern).
+- **Task 3 (Medium, findings 3-4).** In `rich.rs` collect array inline chunks once, use them for the marker check and the prose arm, and reuse for `codeBlock`. In `restore.rs` gate `extract_page_links` on `revision.page_type == PageType::Rich`. Tests: a rich paragraph/heading is indexed once with identical output (compare against the previous expected strings), a preserved unsupported block stays withheld, and a non-rich undo does not parse links (assert empty links and unchanged search text).
+- **Task 4 (Low, findings 5-6).** Replace the HTML walk with an iterative child stack that skips `script`/`style`/`template` subtrees. Move the UTF-16 slice helpers into `models/text.rs` (one definition each) and update callers. Fix the stale comment and move `log_operation_core` after the `updated.is_some()` check. Tests: HTML extraction output unchanged on the existing corpus plus a script/style/template case; helper unit tests.
+
+**Verification per task:** `cd src-tauri; cargo test --locked` (baseline 688 passed / 1 ignored plus new tests), `cargo clippy --locked --all-targets -- -D warnings`, `cargo fmt --all -- --check`. `bun test` only if a shared contract changes (none planned).
+
 ### Phase 4 — Axum HTTP API and OpenAPI compatibility
 
 **Type:** Port core REST endpoints incrementally.

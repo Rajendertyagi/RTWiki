@@ -299,6 +299,30 @@ fn iterative_json_parser_accepts_valid_and_rejects_malformed() {
   release_stored_json(parsed);
 }
 
+/// A malformed deep document must be rejected without overflowing the
+/// stack: every error exit has to dismantle the partial tree
+/// iteratively. Runs on the normal test thread (no enlarged stack).
+#[test]
+fn iterative_json_parser_rejects_unclosed_deep_document_without_overflow() {
+  // Bare unclosed openers: a deep partial stack.
+  assert!(parse_stored_json(&"[".repeat(100_000)).is_none());
+  // Unclosed after many closers: the stack then holds a deeply nested
+  // completed value, so a recursive drop of it would overflow.
+  let n = 100_000;
+  let nested = format!("{}1{}", "[".repeat(n), "]".repeat(n - 1));
+  assert!(parse_stored_json(&nested).is_none());
+}
+
+/// Trailing garbage after a fully built 100k-deep tree fails once the
+/// tree exists, so this specifically proves the error-path drop is
+/// iterative. Runs on the normal test thread (no enlarged stack).
+#[test]
+fn iterative_json_parser_rejects_deep_document_with_trailing_garbage_without_overflow() {
+  let n = 100_000;
+  let doc = format!("{}{}X", "[".repeat(n), "]".repeat(n));
+  assert!(parse_stored_json(&doc).is_none());
+}
+
 #[test]
 fn find_link_context_returns_surrounding_text() {
   let target = "aaaaaaaa-1111-4111-8111-111111111111";

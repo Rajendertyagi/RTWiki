@@ -30,6 +30,46 @@ enum JsonFrame {
   Object(Vec<(String, Value)>, Option<String>),
 }
 
+/// Owns the parser's in-progress tree so every exit is drop-safe: an
+/// error return, a `?`, or a panic dismantles it iteratively instead of
+/// recursing. Plain local `Vec<JsonFrame>`/`Option<Value>` values would
+/// recurse through `Value`'s drop on a 100,000-deep malformed document
+/// and abort the process; `Drop` here moves every child value onto an
+/// explicit worklist first, so each `Value` is empty when dropped.
+struct JsonTree {
+  stack: Vec<JsonFrame>,
+  root: Option<Value>,
+}
+
+impl JsonTree {
+  fn new() -> Self {
+    Self {
+      stack: Vec::new(),
+      root: None,
+    }
+  }
+}
+
+impl Drop for JsonTree {
+  fn drop(&mut self) {
+    let mut worklist: Vec<Value> = Vec::new();
+    if let Some(root) = self.root.take() {
+      worklist.push(root);
+    }
+    for frame in self.stack.drain(..) {
+      match frame {
+        JsonFrame::Array(items) => worklist.extend(items),
+        JsonFrame::Object(pairs, _) => {
+          for (_, value) in pairs {
+            worklist.push(value);
+          }
+        }
+      }
+    }
+    release_values(&mut worklist);
+  }
+}
+
 fn json_skip_ws(b: &[u8], i: &mut usize) {
   while *i < b.len() && matches!(b[*i], b' ' | b'\t' | b'\n' | b'\r') {
     *i += 1;
@@ -208,17 +248,16 @@ fn json_attach(stack: &mut [JsonFrame], root: &mut Option<Value>, value: Value) 
 fn parse_json_iterative(s: &str) -> Option<Value> {
   let b = s.as_bytes();
   let mut i = 0usize;
-  let mut stack: Vec<JsonFrame> = Vec::new();
-  let mut root: Option<Value> = None;
+  let mut tree = JsonTree::new();
 
   loop {
     json_skip_ws(b, &mut i);
-    if root.is_some() {
+    if tree.root.is_some() {
       break;
     }
 
     // Object key context: innermost object awaits a key.
-    if matches!(stack.last(), Some(JsonFrame::Object(_, None))) {
+    if matches!(tree.stack.last(), Some(JsonFrame::Object(_, None))) {
       if i >= b.len() || b[i] != b'"' {
         return None;
       }
@@ -228,7 +267,7 @@ fn parse_json_iterative(s: &str) -> Option<Value> {
         return None;
       }
       i += 1;
-      if let Some(JsonFrame::Object(_, pending)) = stack.last_mut() {
+      if let Some(JsonFrame::Object(_, pending)) = tree.stack.last_mut() {
         *pending = Some(key);
       }
       continue;
@@ -246,7 +285,7 @@ fn parse_json_iterative(s: &str) -> Option<Value> {
           i += 1;
           Value::Array(Vec::new())
         } else {
-          stack.push(JsonFrame::Array(Vec::new()));
+          tree.stack.push(JsonFrame::Array(Vec::new()));
           continue;
         }
       }
@@ -257,7 +296,7 @@ fn parse_json_iterative(s: &str) -> Option<Value> {
           i += 1;
           Value::Object(serde_json::Map::new())
         } else {
-          stack.push(JsonFrame::Object(Vec::new(), None));
+          tree.stack.push(JsonFrame::Object(Vec::new(), None));
           continue;
         }
       }
@@ -286,8 +325,8 @@ fn parse_json_iterative(s: &str) -> Option<Value> {
       b'-' | b'0'..=b'9' => json_parse_number(b, &mut i)?,
       _ => return None,
     };
-    json_attach(&mut stack, &mut root, completed)?;
-    if root.is_some() {
+    json_attach(&mut tree.stack, &mut tree.root, completed)?;
+    if tree.root.is_some() {
       break;
     }
 
@@ -296,14 +335,14 @@ fn parse_json_iterative(s: &str) -> Option<Value> {
     // parent, which is itself a completed element — so closers loop
     // here until a comma or the root ends the phase.
     'phase2: loop {
-      if root.is_some() {
+      if tree.root.is_some() {
         break 'phase2;
       }
       json_skip_ws(b, &mut i);
       if i >= b.len() {
         return None;
       }
-      match stack.last() {
+      match tree.stack.last() {
         Some(JsonFrame::Array(_)) => {
           if b[i] == b',' {
             i += 1;
@@ -311,8 +350,8 @@ fn parse_json_iterative(s: &str) -> Option<Value> {
           }
           if b[i] == b']' {
             i += 1;
-            if let Some(JsonFrame::Array(items)) = stack.pop() {
-              json_attach(&mut stack, &mut root, Value::Array(items))?;
+            if let Some(JsonFrame::Array(items)) = tree.stack.pop() {
+              json_attach(&mut tree.stack, &mut tree.root, Value::Array(items))?;
               continue 'phase2;
             }
             return None;
@@ -329,9 +368,9 @@ fn parse_json_iterative(s: &str) -> Option<Value> {
           }
           if b[i] == b'}' {
             i += 1;
-            if let Some(JsonFrame::Object(pairs, _)) = stack.pop() {
+            if let Some(JsonFrame::Object(pairs, _)) = tree.stack.pop() {
               let object: serde_json::Map<String, Value> = pairs.into_iter().collect();
-              json_attach(&mut stack, &mut root, Value::Object(object))?;
+              json_attach(&mut tree.stack, &mut tree.root, Value::Object(object))?;
               continue 'phase2;
             }
             return None;
@@ -347,7 +386,7 @@ fn parse_json_iterative(s: &str) -> Option<Value> {
   if i != b.len() {
     return None;
   }
-  root
+  tree.root.take()
 }
 
 /// Releases a parsed stored-JSON tree without recursive drop: children
@@ -355,17 +394,23 @@ fn parse_json_iterative(s: &str) -> Option<Value> {
 /// dropped only once emptied. A plain recursive `drop` of a
 /// 100,000-deep tree would overflow the stack; this cannot.
 pub(crate) fn release_stored_json(value: Value) {
-  let mut stack = vec![value];
-  while let Some(current) = stack.pop() {
+  release_values(&mut vec![value]);
+}
+
+/// Dismantles every queued value without recursive drop: a value's
+/// children are moved onto the worklist before it is dropped, so each
+/// `Value` is empty by the time its own drop runs.
+fn release_values(worklist: &mut Vec<Value>) {
+  while let Some(current) = worklist.pop() {
     match current {
       Value::Array(items) => {
         for item in items {
-          stack.push(item);
+          worklist.push(item);
         }
       }
       Value::Object(map) => {
         for (_, val) in map {
-          stack.push(val);
+          worklist.push(val);
         }
       }
       _ => {}
