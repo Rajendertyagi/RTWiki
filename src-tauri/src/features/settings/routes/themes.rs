@@ -1,23 +1,11 @@
 //! Available-theme listing for the appearance routes.
 
+use crate::core::logging::SharedLogger;
+use crate::core::state::{AppState, ThemeListCache};
 use serde_json::Value;
-use std::collections::HashMap;
-use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::path::Path;
+use std::sync::Arc;
 use std::time::SystemTime;
-
-/// One cached listing: the directory mtime it was built from and the
-/// parsed `(id, display name)` pairs.
-struct ThemeCacheEntry {
-  mtime: Option<SystemTime>,
-  themes: Vec<(String, String)>,
-}
-
-/// Listings keyed by themes directory. The appearance GET and the
-/// validate-on-PUT both list themes, so without this every call re-read
-/// and re-parsed every theme JSON. One entry per directory ever seen;
-/// the application has exactly one themes directory.
-static THEME_CACHE: Mutex<Option<HashMap<PathBuf, ThemeCacheEntry>>> = Mutex::new(None);
 
 /// The directory's mtime, or `None` when it cannot be read (missing
 /// directory, permission failure) — a distinct state that never equals
@@ -34,31 +22,53 @@ fn dir_mtime(dir: &Path) -> Option<SystemTime> {
 /// as a fallback on read error, sorted by id. Any directory failure
 /// yields an empty list.
 ///
-/// The parsed listing is cached by directory mtime: adding or removing a
-/// theme file changes the directory mtime and forces a rescan, while a
-/// content-only rewrite of one file may not, and is served from cache
-/// (accepted: the theme set, names included, changes on the next
-/// directory-level change or restart).
-pub(super) fn list_themes(themes_dir: &Path) -> Vec<(String, String)> {
+/// The parsed listing is cached on `AppState` by directory mtime: adding
+/// or removing a theme file changes the directory mtime and forces a
+/// rescan, while a content-only rewrite of one file may not, and is served
+/// from cache (accepted: the theme set, names included, changes on the
+/// next directory-level change or restart).
+pub(super) async fn list_themes(state: &AppState, themes_dir: &Path) -> Vec<(String, String)> {
+  let cache = Arc::clone(&state.theme_list_cache);
+  let dir = themes_dir.to_path_buf();
+  // Every filesystem call (the mtime stat, `read_dir`, each theme's
+  // `read_to_string`) runs on the blocking pool; none of it may stall an
+  // async worker.
+  match tokio::task::spawn_blocking(move || list_themes_blocking(&cache, &dir)).await {
+    Ok(themes) => themes,
+    Err(error) => listing_failure(&state.logger, &error.to_string()),
+  }
+}
+
+/// The blocking half of [`list_themes`]: serves the cached entry while the
+/// directory mtime still matches it, otherwise rescans and replaces it.
+/// The cache lock is taken only around the entry read or write, never
+/// across the filesystem calls in between.
+pub(super) fn list_themes_blocking(
+  cache: &ThemeListCache,
+  themes_dir: &Path,
+) -> Vec<(String, String)> {
   let mtime = dir_mtime(themes_dir);
-  let Ok(mut cache) = THEME_CACHE.lock() else {
-    return scan_themes(themes_dir);
-  };
-  let entries = cache.get_or_insert_with(HashMap::new);
-  if let Some(entry) = entries.get(themes_dir) {
-    if entry.mtime == mtime {
-      return entry.themes.clone();
-    }
+  if let Some(cached) = cache.get(themes_dir, mtime) {
+    return cached;
   }
   let themes = scan_themes(themes_dir);
-  entries.insert(
-    themes_dir.to_path_buf(),
-    ThemeCacheEntry {
-      mtime,
-      themes: themes.clone(),
-    },
-  );
+  cache.update(themes_dir, mtime, themes.clone());
   themes
+}
+
+/// Fallback for a failed blocking task: the same empty list a missing or
+/// unreadable directory yields, with the failure recorded through the
+/// injected logger (a `spawn_blocking` join error is a panic or a runtime
+/// shutdown, never a per-theme read error the scan already tolerates).
+pub(super) fn listing_failure(logger: &SharedLogger, detail: &str) -> Vec<(String, String)> {
+  logger.error(
+    "Theme listing failed",
+    &[
+      ("event", serde_json::json!("theme_listing_failed")),
+      ("error", serde_json::json!(detail)),
+    ],
+  );
+  Vec::new()
 }
 
 fn scan_themes(themes_dir: &Path) -> Vec<(String, String)> {

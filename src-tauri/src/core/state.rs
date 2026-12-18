@@ -22,6 +22,7 @@ use crate::features::settings::repo::{self, AiToolsSettings, AppearanceSettings}
 use crate::features::system::diagnostics::{
   RateLimiter, RotatingDebugEventSink, SharedDebugEventSink,
 };
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::{Arc, Mutex};
@@ -90,6 +91,11 @@ pub struct AppState {
   /// Shared cache for the pre-paint theme bootstrap injected into the SPA
   /// document (only the per-request nonce changes between navigations).
   pub theme_bootstrap_cache: ThemeBootstrapCache,
+  /// Shared cache for the available-theme listing (`GET
+  /// /api/settings/appearance` and the validate-on-PUT): one per
+  /// application instance, never a process global. The directory scan runs
+  /// on the blocking pool; the lock is held only around one entry.
+  pub theme_list_cache: Arc<ThemeListCache>,
 }
 
 impl AppState {
@@ -132,6 +138,7 @@ impl AppState {
       )),
       preview_store: Arc::new(PreviewStore::new()),
       theme_bootstrap_cache: ThemeBootstrapCache::default(),
+      theme_list_cache: Arc::new(ThemeListCache::default()),
       running_port: Arc::new(AtomicU16::new(config.port)),
       config,
       db,
@@ -305,5 +312,90 @@ impl ThemeBootstrapCache {
       .lock()
       .unwrap_or_else(|poisoned| poisoned.into_inner());
     *guard = None;
+  }
+}
+
+/// One cached theme listing: the directory mtime it was built from and the
+/// parsed `(id, display name)` pairs.
+struct ThemeCacheEntry {
+  mtime: Option<SystemTime>,
+  themes: Vec<(String, String)>,
+}
+
+/// Shared cache for the available-theme listing
+/// (`features/settings/routes/themes.rs`): the appearance GET and the
+/// validate-on-PUT both list themes, so without this every call re-reads and
+/// re-parses every theme JSON. One entry per themes directory ever seen; the
+/// application has exactly one. Owned by [`AppState`], so two app instances
+/// in one process (tests) never share a listing.
+///
+/// The lock is held only to read or replace an entry, never across
+/// filesystem I/O or an await: the scan runs inside
+/// `tokio::task::spawn_blocking` and takes the lock after it has finished
+/// reading. A poisoned lock is recovered (`into_inner`) because the cached
+/// value is a plain listing, not an invariant a panic could leave
+/// half-updated.
+#[derive(Default)]
+pub struct ThemeListCache {
+  entries: Mutex<Option<HashMap<PathBuf, ThemeCacheEntry>>>,
+}
+
+impl ThemeListCache {
+  /// The cached listing for `themes_dir` when it was built from the same
+  /// directory mtime.
+  pub(crate) fn get(
+    &self,
+    themes_dir: &Path,
+    mtime: Option<SystemTime>,
+  ) -> Option<Vec<(String, String)>> {
+    let entries = self
+      .entries
+      .lock()
+      .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let entry = entries.as_ref()?.get(themes_dir)?;
+    if entry.mtime == mtime {
+      Some(entry.themes.clone())
+    } else {
+      None
+    }
+  }
+
+  /// Stores a freshly scanned listing under the mtime it was built from.
+  pub(crate) fn update(
+    &self,
+    themes_dir: &Path,
+    mtime: Option<SystemTime>,
+    themes: Vec<(String, String)>,
+  ) {
+    let mut entries = self
+      .entries
+      .lock()
+      .unwrap_or_else(|poisoned| poisoned.into_inner());
+    entries
+      .get_or_insert_with(HashMap::new)
+      .insert(themes_dir.to_path_buf(), ThemeCacheEntry { mtime, themes });
+  }
+
+  /// Drops every cached listing.
+  pub fn invalidate(&self) {
+    let mut entries = self
+      .entries
+      .lock()
+      .unwrap_or_else(|poisoned| poisoned.into_inner());
+    *entries = None;
+  }
+
+  /// Poisons the backing lock from a panicking thread, so the recovery path
+  /// (`into_inner`) can be exercised deterministically in tests.
+  #[cfg(test)]
+  pub(crate) fn poison(&self) {
+    let _guard = self.entries.lock().expect("the cache lock is fresh");
+    panic!("poison the theme-list cache");
+  }
+
+  /// Whether the backing lock is poisoned (asserted by the recovery test).
+  #[cfg(test)]
+  pub(crate) fn is_poisoned(&self) -> bool {
+    self.entries.is_poisoned()
   }
 }

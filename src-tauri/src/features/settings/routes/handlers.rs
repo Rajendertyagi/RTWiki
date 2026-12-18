@@ -79,7 +79,7 @@ pub(crate) async fn get_desktop_settings(State(state): State<Arc<AppState>>) -> 
   )
 )]
 pub(crate) async fn get_appearance_settings(State(state): State<Arc<AppState>>) -> Response {
-  let themes = list_themes(&state.themes_dir);
+  let themes = list_themes(&state, &state.themes_dir).await;
   let available: HashSet<String> = themes.iter().map(|(id, _)| id.clone()).collect();
   match service::read_appearance_settings_with_available(&state.db, available).await {
     Ok(settings) => Json(json!({
@@ -227,7 +227,8 @@ pub(crate) async fn put_appearance_settings(
   }
   if let Some(value) = theme_id {
     let wanted = value.as_str().expect("validated above");
-    if !list_themes(&state.themes_dir)
+    if !list_themes(&state, &state.themes_dir)
+      .await
       .iter()
       .any(|(id, _)| id == wanted)
     {
