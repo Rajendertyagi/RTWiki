@@ -31,13 +31,23 @@ pub async fn read_desktop_settings(worker: &DbWorker) -> SettingsResult<DesktopS
   repo::run(worker, |conn| Ok(repo::read_desktop_settings_core(conn))).await
 }
 
-/// Persists the desktop shell preferences (`writeDesktopSettings`).
-pub async fn write_desktop_settings(
+/// Reads, merges and writes the desktop shell preferences in one DB
+/// closure, so two concurrent partial PUTs cannot interleave between the
+/// read and the write and lose an update. `None` fields are left as stored.
+pub async fn merge_desktop_settings(
   worker: &DbWorker,
-  settings: DesktopSettings,
+  close_behavior: Option<String>,
+  remember_close_choice: Option<bool>,
 ) -> SettingsResult<DesktopSettings> {
   repo::run(worker, move |conn| {
-    repo::write_desktop_settings_core(conn, &settings)
+    let mut current = repo::read_desktop_settings_core(conn);
+    if let Some(behavior) = close_behavior {
+      current.close_behavior = behavior;
+    }
+    if let Some(remember) = remember_close_choice {
+      current.remember_close_choice = remember;
+    }
+    repo::write_desktop_settings_core(conn, &current)
   })
   .await
 }
@@ -64,13 +74,23 @@ pub async fn read_appearance_settings_with_available(
   .await
 }
 
-/// Persists appearance preferences (`writeAppearanceSettings`).
-pub async fn write_appearance_settings(
+/// Reads, merges and writes appearance preferences in one DB closure, so
+/// two concurrent partial PUTs cannot interleave between the read and the
+/// write and lose an update. `None` fields are left as stored.
+pub async fn merge_appearance_settings(
   worker: &DbWorker,
-  settings: AppearanceSettings,
+  theme_id: Option<String>,
+  color_scheme: Option<String>,
 ) -> SettingsResult<AppearanceSettings> {
   repo::run(worker, move |conn| {
-    repo::write_appearance_settings_core(conn, &settings)
+    let mut current = repo::read_appearance_settings_core(conn);
+    if let Some(theme_id) = theme_id {
+      current.theme_id = theme_id;
+    }
+    if let Some(color_scheme) = color_scheme {
+      current.color_scheme = color_scheme;
+    }
+    repo::write_appearance_settings_core(conn, &current)
   })
   .await
 }
@@ -80,13 +100,26 @@ pub async fn read_ai_tools_settings(worker: &DbWorker) -> SettingsResult<AiTools
   repo::run(worker, |conn| Ok(repo::read_ai_tools_settings_core(conn))).await
 }
 
-/// Persists `ai.tools` settings (`writeAiToolsSettings`).
-pub async fn write_ai_tools_settings(
+/// Reads, merges and writes `ai.tools` in one DB closure, so two concurrent
+/// partial PUTs cannot interleave between the read and the write and lose an
+/// update. `enabled: None` (absent or explicit JSON null, Bun's `??`) keeps
+/// the stored flag; only the named groups change, in place.
+pub async fn merge_ai_tools_settings(
   worker: &DbWorker,
-  settings: AiToolsSettings,
+  enabled: Option<bool>,
+  groups: Vec<(String, bool)>,
 ) -> SettingsResult<AiToolsSettings> {
   repo::run(worker, move |conn| {
-    repo::write_ai_tools_settings_core(conn, &settings)
+    let mut current = repo::read_ai_tools_settings_core(conn);
+    if let Some(enabled) = enabled {
+      current.enabled = enabled;
+    }
+    for (group, on) in &groups {
+      if let Some(slot) = current.groups.iter_mut().find(|(name, _)| name == group) {
+        slot.1 = *on;
+      }
+    }
+    repo::write_ai_tools_settings_core(conn, &current)
   })
   .await
 }

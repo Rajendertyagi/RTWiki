@@ -18,6 +18,7 @@ mod backup;
 mod desktop;
 mod errors;
 mod manifest;
+mod merge;
 mod server;
 
 use axum::body::Body;

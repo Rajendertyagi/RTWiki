@@ -3,7 +3,6 @@
 
 use super::super::repo::{
   is_close_behavior, is_valid_color_scheme, is_valid_theme_id, is_valid_user_port, json_integer,
-  AiToolsSettings, DesktopSettings,
 };
 use super::super::service;
 use super::body::{body_object, read_settings_body, validation_error};
@@ -176,20 +175,15 @@ pub(crate) async fn put_desktop_settings(
       return validation_error("rememberCloseChoice must be a boolean");
     }
   }
-  let current = match service::read_desktop_settings(&state.db).await {
-    Ok(current) => current,
-    Err(_) => return internal_error_response(),
-  };
-  let next = DesktopSettings {
-    close_behavior: close_behavior
-      .and_then(Value::as_str)
-      .map(str::to_string)
-      .unwrap_or(current.close_behavior),
-    remember_close_choice: remember
-      .and_then(Value::as_bool)
-      .unwrap_or(current.remember_close_choice),
-  };
-  match service::write_desktop_settings(&state.db, next).await {
+  // Read-current, merge, validate and write happen in one DB job, so a
+  // concurrent partial PUT cannot be lost between the read and the write.
+  match service::merge_desktop_settings(
+    &state.db,
+    close_behavior.and_then(Value::as_str).map(str::to_string),
+    remember.and_then(Value::as_bool),
+  )
+  .await
+  {
     Ok(written) => Json(json!({
       "closeBehavior": written.close_behavior,
       "rememberCloseChoice": written.remember_close_choice,
@@ -235,21 +229,16 @@ pub(crate) async fn put_appearance_settings(
       return validation_error("Unknown theme");
     }
   }
-  let current = match service::read_appearance_settings(&state.db).await {
-    Ok(current) => current,
-    Err(_) => return internal_error_response(),
-  };
-  let next = super::super::repo::AppearanceSettings {
-    theme_id: theme_id
-      .and_then(Value::as_str)
-      .map(str::to_string)
-      .unwrap_or(current.theme_id),
-    color_scheme: color_scheme
-      .and_then(Value::as_str)
-      .map(str::to_string)
-      .unwrap_or(current.color_scheme),
-  };
-  match service::write_appearance_settings(&state.db, next).await {
+  // The filesystem-backed theme check stays above, outside the DB job;
+  // read-current, merge, validate and write run in one job so a
+  // concurrent partial PUT cannot be lost between the read and the write.
+  match service::merge_appearance_settings(
+    &state.db,
+    theme_id.and_then(Value::as_str).map(str::to_string),
+    color_scheme.and_then(Value::as_str).map(str::to_string),
+  )
+  .await
+  {
     Ok(written) => {
       // The pre-paint bootstrap is cached by theme id/scheme/mtimes;
       // an appearance change must not serve the previous one.
@@ -279,19 +268,16 @@ pub(crate) async fn put_ai_tools_settings(
     Ok(obj) => obj.clone(),
     Err(response) => return response,
   };
-  let current = match service::read_ai_tools_settings(&state.db).await {
-    Ok(current) => current,
-    Err(_) => return internal_error_response(),
-  };
-  // `input.enabled ?? current.enabled`, then the boolean check.
+  // `input.enabled ?? current.enabled`: an absent key or an explicit
+  // JSON null keeps the stored flag, so `None` is passed to the merge.
   let enabled = match obj.get("enabled") {
-    None | Some(Value::Null) => current.enabled,
+    None | Some(Value::Null) => None,
     Some(value) => match value.as_bool() {
-      Some(flag) => flag,
+      Some(flag) => Some(flag),
       None => return validation_error("enabled must be a boolean"),
     },
   };
-  let mut groups: Vec<(String, bool)> = current.groups.clone();
+  let mut groups: Vec<(String, bool)> = Vec::new();
   if let Some(raw_groups) = obj.get("groups") {
     // Bun: `typeof rawGroups !== 'object' || rawGroups === null` is
     // refused; arrays pass that check and their index keys then fail
@@ -312,13 +298,12 @@ pub(crate) async fn put_ai_tools_settings(
       let Some(flag) = value.as_bool() else {
         return validation_error(&format!("AI tool group {key} must be a boolean"));
       };
-      if let Some(slot) = groups.iter_mut().find(|(name, _)| *name == key) {
-        slot.1 = flag;
-      }
+      groups.push((key, flag));
     }
   }
-  let next = AiToolsSettings { enabled, groups };
-  match service::write_ai_tools_settings(&state.db, next).await {
+  // Read-current, merge, validate and write happen in one DB job, so a
+  // concurrent partial PUT cannot be lost between the read and the write.
+  match service::merge_ai_tools_settings(&state.db, enabled, groups).await {
     Ok(written) => Json(json!({
       "enabled": written.enabled,
       "groups": written.groups_json(),
