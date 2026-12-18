@@ -118,8 +118,13 @@ tower = { version = "0.5", features = ["util"] }
 # decision): `panic = "abort"` disables unwinding/cleanup with no measured
 # RTWiki benefit. `strip = true` trades symbols for size; keep a separate
 # symbol artifact for crash diagnosis in the packaging phase.
+# `debug = "line-tables-only"` keeps just file/line tables in the PDB so a
+# release panic backtrace is readable. It adds no code and no data to the
+# loaded image, so runtime speed and RAM are unchanged; `strip = true` still
+# keeps the shipped executable symbol-free.
 [profile.release]
 lto = "thin"
 codegen-units = 1
 strip = true
 panic = "unwind"
+debug = "line-tables-only"

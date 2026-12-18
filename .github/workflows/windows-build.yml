@@ -120,26 +120,35 @@ jobs:
           Write-Host "ZIP_SHA256=$((Get-FileHash $item.FullName -Algorithm SHA256).Hash)"
 
       # `strip = true` leaves the .pdb as the only crash-diagnosis artifact.
-      - name: Upload symbol artifact (PDB)
-        if: success()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: rtwiki-symbols-windows-x64
-          path: src-tauri/target/release/rtwiki.pdb
-          if-no-files-found: warn
-          retention-days: 7
-
+      # It is hashed with the executable and uploaded with a longer retention
+      # than the 7-day portable ZIP: a crash report can arrive weeks later.
       - name: Report artifact hash
+        id: artifact
         if: success()
         shell: pwsh
         run: |
           $exe = Get-Item "package/RTWiki-Portable/RTWiki.exe"
           $sidecar = Get-Item "package/RTWiki-Portable/RTWikiServer.exe"
+          $pdb = Get-Item "src-tauri/target/release/rtwiki.pdb"
+          $exeHash = (Get-FileHash $exe.FullName -Algorithm SHA256).Hash
+          $pdbHash = (Get-FileHash $pdb.FullName -Algorithm SHA256).Hash
           Write-Host "ARTIFACT_NAME=RTWiki-0.1.0-windows-x64"
           Write-Host "EXE_SIZE_BYTES=$($exe.Length)"
-          Write-Host "EXE_SHA256=$((Get-FileHash $exe.FullName -Algorithm SHA256).Hash)"
+          Write-Host "EXE_SHA256=$exeHash"
+          Write-Host "PDB_SIZE_BYTES=$($pdb.Length)"
+          Write-Host "PDB_SHA256=$pdbHash"
           Write-Host "SIDECAR_SIZE_BYTES=$($sidecar.Length)"
           Write-Host "SIDECAR_SHA256=$((Get-FileHash $sidecar.FullName -Algorithm SHA256).Hash)"
+          "symbols_name=rtwiki-symbols-0.1.0-$($exeHash.Substring(0,8).ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Upload symbol artifact (PDB)
+        if: success()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ${{ steps.artifact.outputs.symbols_name }}
+          path: src-tauri/target/release/rtwiki.pdb
+          if-no-files-found: error
+          retention-days: 90
 
       - name: Upload portable package artifact
         if: success()

@@ -145,6 +145,9 @@ pub fn run() {
   // Install the bounded shell logger before any plugin or setup work so every
   // bootstrap (startup sequence) and graceful shutdown step is recorded.
   init_shell_logger(&runtime_paths.log_dir);
+  // Record any later panic (payload, location, backtrace) in that same log;
+  // the dialog half activates once Tauri publishes its AppHandle in setup.
+  install_panic_hook();
   log::info!("RTWiki shell starting");
 
   let setup_paths = runtime_paths.clone();
@@ -188,6 +191,8 @@ pub fn run() {
       let paths = setup_paths.clone();
       let browser_mode = browser_arg;
       let no_open = no_open_arg;
+      // Publish the handle for the panic hook's best-effort error dialog.
+      set_panic_hook_app(app.handle().clone());
       // The listening port and close behavior are Settings-managed (SQLite
       // settings table). The port is probed read-only before the managed
       // database is opened (`probePort`, `bootstrap.ts:235-262`), so a busy or

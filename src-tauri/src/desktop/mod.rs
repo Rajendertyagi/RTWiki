@@ -9,6 +9,7 @@
 mod backend;
 mod lifecycle;
 mod logging;
+mod panic_hook;
 mod state;
 mod tray;
 mod window;
@@ -16,6 +17,7 @@ mod window;
 pub(crate) use backend::*;
 pub(crate) use lifecycle::*;
 pub(crate) use logging::*;
+pub(crate) use panic_hook::*;
 pub(crate) use state::*;
 pub(crate) use tray::*;
 pub(crate) use window::*;

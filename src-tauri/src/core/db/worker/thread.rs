@@ -4,6 +4,7 @@ use crate::core::db::checkpoint::{full_save_to_main_file, FullSaveResult};
 use crate::core::db::migrations::run_migrations;
 use crate::core::db::pragmas::{apply_pragmas, check_integrity};
 use crate::core::error::{CoreError, Result};
+use crate::core::panic_payload_message;
 use rusqlite::Connection;
 use serde_json::json;
 use std::cell::RefCell;
@@ -90,9 +91,14 @@ pub(super) fn spawn_thread(
     // later request) down with it.
     ensure_panic_location_hook();
     while let Some(job) = receiver.blocking_recv() {
-      if let Err(payload) =
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job(&mut conn)))
-      {
+      // Mark the thread while the job runs so the shell panic hook can tell a
+      // contained worker panic from an unhandled one. Cleared after the catch
+      // returns, whether the job completed or panicked, so a later panic on
+      // this thread is reported normally.
+      crate::core::set_panic_contained(true);
+      let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job(&mut conn)));
+      crate::core::set_panic_contained(false);
+      if let Err(payload) = outcome {
         let location = take_panic_location().unwrap_or_else(|| "unknown location".to_string());
         let message = panic_payload_message(payload.as_ref());
         // A panicked job may have left a transaction open; roll it back so
@@ -282,18 +288,6 @@ fn ensure_panic_location_hook() {
 
 fn take_panic_location() -> Option<String> {
   LAST_PANIC_LOCATION.with(|slot| slot.borrow_mut().take())
-}
-
-/// Best-effort text for a panic payload (`panic!("...")`, `panic!("{}", x)` or
-/// a non-string payload).
-fn panic_payload_message(payload: &(dyn std::any::Any + Send)) -> String {
-  if let Some(text) = payload.downcast_ref::<&str>() {
-    (*text).to_string()
-  } else if let Some(text) = payload.downcast_ref::<String>() {
-    text.clone()
-  } else {
-    "non-string panic payload".to_string()
-  }
 }
 
 impl std::fmt::Debug for DbWorker {

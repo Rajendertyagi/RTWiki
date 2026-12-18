@@ -35,3 +35,39 @@ pub use logging::{
   Logger, LoggerOptions, PathRedactionContext, SharedLogger,
 };
 pub use state::AppState;
+
+/// Best-effort text for a panic payload (`panic!("...")`, `panic!("{}", x)` or
+/// a non-string payload). Shared by the DB worker's job containment and the
+/// desktop shell's panic hook so both report the same text for the same panic.
+pub(crate) fn panic_payload_message(payload: &(dyn std::any::Any + Send)) -> String {
+  if let Some(text) = payload.downcast_ref::<&str>() {
+    (*text).to_string()
+  } else if let Some(text) = payload.downcast_ref::<String>() {
+    text.clone()
+  } else {
+    "non-string panic payload".to_string()
+  }
+}
+
+thread_local! {
+  /// Set on a thread while it runs a DB-worker job under the worker's
+  /// `catch_unwind`. The desktop shell's panic hook reads it to tell a
+  /// contained worker panic (the database keeps serving) from an unhandled
+  /// one (the process may be going down).
+  static PANIC_CONTAINED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Marks the current thread as inside (or no longer inside) the DB worker's
+/// job containment. The worker sets it before `catch_unwind` and clears it
+/// after the catch returns, so it is false again even when the job panicked.
+pub(crate) fn set_panic_contained(contained: bool) {
+  let _ = PANIC_CONTAINED.try_with(|flag| flag.set(contained));
+}
+
+/// Whether the current thread is running a contained DB-worker job. Read from
+/// the panic hook, so it must never panic itself (hence `try_with`).
+pub(crate) fn is_panic_contained() -> bool {
+  PANIC_CONTAINED
+    .try_with(std::cell::Cell::get)
+    .unwrap_or(false)
+}
