@@ -5,12 +5,14 @@ use super::helpers::{
   is_integer, js_number, not_found, query_first, DEFAULT_ATTACHMENT_LIMIT, MAX_ATTACHMENT_LIMIT,
   MIN_ATTACHMENT_LIMIT, MIN_ATTACHMENT_OFFSET,
 };
+use crate::core::db::DbWorker;
 use crate::core::error::{internal_error_response, json_error};
 use crate::core::state::AppState;
 use crate::features::attachments::models::{
   accepted_document_format_for, content_disposition, has_extracted_text, AttachmentKind,
-  DOCUMENT_CONTENT_SECURITY_POLICY,
+  AttachmentVisibility, DOCUMENT_CONTENT_SECURITY_POLICY,
 };
+use crate::features::attachments::repo;
 use crate::features::attachments::service::{self, AttachmentDownload};
 use crate::http::with_document_csp;
 use axum::{
@@ -20,6 +22,8 @@ use axum::{
   response::{IntoResponse, Response},
   Json,
 };
+use bytes::Bytes;
+use futures_util::Stream;
 use serde_json::json;
 use std::sync::Arc;
 
@@ -73,20 +77,67 @@ pub(crate) async fn list_attachments(
   }
 }
 
+/// Streams a stored BLOB as [`repo::BLOB_STREAM_CHUNK_BYTES`] slices, one DB
+/// job per slice, so the worker is free between slices and a 100 MB download
+/// never holds it. The channel is bounded to one slice: a slow client
+/// applies backpressure instead of buffering the file.
+fn blob_stream(
+  worker: Arc<DbWorker>,
+  id: String,
+  blob_len: i64,
+) -> impl Stream<Item = Result<Bytes, std::io::Error>> + Send + 'static {
+  let (sender, mut receiver) = tokio::sync::mpsc::channel(1);
+  tokio::spawn(async move {
+    let mut offset: i64 = 1; // substr is 1-based
+    while offset <= blob_len {
+      let chunk_id = id.clone();
+      let chunk = repo::run(&worker, move |conn| {
+        repo::read_attachment_chunk_core(conn, &chunk_id, offset, AttachmentVisibility::Living)
+      })
+      .await;
+      let chunk = match chunk {
+        Ok(Some(chunk)) if !chunk.is_empty() => chunk,
+        // Row gone, NULL data or an empty slice: Bun closes the stream.
+        Ok(_) => return,
+        Err(_) => {
+          // The 200 and its headers are already committed; the only honest
+          // signal left is a failed body, without SQLite internals.
+          let _ = sender
+            .send(Err(std::io::Error::other("attachment read failed")))
+            .await;
+          return;
+        }
+      };
+      offset += chunk.len() as i64;
+      if sender.send(Ok(Bytes::from(chunk))).await.is_err() {
+        // The client dropped the response.
+        return;
+      }
+    }
+  });
+  futures_util::stream::poll_fn(move |cx| receiver.poll_recv(cx))
+}
+
 /// Builds the byte-serving response shared by download and view
 /// (`attachment-routes.ts:384-414,460-481`): stored mime, nosniff,
 /// `private, no-cache`, quoted-id ETag, and a content length declared
-/// from the blob's actual length. Documents additionally carry the
-/// disposition and the per-response document CSP (promoted by the
-/// outermost middleware, as Bun's `DOCUMENT_CSP_KEY` override is).
+/// from the blob's actual length. The body is streamed slice by slice, not
+/// held whole. Documents additionally carry the disposition and the
+/// per-response document CSP (promoted by the outermost middleware, as
+/// Bun's `DOCUMENT_CSP_KEY` override is).
 pub(super) fn serve_bytes(
+  worker: Arc<DbWorker>,
   download: AttachmentDownload,
   disposition_kind: &str,
   csp: &str,
 ) -> Response {
   let record = &download.record;
-  let blob_len = download.bytes.blob_len.expect("checked by caller");
-  let mut response = Response::new(Body::from(download.bytes.bytes));
+  let blob_len = download.blob_len.expect("checked by caller");
+  let mut response = Response::new(Body::from_stream(blob_stream(
+    worker,
+    record.id.clone(),
+    blob_len,
+  )));
   let headers = response.headers_mut();
   let mime = HeaderValue::from_str(&record.mime_type)
     .unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream"));
@@ -146,10 +197,15 @@ pub(crate) async fn download_attachment(
 ) -> Response {
   match service::get_download(&state.db, &id).await {
     Ok(Some(download)) => {
-      if download.bytes.blob_len.is_none() {
+      if download.blob_len.is_none() {
         return not_found();
       }
-      serve_bytes(download, "attachment", DOCUMENT_CONTENT_SECURITY_POLICY)
+      serve_bytes(
+        state.db.clone(),
+        download,
+        "attachment",
+        DOCUMENT_CONTENT_SECURITY_POLICY,
+      )
     }
     Ok(None) => not_found(),
     Err(_) => internal_error_response(),
@@ -191,5 +247,247 @@ pub(crate) async fn get_attachment_text(
     }
     Ok(None) => not_found(),
     Err(_) => internal_error_response(),
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use crate::features::attachments::repo::NewAttachment;
+  use crate::features::attachments::test_support::TestWorker;
+  use http_body_util::BodyExt;
+
+  fn pattern(len: usize) -> Vec<u8> {
+    (0..len)
+      .map(|index| ((index * 31 + 7) % 251) as u8)
+      .collect()
+  }
+
+  /// Seeds one living attachment whose BLOB spans several stream slices.
+  async fn seed_chunked(env: &TestWorker, id: &str, len: usize) {
+    let stored = pattern(len);
+    let id = id.to_string();
+    let len = len as i64;
+    repo::run(&env.worker, move |conn| {
+      repo::insert_attachment_core(
+        conn,
+        &NewAttachment {
+          id,
+          mime_type: "image/png".to_string(),
+          byte_size: len,
+          kind: "image".to_string(),
+          extracted_text: None,
+          original_name: Some("chunked.png".to_string()),
+          checksum: None,
+          data: Some(Bytes::from(stored)),
+          deleted_at: None,
+        },
+      )
+    })
+    .await
+    .expect("seed attachment");
+  }
+
+  /// One frame of the streamed body, or `None` at a clean end. The
+  /// deadline turns a stuck stream into a test failure instead of a hang.
+  async fn next_frame(body: &mut Body) -> Option<Result<Bytes, axum::Error>> {
+    tokio::time::timeout(std::time::Duration::from_secs(30), body.frame())
+      .await
+      .expect("stream must make progress")
+      .map(|frame| frame.map(|frame| frame.into_data().expect("data frame")))
+  }
+
+  #[tokio::test]
+  async fn streamed_body_equals_stored_bytes_across_chunks() {
+    let env = TestWorker::start("stream").await;
+    let chunk = repo::BLOB_STREAM_CHUNK_BYTES as usize;
+    // Three substr slices: more than one chunk each of the two full ones.
+    let expected = pattern(chunk * 2 + 123);
+    let stored = expected.clone();
+    let len = stored.len() as i64;
+    repo::run(&env.worker, move |conn| {
+      repo::insert_attachment_core(
+        conn,
+        &NewAttachment {
+          id: "stream-1".to_string(),
+          mime_type: "image/png".to_string(),
+          byte_size: len,
+          kind: "image".to_string(),
+          extracted_text: None,
+          original_name: Some("big.png".to_string()),
+          checksum: None,
+          data: Some(Bytes::from(stored)),
+          deleted_at: None,
+        },
+      )
+    })
+    .await
+    .expect("seed attachment");
+
+    let download = service::get_download(&env.worker, "stream-1")
+      .await
+      .expect("download read")
+      .expect("row");
+    assert_eq!(download.blob_len, Some(len));
+
+    let response = serve_bytes(
+      env.worker.clone(),
+      download,
+      "attachment",
+      DOCUMENT_CONTENT_SECURITY_POLICY,
+    );
+    assert_eq!(
+      response.headers()[header::CONTENT_LENGTH]
+        .to_str()
+        .expect("ascii digits"),
+      len.to_string()
+    );
+    assert_eq!(
+      response.headers()[header::CONTENT_TYPE]
+        .to_str()
+        .expect("ascii mime"),
+      "image/png"
+    );
+    let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+      .await
+      .expect("body");
+    assert_eq!(body.len(), expected.len());
+    assert_eq!(&body[..], &expected[..]);
+
+    env.finish().await;
+  }
+
+  /// The 200 and its headers are committed before the first slice is read;
+  /// when the row is trashed mid-stream the remaining reads see no living
+  /// row and the stream ends cleanly (Bun closes the stream the same way).
+  /// The truncated body is accepted and documented: the declared
+  /// `Content-Length` is then larger than the body, which the client can
+  /// detect, and no SQLite detail reaches the wire.
+  #[tokio::test]
+  async fn streamed_body_ends_cleanly_when_row_is_trashed_mid_stream() {
+    let env = TestWorker::start("mid-stream-trash").await;
+    let chunk = repo::BLOB_STREAM_CHUNK_BYTES as usize;
+    let total = chunk * 10 + 7;
+    seed_chunked(&env, "trash-mid", total).await;
+
+    let download = service::get_download(&env.worker, "trash-mid")
+      .await
+      .expect("download read")
+      .expect("row");
+    let mut body = serve_bytes(
+      env.worker.clone(),
+      download,
+      "attachment",
+      DOCUMENT_CONTENT_SECURITY_POLICY,
+    )
+    .into_body();
+
+    let first = next_frame(&mut body)
+      .await
+      .expect("first frame")
+      .expect("first slice");
+    assert_eq!(first.len(), chunk);
+
+    // The row leaves the living set after the first slice was produced.
+    // A hard delete removes it from the same predicate; trash is the
+    // reversible case and the one a real client can cause.
+    let trashed = repo::run(&env.worker, |conn| {
+      repo::soft_delete_attachment_core(conn, "trash-mid")
+    })
+    .await
+    .expect("trash the row");
+    assert!(trashed);
+
+    let mut received = first.len();
+    loop {
+      match next_frame(&mut body).await {
+        Some(Ok(bytes)) => received += bytes.len(),
+        Some(Err(err)) => panic!("the stream must end without an error, got: {err}"),
+        None => break,
+      }
+    }
+    // Only slices already buffered or in flight when the row was trashed
+    // can still arrive; the rest of the BLOB never does.
+    assert!(
+      received < total,
+      "the stream must be truncated, got {received} of {total} bytes"
+    );
+
+    // The worker served the trash write and is still usable afterwards.
+    let trashed_chunk = repo::run(&env.worker, |conn| {
+      repo::read_attachment_chunk_core(conn, "trash-mid", 1, AttachmentVisibility::Trashed)
+    })
+    .await
+    .expect("worker still usable after the stream");
+    assert_eq!(trashed_chunk.map(|bytes| bytes.len()), Some(chunk));
+
+    env.finish().await;
+  }
+
+  /// The mid-stream failure path: the 200 is already committed, so the
+  /// body reports one opaque error and never SQLite internals. Dropping the
+  /// table is a deterministic stand-in for a failing read, because the
+  /// stream has no fault-injection hook between slices.
+  #[tokio::test]
+  async fn streamed_body_reports_opaque_error_when_a_read_fails_mid_stream() {
+    let env = TestWorker::start("mid-stream-error").await;
+    let chunk = repo::BLOB_STREAM_CHUNK_BYTES as usize;
+    let total = chunk * 10 + 7;
+    seed_chunked(&env, "broken-mid", total).await;
+
+    let download = service::get_download(&env.worker, "broken-mid")
+      .await
+      .expect("download read")
+      .expect("row");
+    let mut body = serve_bytes(
+      env.worker.clone(),
+      download,
+      "attachment",
+      DOCUMENT_CONTENT_SECURITY_POLICY,
+    )
+    .into_body();
+
+    next_frame(&mut body)
+      .await
+      .expect("first frame")
+      .expect("first slice");
+
+    // Make every later slice read fail at the SQL layer.
+    repo::run(&env.worker, |conn| {
+      conn.execute_batch("DROP TABLE attachments")?;
+      Ok(())
+    })
+    .await
+    .expect("drop the table");
+
+    let mut error: Option<axum::Error> = None;
+    loop {
+      match next_frame(&mut body).await {
+        Some(Ok(_)) => assert!(error.is_none(), "no slice may follow the error"),
+        Some(Err(err)) => {
+          assert!(error.is_none(), "exactly one error ends the stream");
+          error = Some(err);
+        }
+        None => break,
+      }
+    }
+    let message = error
+      .expect("the failing read must surface as an error")
+      .to_string();
+    assert_eq!(message, "attachment read failed");
+    assert!(!message.contains("no such table"), "{message}");
+    assert!(!message.contains("attachments"), "{message}");
+    assert!(!message.to_lowercase().contains("sqlite"), "{message}");
+
+    // Still a healthy worker: the failure was in the read, not the worker.
+    let one = repo::run(&env.worker, |conn| {
+      let one: i64 = conn.query_row("SELECT 1", [], |row| row.get(0))?;
+      Ok(one)
+    })
+    .await
+    .expect("worker still usable after the failed stream");
+    assert_eq!(one, 1);
+
+    env.finish().await;
   }
 }

@@ -30,12 +30,12 @@ mod reads;
 mod retention;
 mod trash;
 
+pub use crate::features::attachments::models::AttachmentDownload;
 pub use common::{
   log_attachment_operation_core, to_response_value, LOCAL_CLIENT_ACTOR, SYSTEM_ACTOR,
 };
 pub use reads::{
-  get_byte_size, get_download, get_living, list_living_page, list_page_attachments, list_trashed,
-  AttachmentDownload,
+  get_bytes, get_download, get_living, list_living_page, list_page_attachments, list_trashed,
 };
 pub use retention::{
   find_unreferenced_attachments, purge_expired_trashed_attachments,

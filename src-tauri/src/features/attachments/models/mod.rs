@@ -33,8 +33,8 @@ pub use formats::{
   LEGACY_OFFICE_MIME_TYPES, MAX_STORED_NAME_CHARS,
 };
 pub use record::{
-  has_extracted_text, to_ai_attachment_summary, AiAttachmentSummary, AttachmentKind,
-  AttachmentRecord, AttachmentVisibility, DEFAULT_UNREFERENCED_MIN_AGE_MS, MS_PER_DAY,
+  has_extracted_text, AiAttachmentSummary, AttachmentDownload, AttachmentKind, AttachmentRecord,
+  AttachmentVisibility, DEFAULT_UNREFERENCED_MIN_AGE_MS, MS_PER_DAY,
   TRASHED_ATTACHMENT_RETENTION_DAYS,
 };
 

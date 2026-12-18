@@ -126,17 +126,18 @@ fn attachment_ids_in_retained_revisions_core(
 fn referenced_ids_core(conn: &mut Connection) -> AttachmentResult<HashSet<String>> {
   let mut referenced = HashSet::new();
   {
+    // Stream one page body at a time: startup reclaim must never hold every
+    // page's full content at once.
     let mut stmt = conn.prepare("SELECT content FROM pages")?;
-    let mapped = stmt.query_map([], |row| row.get::<_, Option<String>>(0))?;
-    let mut contents = Vec::new();
-    for row in mapped {
-      contents.push(row?);
-    }
-    for content in contents.iter().flatten() {
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+      let Some(content) = row.get::<_, Option<String>>(0)? else {
+        continue;
+      };
       if content.is_empty() {
         continue;
       }
-      for id in attachment_ids_in_content(content) {
+      for id in attachment_ids_in_content(&content) {
         referenced.insert(id);
       }
     }
@@ -341,4 +342,48 @@ pub async fn purge_expired_trashed_attachments(
     purge_expired_trashed_attachments_core(conn, now_ms, retention_days)
   })
   .await
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn referenced_ids_streams_every_page() {
+    let mut conn = Connection::open_in_memory().expect("open in-memory database");
+    conn
+      .execute_batch(
+        "CREATE TABLE pages (content TEXT);
+         CREATE TABLE page_revisions (content TEXT, search_content TEXT);",
+      )
+      .expect("schema");
+    let page_count = 2000usize;
+    {
+      let mut insert = conn
+        .prepare("INSERT INTO pages (content) VALUES (?)")
+        .expect("prepare page insert");
+      for index in 0..page_count {
+        insert
+          .execute([format!("/api/attachments/att-{index}")])
+          .expect("insert page");
+      }
+      insert
+        .execute([Option::<String>::None])
+        .expect("null content");
+      insert.execute([String::new()]).expect("empty content");
+    }
+    conn
+      .execute(
+        "INSERT INTO page_revisions (content, search_content) VALUES (?, ?)",
+        params!["/api/attachments/rev-att", "/api/attachments/search-att"],
+      )
+      .expect("insert revision");
+
+    let referenced = referenced_ids_core(&mut conn).expect("scan");
+    assert_eq!(referenced.len(), page_count + 2);
+    assert!(referenced.contains("att-0"));
+    assert!(referenced.contains(&format!("att-{}", page_count - 1)));
+    assert!(referenced.contains("rev-att"));
+    assert!(referenced.contains("search-att"));
+  }
 }

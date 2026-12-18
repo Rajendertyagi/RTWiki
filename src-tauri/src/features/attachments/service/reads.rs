@@ -3,8 +3,7 @@
 
 use crate::core::db::DbWorker;
 use crate::features::attachments::models::{
-  to_ai_attachment_summary, AiAttachmentSummary, AttachmentRecord, AttachmentResult,
-  AttachmentVisibility,
+  AiAttachmentSummary, AttachmentDownload, AttachmentRecord, AttachmentResult, AttachmentVisibility,
 };
 use crate::features::attachments::repo::{self, AttachmentBytes};
 use crate::features::pages::service::{
@@ -23,10 +22,7 @@ pub async fn list_living_page(
     let records =
       repo::list_attachments_page_core(conn, limit, offset, AttachmentVisibility::Living)?;
     let total = repo::count_attachments_core(conn, AttachmentVisibility::Living)?;
-    Ok((
-      records.iter().map(to_ai_attachment_summary).collect(),
-      total,
-    ))
+    Ok((records, total))
   })
   .await
 }
@@ -49,37 +45,27 @@ pub async fn get_living(worker: &DbWorker, id: &str) -> AttachmentResult<Option<
   .await
 }
 
-/// The stored blob length of a living attachment, or `None` when missing or
-/// NULL (legacy signature-less row).
-pub async fn get_byte_size(worker: &DbWorker, id: &str) -> AttachmentResult<Option<i64>> {
-  let id = id.to_string();
-  repo::run(worker, move |conn| {
-    repo::get_attachment_byte_size_core(conn, &id)
-  })
-  .await
-}
-
-/// A living attachment with its stored bytes, for the download/view
-/// routes. `bytes.blob_len` is `None` exactly when Bun's stream would
-/// be `null` (legacy NULL-data row) — the route answers 404.
-pub struct AttachmentDownload {
-  pub record: AttachmentRecord,
-  pub bytes: AttachmentBytes,
-}
-
-/// The download/view read: living record plus bytes in one closure.
+/// The download/view read: living record plus stored BLOB length in one DB
+/// job, no bytes. `blob_len` is `None` exactly when Bun's stream would be
+/// `null` (legacy NULL-data row) — the route answers 404.
 pub async fn get_download(
   worker: &DbWorker,
   id: &str,
 ) -> AttachmentResult<Option<AttachmentDownload>> {
   let id = id.to_string();
   repo::run(worker, move |conn| {
-    let Some(record) = repo::get_attachment_core(conn, &id, AttachmentVisibility::Living)? else {
-      return Ok(None);
-    };
-    let bytes = repo::get_attachment_bytes_core(conn, &id, AttachmentVisibility::Living)?
-      .expect("the row was just read on this connection");
-    Ok(Some(AttachmentDownload { record, bytes }))
+    repo::get_attachment_download_core(conn, &id, AttachmentVisibility::Living)
+  })
+  .await
+}
+
+/// A living attachment's stored bytes plus `length(data)`, read whole.
+/// Only for consumers that must hold the document (Markdown conversion);
+/// serving streams through the per-chunk job instead.
+pub async fn get_bytes(worker: &DbWorker, id: &str) -> AttachmentResult<Option<AttachmentBytes>> {
+  let id = id.to_string();
+  repo::run(worker, move |conn| {
+    repo::get_attachment_bytes_core(conn, &id, AttachmentVisibility::Living)
   })
   .await
 }
@@ -100,8 +86,8 @@ pub async fn list_page_attachments(
     let ids = attachment_ids_in_content(&page.content);
     let records = repo::get_attachments_by_ids_core(conn, &ids, AttachmentVisibility::Living)?;
     let by_id: HashMap<String, AiAttachmentSummary> = records
-      .iter()
-      .map(|record| (record.id.clone(), to_ai_attachment_summary(record)))
+      .into_iter()
+      .map(|record| (record.id.clone(), record))
       .collect();
     let ordered = ids.iter().filter_map(|id| by_id.get(id).cloned()).collect();
     Ok(Some(ordered))

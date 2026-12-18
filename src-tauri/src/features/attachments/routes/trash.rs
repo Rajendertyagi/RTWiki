@@ -81,10 +81,15 @@ pub(crate) async fn view_attachment(
       if !is_servable_document(&download.record.mime_type) {
         return not_found();
       }
-      if download.bytes.blob_len.is_none() {
+      if download.blob_len.is_none() {
         return not_found();
       }
-      serve_bytes(download, "inline", DOCUMENT_VIEW_CONTENT_SECURITY_POLICY)
+      serve_bytes(
+        state.db.clone(),
+        download,
+        "inline",
+        DOCUMENT_VIEW_CONTENT_SECURITY_POLICY,
+      )
     }
     Ok(None) => not_found(),
     Err(_) => internal_error_response(),

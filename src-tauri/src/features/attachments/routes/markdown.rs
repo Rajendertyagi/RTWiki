@@ -45,11 +45,15 @@ pub(crate) async fn get_attachment_markdown(
   State(state): State<Arc<AppState>>,
   Path(id): Path<String>,
 ) -> Response {
-  let record = match service::get_living(&state.db, &id).await {
-    Ok(Some(record)) => record,
+  // One DB job for the record and the stored size, then one for the bytes:
+  // Bun reads the record, the size and the stream in one event-loop turn.
+  let download = match service::get_download(&state.db, &id).await {
+    Ok(Some(download)) => download,
     Ok(None) => return not_found(),
     Err(_) => return internal_error_response(),
   };
+  let record = download.record;
+  let blob_len = download.blob_len;
   let format = accepted_document_format_for(Some(&record.mime_type));
   if record.kind != AttachmentKind::Document {
     return json_error(
@@ -71,11 +75,7 @@ pub(crate) async fn get_attachment_markdown(
   if is_legacy_office_mime_type(Some(&record.mime_type)) {
     return legacy_body();
   }
-  let byte_size = match service::get_byte_size(&state.db, &record.id).await {
-    Ok(size) => size,
-    Err(_) => return internal_error_response(),
-  };
-  let Some(byte_size) = byte_size else {
+  let Some(byte_size) = blob_len else {
     return json_error_with_code(
       StatusCode::UNPROCESSABLE_ENTITY,
       "The stored bytes are unavailable.",
@@ -88,8 +88,8 @@ pub(crate) async fn get_attachment_markdown(
       "This document is too large to convert.",
     );
   }
-  let bytes = match service::get_download(&state.db, &record.id).await {
-    Ok(Some(download)) if download.bytes.blob_len.is_some() => download.bytes.bytes,
+  let bytes = match service::get_bytes(&state.db, &record.id).await {
+    Ok(Some(bytes)) if bytes.blob_len.is_some() => bytes.bytes,
     Ok(_) => {
       return json_error_with_code(
         StatusCode::UNPROCESSABLE_ENTITY,

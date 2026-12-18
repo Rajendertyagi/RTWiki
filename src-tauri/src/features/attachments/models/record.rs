@@ -105,14 +105,12 @@ pub fn has_extracted_text(extracted_text: Option<&str>) -> bool {
   matches!(extracted_text, Some(text) if !text.is_empty())
 }
 
-/// One definition for both AI list endpoints (page-scoped and global).
-pub fn to_ai_attachment_summary(record: &AttachmentRecord) -> AiAttachmentSummary {
-  AiAttachmentSummary {
-    id: record.id.clone(),
-    original_name: record.original_name.clone(),
-    mime_type: record.mime_type.clone(),
-    kind: record.kind,
-    byte_size: record.byte_size,
-    has_extracted_text: has_extracted_text(record.extracted_text.as_deref()),
-  }
+/// A living attachment's metadata plus its stored BLOB length, without the
+/// bytes: what a download needs to declare `Content-Length` and stream the
+/// body in chunks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AttachmentDownload {
+  pub record: AttachmentRecord,
+  /// `length(data)`; `None` for a legacy NULL-data row (ADR-023).
+  pub blob_len: Option<i64>,
 }

@@ -12,6 +12,9 @@ pub mod repo;
 pub mod routes;
 pub mod service;
 
+#[cfg(test)]
+pub(crate) mod test_support;
+
 pub use models::{
   accepted_document_format_for, content_disposition, has_extracted_text,
   is_legacy_office_mime_type, is_servable_document, AiAttachmentSummary, AttachmentError,

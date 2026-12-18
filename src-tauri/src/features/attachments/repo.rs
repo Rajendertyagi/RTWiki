@@ -8,15 +8,17 @@
 //! the DB worker thread inside a submitted closure, and the async
 //! wrappers in `service.rs` submit one closure each. SQL text —
 //! including every `ORDER BY` and the `rowid` tie-break — is copied
-//! verbatim from Bun. The metadata column list deliberately excludes
-//! `data`, so listing never pulls a document's bytes into memory.
+//! verbatim from Bun. The metadata column lists deliberately exclude
+//! `data`, so listing never pulls a document's bytes into memory, and the
+//! list projections also exclude the extracted text its consumers never
+//! read (only `get_attachment_core` loads it).
 //!
 //! Deferred to Phase 7 (the ingest write path): `insertAttachment` and
 //! `insertImportSource`. Nothing here writes a new attachment row.
 
 use super::models::{
-  AttachmentError, AttachmentKind, AttachmentRecord, AttachmentResult, AttachmentVisibility,
-  ImportSourceRecord,
+  AiAttachmentSummary, AttachmentDownload, AttachmentError, AttachmentKind, AttachmentRecord,
+  AttachmentResult, AttachmentVisibility, ImportSourceRecord,
 };
 use crate::core::db::DbWorker;
 use crate::core::error::CoreError;
@@ -24,9 +26,28 @@ use bytes::Bytes;
 use rusqlite::{params, Connection, OptionalExtension};
 use std::collections::HashSet;
 
-/// The columns a metadata read needs (`METADATA_COLUMNS`).
+/// The full metadata read (`METADATA_COLUMNS`): the only projection that
+/// loads `extracted_text`, for [`get_attachment_core`] and the consumers
+/// that need one attachment's text (`/text`, restore, trash operations).
 const METADATA_COLUMNS: &str =
   "id, mime_type, byte_size, kind, extracted_text, original_name, checksum, created_at, deleted_at";
+
+/// The AI summary list projection: consumers serialise only whether text
+/// exists, never the text itself (up to ~100k chars per row). The
+/// predicate is `models::record::has_extracted_text` in SQL form; the two
+/// definitions must stay in step.
+const AI_SUMMARY_COLUMNS: &str = "id, mime_type, byte_size, kind, (extracted_text IS NOT NULL AND extracted_text <> '') AS has_extracted_text, original_name";
+
+/// The trash/retention list projection: no consumer of these rows reads
+/// extracted text, so it is not loaded. `NULL` keeps the shared record
+/// mapper's column order.
+const LIST_METADATA_COLUMNS: &str =
+  "id, mime_type, byte_size, kind, NULL AS extracted_text, original_name, checksum, created_at, deleted_at";
+
+/// Bytes per BLOB slice when serving (`BLOB_STREAM_CHUNK_BYTES`, ADR-014
+/// §4): Bun's measured 512 KiB, where per-slice overflow-page re-walks stop
+/// dominating the cost of chunking.
+pub const BLOB_STREAM_CHUNK_BYTES: i64 = 512 * 1024;
 
 /// Import-provenance columns (`COLUMNS` in `provenance-repository.ts`).
 const IMPORT_SOURCE_COLUMNS: &str =
@@ -86,6 +107,19 @@ fn row_to_record(row: &rusqlite::Row) -> rusqlite::Result<AttachmentRecord> {
   })
 }
 
+/// [`AI_SUMMARY_COLUMNS`] in [`AiAttachmentSummary`] order.
+fn row_to_ai_summary(row: &rusqlite::Row) -> rusqlite::Result<AiAttachmentSummary> {
+  let kind_raw: String = row.get(3)?;
+  Ok(AiAttachmentSummary {
+    id: row.get(0)?,
+    mime_type: row.get(1)?,
+    byte_size: row.get(2)?,
+    kind: AttachmentKind::from_stored(&kind_raw),
+    has_extracted_text: row.get(4)?,
+    original_name: row.get(5)?,
+  })
+}
+
 /// One attachment's metadata by id within a visibility set, or `None`
 /// (`getAttachment`; default visibility is `living`).
 pub fn get_attachment_core(
@@ -104,13 +138,15 @@ pub fn get_attachment_core(
 }
 
 /// Every attachment in a visibility set, newest first
-/// (`listAttachments`: `ORDER BY created_at DESC`, no tie-break).
+/// (`listAttachments`: `ORDER BY created_at DESC`, no tie-break). Uses
+/// [`LIST_METADATA_COLUMNS`]: the trash list and the retention sweeps
+/// never read extracted text.
 pub fn list_attachments_core(
   conn: &mut Connection,
   visibility: AttachmentVisibility,
 ) -> AttachmentResult<Vec<AttachmentRecord>> {
   let sql = format!(
-    "SELECT {METADATA_COLUMNS} FROM attachments WHERE {} ORDER BY created_at DESC",
+    "SELECT {LIST_METADATA_COLUMNS} FROM attachments WHERE {} ORDER BY created_at DESC",
     visibility.where_clause()
   );
   let mut stmt = conn.prepare(&sql)?;
@@ -123,19 +159,20 @@ pub fn list_attachments_core(
 }
 
 /// One bounded window of the attachment list (`listAttachmentsPage`):
-/// `ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?`.
+/// `ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?`. Returns the AI
+/// summary shape directly, from [`AI_SUMMARY_COLUMNS`].
 pub fn list_attachments_page_core(
   conn: &mut Connection,
   limit: i64,
   offset: i64,
   visibility: AttachmentVisibility,
-) -> AttachmentResult<Vec<AttachmentRecord>> {
+) -> AttachmentResult<Vec<AiAttachmentSummary>> {
   let sql = format!(
-    "SELECT {METADATA_COLUMNS} FROM attachments WHERE {} ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?",
+    "SELECT {AI_SUMMARY_COLUMNS} FROM attachments WHERE {} ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?",
     visibility.where_clause()
   );
   let mut stmt = conn.prepare(&sql)?;
-  let mapped = stmt.query_map(params![limit, offset], row_to_record)?;
+  let mapped = stmt.query_map(params![limit, offset], row_to_ai_summary)?;
   let mut out = Vec::new();
   for row in mapped {
     out.push(row?);
@@ -144,13 +181,14 @@ pub fn list_attachments_page_core(
 }
 
 /// Metadata for several ids at once (`getAttachmentsByIds`), de-duplicated
-/// and chunked at 500 bound variables. Row order is the database's; the
-/// caller reorders to reference order, as Bun's page route does.
+/// and chunked at 500 bound variables, in the AI summary shape
+/// ([`AI_SUMMARY_COLUMNS`]). Row order is the database's; the caller
+/// reorders to reference order, as Bun's page route does.
 pub fn get_attachments_by_ids_core(
   conn: &mut Connection,
   ids: &[String],
   visibility: AttachmentVisibility,
-) -> AttachmentResult<Vec<AttachmentRecord>> {
+) -> AttachmentResult<Vec<AiAttachmentSummary>> {
   if ids.is_empty() {
     return Ok(Vec::new());
   }
@@ -160,11 +198,11 @@ pub fn get_attachments_by_ids_core(
   for chunk in unique.chunks(500) {
     let placeholders = vec!["?"; chunk.len()].join(",");
     let sql = format!(
-      "SELECT {METADATA_COLUMNS} FROM attachments WHERE id IN ({placeholders}) AND {}",
+      "SELECT {AI_SUMMARY_COLUMNS} FROM attachments WHERE id IN ({placeholders}) AND {}",
       visibility.where_clause()
     );
     let mut stmt = conn.prepare(&sql)?;
-    let mapped = stmt.query_map(rusqlite::params_from_iter(chunk.iter()), row_to_record)?;
+    let mapped = stmt.query_map(rusqlite::params_from_iter(chunk.iter()), row_to_ai_summary)?;
     for row in mapped {
       out.push(row?);
     }
@@ -192,11 +230,60 @@ pub fn count_attachments_core(
 /// `streamAttachmentBytes` answers `null` for exactly that shape, and
 /// the serving routes turn it into a 404. An empty (zero-length) blob
 /// is `Some(0)` with empty bytes, matching Bun's immediately-closed
-/// stream. (Bun streams in 512 KiB `substr()` slices to bound memory;
-/// the observable bytes and headers are identical when read whole.)
+/// stream. Serving streams in [`BLOB_STREAM_CHUNK_BYTES`] slices through
+/// [`read_attachment_chunk_core`]; this whole read remains for consumers
+/// that must hold the document anyway (Markdown conversion).
 pub struct AttachmentBytes {
   pub blob_len: Option<i64>,
   pub bytes: Vec<u8>,
+}
+
+/// A living attachment's metadata (list projection) plus its stored BLOB
+/// length, without the bytes: enough to declare `Content-Length` and start
+/// a chunked stream. Bun reads the record and the size in separate
+/// statements; one DB job is the Rust equivalent of its one event-loop
+/// turn. `blob_len` is `None` for a legacy NULL-data row (ADR-023).
+pub fn get_attachment_download_core(
+  conn: &mut Connection,
+  id: &str,
+  visibility: AttachmentVisibility,
+) -> AttachmentResult<Option<AttachmentDownload>> {
+  let sql = format!(
+    "SELECT {LIST_METADATA_COLUMNS}, length(data) FROM attachments WHERE id = ? AND {}",
+    visibility.where_clause()
+  );
+  let row = conn
+    .query_row(&sql, params![id], |row| {
+      Ok(AttachmentDownload {
+        record: row_to_record(row)?,
+        // LIST_METADATA_COLUMNS has nine columns, so length(data) is 9.
+        blob_len: row.get(9)?,
+      })
+    })
+    .optional()?;
+  Ok(row)
+}
+
+/// One [`BLOB_STREAM_CHUNK_BYTES`] slice of a row's BLOB (`substr` is
+/// 1-based), or `None` when the row is gone, its `data` is NULL or the
+/// slice is empty. Each call is one DB job, so a long download never holds
+/// the worker.
+pub fn read_attachment_chunk_core(
+  conn: &mut Connection,
+  id: &str,
+  offset: i64,
+  visibility: AttachmentVisibility,
+) -> AttachmentResult<Option<Vec<u8>>> {
+  let sql = format!(
+    "SELECT substr(data, ?, ?) FROM attachments WHERE id = ? AND {}",
+    visibility.where_clause()
+  );
+  let chunk: Option<Option<Vec<u8>>> = conn
+    .query_row(&sql, params![offset, BLOB_STREAM_CHUNK_BYTES, id], |row| {
+      row.get(0)
+    })
+    .optional()?;
+  Ok(chunk.flatten())
 }
 
 /// Reads one row's bytes and blob length in a single statement.
@@ -251,23 +338,6 @@ pub fn restore_attachment_core(conn: &mut Connection, id: &str) -> AttachmentRes
 pub fn delete_attachment_core(conn: &mut Connection, id: &str) -> AttachmentResult<bool> {
   let changed = conn.execute("DELETE FROM attachments WHERE id = ?", params![id])?;
   Ok(changed > 0)
-}
-
-/// The stored blob length of a living attachment (`getAttachmentByteSize`),
-/// or `None` when the row is missing or its `data` is NULL (a legacy
-/// signature-less row, ADR-023).
-pub fn get_attachment_byte_size_core(
-  conn: &mut Connection,
-  id: &str,
-) -> AttachmentResult<Option<i64>> {
-  let len: Option<Option<i64>> = conn
-    .query_row(
-      "SELECT length(data) FROM attachments WHERE id = ? AND deleted_at IS NULL",
-      params![id],
-      |row| row.get(0),
-    )
-    .optional()?;
-  Ok(len.flatten())
 }
 
 // ---------------------------------------------------------------------------
@@ -397,4 +467,142 @@ pub fn insert_import_source_core(
     ],
   )?;
   Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use crate::features::attachments::test_support::TestWorker;
+
+  fn attachment(id: &str, extracted: Option<&str>, deleted_at: Option<&str>) -> NewAttachment {
+    NewAttachment {
+      id: id.to_string(),
+      mime_type: "text/plain".to_string(),
+      byte_size: 5,
+      kind: "document".to_string(),
+      extracted_text: extracted.map(str::to_string),
+      original_name: Some(format!("{id}.txt")),
+      checksum: None,
+      data: Some(Bytes::from_static(b"hello")),
+      deleted_at: deleted_at.map(str::to_string),
+    }
+  }
+
+  #[tokio::test]
+  async fn list_projections_never_load_extracted_text() {
+    let env = TestWorker::start("projections").await;
+    run(&env.worker, |conn| {
+      insert_attachment_core(conn, &attachment("with-text", Some("hello"), None))?;
+      insert_attachment_core(conn, &attachment("empty-text", Some(""), None))?;
+      insert_attachment_core(conn, &attachment("no-text", None, None))?;
+      insert_attachment_core(
+        conn,
+        &attachment("trashed", Some("secret"), Some("2026-01-01T00:00:00.000Z")),
+      )
+    })
+    .await
+    .expect("seed attachments");
+
+    let page = run(&env.worker, |conn| {
+      list_attachments_page_core(conn, 50, 0, AttachmentVisibility::Living)
+    })
+    .await
+    .expect("page list");
+    let flag = |id: &str| {
+      page
+        .iter()
+        .find(|row| row.id == id)
+        .map(|row| row.has_extracted_text)
+    };
+    assert_eq!(flag("with-text"), Some(true));
+    assert_eq!(flag("empty-text"), Some(false));
+    assert_eq!(flag("no-text"), Some(false));
+
+    let by_ids = run(&env.worker, |conn| {
+      get_attachments_by_ids_core(
+        conn,
+        &["with-text".to_string(), "no-text".to_string()],
+        AttachmentVisibility::Living,
+      )
+    })
+    .await
+    .expect("by-ids list");
+    assert_eq!(by_ids.len(), 2);
+    assert!(by_ids
+      .iter()
+      .any(|row| row.id == "with-text" && row.has_extracted_text));
+    assert!(by_ids
+      .iter()
+      .any(|row| row.id == "no-text" && !row.has_extracted_text));
+
+    let trashed = run(&env.worker, |conn| {
+      list_attachments_core(conn, AttachmentVisibility::Trashed)
+    })
+    .await
+    .expect("trash list");
+    assert_eq!(trashed.len(), 1);
+    assert_eq!(
+      trashed[0].extracted_text, None,
+      "the trash projection loads no text"
+    );
+
+    // The full column is kept exactly where it is needed.
+    let full = run(&env.worker, |conn| {
+      get_attachment_core(conn, "with-text", AttachmentVisibility::Living)
+    })
+    .await
+    .expect("full read")
+    .expect("row");
+    assert_eq!(full.extracted_text.as_deref(), Some("hello"));
+
+    env.finish().await;
+  }
+
+  #[tokio::test]
+  async fn download_read_returns_record_and_blob_len_without_bytes() {
+    let env = TestWorker::start("download").await;
+    run(&env.worker, |conn| {
+      insert_attachment_core(conn, &attachment("with-bytes", Some("hello"), None))
+    })
+    .await
+    .expect("seed");
+    run(&env.worker, |conn| {
+      insert_attachment_core(
+        conn,
+        &NewAttachment {
+          data: None,
+          ..attachment("no-bytes", None, None)
+        },
+      )
+    })
+    .await
+    .expect("seed null-data row");
+
+    let row = run(&env.worker, |conn| {
+      get_attachment_download_core(conn, "with-bytes", AttachmentVisibility::Living)
+    })
+    .await
+    .expect("download read")
+    .expect("row");
+    assert_eq!(row.record.id, "with-bytes");
+    assert_eq!(row.blob_len, Some(5));
+    assert_eq!(row.record.extracted_text, None, "list projection, no text");
+
+    let null_data = run(&env.worker, |conn| {
+      get_attachment_download_core(conn, "no-bytes", AttachmentVisibility::Living)
+    })
+    .await
+    .expect("download read")
+    .expect("row");
+    assert_eq!(null_data.blob_len, None);
+
+    let missing = run(&env.worker, |conn| {
+      get_attachment_download_core(conn, "missing", AttachmentVisibility::Living)
+    })
+    .await
+    .expect("download read");
+    assert!(missing.is_none());
+
+    env.finish().await;
+  }
 }
