@@ -57,10 +57,22 @@ fn collect_own_block_text(block: &Value, out: &mut Vec<String>, depth: usize) {
       return;
     }
   }
-  if let Some(c @ Value::Array(_)) = content {
-    let mut inline: Vec<String> = Vec::new();
-    collect_inline(c, &mut inline, depth);
-    if inline.join(" ").starts_with(UNSUPPORTED_BLOCK_MARKER) {
+  // Array content is walked exactly once: the chunks are kept (an
+  // all-empty array still contributes exactly what it did before) and
+  // their single join is reused by the preservation-marker check and by
+  // the prose/codeBlock arms below, instead of re-collecting the same
+  // array for each.
+  let array_content: Option<(Vec<String>, String)> = match content {
+    Some(c @ Value::Array(_)) => {
+      let mut inline: Vec<String> = Vec::new();
+      collect_inline(c, &mut inline, depth);
+      let joined = inline.join(" ");
+      Some((inline, joined))
+    }
+    _ => None,
+  };
+  if let Some((_, joined)) = &array_content {
+    if joined.starts_with(UNSUPPORTED_BLOCK_MARKER) {
       return;
     }
   }
@@ -78,24 +90,26 @@ fn collect_own_block_text(block: &Value, out: &mut Vec<String>, depth: usize) {
   match block_type {
     "paragraph" | "heading" | "quote" | "bulletListItem" | "numberedListItem" | "checkListItem"
     | "callout" => {
-      if let Some(c) = content {
+      if let Some((inline, joined)) = &array_content {
+        // Same chunks the marker check saw: push their single join.
+        if !inline.is_empty() {
+          out.push(joined.clone());
+        }
+      } else if let Some(c) = content {
         collect_inline(c, out, depth);
       }
     }
     "codeBlock" => {
-      // Both the stored PlainContent array form and the bare-string
-      // partial form are read, so a real stored code block is findable.
-      let mut inline: Vec<String> = Vec::new();
-      match content {
-        Some(Value::String(s)) => {
-          if !s.is_empty() {
-            inline.push(s.clone());
-          }
-        }
-        Some(c @ Value::Array(_)) => collect_inline(c, &mut inline, depth),
-        _ => {}
-      }
-      let text = inline.join(" ");
+      // Both the stored PlainContent array form (collected above) and
+      // the bare-string partial form are read, so a real stored code
+      // block is findable.
+      let text = match &array_content {
+        Some((_, joined)) => joined.clone(),
+        None => content
+          .and_then(Value::as_str)
+          .unwrap_or_default()
+          .to_string(),
+      };
       if text.starts_with(UNSUPPORTED_BLOCK_MARKER) {
         return;
       }

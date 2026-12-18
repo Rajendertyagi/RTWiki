@@ -211,9 +211,15 @@ pub async fn restore_page(
           &id,
           &RestoreLivingPageCoreOptions {
             // Outgoing links are a derived index of the canonical
-            // content: derive them from the revision's own content,
-            // the same rule updatePage uses.
-            links: extract_page_links(&revision.content),
+            // content: derive them from the revision's own content for
+            // rich pages, the same rule updatePage uses. Non-rich page
+            // types cannot carry wiki links, so their outgoing set is
+            // cleared without parsing the stored blob.
+            links: if revision.page_type == PageType::Rich {
+              extract_page_links(&revision.content)
+            } else {
+              Vec::new()
+            },
             search_content: restored_search,
             revision,
           },

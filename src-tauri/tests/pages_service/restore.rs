@@ -566,6 +566,130 @@ async fn restore_identity_overwrite_rule() {
   shutdown(worker).await;
 }
 
+// (23) Living-page undo derives outgoing links only from rich
+// revisions: a non-rich (HTML) revision re-indexes its own search text
+// and writes no link rows, while a rich revision still restores its
+// links (the same rule create/update use).
+#[tokio::test]
+async fn living_undo_gates_link_extraction_on_revision_page_type() {
+  let _guard = MIGRATION_LOCK.lock().await;
+  let temp = TempDir::new();
+  let worker = start_worker(&temp).await;
+
+  // --- Non-rich revision (HTML): the undo restores content and search
+  // text, and page_links stays empty.
+  let html_a = json!({"version":3,"html":"<p>alpha words</p>","jsEnabled":false}).to_string();
+  let html_b = json!({"version":3,"html":"<p>beta words</p>","jsEnabled":false}).to_string();
+  let html_page = service::create_page(&worker, &create_input("Html", PageType::Html, &html_a))
+    .await
+    .expect("html create");
+  let original_search = search_row(&worker, &html_page.id)
+    .await
+    .expect("html search row")
+    .1;
+  assert_eq!(
+    original_search,
+    rtwiki_lib::features::pages::search::extract_searchable_content(&PageType::Html, &html_a)
+  );
+  service::update_page(&worker, &html_page.id, &update_input(&html_b, 1), None)
+    .await
+    .expect("html update")
+    .expect("updated");
+  let revs = service::list_page_revisions(&worker, &html_page.id, None)
+    .await
+    .expect("html revs");
+  assert_eq!(revs[0].page_type, PageType::Html);
+  let undone = service::restore_page(
+    &worker,
+    &html_page.id,
+    &ServiceRestorePageInput {
+      revision_id: Some(revs[0].id.clone()),
+      actor: None,
+      require_trashed: false,
+    },
+  )
+  .await
+  .expect("html undo")
+  .expect("undone");
+  assert_eq!(undone.content, html_a);
+  assert_eq!(undone.page_type, PageType::Html);
+  assert!(
+    repo::list_outgoing_link_targets(&worker, &html_page.id)
+      .await
+      .expect("html links")
+      .is_empty(),
+    "a non-rich revision must not derive links"
+  );
+  assert_eq!(
+    search_row(&worker, &html_page.id)
+      .await
+      .expect("html search row after undo")
+      .1,
+    original_search,
+    "the undo re-indexes the revision's own text, unchanged"
+  );
+
+  // --- Rich revision: the undo still derives its internal links.
+  let target = service::create_page(
+    &worker,
+    &create_input("Target", PageType::Rich, &rich_doc("t")),
+  )
+  .await
+  .expect("target");
+  let linked_content = rich_link_doc(&target.id, "see ", "the target");
+  let rich_page = service::create_page(
+    &worker,
+    &create_input("Rich", PageType::Rich, &linked_content),
+  )
+  .await
+  .expect("rich create");
+  assert_eq!(
+    repo::list_outgoing_link_targets(&worker, &rich_page.id)
+      .await
+      .expect("rich links"),
+    std::slice::from_ref(&target.id)
+  );
+  service::update_page(
+    &worker,
+    &rich_page.id,
+    &update_input(&rich_doc("no links"), 1),
+    None,
+  )
+  .await
+  .expect("rich update")
+  .expect("updated");
+  assert!(repo::list_outgoing_link_targets(&worker, &rich_page.id)
+    .await
+    .expect("cleared links")
+    .is_empty());
+  let revs = service::list_page_revisions(&worker, &rich_page.id, None)
+    .await
+    .expect("rich revs");
+  assert_eq!(revs[0].page_type, PageType::Rich);
+  let undone = service::restore_page(
+    &worker,
+    &rich_page.id,
+    &ServiceRestorePageInput {
+      revision_id: Some(revs[0].id.clone()),
+      actor: None,
+      require_trashed: false,
+    },
+  )
+  .await
+  .expect("rich undo")
+  .expect("undone");
+  assert_eq!(undone.content, linked_content);
+  assert_eq!(
+    repo::list_outgoing_link_targets(&worker, &rich_page.id)
+      .await
+      .expect("rich links after undo"),
+    std::slice::from_ref(&target.id),
+    "a rich revision undo still derives its links"
+  );
+
+  shutdown(worker).await;
+}
+
 // (22) Audit FIX 1 at the service layer: JSON null clears identity,
 // omitted leaves it untouched, a value sets it — for icon and colour
 // independently. Inputs are deserialized from JSON so the double-option

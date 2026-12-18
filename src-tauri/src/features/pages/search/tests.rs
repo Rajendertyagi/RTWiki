@@ -291,6 +291,83 @@ fn rich_indexes_code_blocks_and_captions() {
   assert!(!text.contains("attachments"), "URL must never be indexed");
 }
 
+// Array content is collected once and reused: the exact output must not
+// gain a duplicate copy of the block's text from the marker check.
+#[test]
+fn rich_paragraph_and_heading_indexed_once_exact() {
+  let doc = json!([
+    {"type":"heading","props":{"level":1},"content":[{"type":"text","text":"Heading Once"}]},
+    {"type":"paragraph","content":[{"type":"text","text":"Paragraph Once"}]}
+  ]);
+  assert_eq!(rich(&doc), "Heading Once Paragraph Once");
+  // Multi-chunk inline content stays one contiguous string per block.
+  let linked = json!([{
+    "type":"paragraph",
+    "content":[
+      {"type":"text","text":"See "},
+      {"type":"link","href":"https://example.com","content":[{"type":"text","text":"the docs"}]},
+      {"type":"text","text":" now"}
+    ]
+  }]);
+  assert_eq!(rich(&linked), "See the docs now");
+}
+
+#[test]
+fn rich_code_block_indexed_once_exact() {
+  // Array form: chunks are joined exactly once, in order.
+  let array_form = json!([{"type":"codeBlock","props":{"language":"ts"},"content":[
+    {"type":"text","text":"const a = 1;"},
+    {"type":"text","text":"const b = 2;"}
+  ]}]);
+  assert_eq!(rich(&array_form), "const a = 1; const b = 2;");
+  // Bare-string partial form.
+  let string_form =
+    json!([{"type":"codeBlock","props":{"language":"ts"},"content":"plain string code"}]);
+  assert_eq!(rich(&string_form), "plain string code");
+  // Empty array form contributes nothing.
+  let empty = json!([{"type":"codeBlock","content":[]}]);
+  assert_eq!(rich(&empty), "");
+}
+
+#[test]
+fn rich_preserved_marker_payload_stays_withheld_both_forms() {
+  let marker = "[unsupported block preserved below]";
+  let string_form = json!([
+    {"type":"codeBlock","props":{"language":"json"},"content":format!("{marker}\n{{\"type\":\"futureBlock\"}}")},
+    {"type":"paragraph","content":[{"type":"text","text":"After string"}]}
+  ]);
+  assert_eq!(rich(&string_form), "After string");
+  let array_form = json!([
+    {"type":"codeBlock","props":{"language":"json"},"content":[{"type":"text","text":format!("{marker}\n{{\"type\":\"futureBlock\"}}")}]},
+    {"type":"paragraph","content":[{"type":"text","text":"After array"}]}
+  ]);
+  assert_eq!(rich(&array_form), "After array");
+  // The marker check applies to every array-content block, not only codeBlock.
+  let prose_array = json!([
+    {"type":"paragraph","content":[{"type":"text","text":marker},{"type":"text","text":"payload"}]},
+    {"type":"paragraph","content":[{"type":"text","text":"Visible"}]}
+  ]);
+  assert_eq!(rich(&prose_array), "Visible");
+}
+
+#[test]
+fn rich_table_and_callout_output_unchanged() {
+  let doc = json!([
+    {"type":"callout","props":{"variant":"info","caption":"Callout caption"},"content":[{"type":"text","text":"Callout body"}]},
+    {"type":"table","content":{"type":"tableContent","rows":[
+      {"cells":[
+        {"type":"tableCell","props":{},"content":[{"type":"text","text":"Cell A"}]},
+        {"type":"tableCell","props":{},"content":[{"type":"text","text":"Cell B"}]}
+      ]},
+      {"cells":[["Bare C"],["Bare D"]]}
+    ]}}
+  ]);
+  assert_eq!(
+    rich(&doc),
+    "Callout caption Callout body Cell A Cell B Bare C Bare D"
+  );
+}
+
 #[test]
 fn rich_nested_blocks_tables_and_depth_cap() {
   // Text inside list children and a nested table.
