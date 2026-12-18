@@ -12,10 +12,9 @@
 //! its stdin closes or its idle timeout expires, and the pool reuses it.
 //!
 //! Framing: `u64 LE header_len | header JSON | raw bytes` in;
-//! `u64 LE payload_len | header JSON | image blobs` out (protocol 2; see
-//! `wire.rs`). Images cross the pipe as raw length-prefixed blobs indexed by
-//! the header instead of base64 inside the JSON; protocol 1 frames are still
-//! read for backward compatibility.
+//! `u64 LE payload_len | header JSON | image blobs` out (see `wire.rs`).
+//! Images cross the pipe as raw length-prefixed blobs indexed by the header
+//! instead of base64 inside the JSON.
 
 mod pool;
 mod process;

@@ -604,7 +604,7 @@ Commit checkpoint: `refactor(rust): split pages integration tests`.
 | `src/documents/trait_api/mod.rs` | docs; `mod format; mod limits; mod types; mod error; mod parser; mod text;` `pub use` (all current names); `#[cfg(test)] mod tests;` | 40 |
 | `src/documents/trait_api/format.rs` | `DocumentFormat` (+impl), `normalise_mime_type` | 230 |
 | `src/documents/trait_api/limits.rs` | `ParseLimits` (+Default) | 40 |
-| `src/documents/trait_api/types.rs` | `DocumentMetadata`, `serialize_bytes_base64`, `deserialize_bytes_base64`, `ExtractedImage`, `ExtractionWarning` (+impl), `ExtractedDocument`, `RefusalDetail` (+impl) | 200 |
+| `src/documents/trait_api/types.rs` | `DocumentMetadata`, `ExtractedImage`, `ExtractionWarning` (+impl), `ExtractedDocument`, `RefusalDetail` (+impl) | 200 |
 | `src/documents/trait_api/error.rs` | `DocumentParseError` (+impl) | 80 |
 | `src/documents/trait_api/parser.rs` | `DocumentParser`, `parse_document` | 70 |
 | `src/documents/trait_api/text.rs` | `utf16_len`, `is_js_whitespace`, `flatten_search_text` | 75 |

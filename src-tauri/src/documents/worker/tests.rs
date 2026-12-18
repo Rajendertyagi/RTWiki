@@ -1,7 +1,7 @@
 use super::pool::ParserWorkerPool;
 use super::wire::{
   error_from_wire, error_to_wire, read_response_frame, write_response_frame, WorkerRequest,
-  WorkerResponse, MAX_RESPONSE_BYTES, RESPONSE_PROTOCOL_VERSION,
+  WorkerResponse, MAX_RESPONSE_BYTES,
 };
 use crate::documents::trait_api::{
   DocumentFormat, DocumentMetadata, DocumentParseError, ExtractedDocument, ExtractedImage,
@@ -39,16 +39,13 @@ fn worker_request_carries_wants_and_defaults_them_for_old_frames() {
     limits: ParseLimits::default(),
     want_markdown: false,
     want_images: false,
-    response_protocol: RESPONSE_PROTOCOL_VERSION,
   };
   let encoded = serde_json::to_string(&request).unwrap();
   let decoded: WorkerRequest = serde_json::from_str(&encoded).unwrap();
   assert!(!decoded.want_markdown);
   assert!(!decoded.want_images);
-  assert_eq!(decoded.response_protocol, RESPONSE_PROTOCOL_VERSION);
 
-  // A frame from before the flags existed means "everything", answered in
-  // the original response framing.
+  // A frame from before the flags existed means "everything".
   let legacy = serde_json::json!({
     "parser_id": "anydoc",
     "format": "docx",
@@ -58,7 +55,6 @@ fn worker_request_carries_wants_and_defaults_them_for_old_frames() {
   let decoded: WorkerRequest = serde_json::from_value(legacy).unwrap();
   assert!(decoded.want_markdown);
   assert!(decoded.want_images);
-  assert_eq!(decoded.response_protocol, 1);
 }
 
 fn image(name: &str, bytes: &[u8]) -> ExtractedImage {
@@ -95,15 +91,9 @@ fn binary_frames_round_trip_multiple_images_byte_exactly() {
   let expected = document.clone();
 
   let mut frame = Vec::new();
-  write_response_frame(
-    WorkerResponse::success(document),
-    RESPONSE_PROTOCOL_VERSION,
-    &mut frame,
-  )
-  .unwrap();
+  write_response_frame(WorkerResponse::success(document), &mut frame).unwrap();
   let decoded = read_response_frame(&mut Cursor::new(frame)).unwrap();
 
-  assert_eq!(decoded.protocol, RESPONSE_PROTOCOL_VERSION);
   assert!(
     decoded.image_blobs.is_empty(),
     "blob index consumed by reader"
@@ -112,19 +102,25 @@ fn binary_frames_round_trip_multiple_images_byte_exactly() {
 }
 
 #[test]
-fn legacy_protocol_one_frames_still_decode_inline_images() {
-  // Protocol 1 carries the bytes base64 inside the JSON; a parent built
-  // after the binary frame must still read it.
-  let document = document_with_images(vec![image("legacy.png", b"\x00\x01\xfe\xff")]);
-  let mut response = WorkerResponse::success(document.clone());
-  response.protocol = 1;
-  let payload = serde_json::to_vec(&response).unwrap();
-  let mut frame = (payload.len() as u64).to_le_bytes().to_vec();
-  frame.extend_from_slice(&payload);
+fn response_header_carries_no_image_bytes_or_protocol_field() {
+  let document = document_with_images(vec![image("one.png", b"\x00\x01\xfe")]);
+  let mut frame = Vec::new();
+  write_response_frame(WorkerResponse::success(document), &mut frame).unwrap();
+  let header_len = u64::from_le_bytes(frame[..8].try_into().unwrap()) as usize;
+  let header: serde_json::Value = serde_json::from_slice(&frame[8..8 + header_len]).unwrap();
 
-  let decoded = read_response_frame(&mut Cursor::new(frame)).unwrap();
-  assert_eq!(decoded.protocol, 1);
-  assert_eq!(decoded.document.expect("document"), document);
+  assert!(
+    header.get("protocol").is_none(),
+    "the response header has no protocol field: {header}"
+  );
+  let images = header["document"]["images"].as_array().expect("images");
+  assert_eq!(images.len(), 1);
+  assert!(
+    images[0].get("bytes").is_none(),
+    "image bytes travel as blobs, never JSON: {}",
+    images[0]
+  );
+  assert_eq!(header["image_blobs"], serde_json::json!([3]));
 }
 
 #[test]
@@ -139,7 +135,6 @@ fn response_framing_refuses_an_oversized_image_blob() {
   // A header that claims one blob larger than the whole response ceiling:
   // the reader must refuse from the declared length alone, before allocating.
   let mut response = WorkerResponse::success(document_with_images(vec![image("huge.png", b"")]));
-  response.protocol = RESPONSE_PROTOCOL_VERSION;
   response.image_blobs = vec![MAX_RESPONSE_BYTES + 1];
   let payload = serde_json::to_vec(&response).unwrap();
   let mut frame = (payload.len() as u64).to_le_bytes().to_vec();
@@ -152,7 +147,6 @@ fn response_framing_refuses_an_oversized_image_blob() {
 #[test]
 fn response_framing_refuses_a_blob_count_mismatch() {
   let mut response = WorkerResponse::success(document_with_images(vec![image("one.png", b"x")]));
-  response.protocol = RESPONSE_PROTOCOL_VERSION;
   response.image_blobs = vec![1, 1];
   let payload = serde_json::to_vec(&response).unwrap();
   let mut frame = (payload.len() as u64).to_le_bytes().to_vec();

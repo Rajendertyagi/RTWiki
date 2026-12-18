@@ -16,36 +16,15 @@ pub struct DocumentMetadata {
   pub description: Option<String>,
 }
 
-fn serialize_bytes_base64<S>(bytes: &[u8], serializer: S) -> Result<S::Ok, S::Error>
-where
-  S: serde::Serializer,
-{
-  use base64::Engine as _;
-  serializer.serialize_str(&base64::engine::general_purpose::STANDARD.encode(bytes))
-}
-
-fn deserialize_bytes_base64<'de, D>(deserializer: D) -> Result<Vec<u8>, D::Error>
-where
-  D: serde::Deserializer<'de>,
-{
-  use base64::Engine as _;
-  use serde::Deserialize as _;
-  let text = String::deserialize(deserializer)?;
-  base64::engine::general_purpose::STANDARD
-    .decode(text.as_bytes())
-    .map_err(serde::de::Error::custom)
-}
-
 /// An embedded image extracted from a document, ready to be stored as an
 /// attachment (Bun `ExtractedImage`, `document-to-markdown.ts:60-65`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExtractedImage {
   pub name: String,
   pub mime_type: String,
-  #[serde(
-    serialize_with = "serialize_bytes_base64",
-    deserialize_with = "deserialize_bytes_base64"
-  )]
+  /// Raw image bytes. Never serialized: the worker wire carries them as
+  /// length-prefixed binary blobs beside the JSON header (`worker/wire.rs`).
+  #[serde(skip)]
   pub bytes: Vec<u8>,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub alt_text: Option<String>,

@@ -22,9 +22,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use super::process::{DEFAULT_IDLE_TIMEOUT, EXIT_GRACE, IDLE_TIMEOUT_ENV};
-use super::wire::{
-  error_from_wire, read_response_frame, WorkerRequest, WorkerResponse, RESPONSE_PROTOCOL_VERSION,
-};
+use super::wire::{error_from_wire, read_response_frame, WorkerRequest, WorkerResponse};
 use super::WORKER_FLAG;
 
 /// How much of a refused worker's stderr is kept for the log line. Bounded so
@@ -314,7 +312,6 @@ impl ParserWorkerPool {
       limits: limits.clone(),
       want_markdown: wants.markdown,
       want_images: wants.images,
-      response_protocol: RESPONSE_PROTOCOL_VERSION,
     };
     let header = match serde_json::to_vec(&request) {
       Ok(header) => header,

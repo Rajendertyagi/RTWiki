@@ -502,7 +502,6 @@ fn request_frame(
     "limits": limits,
     "want_markdown": true,
     "want_images": true,
-    "response_protocol": 2,
   });
   let header = serde_json::to_vec(&header).expect("serialise header");
   let mut frame = (header.len() as u64).to_le_bytes().to_vec();

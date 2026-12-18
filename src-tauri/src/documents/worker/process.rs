@@ -59,7 +59,7 @@ fn run_worker_inner() -> Result<(), Box<dyn std::error::Error>> {
     };
     if incoming.too_large {
       let response = WorkerResponse::refusal(error_to_wire(&DocumentParseError::limit_exceeded()));
-      write_response_frame(response, incoming.request.response_protocol, &mut stdout)?;
+      write_response_frame(response, &mut stdout)?;
       // The body was deliberately not read, so the stream is out of sync;
       // retire instead of serving a misparsed next frame. The reader already
       // stopped without reading another frame.
@@ -75,7 +75,7 @@ fn run_worker_inner() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let response = dispatch(&incoming.request, &incoming.bytes);
-    write_response_frame(response, incoming.request.response_protocol, &mut stdout)?;
+    write_response_frame(response, &mut stdout)?;
   }
 }
 
@@ -209,7 +209,6 @@ mod tests {
       "limits": limits,
       "want_markdown": true,
       "want_images": true,
-      "response_protocol": 2,
     })
   }
 

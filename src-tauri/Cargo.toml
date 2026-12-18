@@ -56,8 +56,8 @@ scraper = "0.24"
 # by the frozen-corpus evaluation for Office/ODF/RTF/EPUB (MIT; 144-package
 # closure with no MPL-2.0/GPL — see spikes/parser-phase6/). flate2 inflates
 # bounded ZIP classification entries in documents/detect.rs; encoding_rs
-# provides Bun's Windows-1252 decode fallback; base64 carries extracted
-# image bytes across the worker-process boundary. All pinned exact.
+# provides Bun's Windows-1252 decode fallback; base64 encodes the per-request
+# CSP nonce in http/middleware/headers.rs. All pinned exact.
 anydoc = "=0.2.5"
 # Phase 6 Round B PDF adapter (plan §6.1): pdf_oxide 0.3.78 selected by the
 # frozen-corpus evaluation for PDF (1.000 token-Dice vs Bun in Round A).
