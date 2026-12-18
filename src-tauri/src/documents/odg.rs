@@ -19,8 +19,7 @@
 //! worse than parity, so this parser mirrors Bun's empty extraction.
 
 use crate::documents::trait_api::{
-  DocumentFormat, DocumentMetadata, DocumentParseError, DocumentParser, ExtractedDocument,
-  ParseLimits,
+  DocumentFormat, DocumentParseError, DocumentParser, ExtractedDocument, ParseLimits,
 };
 
 pub struct OdgParser;
@@ -50,7 +49,6 @@ impl DocumentParser for OdgParser {
       format,
       text: String::new(),
       markdown: None,
-      metadata: DocumentMetadata::default(),
       images: Vec::new(),
       warnings: Vec::new(),
       truncated: false,

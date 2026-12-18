@@ -15,8 +15,6 @@ pub struct ParseLimits {
   pub max_uncompressed_bytes: u64,
   /// ZIP entry-count ceiling (10,000).
   pub max_zip_entries: usize,
-  /// Table-cell ceiling (1,000,000).
-  pub max_table_cells: usize,
   /// Extracted-text source cap in UTF-16 code units (100,000).
   pub max_text_source_chars: usize,
   /// Hard parse deadline. Enforced by killing the worker process (Phase 6
@@ -30,7 +28,6 @@ impl Default for ParseLimits {
       max_input_bytes: config::PROVISIONAL_MAX_ATTACHMENT_SIZE_BYTES,
       max_uncompressed_bytes: config::DOCUMENT_MAX_UNCOMPRESSED_BYTES,
       max_zip_entries: config::DOCUMENT_MAX_ZIP_ENTRIES,
-      max_table_cells: config::DOCUMENT_MAX_TABLE_CELLS,
       max_text_source_chars: config::MAX_TEXT_SOURCE_CHARS,
       deadline: Duration::from_millis(config::DOCUMENT_PARSE_TIMEOUT_MS),
     }

@@ -5,17 +5,6 @@ use serde::{Deserialize, Serialize};
 
 use super::format::DocumentFormat;
 
-/// Document metadata exposed by the current product. Bun's officeparser
-/// frontmatter carries title/author/subject/description; adapters fill what
-/// their library exposes (anydoc's model carries none — all `None`).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DocumentMetadata {
-  pub title: Option<String>,
-  pub author: Option<String>,
-  pub subject: Option<String>,
-  pub description: Option<String>,
-}
-
 /// An embedded image extracted from a document, ready to be stored as an
 /// attachment (Bun `ExtractedImage`, `document-to-markdown.ts:60-65`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -97,7 +86,6 @@ pub struct ExtractedDocument {
   /// refuses conversion there; the bytes are stored view-only), and when the
   /// consumer asked for search text only (`ExtractionWants`).
   pub markdown: Option<String>,
-  pub metadata: DocumentMetadata,
   pub images: Vec<ExtractedImage>,
   pub warnings: Vec<ExtractionWarning>,
   /// True when the flattened text hit the source cap, or (signature-less

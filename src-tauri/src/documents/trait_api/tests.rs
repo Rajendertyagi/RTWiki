@@ -29,7 +29,6 @@ fn default_limits_are_the_bun_production_values() {
   assert_eq!(limits.max_input_bytes, 100 * 1024 * 1024);
   assert_eq!(limits.max_uncompressed_bytes, 512 * 1024 * 1024);
   assert_eq!(limits.max_zip_entries, 10_000);
-  assert_eq!(limits.max_table_cells, 1_000_000);
   assert_eq!(limits.max_text_source_chars, 100_000);
   assert_eq!(limits.deadline, Duration::from_millis(30_000));
 }

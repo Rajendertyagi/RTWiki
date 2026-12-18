@@ -5,7 +5,7 @@ use crate::core::config;
 use super::error::DocumentParseError;
 use super::format::DocumentFormat;
 use super::limits::ParseLimits;
-use super::types::{DocumentMetadata, ExtractedDocument, ExtractionWarning};
+use super::types::{ExtractedDocument, ExtractionWarning};
 
 /// What the consumer will actually use from an extraction. Attachment-only
 /// ingests discard Markdown and images, so adapters may skip producing them
@@ -93,7 +93,6 @@ pub fn parse_document(
       format,
       text: String::new(),
       markdown: None,
-      metadata: DocumentMetadata::default(),
       images: Vec::new(),
       warnings: Vec::new(),
       truncated: false,

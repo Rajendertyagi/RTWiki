@@ -165,10 +165,6 @@ pub const DOCUMENT_MAX_UNCOMPRESSED_BYTES: u64 = 512 * 1024 * 1024;
 /// (`DOCUMENT_MAX_ZIP_ENTRIES`, `src/shared/constants/index.ts:255`): 10,000.
 pub const DOCUMENT_MAX_ZIP_ENTRIES: usize = 10_000;
 
-/// Ceiling on table cells materialised from a single document
-/// (`DOCUMENT_MAX_TABLE_CELLS`, `src/shared/constants/index.ts:270`): 1,000,000.
-pub const DOCUMENT_MAX_TABLE_CELLS: usize = 1_000_000;
-
 /// Wall-clock ceiling for one document parse, in milliseconds
 /// (`DOCUMENT_PARSE_TIMEOUT_MS`, `src/shared/constants/index.ts:283`): 30 s.
 /// In Rust this is a hard worker-process deadline (Phase 6 §6.3), not a

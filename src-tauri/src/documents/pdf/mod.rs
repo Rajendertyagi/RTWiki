@@ -61,11 +61,11 @@
 //! answer `extract_failed`/`malformed`, so this mapping is evidence, not
 //! inference. `RecursionLimitExceeded` maps to `limit_exceeded`.
 //!
-//! Metadata: pdf_oxide 0.3.78 exposes only the Info `/Producer` and
-//! `/Creator` strings publicly (`document_producer`/`document_creator`);
-//! Title/Author/Subject have no public accessor, so `metadata` stays
-//! empty — the same boundary state as the anydoc adapter (see the
-//! Phase 6 results block's frontmatter note).
+//! Document properties: pdf_oxide 0.3.78 exposes only the Info
+//! `/Producer` and `/Creator` strings publicly
+//! (`document_producer`/`document_creator`); Title/Author/Subject have no
+//! public accessor. The extraction contract carries no document-property
+//! field (the Phase 6 §6.4 decision), so nothing is surfaced.
 //!
 //! Limits: input size is enforced before this adapter runs
 //! (`parse_document` + detection); the hard deadline is the worker
@@ -74,9 +74,8 @@
 //! plan §3.3 memory note; the worker boundary contains it.
 
 use crate::documents::trait_api::{
-  DocumentFormat, DocumentMetadata, DocumentParseError, DocumentParser, ExtractedDocument,
-  ExtractedImage, ExtractionWants, ExtractionWarning, ParseLimits, RefusalDetail,
-  SearchTextFlattener,
+  DocumentFormat, DocumentParseError, DocumentParser, ExtractedDocument, ExtractedImage,
+  ExtractionWants, ExtractionWarning, ParseLimits, RefusalDetail, SearchTextFlattener,
 };
 use pdf_oxide::converters::ConversionOptions;
 use pdf_oxide::extractors::{ImageData, PdfImage, WarningCategory};
@@ -314,7 +313,6 @@ impl DocumentParser for PdfParser {
       format,
       text,
       markdown,
-      metadata: DocumentMetadata::default(),
       images,
       warnings,
       truncated,

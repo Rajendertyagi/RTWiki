@@ -4,8 +4,7 @@ use super::wire::{
   WorkerResponse, MAX_RESPONSE_BYTES,
 };
 use crate::documents::trait_api::{
-  DocumentFormat, DocumentMetadata, DocumentParseError, ExtractedDocument, ExtractedImage,
-  ParseLimits,
+  DocumentFormat, DocumentParseError, ExtractedDocument, ExtractedImage, ParseLimits,
 };
 use std::io::Cursor;
 use std::path::PathBuf;
@@ -71,7 +70,6 @@ fn document_with_images(images: Vec<ExtractedImage>) -> ExtractedDocument {
     format: DocumentFormat::Pdf,
     text: "search text".to_string(),
     markdown: Some("markdown".to_string()),
-    metadata: DocumentMetadata::default(),
     images,
     warnings: Vec::new(),
     truncated: false,

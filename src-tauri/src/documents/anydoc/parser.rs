@@ -1,9 +1,8 @@
 //! `DocumentParser` implementation over anydoc.
 
 use crate::documents::trait_api::{
-  DocumentFormat, DocumentMetadata, DocumentParseError, DocumentParser, ExtractedDocument,
-  ExtractedImage, ExtractionWants, ExtractionWarning, ParseLimits, RefusalDetail,
-  SearchTextFlattener,
+  DocumentFormat, DocumentParseError, DocumentParser, ExtractedDocument, ExtractedImage,
+  ExtractionWants, ExtractionWarning, ParseLimits, RefusalDetail, SearchTextFlattener,
 };
 use std::collections::HashMap;
 
@@ -159,7 +158,6 @@ impl DocumentParser for AnydocParser {
       format,
       text,
       markdown,
-      metadata: DocumentMetadata::default(),
       images,
       warnings,
       truncated,

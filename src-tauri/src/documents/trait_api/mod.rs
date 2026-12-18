@@ -25,9 +25,7 @@ pub use format::{normalise_mime_type, DocumentFormat};
 pub use limits::ParseLimits;
 pub use parser::{parse_document, DocumentParser, ExtractionWants};
 pub use text::{flatten_search_text, utf16_len, SearchTextFlattener};
-pub use types::{
-  DocumentMetadata, ExtractedDocument, ExtractedImage, ExtractionWarning, RefusalDetail,
-};
+pub use types::{ExtractedDocument, ExtractedImage, ExtractionWarning, RefusalDetail};
 
 #[cfg(test)]
 mod tests;

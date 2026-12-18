@@ -189,7 +189,7 @@ impl DocumentFormat {
     DocumentFormat::ALL
       .iter()
       .copied()
-      .find(|f| normalise_mime_type(f.mime()).as_deref() == Some(normalised.as_str()))
+      .find(|f| f.mime().eq_ignore_ascii_case(&normalised))
   }
 
   /// The signature-less format a reported type maps to, or `None`. Only ever

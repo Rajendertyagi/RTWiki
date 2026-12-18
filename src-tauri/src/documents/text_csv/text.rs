@@ -2,8 +2,8 @@
 
 use crate::documents::detect::decode_text;
 use crate::documents::trait_api::{
-  flatten_search_text, utf16_len, DocumentFormat, DocumentMetadata, DocumentParseError,
-  DocumentParser, ExtractedDocument, ParseLimits,
+  flatten_search_text, utf16_len, DocumentFormat, DocumentParseError, DocumentParser,
+  ExtractedDocument, ParseLimits,
 };
 
 use super::csv::csv_to_markdown;
@@ -57,7 +57,6 @@ impl DocumentParser for TextCsvParser {
       format,
       text,
       markdown: Some(markdown),
-      metadata: DocumentMetadata::default(),
       images: Vec::new(),
       warnings,
       truncated,
@@ -108,7 +107,6 @@ impl DocumentParser for TexParser {
       format,
       text,
       markdown: Some(markdown),
-      metadata: DocumentMetadata::default(),
       images: Vec::new(),
       warnings: Vec::new(),
       truncated,
