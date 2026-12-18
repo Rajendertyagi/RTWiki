@@ -134,6 +134,10 @@ pub(crate) fn graceful_shutdown(app: &AppHandle, reason: &str) -> bool {
       log::warn!("Graceful shutdown: the embedded backend did not start: {message}");
       true
     }
+    Some(BackendEntry::Stopped) => {
+      log::info!("Graceful shutdown: the embedded backend was stopped while starting");
+      true
+    }
     None => {
       log::warn!(
         "Graceful shutdown: the embedded backend was still starting; its thread completes the shutdown"

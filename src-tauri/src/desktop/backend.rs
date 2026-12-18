@@ -1,6 +1,7 @@
 use super::lifecycle::{fatal, report_error, BACKEND_CRASHED_EVENT, BACKEND_STOPPED_EVENT};
 use super::state::{
-  backend_entry, shell_backend_mode, shell_port, take_child_from_state, BackendEntry, ShellState,
+  backend_entry, shell_backend_mode, shell_port, take_child_from_state, BackendEntry, BackendSlot,
+  ShellState,
 };
 use super::window::{main_window, reveal_main_window};
 use crate::core::config::DEFAULT_HOST;
@@ -205,10 +206,11 @@ fn start_embedded_backend(app: AppHandle) {
       .map(|state| *state.quitting.lock().unwrap_or_else(|e| e.into_inner()))
       .unwrap_or(true);
     if quitting {
-      if let BackendEntry::Running(backend) = &entry {
-        log::info!("Backend finished starting while quitting; shutting it down");
-        let _ =
-          tauri::async_runtime::block_on(backend.shutdown(Lifecycle::default_shutdown_deadline()));
+      if let Some(state) = app.try_state::<ShellState>() {
+        publish_startup_while_quitting(&state.backend, entry, |backend| {
+          log::info!("Backend finished starting while quitting; shutting it down");
+          tauri::async_runtime::block_on(backend.shutdown(Lifecycle::default_shutdown_deadline()))
+        });
       }
       return;
     }
@@ -224,6 +226,51 @@ fn start_embedded_backend(app: AppHandle) {
     }
   });
 }
+
+/// The publication a startup-while-quitting settles on. `graceful_shutdown`
+/// is blocked in [`BackendSlot::wait`] for up to `BACKEND_STARTUP_QUIT_GRACE`,
+/// so every branch must publish instead of returning silently:
+///
+/// - a completed shutdown publishes [`BackendEntry::Stopped`];
+/// - a deferred shutdown (a restore still holds the gate) publishes the
+///   still-running backend, so the quit path applies the restore gate and
+///   keeps RTWiki open instead of exiting under the swap;
+/// - a borrowed or failed start publishes itself.
+fn publish_startup_while_quitting(
+  slot: &BackendSlot,
+  entry: BackendEntry,
+  shutdown: impl FnOnce(&EmbeddedBackend) -> ShutdownOutcome,
+) {
+  let settled = match entry {
+    BackendEntry::Running(backend) => match startup_quit_settlement(&shutdown(&backend)) {
+      StartupQuitSettlement::KeepRunning => BackendEntry::Running(backend),
+      StartupQuitSettlement::Stopped => BackendEntry::Stopped,
+    },
+    other => other,
+  };
+  slot.publish(settled);
+}
+
+/// What the startup-while-quitting path does with a started backend once its
+/// shutdown ran.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StartupQuitSettlement {
+  /// The shutdown was deferred (a restore still holds the gate): keep the
+  /// backend published so the quit path can apply the restore gate.
+  KeepRunning,
+  /// The backend is no longer serving: publish [`BackendEntry::Stopped`].
+  Stopped,
+}
+
+/// The Running branch decision: only a deferred shutdown keeps the backend
+/// running; a completed or failed shutdown means it is stopped.
+fn startup_quit_settlement(outcome: &ShutdownOutcome) -> StartupQuitSettlement {
+  match outcome {
+    ShutdownOutcome::Deferred { .. } => StartupQuitSettlement::KeepRunning,
+    ShutdownOutcome::Ok { .. } | ShutdownOutcome::Failed { .. } => StartupQuitSettlement::Stopped,
+  }
+}
+
 /// Watches the HTTP shutdown signal (set by `POST /api/shutdown` or a
 /// successful restore) and runs the bounded shutdown sequence through the
 /// extracted [`EmbeddedBackend::shutdown_on_signal`].
@@ -326,8 +373,9 @@ fn wait_for_backend_ready(app: &AppHandle, port: u16, timeout: Duration) -> Resu
           return Ok(());
         }
       }
-      // No slot yet (or no shell state): fall through to the bounded poll.
-      None => {}
+      // No slot yet (or no shell state), or the backend was stopped by a
+      // racing quit: fall through to the bounded poll, exactly as before.
+      None | Some(BackendEntry::Stopped) => {}
     }
   }
   while Instant::now() < deadline {
@@ -460,6 +508,7 @@ pub(crate) async fn restart_server(app: AppHandle, port: u16) -> Result<(), Stri
       Err("This server was started elsewhere and cannot be restarted here".to_string())
     }
     BackendEntry::Failed(message) => Err(format!("The RTWiki server is not running: {message}")),
+    BackendEntry::Stopped => Err("The RTWiki server is not running".to_string()),
   }
 }
 
@@ -486,4 +535,103 @@ fn restart_sidecar_server(app: &AppHandle, port: u16) -> Result<(), String> {
   }
   log::info!("Server restarted on port {port}");
   Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+  use super::super::lifecycle::BACKEND_STARTUP_QUIT_GRACE;
+  use super::*;
+  use std::sync::Arc;
+  use std::thread;
+  use std::time::{Duration, Instant};
+
+  /// A startup that finishes while quitting must publish, because the quit
+  /// path is waiting on the slot (up to the startup grace), not on this
+  /// thread. The slot here is controlled by the test: the waiter blocks, then
+  /// the quit path settles it, and the waiter must return long before the
+  /// grace expires.
+  #[test]
+  fn a_startup_finishing_while_quitting_settles_the_slot_without_the_grace() {
+    let slot = Arc::new(BackendSlot::new());
+    let waiter = {
+      let slot = Arc::clone(&slot);
+      thread::spawn(move || {
+        let started = Instant::now();
+        let entry = slot.wait(BACKEND_STARTUP_QUIT_GRACE);
+        (entry, started.elapsed())
+      })
+    };
+    // Let the waiter enter `wait`, so the measurement is the wakeup itself.
+    thread::sleep(Duration::from_millis(100));
+    // A start that failed has no backend to shut down; the entry is still
+    // published so the quit path stops waiting.
+    publish_startup_while_quitting(
+      &slot,
+      BackendEntry::Failed("start failed".to_string()),
+      |_| unreachable!("a failed start has no backend to shut down"),
+    );
+    let (entry, elapsed) = waiter.join().expect("waiter thread joins");
+    assert!(matches!(entry, Some(BackendEntry::Failed(_))));
+    assert!(
+      elapsed < Duration::from_secs(2),
+      "the quit path must return on the publication, not wait the \
+       {BACKEND_STARTUP_QUIT_GRACE:?} startup grace (waited {elapsed:?})"
+    );
+  }
+
+  /// The stopped entry is what wakes a quit that raced a successful startup:
+  /// the waiter returns `Stopped` promptly instead of timing out.
+  #[test]
+  fn publishing_stopped_wakes_the_graceful_waiter() {
+    let slot = Arc::new(BackendSlot::new());
+    let waiter = {
+      let slot = Arc::clone(&slot);
+      thread::spawn(move || {
+        let started = Instant::now();
+        let entry = slot.wait(BACKEND_STARTUP_QUIT_GRACE);
+        (entry, started.elapsed())
+      })
+    };
+    thread::sleep(Duration::from_millis(100));
+    slot.publish(BackendEntry::Stopped);
+    let (entry, elapsed) = waiter.join().expect("waiter thread joins");
+    assert!(matches!(entry, Some(BackendEntry::Stopped)));
+    assert!(
+      elapsed < Duration::from_secs(2),
+      "a stopped backend must wake the waiter, not leave it in the grace \
+       (waited {elapsed:?})"
+    );
+  }
+
+  /// The Running branch of the startup-while-quitting publication: a
+  /// deferred shutdown keeps the backend published (the quit path applies the
+  /// restore gate), while a completed or failed one publishes `Stopped`. A
+  /// real `BackendEntry::Running` needs a live server, so the test covers the
+  /// pure branch decision the publication uses.
+  #[test]
+  fn a_started_backend_is_stopped_unless_its_shutdown_was_deferred() {
+    use crate::shell::lifecycle::ShutdownStage;
+
+    assert_eq!(
+      startup_quit_settlement(&ShutdownOutcome::Deferred {
+        restore_in_progress: true
+      }),
+      StartupQuitSettlement::KeepRunning,
+      "a deferred shutdown must keep the backend for the quit path's restore gate"
+    );
+    assert_eq!(
+      startup_quit_settlement(&ShutdownOutcome::Ok {
+        full_save_ok: Some(true)
+      }),
+      StartupQuitSettlement::Stopped
+    );
+    assert_eq!(
+      startup_quit_settlement(&ShutdownOutcome::Failed {
+        stage: ShutdownStage::Database,
+        error: "checkpoint failed".to_string(),
+        full_save_ok: Some(false),
+      }),
+      StartupQuitSettlement::Stopped
+    );
+  }
 }

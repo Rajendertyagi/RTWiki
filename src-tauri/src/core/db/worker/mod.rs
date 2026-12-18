@@ -37,7 +37,7 @@ use crate::core::db::checkpoint::FullSaveResult;
 use crate::core::logging::SharedLogger;
 use rusqlite::Connection;
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Condvar, Mutex};
 use tokio::sync::mpsc;
 
 /// Bounded number of jobs queued for the DB worker before submitters
@@ -76,11 +76,39 @@ pub struct CloseResult {
   pub closed: bool,
 }
 
+/// One lifecycle state for the worker slot. Every close/reopen/submit
+/// transition is decided under the single mutex guarding this value, so the
+/// separate sender and thread slots can never be taken out of order by two
+/// callers (a reopen spawning while a close still joins the old thread).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LifecycleState {
+  /// A worker thread is live and accepting jobs.
+  Running,
+  /// No new jobs are accepted; a caller is settling (joining) the worker.
+  Closing,
+  /// A caller is spawning a replacement and waiting for its startup.
+  Reopening,
+  /// A close timed out: the detached thread still owns the connection until
+  /// its completion is received from `detached_close`.
+  Detached,
+  /// No live worker and no detached thread pending; a reopen may spawn.
+  Closed,
+}
+
 /// Handle to the single DB worker thread. Clone the `Arc<DbWorker>` (or
 /// share `&DbWorker`) to submit from many tasks; close it via
 /// [`DbWorker::close`] (shared, reopenable) or consume it via
 /// [`DbWorker::shutdown`].
+///
+/// Lock order: `lifecycle` first, then `sender`, `handle`, `detached_close`
+/// and `spec`. Every transition that touches more than one of those takes
+/// them in that order, so a close and a reopen are serialised by the one
+/// lifecycle lock instead of interleaving on the individual slots.
 pub struct DbWorker {
+  lifecycle: Mutex<LifecycleState>,
+  /// Signalled whenever `lifecycle` changes, so a close/reopen that has to
+  /// wait for another transition can sleep instead of polling.
+  lifecycle_changed: Condvar,
   sender: Mutex<Option<mpsc::Sender<Job>>>,
   handle: Mutex<Option<WorkerThread>>,
   /// Completion channel of a close that timed out. The detached thread still
@@ -100,7 +128,7 @@ mod tests {
   use std::path::PathBuf;
   use std::sync::atomic::{AtomicU64, Ordering};
   use std::sync::Arc;
-  use std::time::Duration;
+  use std::time::{Duration, Instant};
 
   static COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -233,6 +261,190 @@ mod tests {
       .expect("reopen succeeds once the old worker closed");
     let close = worker.close(Duration::from_secs(10)).await;
     assert!(close.closed);
+    let _ = std::fs::remove_dir_all(&dir);
+  }
+
+  /// A submit that loses the race with a close must be refused with the
+  /// typed shutdown error, not queued behind the closing worker.
+  #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+  async fn submit_during_a_close_is_refused_with_the_typed_shutdown_error() {
+    let dir = temp_root("closing");
+    let worker = Arc::new(start_worker(&dir).await);
+
+    // Hold the worker in one job so the close below cannot finish.
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let held = {
+      let worker = worker.clone();
+      tokio::spawn(async move {
+        worker
+          .submit(move |conn| {
+            let _ = release_rx.recv();
+            conn.execute_batch("SELECT 1")?;
+            Ok(())
+          })
+          .await
+      })
+    };
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    let closer = {
+      let worker = worker.clone();
+      tokio::spawn(async move { worker.close(Duration::from_secs(10)).await })
+    };
+    // Wait until the close owns the lifecycle (state Closing), deterministically.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !worker.is_shutdown() {
+      assert!(Instant::now() < deadline, "the close never began");
+      tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let refused = worker.submit(|_| Ok(())).await;
+    assert!(
+      matches!(refused, Err(CoreError::WorkerShutdown)),
+      "submit during Closing must be the typed shutdown error: {refused:?}"
+    );
+
+    release_tx.send(()).expect("release the held job");
+    held.await.expect("held task joins").expect("held job ok");
+    let close = closer.await.expect("close task joins");
+    assert!(close.closed, "the close settles: {close:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+  }
+
+  /// Two threads race close and reopen: the lifecycle serialises them, so the
+  /// handle ends in exactly one consistent state - a serving worker or a
+  /// closed one, never both and never a second live owner.
+  #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+  async fn racing_close_and_reopen_never_leaves_a_second_live_worker() {
+    let dir = temp_root("race");
+    let worker = Arc::new(start_worker(&dir).await);
+
+    for round in 0..5 {
+      let closer = {
+        let worker = worker.clone();
+        tokio::spawn(async move { worker.close(Duration::from_secs(10)).await })
+      };
+      let reopener = {
+        let worker = worker.clone();
+        tokio::spawn(async move { worker.reopen(Duration::from_secs(10)).await })
+      };
+      let close_result = closer.await.expect("close task joins");
+      let reopen_result = reopener.await.expect("reopen task joins");
+      assert!(
+        close_result.closed,
+        "round {round}: the racing close settles: {close_result:?}"
+      );
+
+      // Exactly one of the two consistent outcomes: the reopen won the last
+      // transition (one serving worker) or it was refused and the handle is
+      // closed (no serving worker). Never a handle that serves while a close
+      // is still joining an older worker.
+      match reopen_result {
+        Ok(()) => {
+          let probe = worker
+            .submit(|conn| Ok(conn.query_row("SELECT 1", [], |row| row.get::<_, i64>(0))?))
+            .await;
+          assert_eq!(
+            probe.expect("the reopened worker serves"),
+            1,
+            "round {round}"
+          );
+        }
+        Err(err) => {
+          assert!(
+            matches!(err, CoreError::WorkerNotClosed(_)),
+            "round {round}: unexpected reopen error: {err:?}"
+          );
+          assert!(
+            matches!(
+              worker.submit(|_| Ok(())).await,
+              Err(CoreError::WorkerShutdown)
+            ),
+            "round {round}: a refused reopen leaves no submit path"
+          );
+        }
+      }
+
+      let final_close = worker.close(Duration::from_secs(10)).await;
+      assert!(
+        final_close.closed,
+        "round {round}: the final close settles: {final_close:?}"
+      );
+      assert!(
+        matches!(
+          worker.submit(|_| Ok(())).await,
+          Err(CoreError::WorkerShutdown)
+        ),
+        "round {round}: nothing is accepted after the final close"
+      );
+    }
+
+    // No second worker outlives the races: on Windows an open SQLite
+    // connection keeps the database file undeletable, so a successful rename
+    // proves the single owner released every handle.
+    let database = dir.join("rtwiki.sqlite");
+    let moved = dir.join("rtwiki.released.sqlite");
+    std::fs::rename(&database, &moved)
+      .expect("no worker may still hold the database file open after the final close");
+    let _ = std::fs::remove_dir_all(&dir);
+  }
+
+  /// A cancelled startup wait (runtime shutdown) must not strand the
+  /// lifecycle in `Reopening`: the slot is settled as detached, so a later
+  /// close still waits for the worker thread instead of being blocked
+  /// forever. This reproduces the exact state `spawn_and_wait_async` leaves
+  /// when its `spawn_blocking` join fails, then drives the settle directly.
+  #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+  async fn a_cancelled_startup_wait_settles_the_lifecycle_instead_of_stranding_it() {
+    let dir = temp_root("cancelled");
+    let worker = start_worker(&dir).await;
+    {
+      let mut state = worker.lifecycle.lock().expect("lifecycle");
+      assert_eq!(*state, LifecycleState::Running);
+      // The state a reopen owns while its startup wait is in flight.
+      *state = LifecycleState::Reopening;
+    }
+
+    worker.settle_cancelled_spawn();
+
+    {
+      let state = worker.lifecycle.lock().expect("lifecycle");
+      assert_eq!(
+        *state,
+        LifecycleState::Detached,
+        "a live worker is detached, never stranded in Reopening"
+      );
+    }
+
+    // The completion channel was kept: the close waits for the detached
+    // thread and reports it closed (a later close/reopen is not blocked).
+    let close = worker.close(Duration::from_secs(10)).await;
+    assert!(close.closed, "the detached worker settles: {close:?}");
+
+    // The handle serves again afterwards.
+    worker
+      .reopen(Duration::from_secs(10))
+      .await
+      .expect("reopen after the settle");
+    let probe = worker
+      .submit(|conn| Ok(conn.query_row("SELECT 1", [], |row| row.get::<_, i64>(0))?))
+      .await
+      .expect("the reopened worker serves");
+    assert_eq!(probe, 1);
+    let final_close = worker.close(Duration::from_secs(10)).await;
+    assert!(final_close.closed);
+
+    // With no worker left in the slot, the same settle records Closed.
+    {
+      let mut state = worker.lifecycle.lock().expect("lifecycle");
+      assert_eq!(*state, LifecycleState::Closed);
+      *state = LifecycleState::Reopening;
+    }
+    worker.settle_cancelled_spawn();
+    assert_eq!(
+      *worker.lifecycle.lock().expect("lifecycle"),
+      LifecycleState::Closed
+    );
+
     let _ = std::fs::remove_dir_all(&dir);
   }
 

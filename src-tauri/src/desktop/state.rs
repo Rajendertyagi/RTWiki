@@ -27,6 +27,10 @@ pub(crate) enum BackendEntry {
   Borrowed { url: String },
   /// Startup failed; the message is already user-facing.
   Failed(String),
+  /// The startup finished while the shell was quitting and its backend was
+  /// shut down by the startup thread. Published so the quit path returns
+  /// instead of waiting out the startup grace.
+  Stopped,
 }
 
 /// One-shot publication of the backend startup result with a condvar so the
