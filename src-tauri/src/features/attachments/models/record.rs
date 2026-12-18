@@ -75,17 +75,6 @@ pub enum AttachmentVisibility {
   Any,
 }
 
-impl AttachmentVisibility {
-  /// The static `WHERE` fragment for this set (Bun `VISIBILITY_WHERE`).
-  pub fn where_clause(&self) -> &'static str {
-    match self {
-      AttachmentVisibility::Living => "deleted_at IS NULL",
-      AttachmentVisibility::Trashed => "deleted_at IS NOT NULL",
-      AttachmentVisibility::Any => "1 = 1",
-    }
-  }
-}
-
 /// The metadata an external AI may see for an attachment (ADR-057).
 /// Deliberately excludes bytes and extracted text.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

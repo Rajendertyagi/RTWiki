@@ -5,7 +5,7 @@ use super::common::{log_attachment_operation_core, LOCAL_CLIENT_ACTOR};
 use super::reads::{get_living, reindex_after_trash_change};
 use crate::core::db::DbWorker;
 use crate::features::attachments::models::{
-  AttachmentRecord, AttachmentResult, AttachmentVisibility, ImportSourceRecord,
+  AttachmentRecord, AttachmentResult, ImportSourceRecord,
 };
 use crate::features::attachments::repo;
 use crate::features::pages::models::OperationKind;
@@ -19,9 +19,9 @@ pub async fn soft_delete_attachment(worker: &DbWorker, id: &str) -> AttachmentRe
   let deleted = repo::run(worker, move |conn| {
     let id = &tx_id;
     repo::with_immediate_tx(conn, |c| {
-      if repo::get_attachment_core(c, id, AttachmentVisibility::Living)?.is_none() {
-        return Ok(false);
-      }
+      // The UPDATE itself filters `deleted_at IS NULL` and reports the
+      // change count, so it is the existence check: a pre-read would only
+      // add a second statement and load text nobody reads.
       if !repo::soft_delete_attachment_core(c, id)? {
         return Ok(false);
       }
@@ -47,9 +47,9 @@ pub async fn restore_attachment(
   let restored = repo::run(worker, move |conn| {
     let id = &tx_id;
     repo::with_immediate_tx(conn, |c| {
-      if repo::get_attachment_core(c, id, AttachmentVisibility::Trashed)?.is_none() {
-        return Ok(false);
-      }
+      // Same as soft delete: the UPDATE's `deleted_at IS NOT NULL`
+      // predicate and change count are the existence check, and the
+      // response record is read after the mutation.
       if !repo::restore_attachment_core(c, id)? {
         return Ok(false);
       }
@@ -73,9 +73,7 @@ pub async fn permanent_delete_attachment(worker: &DbWorker, id: &str) -> Attachm
   let id = id.to_string();
   repo::run(worker, move |conn| {
     repo::with_immediate_tx(conn, |c| {
-      if repo::get_attachment_core(c, &id, AttachmentVisibility::Any)?.is_none() {
-        return Ok(false);
-      }
+      // The DELETE's change count is the existence check; no pre-read.
       if !repo::delete_attachment_core(c, &id)? {
         return Ok(false);
       }

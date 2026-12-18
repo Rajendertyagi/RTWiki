@@ -26,23 +26,39 @@ use bytes::Bytes;
 use rusqlite::{params, Connection, OptionalExtension};
 use std::collections::HashSet;
 
-/// The full metadata read (`METADATA_COLUMNS`): the only projection that
-/// loads `extracted_text`, for [`get_attachment_core`] and the consumers
-/// that need one attachment's text (`/text`, restore, trash operations).
-const METADATA_COLUMNS: &str =
-  "id, mime_type, byte_size, kind, extracted_text, original_name, checksum, created_at, deleted_at";
+// Column lists are macros rather than `const`s so `concat!` can compose them
+// into `&'static str` SQL at compile time (`concat!` accepts literals and
+// macros expanding to literals, never a `const`). Each list still has exactly
+// one definition.
+
+/// The full metadata read (`METADATA_COLUMNS` in Bun): the only projection
+/// that loads `extracted_text`, for [`get_attachment_core`] and the
+/// consumers that need one attachment's text (`/text`, restore, trash
+/// operations).
+macro_rules! metadata_columns {
+  () => {
+    "id, mime_type, byte_size, kind, extracted_text, original_name, checksum, created_at, deleted_at"
+  };
+}
 
 /// The AI summary list projection: consumers serialise only whether text
 /// exists, never the text itself (up to ~100k chars per row). The
 /// predicate is `models::record::has_extracted_text` in SQL form; the two
 /// definitions must stay in step.
-const AI_SUMMARY_COLUMNS: &str = "id, mime_type, byte_size, kind, (extracted_text IS NOT NULL AND extracted_text <> '') AS has_extracted_text, original_name";
+macro_rules! ai_summary_columns {
+  () => {
+    "id, mime_type, byte_size, kind, (extracted_text IS NOT NULL AND extracted_text <> '') AS has_extracted_text, original_name"
+  };
+}
 
 /// The trash/retention list projection: no consumer of these rows reads
 /// extracted text, so it is not loaded. `NULL` keeps the shared record
 /// mapper's column order.
-const LIST_METADATA_COLUMNS: &str =
-  "id, mime_type, byte_size, kind, NULL AS extracted_text, original_name, checksum, created_at, deleted_at";
+macro_rules! list_metadata_columns {
+  () => {
+    "id, mime_type, byte_size, kind, NULL AS extracted_text, original_name, checksum, created_at, deleted_at"
+  };
+}
 
 /// Bytes per BLOB slice when serving (`BLOB_STREAM_CHUNK_BYTES`, ADR-014
 /// §4): Bun's measured 512 KiB, where per-slice overflow-page re-walks stop
@@ -52,6 +68,127 @@ pub const BLOB_STREAM_CHUNK_BYTES: i64 = 512 * 1024;
 /// Import-provenance columns (`COLUMNS` in `provenance-repository.ts`).
 const IMPORT_SOURCE_COLUMNS: &str =
   "id, page_id, attachment_id, source_kind, original_name, byte_size, checksum, mime_type, created_at";
+
+/// One query's statement text per visibility set. Every field is a
+/// `&'static str`, so `prepare_cached` receives the exact same text on every
+/// call for a given visibility: no per-call SQL allocation, and a stable
+/// cache key instead of relying on two formatted strings staying equal.
+struct VisibilitySql {
+  living: &'static str,
+  trashed: &'static str,
+  any: &'static str,
+}
+
+impl VisibilitySql {
+  /// The statement for `visibility`, selected from this query's static
+  /// per-visibility constants.
+  const fn get(&self, visibility: AttachmentVisibility) -> &'static str {
+    match visibility {
+      AttachmentVisibility::Living => self.living,
+      AttachmentVisibility::Trashed => self.trashed,
+      AttachmentVisibility::Any => self.any,
+    }
+  }
+}
+
+const GET_ATTACHMENT_SQL: VisibilitySql = VisibilitySql {
+  living: concat!(
+    "SELECT ",
+    metadata_columns!(),
+    " FROM attachments WHERE id = ? AND deleted_at IS NULL"
+  ),
+  trashed: concat!(
+    "SELECT ",
+    metadata_columns!(),
+    " FROM attachments WHERE id = ? AND deleted_at IS NOT NULL"
+  ),
+  any: concat!(
+    "SELECT ",
+    metadata_columns!(),
+    " FROM attachments WHERE id = ? AND 1 = 1"
+  ),
+};
+
+const LIST_ATTACHMENTS_SQL: VisibilitySql = VisibilitySql {
+  living: concat!(
+    "SELECT ",
+    list_metadata_columns!(),
+    " FROM attachments WHERE deleted_at IS NULL ORDER BY created_at DESC"
+  ),
+  trashed: concat!(
+    "SELECT ",
+    list_metadata_columns!(),
+    " FROM attachments WHERE deleted_at IS NOT NULL ORDER BY created_at DESC"
+  ),
+  any: concat!(
+    "SELECT ",
+    list_metadata_columns!(),
+    " FROM attachments WHERE 1 = 1 ORDER BY created_at DESC"
+  ),
+};
+
+const LIST_ATTACHMENTS_PAGE_SQL: VisibilitySql = VisibilitySql {
+  living: concat!(
+    "SELECT ",
+    ai_summary_columns!(),
+    " FROM attachments WHERE deleted_at IS NULL ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?"
+  ),
+  trashed: concat!(
+    "SELECT ",
+    ai_summary_columns!(),
+    " FROM attachments WHERE deleted_at IS NOT NULL ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?"
+  ),
+  any: concat!(
+    "SELECT ",
+    ai_summary_columns!(),
+    " FROM attachments WHERE 1 = 1 ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?"
+  ),
+};
+
+/// The fixed suffix of the chunked IN-list query: only the placeholder list
+/// varies, so only that part is built at runtime (see
+/// [`get_attachments_by_ids_core`]).
+const GET_ATTACHMENTS_BY_IDS_SUFFIX_SQL: VisibilitySql = VisibilitySql {
+  living: " AND deleted_at IS NULL",
+  trashed: " AND deleted_at IS NOT NULL",
+  any: " AND 1 = 1",
+};
+
+const COUNT_ATTACHMENTS_SQL: VisibilitySql = VisibilitySql {
+  living: "SELECT COUNT(*) FROM attachments WHERE deleted_at IS NULL",
+  trashed: "SELECT COUNT(*) FROM attachments WHERE deleted_at IS NOT NULL",
+  any: "SELECT COUNT(*) FROM attachments WHERE 1 = 1",
+};
+
+const GET_ATTACHMENT_DOWNLOAD_SQL: VisibilitySql = VisibilitySql {
+  living: concat!(
+    "SELECT ",
+    list_metadata_columns!(),
+    ", length(data) FROM attachments WHERE id = ? AND deleted_at IS NULL"
+  ),
+  trashed: concat!(
+    "SELECT ",
+    list_metadata_columns!(),
+    ", length(data) FROM attachments WHERE id = ? AND deleted_at IS NOT NULL"
+  ),
+  any: concat!(
+    "SELECT ",
+    list_metadata_columns!(),
+    ", length(data) FROM attachments WHERE id = ? AND 1 = 1"
+  ),
+};
+
+const READ_ATTACHMENT_CHUNK_SQL: VisibilitySql = VisibilitySql {
+  living: "SELECT substr(data, ?, ?) FROM attachments WHERE id = ? AND deleted_at IS NULL",
+  trashed: "SELECT substr(data, ?, ?) FROM attachments WHERE id = ? AND deleted_at IS NOT NULL",
+  any: "SELECT substr(data, ?, ?) FROM attachments WHERE id = ? AND 1 = 1",
+};
+
+const GET_ATTACHMENT_BYTES_SQL: VisibilitySql = VisibilitySql {
+  living: "SELECT length(data), data FROM attachments WHERE id = ? AND deleted_at IS NULL",
+  trashed: "SELECT length(data), data FROM attachments WHERE id = ? AND deleted_at IS NOT NULL",
+  any: "SELECT length(data), data FROM attachments WHERE id = ? AND 1 = 1",
+};
 
 /// Runs `f` on the DB worker thread, flattening the worker's
 /// `CoreError` channel into [`AttachmentError::Database`].
@@ -127,13 +264,8 @@ pub fn get_attachment_core(
   id: &str,
   visibility: AttachmentVisibility,
 ) -> AttachmentResult<Option<AttachmentRecord>> {
-  let sql = format!(
-    "SELECT {METADATA_COLUMNS} FROM attachments WHERE id = ? AND {}",
-    visibility.where_clause()
-  );
-  let row = conn
-    .query_row(&sql, params![id], row_to_record)
-    .optional()?;
+  let mut stmt = conn.prepare_cached(GET_ATTACHMENT_SQL.get(visibility))?;
+  let row = stmt.query_row(params![id], row_to_record).optional()?;
   Ok(row)
 }
 
@@ -145,11 +277,7 @@ pub fn list_attachments_core(
   conn: &mut Connection,
   visibility: AttachmentVisibility,
 ) -> AttachmentResult<Vec<AttachmentRecord>> {
-  let sql = format!(
-    "SELECT {LIST_METADATA_COLUMNS} FROM attachments WHERE {} ORDER BY created_at DESC",
-    visibility.where_clause()
-  );
-  let mut stmt = conn.prepare(&sql)?;
+  let mut stmt = conn.prepare_cached(LIST_ATTACHMENTS_SQL.get(visibility))?;
   let mapped = stmt.query_map([], row_to_record)?;
   let mut out = Vec::new();
   for row in mapped {
@@ -167,11 +295,7 @@ pub fn list_attachments_page_core(
   offset: i64,
   visibility: AttachmentVisibility,
 ) -> AttachmentResult<Vec<AiAttachmentSummary>> {
-  let sql = format!(
-    "SELECT {AI_SUMMARY_COLUMNS} FROM attachments WHERE {} ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?",
-    visibility.where_clause()
-  );
-  let mut stmt = conn.prepare(&sql)?;
+  let mut stmt = conn.prepare_cached(LIST_ATTACHMENTS_PAGE_SQL.get(visibility))?;
   let mapped = stmt.query_map(params![limit, offset], row_to_ai_summary)?;
   let mut out = Vec::new();
   for row in mapped {
@@ -197,9 +321,15 @@ pub fn get_attachments_by_ids_core(
   let mut out = Vec::new();
   for chunk in unique.chunks(500) {
     let placeholders = vec!["?"; chunk.len()].join(",");
+    // The visibility predicate is the static constant, but the placeholder
+    // list changes with every chunk length (1..=500), so each chunk size is
+    // a distinct SQL shape that is reused rarely. It stays on the uncached
+    // `prepare`: caching one entry per shape would buy almost nothing while
+    // churning the worker's prepared-statement cache.
     let sql = format!(
-      "SELECT {AI_SUMMARY_COLUMNS} FROM attachments WHERE id IN ({placeholders}) AND {}",
-      visibility.where_clause()
+      "SELECT {} FROM attachments WHERE id IN ({placeholders}){}",
+      ai_summary_columns!(),
+      GET_ATTACHMENTS_BY_IDS_SUFFIX_SQL.get(visibility)
     );
     let mut stmt = conn.prepare(&sql)?;
     let mapped = stmt.query_map(rusqlite::params_from_iter(chunk.iter()), row_to_ai_summary)?;
@@ -216,11 +346,8 @@ pub fn count_attachments_core(
   conn: &mut Connection,
   visibility: AttachmentVisibility,
 ) -> AttachmentResult<i64> {
-  let sql = format!(
-    "SELECT COUNT(*) FROM attachments WHERE {}",
-    visibility.where_clause()
-  );
-  let count: i64 = conn.query_row(&sql, [], |row| row.get(0))?;
+  let mut stmt = conn.prepare_cached(COUNT_ATTACHMENTS_SQL.get(visibility))?;
+  let count: i64 = stmt.query_row([], |row| row.get(0))?;
   Ok(count)
 }
 
@@ -248,15 +375,12 @@ pub fn get_attachment_download_core(
   id: &str,
   visibility: AttachmentVisibility,
 ) -> AttachmentResult<Option<AttachmentDownload>> {
-  let sql = format!(
-    "SELECT {LIST_METADATA_COLUMNS}, length(data) FROM attachments WHERE id = ? AND {}",
-    visibility.where_clause()
-  );
-  let row = conn
-    .query_row(&sql, params![id], |row| {
+  let mut stmt = conn.prepare_cached(GET_ATTACHMENT_DOWNLOAD_SQL.get(visibility))?;
+  let row = stmt
+    .query_row(params![id], |row| {
       Ok(AttachmentDownload {
         record: row_to_record(row)?,
-        // LIST_METADATA_COLUMNS has nine columns, so length(data) is 9.
+        // list_metadata_columns! has nine columns, so length(data) is 9.
         blob_len: row.get(9)?,
       })
     })
@@ -274,12 +398,9 @@ pub fn read_attachment_chunk_core(
   offset: i64,
   visibility: AttachmentVisibility,
 ) -> AttachmentResult<Option<Vec<u8>>> {
-  let sql = format!(
-    "SELECT substr(data, ?, ?) FROM attachments WHERE id = ? AND {}",
-    visibility.where_clause()
-  );
-  let chunk: Option<Option<Vec<u8>>> = conn
-    .query_row(&sql, params![offset, BLOB_STREAM_CHUNK_BYTES, id], |row| {
+  let mut stmt = conn.prepare_cached(READ_ATTACHMENT_CHUNK_SQL.get(visibility))?;
+  let chunk: Option<Option<Vec<u8>>> = stmt
+    .query_row(params![offset, BLOB_STREAM_CHUNK_BYTES, id], |row| {
       row.get(0)
     })
     .optional()?;
@@ -292,12 +413,9 @@ pub fn get_attachment_bytes_core(
   id: &str,
   visibility: AttachmentVisibility,
 ) -> AttachmentResult<Option<AttachmentBytes>> {
-  let sql = format!(
-    "SELECT length(data), data FROM attachments WHERE id = ? AND {}",
-    visibility.where_clause()
-  );
-  let row = conn
-    .query_row(&sql, params![id], |row| {
+  let mut stmt = conn.prepare_cached(GET_ATTACHMENT_BYTES_SQL.get(visibility))?;
+  let row = stmt
+    .query_row(params![id], |row| {
       Ok((
         row.get::<_, Option<i64>>(0)?,
         row.get::<_, Option<Vec<u8>>>(1)?,
@@ -602,6 +720,189 @@ mod tests {
     .await
     .expect("download read");
     assert!(missing.is_none());
+
+    env.finish().await;
+  }
+
+  /// Walks every `substr` slice of `id` for `visibility`, concatenating them
+  /// exactly as the serving route does.
+  async fn read_all_chunks(
+    worker: &DbWorker,
+    id: &str,
+    visibility: AttachmentVisibility,
+  ) -> Vec<u8> {
+    let id = id.to_string();
+    let mut collected = Vec::new();
+    let mut offset = 1; // substr is 1-based.
+    loop {
+      let id = id.clone();
+      let chunk = run(worker, move |conn| {
+        read_attachment_chunk_core(conn, &id, offset, visibility)
+      })
+      .await
+      .expect("chunk read")
+      .expect("row is visible");
+      if chunk.is_empty() {
+        return collected;
+      }
+      collected.extend_from_slice(&chunk);
+      offset += BLOB_STREAM_CHUNK_BYTES;
+    }
+  }
+
+  /// The cached `substr` statements must keep slicing the same bytes: a
+  /// multi-chunk blob is walked for each visibility and compared byte for
+  /// byte with what was stored.
+  #[tokio::test]
+  async fn chunked_read_is_byte_exact_for_every_visibility() {
+    let env = TestWorker::start("chunk-exact").await;
+    let total = BLOB_STREAM_CHUNK_BYTES as usize * 2 + 37;
+    let expected: Vec<u8> = (0..total).map(|i| (i % 251) as u8).collect();
+    let stored = expected.clone();
+    let len = total as i64;
+    run(&env.worker, move |conn| {
+      insert_attachment_core(
+        conn,
+        &NewAttachment {
+          id: "chunked".to_string(),
+          mime_type: "image/png".to_string(),
+          byte_size: len,
+          kind: "image".to_string(),
+          extracted_text: None,
+          original_name: Some("chunked.png".to_string()),
+          checksum: None,
+          data: Some(Bytes::from(stored)),
+          deleted_at: None,
+        },
+      )
+    })
+    .await
+    .expect("seed attachment");
+
+    assert_eq!(
+      read_all_chunks(&env.worker, "chunked", AttachmentVisibility::Living).await,
+      expected
+    );
+
+    run(&env.worker, |conn| {
+      soft_delete_attachment_core(conn, "chunked")
+    })
+    .await
+    .expect("trash the row");
+    let hidden = run(&env.worker, |conn| {
+      read_attachment_chunk_core(conn, "chunked", 1, AttachmentVisibility::Living)
+    })
+    .await
+    .expect("living chunk read");
+    assert!(
+      hidden.is_none(),
+      "a trashed row is invisible to living reads"
+    );
+    assert_eq!(
+      read_all_chunks(&env.worker, "chunked", AttachmentVisibility::Trashed).await,
+      expected
+    );
+    assert_eq!(
+      read_all_chunks(&env.worker, "chunked", AttachmentVisibility::Any).await,
+      expected
+    );
+
+    env.finish().await;
+  }
+
+  /// Every visibility-filtered statement is cached by SQL text. A
+  /// mis-wired constant (say, the trashed text reused for living) would
+  /// make the cache serve the wrong statement forever, so this churns all
+  /// three visibilities repeatedly and asserts each keeps its own answer.
+  #[tokio::test]
+  async fn cached_visibility_statements_stay_wired_under_churn() {
+    let env = TestWorker::start("visibility-churn").await;
+    run(&env.worker, |conn| {
+      insert_attachment_core(conn, &attachment("living-a", Some("a"), None))?;
+      insert_attachment_core(conn, &attachment("living-b", Some("b"), None))?;
+      insert_attachment_core(
+        conn,
+        &attachment("trashed-c", Some("c"), Some("2026-01-01T00:00:00.000Z")),
+      )
+    })
+    .await
+    .expect("seed attachments");
+
+    for _ in 0..50 {
+      for visibility in [
+        AttachmentVisibility::Living,
+        AttachmentVisibility::Trashed,
+        AttachmentVisibility::Any,
+      ] {
+        let snapshot = run(&env.worker, move |conn| {
+          let mut ids: Vec<String> = list_attachments_core(conn, visibility)?
+            .into_iter()
+            .map(|record| record.id)
+            .collect();
+          ids.sort();
+          let mut page_ids: Vec<String> = list_attachments_page_core(conn, 50, 0, visibility)?
+            .into_iter()
+            .map(|summary| summary.id)
+            .collect();
+          page_ids.sort();
+          let mut by_ids: Vec<String> = get_attachments_by_ids_core(
+            conn,
+            &["living-a".to_string(), "trashed-c".to_string()],
+            visibility,
+          )?
+          .into_iter()
+          .map(|summary| summary.id)
+          .collect();
+          by_ids.sort();
+          Ok((
+            get_attachment_core(conn, "living-a", visibility)?.map(|record| record.id),
+            get_attachment_core(conn, "trashed-c", visibility)?.map(|record| record.id),
+            ids,
+            page_ids,
+            by_ids,
+            count_attachments_core(conn, visibility)?,
+            read_attachment_chunk_core(conn, "living-a", 1, visibility)?.map(|bytes| bytes.len()),
+            get_attachment_download_core(conn, "living-a", visibility)?
+              .map(|download| download.blob_len),
+            get_attachment_bytes_core(conn, "living-a", visibility)?.map(|bytes| bytes.blob_len),
+          ))
+        })
+        .await
+        .expect("churn read");
+
+        let (living_row, trashed_row, ids, page_ids, by_ids, count, chunk, download, bytes) =
+          snapshot;
+        let (living_visible, trashed_visible, expected_ids, expected_by_ids) = match visibility {
+          AttachmentVisibility::Living => {
+            (true, false, vec!["living-a", "living-b"], vec!["living-a"])
+          }
+          AttachmentVisibility::Trashed => (false, true, vec!["trashed-c"], vec!["trashed-c"]),
+          AttachmentVisibility::Any => (
+            true,
+            true,
+            vec!["living-a", "living-b", "trashed-c"],
+            vec!["living-a", "trashed-c"],
+          ),
+        };
+        let expected_ids: Vec<String> = expected_ids.into_iter().map(str::to_string).collect();
+        let expected_by_ids: Vec<String> =
+          expected_by_ids.into_iter().map(str::to_string).collect();
+        assert_eq!(living_row.is_some(), living_visible, "{visibility:?}");
+        assert_eq!(trashed_row.is_some(), trashed_visible, "{visibility:?}");
+        assert_eq!(ids, expected_ids, "{visibility:?}");
+        assert_eq!(page_ids, expected_ids, "{visibility:?}");
+        assert_eq!(by_ids, expected_by_ids, "{visibility:?}");
+        assert_eq!(count, expected_ids.len() as i64, "{visibility:?}");
+        // The seeded blob is b"hello", one short slice.
+        assert_eq!(chunk, living_visible.then_some(5), "{visibility:?}");
+        assert_eq!(
+          download,
+          living_visible.then_some(Some(5)),
+          "{visibility:?}"
+        );
+        assert_eq!(bytes, living_visible.then_some(Some(5)), "{visibility:?}");
+      }
+    }
 
     env.finish().await;
   }
