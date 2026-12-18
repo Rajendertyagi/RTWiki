@@ -65,12 +65,28 @@ impl EmbeddedBackend {
   }
 
   /// Runs the Phase 8 shutdown sequence (listener drain included through the
-  /// `stop_accepting` hook). Idempotent through [`Lifecycle`]. Serialised with
-  /// a rebind so a restart and a shutdown can never interleave.
+  /// `stop_accepting` hook), then retires the parser worker pool. Idempotent
+  /// through [`Lifecycle`]. Serialised with a rebind so a restart and a
+  /// shutdown can never interleave.
   pub async fn shutdown(&self, deadline: Duration) -> ShutdownOutcome {
     let _guard = self.restart.lock().await;
     self.stopped.store(true, Ordering::SeqCst);
-    self.lifecycle.request_shutdown(deadline).await
+    let started = std::time::Instant::now();
+    let outcome = self.lifecycle.request_shutdown(deadline).await;
+    // No parser process outlives the app: kill and reap idle workers, refuse
+    // new parses, and give in-flight parses the rest of the deadline to hand
+    // their workers back (they retire instead of pooling). A deferred
+    // shutdown keeps running, so it leaves the pool alone.
+    if !matches!(outcome, ShutdownOutcome::Deferred { .. }) {
+      let pool = self.state.parser_pool.clone();
+      let remaining = deadline.saturating_sub(started.elapsed());
+      if let Ok(false) = tokio::task::spawn_blocking(move || pool.shutdown(remaining)).await {
+        log::warn!(
+          "Parser worker pool did not retire within the shutdown deadline; its workers are still bounded by their parse deadlines"
+        );
+      }
+    }
+    outcome
   }
 
   /// Stops the current listener, binds `port`, and updates the live port the

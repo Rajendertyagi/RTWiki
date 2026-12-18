@@ -2,11 +2,14 @@
 //!
 //! Spawns the real `rtwiki` binary in `--rtwiki-parser-worker` mode:
 //! - a normal anydoc parse round-trips through the framed stdin/stdout
-//!   protocol and the child exits cleanly (reaped);
-//! - the env-gated slow-test parser (see `documents::worker`) blows a
-//!   200 ms deadline: the parent must return a timeout refusal within a
-//!   bounded time AND the child must be dead — `wait()` collected its
-//!   status (`reaped`), so no zombie/orphan survives;
+//!   protocol;
+//! - a worker is reused across two parses, retires after its idle timeout,
+//!   and is killed and replaced when it misses a deadline;
+//! - the env-gated slow-test parser blows a 200 ms deadline: the parent must
+//!   return a timeout refusal within a bounded time AND the child must be
+//!   dead — `wait()` collected its status (`reaped`), so no zombie/orphan
+//!   survives;
+//! - shutdown refuses new parses and reaps every worker it spawned;
 //! - four concurrent slow parses on a two-permit pool never exceed two
 //!   in flight (proved by the pool's high-water counter, not by timing);
 //! - a queued parse's permit wait counts against its deadline, so it
@@ -27,13 +30,16 @@ fn corpus(name: &str) -> Vec<u8> {
   std::fs::read(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
 }
 
+fn worker_exe() -> PathBuf {
+  PathBuf::from(env!("CARGO_BIN_EXE_rtwiki"))
+}
+
 fn pool() -> Arc<ParserWorkerPool> {
-  let exe = PathBuf::from(env!("CARGO_BIN_EXE_rtwiki"));
-  Arc::new(ParserWorkerPool::with_exe(exe, 2))
+  Arc::new(ParserWorkerPool::with_exe(worker_exe(), 2))
 }
 
 #[tokio::test]
-async fn worker_round_trips_a_normal_parse_and_reaps_the_child() {
+async fn worker_round_trips_a_normal_parse() {
   let bytes = corpus("sample.docx");
   let report = pool()
     .parse_report(
@@ -45,7 +51,10 @@ async fn worker_round_trips_a_normal_parse_and_reaps_the_child() {
     )
     .await;
   assert!(report.pid > 0, "worker pid recorded");
-  assert!(report.reaped, "child exit status collected");
+  assert!(
+    !report.reaped,
+    "a successful parse returns its worker to the pool instead of reaping it"
+  );
   assert!(!report.timed_out);
   let document = report.result.expect("docx parse succeeds through worker");
   assert_eq!(document.format, DocumentFormat::Docx);
@@ -103,7 +112,6 @@ async fn worker_round_trips_pdf_through_pdf_oxide() {
     )
     .await;
   assert!(report.pid > 0, "worker pid recorded");
-  assert!(report.reaped, "child exit status collected");
   assert!(!report.timed_out);
   let document = report.result.expect("pdf parse succeeds through worker");
   assert_eq!(document.format, DocumentFormat::Pdf);
@@ -127,7 +135,6 @@ async fn worker_round_trips_signatureless_text() {
       ExtractionWants::ALL,
     )
     .await;
-  assert!(report.reaped);
   let document = report.result.expect("txt parse succeeds through worker");
   assert_eq!(
     document.markdown.as_deref(),
@@ -135,10 +142,82 @@ async fn worker_round_trips_signatureless_text() {
   );
 }
 
+#[tokio::test]
+async fn a_worker_is_reused_across_two_parses() {
+  // One permit means the second parse can only run on the first parse's
+  // worker if the pool really kept it alive.
+  let pool = Arc::new(ParserWorkerPool::with_exe(worker_exe(), 1));
+  let bytes = corpus("sample.docx");
+  let first = pool
+    .parse_report(
+      "anydoc",
+      DocumentFormat::Docx,
+      &bytes,
+      &ParseLimits::default(),
+      ExtractionWants::ALL,
+    )
+    .await;
+  let second = pool
+    .parse_report(
+      "anydoc",
+      DocumentFormat::Docx,
+      &bytes,
+      &ParseLimits::default(),
+      ExtractionWants::ALL,
+    )
+    .await;
+  assert!(first.result.is_ok(), "first parse: {:?}", first.result);
+  assert!(second.result.is_ok(), "second parse: {:?}", second.result);
+  assert_eq!(
+    first.pid, second.pid,
+    "the same worker process served both parses"
+  );
+  assert_eq!(pool.spawned_worker_count(), 1, "one spawn for two parses");
+  assert_eq!(pool.idle_worker_count(), 1, "worker waits for more work");
+  assert!(pool.shutdown(Duration::from_secs(5)));
+  assert_eq!(pool.spawned_worker_count(), pool.reaped_worker_count());
+}
+
+#[tokio::test]
+async fn an_idle_worker_retires_after_the_idle_timeout() {
+  let pool = Arc::new(
+    ParserWorkerPool::with_exe(worker_exe(), 1).with_idle_timeout(Duration::from_millis(100)),
+  );
+  let bytes = corpus("sample.docx");
+  let first = pool
+    .parse_report(
+      "anydoc",
+      DocumentFormat::Docx,
+      &bytes,
+      &ParseLimits::default(),
+      ExtractionWants::ALL,
+    )
+    .await;
+  assert!(first.result.is_ok());
+  // Well past the worker's idle timeout: it exits on its own.
+  tokio::time::sleep(Duration::from_millis(600)).await;
+  let second = pool
+    .parse_report(
+      "anydoc",
+      DocumentFormat::Docx,
+      &bytes,
+      &ParseLimits::default(),
+      ExtractionWants::ALL,
+    )
+    .await;
+  assert!(second.result.is_ok());
+  assert_ne!(
+    first.pid, second.pid,
+    "the retired worker was replaced instead of reused"
+  );
+  assert_eq!(pool.spawned_worker_count(), 2);
+  assert!(pool.shutdown(Duration::from_secs(5)));
+}
+
 fn slow_pool(permits: usize) -> Arc<ParserWorkerPool> {
-  let exe = PathBuf::from(env!("CARGO_BIN_EXE_rtwiki"));
   Arc::new(
-    ParserWorkerPool::with_exe(exe, permits).with_env("RTWIKI_PARSER_WORKER_ALLOW_SLOW_TEST", "1"),
+    ParserWorkerPool::with_exe(worker_exe(), permits)
+      .with_env("RTWIKI_PARSER_WORKER_ALLOW_SLOW_TEST", "1"),
   )
 }
 
@@ -186,6 +265,88 @@ async fn worker_kills_and_reaps_a_child_that_misses_the_deadline() {
     report.reaped,
     "child killed and reaped via wait() — no zombie survives"
   );
+  assert!(pool.shutdown(Duration::from_secs(5)));
+}
+
+#[tokio::test]
+async fn a_timed_out_worker_is_replaced_for_the_next_parse() {
+  let pool = slow_pool(1);
+  let limits = ParseLimits {
+    deadline: Duration::from_millis(200),
+    ..Default::default()
+  };
+  let timed_out = pool
+    .parse_report(
+      SLOW_TEST_PARSER_ID,
+      DocumentFormat::Docx,
+      b"x",
+      &limits,
+      ExtractionWants::ALL,
+    )
+    .await;
+  assert!(timed_out.timed_out);
+  assert!(timed_out.reaped);
+
+  let next = pool
+    .parse_report(
+      "anydoc",
+      DocumentFormat::Docx,
+      &corpus("sample.docx"),
+      &ParseLimits::default(),
+      ExtractionWants::ALL,
+    )
+    .await;
+  assert!(next.result.is_ok(), "replacement serves the next parse");
+  assert_ne!(next.pid, timed_out.pid, "the killed worker was not reused");
+  assert_eq!(pool.spawned_worker_count(), 2, "one replacement spawned");
+  assert!(pool.shutdown(Duration::from_secs(5)));
+  assert_eq!(pool.spawned_worker_count(), pool.reaped_worker_count());
+}
+
+#[tokio::test]
+async fn shutdown_refuses_new_parses_and_reaps_every_worker() {
+  let pool = Arc::new(ParserWorkerPool::with_exe(worker_exe(), 1));
+  let report = pool
+    .parse_report(
+      "anydoc",
+      DocumentFormat::Docx,
+      &corpus("sample.docx"),
+      &ParseLimits::default(),
+      ExtractionWants::ALL,
+    )
+    .await;
+  assert!(report.result.is_ok());
+  assert_eq!(pool.idle_worker_count(), 1);
+
+  assert!(pool.shutdown(Duration::from_secs(5)));
+  assert!(pool.is_closed());
+  assert_eq!(
+    pool.idle_worker_count(),
+    0,
+    "idle worker killed and removed"
+  );
+  assert_eq!(
+    pool.spawned_worker_count(),
+    pool.reaped_worker_count(),
+    "every child handle was reaped"
+  );
+
+  let refused = pool
+    .parse_report(
+      "anydoc",
+      DocumentFormat::Docx,
+      &corpus("sample.docx"),
+      &ParseLimits::default(),
+      ExtractionWants::ALL,
+    )
+    .await;
+  assert_eq!(refused.pid, 0, "no process spawned after shutdown");
+  assert!(!refused.timed_out);
+  assert!(
+    matches!(refused.result, Err(DocumentParseError::WorkerFailed(ref message)) if message.contains("closed")),
+    "typed refusal: {:?}",
+    refused.result
+  );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -224,6 +385,7 @@ async fn concurrent_parses_never_exceed_the_permit_bound() {
   let peak = pool.max_in_flight();
   assert!(peak <= 2, "semaphore bound exceeded: {peak} in flight");
   assert_eq!(peak, 2, "the test actually exercised concurrent parses");
+  assert!(pool.shutdown(Duration::from_secs(5)));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -283,11 +445,13 @@ async fn permit_wait_counts_against_the_deadline() {
     "waited out the deadline: {:?}",
     second.elapsed
   );
+  assert!(pool.shutdown(Duration::from_secs(5)));
 }
 
 #[tokio::test]
 async fn worker_refuses_an_unknown_parser_id() {
-  let report = pool()
+  let pool = pool();
+  let report = pool
     .parse_report(
       "no-such-parser",
       DocumentFormat::Docx,
@@ -296,9 +460,9 @@ async fn worker_refuses_an_unknown_parser_id() {
       ExtractionWants::ALL,
     )
     .await;
-  assert!(report.reaped);
   assert!(matches!(
     report.result,
     Err(DocumentParseError::UnsupportedParser { .. })
   ));
+  assert!(pool.shutdown(Duration::from_secs(5)));
 }

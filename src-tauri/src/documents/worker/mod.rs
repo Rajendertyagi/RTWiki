@@ -2,16 +2,20 @@
 //!
 //! A started `spawn_blocking` task cannot be cancelled, so `tokio::time::
 //! timeout` alone is not evidence of a parser deadline. Instead the parent
-//! spawns this same executable with [`WORKER_FLAG`], writes one framed
-//! request (parser id + format + limits + bytes) to its stdin, and reads
-//! one framed JSON response from its stdout — with a deadline. On expiry
-//! the parent kills the child and reaps it with `wait()`, returning a
-//! timeout refusal. The integration test in `tests/parser_worker.rs`
-//! proves both the normal round-trip and the kill-on-deadline path.
+//! spawns this same executable with [`WORKER_FLAG`] and speaks a framed
+//! protocol over its stdin/stdout with a deadline. On expiry the parent
+//! kills the child and reaps it with `wait()`, returning a timeout refusal.
+//! The integration test in `tests/parser_worker.rs` proves the normal
+//! round-trip, reuse, replacement and the kill-on-deadline path.
+//!
+//! Workers are persistent: one process serves many requests in a loop until
+//! its stdin closes or its idle timeout expires, and the pool reuses it.
 //!
 //! Framing: `u64 LE header_len | header JSON | raw bytes` in;
-//! `u64 LE payload_len | JSON` out. Images travel base64 inside the JSON
-//! (see `ExtractedImage`'s serde impl).
+//! `u64 LE payload_len | header JSON | image blobs` out (protocol 2; see
+//! `wire.rs`). Images cross the pipe as raw length-prefixed blobs indexed by
+//! the header instead of base64 inside the JSON; protocol 1 frames are still
+//! read for backward compatibility.
 
 mod pool;
 mod process;
