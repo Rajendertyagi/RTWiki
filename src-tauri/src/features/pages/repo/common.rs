@@ -36,8 +36,10 @@ where
 
 /// `BEGIN IMMEDIATE`, run `f`, `COMMIT` on success, rollback on any
 /// error, early return or unwind. The one implementation lives in
-/// [`crate::core::db::with_immediate_tx`] (RAII `rusqlite::Transaction`);
-/// this re-export keeps the pages-slice call sites unchanged.
+/// [`crate::core::db::with_immediate_tx`] (`BEGIN IMMEDIATE` … `COMMIT`
+/// bookkeeping with `catch_unwind` for panic rollback — not an RAII
+/// `rusqlite::Transaction`); this re-export keeps the pages-slice call
+/// sites unchanged.
 /// `pub(crate)` for the Round B service layer (visibility only).
 pub(crate) use crate::core::db::with_immediate_tx;
 

@@ -65,7 +65,7 @@ pub use text::{is_schema_uuid, is_uuid, js_trim, utf16_len};
 pub use crate::documents::trait_api::is_js_whitespace;
 
 pub(crate) use stored_json::{parse_stored_json, release_stored_json};
-pub(crate) use text::last_utf16_units;
+pub(crate) use text::{first_utf16_units, last_utf16_units};
 
 #[cfg(test)]
 mod tests;

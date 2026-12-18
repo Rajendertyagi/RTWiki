@@ -213,7 +213,7 @@ pub fn extract_searchable_rich(stored_content: &str) -> String {
     }
   }
   release_stored_json(data);
-  slice_utf16_units(
+  first_utf16_units(
     &collapse_js_whitespace(&chunks.join(" ")),
     SEARCH_EXTRACTION_MAX_CHARS,
   )
@@ -261,7 +261,7 @@ pub fn extract_searchable_content(page_type: &PageType, stored_content: &str) ->
       release_stored_json(parsed);
       match markdown {
         // Comments stripped first, so the cap counts visible text only.
-        Some(md) => slice_utf16_units(
+        Some(md) => first_utf16_units(
           &strip_markdown_inline_comments(&md),
           SEARCH_EXTRACTION_MAX_CHARS,
         ),
@@ -270,7 +270,7 @@ pub fn extract_searchable_content(page_type: &PageType, stored_content: &str) ->
     }
     // Code Notes: the authored source is readable text; `language` is
     // metadata and deliberately not indexed as prose.
-    PageType::Code => slice_utf16_units(
+    PageType::Code => first_utf16_units(
       &read_string_field(stored_content, "source"),
       SEARCH_EXTRACTION_MAX_CHARS,
     ),
@@ -284,11 +284,11 @@ pub fn extract_searchable_content(page_type: &PageType, stored_content: &str) ->
       .into_iter()
       .filter(|part| !part.is_empty())
       .collect();
-      slice_utf16_units(&parts.join(" "), SEARCH_EXTRACTION_MAX_CHARS)
+      first_utf16_units(&parts.join(" "), SEARCH_EXTRACTION_MAX_CHARS)
     }
     // Render Notes: the authored JSX source is readable text, indexed
     // as plain text, never executed.
-    PageType::Render => slice_utf16_units(
+    PageType::Render => first_utf16_units(
       &read_string_field(stored_content, "source"),
       SEARCH_EXTRACTION_MAX_CHARS,
     ),

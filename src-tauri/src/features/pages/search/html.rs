@@ -16,18 +16,6 @@ pub const SEARCH_MAX_BLOCK_DEPTH: usize = 64;
 /// boundary and match falsely.
 pub(super) const SOURCE_SEPARATOR: &str = "\n\n";
 
-/// First `max_units` UTF-16 code units of `s` (JS `.slice(0, n)`).
-/// A split surrogate pair decodes lossily to U+FFFD; JS would keep a
-/// lone surrogate, which a Rust `String` cannot represent. Only
-/// reachable when a cap boundary falls inside an astral character.
-pub(super) fn slice_utf16_units(s: &str, max_units: usize) -> String {
-  if utf16_len(s) <= max_units {
-    return s.to_string();
-  }
-  let units: Vec<u16> = s.encode_utf16().take(max_units).collect();
-  String::from_utf16_lossy(&units)
-}
-
 /// `chunks.join(' ').replace(/\s+/g, ' ').trim()` with the JS `\s` set:
 /// split on whitespace runs and rejoin with single spaces (which also
 /// trims both ends, exactly as replace-then-trim does).
@@ -257,22 +245,25 @@ pub(super) fn strip_markdown_inline_comments(markdown: &str) -> String {
 const EXCLUDED_ELEMENTS: [&str; 3] = ["script", "style", "template"];
 
 fn collect_html_text(root: scraper::ElementRef, out: &mut Vec<String>) {
-  for node in root.descendants() {
-    if let Some(text) = node.value().as_text() {
-      // Ancestor check inlined (the node type is ego-tree's, reached
-      // only through scraper's Deref): text under script/style/template
-      // is machinery, never readable prose.
-      let excluded = node.ancestors().any(|ancestor| {
-        ancestor
-          .value()
-          .as_element()
-          .map(|el| EXCLUDED_ELEMENTS.contains(&el.name()))
-          .unwrap_or(false)
-      });
-      if !excluded {
-        out.push(text.text.to_string());
+  // Iterative pre-order walk over the root's subtree. Excluded elements
+  // (`script`/`style`/`template`) are never entered, so their subtrees
+  // cost nothing and no per-text-node ancestor scan is needed: O(nodes)
+  // time, O(depth) heap stack, no recursion.
+  if EXCLUDED_ELEMENTS.contains(&root.value().name()) {
+    return;
+  }
+  let mut stack: Vec<_> = root.children().rev().collect();
+  while let Some(node) = stack.pop() {
+    let value = node.value();
+    if let Some(element) = value.as_element() {
+      if EXCLUDED_ELEMENTS.contains(&element.name()) {
+        continue;
       }
     }
+    if let Some(text) = value.as_text() {
+      out.push(text.text.to_string());
+    }
+    stack.extend(node.children().rev());
   }
 }
 
@@ -297,7 +288,7 @@ pub fn extract_searchable_html(html: &str) -> String {
     None => collect_html_text(document.root_element(), &mut chunks),
   }
   let joined = chunks.join(" ");
-  slice_utf16_units(
+  first_utf16_units(
     &collapse_js_whitespace(&joined),
     SEARCH_EXTRACTION_MAX_CHARS,
   )

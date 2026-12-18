@@ -4,18 +4,6 @@ use super::*;
 /// block is depth 1; nothing deeper is visited or accepted.
 pub const MAX_RICH_BLOCK_DEPTH: usize = 64;
 
-/// First `max_units` UTF-16 code units of `s` (JS `.slice(0, n)`). A
-/// split surrogate pair decodes lossily to U+FFFD; JS would keep a lone
-/// surrogate, which a Rust `String` cannot represent. Only reachable
-/// when a cap boundary falls inside an astral character.
-pub(super) fn first_utf16_units(s: &str, max_units: usize) -> String {
-  if utf16_len(s) <= max_units {
-    return s.to_string();
-  }
-  let units: Vec<u16> = s.encode_utf16().take(max_units).collect();
-  String::from_utf16_lossy(&units)
-}
-
 fn depth_fail() -> String {
   format!("Rich Note content is nested too deeply (maximum {MAX_RICH_BLOCK_DEPTH} levels).")
 }

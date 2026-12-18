@@ -16,6 +16,18 @@ pub fn js_trim(s: &str) -> &str {
   s.trim_matches(is_js_whitespace)
 }
 
+/// The first `max_units` UTF-16 code units of `s` (JS `.slice(0, n)`).
+/// A split surrogate pair decodes lossily to U+FFFD; JS would keep a lone
+/// surrogate, which a Rust `String` cannot represent. Only reachable when
+/// a cap boundary falls inside an astral character.
+pub(crate) fn first_utf16_units(s: &str, max_units: usize) -> String {
+  if utf16_len(s) <= max_units {
+    return s.to_string();
+  }
+  let units: Vec<u16> = s.encode_utf16().take(max_units).collect();
+  String::from_utf16_lossy(&units)
+}
+
 /// The last `max_units` UTF-16 code units of `s` (JS `.slice(-n)`).
 /// A split surrogate pair decodes lossily to U+FFFD; JS would keep a lone
 /// surrogate, which a Rust `String` cannot represent. Only reachable when
@@ -88,3 +100,30 @@ pub fn is_schema_uuid(value: &str) -> bool {
 // ---------------------------------------------------------------------------
 // PageType
 // ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn first_utf16_units_slices_like_js() {
+    // BMP text: code units and code points coincide, caps are inclusive.
+    assert_eq!(first_utf16_units("hello", 0), "");
+    assert_eq!(first_utf16_units("hello", 3), "hel");
+    assert_eq!(first_utf16_units("hello", 5), "hello");
+    assert_eq!(first_utf16_units("hello", 99), "hello");
+    assert_eq!(first_utf16_units("", 0), "");
+    // A cap boundary inside an astral pair splits it: the lone surrogate
+    // decodes lossily to U+FFFD, exactly as before the helper moved.
+    let astral = "\u{1F600}x";
+    assert_eq!(utf16_len(astral), 3);
+    assert_eq!(first_utf16_units(astral, 1), "\u{FFFD}");
+    assert_eq!(first_utf16_units(astral, 2), "\u{1F600}");
+    assert_eq!(first_utf16_units(astral, 3), astral);
+    // Exact pair boundaries keep whole characters.
+    let two = "\u{1F600}\u{1F600}";
+    assert_eq!(first_utf16_units(two, 2), "\u{1F600}");
+    assert_eq!(first_utf16_units(two, 3), "\u{1F600}\u{FFFD}");
+    assert_eq!(first_utf16_units(two, 4), two);
+  }
+}

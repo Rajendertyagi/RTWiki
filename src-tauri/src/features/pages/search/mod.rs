@@ -22,7 +22,7 @@
 //! the page's own text first.
 
 use super::models::{
-  is_js_whitespace, parse_stored_json, release_stored_json, utf16_len, PageType,
+  first_utf16_units, is_js_whitespace, parse_stored_json, release_stored_json, utf16_len, PageType,
   MAX_TEXT_SOURCE_CHARS, UNSUPPORTED_BLOCK_MARKER,
 };
 use serde_json::Value;
@@ -32,8 +32,7 @@ mod html;
 mod rich;
 
 use html::{
-  collapse_js_whitespace, read_string_field, slice_utf16_units, strip_markdown_inline_comments,
-  SOURCE_SEPARATOR,
+  collapse_js_whitespace, read_string_field, strip_markdown_inline_comments, SOURCE_SEPARATOR,
 };
 
 pub use compose::compose_searchable_content;

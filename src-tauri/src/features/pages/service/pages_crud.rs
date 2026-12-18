@@ -200,15 +200,19 @@ pub async fn update_page(
       // Maintain the internal-link index on every content write.
       // Non-rich page types cannot carry wiki links, so their outgoing
       // set is cleared.
-      if updated.is_some() {
-        if let Some(content) = &input.content {
-          let links = if existing.page_type == PageType::Rich {
-            extract_page_links(content)
-          } else {
-            Vec::new()
-          };
-          repo::replace_outgoing_links_core(c, &id, &links)?;
-        }
+      let Some(updated) = updated else {
+        // Unreachable under BEGIN IMMEDIATE: the row and its version were
+        // just read on this connection. Bun commits the captured revision
+        // and returns null here; preserved for shape, with no operation row.
+        return Ok(None);
+      };
+      if let Some(content) = &input.content {
+        let links = if existing.page_type == PageType::Rich {
+          extract_page_links(content)
+        } else {
+          Vec::new()
+        };
+        repo::replace_outgoing_links_core(c, &id, &links)?;
       }
       log_operation_core(
         c,
@@ -217,7 +221,7 @@ pub async fn update_page(
         Some(&before_revision_id),
         resolved_actor,
       )?;
-      Ok(updated)
+      Ok(Some(updated))
     })
   })
   .await

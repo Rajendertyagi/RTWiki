@@ -48,6 +48,48 @@ fn html_excludes_script_style_comments_and_templates() {
   );
 }
 
+/// The subtree walk skips excluded elements whole: text around and
+/// between them is kept in document order, and nothing inside
+/// script/style/template ever reaches the output.
+#[test]
+fn html_skips_excluded_subtrees_keeping_surrounding_text() {
+  let html = concat!(
+    "<p>before</p>",
+    "<script>var scriptOnlyMarker = 1;</script>",
+    "<style>.styleOnlyMarker { color: red; }</style>",
+    "<template><span>templateOnlyMarker</span><p>templateNestedMarker</p></template>",
+    "<div>alpha<script>scriptInsideMarker</script>beta",
+    "<style>.styleInsideMarker {}</style>gamma</div>",
+    "<p>after</p>",
+  );
+  let text = extract_searchable_html(html);
+  assert_eq!(text, "before alpha beta gamma after");
+  for marker in [
+    "scriptOnlyMarker",
+    "styleOnlyMarker",
+    "templateOnlyMarker",
+    "templateNestedMarker",
+    "scriptInsideMarker",
+    "styleInsideMarker",
+  ] {
+    assert!(!text.contains(marker), "excluded text leaked: {marker}");
+  }
+}
+
+/// Deep nesting is walked with an explicit stack, so depth is bounded by
+/// the heap: 10,000 levels parse and extract without recursion, and an
+/// excluded subtree down there is still skipped.
+#[test]
+fn html_extraction_handles_deep_nesting_iteratively() {
+  const DEPTH: usize = 10_000;
+  let mut html = "<div>".repeat(DEPTH);
+  html.push_str("deepTextMarker");
+  html.push_str("<script>deepScriptMarker</script>");
+  html.push_str(&"</div>".repeat(DEPTH));
+  let text = extract_searchable_html(&html);
+  assert_eq!(text, "deepTextMarker");
+}
+
 #[test]
 fn html_decodes_entities_and_skips_head() {
   assert_eq!(

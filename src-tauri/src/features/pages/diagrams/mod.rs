@@ -21,8 +21,8 @@
 //! them to HTTP; no HTTP types appear here.
 
 use super::models::{
-  js_trim, parse_stored_json, release_stored_json, utf16_len, PageError, PageResult, PageType,
-  MAX_TEXT_SOURCE_CHARS,
+  first_utf16_units, js_trim, parse_stored_json, release_stored_json, utf16_len, PageError,
+  PageResult, PageType, MAX_TEXT_SOURCE_CHARS,
 };
 use serde_json::{Map, Value};
 
@@ -42,5 +42,4 @@ pub use visual_page::{
 };
 
 use extraction::walk_diagram_blocks;
-use validation::first_utf16_units;
 use visual_page::normalize_language;

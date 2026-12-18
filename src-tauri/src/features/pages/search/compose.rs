@@ -22,7 +22,7 @@ pub fn compose_searchable_content(page_text: &str, attachment_texts: &[String]) 
     if length + separator + source_len > SEARCH_INDEX_MAX_CHARS {
       let remaining = SEARCH_INDEX_MAX_CHARS - length - separator;
       if remaining > 0 {
-        parts.push(slice_utf16_units(source, remaining));
+        parts.push(first_utf16_units(source, remaining));
       }
       break;
     }
