@@ -40,9 +40,13 @@ jobs:
           rustc --version
           cargo --version
       - name: Cache Rust build
-        uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: src-tauri
+          # Release-profile cache shared with the other packaging workflows
+          # and build.yml's release tests: same profile, same workspace.
+          shared-key: rtwiki-rust-release
+          cache-on-failure: true
       - name: Validate shell icon
         run: bun scripts/validate-ico.ts src-tauri/icons/icon.ico
       - name: Verify Cargo.lock is up to date (locked)

@@ -94,9 +94,14 @@ jobs:
           rustc --version
           cargo --version
       - name: Cache Rust build
-        uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: src-tauri
+          # The cache key does not include the cargo profile, so the debug
+          # job keeps a key of its own: sharing one with the release jobs
+          # would let whichever job saves first decide the entry's contents.
+          shared-key: rtwiki-rust-debug
+          cache-on-failure: true
       - name: Check (locked, warning-free)
         run: cargo check --locked
         working-directory: src-tauri
@@ -139,10 +144,16 @@ jobs:
           rustc --version
           cargo --version
       - name: Cache Rust build
-        uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: src-tauri
-          # Separate cache from the debug job's, since the profile differs.
+          # One cache for every release-profile job: this one and the three
+          # packaging workflows all build src-tauri in release, so they share
+          # a key and stay separate from the debug job. In v2 shared-key
+          # replaces the job-based key and supersedes `key`, so the
+          # `key: release` below is inert while shared-key is set.
+          shared-key: rtwiki-rust-release
+          cache-on-failure: true
           key: release
       - name: Check (release, locked)
         run: cargo check --release --locked

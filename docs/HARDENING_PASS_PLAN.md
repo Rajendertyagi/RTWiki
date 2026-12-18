@@ -26,7 +26,7 @@ Tight, strictly scoped hardening pass on `feature/rust-backend-migration`, deriv
 | 9 | `core/db/checkpoint.rs` (`:41-83`) | `wal_checkpoint(TRUNCATE)` result judged only from `busy`: `(0, -1, -1)` (non-WAL) reads as success, and `log`/`checkpointed` are ignored although a successful TRUNCATE must end at `(0, 0, 0)`. The doc comment claiming `busy_timeout` is ignored is wrong (see below). |
 | 10 | `src-tauri/src/lib.rs::install_shell_runtime` (`:111`) | `tauri::async_runtime::set(...)` runs outside `OnceLock::get_or_init`, so a second call panics (Tauri panics when the runtime is set twice); the function is not idempotent as documented. |
 | 11 | `src-tauri/Cargo.toml` (`:105-107`), `spike/mod.rs:41-42` | `tracing`, `tracing-subscriber` and `tracing-appender` are declared but unused except the dead `SpikeFileAppender` type alias. |
-| 12 | `.github/workflows/{build,windows-build,windows-desktop,windows-smoke}.yml` | `Swatinem/rust-cache@v2` is the only action referenced by a floating tag; every other action is SHA-pinned. Resolved v2 SHA: `e9d7b9f1e587218970671bac74e5511ed9506e6a`. |
+| 12 | `.github/workflows/{build,windows-build,windows-desktop,windows-smoke}.yml` | `Swatinem/rust-cache@v2` is the only action referenced by a floating tag; every other action is SHA-pinned. Resolved v2 SHA: `d1527c8f67ef9af357290475d4af4b0fab8f12e0`. |
 
 **SQLite busy-handler correction (verified against the official `sqlite3_wal_checkpoint_v2` docs).** For FULL/RESTART/TRUNCATE, if the writer lock is not immediately available and a busy-handler is configured, it **is** invoked and retried, and it is also invoked while waiting for readers. It is skipped only when another process holds the checkpoint lock (that case returns `SQLITE_BUSY` without invoking the handler). The earlier statement that `wal_checkpoint(TRUNCATE)` ignores `busy_timeout` is therefore wrong for writer/reader contention, and the doc comments must say so. On successful TRUNCATE, `pnLog` and `pnCkpt` are both zero; a non-WAL database returns `SQLITE_OK` with `pnLog = pnCkpt = -1`.
 
@@ -100,7 +100,7 @@ Tight, strictly scoped hardening pass on `feature/rust-backend-migration`, deriv
 
 - `src-tauri/src/lib.rs::install_shell_runtime`: move `tauri::async_runtime::set(runtime.handle().clone())` inside `RUNTIME.get_or_init(...)` so a second call is a no-op instead of a Tauri panic ("runtime already set"). Add a unit test calling it twice.
 - `src-tauri/Cargo.toml` (`:105-107`) and `spike/mod.rs:41-42`: remove the unused `tracing`, `tracing-subscriber` and `tracing-appender` dependencies and the dead `SpikeFileAppender` alias (verified: no `tracing::` usage anywhere in `src-tauri/src`). Keep `utoipa-axum` and tower-http's `trace` feature while `tests/spike_server.rs` exercises `spike::build_router`. Update `Cargo.lock` only for the removed crates; `cargo metadata --locked` must pass afterwards.
-- `.github/workflows/{build,windows-build,windows-desktop,windows-smoke}.yml`: pin `Swatinem/rust-cache` to `e9d7b9f1e587218970671bac74e5511ed9506e6a # v2` (resolved from `refs/tags/v2`) to match the SHA-pinning of every other action.
+- `.github/workflows/{build,windows-build,windows-desktop,windows-smoke}.yml`: pin `Swatinem/rust-cache` to `d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2` (resolved from `refs/tags/v2`) to match the SHA-pinning of every other action.
 
 ## Verification
 
