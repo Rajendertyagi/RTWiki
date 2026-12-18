@@ -42,7 +42,6 @@ mod upload;
 
 pub use router::attachments_router;
 
-pub(crate) use helpers::{is_integer, js_number};
 pub(crate) use markdown::__path_get_attachment_markdown;
 pub(crate) use read::{
   __path_download_attachment, __path_get_attachment_text, __path_list_attachments,

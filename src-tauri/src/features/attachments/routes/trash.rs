@@ -1,7 +1,7 @@
 //! Undocumented (mounted, never annotated) handlers: trash list and
 //! mutations, inline view, and the page attachment list.
 
-use super::helpers::{attachment_error_response, not_found, query_first};
+use super::helpers::{attachment_error_response, not_found};
 use super::read::serve_bytes;
 use crate::core::error::{json_error, json_error_with_code};
 use crate::core::state::AppState;
@@ -9,6 +9,7 @@ use crate::features::attachments::models::{
   is_servable_document, AttachmentKind, DOCUMENT_VIEW_CONTENT_SECURITY_POLICY,
 };
 use crate::features::attachments::service;
+use crate::http::query::query_first;
 use axum::{
   body::Body,
   extract::{Path, Request, State},

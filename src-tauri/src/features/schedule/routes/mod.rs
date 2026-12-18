@@ -22,7 +22,6 @@
 mod handlers_entries;
 mod handlers_presets;
 mod parse;
-mod query;
 mod router;
 mod validation;
 

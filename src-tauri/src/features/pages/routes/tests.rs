@@ -25,17 +25,6 @@ fn inline_body_schemas_round_trip_to_the_capture_shapes() {
 }
 
 #[test]
-fn js_number_matches_bun_pagination_parsing() {
-  assert_eq!(js_number("10"), 10.0);
-  assert_eq!(js_number(""), 0.0);
-  assert_eq!(js_number(" 10 "), 10.0);
-  assert_eq!(js_number("0x10"), 16.0);
-  assert_eq!(js_number("1e2"), 100.0);
-  assert!(js_number("abc").is_nan());
-  assert!(js_number("10.5").fract() != 0.0);
-}
-
-#[test]
 fn zod_first_issue_messages_match_the_probed_build() {
   // Create: declaration order title → pageType → parentId.
   assert_eq!(

@@ -263,24 +263,27 @@ async fn preset_apply_add_and_replace() {
   assert_eq!(reminders[0]["message"], json!("Bus at 8"));
 }
 
+/// Applies the blank built-in with `replace`, appending `query` to the path.
+async fn apply_blank_replace(fx: &Fixture, query: &str) -> Response {
+  post_json(
+    &fx.router,
+    &format!("/api/schedule/presets/apply{query}"),
+    &json!({"source": {"type": "builtin", "key": "builtin:blank"}, "mode": "replace"}),
+  )
+  .await
+}
+
 #[tokio::test]
 async fn preset_apply_replace_percent_decoded_confirm() {
-  // Hono `c.req.query('confirm')` percent-decodes the key (and the
-  // value), so `con%66irm=permanent` must pass the replace gate
-  // exactly as the plain form does; a wrong value still refuses.
+  // Hono `c.req.query('confirm')` semantics through the one shared
+  // `http::query::query_first`: key and value percent-decode, `+` is a
+  // space, the first value wins and a malformed escape stays literal.
   let fx = make_fixture();
   create_entry_ok(&fx.router, weekly_entry()).await;
   assert_eq!(entry_count(&fx.router).await, 1);
-  let blank_replace =
-    json!({"source": {"type": "builtin", "key": "builtin:blank"}, "mode": "replace"});
 
   // Wrong value: refused, nothing changes.
-  let res = post_json(
-    &fx.router,
-    "/api/schedule/presets/apply?confirm=wrong",
-    &blank_replace,
-  )
-  .await;
+  let res = apply_blank_replace(&fx, "?confirm=wrong").await;
   assert_eq!(res.status, StatusCode::BAD_REQUEST, "{}", res.body);
   assert_eq!(
     json_body(&res),
@@ -291,25 +294,46 @@ async fn preset_apply_replace_percent_decoded_confirm() {
   );
   assert_eq!(entry_count(&fx.router).await, 1);
 
-  // Percent-decoded key: accepted (blank preset empties the tables).
-  let res = post_json(
-    &fx.router,
-    "/api/schedule/presets/apply?con%66irm=permanent",
-    &blank_replace,
-  )
-  .await;
+  // Percent-decoded key: `con%66irm` is `confirm`.
+  let res = apply_blank_replace(&fx, "?con%66irm=permanent").await;
   assert_eq!(res.status, StatusCode::OK, "{}", res.body);
   assert_eq!(entry_count(&fx.router).await, 0);
 
-  // Plain form still works.
+  // Percent-decoded value: `perma%6Eent` is `permanent`.
   create_entry_ok(&fx.router, weekly_entry()).await;
+  let res = apply_blank_replace(&fx, "?confirm=perma%6Eent").await;
+  assert_eq!(res.status, StatusCode::OK, "{}", res.body);
+  assert_eq!(entry_count(&fx.router).await, 0);
+
+  // `+` decodes to a space, so `permanent+` no longer matches.
+  create_entry_ok(&fx.router, weekly_entry()).await;
+  let res = apply_blank_replace(&fx, "?confirm=permanent+").await;
+  assert_eq!(res.status, StatusCode::BAD_REQUEST, "{}", res.body);
   assert_eq!(entry_count(&fx.router).await, 1);
-  let res = post_json(
-    &fx.router,
-    "/api/schedule/presets/apply?confirm=permanent",
-    &blank_replace,
-  )
-  .await;
+  // The refusal is specifically the trailing space, not arbitrary junk: the
+  // parser hands the gate `permanent `, while a value decoding to exactly
+  // `permanent` passes (the `perma%6Eent` control above).
+  assert_eq!(
+    rtwiki_lib::http::query::query_first(Some("confirm=permanent+"), "confirm").as_deref(),
+    Some("permanent ")
+  );
+
+  // First value wins: a later `confirm` is ignored in both directions.
+  let res = apply_blank_replace(&fx, "?confirm=wrong&confirm=permanent").await;
+  assert_eq!(res.status, StatusCode::BAD_REQUEST, "{}", res.body);
+  assert_eq!(entry_count(&fx.router).await, 1);
+  let res = apply_blank_replace(&fx, "?confirm=permanent&confirm=wrong").await;
+  assert_eq!(res.status, StatusCode::OK, "{}", res.body);
+  assert_eq!(entry_count(&fx.router).await, 0);
+
+  // A malformed escape stays literal: `permanent%` is not `permanent`.
+  create_entry_ok(&fx.router, weekly_entry()).await;
+  let res = apply_blank_replace(&fx, "?confirm=permanent%").await;
+  assert_eq!(res.status, StatusCode::BAD_REQUEST, "{}", res.body);
+  assert_eq!(entry_count(&fx.router).await, 1);
+
+  // Plain form still works.
+  let res = apply_blank_replace(&fx, "?confirm=permanent").await;
   assert_eq!(res.status, StatusCode::OK, "{}", res.body);
   assert_eq!(entry_count(&fx.router).await, 0);
 }

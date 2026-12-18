@@ -1179,6 +1179,30 @@ Tasks:
 - Deviations and retained edges: embedded images are stored with Bun's count/MIME parity, but the Phase 6 Markdown renderer emits no image node, so the page content carries no `/api/attachments/{id}` reference for them (Bun's resolver can); embedded-image ids are keyed by index in Rust, while Bun keys them by image name, so duplicate names would collide there and roll the import back.
 - Tests: `cargo check --locked` clean for the lib (the two pre-existing test dead-field warnings in `schedule_api`/`settings_api` remain); `cargo test --locked` **437 passed, 1 ignored** (lib 173; `import_api` 29; `import_contract` 18; `pages_service` 31; `attachments_api` 19; `diagnostics_api` 19; `pages_api` 18; `pages_repo` 18; `diagram_api` 17; `http_infra` 16; `db_phase2` 14; `parser_adapter` 13; `schedule_api` 11; `settings_api` 10; `spike_server` 8; `shutdown_api` 7; `contract_sweep` 6; `parser_worker` 6; `openapi_parity` 3; `db_spike` 1; `alloc_probe` 1 ignored); `bun test` **3165 pass, 0 fail**.
 
+#### Phase 8 hardening (planned 2026-12-19)
+
+From the owner's Phase 8 audit of `features/backup/` and `shell/{markers,startup,lifecycle/}`. Every finding re-verified against the current tree. Planning only: no code changed. Invariants: `src/web`/`src/server` untouched, no `cargo-deny`, `mimalloc` off, `preserve_order` and `stored_json.rs` untouched. Baseline: `cargo test --locked` 723 passed / 1 ignored (the current batch is still open; this section runs after it).
+
+**Verified findings**
+
+| # | Location | Verified issue |
+|---|---|---|
+| 1 | `shell/lifecycle/shutdown.rs::request_shutdown` | Each stage receives the full `deadline` instead of the remaining budget (effectively 5×); `schedule.wait_idle` at `:84` is awaited without interrupting an in-flight backup `VACUUM`, so a scheduled backup can stall shutdown to the wait timeout. `features/backup/restore_service/perform.rs:102-121` likewise passes the full deadline to `lock_after_interrupt`, `wait_vacuum_idle` and `worker.close` (3×). |
+| 2 | `shell/startup.rs::probe_existing_instance` | The request is `GET /health HTTP/1.1` (`:114`) without forbidding chunked framing; `set_read_timeout` is set once (`:112`), not refreshed per read; `resolve_address` (`:170-175`) takes only the first resolved address, so `localhost` resolving to `::1` first can report `Free` while RTWiki listens on `127.0.0.1`. |
+| 3 | `features/backup/routes.rs` | `put_backup_settings` (`:240`) maps every `SettingsError` to 400 (a DB failure must be 500); `get_backup` re-queries `due_slots(&state.db, ...)` (`:150`) although the settings are already loaded (`due_slots_from_settings` exists) and runs sync `std::fs` listing (`:141,145`) on a Tokio worker; other 500 paths (`:148,152,189,274`) discard their detail. |
+| 4 | `features/backup/backup_service/{gate,create}.rs` | `install_interrupt`/`clear_interrupt` is manual (`create.rs:80,90`), so a panic leaks the handle into the global gate; `quick_check_file` and `rename_with_retry` failures at `create.rs:220-248` are not logged with detail; `count_attachments_awaiting_bytes` and `expected_output_bytes` are two DB jobs (`:120-159`); sync FS setup/rename/metadata run on the async worker; `rename_with_retry` retries permanent errors too. |
+| 5 | Dead code / minor hardening | `schedule/runner.rs:149,206,287` keeps an unused `tasks: Mutex<Vec<JoinHandle<()>>>`; `models/slot.rs:16` `all()` allocates a `Vec`; `space.rs:27` uses `page_size != 0` and `is_disk_full` (`:108`) is more complex than the error-code check; `paths.rs:63` uses `if !dir.exists()` before `read_dir`; `restore_service/candidate.rs` accepts `:` in filenames (Windows NTFS alternate data streams). |
+
+**Implementation order (small audited tasks)**
+
+- **Task 1 (shutdown budget and interrupt ordering):** compute one `end = Instant::now() + deadline` in `request_shutdown` and pass `remaining()` to every stage; interrupt the backup gate on the `INTERRUPT_RETRY` cadence while awaiting `schedule.wait_idle` (helper on `BackupSchedule`/`BackupGate`). In `perform_restore_with`, share one deadline across the gate lock, vacuum-idle wait and `worker.close`. Tests: a shutdown with an active scheduled `VACUUM INTO` returns promptly (well under the deadline) with the busy path reported; a restore respects the single deadline.
+- **Task 2 (startup probe):** HTTP/1.0 request with `Host` and no chunked framing; refresh `set_read_timeout(remaining())` inside the read loop; iterate resolved addresses (IPv4 preferred) within the remaining time. Tests: a fake HTTP/1.0 server answers; an IPv6-refusing `[::1]` with a working `127.0.0.1` listener is detected; total elapsed stays bounded.
+- **Task 3 (backup routes):** 400 only for `SettingsError::Invalid`, DB errors logged through `state.logger` and answered 500; log the other 500 paths with detail; `get_backup` uses `due_slots_from_settings` on the already-loaded settings and runs both listings in one `spawn_blocking`. Tests: DB failure on PUT is 500 (capturing logger), invalid stays 400; `get_backup` makes no extra due query; listing works.
+- **Task 4 (backup service):** RAII `InterruptGuard` (drop clears), log `Backup failed` with detail on quick_check/rename failures, one DB job for the two counts, FS operations in `spawn_blocking`, `rename_with_retry` retries only transient sharing/permission errors. Tests: guard clears on drop/panic; rename does not retry `NotFound`; counts equal the two-job version.
+- **Task 5 (dead code and minor hardening):** remove the runner `tasks` field, `const all()`, simplify `space.rs`, match `read_dir` (NotFound => Ok(0)), reject `:` in `resolve_backup_candidate`. Tests: ADS name rejected; sweep on a missing dir returns Ok(0); slot `all()` returns the fixed array.
+
+**Verification per task:** `cd src-tauri; cargo test --locked` (baseline 723 passed / 1 ignored plus new tests), `cargo clippy --locked --all-targets -- -D warnings`, `cargo fmt --all -- --check`.
+
 ### Phase 8 — Backup, restore, recovery and lifecycle
 
 Some of this logic is ported earlier for data safety; this phase completes the end-to-end lifecycle.

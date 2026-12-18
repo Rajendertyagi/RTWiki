@@ -1,4 +1,4 @@
-use super::*;
+use crate::http::query::is_js_whitespace;
 
 /// Length in UTF-16 code units — JavaScript `.length` (the search
 /// extraction caps). Zod v4 string length counts code points instead;
@@ -7,11 +7,8 @@ pub fn utf16_len(s: &str) -> usize {
   s.encode_utf16().count()
 }
 
-/// True for the ECMAScript `\s` set (WhiteSpace + LineTerminator + BOM),
-/// used by Bun's `/\s+/g` collapses and `String.prototype.trim`. The one
-/// definition lives in the document text boundary; re-exported here so the
-/// page/search code keeps its existing path.
-/// `String.prototype.trim` with the JS whitespace set.
+/// `String.prototype.trim` with the ECMAScript whitespace set
+/// ([`is_js_whitespace`], defined once in `http::query`).
 pub fn js_trim(s: &str) -> &str {
   s.trim_matches(is_js_whitespace)
 }

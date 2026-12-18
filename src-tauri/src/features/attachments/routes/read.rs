@@ -2,8 +2,8 @@
 //! text.
 
 use super::helpers::{
-  attachment_error_response, is_integer, js_number, not_found, query_first,
-  DEFAULT_ATTACHMENT_LIMIT, MAX_ATTACHMENT_LIMIT, MIN_ATTACHMENT_LIMIT, MIN_ATTACHMENT_OFFSET,
+  attachment_error_response, not_found, DEFAULT_ATTACHMENT_LIMIT, MAX_ATTACHMENT_LIMIT,
+  MIN_ATTACHMENT_LIMIT, MIN_ATTACHMENT_OFFSET,
 };
 use crate::core::db::DbWorker;
 use crate::core::error::json_error;
@@ -15,6 +15,7 @@ use crate::features::attachments::models::{
 };
 use crate::features::attachments::repo;
 use crate::features::attachments::service::{self, AttachmentDownload};
+use crate::http::query::{is_integer, js_number, query_first};
 use crate::http::with_document_csp;
 use axum::{
   body::Body,

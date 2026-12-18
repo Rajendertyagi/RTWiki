@@ -22,9 +22,10 @@
 //! the page's own text first.
 
 use super::models::{
-  first_utf16_units, is_js_whitespace, parse_stored_json, release_stored_json, utf16_len, PageType,
+  first_utf16_units, parse_stored_json, release_stored_json, utf16_len, PageType,
   MAX_TEXT_SOURCE_CHARS, UNSUPPORTED_BLOCK_MARKER,
 };
+use crate::http::query::is_js_whitespace;
 use serde_json::Value;
 
 mod compose;

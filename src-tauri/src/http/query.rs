@@ -2,11 +2,11 @@
 //! value for a name wins, `+` decodes to a space, and a malformed percent
 //! escape stays literal.
 //!
-//! Extracted here because the backup routes need the same behaviour the
-//! pages and attachments routes already hand-rolled privately; new code
-//! uses this one definition. The pages copy has since been folded in here;
-//! the attachments and schedule private copies remain known debt to fold in
-//! a dedicated change.
+//! This is the one definition for the whole backend. The pages, attachments
+//! and schedule routes all parse their query strings through [`query_first`],
+//! and the JS-semantics numeric helpers (`js_number`, `is_integer` and the
+//! [`is_js_whitespace`] set they trim with) live here too instead of in a
+//! feature slice.
 
 /// `URLSearchParams`-style percent decoding.
 pub fn percent_decode(input: &str) -> String {
@@ -66,6 +66,50 @@ pub fn query_first(query: Option<&str>, name: &str) -> Option<String> {
   None
 }
 
+/// True for the ECMAScript `\s` set (WhiteSpace + LineTerminator + BOM),
+/// the one definition used by every JS-semantics flatten/trim in the
+/// backend (`/\s+/g` collapses, `String.prototype.trim`). Note this is
+/// deliberately *not* Rust's `char::is_whitespace`: JS includes U+FEFF and
+/// excludes U+0085.
+pub fn is_js_whitespace(c: char) -> bool {
+  matches!(
+    c,
+    '\u{0009}'
+      | '\u{000A}'
+      | '\u{000B}'
+      | '\u{000C}'
+      | '\u{000D}'
+      | '\u{0020}'
+      | '\u{00A0}'
+      | '\u{1680}'
+      | '\u{2000}'
+      ..='\u{200A}' | '\u{2028}' | '\u{2029}' | '\u{202F}' | '\u{205F}' | '\u{3000}' | '\u{FEFF}'
+  )
+}
+
+/// JS `Number(raw)` for the pagination parameters
+/// (`pages.ts:110-111`, `attachment-routes.ts:326-327`): whitespace-trimmed,
+/// empty is 0, `0x`/`0b`/`0o` literals accepted, anything unparseable is NaN
+/// (which the integer check then refuses).
+pub fn js_number(raw: &str) -> f64 {
+  let trimmed = raw.trim_matches(is_js_whitespace);
+  if trimmed.is_empty() {
+    return 0.0;
+  }
+  let lower = trimmed.to_ascii_lowercase();
+  for (prefix, radix) in [("0x", 16u32), ("0b", 2), ("0o", 8)] {
+    if let Some(digits) = lower.strip_prefix(prefix) {
+      return u64::from_str_radix(digits, radix).map_or(f64::NAN, |v| v as f64);
+    }
+  }
+  trimmed.parse::<f64>().unwrap_or(f64::NAN)
+}
+
+/// JS `Number.isInteger` over the `f64` [`js_number`] produces.
+pub fn is_integer(value: f64) -> bool {
+  value.is_finite() && value.fract() == 0.0
+}
+
 #[cfg(test)]
 mod tests {
   use super::*;
@@ -105,5 +149,30 @@ mod tests {
       Some("%zz".to_string())
     );
     assert_eq!(percent_decode("caf%C3%A9"), "café");
+  }
+
+  #[test]
+  fn js_number_matches_bun_pagination_parsing() {
+    assert_eq!(js_number("10"), 10.0);
+    assert_eq!(js_number(""), 0.0);
+    assert_eq!(js_number(" 10 "), 10.0);
+    assert_eq!(js_number("0x10"), 16.0);
+    assert_eq!(js_number("1e2"), 100.0);
+    assert!(js_number("abc").is_nan());
+    assert!(js_number("10.5").fract() != 0.0);
+    // The ECMAScript whitespace set is what trims: BOM/NBSP yes, U+0085 no.
+    assert_eq!(js_number("\u{FEFF}7\u{00A0}"), 7.0);
+    assert!(js_number("\u{0085}7").is_nan());
+  }
+
+  #[test]
+  fn is_integer_accepts_only_finite_whole_numbers() {
+    assert!(is_integer(0.0));
+    assert!(is_integer(-3.0));
+    assert!(is_integer(1e21));
+    assert!(!is_integer(1.5));
+    assert!(!is_integer(f64::NAN));
+    assert!(!is_integer(f64::INFINITY));
+    assert!(!is_integer(f64::NEG_INFINITY));
   }
 }

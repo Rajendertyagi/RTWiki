@@ -4,11 +4,11 @@
 use super::super::models::PresetApplyMode;
 use super::super::service;
 use super::parse::{parse_apply_preset, parse_create_preset, parse_update_preset};
-use super::query::query_confirm;
 use super::validation::{schedule_error_response, validation_error};
 use crate::core::error::{json_error, json_error_with_code};
 use crate::core::state::AppState;
 use crate::http::middleware::read_json;
+use crate::http::query::query_first;
 use axum::{
   body::Body,
   extract::{Path, Request, State},
@@ -100,7 +100,7 @@ pub(crate) async fn apply_preset(
     Err(message) => return validation_error(&message),
   };
   if mode == PresetApplyMode::Replace
-    && query_confirm(query.as_deref()).as_deref() != Some("permanent")
+    && query_first(query.as_deref(), "confirm").as_deref() != Some("permanent")
   {
     return json_error_with_code(
       StatusCode::BAD_REQUEST,

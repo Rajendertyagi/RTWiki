@@ -36,8 +36,8 @@ use super::diagrams::{
   VisualPageDiagramLanguage,
 };
 use super::models::{
-  is_js_whitespace, is_schema_uuid, utf16_len, BatchMovePageInput, ConvertPageInput,
-  CreatePageInput, ListPagesOptions, NoteColor, NoteIcon, PageError, PageType, UpdatePageInput,
+  is_schema_uuid, utf16_len, BatchMovePageInput, ConvertPageInput, CreatePageInput,
+  ListPagesOptions, NoteColor, NoteIcon, PageError, PageType, UpdatePageInput,
   MAX_BATCH_DELETE_PAGES, MAX_BATCH_MOVE_PAGES, MAX_BATCH_PAGES, MAX_BATCH_RESTORE_PAGES,
   MAX_PAGE_TITLE_LENGTH, MAX_TEXT_SOURCE_CHARS,
 };
@@ -49,7 +49,7 @@ use crate::core::error::{
 use crate::core::state::AppState;
 use crate::http::middleware::read_json_with_limit;
 use crate::http::page_error_response_with_logger;
-use crate::http::query::query_first;
+use crate::http::query::{is_integer, js_number, query_first};
 use axum::{
   body::Body,
   extract::{Path, Request, State},
@@ -66,7 +66,6 @@ mod handlers_batch;
 mod handlers_diagrams;
 mod handlers_pages;
 mod handlers_recovery;
-mod query;
 mod router;
 mod schemas;
 mod validation;
@@ -96,7 +95,6 @@ pub(crate) use validation::{
   body_object, check_title, enum_error, expected_string, json_int, read_page_body, received,
 };
 
-use query::*;
 use schemas::*;
 use validation::*;
 

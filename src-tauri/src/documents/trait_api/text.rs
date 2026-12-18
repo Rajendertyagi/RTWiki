@@ -1,31 +1,11 @@
-//! JS-semantics text helpers: UTF-16 length, the ECMAScript whitespace set
-//! and search-text flattening.
+//! JS-semantics text helpers: UTF-16 length and search-text flattening.
+
+use crate::http::query::is_js_whitespace;
 
 /// Length in UTF-16 code units — JavaScript `.length` semantics, which is
 /// what Bun's caps count (`document-detect.ts:500`, `detect-upload.ts:221`).
 pub fn utf16_len(text: &str) -> usize {
   text.encode_utf16().count()
-}
-
-/// True for the ECMAScript `\s` set (WhiteSpace + LineTerminator + BOM),
-/// the one definition used by every JS-semantics flatten/trim in the
-/// backend (`/\s+/g` collapses, `String.prototype.trim`). Note this is
-/// deliberately *not* Rust's `char::is_whitespace`: JS includes U+FEFF and
-/// excludes U+0085.
-pub fn is_js_whitespace(c: char) -> bool {
-  matches!(
-    c,
-    '\u{0009}'
-      | '\u{000A}'
-      | '\u{000B}'
-      | '\u{000C}'
-      | '\u{000D}'
-      | '\u{0020}'
-      | '\u{00A0}'
-      | '\u{1680}'
-      | '\u{2000}'
-      ..='\u{200A}' | '\u{2028}' | '\u{2029}' | '\u{202F}' | '\u{205F}' | '\u{3000}' | '\u{FEFF}'
-  )
 }
 
 /// Incremental form of [`flatten_search_text`]: feed raw text chunk by

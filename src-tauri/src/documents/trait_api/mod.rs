@@ -24,7 +24,7 @@ pub use error::DocumentParseError;
 pub use format::{normalise_mime_type, DocumentFormat};
 pub use limits::ParseLimits;
 pub use parser::{parse_document, DocumentParser, ExtractionWants};
-pub use text::{flatten_search_text, is_js_whitespace, utf16_len, SearchTextFlattener};
+pub use text::{flatten_search_text, utf16_len, SearchTextFlattener};
 pub use types::{
   DocumentMetadata, ExtractedDocument, ExtractedImage, ExtractionWarning, RefusalDetail,
 };

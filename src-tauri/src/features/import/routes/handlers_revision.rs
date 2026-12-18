@@ -8,10 +8,10 @@ use super::response::{attachment_json, deps_for, failure_response, log_import_fa
 use crate::core::config;
 use crate::core::error::json_error_with_code;
 use crate::core::state::AppState;
-use crate::features::attachments::routes::{is_integer, js_number};
 use crate::features::attachments::service as attachments_service;
 use crate::features::import::models::{ImportIntent, IngestFileInput, IngestRejectionReason};
 use crate::features::import::pipeline::{self, CommitError};
+use crate::http::query::{is_integer, js_number};
 use axum::{
   extract::{Request, State},
   http::StatusCode,

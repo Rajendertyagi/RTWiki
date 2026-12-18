@@ -113,6 +113,101 @@ async fn living_list_paginates_newest_first_and_refuses_bad_windows() {
 }
 
 #[tokio::test]
+async fn living_list_query_parsing_matches_url_search_params() {
+  // The living list parses its window through the one shared
+  // `http::query::query_first` (Hono `c.req.query` semantics): first value
+  // wins, `+` decodes to a space, percent escapes decode (keys included)
+  // and malformed escapes stay literal.
+  let fx = make_fixture();
+  for (id, created) in [
+    ("att-old", "2026-01-01T00:00:00.000Z"),
+    ("att-new", "2026-02-01T00:00:00.000Z"),
+  ] {
+    seed_attachment(
+      &fx.worker,
+      id,
+      "image/png",
+      "image",
+      None,
+      Some("p.png"),
+      Some(b"png"),
+      1,
+      None,
+      created,
+    )
+    .await;
+  }
+
+  // Percent-encoded value: `%31` is `1`.
+  let res = get(&fx.router, "/api/attachments?limit=%31&offset=0").await;
+  assert_eq!(
+    res.status,
+    StatusCode::OK,
+    "{}",
+    String::from_utf8_lossy(&res.body)
+  );
+  assert_eq!(json_body(&res)["attachments"].as_array().unwrap().len(), 1);
+  // The key is decoded as well (`li%6Dit` is `limit`): without the decode the
+  // unknown key would take the default window and return both rows.
+  let res = get(&fx.router, "/api/attachments?li%6Dit=1").await;
+  assert_eq!(
+    res.status,
+    StatusCode::OK,
+    "{}",
+    String::from_utf8_lossy(&res.body)
+  );
+  assert_eq!(json_body(&res)["attachments"].as_array().unwrap().len(), 1);
+  // `+` is a space, which `js_number` trims: a leading or trailing `+` is the
+  // one-row window (a raw `1+` would parse as NaN and be refused).
+  for query in ["limit=+1", "limit=1+"] {
+    let res = get(&fx.router, &format!("/api/attachments?{query}")).await;
+    assert_eq!(
+      res.status,
+      StatusCode::OK,
+      "{query}: {}",
+      String::from_utf8_lossy(&res.body)
+    );
+    assert_eq!(
+      json_body(&res)["attachments"].as_array().unwrap().len(),
+      1,
+      "{query}"
+    );
+  }
+  // First value wins: a later invalid value is ignored...
+  let res = get(&fx.router, "/api/attachments?limit=1&limit=0").await;
+  assert_eq!(
+    res.status,
+    StatusCode::OK,
+    "{}",
+    String::from_utf8_lossy(&res.body)
+  );
+  // ...and a later valid value cannot rescue a leading invalid one.
+  let res = get(&fx.router, "/api/attachments?limit=0&limit=1").await;
+  assert_eq!(
+    res.status,
+    StatusCode::BAD_REQUEST,
+    "{}",
+    String::from_utf8_lossy(&res.body)
+  );
+  // A malformed escape stays literal: `2%` is not the number 2.
+  let res = get(&fx.router, "/api/attachments?limit=2%").await;
+  assert_eq!(
+    res.status,
+    StatusCode::BAD_REQUEST,
+    "{}",
+    String::from_utf8_lossy(&res.body)
+  );
+  // Sanity: the same window without the stray `%` passes.
+  let res = get(&fx.router, "/api/attachments?limit=2").await;
+  assert_eq!(
+    res.status,
+    StatusCode::OK,
+    "{}",
+    String::from_utf8_lossy(&res.body)
+  );
+}
+
+#[tokio::test]
 async fn trash_list_contains_only_trashed_with_response_shape() {
   let fx = make_fixture();
   seed_attachment(
