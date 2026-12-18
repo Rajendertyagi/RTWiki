@@ -19,23 +19,47 @@ fn rate_limiter_matches_bun_rolling_window() {
 
 #[test]
 fn scrub_field_matches_bun() {
-  let secrets = vec!["tok123".to_string()];
+  let secrets: &[&str] = &["tok123"];
   assert_eq!(
-    scrub_field("Comp tok123 tail", &secrets),
+    scrub_field("Comp tok123 tail", secrets),
     "Comp [redacted] tail"
   );
-  assert_eq!(scrub_field("a\u{1}b\t c  d", &secrets), "a b c d");
-  assert_eq!(scrub_field("  padded  ", &secrets), "padded");
-  assert_eq!(scrub_field("", &secrets), "");
+  assert_eq!(scrub_field("a\u{1}b\t c  d", secrets), "a b c d");
+  assert_eq!(scrub_field("  padded  ", secrets), "padded");
+  assert_eq!(scrub_field("", secrets), "");
   assert_eq!(
-    scrub_token("page-tok123-tail", &secrets),
+    scrub_token("page-tok123-tail", secrets),
     "page-[redacted]-tail"
   );
   assert_eq!(
-    scrub_token("a\u{1}b", &secrets),
+    scrub_token("a\u{1}b", secrets),
     "a\u{1}b",
     "token scrub keeps controls"
   );
+}
+
+#[test]
+fn scrub_handles_multiple_and_empty_secrets() {
+  // A borrowed shutdown token behaves exactly like the owned form.
+  let token = String::from("shutdown-secret");
+  assert_eq!(
+    scrub_field("x shutdown-secret y", &[token.as_str()]),
+    "x [redacted] y"
+  );
+  // Several secrets are all removed, in the order given.
+  assert_eq!(
+    scrub_token("alpha beta alpha", &["alpha", "beta"]),
+    "[redacted] [redacted] [redacted]"
+  );
+  // An empty secret is ignored; a naive replace would match between
+  // every pair of characters and shred the value.
+  assert_eq!(
+    scrub_token("keep this text", &["", "this"]),
+    "keep [redacted] text"
+  );
+  assert_eq!(scrub_field("keep this text", &[""]), "keep this text");
+  // No secrets at all leaves the value alone (modulo field normalization).
+  assert_eq!(scrub_token("nothing to hide", &[]), "nothing to hide");
 }
 
 #[test]

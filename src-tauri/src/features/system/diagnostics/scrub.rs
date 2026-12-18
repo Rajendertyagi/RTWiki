@@ -1,11 +1,11 @@
 //! Scrubbing — ports of `scrubField` (`client-errors.ts:26-39`) and
 //! `scrubToken` (`client-debug-events.ts:29-36`).
 
-pub(super) fn scrub_secrets(value: &str, secrets: &[String]) -> String {
+pub(super) fn scrub_secrets(value: &str, secrets: &[&str]) -> String {
   let mut scrubbed = value.to_string();
-  for secret in secrets {
+  for &secret in secrets {
     if !secret.is_empty() {
-      scrubbed = scrubbed.replace(secret.as_str(), "[redacted]");
+      scrubbed = scrubbed.replace(secret, "[redacted]");
     }
   }
   scrubbed
@@ -13,7 +13,7 @@ pub(super) fn scrub_secrets(value: &str, secrets: &[String]) -> String {
 
 /// Removes known secrets, control characters and excess whitespace
 /// from an accepted client-error field.
-pub(super) fn scrub_field(value: &str, secrets: &[String]) -> String {
+pub(super) fn scrub_field(value: &str, secrets: &[&str]) -> String {
   let scrubbed = scrub_secrets(value, secrets);
   // Control runs become one space, whitespace runs collapse to one
   // space, and the result is trimmed — Bun's three replaces in order.
@@ -40,6 +40,6 @@ pub(super) fn scrub_field(value: &str, secrets: &[String]) -> String {
 
 /// Scrubs known secrets from an accepted debug-event token field
 /// (no control/whitespace normalization, as in Bun).
-pub(super) fn scrub_token(value: &str, secrets: &[String]) -> String {
+pub(super) fn scrub_token(value: &str, secrets: &[&str]) -> String {
   scrub_secrets(value, secrets)
 }

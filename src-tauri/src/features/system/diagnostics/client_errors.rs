@@ -194,26 +194,23 @@ pub(crate) async fn post_client_error(
   let Some(report) = parse_client_error(&body) else {
     return json_error(StatusCode::BAD_REQUEST, "Invalid report");
   };
-  let secrets = [state.shutdown_token.clone()];
+  let secrets: &[&str] = &[state.shutdown_token.as_str()];
   let mut context: Vec<(&str, Value)> = vec![
     ("event", json!("client_error")),
     ("report", json!(report.event)),
     ("pageType", json!(report.page_type)),
   ];
   if let Some(component) = &report.component {
-    context.push(("component", json!(scrub_field(component, &secrets))));
+    context.push(("component", json!(scrub_field(component, secrets))));
   }
   if let Some(error_name) = &report.error_name {
-    context.push(("errorName", json!(scrub_field(error_name, &secrets))));
+    context.push(("errorName", json!(scrub_field(error_name, secrets))));
   }
   if let Some(error_message) = &report.error_message {
-    context.push(("errorMessage", json!(scrub_field(error_message, &secrets))));
+    context.push(("errorMessage", json!(scrub_field(error_message, secrets))));
   }
   if let Some(stack_location) = &report.stack_location {
-    context.push((
-      "stackLocation",
-      json!(scrub_field(stack_location, &secrets)),
-    ));
+    context.push(("stackLocation", json!(scrub_field(stack_location, secrets))));
   }
   context.push(("correlationId", json!(report.correlation_id)));
   state.logger.warn("Client error report", &context);

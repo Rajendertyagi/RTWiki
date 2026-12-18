@@ -298,7 +298,7 @@ pub(crate) async fn post_client_debug_events(
   let Some((session, events)) = parse_debug_batch(&body) else {
     return json_error(StatusCode::BAD_REQUEST, "Invalid batch");
   };
-  let secrets = [state.shutdown_token.clone()];
+  let secrets: &[&str] = &[state.shutdown_token.as_str()];
   let accepted = events.len();
   for event in events {
     let mut record = Map::new();
@@ -309,7 +309,7 @@ pub(crate) async fn post_client_debug_events(
     }
     for field in SCRUBBED_FIELDS {
       if let Some(Value::String(s)) = record.get(field).cloned() {
-        record.insert(field.to_string(), Value::String(scrub_token(&s, &secrets)));
+        record.insert(field.to_string(), Value::String(scrub_token(&s, secrets)));
       }
     }
     record.insert("session".to_string(), Value::String(session.clone()));
