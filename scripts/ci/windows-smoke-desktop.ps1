@@ -154,6 +154,101 @@ if ($sidecarSubsystem -ne 2) {
 }
 Write-Host "A1 SUBSYSTEM OK: shell and sidecar PE subsystem=2 (GUI, no console window)"
 
+# --- Non-gating performance metrics -----------------------------------------
+# The owner-locked RAM metric (PLAN_RUST_BACKEND_MIGRATION §4.9) is Windows
+# Private Working Set, read through GetProcessMemoryInfo with
+# PROCESS_MEMORY_COUNTERS_EX2 (plain PROCESS_MEMORY_COUNTERS does not expose
+# it). Startup time is process start -> first successful /health response.
+# These METRIC lines are recorded, never asserted: a slow or memory-heavy run
+# does not fail this smoke test.
+if (-not ('RtwikiProcessMemory' -as [type])) {
+  Add-Type -TypeDefinition @'
+using System;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+
+public static class RtwikiProcessMemory
+{
+    [StructLayout(LayoutKind.Sequential)]
+    private struct PROCESS_MEMORY_COUNTERS_EX2
+    {
+        public uint cb;
+        public uint PageFaultCount;
+        public UIntPtr PeakWorkingSetSize;
+        public UIntPtr WorkingSetSize;
+        public UIntPtr QuotaPeakPagedPoolUsage;
+        public UIntPtr QuotaPagedPoolUsage;
+        public UIntPtr QuotaPeakNonPagedPoolUsage;
+        public UIntPtr QuotaNonPagedPoolUsage;
+        public UIntPtr PagefileUsage;
+        public UIntPtr PeakPagefileUsage;
+        public UIntPtr PrivateUsage;
+        public UIntPtr PrivateWorkingSetSize;
+        public ulong SharedCommitUsage;
+    }
+
+    [DllImport("psapi.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetProcessMemoryInfo(IntPtr hProcess, ref PROCESS_MEMORY_COUNTERS_EX2 counters, uint cb);
+
+    public static ulong GetPrivateWorkingSetBytes(IntPtr hProcess)
+    {
+        var counters = new PROCESS_MEMORY_COUNTERS_EX2();
+        counters.cb = (uint)Marshal.SizeOf(typeof(PROCESS_MEMORY_COUNTERS_EX2));
+        if (!GetProcessMemoryInfo(hProcess, ref counters, counters.cb))
+        {
+            throw new Win32Exception(Marshal.GetLastWin32Error());
+        }
+        return counters.PrivateWorkingSetSize.ToUInt64();
+    }
+}
+'@
+}
+
+function Format-Mib([double] $Mib) {
+  return $Mib.ToString('0.00', [System.Globalization.CultureInfo]::InvariantCulture)
+}
+
+function Get-PrivateWorkingSetMib([int] $ProcessId) {
+  $proc = Get-Process -Id $ProcessId -ErrorAction Stop
+  try {
+    return [RtwikiProcessMemory]::GetPrivateWorkingSetBytes($proc.Handle) / 1MB
+  } finally {
+    $proc.Dispose()
+  }
+}
+
+# Sum ONLY the RTWiki shell and its RTWikiServer sidecar(s). WebView2
+# (msedgewebview2.exe) children are Chromium processes, not RTWiki code, and
+# are never counted: the metric names its candidate PIDs explicitly instead of
+# walking the process tree.
+function Write-RamMetrics([string] $Startup, [int] $ShellPid, [int[]] $SidecarPids) {
+  $totalMib = 0.0
+  $measured = 0
+  $missing = 0
+  $seen = [System.Collections.Generic.HashSet[int]]::new()
+  foreach ($candidatePid in (@($ShellPid) + @($SidecarPids))) {
+    if (-not $candidatePid -or -not $seen.Add([int] $candidatePid)) { continue }
+    $role = if ([int] $candidatePid -eq $ShellPid) { 'shell' } else { 'sidecar' }
+    try {
+      $mib = Get-PrivateWorkingSetMib -ProcessId ([int] $candidatePid)
+      $totalMib += $mib
+      $measured++
+      Write-Host ("METRIC private_working_set_{0}_mib={1} startup={2} pid={3}" -f $role, (Format-Mib $mib), $Startup, $candidatePid)
+    } catch {
+      $missing++
+      Write-Host ("METRIC private_working_set_{0}_mib=unavailable startup={1} pid={2}" -f $role, $Startup, $candidatePid)
+    }
+  }
+  if ($measured -gt 0) {
+    $partial = ''
+    if ($missing -gt 0) { $partial = ' partial=true' }
+    Write-Host ("METRIC private_working_set_mib={0} startup={1} processes={2}{3}" -f (Format-Mib $totalMib), $Startup, $measured, $partial)
+  } else {
+    Write-Host "METRIC private_working_set_mib=unavailable startup=$Startup"
+  }
+}
+
 $p = $null
 $secondP = $null
 $shutdownToken = $null
@@ -168,6 +263,9 @@ try {
   }
 
   # Launch only the captured shell, from a different working directory.
+  # The stopwatch starts with the process: time_to_health_ms covers startup
+  # from launch to the first successful /health response.
+  $startupWatch = [System.Diagnostics.Stopwatch]::StartNew()
   $p = Start-Process -FilePath $exe -WorkingDirectory $workDir `
         -NoNewWindow -PassThru -RedirectStandardOutput $out -RedirectStandardError $err
   Write-Host "CAPTURED SHELL PID=$($p.Id) PATH=$exe"
@@ -179,11 +277,14 @@ try {
     if ($p.HasExited) { throw "Captured shell PID $($p.Id) exited early (code $($p.ExitCode)) before becoming ready" }
     try {
       $r = Invoke-WebRequest "$Base/health" -UseBasicParsing -TimeoutSec 2
-      if ($r.StatusCode -eq 200) { $ready = $true; break }
+      if ($r.StatusCode -eq 200) { $startupWatch.Stop(); $ready = $true; break }
     } catch { }
     Start-Sleep -Seconds 1
   }
   if (-not $ready) { throw "Server did not become ready within 60s (captured shell PID $($p.Id))" }
+  # First launch runs on a fresh run directory, so this is the cold startup
+  # (empty database, migrations applied). Recorded, never gated.
+  Write-Host "METRIC time_to_health_ms=$($startupWatch.ElapsedMilliseconds) startup=cold"
   Write-Host 'READY OK: shell spawned the sidecar; /health reports ok'
 
   # Prove the port is owned by the sidecar, which is a child of the shell.
@@ -199,6 +300,9 @@ try {
   $actualSidecar = [IO.Path]::GetFullPath((Get-Process -Id $serverPid -ErrorAction Stop).Path)
   if ($actualSidecar -ine $expectedSidecar) { throw "Sidecar path mismatch: $actualSidecar != $expectedSidecar" }
   Write-Host "PROCESS TREE OK: shell PID $($p.Id) owns sidecar PID $serverPid which owns $Port"
+
+  # Locked RAM metric (§4.9): Private Working Set of the shell + sidecar only.
+  Write-RamMetrics -Startup 'cold' -ShellPid $p.Id -SidecarPids @($serverPid)
 
   # Runtime directories must be created by the application itself.
   foreach ($rel in @('data', 'data/attachments', 'data/backups', 'logs')) {
@@ -351,6 +455,7 @@ try {
   $a3SidecarPid = $null
   try {
     # --- Part 1: kill the shell, the server must die with it (Job Object) ---
+    $warmWatch = [System.Diagnostics.Stopwatch]::StartNew()
     $ownerP = Start-Process -FilePath $exe -WorkingDirectory $workDir `
               -NoNewWindow -PassThru -RedirectStandardOutput (Join-Path $DiagDir 'desktop-a3-owner.out.txt') `
               -RedirectStandardError (Join-Path $DiagDir 'desktop-a3-owner.err.txt')
@@ -358,7 +463,7 @@ try {
     for ($i = 0; $i -lt 60; $i++) {
       try {
         $r = Invoke-WebRequest "$Base/health" -UseBasicParsing -TimeoutSec 2
-        if ($r.StatusCode -eq 200) { $ownerReady = $true; break }
+        if ($r.StatusCode -eq 200) { $warmWatch.Stop(); $ownerReady = $true; break }
       } catch { }
       Start-Sleep -Seconds 1
     }
@@ -366,6 +471,9 @@ try {
     $ownerListener = Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue
     if (-not $ownerListener) { throw 'A3: owner shell has no sidecar listener' }
     $a3SidecarPid = $ownerListener[0].OwningProcess
+    # Warm startup: this shell starts on the database the first run created.
+    Write-Host "METRIC time_to_health_ms=$($warmWatch.ElapsedMilliseconds) startup=warm"
+    Write-RamMetrics -Startup 'warm' -ShellPid $ownerP.Id -SidecarPids @($a3SidecarPid)
     Write-Host "A3 OWNER OK: shell $($ownerP.Id) owns sidecar PID $a3SidecarPid"
 
     # Kill the shell forcibly. The Job Object must take the server with it.
