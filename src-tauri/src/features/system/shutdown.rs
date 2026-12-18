@@ -50,15 +50,29 @@ pub fn timing_safe_equal_strings(a: &str, b: &str) -> bool {
   timing_safe_equal_bytes(a.as_bytes(), b.as_bytes())
 }
 
+/// Byte-level constant-time comparison with an optimizer barrier.
+///
+/// `std::hint::black_box` is an **optimization barrier, not a formal
+/// constant-time guarantee**: it stops LLVM from turning the XOR
+/// accumulator into an early-exit comparison in release builds, but it
+/// does not promise branch-free machine code on every target. The
+/// non-empty and length checks stay exactly as Bun's
+/// `timingSafeEqualStrings` has them (`shutdown.ts:12-20`), so a
+/// differing length is rejected before any byte is compared and the
+/// length itself still leaks — accepted Bun parity, not an oversight.
+/// The empty check fails closed: an absent header and an unconfigured
+/// token must never compare equal.
 fn timing_safe_equal_bytes(a: &[u8], b: &[u8]) -> bool {
   if a.is_empty() || b.is_empty() || a.len() != b.len() {
     return false;
   }
   let mut diff: u8 = 0;
   for (x, y) in a.iter().zip(b.iter()) {
-    diff |= x ^ y;
+    // The barrier keeps the accumulator opaque to LLVM so it cannot
+    // rewrite the loop as an early-exit comparison.
+    diff |= std::hint::black_box(x ^ y);
   }
-  diff == 0
+  std::hint::black_box(diff) == 0
 }
 
 /// `GET /api/shutdown/token` (`shutdown.ts:42-47`).
@@ -135,5 +149,45 @@ mod tests {
     assert!(!timing_safe_equal_strings("", "configured-token"));
     assert!(!timing_safe_equal_strings("provided-token", ""));
     assert!(timing_safe_equal_strings("café", "café"));
+  }
+
+  // The XOR accumulator must reject a difference at the first, middle
+  // and last byte alike: a position-dependent result would mean the
+  // barrier rewrite reintroduced an early exit.
+  #[test]
+  fn timing_safe_equal_bytes_rejects_first_middle_last_difference() {
+    let token = *b"0123456789abcdef";
+    assert!(timing_safe_equal_bytes(&token, &token));
+    for index in [0, token.len() / 2, token.len() - 1] {
+      let mut other = token;
+      other[index] ^= 0x01;
+      assert!(
+        !timing_safe_equal_bytes(&token, &other),
+        "difference at byte {index} must not compare equal"
+      );
+    }
+  }
+
+  #[test]
+  fn timing_safe_equal_bytes_is_fail_closed_and_length_sensitive() {
+    assert!(!timing_safe_equal_bytes(b"", b""));
+    assert!(!timing_safe_equal_bytes(b"", b"token"));
+    assert!(!timing_safe_equal_bytes(b"token", b""));
+    assert!(!timing_safe_equal_bytes(b"token", b"tokens"));
+    assert!(!timing_safe_equal_bytes(b"tokens", b"token"));
+  }
+
+  // The route compares the `x-rtwiki-shutdown-token` header bytes
+  // (`&[u8]`) against `AppState::shutdown_token` (`String::as_bytes`):
+  // prove that exact pair still compares correctly through the barrier.
+  #[test]
+  fn timing_safe_equal_bytes_compares_route_token_types() {
+    let configured = String::from("8f14e45f-ceea-467f-a8e1-8b6b0d1f2a3c");
+    let header = configured.as_bytes().to_vec();
+    assert!(timing_safe_equal_bytes(&header, configured.as_bytes()));
+
+    let wrong = b"8f14e45f-ceea-467f-a8e1-8b6b0d1f2a3d";
+    assert!(!timing_safe_equal_bytes(wrong, configured.as_bytes()));
+    assert!(!timing_safe_equal_bytes(&[], configured.as_bytes()));
   }
 }
