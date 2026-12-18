@@ -19,7 +19,9 @@ use super::models::{
 };
 use super::presets;
 use super::repo::{self, with_immediate_tx};
+use super::snapshot;
 use crate::core::db::DbWorker;
+use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
 /// `nowIso` (`schedule-service.ts:24-26`): `new Date().toISOString()`.
@@ -291,11 +293,18 @@ fn template_to_reminder(template: &ReminderTemplate, created_at: &str) -> Remind
 /// existing entries/reminders first (the unqualified deletes in
 /// `repo.rs`); `add` inserts alongside them. One transaction, so a
 /// failure leaves the timetable untouched.
+///
+/// Before a `replace` deletes anything, a verified snapshot of the
+/// database is written under `data/backups/` ([`snapshot`]); a snapshot
+/// that cannot be created or verified refuses the replace. Returns the
+/// snapshot path (`None` for `add`) so the route can record it.
 pub async fn apply_preset(
   worker: &DbWorker,
+  data_dir: &Path,
   source: PresetSource,
   mode: PresetApplyMode,
-) -> ScheduleResult<()> {
+) -> ScheduleResult<Option<PathBuf>> {
+  let data_dir = data_dir.to_path_buf();
   repo::run(worker, move |conn| {
     let data = resolve_preset_data(conn, &source)?;
     let created_at = now_iso();
@@ -309,6 +318,17 @@ pub async fn apply_preset(
       .iter()
       .map(|template| template_to_reminder(template, &created_at))
       .collect();
+    // Same worker job as the deletes, so nothing can be written between the
+    // snapshot and the replace it protects.
+    let snapshot = if mode == PresetApplyMode::Replace {
+      Some(snapshot::create_pre_preset_snapshot(
+        conn,
+        &data_dir,
+        chrono::Utc::now(),
+      )?)
+    } else {
+      None
+    };
     with_immediate_tx(conn, |conn| {
       if mode == PresetApplyMode::Replace {
         repo::delete_all_schedule_entries(conn)?;
@@ -317,7 +337,8 @@ pub async fn apply_preset(
       repo::bulk_insert_schedule_entries(conn, &entries)?;
       repo::bulk_insert_reminders(conn, &reminders)?;
       Ok(())
-    })
+    })?;
+    Ok(snapshot)
   })
   .await
 }

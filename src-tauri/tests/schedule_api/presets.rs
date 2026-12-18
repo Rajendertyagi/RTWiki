@@ -1,4 +1,10 @@
 use super::*;
+use rtwiki_lib::core::config::PRE_PRESET_SNAPSHOT_PREFIX;
+use rtwiki_lib::features::backup::{
+  list_pre_preset_snapshots, quick_check_file, resolve_backup_candidate,
+};
+use rtwiki_lib::features::schedule::SNAPSHOT_FAILED_MESSAGE;
+use rusqlite::{Connection, OpenFlags};
 
 // ---------------------------------------------------------------------------
 // Presets CRUD
@@ -306,6 +312,123 @@ async fn preset_apply_replace_percent_decoded_confirm() {
   .await;
   assert_eq!(res.status, StatusCode::OK, "{}", res.body);
   assert_eq!(entry_count(&fx.router).await, 0);
+}
+
+#[tokio::test]
+async fn preset_apply_replace_writes_a_verified_snapshot_first() {
+  let fx = make_fixture();
+  create_entry_ok(&fx.router, weekly_entry()).await;
+  create_reminder_ok(
+    &fx.router,
+    json!({"title": "Existing", "dueDatetime": "2026-10-01T09:00"}),
+  )
+  .await;
+
+  // The replace deletes both tables, but a snapshot of them is written first.
+  let res = post_json(
+    &fx.router,
+    "/api/schedule/presets/apply?confirm=permanent",
+    &json!({"source": {"type": "builtin", "key": "builtin:blank"}, "mode": "replace"}),
+  )
+  .await;
+  assert_eq!(res.status, StatusCode::OK, "{}", res.body);
+  assert_eq!(json_body(&res), json!({"ok": true}), "response parity");
+  assert_eq!(entry_count(&fx.router).await, 0);
+  assert_eq!(reminder_count(&fx.router).await, 0);
+
+  let snapshots = list_pre_preset_snapshots(&fx.data_dir);
+  assert_eq!(snapshots.len(), 1, "{snapshots:?}");
+  let snapshot_file = &snapshots[0];
+  let name = snapshot_file.filename.clone();
+  assert!(name.starts_with(PRE_PRESET_SNAPSHOT_PREFIX), "{name}");
+
+  // It really is the pre-replace database.
+  let snapshot = Connection::open_with_flags(&snapshot_file.path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+    .expect("open");
+  let entries: i64 = snapshot
+    .query_row("SELECT count(*) FROM schedule_entries", [], |row| {
+      row.get(0)
+    })
+    .expect("entries");
+  let reminders: i64 = snapshot
+    .query_row("SELECT count(*) FROM reminders", [], |row| row.get(0))
+    .expect("reminders");
+  assert_eq!((entries, reminders), (1, 1));
+  drop(snapshot);
+
+  // And it is restorable through the existing backup surface: any bare
+  // filename inside backups/ resolves as a candidate, and the file verifies.
+  // (The full inspect/restore route is covered in the backup suites.)
+  assert_eq!(
+    resolve_backup_candidate(&fx.data_dir, &name).expect("candidate"),
+    snapshot_file.path
+  );
+  assert_eq!(quick_check_file(&snapshot_file.path), Ok(true));
+}
+
+#[tokio::test]
+async fn preset_apply_add_mode_writes_no_snapshot() {
+  let fx = make_fixture();
+  let res = post_json(
+    &fx.router,
+    "/api/schedule/presets/apply",
+    &json!({"source": {"type": "builtin", "key": "builtin:school"}, "mode": "add"}),
+  )
+  .await;
+  assert_eq!(res.status, StatusCode::OK, "{}", res.body);
+  assert_eq!(entry_count(&fx.router).await, 4);
+  assert!(
+    list_pre_preset_snapshots(&fx.data_dir).is_empty(),
+    "add mode deletes nothing, so there is nothing to recover"
+  );
+}
+
+#[tokio::test]
+async fn repeated_replaces_keep_only_three_snapshots() {
+  let fx = make_fixture();
+  for _ in 0..4 {
+    let res = post_json(
+      &fx.router,
+      "/api/schedule/presets/apply?confirm=permanent",
+      &json!({"source": {"type": "builtin", "key": "builtin:blank"}, "mode": "replace"}),
+    )
+    .await;
+    assert_eq!(res.status, StatusCode::OK, "{}", res.body);
+  }
+  assert_eq!(list_pre_preset_snapshots(&fx.data_dir).len(), 3);
+}
+
+#[tokio::test]
+async fn a_failed_snapshot_refuses_the_replace_and_keeps_the_timetable() {
+  let fx = make_fixture();
+  create_entry_ok(&fx.router, weekly_entry()).await;
+  // A file where the backups directory belongs: the snapshot cannot be
+  // written, so the destructive replace must be refused.
+  std::fs::create_dir_all(&fx.data_dir).expect("data dir");
+  std::fs::write(fx.data_dir.join("backups"), b"not a directory").expect("blocker");
+
+  let res = post_json(
+    &fx.router,
+    "/api/schedule/presets/apply?confirm=permanent",
+    &json!({"source": {"type": "builtin", "key": "builtin:blank"}, "mode": "replace"}),
+  )
+  .await;
+  assert_eq!(
+    res.status,
+    StatusCode::INTERNAL_SERVER_ERROR,
+    "{}",
+    res.body
+  );
+  assert_eq!(
+    json_body(&res),
+    json!({"error": SNAPSHOT_FAILED_MESSAGE}),
+    "the refusal explains itself"
+  );
+  assert_eq!(
+    entry_count(&fx.router).await,
+    1,
+    "nothing was deleted without a snapshot"
+  );
 }
 
 #[tokio::test]

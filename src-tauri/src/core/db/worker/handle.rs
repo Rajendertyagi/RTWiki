@@ -197,6 +197,19 @@ impl DbWorker {
     }
   }
 
+  /// The database file this worker owns. The spec is kept after a close so a
+  /// reopen reuses it, so this is also the path a closed handle will reopen.
+  /// Callers that need their own short-lived connection (a backup's
+  /// `VACUUM INTO`) take it from here instead of re-deriving it from a
+  /// directory.
+  pub fn database_path(&self) -> Option<PathBuf> {
+    self
+      .spec
+      .lock()
+      .ok()
+      .and_then(|guard| guard.as_ref().map(|spec| spec.db_path.clone()))
+  }
+
   /// True once shutdown has begun (no further jobs are accepted).
   pub fn is_shutdown(&self) -> bool {
     let Ok(state) = self.lifecycle.lock() else {

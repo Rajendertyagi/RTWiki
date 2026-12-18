@@ -30,6 +30,10 @@ pub(super) fn validation_error(message: &str) -> Response {
 pub(super) fn schedule_error_response(err: &ScheduleError) -> Response {
   match err {
     ScheduleError::Validation(message) => validation_error(message),
+    // A refused replace: the message is deliberate and user-facing (it
+    // explains that nothing was deleted), so it is returned, unlike a
+    // database detail.
+    ScheduleError::Snapshot(message) => json_error(StatusCode::INTERNAL_SERVER_ERROR, message),
     ScheduleError::Database(_) => internal_error_response(),
   }
 }

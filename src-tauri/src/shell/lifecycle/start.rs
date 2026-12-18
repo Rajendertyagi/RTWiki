@@ -32,6 +32,7 @@ impl Lifecycle {
       stop_accepting,
       existing_instance_probe,
       restore_gate,
+      backup_gate,
     } = options;
 
     // 1. Running-copy probe before touching anything. The caller may have
@@ -234,6 +235,7 @@ impl Lifecycle {
         stopped: AtomicBool::new(false),
         restore_gate: restore_gate
           .unwrap_or_else(|| crate::features::backup::restore_gate().clone()),
+        backup_gate: backup_gate.unwrap_or_else(|| crate::features::backup::backup_gate().clone()),
         shutdown: AsyncMutex::new(None),
       }),
       report,

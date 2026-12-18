@@ -21,6 +21,11 @@ pub enum ScheduleError {
   /// `ScheduleValidationError`, `schedule-service.ts:22`).
   #[error("{0}")]
   Validation(String),
+  /// A pre-replace recovery snapshot could not be created or verified, so
+  /// the destructive replace was refused and the timetable is untouched.
+  /// The message is user-facing and carries no path or SQLite text.
+  #[error("{0}")]
+  Snapshot(String),
   /// Any core/database failure, wrapped so rusqlite types never leak.
   #[error(transparent)]
   Database(#[from] crate::core::error::CoreError),

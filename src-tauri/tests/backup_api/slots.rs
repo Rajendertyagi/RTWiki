@@ -103,26 +103,79 @@ async fn taking_a_slot_leaves_the_other_slots_untouched() {
   );
 }
 
+/// The VACUUM runs on its own read-only connection now, so an open write
+/// transaction on the worker no longer blocks it -- and the backup contains
+/// only committed state, never the uncommitted rows.
 #[tokio::test]
-async fn a_failed_write_preserves_the_previous_good_backup() {
+async fn an_uncommitted_worker_transaction_does_not_block_the_backup() {
+  use rusqlite::OptionalExtension;
+
+  let _guard = test_guard().await;
+  let fx = make_fixture();
+  set_marker(&fx.worker, "test.marker", "\"committed\"").await;
+
+  // A write transaction left open across jobs on the worker connection.
+  fx.worker
+    .submit(|conn| {
+      conn.execute_batch(
+        "BEGIN IMMEDIATE;
+         INSERT INTO settings (key, value) VALUES ('test.uncommitted', '\"no\"');",
+      )?;
+      Ok(())
+    })
+    .await
+    .expect("open transaction");
+
+  let (path, _) = take_backup(&fx, BackupSlot::Daily).await;
+  let backup = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY).expect("open");
+  let committed: String = backup
+    .query_row(
+      "SELECT value FROM settings WHERE key = 'test.marker'",
+      [],
+      |row| row.get(0),
+    )
+    .expect("committed marker");
+  assert_eq!(committed, "\"committed\"");
+  let leaked: Option<String> = backup
+    .query_row(
+      "SELECT value FROM settings WHERE key = 'test.uncommitted'",
+      [],
+      |row| row.get(0),
+    )
+    .optional()
+    .expect("query");
+  assert_eq!(leaked, None, "an uncommitted row is not in the backup");
+  drop(backup);
+
+  // Roll the injected transaction back so the worker shuts down cleanly.
+  fx.worker
+    .submit(|conn| {
+      conn.execute_batch("ROLLBACK")?;
+      Ok(())
+    })
+    .await
+    .expect("rollback");
+}
+
+/// A write that fails after the VACUUM (the rename onto a slot another
+/// handle holds open without sharing) leaves the previous good backup
+/// byte-for-byte intact.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_failed_rename_preserves_the_previous_good_backup() {
+  use std::os::windows::fs::OpenOptionsExt;
+
   let _guard = test_guard().await;
   let fx = make_fixture();
   set_marker(&fx.worker, "test.marker", "\"good\"").await;
   let (path, _) = take_backup(&fx, BackupSlot::Daily).await;
   let good_bytes = std::fs::read(&path).expect("good bytes");
 
-  // Leave a write transaction open on the worker connection. VACUUM refuses
-  // to run inside one ("cannot VACUUM from within a transaction") -- the
-  // documented hazard the Bun service comments about -- so this is a real
-  // failure of the VACUUM itself, after the previous backup is in place.
-  fx.worker
-    .submit(|conn| {
-      conn.execute_batch("BEGIN IMMEDIATE")?;
-      Ok(())
-    })
-    .await
-    .expect("open transaction");
-
+  let held = std::fs::OpenOptions::new()
+    .read(true)
+    .share_mode(0)
+    .open(&path)
+    .expect("hold the slot");
   let outcome = create_backup(
     &fx.worker,
     &fx.data_dir(),
@@ -136,6 +189,7 @@ async fn a_failed_write_preserves_the_previous_good_backup() {
     other => panic!("expected a write failure: {other:?}"),
   }
   assert!(!partial_path_for(&fx.data_dir(), BackupSlot::Daily).exists());
+  drop(held);
 
   // The previous good backup is byte-for-byte intact and still opens.
   assert_eq!(std::fs::read(&path).expect("slot"), good_bytes);
@@ -149,16 +203,6 @@ async fn a_failed_write_preserves_the_previous_good_backup() {
     )
     .expect("marker");
   assert_eq!(marker, "\"good\"");
-  drop(survivor);
-
-  // Roll the injected transaction back so the worker shuts down cleanly.
-  fx.worker
-    .submit(|conn| {
-      conn.execute_batch("ROLLBACK")?;
-      Ok(())
-    })
-    .await
-    .expect("rollback");
 }
 
 #[tokio::test]

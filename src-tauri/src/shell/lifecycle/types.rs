@@ -1,7 +1,7 @@
 use super::super::startup::ExistingInstanceProbe;
 use crate::core::db::DbWorker;
 use crate::core::logging::SharedLogger;
-use crate::features::backup::{BackupSchedule, RestoreGate};
+use crate::features::backup::{BackupGate, BackupSchedule, RestoreGate};
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
@@ -36,6 +36,9 @@ pub struct LifecycleOptions {
   /// The restore gate shutdown must respect. `None` uses the process-wide
   /// gate; tests pass an isolated one.
   pub restore_gate: Option<RestoreGate>,
+  /// The backup gate shutdown must interrupt and wait on. `None` uses the
+  /// process-wide gate; tests pass an isolated one.
+  pub backup_gate: Option<BackupGate>,
 }
 
 impl LifecycleOptions {
@@ -57,6 +60,7 @@ impl LifecycleOptions {
       stop_accepting: None,
       existing_instance_probe: None,
       restore_gate: None,
+      backup_gate: None,
     }
   }
 }
@@ -130,6 +134,8 @@ pub struct Lifecycle {
   pub(super) stopped: AtomicBool,
   /// The gate a restore holds while it swaps the database.
   pub(super) restore_gate: RestoreGate,
+  /// The gate a backup holds while it vacuums the database.
+  pub(super) backup_gate: BackupGate,
   /// `None` until shutdown runs; the settled outcome afterwards. Held across
   /// the sequence so a second caller waits for the same result.
   pub(super) shutdown: AsyncMutex<Option<ShutdownOutcome>>,

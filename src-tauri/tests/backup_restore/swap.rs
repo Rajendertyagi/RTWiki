@@ -60,6 +60,43 @@ async fn restore_moves_the_database_and_its_wal_sidecars_aside() {
 }
 
 #[tokio::test]
+async fn a_held_backup_gate_refuses_the_restore_before_anything_moves() {
+  let _guard = test_guard().await;
+  let fx = make_fixture();
+  insert_page(&fx.worker, "p1", "Kept").await;
+  take_backup(&fx).await;
+
+  let held = backup_gate().acquire().await;
+  let ops = RecordingOps::new();
+  let outcome = perform_restore_with(
+    &fx.worker,
+    &fx.data_dir(),
+    "rtwiki-backup-daily",
+    shared_logger(&fx.logger),
+    chrono::Utc::now(),
+    &ops,
+    Duration::from_millis(50),
+  )
+  .await;
+  match &outcome {
+    RestoreOutcome::Err(RestoreFailure::SwapFailed {
+      detail,
+      reopen_error,
+    }) => {
+      assert!(detail.contains("backup"), "{detail}");
+      assert_eq!(*reopen_error, None);
+    }
+    other => panic!("expected a swap failure: {other:?}"),
+  }
+  assert!(
+    !fx.worker.is_shutdown(),
+    "the database was never closed while a backup read it"
+  );
+  assert_eq!(page_titles(&fx.database_path()), ["Kept"]);
+  drop(held);
+}
+
+#[tokio::test]
 async fn a_second_restore_of_the_same_slot_is_possible() {
   let _guard = test_guard().await;
   let fx = make_fixture();

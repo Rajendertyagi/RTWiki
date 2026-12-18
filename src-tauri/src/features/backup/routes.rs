@@ -34,7 +34,9 @@
 //! middleware, matching Bun: an empty data directory is the default test
 //! instance, which must report unavailability rather than write anywhere.
 
-use super::backup_service::{create_backup, list_backups, slot_filename};
+use super::backup_service::{
+  create_backup, list_backups, list_pre_preset_snapshots, slot_filename,
+};
 use super::models::{path_for_json, BackupOutcome, BackupSlot};
 use super::restore_service::{inspect_backup, perform_restore, RestoreOutcome};
 use super::schedule::due_slots;
@@ -137,6 +139,10 @@ async fn get_backup(State(state): State<Arc<AppState>>) -> Response {
     return unavailable();
   }
   let backups = list_backups(&state.config.data_dir);
+  // The pre-preset timetable snapshots sit in the same directory and are
+  // accepted by the inspect/restore routes; listed here so a recovery UI can
+  // offer them. Additive field, ignored by clients that predate it.
+  let pre_preset = list_pre_preset_snapshots(&state.config.data_dir);
   let settings = match settings_service::read_backup_settings(&state.db).await {
     Ok(settings) => settings,
     Err(_) => return internal_error_response(),
@@ -157,6 +163,7 @@ async fn get_backup(State(state): State<Arc<AppState>>) -> Response {
     "settings": settings.to_json(),
     "due": due.iter().map(|slot| slot.as_str()).collect::<Vec<_>>(),
     "filenames": Value::Object(filenames),
+    "prePreset": pre_preset.iter().map(|file| file.to_json()).collect::<Vec<_>>(),
   }))
   .into_response()
 }

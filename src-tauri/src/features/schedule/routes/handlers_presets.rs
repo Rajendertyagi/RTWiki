@@ -16,6 +16,7 @@ use axum::{
   response::{IntoResponse, Response},
   Json,
 };
+use serde_json::json;
 use std::sync::Arc;
 
 /// `GET /api/schedule/presets` (`schedule-presets.ts:20-27`).
@@ -107,8 +108,28 @@ pub(crate) async fn apply_preset(
       "confirmation_required",
     );
   }
-  match service::apply_preset(&state.db, source, mode).await {
-    Ok(()) => Json(serde_json::json!({"ok": true})).into_response(),
+  match service::apply_preset(&state.db, &state.config.data_dir, source, mode).await {
+    Ok(snapshot) => {
+      if let Some(path) = snapshot {
+        // The snapshot is restorable through the existing backup
+        // inspect/restore routes by filename. Only the filename is logged:
+        // the backups directory carries the user's name (SECURITY.md §10).
+        state.logger.info(
+          "Timetable snapshot written before replacing the preset",
+          &[
+            ("event", json!("schedule_preset_snapshot")),
+            (
+              "snapshot",
+              json!(path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default()),
+            ),
+          ],
+        );
+      }
+      Json(serde_json::json!({"ok": true})).into_response()
+    }
     Err(err) => schedule_error_response(&err),
   }
 }

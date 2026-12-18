@@ -65,6 +65,12 @@ pub const BACKUP_FILENAME_PREFIX: &str = "rtwiki-backup-";
 /// `src/shared/constants/index.ts:471`).
 pub const BACKUP_PARTIAL_SUFFIX: &str = ".partial";
 
+/// Name prefix and extension of the timetable snapshot taken before a
+/// destructive preset replace, stored in `data/backups/` beside the slot
+/// backups so the existing inspect/restore routes can reach it by filename.
+pub const PRE_PRESET_SNAPSHOT_PREFIX: &str = "rtwiki-pre-preset-";
+pub const PRE_PRESET_SNAPSHOT_SUFFIX: &str = ".sqlite";
+
 /// Backup schedule cadence: a periodic check plus a kickoff shortly after
 /// startup (`BACKUP_CHECK_INTERVAL_MS` / `BACKUP_STARTUP_KICKOFF_MS`,
 /// `src/shared/constants/index.ts:487-488`).

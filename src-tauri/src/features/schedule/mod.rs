@@ -9,6 +9,7 @@ pub mod presets;
 pub mod repo;
 pub mod routes;
 pub mod service;
+pub mod snapshot;
 
 pub use models::{
   default_period_notifications, default_reminder_notifications, PeriodNotificationPrefs,
@@ -18,3 +19,8 @@ pub use models::{
 };
 pub use presets::{builtin_presets, get_builtin_preset};
 pub use routes::{presets_router, schedule_router};
+pub use service::apply_preset;
+pub use snapshot::{
+  create_pre_preset_snapshot, prune_pre_preset_snapshots, PRE_PRESET_SNAPSHOT_KEEP,
+  SNAPSHOT_FAILED_MESSAGE,
+};

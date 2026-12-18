@@ -1,3 +1,4 @@
+use super::super::backup_gate;
 use super::super::models::{BackupCandidate, InspectOutcome, ValidationOutcome};
 use super::candidate::inspect_backup;
 use super::file_ops::{RealRestoreFileOps, RestoreFileOps};
@@ -90,6 +91,28 @@ pub async fn perform_restore_with(
   let source = candidate.path;
   let live = data_dir.join(DATABASE_FILENAME);
   let pre_restore = pre_restore_path(data_dir, now);
+
+  // A running backup's read-only connection keeps a read transaction open:
+  // on Windows it holds the database file (the renames below would fail with
+  // a sharing violation) and it keeps the WAL from being truncated (the
+  // close's checkpoint would report busy). Interrupt the VACUUM, wait for it
+  // to let go, and keep the gate for the whole close-and-swap so no backup
+  // can start in between. A backup that will not stop within the deadline
+  // means the database is not touched at all.
+  let Some(_backup) = backup_gate().lock_after_interrupt(deadline).await else {
+    return RestoreOutcome::Err(RestoreFailure::SwapFailed {
+      detail: "a backup is still running; the database was not moved".to_string(),
+      reopen_error: None,
+    });
+  };
+  if !backup_gate().wait_vacuum_idle(deadline).await {
+    return RestoreOutcome::Err(RestoreFailure::SwapFailed {
+      detail:
+        "a backup's database read did not stop within the deadline; the database was not moved"
+          .to_string(),
+      reopen_error: None,
+    });
+  }
 
   // The connection is closed *before* anything is moved, not after. If it
   // cannot close within the deadline the files may still be held open, so

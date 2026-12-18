@@ -1,7 +1,7 @@
 use super::super::models::{
-  BackupSlot, BackupSlotFile, BACKUP_FILENAME_PREFIX, BACKUP_PARTIAL_SUFFIX,
+  BackupSlot, BackupSlotFile, BackupSnapshotFile, BACKUP_FILENAME_PREFIX, BACKUP_PARTIAL_SUFFIX,
 };
-use crate::core::config::BACKUPS_DIR;
+use crate::core::config::{BACKUPS_DIR, PRE_PRESET_SNAPSHOT_PREFIX, PRE_PRESET_SNAPSHOT_SUFFIX};
 use crate::core::logging::Logger;
 use serde_json::json;
 use std::path::{Path, PathBuf};
@@ -108,4 +108,42 @@ pub fn list_backups(data_dir: &Path) -> Vec<BackupSlotFile> {
       }
     })
     .collect()
+}
+
+/// Every pre-preset timetable snapshot in the backups directory, newest
+/// first. The file time decides, with the timestamped name as a tie-break (a
+/// same-millisecond collision appends `-2`, which sorts before the base name,
+/// so the name alone is not a reliable order). An unreadable directory lists
+/// nothing -- the overview then shows no snapshots rather than failing.
+pub fn list_pre_preset_snapshots(data_dir: &Path) -> Vec<BackupSnapshotFile> {
+  let Ok(entries) = std::fs::read_dir(backups_dir_for(data_dir)) else {
+    return Vec::new();
+  };
+  let mut snapshots: Vec<BackupSnapshotFile> = entries
+    .filter_map(|entry| entry.ok())
+    .filter_map(|entry| {
+      let filename = entry.file_name().to_string_lossy().into_owned();
+      if !filename.starts_with(PRE_PRESET_SNAPSHOT_PREFIX)
+        || !filename.ends_with(PRE_PRESET_SNAPSHOT_SUFFIX)
+      {
+        return None;
+      }
+      let stat = entry.metadata().ok()?;
+      if !stat.is_file() {
+        return None;
+      }
+      Some(BackupSnapshotFile {
+        filename,
+        path: entry.path(),
+        byte_size: stat.len(),
+        modified_at: stat.modified().ok().map(iso_string),
+      })
+    })
+    .collect();
+  snapshots.sort_by(|a, b| {
+    b.modified_at
+      .cmp(&a.modified_at)
+      .then_with(|| b.filename.cmp(&a.filename))
+  });
+  snapshots
 }

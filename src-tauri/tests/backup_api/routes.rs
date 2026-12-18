@@ -22,6 +22,40 @@ async fn get_overview_returns_slots_settings_due_and_filenames() {
   assert_eq!(body["filenames"]["daily"], json!("rtwiki-backup-daily"));
   assert_eq!(body["filenames"]["weekly"], json!("rtwiki-backup-weekly"));
   assert_eq!(body["filenames"]["monthly"], json!("rtwiki-backup-monthly"));
+  assert_eq!(
+    body["prePreset"],
+    json!([]),
+    "no timetable snapshots yet; the field is additive"
+  );
+}
+
+#[tokio::test]
+async fn the_overview_lists_pre_preset_snapshots_newest_first() {
+  let _guard = test_guard().await;
+  let fx = make_fixture();
+  std::fs::create_dir_all(fx.backups_dir()).expect("backups dir");
+  let older = "rtwiki-pre-preset-2026-12-18T10-00-00-000Z.sqlite";
+  let newer = "rtwiki-pre-preset-2026-12-18T11-00-00-000Z.sqlite";
+  for name in [older, newer] {
+    std::fs::write(fx.backups_dir().join(name), b"SQLite format 3\0").expect("snapshot");
+  }
+  // A slot file and an unrelated file are not snapshots.
+  std::fs::write(fx.backups_dir().join("rtwiki-backup-daily"), b"slot").expect("slot");
+  std::fs::write(fx.backups_dir().join("notes.txt"), b"other").expect("other");
+
+  let overview = get(&fx.router, "/api/backup").await.json();
+  let snapshots = overview["prePreset"].as_array().expect("prePreset");
+  let names: Vec<&str> = snapshots
+    .iter()
+    .map(|snapshot| snapshot["filename"].as_str().expect("filename"))
+    .collect();
+  assert_eq!(names, [newer, older]);
+  assert_eq!(snapshots[0]["byteSize"], json!(16));
+  assert!(snapshots[0]["modifiedAt"].is_string());
+  assert!(snapshots[0]["path"]
+    .as_str()
+    .expect("path")
+    .ends_with(&format!("backups/{newer}")));
 }
 
 #[tokio::test]

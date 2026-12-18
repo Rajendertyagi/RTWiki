@@ -24,8 +24,8 @@ use rtwiki_lib::core::db::DbWorker;
 use rtwiki_lib::core::logging::{LogContext, Logger, SharedLogger};
 use rtwiki_lib::core::state::AppState;
 use rtwiki_lib::features::backup::{
-  create_backup, perform_restore, perform_restore_with, pre_restore_path, BackupOutcome,
-  BackupSlot, RealRestoreFileOps, RestoreFailure, RestoreFileOps, RestoreOutcome,
+  backup_gate, create_backup, perform_restore, perform_restore_with, pre_restore_path,
+  BackupOutcome, BackupSlot, RealRestoreFileOps, RestoreFailure, RestoreFileOps, RestoreOutcome,
 };
 use rtwiki_lib::http::build_router;
 use rusqlite::{Connection, OpenFlags};

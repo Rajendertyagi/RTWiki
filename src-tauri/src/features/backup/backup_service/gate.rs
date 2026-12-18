@@ -1,0 +1,261 @@
+//! The process-wide backup gate.
+//!
+//! It has two jobs:
+//!
+//! - **Serialise backups.** `VACUUM INTO` now runs on its own short-lived
+//!   connection off the DB worker, so the remove-partial / vacuum / verify /
+//!   rename sequence around it is no longer serialised by the worker's job
+//!   queue. Without a gate, two concurrent backups of the same slot could
+//!   interleave their filesystem steps and make both fail (the second removes
+//!   the first's in-progress file, then the first's rename finds nothing).
+//!   Backups are rare, so process-wide serialisation costs nothing real.
+//! - **Let restore and quit interrupt or await one.** The backup's read-only
+//!   connection keeps a read transaction open for the whole VACUUM: on Windows
+//!   that holds the database file open (a restore's renames fail with a
+//!   sharing violation) and it keeps the WAL from being truncated (the
+//!   shutdown `wal_checkpoint(TRUNCATE)` reports busy). Restore and the
+//!   shutdown sequence therefore take this gate before `DbWorker::close()`,
+//!   interrupting the running VACUUM through its [`InterruptHandle`].
+//!
+//! The gate tracks two things separately because they can outlive each other:
+//! the operation lock (held by the async backup flow) and the running VACUUM
+//! (held by the blocking task itself). A cancelled backup future releases the
+//! lock while `spawn_blocking` keeps the VACUUM running; waiting on the
+//! running count is what still protects the database file in that case. It is
+//! a count, not a flag, because that cancelled VACUUM can overlap the next
+//! backup, and each VACUUM's interrupt handle is registered under its own id so
+//! one finishing cannot clear the other's.
+
+use rusqlite::InterruptHandle;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
+use tokio::sync::{Mutex as AsyncMutex, Notify};
+
+/// How often a wait for the VACUUM retries the interrupt. The handle is
+/// installed by the blocking task itself, so an interrupt issued just before
+/// that would otherwise be lost; retrying closes the race.
+const INTERRUPT_RETRY: Duration = Duration::from_millis(50);
+
+struct GateInner {
+  lock: AsyncMutex<()>,
+  /// Number of running `VACUUM INTO`s, maintained by the blocking tasks.
+  /// Separate from `lock` because a detached VACUUM can outlive a cancelled
+  /// backup future.
+  vacuum_running: AtomicUsize,
+  vacuum_done: Notify,
+  next_interrupt_id: AtomicU64,
+  /// The running vacuums' interrupt handles, each under its own id.
+  interrupts: Mutex<Vec<(u64, InterruptHandle)>>,
+}
+
+/// The gate handle. Cloning shares the same process-wide state, so a test can
+/// construct an isolated gate while production uses [`backup_gate`].
+#[derive(Clone)]
+pub struct BackupGate {
+  inner: Arc<GateInner>,
+}
+
+/// Held for the whole backup operation; serialises backups and keeps restore
+/// and shutdown out while the `.partial` file dance runs.
+pub struct BackupGuard<'a> {
+  _lock: tokio::sync::MutexGuard<'a, ()>,
+}
+
+/// Marks one running VACUUM; the count drops on drop from the blocking task.
+pub struct VacuumActivity {
+  gate: BackupGate,
+}
+
+impl BackupGate {
+  pub fn new() -> Self {
+    Self {
+      inner: Arc::new(GateInner {
+        lock: AsyncMutex::new(()),
+        vacuum_running: AtomicUsize::new(0),
+        vacuum_done: Notify::new(),
+        next_interrupt_id: AtomicU64::new(0),
+        interrupts: Mutex::new(Vec::new()),
+      }),
+    }
+  }
+
+  /// Acquires the gate for one backup; serialises concurrent backups.
+  pub async fn acquire(&self) -> BackupGuard<'_> {
+    BackupGuard {
+      _lock: self.inner.lock.lock().await,
+    }
+  }
+
+  /// Marks one running VACUUM until the returned guard drops.
+  pub fn vacuum_activity(&self) -> VacuumActivity {
+    self.inner.vacuum_running.fetch_add(1, Ordering::SeqCst);
+    VacuumActivity { gate: self.clone() }
+  }
+
+  /// Registers a running VACUUM's interrupt handle; returns the id to clear.
+  pub fn install_interrupt(&self, handle: InterruptHandle) -> u64 {
+    let id = self.inner.next_interrupt_id.fetch_add(1, Ordering::SeqCst);
+    if let Ok(mut slots) = self.inner.interrupts.lock() {
+      slots.push((id, handle));
+    }
+    id
+  }
+
+  /// Removes the interrupt handle registered under `id`, if it is still there.
+  pub fn clear_interrupt(&self, id: u64) {
+    if let Ok(mut slots) = self.inner.interrupts.lock() {
+      slots.retain(|(slot_id, _)| *slot_id != id);
+    }
+  }
+
+  /// Interrupts every running VACUUM. Safe to call when none runs: it is a
+  /// no-op, exactly as `sqlite3_interrupt` is.
+  pub fn interrupt(&self) {
+    if let Ok(slots) = self.inner.interrupts.lock() {
+      for (_, handle) in slots.iter() {
+        handle.interrupt();
+      }
+    }
+  }
+
+  /// Waits until no `VACUUM INTO` is running, retrying the interrupt so one
+  /// that starts (or installs its handle) after the first call is still
+  /// stopped. Bounded; true when idle.
+  pub async fn wait_vacuum_idle(&self, timeout: Duration) -> bool {
+    let deadline = tokio::time::Instant::now() + timeout;
+    loop {
+      let notified = self.inner.vacuum_done.notified();
+      if self.inner.vacuum_running.load(Ordering::SeqCst) == 0 {
+        return true;
+      }
+      self.interrupt();
+      let wake = deadline.min(tokio::time::Instant::now() + INTERRUPT_RETRY);
+      match tokio::time::timeout_at(wake, notified).await {
+        // Notified: re-check the count.
+        Ok(()) => {}
+        // Timed out: either the retry tick (interrupt again) or the deadline.
+        Err(_) => {
+          if tokio::time::Instant::now() >= deadline {
+            return self.inner.vacuum_running.load(Ordering::SeqCst) == 0;
+          }
+        }
+      }
+    }
+  }
+
+  /// Waits at most `timeout` for the gate itself to be released. True when it
+  /// is free (or became free). The lock is released before returning.
+  pub async fn wait_idle(&self, timeout: Duration) -> bool {
+    match tokio::time::timeout(timeout, self.inner.lock.lock()).await {
+      Ok(guard) => {
+        drop(guard);
+        true
+      }
+      Err(_) => false,
+    }
+  }
+
+  /// Interrupts any in-flight backup, waits for the operation to release the
+  /// gate, and returns it held. The caller keeps the guard while it closes the
+  /// database or swaps files, so no backup can start in between. `None` when
+  /// the backup did not release the gate within `timeout`.
+  pub async fn lock_after_interrupt(&self, timeout: Duration) -> Option<BackupGuard<'_>> {
+    self.interrupt();
+    match tokio::time::timeout(timeout, self.inner.lock.lock()).await {
+      Ok(guard) => Some(BackupGuard { _lock: guard }),
+      Err(_) => None,
+    }
+  }
+}
+
+impl Default for BackupGate {
+  fn default() -> Self {
+    Self::new()
+  }
+}
+
+impl Drop for VacuumActivity {
+  fn drop(&mut self) {
+    self
+      .gate
+      .inner
+      .vacuum_running
+      .fetch_sub(1, Ordering::SeqCst);
+    self.gate.inner.vacuum_done.notify_waiters();
+  }
+}
+
+/// The one gate this process uses.
+pub fn backup_gate() -> &'static BackupGate {
+  static GATE: OnceLock<BackupGate> = OnceLock::new();
+  GATE.get_or_init(BackupGate::new)
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use rusqlite::Connection;
+
+  #[tokio::test]
+  async fn the_gate_serialises_and_the_wait_is_bounded() {
+    let gate = BackupGate::new();
+    let held = gate.acquire().await;
+    assert!(
+      !gate.wait_idle(Duration::from_millis(20)).await,
+      "a held gate is not idle"
+    );
+    drop(held);
+    assert!(
+      gate.wait_idle(Duration::from_millis(50)).await,
+      "after release the wait completes"
+    );
+  }
+
+  #[tokio::test]
+  async fn overlapping_vacuum_activities_keep_the_wait_until_both_drop() {
+    let gate = BackupGate::new();
+    let first = gate.vacuum_activity();
+    let second = gate.vacuum_activity();
+    drop(first);
+    assert!(
+      !gate.wait_vacuum_idle(Duration::from_millis(20)).await,
+      "one vacuum is still running"
+    );
+    drop(second);
+    assert!(
+      gate.wait_vacuum_idle(Duration::from_millis(50)).await,
+      "after the last vacuum ends the wait completes"
+    );
+  }
+
+  /// The interrupt handle really aborts the statement it belongs to: a long
+  /// recursive count is stopped from another thread.
+  #[test]
+  fn interrupt_aborts_a_running_statement() {
+    let gate = BackupGate::new();
+    let conn = Connection::open_in_memory().expect("memory db");
+    conn
+      .execute_batch("CREATE TABLE t (x); INSERT INTO t VALUES (1);")
+      .expect("fixture");
+    let id = gate.install_interrupt(conn.get_interrupt_handle());
+    let worker = std::thread::spawn(move || {
+      conn.query_row(
+        "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 1000000000)
+         SELECT count(*) FROM c",
+        [],
+        |row| row.get::<_, i64>(0),
+      )
+    });
+    std::thread::sleep(Duration::from_millis(50));
+    gate.interrupt();
+    match worker.join().expect("worker joins") {
+      Err(rusqlite::Error::SqliteFailure(code, _)) => {
+        assert_eq!(code.code, rusqlite::ErrorCode::OperationInterrupted)
+      }
+      other => panic!("expected an interrupted statement, got {other:?}"),
+    }
+    gate.clear_interrupt(id);
+    assert!(gate.inner.interrupts.lock().expect("slots").is_empty());
+  }
+}

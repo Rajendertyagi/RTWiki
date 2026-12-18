@@ -85,3 +85,35 @@ impl BackupSlotFile {
     Value::Object(object)
   }
 }
+
+/// A pre-preset timetable snapshot found beside the slot backups
+/// (`rtwiki-pre-preset-<timestamp>.sqlite`). It is an ordinary bare SQLite
+/// file, so the inspect/restore routes accept it by filename exactly like a
+/// slot; this type is only the listing the UI needs to offer it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BackupSnapshotFile {
+  pub filename: String,
+  pub path: PathBuf,
+  pub byte_size: u64,
+  pub modified_at: Option<String>,
+}
+
+impl BackupSnapshotFile {
+  /// The slot listing's field order for a snapshot entry: filename, path,
+  /// byteSize, modifiedAt (no slot -- a snapshot belongs to no period).
+  pub fn to_json(&self) -> Value {
+    let mut object = Map::new();
+    object.insert("filename".to_string(), Value::String(self.filename.clone()));
+    object.insert("path".to_string(), Value::String(path_for_json(&self.path)));
+    object.insert("byteSize".to_string(), Value::from(self.byte_size));
+    object.insert(
+      "modifiedAt".to_string(),
+      self
+        .modified_at
+        .clone()
+        .map(Value::String)
+        .unwrap_or(Value::Null),
+    );
+    Value::Object(object)
+  }
+}

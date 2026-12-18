@@ -113,9 +113,25 @@ impl Lifecycle {
       &[("event", json!("shutdown_server_stopped"))],
     );
 
+    // Phase 1b: a backup may still be reading the database on its own
+    // read-only connection. Interrupt its VACUUM, wait for it, and keep the
+    // gate held across the close below so no new backup can start in
+    // between: a live reader would keep `wal_checkpoint(TRUNCATE)` busy and
+    // hold the file open on Windows. A backup that does not stop in time is
+    // reported and shutdown proceeds -- it is bounded like every other wait.
+    let backup = self.backup_gate.lock_after_interrupt(deadline).await;
+    let vacuum_stopped = self.backup_gate.wait_vacuum_idle(deadline).await;
+    if backup.is_none() || !vacuum_stopped {
+      self.logger.warn(
+        "A backup did not stop before shutdown",
+        &[("event", json!("shutdown_backup_busy"))],
+      );
+    }
+
     // Phases 2+3: drain the DB queue, full save, close -- busy is reported
     // and the close still proceeds.
     let close = self.worker.close(deadline).await;
+    drop(backup);
     let full_save_ok = Some(close.full_save.ok);
     if close.full_save.ok {
       self.logger.info(

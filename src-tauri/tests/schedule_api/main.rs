@@ -28,6 +28,7 @@ use rtwiki_lib::core::db::DbWorker;
 use rtwiki_lib::core::state::AppState;
 use rtwiki_lib::http::build_router;
 use serde_json::{json, Value};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::time::timeout;
@@ -41,6 +42,10 @@ const DEFAULT_PERIOD_NOTIFICATIONS: &str =
 
 struct Fixture {
   _temp: common::TempDir,
+  /// The data directory the app config points at (`<temp>/base/data`); the
+  /// worker's database is elsewhere, which the snapshot tests prove does not
+  /// matter -- the snapshot target is the configured backups directory.
+  data_dir: PathBuf,
   worker: Arc<DbWorker>,
   _state: Arc<AppState>,
   router: axum::Router,
@@ -68,6 +73,7 @@ fn make_fixture() -> Fixture {
       port: Some(8080),
     },
   );
+  let data_dir = config.data_dir.clone();
   let state = Arc::new(AppState::new(
     config,
     web_dir,
@@ -77,6 +83,7 @@ fn make_fixture() -> Fixture {
   let router = build_router(state.clone()).expect("build router");
   Fixture {
     _temp: temp,
+    data_dir,
     worker,
     _state: state,
     router,

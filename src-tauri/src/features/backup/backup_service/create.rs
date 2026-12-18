@@ -1,5 +1,6 @@
 use super::super::models::{BackupFailure, BackupOutcome, BackupSlot};
 use super::super::validation::{count_attachments_awaiting_bytes, quick_check_file};
+use super::gate::backup_gate;
 use super::paths::{backups_dir_for, ensure_backups_dir, partial_path_for, slot_path};
 use super::space::{
   error_code, error_detail, expected_output_bytes, has_room_for, is_disk_full, remove_if_present,
@@ -7,7 +8,7 @@ use super::space::{
 use crate::core::db::DbWorker;
 use crate::core::error::{CoreError, Result};
 use crate::core::logging::Logger;
-use rusqlite::params;
+use rusqlite::{params, Connection, OpenFlags};
 use serde_json::json;
 use std::path::Path;
 use std::time::Duration;
@@ -19,6 +20,14 @@ use std::time::Duration;
 /// is why the bound stays short.
 const SLOT_RENAME_ATTEMPTS: u32 = 5;
 const SLOT_RENAME_RETRY_DELAY: Duration = Duration::from_millis(100);
+
+/// How long the read-only VACUUM connection waits on a lock before reporting
+/// `SQLITE_BUSY`. A backup is a background convenience: waiting forever on a
+/// checkpoint or schema lock would hold the backup gate -- and thus a restore
+/// or quit that waits on it -- for an unbounded time. Five seconds is long
+/// enough to ride out an ordinary checkpoint, and a busy result is reported as
+/// a classified failure, never thrown.
+const BACKUP_BUSY_TIMEOUT_MS: u64 = 5_000;
 
 /// Renames `from` onto `to`, retrying a transient sharing violation.
 pub(super) async fn rename_with_retry(
@@ -43,29 +52,51 @@ pub(super) async fn rename_with_retry(
   Err(last_error.unwrap_or_else(|| std::io::Error::other("rename made no attempt")))
 }
 
-/// Serialises backup creation in this process.
+/// Opens the short-lived read-only connection the backup's `VACUUM INTO`
+/// runs on.
 ///
-/// Bun's `VACUUM INTO` is synchronous on its single event loop, so the
-/// remove-partial / vacuum / rename sequence is atomic there: no second
-/// request can delete the first one's `.partial` between those steps. In
-/// Rust the VACUUM awaits on the DB worker, so without this gate two
-/// concurrent backups of the same slot could interleave their filesystem
-/// steps and make both fail (the second removes the first's in-progress
-/// file, then the first's rename finds nothing). The DB worker already
-/// serialises the SQL itself; this gate extends that to the file dance
-/// around it. Backups are rare, so process-wide serialisation costs
-/// nothing real.
-fn backup_gate() -> &'static tokio::sync::Mutex<()> {
-  static GATE: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
-  GATE.get_or_init(|| tokio::sync::Mutex::new(()))
+/// `synchronous = FULL` is set on it because that connection is also the one
+/// writing the backup file: the finished file must be durable before the slot
+/// is replaced. `busy_timeout` bounds a contended database (see
+/// [`BACKUP_BUSY_TIMEOUT_MS`]).
+fn open_vacuum_connection(db_path: &Path) -> rusqlite::Result<Connection> {
+  let conn = Connection::open_with_flags(db_path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+  conn.execute_batch("PRAGMA synchronous = FULL")?;
+  conn.busy_timeout(Duration::from_millis(BACKUP_BUSY_TIMEOUT_MS))?;
+  Ok(conn)
+}
+
+/// Runs the backup's `VACUUM INTO` and drops the connection immediately after.
+///
+/// The connection is registered with the backup gate while it runs, so a
+/// restore or quit can interrupt it instead of closing the database under it:
+/// a live read transaction keeps the WAL from being truncated and holds the
+/// database file open on Windows. Both the registration and the interrupt
+/// handle are cleared here, inside the blocking task, so a cancelled async
+/// caller cannot leave them behind.
+fn vacuum_into_slot(db_path: &Path, target: &Path) -> rusqlite::Result<()> {
+  let conn = open_vacuum_connection(db_path)?;
+  let activity = backup_gate().vacuum_activity();
+  let interrupt = backup_gate().install_interrupt(conn.get_interrupt_handle());
+  let result = conn
+    .execute(
+      "VACUUM INTO ?1",
+      params![target.to_string_lossy().to_string()],
+    )
+    .map(|_| ());
+  // Dropped before the caller verifies and renames: on Windows an open handle
+  // would make the rename fail with a sharing violation.
+  drop(conn);
+  backup_gate().clear_interrupt(interrupt);
+  drop(activity);
+  result
 }
 
 /// Takes one slot's backup (`createBackup`, `backup-service.ts:211-306`).
 ///
 /// Returns `Ok(Err(..))` for every classified backup failure and
-/// `Err(CoreError)` only when the database worker itself cannot run a step
-/// the Bun implementation does not catch (the equivalent of `getDb()`
-/// throwing).
+/// `Err(CoreError)` only when a step the Bun implementation does not catch
+/// fails (the DB worker itself cannot answer, or a blocking task panicked).
 pub async fn create_backup(
   worker: &DbWorker,
   data_dir: &Path,
@@ -79,7 +110,9 @@ pub async fn create_backup(
     });
   }
 
-  let _gate = backup_gate().lock().await;
+  // Serialises whole backups (and the file dance around the VACUUM) and is
+  // the gate a restore or quit interrupts and waits on.
+  let _gate = backup_gate().acquire().await;
 
   // A one-file backup cannot include bytes that still live in
   // `data/attachments/`. Refuse rather than produce a backup that looks
@@ -135,25 +168,25 @@ pub async fn create_backup(
   // anything else -- a directory in its place is such a case.
   remove_if_present(&partial).map_err(CoreError::Io)?;
 
-  // `VACUUM INTO` is not a write on the source, so it takes no write lock
-  // and leaves concurrent readers and WAL writers alone. It is immune to
-  // `incremental_vacuum`, which truncates the main file in this database's
-  // `auto_vacuum = INCREMENTAL` mode -- the pragma appears only in a
-  // comment at `database/index.ts` and is never called. Do not add a call
-  // here: a file-copy backup would be reading a shrinking file, and this
-  // one would not.
-  let vacuum = {
-    let partial = partial.clone();
-    worker
-      .submit(move |conn| {
-        let target = partial.to_string_lossy().to_string();
-        conn
-          .execute("VACUUM INTO ?1", params![target])
-          .map(|_| ())
-          .map_err(CoreError::Database)
-      })
-      .await
-  };
+  // Its own short-lived read-only connection, off the DB worker: the worker
+  // serves requests while a multi-GB VACUUM runs, and the VACUUM reads a
+  // consistent snapshot (it is not a write on the source, so it takes no
+  // write lock and leaves concurrent readers and WAL writers alone). It is
+  // immune to `incremental_vacuum`, which truncates the main file in this
+  // database's `auto_vacuum = INCREMENTAL` mode -- the pragma appears only in
+  // a comment at `database/index.ts` and is never called. Do not add a call
+  // here: a file-copy backup would be reading a shrinking file, and this one
+  // would not.
+  let db_path = worker.database_path().ok_or(CoreError::WorkerShutdown)?;
+  let vacuum_partial = partial.clone();
+  let vacuum = tokio::task::spawn_blocking(move || vacuum_into_slot(&db_path, &vacuum_partial))
+    .await
+    .map_err(|join| {
+      CoreError::Io(std::io::Error::other(format!(
+        "backup vacuum task failed: {join}"
+      )))
+    })?
+    .map_err(CoreError::Database);
 
   if let Err(err) = vacuum {
     let _ = std::fs::remove_file(&partial);

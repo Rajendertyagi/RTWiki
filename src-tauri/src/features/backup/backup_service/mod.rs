@@ -1,10 +1,13 @@
 //! Backup creation (Phase 8 Round A) — port of
 //! `src/server/backup/backup-service.ts`.
 //!
-//! One SQL statement -- `VACUUM INTO` -- against the live database on the
-//! DB worker's connection. Chosen over a file copy because a copy of a WAL
-//! database passes `integrity_check` while having lost committed data still
-//! living in the `-wal` sidecar (see `docs/BACKUP_PLAN.md` §3.1).
+//! One SQL statement -- `VACUUM INTO` -- on a short-lived **read-only**
+//! connection to the live database, never on the DB worker's own connection:
+//! the worker stays free for requests while a multi-GB backup runs, and the
+//! connection is dropped before the finished file is renamed onto its slot.
+//! Chosen over a file copy because a copy of a WAL database passes
+//! `integrity_check` while having lost committed data still living in the
+//! `-wal` sidecar (see `docs/BACKUP_PLAN.md` §3.1).
 //!
 //! Three fixed slots, each owning one file and overwriting only itself.
 //! There is deliberately no retention code: storage is bounded at three
@@ -32,12 +35,15 @@
 const FREE_SPACE_SLACK_BYTES: u64 = 16 * 1024 * 1024;
 
 mod create;
+mod gate;
 mod paths;
 mod space;
 
 pub use create::create_backup;
+pub use gate::{backup_gate, BackupGate, BackupGuard, VacuumActivity};
 pub use paths::{
-  backups_dir_for, list_backups, partial_path_for, slot_filename, slot_path, sweep_partial_backups,
+  backups_dir_for, list_backups, list_pre_preset_snapshots, partial_path_for, slot_filename,
+  slot_path, sweep_partial_backups,
 };
 
 #[cfg(test)]

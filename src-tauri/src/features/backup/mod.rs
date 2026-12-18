@@ -54,11 +54,12 @@ pub mod schedule;
 pub mod validation;
 
 pub use backup_service::{
-  backups_dir_for, create_backup, list_backups, partial_path_for, slot_filename, slot_path,
-  sweep_partial_backups,
+  backup_gate, backups_dir_for, create_backup, list_backups, list_pre_preset_snapshots,
+  partial_path_for, slot_filename, slot_path, sweep_partial_backups, BackupGate, BackupGuard,
+  VacuumActivity,
 };
 pub use models::{
-  BackupCandidate, BackupFailure, BackupOutcome, BackupSlot, BackupSlotFile,
+  BackupCandidate, BackupFailure, BackupOutcome, BackupSlot, BackupSlotFile, BackupSnapshotFile,
   BackupValidationReason, InspectOutcome, ValidationOutcome, BACKUP_FILENAME_PREFIX,
   BACKUP_PARTIAL_SUFFIX,
 };

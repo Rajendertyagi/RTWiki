@@ -36,7 +36,7 @@ pub use crate::core::config::BACKUP_FILENAME_PREFIX;
 /// `src/shared/constants/index.ts:471`).
 pub use crate::core::config::BACKUP_PARTIAL_SUFFIX;
 pub use outcome::{BackupFailure, BackupOutcome, InspectOutcome, ValidationOutcome};
-pub use slot::{BackupSlot, BackupSlotFile};
+pub use slot::{BackupSlot, BackupSlotFile, BackupSnapshotFile};
 pub use validation::{path_for_json, BackupCandidate, BackupValidationReason};
 
 #[cfg(test)]

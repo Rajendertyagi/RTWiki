@@ -228,6 +228,58 @@ async fn a_restore_in_progress_defers_shutdown_until_it_finishes() {
 }
 
 #[tokio::test]
+async fn a_backup_in_flight_is_awaited_and_a_stuck_one_is_reported() {
+  use rtwiki_lib::features::backup::BackupGate;
+
+  // Waited: the gate is released while shutdown is waiting.
+  let fx = make_fixture();
+  let gate = BackupGate::new();
+  let mut options = fx.options(free_port());
+  options.backup_gate = Some(gate.clone());
+  let outcome = Lifecycle::start(options).await.expect("start");
+  let StartupOutcome::Started { lifecycle, .. } = outcome else {
+    panic!("expected start");
+  };
+
+  let held = gate.acquire().await;
+  let shutdown = async {
+    let result = lifecycle
+      .request_shutdown(Lifecycle::default_shutdown_deadline())
+      .await;
+    (result, Instant::now())
+  };
+  let release = async {
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    let at = Instant::now();
+    drop(held);
+    at
+  };
+  let ((result, closed_at), released_at) = tokio::join!(shutdown, release);
+  assert!(
+    closed_at >= released_at,
+    "the database close waited for the backup gate"
+  );
+  assert!(matches!(result, ShutdownOutcome::Ok { .. }), "{result:?}");
+  assert_eq!(fx.logger.count("shutdown_backup_busy"), 0);
+
+  // Reported: a gate held past the deadline is logged and shutdown still
+  // completes, bounded.
+  let fx = make_fixture();
+  let gate = BackupGate::new();
+  let mut options = fx.options(free_port());
+  options.backup_gate = Some(gate.clone());
+  let outcome = Lifecycle::start(options).await.expect("start");
+  let StartupOutcome::Started { lifecycle, .. } = outcome else {
+    panic!("expected start");
+  };
+  let held = gate.acquire().await;
+  let result = lifecycle.request_shutdown(Duration::from_millis(50)).await;
+  assert!(matches!(result, ShutdownOutcome::Ok { .. }), "{result:?}");
+  assert_eq!(fx.logger.count("shutdown_backup_busy"), 1);
+  drop(held);
+}
+
+#[tokio::test]
 async fn a_busy_full_save_is_reported_but_keeps_the_marker() {
   let fx = make_fixture();
   insert_page(&fx.worker, "p1", "Durable").await;
