@@ -1,18 +1,39 @@
 //! Schedule-entry storage cores (`schedule_entries`).
 
 use super::super::models::{ScheduleEntry, ScheduleResult};
-use super::common::row_to_entry;
+use super::common::{normalize_entry, row_to_entry};
 use rusqlite::{params, Connection};
 
-const ENTRY_COLUMNS: &str = "id, recurrence_kind, title, weekdays, date, start_time, \
-  end_time, linked_page_id, category, color, notes, notifications, enabled, \
-  created_at, updated_at";
+/// The one entry column list: the static statements below are
+/// `concat!`-built from it, so `prepare_cached` always sees the same
+/// `&'static str` and no `String` is allocated per query.
+macro_rules! entry_columns {
+  () => {
+    "id, recurrence_kind, title, weekdays, date, start_time, end_time, \
+     linked_page_id, category, color, notes, notifications, enabled, \
+     created_at, updated_at"
+  };
+}
+
+const SELECT_SCHEDULE_ENTRIES: &str =
+  concat!("SELECT ", entry_columns!(), " FROM schedule_entries");
+
+const SELECT_SCHEDULE_ENTRY_BY_ID: &str = concat!(
+  "SELECT ",
+  entry_columns!(),
+  " FROM schedule_entries WHERE id = ?1"
+);
+
+const UPDATE_SCHEDULE_ENTRY: &str = "UPDATE schedule_entries SET recurrence_kind = ?1, \
+   title = ?2, weekdays = ?3, date = ?4, start_time = ?5, end_time = ?6, \
+   linked_page_id = ?7, category = ?8, color = ?9, notes = ?10, notifications = ?11, \
+   enabled = ?12, updated_at = ?13 WHERE id = ?14";
 
 /// `listScheduleEntries` (`schedule-repository.ts:70-78`).
 pub fn list_schedule_entries(conn: &Connection) -> ScheduleResult<Vec<ScheduleEntry>> {
   // Hot statement: prepared once per connection and reused from the
   // worker's statement cache.
-  let mut stmt = conn.prepare_cached(&format!("SELECT {ENTRY_COLUMNS} FROM schedule_entries"))?;
+  let mut stmt = conn.prepare_cached(SELECT_SCHEDULE_ENTRIES)?;
   let mut rows = stmt.query([])?;
   let mut entries = Vec::new();
   while let Some(row) = rows.next()? {
@@ -23,9 +44,7 @@ pub fn list_schedule_entries(conn: &Connection) -> ScheduleResult<Vec<ScheduleEn
 
 /// `getScheduleEntry` (`schedule-repository.ts:80-87`).
 pub fn get_schedule_entry(conn: &Connection, id: &str) -> ScheduleResult<Option<ScheduleEntry>> {
-  let mut stmt = conn.prepare_cached(&format!(
-    "SELECT {ENTRY_COLUMNS} FROM schedule_entries WHERE id = ?1"
-  ))?;
+  let mut stmt = conn.prepare_cached(SELECT_SCHEDULE_ENTRY_BY_ID)?;
   let mut rows = stmt.query(params![id])?;
   match rows.next()? {
     Some(row) => Ok(Some(row_to_entry(row)?)),
@@ -73,22 +92,19 @@ pub fn insert_schedule_entry(conn: &Connection, entry: &ScheduleEntry) -> Schedu
   Ok(())
 }
 
-/// `updateScheduleEntry` (`schedule-repository.ts:112-139`): `None`
-/// when no such entry exists.
+/// `updateScheduleEntry` (`schedule-repository.ts:112-139`): one UPDATE,
+/// returning the row it wrote from the values it was given (including the
+/// `updated_at` the UPDATE stored), or `None` when no such entry exists.
+/// The service's pre-read is what sources `created_at` (the UPDATE never
+/// changes it) and merges omitted patch fields.
 pub fn update_schedule_entry(
   conn: &Connection,
   id: &str,
   entry: &ScheduleEntry,
 ) -> ScheduleResult<Option<ScheduleEntry>> {
-  if get_schedule_entry(conn, id)?.is_none() {
-    return Ok(None);
-  }
   let (kind, weekdays, notifications) = entry_params(entry);
-  conn.execute(
-    "UPDATE schedule_entries SET recurrence_kind = ?1, title = ?2, weekdays = ?3, \
-     date = ?4, start_time = ?5, end_time = ?6, linked_page_id = ?7, category = ?8, \
-     color = ?9, notes = ?10, notifications = ?11, enabled = ?12, updated_at = ?13 \
-     WHERE id = ?14",
+  let changed = conn.execute(
+    UPDATE_SCHEDULE_ENTRY,
     params![
       kind,
       entry.title,
@@ -106,7 +122,13 @@ pub fn update_schedule_entry(
       id,
     ],
   )?;
-  get_schedule_entry(conn, id)
+  if changed == 0 {
+    return Ok(None);
+  }
+  Ok(Some(normalize_entry(ScheduleEntry {
+    id: id.to_string(),
+    ..entry.clone()
+  })))
 }
 
 /// `deleteScheduleEntry` (`schedule-repository.ts:141-144`).

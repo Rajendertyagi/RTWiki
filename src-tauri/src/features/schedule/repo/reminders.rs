@@ -1,18 +1,36 @@
 //! Reminder storage cores (`reminders`).
 
 use super::super::models::{Reminder, ScheduleResult};
-use super::common::row_to_reminder;
+use super::common::{normalize_reminder, row_to_reminder};
 use rusqlite::{params, Connection};
 
-const REMINDER_COLUMNS: &str =
-  "id, title, due_datetime, linked_page_id, message, notifications, enabled, \
-   created_at, updated_at";
+/// The one reminder column list: the static statements below are
+/// `concat!`-built from it, so `prepare_cached` always sees the same
+/// `&'static str` and no `String` is allocated per query.
+macro_rules! reminder_columns {
+  () => {
+    "id, title, due_datetime, linked_page_id, message, notifications, enabled, \
+     created_at, updated_at"
+  };
+}
+
+const SELECT_REMINDERS: &str = concat!("SELECT ", reminder_columns!(), " FROM reminders");
+
+const SELECT_REMINDER_BY_ID: &str = concat!(
+  "SELECT ",
+  reminder_columns!(),
+  " FROM reminders WHERE id = ?1"
+);
+
+const UPDATE_REMINDER: &str = "UPDATE reminders SET title = ?1, due_datetime = ?2, \
+   linked_page_id = ?3, message = ?4, notifications = ?5, enabled = ?6, \
+   updated_at = ?7 WHERE id = ?8";
 
 /// `listReminders` (`schedule-repository.ts:177-185`).
 pub fn list_reminders(conn: &Connection) -> ScheduleResult<Vec<Reminder>> {
   // Hot statement: prepared once per connection and reused from the
   // worker's statement cache.
-  let mut stmt = conn.prepare_cached(&format!("SELECT {REMINDER_COLUMNS} FROM reminders"))?;
+  let mut stmt = conn.prepare_cached(SELECT_REMINDERS)?;
   let mut rows = stmt.query([])?;
   let mut reminders = Vec::new();
   while let Some(row) = rows.next()? {
@@ -23,9 +41,7 @@ pub fn list_reminders(conn: &Connection) -> ScheduleResult<Vec<Reminder>> {
 
 /// `getReminder` (`schedule-repository.ts:187-194`).
 pub fn get_reminder(conn: &Connection, id: &str) -> ScheduleResult<Option<Reminder>> {
-  let mut stmt = conn.prepare_cached(&format!(
-    "SELECT {REMINDER_COLUMNS} FROM reminders WHERE id = ?1"
-  ))?;
+  let mut stmt = conn.prepare_cached(SELECT_REMINDER_BY_ID)?;
   let mut rows = stmt.query(params![id])?;
   match rows.next()? {
     Some(row) => Ok(Some(row_to_reminder(row)?)),
@@ -58,18 +74,17 @@ pub fn insert_reminder(conn: &Connection, reminder: &Reminder) -> ScheduleResult
   Ok(())
 }
 
-/// `updateReminder` (`schedule-repository.ts:213-230`).
+/// `updateReminder` (`schedule-repository.ts:213-230`): one UPDATE,
+/// returning the row it wrote from the values it was given (including the
+/// `updated_at` the UPDATE stored), or `None` when no such reminder
+/// exists. The service's pre-read sources `created_at`.
 pub fn update_reminder(
   conn: &Connection,
   id: &str,
   reminder: &Reminder,
 ) -> ScheduleResult<Option<Reminder>> {
-  if get_reminder(conn, id)?.is_none() {
-    return Ok(None);
-  }
-  conn.execute(
-    "UPDATE reminders SET title = ?1, due_datetime = ?2, linked_page_id = ?3, \
-     message = ?4, notifications = ?5, enabled = ?6, updated_at = ?7 WHERE id = ?8",
+  let changed = conn.execute(
+    UPDATE_REMINDER,
     params![
       reminder.title,
       reminder.due_datetime,
@@ -81,7 +96,13 @@ pub fn update_reminder(
       id,
     ],
   )?;
-  get_reminder(conn, id)
+  if changed == 0 {
+    return Ok(None);
+  }
+  Ok(Some(normalize_reminder(Reminder {
+    id: id.to_string(),
+    ..reminder.clone()
+  })))
 }
 
 /// `deleteReminder` (`schedule-repository.ts:232-235`).

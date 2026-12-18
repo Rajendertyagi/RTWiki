@@ -19,6 +19,7 @@ mod limits;
 mod manifest;
 mod presets;
 mod reminders;
+mod updates;
 
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};

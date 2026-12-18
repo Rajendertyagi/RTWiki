@@ -64,6 +64,27 @@ pub(super) fn empty_as_none(value: Option<String>) -> Option<String> {
   value.filter(|value| !value.is_empty())
 }
 
+/// The read path's value normalization for an entry, shared by
+/// [`row_to_entry`] and the UPDATE cores: an empty string reads as null
+/// (`|| null`). Applying it to the values an UPDATE just wrote makes the
+/// update response identical to a later GET without a second SELECT.
+pub(super) fn normalize_entry(mut entry: ScheduleEntry) -> ScheduleEntry {
+  entry.date = empty_as_none(entry.date);
+  entry.linked_page_id = empty_as_none(entry.linked_page_id);
+  entry.category = empty_as_none(entry.category);
+  entry.color = empty_as_none(entry.color);
+  entry.notes = empty_as_none(entry.notes);
+  entry
+}
+
+/// The read path's value normalization for a reminder, shared by
+/// [`row_to_reminder`] and the UPDATE core (see [`normalize_entry`]).
+pub(super) fn normalize_reminder(mut reminder: Reminder) -> Reminder {
+  reminder.linked_page_id = empty_as_none(reminder.linked_page_id);
+  reminder.message = empty_as_none(reminder.message);
+  reminder
+}
+
 pub(super) fn row_to_entry(row: &rusqlite::Row) -> ScheduleResult<ScheduleEntry> {
   let kind_raw: String = row.get(1)?;
   let recurrence_kind = RecurrenceKind::from_str_exact(&kind_raw).ok_or_else(|| {
@@ -88,39 +109,39 @@ pub(super) fn row_to_entry(row: &rusqlite::Row) -> ScheduleResult<ScheduleEntry>
   };
   let notifications_raw: Option<String> = row.get(11)?;
   let enabled_raw: Option<i64> = row.get(12)?;
-  Ok(ScheduleEntry {
+  Ok(normalize_entry(ScheduleEntry {
     id: row.get(0)?,
     recurrence_kind,
     title: row.get(2)?,
     weekdays,
-    date: empty_as_none(row.get(4)?),
+    date: row.get(4)?,
     start_time: row.get(5)?,
     end_time: row.get(6)?,
-    linked_page_id: empty_as_none(row.get(7)?),
-    category: empty_as_none(row.get(8)?),
-    color: empty_as_none(row.get(9)?),
-    notes: empty_as_none(row.get(10)?),
+    linked_page_id: row.get(7)?,
+    category: row.get(8)?,
+    color: row.get(9)?,
+    notes: row.get(10)?,
     notifications: parse_notifications(notifications_raw, default_period_notifications()),
     enabled: enabled_raw.unwrap_or(1) == 1,
     created_at: row.get(13)?,
     updated_at: row.get(14)?,
-  })
+  }))
 }
 
 pub(super) fn row_to_reminder(row: &rusqlite::Row) -> ScheduleResult<Reminder> {
   let notifications_raw: Option<String> = row.get(5)?;
   let enabled_raw: Option<i64> = row.get(6)?;
-  Ok(Reminder {
+  Ok(normalize_reminder(Reminder {
     id: row.get(0)?,
     title: row.get(1)?,
     due_datetime: row.get(2)?,
-    linked_page_id: empty_as_none(row.get(3)?),
-    message: empty_as_none(row.get(4)?),
+    linked_page_id: row.get(3)?,
+    message: row.get(4)?,
     notifications: parse_notifications(notifications_raw, default_reminder_notifications()),
     enabled: enabled_raw.unwrap_or(1) == 1,
     created_at: row.get(7)?,
     updated_at: row.get(8)?,
-  })
+  }))
 }
 
 pub(super) fn row_to_preset(row: &rusqlite::Row) -> ScheduleResult<SchedulePreset> {
