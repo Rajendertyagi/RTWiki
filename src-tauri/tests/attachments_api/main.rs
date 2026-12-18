@@ -14,6 +14,7 @@ mod common;
 mod bytes;
 mod lists;
 mod manifest;
+mod markdown;
 mod provenance;
 mod retention;
 mod trash;

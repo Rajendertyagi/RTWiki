@@ -260,6 +260,32 @@ async fn missing_and_trashed_ids_404_everywhere() {
   }
 }
 
+#[tokio::test]
+async fn zero_length_blob_serves_empty_body_with_zero_length() {
+  let fx = make_fixture();
+  seed_attachment(
+    &fx.worker,
+    "empty1",
+    "image/png",
+    "image",
+    None,
+    Some("empty.png"),
+    Some(b""),
+    1,
+    None,
+    "2026-01-01T00:00:00.000Z",
+  )
+  .await;
+
+  let res = get(&fx.router, "/api/attachments/empty1").await;
+  assert_eq!(res.status, StatusCode::OK);
+  assert_eq!(header_str(&res, "content-length"), Some("0"));
+  assert!(
+    res.body.is_empty(),
+    "a zero-length BLOB streams no slices and closes immediately"
+  );
+}
+
 // ---------------------------------------------------------------------------
 // Text endpoint
 // ---------------------------------------------------------------------------
