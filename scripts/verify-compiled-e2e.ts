@@ -28,22 +28,39 @@
  */
 
 import { Database } from 'bun:sqlite'
-import { spawn } from 'node:child_process'
+import { type ChildProcess, spawn, spawnSync } from 'node:child_process'
 import {
+  closeSync,
   cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readdirSync,
+  readFileSync,
   rmSync,
   statSync,
   writeFileSync
 } from 'node:fs'
+import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import {
+  decidePortAction,
+  findStaleInputs,
+  isAppImageName,
+  parseListeningPids,
+  parseTasklistImageName,
+  resolveBuildInputs,
+  type StaleChild
+} from './lib/compiled-e2e-guards.js'
 
 const PORT = Number(process.env.RTWiki_E2E_PORT ?? 8199)
 const BASE = `http://127.0.0.1:${PORT}`
+// Where this script records the child it spawned, so a later run can tell an
+// orphan of this script from an arbitrary process holding the port.
+const PID_FILE = join(tmpdir(), `rtwiki-e2e-${PORT}.pid.json`)
+const MAX_REPORTED_STALE_INPUTS = 10
 // Overridable for the same reason PORT is: so this can be pointed at a build
 // staged elsewhere, which is what lets it run while `build/server/RTWiki.exe` is
 // in use by a running application and therefore cannot be rebuilt over.
@@ -57,11 +74,9 @@ const WEB_DIR = process.env.RTWiki_E2E_WEB_DIR ?? join(BUILD_DIR, 'web')
 // The Tauri shell needs `--browser` to run without a window (the Bun sidecar
 // does not know the flag). Set RTWiki_E2E_SHELL=1 when EXE_PATH is the shell.
 const SHELL_MODE = process.env.RTWiki_E2E_SHELL === '1'
-const SOURCE_PATH =
-  process.env.RTWiki_E2E_SOURCE ??
-  (SHELL_MODE
-    ? join(import.meta.dir, '..', 'src-tauri', 'src', 'lib.rs')
-    : join(import.meta.dir, '..', 'src', 'server', 'app.ts'))
+// Optional override for a staged artifact whose layout is not the repository's:
+// one explicit build input instead of the derived set (see collectBuildInputs).
+const SOURCE_OVERRIDE = process.env.RTWiki_E2E_SOURCE ?? null
 const ORIGIN = BASE
 
 let passed = 0
@@ -225,6 +240,104 @@ const REAL_PNG = new Uint8Array(
   )
 )
 
+// --- pre-spawn guards -------------------------------------------------------
+
+/** True when nothing holds 127.0.0.1:port, i.e. the app could bind it now. */
+async function canBindPort(port: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const probe = createServer()
+    probe.unref()
+    probe.once('error', () => resolve(false))
+    probe.listen({ port, host: '127.0.0.1' }, () => {
+      probe.close(() => resolve(true))
+    })
+  })
+}
+
+/** PIDs LISTENING on `port`, from netstat (empty when it reports none). */
+function listeningPids(port: number): number[] {
+  const res = spawnSync('netstat', ['-ano', '-p', 'TCP'], { encoding: 'utf8', windowsHide: true })
+  return parseListeningPids(typeof res.stdout === 'string' ? res.stdout : '', port)
+}
+
+/** The executable image name for `pid`, or null when it is not running. */
+function processImageName(pid: number): string | null {
+  const res = spawnSync('tasklist', ['/FI', `PID eq ${pid}`, '/FO', 'CSV', '/NH'], {
+    encoding: 'utf8',
+    windowsHide: true
+  })
+  return parseTasklistImageName(typeof res.stdout === 'string' ? res.stdout : '', pid)
+}
+
+/** Whether `pid` still names a live process (EPERM also means it exists). */
+function isProcessAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'EPERM'
+  }
+}
+
+/** The child recorded by a previous run, if its pid file survived. */
+function readRecordedChild(): { childPid: number; parentPid: number } | null {
+  try {
+    const parsed = JSON.parse(readFileSync(PID_FILE, 'utf8')) as {
+      childPid?: unknown
+      parentPid?: unknown
+    }
+    if (typeof parsed.childPid === 'number' && typeof parsed.parentPid === 'number') {
+      return { childPid: parsed.childPid, parentPid: parsed.parentPid }
+    }
+  } catch {
+    // Missing or unreadable: nothing was recorded.
+  }
+  return null
+}
+
+/** Wait until the port can be bound again, after stopping a stale child. */
+async function waitForPortFree(port: number, timeoutMs: number): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    if (await canBindPort(port)) return true
+    await Bun.sleep(250)
+  }
+  return false
+}
+
+/** Every file under `dir` whose name matches, recursively. */
+function walkFiles(dir: string, matches: (name: string) => boolean): string[] {
+  const found: string[] = []
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const path = join(dir, entry.name)
+    if (entry.isDirectory()) found.push(...walkFiles(path, matches))
+    else if (matches(entry.name)) found.push(path)
+  }
+  return found
+}
+
+/**
+ * The files the executable under test was built from.
+ *
+ * Shell mode used to watch `lib.rs` alone, which misses every other Rust file:
+ * a change under `http/` or `features/` left the guard green. `RTWiki_E2E_SOURCE`
+ * still overrides the set for a staged build whose layout is not the
+ * repository's.
+ */
+function collectBuildInputs(): string[] {
+  if (SOURCE_OVERRIDE) return [SOURCE_OVERRIDE]
+  const repo = join(import.meta.dir, '..')
+  if (!SHELL_MODE) return [join(repo, 'src', 'server', 'app.ts')]
+  const tauri = join(repo, 'src-tauri')
+  return [
+    join(tauri, 'Cargo.toml'),
+    join(tauri, 'Cargo.lock'),
+    join(tauri, 'build.rs'),
+    join(tauri, 'tauri.conf.json'),
+    ...walkFiles(join(tauri, 'src'), (name) => name.endsWith('.rs'))
+  ]
+}
+
 // --- stage a throwaway copy of the built application ------------------------
 
 async function main(): Promise<void> {
@@ -235,6 +348,76 @@ async function main(): Promise<void> {
   if (!existsSync(WEB_DIR)) {
     console.log(`FAIL: no web assets at ${WEB_DIR}`)
     process.exit(1)
+  }
+
+  // Guards against testing a stale build, before anything is staged. This check
+  // earned its keep: a fix was verified against an executable compiled *before*
+  // it, which made a correct change look broken. It is a hard failure, not a
+  // warning: every green check below is meaningless if the exe predates the
+  // source. The ORIGINAL artifact is compared, not the staged copy: cpSync gives
+  // the copy a fresh mtime, so the copy always looks newer than every source.
+  const exeMtimeMs = statSync(EXE_PATH).mtimeMs
+  // A collected path that does not exist is dropped, so an empty result is
+  // possible - and it would make the staleness check below pass vacuously.
+  // Refuse it loudly instead: no inputs means no evidence the exe is current.
+  const buildInputDecision = resolveBuildInputs(collectBuildInputs(), (path) =>
+    existsSync(path) ? statSync(path).mtimeMs : null
+  )
+  if (buildInputDecision.action === 'fail') {
+    console.error(`FAIL: ${buildInputDecision.message}`)
+    process.exit(1)
+  }
+  const buildInputs = buildInputDecision.inputs
+  const staleInputs = findStaleInputs(exeMtimeMs, buildInputs)
+  if (staleInputs.length > 0) {
+    console.error(`FAIL: ${staleInputs.length} build input(s) are newer than ${EXE_PATH}:`)
+    for (const input of staleInputs.slice(0, MAX_REPORTED_STALE_INPUTS)) {
+      console.error(`  ${input.path}`)
+    }
+    if (staleInputs.length > MAX_REPORTED_STALE_INPUTS) {
+      console.error(`  ... and ${staleInputs.length - MAX_REPORTED_STALE_INPUTS} more`)
+    }
+    console.error('Rebuild the executable, or point RTWiki_E2E_EXE at a newer artifact.')
+    process.exit(1)
+  }
+  console.log(`  the executable is not older than its ${buildInputs.length} build input(s)`)
+
+  // Probe the port BEFORE staging or spawning. The old sweep asked /health whether
+  // anything was there and then tried to stop its own not-yet-spawned child, so a
+  // listener left by an earlier run was never freed and the readiness poll below
+  // accepted its /health, running the suite against a previous build. Only an
+  // orphan this script itself recorded may be stopped; a process that merely
+  // holds the port is reported and left alone.
+  const bindable = await canBindPort(PORT)
+  let owningPids: number[] = []
+  let staleChild: StaleChild | null = null
+  if (!bindable) {
+    owningPids = listeningPids(PORT)
+    const recorded = readRecordedChild()
+    if (recorded !== null) {
+      staleChild = {
+        pid: recorded.childPid,
+        isApp: isAppImageName(processImageName(recorded.childPid)),
+        parentAlive: isProcessAlive(recorded.parentPid)
+      }
+    }
+  }
+  const portDecision = decidePortAction({ port: PORT, bindable, owningPids, staleChild })
+  if (portDecision.action === 'fail') {
+    console.error(`FAIL: ${portDecision.message}`)
+    process.exit(1)
+  }
+  if (portDecision.action === 'kill') {
+    console.log(`  reclaiming port ${PORT} from a stale RTWiki.exe (PID ${portDecision.pid})`)
+    try {
+      process.kill(portDecision.pid)
+    } catch {
+      // It may have exited between the probe and the kill.
+    }
+    if (!(await waitForPortFree(PORT, 10_000))) {
+      console.error(`FAIL: port ${PORT} is still in use after stopping PID ${portDecision.pid}`)
+      process.exit(1)
+    }
   }
 
   const stage = mkdtempSync(join(tmpdir(), 'rtwiki-e2e-'))
@@ -254,25 +437,28 @@ async function main(): Promise<void> {
   console.log(`staged a throwaway copy at ${stage}`)
   console.log(`starting RTWiki.exe on port ${PORT} ...\n`)
 
-  // Guards against testing a stale build. This check earned its keep: a fix was
-  // verified against an executable compiled *before* it, which made a correct
-  // change look broken.
-  const exeAge = Date.now() - statSync(join(stage, 'RTWiki.exe')).mtimeMs
-  const appAge = Date.now() - statSync(SOURCE_PATH).mtimeMs
-  console.log(
-    `  exe is ${Math.round(exeAge / 1000)}s old; ${SOURCE_PATH} changed ${Math.round(appAge / 1000)}s ago` +
-      (appAge < exeAge ? '  <-- SOURCE IS NEWER THAN THE BUILD' : '')
-  )
-
   // Registered before anything can fail, so a crash anywhere below still stops the
   // server. An earlier version only killed it on the success path, and a failure
-  // left an RTWiki.exe running and holding its port.
+  // left an RTWiki.exe running and holding its port. `server` starts null and is
+  // only touched once assigned: the old version referenced a not-yet-initialised
+  // `const` from here, and the TDZ ReferenceError was swallowed by the catch,
+  // so the port was never freed.
   let stopped = false
+  let server: ChildProcess | null = null
+  const forgetRecordedChild = (): void => {
+    try {
+      const recorded = readRecordedChild()
+      if (recorded !== null && recorded.childPid === server?.pid) rmSync(PID_FILE, { force: true })
+    } catch {
+      // A pid file that cannot be read or removed is not a test failure.
+    }
+  }
   const stopServer = (): void => {
     if (stopped) return
     stopped = true
+    forgetRecordedChild()
     try {
-      server.kill()
+      server?.kill()
     } catch {
       // Already gone, which is the desired end state.
     }
@@ -283,39 +469,58 @@ async function main(): Promise<void> {
       if (signal !== 'exit') process.exit(signal === 'SIGINT' ? 130 : 143)
     })
   }
-  // Last-resort sweep: if this process is killed outright, nothing below runs, so
-  // the port is freed on the next run instead of blocking it.
-  const freePort = async (): Promise<void> => {
-    for (let i = 0; i < 10; i++) {
-      try {
-        await fetch(`${BASE}/health`, { signal: AbortSignal.timeout(500) })
-      } catch {
-        return
-      }
-      stopServer()
-      await Bun.sleep(300)
-    }
-  }
-  await freePort()
 
   // `--no-open` is required, not a preference. Without it the application opens a
   // browser tab on the user's screen every time this runs, because `bootstrap`
   // launches the browser unless told not to. An earlier version of this script
   // omitted it and did exactly that, repeatedly.
   const NO_OPEN_FLAG = '--no-open'
-  const server = spawn(
-    join(stage, 'RTWiki.exe'),
-    [...(SHELL_MODE ? ['--browser'] : []), NO_OPEN_FLAG, '--port', String(PORT)],
-    {
-      cwd: stage,
-      stdio: 'ignore',
-      windowsHide: true
+  // The child's output is kept, not discarded: when the server does not become
+  // ready, its own error is the only useful evidence. Files rather than an
+  // in-memory pipe, so they survive this process being killed.
+  const stdoutLog = join(stage, 'server.stdout.log')
+  const stderrLog = join(stage, 'server.stderr.log')
+  const dumpServerOutput = (): void => {
+    for (const [label, path] of [
+      ['stdout', stdoutLog],
+      ['stderr', stderrLog]
+    ] as const) {
+      if (!existsSync(path)) continue
+      const text = readFileSync(path, 'utf8').trim()
+      if (text.length === 0) continue
+      console.log(`\n--- RTWiki.exe ${label} (${path}) ---\n${text}\n--- end ${label} ---`)
     }
-  )
+  }
+  const stdoutFd = openSync(stdoutLog, 'w')
+  const stderrFd = openSync(stderrLog, 'w')
+  try {
+    server = spawn(
+      join(stage, 'RTWiki.exe'),
+      [...(SHELL_MODE ? ['--browser'] : []), NO_OPEN_FLAG, '--port', String(PORT)],
+      {
+        cwd: stage,
+        stdio: ['ignore', stdoutFd, stderrFd],
+        windowsHide: true
+      }
+    )
+  } finally {
+    // The child holds its own handles; the parent's copies can close now.
+    closeSync(stdoutFd)
+    closeSync(stderrFd)
+  }
+  if (server.pid === undefined) {
+    dumpServerOutput()
+    rmSync(stage, { recursive: true, force: true })
+    console.error('FAIL: the compiled server did not start')
+    process.exit(1)
+  }
+  writeFileSync(PID_FILE, JSON.stringify({ childPid: server.pid, parentPid: process.pid }))
 
   let ready = false
   for (let i = 0; i < 60; i++) {
     await Bun.sleep(500)
+    // A child that has already exited cannot become ready: stop polling and show why.
+    if (server.exitCode !== null) break
     try {
       const res = await fetch(`${BASE}/health`)
       if (res.ok) {
@@ -328,8 +533,10 @@ async function main(): Promise<void> {
   }
   if (!ready) {
     stopServer()
+    await Bun.sleep(500)
+    dumpServerOutput()
     rmSync(stage, { recursive: true, force: true })
-    console.log('FAIL  the compiled server did not become ready')
+    console.error('FAIL: the compiled server did not become ready')
     process.exit(1)
   }
 
@@ -419,6 +626,7 @@ async function main(): Promise<void> {
     return res.status
   }
 
+  let crashed = false
   try {
     console.log('\n=== HTTP surface: health, pages, OpenAPI, AI tools, static assets ===')
     const health = await fetch(`${BASE}/health`)
@@ -1131,11 +1339,17 @@ async function main(): Promise<void> {
       liveMigrations === backupMigrations,
       `migrations ${liveMigrations}, backup ${backupMigrations}`
     )
+  } catch (error) {
+    crashed = true
+    throw error
   } finally {
     // `stopServer` rather than `server.kill`, so every exit path — including a
     // thrown assertion — releases the port.
     stopServer()
     await Bun.sleep(500)
+    // On a failed or crashed run the server's own output is what explains it,
+    // so print it before the staged directory holding the log files is removed.
+    if (crashed || failed > 0) dumpServerOutput()
     // The application's data directory is the staged copy, so this removes only
     // the throwaway workspace and never the real one.
     try {
