@@ -98,22 +98,24 @@ Directly informed by the **Excaliplant playground** (`https://grethel-labs.githu
 
 All findings below were executed in the throwaway Vite/browser test repo (`D:\Test\chat-suggest`, React `19.3.1`, Vite `8.4.0`, Bun `1.4.5`) plus an isolated Mermaid 13 spike. **Environment boundary:** that repo is a Vite/browser project, **not** Tauri — actual RTWiki Bun/Vite/Tauri/WebView2 validation remains a **D0** requirement.
 
-### A. Excalidraw (`@excalidraw/excalidraw`)
-- `0.18.0` tested thoroughly on React `19.3.1` + Vite: **PASS** for editor mount, JSON save/reopen/modify, `customData` serialization, PNG (`7,082 B`) and SVG (`6,691 B`) file exports, offline local fonts (`Assistant-*.woff2`, zero external font fetches), and shape/arrow `roughness: 0` (text defaults to `roughness: 1`).
-- `0.18.1` installed cleanly in an isolated smoke check on React `19.3.1`; full browser smoke after in-place swap was inconclusive due to a Vite optimizer cache stall.
-- Scale smoke: 100 / 300 / 500 nodes = `299 / 899 / 1,499` elements; JSON `293 KB / 883 KB / 1,473 KB`; heap `29.8 / 33.9 / 37.3 MB`; serialize `0 ms`, settle `200 ms`.
+### A. Excalidraw (`@excalidraw/excalidraw@0.18.1` — preferred version)
+- **`0.18.1` passed a clean browser test on React `19.3.1` + Vite** (actual RTWiki Bun/Vite/Tauri WebView2 runtime verification remains a **D0** requirement).
+- **Real UI keyboard undo/redo (`Ctrl+Z` / `Ctrl+Y`):** **PASS**.
+- **Browser save/reload:** **PASS** with image files, `customData`, and scene state surviving reload (actual Tauri persistence and RTWiki autosave/CAS/backup remain **D0/D1** requirements).
+- **Browser file exports:** **PASS** for actual PNG (`7,082 B`), SVG (`6,691 B`), and `.excalidraw.json` (`4,837 B`) files (Tauri export remains deferred to **D0/D6**).
+- **Offline local fonts:** `Assistant-*.woff2`, zero external font fetches; shape/arrow `roughness: 0` (text defaults to `roughness: 1`).
+- **Headless-browser performance baseline** (coarse `performance.memory`/timing — not Tauri/native WebView2 measurements): 100 / 300 / 500 nodes = `299 / 899 / 1,499` elements; JSON `293 KB / 883 KB / 1,473 KB`; heap `29.8 / 33.9 / 37.3 MB`; serialize `0 ms`, settle `200 ms`.
 - Bun/Node import of the editor fails (`window is not defined`) — expected for a browser canvas, not a blocker.
 - Note dependency chain: `sass@1.51.0` → `braces@3.0.3` and `"use client"` build warnings.
 
 ### B. Mermaid-to-Excalidraw (`@excalidraw/mermaid-to-excalidraw@3.6.0`, MIT)
-- **Flowchart (subgraph):** native editable conversion (`18` els, `4/4` arrows bound).
-- **Sequence:** native conversion (`23` els), **known limitation: `0/4` arrows bound** (do not promise automatic sequence arrow rerouting until manual drag is tested in UI).
-- **Class:** native conversion (`18` els, `2/2` arrows bound).
-- **ER:** native conversion (`20` els, `2/2` arrows bound).
-- **State:** native conversion (`21` els, `6/6` arrows bound — earlier fallback was caused by a stale Vite cache, not missing support).
+- **Flowchart (subgraph):** **PASS** — native editable conversion; bound connectors and **real UI node dragging verified** (arrows follow dragged nodes).
+- **Sequence:** **Native but structurally incomplete** — latest test had **`0/2` message arrows bound**, and **real browser dragging confirmed arrows do NOT follow actors**. Must surface explicit import diagnostics and must **not** promise reliable sequence connector movement.
+- **Class:** native editable conversion (`18` els, `2/2` arrows bound).
+- **ER:** native editable conversion (`20` els, `2/2` arrows bound).
+- **State:** native editable conversion (`21` els, `6/6` arrows bound — earlier fallback was caused by a stale Vite cache, not missing support).
 - **Gantt & Quadrant:** native editable shapes in tested examples (`26` and `17` els).
 - **Mindmap, Pie, Kanban:** image fallback (`1` image element, `imageFallback: true`) — must be labeled clearly as image/static fallback.
-- Programmatic `updateScene()` moves do not reroute arrows; true interactive pointer drag and Ctrl+Z/Ctrl+Y undo must be checked in the real RTWiki UI during D0/D2.
 
 ### C. Excaliplant (`@grethel-labs/excaliplant@1.15.1`, MIT, published 2026-12-13)
 - Verified in lockfile and npm registry.
@@ -162,7 +164,7 @@ Each phase is reviewed and gated independently. Do not combine multiple phases i
 
 | Phase | Scope | Key deliverables & gate |
 |---|---|---|
-| **D0 — Current-state audit & real RTWiki integration proof** | Refresh branch HEAD; inspect existing TS/Rust diagram code, autosave/CAS, attachments, search, links, ADRs. Test `excalidraw` (`0.18.0`/`0.18.1`), `mermaid-to-excalidraw@3.6.0`, `excaliplant@1.15.1` (`@resvg/resvg-js` stub), and `mermaid@13.0.0` inside the **actual RTWiki Bun/Vite/Tauri WebView2** runtime. Confirm manual drag/resize/undo in UI. | Baseline audit + Tauri runtime proof + resolved package versions & ADRs to supersede. |
+| **D0 — Current-state audit & real RTWiki integration proof** | Refresh branch HEAD; inspect existing TS/Rust diagram code, autosave/CAS, attachments, search, links, ADRs. Test **`@excalidraw/excalidraw@0.18.1`**, `mermaid-to-excalidraw@3.6.0`, `excaliplant@1.15.1` (`@resvg/resvg-js` stub), and `mermaid@13.0.0` inside the **actual RTWiki Bun/Vite/Tauri WebView2** runtime. Confirm Tauri persistence/export and offline fonts. | Baseline audit + Tauri runtime proof + resolved package versions & ADRs to supersede. |
 | **D1 — Shared document models, adapters, persistence & assets** | Register the 3 page types across TS (`PAGE_TYPES`) and Rust (`PageType`). Define versioned document schemas, one Excalidraw adapter, one converter interface, attachment file-map bridge, `MAX_PAGE_JSON_BODY_BYTES` review, and minimal read-only v1/v2 handling. | Schemas, persistence adapter, CAS/backup/restore tests (incl. images & unknown versions). |
 | **D2 — Diagram board & dedicated Excalidraw page** | Build the shared Excalidraw Studio shell (top bar, collapsible tool/library rail, contextual inspector, object outline, command palette, theme sync, clean default style). Wire **Diagram** (multi-diagram board with frames/regions) and **Excalidraw** (single canvas). | Both page types create, edit, move, resize, group, undo/redo, save, close, reopen, and export cleanly. |
 | **D3 — PlantUML/DOT workbench & Excaliplant conversion** | Build the dedicated **PlantUML/DOT** source-first page inspired by the Excaliplant playground (source editor, live/triggered preview, explicit `kind` selector, examples, themes, sketch/clean, aspect ratio, diagnostics, SVG/PNG export, one-click convert to editable Excalidraw + provenance). Keep existing `@plantuml/core` and `@viz-js/viz` renderers. | Source editing, preview, diagnostics, conversion with preserved source & out-of-sync tracking verified. |
@@ -184,7 +186,7 @@ Each phase is reviewed and gated independently. Do not combine multiple phases i
 ### Editing, Conversion & Source Features
 - [ ] Clean technical style is the default; sketch/hand-drawn is optional.
 - [ ] Mermaid 13 renders with HTML labels & interactions under `securityLevel: 'loose'` (after `ADR-012` supersession) while keeping the inert File Note preview restricted.
-- [ ] `mermaid-to-excalidraw@3.6.0` editable vs labeled-fallback coverage matches spike results (sequence `0/4` arrow binding documented honestly).
+- [ ] `mermaid-to-excalidraw@3.6.0` editable vs labeled-fallback coverage matches spike results: flowchart drag-rerouting passes, sequence shows explicit diagnostic (`0/2` arrows bound; actors do not drag arrows), and Mindmap/Pie/Kanban are labeled image fallbacks.
 - [ ] `excaliplant@1.15.1` runs via the browser path with `@resvg/resvg-js` stub, explicit `kind` override, and preserved diagnostics/provenance.
 - [ ] Converting source never silently overwrites source or scene; visual edits mark preserved source **out of sync**.
 
