@@ -13,15 +13,21 @@
 //! - four concurrent slow parses on a two-permit pool never exceed two
 //!   in flight (proved by the pool's high-water counter, not by timing);
 //! - a queued parse's permit wait counts against its deadline, so it
-//!   times out without ever spawning a worker.
+//!   times out without ever spawning a worker;
+//! - a worker retires cleanly on stdin EOF, and an over-limit request is
+//!   refused and retires the worker without serving the next frame;
+//! - every spawned worker is assigned to the pool's Job Object (on Windows
+//!   a real kill-on-shell-exit tie; elsewhere the documented no-op).
 
 use rtwiki_lib::documents::trait_api::{
   DocumentFormat, DocumentParseError, ExtractionWants, ParseLimits, RefusalDetail,
 };
-use rtwiki_lib::documents::worker::{ParserWorkerPool, SLOW_TEST_PARSER_ID};
+use rtwiki_lib::documents::worker::{ParserWorkerPool, SLOW_TEST_PARSER_ID, WORKER_FLAG};
+use std::io::{Read, Write};
 use std::path::PathBuf;
+use std::process::{Command, Stdio};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 fn corpus(name: &str) -> Vec<u8> {
   let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -464,5 +470,143 @@ async fn worker_refuses_an_unknown_parser_id() {
     report.result,
     Err(DocumentParseError::UnsupportedParser { .. })
   ));
+  assert!(pool.shutdown(Duration::from_secs(5)));
+}
+
+/// Spawns the worker binary directly so the test controls the raw frame
+/// stream (the pool always writes well-formed requests).
+fn spawn_raw_worker() -> std::process::Child {
+  Command::new(worker_exe())
+    .arg(WORKER_FLAG)
+    .stdin(Stdio::piped())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped())
+    .spawn()
+    .expect("spawn the worker binary directly")
+}
+
+/// One request frame: `u64 LE header_len | header JSON | body`. `declared_len`
+/// is what the header claims, so an over-limit frame can declare more than it
+/// sends.
+fn request_frame(
+  parser_id: &str,
+  format: &str,
+  declared_len: u64,
+  body: &[u8],
+  limits: &ParseLimits,
+) -> Vec<u8> {
+  let header = serde_json::json!({
+    "parser_id": parser_id,
+    "format": format,
+    "byte_len": declared_len,
+    "limits": limits,
+    "want_markdown": true,
+    "want_images": true,
+    "response_protocol": 2,
+  });
+  let header = serde_json::to_vec(&header).expect("serialise header");
+  let mut frame = (header.len() as u64).to_le_bytes().to_vec();
+  frame.extend_from_slice(&header);
+  frame.extend_from_slice(body);
+  frame
+}
+
+/// Reads one response frame's JSON header (protocol 2 refusals carry no blobs).
+fn read_response_header(stdout: &mut impl Read) -> serde_json::Value {
+  let mut len = [0u8; 8];
+  stdout.read_exact(&mut len).expect("response length");
+  let mut payload = vec![0u8; u64::from_le_bytes(len) as usize];
+  stdout.read_exact(&mut payload).expect("response payload");
+  serde_json::from_slice(&payload).expect("response JSON")
+}
+
+#[test]
+fn worker_retires_cleanly_when_stdin_closes() {
+  let mut child = spawn_raw_worker();
+  drop(child.stdin.take());
+  let deadline = Instant::now() + Duration::from_secs(10);
+  loop {
+    match child.try_wait().expect("try_wait") {
+      Some(status) => {
+        assert!(status.success(), "clean EOF retirement: {status}");
+        return;
+      }
+      None if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
+      None => {
+        let _ = child.kill();
+        panic!("worker did not retire after stdin closed");
+      }
+    }
+  }
+}
+
+#[test]
+fn over_limit_request_is_refused_and_the_worker_retires() {
+  let mut child = spawn_raw_worker();
+  let mut stdin = child.stdin.take().expect("stdin");
+  let mut stdout = child.stdout.take().expect("stdout");
+  let tight = ParseLimits {
+    max_input_bytes: 64,
+    ..Default::default()
+  };
+  // First frame declares 65 bytes against a 64-byte limit, so its body is
+  // never read; a second, valid frame follows in the same stream.
+  stdin
+    .write_all(&request_frame("anydoc", "docx", 65, b"", &tight))
+    .expect("write over-limit frame");
+  stdin
+    .write_all(&request_frame(
+      "text-csv",
+      "txt",
+      2,
+      b"hi",
+      &ParseLimits::default(),
+    ))
+    .expect("write second frame");
+  stdin.flush().expect("flush");
+
+  let refusal = read_response_header(&mut stdout);
+  assert_eq!(refusal["ok"], serde_json::json!(false));
+  assert_eq!(
+    refusal["error"]["reason"],
+    serde_json::json!("extract_failed")
+  );
+  assert_eq!(
+    refusal["error"]["detail"],
+    serde_json::json!("limit_exceeded")
+  );
+
+  // The worker retired after the refusal instead of serving the next frame.
+  let mut probe = [0u8; 8];
+  let err = stdout.read_exact(&mut probe).unwrap_err();
+  assert_eq!(err.kind(), std::io::ErrorKind::UnexpectedEof);
+  drop(stdin);
+  let status = child.wait().expect("worker exit");
+  assert!(status.success(), "clean retirement: {status}");
+}
+
+#[tokio::test]
+async fn spawned_workers_join_the_pool_job_object() {
+  // On Windows this is the real kill-on-shell-exit tie; on other platforms
+  // `assign` is the documented no-op that always succeeds, so the same
+  // assertions hold there as well.
+  let pool = pool();
+  assert!(pool.job_object_active(), "the pool creates its Job Object");
+  let report = pool
+    .parse_report(
+      "anydoc",
+      DocumentFormat::Docx,
+      &corpus("sample.docx"),
+      &ParseLimits::default(),
+      ExtractionWants::ALL,
+    )
+    .await;
+  assert!(report.result.is_ok(), "{:?}", report.result);
+  assert_eq!(pool.spawned_worker_count(), 1);
+  assert_eq!(
+    pool.assigned_worker_count(),
+    1,
+    "the spawned worker was put into the Job Object"
+  );
   assert!(pool.shutdown(Duration::from_secs(5)));
 }

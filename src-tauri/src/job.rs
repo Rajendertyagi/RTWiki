@@ -68,8 +68,20 @@ mod win {
   /// until the OS closes it at process exit, which is what triggers the kill.
   pub struct JobHandle(*mut c_void);
 
-  // The handle is owned by this process and used only from the shell thread.
+  // SAFETY: `JobHandle` wraps an owned Win32 kernel handle and nothing else.
+  //
+  // - It is never closed while shared. There is deliberately no `Drop`; the
+  //   only `CloseHandle` on the job handle is the failure path inside
+  //   `create_kill_on_close_job`, which runs before any `JobHandle` exists.
+  //   The OS closes the handle at process exit, which is the kill trigger.
+  // - It is only used through thread-safe Win32 calls. The handle value is
+  //   passed to `AssignProcessToJobObject`, and Win32 handle-based kernel
+  //   calls share no per-call state through the handle, so they may run on
+  //   any thread. `assign_pid` takes `&JobHandle`, so sharing never mutates
+  //   Rust-side state.
+  // - The raw pointer is never dereferenced by Rust code.
   unsafe impl Send for JobHandle {}
+  unsafe impl Sync for JobHandle {}
 
   pub fn create_kill_on_close_job() -> Option<JobHandle> {
     unsafe {
@@ -143,5 +155,18 @@ impl SidecarJob {
       let _ = pid;
       true
     }
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::SidecarJob;
+
+  /// The pool stores its job in shared state and assigns from worker
+  /// threads, so the handle must cross threads both ways.
+  #[test]
+  fn sidecar_job_is_send_and_sync() {
+    fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<SidecarJob>();
   }
 }

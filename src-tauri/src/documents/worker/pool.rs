@@ -31,6 +31,12 @@ use super::WORKER_FLAG;
 /// a chatty child cannot grow the parent's memory.
 const MAX_WORKER_STDERR_BYTES: usize = 8 * 1024;
 
+/// Win32 CREATE_NO_WINDOW: keeps parser workers fully headless, so spawning
+/// one never flashes a console window. Mirrors the sidecar's constant
+/// (`sidecar/process.rs`).
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
 /// Outcome of one worker run, including the observability the timeout
 /// proof needs: whether the child was reaped (`wait()` collected) and how
 /// long the run took.
@@ -73,6 +79,10 @@ pub struct ParserWorkerPool {
   /// Workers waiting for their next request. Length never exceeds `permits`.
   idle: Mutex<Vec<Worker>>,
   idle_timeout: Duration,
+  /// Kill-on-close Job Object holding every worker this pool spawns, so they
+  /// die with the shell even if an explicit kill path is missed. `None` only
+  /// when the OS refused to create it (logged in [`ParserWorkerPool::with_exe`]).
+  job: Option<crate::job::SidecarJob>,
   /// Set by [`ParserWorkerPool::shutdown`] (and drop): new parses refuse,
   /// returned workers are retired instead of pooled.
   closed: AtomicBool,
@@ -80,6 +90,8 @@ pub struct ParserWorkerPool {
   /// child status, so `spawned == reaped` proves no worker was left behind.
   spawned_workers: AtomicUsize,
   reaped_workers: AtomicUsize,
+  /// Worker spawns that were successfully put into `job`.
+  assigned_workers: AtomicUsize,
 }
 
 impl ParserWorkerPool {
@@ -90,6 +102,12 @@ impl ParserWorkerPool {
   }
 
   pub fn with_exe(exe: PathBuf, permits: usize) -> Self {
+    let job = crate::job::SidecarJob::create();
+    if job.is_none() {
+      log::warn!(
+        "could not create the parser worker Job Object; workers are not tied to shell exit"
+      );
+    }
     ParserWorkerPool {
       exe,
       permits: permits.max(1),
@@ -99,9 +117,11 @@ impl ParserWorkerPool {
       max_in_flight: Arc::new(AtomicUsize::new(0)),
       idle: Mutex::new(Vec::new()),
       idle_timeout: DEFAULT_IDLE_TIMEOUT,
+      job,
       closed: AtomicBool::new(false),
       spawned_workers: AtomicUsize::new(0),
       reaped_workers: AtomicUsize::new(0),
+      assigned_workers: AtomicUsize::new(0),
     }
   }
 
@@ -139,6 +159,18 @@ impl ParserWorkerPool {
   /// Worker process statuses collected over this pool's lifetime.
   pub fn reaped_worker_count(&self) -> usize {
     self.reaped_workers.load(Ordering::SeqCst)
+  }
+
+  /// Whether this pool holds a Job Object (always true on non-Windows, where
+  /// it is the documented no-op). Exposed so the lifecycle test can prove the
+  /// kill-on-shell-exit tie exists on Windows.
+  pub fn job_object_active(&self) -> bool {
+    self.job.is_some()
+  }
+
+  /// Worker spawns that were successfully assigned to the Job Object.
+  pub fn assigned_worker_count(&self) -> usize {
+    self.assigned_workers.load(Ordering::SeqCst)
   }
 
   pub fn is_closed(&self) -> bool {
@@ -423,10 +455,11 @@ impl ParserWorkerPool {
   }
 
   /// After a timed-out worker was killed, keeps the idle list warm. Skipped
-  /// when the pool is closed or another worker is already idle.
+  /// when the pool is closed or another worker is already idle (`permits` is
+  /// at least one, so a non-empty idle list already fills the bound).
   fn spawn_replacement_if_needed(&self) {
     let mut idle = self.lock_idle();
-    if self.is_closed() || !idle.is_empty() || idle.len() >= self.permits {
+    if self.is_closed() || !idle.is_empty() {
       return;
     }
     if let Ok(worker) = self.spawn_worker() {
@@ -443,6 +476,12 @@ impl ParserWorkerPool {
       // Captured so a worker panic or library diagnostic is not silently
       // discarded; drained continuously and logged only on refusal.
       .stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+      use std::os::windows::process::CommandExt;
+      // Headless: no console window when a worker is spawned from the GUI.
+      command.creation_flags(CREATE_NO_WINDOW);
+    }
     command.env(IDLE_TIMEOUT_ENV, self.idle_timeout.as_millis().to_string());
     for (key, value) in &self.envs {
       command.env(key, value);
@@ -452,6 +491,7 @@ impl ParserWorkerPool {
       .map_err(|err| format!("spawn worker: {err}"))?;
     self.spawned_workers.fetch_add(1, Ordering::SeqCst);
     let pid = child.id();
+    self.assign_to_job(pid);
     let mut child = ChildGuard::new(child);
     let stdin = child.stdin.take();
     let stdout = child.stdout.take();
@@ -463,6 +503,23 @@ impl ParserWorkerPool {
       stderr: stderr.unwrap_or_default(),
       pid,
     })
+  }
+
+  /// Best effort: puts a freshly spawned worker into the pool's Job Object so
+  /// it dies with the shell even when an explicit kill path is missed. A
+  /// failure is logged and the parse continues; shutdown and the parse
+  /// deadline still reap the worker.
+  fn assign_to_job(&self, pid: u32) {
+    let Some(job) = &self.job else {
+      return;
+    };
+    if job.assign(pid) {
+      self.assigned_workers.fetch_add(1, Ordering::SeqCst);
+    } else {
+      log::warn!(
+        "could not assign parser worker {pid} to the Job Object; it is not tied to shell exit"
+      );
+    }
   }
 
   /// Shuts the pool down within `deadline`: refuses new parses, kills and

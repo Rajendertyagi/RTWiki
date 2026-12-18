@@ -34,16 +34,35 @@ pub fn run_worker() -> i32 {
 fn run_worker_inner() -> Result<(), Box<dyn std::error::Error>> {
   let idle_timeout = idle_timeout();
   let mut stdout = std::io::stdout();
+  // One reader thread for the whole worker lifetime, not one per request: a
+  // blocked pipe read cannot be cancelled, so a per-request thread would leak
+  // one blocked thread on every idle timeout. The rendezvous channel
+  // (capacity 0) means the reader's send completes only when this loop
+  // receives the frame, so the reader never runs ahead of the loop, and it
+  // stops after an over-limit frame instead of reading the unread body as the
+  // next frame.
+  let (tx, rx) = mpsc::sync_channel::<std::io::Result<Option<Incoming>>>(0);
+  std::thread::spawn(move || {
+    let mut stdin = std::io::stdin().lock();
+    read_requests_until_stop(&mut stdin, tx);
+  });
   loop {
-    let Some(incoming) = read_next_request(idle_timeout)? else {
-      // EOF or idle timeout: retire cleanly.
-      return Ok(());
+    let incoming = match rx.recv_timeout(idle_timeout) {
+      Ok(Ok(Some(incoming))) => incoming,
+      // EOF or idle timeout: retire cleanly. On timeout the reader may still
+      // be blocked in its read; process exit ends it.
+      Ok(Ok(None)) | Err(mpsc::RecvTimeoutError::Timeout) => return Ok(()),
+      Ok(Err(err)) => return Err(err.into()),
+      Err(mpsc::RecvTimeoutError::Disconnected) => {
+        return Err("worker stdin reader stopped without a result".into())
+      }
     };
     if incoming.too_large {
       let response = WorkerResponse::refusal(error_to_wire(&DocumentParseError::limit_exceeded()));
       write_response_frame(response, incoming.request.response_protocol, &mut stdout)?;
       // The body was deliberately not read, so the stream is out of sync;
-      // retire instead of serving a misparsed next frame.
+      // retire instead of serving a misparsed next frame. The reader already
+      // stopped without reading another frame.
       return Ok(());
     }
 
@@ -68,24 +87,23 @@ struct Incoming {
   too_large: bool,
 }
 
-/// Reads the next request, giving up (returning `None`) after `idle_timeout`.
-///
-/// The blocking read runs on a scoped-lifetime thread and is awaited through
-/// a channel because std has no read timeout on pipes. On timeout the process
-/// is about to exit, which ends the blocked reader.
-fn read_next_request(
-  idle_timeout: Duration,
-) -> Result<Option<Incoming>, Box<dyn std::error::Error>> {
-  let (tx, rx) = mpsc::channel();
-  std::thread::spawn(move || {
-    let mut stdin = std::io::stdin().lock();
-    let _ = tx.send(read_request_frame(&mut stdin));
-  });
-  match rx.recv_timeout(idle_timeout) {
-    Ok(result) => Ok(result?),
-    Err(mpsc::RecvTimeoutError::Timeout) => Ok(None),
-    Err(mpsc::RecvTimeoutError::Disconnected) => {
-      Err("worker stdin reader stopped without a result".into())
+/// Feeds frames from `input` into `tx` until EOF, a read error, or an
+/// over-limit frame. The over-limit frame's body is deliberately left unread
+/// (the stream is out of sync), so the reader stops instead of parsing it as
+/// the next frame; the rendezvous channel makes the last send complete only
+/// once the main loop has received it.
+fn read_requests_until_stop(
+  input: &mut impl Read,
+  tx: mpsc::SyncSender<std::io::Result<Option<Incoming>>>,
+) {
+  loop {
+    let frame = read_request_frame(input);
+    let stop = match &frame {
+      Ok(Some(incoming)) => incoming.too_large,
+      Ok(None) | Err(_) => true,
+    };
+    if tx.send(frame).is_err() || stop {
+      return;
     }
   }
 }
@@ -171,4 +189,87 @@ fn idle_timeout() -> Duration {
     .filter(|millis| *millis > 0)
     .map(Duration::from_millis)
     .unwrap_or(DEFAULT_IDLE_TIMEOUT)
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use crate::documents::trait_api::{DocumentFormat, ParseLimits};
+
+  fn header(
+    parser_id: &str,
+    format: DocumentFormat,
+    byte_len: u64,
+    limits: &ParseLimits,
+  ) -> serde_json::Value {
+    serde_json::json!({
+      "parser_id": parser_id,
+      "format": format,
+      "byte_len": byte_len,
+      "limits": limits,
+      "want_markdown": true,
+      "want_images": true,
+      "response_protocol": 2,
+    })
+  }
+
+  fn frame(header: &serde_json::Value, body: &[u8]) -> Vec<u8> {
+    let header = serde_json::to_vec(header).unwrap();
+    let mut frame = (header.len() as u64).to_le_bytes().to_vec();
+    frame.extend_from_slice(&header);
+    frame.extend_from_slice(body);
+    frame
+  }
+
+  #[test]
+  fn over_limit_frame_stops_the_reader_before_the_next_frame() {
+    // The first frame declares more bytes than its limits allow, so its body
+    // is never read; a second, otherwise valid frame follows it on the
+    // stream. The reader must offer the over-limit frame and then stop, not
+    // mistake the second frame for the first one's body.
+    let limits = ParseLimits {
+      max_input_bytes: 64,
+      ..Default::default()
+    };
+    let first = frame(&header("anydoc", DocumentFormat::Docx, 65, &limits), b"");
+    let second = frame(
+      &header("text-csv", DocumentFormat::Txt, 2, &ParseLimits::default()),
+      b"hi",
+    );
+    let mut input = std::io::Cursor::new([first.clone(), second].concat());
+
+    let (tx, rx) = mpsc::sync_channel::<std::io::Result<Option<Incoming>>>(0);
+    let consumer = std::thread::spawn(move || {
+      let first = rx.recv().expect("first frame");
+      assert!(matches!(&first, Ok(Some(incoming)) if incoming.too_large));
+      assert!(
+        rx.recv().is_err(),
+        "the reader must not offer another frame after an over-limit one"
+      );
+    });
+    read_requests_until_stop(&mut input, tx);
+    consumer.join().unwrap();
+    assert_eq!(
+      input.position(),
+      first.len() as u64,
+      "the second frame was never read"
+    );
+  }
+
+  #[test]
+  fn reader_forwards_a_frame_then_reports_eof() {
+    let request = frame(
+      &header("text-csv", DocumentFormat::Txt, 2, &ParseLimits::default()),
+      b"hi",
+    );
+    let mut input = std::io::Cursor::new(request);
+
+    let (tx, rx) = mpsc::sync_channel::<std::io::Result<Option<Incoming>>>(0);
+    let consumer = std::thread::spawn(move || {
+      assert!(matches!(rx.recv(), Ok(Ok(Some(incoming))) if !incoming.too_large));
+      assert!(matches!(rx.recv(), Ok(Ok(None))), "EOF reported once");
+    });
+    read_requests_until_stop(&mut input, tx);
+    consumer.join().unwrap();
+  }
 }
