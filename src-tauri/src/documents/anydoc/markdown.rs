@@ -1,6 +1,8 @@
 //! Markdown post-processing for anydoc output: link/image destination
 //! sanitisation (Bun parity) and plain-text flattening.
 
+use std::fmt::Write as _;
+
 use anydoc::model::{Block, CellSlot};
 
 use crate::documents::trait_api::SearchTextFlattener;
@@ -48,46 +50,59 @@ fn sanitize_markdown_target(target: &str, allow_data_image: bool) -> String {
     }
   }
   let mut encoded = String::with_capacity(normalized.len());
+  let mut utf8 = [0u8; 4];
   for c in normalized.chars() {
     if c.is_whitespace() || matches!(c, '(' | ')' | '<' | '>' | '"' | '`' | '\\') {
-      encoded.push_str(&format!("%{:02X}", c as u32));
+      // Percent-encode every UTF-8 byte: `c as u32` would emit a code
+      // point, not an octet, and is invalid for non-ASCII characters.
+      for &byte in c.encode_utf8(&mut utf8).as_bytes() {
+        write!(&mut encoded, "%{byte:02X}").expect("writing to a String cannot fail");
+      }
     } else {
       encoded.push(c);
     }
   }
   // `&` before an entity-looking sequence becomes `&amp;` (the JS
   // lookahead `&(?=#\d+;|#[xX][0-9a-fA-F]+;|[A-Za-z][A-Za-z0-9]*;)`).
-  let chars: Vec<char> = encoded.chars().collect();
   let mut out = String::with_capacity(encoded.len());
-  for (index, c) in chars.iter().enumerate() {
-    if *c != '&' {
-      out.push(*c);
-      continue;
+  let mut copied = 0usize;
+  for (index, _) in encoded.match_indices('&') {
+    out.push_str(&encoded[copied..index]);
+    out.push_str(if starts_with_entity(&encoded[index + 1..]) {
+      "&amp;"
+    } else {
+      "&"
+    });
+    copied = index + 1;
+  }
+  out.push_str(&encoded[copied..]);
+  out
+}
+
+/// The JS lookahead `&(?=#\d+;|#[xX][0-9a-fA-F]+;|[A-Za-z][A-Za-z0-9]*;)`
+/// applied to the text after `&`: the candidate is everything up to the
+/// FIRST `;`, so a later `;` can never make a non-entity look like one.
+fn starts_with_entity(rest: &str) -> bool {
+  let Some((body, _)) = rest.split_once(';') else {
+    return false;
+  };
+  match body.strip_prefix('#') {
+    Some(number) => {
+      if let Some(hex) = number
+        .strip_prefix('x')
+        .or_else(|| number.strip_prefix('X'))
+      {
+        !hex.is_empty() && hex.bytes().all(|b| b.is_ascii_hexdigit())
+      } else {
+        !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit())
+      }
     }
-    let rest: String = chars[index + 1..]
-      .iter()
-      .take_while(|c| c.is_ascii_alphanumeric() || **c == '#' || **c == ';')
-      .collect();
-    let looks_like_entity = if let Some(body) = rest.strip_prefix('#') {
-      let digits = body.trim_end_matches(';');
-      !digits.is_empty()
-        && rest.ends_with(';')
-        && (digits.chars().all(|d| d.is_ascii_digit())
-          || ((digits.starts_with('x') || digits.starts_with('X'))
-            && digits[1..].chars().all(|d| d.is_ascii_hexdigit())))
-    } else {
-      let name = rest.trim_end_matches(';');
-      rest.ends_with(';')
-        && name.starts_with(|n: char| n.is_ascii_alphabetic())
-        && name.chars().all(|n| n.is_ascii_alphanumeric())
-    };
-    if looks_like_entity {
-      out.push_str("&amp;");
-    } else {
-      out.push('&');
+    None => {
+      let mut bytes = body.bytes();
+      matches!(bytes.next(), Some(first) if first.is_ascii_alphabetic())
+        && bytes.all(|b| b.is_ascii_alphanumeric())
     }
   }
-  out
 }
 
 /// Rewrite every inline Markdown link/image destination through
@@ -240,4 +255,47 @@ pub(super) fn plain_text_blocks(blocks: &[Block], out: &mut SearchTextFlattener)
     }
   }
   true
+}
+
+#[cfg(test)]
+mod tests {
+  use super::sanitize_markdown_target;
+
+  #[test]
+  fn non_ascii_whitespace_is_percent_encoded_per_utf8_byte() {
+    // U+00A0 NO-BREAK SPACE: C2 A0.
+    assert_eq!(sanitize_markdown_target("a\u{A0}b", false), "a%C2%A0b");
+    // U+2003 EM SPACE: E2 80 83.
+    assert_eq!(sanitize_markdown_target("a\u{2003}b", false), "a%E2%80%83b");
+    // U+3000 IDEOGRAPHIC SPACE: E3 80 80 (a three-byte character).
+    assert_eq!(sanitize_markdown_target("a\u{3000}b", false), "a%E3%80%80b");
+  }
+
+  #[test]
+  fn entity_lookahead_stops_at_the_first_semicolon() {
+    // The old scan swallowed up to the last `;`, saw `amp;b=2` and left
+    // the `&` alone; the JS regex matches `&amp;` and escapes it.
+    assert_eq!(
+      sanitize_markdown_target("?a=1&amp;b=2;c=3", false),
+      "?a=1&amp;amp;b=2;c=3"
+    );
+  }
+
+  #[test]
+  fn entity_lookahead_matches_the_js_regex_alternatives() {
+    // `#[xX][0-9a-fA-F]+;` needs at least one hex digit after x/X.
+    for not_entity in ["&#x;", "&#X;", "&#;", "&#xG;", "&;", "&amp"] {
+      assert_eq!(
+        sanitize_markdown_target(not_entity, false),
+        not_entity,
+        "{not_entity}"
+      );
+    }
+    // `#\d+;` and `#[xX][0-9a-fA-F]+;` are entities.
+    assert_eq!(sanitize_markdown_target("&#160;", false), "&amp;#160;");
+    assert_eq!(sanitize_markdown_target("&#xA0;", false), "&amp;#xA0;");
+    // `[A-Za-z][A-Za-z0-9]*;` is an entity.
+    assert_eq!(sanitize_markdown_target("&amp;", false), "&amp;amp;");
+    assert_eq!(sanitize_markdown_target("&a1;", false), "&amp;a1;");
+  }
 }
