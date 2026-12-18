@@ -342,7 +342,8 @@ async fn next_child_position_living_only() {
   shutdown(worker).await;
 }
 
-// (16) restoreLivingPageCore: living-page undo from a revision.
+// (16) Prepared-statement cache: hot fixed SQL stays cached while the
+// dynamic update/backlink shapes churn it; every read must stay correct.
 #[tokio::test]
 async fn prepared_statement_cache_keeps_reads_correct_under_churn() {
   let _guard = MIGRATION_LOCK.lock().await;
@@ -372,20 +373,141 @@ async fn prepared_statement_cache_keeps_reads_correct_under_churn() {
   )
   .await;
 
-  for _ in 0..20 {
+  // Dynamic UPDATE: every field combination (2^7 shapes plus the no-op)
+  // prepares a distinct SQL string, so the cache is churned hard. Each
+  // write bumps the version, which the next CAS needs.
+  let mut version = 1;
+  for combo in 0..128u32 {
+    let fields = UpdatePageCoreFields {
+      title: (combo & 1 != 0).then(|| format!("Two {combo}")),
+      content: (combo & 2 != 0).then(|| rich_doc("two")),
+      page_type: (combo & 4 != 0).then_some(PageType::Rich),
+      icon: (combo & 8 != 0).then_some(Some(NoteIcon::Star)),
+      color: (combo & 16 != 0).then_some(Some(NoteColor::Teal)),
+      is_template: (combo & 32 != 0).then_some(true),
+      is_snippet: (combo & 64 != 0).then_some(true),
+      search_content: None,
+      version,
+    };
+    let updated = repo::update_page(&worker, &pid(2), fields)
+      .await
+      .expect("update")
+      .expect("page exists");
+    version = updated.version;
+  }
+  // Normalize page 2 so the list expectations below are exact: it ends
+  // as a template snippet with the original title and search text.
+  let updated = repo::update_page(
+    &worker,
+    &pid(2),
+    UpdatePageCoreFields {
+      title: Some("Two".to_string()),
+      content: Some(rich_doc("two")),
+      page_type: None,
+      icon: Some(None),
+      color: Some(None),
+      is_template: Some(true),
+      is_snippet: Some(true),
+      search_content: Some("two".to_string()),
+      version,
+    },
+  )
+  .await
+  .expect("normalize")
+  .expect("page exists");
+  assert_eq!(updated.version, version + 1);
+
+  // Hot fixed LIST statements: the plain and the search branch, each
+  // with all four flag-suffix variants (and the whitespace term that
+  // falls back to the plain branch), repeated so each cached variant is
+  // reused instead of re-prepared.
+  let expected_total = |term: Option<&str>, template: bool, snippet: bool| -> i64 {
+    let matched: &[u32] = match term {
+      Some("one") => &[1],
+      Some("two") => &[2],
+      _ => &[1, 2],
+    };
+    matched
+      .iter()
+      .filter(|n| {
+        let (is_template, is_snippet) = (**n == 2, **n == 2);
+        (!template || is_template) && (!snippet || is_snippet)
+      })
+      .count() as i64
+  };
+  for _ in 0..10 {
+    for (template, snippet) in [(false, false), (true, false), (false, true), (true, true)] {
+      for term in [None, Some("one"), Some("two"), Some("   ")] {
+        let listed = repo::list_pages(
+          &worker,
+          &ListPagesOptions {
+            search: term.map(str::to_string),
+            template,
+            snippet,
+            ..Default::default()
+          },
+        )
+        .await
+        .expect("list");
+        assert_eq!(
+          listed.total,
+          expected_total(term, template, snippet),
+          "term={term:?} template={template} snippet={snippet}"
+        );
+        assert_eq!(listed.pages.len() as i64, listed.total);
+      }
+    }
+  }
+
+  // Dynamic backlink-count SQL: many distinct placeholder counts,
+  // including several 500-id chunks in one call. The real link must keep
+  // counting 1 whatever the chunk shape.
+  {
+    let source = pid(1);
+    submit_page(&worker, move |conn| {
+      repo::replace_outgoing_links_core(conn, &source, &[pid(2)])
+    })
+    .await
+    .expect("replace links");
+  }
+  for _ in 0..10 {
     assert!(repo::get_page(&worker, &pid(1))
       .await
       .expect("get")
       .is_some());
-    let listed = repo::list_pages(&worker, &ListPagesOptions::default())
-      .await
-      .expect("list");
-    assert_eq!(listed.pages.len(), 2);
     assert!(repo::list_backlinks(&worker, &pid(1))
       .await
       .expect("backlinks")
       .is_empty());
+    assert_eq!(
+      repo::list_backlinks(&worker, &pid(2))
+        .await
+        .expect("backlinks")
+        .len(),
+      1
+    );
   }
+  for total in [1usize, 2, 3, 17, 64, 65, 127, 255, 500, 501, 999, 1000] {
+    let ids: Vec<String> = (0..total)
+      .map(|n| {
+        if n == 0 {
+          pid(2)
+        } else {
+          pid(1_000 + n as u32)
+        }
+      })
+      .collect();
+    let counts = repo::count_backlinks_by_target(&worker, &ids)
+      .await
+      .expect("counts");
+    assert_eq!(counts.get(&pid(2)), Some(&1), "ids={total}");
+    assert_eq!(
+      counts.len(),
+      1,
+      "ids={total}: only the linked target counts"
+    );
+  }
+
   let page = repo::get_page(&worker, &pid(2))
     .await
     .expect("get")

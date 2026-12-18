@@ -182,7 +182,10 @@ pub fn count_backlinks_by_target_core(
        WHERE pl.target_id IN ({placeholders}) AND p.deleted_at IS NULL
        GROUP BY pl.target_id"
     );
-    let mut stmt = conn.prepare_cached(&sql)?;
+    // Dynamic SQL: one placeholder per chunked id (up to 500), so every
+    // chunk length is a distinct statement and caching would only churn
+    // the 64-slot LRU of fixed hot statements.
+    let mut stmt = conn.prepare(&sql)?;
     let mapped = stmt.query_map(rusqlite::params_from_iter(chunk.iter().copied()), |row| {
       Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
     })?;

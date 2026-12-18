@@ -220,8 +220,11 @@ pub fn update_page_core(
     "UPDATE pages SET {} WHERE id = ? AND version = ?",
     sets.join(", ")
   );
+  // Dynamic SQL: the SET list is assembled from the supplied fields (up
+  // to 127 column combinations), so caching would only churn the 64-slot
+  // LRU of fixed hot statements.
   let changes = conn
-    .prepare_cached(&sql)?
+    .prepare(&sql)?
     .execute(rusqlite::params_from_iter(values))?;
   if changes == 0 {
     // The row is still there (checked above on this serialized

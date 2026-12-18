@@ -51,32 +51,44 @@ pub fn list_pages_core(
        WHERE p.deleted_at IS NULL AND (si.title LIKE ? ESCAPE '\\' OR si.content LIKE ? ESCAPE '\\'){flag_suffix}
        ORDER BY p.updated_at DESC, p.rowid DESC LIMIT ? OFFSET ?"
     );
-    let mut stmt = conn.prepare_cached(&sql)?;
-    let mut rows = stmt.query(params![like_term, like_term, options.limit, options.offset])?;
     let mut pages = Vec::new();
-    while let Some(row) = rows.next()? {
-      pages.push(row_to_page(row)?);
+    {
+      let mut stmt = conn.prepare_cached(&sql)?;
+      let mut rows = stmt.query(params![like_term, like_term, options.limit, options.offset])?;
+      while let Some(row) = rows.next()? {
+        pages.push(row_to_page(row)?);
+      }
     }
     let count_sql = format!(
       "SELECT COUNT(*) as count FROM pages p INNER JOIN search_index si ON si.page_id = p.id
        WHERE p.deleted_at IS NULL AND (si.title LIKE ? ESCAPE '\\' OR si.content LIKE ? ESCAPE '\\'){flag_suffix}"
     );
-    let total: i64 = conn.query_row(&count_sql, params![like_term, like_term], |row| row.get(0))?;
+    // Same statement family as the select above: the flag suffix bounds it
+    // to four variants, so it belongs in the cache rather than churning it.
+    let total: i64 = {
+      let mut stmt = conn.prepare_cached(&count_sql)?;
+      stmt.query_row(params![like_term, like_term], |row| row.get(0))?
+    };
     return Ok(PageListResult { pages, total });
   }
 
   let sql = format!(
     "SELECT {PAGE_COLUMNS} FROM pages WHERE deleted_at IS NULL{flag_suffix} ORDER BY updated_at DESC, rowid DESC LIMIT ? OFFSET ?"
   );
-  let mut stmt = conn.prepare(&sql)?;
-  let mut rows = stmt.query(params![options.limit, options.offset])?;
   let mut pages = Vec::new();
-  while let Some(row) = rows.next()? {
-    pages.push(row_to_page(row)?);
+  {
+    let mut stmt = conn.prepare_cached(&sql)?;
+    let mut rows = stmt.query(params![options.limit, options.offset])?;
+    while let Some(row) = rows.next()? {
+      pages.push(row_to_page(row)?);
+    }
   }
   let count_sql =
     format!("SELECT COUNT(*) as count FROM pages WHERE deleted_at IS NULL{flag_suffix}");
-  let total: i64 = conn.query_row(&count_sql, [], |row| row.get(0))?;
+  let total: i64 = {
+    let mut stmt = conn.prepare_cached(&count_sql)?;
+    stmt.query_row([], |row| row.get(0))?
+  };
   Ok(PageListResult { pages, total })
 }
 

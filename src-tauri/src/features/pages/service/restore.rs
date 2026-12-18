@@ -252,18 +252,20 @@ pub(super) fn stored_parent_and_deleted(
   conn: &mut Connection,
   id: &str,
 ) -> PageResult<Option<(Option<String>, Option<String>)>> {
-  let row = conn
-    .query_row(
-      "SELECT parent_id, deleted_at FROM pages WHERE id = ?",
-      params![id],
-      |row| {
+  // Fixed SQL, called once per ancestor inside the batch-restore depth
+  // walk: keep it in the prepared-statement cache, scoped so the borrow
+  // ends before the caller touches the connection again.
+  let row = {
+    let mut stmt = conn.prepare_cached("SELECT parent_id, deleted_at FROM pages WHERE id = ?")?;
+    stmt
+      .query_row(params![id], |row| {
         Ok((
           row.get::<_, Option<String>>(0)?,
           row.get::<_, Option<String>>(1)?,
         ))
-      },
-    )
-    .optional()?;
+      })
+      .optional()?
+  };
   Ok(row.map(|(parent, deleted)| (parent.filter(|s| !s.is_empty()), deleted)))
 }
 

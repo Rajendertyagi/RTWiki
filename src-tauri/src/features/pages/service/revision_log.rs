@@ -55,15 +55,19 @@ pub fn log_operation_core(
   actor: RecoveryActor,
 ) -> PageResult<String> {
   if before_revision_id.is_some() && target_page_id.is_some() {
-    conn.execute(
-      "UPDATE operation_log SET after_revision_id = ?
-       WHERE id = (
-         SELECT id FROM operation_log
-         WHERE target_page_id = ? AND after_revision_id IS NULL
-         ORDER BY created_at DESC, rowid DESC LIMIT 1
-       )",
-      params![before_revision_id, target_page_id],
-    )?;
+    // Fixed SQL run on every update/trash/restore: keep it cached, scoped
+    // so the borrow ends before the insert below uses the connection.
+    {
+      let mut stmt = conn.prepare_cached(
+        "UPDATE operation_log SET after_revision_id = ?
+         WHERE id = (
+           SELECT id FROM operation_log
+           WHERE target_page_id = ? AND after_revision_id IS NULL
+           ORDER BY created_at DESC, rowid DESC LIMIT 1
+         )",
+      )?;
+      stmt.execute(params![before_revision_id, target_page_id])?;
+    }
   }
   let id = Uuid::new_v4().to_string();
   repo::insert_operation_core(

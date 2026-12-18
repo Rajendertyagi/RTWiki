@@ -35,12 +35,11 @@ pub(super) fn living_attachment_original_name(
   conn: &mut Connection,
   attachment_id: &str,
 ) -> PageResult<Option<Option<String>>> {
-  let row: Option<Option<String>> = conn
-    .query_row(
-      "SELECT original_name FROM attachments WHERE id = ? AND deleted_at IS NULL",
-      params![attachment_id],
-      |row| row.get(0),
-    )
+  // Fixed SQL read on the file->html conversion path: keep it cached.
+  let mut stmt = conn
+    .prepare_cached("SELECT original_name FROM attachments WHERE id = ? AND deleted_at IS NULL")?;
+  let row: Option<Option<String>> = stmt
+    .query_row(params![attachment_id], |row| row.get(0))
     .optional()?;
   Ok(row)
 }

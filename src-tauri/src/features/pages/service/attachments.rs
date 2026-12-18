@@ -85,7 +85,9 @@ pub(crate) fn page_ids_referencing_attachment_core(
   conn: &mut Connection,
   attachment_id: &str,
 ) -> PageResult<Vec<String>> {
-  let mut stmt = conn.prepare(
+  // Fixed SQL read (the attachment id is a parameter, not interpolated):
+  // cache it rather than re-preparing on every attachment removal.
+  let mut stmt = conn.prepare_cached(
     "SELECT id, content FROM pages
      WHERE content LIKE '%' || ? || '%'
        AND content LIKE '%/api/attachments/%'",
