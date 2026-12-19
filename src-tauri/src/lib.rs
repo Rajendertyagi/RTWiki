@@ -68,11 +68,6 @@ mod sidecar;
 /// Phase 1 spike backend (ADR-060). Public so `src-tauri/tests/` integration
 /// tests can exercise the router and serve helpers in-process (plan §2.2).
 pub mod spike;
-/// Optional mimalloc global allocator (plan §3.6, benchmark-gated). Off by
-/// default; enable with `--features mimalloc-alloc` only on a measured win.
-#[cfg(feature = "mimalloc-alloc")]
-#[global_allocator]
-static GLOBAL_ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 use desktop::*;
 

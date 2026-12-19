@@ -16,12 +16,6 @@ edition = "2021"
 [lib]
 name = "rtwiki_lib"
 
-[features]
-default = []
-# Optional mimalloc global allocator (Phase 1 benchmark gate, plan §3.6).
-# Off by default: keep only if it measurably wins on idle RSS / p95 latency.
-mimalloc-alloc = ["dep:mimalloc"]
-
 [build-dependencies]
 tauri-build = { version = "2.7.6", features = [] }
 
@@ -103,14 +97,15 @@ http-body-util = "0.1"
 # new compiled code.
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "time", "macros"] }
-tower-http = { version = "0.7.1", features = ["fs", "trace", "set-header", "limit"] }
+# `fs` (ServeDir) and `trace` (TraceLayer) are used only by the Phase 1
+# spike; no other tower-http feature is enabled in this crate.
+tower-http = { version = "0.7.1", features = ["fs", "trace"] }
 utoipa = { version = "6.0.0", features = ["preserve_path_order"] }
 utoipa-axum = "0.3.0"
 thiserror = "2"
 uuid = { version = "1", features = ["v4"] }
 chrono = "0.4"
 tokio-util = { version = "0.7", features = ["io"] }
-mimalloc = { version = "0.1.52", optional = true }
 
 # Integration tests drive the spike router in-process via
 # `tower::ServiceExt::oneshot` (plan Phase 1 tasks 6-8). Dev-only: the

@@ -1,4 +1,4 @@
-//! Phase 1 mimalloc benchmark probe (plan §3.6, task 13). IGNORED by default.
+//! Allocator benchmark probe (plan §3.6, task 13). IGNORED by default.
 //!
 //! Measures this process's Private Working Set (the owner-locked GATING
 //! metric) and Private Commit (reference) via `GetProcessMemoryInfo`
@@ -9,13 +9,12 @@
 //!      with every buffer dropped
 //!   3. `after_settle`   — after a short idle settle (2 s)
 //!
-//! Run in release mode twice and compare the same three states:
+//! Run in release mode; it measures the default Windows heap (the Phase 1
+//! benchmark dropped mimalloc, so no `mimalloc-alloc` feature exists):
 //!   cargo test --release --test alloc_probe -- --ignored --nocapture
-//!   cargo test --release --features mimalloc-alloc --test alloc_probe -- --ignored --nocapture
 //!
-//! Keep mimalloc ONLY on a measured Private Working Set win after settle;
-//! otherwise ship the default Windows heap. Numbers are printed, never
-//! asserted — this probe is evidence for a human decision, not a gate.
+//! Numbers are printed, never asserted — this probe is evidence for a human
+//! decision, not a gate.
 
 use std::ffi::c_void;
 use std::time::Duration;
@@ -166,10 +165,10 @@ fn import_workload() -> u64 {
 }
 
 #[test]
-#[ignore = "alloc probe: run explicitly in release, with and without --features mimalloc-alloc"]
+#[ignore = "alloc probe: run explicitly in release"]
 fn alloc_probe_private_working_set() {
-  // Reference the library so the test binary links it (and therefore its
-  // cfg-gated global allocator) exactly like the production binary.
+  // Reference the library so the test binary links it exactly like the
+  // production binary.
   let _ = rtwiki_lib::spike::SPIKE_DEFAULT_PORT;
 
   report("idle");
@@ -182,9 +181,9 @@ fn alloc_probe_private_working_set() {
   std::thread::sleep(Duration::from_secs(2));
   report("after_settle");
 
-  // Fairness check for mimalloc's delayed purge: measure again after a
-  // longer idle (~15 s total). The default heap is already at its floor;
-  // this only gives mimalloc time to return retained pages.
+  // Measure again after a longer idle (~15 s total), keeping the original
+  // delayed-purge fairness window for any allocator that returns retained
+  // pages lazily. The default heap is already at its floor.
   std::thread::sleep(Duration::from_secs(13));
   report("after_settle_long");
 }

@@ -21,8 +21,9 @@ The backend stack added by the Rust migration is version-pinned in
 `utoipa-axum` 0.3.0, `serde_json` `=1.0.154`, `rusqlite` `=0.43.0`,
 `anydoc` `=0.2.5`, `pdf_oxide` `=0.3.78`, `flate2` `=1.1.10`,
 `encoding_rs` `=0.8.44`, `base64` `=0.22.1` and `opener` `=0.9.0`.
-`mimalloc` 0.1.52 stays an **optional, disabled** feature (`mimalloc-alloc`):
-the Phase 1 benchmark did not prove a win, so the default Windows heap ships.
+`mimalloc` was **removed** after failing the Phase 1 benchmark gate (no
+measured win: ~877 MiB retained vs ~4.2 MiB for the default Windows heap), so
+the default Windows heap ships and no `mimalloc-alloc` feature exists.
 The Bun/Hono backend and `RTWikiServer.exe` sidecar remain in the tree as the
 rollback path (owner decision 2026-12-16); Bun is still the toolchain for the
 frontend build and the test suite.

@@ -20,8 +20,9 @@ use std::time::Instant;
 
 // ---------------------------------------------------------------------------
 // Process memory (Private Working Set / Private Commit) via psapi.
-// Same FFI shape as the mimalloc alloc probe; duplicated here because this
-// spike crate must stay independent of the production crate.
+// Same FFI shape as the alloc probe in `src-tauri/tests/alloc_probe.rs`;
+// duplicated here because this spike crate must stay independent of the
+// production crate.
 // ---------------------------------------------------------------------------
 
 #[repr(C)]
