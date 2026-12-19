@@ -14,6 +14,7 @@ use crate::shell::backend::{
 use crate::shell::browser_mode::{loopback_url, should_open_browser};
 use crate::shell::lifecycle::{Lifecycle, ShutdownOutcome};
 use crate::sidecar;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
@@ -442,26 +443,92 @@ pub(crate) fn navigate_and_reveal(app: AppHandle, browser_mode: bool, no_open: b
       }
     }
   });
+  // Browser mode has no main window: the open decision above is the whole
+  // job, so the reveal fallback is not armed at all.
+  if !arms_reveal_fallback(browser_mode) {
+    return;
+  }
+
   // Fallback for the case where the frontend never calls `app_ready` (e.g. a
-  // webview issue). Unlike the old unconditional 5s timer, this only reveals
-  // once the server is confirmed healthy — so a connection-refused error page
-  // can never be shown. It retries navigation briefly if the server is not yet
-  // answering, then gives up with a clear log rather than showing an error.
+  // webview issue). It waits out the bounded timeout while polling
+  // `window_revealed`, so a working `app_ready` ends it immediately instead of
+  // racing the FOUC guard, and it only force-reveals once the server is
+  // confirmed healthy — a connection-refused error page can never be shown.
   let fallback_app = app.clone();
   let fallback_port = shell_port(&app);
   std::thread::spawn(move || {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while Instant::now() < deadline {
-      std::thread::sleep(Duration::from_millis(500));
-      if sidecar::health_ok(fallback_port) {
-        // Server is healthy; if the frontend mounted it will have called
-        // app_ready already. Reveal now as the bounded fallback.
-        reveal_main_window(&fallback_app);
-        return;
-      }
+    let Some(state) = fallback_app.try_state::<ShellState>() else {
+      return;
+    };
+    let revealed = wait_for_reveal(
+      &state.window_revealed,
+      FALLBACK_REVEAL_TIMEOUT,
+      FALLBACK_REVEAL_POLL,
+    );
+    match fallback_reveal(revealed, || sidecar::health_ok(fallback_port)) {
+      FallbackReveal::AlreadyRevealed => {}
+      FallbackReveal::ForceReveal => reveal_main_window(&fallback_app),
+      FallbackReveal::LeaveHidden => log::warn!(
+        "Server never became healthy; leaving the window hidden rather than showing a connection error"
+      ),
     }
-    log::warn!("Server never became healthy; leaving the window hidden rather than showing a connection error");
   });
+}
+
+/// How long the reveal fallback waits for the frontend's `app_ready` before
+/// force-showing the window: bounded, so a broken webview is never stuck
+/// hidden forever.
+const FALLBACK_REVEAL_TIMEOUT: Duration = Duration::from_secs(10);
+/// How often the fallback re-checks `window_revealed` while it waits.
+const FALLBACK_REVEAL_POLL: Duration = Duration::from_millis(100);
+
+/// Whether the reveal fallback is armed: only a desktop launch has a main
+/// window to reveal. Browser mode opens the system browser instead.
+fn arms_reveal_fallback(browser_mode: bool) -> bool {
+  !browser_mode
+}
+
+/// What the bounded reveal fallback does once its wait is over.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FallbackReveal {
+  /// `app_ready` (or another reveal) already showed the window: never touch it
+  /// again, which is exactly the FOUC guard `app_ready` owns.
+  AlreadyRevealed,
+  /// Nothing revealed it and the backend answers: force it visible so a
+  /// webview that never calls `app_ready` is not stuck hidden.
+  ForceReveal,
+  /// Nothing revealed it and the backend does not answer: keep it hidden and
+  /// log rather than show a connection error.
+  LeaveHidden,
+}
+
+/// The fallback decision: an already-revealed window wins over everything, and
+/// a forced reveal needs a healthy backend. `healthy` is a closure so it is
+/// only probed when the window is still hidden.
+fn fallback_reveal(revealed: bool, healthy: impl FnOnce() -> bool) -> FallbackReveal {
+  if revealed {
+    FallbackReveal::AlreadyRevealed
+  } else if healthy() {
+    FallbackReveal::ForceReveal
+  } else {
+    FallbackReveal::LeaveHidden
+  }
+}
+
+/// Waits up to `timeout` for `revealed` to become true, polling every `poll`.
+/// Returns true as soon as it is set, so a working `app_ready` ends the wait
+/// immediately; the deadline keeps the wait bounded.
+fn wait_for_reveal(revealed: &AtomicBool, timeout: Duration, poll: Duration) -> bool {
+  let deadline = Instant::now() + timeout;
+  loop {
+    if revealed.load(Ordering::Acquire) {
+      return true;
+    }
+    if Instant::now() >= deadline {
+      return false;
+    }
+    std::thread::sleep(poll);
+  }
 }
 /// Restarts the backend this shell owns on a new port. The frontend calls this
 /// directly instead of writing a flag file. Guarded two ways: the port must be
@@ -643,6 +710,78 @@ mod tests {
       }),
       StartupQuitSettlement::Stopped
     );
+  }
+
+  /// `app_ready` owns the reveal: once `window_revealed` is set the fallback
+  /// must exit at once, and its decision must not even probe the backend.
+  #[test]
+  fn an_already_revealed_window_ends_the_fallback_without_a_force_reveal() {
+    let revealed = AtomicBool::new(true);
+    let started = Instant::now();
+    assert!(wait_for_reveal(
+      &revealed,
+      Duration::from_secs(5),
+      Duration::from_millis(10)
+    ));
+    assert!(
+      started.elapsed() < Duration::from_secs(1),
+      "an already-revealed window must not be waited on"
+    );
+    assert_eq!(
+      fallback_reveal(true, || panic!(
+        "health must not be probed once app_ready won"
+      )),
+      FallbackReveal::AlreadyRevealed
+    );
+  }
+
+  /// A reveal that lands during the wait (the normal `app_ready` race) wakes
+  /// the fallback promptly instead of leaving it to the timeout.
+  #[test]
+  fn a_late_app_ready_wakes_the_fallback() {
+    let revealed = Arc::new(AtomicBool::new(false));
+    let waiter = {
+      let revealed = Arc::clone(&revealed);
+      thread::spawn(move || {
+        wait_for_reveal(&revealed, Duration::from_secs(5), Duration::from_millis(10))
+      })
+    };
+    thread::sleep(Duration::from_millis(100));
+    revealed.store(true, Ordering::Release);
+    assert!(waiter.join().expect("waiter thread joins"));
+  }
+
+  /// The wait is bounded: with nothing revealed it returns false at the
+  /// deadline, and the fallback then only force-reveals a healthy backend.
+  #[test]
+  fn the_fallback_wait_is_bounded_and_decides_from_health() {
+    let revealed = AtomicBool::new(false);
+    let started = Instant::now();
+    assert!(!wait_for_reveal(
+      &revealed,
+      Duration::from_millis(150),
+      Duration::from_millis(10)
+    ));
+    let elapsed = started.elapsed();
+    assert!(elapsed >= Duration::from_millis(150), "{elapsed:?}");
+    assert!(
+      elapsed < Duration::from_secs(5),
+      "bounded, not a hang: {elapsed:?}"
+    );
+
+    assert_eq!(fallback_reveal(false, || true), FallbackReveal::ForceReveal);
+    assert_eq!(
+      fallback_reveal(false, || false),
+      FallbackReveal::LeaveHidden
+    );
+  }
+
+  /// Browser mode has no main window: the reveal fallback is not armed, so no
+  /// thread is spawned for it (the browser open decision is separate).
+  #[test]
+  fn browser_mode_arms_no_reveal_fallback() {
+    assert!(!arms_reveal_fallback(true));
+    assert!(arms_reveal_fallback(false));
   }
 
   /// `backend:stopped` tells the UI the backend is gone; a deferred shutdown
