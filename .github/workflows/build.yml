@@ -152,14 +152,13 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: src-tauri
-          # One cache for every release-profile job: this one and the three
-          # packaging workflows all build src-tauri in release, so they share
-          # a key and stay separate from the debug job. In v2 shared-key
-          # replaces the job-based key and supersedes `key`, so the
-          # `key: release` below is inert while shared-key is set.
-          shared-key: rtwiki-rust-release
+          # A key of its own, not the packaging workflows' release key:
+          # `cargo test --release` also builds test targets and dev-deps,
+          # which the packaging builds never do, so sharing one cache entry
+          # would thrash it (each job evicting the other's artifacts). Still
+          # separate from the debug job above.
+          shared-key: rtwiki-rust-release-tests
           cache-on-failure: true
-          key: release
       - name: Check (release, locked)
         run: cargo check --release --locked
         working-directory: src-tauri

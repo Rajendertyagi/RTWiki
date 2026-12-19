@@ -44,13 +44,18 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: src-tauri
-          # Release-profile cache shared with the other packaging workflows
-          # and build.yml's release tests: same profile, same workspace.
+          # Release-profile cache shared with the other packaging workflows:
+          # same profile, same workspace.
           shared-key: rtwiki-rust-release
           cache-on-failure: true
       - name: Verify Cargo.lock is up to date (locked)
         shell: pwsh
         run: cargo metadata --locked --format-version 1 --manifest-path src-tauri/Cargo.toml > $null
+
+      # Fail fast with a readable message if the committed .ico is malformed
+      # (PNG entries must declare planes=0 or RC.EXE aborts with RC2176).
+      - name: Validate shell icon
+        run: bun scripts/validate-ico.ts src-tauri/icons/icon.ico
 
       - name: Build frontend and desktop shell (Tauri)
         run: bun run build:desktop
