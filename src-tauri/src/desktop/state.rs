@@ -49,21 +49,32 @@ impl BackendSlot {
   }
 
   pub(crate) fn publish(&self, value: BackendEntry) {
-    if let Ok(mut guard) = self.entry.lock() {
-      *guard = Some(value);
-      self.ready.notify_all();
-    }
+    // A panic elsewhere must not silence the startup result: recover the
+    // poisoned lock (the same pattern as `stop()` and the close prompt).
+    let mut guard = self
+      .entry
+      .lock()
+      .unwrap_or_else(|poisoned| poisoned.into_inner());
+    *guard = Some(value);
+    self.ready.notify_all();
   }
 
   pub(crate) fn try_get(&self) -> Option<BackendEntry> {
-    self.entry.lock().ok().and_then(|guard| guard.clone())
+    self
+      .entry
+      .lock()
+      .unwrap_or_else(|poisoned| poisoned.into_inner())
+      .clone()
   }
 
   /// Waits up to `timeout` for the startup thread to publish. `None` means it
-  /// was still starting (or the lock was poisoned).
+  /// was still starting.
   pub(crate) fn wait(&self, timeout: Duration) -> Option<BackendEntry> {
     let deadline = Instant::now() + timeout;
-    let mut guard = self.entry.lock().ok()?;
+    let mut guard = self
+      .entry
+      .lock()
+      .unwrap_or_else(|poisoned| poisoned.into_inner());
     loop {
       if let Some(entry) = guard.as_ref() {
         return Some(entry.clone());
@@ -179,7 +190,11 @@ pub(crate) struct ShellState {
 pub(crate) fn shell_port(app: &AppHandle) -> u16 {
   app
     .try_state::<ShellState>()
-    .and_then(|s| s.port.lock().ok().map(|guard| *guard))
+    .map(|s| {
+      *s.port
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+    })
     .unwrap_or(sidecar::DEFAULT_PORT)
 }
 /// Safely take the child process out of state (if any) and return it.
@@ -246,6 +261,49 @@ mod tests {
     assert!(
       elapsed < Duration::from_secs(5),
       "bounded, not a hang: {elapsed:?}"
+    );
+  }
+
+  /// Poisons `slot`'s entry lock by panicking while holding it.
+  fn poison_slot(slot: &Arc<BackendSlot>) {
+    let poisoner = Arc::clone(slot);
+    let _ = thread::spawn(move || {
+      let _guard = poisoner.entry.lock().expect("fresh lock");
+      panic!("poison the backend slot");
+    })
+    .join();
+    assert!(
+      slot.entry.is_poisoned(),
+      "the lock must actually be poisoned"
+    );
+  }
+
+  #[test]
+  fn a_poisoned_backend_slot_still_publishes_and_returns_its_entry() {
+    let slot = Arc::new(BackendSlot::new());
+    poison_slot(&slot);
+
+    slot.publish(BackendEntry::Stopped);
+    assert!(matches!(slot.try_get(), Some(BackendEntry::Stopped)));
+    assert!(matches!(
+      slot.wait(Duration::from_millis(50)),
+      Some(BackendEntry::Stopped)
+    ));
+  }
+
+  /// Recovery, not early return: without it `wait` would give up the moment
+  /// the lock is poisoned instead of waiting out its timeout.
+  #[test]
+  fn a_poisoned_backend_slot_wait_still_honours_the_timeout() {
+    let slot = Arc::new(BackendSlot::new());
+    poison_slot(&slot);
+
+    let started = Instant::now();
+    assert!(slot.wait(Duration::from_millis(150)).is_none());
+    assert!(
+      started.elapsed() >= Duration::from_millis(100),
+      "a poisoned lock must still wait: {:?}",
+      started.elapsed()
     );
   }
 }

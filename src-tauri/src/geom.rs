@@ -93,11 +93,17 @@ fn rect_on_screen(
   if monitors.is_empty() {
     return true; // no monitor info available — trust the saved value
   }
-  let w = width as i32;
-  let h = height as i32;
+  // Widen to i64 before any arithmetic: a corrupt persisted rect (or monitor
+  // bounds) may hold i32::MIN/MAX, and `x + w` overflows i32 there.
+  let x = i64::from(x);
+  let y = i64::from(y);
+  let w = i64::from(width);
+  let h = i64::from(height);
   monitors.iter().any(|&(mx, my, mw, mh)| {
-    let mw = mw as i32;
-    let mh = mh as i32;
+    let mx = i64::from(mx);
+    let my = i64::from(my);
+    let mw = i64::from(mw);
+    let mh = i64::from(mh);
     // Require a meaningful overlap: at least 64px in each axis, so a window
     // whose corner barely clips a monitor is not considered on-screen.
     let overlap_x = (x + w).min(mx + mw) - x.max(mx);
@@ -208,6 +214,37 @@ mod tests {
       state.width,
       state.height,
       &[(0, 0, 1920, 1080)]
+    ));
+  }
+
+  /// Corrupt persisted values must not overflow (a debug build panics on
+  /// signed overflow) and an extreme rect is still judged off-screen.
+  #[test]
+  fn extreme_rect_values_do_not_overflow_and_are_off_screen() {
+    // x + width overflows i32 with x = i32::MAX and a real width.
+    assert!(!rect_on_screen(
+      i32::MAX,
+      i32::MAX,
+      800,
+      600,
+      &[(0, 0, 1920, 1080)]
+    ));
+    // x = MIN with width = u32::MAX overflows i32 at x + w; the monitor sits
+    // at the other extreme.
+    assert!(!rect_on_screen(
+      i32::MIN,
+      i32::MIN,
+      u32::MAX,
+      u32::MAX,
+      &[(i32::MAX, i32::MAX, 1, 1)]
+    ));
+    // Corrupt monitor bounds (mx + mw overflows i32) are widened too.
+    assert!(!rect_on_screen(
+      0,
+      0,
+      800,
+      600,
+      &[(i32::MAX, i32::MAX, 2, 2)]
     ));
   }
 }

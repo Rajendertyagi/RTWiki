@@ -114,6 +114,34 @@ fn install_shell_runtime() {
   });
 }
 
+/// Claims the close prompt: a second press while a dialog is up is a
+/// duplicate; an unanswered prompt past the grace is lost.
+fn claim_close_prompt(open: &Mutex<Option<Instant>>) -> ClosePromptClaim {
+  match open.lock() {
+    Ok(mut guard) => {
+      if guard
+        .map(|at| at.elapsed() < CLOSE_PROMPT_GRACE)
+        .unwrap_or(false)
+      {
+        ClosePromptClaim::Duplicate
+      } else {
+        *guard = Some(Instant::now());
+        ClosePromptClaim::Granted
+      }
+    }
+    Err(_) => ClosePromptClaim::Unavailable,
+  }
+}
+
+/// Releases an unanswered prompt so the next close press is not treated as a
+/// duplicate for the rest of the grace period (used when the retry handshake
+/// times out and the window is hidden to the tray).
+fn release_close_prompt(open: &Mutex<Option<Instant>>) {
+  if let Ok(mut guard) = open.lock() {
+    *guard = None;
+  }
+}
+
 pub fn run() {
   // The one process-wide async runtime, installed before Tauri's first async
   // use. Tauri's default is one worker per logical CPU and up to 512 blocking
@@ -330,23 +358,9 @@ pub fn run() {
                     .unwrap_or(false);
                   // Claim the prompt: a second press while a dialog is up is a
                   // duplicate; an unanswered prompt past the grace is lost.
-                  let claim = if let Some(s) = state.as_ref() {
-                    match s.close_prompt_open.lock() {
-                      Ok(mut guard) => {
-                        if guard
-                          .map(|at| at.elapsed() < CLOSE_PROMPT_GRACE)
-                          .unwrap_or(false)
-                        {
-                          ClosePromptClaim::Duplicate
-                        } else {
-                          *guard = Some(Instant::now());
-                          ClosePromptClaim::Granted
-                        }
-                      }
-                      Err(_) => ClosePromptClaim::Unavailable,
-                    }
-                  } else {
-                    ClosePromptClaim::Unavailable
+                  let claim = match state.as_ref() {
+                    Some(s) => claim_close_prompt(&s.close_prompt_open),
+                    None => ClosePromptClaim::Unavailable,
                   };
                   match claim {
                     ClosePromptClaim::Duplicate => {} // a dialog is already open
@@ -378,6 +392,12 @@ pub fn run() {
                         // Still no listener: log the failure and apply the safe
                         // default rather than failing silently.
                         log::warn!("Close dialog handshake failed; hiding to tray");
+                        // Release the claim: otherwise the next close click
+                        // would be treated as a duplicate for the rest of the
+                        // grace period.
+                        if let Some(state) = retry_app.try_state::<ShellState>() {
+                          release_close_prompt(&state.close_prompt_open);
+                        }
                         geom::save_current(&retry_dir, &retry_win);
                         let _ = retry_win.hide();
                       });
@@ -446,5 +466,26 @@ mod tests {
     // gets the full IO_TIMEOUT to reply. This is the guard against the 150ms
     // probe wrongly declaring a slow-but-live server absent.
     assert!(sidecar::HEALTH_CONNECT_TIMEOUT < sidecar::IO_TIMEOUT_FOR_TEST);
+  }
+
+  /// The retry handshake times out well before the claim grace expires, so a
+  /// still-open claim would swallow the user's next close click.
+  #[test]
+  fn a_timed_out_close_prompt_can_be_reopened_immediately() {
+    let open = Mutex::new(None);
+    assert!(matches!(
+      claim_close_prompt(&open),
+      ClosePromptClaim::Granted
+    ));
+    assert!(matches!(
+      claim_close_prompt(&open),
+      ClosePromptClaim::Duplicate
+    ));
+    // What the retry timeout does before hiding to the tray.
+    release_close_prompt(&open);
+    assert!(
+      matches!(claim_close_prompt(&open), ClosePromptClaim::Granted),
+      "the next close click must not be ignored for the grace period"
+    );
   }
 }

@@ -54,10 +54,13 @@ impl ListenerControl {
         log::error!("Embedded HTTP server error: {err}");
       }
     });
+    // Store the slot on the recovered lock path: a poisoned lock must never
+    // drop the cancel token of the task just spawned, or the Axum serve task
+    // would run forever. `stop()` has the same recovery guarantee.
     let mut guard = self
       .current
       .lock()
-      .map_err(|_| std::io::Error::other("listener state lock poisoned"))?;
+      .unwrap_or_else(|poisoned| poisoned.into_inner());
     *guard = Some(ListenerSlot {
       port,
       cancel,
@@ -106,5 +109,53 @@ impl ListenerControl {
       .lock()
       .map(|guard| guard.is_some())
       .unwrap_or(false)
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use axum::routing::get;
+  use std::sync::Arc;
+
+  /// Poisons `control`'s slot lock by panicking while holding it.
+  fn poison_control(control: &Arc<ListenerControl>) {
+    let poisoner = Arc::clone(control);
+    let _ = std::thread::spawn(move || {
+      let _guard = poisoner.current.lock().expect("fresh lock");
+      panic!("poison the listener lock");
+    })
+    .join();
+    assert!(
+      control.current.is_poisoned(),
+      "the lock must actually be poisoned"
+    );
+  }
+
+  /// Even with a poisoned slot lock, `start` must store the serve task's
+  /// cancel (recovering the guard) so the task can never be leaked.
+  #[tokio::test]
+  async fn a_poisoned_start_stores_the_cancel_and_the_task_stops() {
+    let control = Arc::new(ListenerControl::new("127.0.0.1"));
+    poison_control(&control);
+
+    let router = Router::new().route("/health", get(|| async { "ok" }));
+    control.start(0, router).await.expect("start recovers");
+
+    let cancel = control
+      .current
+      .lock()
+      .unwrap_or_else(|poisoned| poisoned.into_inner())
+      .as_ref()
+      .expect("the serve task's slot was stored")
+      .cancel
+      .clone();
+    assert!(!cancel.is_cancelled(), "the task is running before stop");
+
+    assert!(
+      control.stop(Duration::from_secs(5)).await,
+      "the stored cancel drains the serve task"
+    );
+    assert!(cancel.is_cancelled(), "the serve task was cancelled");
   }
 }

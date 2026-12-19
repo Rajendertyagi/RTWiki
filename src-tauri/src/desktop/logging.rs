@@ -77,9 +77,12 @@ impl log::Log for ShellLogger {
     if !self.enabled(record.metadata()) {
       return;
     }
-    let Ok(mut inner) = self.inner.lock() else {
-      return;
-    };
+    // A panic elsewhere must not silence the shell log forever: recover the
+    // poisoned lock instead of dropping the record.
+    let mut inner = self
+      .inner
+      .lock()
+      .unwrap_or_else(|poisoned| poisoned.into_inner());
     let Some(dir) = inner.dir.clone() else {
       return;
     };
@@ -116,10 +119,12 @@ impl log::Log for ShellLogger {
   }
 
   fn flush(&self) {
-    if let Ok(mut inner) = self.inner.lock() {
-      if let Some(file) = inner.file.as_mut() {
-        let _ = file.flush();
-      }
+    let mut inner = self
+      .inner
+      .lock()
+      .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(file) = inner.file.as_mut() {
+      let _ = file.flush();
     }
   }
 }
@@ -231,6 +236,47 @@ mod tests {
     );
     let stamp = text.split(' ').next().expect("stamp");
     chrono::DateTime::parse_from_rfc3339(stamp).expect("ISO-8601 UTC stamp");
+    let _ = std::fs::remove_dir_all(&root);
+  }
+
+  /// A panic while the log lock is held must not silence the shell log.
+  /// A local logger is used on purpose: the global one is shared process
+  /// state, and poisoning it would leak into the other tests.
+  #[test]
+  fn a_poisoned_shell_logger_still_logs_and_flushes() {
+    let root = test_root("poison");
+    let dir = root.join("logs");
+    std::fs::create_dir_all(&dir).expect("log dir");
+    let logger = ShellLogger {
+      inner: Mutex::new(ShellLogInner {
+        dir: Some(dir.clone()),
+        context: None,
+        size: 0,
+        file: None,
+      }),
+    };
+    let poisoned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+      let _guard = logger.inner.lock().expect("fresh lock");
+      panic!("poison the shell logger");
+    }));
+    assert!(poisoned.is_err());
+    assert!(
+      logger.inner.is_poisoned(),
+      "the lock must actually be poisoned"
+    );
+
+    log::Log::log(
+      &logger,
+      &log::Record::builder()
+        .args(format_args!("logged after poisoning"))
+        .level(log::Level::Info)
+        .target("shell-test")
+        .build(),
+    );
+    log::Log::flush(&logger);
+
+    let text = std::fs::read_to_string(dir.join(SHELL_LOG_FILENAME)).expect("read shell log");
+    assert!(text.contains("logged after poisoning"), "{text}");
     let _ = std::fs::remove_dir_all(&root);
   }
 }
