@@ -24,7 +24,9 @@
 //! running count is what still protects the database file in that case. It is
 //! a count, not a flag, because that cancelled VACUUM can overlap the next
 //! backup, and each VACUUM's interrupt handle is registered under its own id so
-//! one finishing cannot clear the other's.
+//! one finishing cannot clear the other's. The registration is owned by an
+//! [`InterruptGuard`], so a panicking VACUUM cannot leak its handle into the
+//! process-wide gate.
 
 use rusqlite::InterruptHandle;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -68,6 +70,17 @@ pub struct VacuumActivity {
   gate: BackupGate,
 }
 
+/// Owns one running VACUUM's interrupt registration; clears it on drop.
+///
+/// The handle lives in this guard rather than in a manual install/clear pair
+/// so every exit path -- including a panic in the blocking task -- removes it
+/// from the process-wide gate. A leaked handle would keep being interrupted
+/// by every later restore or quit.
+pub struct InterruptGuard {
+  gate: BackupGate,
+  id: u64,
+}
+
 impl BackupGate {
   pub fn new() -> Self {
     Self {
@@ -94,19 +107,16 @@ impl BackupGate {
     VacuumActivity { gate: self.clone() }
   }
 
-  /// Registers a running VACUUM's interrupt handle; returns the id to clear.
-  pub fn install_interrupt(&self, handle: InterruptHandle) -> u64 {
+  /// Registers a running VACUUM's interrupt handle; the handle is removed
+  /// when the returned guard drops.
+  pub fn install_interrupt(&self, handle: InterruptHandle) -> InterruptGuard {
     let id = self.inner.next_interrupt_id.fetch_add(1, Ordering::SeqCst);
     if let Ok(mut slots) = self.inner.interrupts.lock() {
       slots.push((id, handle));
     }
-    id
-  }
-
-  /// Removes the interrupt handle registered under `id`, if it is still there.
-  pub fn clear_interrupt(&self, id: u64) {
-    if let Ok(mut slots) = self.inner.interrupts.lock() {
-      slots.retain(|(slot_id, _)| *slot_id != id);
+    InterruptGuard {
+      gate: self.clone(),
+      id,
     }
   }
 
@@ -202,6 +212,14 @@ impl Drop for VacuumActivity {
   }
 }
 
+impl Drop for InterruptGuard {
+  fn drop(&mut self) {
+    if let Ok(mut slots) = self.gate.inner.interrupts.lock() {
+      slots.retain(|(slot_id, _)| *slot_id != self.id);
+    }
+  }
+}
+
 /// The one gate this process uses.
 pub fn backup_gate() -> &'static BackupGate {
   static GATE: OnceLock<BackupGate> = OnceLock::new();
@@ -281,7 +299,7 @@ mod tests {
     let first = std::future::poll_fn(|cx| Poll::Ready(wait.as_mut().poll(cx))).await;
     assert!(matches!(first, Poll::Pending), "the gate is held");
 
-    let id = gate.install_interrupt(handle);
+    let _interrupt = gate.install_interrupt(handle);
 
     // Drive the wait while the statement is expected to abort: the retry loop
     // only interrupts while its future is polled, and the gate is still held,
@@ -315,7 +333,6 @@ mod tests {
       wait.await.is_some(),
       "the gate is acquired once the holder releases it"
     );
-    gate.clear_interrupt(id);
   }
 
   /// The interrupt handle really aborts the statement it belongs to: a long
@@ -327,7 +344,7 @@ mod tests {
     conn
       .execute_batch("CREATE TABLE t (x); INSERT INTO t VALUES (1);")
       .expect("fixture");
-    let id = gate.install_interrupt(conn.get_interrupt_handle());
+    let interrupt = gate.install_interrupt(conn.get_interrupt_handle());
     let worker = std::thread::spawn(move || {
       conn.query_row(
         "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 1000000000)
@@ -344,7 +361,35 @@ mod tests {
       }
       other => panic!("expected an interrupted statement, got {other:?}"),
     }
-    gate.clear_interrupt(id);
+    drop(interrupt);
     assert!(gate.inner.interrupts.lock().expect("slots").is_empty());
+  }
+
+  /// The guard owns the registration: dropping it removes the handle.
+  #[test]
+  fn the_interrupt_guard_clears_the_handle_on_drop() {
+    let gate = BackupGate::new();
+    let conn = Connection::open_in_memory().expect("memory db");
+    let guard = gate.install_interrupt(conn.get_interrupt_handle());
+    assert_eq!(gate.inner.interrupts.lock().expect("slots").len(), 1);
+    drop(guard);
+    assert!(gate.inner.interrupts.lock().expect("slots").is_empty());
+  }
+
+  /// A panic unwinds through the guard too: the handle must not stay in the
+  /// process-wide gate after a failed VACUUM.
+  #[test]
+  fn the_interrupt_guard_clears_the_handle_when_unwinding() {
+    let gate = BackupGate::new();
+    let conn = Connection::open_in_memory().expect("memory db");
+    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+      let _guard = gate.install_interrupt(conn.get_interrupt_handle());
+      panic!("vacuum task panics");
+    }));
+    assert!(unwound.is_err(), "the closure panicked");
+    assert!(
+      gate.inner.interrupts.lock().expect("slots").is_empty(),
+      "the unwind ran the guard's drop"
+    );
   }
 }

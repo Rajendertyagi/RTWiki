@@ -38,8 +38,8 @@ fn room_check_proceeds_when_free_space_is_unknown_or_sufficient() {
 /// On Windows a concurrent validation holds the slot open without delete
 /// sharing, so the rename is retried briefly instead of failing the backup.
 #[cfg(windows)]
-#[tokio::test]
-async fn the_slot_rename_is_retried_while_the_target_is_held_open() {
+#[test]
+fn the_slot_rename_is_retried_while_the_target_is_held_open() {
   use super::create::rename_with_retry;
   use std::os::windows::fs::OpenOptionsExt;
   use std::time::Duration;
@@ -57,22 +57,21 @@ async fn the_slot_rename_is_retried_while_the_target_is_held_open() {
     .share_mode(0)
     .open(&to)
     .expect("hold the slot");
-  let release = tokio::spawn(async move {
-    tokio::time::sleep(Duration::from_millis(150)).await;
+  let release = std::thread::spawn(move || {
+    std::thread::sleep(Duration::from_millis(150));
     drop(held);
   });
   rename_with_retry(&from, &to, 5, Duration::from_millis(100))
-    .await
     .expect("the retry outlives the hold");
-  release.await.expect("release task");
+  release.join().expect("release thread");
   assert_eq!(std::fs::read(&to).expect("slot"), b"new");
   assert!(!from.exists());
   let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[cfg(windows)]
-#[tokio::test]
-async fn the_slot_rename_reports_failure_when_the_hold_outlasts_the_retries() {
+#[test]
+fn the_slot_rename_reports_failure_when_the_hold_outlasts_the_retries() {
   use super::create::rename_with_retry;
   use std::os::windows::fs::OpenOptionsExt;
   use std::time::Duration;
@@ -89,7 +88,6 @@ async fn the_slot_rename_reports_failure_when_the_hold_outlasts_the_retries() {
     .open(&to)
     .expect("hold the slot");
   let error = rename_with_retry(&from, &to, 2, Duration::from_millis(10))
-    .await
     .expect_err("the hold outlasts the retries");
   assert!(
     error.raw_os_error().is_some(),
