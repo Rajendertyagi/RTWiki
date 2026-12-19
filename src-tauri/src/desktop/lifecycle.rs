@@ -169,14 +169,92 @@ fn settle_graceful_shutdown(state: &ShellState, completed: bool, reason: &str) -
   false
 }
 
-pub(crate) fn quit_app(app: &AppHandle) {
-  if graceful_shutdown(app, "quit") {
-    permit_exit();
-    app.exit(0);
+/// Serialises quit attempts so duplicate quit clicks, close commands and
+/// `ExitRequested` events never run overlapping shutdowns: a second shutdown
+/// would find the shutdown CAS already claimed, return at once and exit the
+/// process underneath the first one.
+struct QuitGate(AtomicBool);
+
+impl QuitGate {
+  const fn new() -> Self {
+    Self(AtomicBool::new(false))
   }
-  // A deferred shutdown was already logged and its flags reset by
-  // `graceful_shutdown`: the restore is still swapping files, so RTWiki stays
-  // open to protect the database and a later quit attempt may retry.
+
+  /// Claims the gate for one quit attempt; false while another is in flight.
+  fn try_begin(&self) -> bool {
+    self
+      .0
+      .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+      .is_ok()
+  }
+
+  /// Releases the gate after a deferred attempt so a later quit can retry.
+  fn release(&self) {
+    self.0.store(false, Ordering::Release);
+  }
+}
+
+static QUIT_GATE: QuitGate = QuitGate::new();
+
+/// What the quit worker does with a finished shutdown attempt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum QuitDecision {
+  /// The backend stopped: permit the exit and call `app.exit(0)`.
+  Exit,
+  /// A restore still holds the gate: stay open so the swap is never
+  /// interrupted. `graceful_shutdown` already logged the deferral and reset
+  /// its flags, and the gate is released for a later attempt.
+  StayOpen,
+}
+
+/// The decision after one shutdown attempt: only a completed shutdown may
+/// exit; a deferred one keeps RTWiki open.
+fn quit_decision(completed: bool) -> QuitDecision {
+  if completed {
+    QuitDecision::Exit
+  } else {
+    QuitDecision::StayOpen
+  }
+}
+
+/// One quit attempt against `gate`: `None` when another attempt is already in
+/// flight (this request is ignored), otherwise the decision after `shutdown`
+/// ran. A deferred attempt releases the gate so a later quit can retry.
+fn run_quit_attempt(gate: &QuitGate, shutdown: impl FnOnce() -> bool) -> Option<QuitDecision> {
+  if !gate.try_begin() {
+    return None;
+  }
+  let decision = quit_decision(shutdown());
+  if decision == QuitDecision::StayOpen {
+    gate.release();
+  }
+  Some(decision)
+}
+
+/// The one quit path, shared by the tray menu, the close command,
+/// `resolve_close_request` and `ExitRequested`: the bounded shutdown runs on a
+/// background thread so the Windows message loop keeps pumping (it can wait up
+/// to the startup grace plus the shutdown deadline), then the process exits or,
+/// on deferral, stays open.
+fn spawn_quit(app: &AppHandle, reason: &'static str) {
+  let app = app.clone();
+  std::thread::spawn(move || {
+    let Some(decision) = run_quit_attempt(&QUIT_GATE, || graceful_shutdown(&app, reason)) else {
+      log::info!("Quit already in progress; ignoring duplicate request ({reason})");
+      return;
+    };
+    if decision == QuitDecision::Exit {
+      permit_exit();
+      app.exit(0);
+    }
+    // StayOpen: `graceful_shutdown` already logged the deferral and reset the
+    // quit flags. The restore is still swapping files, so RTWiki stays open to
+    // protect the database and a later quit attempt may retry.
+  });
+}
+
+pub(crate) fn quit_app(app: &AppHandle) {
+  spawn_quit(app, "quit");
 }
 
 /// Set just before a programmatic exit, so the `ExitRequested` event that
@@ -189,23 +267,15 @@ fn permit_exit() {
 }
 
 /// Handles `RunEvent::ExitRequested` (system shutdown, last window, or a
-/// programmatic exit): prevent the exit, run the bounded shutdown away from
-/// the event loop, then exit for real.
+/// programmatic exit): prevent the exit, then run the shared background quit.
 pub(crate) fn on_exit_requested(app: &AppHandle, api: &tauri::ExitRequestApi) {
   if EXIT_PERMITTED.load(Ordering::Acquire) {
     return;
   }
+  // Only this path has an `ExitRequestApi`; tray quit and the close command
+  // never invent one.
   api.prevent_exit();
-  let app = app.clone();
-  std::thread::spawn(move || {
-    if graceful_shutdown(&app, "exit-requested") {
-      permit_exit();
-      app.exit(0);
-    }
-    // A deferred shutdown was already logged and its flags reset by
-    // `graceful_shutdown`: do not exit under the restore. Its own completion
-    // requests shutdown, and a later exit attempt can retry.
-  });
+  spawn_quit(app, "exit-requested");
 }
 
 /// Show a blocking fatal dialog on the main thread and exit.
@@ -313,5 +383,44 @@ mod tests {
       shutdown_message(true, "quit"),
       "Graceful shutdown complete (quit)"
     );
+  }
+
+  /// Only a completed shutdown may exit the process; a deferred one keeps
+  /// RTWiki open under the restore.
+  #[test]
+  fn only_a_completed_shutdown_decides_to_exit() {
+    assert_eq!(quit_decision(true), QuitDecision::Exit);
+    assert_eq!(quit_decision(false), QuitDecision::StayOpen);
+  }
+
+  /// A deferred attempt must release the gate, or no later quit could ever
+  /// retry and the app would be unquittable.
+  #[test]
+  fn a_deferred_attempt_releases_the_gate_for_a_later_retry() {
+    let gate = QuitGate::new();
+    assert_eq!(
+      run_quit_attempt(&gate, || false),
+      Some(QuitDecision::StayOpen)
+    );
+    assert_eq!(
+      run_quit_attempt(&gate, || true),
+      Some(QuitDecision::Exit),
+      "the retry after a deferral must run"
+    );
+  }
+
+  /// While one shutdown is in flight (here: it decided to exit and holds the
+  /// gate), a duplicate quit must not run a second shutdown.
+  #[test]
+  fn the_gate_prevents_a_second_shutdown_from_starting() {
+    let gate = QuitGate::new();
+    assert_eq!(run_quit_attempt(&gate, || true), Some(QuitDecision::Exit));
+    let mut second_ran = false;
+    let second = run_quit_attempt(&gate, || {
+      second_ran = true;
+      true
+    });
+    assert_eq!(second, None, "a duplicate quit must be ignored");
+    assert!(!second_ran, "the second shutdown must never start");
   }
 }
