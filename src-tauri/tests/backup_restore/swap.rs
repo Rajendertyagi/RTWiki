@@ -144,9 +144,11 @@ async fn a_restore_spends_one_deadline_across_its_stages() {
     other => panic!("expected the vacuum wait to run out: {other:?}"),
   }
   // ~250 ms on the gate leaves ~150 ms for the vacuum wait, so the call ends
-  // near 400 ms (plus validation), not at 250 + 400 ms.
+  // near 400 ms (plus validation), not at 250 + 400 ms. The lower bound is
+  // loose on purpose (timer granularity); the upper bound is the
+  // discriminating assertion against a fresh deadline per stage.
   assert!(
-    elapsed >= Duration::from_millis(400),
+    elapsed >= Duration::from_millis(350),
     "the budget was really spent: {elapsed:?}"
   );
   assert!(

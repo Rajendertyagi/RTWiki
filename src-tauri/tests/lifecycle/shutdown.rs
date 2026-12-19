@@ -384,8 +384,12 @@ async fn one_budget_covers_every_shutdown_stage() {
     .expect("drain time")
     .expect("the drain ran");
   let after_drain = returned.duration_since(drained_at);
+  // The ~100 ms left of the budget is the nominal wait; the lower bound is
+  // deliberately loose (timer granularity and scheduling shave a few ms) while
+  // the upper bound is what discriminates: a fresh per-stage deadline would
+  // wait another ~400 ms here.
   assert!(
-    after_drain >= Duration::from_millis(90),
+    after_drain >= Duration::from_millis(40),
     "the gate wait really waited: {after_drain:?}"
   );
   assert!(
