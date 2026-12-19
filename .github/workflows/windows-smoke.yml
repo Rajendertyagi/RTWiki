@@ -68,8 +68,11 @@ jobs:
           -WebDir build/web
           -DestDir package/RTWiki-Portable
 
-      # Launch the packaged application and verify it end to end.
-      - name: Windows portable smoke test
+      # Launch the packaged application and verify it end to end. Embedded is
+      # the primary model (the Rust backend serves inside the shell); the
+      # sidecar pass below covers the retained rollback path. Separate
+      # run/diag dirs so each pass keeps its own evidence.
+      - name: Windows portable smoke test (embedded backend)
         shell: pwsh
         run: >
           ./scripts/ci/windows-smoke-desktop.ps1
@@ -78,13 +81,27 @@ jobs:
           -ServerExe build/server/RTWiki.exe
           -RunDir "${{ runner.temp }}/rtwiki-run"
           -DiagDir "${{ runner.temp }}/rtwiki-diag"
+          -BackendMode embedded
+
+      - name: Windows portable smoke test (sidecar rollback path)
+        shell: pwsh
+        run: >
+          ./scripts/ci/windows-smoke-desktop.ps1
+          -PackageDir package/RTWiki-Portable
+          -ShellExe src-tauri/target/release/rtwiki.exe
+          -ServerExe build/server/RTWiki.exe
+          -RunDir "${{ runner.temp }}/rtwiki-run-sidecar"
+          -DiagDir "${{ runner.temp }}/rtwiki-diag-sidecar"
+          -BackendMode sidecar
 
       - name: Upload diagnostics on failure
         if: failure()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: rtwiki-smoke-diagnostics
-          path: ${{ runner.temp }}/rtwiki-diag/
+          path: |
+            ${{ runner.temp }}/rtwiki-diag/
+            ${{ runner.temp }}/rtwiki-diag-sidecar/
           if-no-files-found: ignore
           retention-days: 7
 

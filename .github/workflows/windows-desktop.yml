@@ -7,6 +7,11 @@ name: Build Windows Desktop App
 # Kept independent of every other workflow: no `needs:`, no concurrency group,
 # no auto-cancel of manual runs.
 #
+# The packaged app is verified three ways: the desktop smoke in embedded mode
+# (the primary single-process shell), verify-compiled-e2e.ts against the
+# embedded shell, and the desktop smoke again in sidecar mode (the retained
+# rollback path).
+#
 # `src-tauri/Cargo.lock` is committed, so the Rust dependency set is pinned;
 # the workflow verifies it with `cargo metadata --locked` before building.
 
@@ -99,8 +104,11 @@ jobs:
           -WebDir build/web
           -DestDir package/RTWiki-Desktop
 
-      # Launch the packaged desktop app and verify it end to end.
-      - name: Windows desktop smoke test
+      # Launch the packaged desktop app and verify it end to end. The embedded
+      # pass is the model users get (the Rust backend serves inside the shell):
+      # PWS of the shell, UIA close dialog, single-instance and the
+      # token-protected shutdown are all asserted against the shell process.
+      - name: Windows desktop smoke test (embedded backend)
         shell: pwsh
         run: >
           ./scripts/ci/windows-smoke-desktop.ps1
@@ -109,6 +117,34 @@ jobs:
           -ServerExe build/server/RTWiki.exe
           -RunDir "${{ runner.temp }}/rtwiki-desktop-run"
           -DiagDir "${{ runner.temp }}/rtwiki-desktop-diag"
+          -BackendMode embedded
+
+      # Compiled-executable checks against the packaged Rust application (the
+      # primary embedded backend): document parsing, import, HTTP surface,
+      # OpenAPI, AI tools, static assets and backup/restore. The script stages
+      # its own throwaway copy, binds its own port (8199) with --no-open, and
+      # exits non-zero on failure. RTWiki_E2E_SHELL=1 tells it to launch the
+      # Tauri shell in --browser mode (no window) instead of the Bun sidecar.
+      - name: Verify compiled executable end to end (embedded shell)
+        run: bun scripts/verify-compiled-e2e.ts
+        env:
+          RTWiki_E2E_BUILD_DIR: ${{ github.workspace }}/package/RTWiki-Desktop
+          RTWiki_E2E_SHELL: "1"
+
+      # Rollback path: the same desktop lifecycle assertions against the
+      # retained Bun sidecar process model. Separate run/diag dirs so each
+      # pass keeps its own evidence. This is the pass to drop first if the
+      # 60-minute budget ever gets tight; the embedded pass above is primary.
+      - name: Windows desktop smoke test (sidecar rollback path)
+        shell: pwsh
+        run: >
+          ./scripts/ci/windows-smoke-desktop.ps1
+          -PackageDir package/RTWiki-Desktop
+          -ShellExe src-tauri/target/release/rtwiki.exe
+          -ServerExe build/server/RTWiki.exe
+          -RunDir "${{ runner.temp }}/rtwiki-desktop-run-sidecar"
+          -DiagDir "${{ runner.temp }}/rtwiki-desktop-diag-sidecar"
+          -BackendMode sidecar
 
       # Portable ZIP of exactly the staged tree (RTWiki.exe, RTWikiServer.exe,
       # web/). Runtime data/ and logs/ are created by the application, never
@@ -140,7 +176,9 @@ jobs:
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: rtwiki-desktop-smoke-diagnostics
-          path: ${{ runner.temp }}/rtwiki-desktop-diag/
+          path: |
+            ${{ runner.temp }}/rtwiki-desktop-diag/
+            ${{ runner.temp }}/rtwiki-desktop-diag-sidecar/
           if-no-files-found: ignore
           retention-days: 7
 
