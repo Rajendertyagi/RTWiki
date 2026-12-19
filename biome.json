@@ -34,7 +34,7 @@
   },
   "overrides": [
     {
-      "includes": ["src-tauri/tests/fixtures/**"],
+      "includes": ["src-tauri/tests/fixtures/parser-corpus/sample.html"],
       "linter": {
         "enabled": false
       }

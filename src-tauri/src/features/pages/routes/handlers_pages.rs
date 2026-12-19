@@ -76,7 +76,7 @@ pub(crate) async fn list_pages(State(state): State<Arc<AppState>>, req: Request<
   operation_id = "postApiPages",
   tags = ["ai-safe"],
   summary = "Create a page",
-  description = "Creates one page of any of the seven page types. Content is validated against that type.",
+  description = "Creates one page of any of the four canonical types. Content is validated against that type.",
   request_body(content = inline(CreatePageBody), content_type = "application/json"),
   responses(
     (status = 201, description = "Created page"),

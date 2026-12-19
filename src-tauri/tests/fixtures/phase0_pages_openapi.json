@@ -62,7 +62,7 @@
         "operationId": "postApiPages",
         "tags": ["ai-safe"],
         "summary": "Create a page",
-        "description": "Creates one page of any of the seven page types. Content is validated against that type.",
+        "description": "Creates one page of any of the four canonical types. Content is validated against that type.",
         "requestBody": {
           "required": true,
           "content": {

@@ -24,6 +24,10 @@ use tokio_util::sync::CancellationToken;
 // ---------------------------------------------------------------------------
 /// Performs the swap with the real filesystem ([`perform_restore_with`]
 /// plus [`RealRestoreFileOps`]).
+///
+/// Internal application API: `rtwiki_lib` exists so in-process integration
+/// tests can drive the backend; this is not a stable library contract and its
+/// signature may change with the application.
 pub async fn perform_restore(
   worker: Arc<DbWorker>,
   data_dir: PathBuf,
@@ -128,6 +132,9 @@ async fn inspect_backup_blocking(
 ///
 /// Every input is owned, so the whole lifecycle can run on a detached task
 /// ([`spawn_restore_with`]) that outlives its caller.
+///
+/// Internal application API: public only so integration tests can inject
+/// [`RestoreFileOps`] and a deadline; it is not a stable library contract.
 #[allow(clippy::too_many_arguments)]
 pub async fn perform_restore_with(
   worker: Arc<DbWorker>,
