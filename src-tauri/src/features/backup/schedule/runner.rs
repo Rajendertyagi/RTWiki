@@ -8,10 +8,9 @@ use crate::features::settings::service as settings_service;
 use serde_json::json;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{Mutex as AsyncMutex, Notify};
-use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 /// Counts the runs (and pending timer wakes) still alive, so shutdown can
@@ -143,10 +142,13 @@ impl ScheduleInner {
 }
 
 /// A running backup schedule (`BackupSchedule`, `schedule.ts:42-46`).
+///
+/// The spawned tasks own no handle here: their lifecycle is `stop` (which
+/// ends the timers) plus [`Activity`] (which lets shutdown wait for a run),
+/// and a detached Tokio task ends itself when both are done.
 pub struct BackupSchedule {
   inner: Arc<ScheduleInner>,
   stop: CancellationToken,
-  tasks: Mutex<Vec<JoinHandle<()>>>,
 }
 
 /// Options for [`start_backup_schedule`] (`BackupScheduleOptions`,
@@ -199,13 +201,10 @@ impl BackupSchedule {
 impl Drop for BackupSchedule {
   fn drop(&mut self) {
     // A background schedule must never be the reason a process stays
-    // alive; a dropped handle stops the timers. The task handles are
+    // alive; a dropped handle stops the timers. The spawned tasks are
     // detached (not aborted): a run already in flight finishes, exactly as
     // clearing Bun's timers does not cancel an in-flight promise.
     self.stop.cancel();
-    if let Ok(mut tasks) = self.tasks.lock() {
-      tasks.clear();
-    }
   }
 }
 
@@ -237,27 +236,27 @@ pub fn start_backup_schedule(options: BackupScheduleOptions) -> Option<BackupSch
     activity: Activity::new(),
   });
   let stop = CancellationToken::new();
-  let mut tasks = Vec::new();
 
-  // Kickoff timer: one run shortly after startup.
+  // Kickoff timer: one run shortly after startup. The handle is dropped on
+  // purpose: the task is detached and ends via `stop`/`activity`.
   {
     let inner = inner.clone();
     let stop = stop.clone();
-    tasks.push(tokio::spawn(async move {
+    tokio::spawn(async move {
       let _active = inner.activity.enter();
       tokio::select! {
         _ = stop.cancelled() => return,
         _ = tokio::time::sleep(kickoff) => {}
       }
       inner.run_due().await;
-    }));
+    });
   }
 
   // Periodic check, like `setInterval`: first run after one interval.
   {
     let inner = inner.clone();
     let stop = stop.clone();
-    tasks.push(tokio::spawn(async move {
+    tokio::spawn(async move {
       loop {
         // Counted across the sleep and the run: after `stop`, the sleep
         // cancels at once and the count drops, so `wait_idle` never misses
@@ -269,7 +268,7 @@ pub fn start_backup_schedule(options: BackupScheduleOptions) -> Option<BackupSch
         }
         inner.run_due().await;
       }
-    }));
+    });
   }
 
   logger.info(
@@ -281,9 +280,5 @@ pub fn start_backup_schedule(options: BackupScheduleOptions) -> Option<BackupSch
     ],
   );
 
-  Some(BackupSchedule {
-    inner,
-    stop,
-    tasks: Mutex::new(tasks),
-  })
+  Some(BackupSchedule { inner, stop })
 }

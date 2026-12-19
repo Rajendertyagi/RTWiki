@@ -28,8 +28,18 @@ async fn sweep_removes_every_partial_and_leaves_real_backups_alone() {
     "a real backup"
   );
   assert_eq!(fx.logger.count("info", "backup_sweep"), 1);
+}
 
-  // No directory: nothing to do, no error.
+#[tokio::test]
+async fn sweep_of_a_missing_directory_returns_zero() {
+  let _guard = test_guard().await;
+  let fx = make_fixture();
+  // No backups/ directory yet: nothing to sweep, no error.
+  assert_eq!(
+    sweep_partial_backups(&fx.data_dir(), shared_logger(&fx.logger).as_ref()).expect("missing dir"),
+    0
+  );
+  // The empty data directory callers use in a default test instance.
   assert_eq!(
     sweep_partial_backups(Path::new(""), shared_logger(&fx.logger).as_ref()).expect("empty"),
     0

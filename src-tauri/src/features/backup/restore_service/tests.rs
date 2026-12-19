@@ -34,10 +34,28 @@ fn candidate_resolution_accepts_only_a_bare_filename() {
     ".",
     "..",
     "..foo",
+    "rtwiki.sqlite:stream",
+    "rtwiki-backup-daily:evil.exe",
   ] {
     assert_eq!(
       resolve_backup_candidate(&dir, attempt),
       Err(attempt.to_string()),
+      "{attempt} must be refused"
+    );
+  }
+  let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn inspect_refuses_an_ntfs_alternate_data_stream_name() {
+  let dir = temp_dir("ads");
+  let logger = create_console_logger();
+  // `name:stream` reaches bytes attached to another file on NTFS; it is
+  // refused exactly like any other non-bare name, before a file is read.
+  for attempt in ["rtwiki.sqlite:stream", "rtwiki-backup-daily:evil.exe"] {
+    assert_eq!(
+      inspect_backup(&dir, attempt, logger.as_ref()),
+      InspectOutcome::PathOutsideBackups(attempt.to_string()),
       "{attempt} must be refused"
     );
   }

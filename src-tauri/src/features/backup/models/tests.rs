@@ -4,9 +4,10 @@ use std::path::PathBuf;
 
 #[test]
 fn slots_cover_the_configured_list_in_order() {
+  let slots: [BackupSlot; 3] = BackupSlot::all();
   assert_eq!(
-    BackupSlot::all(),
-    vec![BackupSlot::Daily, BackupSlot::Weekly, BackupSlot::Monthly]
+    slots,
+    [BackupSlot::Daily, BackupSlot::Weekly, BackupSlot::Monthly]
   );
   for slot in BackupSlot::all() {
     assert_eq!(BackupSlot::parse(slot.as_str()), Some(slot));

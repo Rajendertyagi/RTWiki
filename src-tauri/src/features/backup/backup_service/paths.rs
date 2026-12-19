@@ -56,11 +56,18 @@ fn iso_string(time: SystemTime) -> String {
 /// as Bun's `readdirSync` would throw.
 pub fn sweep_partial_backups(data_dir: &Path, logger: &dyn Logger) -> std::io::Result<usize> {
   let dir = backups_dir_for(data_dir);
-  if !dir.exists() {
-    return Ok(0);
-  }
+  // Match the open directly instead of pre-checking `exists`: the check
+  // would race the filesystem, and a missing directory is simply nothing
+  // to sweep. Every other failure (permissions, a file where the
+  // directory belongs) still propagates, as Bun's `readdirSync` would
+  // throw.
+  let entries = match std::fs::read_dir(&dir) {
+    Ok(entries) => entries,
+    Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+    Err(err) => return Err(err),
+  };
   let mut removed = 0usize;
-  for entry in std::fs::read_dir(&dir)? {
+  for entry in entries {
     let entry = entry?;
     let name = entry.file_name();
     if !name.to_string_lossy().ends_with(BACKUP_PARTIAL_SUFFIX) {

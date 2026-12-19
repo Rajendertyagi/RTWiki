@@ -12,12 +12,12 @@ pub enum BackupSlot {
 }
 
 impl BackupSlot {
-  /// Every slot, in [`BACKUP_SLOTS`] order.
-  pub fn all() -> Vec<BackupSlot> {
-    BACKUP_SLOTS
-      .iter()
-      .filter_map(|name| Self::parse(name))
-      .collect()
+  /// Every slot, in [`BACKUP_SLOTS`] order, as a fixed array: the three
+  /// slots are a closed set, so hot callers (listing, overview) need no
+  /// heap allocation. `slots_cover_the_configured_list_in_order` keeps it
+  /// consistent with [`BACKUP_SLOTS`].
+  pub const fn all() -> [BackupSlot; 3] {
+    [BackupSlot::Daily, BackupSlot::Weekly, BackupSlot::Monthly]
   }
 
   /// The stored/displayed period name.

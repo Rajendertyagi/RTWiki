@@ -27,6 +27,13 @@ pub fn resolve_backup_candidate(
   if name.is_empty() || name == "." || name == ".." || name != filename {
     return Err(filename.to_string());
   }
+  // ':' names an NTFS alternate data stream on Windows
+  // (`rtwiki.sqlite:stream` reaches bytes attached to another file), so
+  // such a name is not the bare file it appears to be. Refused with the
+  // same shape as every other invalid name.
+  if name.contains(':') {
+    return Err(filename.to_string());
+  }
   let dir = super::super::backup_service::backups_dir_for(data_dir);
   let resolved = dir.join(&name);
   let Ok(relative) = resolved.strip_prefix(&dir) else {
