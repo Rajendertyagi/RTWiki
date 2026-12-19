@@ -39,7 +39,7 @@ use super::backup_service::{
 };
 use super::models::{path_for_json, BackupOutcome, BackupSlot};
 use super::restore_service::{inspect_backup, perform_restore, RestoreOutcome};
-use super::schedule::due_slots;
+use super::schedule::due_slots_from_settings;
 use crate::core::config::SHUTDOWN_TOKEN_HEADER;
 use crate::core::error::{internal_error_response, json_error, not_found_response};
 use crate::core::state::AppState;
@@ -73,18 +73,6 @@ fn unavailable() -> Response {
 
 fn data_dir_unavailable(state: &AppState) -> bool {
   state.config.data_dir.as_os_str().is_empty()
-}
-
-/// The message Bun's restore/settings catches would surface: the thrown
-/// `Error.message`.
-fn settings_error_message(err: &SettingsError) -> String {
-  match err {
-    SettingsError::Invalid(message) => message.clone(),
-    SettingsError::Database(core) => match core {
-      crate::core::error::CoreError::Database(sqlite) => sqlite.to_string(),
-      other => other.to_string(),
-    },
-  }
 }
 
 // ---------------------------------------------------------------------------
@@ -138,18 +126,51 @@ async fn get_backup(State(state): State<Arc<AppState>>) -> Response {
   if data_dir_unavailable(&state) {
     return unavailable();
   }
-  let backups = list_backups(&state.config.data_dir);
-  // The pre-preset timetable snapshots sit in the same directory and are
-  // accepted by the inspect/restore routes; listed here so a recovery UI can
-  // offer them. Additive field, ignored by clients that predate it.
-  let pre_preset = list_pre_preset_snapshots(&state.config.data_dir);
   let settings = match settings_service::read_backup_settings(&state.db).await {
     Ok(settings) => settings,
-    Err(_) => return internal_error_response(),
+    Err(err) => {
+      state.logger.error(
+        "Backup overview failed",
+        &[
+          ("event", json!("backup_overview_failed")),
+          ("detail", json!(err.to_string())),
+        ],
+      );
+      return internal_error_response();
+    }
   };
-  let due = match due_slots(&state.db, chrono::Utc::now()).await {
-    Ok(due) => due,
-    Err(_) => return internal_error_response(),
+  // The same due set the previous `due_slots` round-trip produced: that
+  // helper read exactly these settings and ran this same pure arithmetic,
+  // so the second database read bought nothing.
+  let due = due_slots_from_settings(&settings, chrono::Utc::now());
+  // Both listings are synchronous `std::fs` walks; one blocking job keeps
+  // them off the Tokio async workers.
+  let listings = {
+    let data_dir = state.config.data_dir.clone();
+    tokio::task::spawn_blocking(move || {
+      (
+        list_backups(&data_dir),
+        // The pre-preset timetable snapshots sit in the same directory and
+        // are accepted by the inspect/restore routes; listed here so a
+        // recovery UI can offer them. Additive field, ignored by clients
+        // that predate it.
+        list_pre_preset_snapshots(&data_dir),
+      )
+    })
+    .await
+  };
+  let (backups, pre_preset) = match listings {
+    Ok(listings) => listings,
+    Err(err) => {
+      state.logger.error(
+        "Backup overview listing failed",
+        &[
+          ("event", json!("backup_overview_listing_failed")),
+          ("detail", json!(err.to_string())),
+        ],
+      );
+      return internal_error_response();
+    }
   };
   let mut filenames = Map::new();
   for slot in BackupSlot::all() {
@@ -186,7 +207,16 @@ async fn inspect_backup_route(State(state): State<Arc<AppState>>, req: Request<B
     .await
   {
     Ok(outcome) => Json(outcome.to_json()).into_response(),
-    Err(_) => internal_error_response(),
+    Err(err) => {
+      state.logger.error(
+        "Backup inspect task failed",
+        &[
+          ("event", json!("backup_inspect_failed")),
+          ("detail", json!(err.to_string())),
+        ],
+      );
+      internal_error_response()
+    }
   }
 }
 
@@ -236,8 +266,20 @@ async fn put_backup_settings(State(state): State<Arc<AppState>>, req: Request<Bo
 
   match settings_service::merge_backup_settings(&state.db, updates).await {
     Ok(settings) => Json(settings.to_json()).into_response(),
-    // Bun catches the writer's throw and answers its message at 400.
-    Err(err) => json_error(StatusCode::BAD_REQUEST, &settings_error_message(&err)),
+    // A rejected value keeps Bun's 400 carrying the message.
+    Err(SettingsError::Invalid(message)) => json_error(StatusCode::BAD_REQUEST, &message),
+    // A database failure is not the client's fault: the generic 500 body,
+    // with the typed detail going to the log only.
+    Err(SettingsError::Database(err)) => {
+      state.logger.error(
+        "Backup settings write failed",
+        &[
+          ("event", json!("backup_settings_write_failed")),
+          ("detail", json!(err.to_string())),
+        ],
+      );
+      internal_error_response()
+    }
   }
 }
 
@@ -271,7 +313,16 @@ async fn post_run(State(state): State<Arc<AppState>>, req: Request<Body>) -> Res
   )
   .await
   {
-    Err(_) => internal_error_response(),
+    Err(err) => {
+      state.logger.error(
+        "Manual backup failed",
+        &[
+          ("event", json!("backup_run_failed")),
+          ("detail", json!(err.to_string())),
+        ],
+      );
+      internal_error_response()
+    }
     Ok(BackupOutcome::Ok {
       slot, byte_size, ..
     }) => Json(json!({

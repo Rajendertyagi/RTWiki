@@ -27,9 +27,9 @@ use rtwiki_lib::core::db::DbWorker;
 use rtwiki_lib::core::logging::{LogContext, Logger, SharedLogger};
 use rtwiki_lib::core::state::AppState;
 use rtwiki_lib::features::backup::{
-  create_backup, due_slots, list_backups, partial_path_for, slot_path, start_backup_schedule,
-  sweep_partial_backups, validate_backup_file, BackupFailure, BackupOutcome, BackupSchedule,
-  BackupScheduleOptions, BackupSlot,
+  create_backup, due_slots, due_slots_from_settings, list_backups, partial_path_for, slot_path,
+  start_backup_schedule, sweep_partial_backups, validate_backup_file, BackupFailure, BackupOutcome,
+  BackupSchedule, BackupScheduleOptions, BackupSlot,
 };
 use rtwiki_lib::features::settings::repo::{BackupSettings, BackupSlotSettings};
 use rtwiki_lib::features::settings::service as settings_service;
@@ -64,6 +64,7 @@ async fn test_guard() -> tokio::sync::MutexGuard<'static, ()> {
 struct LogLine {
   level: &'static str,
   event: Option<String>,
+  detail: Option<String>,
   #[allow(dead_code)]
   message: String,
 }
@@ -75,14 +76,17 @@ struct RecordingLogger {
 
 impl RecordingLogger {
   fn push(&self, level: &'static str, message: &str, context: LogContext<'_>) {
-    let event = context
-      .iter()
-      .find(|(key, _)| *key == "event")
-      .and_then(|(_, value)| value.as_str())
-      .map(str::to_string);
+    let field = |name: &str| {
+      context
+        .iter()
+        .find(|(key, _)| *key == name)
+        .and_then(|(_, value)| value.as_str())
+        .map(str::to_string)
+    };
     self.lines.lock().expect("log lock").push(LogLine {
       level,
-      event,
+      event: field("event"),
+      detail: field("detail"),
       message: message.to_string(),
     });
   }
@@ -95,6 +99,18 @@ impl RecordingLogger {
       .iter()
       .filter(|line| line.level == level && line.event.as_deref() == Some(event))
       .count()
+  }
+
+  /// The logged `detail` values for one level and event, in log order.
+  fn details(&self, level: &str, event: &str) -> Vec<String> {
+    self
+      .lines
+      .lock()
+      .expect("log lock")
+      .iter()
+      .filter(|line| line.level == level && line.event.as_deref() == Some(event))
+      .filter_map(|line| line.detail.clone())
+      .collect()
   }
 }
 

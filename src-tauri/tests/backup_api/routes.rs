@@ -11,6 +11,25 @@ async fn get_overview_returns_slots_settings_due_and_filenames() {
   let response = get(&fx.router, "/api/backup").await;
   assert_eq!(response.status, StatusCode::OK);
   let body = response.json();
+  // The JSON shape and key order are part of the contract the settings panel
+  // parses; the listings must not reorder them when they move off the worker.
+  let keys: Vec<&str> = body
+    .as_object()
+    .expect("overview object")
+    .keys()
+    .map(String::as_str)
+    .collect();
+  assert_eq!(
+    keys,
+    ["backups", "settings", "due", "filenames", "prePreset"]
+  );
+  let slots: Vec<&str> = body["backups"]
+    .as_array()
+    .expect("backups")
+    .iter()
+    .map(|file| file["slot"].as_str().expect("slot"))
+    .collect();
+  assert_eq!(slots, ["daily", "weekly", "monthly"]);
   assert_eq!(body["backups"].as_array().expect("backups").len(), 3);
   assert_eq!(body["backups"][0]["slot"], json!("daily"));
   assert_eq!(body["backups"][0]["byteSize"], Value::Null);
@@ -56,6 +75,118 @@ async fn the_overview_lists_pre_preset_snapshots_newest_first() {
     .as_str()
     .expect("path")
     .ends_with(&format!("backups/{newer}")));
+}
+
+/// The overview computes due slots from the schedule it already read: no
+/// second database round-trip. Proven by stopping job admission *after* the
+/// settings read is queued but *before* it runs: the queued read is still
+/// drained, while any extra read would be refused and turn the route into a
+/// 500.
+#[tokio::test]
+async fn overview_due_is_computed_from_the_settings_it_read_once() {
+  let _guard = test_guard().await;
+  let fx = make_fixture();
+  let now = chrono::Utc::now();
+  let settings = settings_with(
+    slot_settings(true, 24, None),                     // never run: due
+    slot_settings(false, 168, None),                   // disabled: not due
+    slot_settings(true, 720, Some(&now.to_rfc3339())), // just ran: not due
+  );
+  write_settings(&fx.worker, settings.clone()).await;
+  assert_eq!(
+    due_slots_from_settings(&settings, now)
+      .iter()
+      .map(|slot| slot.as_str())
+      .collect::<Vec<_>>(),
+    ["daily"],
+    "the fixture is mixed: only daily is due"
+  );
+
+  // Hold the worker so the overview's settings read queues behind one job and
+  // cannot run yet.
+  let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+  let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+  let hold = tokio::spawn({
+    let worker = fx.worker.clone();
+    async move {
+      worker
+        .submit(move |_conn| {
+          entered_tx.send(()).expect("worker entered");
+          release_rx.recv().expect("hold released");
+          Ok(())
+        })
+        .await
+    }
+  });
+  // Poll the hold task so its job is sent, then wait until the worker thread
+  // is inside it.
+  tokio::task::yield_now().await;
+  entered_rx.recv().expect("worker is held");
+
+  // Start the overview; it can only get as far as queueing its settings read.
+  let request = tokio::spawn({
+    let router = fx.router.clone();
+    async move { get(&router, "/api/backup").await }
+  });
+  // A single poll runs the handler to its first await, the queued read (the
+  // current-thread test runtime only polls the spawned task on a yield).
+  tokio::task::yield_now().await;
+
+  // No further jobs are admitted. The read already queued is drained; a
+  // second due query would be refused.
+  fx.worker.begin_shutdown();
+
+  release_tx.send(()).expect("release the worker");
+  hold
+    .await
+    .expect("hold task joins")
+    .expect("hold job succeeds");
+  let response = request.await.expect("request task joins");
+  assert_eq!(response.status, StatusCode::OK, "{}", response.body);
+  assert_eq!(
+    response.json()["due"],
+    json!(["daily"]),
+    "due comes from the settings already loaded, not a second read"
+  );
+}
+
+#[tokio::test]
+async fn overview_database_failure_is_a_logged_generic_500() {
+  let _guard = test_guard().await;
+  let fx = make_fixture();
+  // No further DB jobs are accepted, so the settings read fails.
+  fx.worker.begin_shutdown();
+  let response = get(&fx.router, "/api/backup").await;
+  assert_eq!(response.status, StatusCode::INTERNAL_SERVER_ERROR);
+  assert_eq!(response.json(), json!({"error": "Internal server error"}));
+  assert_eq!(fx.logger.count("error", "backup_overview_failed"), 1);
+  let details = fx.logger.details("error", "backup_overview_failed");
+  assert!(
+    details[0].contains("database worker is shut down"),
+    "the typed detail is kept for the log: {details:?}"
+  );
+  assert!(
+    !response.body.contains("database worker"),
+    "the detail never reaches the client: {}",
+    response.body
+  );
+}
+
+#[tokio::test]
+async fn run_database_failure_is_a_logged_generic_500() {
+  let _guard = test_guard().await;
+  let fx = make_fixture();
+  fx.worker.begin_shutdown();
+  let response = post_json(&fx.router, "/api/backup/run", &json!({"slot": "daily"})).await;
+  assert_eq!(response.status, StatusCode::INTERNAL_SERVER_ERROR);
+  assert_eq!(response.json(), json!({"error": "Internal server error"}));
+  assert_eq!(fx.logger.count("error", "backup_run_failed"), 1);
+  let details = fx.logger.details("error", "backup_run_failed");
+  assert!(
+    details[0].contains("database worker is shut down"),
+    "the typed detail is kept for the log: {details:?}"
+  );
+  assert!(!response.body.contains("database worker"));
 }
 
 #[tokio::test]
@@ -188,6 +319,49 @@ async fn settings_refusals_match_bun() {
   let settings = read_settings(&fx.worker).await;
   assert_eq!(settings.slots[0].1.interval_hours, 24);
   assert_eq!(settings.slots[1].1.interval_hours, 168);
+}
+
+/// A database failure while writing the schedule is a server error, not a
+/// client one: generic 500 body, typed detail only in the log. A rejected
+/// value keeps Bun's 400 with its message.
+#[tokio::test]
+async fn settings_put_database_failure_is_a_logged_generic_500_and_invalid_stays_400() {
+  let _guard = test_guard().await;
+  let fx = make_fixture();
+
+  let response = put_json(
+    &fx.router,
+    "/api/backup/settings",
+    &json!({"slots": {"daily": {"intervalHours": 0}}}),
+  )
+  .await;
+  assert_eq!(response.status, StatusCode::BAD_REQUEST);
+  assert_eq!(
+    response.json(),
+    json!({"error": "Invalid interval for daily"})
+  );
+  assert_eq!(fx.logger.count("error", "backup_settings_write_failed"), 0);
+
+  fx.worker.begin_shutdown();
+  let response = put_json(
+    &fx.router,
+    "/api/backup/settings",
+    &json!({"slots": {"daily": {"enabled": false}}}),
+  )
+  .await;
+  assert_eq!(response.status, StatusCode::INTERNAL_SERVER_ERROR);
+  assert_eq!(response.json(), json!({"error": "Internal server error"}));
+  assert_eq!(fx.logger.count("error", "backup_settings_write_failed"), 1);
+  let details = fx.logger.details("error", "backup_settings_write_failed");
+  assert!(
+    details[0].contains("database worker is shut down"),
+    "the typed detail is kept for the log: {details:?}"
+  );
+  assert!(
+    !response.body.contains("database worker"),
+    "the detail never reaches the client: {}",
+    response.body
+  );
 }
 
 #[tokio::test]
