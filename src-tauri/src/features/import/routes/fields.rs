@@ -126,47 +126,49 @@ pub(super) fn parse_items(text: Option<&str>) -> Result<Vec<ImportItemFields>, S
       received(Some(&raw))
     ));
   };
-  let mut out = Vec::with_capacity(items.len());
-  for item in &items {
-    let Value::Object(object) = item else {
-      return Err(format!(
-        "Invalid input: expected object, received {}",
-        received(Some(item))
-      ));
-    };
-    let mut fields = ImportItemFields::default();
-    if let Some(value) = object.get("title") {
-      let title = expected_json_string(value)?;
-      check_title(&title)?;
-      fields.title = Some(title);
-    }
-    if let Some(value) = object.get("intent") {
-      let text = expected_json_string(value)?;
-      fields.intent = Some(
-        ImportIntent::from_str_exact(&text)
-          .ok_or_else(|| enum_error(&["convert", "attach", "file-note"]))?,
-      );
-    }
-    if let Some(value) = object.get("targetType") {
-      let text = expected_json_string(value)?;
-      fields.target_type = Some(PageType::from_str_exact(&text).ok_or_else(page_type_enum_error)?);
-    }
-    if let Some(value) = object.get("targetPageId") {
-      let text = expected_json_string(value)?;
-      if !is_schema_uuid(&text) {
-        return Err("Invalid UUID".to_string());
-      }
-      fields.target_page_id = Some(text);
-    }
-    if let Some(value) = object.get("expectedVersion") {
-      fields.expected_version = Some(expected_json_int(value, 1)?);
-    }
-    if let Some(value) = object.get("content") {
-      fields.content = Some(expected_json_string(value)?);
-    }
-    out.push(fields);
+  items.iter().map(parse_item_object).collect()
+}
+
+/// One per-item override (`ImportItemFieldsSchema`), shared by the `items`
+/// field and the confirm body so both paths validate identically.
+pub(super) fn parse_item_object(value: &Value) -> Result<ImportItemFields, String> {
+  let Value::Object(object) = value else {
+    return Err(format!(
+      "Invalid input: expected object, received {}",
+      received(Some(value))
+    ));
+  };
+  let mut fields = ImportItemFields::default();
+  if let Some(value) = object.get("title") {
+    let title = expected_json_string(value)?;
+    check_title(&title)?;
+    fields.title = Some(title);
   }
-  Ok(out)
+  if let Some(value) = object.get("intent") {
+    let text = expected_json_string(value)?;
+    fields.intent = Some(
+      ImportIntent::from_str_exact(&text)
+        .ok_or_else(|| enum_error(&["convert", "attach", "file-note"]))?,
+    );
+  }
+  if let Some(value) = object.get("targetType") {
+    let text = expected_json_string(value)?;
+    fields.target_type = Some(PageType::from_str_exact(&text).ok_or_else(page_type_enum_error)?);
+  }
+  if let Some(value) = object.get("targetPageId") {
+    let text = expected_json_string(value)?;
+    if !is_schema_uuid(&text) {
+      return Err("Invalid UUID".to_string());
+    }
+    fields.target_page_id = Some(text);
+  }
+  if let Some(value) = object.get("expectedVersion") {
+    fields.expected_version = Some(expected_json_int(value, 1)?);
+  }
+  if let Some(value) = object.get("content") {
+    fields.content = Some(expected_json_string(value)?);
+  }
+  Ok(fields)
 }
 
 pub(super) fn expected_json_string(value: &Value) -> Result<String, String> {
@@ -279,5 +281,56 @@ pub(super) fn parse_source(text: &str) -> Result<(), (String, &'static str)> {
       "Invalid discriminator value. Expected 'file' | 'paste' | 'api'".to_string(),
       "invalid_field",
     )),
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use serde_json::json;
+
+  /// One object through the array entry point (`parse_items`).
+  fn parse_through_array(value: &Value) -> Result<Vec<ImportItemFields>, String> {
+    parse_items(Some(&Value::Array(vec![value.clone()]).to_string()))
+  }
+
+  /// The confirm body and the multipart `items` field share one per-item
+  /// parser: every object must be accepted or refused identically, with the
+  /// same message, so the two routes cannot drift apart.
+  #[test]
+  fn parse_item_object_matches_the_items_array_path() {
+    let cases = vec![
+      json!({}),
+      json!({
+        "title": "keep",
+        "intent": "attach",
+        "targetType": "rich",
+        "targetPageId": "00000000-0000-4000-8000-000000000000",
+        "expectedVersion": 3,
+        "content": "x"
+      }),
+      json!({"title": ""}),
+      json!({"title": 7}),
+      json!({"intent": "unknown"}),
+      json!({"targetType": "unknown"}),
+      json!({"targetPageId": "not-a-uuid"}),
+      json!({"expectedVersion": 0}),
+      json!({"expectedVersion": "1"}),
+      json!({"content": false}),
+      json!(null),
+      json!([1]),
+    ];
+    for case in cases {
+      let shared = parse_item_object(&case);
+      let array = parse_through_array(&case);
+      match (&shared, &array) {
+        (Ok(one), Ok(many)) => {
+          assert_eq!(many.len(), 1);
+          assert_eq!(format!("{one:?}"), format!("{:?}", many[0]), "{case}");
+        }
+        (Err(one), Err(many)) => assert_eq!(one, many, "{case}"),
+        _ => panic!("the two paths disagree for {case}: {shared:?} vs {array:?}"),
+      }
+    }
   }
 }

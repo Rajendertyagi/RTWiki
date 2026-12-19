@@ -129,6 +129,11 @@ fn jpeg_dimensions(bytes: &[u8]) -> (Option<u64>, Option<u64>) {
     let Some(length) = u16be(bytes, at + 2).map(usize::from) else {
       break;
     };
+    // The length field includes its own two bytes; anything smaller is a
+    // malformed segment that would walk the cursor backwards or in place.
+    if length < 2 {
+      break;
+    }
     let is_sof = matches!(marker,
             0xC0..=0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF);
     if is_sof {

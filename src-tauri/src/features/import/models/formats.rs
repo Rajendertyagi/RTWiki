@@ -113,5 +113,5 @@ pub fn accepted_media_format_for(mime: &str) -> Option<AcceptedMediaFormat> {
   ACCEPTED_MEDIA_FORMATS
     .iter()
     .copied()
-    .find(|format| format.mime == mime.to_ascii_lowercase())
+    .find(|format| format.mime.eq_ignore_ascii_case(mime))
 }

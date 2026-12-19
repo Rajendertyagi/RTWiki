@@ -1,3 +1,4 @@
+use super::csv::{escape_cell, parse_csv};
 use super::*;
 use crate::documents::trait_api::{
   DocumentFormat, DocumentParseError, DocumentParser, ExtractedDocument, ParseLimits,

@@ -11,7 +11,6 @@ use crate::features::import::models::{
 };
 use crate::features::pages::diagrams::parse_rich_content;
 use crate::features::pages::models::{js_trim, PageType};
-use std::collections::HashMap;
 
 use super::bytes::checksum_of;
 use super::content::{
@@ -142,10 +141,6 @@ pub async fn prepare_import(input: &IngestFileInput, deps: &IngestDependencies) 
       extracted_images = std::mem::take(&mut extracted.images);
     }
   }
-  let mut image_ids: HashMap<usize, String> = HashMap::new();
-  for index in 0..extracted_images.len() {
-    image_ids.insert(index, uuid::Uuid::new_v4().to_string());
-  }
   if needs_markdown {
     if let DetectedUpload::Text {
       format, raw_text, ..
@@ -209,18 +204,10 @@ pub async fn prepare_import(input: &IngestFileInput, deps: &IngestDependencies) 
   };
 
   let mut images: Vec<PreparedImage> = Vec::new();
-  for (index, (image, checksum)) in checksum_images(extracted_images)
-    .await?
-    .into_iter()
-    .enumerate()
-  {
-    let id = image_ids
-      .get(&index)
-      .cloned()
-      .ok_or_else(conversion_failed)?;
+  for (image, checksum) in checksum_images(extracted_images).await?.into_iter() {
     let byte_size = image.bytes.len() as i64;
     images.push(PreparedImage {
-      id,
+      id: uuid::Uuid::new_v4().to_string(),
       mime_type: image.mime_type,
       byte_size,
       original_name: image.name,
@@ -385,8 +372,8 @@ pub fn normalise_original_name(raw: &str) -> Option<String> {
   if trimmed.is_empty() {
     return None;
   }
-  let units: Vec<u16> = trimmed.encode_utf16().take(MAX_STORED_NAME_CHARS).collect();
-  Some(String::from_utf16_lossy(&units))
+  let (name, _) = super::bytes::slice_utf16_units(trimmed, MAX_STORED_NAME_CHARS);
+  Some(name)
 }
 
 #[cfg(test)]

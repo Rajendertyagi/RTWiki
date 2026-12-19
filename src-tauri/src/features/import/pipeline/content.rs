@@ -100,8 +100,7 @@ pub fn imported_note_title(file_name: &str) -> String {
   } else {
     without_ext
   };
-  let units: Vec<u16> = title.encode_utf16().take(MAX_PAGE_TITLE_LENGTH).collect();
-  String::from_utf16_lossy(&units)
+  super::bytes::slice_utf16_units(title, MAX_PAGE_TITLE_LENGTH).0
 }
 
 /// Serialises one page-content struct directly into its stored JSON string.

@@ -365,3 +365,41 @@ async fn confirm_rejects_an_injected_bad_descriptor() {
   assert_eq!(confirmed.json()["code"], json!("invalid_field"));
   assert_eq!(counts(&fx.worker).await, before);
 }
+
+/// One freshly generated id per extracted image: the removed index map
+/// assigned exactly one id per image, and the loop keeps that count while
+/// generating a fresh id on every prepare call.
+#[tokio::test]
+async fn prepare_generates_one_fresh_id_per_extracted_image() {
+  let fx = make_fixture();
+  let deps = IngestDependencies::new(fx.state.parser_pool.clone());
+  let input = || IngestFileInput {
+    source_kind: "file".to_string(),
+    bytes: corpus("sample.docx").into(),
+    reported_type: Some(
+      "application/vnd.openxmlformats-officedocument.wordprocessingml.document".to_string(),
+    ),
+    original_name: "notes.docx".to_string(),
+    title: None,
+    parent_id: None,
+    create_page: true,
+    intent: Some(rtwiki_lib::features::import::models::ImportIntent::Convert),
+    target_type: None,
+    icon: None,
+    color: None,
+    content: None,
+    attach_to_page: None,
+    apply_routing_defaults: true,
+  };
+  let first = prepare_import(&input(), &deps).await.expect("prepared");
+  let second = prepare_import(&input(), &deps)
+    .await
+    .expect("prepared again");
+  assert_eq!(first.images.len(), 1, "one id per extracted image");
+  assert_eq!(second.images.len(), 1);
+  for image in first.images.iter().chain(second.images.iter()) {
+    assert_eq!(image.id.len(), 36, "a generated UUID: {}", image.id);
+    assert_eq!(image.id.chars().filter(|c| *c == '-').count(), 4);
+  }
+  assert_ne!(first.images[0].id, second.images[0].id, "fresh per call");
+}

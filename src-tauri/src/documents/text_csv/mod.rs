@@ -13,7 +13,6 @@ mod latex;
 mod text;
 
 pub use csv::csv_to_markdown;
-pub(crate) use csv::{escape_cell, parse_csv};
 pub use text::{TexParser, TextCsvParser};
 
 #[cfg(test)]

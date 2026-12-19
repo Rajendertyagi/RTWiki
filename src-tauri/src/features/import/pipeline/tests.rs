@@ -73,6 +73,64 @@ fn csv_conversion_matches_bun_semantics() {
   assert_eq!(warnings[0].code, "csv/truncated");
 }
 
+/// The import wrapper must map the shared converter's warnings one-to-one:
+/// both the parse fallback and the row-cap truncation keep their code and
+/// message, so the two callers of `documents::text_csv` stay identical.
+#[test]
+fn csv_wrapper_preserves_the_shared_warning_codes_and_messages() {
+  let rows = (0..config::CSV_TABLE_MAX_ROWS + 5)
+    .map(|i| format!("r{i},v{i}"))
+    .collect::<Vec<_>>()
+    .join("\n");
+  let truncated = format!("name,value\n{rows}");
+  for input in ["a,b\n\"unterminated,row", truncated.as_str()] {
+    let (shared_markdown, shared_warnings) = crate::documents::text_csv::csv_to_markdown(input);
+    let (markdown, warnings) = csv_to_markdown(input);
+    assert_eq!(markdown, shared_markdown);
+    let mapped: Vec<(&str, &str)> = warnings
+      .iter()
+      .map(|warning| (warning.code.as_str(), warning.message.as_str()))
+      .collect();
+    let expected: Vec<(&str, &str)> = shared_warnings
+      .iter()
+      .map(|warning| (warning.code.as_str(), warning.message.as_str()))
+      .collect();
+    assert!(
+      !expected.is_empty(),
+      "{input:?} must warn through both paths"
+    );
+    assert_eq!(mapped, expected, "{input:?}");
+  }
+}
+
+/// JS `slice` counts UTF-16 units; truncation must drop a surrogate pair
+/// whole rather than keep half of it (which `from_utf16_lossy` rendered as
+/// U+FFFD). Both truncation sites are exercised at their exact boundary.
+#[test]
+fn utf16_truncation_never_splits_a_surrogate_pair() {
+  // imported_note_title clamps at MAX_PAGE_TITLE_LENGTH (200 units).
+  let split = format!("{}.md", "a".repeat(199) + "😀b");
+  let clamped = imported_note_title(&split);
+  assert_eq!(clamped, "a".repeat(199), "the two-unit emoji does not fit");
+  assert_eq!(clamped.encode_utf16().count(), 199);
+  assert!(!clamped.contains('\u{FFFD}'), "no half pair survives");
+  // Exactly at the boundary the pair is kept.
+  let exact = format!("{}.md", "a".repeat(198) + "😀");
+  assert_eq!(imported_note_title(&exact), "a".repeat(198) + "😀");
+
+  // normalise_original_name clamps at MAX_STORED_NAME_CHARS (120 units).
+  let split = "a".repeat(119) + "😀b";
+  let cleaned = normalise_original_name(&split).expect("name");
+  assert_eq!(cleaned, "a".repeat(119));
+  assert_eq!(cleaned.encode_utf16().count(), 119);
+  assert!(!cleaned.contains('\u{FFFD}'), "no half pair survives");
+  let exact = "a".repeat(118) + "😀";
+  assert_eq!(
+    normalise_original_name(&exact),
+    Some("a".repeat(118) + "😀")
+  );
+}
+
 #[test]
 fn routing_defaults_follow_the_format_matrix() {
   let text = DetectedUpload::Text {
@@ -135,6 +193,33 @@ fn png_structure_requires_ihdr_and_iend() {
   let mut junk = images::PNG_SIGNATURE.to_vec();
   junk.extend_from_slice(b"junkjunkjunkjunkjunkjunkjunkjunk");
   assert!(!images::png_valid(&junk));
+}
+
+/// A JPEG segment whose length field is smaller than the two bytes it spans
+/// must stop the walk instead of stepping onto unrelated bytes and reading
+/// fake SOF dimensions from them.
+#[test]
+fn jpeg_segments_shorter_than_two_bytes_are_rejected() {
+  let jpeg = crate::features::import::models::accepted_image_format_for("image/jpeg")
+    .expect("jpeg is accepted");
+  for length in [0u16, 1u16] {
+    let mut bytes = vec![0xFF, 0xD8, 0xFF, 0xE0];
+    bytes.extend_from_slice(&length.to_be_bytes());
+    // A fake SOF immediately after: without the guard the cursor lands on it
+    // and reports its bogus 3x2 dimensions.
+    bytes.extend_from_slice(&[0xFF, 0xC0, 0x00, 0x11, 0x08, 0x00, 0x02, 0x00, 0x03]);
+    assert_eq!(
+      read_dimensions(&bytes, jpeg),
+      (None, None),
+      "length {length}"
+    );
+  }
+  // A well-formed segment still walks to the real SOF.
+  let mut valid = vec![
+    0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x02, 0xFF, 0xC0, 0x00, 0x11, 0x08,
+  ];
+  valid.extend_from_slice(&[0x00, 0x02, 0x00, 0x03]);
+  assert_eq!(read_dimensions(&valid, jpeg), (Some(3), Some(2)));
 }
 
 fn ftyp(brand: &[u8; 4]) -> Vec<u8> {

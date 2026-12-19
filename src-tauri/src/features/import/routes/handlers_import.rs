@@ -1,8 +1,8 @@
 //! Import handlers: the single-file import plus the preview/confirm flow.
 
 use super::fields::{
-  expected_json_int, expected_json_string, page_type_enum_error, parse_items, parse_source,
-  resolve_options, validate_import_fields, FieldValuePolicy, ImportItemFields, DEFAULT_SOURCE_TEXT,
+  parse_item_object, parse_items, parse_source, resolve_options, validate_import_fields,
+  FieldValuePolicy, ImportItemFields, DEFAULT_SOURCE_TEXT,
 };
 use super::multipart::{
   import_multipart_error_response, read_multipart_with_limit, MultipartPolicy,
@@ -19,7 +19,7 @@ use crate::features::import::models::{ImportIntent, IngestFileInput, PreparedImp
 use crate::features::import::pipeline::{self, CommitError};
 use crate::features::pages::diagrams::parse_rich_content;
 use crate::features::pages::models::{is_schema_uuid, Page, PageType};
-use crate::features::pages::routes::{check_title, enum_error, received};
+use crate::features::pages::routes::{check_title, received};
 use crate::http::read_json_with_limit;
 use axum::{
   extract::{Request, State},
@@ -484,7 +484,7 @@ pub(super) async fn confirm_import(State(state): State<Arc<AppState>>, req: Requ
     Some(Value::Array(values)) => {
       let mut parsed = Vec::with_capacity(values.len());
       for value in values {
-        match parse_confirm_item(value) {
+        match parse_item_object(value) {
           Ok(item) => parsed.push(item),
           Err(message) => {
             return json_error_with_code(StatusCode::BAD_REQUEST, &message, "invalid_field")
@@ -641,47 +641,6 @@ pub(super) async fn confirm_import(State(state): State<Arc<AppState>>, req: Requ
     Json(json!({"pages": pages, "warnings": warnings})),
   )
     .into_response()
-}
-
-/// One confirm-time item (`ImportItemFieldsSchema`).
-fn parse_confirm_item(value: &Value) -> Result<ImportItemFields, String> {
-  let Value::Object(object) = value else {
-    return Err(format!(
-      "Invalid input: expected object, received {}",
-      received(Some(value))
-    ));
-  };
-  let mut fields = ImportItemFields::default();
-  if let Some(value) = object.get("title") {
-    let title = expected_json_string(value)?;
-    check_title(&title)?;
-    fields.title = Some(title);
-  }
-  if let Some(value) = object.get("intent") {
-    let text = expected_json_string(value)?;
-    fields.intent = Some(
-      ImportIntent::from_str_exact(&text)
-        .ok_or_else(|| enum_error(&["convert", "attach", "file-note"]))?,
-    );
-  }
-  if let Some(value) = object.get("targetType") {
-    let text = expected_json_string(value)?;
-    fields.target_type = Some(PageType::from_str_exact(&text).ok_or_else(page_type_enum_error)?);
-  }
-  if let Some(value) = object.get("targetPageId") {
-    let text = expected_json_string(value)?;
-    if !is_schema_uuid(&text) {
-      return Err("Invalid UUID".to_string());
-    }
-    fields.target_page_id = Some(text);
-  }
-  if let Some(value) = object.get("expectedVersion") {
-    fields.expected_version = Some(expected_json_int(value, 1)?);
-  }
-  if let Some(value) = object.get("content") {
-    fields.content = Some(expected_json_string(value)?);
-  }
-  Ok(fields)
 }
 
 #[cfg(test)]
