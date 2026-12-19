@@ -3,8 +3,8 @@
 //! `src/server/shutdown-coordinator.ts`'s shutdown sequence, without Tauri.
 //!
 //! This module is the tested service; the Tauri wiring (listener bind,
-//! window, tray, sidecar supervision) stays Phase 9. It deliberately has no
-//! dependency on `tauri`, so `tests/lifecycle.rs` drives it directly.
+//! window, tray, embedded backend startup) stays Phase 9. It deliberately has
+//! no dependency on `tauri`, so `tests/lifecycle.rs` drives it directly.
 //!
 //! # Startup order
 //!

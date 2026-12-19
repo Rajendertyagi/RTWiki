@@ -1,7 +1,7 @@
 use super::lifecycle::quit_app;
+use super::settings::{close_behavior, CloseBehavior};
 use super::state::ShellState;
 use crate::geom;
-use crate::sidecar;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::time::Instant;
@@ -70,20 +70,20 @@ pub(crate) fn get_close_behavior(app: AppHandle) -> String {
         .lock()
         .ok()
         .map(|g| *g)
-        .unwrap_or(sidecar::CloseBehavior::Ask),
+        .unwrap_or(CloseBehavior::Ask),
     ),
-    None => (PathBuf::new(), sidecar::CloseBehavior::Ask),
+    None => (PathBuf::new(), CloseBehavior::Ask),
   };
-  let behavior = sidecar::close_behavior(&exe_dir, remembered);
+  let behavior = close_behavior(&exe_dir, remembered);
   if let Some(state) = app.try_state::<ShellState>() {
     if let Ok(mut guard) = state.close_behavior.lock() {
       *guard = behavior;
     }
   }
   match behavior {
-    sidecar::CloseBehavior::Minimize => "minimize".to_string(),
-    sidecar::CloseBehavior::Quit => "quit".to_string(),
-    sidecar::CloseBehavior::Ask => "ask".to_string(),
+    CloseBehavior::Minimize => "minimize".to_string(),
+    CloseBehavior::Quit => "quit".to_string(),
+    CloseBehavior::Ask => "ask".to_string(),
   }
 }
 /// Called by the frontend once React has actually mounted and rendered. This

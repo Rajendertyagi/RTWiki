@@ -9,8 +9,8 @@
 //! cutover the browser is opened by the shell directly, so the same two
 //! switches apply: `--browser` asks for it, `--no-open` suppresses it.
 //!
-//! No OS call lives here: the caller performs the launch through the
-//! existing loopback-only `sidecar::open_in_browser` helper.
+//! No OS call beyond opening the browser lives here: [`open_in_browser`] is
+//! the one launch action, and it opens only the loopback origin.
 
 use crate::core::config::DEFAULT_HOST;
 
@@ -23,6 +23,13 @@ pub fn browser_url(host: &str, port: u16) -> String {
 /// Convenience for the production host (`127.0.0.1`).
 pub fn loopback_url(port: u16) -> String {
   browser_url(DEFAULT_HOST, port)
+}
+
+/// Opens the running backend in the system browser (browser mode, the tray's
+/// "Open in Browser" and a second launch without a window). The URL is always
+/// the loopback origin - nothing user-supplied reaches the opener.
+pub fn open_in_browser(port: u16) {
+  let _ = opener::open_browser(loopback_url(port));
 }
 
 /// Whether this launch should open the system browser: only in browser mode,

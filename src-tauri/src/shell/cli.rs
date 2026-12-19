@@ -3,9 +3,8 @@
 //! Parsing is a tolerant token scan, not clap: an unknown argument is
 //! skipped and can never discard a recognised flag, so existing launch
 //! behaviour (`--browser`, single-instance args) can never break startup.
-//! After the Phase 9 cutover the shell hosts the backend in-process, so the
-//! port/browser flags describe the shell itself (they used to be passed down
-//! to `RTWikiServer.exe`).
+//! The shell hosts the backend in-process, so the port/browser flags describe
+//! the shell itself.
 
 /// CLI flags for the shell.
 #[derive(Debug, Default, PartialEq, Eq)]

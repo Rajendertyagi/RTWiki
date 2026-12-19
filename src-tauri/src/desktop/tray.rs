@@ -1,7 +1,7 @@
 use super::lifecycle::quit_app;
 use super::state::shell_port;
 use super::window::show_main;
-use crate::sidecar;
+use crate::shell::browser_mode::open_in_browser;
 use tauri::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tauri::AppHandle;
 use tauri_plugin_autostart::ManagerExt as AutostartExt;
@@ -57,7 +57,7 @@ fn toggle_autostart(app: &AppHandle) {
 pub(crate) fn on_menu(app: &AppHandle, event: MenuEvent) {
   match event.id.as_ref() {
     "open" => show_main(app),
-    "browser" => sidecar::open_in_browser(shell_port(app)),
+    "browser" => open_in_browser(shell_port(app)),
     "autostart" => toggle_autostart(app),
     "quit" => quit_app(app),
     _ => {}

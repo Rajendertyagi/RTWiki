@@ -1,165 +1,28 @@
-use super::lifecycle::{fatal, report_error, BACKEND_CRASHED_EVENT, BACKEND_STOPPED_EVENT};
-use super::state::{
-  backend_entry, shell_backend_mode, shell_port, take_child_from_state, BackendEntry, BackendSlot,
-  ShellState,
-};
+use super::health::{base_url, health_ok};
+use super::lifecycle::{fatal, report_error, BACKEND_STOPPED_EVENT};
+use super::state::{backend_entry, shell_port, BackendEntry, BackendSlot, ShellState};
 use super::window::{main_window, reveal_main_window};
 use crate::core::config::DEFAULT_HOST;
+use crate::core::config::DEFAULT_PORT;
 use crate::geom;
-use crate::job;
 use crate::shell;
 use crate::shell::backend::{
-  BackendMode, BackendOptions, BackendStart, EmbeddedBackend, LISTENER_DRAIN_TIMEOUT,
+  BackendOptions, BackendStart, EmbeddedBackend, LISTENER_DRAIN_TIMEOUT,
 };
-use crate::shell::browser_mode::{loopback_url, should_open_browser};
+use crate::shell::browser_mode::{loopback_url, open_in_browser, should_open_browser};
 use crate::shell::lifecycle::{Lifecycle, ShutdownOutcome};
-use crate::sidecar;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 
-/// Spawns a server this shell owns, puts it in the Job Object, records it in
-/// state, and waits for health. Returns true on success. The caller must have
-/// established that no server is already answering (a borrowed server is never
-/// replaced).
-fn spawn_owned_server(app: &AppHandle, port: u16) -> bool {
-  let exe_dir = match app.try_state::<ShellState>() {
-    Some(state) => state.paths.exe_dir.clone(),
-    None => return false,
-  };
-  match sidecar::spawn_sidecar(&exe_dir, port) {
-    Ok(mut child) => {
-      // Wait for health while ALSO watching our child. If the child exits at
-      // any point (e.g. the port was taken by a server the fast probe missed),
-      // fall back to borrowed mode instead of waiting the full boot timeout or
-      // claiming ownership of a server we did not start.
-      let started = Instant::now();
-      let deadline = started + sidecar::boot_timeout();
-      let mut child_exited = false;
-      let mut healthy = false;
-      loop {
-        if let Ok(Some(_)) = child.try_wait() {
-          child_exited = true;
-          break;
-        }
-        if sidecar::health_ok(port) {
-          healthy = true;
-          break;
-        }
-        if Instant::now() >= deadline {
-          break;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-      }
-
-      if child_exited {
-        // Our server died. If another server is answering, borrow it; otherwise
-        // fail with a clear message. Never hang hidden waiting for health.
-        if sidecar::health_ok(port) {
-          if let Some(state) = app.try_state::<ShellState>() {
-            if let Ok(mut guard) = state.owns_server.lock() {
-              *guard = false;
-            }
-          }
-          log::info!("Spawned server exited (port in use); using the existing server on port {port} without owning it");
-          return true;
-        }
-        report_error(
-          app,
-          "The server exited and no existing server is answering. Check logs/rtwiki.log.",
-        );
-        return false;
-      }
-      if !healthy {
-        report_error(
-          app,
-          "The server did not become healthy in time. Check logs/rtwiki.log.",
-        );
-        return false;
-      }
-
-      // Our child is alive and healthy: tie it to this shell via the Job Object.
-      let job = job::SidecarJob::create();
-      let assigned = job.as_ref().map(|j| j.assign(child.id())).unwrap_or(false);
-      if let Some(state) = app.try_state::<ShellState>() {
-        if let Ok(mut guard) = state.job.lock() {
-          *guard = job;
-        }
-        if let Ok(mut guard) = state.child.lock() {
-          *guard = Some(child);
-        }
-        if let Ok(mut guard) = state.port.lock() {
-          *guard = port;
-        }
-        if let Ok(mut guard) = state.owns_server.lock() {
-          *guard = true;
-        }
-      }
-      if !assigned {
-        log::warn!(
-          "Could not assign the server to the Job Object; OS-level kill-on-exit is unavailable"
-        );
-      } else {
-        log::info!("Server assigned to the shell's Job Object");
-      }
-      true
-    }
-    Err(err) => {
-      report_error(app, &format!("Failed to spawn sidecar: {err}"));
-      false
-    }
-  }
-}
-
-/// Minimal crash detection: if the server this shell owns exits unexpectedly
-/// (not during shutdown or restart), emit an event so the UI can show a clear
-/// message with a Restart button. No respawn, no flags — the user decides.
-fn watch_owned_server(app: AppHandle) {
-  loop {
-    std::thread::sleep(Duration::from_secs(1));
-    let state = match app.try_state::<ShellState>() {
-      Some(s) => s,
-      None => break,
-    };
-    let quitting = state.quitting.lock().ok().map(|g| *g).unwrap_or(true);
-    if quitting {
-      break;
-    }
-    let owns = state.owns_server.lock().ok().map(|g| *g).unwrap_or(false);
-    if !owns {
-      break;
-    }
-    let exited = match state.child.lock() {
-      Ok(mut guard) => match guard.as_mut() {
-        Some(child) => matches!(child.try_wait(), Ok(Some(_))),
-        None => false,
-      },
-      Err(_) => false,
-    };
-    if exited {
-      log::warn!("Owned server exited unexpectedly; notifying the UI");
-      let _ = app.emit(BACKEND_CRASHED_EVENT, ());
-      break;
-    }
-  }
-}
-
-/// Starts (or borrows) the backend. Runs in parallel with WebView2 window
-/// creation so the slow window engine and the backend boot overlap. Never shows
-/// a dialog: on failure it logs (and the slot carries the message), and
+/// Starts the embedded backend. Runs in parallel with WebView2 window
+/// creation so the slow window engine and the backend boot overlap. Never
+/// shows a dialog: on failure it logs (and the slot carries the message), and
 /// `navigate_and_reveal` (which runs after the window exists) shows a clear
 /// message instead of leaving a hidden window.
 pub(crate) fn start_server(app: AppHandle) {
-  let mode = app
-    .try_state::<ShellState>()
-    .map(|state| state.backend_mode)
-    .unwrap_or(BackendMode::Embedded);
-  if mode.uses_sidecar() {
-    start_sidecar_server(app);
-  } else {
-    start_embedded_backend(app);
-  }
+  start_embedded_backend(app);
 }
 /// Starts the embedded Rust backend and publishes it into the shell's
 /// [`BackendSlot`]. The caller already runs on an OS thread (`lib.rs` spawns
@@ -177,7 +40,7 @@ fn start_embedded_backend(app: AppHandle) {
     .lock()
     .ok()
     .map(|guard| *guard)
-    .unwrap_or(sidecar::DEFAULT_PORT);
+    .unwrap_or(DEFAULT_PORT);
 
   let options = BackendOptions {
     host: DEFAULT_HOST.to_string(),
@@ -279,8 +142,7 @@ fn startup_quit_settlement(outcome: &ShutdownOutcome) -> StartupQuitSettlement {
 ///
 /// The drain is now async (oneshot + timeout), so it runs on the runtime
 /// instead of parking a thread. The app stays open afterwards (the restore UI
-/// tells the user to reopen RTWiki), exactly as the sidecar model left the
-/// shell running when its child exited.
+/// tells the user to reopen RTWiki).
 fn watch_embedded_shutdown(app: AppHandle, backend: Arc<EmbeddedBackend>) {
   tauri::async_runtime::spawn(async move {
     let outcome = backend
@@ -322,76 +184,33 @@ fn emits_backend_stopped(outcome: &ShutdownOutcome) -> bool {
   !matches!(outcome, ShutdownOutcome::Deferred { .. })
 }
 
-/// Previous process model (rollback path): start or borrow `RTWikiServer.exe`.
-fn start_sidecar_server(app: AppHandle) {
-  let (exe_dir, port) = match app.try_state::<ShellState>() {
-    Some(state) => (
-      state.paths.exe_dir.clone(),
-      state
-        .port
-        .lock()
-        .ok()
-        .map(|g| *g)
-        .unwrap_or(sidecar::DEFAULT_PORT),
-    ),
-    None => return,
-  };
-
-  // The borrowed-server check MUST happen before starting a new server: if a
-  // server is already answering (e.g. browser mode), use it but never own,
-  // stop, or restart it.
-  if sidecar::health_ok(port) {
-    log::info!("Using an existing server on port {port}; this shell does not own it");
-    if let Some(state) = app.try_state::<ShellState>() {
-      if let Ok(mut guard) = state.owns_server.lock() {
-        *guard = false;
-      }
-    }
-  } else {
-    if !exe_dir.join(sidecar::SIDECAR_FILENAME).exists() {
-      log::error!(
-        "{} was not found beside the application",
-        sidecar::SIDECAR_FILENAME
-      );
-      return;
-    }
-    if !spawn_owned_server(&app, port) {
-      log::error!("The RTWiki server did not start in time");
-      return;
-    }
-    let handle = app.clone();
-    std::thread::spawn(move || watch_owned_server(handle));
-  }
-}
-/// Waits until the backend is really serving. In embedded mode the startup
-/// slot is authoritative (it is published only after the listener bound), so
-/// this waits on the slot and then does one `/health` probe instead of polling
-/// every 50 ms; sidecar mode keeps the original `/health`-only poll.
+/// Waits until the backend is really serving. The startup slot is
+/// authoritative (it is published only after the listener bound), so this
+/// waits on the slot and then does one `/health` probe instead of polling
+/// every 50 ms; the bounded poll remains the fallback for a missing slot.
 fn wait_for_backend_ready(app: &AppHandle, port: u16, timeout: Duration) -> Result<(), String> {
   let deadline = Instant::now() + timeout;
-  if !shell_backend_mode(app).uses_sidecar() {
-    // Fast path when a result is already published; otherwise wait on the
-    // slot's condvar instead of polling /health.
-    let entry = backend_entry(app).or_else(|| {
-      app
-        .try_state::<ShellState>()
-        .and_then(|state| state.backend.wait(timeout))
-    });
-    match entry {
-      Some(BackendEntry::Failed(message)) => return Err(message),
-      Some(BackendEntry::Running(_)) | Some(BackendEntry::Borrowed { .. }) => {
-        // Published after the listener bound: one probe confirms it answers.
-        if sidecar::health_ok(port) {
-          return Ok(());
-        }
+  // Fast path when a result is already published; otherwise wait on the
+  // slot's condvar instead of polling /health.
+  let entry = backend_entry(app).or_else(|| {
+    app
+      .try_state::<ShellState>()
+      .and_then(|state| state.backend.wait(timeout))
+  });
+  match entry {
+    Some(BackendEntry::Failed(message)) => return Err(message),
+    Some(BackendEntry::Running(_)) | Some(BackendEntry::Borrowed { .. }) => {
+      // Published after the listener bound: one probe confirms it answers.
+      if health_ok(port) {
+        return Ok(());
       }
-      // No slot yet (or no shell state), or the backend was stopped by a
-      // racing quit: fall through to the bounded poll, exactly as before.
-      None | Some(BackendEntry::Stopped) => {}
     }
+    // No slot yet (or no shell state), or the backend was stopped by a
+    // racing quit: fall through to the bounded poll.
+    None | Some(BackendEntry::Stopped) => {}
   }
   while Instant::now() < deadline {
-    if sidecar::health_ok(port) {
+    if health_ok(port) {
       return Ok(());
     }
     std::thread::sleep(Duration::from_millis(50));
@@ -418,7 +237,7 @@ pub(crate) fn navigate_and_reveal(app: AppHandle, browser_mode: bool, no_open: b
   let _ = app.run_on_main_thread(move || {
     if browser_mode {
       if should_open_browser(browser_mode, no_open) {
-        sidecar::open_in_browser(shell_port(&ui_app));
+        open_in_browser(shell_port(&ui_app));
       } else {
         log::info!("Browser mode with --no-open: not opening the system browser");
       }
@@ -432,7 +251,7 @@ pub(crate) fn navigate_and_reveal(app: AppHandle, browser_mode: bool, no_open: b
       }
       // The server is healthy now. Navigate to the real app; the window stays
       // hidden until the page-load handler confirms the app finished loading.
-      let url: tauri::Url = match sidecar::base_url(shell_port(&ui_app)).parse() {
+      let url: tauri::Url = match base_url(shell_port(&ui_app)).parse() {
         Ok(url) => url,
         Err(err) => {
           log::error!("Invalid server URL: {err}");
@@ -466,7 +285,7 @@ pub(crate) fn navigate_and_reveal(app: AppHandle, browser_mode: bool, no_open: b
       FALLBACK_REVEAL_TIMEOUT,
       FALLBACK_REVEAL_POLL,
     );
-    match fallback_reveal(revealed, || sidecar::health_ok(fallback_port)) {
+    match fallback_reveal(revealed, || health_ok(fallback_port)) {
       FallbackReveal::AlreadyRevealed => {}
       FallbackReveal::ForceReveal => reveal_main_window(&fallback_app),
       FallbackReveal::LeaveHidden => log::warn!(
@@ -549,14 +368,6 @@ pub(crate) async fn restart_server(app: AppHandle, port: u16) -> Result<(), Stri
   let state = app
     .try_state::<ShellState>()
     .ok_or_else(|| "Shell state unavailable".to_string())?;
-  if state.backend_mode.uses_sidecar() {
-    // Stopping and respawning the sidecar (plus its health poll) is blocking
-    // process work: run it on a blocking thread, never on an async worker.
-    let restart_app = app.clone();
-    return tokio::task::spawn_blocking(move || restart_sidecar_server(&restart_app, port))
-      .await
-      .map_err(|err| format!("The server restart task failed: {err}"))?;
-  }
   // The startup slot is a condvar wait of up to 10 s: park a blocking thread
   // instead of an async worker. The listener restart below stays async.
   let slot = Arc::clone(&state.backend);
@@ -596,31 +407,6 @@ pub(crate) async fn restart_server(app: AppHandle, port: u16) -> Result<(), Stri
     BackendEntry::Failed(message) => Err(format!("The RTWiki server is not running: {message}")),
     BackendEntry::Stopped => Err("The RTWiki server is not running".to_string()),
   }
-}
-
-/// Rollback path: stop the owned sidecar and spawn a replacement on `port`.
-fn restart_sidecar_server(app: &AppHandle, port: u16) -> Result<(), String> {
-  let state = app
-    .try_state::<ShellState>()
-    .ok_or_else(|| "Shell state unavailable".to_string())?;
-  let owns = *state.owns_server.lock().map_err(|e| e.to_string())?;
-  if !owns {
-    return Err("This server was started elsewhere and cannot be restarted here".to_string());
-  }
-
-  // Stop the current owned server within a bounded budget.
-  let old_port = *state.port.lock().map_err(|e| e.to_string())?;
-  if let Some(mut child) = take_child_from_state(&state) {
-    let _ = sidecar::shutdown_sidecar(&mut child, old_port);
-  }
-  *state.owns_server.lock().map_err(|e| e.to_string())? = false;
-
-  // Spawn the replacement on the new port and re-establish ownership.
-  if !spawn_owned_server(app, port) {
-    return Err("The server did not become healthy on the new port".to_string());
-  }
-  log::info!("Server restarted on port {port}");
-  Ok(())
 }
 
 #[cfg(test)]

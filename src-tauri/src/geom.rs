@@ -5,7 +5,7 @@
 //! it best-effort: a busy or missing DB is skipped quietly and never blocks
 //! close. The value holds only integers and a boolean — never user content.
 
-use crate::sidecar;
+use crate::desktop;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::time::Duration;
@@ -29,7 +29,7 @@ pub struct WindowState {
 /// corrupt value) is treated as "no saved state" so a bad value can never block
 /// startup.
 pub fn load(exe_dir: &Path) -> Option<WindowState> {
-  let raw = sidecar::read_setting(exe_dir, sidecar::SETTINGS_KEY_WINDOW_GEOMETRY)?;
+  let raw = desktop::read_setting(exe_dir, desktop::SETTINGS_KEY_WINDOW_GEOMETRY)?;
   let state: WindowState = serde_json::from_str(&raw).ok()?;
   if state.width < 100 || state.height < 100 {
     return None;
@@ -43,7 +43,7 @@ pub fn save(exe_dir: &Path, state: &WindowState) {
   let Ok(raw) = serde_json::to_string(state) else {
     return;
   };
-  let _ = sidecar::write_setting(exe_dir, sidecar::SETTINGS_KEY_WINDOW_GEOMETRY, &raw);
+  let _ = desktop::write_setting(exe_dir, desktop::SETTINGS_KEY_WINDOW_GEOMETRY, &raw);
 }
 
 /// Captures the current geometry. Returns None while minimized so a

@@ -6,7 +6,7 @@
 //! application logic stays in the backend; the webview loads the same loopback
 //! URL a browser would.
 //!
-//! Process model after the Phase 9 cutover (default):
+//! Process model after the Phase 9 cutover:
 //! ```text
 //! RTWiki.exe (this shell)
 //!   ├─ reads the SQLite settings table for the listening port (Settings-managed)
@@ -19,12 +19,6 @@
 //! Closing the window follows the SQLite `desktop.closeBehavior` setting (ask / minimize / quit).
 //! `RTWiki.exe --browser` keeps browser mode: no window, tray stays resident, and
 //! the system browser is opened at the same URL (`--no-open` suppresses it).
-//!
-//! **Rollback path.** `RTWIKI_SHELL_BACKEND=sidecar` restores the previous
-//! process model unchanged: spawn and supervise `RTWikiServer.exe`
-//! (`sidecar.rs`, `job.rs`). Both code paths stay compiled; the switch only
-//! changes what the shell *uses* by default. The Bun backend itself
-//! (`src/server`, scripts, sidecar) is kept.
 //!
 //! Custom window chrome: on Windows the native title bar is removed
 //! (`decorations(false)`); the frontend renders its own title bar + tab strip
@@ -63,13 +57,10 @@ pub mod shell;
 
 mod desktop;
 mod geom;
-mod job;
-mod sidecar;
 
 use desktop::*;
 
 use crate::core::config::{resolve_runtime_paths, RuntimePaths};
-use crate::shell::backend::BackendMode;
 use crate::shell::startup;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
@@ -202,7 +193,7 @@ pub fn run() {
         match shell::browser_mode::second_launch_action(main_window(app).is_some(), no_open) {
           shell::browser_mode::SecondLaunchAction::FocusWindow => show_main(app),
           shell::browser_mode::SecondLaunchAction::OpenBrowser => {
-            sidecar::open_in_browser(shell_port(app));
+            shell::browser_mode::open_in_browser(shell_port(app));
           }
           shell::browser_mode::SecondLaunchAction::Nothing => {
             log::info!("Second launch with --no-open: not opening the browser");
@@ -237,16 +228,11 @@ pub fn run() {
       // database is opened (`probePort`, `bootstrap.ts:235-262`), so a busy or
       // missing DB can never block startup.
       let port = startup::probe_port(&paths.data_dir, port_override);
-      let remembered_behavior =
-        sidecar::close_behavior(&paths.exe_dir, sidecar::CloseBehavior::Ask);
+      let remembered_behavior = close_behavior(&paths.exe_dir, CloseBehavior::Ask);
       app.manage(ShellState {
         paths: paths.clone(),
-        backend_mode: BackendMode::from_env(),
         backend: Arc::new(BackendSlot::new()),
         port: Mutex::new(port),
-        owns_server: Mutex::new(false),
-        job: Mutex::new(None),
-        child: Mutex::new(None),
         quitting: Mutex::new(false),
         // Allow the first move/resize event to save immediately.
         last_geometry_save: Mutex::new(Instant::now() - geom::SAVE_THROTTLE),
@@ -256,10 +242,7 @@ pub fn run() {
         close_behavior: Mutex::new(remembered_behavior),
         shutdown_done: AtomicBool::new(false),
       });
-      log::info!(
-        "Backend mode: {:?} (port {port})",
-        app.state::<ShellState>().backend_mode
-      );
+      log::info!("Shell listening port: {port}");
 
       // Tray first so Quit is always reachable, even during a slow boot.
       let menu = build_tray_menu(app.handle(), autostart_enabled(app.handle()))?;
@@ -286,8 +269,6 @@ pub fn run() {
 
       // Start the backend NOW, in parallel with the slow WebView2 window
       // creation below, so the window engine and the backend boot overlap.
-      // Embedded mode starts the in-process Rust backend; sidecar mode keeps
-      // the previous spawn/borrow logic unchanged.
       let server_app = app.handle().clone();
       std::thread::spawn(move || start_server(server_app));
 
@@ -338,11 +319,11 @@ pub fn run() {
                     .lock()
                     .ok()
                     .map(|g| *g)
-                    .unwrap_or(sidecar::CloseBehavior::Ask),
+                    .unwrap_or(CloseBehavior::Ask),
                 ),
-                None => (PathBuf::new(), sidecar::CloseBehavior::Ask),
+                None => (PathBuf::new(), CloseBehavior::Ask),
               };
-              let behavior = sidecar::close_behavior(&exe_dir, remembered);
+              let behavior = close_behavior(&exe_dir, remembered);
               if let Some(state) = app.try_state::<ShellState>() {
                 if let Ok(mut guard) = state.close_behavior.lock() {
                   *guard = behavior;
@@ -350,16 +331,16 @@ pub fn run() {
               }
 
               match behavior {
-                sidecar::CloseBehavior::Minimize => {
+                CloseBehavior::Minimize => {
                   api.prevent_close();
                   geom::save_current(&exe_dir, &win);
                   let _ = win.hide();
                 }
-                sidecar::CloseBehavior::Quit => {
+                CloseBehavior::Quit => {
                   api.prevent_close();
                   quit_app(app);
                 }
-                sidecar::CloseBehavior::Ask => {
+                CloseBehavior::Ask => {
                   api.prevent_close();
                   let state = app.try_state::<ShellState>();
                   let ready = state
@@ -444,9 +425,9 @@ pub fn run() {
 mod tests {
   use super::*;
 
-  // Ownership is now a process relationship (Job Object + child handle), not a
-  // file, so the old marker/PID-verification tests are gone. The OS-level
-  // guarantees are proven by the real-folder smoke tests in scripts/ci.
+  // The backend is in-process, so there is no owned child process to track;
+  // the OS-level guarantees that remain (parser worker Job Object) are in
+  // documents::worker and the real-folder smoke tests in scripts/ci.
 
   #[test]
   fn installing_the_shell_runtime_twice_is_a_no_op() {
@@ -467,15 +448,6 @@ mod tests {
     // blocking validation/copy: never Tauri's unbounded default of 512.
     const { assert!(SHELL_RUNTIME_MAX_BLOCKING_THREADS >= 8) };
     const { assert!(SHELL_RUNTIME_MAX_BLOCKING_THREADS < 512) };
-  }
-
-  #[test]
-  fn health_probe_bounds_connect_short_but_allows_a_slow_reply() {
-    // The fast connect timeout must be much shorter than the reply timeout: a
-    // dead port fails fast, but a running server that is slow to answer still
-    // gets the full IO_TIMEOUT to reply. This is the guard against the 150ms
-    // probe wrongly declaring a slow-but-live server absent.
-    assert!(sidecar::HEALTH_CONNECT_TIMEOUT < sidecar::IO_TIMEOUT_FOR_TEST);
   }
 
   /// The retry handshake times out well before the claim grace expires, so a

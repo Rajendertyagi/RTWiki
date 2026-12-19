@@ -1,7 +1,7 @@
 use super::embedded::{BackendStart, BindOutcome, EmbeddedBackend};
 use super::listener::ListenerControl;
-use super::mode::LISTENER_DRAIN_TIMEOUT;
 use super::options::{BackendError, BackendOptions};
+use super::LISTENER_DRAIN_TIMEOUT;
 use crate::core::config::{create_config, CreateConfigOverrides, RuntimePaths};
 use crate::core::db::DbWorker;
 use crate::core::logging::{create_logger, LoggerOptions, PathRedactionContext, SharedLogger};

@@ -1,53 +1,69 @@
-use super::*;
+//! The legacy Bun-created backup fixture (Phase 0b): a backup taken by the
+//! retired Bun backend with its production `createBackup` service must keep
+//! validating and restoring through the Rust path **without Bun installed**.
+//!
+//! `tests/fixtures/legacy-bun-backup.sqlite` was generated from a seeded
+//! database (two pages, a revision, the operation log, a link, settings, a
+//! schedule entry, a reminder, a schedule preset, one attachment BLOB and an
+//! import provenance row) on the pre-retirement tree, and its expected content
+//! is `tests/fixtures/legacy-bun-backup.fingerprint.json` (see the README next
+//! to the fixtures for provenance). This test is the only proof that
+//! old Bun-created backups restore, so it is kept after `src/server` is
+//! deleted.
 
-pub(crate) async fn exec(worker: &DbWorker, sql: &'static str) {
-  worker
-    .submit(move |conn| {
-      conn.execute_batch(sql)?;
-      Ok(())
-    })
-    .await
-    .expect("seed sql");
+#[path = "common/mod.rs"]
+mod common;
+
+use rtwiki_lib::core::db::DbWorker;
+use rtwiki_lib::core::logging::{LogContext, Logger, SharedLogger};
+use rtwiki_lib::features::backup::{perform_restore, validate_backup_file, ValidationOutcome};
+use rusqlite::{Connection, OpenFlags};
+use serde_json::{json, Map, Value};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+/// The tables the fingerprint compares.
+const TABLES: [&str; 11] = [
+  "pages",
+  "page_revisions",
+  "operation_log",
+  "page_links",
+  "settings",
+  "schedule_entries",
+  "schedule_presets",
+  "reminders",
+  "attachments",
+  "import_sources",
+  "search_index",
+];
+
+const FIXTURE_SQLITE: &str = "legacy-bun-backup.sqlite";
+const FIXTURE_FINGERPRINT: &str = "legacy-bun-backup.fingerprint.json";
+const SLOT_FILENAME: &str = "rtwiki-backup-daily";
+
+struct SilentLogger;
+
+impl Logger for SilentLogger {
+  fn info(&self, _message: &str, _context: LogContext<'_>) {}
+  fn warn(&self, _message: &str, _context: LogContext<'_>) {}
+  fn error(&self, _message: &str, _context: LogContext<'_>) {}
 }
 
-/// One row in every user-data family the plan names, so a restore that loses
-/// any of them is caught by the fingerprint.
-pub(crate) async fn seed_workspace(worker: &DbWorker) {
-  exec(
-    worker,
-    "INSERT INTO pages (id, title, content, page_type, parent_id, position, created_at, updated_at, version, structure_version, icon, color, is_template, is_snippet)
-     VALUES ('p1', 'Alpha', '<p>alpha</p>', 'rich', NULL, 0, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z', 3, 1, 'star', 'red', 0, 0);
-     INSERT INTO pages (id, title, content, page_type, parent_id, position, created_at, updated_at, version)
-     VALUES ('p2', 'Beta', '<p>beta</p>', 'rich', 'p1', 0, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z', 1);
-     INSERT INTO search_index (page_id, title, content) VALUES ('p1', 'Alpha', 'alpha'), ('p2', 'Beta', 'beta');
-     INSERT INTO page_links (source_id, target_id) VALUES ('p1', 'p2');
-     INSERT INTO page_revisions (id, page_id, version, title, content, page_type, parent_id, position, search_content, children_snapshot, links_snapshot, capture_kind, actor, captured_at, created_at, icon, color, is_template, is_snippet)
-     VALUES ('r1', 'p1', 1, 'Alpha', '<p>alpha</p>', 'rich', NULL, 0, 'alpha', NULL, NULL, 'update', 'user', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z', NULL, NULL, 0, 0);
-     INSERT INTO operation_log (id, operation_kind, target_page_id, target_attachment_id, before_revision_id, after_revision_id, actor, status, created_at)
-     VALUES ('op1', 'page.update', 'p1', NULL, NULL, 'r1', 'user', 'applied', '2026-01-01T00:00:00.000Z');
-     INSERT INTO settings (key, value) VALUES ('server.port', '8123') ON CONFLICT(key) DO UPDATE SET value = excluded.value;
-     INSERT INTO settings (key, value) VALUES ('test.interop', '\"kept\"');
-     INSERT INTO schedule_entries (id, recurrence_kind, title, weekdays, date, start_time, end_time, linked_page_id, category, color, notes, enabled)
-     VALUES ('e1', 'weekly', 'Standup', '[\"monday\"]', NULL, '09:00', '09:15', 'p1', 'Work', '#ff0000', 'note', 1);
-     INSERT INTO reminders (id, title, due_datetime, linked_page_id, message, enabled)
-     VALUES ('rm1', 'Reminder', '2026-02-01T09:00:00.000Z', 'p1', 'msg', 1);
-     INSERT INTO schedule_presets (id, name, data) VALUES ('pre1', 'Preset', '{\"entries\":[]}');
-     INSERT INTO attachments (id, mime_type, byte_size, original_name, checksum, created_at, data, bytes_stored, kind, extracted_text, deleted_at)
-     VALUES ('a1', 'image/png', 4, 'pixel.png', 'abc', '2026-01-01T00:00:00.000Z', x'89504E47', 1, 'image', NULL, NULL);
-     INSERT INTO import_sources (id, page_id, attachment_id, source_kind, original_name, byte_size, checksum, mime_type)
-     VALUES ('src1', 'p1', 'a1', 'file', 'note.md', 4, 'abc', 'text/markdown');",
-  )
-  .await;
+fn logger() -> SharedLogger {
+  Arc::new(SilentLogger)
 }
 
-// ---------------------------------------------------------------------------
-// Fingerprint
-// ---------------------------------------------------------------------------
+fn fixtures_dir() -> PathBuf {
+  Path::new(env!("CARGO_MANIFEST_DIR"))
+    .join("tests")
+    .join("fixtures")
+}
 
-/// The same shape the Bun helper emits: per-table counts plus the rows that
-/// would be silently lost (titles, attachment BLOB lengths, provenance,
-/// port).
-pub(crate) fn fingerprint(path: &Path) -> Value {
+/// Per-table counts plus the rows that would be silently lost: titles,
+/// attachment BLOB lengths, provenance, revision content, the operation log,
+/// links, schedule, settings, the search index and the persisted port. A
+/// restore that keeps the counts but rewrites content is caught here.
+fn fingerprint(path: &Path) -> Value {
   let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
     .unwrap_or_else(|err| panic!("open {path:?}: {err}"));
   let mut counts = Map::new();
@@ -103,8 +119,6 @@ pub(crate) fn fingerprint(path: &Path) -> Value {
       .expect("provenance rows");
     rows
   };
-  // Content-bearing rows: a restore that keeps the counts but loses or
-  // rewrites the content is caught here, not by the counts above.
   let revisions = {
     let mut stmt = conn
       .prepare("SELECT id, page_id, version, title, content FROM page_revisions ORDER BY id")
@@ -230,51 +244,63 @@ pub(crate) fn fingerprint(path: &Path) -> Value {
   })
 }
 
-// ---------------------------------------------------------------------------
-// Bun helper
-// ---------------------------------------------------------------------------
-
-pub(crate) fn repo_root() -> PathBuf {
-  Path::new(env!("CARGO_MANIFEST_DIR"))
-    .parent()
-    .expect("src-tauri has a parent")
-    .to_path_buf()
+fn expected() -> Value {
+  let raw = std::fs::read_to_string(fixtures_dir().join(FIXTURE_FINGERPRINT))
+    .expect("the companion fingerprint is checked in beside the fixture");
+  serde_json::from_str(&raw).expect("the companion fingerprint is valid JSON")
 }
 
-pub(crate) fn run_bun(mode: &str, data_dir: &Path) -> (i32, Value) {
-  let script = repo_root()
-    .join("scripts")
-    .join("verification")
-    .join("backup-interop.ts");
-  assert!(script.exists(), "missing helper {script:?}");
-  let output = Command::new("bun")
-    .arg("run")
-    .arg(&script)
-    .arg(mode)
-    .arg(data_dir)
-    .current_dir(repo_root())
-    .output()
-    .expect("bun must be on PATH for the cross-version test");
-  let stdout = String::from_utf8_lossy(&output.stdout);
-  let stderr = String::from_utf8_lossy(&output.stderr);
-  let line = stdout
-    .lines()
-    .rev()
-    .find(|line| line.starts_with("INTEROP:"))
-    .unwrap_or_else(|| panic!("no INTEROP line from {mode}.\nstdout: {stdout}\nstderr: {stderr}"));
-  let payload = serde_json::from_str(&line["INTEROP:".len()..]).expect("INTEROP JSON");
-  (output.status.code().unwrap_or(-1), payload)
-}
-
-pub(crate) fn assert_migrations_recognised(payload: &Value) {
+#[tokio::test]
+async fn the_legacy_bun_backup_is_validated_and_restored_by_rust() {
+  let fixture = fixtures_dir().join(FIXTURE_SQLITE);
+  let expected = expected();
   assert_eq!(
-    payload["migrations"]["onlyRequired"],
-    json!(true),
-    "the Bun build saw a migration it does not require: {payload}"
+    fingerprint(&fixture),
+    expected["fingerprint"],
+    "the checked-in fixture no longer matches its recorded fingerprint"
   );
+
+  let temp = common::TempDir::new();
+  let base = temp.join("app");
+  let data_dir = base.join("data");
+  std::fs::create_dir_all(data_dir.join("backups")).expect("backups dir");
+  // The restore path resolves only a bare filename inside data/backups/.
+  let slot = data_dir.join("backups").join(SLOT_FILENAME);
+  std::fs::copy(&fixture, &slot).expect("stage the fixture as the daily slot");
+
+  // A fresh worker runs the full migration chain, which publishes the
+  // required-migration set the validation compares the fixture against.
+  let worker = Arc::new(
+    DbWorker::start_blocking(
+      data_dir.join("rtwiki.sqlite"),
+      data_dir.join("attachments"),
+      logger(),
+    )
+    .expect("db worker starts"),
+  );
+
+  // The Rust validation path accepts the legacy schema as its own.
+  let validation = validate_backup_file(&slot, logger().as_ref());
+  assert!(
+    matches!(validation, ValidationOutcome::Ok(_)),
+    "the legacy Bun backup must validate: {validation:?}"
+  );
+
+  // The Rust restore path validates, closes, swaps and keeps the slot.
+  let outcome = perform_restore(
+    worker,
+    data_dir.clone(),
+    SLOT_FILENAME.to_string(),
+    logger(),
+    chrono::Utc::now(),
+  )
+  .await;
+  assert!(outcome.is_ok(), "{outcome:?}");
+  assert!(slot.exists(), "the backup is copied, never consumed");
+
   assert_eq!(
-    payload["migrations"]["allRequired"],
-    json!(true),
-    "the Bun build missed a required migration: {payload}"
+    fingerprint(&data_dir.join("rtwiki.sqlite")),
+    expected["fingerprint"],
+    "every row survived the Rust restore of the Bun backup"
   );
 }

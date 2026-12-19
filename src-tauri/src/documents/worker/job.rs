@@ -1,11 +1,16 @@
-//! Windows Job Object that ties the Bun sidecar to the shell process.
+//! Windows Job Object that ties the parser worker processes to the shell.
 //!
-//! The shell creates a job with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` and puts
-//! the sidecar into it. The job handle is held for the lifetime of the shell;
-//! when the shell exits — normally or by being killed in Task Manager — Windows
-//! closes the handle and terminates every process in the job. This is the OS
-//! guarantee that the server can never be left behind, and it replaces the old
-//! owner-marker / PID-verification / watch-thread machinery.
+//! Moved here from the crate root (`job.rs`) when sidecar mode was retired
+//! (Phase 0b): the Bun sidecar child it was written for is gone, but the
+//! parser worker pool still spawns child processes and still needs the same
+//! OS guarantee.
+//!
+//! The pool creates a job with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` and puts
+//! every worker it spawns into it. The job handle is held for the lifetime of
+//! the pool; when the shell exits - normally or by being killed in Task
+//! Manager - Windows closes the handle and terminates every process in the
+//! job. This is the OS guarantee that a parser worker can never be left
+//! behind, on top of the pool's explicit kill/reap paths.
 //!
 //! On non-Windows platforms this is a no-op: the handle is a unit type and
 //! `assign` always succeeds, so callers need no `cfg` branches.
@@ -118,26 +123,26 @@ mod win {
   }
 }
 
-/// A job handle held for the lifetime of the shell. On Windows it owns a real
-/// kernel handle; elsewhere it is a zero-sized no-op.
+/// A job handle held for the lifetime of the parser worker pool. On Windows it
+/// owns a real kernel handle; elsewhere it is a zero-sized no-op.
 #[cfg(windows)]
-pub struct SidecarJob(Option<win::JobHandle>);
+pub struct WorkerJob(Option<win::JobHandle>);
 
 #[cfg(not(windows))]
-pub struct SidecarJob(());
+pub struct WorkerJob(());
 
-impl SidecarJob {
+impl WorkerJob {
   /// Creates the kill-on-close job. Returns `None` only on Windows when the OS
-  /// call fails; callers should log and continue (the explicit shutdown path is
-  /// still a backstop), but a `None` means the OS guarantee is unavailable.
+  /// call fails; callers log and continue (the explicit kill paths are still a
+  /// backstop), but a `None` means the OS guarantee is unavailable.
   pub fn create() -> Option<Self> {
     #[cfg(windows)]
     {
-      win::create_kill_on_close_job().map(|h| SidecarJob(Some(h)))
+      win::create_kill_on_close_job().map(|h| WorkerJob(Some(h)))
     }
     #[cfg(not(windows))]
     {
-      Some(SidecarJob(()))
+      Some(WorkerJob(()))
     }
   }
 
@@ -160,13 +165,13 @@ impl SidecarJob {
 
 #[cfg(test)]
 mod tests {
-  use super::SidecarJob;
+  use super::WorkerJob;
 
   /// The pool stores its job in shared state and assigns from worker
   /// threads, so the handle must cross threads both ways.
   #[test]
-  fn sidecar_job_is_send_and_sync() {
+  fn worker_job_is_send_and_sync() {
     fn assert_send_sync<T: Send + Sync>() {}
-    assert_send_sync::<SidecarJob>();
+    assert_send_sync::<WorkerJob>();
   }
 }

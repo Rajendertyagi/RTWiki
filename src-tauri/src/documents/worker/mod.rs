@@ -16,6 +16,7 @@
 //! Images cross the pipe as raw length-prefixed blobs indexed by the header
 //! instead of base64 inside the JSON.
 
+mod job;
 mod pool;
 mod process;
 mod wire;

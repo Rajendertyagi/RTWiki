@@ -1,0 +1,134 @@
+{
+  "provenance": {
+    "bunVersion": "1.5.0",
+    "sqliteVersion": "3.54.1",
+    "sourceCommit": "e3c0d296e93a20b7fdebccfe732fb4503067bb32",
+    "generatedAt": "2026-12-19T17:24:43.374Z",
+    "generationCommand": "bun scripts/verification/__tmp_legacy_fixture.ts (one-off from the pre-retirement tree; reproduced in the fixture README)",
+    "migrations": [
+      "001_create_pages",
+      "002_add_page_type",
+      "003_page_hierarchy",
+      "004_page_links",
+      "005_schedule",
+      "006_attachments",
+      "007_attachment_blobs",
+      "008_drop_stored_name",
+      "009_document_attachments",
+      "010_mindmap_pages_to_diagram",
+      "011_signatureless_attachment_bytes",
+      "012_create_settings",
+      "013_create_import_sources",
+      "014_soft_delete_attachments",
+      "015_recovery_data",
+      "016_note_identity",
+      "017_template_snippet_flags"
+    ]
+  },
+  "fingerprint": {
+    "counts": {
+      "pages": 2,
+      "page_revisions": 1,
+      "operation_log": 1,
+      "page_links": 1,
+      "settings": 5,
+      "schedule_entries": 1,
+      "schedule_presets": 1,
+      "reminders": 1,
+      "attachments": 1,
+      "import_sources": 1,
+      "search_index": 2
+    },
+    "titles": [
+      {
+        "id": "p1",
+        "title": "Alpha"
+      },
+      {
+        "id": "p2",
+        "title": "Beta"
+      }
+    ],
+    "attachments": [
+      {
+        "id": "a1",
+        "byte_size": 4,
+        "stored": 4
+      }
+    ],
+    "provenance": [
+      {
+        "id": "src1",
+        "original_name": "note.md"
+      }
+    ],
+    "revisions": [
+      {
+        "id": "r1",
+        "page_id": "p1",
+        "version": 1,
+        "title": "Alpha",
+        "content": "<p>alpha</p>"
+      }
+    ],
+    "operation_log": [
+      {
+        "id": "op1",
+        "operation_kind": "page.update",
+        "status": "applied",
+        "target_page_id": "p1",
+        "target_attachment_id": null
+      }
+    ],
+    "links": [
+      {
+        "source_id": "p1",
+        "target_id": "p2"
+      }
+    ],
+    "schedule": [
+      {
+        "id": "e1",
+        "title": "Standup",
+        "start_time": "09:00"
+      }
+    ],
+    "settings": [
+      {
+        "key": "backup.slots",
+        "value": "{\"slots\":{\"daily\":{\"enabled\":true,\"intervalHours\":24,\"lastRunAt\":null},\"weekly\":{\"enabled\":true,\"intervalHours\":168,\"lastRunAt\":null},\"monthly\":{\"enabled\":true,\"intervalHours\":720,\"lastRunAt\":null}}}"
+      },
+      {
+        "key": "desktop.closeBehavior",
+        "value": "\"ask\""
+      },
+      {
+        "key": "desktop.rememberCloseChoice",
+        "value": "false"
+      },
+      {
+        "key": "server.port",
+        "value": "8123"
+      },
+      {
+        "key": "test.interop",
+        "value": "\"kept\""
+      }
+    ],
+    "search": [
+      {
+        "page_id": "p1",
+        "title": "Alpha",
+        "content": "alpha"
+      },
+      {
+        "page_id": "p2",
+        "title": "Beta",
+        "content": "beta"
+      }
+    ],
+    "port": {
+      "value": "8123"
+    }
+  }
+}

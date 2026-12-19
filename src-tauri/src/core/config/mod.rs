@@ -6,10 +6,10 @@
 //! names instead of repeating literals.
 //!
 //! Path rules (ADR-005, `config/index.ts`):
-//! - Compiled executable (`RTWiki.exe` / `RTWikiServer.exe`, see
-//!   [`COMPILED_EXE_BASENAMES`]): every path derives from the executable
-//!   directory — `data/`, `data/attachments/`, `data/backups/`, `logs/`,
-//!   and the frontend assets in the sibling `web/` directory.
+//! - Compiled executable (`RTWiki.exe`, see [`COMPILED_EXE_BASENAMES`]): every
+//!   path derives from the executable directory — `data/`,
+//!   `data/attachments/`, `data/backups/`, `logs/`, and the frontend assets in
+//!   the sibling `web/` directory.
 //! - Development: walk up from the executable/module location to the
 //!   directory containing `package.json` (the repository root); runtime
 //!   data lives in `<repo>/data` and `<repo>/logs`, frontend build output

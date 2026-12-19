@@ -3,26 +3,6 @@ use super::*;
 use std::time::Duration;
 
 #[test]
-fn backend_mode_defaults_to_embedded_and_only_sidecar_rolls_back() {
-  assert_eq!(BackendMode::from_env_value(None), BackendMode::Embedded);
-  assert_eq!(BackendMode::from_env_value(Some("")), BackendMode::Embedded);
-  assert_eq!(
-    BackendMode::from_env_value(Some("rust")),
-    BackendMode::Embedded
-  );
-  assert_eq!(
-    BackendMode::from_env_value(Some("sidecar")),
-    BackendMode::Sidecar
-  );
-  assert_eq!(
-    BackendMode::from_env_value(Some("  SIDECAR ")),
-    BackendMode::Sidecar
-  );
-  assert!(BackendMode::Sidecar.uses_sidecar());
-  assert!(!BackendMode::Embedded.uses_sidecar());
-}
-
-#[test]
 fn unwritable_directory_is_reported_with_its_path() {
   // A file where the directory belongs makes create_dir_all fail.
   let base = std::env::temp_dir().join(format!("rtwiki-writable-test-{}", uuid::Uuid::new_v4()));

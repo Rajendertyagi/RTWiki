@@ -1,8 +1,6 @@
-use super::state::{set_quitting, take_child_from_state, BackendEntry, ShellState};
+use super::state::{set_quitting, BackendEntry, ShellState};
 use super::window::save_geometry;
 use crate::shell::lifecycle::{Lifecycle, ShutdownOutcome};
-use crate::sidecar;
-use std::process::Child;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager};
@@ -18,12 +16,8 @@ pub(crate) const CLOSE_PROMPT_GRACE: Duration = Duration::from_secs(10);
 /// How long a close press waits for the in-app dialog to signal readiness
 /// before falling back to hiding to the tray.
 pub(crate) const CLOSE_PROMPT_READY_TIMEOUT: Duration = Duration::from_millis(1500);
-/// Event carrying a backend failure to the frontend. The old name was
-/// `sidecar:error`; `src/web` has no listener for either name (checked), so
-/// the rename is safe and the event now covers both process models.
+/// Event carrying a backend failure to the frontend.
 pub(crate) const BACKEND_ERROR_EVENT: &str = "backend:error";
-/// Event emitted when an owned backend exits unexpectedly.
-pub(crate) const BACKEND_CRASHED_EVENT: &str = "backend:crashed";
 /// Event emitted after an HTTP-requested shutdown (restore or /api/shutdown).
 pub(crate) const BACKEND_STOPPED_EVENT: &str = "backend:stopped";
 
@@ -38,23 +32,12 @@ pub(crate) fn report_error(app: &AppHandle, message: &str) {
   let _ = app.emit(BACKEND_ERROR_EVENT, message.to_string());
 }
 
-/// Attempt to gracefully shutdown a child process; return Result to caller.
-/// `shutdown_sidecar` already force-kills on budget expiry, so a false result
-/// is reported but needs no second kill here.
-fn try_shutdown_child(child: &mut Child, port: u16) -> Result<(), String> {
-  match sidecar::shutdown_sidecar(child, port) {
-    true => Ok(()),
-    false => Err("Server did not exit within budget; it was force-stopped.".to_string()),
-  }
-}
 /// Graceful shutdown, shared by every normal close path: window close, quit
 /// menu and system shutdown (ExitRequested). Idempotent — the first caller wins.
 ///
-/// Embedded backend (default): waits for a startup still in flight, then runs
-/// the Phase 8 [`Lifecycle`] sequence (listener drain → full save → database
-/// close → marker removal → logger close). Sidecar rollback mode keeps the
-/// previous ownership story: the Job Object ties the child to this shell and a
-/// borrowed server is never touched.
+/// Waits for a startup still in flight, then runs the Phase 8 [`Lifecycle`]
+/// sequence (listener drain → full save → database close → marker removal →
+/// logger close).
 ///
 /// Returns false when the shutdown was deferred because a restore is still
 /// swapping the database: the caller must then keep the process alive.
@@ -76,25 +59,6 @@ pub(crate) fn graceful_shutdown(app: &AppHandle, reason: &str) -> bool {
   // Best-effort window position. Never blocks close (bounded DB timeout).
   save_geometry(app);
   log::info!("Graceful shutdown: window position saved");
-
-  if state.backend_mode.uses_sidecar() {
-    let owns = *state.owns_server.lock().unwrap_or_else(|e| e.into_inner());
-    if owns {
-      let port = *state.port.lock().unwrap_or_else(|e| e.into_inner());
-      let child = take_child_from_state(&state);
-      if let Some(mut child) = child {
-        if let Err(e) = try_shutdown_child(&mut child, port) {
-          report_error(app, &e);
-        }
-      } else {
-        log::warn!("Owned server has no child handle; relying on the Job Object to stop it");
-      }
-      log::info!("Graceful shutdown: owned server stopped");
-    } else {
-      log::info!("Graceful shutdown: using a borrowed server; leaving it running");
-    }
-    return settle_graceful_shutdown(&state, true, reason);
-  }
 
   let completed = match state.backend.wait(BACKEND_STARTUP_QUIT_GRACE) {
     Some(BackendEntry::Running(backend)) => {
@@ -312,9 +276,8 @@ pub(crate) fn fatal(app: &AppHandle, message: String) -> ! {
 mod tests {
   use super::*;
   use crate::core::config::RuntimePaths;
+  use crate::desktop::settings::CloseBehavior;
   use crate::desktop::state::{BackendSlot, ClosePromptSignal};
-  use crate::shell::backend::BackendMode;
-  use crate::sidecar::CloseBehavior;
   use std::sync::{Arc, Mutex};
 
   /// A shell state with the quit latch and the shutdown CAS both held, as
@@ -322,12 +285,8 @@ mod tests {
   fn quitting_state() -> ShellState {
     ShellState {
       paths: RuntimePaths::from_base(&std::env::temp_dir(), true),
-      backend_mode: BackendMode::Embedded,
       backend: Arc::new(BackendSlot::new()),
       port: Mutex::new(0),
-      owns_server: Mutex::new(false),
-      job: Mutex::new(None),
-      child: Mutex::new(None),
       quitting: Mutex::new(true),
       last_geometry_save: Mutex::new(std::time::Instant::now()),
       close_prompt_signal: ClosePromptSignal::new(),

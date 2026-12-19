@@ -1,7 +1,7 @@
 //! Embedded Rust backend runtime for the desktop shell (Phase 9).
 //!
-//! This is the in-process replacement for the `RTWikiServer.exe` child: it
-//! builds the real production [`AppState`] from executable-relative
+//! This is the in-process replacement for the former `RTWikiServer.exe`
+//! child: it builds the real production [`AppState`] from executable-relative
 //! [`RuntimePaths`], runs the Phase 8 [`Lifecycle`] startup order, binds the
 //! Axum [`build_router`] listener on the configured loopback port with
 //! `axum::serve`, and can drain/rebind that listener for a port change
@@ -27,19 +27,23 @@
 //! logger) is preserved exactly.
 //!
 //! No Tauri type appears here; `src-tauri/src/lib.rs` owns the window, tray
-//! and browser wiring. `RTWIKI_SHELL_BACKEND=sidecar` selects the previous
-//! process model in the shell (this module is not used then).
+//! and browser wiring.
 
 mod embedded;
 mod listener;
-mod mode;
 mod options;
 mod start;
 
 pub use embedded::{BackendStart, EmbeddedBackend};
-pub use mode::{BackendMode, BACKEND_MODE_ENV, BACKEND_MODE_SIDECAR, LISTENER_DRAIN_TIMEOUT};
 pub use options::{BackendError, BackendOptions};
 pub use start::start_backend;
+
+use crate::core::config::SHUTDOWN_DRAIN_TIMEOUT_MS;
+use std::time::Duration;
+
+/// Bounded drain before a listener is stopped for shutdown or a rebind.
+/// Matches Bun's `SHUTDOWN_DRAIN_TIMEOUT_MS` (`bootstrap.ts:565`).
+pub const LISTENER_DRAIN_TIMEOUT: Duration = Duration::from_millis(SHUTDOWN_DRAIN_TIMEOUT_MS);
 
 #[cfg(test)]
 mod tests;

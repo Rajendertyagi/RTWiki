@@ -1,8 +1,6 @@
-use crate::core::config::RuntimePaths;
-use crate::job;
-use crate::shell::backend::{BackendMode, EmbeddedBackend};
-use crate::sidecar::{self, CloseBehavior};
-use std::process::Child;
+use super::settings::CloseBehavior;
+use crate::core::config::{RuntimePaths, DEFAULT_PORT};
+use crate::shell::backend::EmbeddedBackend;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -158,19 +156,9 @@ impl ClosePromptSignal {
 pub(crate) struct ShellState {
   /// Executable-relative portable paths (same source the backend uses).
   pub(crate) paths: RuntimePaths,
-  /// Which process model hosts the HTTP backend.
-  pub(crate) backend_mode: BackendMode,
   /// Startup result, filled by the backend thread.
   pub(crate) backend: Arc<BackendSlot>,
   pub(crate) port: Mutex<u16>,
-  /// True only when this shell spawned the current server. A borrowed server
-  /// (one already answering at startup, e.g. from browser mode) is never owned,
-  /// never stopped, and never restarted by this shell.
-  pub(crate) owns_server: Mutex<bool>,
-  /// The Job Object that ties an owned sidecar to this shell. Held for the
-  /// process lifetime; dropping it at exit is what kills the server.
-  pub(crate) job: Mutex<Option<job::SidecarJob>>,
-  pub(crate) child: Mutex<Option<Child>>,
   pub(crate) quitting: Mutex<bool>,
   pub(crate) last_geometry_save: Mutex<Instant>,
   /// Set by the in-app close dialog on mount; without a listener, emitting a
@@ -195,24 +183,12 @@ pub(crate) fn shell_port(app: &AppHandle) -> u16 {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
     })
-    .unwrap_or(sidecar::DEFAULT_PORT)
-}
-/// Safely take the child process out of state (if any) and return it.
-/// This recovers from poisoned locks idiomatically.
-pub(crate) fn take_child_from_state(state: &ShellState) -> Option<Child> {
-  state.child.lock().unwrap_or_else(|e| e.into_inner()).take()
+    .unwrap_or(DEFAULT_PORT)
 }
 
 /// Safely set the quitting flag to true.
 pub(crate) fn set_quitting(state: &ShellState) {
   *state.quitting.lock().unwrap_or_else(|e| e.into_inner()) = true;
-}
-/// Reads the selected process model from shell state (embedded when absent).
-pub(crate) fn shell_backend_mode(app: &AppHandle) -> BackendMode {
-  app
-    .try_state::<ShellState>()
-    .map(|state| state.backend_mode)
-    .unwrap_or(BackendMode::Embedded)
 }
 
 /// The published backend startup result, if it has finished.

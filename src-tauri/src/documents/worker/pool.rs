@@ -30,8 +30,7 @@ use super::WORKER_FLAG;
 const MAX_WORKER_STDERR_BYTES: usize = 8 * 1024;
 
 /// Win32 CREATE_NO_WINDOW: keeps parser workers fully headless, so spawning
-/// one never flashes a console window. Mirrors the sidecar's constant
-/// (`sidecar/process.rs`).
+/// one never flashes a console window.
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -80,7 +79,7 @@ pub struct ParserWorkerPool {
   /// Kill-on-close Job Object holding every worker this pool spawns, so they
   /// die with the shell even if an explicit kill path is missed. `None` only
   /// when the OS refused to create it (logged in [`ParserWorkerPool::with_exe`]).
-  job: Option<crate::job::SidecarJob>,
+  job: Option<super::job::WorkerJob>,
   /// Set by [`ParserWorkerPool::shutdown`] (and drop): new parses refuse,
   /// returned workers are retired instead of pooled.
   closed: AtomicBool,
@@ -100,7 +99,7 @@ impl ParserWorkerPool {
   }
 
   pub fn with_exe(exe: PathBuf, permits: usize) -> Self {
-    let job = crate::job::SidecarJob::create();
+    let job = super::job::WorkerJob::create();
     if job.is_none() {
       log::warn!(
         "could not create the parser worker Job Object; workers are not tied to shell exit"

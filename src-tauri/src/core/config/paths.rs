@@ -2,11 +2,12 @@ use super::constants::{ATTACHMENTS_DIR, BACKUPS_DIR, DATABASE_FILENAME, LOGS_DIR
 use crate::core::error::{CoreError, Result};
 use std::path::{Component, Path, PathBuf};
 
-/// Basenames identifying a compiled portable executable (browser-first
-/// artifact and desktop sidecar). Single source of truth for compiled-mode
-/// detection (ADR-005, ADR-011).
-pub const COMPILED_EXE_BASENAMES: [&str; 4] =
-  ["RTWiki.exe", "RTWiki", "RTWikiServer.exe", "RTWikiServer"];
+/// Basenames identifying a compiled portable executable (the browser-first
+/// artifact and the desktop shell). Single source of truth for compiled-mode
+/// detection (ADR-005, ADR-011). The retired `RTWikiServer.exe` sidecar is
+/// deliberately absent: nothing may keep recognising a binary that is no
+/// longer shipped.
+pub const COMPILED_EXE_BASENAMES: [&str; 2] = ["RTWiki.exe", "RTWiki"];
 // ---------------------------------------------------------------------------
 // RuntimePaths — port of `resolveRuntimePaths` / `RuntimePaths`
 // ---------------------------------------------------------------------------

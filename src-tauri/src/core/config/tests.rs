@@ -40,11 +40,11 @@ fn compiled_exe_resolves_beside_executable() {
   assert_eq!(paths.log_path, PathBuf::from("C:/app/logs/rtwiki.log"));
   assert_eq!(paths.frontend_dist_dir, PathBuf::from("C:/app/web"));
 
-  // The sidecar basename is compiled mode too (ADR-011).
-  let sidecar = runtime_paths_for_exe_path(Path::new("C:/app/RTWikiServer.exe"))
-    .expect("sidecar paths resolve");
-  assert!(sidecar.compiled);
-  assert_eq!(sidecar.database_path, paths.database_path);
+  // The retired sidecar basename is no longer compiled mode (ADR-011): the
+  // compiled-executable test must not keep recognising a binary that is no
+  // longer shipped.
+  assert!(!is_compiled_exe_basename("RTWikiServer.exe"));
+  assert!(!is_compiled_exe_basename("RTWikiServer"));
 }
 
 #[test]
