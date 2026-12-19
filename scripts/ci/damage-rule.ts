@@ -1,7 +1,7 @@
 /**
  * Pure pass/fail rule for the damaged-file phase of the fuzz runner.
  *
- * Kept separate from `random-document-runner.ts` so the rule can be unit-tested
+ * Kept separate from the fuzz runner so the rule can be unit-tested
  * without launching the built app. The runner owns the I/O (upload, read-back
  * text); this module owns only the decision.
  */

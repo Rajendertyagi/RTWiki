@@ -2,18 +2,15 @@ name: Build Windows Desktop App
 
 # The single canonical Windows packaging workflow (the second Windows packaging
 # workflow was consolidated into this one). The desktop shell (Tauri 2 +
-# WebView2) carries
-# the Rust backend in-process, with the Bun server retained as the rollback
-# sidecar (owner constraint 2026-12-16). See ADR-060 and ADR-011. Rust
+# WebView2) carries the Rust backend in-process. See ADR-060 and ADR-011. Rust
 # compilation also happens in windows-smoke.yml and build.yml's rust tests.
 # Kept independent of every other workflow: no `needs:`, no concurrency group,
 # no auto-cancel of manual runs.
 #
-# The packaged app is verified four ways: the desktop smoke in embedded mode
-# (the primary single-process shell), verify-compiled-e2e.ts against the
-# embedded shell, the desktop smoke again in sidecar mode (the retained
-# rollback path), and the compiled OpenAPI and image/document gates against the
-# retained sidecar. Nothing is uploaded unless all of them pass.
+# The packaged app is verified three ways: the desktop smoke (the primary
+# single-process shell), verify-compiled-e2e.ts against the shell, and the
+# Playwright browser suite in build.yml. Nothing is uploaded unless all of them
+# pass.
 #
 # `src-tauri/Cargo.lock` is committed, so the Rust dependency set is pinned;
 # the workflow verifies it with `cargo metadata --locked` before building.
@@ -96,72 +93,36 @@ jobs:
       - name: Build frontend and desktop shell (Tauri)
         run: bun run build:desktop
 
-      # The Bun backend is retained as the rollback sidecar (owner constraint
-      # 2026-12-16), so its portable executable is still compiled and shipped.
-      - name: Build server sidecar (compile portable executable)
-        run: bun run build:server
-
-      # Stage the portable desktop package (RTWiki.exe + RTWikiServer.exe +
-      # web/). The sidecar stays in the package by owner decision.
+      # Stage the portable desktop package (RTWiki.exe + web/).
       - name: Package portable desktop build
         shell: pwsh
         run: >
           ./scripts/ci/package-desktop.ps1
           -ShellExe src-tauri/target/release/rtwiki.exe
-          -ServerExe build/server/RTWiki.exe
           -WebDir build/web
           -DestDir package/RTWiki-Desktop
 
-      # Launch the packaged desktop app and verify it end to end. The embedded
-      # pass is the model users get (the Rust backend serves inside the shell):
-      # PWS of the shell, UIA close dialog, single-instance and the
-      # token-protected shutdown are all asserted against the shell process.
-      - name: Windows desktop smoke test (embedded backend)
+      # Launch the packaged desktop app and verify it end to end. The shell
+      # serves the Rust backend in-process: PWS of the shell, UIA close dialog,
+      # single-instance and the token-protected shutdown are all asserted
+      # against the shell process.
+      - name: Windows desktop smoke test
         shell: pwsh
         run: >
           ./scripts/ci/windows-smoke-desktop.ps1
           -PackageDir package/RTWiki-Desktop
           -ShellExe src-tauri/target/release/rtwiki.exe
-          -ServerExe build/server/RTWiki.exe
           -RunDir "${{ runner.temp }}/rtwiki-desktop-run"
           -DiagDir "${{ runner.temp }}/rtwiki-desktop-diag"
-          -BackendMode embedded
 
-      # Compiled-executable checks against the packaged Rust application (the
-      # primary embedded backend): document parsing, import, HTTP surface,
-      # OpenAPI, AI tools, static assets and backup/restore. The script stages
-      # its own throwaway copy, binds its own port (8199) with --no-open, and
-      # exits non-zero on failure. RTWiki_E2E_SHELL=1 tells it to launch the
-      # Tauri shell in --browser mode (no window) instead of the Bun sidecar.
-      - name: Verify compiled executable end to end (embedded shell)
+      # Compiled-executable checks against the packaged Rust application:
+      # document parsing, import, HTTP surface, OpenAPI, AI tools, static assets
+      # and backup/restore. The script stages its own throwaway copy, binds its
+      # own port (8199) with --no-open, and exits non-zero on failure.
+      - name: Verify compiled executable end to end
         run: bun scripts/verify-compiled-e2e.ts
         env:
           RTWiki_E2E_BUILD_DIR: ${{ github.workspace }}/package/RTWiki-Desktop
-          RTWiki_E2E_SHELL: "1"
-
-      # Rollback path: the same desktop lifecycle assertions against the
-      # retained Bun sidecar process model. Separate run/diag dirs so each
-      # pass keeps its own evidence. This is the pass to drop first if the
-      # 60-minute budget ever gets tight; the embedded pass above is primary.
-      - name: Windows desktop smoke test (sidecar rollback path)
-        shell: pwsh
-        run: >
-          ./scripts/ci/windows-smoke-desktop.ps1
-          -PackageDir package/RTWiki-Desktop
-          -ShellExe src-tauri/target/release/rtwiki.exe
-          -ServerExe build/server/RTWiki.exe
-          -RunDir "${{ runner.temp }}/rtwiki-desktop-run-sidecar"
-          -DiagDir "${{ runner.temp }}/rtwiki-desktop-diag-sidecar"
-          -BackendMode sidecar
-
-      # The retained Bun sidecar keeps its own compiled OpenAPI gate.
-      - name: Verify compiled OpenAPI surface
-        run: bun scripts/verify-compiled-openapi.ts
-        env:
-          RTWiki_E2E_BUILD_DIR: ${{ github.workspace }}/build/server
-
-      - name: Verify compiled image/document detection
-        run: bun run test:compiled-images
 
       - name: Upload diagnostics on failure
         if: failure()
@@ -170,13 +131,11 @@ jobs:
           name: rtwiki-desktop-smoke-diagnostics
           path: |
             ${{ runner.temp }}/rtwiki-desktop-diag/
-            ${{ runner.temp }}/rtwiki-desktop-diag-sidecar/
           if-no-files-found: ignore
           retention-days: 7
 
-      # Portable ZIP of exactly the staged tree (RTWiki.exe, RTWikiServer.exe,
-      # web/). Runtime data/ and logs/ are created by the application, never
-      # shipped.
+      # Portable ZIP of exactly the staged tree (RTWiki.exe, web/). Runtime
+      # data/ and logs/ are created by the application, never shipped.
       - name: Create portable ZIP
         if: success()
         shell: pwsh
@@ -188,20 +147,18 @@ jobs:
           Write-Host "ZIP_SIZE_BYTES=$($item.Length)"
           Write-Host "ZIP_SHA256=$((Get-FileHash $item.FullName -Algorithm SHA256).Hash)"
           # Expand the archive and prove it carries the staged payload intact:
-          # both executables byte-identical and the web entry point present.
+          # the executable byte-identical and the web entry point present.
           $extract = "${{ runner.temp }}/rtwiki-desktop-zip-verify"
           if (Test-Path $extract) { Remove-Item $extract -Recurse -Force }
           Expand-Archive -Path $zip -DestinationPath $extract
-          foreach ($name in @("RTWiki.exe", "RTWikiServer.exe")) {
-            $staged = (Get-FileHash "package/RTWiki-Desktop/$name" -Algorithm SHA256).Hash
-            $unzipped = (Get-FileHash (Join-Path $extract $name) -Algorithm SHA256).Hash
-            if ($staged -ne $unzipped) { throw "ZIP verification failed: $name hash mismatch ($staged != $unzipped)" }
-          }
+          $staged = (Get-FileHash "package/RTWiki-Desktop/RTWiki.exe" -Algorithm SHA256).Hash
+          $unzipped = (Get-FileHash (Join-Path $extract "RTWiki.exe") -Algorithm SHA256).Hash
+          if ($staged -ne $unzipped) { throw "ZIP verification failed: RTWiki.exe hash mismatch ($staged != $unzipped)" }
           if (-not (Test-Path (Join-Path $extract "web/index.html"))) { throw "ZIP verification failed: web/index.html missing" }
-          Write-Host "ZIP verified: RTWiki.exe and RTWikiServer.exe hashes match; web/index.html present"
+          Write-Host "ZIP verified: RTWiki.exe hash matches; web/index.html present"
 
       # The .pdb is the crash-diagnosis artifact for the shipped shell. Its
-      # hash is reported with the executables below, and it is uploaded
+      # hash is reported with the executable below, and it is uploaded
       # separately (never part of the portable ZIP) with a longer retention:
       # a crash report can arrive weeks after the build.
       - name: Report artifact hashes
@@ -210,7 +167,6 @@ jobs:
         shell: pwsh
         run: |
           $shell = Get-Item "package/RTWiki-Desktop/RTWiki.exe"
-          $sidecar = Get-Item "package/RTWiki-Desktop/RTWikiServer.exe"
           $pdb = Get-Item "src-tauri/target/release/rtwiki.pdb"
           $shellHash = (Get-FileHash $shell.FullName -Algorithm SHA256).Hash
           $pdbHash = (Get-FileHash $pdb.FullName -Algorithm SHA256).Hash
@@ -219,8 +175,6 @@ jobs:
           Write-Host "SHELL_SHA256=$shellHash"
           Write-Host "PDB_SIZE_BYTES=$($pdb.Length)"
           Write-Host "PDB_SHA256=$pdbHash"
-          Write-Host "SIDECAR_SIZE_BYTES=$($sidecar.Length)"
-          Write-Host "SIDECAR_SHA256=$((Get-FileHash $sidecar.FullName -Algorithm SHA256).Hash)"
           "symbols_name=rtwiki-desktop-symbols-${{ steps.version.outputs.version }}-$($shellHash.Substring(0,8).ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
 
       - name: Upload symbol artifact (PDB)

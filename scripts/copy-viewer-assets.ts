@@ -29,7 +29,7 @@ for (const folder of folders) {
 console.log(`Copied pdf.js assets to ${destination}`)
 
 // Ship the notices with the portable build. `build/web` is staged beside the
-// executable by scripts/build.ts, so these files travel with the app.
+// executable by scripts/ci/package-desktop.ps1, so these files travel with the app.
 const webRoot = join(repoRoot, 'build', 'web')
 cpSync(join(repoRoot, 'NOTICE'), join(webRoot, 'NOTICE.txt'))
 

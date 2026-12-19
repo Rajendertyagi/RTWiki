@@ -66,45 +66,26 @@ jobs:
 
       - name: Build frontend and desktop shell (Tauri)
         run: bun run build:desktop
-      - name: Build server sidecar (retained rollback path)
-        run: bun run build:server
 
-      # Stage and validate the portable package (RTWiki.exe + web/ + the
-      # retained rollback RTWikiServer.exe).
+      # Stage and validate the portable package (RTWiki.exe + web/).
       - name: Package portable Windows build
         shell: pwsh
         run: >
           ./scripts/ci/package-desktop.ps1
           -ShellExe src-tauri/target/release/rtwiki.exe
-          -ServerExe build/server/RTWiki.exe
           -WebDir build/web
           -DestDir package/RTWiki-Portable
 
-      # Launch the packaged application and verify it end to end. Embedded is
-      # the primary model (the Rust backend serves inside the shell); the
-      # sidecar pass below covers the retained rollback path. Separate
-      # run/diag dirs so each pass keeps its own evidence.
-      - name: Windows portable smoke test (embedded backend)
+      # Launch the packaged application and verify it end to end. The shell
+      # serves the Rust backend in-process.
+      - name: Windows portable smoke test
         shell: pwsh
         run: >
           ./scripts/ci/windows-smoke-desktop.ps1
           -PackageDir package/RTWiki-Portable
           -ShellExe src-tauri/target/release/rtwiki.exe
-          -ServerExe build/server/RTWiki.exe
           -RunDir "${{ runner.temp }}/rtwiki-run"
           -DiagDir "${{ runner.temp }}/rtwiki-diag"
-          -BackendMode embedded
-
-      - name: Windows portable smoke test (sidecar rollback path)
-        shell: pwsh
-        run: >
-          ./scripts/ci/windows-smoke-desktop.ps1
-          -PackageDir package/RTWiki-Portable
-          -ShellExe src-tauri/target/release/rtwiki.exe
-          -ServerExe build/server/RTWiki.exe
-          -RunDir "${{ runner.temp }}/rtwiki-run-sidecar"
-          -DiagDir "${{ runner.temp }}/rtwiki-diag-sidecar"
-          -BackendMode sidecar
 
       - name: Upload diagnostics on failure
         if: failure()
@@ -113,7 +94,6 @@ jobs:
           name: rtwiki-smoke-diagnostics
           path: |
             ${{ runner.temp }}/rtwiki-diag/
-            ${{ runner.temp }}/rtwiki-diag-sidecar/
           if-no-files-found: ignore
           retention-days: 7
 

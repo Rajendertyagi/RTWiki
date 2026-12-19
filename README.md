@@ -29,8 +29,8 @@ Full requirements are documented in [PRODUCT_REQUIREMENTS.md](docs/PRODUCT_REQUI
 
 | Layer | Technology |
 |-------|-----------|
-| Runtime | Rust (Axum + Tokio) for the application backend; Bun for the frontend toolchain and the retained rollback sidecar |
-| Backend | Axum (Rust), embedded in the Tauri desktop shell; the Hono/Bun backend is retained as a rollback path |
+| Runtime | Rust (Axum + Tokio) for the application backend; Bun for the frontend/workspace build, package management and unit tests |
+| Backend | Axum (Rust), embedded in the Tauri desktop shell — the only backend (the former Bun/Hono server and sidecar are retired) |
 | Database | SQLite via `rusqlite` (bundled) with FTS5 |
 | ORM | None — hand-written parameterised SQL |
 | Frontend | React with TypeScript, Vite |
@@ -83,7 +83,7 @@ See [ARCHITECTURE.md](docs/ARCHITECTURE.md) and the ADRs for details.
 - [ADR-006: Rich-Content Model and Note-Package Import Contract](docs/adr/ADR-006-rich-content-and-import-contract.md) — **Accepted**
 - [ADR-007: Sandboxed Custom HTML/CSS/JS](docs/adr/ADR-007-sandboxed-custom-content.md) — **Accepted**
 - [ADR-011: Tauri Desktop Wrapper](docs/adr/ADR-011-tauri-desktop-wrapper.md) — **Accepted**
-- [ADR-060: Embedded Rust Backend for RTWiki](docs/adr/ADR-060-rust-backend-embedded-server.md) — **Accepted** (Rust backend is the primary runtime; the Bun backend and sidecar are retained as a rollback path by the owner's 2026-12-16 decision)
+- [ADR-060: Embedded Rust Backend for RTWiki](docs/adr/ADR-060-rust-backend-embedded-server.md) — **Accepted** (Rust backend is the only runtime; the former Bun backend and sidecar were retired in Phase 0b of the integration plan)
 
 ## Documentation Verification
 

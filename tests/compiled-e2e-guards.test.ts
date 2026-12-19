@@ -131,7 +131,6 @@ describe('isAppImageName', () => {
   it('accepts the staged executable names case-insensitively', () => {
     expect(isAppImageName('RTWiki.exe')).toBe(true)
     expect(isAppImageName('rtwiki.exe')).toBe(true)
-    expect(isAppImageName('RTWikiServer.exe')).toBe(true)
   })
 
   it('rejects anything else, including a missing process', () => {
@@ -226,7 +225,7 @@ describe('decidePortAction', () => {
 })
 
 describe('decideMissingExe', () => {
-  const exePath = 'build/server/RTWiki.exe'
+  const exePath = 'src-tauri/target/release/rtwiki.exe'
 
   it('skips a bare local run with nothing configured', () => {
     const decision = decideMissingExe({ exePath, requestedBy: [] })

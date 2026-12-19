@@ -1,5 +1,11 @@
 # Random document fuzz runner
 
+> **Retired in Phase 0b.** The runner (`scripts/ci/random-document-runner.ts`)
+> and its manifest were deleted with the Bun server. Randomized fuzzing is not
+> ported; the Rust parser-corpus suite (`src-tauri/tests/parser_adapter` with
+> `tests/fixtures/parser-corpus/manifest.json`) is the retained
+> parser-robustness coverage. This document is kept as history.
+
 A dev-only script that generates random files for every document format RTWiki
 accepts, uploads each to the **built** app, checks the result, and cleans up.
 It is deliberately separate from `bun test` so it never slows the normal suite.

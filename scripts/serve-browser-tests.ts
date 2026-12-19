@@ -3,7 +3,7 @@
  *
  * ## Why this exists
  *
- * The Playwright `webServer` used to run `src/server/index.ts` with no data
+ * The Playwright `webServer` used to run the application with no data
  * directory override, so the server under test used the **real** `data/`
  * directory — the user's own `rtwiki.sqlite`. Every run created pages and never
  * removed them.
@@ -23,17 +23,17 @@
  * exactly what is wanted afterwards. The logger is resolved before the data
  * directory is substituted.
  *
- * ## Rust mode
+ * ## What it does
  *
- * `playwright.config.ts` selects the server with `RTWIKI_BROWSER_TEST_SERVER`:
- * `bun` (default) runs the same-suite-against-Bun path below unchanged; `rust`
- * runs `serve-browser-tests.ts rust <dataDir> <port>`, which stages the packaged
- * Tauri shell the way `scripts/verify-compiled-e2e.ts` does (`RTWiki.exe` plus
- * `web/` in a temp directory) and launches it with `--browser --no-open` (no
- * window) on the Playwright port. The shell has no data-directory flag - a
- * compiled RTWiki always uses `<exeDir>/data` - so the staged `data/` is a
- * junction to the same throwaway `<dataDir>` the Bun mode clears, and specs that
- * open the SQLite file directly (`rich-note.pwspec.ts`) keep working.
+ * Stages the packaged Tauri shell the way `scripts/verify-compiled-e2e.ts` does
+ * (`RTWiki.exe` plus `web/` in a temp directory) and launches it with
+ * `--browser --no-open` (no window) on the Playwright port. The shell has no
+ * data-directory flag - a compiled RTWiki always uses `<exeDir>/data` - so the
+ * staged `data/` is a junction to the same throwaway `<dataDir>` the suite
+ * clears, and specs that open the SQLite file directly (`rich-note.pwspec.ts`)
+ * keep working.
+ *
+ * Usage: `bun scripts/serve-browser-tests.ts <dataDir> <port>`
  */
 import { type ChildProcess, spawn, spawnSync } from 'node:child_process'
 import {
@@ -56,7 +56,7 @@ const REPO_ROOT = resolve(import.meta.dir, '..')
 // run leaves something a human can inspect.
 const RUST_STAGE_DIR = join(tmpdir(), 'rtwiki-playwright-rust')
 // The shell has to be copied and started before it answers; Playwright's own
-// webServer timeout is 60 s in rust mode, so this leaves room to report why.
+// webServer timeout is 60 s, so this leaves room to report why.
 const READY_TIMEOUT_MS = 45_000
 const READY_POLL_MS = 500
 const DEFAULT_PORT = 8123
@@ -72,50 +72,6 @@ function parsePort(value: string | undefined): number {
   if (!Number.isInteger(port) || port < 1 || port > 65535) fail(`invalid port "${value}"`)
   return port
 }
-
-// --- Bun mode: the retained rollback backend -------------------------------
-
-async function startBunServer(dataArg: string | undefined, port: number): Promise<void> {
-  // Dynamic imports so rust mode never loads the Bun server graph.
-  const { bootstrap } = await import('../src/server/bootstrap.js')
-  const { resolveRuntimePaths } = await import('../src/server/config/index.js')
-  const { createLogger } = await import('../src/server/logging/index.js')
-
-  const dataDir = resolve(dataArg ?? join(resolveRuntimePaths().dataDir, '.playwright'))
-
-  // A fixed path rather than a random one, so a rerun starts from the same place
-  // and a crashed run leaves something a human can inspect.
-  if (existsSync(dataDir)) {
-    rmSync(dataDir, { recursive: true, force: true })
-  }
-  mkdirSync(dataDir, { recursive: true })
-
-  const logger = createLogger(resolveRuntimePaths().logPath)
-  const runtime = await bootstrap({
-    logger,
-    openBrowser: false,
-    port,
-    dataDir
-  })
-
-  if (!runtime.server) {
-    // Bootstrap found an instance already owning the port, so there is nothing to
-    // test against. Exiting non-zero makes Playwright report the port clash
-    // instead of hanging on a health check that will never pass.
-    process.stderr.write(`playwright server: port ${port} already in use\n`)
-    await logger.close()
-    process.exit(1)
-  }
-
-  const stop = async (): Promise<void> => {
-    await runtime.coordinator.requestShutdown()
-  }
-
-  process.on('SIGINT', () => void stop())
-  process.on('SIGTERM', () => void stop())
-}
-
-// --- Rust mode: the embedded backend in the packaged shell -----------------
 
 /** True when nothing holds 127.0.0.1:port, i.e. the shell could bind it now. */
 async function canBindPort(port: number): Promise<boolean> {
@@ -222,12 +178,6 @@ async function startRustShell(dataDir: string, port: number): Promise<void> {
     })
   }
 
-  // This suite exists for the embedded backend, so a sidecar selection
-  // inherited from another workflow's environment must not leak in: the
-  // sidecar executable is not staged.
-  const childEnv = { ...process.env }
-  delete childEnv.RTWIKI_SHELL_BACKEND
-
   const stdoutFd = openSync(stdoutLog, 'w')
   const stderrFd = openSync(stderrLog, 'w')
   try {
@@ -238,8 +188,7 @@ async function startRustShell(dataDir: string, port: number): Promise<void> {
       {
         cwd: RUST_STAGE_DIR,
         stdio: ['ignore', stdoutFd, stderrFd],
-        windowsHide: true,
-        env: childEnv
+        windowsHide: true
       }
     )
   } finally {
@@ -294,10 +243,4 @@ async function startRustShell(dataDir: string, port: number): Promise<void> {
   if (exitCode !== null && exitCode !== 0) process.exit(exitCode)
 }
 
-// `rust` is a subcommand, never a data directory: the first positional argument
-// in Bun mode is an absolute path from playwright.config.ts.
-if (process.argv[2] === 'rust') {
-  await startRustShell(resolve(process.argv[3] ?? DEFAULT_DATA_DIR), parsePort(process.argv[4]))
-} else {
-  await startBunServer(process.argv[2], parsePort(process.argv[3]))
-}
+await startRustShell(resolve(process.argv[2] ?? DEFAULT_DATA_DIR), parsePort(process.argv[3]))

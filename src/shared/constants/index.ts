@@ -371,15 +371,10 @@ export const SCHEDULE_FIRST_DAY_OF_WEEK = 1 as const
 // Color used for one-off reminders in the calendar grid (distinct from periods).
 export const SCHEDULE_REMINDER_COLOR = 'orange' as const
 
-// Basenames that identify a compiled portable executable (browser-first
-// artifact and desktop sidecar). Single source of truth for compiled-mode
-// detection in server config (ADR-005, ADR-011); never repeat these literals.
-export const COMPILED_EXE_BASENAMES = [
-  'RTWiki.exe',
-  'RTWiki',
-  'RTWikiServer.exe',
-  'RTWikiServer'
-] as const
+// Basenames that identify a compiled portable executable (the desktop
+// artifact). Single source of truth for compiled-mode detection in server
+// config (ADR-005, ADR-011); never repeat these literals.
+export const COMPILED_EXE_BASENAMES = ['RTWiki.exe', 'RTWiki'] as const
 
 // Marker file created once bootstrap (startup sequence) checks pass and removed
 // on a clean exit. Its presence on the next start means the previous run did not

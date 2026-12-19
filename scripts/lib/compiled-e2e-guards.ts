@@ -101,7 +101,7 @@ export function parseTasklistImageName(csv: string, pid: number): string | null 
 }
 
 /** Executable image names the staged application can run under. */
-const APP_IMAGE_NAMES = new Set(['rtwiki.exe', 'rtwikiserver.exe'])
+const APP_IMAGE_NAMES = new Set(['rtwiki.exe'])
 
 /** True when `imageName` is the application this script stages. */
 export function isAppImageName(imageName: string | null): boolean {

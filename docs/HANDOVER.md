@@ -9,7 +9,7 @@ Confidence labels: **VERIFIED** (read from code/config/tests) · **DOCUMENTED** 
 
 > **Superseded dependency versions and limits.** This is a point-in-time inspection of commit `9cf3a76`. The version numbers below describe that commit and are intentionally left unchanged. For the current, authoritative dependency versions see [DEPENDENCY_STATUS.md](DEPENDENCY_STATUS.md). Likewise, the attachment size limit and document-format details below describe that commit: the hard attachment ceiling is now **100 MB** with a separate **50 MB** advisory document warning, and the accepted format list is wider. For the current values see [AGENTS.md](../AGENTS.md) §8, [SECURITY.md](SECURITY.md) §3 and [ADR-015](adr/ADR-015-document-attachments.md).
 >
-> **Rust backend migration (Phases 9–10).** Since the Phase 9 cutover the application backend is the Rust crate in `src-tauri/` (Axum + Tokio + `rusqlite`), embedded in the Tauri shell `RTWiki.exe` ([ADR-060](adr/ADR-060-rust-backend-embedded-server.md)). The Bun/Hono backend in `src/server/` and the `RTWikiServer.exe` sidecar are **retained as a rollback path** by the owner's 2026-12-16 decision (`RTWIKI_SHELL_BACKEND=sidecar`) and are not decommissioned. Bun remains the package manager, test runner and frontend build tool. Statements below that call Bun the application runtime, or say the desktop shell was never built, describe the earlier commit and are superseded.
+> **Rust backend migration (Phases 9–10).** Since the Phase 9 cutover the application backend is the Rust crate in `src-tauri/` (Axum + Tokio + `rusqlite`), embedded in the Tauri shell `RTWiki.exe` ([ADR-060](adr/ADR-060-rust-backend-embedded-server.md)). The former Bun/Hono backend (`src/server/`) and the `RTWikiServer.exe` sidecar are **retired**; Rust/Axum embedded in `RTWiki.exe` is the only backend. Bun remains the frontend/workspace build, package and unit-test toolchain, and a legacy Bun-created backup fixture is retained so old backups can still be proved restorable. Statements below that call Bun the application runtime, cite `src/server/`, or say the desktop shell was never built, describe the earlier commit and are superseded.
 
 ---
 
@@ -59,7 +59,7 @@ Confidence labels: **VERIFIED** (read from code/config/tests) · **DOCUMENTED** 
 
 | Concern | Technology | Notes |
 |---|---|---|
-| Runtime | **Rust** (Axum + Tokio) is the application backend since Phase 9; **Bun 1.4.5** is the frontend/test/build toolchain and the retained rollback sidecar runtime | Version skew — see §20 |
+| Runtime | **Rust** (Axum + Tokio) is the only application backend; **Bun 1.4.5** is the frontend/workspace build, package and unit-test toolchain | Version skew — see §20 |
 | Framework | `hono` 4.13.3 | **VERIFIED** |
 | Language | TypeScript, run directly by Bun | |
 | API style | One Hono app, feature routers mounted under `/api/*` | `src/server/app.ts:217-273` |
@@ -92,10 +92,10 @@ Confidence labels: **VERIFIED** (read from code/config/tests) · **DOCUMENTED** 
 |---|---|
 | Framework | **Tauri 2** — `@tauri-apps/api` 2.11.1, CLI 2.11.5 |
 | WebView | Tauri default (WebView2 on Windows) |
-| Rust source | `src-tauri/src/`: `main.rs` (entry), `lib.rs` (shell), plus `core/`, `http/`, `features/`, `documents/`, `shell/` (the embedded Rust backend) and the retained `sidecar.rs`/`job.rs` rollback supervision |
+| Rust source | `src-tauri/src/`: `main.rs` (entry), `lib.rs` (shell), plus `core/`, `http/`, `features/`, `documents/`, `shell/` (the embedded Rust backend) |
 | Capabilities | `default.json` (autostart + notification plugins, window controls); `remote-loopback.json` (window controls for the loopback origin — required because Tauri treats `127.0.0.1:<port>` as remote) |
 | CSP | `"csp": null` in `tauri.conf.json` — the webview likewise sends no CSP (main app sends no CSP header, ADR-046) |
-| Packaging | `tauri build --no-bundle`; CI packages `RTWiki.exe` + `web/` + the retained `RTWikiServer.exe` |
+| Packaging | `tauri build --no-bundle`; CI packages `RTWiki.exe` + `web/` |
 | **Status** | **Built and tested on this machine** (`cargo test --locked`: 534 passed, 1 ignored). The live GUI window smoke check is CI/owner-only. |
 
 ### Development
@@ -372,7 +372,7 @@ All routes verified from source. `dataDir`-guarded handlers return 503 when unav
 
 **A Tauri 2 shell that loads the app from the local server.** `tauri.conf.json`: `devUrl` `http://127.0.0.1:8080`, `frontendDist`, `withGlobalTauri: true`, `"csp": null`.
 
-- **`main.rs`** manages the window with custom chrome and no OS titlebar (`features/window-chrome`), starts the **sidecar** (`sidecar.rs`) which is the compiled Bun server, and handles `on_navigation` to refuse navigation away from loopback.
+- **`main.rs`** manages the window with custom chrome and no OS titlebar (`features/window-chrome`), starts the **in-process Rust backend** (Axum), and handles `on_navigation` to refuse navigation away from loopback.
 - **`geom.rs`** holds window geometry, deliberately **excluded from backups** (`AGENTS.md` �7).
 - **Capabilities are least-privilege.** `default.json` grants window controls plus the autostart and notification plugins. `remote-loopback.json` separately declares window controls for `http://127.0.0.1:*`, because Tauri treats the loopback server as a remote origin; without it "every window command is denied and the custom chrome renders inert."
 
@@ -430,10 +430,10 @@ CI remains the authoritative build for the portable artifact.
 
 | Workflow | Trigger | Gates |
 |---|---|---|
-| `build.yml` � *verify* | push to main/develop/`feature/**`, PR to main | `bun install --frozen-lockfile` -> `format:check` -> `lint` -> `typecheck` -> `bun test` -> `build:web` -> `build:server` |
+| `build.yml` � *verify* | push to main/develop/`feature/**`, PR to main | `bun install --frozen-lockfile` -> app-version check -> diagram-runtime drift -> `format:check` -> `lint` -> `typecheck` -> `build:web` -> `bun test` |
 | `build.yml` � *browser-tests* | same | install -> `build:web` -> `scripts/measure-bundle.ts` -> `playwright install --with-deps chromium` -> `bunx playwright test` -> upload diagnostics on failure |
 | `docs-quality.yml` | � | `bun scripts/verify-docs.ts` |
-| `windows-desktop.yml` | push to main/develop, manual | the one canonical Windows packaging workflow: Rust toolchain + cache, `validate-ico.ts`, `cargo metadata --locked`, `build:desktop`, retained sidecar `build:server`, `package-desktop.ps1`, embedded + sidecar desktop smoke, `verify-compiled-e2e.ts` (shell), `verify-compiled-openapi.ts` + `test:compiled-images` (sidecar), portable ZIP, PDB symbol artifact |
+| `windows-desktop.yml` | push to main/develop, manual | the one canonical Windows packaging workflow: Rust toolchain + cache, `validate-ico.ts`, `cargo metadata --locked`, `build:desktop`, `package-desktop.ps1` (`RTWiki.exe` + `web/`), desktop smoke, `verify-compiled-e2e.ts`, portable ZIP, PDB symbol artifact |
 | `windows-smoke.yml` | � | build -> package -> Windows smoke test |
 | `tmp-format.yml` | � | remote `biome check --write`, uploads a patch. **Temporary. VERIFIED** |
 

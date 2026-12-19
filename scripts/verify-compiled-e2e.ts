@@ -6,8 +6,7 @@
  * Document parsing fails *only* inside the compiled executable - it passes under
  * `bun test` against the source. A test against the dev server would therefore
  * have reported success while the shipped application refused every document.
- * `bun run test:compiled-images` covers the parser; this covers the whole HTTP
- * surface, the way a browser actually reaches it.
+ * This covers the whole HTTP surface, the way a browser actually reaches it.
  *
  * What it asserts, and why each matters:
  * - a document is accepted and stored as a document
@@ -63,16 +62,20 @@ const BASE = `http://127.0.0.1:${PORT}`
 // orphan of this script from an arbitrary process holding the port.
 const PID_FILE = join(tmpdir(), `rtwiki-e2e-${PORT}.pid.json`)
 const MAX_REPORTED_STALE_INPUTS = 10
+const REPO_ROOT = join(import.meta.dir, '..')
 // Overridable for the same reason PORT is: so this can be pointed at a build
-// staged elsewhere, which is what lets it run while `build/server/RTWiki.exe` is
-// in use by a running application and therefore cannot be rebuilt over.
-const BUILD_DIR = process.env.RTWiki_E2E_BUILD_DIR ?? join(import.meta.dir, '..', 'build', 'server')
-// The packaged primary application is the Tauri shell (`RTWiki.exe`, Rust
-// backend embedded); the retained Bun sidecar is also `RTWiki.exe` in its own
-// build tree. Override these two when the artifact is staged elsewhere, e.g. a
-// package directory holding RTWiki.exe + RTWikiServer.exe + web/.
-const EXE_PATH = process.env.RTWiki_E2E_EXE ?? join(BUILD_DIR, 'RTWiki.exe')
-const WEB_DIR = process.env.RTWiki_E2E_WEB_DIR ?? join(BUILD_DIR, 'web')
+// staged elsewhere (a package directory holding RTWiki.exe + web/). Locally the
+// defaults are the Tauri shell built into src-tauri/target/release and the Vite
+// output in build/web.
+const BUILD_DIR = process.env.RTWiki_E2E_BUILD_DIR ?? null
+const EXE_PATH =
+  process.env.RTWiki_E2E_EXE ??
+  (BUILD_DIR === null
+    ? join(REPO_ROOT, 'src-tauri', 'target', 'release', 'rtwiki.exe')
+    : join(BUILD_DIR, 'RTWiki.exe'))
+const WEB_DIR =
+  process.env.RTWiki_E2E_WEB_DIR ??
+  (BUILD_DIR === null ? join(REPO_ROOT, 'build', 'web') : join(BUILD_DIR, 'web'))
 // Why a run was requested even if the executable is missing. A bare local
 // invocation has none of these and may skip; anything here turns the skip into
 // a failure, because a green exit would claim a run that never happened.
@@ -80,9 +83,6 @@ const REQUESTED_BY: string[] = []
 if (process.env.CI) REQUESTED_BY.push('CI')
 if (process.env.RTWiki_E2E_EXE) REQUESTED_BY.push('RTWiki_E2E_EXE')
 if (process.env.RTWiki_E2E_BUILD_DIR) REQUESTED_BY.push('RTWiki_E2E_BUILD_DIR')
-// The Tauri shell needs `--browser` to run without a window (the Bun sidecar
-// does not know the flag). Set RTWiki_E2E_SHELL=1 when EXE_PATH is the shell.
-const SHELL_MODE = process.env.RTWiki_E2E_SHELL === '1'
 // Optional override for a staged artifact whose layout is not the repository's:
 // one explicit build input instead of the derived set (see collectBuildInputs).
 const SOURCE_OVERRIDE = process.env.RTWiki_E2E_SOURCE ?? null
@@ -328,16 +328,13 @@ function walkFiles(dir: string, matches: (name: string) => boolean): string[] {
 /**
  * The files the executable under test was built from.
  *
- * Shell mode used to watch `lib.rs` alone, which misses every other Rust file:
- * a change under `http/` or `features/` left the guard green. `RTWiki_E2E_SOURCE`
- * still overrides the set for a staged build whose layout is not the
- * repository's.
+ * Watching `lib.rs` alone used to miss every other Rust file: a change under
+ * `http/` or `features/` left the guard green. `RTWiki_E2E_SOURCE` still
+ * overrides the set for a staged build whose layout is not the repository's.
  */
 function collectBuildInputs(): string[] {
   if (SOURCE_OVERRIDE) return [SOURCE_OVERRIDE]
-  const repo = join(import.meta.dir, '..')
-  if (!SHELL_MODE) return [join(repo, 'src', 'server', 'app.ts')]
-  const tauri = join(repo, 'src-tauri')
+  const tauri = join(REPO_ROOT, 'src-tauri')
   return [
     join(tauri, 'Cargo.toml'),
     join(tauri, 'Cargo.lock'),
@@ -508,15 +505,11 @@ async function main(): Promise<void> {
   const stdoutFd = openSync(stdoutLog, 'w')
   const stderrFd = openSync(stderrLog, 'w')
   try {
-    server = spawn(
-      join(stage, 'RTWiki.exe'),
-      [...(SHELL_MODE ? ['--browser'] : []), NO_OPEN_FLAG, '--port', String(PORT)],
-      {
-        cwd: stage,
-        stdio: ['ignore', stdoutFd, stderrFd],
-        windowsHide: true
-      }
-    )
+    server = spawn(join(stage, 'RTWiki.exe'), ['--browser', NO_OPEN_FLAG, '--port', String(PORT)], {
+      cwd: stage,
+      stdio: ['ignore', stdoutFd, stderrFd],
+      windowsHide: true
+    })
   } finally {
     // The child holds its own handles; the parent's copies can close now.
     closeSync(stdoutFd)
@@ -588,9 +581,8 @@ async function main(): Promise<void> {
     const form = new FormData()
     form.append('file', new File([bytes as unknown as BlobPart], name, { type }))
     form.append('source', source)
-    // Container documents (DOCX/PDF/…) default to attachment-only routing
-    // (src/server/ingest/routing.ts); a page is created only on an explicit
-    // convert intent, which is the contract tests/import-api.test.ts asserts.
+    // Container documents (DOCX/PDF/…) default to attachment-only routing;
+    // a page is created only on an explicit convert intent.
     if (intent) form.append('intent', intent)
     const res = await fetch(`${BASE}/api/import`, {
       method: 'POST',
@@ -721,7 +713,7 @@ async function main(): Promise<void> {
       'it declares the pages paths',
       Boolean(spec.paths?.['/api/pages']) && Boolean(spec.paths?.['/api/pages/{id}'])
     )
-    check('it does not expose /health (Bun parity)', spec.paths?.['/health'] === undefined)
+    check('it does not expose /health', spec.paths?.['/health'] === undefined)
 
     const aiDefault = await json('/api/ai/tools')
     const defaultTools = aiDefault.body?.tools as unknown[] | undefined

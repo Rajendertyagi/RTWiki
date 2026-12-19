@@ -160,7 +160,7 @@ An assertion made against a stale bundle measures the previous code.
 
 ### 3.3 API Routes
 
-- **Technology:** Hono routes
+- **Technology:** Axum routes in the Rust backend (`src-tauri/src/http/`)
 - **Responsibility:** Expose RESTful endpoints for pages, attachments, search, backups, and imports. Validate all incoming requests using schema validators (e.g., Zod).
 - **Endpoints:**
   - `GET /api/pages` — list pages (bounded windows with `limit`/`offset` plus full-count `total`)
@@ -649,21 +649,19 @@ Frontend assets (the built `dist/` folder from Vite) are bundled alongside the b
 
 ### 6.1 Desktop Shell Package (ADR-011)
 
-The desktop distribution is a thin Tauri shell (`RTWiki.exe`, Rust + WebView2) that starts the Rust backend **in-process** (Axum on `tauri::async_runtime`, ADR-060) and loads the same loopback URL a browser would. The Bun server (`RTWikiServer.exe`) and its Hono backend are **retained as a rollback path** by the owner's 2026-12-16 decision: `RTWIKI_SHELL_BACKEND=sidecar` selects the previous process model, and both code paths stay compiled. The shell owns only native concerns — window, tray icon, autostart registration, portable window geometry (`window.geometry` in the SQLite `settings` table), backend lifecycle, and startup error dialogs. Application logic lives in the Rust backend (`src-tauri/src/`), with the Hono backend kept as the rollback reference; the frontend reaches native features through a single guarded bridge module with browser fallbacks, so no native feature is ever required for the app to function. Browser mode remains available via the tray menu and `RTWiki.exe --browser`.
+The desktop distribution is a thin Tauri shell (`RTWiki.exe`, Rust + WebView2) that runs the Rust backend **in-process** (Axum on `tauri::async_runtime`, ADR-060) and loads the same loopback URL a browser would. **Rust/Axum embedded in `RTWiki.exe` is the only backend:** the former Bun/Hono server (`RTWikiServer.exe`) and its sidecar launch mode are retired, and no rollback process model remains. Bun remains the frontend/workspace build, package and unit-test toolchain; a legacy Bun-created backup fixture is retained so old backups can still be proved restorable. The shell owns only native concerns — window, tray icon, autostart registration, portable window geometry (`window.geometry` in the SQLite `settings` table), backend lifecycle, and startup error dialogs. Application logic lives in the Rust backend (`src-tauri/src/`); the frontend reaches native features through a single guarded bridge module with browser fallbacks, so no native feature is ever required for the app to function. Browser mode remains available via the tray menu and `RTWiki.exe --browser`.
 
 **Bootstrap (startup sequence)** and **graceful shutdown** are ordered, logged
-and bounded across both processes. Bootstrap detects a running copy first (with
+and bounded within the one process. Bootstrap detects a running copy first (with
 a read-only port probe as the sole exception), checks the data folder, opens and
 verifies the database, reads settings per key, chooses the port (a busy port is
-reported with the `--port` override, never auto-picked), starts the server and
-waits for health before opening the window. Graceful shutdown runs on window
-close, quit menu, restart and system shutdown: best-effort geometry, bounded
-stop of new work, a full save into the main database file with a short limit,
-clean database close, and stopping the server only when this shell owns it. The
+reported with the `--port` override, never auto-picked), starts the in-process
+HTTP listener and waits for health before opening the window. Graceful shutdown
+runs on window close, quit menu, restart and system shutdown: best-effort
+geometry, bounded stop of new work, a full save into the main database file with
+a short limit, clean database close and removal of the clean-exit marker. The
 folder is **normally safe to copy after a clean close**. A clean-exit marker
-records an unclean previous run. Server ownership is a Windows Job Object with
-`KILL_ON_JOB_CLOSE`: the server dies with the shell, so no orphan remains and no
-marker files are needed. A borrowed server is never stopped. See
+records an unclean previous run. See
 [ADR-011](adr/ADR-011-tauri-desktop-wrapper.md).
 
 ## 7. Cross-References
@@ -676,7 +674,7 @@ marker files are needed. A borrowed server is never stopped. See
 - [ADR-006](adr/ADR-006-rich-content-and-import-contract.md) — rich-content model and import contract
 - [ADR-007](adr/ADR-007-sandboxed-custom-content.md) — sandboxed custom content
 - [ADR-008](adr/ADR-008-page-hierarchy-and-workspace-tree.md) — page hierarchy and the workspace tree
-- [ADR-011](adr/ADR-011-tauri-desktop-wrapper.md) — desktop shell and sidecar process model
+- [ADR-011](adr/ADR-011-tauri-desktop-wrapper.md) — desktop shell (historic sidecar process model retired in Phase 0b)
 - [DATA_MODEL.md](DATA_MODEL.md) — detailed entity and relationship specification
 - [SECURITY.md](SECURITY.md) — security requirements for each layer
 - [DEVELOPMENT_STANDARDS.md](DEVELOPMENT_STANDARDS.md) — coding rules that govern implementation

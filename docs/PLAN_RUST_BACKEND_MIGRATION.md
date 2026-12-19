@@ -49,10 +49,10 @@ Relevant code:
 
 - [Tauri Cargo manifest](../src-tauri/Cargo.toml)
 - [Tauri shell](../src-tauri/src/main.rs)
-- [Current sidecar lifecycle](../src-tauri/src/sidecar/mod.rs)
-- [Current server bootstrap](../src/server/bootstrap.ts)
-- [Current Hono application composition](../src/server/app.ts)
-- [Server executable build script](../scripts/build.ts)
+- Current sidecar lifecycle (the former `src-tauri/src/sidecar/mod.rs`, retired in Phase 0b)
+- Current server bootstrap (the former `src/server/bootstrap.ts`, retired in Phase 0b)
+- Current Hono application composition (the former `src/server/app.ts`, retired in Phase 0b)
+- Server executable build script (the former `scripts/build.ts`, retired in Phase 0b)
 - [Tauri configuration](../src-tauri/tauri.conf.json)
 
 The existing Tauri crate already uses `rusqlite = 0.43.0` with `bundled`. Rust is pinned by `rust-toolchain.toml` to 1.100.0.
@@ -98,11 +98,11 @@ Backup creation uses SQLite's `VACUUM INTO` path. Restore closes and reopens the
 
 Relevant code:
 
-- [Database connection and pragmas](../src/server/database/index.ts)
-- [Database migrations](../src/server/database/migrations.ts)
-- [Page repository](../src/server/repositories/page-repository.ts)
-- [Backup implementation](../src/server/backup/backup-service.ts)
-- [Restore implementation](../src/server/backup/restore-service.ts)
+- Database connection and pragmas (the former `src/server/database/index.ts`)
+- Database migrations (the former `src/server/database/migrations.ts`)
+- Page repository (the former `src/server/repositories/page-repository.ts`)
+- Backup implementation (the former `src/server/backup/backup-service.ts`)
+- Restore implementation (the former `src/server/backup/restore-service.ts`)
 - [Data model](./DATA_MODEL.md)
 - [Backup plan](./BACKUP_PLAN.md)
 
@@ -125,13 +125,13 @@ The existing document pipeline is not just a call to `officeparser`. It contains
 Relevant code:
 
 - [Document format allowlist](../src/shared/attachments/document-formats.ts)
-- [Document detection](../src/server/attachments/document-detect.ts)
-- [Document-to-Markdown conversion](../src/server/ingest/document-to-markdown.ts)
-- [Shared ingestion pipeline](../src/server/ingest/ingest-file.ts)
-- [Attachment routes](../src/server/attachments/attachment-routes.ts)
-- [Document detection tests](../tests/document-detect.test.ts)
-- [Document conversion tests](../tests/document-to-markdown.test.ts)
-- [Ingestion tests](../tests/ingest-file.test.ts)
+- Document detection (the former `src/server/attachments/document-detect.ts`)
+- Document-to-Markdown conversion (the former `src/server/ingest/document-to-markdown.ts`)
+- Shared ingestion pipeline (the former `src/server/ingest/ingest-file.ts`)
+- Attachment routes (the former `src/server/attachments/attachment-routes.ts`)
+- Document detection tests (the former `tests/document-detect.test.ts`)
+- Document conversion tests (the former `tests/document-to-markdown.test.ts`)
+- Ingestion tests (the former `tests/ingest-file.test.ts`)
 
 RTWiki currently accepts a broad set: PDF; modern and macro-enabled Word, Excel and PowerPoint formats; legacy DOC/XLS/PPT; OpenDocument ODT/ODS/ODP/ODG; RTF; EPUB; TEX; TXT; Markdown; HTML; and CSV. The exact MIME and extension policy lives in the shared format definitions.
 
@@ -1582,11 +1582,11 @@ This migration does not authorize:
 - [Data model](./DATA_MODEL.md)
 - [ADR index](./adr/README.md)
 - [Document format allowlist](../src/shared/attachments/document-formats.ts)
-- [Document detection](../src/server/attachments/document-detect.ts)
-- [Document conversion](../src/server/ingest/document-to-markdown.ts)
-- [Current Hono application](../src/server/app.ts)
-- [Current AI/OpenAPI adapter](../src/server/openapi/index.ts)
-- [Current Tauri sidecar](../src-tauri/src/sidecar/mod.rs)
+- Document detection (the former `src/server/attachments/document-detect.ts`)
+- Document conversion (the former `src/server/ingest/document-to-markdown.ts`)
+- Current Hono application (the former `src/server/app.ts`, retired in Phase 0b)
+- Current AI/OpenAPI adapter (the former `src/server/openapi/index.ts`)
+- Current Tauri sidecar (the former `src-tauri/src/sidecar/mod.rs`, retired in Phase 0b)
 - [Current Windows desktop workflow](../.github/workflows/windows-desktop.yml)
 - [Current Windows smoke workflow](../.github/workflows/windows-smoke.yml)
 - [Current CI workflow](../.github/workflows/build.yml)

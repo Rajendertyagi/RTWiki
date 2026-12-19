@@ -24,9 +24,11 @@ The backend stack added by the Rust migration is version-pinned in
 `mimalloc` was **removed** after failing the Phase 1 benchmark gate (no
 measured win: ~877 MiB retained vs ~4.2 MiB for the default Windows heap), so
 the default Windows heap ships and no `mimalloc-alloc` feature exists.
-The Bun/Hono backend and `RTWikiServer.exe` sidecar remain in the tree as the
-rollback path (owner decision 2026-12-16); Bun is still the toolchain for the
-frontend build and the test suite.
+Rust/Axum embedded in `RTWiki.exe` is the only backend: the former Bun/Hono
+server and `RTWikiServer.exe` sidecar are retired. Bun remains the toolchain for
+the frontend/workspace build, package management and the unit-test suite, and a
+legacy Bun-created backup fixture is retained so old backups can still be proved
+restorable.
 
 ## npm packages (`package.json`)
 
@@ -42,7 +44,7 @@ frontend build and the test suite.
 | `dayjs` | `1.11.23` | Pinned (removed caret range; version unchanged) | 2026-11-21 |
 | `dompurify` | `3.4.18` | Pinned (removed caret range; version unchanged) | 2026-11-21 |
 | `latest` | `0.2.0` | Pinned (removed caret range; version unchanged) | 2026-11-21 |
-| `officeparser` | `8.9.0` | Pinned (bumped 8.5.0 → 8.9.0, the latest release). PDF parsing is pinned to in-process mode (`pdfParserConfig: { separateProcess: false }`) because the default child-process handshake never completes under Bun; the 30 s `DOCUMENT_PARSE_TIMEOUT_MS` abort guard is a backstop for cooperative work, **not** a hard CPU-time limit. See [ADR-015](adr/ADR-015-document-attachments.md) §§4, 10 | 2026-11-21 |
+| ~~`officeparser`~~ | removed | Removed with the Bun backend in Phase 0b; document parsing is `anydoc`/`pdf_oxide` in Rust. See [ADR-015](adr/ADR-015-document-attachments.md) §§4, 10 | 2026-12-20 |
 
 ## Runtime (CI workflows)
 

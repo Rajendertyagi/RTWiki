@@ -13,9 +13,9 @@ import { dirname, resolve } from 'node:path'
  * from their own file and let the walk find the root regardless of where
  * the bundle was staged.
  *
- * This is deliberately not the server's `findProjectRoot`
- * (`src/server/config/index.ts`): that resolves runtime paths beside the
- * executable, a different layer with different rules.
+ * This is deliberately not the backend's executable-relative runtime path
+ * resolution (`src-tauri/src/core/config`): that resolves runtime paths beside
+ * the executable, a different layer with different rules.
  */
 export function findRepoRoot(start: string): string {
   let dir = start

@@ -4,7 +4,8 @@
   "version": "0.1.0",
   "identifier": "com.rtwiki.app",
   "build": {
-    "devUrl": "http://127.0.0.1:8080",
+    "devUrl": "http://127.0.0.1:5173",
+    "beforeDevCommand": "bun run dev:web",
     "frontendDist": "frontend-dist"
   },
   "app": {

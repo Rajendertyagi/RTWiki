@@ -4,64 +4,41 @@
   Starts the packaged RTWiki DESKTOP application and verifies it end to end.
 
 .DESCRIPTION
-  Copies the staged desktop package (RTWiki.exe shell, RTWikiServer.exe
-  sidecar, web/) to an isolated run directory, launches only the captured
-  shell executable from a different working directory, and verifies the full
-  lifecycle. In the default embedded mode the shell serves the HTTP backend
-  in-process: the listener on port 8080 must be owned by the shell itself, the
-  private-working-set metric covers the shell only, a second shell instance
-  attaches instead of starting a second server, and the token-protected
-  shutdown stops the backend cleanly while the shell survives. In sidecar mode
-  the same lifecycle is asserted for the Bun sidecar the shell spawns and
-  supervises (the retained rollback path). Cleans up only the exact PIDs it
-  created. Diagnostics are written to the diagnostics directory on failure
-  and any shutdown token found in them is redacted.
+  Copies the staged desktop package (RTWiki.exe shell and web/) to an
+  isolated run directory, launches only the captured shell executable from a
+  different working directory, and verifies the full lifecycle. The shell
+  serves the HTTP backend in-process: the listener on port 8080 must be owned
+  by the shell itself, the private-working-set metric covers the shell only, a
+  second shell instance attaches instead of starting a second server, and the
+  token-protected shutdown stops the backend cleanly while the shell survives.
+  Cleans up only the exact PIDs it created. Diagnostics are written to the
+  diagnostics directory on failure and any shutdown token found in them is
+  redacted.
 
 .PARAMETER PackageDir
-  Staged desktop package directory (RTWiki.exe + RTWikiServer.exe beside web/).
+  Staged desktop package directory (RTWiki.exe beside web/).
 
 .PARAMETER ShellExe
   Built shell binary (src-tauri/target/release/rtwiki.exe) for identity check.
-
-.PARAMETER ServerExe
-  Built server binary (build/server/RTWiki.exe) for the sidecar identity
-  check. Required only with -BackendMode sidecar; not used in embedded mode.
 
 .PARAMETER RunDir
   Working area; receives the extracted application tree and process cwd.
 
 .PARAMETER DiagDir
   Diagnostics output directory (identity hashes, stdout/stderr captures).
-
-.PARAMETER BackendMode
-  Which server process model to smoke-test: `embedded` (default) is the
-  primary model where the Rust backend serves inside the Tauri shell;
-  `sidecar` is the retained Bun rollback path. The value is written to
-  RTWIKI_SHELL_BACKEND for the launched application.
 #>
 param(
   [Parameter(Mandatory = $true)] [string] $PackageDir,
   [Parameter(Mandatory = $true)] [string] $ShellExe,
-  [string] $ServerExe,
   [Parameter(Mandatory = $true)] [string] $RunDir,
-  [Parameter(Mandatory = $true)] [string] $DiagDir,
-  [ValidateSet('embedded', 'sidecar')] [string] $BackendMode = 'embedded'
+  [Parameter(Mandatory = $true)] [string] $DiagDir
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-# After the Phase 9 cutover the shell starts the embedded Rust backend by
-# default. -BackendMode selects which process model this smoke exercises:
-#   embedded  the primary model: the Rust backend serves inside the shell.
-#   sidecar   the retained rollback path (the owner's 2026-12-16 constraint
-#             keeps the Bun sidecar and its supervision in the tree).
-# The value is written straight to RTWIKI_SHELL_BACKEND, which the shell reads
-# (src-tauri/src/shell/backend/mode.rs; only "sidecar" selects the child
-# process model). -ValidateSet already rejected any other value at binding.
-$env:RTWIKI_SHELL_BACKEND = $BackendMode
-$SidecarMode = $BackendMode -eq 'sidecar'
-
+# The shell starts the embedded Rust backend in-process; this smoke exercises
+# exactly that single-process model.
 $Port = 8080
 $Base = "http://127.0.0.1:$Port"
 $out      = Join-Path $DiagDir 'desktop-smoke.out.txt'
@@ -71,17 +48,8 @@ $identity = Join-Path $DiagDir 'desktop-identity.txt'
 foreach ($req in @($ShellExe)) {
   if (-not (Test-Path $req -PathType Leaf)) { throw "Build binary not found: $req" }
 }
-if ($SidecarMode) {
-  # The sidecar identity check is only meaningful when the sidecar runs.
-  if ([string]::IsNullOrWhiteSpace($ServerExe)) { throw '-ServerExe is required with -BackendMode sidecar' }
-  if (-not (Test-Path $ServerExe -PathType Leaf)) { throw "Build binary not found: $ServerExe" }
-}
 $stagedShell = Join-Path $PackageDir 'RTWiki.exe'
 if (-not (Test-Path $stagedShell -PathType Leaf)) { throw "Staged binary not found: $stagedShell" }
-if ($SidecarMode) {
-  $stagedSidecar = Join-Path $PackageDir 'RTWikiServer.exe'
-  if (-not (Test-Path $stagedSidecar -PathType Leaf)) { throw "Staged binary not found: $stagedSidecar" }
-}
 
 # Fresh run and diagnostics directories.
 foreach ($d in @($RunDir, $DiagDir)) {
@@ -96,12 +64,8 @@ New-Item -ItemType Directory -Force -Path $workDir | Out-Null
 Copy-Item -Path $PackageDir -Destination $appDir -Recurse -Force
 
 $exe     = Join-Path $appDir 'RTWiki.exe'
-$sidecar = Join-Path $appDir 'RTWikiServer.exe'
 $webDir  = Join-Path $appDir 'web'
 if (-not (Test-Path $exe -PathType Leaf)) { throw 'Copied tree is missing RTWiki.exe' }
-# Sidecar-only: embedded mode never runs RTWikiServer.exe, so it must not be a
-# requirement of the embedded smoke.
-if ($SidecarMode -and -not (Test-Path $sidecar -PathType Leaf)) { throw 'Copied tree is missing RTWikiServer.exe' }
 if (-not (Test-Path (Join-Path $webDir 'index.html') -PathType Leaf)) { throw 'Copied tree is missing web/index.html' }
 
 # The complete web tree must be present in the staged package (this copied
@@ -137,30 +101,17 @@ foreach ($rel in $requiredWebDirs) {
 if (@(Get-ChildItem (Join-Path $webDir 'themes') -Filter '*.json' -File).Count -lt 1) { throw 'Copied tree has no theme JSON under web/themes' }
 Write-Host 'WEB TREE OK: dict/, pdf-assets/ (cmaps, standard_fonts, wasm, iccs), themes/, licenses/, NOTICE.txt, render-compiler-worker.js, diagram-runtime.js present in staged package'
 
-# Executable identity: build, staged and copied trees must be byte-identical.
-# The sidecar is checked only in sidecar mode; embedded mode never runs it.
+# Executable identity: build and staged trees must be byte-identical.
 $hShellBuild = (Get-FileHash $ShellExe -Algorithm SHA256).Hash
 $hShellApp = (Get-FileHash $exe -Algorithm SHA256).Hash
 $identityLines = @("SHELL_BUILD=$hShellBuild", "SHELL_EXTRACTED=$hShellApp")
-if ($SidecarMode) {
-  $hSidecarBuild = (Get-FileHash $ServerExe -Algorithm SHA256).Hash
-  $hSidecarApp = (Get-FileHash $sidecar -Algorithm SHA256).Hash
-  $identityLines += @("SIDECAR_BUILD=$hSidecarBuild", "SIDECAR_EXTRACTED=$hSidecarApp")
-}
 $identityLines | Set-Content $identity
 if ($hShellBuild -ne $hShellApp) { throw 'SHELL IDENTITY MISMATCH' }
-if ($SidecarMode) {
-  if ($hSidecarBuild -ne $hSidecarApp) { throw 'SIDECAR IDENTITY MISMATCH' }
-  Write-Host 'IDENTITY OK: shell and sidecar match their build outputs'
-} else {
-  Write-Host 'IDENTITY OK: shell matches its build output'
-}
+Write-Host 'IDENTITY OK: shell matches its build output'
 
-# A1 proof: the shell, and in sidecar mode the sidecar too, must be a
-# GUI-subsystem (2) PE image, so Windows never creates a console window for
-# either. CREATE_NO_WINDOW in sidecar.rs is additional defence-in-depth, not
-# the primary control. The shell is made GUI by the windows_subsystem attribute
-# in src-tauri/src/main.rs.
+# A1 proof: the shell must be a GUI-subsystem (2) PE image, so Windows never
+# creates a console window for it. The shell is made GUI by the
+# windows_subsystem attribute in src-tauri/src/main.rs.
 function Get-PeSubsystem([string] $Path) {
   $stream = [IO.File]::OpenRead((Resolve-Path $Path))
   try {
@@ -177,15 +128,7 @@ $shellSubsystem = Get-PeSubsystem $exe
 if ($shellSubsystem -ne 2) {
   throw "Shell PE subsystem is $shellSubsystem, expected 2 (GUI). Add the windows_subsystem attribute to src-tauri/src/main.rs"
 }
-if ($SidecarMode) {
-  $sidecarSubsystem = Get-PeSubsystem $sidecar
-  if ($sidecarSubsystem -ne 2) {
-    throw "Sidecar PE subsystem is $sidecarSubsystem, expected 2 (GUI). Add hideConsole:true in scripts/build.ts"
-  }
-  Write-Host 'A1 SUBSYSTEM OK: shell and sidecar PE subsystem=2 (GUI, no console window)'
-} else {
-  Write-Host 'A1 SUBSYSTEM OK: shell PE subsystem=2 (GUI, no console window)'
-}
+Write-Host 'A1 SUBSYSTEM OK: shell PE subsystem=2 (GUI, no console window)'
 
 # --- Non-gating performance metrics -----------------------------------------
 # The owner-locked RAM metric (PLAN_RUST_BACKEND_MIGRATION §4.9) is Windows
@@ -251,33 +194,16 @@ function Get-PrivateWorkingSetMib([int] $ProcessId) {
   }
 }
 
-# Sum ONLY the RTWiki shell and its RTWikiServer sidecar(s). WebView2
-# (msedgewebview2.exe) children are Chromium processes, not RTWiki code, and
-# are never counted: the metric names its candidate PIDs explicitly instead of
-# walking the process tree.
-function Write-RamMetrics([string] $Startup, [int] $ShellPid, [int[]] $SidecarPids) {
-  $totalMib = 0.0
-  $measured = 0
-  $missing = 0
-  $seen = [System.Collections.Generic.HashSet[int]]::new()
-  foreach ($candidatePid in (@($ShellPid) + @($SidecarPids))) {
-    if (-not $candidatePid -or -not $seen.Add([int] $candidatePid)) { continue }
-    $role = if ([int] $candidatePid -eq $ShellPid) { 'shell' } else { 'sidecar' }
-    try {
-      $mib = Get-PrivateWorkingSetMib -ProcessId ([int] $candidatePid)
-      $totalMib += $mib
-      $measured++
-      Write-Host ("METRIC private_working_set_{0}_mib={1} startup={2} pid={3}" -f $role, (Format-Mib $mib), $Startup, $candidatePid)
-    } catch {
-      $missing++
-      Write-Host ("METRIC private_working_set_{0}_mib=unavailable startup={1} pid={2}" -f $role, $Startup, $candidatePid)
-    }
-  }
-  if ($measured -gt 0) {
-    $partial = ''
-    if ($missing -gt 0) { $partial = ' partial=true' }
-    Write-Host ("METRIC private_working_set_mib={0} startup={1} processes={2}{3}" -f (Format-Mib $totalMib), $Startup, $measured, $partial)
-  } else {
+# Measure ONLY the RTWiki shell. WebView2 (msedgewebview2.exe) children are
+# Chromium processes, not RTWiki code, and are never counted: the metric names
+# its candidate PID explicitly instead of walking the process tree.
+function Write-RamMetrics([string] $Startup, [int] $ShellPid) {
+  try {
+    $mib = Get-PrivateWorkingSetMib -ProcessId $ShellPid
+    Write-Host ("METRIC private_working_set_shell_mib={0} startup={1} pid={2}" -f (Format-Mib $mib), $Startup, $ShellPid)
+    Write-Host ("METRIC private_working_set_mib={0} startup={1} processes=1" -f (Format-Mib $mib), $Startup)
+  } catch {
+    Write-Host ("METRIC private_working_set_shell_mib=unavailable startup={0} pid={1}" -f $Startup, $ShellPid)
     Write-Host "METRIC private_working_set_mib=unavailable startup=$Startup"
   }
 }
@@ -318,48 +244,24 @@ try {
   # First launch runs on a fresh run directory, so this is the cold startup
   # (empty database, migrations applied). Recorded, never gated.
   Write-Host "METRIC time_to_health_ms=$($startupWatch.ElapsedMilliseconds) startup=cold"
-  if ($SidecarMode) {
-    Write-Host 'READY OK: shell spawned the sidecar; /health reports ok'
-  } else {
-    Write-Host 'READY OK: shell serves /health in-process; /health reports ok'
-  }
+  Write-Host 'READY OK: shell serves /health in-process; /health reports ok'
 
-  # Prove who owns the port.
-  #   sidecar:  RTWikiServer.exe, a child of the shell (the rollback model).
-  #   embedded: the captured shell itself, serving the Rust backend in-process.
+  # Prove who owns the port: the captured shell itself, serving the Rust
+  # backend in-process - not some other RTWiki.exe or a leftover server.
   $listener = Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue
   if (-not $listener) { throw 'No listener on port after readiness' }
   $listenerPid = $listener[0].OwningProcess
-  if ($SidecarMode) {
-    $serverProc = Get-CimInstance Win32_Process -Filter "ProcessId = $listenerPid" -ErrorAction Stop
-    if ($serverProc.Name -ne 'RTWikiServer.exe') { throw "Port owner is $($serverProc.Name), expected RTWikiServer.exe" }
-    if ($serverProc.ParentProcessId -ne $p.Id) {
-      throw "Sidecar PID $listenerPid is not a child of shell PID $($p.Id) (parent $($serverProc.ParentProcessId))"
-    }
-    $expectedSidecar = [IO.Path]::GetFullPath($sidecar)
-    $actualSidecar = [IO.Path]::GetFullPath((Get-Process -Id $listenerPid -ErrorAction Stop).Path)
-    if ($actualSidecar -ine $expectedSidecar) { throw "Sidecar path mismatch: $actualSidecar != $expectedSidecar" }
-    Write-Host "PROCESS TREE OK: shell PID $($p.Id) owns sidecar PID $listenerPid which owns $Port"
-  } else {
-    # No separate server process exists in embedded mode: the listener must be
-    # the captured shell itself, not some other RTWiki.exe or a leftover server.
-    if ($listenerPid -ne $p.Id) {
-      throw "Port owner PID $listenerPid is not the captured shell PID $($p.Id); embedded mode must serve in-process"
-    }
-    $expectedShell = [IO.Path]::GetFullPath($exe)
-    $actualShell = [IO.Path]::GetFullPath((Get-Process -Id $listenerPid -ErrorAction Stop).Path)
-    if ($actualShell -ine $expectedShell) { throw "Shell path mismatch: $actualShell != $expectedShell" }
-    Write-Host "PROCESS TREE OK: shell PID $($p.Id) serves $Port in-process (embedded backend)"
+  if ($listenerPid -ne $p.Id) {
+    throw "Port owner PID $listenerPid is not the captured shell PID $($p.Id); the shell must serve in-process"
   }
+  $expectedShell = [IO.Path]::GetFullPath($exe)
+  $actualShell = [IO.Path]::GetFullPath((Get-Process -Id $listenerPid -ErrorAction Stop).Path)
+  if ($actualShell -ine $expectedShell) { throw "Shell path mismatch: $actualShell != $expectedShell" }
+  Write-Host "PROCESS TREE OK: shell PID $($p.Id) serves $Port in-process (embedded backend)"
 
   # Locked RAM metric (§4.9): Private Working Set of the RTWiki code only.
-  # Embedded mode has a single process (the shell); sidecar mode sums the
-  # shell and its sidecar. WebView2 children are never counted in either mode.
-  if ($SidecarMode) {
-    Write-RamMetrics -Startup 'cold' -ShellPid $p.Id -SidecarPids @($listenerPid)
-  } else {
-    Write-RamMetrics -Startup 'cold' -ShellPid $p.Id -SidecarPids @()
-  }
+  # There is a single process (the shell); WebView2 children are never counted.
+  Write-RamMetrics -Startup 'cold' -ShellPid $p.Id
 
   # Runtime directories must be created by the application itself.
   foreach ($rel in @('data', 'data/attachments', 'data/backups', 'logs')) {
@@ -456,11 +358,9 @@ try {
   if ($secondP.ExitCode -ne 0) { throw "Second shell instance exited with code $($secondP.ExitCode)" }
   $stillOwner = Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue
   if (-not $stillOwner -or $stillOwner[0].OwningProcess -ne $listenerPid) {
-    if ($SidecarMode) { throw 'First sidecar lost port ownership after second shell launch' }
     throw 'First shell lost port ownership after second shell launch'
   }
-  $ownerLabel = if ($SidecarMode) { 'sidecar' } else { 'shell' }
-  Write-Host "SINGLE-INSTANCE OK: second shell exited 0; $ownerLabel PID $listenerPid still owns $Port"
+  Write-Host "SINGLE-INSTANCE OK: second shell exited 0; shell PID $listenerPid still owns $Port"
 
   # Authorized shutdown through the token-protected endpoint.
   $noToken = Invoke-WebRequest "$Base/api/shutdown" -Method POST -UseBasicParsing -SkipHttpErrorCheck
@@ -477,15 +377,14 @@ try {
     Start-Sleep -Seconds 1
     try { Invoke-WebRequest "$Base/health" -UseBasicParsing -TimeoutSec 1 | Out-Null } catch { $stopped = $true; break }
   }
-  if (-not $stopped) { throw "$ownerLabel backend did not stop within 10s after authorized shutdown" }
-  Write-Host "SHUTDOWN OK: $ownerLabel backend stopped cleanly on authorized request"
+  if (-not $stopped) { throw "shell backend did not stop within 10s after authorized shutdown" }
+  Write-Host 'SHUTDOWN OK: shell backend stopped cleanly on authorized request'
 
-  # The shell must survive its backend going away (tray stays resident): in
-  # sidecar mode the sidecar process exits; in embedded mode the in-process
-  # listener stops. Either way the shell process itself stays.
+  # The shell must survive its backend going away (tray stays resident): the
+  # in-process listener stops, the shell process itself stays.
   $p.Refresh()
   if ($p.HasExited) { throw "Shell exited after backend shutdown (code $($p.ExitCode))" }
-  Write-Host "SHELL SURVIVES OK: shell PID $($p.Id) still running after $ownerLabel backend shutdown"
+  Write-Host "SHELL SURVIVES OK: shell PID $($p.Id) still running after shell backend shutdown"
 
   # Post-shutdown log assertions: completion persisted, token never leaked.
   $completeSeen = $false
@@ -498,14 +397,9 @@ try {
   if (-not $completeSeen) { throw 'shutdown_complete event missing after authorized shutdown' }
   Write-Host 'LOG FINAL OK: shutdown_complete persisted; shutdown token absent'
 
-  # A3 proof: ownership is a process relationship, not a marker.
-  #   1. A shell starts and serves. Kill it forcibly (Task Manager
-  #      equivalent): in sidecar mode the Job Object must take the sidecar
-  #      down with it; in embedded mode the in-process listener must die with
-  #      the process. Either way no orphan keeps the port.
-  #   2. Sidecar mode only: a standalone server is started (as browser mode
-  #      would). A shell launched against it must USE it but never stop it -
-  #      the borrowed-server rule.
+  # A3 proof: ownership is a process relationship, not a marker. A shell
+  # starts and serves; killing it forcibly (Task Manager equivalent) must take
+  # the in-process listener down with it, leaving no orphan holding the port.
   if ($null -ne $p) {
     $p.Refresh()
     if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
@@ -513,11 +407,8 @@ try {
   Start-Sleep -Seconds 2
 
   $ownerP = $null
-  $borrowShellP = $null
-  $standaloneP = $null
-  $a3SidecarPid = $null
   try {
-    # --- Part 1: kill the shell, its server must die with it ---
+    # --- kill the shell, its listener must die with it ---
     $warmWatch = [System.Diagnostics.Stopwatch]::StartNew()
     $ownerP = Start-Process -FilePath $exe -WorkingDirectory $workDir `
               -NoNewWindow -PassThru -RedirectStandardOutput (Join-Path $DiagDir 'desktop-a3-owner.out.txt') `
@@ -536,93 +427,30 @@ try {
     $a3ListenerPid = $ownerListener[0].OwningProcess
     # Warm startup: this shell starts on the database the first run created.
     Write-Host "METRIC time_to_health_ms=$($warmWatch.ElapsedMilliseconds) startup=warm"
-    if ($SidecarMode) {
-      $a3SidecarPid = $a3ListenerPid
-      Write-RamMetrics -Startup 'warm' -ShellPid $ownerP.Id -SidecarPids @($a3SidecarPid)
-      Write-Host "A3 OWNER OK: shell $($ownerP.Id) owns sidecar PID $a3SidecarPid"
-    } else {
-      if ($a3ListenerPid -ne $ownerP.Id) {
-        throw "A3: listener PID $a3ListenerPid is not the owner shell PID $($ownerP.Id)"
-      }
-      Write-RamMetrics -Startup 'warm' -ShellPid $ownerP.Id -SidecarPids @()
-      Write-Host "A3 OWNER OK: shell $($ownerP.Id) serves $Port in-process"
+    if ($a3ListenerPid -ne $ownerP.Id) {
+      throw "A3: listener PID $a3ListenerPid is not the owner shell PID $($ownerP.Id)"
     }
+    Write-RamMetrics -Startup 'warm' -ShellPid $ownerP.Id
+    Write-Host "A3 OWNER OK: shell $($ownerP.Id) serves $Port in-process"
 
     # Kill the shell forcibly.
     Stop-Process -Id $ownerP.Id -Force -ErrorAction SilentlyContinue
     $ownerP | Wait-Process -Timeout 20 -ErrorAction SilentlyContinue
     Start-Sleep -Seconds 3
-    if ($SidecarMode) {
-      # The Job Object must take the sidecar with the shell.
-      $survivor = Get-Process -Id $a3SidecarPid -ErrorAction SilentlyContinue
-      if ($survivor) { throw "A3: sidecar PID $a3SidecarPid survived the shell being killed (Job Object failed)" }
-    }
     $listenerAfter = Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue
     if ($listenerAfter) { throw 'A3: port still has a listener after the shell was killed' }
-    if ($SidecarMode) {
-      Write-Host "A3 JOB OBJECT OK: sidecar PID $a3SidecarPid died with the shell; no orphan"
-    } else {
-      Write-Host 'A3 IN-PROCESS OK: the listener died with the shell; no orphan'
-    }
+    Write-Host 'A3 IN-PROCESS OK: the listener died with the shell; no orphan'
 
-    if ($SidecarMode) {
-      # --- Part 2: a borrowed server is used but never stopped ---
-      $standaloneP = Start-Process -FilePath $sidecar -WorkingDirectory $appDir `
-                     -ArgumentList '--no-open','--port',"$Port" -PassThru `
-                     -RedirectStandardOutput (Join-Path $DiagDir 'desktop-a3-standalone.out.txt') `
-                     -RedirectStandardError (Join-Path $DiagDir 'desktop-a3-standalone.err.txt')
-      $borrowReady = $false
-      for ($i = 0; $i -lt 30; $i++) {
-        try {
-          $r = Invoke-WebRequest "$Base/health" -UseBasicParsing -TimeoutSec 2
-          if ($r.StatusCode -eq 200) { $borrowReady = $true; break }
-        } catch { }
-        Start-Sleep -Seconds 1
-      }
-      if (-not $borrowReady) { throw 'A3: standalone server did not become ready' }
-      $borrowShellP = Start-Process -FilePath $exe -WorkingDirectory $workDir `
-                      -NoNewWindow -PassThru -RedirectStandardOutput (Join-Path $DiagDir 'desktop-a3-borrow.out.txt') `
-                      -RedirectStandardError (Join-Path $DiagDir 'desktop-a3-borrow.err.txt')
-      Start-Sleep -Seconds 6
-      $borrowListener = Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue
-      if (-not $borrowListener -or $borrowListener[0].OwningProcess -ne $standaloneP.Id) {
-        throw 'A3: shell replaced the borrowed server instead of using it'
-      }
-      Write-Host "A3 BORROW OK: shell uses standalone server PID $($standaloneP.Id) without replacing it"
-
-      # Close the borrowing shell. The borrowed server must survive.
-      $setBody = '{"closeBehavior":"quit","rememberCloseChoice":false}'
-      Invoke-WebRequest "$Base/api/settings/desktop" -Method PUT -Body $setBody `
-        -Headers @{ 'Content-Type' = 'application/json' } -UseBasicParsing | Out-Null
-      $borrowShellP.Refresh()
-      if (-not $borrowShellP.CloseMainWindow()) { throw 'A3: could not send WM_CLOSE to the borrowing shell' }
-      $borrowShellP | Wait-Process -Timeout 15 -ErrorAction SilentlyContinue
-      $borrowShellP.Refresh()
-      if (-not $borrowShellP.HasExited) { throw 'A3: borrowing shell did not exit' }
-      Start-Sleep -Seconds 2
-      $standaloneAlive = Get-Process -Id $standaloneP.Id -ErrorAction SilentlyContinue
-      if (-not $standaloneAlive) { throw 'A3: shell stopped a server it did not start' }
-      Write-Host 'A3 BORROW SURVIVES OK: borrowed server still running after the shell closed'
-    } else {
-      # Part 2 is gated to sidecar mode deliberately, not silently dropped.
-      # The borrow proof needs a server started outside the shell: a second
-      # shell cannot be one (the single-instance plugin exits it), and the
-      # retained Bun sidecar is exactly what this embedded smoke does not
-      # require. The embedded borrow rule (BackendStart::ExistingInstance ->
-      # BackendEntry::Borrowed) is covered by the Rust integration test
-      # `an_existing_rtwiki_instance_is_borrowed_and_nothing_is_created` in
-      # src-tauri/tests/shell_backend.rs.
-      Write-Host 'A3 BORROW SKIPPED: embedded mode; covered by the shell_backend integration test'
-    }
+    # The borrow rule (BackendStart::ExistingInstance -> BackendEntry::Borrowed)
+    # needs a server started outside the shell; a second shell cannot be one
+    # (the single-instance plugin exits it), so it is covered by the Rust
+    # integration test `an_existing_rtwiki_instance_is_borrowed_and_nothing_is_created`
+    # in src-tauri/tests/shell_backend.rs instead.
+    Write-Host 'A3 BORROW SKIPPED: covered by the shell_backend integration test'
   } finally {
-    foreach ($proc in @($ownerP, $borrowShellP, $standaloneP)) {
-      if ($null -ne $proc) {
-        $proc.Refresh()
-        if (-not $proc.HasExited) { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue }
-      }
-    }
-    if ($null -ne $a3SidecarPid) {
-      Stop-Process -Id $a3SidecarPid -Force -ErrorAction SilentlyContinue
+    if ($null -ne $ownerP) {
+      $ownerP.Refresh()
+      if (-not $ownerP.HasExited) { Stop-Process -Id $ownerP.Id -Force -ErrorAction SilentlyContinue }
     }
   }
 
@@ -649,18 +477,8 @@ try {
       }
     }
   }
-  # Cleanup touches only the exact PIDs this script created, plus - in sidecar
-  # mode - the sidecar child the shell spawned (identified as a child of the
-  # shell PID). Embedded mode has no child to hunt: killing the shell releases
-  # its in-process listener.
-  $sidecarPid = $null
-  if ($SidecarMode -and $null -ne $p) {
-    try {
-      $child = Get-CimInstance Win32_Process -Filter "ParentProcessId = $($p.Id)" -ErrorAction SilentlyContinue |
-        Where-Object Name -eq 'RTWikiServer.exe' | Select-Object -First 1
-      if ($child) { $sidecarPid = $child.ProcessId }
-    } catch { }
-  }
+  # Cleanup touches only the exact PIDs this script created. The shell has no
+  # child to hunt: killing the shell releases its in-process listener.
   foreach ($proc in @($secondP, $p)) {
     if ($null -ne $proc) {
       $proc.Refresh()
@@ -668,9 +486,6 @@ try {
         Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
       }
     }
-  }
-  if ($sidecarPid) {
-    Stop-Process -Id $sidecarPid -Force -ErrorAction SilentlyContinue
   }
   Start-Sleep -Seconds 2
   $lingering = Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue

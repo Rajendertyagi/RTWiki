@@ -4,14 +4,13 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "bun run --hot src/server/index.ts --no-open",
     "dev:web": "bun scripts/build-diagram-runtime.ts && bun scripts/build-render-compiler-worker.ts && vite",
-    "build": "bun run build:web && bun run build:server",
+    "dev:backend": "cargo run --locked --manifest-path src-tauri/Cargo.toml -- --browser --no-open",
+    "dev:desktop": "tauri dev",
+    "build": "bun run build:web",
     "build:web": "bun scripts/build-diagram-runtime.ts && bun scripts/build-render-compiler-worker.ts && vite build && bun scripts/copy-themes.ts && bun scripts/copy-viewer-assets.ts",
-    "build:server": "bun run scripts/build.ts",
     "build:desktop": "bun run build:web && tauri build --no-bundle -- --locked",
     "desktop:icons": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/generate-tauri-icons.ps1",
-    "start": "bun run src/server/index.ts --no-open",
     "typecheck": "tsc --noEmit",
     "check:diagram-runtime": "bun scripts/check-diagram-runtime-drift.ts",
     "format:check": "biome check --linter-enabled=false .",
@@ -21,10 +20,7 @@
     "test": "bun test",
     "test:watch": "bun test --watch",
     "test:coverage": "bun test --coverage",
-    "test:browser": "bun --bun x playwright test",
-    "test:compiled-images": "bun build --compile scripts/verify-compiled-image-detection.ts --outfile build/verify-images.exe && build/verify-images.exe",
-    "test:compiled-openapi": "bun scripts/verify-compiled-openapi.ts",
-    "db:migrate": "bun run src/server/database/migrations.ts"
+    "test:browser": "bun --bun x playwright test"
   },
   "dependencies": {
     "@blocknote/core": "0.57.0",
@@ -67,10 +63,6 @@
     "codemirror": "6.0.2",
     "dayjs": "1.11.23",
     "dompurify": "3.4.18",
-    "file-type": "22.3.0",
-    "hono": "4.13.23",
-    "hono-openapi": "1.6.0",
-    "image-size": "2.1.0",
     "mdast-util-from-markdown": "2.1.0",
     "mdast-util-to-string": "4.0.0",
     "mermaid": "12.3.0",
@@ -85,9 +77,7 @@
     "micromark-util-symbol": "2.0.1",
     "micromark-util-types": "2.0.3",
     "nspell": "2.1.5",
-    "officeparser": "8.9.0",
     "oxbox": "0.1.0",
-    "parse5": "8.1.1",
     "pdfjs-dist": "6.5.438",
     "prettier": "3.10.1",
     "prosemirror-model": "1.25.13",
@@ -114,8 +104,5 @@
     "jsdom": "31.0.1",
     "typescript": "7.0.2",
     "vite": "8.4.1"
-  },
-  "trustedDependencies": [
-    "tesseract.js"
-  ]
+  }
 }

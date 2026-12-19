@@ -5,7 +5,7 @@
  *
  * It answers one question: *which formats are allowed, and what are they called?*
  * It deliberately does **not** inspect bytes. Deciding what a file actually is
- * happens server-side in `src/server/attachments/image-detect.ts`, which reads
+ * happens in the Rust backend (`src-tauri/src/documents/detect`), which reads
  * the file's own bytes and then looks the answer up here.
  *
  * The split is deliberate:
@@ -15,7 +15,8 @@
  *   module.
  * - Detection needs a maintained parser. Hand-rolling byte signatures meant we
  *   accepted *any* file beginning with the eight PNG signature bytes, whatever
- *   followed them. `file-type` walks the real container structure instead.
+ *   followed them. The former Bun server used `file-type`, which walks the real
+ *   container structure instead; the Rust detector does the same today.
  *
  * ## Why the client's declared type is never trusted
  *
@@ -57,8 +58,8 @@ export interface AcceptedImageFormat {
  * smaller than JPEG at the same quality. It is stored untouched — RTWiki accepts
  * and serves images, it does not re-encode them — so no decoder is needed for it.
  *
- * TIFF, HEIC and JPEG XL are deliberately absent even though `file-type` detects
- * all three:
+ * TIFF, HEIC and JPEG XL are deliberately absent even though the byte detector
+ * recognizes all three:
  *
  * - **TIFF** renders in Safari only, so a note containing one shows a broken
  *   image everywhere else.

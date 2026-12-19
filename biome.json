@@ -41,7 +41,6 @@
     },
     {
       "includes": [
-        "src/server/**",
         "tests/**",
         "scripts/**",
         "vite.config.ts",

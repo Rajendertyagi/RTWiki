@@ -15,7 +15,6 @@
     "outDir": "dist",
     "paths": {
       "@rtwiki/shared/*": ["./src/shared/*"],
-      "@rtwiki/server/*": ["./src/server/*"],
       "@rtwiki/web/*": ["./src/web/*"]
     },
     "types": ["bun", "node", "vite/client"]

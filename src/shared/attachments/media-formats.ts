@@ -2,9 +2,10 @@
  * The audio and video formats RTWiki accepts for File Note preview.
  *
  * Same shape as the image allowlist: policy only, no byte parsing. Detection
- * happens server-side through `file-type` in the one ingest pipeline, and the
- * detected MIME is looked up here. The browser's actual playback capability is
- * checked client-side; this list only decides what RTWiki will store.
+ * happens in the Rust backend (`src-tauri/src/documents/detect`) in the one
+ * ingest pipeline, and the detected MIME is looked up here. The browser's actual
+ * playback capability is checked client-side; this list only decides what RTWiki
+ * will store.
  */
 
 export interface AcceptedMediaFormat {

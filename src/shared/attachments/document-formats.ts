@@ -4,18 +4,20 @@
  * ## The same shape as the image allowlist, for the same reason
  *
  * This module is *policy*: which documents are allowed, and what we call them. It
- * does not inspect bytes. Deciding what a file actually is happens server-side
- * in `src/server/attachments/document-detect.ts`, which reads the file's own
+ * does not inspect bytes. Deciding what a file actually is happens in the Rust
+ * backend (`src-tauri/src/documents/detect`), which reads the file's own
  * bytes and then looks the answer up here.
  *
  * The split exists because this file is imported by the browser (the file
  * picker's `accept` attribute), so nothing here may pull in a Node-only module.
- * The parser that does the heavy lifting (`officeparser`) is server-side.
+ * The parser that does the heavy lifting lives in the Rust backend
+ * (`src-tauri/src/documents`), not here.
  *
  * ## Why documents are not detected by their magic number alone
  *
  * `.txt`, `.md` and `.html` have no signature at all — there is nothing in the
- * bytes that says "this is Markdown". `officeparser` refuses them outright
+ * bytes that says "this is Markdown". The former Bun-side parser
+ * (`officeparser`) refused them outright
  * ("Auto-detection of file type from buffer failed"), which is correct: a
  * library cannot know either. RTWiki therefore handles them by *format of
  * origin* rather than by detection:
@@ -66,8 +68,8 @@ export interface AcceptedDocumentFormat {
  * PDF is the common case and is listed first only for readability; the order
  * carries no meaning because each entry is looked up by type.
  *
- * The office and OpenDocument families are included because `officeparser`
- * handles them, and because a study note's attachments are overwhelmingly
+ * The office and OpenDocument families are included because the Rust document
+ * parsers handle them, and because a study note's attachments are overwhelmingly
  * lecture slides and readings rather than spreadsheets.
  *
  * The signature-less trio is deliberately included with `signatureless: true`.
@@ -77,7 +79,7 @@ export interface AcceptedDocumentFormat {
 export const ACCEPTED_DOCUMENT_FORMATS: readonly AcceptedDocumentFormat[] = [
   { mime: 'application/pdf', ext: 'pdf', signatureless: false },
   // Office Open XML. The macro-enabled and template variants are packaged exactly
-  // like their base document (their macros are left unread), so officeparser reads
+  // like their base document (their macros are left unread), so the parser reads
   // them through the base format's parser. They are listed here so the file picker
   // offers them and so byte detection can hand the parser a hint for them.
   {
@@ -150,8 +152,8 @@ export const ACCEPTED_DOCUMENT_FORMATS: readonly AcceptedDocumentFormat[] = [
     ext: 'xltm',
     signatureless: false
   },
-  // Legacy binary Office (OLE/CFB). officeparser does not parse these, so
-  // ingest classifies them from their CFB directory stream names and stores
+  // Legacy binary Office (OLE/CFB). The parser does not extract text from these,
+  // so ingest classifies them from their CFB directory stream names and stores
   // the bytes with no extracted text (Track A2, ADR-044). They are previewed
   // view-only by the File Note viewer and are never served inline — see
   // {@link isLegacyOfficeMimeType}.
@@ -170,14 +172,15 @@ export const ACCEPTED_DOCUMENT_FORMATS: readonly AcceptedDocumentFormat[] = [
   // Rich Text, and e-books
   { mime: 'application/rtf', ext: 'rtf', signatureless: false },
   { mime: 'application/epub+zip', ext: 'epub', signatureless: false },
-  // LaTeX is a structured document read by officeparser, not by RTWiki's own text
-  // reader. It has no magic number, so the reported type supplies the parser hint;
-  // it is still `signatureless: false` because the result is a served document.
+  // LaTeX is a structured document read by the document parser, not by RTWiki's
+  // own text reader. It has no magic number, so the reported type supplies the
+  // parser hint; it is still `signatureless: false` because the result is a
+  // served document.
   { mime: 'application/x-tex', ext: 'tex', signatureless: false },
   // No signature: identified by the reported extension, converted on import,
   // and — since ADR-023 — stored and served back as a forced download. CSV is a
   // text file, so it takes this path (RTWiki's own decoder) rather than going
-  // through officeparser.
+  // through the document parser.
   { mime: 'text/plain', ext: 'txt', signatureless: true },
   { mime: 'text/markdown', ext: 'md', signatureless: true },
   { mime: 'text/html', ext: 'html', signatureless: true },
