@@ -93,8 +93,7 @@ pub(crate) fn graceful_shutdown(app: &AppHandle, reason: &str) -> bool {
     } else {
       log::info!("Graceful shutdown: using a borrowed server; leaving it running");
     }
-    log::info!("Graceful shutdown complete ({reason})");
-    return true;
+    return settle_graceful_shutdown(&state, true, reason);
   }
 
   let completed = match state.backend.wait(BACKEND_STARTUP_QUIT_GRACE) {
@@ -116,12 +115,9 @@ pub(crate) fn graceful_shutdown(app: &AppHandle, reason: &str) -> bool {
           );
           true
         }
-        ShutdownOutcome::Deferred {
-          restore_in_progress,
-        } => {
-          log::warn!(
-            "Graceful shutdown deferred: a restore is still running (restore in progress: {restore_in_progress})"
-          );
+        ShutdownOutcome::Deferred { .. } => {
+          // Reported by `settle_graceful_shutdown` (the backend's own logger
+          // already records the restore detail); nothing was stopped.
           false
         }
       }
@@ -145,25 +141,42 @@ pub(crate) fn graceful_shutdown(app: &AppHandle, reason: &str) -> bool {
       true
     }
   };
-  log::info!("Graceful shutdown complete ({reason})");
-  completed
+  settle_graceful_shutdown(&state, completed, reason)
+}
+
+/// The one place a shutdown attempt's result is worded: a deferred attempt is
+/// never reported as complete, because the sequence still has to run later.
+fn shutdown_message(completed: bool, reason: &str) -> String {
+  if completed {
+    format!("Graceful shutdown complete ({reason})")
+  } else {
+    format!("Graceful shutdown deferred ({reason})")
+  }
+}
+
+/// Settles one shutdown attempt: logs its result and, on deferral, releases
+/// the quit latch and the shutdown CAS so a later attempt runs the sequence
+/// again. This is the single reset point for both flags; callers never reset
+/// them themselves.
+fn settle_graceful_shutdown(state: &ShellState, completed: bool, reason: &str) -> bool {
+  if completed {
+    log::info!("{}", shutdown_message(true, reason));
+    return true;
+  }
+  log::warn!("{}", shutdown_message(false, reason));
+  *state.quitting.lock().unwrap_or_else(|e| e.into_inner()) = false;
+  state.shutdown_done.store(false, Ordering::Release);
+  false
 }
 
 pub(crate) fn quit_app(app: &AppHandle) {
   if graceful_shutdown(app, "quit") {
     permit_exit();
     app.exit(0);
-  } else {
-    // The restore is still swapping files: exiting now could kill it mid-
-    // swap. Stay open; the restore's own completion requests shutdown, and a
-    // later quit attempt may run the sequence again.
-    log::warn!(
-      "Quit deferred: a restore is still running; RTWiki stays open to protect the database"
-    );
-    if let Some(state) = app.try_state::<ShellState>() {
-      state.shutdown_done.store(false, Ordering::Release);
-    }
   }
+  // A deferred shutdown was already logged and its flags reset by
+  // `graceful_shutdown`: the restore is still swapping files, so RTWiki stays
+  // open to protect the database and a later quit attempt may retry.
 }
 
 /// Set just before a programmatic exit, so the `ExitRequested` event that
@@ -188,16 +201,10 @@ pub(crate) fn on_exit_requested(app: &AppHandle, api: &tauri::ExitRequestApi) {
     if graceful_shutdown(&app, "exit-requested") {
       permit_exit();
       app.exit(0);
-    } else {
-      // A restore is still running: do not exit under it. The restore's own
-      // completion requests shutdown; a later exit attempt can retry.
-      log::warn!(
-        "Exit deferred: a restore is still running; RTWiki stays open to protect the database"
-      );
-      if let Some(state) = app.try_state::<ShellState>() {
-        state.shutdown_done.store(false, Ordering::Release);
-      }
     }
+    // A deferred shutdown was already logged and its flags reset by
+    // `graceful_shutdown`: do not exit under the restore. Its own completion
+    // requests shutdown, and a later exit attempt can retry.
   });
 }
 
@@ -228,5 +235,83 @@ pub(crate) fn fatal(app: &AppHandle, message: String) -> ! {
   // process::exit here would kill the dialog before it could be read.
   loop {
     std::thread::park();
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use crate::core::config::RuntimePaths;
+  use crate::desktop::state::{BackendSlot, ClosePromptSignal};
+  use crate::shell::backend::BackendMode;
+  use crate::sidecar::CloseBehavior;
+  use std::sync::{Arc, Mutex};
+
+  /// A shell state with the quit latch and the shutdown CAS both held, as
+  /// they are while `graceful_shutdown` runs.
+  fn quitting_state() -> ShellState {
+    ShellState {
+      paths: RuntimePaths::from_base(&std::env::temp_dir(), true),
+      backend_mode: BackendMode::Embedded,
+      backend: Arc::new(BackendSlot::new()),
+      port: Mutex::new(0),
+      owns_server: Mutex::new(false),
+      job: Mutex::new(None),
+      child: Mutex::new(None),
+      quitting: Mutex::new(true),
+      last_geometry_save: Mutex::new(std::time::Instant::now()),
+      close_prompt_signal: ClosePromptSignal::new(),
+      close_prompt_open: Mutex::new(None),
+      window_revealed: AtomicBool::new(false),
+      close_behavior: Mutex::new(CloseBehavior::Ask),
+      shutdown_done: AtomicBool::new(true),
+    }
+  }
+
+  /// A deferred shutdown (a restore still holds the gate) must release both
+  /// latches, or the next quit attempt would return immediately and exit under
+  /// the swap.
+  #[test]
+  fn a_deferred_shutdown_releases_the_quit_latch_and_the_shutdown_cas() {
+    let state = quitting_state();
+    assert!(!settle_graceful_shutdown(&state, false, "test"));
+    assert!(
+      !*state.quitting.lock().expect("quit lock"),
+      "a deferred shutdown must reset quitting"
+    );
+    assert!(
+      !state.shutdown_done.load(Ordering::SeqCst),
+      "a later attempt must be able to run the sequence again"
+    );
+    // Retryable: the next graceful_shutdown claims the CAS again.
+    assert!(
+      state
+        .shutdown_done
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_ok(),
+      "the shutdown CAS must be claimable after a deferral"
+    );
+  }
+
+  #[test]
+  fn a_completed_shutdown_keeps_the_latches_set() {
+    let state = quitting_state();
+    assert!(settle_graceful_shutdown(&state, true, "test"));
+    assert!(*state.quitting.lock().expect("quit lock"));
+    assert!(state.shutdown_done.load(Ordering::SeqCst));
+  }
+
+  #[test]
+  fn a_deferred_attempt_is_reported_as_deferred_not_complete() {
+    let deferred = shutdown_message(false, "quit");
+    assert_eq!(deferred, "Graceful shutdown deferred (quit)");
+    assert!(
+      !deferred.contains("complete"),
+      "a deferred attempt must never be reported as complete"
+    );
+    assert_eq!(
+      shutdown_message(true, "quit"),
+      "Graceful shutdown complete (quit)"
+    );
   }
 }

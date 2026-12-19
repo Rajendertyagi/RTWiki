@@ -285,7 +285,7 @@ fn watch_embedded_shutdown(app: AppHandle, backend: Arc<EmbeddedBackend>) {
       .shutdown_on_signal(Lifecycle::default_shutdown_deadline())
       .await;
     log::info!("Backend shutdown requested through the HTTP API");
-    match outcome {
+    match &outcome {
       ShutdownOutcome::Ok { full_save_ok } => {
         log::info!("Backend stopped after the HTTP request (full save: {full_save_ok:?})");
       }
@@ -306,8 +306,18 @@ fn watch_embedded_shutdown(app: AppHandle, backend: Arc<EmbeddedBackend>) {
         );
       }
     }
-    let _ = app.emit(BACKEND_STOPPED_EVENT, ());
+    // A deferred shutdown stopped nothing: the backend is still serving, so
+    // announcing `backend:stopped` would tell the UI the opposite of the truth.
+    if emits_backend_stopped(&outcome) {
+      let _ = app.emit(BACKEND_STOPPED_EVENT, ());
+    }
   });
+}
+
+/// Whether a shutdown outcome is announced as `backend:stopped`: only one that
+/// actually stopped the backend, never a deferred attempt.
+fn emits_backend_stopped(outcome: &ShutdownOutcome) -> bool {
+  !matches!(outcome, ShutdownOutcome::Deferred { .. })
 }
 
 /// Previous process model (rollback path): start or borrow `RTWikiServer.exe`.
@@ -633,5 +643,28 @@ mod tests {
       }),
       StartupQuitSettlement::Stopped
     );
+  }
+
+  /// `backend:stopped` tells the UI the backend is gone; a deferred shutdown
+  /// stopped nothing, so it must not be announced. Every other outcome did
+  /// stop it and is announced exactly once (one emit site in the watcher).
+  #[test]
+  fn a_deferred_http_shutdown_is_not_announced_as_stopped() {
+    use crate::shell::lifecycle::ShutdownStage;
+
+    assert!(
+      !emits_backend_stopped(&ShutdownOutcome::Deferred {
+        restore_in_progress: true
+      }),
+      "a deferred shutdown leaves the backend serving"
+    );
+    assert!(emits_backend_stopped(&ShutdownOutcome::Ok {
+      full_save_ok: Some(true)
+    }));
+    assert!(emits_backend_stopped(&ShutdownOutcome::Failed {
+      stage: ShutdownStage::Database,
+      error: "close failed".to_string(),
+      full_save_ok: None,
+    }));
   }
 }

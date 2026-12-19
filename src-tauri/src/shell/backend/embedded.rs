@@ -70,7 +70,6 @@ impl EmbeddedBackend {
   /// shutdown can never interleave.
   pub async fn shutdown(&self, deadline: Duration) -> ShutdownOutcome {
     let _guard = self.restart.lock().await;
-    self.stopped.store(true, Ordering::SeqCst);
     let started = std::time::Instant::now();
     let outcome = self.lifecycle.request_shutdown(deadline).await;
     // No parser process outlives the app: kill and reap idle workers, refuse
@@ -78,6 +77,10 @@ impl EmbeddedBackend {
     // their workers back (they retire instead of pooling). A deferred
     // shutdown keeps running, so it leaves the pool alone.
     if !matches!(outcome, ShutdownOutcome::Deferred { .. }) {
+      // Only a shutdown that actually ran retires the backend. A deferred
+      // one (a restore still holds the gate) must stay restartable, so
+      // `restart_on_port` keeps working and a later attempt can complete.
+      self.stopped.store(true, Ordering::SeqCst);
       let pool = self.state.parser_pool.clone();
       let remaining = deadline.saturating_sub(started.elapsed());
       if let Ok(false) = tokio::task::spawn_blocking(move || pool.shutdown(remaining)).await {
