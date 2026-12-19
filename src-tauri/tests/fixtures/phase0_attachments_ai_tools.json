@@ -20,9 +20,7 @@
                   "description": "The file to upload."
                 }
               },
-              "required": [
-                "file"
-              ]
+              "required": ["file"]
             }
           }
         }

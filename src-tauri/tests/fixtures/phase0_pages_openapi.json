@@ -4,9 +4,7 @@
     "/api/pages": {
       "get": {
         "operationId": "getApiPages",
-        "tags": [
-          "ai-safe"
-        ],
+        "tags": ["ai-safe"],
         "summary": "List pages, optionally filtered by a search substring",
         "description": "Returns a bounded page list. Pass q to search page text; limit and offset control the window.",
         "parameters": [
@@ -62,9 +60,7 @@
       },
       "post": {
         "operationId": "postApiPages",
-        "tags": [
-          "ai-safe"
-        ],
+        "tags": ["ai-safe"],
         "summary": "Create a page",
         "description": "Creates one page of any of the four canonical types. Content is validated against that type.",
         "requestBody": {
@@ -82,15 +78,7 @@
                   "pageType": {
                     "default": "rich",
                     "type": "string",
-                    "enum": [
-                      "rich",
-                      "html",
-                      "diagram",
-                      "markdown",
-                      "code",
-                      "file",
-                      "render"
-                    ]
+                    "enum": ["rich", "html", "diagram", "markdown", "code", "file", "render"]
                   },
                   "content": {
                     "default": "",
@@ -172,9 +160,7 @@
                     "type": "boolean"
                   }
                 },
-                "required": [
-                  "title"
-                ]
+                "required": ["title"]
               }
             }
           }
@@ -192,9 +178,7 @@
     "/api/pages/batch": {
       "post": {
         "operationId": "postApiPagesBatch",
-        "tags": [
-          "ai-safe"
-        ],
+        "tags": ["ai-safe"],
         "summary": "Create several related pages atomically",
         "description": "Creates multiple pages in one transaction. If any item fails validation, no page is created.",
         "requestBody": {
@@ -219,15 +203,7 @@
                         "pageType": {
                           "default": "rich",
                           "type": "string",
-                          "enum": [
-                            "rich",
-                            "html",
-                            "diagram",
-                            "markdown",
-                            "code",
-                            "file",
-                            "render"
-                          ]
+                          "enum": ["rich", "html", "diagram", "markdown", "code", "file", "render"]
                         },
                         "content": {
                           "default": "",
@@ -309,15 +285,11 @@
                           "type": "boolean"
                         }
                       },
-                      "required": [
-                        "title"
-                      ]
+                      "required": ["title"]
                     }
                   }
                 },
-                "required": [
-                  "pages"
-                ]
+                "required": ["pages"]
               }
             }
           }
@@ -335,9 +307,7 @@
     "/api/pages/batch-delete": {
       "post": {
         "operationId": "postApiPagesBatchDelete",
-        "tags": [
-          "ai-safe"
-        ],
+        "tags": ["ai-safe"],
         "summary": "Move several pages to the trash",
         "description": "Soft-deletes multiple pages in one transaction, deepest-first, so every requested living id is trashed — including a descendant whose ancestor is also in the batch. Unknown and already-trashed ids are skipped; skipped ids are those absent from trashedIds.",
         "requestBody": {
@@ -358,9 +328,7 @@
                     }
                   }
                 },
-                "required": [
-                  "ids"
-                ]
+                "required": ["ids"]
               }
             }
           }
@@ -378,9 +346,7 @@
     "/api/pages/batch-move": {
       "post": {
         "operationId": "postApiPagesBatchMove",
-        "tags": [
-          "ai-safe"
-        ],
+        "tags": ["ai-safe"],
         "summary": "Move several pages in the hierarchy",
         "description": "Moves multiple pages in one transaction. A move whose page is a descendant of another moved page is dropped (the ancestor move carries its subtree). If any move fails hierarchy validation, no page is moved.",
         "requestBody": {
@@ -420,17 +386,11 @@
                           "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
                         }
                       },
-                      "required": [
-                        "newParentId",
-                        "newPosition",
-                        "id"
-                      ]
+                      "required": ["newParentId", "newPosition", "id"]
                     }
                   }
                 },
-                "required": [
-                  "moves"
-                ]
+                "required": ["moves"]
               }
             }
           }
@@ -451,9 +411,7 @@
     "/api/pages/batch-restore": {
       "post": {
         "operationId": "postApiPagesBatchRestore",
-        "tags": [
-          "ai-safe"
-        ],
+        "tags": ["ai-safe"],
         "summary": "Restore several trashed pages",
         "description": "Restores multiple pages from the trash in one transaction, shallowest-first, so a restored parent is living again before its restored children land under it. Unknown and not-trashed ids are skipped; skipped ids are those absent from restoredIds.",
         "requestBody": {
@@ -474,9 +432,7 @@
                     }
                   }
                 },
-                "required": [
-                  "ids"
-                ]
+                "required": ["ids"]
               }
             }
           }
@@ -497,9 +453,7 @@
     "/api/pages/{id}": {
       "get": {
         "operationId": "getApiPagesById",
-        "tags": [
-          "ai-safe"
-        ],
+        "tags": ["ai-safe"],
         "summary": "Get a page by id",
         "responses": {
           "200": {
@@ -522,9 +476,7 @@
       },
       "patch": {
         "operationId": "patchApiPagesById",
-        "tags": [
-          "ai-safe"
-        ],
+        "tags": ["ai-safe"],
         "summary": "Update a page title or content",
         "description": "Updates an existing page. The version field is the optimistic-lock token.",
         "requestBody": {
@@ -606,9 +558,7 @@
                     "type": "boolean"
                   }
                 },
-                "required": [
-                  "version"
-                ]
+                "required": ["version"]
               }
             }
           }
@@ -634,9 +584,7 @@
       },
       "delete": {
         "operationId": "deleteApiPagesById",
-        "tags": [
-          "ai-safe"
-        ],
+        "tags": ["ai-safe"],
         "summary": "Move a page to the trash",
         "description": "A reversible soft delete. The page and its recovery data are retained.",
         "responses": {
@@ -662,9 +610,7 @@
     "/api/pages/{id}/attachments": {
       "get": {
         "operationId": "getApiPagesByIdAttachments",
-        "tags": [
-          "ai-safe"
-        ],
+        "tags": ["ai-safe"],
         "summary": "List the attachments a page references",
         "description": "Returns metadata for living attachments referenced by the page content.",
         "responses": {
@@ -690,9 +636,7 @@
     "/api/pages/{id}/diagrams": {
       "get": {
         "operationId": "getApiPagesByIdDiagrams",
-        "tags": [
-          "ai-safe"
-        ],
+        "tags": ["ai-safe"],
         "summary": "List diagram sources on a page",
         "description": "Returns diagram sources addressed by traversal index. Source only; nothing is rendered.",
         "responses": {
@@ -721,9 +665,7 @@
     "/api/pages/{id}/diagrams/{index}": {
       "get": {
         "operationId": "getApiPagesByIdDiagramsByIndex",
-        "tags": [
-          "ai-safe"
-        ],
+        "tags": ["ai-safe"],
         "summary": "Read one diagram source by index",
         "description": "Returns the diagram at the traversal index from the list endpoint.",
         "responses": {
@@ -761,9 +703,7 @@
       },
       "patch": {
         "operationId": "patchApiPagesByIdDiagramsByIndex",
-        "tags": [
-          "ai-safe"
-        ],
+        "tags": ["ai-safe"],
         "summary": "Update one diagram source by index",
         "description": "Rewrites the diagram source at the traversal index from the list endpoint. The version field is the optimistic-lock token from the same read.",
         "parameters": [
@@ -803,17 +743,10 @@
                   },
                   "language": {
                     "type": "string",
-                    "enum": [
-                      "mermaid",
-                      "plantuml",
-                      "graphviz"
-                    ]
+                    "enum": ["mermaid", "plantuml", "graphviz"]
                   }
                 },
-                "required": [
-                  "version",
-                  "source"
-                ]
+                "required": ["version", "source"]
               }
             }
           }
@@ -840,9 +773,7 @@
     "/api/pages/{id}/convert": {
       "post": {
         "operationId": "postApiPagesByIdConvert",
-        "tags": [
-          "ai-safe"
-        ],
+        "tags": ["ai-safe"],
         "summary": "Convert a page to another type",
         "description": "Version-checked conversion. The expectedVersion field is the optimistic-lock token. Only explicitly implemented pairs are accepted; a lossy conversion returns a warning and keeps the original in revision history.",
         "requestBody": {
@@ -854,15 +785,7 @@
                 "properties": {
                   "targetType": {
                     "type": "string",
-                    "enum": [
-                      "rich",
-                      "html",
-                      "diagram",
-                      "markdown",
-                      "code",
-                      "file",
-                      "render"
-                    ]
+                    "enum": ["rich", "html", "diagram", "markdown", "code", "file", "render"]
                   },
                   "expectedVersion": {
                     "type": "integer",
@@ -870,10 +793,7 @@
                     "maximum": 9007199254740991
                   }
                 },
-                "required": [
-                  "targetType",
-                  "expectedVersion"
-                ]
+                "required": ["targetType", "expectedVersion"]
               }
             }
           }
@@ -907,9 +827,7 @@
     "/api/pages/{id}/move": {
       "post": {
         "operationId": "postApiPagesByIdMove",
-        "tags": [
-          "ai-safe"
-        ],
+        "tags": ["ai-safe"],
         "summary": "Move a page in the hierarchy",
         "requestBody": {
           "required": true,
@@ -936,10 +854,7 @@
                     "maximum": 9007199254740991
                   }
                 },
-                "required": [
-                  "newParentId",
-                  "newPosition"
-                ]
+                "required": ["newParentId", "newPosition"]
               }
             }
           }
@@ -967,9 +882,7 @@
     "/api/pages/{id}/duplicate": {
       "post": {
         "operationId": "postApiPagesByIdDuplicate",
-        "tags": [
-          "ai-safe"
-        ],
+        "tags": ["ai-safe"],
         "summary": "Duplicate a page",
         "responses": {
           "201": {
@@ -994,9 +907,7 @@
     "/api/pages/{id}/restore": {
       "post": {
         "operationId": "postApiPagesByIdRestore",
-        "tags": [
-          "ai-safe"
-        ],
+        "tags": ["ai-safe"],
         "summary": "Restore a trashed page",
         "description": "Returns a page from the trash, recovering its hierarchy, links and search text.",
         "responses": {

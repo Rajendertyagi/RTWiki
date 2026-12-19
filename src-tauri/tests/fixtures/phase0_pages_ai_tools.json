@@ -71,15 +71,7 @@
                 "pageType": {
                   "default": "rich",
                   "type": "string",
-                  "enum": [
-                    "rich",
-                    "html",
-                    "diagram",
-                    "markdown",
-                    "code",
-                    "file",
-                    "render"
-                  ]
+                  "enum": ["rich", "html", "diagram", "markdown", "code", "file", "render"]
                 },
                 "content": {
                   "default": "",
@@ -161,9 +153,7 @@
                   "type": "boolean"
                 }
               },
-              "required": [
-                "title"
-              ]
+              "required": ["title"]
             }
           }
         }
@@ -197,15 +187,7 @@
                       "pageType": {
                         "default": "rich",
                         "type": "string",
-                        "enum": [
-                          "rich",
-                          "html",
-                          "diagram",
-                          "markdown",
-                          "code",
-                          "file",
-                          "render"
-                        ]
+                        "enum": ["rich", "html", "diagram", "markdown", "code", "file", "render"]
                       },
                       "content": {
                         "default": "",
@@ -287,15 +269,11 @@
                         "type": "boolean"
                       }
                     },
-                    "required": [
-                      "title"
-                    ]
+                    "required": ["title"]
                   }
                 }
               },
-              "required": [
-                "pages"
-              ]
+              "required": ["pages"]
             }
           }
         }
@@ -325,9 +303,7 @@
                   }
                 }
               },
-              "required": [
-                "ids"
-              ]
+              "required": ["ids"]
             }
           }
         }
@@ -376,17 +352,11 @@
                         "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
                       }
                     },
-                    "required": [
-                      "newParentId",
-                      "newPosition",
-                      "id"
-                    ]
+                    "required": ["newParentId", "newPosition", "id"]
                   }
                 }
               },
-              "required": [
-                "moves"
-              ]
+              "required": ["moves"]
             }
           }
         }
@@ -416,9 +386,7 @@
                   }
                 }
               },
-              "required": [
-                "ids"
-              ]
+              "required": ["ids"]
             }
           }
         }
@@ -535,9 +503,7 @@
                   "type": "boolean"
                 }
               },
-              "required": [
-                "version"
-              ]
+              "required": ["version"]
             }
           }
         }
@@ -661,17 +627,10 @@
                 },
                 "language": {
                   "type": "string",
-                  "enum": [
-                    "mermaid",
-                    "plantuml",
-                    "graphviz"
-                  ]
+                  "enum": ["mermaid", "plantuml", "graphviz"]
                 }
               },
-              "required": [
-                "version",
-                "source"
-              ]
+              "required": ["version", "source"]
             }
           }
         }
@@ -701,15 +660,7 @@
               "properties": {
                 "targetType": {
                   "type": "string",
-                  "enum": [
-                    "rich",
-                    "html",
-                    "diagram",
-                    "markdown",
-                    "code",
-                    "file",
-                    "render"
-                  ]
+                  "enum": ["rich", "html", "diagram", "markdown", "code", "file", "render"]
                 },
                 "expectedVersion": {
                   "type": "integer",
@@ -717,10 +668,7 @@
                   "maximum": 9007199254740991
                 }
               },
-              "required": [
-                "targetType",
-                "expectedVersion"
-              ]
+              "required": ["targetType", "expectedVersion"]
             }
           }
         }
@@ -766,10 +714,7 @@
                   "maximum": 9007199254740991
                 }
               },
-              "required": [
-                "newParentId",
-                "newPosition"
-              ]
+              "required": ["newParentId", "newPosition"]
             }
           }
         }

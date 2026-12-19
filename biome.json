@@ -34,6 +34,12 @@
   },
   "overrides": [
     {
+      "includes": ["src-tauri/tests/fixtures/**"],
+      "linter": {
+        "enabled": false
+      }
+    },
+    {
       "includes": [
         "src/server/**",
         "tests/**",

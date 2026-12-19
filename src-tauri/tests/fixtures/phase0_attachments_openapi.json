@@ -4,9 +4,7 @@
     "/api/attachments": {
       "post": {
         "operationId": "postApiAttachments",
-        "tags": [
-          "ai-safe"
-        ],
+        "tags": ["ai-safe"],
         "summary": "Upload an attachment",
         "description": "Stores an image or document through the single shared ingest pipeline.",
         "requestBody": {
@@ -22,9 +20,7 @@
                     "description": "The file to upload."
                   }
                 },
-                "required": [
-                  "file"
-                ]
+                "required": ["file"]
               }
             }
           }
@@ -40,9 +36,7 @@
       },
       "get": {
         "operationId": "getApiAttachments",
-        "tags": [
-          "ai-safe"
-        ],
+        "tags": ["ai-safe"],
         "summary": "List living attachments",
         "description": "Returns a bounded attachment list with metadata only. limit and offset control the window.",
         "parameters": [
@@ -76,9 +70,7 @@
     "/api/attachments/{id}": {
       "get": {
         "operationId": "getApiAttachmentsById",
-        "tags": [
-          "ai-safe"
-        ],
+        "tags": ["ai-safe"],
         "summary": "Download an attachment by id",
         "description": "Returns the stored bytes. Documents are forced downloads with a blocking CSP.",
         "responses": {
@@ -104,9 +96,7 @@
     "/api/attachments/{id}/text": {
       "get": {
         "operationId": "getApiAttachmentsByIdText",
-        "tags": [
-          "ai-safe"
-        ],
+        "tags": ["ai-safe"],
         "summary": "Read an attachment’s extracted text",
         "description": "Returns extracted text as JSON, never as markup.",
         "responses": {
@@ -132,9 +122,7 @@
     "/api/attachments/{id}/markdown": {
       "get": {
         "operationId": "getApiAttachmentsByIdMarkdown",
-        "tags": [
-          "ai-safe"
-        ],
+        "tags": ["ai-safe"],
         "summary": "Convert an attachment to Markdown",
         "description": "Returns JSON text (never markup) for any server-convertible document. Legacy Office files are not convertible.",
         "responses": {

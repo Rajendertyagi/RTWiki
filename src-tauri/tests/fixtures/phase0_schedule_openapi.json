@@ -4,9 +4,7 @@
     "/api/schedule/entries": {
       "get": {
         "operationId": "getApiScheduleEntries",
-        "tags": [
-          "ai-safe"
-        ],
+        "tags": ["ai-safe"],
         "summary": "List schedule entries",
         "responses": {
           "200": {
@@ -18,9 +16,7 @@
     "/api/schedule/entries/{id}": {
       "get": {
         "operationId": "getApiScheduleEntriesById",
-        "tags": [
-          "ai-safe"
-        ],
+        "tags": ["ai-safe"],
         "summary": "Get a schedule entry by id",
         "responses": {
           "200": {
@@ -45,9 +41,7 @@
     "/api/schedule/reminders": {
       "get": {
         "operationId": "getApiScheduleReminders",
-        "tags": [
-          "ai-safe"
-        ],
+        "tags": ["ai-safe"],
         "summary": "List reminders",
         "responses": {
           "200": {
@@ -59,9 +53,7 @@
     "/api/schedule/reminders/{id}": {
       "get": {
         "operationId": "getApiScheduleRemindersById",
-        "tags": [
-          "ai-safe"
-        ],
+        "tags": ["ai-safe"],
         "summary": "Get a reminder by id",
         "responses": {
           "200": {

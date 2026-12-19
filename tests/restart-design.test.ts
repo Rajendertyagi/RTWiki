@@ -49,14 +49,11 @@ describe('ownership is a process relationship, not a file', () => {
     'src-tauri/src/sidecar/mod.rs',
     'src-tauri/src/sidecar/settings.rs',
     'src-tauri/src/sidecar/health.rs',
-    'src-tauri/src/sidecar/process.rs',
+    'src-tauri/src/sidecar/process.rs'
   ]
     .map((path) => readFileSync(path, 'utf8'))
     .join('\n')
-  const shell = [
-    'src-tauri/src/lib.rs',
-    'src-tauri/src/desktop/backend.rs',
-  ]
+  const shell = ['src-tauri/src/lib.rs', 'src-tauri/src/desktop/backend.rs']
     .map((path) => readFileSync(path, 'utf8'))
     .join('\n')
 

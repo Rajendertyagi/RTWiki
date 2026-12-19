@@ -26,10 +26,7 @@
                   "description": "Optional page title; defaults to the file name."
                 },
                 "parentId": {
-                  "type": [
-                    "string",
-                    "null"
-                  ],
+                  "type": ["string", "null"],
                   "format": "uuid",
                   "description": "Optional living parent page id; omitted or null creates a root page."
                 },
@@ -38,10 +35,7 @@
                   "description": "Optional import source label."
                 },
                 "icon": {
-                  "type": [
-                    "string",
-                    "null"
-                  ],
+                  "type": ["string", "null"],
                   "enum": [
                     "note",
                     "book",
@@ -63,10 +57,7 @@
                   "description": "Optional per-page icon for a converted page."
                 },
                 "color": {
-                  "type": [
-                    "string",
-                    "null"
-                  ],
+                  "type": ["string", "null"],
                   "enum": [
                     "gray",
                     "red",
@@ -84,9 +75,7 @@
                   "description": "Optional per-page Mantine colour token for a converted page."
                 }
               },
-              "required": [
-                "file"
-              ]
+              "required": ["file"]
             }
           }
         }

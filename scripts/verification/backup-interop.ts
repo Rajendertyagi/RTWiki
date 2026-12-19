@@ -81,9 +81,7 @@ function fingerprint(db: ReturnType<typeof initDatabase>) {
     attachments: db
       .query('SELECT id, byte_size, length(data) AS stored FROM attachments ORDER BY id')
       .all(),
-    provenance: db
-      .query('SELECT id, original_name FROM import_sources ORDER BY id')
-      .all(),
+    provenance: db.query('SELECT id, original_name FROM import_sources ORDER BY id').all(),
     revisions: db
       .query('SELECT id, page_id, version, title, content FROM page_revisions ORDER BY id')
       .all(),
@@ -96,13 +94,9 @@ function fingerprint(db: ReturnType<typeof initDatabase>) {
     links: db
       .query('SELECT source_id, target_id FROM page_links ORDER BY source_id, target_id')
       .all(),
-    schedule: db
-      .query('SELECT id, title, start_time FROM schedule_entries ORDER BY id')
-      .all(),
+    schedule: db.query('SELECT id, title, start_time FROM schedule_entries ORDER BY id').all(),
     settings: db.query('SELECT key, value FROM settings ORDER BY key').all(),
-    search: db
-      .query('SELECT page_id, title, content FROM search_index ORDER BY page_id')
-      .all(),
+    search: db.query('SELECT page_id, title, content FROM search_index ORDER BY page_id').all(),
     port: db.query("SELECT value FROM settings WHERE key = 'server.port'").get() ?? null
   }
 }

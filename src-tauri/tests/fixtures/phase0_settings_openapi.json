@@ -4,9 +4,7 @@
     "/api/settings/server": {
       "get": {
         "operationId": "getApiSettingsServer",
-        "tags": [
-          "ai-safe"
-        ],
+        "tags": ["ai-safe"],
         "summary": "Read server settings",
         "responses": {
           "200": {
@@ -18,9 +16,7 @@
     "/api/settings/desktop": {
       "get": {
         "operationId": "getApiSettingsDesktop",
-        "tags": [
-          "ai-safe"
-        ],
+        "tags": ["ai-safe"],
         "summary": "Read desktop settings",
         "responses": {
           "200": {
@@ -32,9 +28,7 @@
     "/api/settings/appearance": {
       "get": {
         "operationId": "getApiSettingsAppearance",
-        "tags": [
-          "ai-safe"
-        ],
+        "tags": ["ai-safe"],
         "summary": "Read appearance settings and available themes",
         "responses": {
           "200": {
@@ -46,9 +40,7 @@
     "/api/settings/ai-tools": {
       "get": {
         "operationId": "getApiSettingsAiTools",
-        "tags": [
-          "ai-safe"
-        ],
+        "tags": ["ai-safe"],
         "summary": "Read AI tool exposure settings",
         "responses": {
           "200": {

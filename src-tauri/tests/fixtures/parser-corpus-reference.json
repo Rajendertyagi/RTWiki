@@ -381,9 +381,7 @@
     "images": [],
     "markdown": "---\ntitle: \"Spike EPUB\"\n---\n\nSPIKE_TOKEN_EPUB chapter text.",
     "conversion": "ok",
-    "warnings": [
-      "parts_not_read"
-    ]
+    "warnings": ["parts_not_read"]
   },
   {
     "name": "multi-page.pdf",

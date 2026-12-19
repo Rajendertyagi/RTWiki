@@ -14,7 +14,7 @@ describe('window reveal is health-gated', () => {
   const main = [
     readFileSync('src-tauri/src/lib.rs', 'utf8'),
     readFileSync('src-tauri/src/desktop/backend.rs', 'utf8'),
-    readFileSync('src-tauri/src/desktop/window.rs', 'utf8'),
+    readFileSync('src-tauri/src/desktop/window.rs', 'utf8')
   ].join('\n')
 
   it('reveals on the frontend app_ready signal', () => {
