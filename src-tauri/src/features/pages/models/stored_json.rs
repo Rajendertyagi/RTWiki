@@ -417,3 +417,77 @@ fn release_values(worklist: &mut Vec<Value>) {
     }
   }
 }
+
+/// Edge cases of the stored-JSON reader. Test-only: the parser above is not
+/// changed by this module.
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use serde_json::json;
+
+  fn parse(input: &str) -> Option<Value> {
+    parse_stored_json(input)
+  }
+
+  #[test]
+  fn numbers_keep_their_json_shapes() {
+    // Negative zero parses as a number equal to zero.
+    let negative_zero = parse("-0").expect("-0 parses");
+    assert!(matches!(negative_zero, Value::Number(_)));
+    assert_eq!(negative_zero.as_f64(), Some(0.0));
+
+    // Integers beyond 2^53 stay exact (serde_json stores u64/i64 exactly
+    // unless arbitrary_precision is enabled, which this crate does not use).
+    let big = parse("9007199254740993").expect("big integer parses");
+    assert_eq!(big, json!(9007199254740993u64));
+    assert_eq!(big.to_string(), "9007199254740993");
+
+    // Ordinary and extreme-but-finite exponents.
+    assert_eq!(parse("1e2"), Some(json!(100.0)));
+    assert_eq!(parse("2.5E-3"), Some(json!(0.0025)));
+    assert!(parse("1e308").is_some(), "a finite extreme exponent parses");
+    // Out-of-range exponents are refused, not silently turned into inf.
+    assert_eq!(parse("1e999"), None);
+
+    // Grammar refusals.
+    assert_eq!(parse("01"), None);
+    assert_eq!(parse("1."), None);
+    assert_eq!(parse("-"), None);
+  }
+
+  #[test]
+  fn unicode_escapes_and_surrogates() {
+    assert_eq!(parse(r#""\uD83D\uDE00""#), Some(json!("😀")));
+    assert_eq!(parse(r#""\u00e9""#), Some(json!("é")));
+    // Unpaired surrogates become the replacement character, never a crash.
+    assert_eq!(parse(r#""\uD800""#), Some(json!("\u{FFFD}")));
+    assert_eq!(parse(r#""\uDC00""#), Some(json!("\u{FFFD}")));
+    assert_eq!(parse(r#""\uD800x""#), Some(json!("\u{FFFD}x")));
+    // Truncated escapes are refused.
+    assert_eq!(parse(r#""\u12""#), None);
+  }
+
+  #[test]
+  fn deep_nesting_beyond_serde_json_default_limit() {
+    // serde_json's recursive parser stops at its 128-level recursion limit;
+    // this reader is iterative, so a much deeper document still parses and
+    // releases.
+    let depth = 1_000;
+    let deep = format!("{}{}", "[".repeat(depth), "]".repeat(depth));
+    assert!(serde_json::from_str::<Value>(&deep).is_err());
+    let parsed = parse(&deep).expect("the iterative reader handles it");
+    assert_eq!(parsed.to_string(), deep, "the whole nest survives");
+    release_stored_json(parsed);
+  }
+
+  #[test]
+  fn object_key_order_survives_a_round_trip() {
+    // preserve_order keeps insertion order, which the editor's block JSON
+    // relies on.
+    let input = r#"{"zeta":1,"alpha":2,"middle":{"b":1,"a":2}}"#;
+    let parsed = parse(input).expect("parses");
+    assert_eq!(parsed.to_string(), input);
+    let keys: Vec<&String> = parsed.as_object().expect("object").keys().collect();
+    assert_eq!(keys, ["zeta", "alpha", "middle"]);
+  }
+}
