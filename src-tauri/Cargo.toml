@@ -121,15 +121,19 @@ tower = { version = "0.5", features = ["util"] }
 # Release profile (plan §3.6): thin LTO + single codegen unit for speed.
 # `panic = "unwind"` is Cargo's default and is kept explicitly (owner
 # decision): `panic = "abort"` disables unwinding/cleanup with no measured
-# RTWiki benefit. `strip = true` trades symbols for size; keep a separate
-# symbol artifact for crash diagnosis in the packaging phase.
-# `debug = "line-tables-only"` keeps just file/line tables in the PDB so a
-# release panic backtrace is readable. It adds no code and no data to the
-# loaded image, so runtime speed and RAM are unchanged; `strip = true` still
-# keeps the shipped executable symbol-free.
+# RTWiki benefit.
+# `debug = "line-tables-only"` keeps just file/line tables so a release
+# panic backtrace is readable. It adds no code and no data to the loaded
+# image, so runtime speed and RAM are unchanged. On MSVC the debug info
+# lives in the separate rtwiki.pdb (uploaded as the symbol artifact), not
+# in the shipped executable.
+# `strip` is deliberately left unset (its default, "none"): per the rustc
+# Book (-C strip), `strip = true` also strips the PDB on MSVC, which would
+# throw away exactly those line tables and defeat the symbol artifact. No
+# size win is lost by keeping it: the portable ZIP ships only the
+# executable, never the PDB.
 [profile.release]
 lto = "thin"
 codegen-units = 1
-strip = true
 panic = "unwind"
 debug = "line-tables-only"
