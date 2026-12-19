@@ -33,11 +33,18 @@ jobs:
         id: version
         run: bun scripts/ci/app-version.ts --github-output
 
-      - name: Select Rust 1.100.0 toolchain
+      # The toolchain is pinned once in the committed rust-toolchain.toml
+      # (channel, minimal profile, clippy + rustfmt components); rustup
+      # honours it and installs it on demand.
+      - name: Rust toolchain (from rust-toolchain.toml)
         shell: pwsh
         run: |
-          rustup toolchain install 1.100.0 --profile minimal
-          rustup default 1.100.0
+          $active = (rustup show active-toolchain) -join ' '
+          Write-Host $active
+          if ($active -notmatch 'overridden by' -or $active -notmatch 'rust-toolchain\.toml') {
+            Write-Host "ERROR: rust-toolchain.toml is not in effect (active: $active). Refusing to build with an unpinned Rust toolchain."
+            exit 1
+          }
           rustc --version
           cargo --version
       - name: Cache Rust build

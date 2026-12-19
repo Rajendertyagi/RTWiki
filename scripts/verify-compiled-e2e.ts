@@ -46,11 +46,13 @@ import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
+  decideMissingExe,
   decidePortAction,
   findStaleInputs,
   isAppImageName,
   parseListeningPids,
   parseTasklistImageName,
+  pollUntil,
   resolveBuildInputs,
   type StaleChild
 } from './lib/compiled-e2e-guards.js'
@@ -71,6 +73,13 @@ const BUILD_DIR = process.env.RTWiki_E2E_BUILD_DIR ?? join(import.meta.dir, '..'
 // package directory holding RTWiki.exe + RTWikiServer.exe + web/.
 const EXE_PATH = process.env.RTWiki_E2E_EXE ?? join(BUILD_DIR, 'RTWiki.exe')
 const WEB_DIR = process.env.RTWiki_E2E_WEB_DIR ?? join(BUILD_DIR, 'web')
+// Why a run was requested even if the executable is missing. A bare local
+// invocation has none of these and may skip; anything here turns the skip into
+// a failure, because a green exit would claim a run that never happened.
+const REQUESTED_BY: string[] = []
+if (process.env.CI) REQUESTED_BY.push('CI')
+if (process.env.RTWiki_E2E_EXE) REQUESTED_BY.push('RTWiki_E2E_EXE')
+if (process.env.RTWiki_E2E_BUILD_DIR) REQUESTED_BY.push('RTWiki_E2E_BUILD_DIR')
 // The Tauri shell needs `--browser` to run without a window (the Bun sidecar
 // does not know the flag). Set RTWiki_E2E_SHELL=1 when EXE_PATH is the shell.
 const SHELL_MODE = process.env.RTWiki_E2E_SHELL === '1'
@@ -342,7 +351,12 @@ function collectBuildInputs(): string[] {
 
 async function main(): Promise<void> {
   if (!existsSync(EXE_PATH)) {
-    console.log(`SKIP: no build at ${EXE_PATH}. Run \`bun run build\` first.`)
+    const decision = decideMissingExe({ exePath: EXE_PATH, requestedBy: REQUESTED_BY })
+    if (decision.action === 'fail') {
+      console.error(`FAIL: ${decision.message}`)
+      process.exit(1)
+    }
+    console.log(decision.message)
     process.exit(0)
   }
   if (!existsSync(WEB_DIR)) {
@@ -1264,15 +1278,25 @@ async function main(): Promise<void> {
     )
 
     // The server stops itself after a restore, so nothing more can be asked of it
-    // over HTTP. What remains is on disk, and that is what the rest checks.
-    await Bun.sleep(1500)
-    let stillListening = true
-    try {
-      await fetch(`${BASE}/health`, { signal: AbortSignal.timeout(500) })
-    } catch {
-      stillListening = false
-    }
-    check('the server shut itself down after the restore', stillListening === false)
+    // over HTTP. What remains is on disk, and that is what the rest checks. The
+    // poll returns the moment /health refuses connections: a fixed sleep is
+    // either too short on a slow runner (a flake) or wasted time on a fast one.
+    const shutdownPoll = await pollUntil(
+      async () => {
+        try {
+          await fetch(`${BASE}/health`, { signal: AbortSignal.timeout(500) })
+          return false
+        } catch {
+          return true
+        }
+      },
+      { timeoutMs: 10_000, intervalMs: 250 }
+    )
+    check(
+      'the server shut itself down after the restore',
+      shutdownPoll.reached,
+      `still listening after ${shutdownPoll.waitedMs} ms`
+    )
 
     const dataDir = join(stage, 'data')
     const preRestores = existsSync(dataDir)

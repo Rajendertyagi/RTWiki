@@ -48,14 +48,19 @@ jobs:
         id: version
         run: bun scripts/ci/app-version.ts --github-output
 
-      # windows-latest images ship rustup; the exact version is pinned by
-      # the committed rust-toolchain.toml. Install it explicitly here so
-      # the version checks below report the version actually used to build.
-      - name: Select Rust 1.100.0 toolchain
+      # One toolchain pin for the whole repository: rust-toolchain.toml names
+      # the channel, the minimal profile and the clippy/rustfmt components, and
+      # rustup installs it on demand. This step only proves which is active, so
+      # the version checks below report what actually built the app.
+      - name: Rust toolchain (from rust-toolchain.toml)
         shell: pwsh
         run: |
-          rustup toolchain install 1.100.0 --profile minimal
-          rustup default 1.100.0
+          $active = (rustup show active-toolchain) -join ' '
+          Write-Host $active
+          if ($active -notmatch 'overridden by' -or $active -notmatch 'rust-toolchain\.toml') {
+            Write-Host "ERROR: rust-toolchain.toml is not in effect (active: $active). Refusing to build with an unpinned Rust toolchain."
+            exit 1
+          }
           rustc --version
           cargo --version
 

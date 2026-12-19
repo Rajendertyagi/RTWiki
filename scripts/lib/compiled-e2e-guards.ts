@@ -171,3 +171,94 @@ export function decidePortAction(probe: PortProbe, envVarName = 'RTWiki_E2E_PORT
       ` Stop that process, or set ${envVarName} to a free port.`
   }
 }
+
+/** Whether a compiled-e2e run pointed at a missing executable should run at all. */
+export interface MissingExeRequest {
+  /** The executable path the run would use. */
+  exePath: string
+  /**
+   * Environment variable names (or `CI`) that explicitly asked for this run.
+   * Empty means a bare local invocation with nothing configured.
+   */
+  requestedBy: string[]
+}
+
+export type MissingExeDecision =
+  | { action: 'skip'; message: string }
+  | { action: 'fail'; message: string }
+
+/**
+ * Decide what a missing compiled executable means.
+ *
+ * Locally, with nothing configured, there is simply no build to test, so a
+ * skip with a hint is friendly and honest. But when CI or an explicit
+ * `RTWiki_E2E_EXE` / `RTWiki_E2E_BUILD_DIR` requested the run, the absence is a
+ * configuration error: exiting 0 would report a green run that never happened,
+ * which is exactly the silent pass this check exists to prevent.
+ */
+export function decideMissingExe(request: MissingExeRequest): MissingExeDecision {
+  if (request.requestedBy.length > 0) {
+    return {
+      action: 'fail',
+      message:
+        `no executable at ${request.exePath}, but a run was requested by ` +
+        `${request.requestedBy.join(', ')}. Build it first (\`bun run build\`), ` +
+        'or point the variable at an existing artifact.'
+    }
+  }
+  return {
+    action: 'skip',
+    message: `SKIP: no build at ${request.exePath}. Run \`bun run build\` first.`
+  }
+}
+
+/** Options for {@link pollUntil}. Clock and sleep are injectable for tests. */
+export interface PollOptions {
+  /** Upper bound on how long to keep probing. */
+  timeoutMs: number
+  /** Pause between probes, shortened so the poll never sleeps past the deadline. */
+  intervalMs: number
+  /** Monotonic-ish clock; defaults to `Date.now`. */
+  now?: () => number
+  /** Sleep function; defaults to a real timer. */
+  sleep?: (ms: number) => Promise<void>
+}
+
+/** How a bounded poll finished. */
+export interface PollOutcome {
+  /** True when the probe reported the condition before the deadline. */
+  reached: boolean
+  /** Milliseconds spent probing, by the injected clock. */
+  waitedMs: number
+  /** How many probes ran. */
+  attempts: number
+}
+
+/**
+ * Probe until it reports the condition, bounded by `timeoutMs`.
+ *
+ * `probe` resolves true once the condition holds - for the backup-restore
+ * check, once `/health` refuses connections because the server shut itself
+ * down. The poll returns at the first true probe instead of sleeping a fixed
+ * delay, so a fast shutdown costs one probe while a slow runner still gets the
+ * full budget. A probe runs at the deadline too, so a condition reached exactly
+ * there is not missed.
+ */
+export async function pollUntil(
+  probe: () => Promise<boolean>,
+  options: PollOptions
+): Promise<PollOutcome> {
+  const now = options.now ?? Date.now
+  const sleep =
+    options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)))
+  const start = now()
+  const deadline = start + options.timeoutMs
+  let attempts = 0
+  while (true) {
+    attempts++
+    if (await probe()) return { reached: true, waitedMs: now() - start, attempts }
+    const remaining = deadline - now()
+    if (remaining <= 0) return { reached: false, waitedMs: now() - start, attempts }
+    await sleep(Math.min(options.intervalMs, remaining))
+  }
+}

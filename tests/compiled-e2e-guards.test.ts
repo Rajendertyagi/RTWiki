@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'bun:test'
 import {
+  decideMissingExe,
   decidePortAction,
   findStaleInputs,
   isAppImageName,
   type PortProbe,
   parseListeningPids,
   parseTasklistImageName,
+  pollUntil,
   resolveBuildInputs
 } from '../scripts/lib/compiled-e2e-guards.js'
 
@@ -220,5 +222,109 @@ describe('decidePortAction', () => {
     )
     expect(decision.action).toBe('fail')
     if (decision.action === 'fail') expect(decision.message).toContain('not the RTWiki executable')
+  })
+})
+
+describe('decideMissingExe', () => {
+  const exePath = 'build/server/RTWiki.exe'
+
+  it('skips a bare local run with nothing configured', () => {
+    const decision = decideMissingExe({ exePath, requestedBy: [] })
+    expect(decision.action).toBe('skip')
+    if (decision.action === 'skip') {
+      expect(decision.message).toContain('SKIP')
+      expect(decision.message).toContain(exePath)
+    }
+  })
+
+  it('fails in CI instead of passing green without a run', () => {
+    const decision = decideMissingExe({ exePath, requestedBy: ['CI'] })
+    expect(decision.action).toBe('fail')
+    if (decision.action === 'fail') expect(decision.message).toContain('CI')
+  })
+
+  it('fails when the executable was named explicitly', () => {
+    const decision = decideMissingExe({ exePath, requestedBy: ['RTWiki_E2E_EXE'] })
+    expect(decision.action).toBe('fail')
+    if (decision.action === 'fail') {
+      expect(decision.message).toContain('RTWiki_E2E_EXE')
+      expect(decision.message).toContain(exePath)
+    }
+  })
+
+  it('fails when only the build directory was named explicitly', () => {
+    expect(decideMissingExe({ exePath, requestedBy: ['RTWiki_E2E_BUILD_DIR'] }).action).toBe('fail')
+  })
+
+  it('names every requester so the fix is obvious', () => {
+    const decision = decideMissingExe({
+      exePath,
+      requestedBy: ['CI', 'RTWiki_E2E_EXE', 'RTWiki_E2E_BUILD_DIR']
+    })
+    expect(decision.action).toBe('fail')
+    if (decision.action === 'fail') {
+      expect(decision.message).toContain('CI, RTWiki_E2E_EXE, RTWiki_E2E_BUILD_DIR')
+    }
+  })
+})
+
+describe('pollUntil', () => {
+  function fakeClock(): {
+    now: () => number
+    sleep: (ms: number) => Promise<void>
+    sleeps: number[]
+  } {
+    let t = 0
+    const sleeps: number[] = []
+    return {
+      now: () => t,
+      sleep: async (ms) => {
+        sleeps.push(ms)
+        t += ms
+      },
+      sleeps
+    }
+  }
+
+  it('exits as soon as the probe reports the condition, not after the timeout', async () => {
+    const clock = fakeClock()
+    const results = [false, false, true]
+    const outcome = await pollUntil(async () => results.shift() ?? true, {
+      timeoutMs: 10_000,
+      intervalMs: 250,
+      now: clock.now,
+      sleep: clock.sleep
+    })
+    expect(outcome.reached).toBe(true)
+    expect(outcome.attempts).toBe(3)
+    // Two intervals, not the 40 a full 10 s wait would need.
+    expect(clock.sleeps).toEqual([250, 250])
+    expect(outcome.waitedMs).toBe(500)
+  })
+
+  it('reports not reached once the deadline passes, never sleeping past it', async () => {
+    const clock = fakeClock()
+    const outcome = await pollUntil(async () => false, {
+      timeoutMs: 300,
+      intervalMs: 250,
+      now: clock.now,
+      sleep: clock.sleep
+    })
+    expect(outcome.reached).toBe(false)
+    expect(clock.sleeps).toEqual([250, 50])
+    expect(outcome.waitedMs).toBe(300)
+  })
+
+  it('still counts a probe at the deadline', async () => {
+    const clock = fakeClock()
+    const results = [false, false, true]
+    const outcome = await pollUntil(async () => results.shift() ?? false, {
+      timeoutMs: 300,
+      intervalMs: 250,
+      now: clock.now,
+      sleep: clock.sleep
+    })
+    expect(outcome.reached).toBe(true)
+    expect(outcome.attempts).toBe(3)
   })
 })
