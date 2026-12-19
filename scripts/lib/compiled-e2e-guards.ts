@@ -143,8 +143,11 @@ export type PortDecision =
  * process. The PID must still own the port, so a recycled PID is never killed:
  * if the recorded PID no longer belongs to the listener, the script fails and
  * names the actual owner.
+ *
+ * `envVarName` is the variable the caller reads its port from, named in the
+ * failure hint so it matches the script's own configuration.
  */
-export function decidePortAction(probe: PortProbe): PortDecision {
+export function decidePortAction(probe: PortProbe, envVarName = 'RTWiki_E2E_PORT'): PortDecision {
   if (probe.bindable) return { action: 'proceed' }
   const stale = probe.staleChild
   if (stale?.isApp && !stale.parentAlive && probe.owningPids.includes(stale.pid)) {
@@ -165,6 +168,6 @@ export function decidePortAction(probe: PortProbe): PortDecision {
     message:
       `port ${probe.port} is already in use (owning PID: ${owners}).` +
       context +
-      ' Stop that process, or set RTWiki_E2E_PORT to a free port.'
+      ` Stop that process, or set ${envVarName} to a free port.`
   }
 }

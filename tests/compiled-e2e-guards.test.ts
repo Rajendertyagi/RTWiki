@@ -149,6 +149,26 @@ describe('decidePortAction', () => {
     if (decision.action === 'fail') expect(decision.message).toContain('1234')
   })
 
+  it('defaults the hint to RTWiki_E2E_PORT', () => {
+    const decision = decidePortAction(probe({ bindable: false }))
+    expect(decision.action).toBe('fail')
+    if (decision.action === 'fail') {
+      expect(decision.message).toContain('set RTWiki_E2E_PORT to a free port')
+    }
+  })
+
+  it('names the caller-supplied port variable in the hint', () => {
+    const decision = decidePortAction(
+      probe({ bindable: false, owningPids: [1234] }),
+      'RTWiki_OPENAPI_E2E_PORT'
+    )
+    expect(decision.action).toBe('fail')
+    if (decision.action === 'fail') {
+      expect(decision.message).toContain('set RTWiki_OPENAPI_E2E_PORT to a free port')
+      expect(decision.message).not.toContain('set RTWiki_E2E_PORT to a free port')
+    }
+  })
+
   it('says so when no owning PID could be determined', () => {
     const decision = decidePortAction(probe({ bindable: false }))
     expect(decision.action).toBe('fail')

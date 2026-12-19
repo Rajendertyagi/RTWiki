@@ -14,10 +14,12 @@
  * ai-safe tag survives into the generated document.
  */
 
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync } from 'node:fs'
+import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { decidePortAction, parseListeningPids } from './lib/compiled-e2e-guards.js'
 
 const PORT = Number(process.env.RTWiki_OPENAPI_E2E_PORT ?? 8201)
 const BASE = `http://127.0.0.1:${PORT}`
@@ -47,10 +49,53 @@ function containsNodeModules(dir: string): boolean {
   return false
 }
 
+/** True when nothing holds 127.0.0.1:port, i.e. the app could bind it now. */
+async function canBindPort(port: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const probe = createServer()
+    probe.unref()
+    probe.once('error', () => resolve(false))
+    probe.listen({ port, host: '127.0.0.1' }, () => {
+      probe.close(() => resolve(true))
+    })
+  })
+}
+
+/** PIDs LISTENING on `port`, from netstat (empty when it reports none). */
+function listeningPids(port: number): number[] {
+  const res = spawnSync('netstat', ['-ano', '-p', 'TCP'], { encoding: 'utf8', windowsHide: true })
+  return parseListeningPids(typeof res.stdout === 'string' ? res.stdout : '', port)
+}
+
 async function main(): Promise<void> {
   const exePath = join(BUILD_DIR, 'RTWiki.exe')
   if (!existsSync(exePath)) {
     console.error('FAIL: no compiled executable. Run `bun run build` first.')
+    process.exit(1)
+  }
+
+  // Probe the port BEFORE staging or spawning, as verify-compiled-e2e.ts does.
+  // The old pre-loop asked /health whether anything was there and then tried to
+  // stop its own not-yet-spawned child, so a listener left by an earlier run was
+  // never freed and the readiness poll below accepted its /health, running the
+  // suite against a previous build. This script records no child PID, so it never
+  // kills anything: an occupied port is reported with its owning PID and the run
+  // stops.
+  const bindable = await canBindPort(PORT)
+  let owningPids: number[] = []
+  if (!bindable) owningPids = listeningPids(PORT)
+  const portDecision = decidePortAction(
+    { port: PORT, bindable, owningPids, staleChild: null },
+    'RTWiki_OPENAPI_E2E_PORT'
+  )
+  if (portDecision.action !== 'proceed') {
+    console.error(
+      `FAIL: ${
+        portDecision.action === 'fail'
+          ? portDecision.message
+          : `port ${PORT} is held by PID ${portDecision.pid}`
+      }`
+    )
     process.exit(1)
   }
 
@@ -89,26 +134,29 @@ async function main(): Promise<void> {
     })
   }
 
-  // Free the port if a previous run left a server behind.
-  for (let i = 0; i < 10; i++) {
-    try {
-      await fetch(`${BASE}/health`, { signal: AbortSignal.timeout(500) })
-    } catch {
-      break
-    }
-    stopServer()
-    await Bun.sleep(300)
-  }
-
-  server = spawn(exePath, ['--no-open', '--port', String(PORT)], {
+  // Spawn the STAGED copy, not the repo-adjacent build: the whole point of the
+  // stage is that it has no node_modules, and running the original from `stage`
+  // as its working directory wrote data/ back into build/server.
+  server = spawn(join(stage, 'RTWiki.exe'), ['--no-open', '--port', String(PORT)], {
     cwd: stage,
     stdio: 'ignore',
     windowsHide: true
   })
 
+  // A child that has already exited cannot become ready: stop polling instead
+  // of waiting out the full 30 s. `exitCode` covers a child that started and
+  // died; the error/exit events also cover one that never started.
+  let childGone = false
+  server.once('error', () => {
+    childGone = true
+  })
+  server.once('exit', () => {
+    childGone = true
+  })
   let ready = false
   for (let i = 0; i < 60; i++) {
     await Bun.sleep(500)
+    if (childGone || server.exitCode !== null) break
     try {
       const res = await fetch(`${BASE}/health`)
       if (res.ok) {
@@ -122,7 +170,8 @@ async function main(): Promise<void> {
   if (!ready) {
     stopServer()
     rmSync(stage, { recursive: true, force: true })
-    console.error('FAIL: the compiled server did not become ready')
+    const exitDetail = server.exitCode !== null ? ` (it exited with code ${server.exitCode})` : ''
+    console.error(`FAIL: the compiled server did not become ready${exitDetail}`)
     process.exit(1)
   }
 
