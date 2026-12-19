@@ -12,17 +12,17 @@ async fn restore_moves_the_database_and_its_wal_sidecars_aside() {
   insert_page(&fx.worker, "p1", "Kept").await;
   take_backup(&fx).await;
 
-  let ops = RecordingOps::new();
+  let ops = Arc::new(RecordingOps::new());
   let now = chrono::DateTime::parse_from_rfc3339("2026-12-16T12:34:56.789Z")
     .expect("timestamp")
     .with_timezone(&chrono::Utc);
   let outcome = perform_restore_with(
-    &fx.worker,
-    &fx.data_dir(),
-    "rtwiki-backup-daily",
+    fx.worker.clone(),
+    fx.data_dir(),
+    "rtwiki-backup-daily".to_string(),
     shared_logger(&fx.logger),
     now,
-    &ops,
+    ops.clone(),
     DEADLINE,
   )
   .await;
@@ -67,14 +67,14 @@ async fn a_held_backup_gate_refuses_the_restore_before_anything_moves() {
   take_backup(&fx).await;
 
   let held = backup_gate().acquire().await;
-  let ops = RecordingOps::new();
+  let ops = Arc::new(RecordingOps::new());
   let outcome = perform_restore_with(
-    &fx.worker,
-    &fx.data_dir(),
-    "rtwiki-backup-daily",
+    fx.worker.clone(),
+    fx.data_dir(),
+    "rtwiki-backup-daily".to_string(),
     shared_logger(&fx.logger),
     chrono::Utc::now(),
-    &ops,
+    ops,
     Duration::from_millis(50),
   )
   .await;
@@ -118,15 +118,15 @@ async fn a_restore_spends_one_deadline_across_its_stages() {
     drop(held);
   });
 
-  let ops = RecordingOps::new();
+  let ops = Arc::new(RecordingOps::new());
   let started = Instant::now();
   let outcome = perform_restore_with(
-    &fx.worker,
-    &fx.data_dir(),
-    "rtwiki-backup-daily",
+    fx.worker.clone(),
+    fx.data_dir(),
+    "rtwiki-backup-daily".to_string(),
     shared_logger(&fx.logger),
     chrono::Utc::now(),
-    &ops,
+    ops,
     Duration::from_millis(400),
   )
   .await;
@@ -166,9 +166,9 @@ async fn a_second_restore_of_the_same_slot_is_possible() {
   take_backup(&fx).await;
 
   let first = perform_restore(
-    &fx.worker,
-    &fx.data_dir(),
-    "rtwiki-backup-daily",
+    fx.worker.clone(),
+    fx.data_dir(),
+    "rtwiki-backup-daily".to_string(),
     shared_logger(&fx.logger),
     chrono::Utc::now(),
   )
@@ -185,9 +185,9 @@ async fn a_second_restore_of_the_same_slot_is_possible() {
     .expect("reopen"),
   );
   let second = perform_restore(
-    &worker,
-    &fx.data_dir(),
-    "rtwiki-backup-daily",
+    worker,
+    fx.data_dir(),
+    "rtwiki-backup-daily".to_string(),
     shared_logger(&fx.logger),
     chrono::Utc::now(),
   )

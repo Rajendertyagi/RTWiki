@@ -134,14 +134,14 @@ async fn a_partial_copy_rolls_back_keeps_the_backup_and_reopens_the_database() {
   let backup_bytes = std::fs::read(&backup).expect("backup bytes");
   insert_page(&fx.worker, "p2", "After").await;
 
-  let ops = FaultyOps::new(Some(CopyFailure::AfterPartialWrite));
+  let ops = Arc::new(FaultyOps::new(Some(CopyFailure::AfterPartialWrite)));
   let outcome = perform_restore_with(
-    &fx.worker,
-    &fx.data_dir(),
-    "rtwiki-backup-daily",
+    fx.worker.clone(),
+    fx.data_dir(),
+    "rtwiki-backup-daily".to_string(),
     shared_logger(&fx.logger),
     chrono::Utc::now(),
-    &ops,
+    ops,
     DEADLINE,
   )
   .await;
@@ -181,14 +181,14 @@ async fn a_copy_that_never_creates_the_destination_also_rolls_back() {
   take_backup(&fx).await;
   insert_page(&fx.worker, "p2", "After").await;
 
-  let ops = FaultyOps::new(Some(CopyFailure::BeforeCreating));
+  let ops = Arc::new(FaultyOps::new(Some(CopyFailure::BeforeCreating)));
   let outcome = perform_restore_with(
-    &fx.worker,
-    &fx.data_dir(),
-    "rtwiki-backup-daily",
+    fx.worker.clone(),
+    fx.data_dir(),
+    "rtwiki-backup-daily".to_string(),
     shared_logger(&fx.logger),
     chrono::Utc::now(),
-    &ops,
+    ops,
     DEADLINE,
   )
   .await;
@@ -211,12 +211,12 @@ async fn a_failed_rollback_leaves_the_database_closed_and_says_so() {
   let mut ops = FaultyOps::new(Some(CopyFailure::BeforeCreating));
   ops.fail_rollback = true;
   let outcome = perform_restore_with(
-    &fx.worker,
-    &fx.data_dir(),
-    "rtwiki-backup-daily",
+    fx.worker.clone(),
+    fx.data_dir(),
+    "rtwiki-backup-daily".to_string(),
     shared_logger(&fx.logger),
     chrono::Utc::now(),
-    &ops,
+    Arc::new(ops),
     DEADLINE,
   )
   .await;

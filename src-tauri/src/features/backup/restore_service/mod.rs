@@ -50,7 +50,7 @@ pub use candidate::{inspect_backup, resolve_backup_candidate};
 pub use file_ops::{durable_copy, RealRestoreFileOps, RestoreFileOps, RESTORE_PARTIAL_FILENAME};
 pub use gate::{restore_gate, RestoreGate, RestoreGuard, SwapGuard};
 pub use leftovers::{assess_restore_leftovers, interrupted_restore_message, RestoreLeftover};
-pub use perform::{perform_restore, perform_restore_with};
+pub use perform::{perform_restore, perform_restore_with, spawn_restore, spawn_restore_with};
 pub use types::{
   default_restore_deadline, pre_restore_path, pre_restore_stamp, RestoreFailure, RestoreOutcome,
 };

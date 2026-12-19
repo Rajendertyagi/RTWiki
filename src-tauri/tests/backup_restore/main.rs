@@ -12,6 +12,7 @@
 #[path = "../common/mod.rs"]
 mod common;
 
+mod cancel;
 mod reopen;
 mod rollback;
 mod route;
@@ -25,7 +26,8 @@ use rtwiki_lib::core::logging::{LogContext, Logger, SharedLogger};
 use rtwiki_lib::core::state::AppState;
 use rtwiki_lib::features::backup::{
   backup_gate, create_backup, perform_restore, perform_restore_with, pre_restore_path,
-  BackupOutcome, BackupSlot, RealRestoreFileOps, RestoreFailure, RestoreFileOps, RestoreOutcome,
+  restore_gate, spawn_restore, spawn_restore_with, BackupOutcome, BackupSlot, RealRestoreFileOps,
+  RestoreFailure, RestoreFileOps, RestoreOutcome,
 };
 use rtwiki_lib::http::build_router;
 use rusqlite::{Connection, OpenFlags};

@@ -25,9 +25,9 @@ async fn bun_backup_is_validated_and_restored_by_rust() {
   // The production Rust restore path validates, closes, swaps and keeps the
   // slot.
   let outcome = perform_restore(
-    &fx.worker,
-    &fx.data_dir(),
-    "rtwiki-backup-daily",
+    fx.worker.clone(),
+    fx.data_dir(),
+    "rtwiki-backup-daily".to_string(),
     logger(),
     chrono::Utc::now(),
   )

@@ -13,12 +13,14 @@
 //!
 //! `POST /restore` is the destructive one: [`restore_preflight`] applies
 //! Bun's order (shutdown token → JSON body → filename), and
-//! [`perform_restore`](super::restore_service::perform_restore) validates the
+//! [`spawn_restore`](super::restore_service::spawn_restore) validates the
 //! candidate before closing the database, swaps the files with rollback, and
-//! reopens after a rolled-back failure. On success the route cancels
-//! `AppState::shutdown_signal` -- the same fire-and-forget
-//! `coordinator.requestShutdown()` Bun's route performs -- and answers 202
-//! first, so Phase 9's shell lifecycle can stop the listener and process.
+//! reopens after a rolled-back failure. It runs on its own task, so a client
+//! disconnect cannot cancel the swap; on success it cancels
+//! `AppState::shutdown_signal` itself -- the same fire-and-forget
+//! `coordinator.requestShutdown()` Bun's route performs -- and the route
+//! answers 202 for the connected client, so Phase 9's shell lifecycle can
+//! stop the listener and process.
 //!
 //! Sits behind the app-wide cross-origin guard in `http/router.rs`, so the
 //! Host allowlist and the state-changing-method origin check both apply --
@@ -38,7 +40,7 @@ use super::backup_service::{
   create_backup, list_backups, list_pre_preset_snapshots, slot_filename,
 };
 use super::models::{path_for_json, BackupOutcome, BackupSlot};
-use super::restore_service::{inspect_backup, perform_restore, RestoreOutcome};
+use super::restore_service::{inspect_backup, spawn_restore, RestoreOutcome};
 use super::schedule::due_slots_from_settings;
 use crate::core::config::SHUTDOWN_TOKEN_HEADER;
 use crate::core::error::{internal_error_response, json_error, not_found_response};
@@ -367,15 +369,33 @@ async fn post_restore(State(state): State<Arc<AppState>>, req: Request<Body>) ->
     Err(response) => return response,
   };
 
-  match perform_restore(
-    &state.db,
-    &state.config.data_dir,
-    &filename,
+  // The restore runs on its own task: this handler only waits for the
+  // outcome, so a client disconnect (this future dropped) cannot cancel a
+  // swap that has already started. The runner requests shutdown itself on
+  // success -- even when nobody is left to receive the outcome.
+  let outcome = match spawn_restore(
+    state.db.clone(),
+    state.config.data_dir.clone(),
+    filename,
     state.logger.clone(),
+    state.shutdown_signal.clone(),
     chrono::Utc::now(),
   )
   .await
   {
+    Ok(outcome) => outcome,
+    Err(_) => {
+      // The sender is only dropped without sending when the restore task
+      // panicked or was aborted; the database state is then unknown.
+      state.logger.error(
+        "Restore task ended without an outcome",
+        &[("event", json!("restore_task_failed"))],
+      );
+      return internal_error_response();
+    }
+  };
+
+  match outcome {
     RestoreOutcome::Err(reason) => {
       state.logger.warn(
         "Restore refused",
@@ -395,10 +415,10 @@ async fn post_restore(State(state): State<Arc<AppState>>, req: Request<Body>) ->
         "Restore accepted; shutting down so the user reopens RTWiki",
         &[("event", json!("restore_accepted"))],
       );
-      // Fire-and-forget, exactly as Bun's `void coordinator.requestShutdown()`:
-      // the response is sent first so the client is told to reopen before the
-      // process goes away. Phase 9's shell lifecycle observes this token.
-      state.shutdown_signal.cancel();
+      // The runner already cancelled the shutdown signal (fire-and-forget,
+      // exactly as Bun's `void coordinator.requestShutdown()`): the response
+      // is the client's acknowledgement, and a gone client does not stop the
+      // shutdown. Phase 9's shell lifecycle observes this token.
       (
         StatusCode::ACCEPTED,
         Json(json!({"ok": true, "preRestore": path_for_json(&pre_restore_path)})),

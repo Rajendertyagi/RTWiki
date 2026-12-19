@@ -12,10 +12,12 @@ use crate::core::db::DbWorker;
 use crate::core::logging::SharedLogger;
 use crate::core::remaining_until;
 use serde_json::json;
-use std::path::Path;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::sync::oneshot;
 use tokio::time::Instant;
+use tokio_util::sync::CancellationToken;
 
 // ---------------------------------------------------------------------------
 // The swap
@@ -23,9 +25,9 @@ use tokio::time::Instant;
 /// Performs the swap with the real filesystem ([`perform_restore_with`]
 /// plus [`RealRestoreFileOps`]).
 pub async fn perform_restore(
-  worker: &Arc<DbWorker>,
-  data_dir: &Path,
-  filename: &str,
+  worker: Arc<DbWorker>,
+  data_dir: PathBuf,
+  filename: String,
   logger: SharedLogger,
   now: chrono::DateTime<chrono::Utc>,
 ) -> RestoreOutcome {
@@ -35,10 +37,75 @@ pub async fn perform_restore(
     filename,
     logger,
     now,
-    &RealRestoreFileOps,
+    Arc::new(RealRestoreFileOps),
     default_restore_deadline(),
   )
   .await
+}
+
+/// Runs the whole restore on an independent task and hands its outcome back
+/// through a oneshot ([`spawn_restore_with`] with the real filesystem and the
+/// default deadline).
+///
+/// Dropping the returned receiver -- the HTTP caller disconnecting, or its
+/// future being aborted -- does **not** cancel the restore: the task owns
+/// everything it needs. When the restore succeeds the task cancels
+/// `shutdown_signal` itself, even if nobody is left to receive the outcome.
+pub fn spawn_restore(
+  worker: Arc<DbWorker>,
+  data_dir: PathBuf,
+  filename: String,
+  logger: SharedLogger,
+  shutdown_signal: CancellationToken,
+  now: chrono::DateTime<chrono::Utc>,
+) -> oneshot::Receiver<RestoreOutcome> {
+  spawn_restore_with(
+    worker,
+    data_dir,
+    filename,
+    logger,
+    shutdown_signal,
+    now,
+    Arc::new(RealRestoreFileOps),
+    default_restore_deadline(),
+  )
+}
+
+/// [`perform_restore_with`] detached onto its own task, returning the
+/// receiver for its outcome.
+///
+/// The task is the restore's owner: a caller that goes away mid-restore
+/// leaves it running to completion. On success it sends the outcome first
+/// (ignoring the send error when the receiver is gone) and then cancels
+/// `shutdown_signal` unconditionally, so a disconnected or aborted caller
+/// never leaves the process running on a database that was replaced
+/// underneath it. The cancellation is not conditional on the send: a
+/// connected client still gets the 202, and a gone one still gets the
+/// shutdown.
+#[allow(clippy::too_many_arguments)]
+pub fn spawn_restore_with(
+  worker: Arc<DbWorker>,
+  data_dir: PathBuf,
+  filename: String,
+  logger: SharedLogger,
+  shutdown_signal: CancellationToken,
+  now: chrono::DateTime<chrono::Utc>,
+  ops: Arc<dyn RestoreFileOps>,
+  deadline: Duration,
+) -> oneshot::Receiver<RestoreOutcome> {
+  let (sender, receiver) = oneshot::channel();
+  tokio::spawn(async move {
+    let outcome =
+      perform_restore_with(worker, data_dir, filename, logger, now, ops, deadline).await;
+    let succeeded = outcome.is_ok();
+    // The receiver is dropped when the client disconnects or the caller
+    // future is aborted; that is expected, not an error to report.
+    let _ = sender.send(outcome);
+    if succeeded {
+      shutdown_signal.cancel();
+    }
+  });
+  receiver
 }
 
 /// Validates the candidate without blocking a Tokio worker: on a multi-GB
@@ -56,25 +123,26 @@ async fn inspect_backup_blocking(
 ///
 /// Assumes nothing: the candidate is validated first, and on refusal no
 /// file has been touched and the database is still open. On success the
-/// database is left closed (the route requests shutdown); on failure it is
+/// database is left closed (the caller requests shutdown); on failure it is
 /// reopened when the rollback succeeded, and left closed when it did not.
+///
+/// Every input is owned, so the whole lifecycle can run on a detached task
+/// ([`spawn_restore_with`]) that outlives its caller.
 #[allow(clippy::too_many_arguments)]
 pub async fn perform_restore_with(
-  worker: &Arc<DbWorker>,
-  data_dir: &Path,
-  filename: &str,
+  worker: Arc<DbWorker>,
+  data_dir: PathBuf,
+  filename: String,
   logger: SharedLogger,
   now: chrono::DateTime<chrono::Utc>,
-  ops: &dyn RestoreFileOps,
+  ops: Arc<dyn RestoreFileOps>,
   deadline: Duration,
 ) -> RestoreOutcome {
   // Serialised like Bun's event loop serialises two restore requests.
   let _gate = restore_gate().acquire().await;
 
   let candidate: BackupCandidate =
-    match inspect_backup_blocking(data_dir.to_path_buf(), filename.to_string(), logger.clone())
-      .await
-    {
+    match inspect_backup_blocking(data_dir.clone(), filename, logger.clone()).await {
       Ok(InspectOutcome::Validation(ValidationOutcome::Ok(candidate))) => candidate,
       Ok(InspectOutcome::Validation(outcome @ ValidationOutcome::Err(_))) => {
         return RestoreOutcome::Err(RestoreFailure::Invalid(outcome));
@@ -92,7 +160,7 @@ pub async fn perform_restore_with(
     };
   let source = candidate.path;
   let live = data_dir.join(DATABASE_FILENAME);
-  let pre_restore = pre_restore_path(data_dir, now);
+  let pre_restore = pre_restore_path(&data_dir, now);
 
   // A running backup's read-only connection keeps a read transaction open:
   // on Windows it holds the database file (the renames below would fail with
@@ -164,7 +232,7 @@ pub async fn perform_restore_with(
   //    second attempt impossible. The production copy is a blocking
   //    filesystem operation, so it runs off the Tokio workers.
   let swap = match moved {
-    Ok(()) => copy_candidate(ops, &source, &live).await,
+    Ok(()) => copy_candidate(Arc::clone(&ops), source, live.clone()).await,
     Err(error) => Err(error),
   };
 
@@ -278,19 +346,21 @@ pub async fn perform_restore_with(
   })
 }
 
-/// Runs the candidate copy on a blocking thread for the real filesystem
-/// implementation, and inline for the recorded test doubles.
+/// Runs the candidate copy on a blocking thread when the operations are a
+/// real filesystem copy, and inline for the recorded test doubles.
+///
+/// The blocking branch calls the trait object's own [`RestoreFileOps::copy`],
+/// not a hard-coded implementation: an operation that reports itself blocking
+/// is the one that runs.
 async fn copy_candidate(
-  ops: &dyn RestoreFileOps,
-  source: &Path,
-  destination: &Path,
+  ops: Arc<dyn RestoreFileOps>,
+  source: PathBuf,
+  destination: PathBuf,
 ) -> std::io::Result<()> {
   if !ops.copy_is_blocking() {
-    return ops.copy(source, destination).map(|_| ());
+    return ops.copy(&source, &destination).map(|_| ());
   }
-  let source = source.to_path_buf();
-  let destination = destination.to_path_buf();
-  tokio::task::spawn_blocking(move || RealRestoreFileOps.copy(&source, &destination).map(|_| ()))
+  tokio::task::spawn_blocking(move || ops.copy(&source, &destination).map(|_| ()))
     .await
     .map_err(|err| std::io::Error::other(format!("restore copy task failed: {err}")))?
 }

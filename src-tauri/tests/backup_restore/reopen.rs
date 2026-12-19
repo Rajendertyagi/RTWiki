@@ -11,12 +11,12 @@ async fn a_reopen_failure_after_a_successful_rollback_is_surfaced() {
   let mut ops = FaultyOps::new(Some(CopyFailure::BeforeCreating));
   ops.corrupt_after_rollback = true;
   let outcome = perform_restore_with(
-    &fx.worker,
-    &fx.data_dir(),
-    "rtwiki-backup-daily",
+    fx.worker.clone(),
+    fx.data_dir(),
+    "rtwiki-backup-daily".to_string(),
     shared_logger(&fx.logger),
     chrono::Utc::now(),
-    &ops,
+    Arc::new(ops),
     DEADLINE,
   )
   .await;
