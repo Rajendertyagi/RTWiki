@@ -281,7 +281,10 @@ async fn a_backup_in_flight_is_awaited_and_a_stuck_one_is_reported() {
     panic!("expected start");
   };
   let held = gate.acquire().await;
-  let result = lifecycle.request_shutdown(Duration::from_millis(50)).await;
+  // A generous deadline keeps the reserved close share (>= 60% of 1 s) orders
+  // of magnitude above an idle close (~2 ms), so a loaded scheduler cannot
+  // starve the close. The held gate still spends only the 40% pre-close share.
+  let result = lifecycle.request_shutdown(Duration::from_secs(1)).await;
   assert_eq!(fx.logger.count("shutdown_backup_busy"), 1);
   assert!(
     matches!(

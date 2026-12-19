@@ -77,7 +77,7 @@ const EXTENSION_ALIASES: Readonly<Record<string, string>> = {
 export const UNSUPPORTED_IMPORT_FORMATS: readonly { ext: string; reason: string }[] = [
   {
     ext: '.tsv',
-    reason: 'officeparser cannot establish a type for tab-separated values. Use .ods or .xlsx.'
+    reason: 'Tab-separated values cannot be typed automatically. Use .ods or .xlsx.'
   },
   {
     ext: '.svg',
