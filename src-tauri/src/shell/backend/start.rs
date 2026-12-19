@@ -32,8 +32,13 @@ pub async fn start_backend(
 
   // 1. Running-copy probe before anything is created (`bootstrap.ts:287-345`).
   // Taken once: the lifecycle below reuses this result instead of probing
-  // again after the database is open.
-  let probe = startup::probe_existing_instance(&host, port);
+  // again after the database is open. The probe blocks on a socket (2 s
+  // bound), so it runs on a blocking thread, never on an async worker.
+  let probe_host = host.clone();
+  let probe =
+    tokio::task::spawn_blocking(move || startup::probe_existing_instance(&probe_host, port))
+      .await
+      .map_err(|err| BackendError::Lifecycle(format!("The startup probe task failed: {err}")))?;
   match &probe {
     ExistingInstanceProbe::Detected { url } => {
       log::info!("Existing RTWiki instance detected at {url}; not starting a second backend");
@@ -49,9 +54,16 @@ pub async fn start_backend(
   }
 
   // 2. Writable portable directories. No AppData or cwd fallback exists: an
-  // unwritable folder is a clear error, exactly as Bun's startup check.
-  ensure_writable_dir(&paths.data_dir)?;
-  ensure_writable_dir(&paths.log_dir)?;
+  // unwritable folder is a clear error, exactly as Bun's startup check. The
+  // file-system work blocks, so it also runs on a blocking thread.
+  let data_dir = paths.data_dir.clone();
+  let log_dir = paths.log_dir.clone();
+  tokio::task::spawn_blocking(move || {
+    ensure_writable_dir(&data_dir)?;
+    ensure_writable_dir(&log_dir)
+  })
+  .await
+  .map_err(|err| BackendError::Lifecycle(format!("The startup directory check failed: {err}")))??;
 
   // 3. The one backend logger (logs/rtwiki.log, redacted, rotating).
   let logger = create_logger(paths.log_path.clone(), LoggerOptions::default());
@@ -71,7 +83,11 @@ pub async fn start_backend(
   // The SPA must exist: serving an empty directory would show a bare 404 and
   // look like a broken install instead of naming the missing build.
   let index = paths.frontend_dist_dir.join("index.html");
-  if !index.is_file() {
+  let index_check = index.clone();
+  let index_exists = tokio::task::spawn_blocking(move || index_check.is_file())
+    .await
+    .map_err(|err| BackendError::Lifecycle(format!("The web-asset check failed: {err}")))?;
+  if !index_exists {
     let error = fail(&logger, BackendError::MissingWebAssets(index));
     logger.close();
     return Err(error);
@@ -81,8 +97,13 @@ pub async fn start_backend(
   //    is opened. SQLite creates and migrates an empty file at the live path,
   //    so without this refusal a crash mid-restore would silently come up as
   //    an empty wiki. A *completed* restore deliberately keeps its previous
-  //    database, so only a missing live database is an error.
-  match assess_restore_leftovers(&paths.data_dir) {
+  //    database, so only a missing live database is an error. The directory
+  //    scan is blocking file-system work as well.
+  let leftovers_dir = paths.data_dir.clone();
+  match tokio::task::spawn_blocking(move || assess_restore_leftovers(&leftovers_dir))
+    .await
+    .map_err(|err| BackendError::Lifecycle(format!("The restore-leftover check failed: {err}")))?
+  {
     Some(leftover @ RestoreLeftover::Interrupted { .. }) => {
       let error = fail(
         &logger,

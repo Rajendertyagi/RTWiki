@@ -81,3 +81,24 @@ async fn the_listener_stop_drains_asynchronously_and_is_idempotent() {
   // Stopping again is a no-op success.
   assert!(control.stop(Duration::from_secs(5)).await);
 }
+
+/// The bind goes through tokio's `(host, port)` resolution now: a taken port
+/// must still surface as `AddrInUse`, which is exactly what `start_backend`
+/// maps to Bun's "port is already in use" message.
+#[tokio::test]
+async fn an_occupied_port_is_reported_as_addr_in_use() {
+  use super::listener::ListenerControl;
+
+  let first = ListenerControl::new("127.0.0.1");
+  let router = axum::Router::new().route("/health", axum::routing::get(|| async { "ok" }));
+  let port = first.start(0, router.clone()).await.expect("first bind");
+
+  let second = ListenerControl::new("127.0.0.1");
+  let error = second
+    .start(port, router)
+    .await
+    .expect_err("the port is taken by the first listener");
+  assert_eq!(error.kind(), std::io::ErrorKind::AddrInUse);
+
+  assert!(first.stop(Duration::from_secs(5)).await);
+}

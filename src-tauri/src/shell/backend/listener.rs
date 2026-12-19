@@ -1,5 +1,4 @@
 use axum::Router;
-use std::net::SocketAddr;
 use std::sync::Mutex;
 use std::time::Duration;
 use tokio::net::TcpListener;
@@ -37,8 +36,10 @@ impl ListenerControl {
         "a listener is already running; stop it before rebinding",
       ));
     }
-    let addr = resolve_bind_addr(&self.host, requested_port)?;
-    let listener = TcpListener::bind(addr).await?;
+    // Resolve and bind on the runtime: `TcpListener::bind` accepts the
+    // (host, port) pair directly, so no blocking `ToSocketAddrs` call is made
+    // on an async worker. A taken port still surfaces as `AddrInUse`.
+    let listener = TcpListener::bind((self.host.as_str(), requested_port)).await?;
     let port = listener.local_addr()?.port();
     let cancel = CancellationToken::new();
     let token = cancel.clone();
@@ -106,12 +107,4 @@ impl ListenerControl {
       .map(|guard| guard.is_some())
       .unwrap_or(false)
   }
-}
-
-fn resolve_bind_addr(host: &str, port: u16) -> std::io::Result<SocketAddr> {
-  use std::net::ToSocketAddrs;
-  (host, port)
-    .to_socket_addrs()?
-    .next()
-    .ok_or_else(|| std::io::Error::other(format!("could not resolve {host}:{port}")))
 }

@@ -161,9 +161,12 @@ pub(crate) fn start_server(app: AppHandle) {
     start_embedded_backend(app);
   }
 }
-/// Starts the embedded Rust backend on a worker thread and publishes it into
-/// the shell's [`BackendSlot`]. The Tauri window is created meanwhile; nothing
-/// is navigated until `/health` answers (or a failure is known).
+/// Starts the embedded Rust backend and publishes it into the shell's
+/// [`BackendSlot`]. The caller already runs on an OS thread (`lib.rs` spawns
+/// one for `start_server`), so this runs inline: an inner `std::thread::spawn`
+/// here would only add a second thread for the same work. The Tauri window is
+/// created meanwhile; nothing is navigated until `/health` answers (or a
+/// failure is known).
 fn start_embedded_backend(app: AppHandle) {
   let Some(state) = app.try_state::<ShellState>() else {
     return;
@@ -176,56 +179,54 @@ fn start_embedded_backend(app: AppHandle) {
     .map(|guard| *guard)
     .unwrap_or(sidecar::DEFAULT_PORT);
 
-  std::thread::spawn(move || {
-    let options = BackendOptions {
-      host: DEFAULT_HOST.to_string(),
-      port,
-      schedule_check_interval: None,
-      schedule_kickoff: None,
-    };
-    let result = tauri::async_runtime::block_on(shell::backend::start_backend(&paths, options));
-    let entry = match result {
-      Ok(BackendStart::Running(backend)) => {
-        log::info!("Embedded Rust backend listening on {}", backend.url());
-        BackendEntry::Running(backend)
-      }
-      Ok(BackendStart::ExistingInstance { url }) => {
-        log::info!("Using an existing RTWiki server at {url}; this shell does not own it");
-        BackendEntry::Borrowed { url }
-      }
-      Err(err) => {
-        let message = err.to_string();
-        report_error(&app, &message);
-        BackendEntry::Failed(message)
-      }
-    };
-
-    // A quit that raced the startup: complete the shutdown here instead of
-    // leaving the database open until process exit.
-    let quitting = app
-      .try_state::<ShellState>()
-      .map(|state| *state.quitting.lock().unwrap_or_else(|e| e.into_inner()))
-      .unwrap_or(true);
-    if quitting {
-      if let Some(state) = app.try_state::<ShellState>() {
-        publish_startup_while_quitting(&state.backend, entry, |backend| {
-          log::info!("Backend finished starting while quitting; shutting it down");
-          tauri::async_runtime::block_on(backend.shutdown(Lifecycle::default_shutdown_deadline()))
-        });
-      }
-      return;
+  let options = BackendOptions {
+    host: DEFAULT_HOST.to_string(),
+    port,
+    schedule_check_interval: None,
+    schedule_kickoff: None,
+  };
+  let result = tauri::async_runtime::block_on(shell::backend::start_backend(&paths, options));
+  let entry = match result {
+    Ok(BackendStart::Running(backend)) => {
+      log::info!("Embedded Rust backend listening on {}", backend.url());
+      BackendEntry::Running(backend)
     }
+    Ok(BackendStart::ExistingInstance { url }) => {
+      log::info!("Using an existing RTWiki server at {url}; this shell does not own it");
+      BackendEntry::Borrowed { url }
+    }
+    Err(err) => {
+      let message = err.to_string();
+      report_error(&app, &message);
+      BackendEntry::Failed(message)
+    }
+  };
 
+  // A quit that raced the startup: complete the shutdown here instead of
+  // leaving the database open until process exit.
+  let quitting = app
+    .try_state::<ShellState>()
+    .map(|state| *state.quitting.lock().unwrap_or_else(|e| e.into_inner()))
+    .unwrap_or(true);
+  if quitting {
     if let Some(state) = app.try_state::<ShellState>() {
-      if let BackendEntry::Running(backend) = &entry {
-        if let Ok(mut guard) = state.port.lock() {
-          *guard = backend.current_port();
-        }
-        watch_embedded_shutdown(app.clone(), backend.clone());
-      }
-      state.backend.publish(entry);
+      publish_startup_while_quitting(&state.backend, entry, |backend| {
+        log::info!("Backend finished starting while quitting; shutting it down");
+        tauri::async_runtime::block_on(backend.shutdown(Lifecycle::default_shutdown_deadline()))
+      });
     }
-  });
+    return;
+  }
+
+  if let Some(state) = app.try_state::<ShellState>() {
+    if let BackendEntry::Running(backend) = &entry {
+      if let Ok(mut guard) = state.port.lock() {
+        *guard = backend.current_port();
+      }
+      watch_embedded_shutdown(app.clone(), backend.clone());
+    }
+    state.backend.publish(entry);
+  }
 }
 
 /// The publication a startup-while-quitting settles on. `graceful_shutdown`
@@ -549,11 +550,19 @@ pub(crate) async fn restart_server(app: AppHandle, port: u16) -> Result<(), Stri
     .try_state::<ShellState>()
     .ok_or_else(|| "Shell state unavailable".to_string())?;
   if state.backend_mode.uses_sidecar() {
-    return restart_sidecar_server(&app, port);
+    // Stopping and respawning the sidecar (plus its health poll) is blocking
+    // process work: run it on a blocking thread, never on an async worker.
+    let restart_app = app.clone();
+    return tokio::task::spawn_blocking(move || restart_sidecar_server(&restart_app, port))
+      .await
+      .map_err(|err| format!("The server restart task failed: {err}"))?;
   }
-  let entry = state
-    .backend
-    .wait(Duration::from_secs(10))
+  // The startup slot is a condvar wait of up to 10 s: park a blocking thread
+  // instead of an async worker. The listener restart below stays async.
+  let slot = Arc::clone(&state.backend);
+  let entry = tokio::task::spawn_blocking(move || slot.wait(Duration::from_secs(10)))
+    .await
+    .map_err(|err| format!("The backend startup wait failed: {err}"))?
     .ok_or_else(|| "The RTWiki server is still starting".to_string())?;
   match entry {
     BackendEntry::Running(backend) => {
