@@ -41,8 +41,12 @@ impl Activity {
     let deadline = tokio::time::Instant::now() + timeout;
     loop {
       // Register before checking, so a completion between the check and the
-      // await cannot be lost.
+      // await cannot be lost. `enable` is what registers: `notified()` alone
+      // does nothing until the future is polled, and `notify_waiters` wakes
+      // only waiters registered at the time of the call.
       let notified = self.idle.notified();
+      tokio::pin!(notified);
+      notified.as_mut().enable();
       if self.active.load(Ordering::SeqCst) == 0 {
         return true;
       }
@@ -281,4 +285,52 @@ pub fn start_backup_schedule(options: BackupScheduleOptions) -> Option<BackupSch
   );
 
   Some(BackupSchedule { inner, stop })
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use std::future::Future;
+  use std::pin::Pin;
+  use std::task::{Context, Poll, Waker};
+
+  /// Polls a boxed future exactly once with a no-op waker: no timing, no
+  /// executor, so the test observes the poll itself.
+  fn poll_once<F: Future>(future: Pin<&mut F>) -> Poll<F::Output> {
+    let waker = Waker::noop();
+    let mut cx = Context::from_waker(waker);
+    future.poll(&mut cx)
+  }
+
+  /// A run that finishes right after the waiter has registered wakes it on
+  /// the next poll instead of leaving it parked until the timeout.
+  ///
+  /// The waiter registers (`enable`) before it reads the counter, so the
+  /// `notify_waiters` in `ActiveRun::drop` cannot fall into the gap between
+  /// the check and the first await. The hour-long timeout proves the wake
+  /// comes from the notification, not from the timer.
+  #[tokio::test]
+  async fn a_completion_after_registration_wakes_the_idle_wait() {
+    let activity = Activity::new();
+    let run = activity.enter();
+    let mut wait = Box::pin(activity.wait_idle(Duration::from_secs(3600)));
+    assert!(
+      poll_once(wait.as_mut()).is_pending(),
+      "one run is active, so the wait parks on the notify"
+    );
+    drop(run);
+    assert_eq!(
+      poll_once(wait.as_mut()),
+      Poll::Ready(true),
+      "the completion wakes the registered waiter immediately"
+    );
+  }
+
+  /// The bound still applies: a busy activity times out instead of hanging.
+  #[tokio::test]
+  async fn a_busy_activity_times_out() {
+    let activity = Activity::new();
+    let _run = activity.enter();
+    assert!(!activity.wait_idle(Duration::ZERO).await);
+  }
 }

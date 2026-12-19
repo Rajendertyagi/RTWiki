@@ -1,20 +1,15 @@
-//! The shell's command-line flags, independent of the disposable Phase 1
-//! spike.
+//! The shell's command-line flags.
 //!
 //! Parsing is a tolerant token scan, not clap: an unknown argument is
 //! skipped and can never discard a recognised flag, so existing launch
 //! behaviour (`--browser`, single-instance args) can never break startup.
 //! After the Phase 9 cutover the shell hosts the backend in-process, so the
 //! port/browser flags describe the shell itself (they used to be passed down
-//! to `RTWikiServer.exe`). `--spike-port` is kept for the Phase 1 spike's own
-//! test scaffolding and parse compatibility; the shell no longer starts the
-//! spike listener.
+//! to `RTWikiServer.exe`).
 
 /// CLI flags for the shell.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Cli {
-  /// Embedded spike backend port (overrides `RTWIKI_SPIKE_PORT`).
-  pub spike_port: Option<u16>,
   /// Browser mode (existing shell behaviour).
   pub browser: bool,
   /// Suppress opening the system browser (browser mode only).
@@ -39,10 +34,10 @@ impl Cli {
   /// The token scan, without the program name (exposed for tests).
   ///
   /// - `--browser` / `--no-open`: set on exact match.
-  /// - `--port <n>` / `--spike-port <n>`: the next token is consumed only
-  ///   when it parses as a port; otherwise it is left for the main loop.
-  /// - `--port=<n>` / `--spike-port=<n>`: the suffix is parsed; a bad
-  ///   suffix leaves the option unset and never consumes the next token.
+  /// - `--port <n>`: the next token is consumed only when it parses as a
+  ///   port; otherwise it is left for the main loop.
+  /// - `--port=<n>`: the suffix is parsed; a bad suffix leaves the option
+  ///   unset and never consumes the next token.
   /// - Unknown `--token`: skipped. In the space form one following token
   ///   that is not a flag is skipped too, as a possible value.
   pub fn parse<I>(args: I) -> Self
@@ -60,16 +55,9 @@ impl Cli {
             cli.port = parse_port(&value);
           }
         }
-        "--spike-port" => {
-          if let Some(value) = tokens.next_if(|next| parse_port(next).is_some()) {
-            cli.spike_port = parse_port(&value);
-          }
-        }
         _ => {
           if let Some(value) = token.strip_prefix("--port=") {
             cli.port = parse_port(value);
-          } else if let Some(value) = token.strip_prefix("--spike-port=") {
-            cli.spike_port = parse_port(value);
           } else if token.starts_with("--") {
             // Unknown flag: skip it. In the space form, skip one following
             // token as its possible value, but never a flag: a recognised
@@ -98,24 +86,15 @@ mod tests {
     assert!(parse(&["--browser"]).browser);
     assert!(parse(&["--no-open"]).no_open);
     assert_eq!(parse(&["--port", "8081"]).port, Some(8081));
-    assert_eq!(parse(&["--spike-port", "18081"]).spike_port, Some(18081));
     assert_eq!(parse(&[]), Cli::default());
   }
 
   #[test]
   fn parses_combined_flags() {
-    let cli = parse(&[
-      "--browser",
-      "--no-open",
-      "--port",
-      "8081",
-      "--spike-port",
-      "18081",
-    ]);
+    let cli = parse(&["--browser", "--no-open", "--port", "8081"]);
     assert!(cli.browser);
     assert!(cli.no_open);
     assert_eq!(cli.port, Some(8081));
-    assert_eq!(cli.spike_port, Some(18081));
   }
 
   #[test]
@@ -130,9 +109,8 @@ mod tests {
 
   #[test]
   fn parses_the_equals_form() {
-    let cli = parse(&["--port=8081", "--spike-port=18081"]);
+    let cli = parse(&["--port=8081"]);
     assert_eq!(cli.port, Some(8081));
-    assert_eq!(cli.spike_port, Some(18081));
   }
 
   #[test]
@@ -150,10 +128,10 @@ mod tests {
 
   #[test]
   fn a_flag_token_is_never_eaten_as_a_value() {
-    // Regression: `--spike-port` must not consume `--port` as its value,
-    // which would silently drop the listening-port override.
-    let cli = parse(&["--spike-port", "--port", "8081"]);
-    assert_eq!(cli.spike_port, None);
-    assert_eq!(cli.port, Some(8081));
+    // Regression: `--port` must not consume `--browser` as its value,
+    // which would silently drop the browser flag.
+    let cli = parse(&["--port", "--browser"]);
+    assert_eq!(cli.port, None);
+    assert!(cli.browser);
   }
 }

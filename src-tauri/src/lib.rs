@@ -38,7 +38,7 @@
 /// Phase 2 backend foundation (plan §2.2 `core/`): config/paths, logger,
 /// typed errors and the single-writer SQLite worker with the exact
 /// 001–017 migration port. Public so `src-tauri/tests/` can exercise it
-/// in-process; the spike and shell are unchanged.
+/// in-process.
 pub mod core;
 /// Phase 6 Round A document parser boundary (plan §2.2 `documents/`):
 /// byte-first detection, resource limits, the anydoc + text/CSV adapters
@@ -52,8 +52,8 @@ pub mod features;
 /// Phase 4 Round A HTTP infrastructure (plan §2.2 `http/`): router,
 /// middleware (Host allowlist, same-origin, headers/nonce/CSP, JSON
 /// limits), static SPA serving, `/health`, OpenAPI + AI-manifest
-/// plumbing. No listener is bound yet (Phase 9); the spike router is
-/// separate and untouched.
+/// plumbing. No listener is bound here; the shell binds and serves it
+/// (`shell/backend.rs`).
 pub mod http;
 /// Phase 8 Round B headless lifecycle (plan §2.2 `shell/`): clean-exit and
 /// startup markers, running-copy detection, the startup maintenance order
@@ -65,9 +65,6 @@ mod desktop;
 mod geom;
 mod job;
 mod sidecar;
-/// Phase 1 spike backend (ADR-060). Public so `src-tauri/tests/` integration
-/// tests can exercise the router and serve helpers in-process (plan §2.2).
-pub mod spike;
 
 use desktop::*;
 
@@ -134,6 +131,25 @@ fn claim_close_prompt(open: &Mutex<Option<Instant>>) -> ClosePromptClaim {
 fn release_close_prompt(open: &Mutex<Option<Instant>>) {
   if let Ok(mut guard) = open.lock() {
     *guard = None;
+  }
+}
+
+/// Whether the webview may navigate to `url`.
+///
+/// Only RTWiki's own content is allowed: the bundled placeholder origin
+/// (`http://tauri.localhost`) and the loopback server on the port the shell is
+/// currently listening on. The port is an argument rather than a constant
+/// because `restart_server` updates `ShellState.port` before navigating the
+/// window to the new origin. Every other host, port and scheme (https, file,
+/// javascript, ...) is refused so web content cannot steer the window.
+fn is_allowed_navigation(url: &tauri::Url, expected_port: u16) -> bool {
+  if url.scheme() != "http" {
+    return false;
+  }
+  match url.host_str() {
+    Some("tauri.localhost") => true,
+    Some("127.0.0.1") => url.port() == Some(expected_port),
+    _ => false,
   }
 }
 
@@ -279,18 +295,17 @@ pub fn run() {
         // Created hidden on the bundled placeholder page. The loopback URL is
         // navigated to only after /health answers, so WebView2 never renders a
         // connection-error page during the backend's boot gap.
+        // The allowed port is read live from shell state on every navigation:
+        // restart_server updates it before navigating to a rebound listener.
+        let nav_app = app.handle().clone();
         let builder = tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::default())
           .title("RTWiki")
           .inner_size(1280.0, 860.0)
           .min_inner_size(800.0, 600.0)
           .visible(false)
-          // The webview may only show the loopback app origin; any other
+          // The webview may only show RTWiki's own origin; any other
           // navigation is cancelled so web content cannot steer the window.
-          .on_navigation(|url| {
-            let scheme_ok = url.scheme() == "http";
-            let host_ok = matches!(url.host_str(), Some("127.0.0.1") | Some("tauri.localhost"));
-            scheme_ok && host_ok
-          });
+          .on_navigation(move |url| is_allowed_navigation(url, shell_port(&nav_app)));
         // Reveal is driven by the frontend's `app_ready` command, not by
         // PageLoadEvent::Finished: WebView2 fires Finished even for an
         // ERR_CONNECTION_REFUSED error page, which caused a connection-error
@@ -482,5 +497,52 @@ mod tests {
       matches!(claim_close_prompt(&open), ClosePromptClaim::Granted),
       "the next close click must not be ignored for the grace period"
     );
+  }
+
+  fn navigation_allowed(raw: &str, expected_port: u16) -> bool {
+    is_allowed_navigation(
+      &tauri::Url::parse(raw).expect("valid test url"),
+      expected_port,
+    )
+  }
+
+  /// The webview may show the bundled placeholder origin and the loopback
+  /// server on exactly the live port; every other host, port and scheme is
+  /// refused.
+  #[test]
+  fn navigation_is_limited_to_the_bundled_origin_and_the_live_loopback_port() {
+    const PORT: u16 = 8123;
+    for allowed in [
+      "http://tauri.localhost",
+      "http://tauri.localhost/",
+      "http://tauri.localhost/index.html",
+      "http://127.0.0.1:8123",
+      "http://127.0.0.1:8123/",
+      "http://127.0.0.1:8123/api/pages?q=1",
+    ] {
+      assert!(
+        navigation_allowed(allowed, PORT),
+        "{allowed} must be allowed"
+      );
+    }
+    for refused in [
+      // Mismatched loopback port: the shell rebound to a new listener.
+      "http://127.0.0.1:8124/",
+      // Loopback without the explicit live port.
+      "http://127.0.0.1/",
+      // Another host, even on the right port.
+      "http://localhost:8123/",
+      "http://example.com:8123/",
+      // Non-http schemes, including a script URL and a local file.
+      "https://127.0.0.1:8123/",
+      "https://tauri.localhost/",
+      "file:///C:/Windows/System32/calc.exe",
+      "javascript:alert(1)",
+    ] {
+      assert!(
+        !navigation_allowed(refused, PORT),
+        "{refused} must be refused"
+      );
+    }
   }
 }

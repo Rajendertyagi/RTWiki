@@ -10,9 +10,9 @@ name = "rtwiki"
 version = "0.1.0"
 edition = "2021"
 
-# Phase 1 spike (ADR-060): the Tauri builder and the embedded Axum backend live
-# in the library crate so integration tests can exercise the router in-process.
-# `main.rs` is a thin entry point calling `rtwiki_lib::run()`.
+# The Tauri builder and the embedded Axum backend live in the library crate so
+# integration tests can exercise the router in-process. `main.rs` is a thin
+# entry point calling `rtwiki_lib::run()`.
 [lib]
 name = "rtwiki_lib"
 
@@ -76,12 +76,10 @@ opener = "=0.9.0"
 # rusqlite backup API.
 rusqlite = { version = "=0.43.0", features = ["bundled", "cache"] }
 
-# --- Phase 1 spike: embedded Axum backend (plan §3.1) ---
-# Exact candidate versions from the plan; Phase 1 must compile this set under
-# the pinned Rust 1.100.0 toolchain (rust-toolchain.toml).
-# `multipart` is opt-in in axum 0.8 (not a default feature): the Phase 1
-# task-10 parity spike needs the real `Multipart` extractor for its
-# `POST /api/spike/attachments` analogue of Bun `POST /api/attachments`.
+# --- Embedded Axum backend (plan §3.1) ---
+# `multipart` is opt-in in axum 0.8 (not a default feature): the import route
+# needs the real `Multipart` extractor for its `POST /api/attachments`
+# analogue of Bun's attachment upload.
 axum = { version = "0.8.9", features = ["multipart"] }
 # Phase 5 Round C: shared byte buffers and a bounded request body. Both are
 # already compiled into the tree by axum (`cargo tree -i` shows them), so
@@ -97,19 +95,15 @@ http-body-util = "0.1"
 # new compiled code.
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "time", "macros"] }
-# `fs` (ServeDir) and `trace` (TraceLayer) are used only by the Phase 1
-# spike; no other tower-http feature is enabled in this crate.
-tower-http = { version = "0.7.1", features = ["fs", "trace"] }
 utoipa = { version = "6.0.0", features = ["preserve_path_order"] }
-utoipa-axum = "0.3.0"
 thiserror = "2"
 uuid = { version = "1", features = ["v4"] }
 chrono = "0.4"
 tokio-util = { version = "0.7", features = ["io"] }
 
-# Integration tests drive the spike router in-process via
-# `tower::ServiceExt::oneshot` (plan Phase 1 tasks 6-8). Dev-only: the
-# production binary does not link the `util` feature.
+# Integration tests drive the router in-process via
+# `tower::ServiceExt::oneshot`. Dev-only: the production binary does not link
+# the `util` feature.
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }
 

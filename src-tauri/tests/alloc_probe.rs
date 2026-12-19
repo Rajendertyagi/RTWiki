@@ -169,7 +169,7 @@ fn import_workload() -> u64 {
 fn alloc_probe_private_working_set() {
   // Reference the library so the test binary links it exactly like the
   // production binary.
-  let _ = rtwiki_lib::spike::SPIKE_DEFAULT_PORT;
+  let _ = rtwiki_lib::core::config::DEFAULT_PORT;
 
   report("idle");
 

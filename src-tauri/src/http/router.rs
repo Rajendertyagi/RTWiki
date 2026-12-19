@@ -1,8 +1,7 @@
 //! Router composition (Phase 4 Round A) — the Axum counterpart of
 //! `createApp` in `src/server/app.ts`. No listener is bound here:
 //! `build_router` returns a `Router` usable via `tower::ServiceExt::
-//! oneshot` in tests; shell wiring (bind/serve) is Phase 9 and the
-//! Phase 1 spike router is untouched.
+//! oneshot` in tests; the shell binds and serves it (`shell/backend.rs`).
 //!
 //! Middleware order mirrors `app.ts` exactly. Hono runs middleware in
 //! registration order on the way in and reverse order on the way out;

@@ -3,7 +3,7 @@
 //! | Module | Port of |
 //! |---|---|
 //! | [`browser_mode`] | `--browser` / `--no-open` launch decisions (`index.ts`, `bootstrap.ts:644-654`) |
-//! | [`cli`] | the shell's command-line flags (moved out of the Phase 1 spike) |
+//! | [`cli`] | the shell's command-line flags |
 //! | [`backend`] | the embedded Axum runtime: `bootstrap.ts` listener bind + in-process rebind |
 //! | [`markers`] | the `clean-exit` marker half of `src/server/bootstrap.ts` |
 //! | [`startup`] | the running-copy probe and the read-only port probe (`bootstrap.ts`) |

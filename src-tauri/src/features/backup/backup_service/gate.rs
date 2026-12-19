@@ -136,7 +136,13 @@ impl BackupGate {
   pub async fn wait_vacuum_idle(&self, timeout: Duration) -> bool {
     let deadline = tokio::time::Instant::now() + timeout;
     loop {
+      // Register before checking, so a completion between the check and the
+      // await cannot be lost. `enable` is what registers: `notified()` alone
+      // does nothing until the future is polled, and `notify_waiters` wakes
+      // only waiters registered at the time of the call.
       let notified = self.inner.vacuum_done.notified();
+      tokio::pin!(notified);
+      notified.as_mut().enable();
       if self.inner.vacuum_running.load(Ordering::SeqCst) == 0 {
         return true;
       }
@@ -231,6 +237,16 @@ mod tests {
   use super::*;
   use rusqlite::Connection;
 
+  /// Polls a boxed future exactly once with a no-op waker: no timing, no
+  /// executor, so the test observes the poll itself.
+  fn poll_once<F: std::future::Future>(
+    future: std::pin::Pin<&mut F>,
+  ) -> std::task::Poll<F::Output> {
+    let waker = std::task::Waker::noop();
+    let mut cx = std::task::Context::from_waker(waker);
+    future.poll(&mut cx)
+  }
+
   #[tokio::test]
   async fn the_gate_serialises_and_the_wait_is_bounded() {
     let gate = BackupGate::new();
@@ -260,6 +276,31 @@ mod tests {
     assert!(
       gate.wait_vacuum_idle(Duration::from_millis(50)).await,
       "after the last vacuum ends the wait completes"
+    );
+  }
+
+  /// A vacuum that finishes right after the waiter has registered wakes it on
+  /// the next poll instead of leaving it parked until the retry tick or the
+  /// timeout.
+  ///
+  /// The waiter registers (`enable`) before it reads the counter, so the
+  /// `notify_waiters` in `VacuumActivity::drop` cannot fall into the gap
+  /// between the check and the first await. The hour-long timeout proves the
+  /// wake comes from the notification, not from the retry tick.
+  #[tokio::test]
+  async fn a_vacuum_completion_after_registration_wakes_the_wait() {
+    let gate = BackupGate::new();
+    let vacuum = gate.vacuum_activity();
+    let mut wait = Box::pin(gate.wait_vacuum_idle(Duration::from_secs(3600)));
+    assert!(
+      poll_once(wait.as_mut()).is_pending(),
+      "one vacuum is running, so the wait parks on the notify"
+    );
+    drop(vacuum);
+    assert_eq!(
+      poll_once(wait.as_mut()),
+      std::task::Poll::Ready(true),
+      "the completion wakes the registered waiter immediately"
     );
   }
 

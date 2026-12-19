@@ -64,8 +64,8 @@ jobs:
           rustc --version
           cargo --version
 
-      # Cache the Rust build (Phase 1 spike, plan task 14): the added Axum
-      # stack plus bundled SQLite make uncached MSVC builds slow.
+      # Cache the Rust build: the Axum stack plus bundled SQLite make
+      # uncached MSVC builds slow.
       - name: Cache Rust build
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
