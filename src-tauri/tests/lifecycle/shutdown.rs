@@ -269,9 +269,9 @@ async fn a_backup_in_flight_is_awaited_and_a_stuck_one_is_reported() {
   assert!(matches!(result, ShutdownOutcome::Ok { .. }), "{result:?}");
   assert_eq!(fx.logger.count("shutdown_backup_busy"), 0);
 
-  // Reported: a gate held past the deadline is logged, and because the gate
-  // consumed the whole shared budget the close has nothing left and reports
-  // itself as a database-stage failure (bounded, marker kept).
+  // Reported: a gate held past the deadline is logged, but the close keeps
+  // its reserved share of the budget, so an idle worker still checkpoints
+  // and closes cleanly.
   let fx = make_fixture();
   let gate = BackupGate::new();
   let mut options = fx.options(free_port());
@@ -282,17 +282,17 @@ async fn a_backup_in_flight_is_awaited_and_a_stuck_one_is_reported() {
   };
   let held = gate.acquire().await;
   let result = lifecycle.request_shutdown(Duration::from_millis(50)).await;
+  assert_eq!(fx.logger.count("shutdown_backup_busy"), 1);
   assert!(
     matches!(
       result,
-      ShutdownOutcome::Failed {
-        stage: ShutdownStage::Database,
-        ..
+      ShutdownOutcome::Ok {
+        full_save_ok: Some(true)
       }
     ),
     "{result:?}"
   );
-  assert_eq!(fx.logger.count("shutdown_backup_busy"), 1);
+  assert!(!fx.marker().exists(), "a clean close removes the marker");
   drop(held);
 }
 
@@ -342,9 +342,20 @@ async fn a_busy_full_save_is_reported_but_keeps_the_marker() {
 // One shutdown budget
 // ---------------------------------------------------------------------------
 
+/// Records the instant it is dropped, so a test can time a stage that the
+/// shared budget may cancel as well as one that completes.
+struct RecordOnDrop(Arc<Mutex<Option<Instant>>>);
+
+impl Drop for RecordOnDrop {
+  fn drop(&mut self) {
+    *self.0.lock().expect("drain time") = Some(Instant::now());
+  }
+}
+
 /// One budget for the whole sequence: a stage that spends it leaves only the
 /// remainder for the next, so the total stays near the deadline instead of
-/// growing by a full deadline per stage.
+/// growing by a full deadline per stage. The stages before the close are also
+/// capped, so the close always keeps its reserved share.
 #[tokio::test]
 async fn one_budget_covers_every_shutdown_stage() {
   use rtwiki_lib::features::backup::BackupGate;
@@ -353,15 +364,16 @@ async fn one_budget_covers_every_shutdown_stage() {
   let gate = BackupGate::new();
   let mut options = fx.options(free_port());
   options.backup_gate = Some(gate.clone());
-  // The listener drain spends 300 ms of the 400 ms budget, and records when
-  // it finished so the wait after it can be measured on its own.
+  // The listener drain wants 300 ms of the 400 ms budget. It is cut at the
+  // pre-close cap, and records when it ended (completed or cancelled) so the
+  // wait after it can be measured on its own.
   let drain_finished: Arc<Mutex<Option<Instant>>> = Arc::new(Mutex::new(None));
   let recorded = drain_finished.clone();
   options.stop_accepting = Some(Arc::new(move || {
     let recorded = recorded.clone();
     Box::pin(async move {
+      let _record = RecordOnDrop(recorded);
       tokio::time::sleep(Duration::from_millis(300)).await;
-      *recorded.lock().expect("drain time") = Some(Instant::now());
       Ok(())
     })
   }));
@@ -377,32 +389,76 @@ async fn one_budget_covers_every_shutdown_stage() {
   let returned = Instant::now();
   drop(held);
 
-  // The gate wait after the drain gets the ~100 ms left of the budget; a
+  // The drain used the whole pre-close share, so the gate wait gets ~0; a
   // fresh deadline for every stage would give it another 400 ms.
   let drained_at = drain_finished
     .lock()
     .expect("drain time")
     .expect("the drain ran");
   let after_drain = returned.duration_since(drained_at);
-  // The ~100 ms left of the budget is the nominal wait; the lower bound is
-  // deliberately loose (timer granularity and scheduling shave a few ms) while
-  // the upper bound is what discriminates: a fresh per-stage deadline would
-  // wait another ~400 ms here.
-  assert!(
-    after_drain >= Duration::from_millis(40),
-    "the gate wait really waited: {after_drain:?}"
-  );
   assert!(
     after_drain < Duration::from_millis(250),
     "one shared budget, not one per stage: {after_drain:?}"
   );
   assert_eq!(fx.logger.count("shutdown_backup_busy"), 1);
-  match result {
-    ShutdownOutcome::Failed { stage, .. } => assert_eq!(stage, ShutdownStage::Database),
-    other => panic!("the close had no budget left: {other:?}"),
-  }
-  assert!(fx.marker().exists(), "a failed close keeps the marker");
+  // The close keeps the reserved >= 60% of the budget, so an idle worker
+  // still checkpoints and closes cleanly.
+  assert!(
+    matches!(
+      result,
+      ShutdownOutcome::Ok {
+        full_save_ok: Some(true)
+      }
+    ),
+    "{result:?}"
+  );
+  assert!(!fx.marker().exists(), "a clean close removes the marker");
   assert!(fx.worker.is_shutdown());
+}
+
+/// Regression: a listener drain that spends the whole deadline must not
+/// starve the database close. The pre-close stages are capped to a share of
+/// the budget, so the close keeps its reserved time and still checkpoints and
+/// closes an idle worker.
+#[tokio::test]
+async fn a_drain_that_spends_the_whole_deadline_still_closes_the_database() {
+  let fx = make_fixture();
+  insert_page(&fx.worker, "p1", "Durable").await;
+
+  let deadline = Duration::from_millis(300);
+  let mut options = fx.options(free_port());
+  options.stop_accepting = Some(Arc::new(move || {
+    Box::pin(async move {
+      // Longer than the deadline: only the pre-close cap can end this.
+      tokio::time::sleep(deadline + Duration::from_secs(1)).await;
+      Ok(())
+    })
+  }));
+  let outcome = Lifecycle::start(options).await.expect("start");
+  let StartupOutcome::Started { lifecycle, .. } = outcome else {
+    panic!("expected start");
+  };
+  assert!(lifecycle.mark_listener_ready());
+
+  let started = Instant::now();
+  let result = lifecycle.request_shutdown(deadline).await;
+  let elapsed = started.elapsed();
+
+  assert!(
+    matches!(
+      result,
+      ShutdownOutcome::Ok {
+        full_save_ok: Some(true)
+      }
+    ),
+    "the reserved close budget must still checkpoint and close: {result:?}"
+  );
+  assert!(fx.worker.is_shutdown());
+  assert!(!fx.marker().exists(), "a clean close removes the marker");
+  assert!(
+    elapsed < deadline + Duration::from_millis(250),
+    "still bounded by the one deadline: {elapsed:?}"
+  );
 }
 
 /// An in-flight scheduled backup is interrupted while shutdown waits for the

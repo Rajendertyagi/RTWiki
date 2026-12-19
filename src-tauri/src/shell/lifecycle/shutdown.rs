@@ -9,6 +9,14 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 use tokio::time::Instant;
 
+/// The share of any shutdown deadline the stages before the database close
+/// may consume; the rest is reserved for the close itself (queue drain,
+/// `wal_checkpoint(TRUNCATE)`, join). Derived from the default split (2 s
+/// HTTP drain / 3 s full save) so a drain or backup wait that uses its whole
+/// share can never leave the WAL unchecked.
+const PRE_CLOSE_BUDGET_SHARE: f64 = SHUTDOWN_DRAIN_TIMEOUT_MS as f64
+  / (SHUTDOWN_DRAIN_TIMEOUT_MS + SHUTDOWN_FULL_SAVE_TIMEOUT_MS) as f64;
+
 impl Lifecycle {
   /// Creates the clean-exit marker after the HTTP listener is bound and
   /// healthy (`bootstrap.ts:635-639`). This is the only creation path; a
@@ -57,12 +65,21 @@ impl Lifecycle {
     // getting the full deadline again (which would let the total grow to a
     // multiple of it).
     let end = Instant::now() + deadline;
+    // The stages before the close are capped at 40% of the deadline: the
+    // remaining >= 60% is reserved for the close (queue drain, full save,
+    // join), so a listener drain or backup wait that spends its whole share
+    // cannot leave the database WAL unchecked.
+    let pre_close_end = Instant::now() + deadline.mul_f64(PRE_CLOSE_BUDGET_SHARE);
     let mut settled = self.shutdown.lock().await;
     if let Some(outcome) = settled.as_ref() {
       return outcome.clone();
     }
 
-    if !self.restore_gate.wait_idle(remaining_until(end)).await {
+    if !self
+      .restore_gate
+      .wait_idle(remaining_until(pre_close_end))
+      .await
+    {
       let restore_in_progress = self.restore_gate.is_restore_in_progress();
       self.logger.warn(
         "Shutdown deferred: a database restore is still running",
@@ -99,12 +116,12 @@ impl Lifecycle {
       loop {
         self.backup_gate.interrupt();
         if schedule
-          .wait_idle(remaining_until(end).min(INTERRUPT_RETRY))
+          .wait_idle(remaining_until(pre_close_end).min(INTERRUPT_RETRY))
           .await
         {
           break;
         }
-        if remaining_until(end).is_zero() {
+        if remaining_until(pre_close_end).is_zero() {
           self.logger.warn(
             "Backup schedule did not go idle before shutdown",
             &[("event", json!("shutdown_schedule_busy"))],
@@ -121,7 +138,7 @@ impl Lifecycle {
     // skipping the close would leave the WAL unchecked rather than saved.
     let mut drained = true;
     if let Some(stop_accepting) = &self.stop_accepting {
-      match tokio::time::timeout(remaining_until(end), stop_accepting()).await {
+      match tokio::time::timeout(remaining_until(pre_close_end), stop_accepting()).await {
         Ok(Ok(())) => {}
         Ok(Err(error)) => {
           // Bun's runSafely maps an unexpected stopGracefully throw to the
@@ -165,11 +182,11 @@ impl Lifecycle {
     // reported and shutdown proceeds -- it is bounded like every other wait.
     let backup = self
       .backup_gate
-      .lock_after_interrupt(remaining_until(end))
+      .lock_after_interrupt(remaining_until(pre_close_end))
       .await;
     let vacuum_stopped = self
       .backup_gate
-      .wait_vacuum_idle(remaining_until(end))
+      .wait_vacuum_idle(remaining_until(pre_close_end))
       .await;
     if backup.is_none() || !vacuum_stopped {
       self.logger.warn(
