@@ -311,7 +311,7 @@ impl Drop for DbWorker {
   fn drop(&mut self) {
     // Dropping the sender lets the worker drain, checkpoint and close
     // on its own thread; the JoinHandle is detached.
-    if let Ok(mut guard) = self.sender.lock() {
+    if let Ok(mut guard) = self.core.sender.lock() {
       let _ = guard.take();
     }
   }

@@ -1,11 +1,11 @@
 use super::thread::{join_bounded, spawn_thread, wait_for_detached};
-use super::{CloseResult, DbWorker, Job, LifecycleState, WorkerSpec, WorkerThread};
+use super::{CloseResult, DbWorker, Job, LifecycleState, WorkerCore, WorkerSpec, WorkerThread};
 use crate::core::db::checkpoint::{full_save_to_main_file, FullSaveResult};
 use crate::core::error::{CoreError, Result};
 use crate::core::logging::SharedLogger;
 use rusqlite::Connection;
 use std::path::PathBuf;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, MutexGuard};
 use std::time::{Duration, Instant};
 use tokio::sync::oneshot;
 
@@ -36,22 +36,22 @@ impl DbWorker {
     logger: SharedLogger,
   ) -> Result<Self> {
     let worker = Self {
-      lifecycle: Mutex::new(LifecycleState::Closed),
-      lifecycle_changed: std::sync::Arc::new(tokio::sync::Notify::new()),
-      sender: Mutex::new(None),
-      handle: Mutex::new(None),
-      detached_close: Mutex::new(None),
-      spec: Mutex::new(Some(WorkerSpec {
+      core: WorkerCore::new(WorkerSpec {
         db_path,
         attachments_dir,
         logger,
-      })),
+      }),
     };
-    worker.spawn_and_wait_blocking()?;
+    worker.core.spawn_and_wait_blocking()?;
     Ok(worker)
   }
 
   /// Async startup: runs the blocking startup wait off the async runtime.
+  ///
+  /// If the caller's future is dropped at the `.await`, the blocking task
+  /// still finishes the startup and the unused worker is dropped with it:
+  /// `Drop` closes admission, so the worker thread drains and exits and no
+  /// thread or file lock outlives the aborted call.
   pub async fn start(
     db_path: PathBuf,
     attachments_dir: PathBuf,
@@ -62,6 +62,187 @@ impl DbWorker {
       .map_err(|_| CoreError::WorkerShutdown)?
   }
 
+  /// Runs `f` with `&mut Connection` on the worker thread and awaits its
+  /// result. After shutdown (or if the worker died) this returns
+  /// [`CoreError::WorkerShutdown`] — it never panics. A submit that races a
+  /// close is either admitted before the close takes the lifecycle (and its
+  /// job is drained by that close) or refused with the typed error.
+  pub async fn submit<F, T>(&self, f: F) -> Result<T>
+  where
+    F: FnOnce(&mut Connection) -> Result<T> + Send + 'static,
+    T: Send + 'static,
+  {
+    self.core.submit(f).await
+  }
+
+  /// Runs the bounded full save (`wal_checkpoint(TRUNCATE)`) on the
+  /// worker thread. A busy checkpoint is reported in the result, not
+  /// thrown.
+  pub async fn full_save(&self, timeout_ms: u64) -> Result<FullSaveResult> {
+    self.core.full_save(timeout_ms).await
+  }
+
+  /// Begins shutdown without consuming the handle: stops accepting new
+  /// jobs (later submits fail with [`CoreError::WorkerShutdown`]) while
+  /// the worker drains what is already queued. [`DbWorker::shutdown`]
+  /// also does this; this entry point exists for shared `Arc<DbWorker>`
+  /// handles that must observe the rejection.
+  pub fn begin_shutdown(&self) {
+    self.core.begin_shutdown();
+  }
+
+  /// The database file this worker owns. The spec is kept after a close so a
+  /// reopen reuses it, so this is also the path a closed handle will reopen.
+  /// Callers that need their own short-lived connection (a backup's
+  /// `VACUUM INTO`) take it from here instead of re-deriving it from a
+  /// directory.
+  pub fn database_path(&self) -> Option<PathBuf> {
+    self.core.database_path()
+  }
+
+  /// True once shutdown has begun (no further jobs are accepted).
+  pub fn is_shutdown(&self) -> bool {
+    self.core.is_shutdown()
+  }
+
+  /// Bounded close on a shared handle: stop accepting jobs, drain the
+  /// queue, checkpoint, close. The handle can be reopened afterwards with
+  /// [`DbWorker::reopen`].
+  ///
+  /// A busy checkpoint is a reported failure inside `full_save` but the
+  /// connection is still closed (`closed: true`). If the worker does not
+  /// finish within `deadline`, `closed` is false: the thread is detached
+  /// and still closes the connection when it drains, so a caller that
+  /// needs the file handle gone (a restore) must refuse rather than move
+  /// the database. The detached thread's completion is remembered: a later
+  /// close waits on it again instead of reporting the handle closed.
+  ///
+  /// Concurrent closes/reopens are serialised by the lifecycle state: a
+  /// close that finds another transition in progress waits for it (bounded
+  /// by `deadline`) instead of racing it.
+  ///
+  /// Cancellation-safe: dropping the future leaves the lifecycle settlement
+  /// to the blocking join task, which keeps running.
+  pub async fn close(&self, deadline: Duration) -> CloseResult {
+    self.core.close(deadline).await
+  }
+
+  /// Bounded shutdown of a consumed handle ([`DbWorker::close`] then
+  /// drop). Returns the checkpoint result (busy is a reported failure,
+  /// not an error and not a hang).
+  pub async fn shutdown(self, deadline: Duration) -> FullSaveResult {
+    self.close(deadline).await.full_save
+  }
+
+  /// Synchronous bounded shutdown (see [`DbWorker::shutdown`]).
+  pub fn shutdown_blocking(self, deadline: Duration) -> FullSaveResult {
+    self.core.shutdown_blocking(deadline)
+  }
+
+  /// Reopens a closed handle on the same database path: spawns a new worker
+  /// thread and waits for startup, exactly as Bun's `initDatabase(dataDir)`
+  /// after `closeDatabase()`. An open worker is closed first (Bun's
+  /// `initDatabase` also replaces an existing singleton), and a close already
+  /// in flight is waited for (bounded by `close_deadline`) before anything is
+  /// spawned, so two workers can never own the same database file.
+  ///
+  /// A close that does not finish within `close_deadline` is a hard error:
+  /// the detached thread still owns the connection, so spawning a second
+  /// owner (or letting a restore move the file) would break the
+  /// single-owner-connection invariant. That detached thread is remembered,
+  /// so every later reopen keeps refusing until it reports finished. The
+  /// handle is left closed.
+  ///
+  /// Returns the startup error unchanged when the database cannot be
+  /// opened or verified; the handle is left closed in that case, so a
+  /// caller can never mistake a failed reopen for a served database.
+  ///
+  /// Cancellation-safe: dropping the future leaves the lifecycle settlement
+  /// to the blocking join/startup task, which keeps running.
+  pub async fn reopen(&self, close_deadline: Duration) -> Result<()> {
+    self.core.reopen(close_deadline).await
+  }
+}
+
+/// Settles the lifecycle of a join that a close/reopen decision already
+/// claimed (state `Closing`). It lives inside the blocking task, not the
+/// outer async future: if that future is dropped or its task aborted at the
+/// `.await`, the blocking task keeps running and this guard settles the
+/// state on the way out - exactly once, and even if the task panics.
+struct JoinSettlement {
+  core: Arc<WorkerCore>,
+  settled: bool,
+}
+
+impl JoinSettlement {
+  fn new(core: Arc<WorkerCore>) -> Self {
+    Self {
+      core,
+      settled: false,
+    }
+  }
+
+  /// Records the join outcome: the worker finished (`Closed`) or is still
+  /// running detached (`Detached`, completion channel kept for later).
+  fn settle_after_join(&mut self, detached: Option<std::sync::mpsc::Receiver<FullSaveResult>>) {
+    self.core.settle_after_join(detached);
+    self.settled = true;
+  }
+}
+
+impl Drop for JoinSettlement {
+  fn drop(&mut self) {
+    if !self.settled {
+      // The join outcome was lost to a panic: the old thread's exit is
+      // unconfirmed and its completion channel is gone, so never leave
+      // `Closing` looking settled.
+      self.core.settle_join_error();
+    }
+  }
+}
+
+/// Settles the lifecycle of a spawn whose startup wait runs in a blocking
+/// task (state `Reopening`). Same contract as [`JoinSettlement`]: it is
+/// constructed before the wait, so a panic - or a dropped outer future -
+/// still settles `Reopening`.
+struct StartupSettlement {
+  core: Arc<WorkerCore>,
+  settled: bool,
+}
+
+impl StartupSettlement {
+  fn new(core: Arc<WorkerCore>) -> Self {
+    Self {
+      core,
+      settled: false,
+    }
+  }
+
+  fn settle_running(&mut self) {
+    self.core.settle_lifecycle(LifecycleState::Running);
+    self.settled = true;
+  }
+
+  fn settle_failed_start(&mut self) {
+    self.core.abandon_failed_start();
+    self.core.settle_lifecycle(LifecycleState::Closed);
+    self.settled = true;
+  }
+}
+
+impl Drop for StartupSettlement {
+  fn drop(&mut self) {
+    if !self.settled {
+      // The startup outcome was lost to a panic: the spawned thread may
+      // still own the connection, so stop admission and keep its completion
+      // channel as detached (or record `Closed` when no thread is left).
+      // Never leave `Reopening` behind.
+      self.core.settle_cancelled_spawn();
+    }
+  }
+}
+
+impl WorkerCore {
   fn lock_lifecycle(&self) -> Result<MutexGuard<'_, LifecycleState>> {
     self.lifecycle.lock().map_err(|_| CoreError::WorkerShutdown)
   }
@@ -106,7 +287,11 @@ impl DbWorker {
 
   /// Starts a fresh worker thread from the stored spec and waits for its
   /// startup to report (open → pragmas → migrations → integrity check).
-  fn spawn_and_wait_blocking(&self) -> Result<()> {
+  ///
+  /// Takes the shared handle so the same [`StartupSettlement`] guard as
+  /// [`WorkerCore::spawn_and_wait_async`] can settle `Reopening` even if the
+  /// blocking wait or the settlement below panics.
+  fn spawn_and_wait_blocking(self: &Arc<Self>) -> Result<()> {
     {
       let mut state = self.lock_lifecycle()?;
       if !matches!(*state, LifecycleState::Closed) {
@@ -121,19 +306,18 @@ impl DbWorker {
         return Err(err);
       }
     };
+    let mut settlement = StartupSettlement::new(Arc::clone(self));
     match startup_rx.recv() {
       Ok(Ok(())) => {
-        self.settle_lifecycle(LifecycleState::Running);
+        settlement.settle_running();
         Ok(())
       }
       Ok(Err(err)) => {
-        self.abandon_failed_start();
-        self.settle_lifecycle(LifecycleState::Closed);
+        settlement.settle_failed_start();
         Err(err)
       }
       Err(_) => {
-        self.abandon_failed_start();
-        self.settle_lifecycle(LifecycleState::Closed);
+        settlement.settle_failed_start();
         Err(CoreError::WorkerShutdown)
       }
     }
@@ -142,10 +326,13 @@ impl DbWorker {
   /// Joins a thread whose startup failed and clears the sender so the
   /// handle reports itself shut down rather than half-open.
   fn abandon_failed_start(&self) {
-    self.join_handle_blocking();
+    // Stop admission first, then join: the documented lock order is
+    // `sender` before `handle` (the two locks are taken sequentially, never
+    // nested, so this is order hygiene rather than a deadlock fix).
     if let Ok(mut guard) = self.sender.lock() {
       let _ = guard.take();
     }
+    self.join_handle_blocking();
   }
 
   fn join_handle_blocking(&self) {
@@ -155,12 +342,7 @@ impl DbWorker {
     }
   }
 
-  /// Runs `f` with `&mut Connection` on the worker thread and awaits its
-  /// result. After shutdown (or if the worker died) this returns
-  /// [`CoreError::WorkerShutdown`] — it never panics. A submit that races a
-  /// close is either admitted before the close takes the lifecycle (and its
-  /// job is drained by that close) or refused with the typed error.
-  pub async fn submit<F, T>(&self, f: F) -> Result<T>
+  async fn submit<F, T>(&self, f: F) -> Result<T>
   where
     F: FnOnce(&mut Connection) -> Result<T> + Send + 'static,
     T: Send + 'static,
@@ -185,21 +367,13 @@ impl DbWorker {
     rx.await.map_err(|_| CoreError::WorkerShutdown)?
   }
 
-  /// Runs the bounded full save (`wal_checkpoint(TRUNCATE)`) on the
-  /// worker thread. A busy checkpoint is reported in the result, not
-  /// thrown.
-  pub async fn full_save(&self, timeout_ms: u64) -> Result<FullSaveResult> {
+  async fn full_save(&self, timeout_ms: u64) -> Result<FullSaveResult> {
     self
       .submit(move |conn| Ok(full_save_to_main_file(conn, timeout_ms)))
       .await
   }
 
-  /// Begins shutdown without consuming the handle: stops accepting new
-  /// jobs (later submits fail with [`CoreError::WorkerShutdown`]) while
-  /// the worker drains what is already queued. [`DbWorker::shutdown`]
-  /// also does this; this entry point exists for shared `Arc<DbWorker>`
-  /// handles that must observe the rejection.
-  pub fn begin_shutdown(&self) {
+  fn begin_shutdown(&self) {
     if let Ok(state) = self.lifecycle.lock() {
       // Only a running worker has a sender to take; during a transition the
       // owner already stopped admission.
@@ -211,12 +385,7 @@ impl DbWorker {
     }
   }
 
-  /// The database file this worker owns. The spec is kept after a close so a
-  /// reopen reuses it, so this is also the path a closed handle will reopen.
-  /// Callers that need their own short-lived connection (a backup's
-  /// `VACUUM INTO`) take it from here instead of re-deriving it from a
-  /// directory.
-  pub fn database_path(&self) -> Option<PathBuf> {
+  fn database_path(&self) -> Option<PathBuf> {
     self
       .spec
       .lock()
@@ -224,8 +393,7 @@ impl DbWorker {
       .and_then(|guard| guard.as_ref().map(|spec| spec.db_path.clone()))
   }
 
-  /// True once shutdown has begun (no further jobs are accepted).
-  pub fn is_shutdown(&self) -> bool {
+  fn is_shutdown(&self) -> bool {
     let Ok(state) = self.lifecycle.lock() else {
       return true;
     };
@@ -235,22 +403,7 @@ impl DbWorker {
     self.sender.lock().map(|g| g.is_none()).unwrap_or(true)
   }
 
-  /// Bounded close on a shared handle: stop accepting jobs, drain the
-  /// queue, checkpoint, close. The handle can be reopened afterwards with
-  /// [`DbWorker::reopen`].
-  ///
-  /// A busy checkpoint is a reported failure inside `full_save` but the
-  /// connection is still closed (`closed: true`). If the worker does not
-  /// finish within `deadline`, `closed` is false: the thread is detached
-  /// and still closes the connection when it drains, so a caller that
-  /// needs the file handle gone (a restore) must refuse rather than move
-  /// the database. The detached thread's completion is remembered: a later
-  /// close waits on it again instead of reporting the handle closed.
-  ///
-  /// Concurrent closes/reopens are serialised by the lifecycle state: a
-  /// close that finds another transition in progress waits for it (bounded
-  /// by `deadline`) instead of racing it.
-  pub async fn close(&self, deadline: Duration) -> CloseResult {
+  async fn close(self: &Arc<Self>, deadline: Duration) -> CloseResult {
     let started = Instant::now();
     loop {
       let transition = match self.decide_close(started, deadline).await {
@@ -270,16 +423,24 @@ impl DbWorker {
           let remaining = deadline
             .checked_sub(started.elapsed())
             .unwrap_or(Duration::ZERO);
-          return match tokio::task::spawn_blocking(move || join_bounded(handle, done, remaining))
-            .await
+          let core = Arc::clone(self);
+          return match tokio::task::spawn_blocking(move || {
+            // The settlement lives here, not in the outer future: if that
+            // future is dropped at the await below, this task still runs and
+            // settles `Closing` (through the guard even on panic).
+            let mut settlement = JoinSettlement::new(core);
+            let (close, detached) = join_bounded(handle, done, remaining);
+            settlement.settle_after_join(detached);
+            close
+          })
+          .await
           {
-            Ok((close, detached)) => {
-              self.settle_after_join(detached);
-              close
-            }
+            Ok(close) => close,
             Err(_) => {
-              // The join was cancelled or panicked: the old thread's exit is
-              // unconfirmed, so record that instead of stranding `Closing`.
+              // A task cancelled before it ran never joined, so its thread
+              // handle and completion channel are gone; a panic was already
+              // settled as unconfirmed by the guard. Both are unconfirmed
+              // exits, and settling again is idempotent.
               self.settle_join_error();
               CloseResult {
                 full_save: FullSaveResult::failure("database worker shutdown task failed"),
@@ -292,12 +453,16 @@ impl DbWorker {
           let remaining = deadline
             .checked_sub(started.elapsed())
             .unwrap_or(Duration::ZERO);
-          return match tokio::task::spawn_blocking(move || wait_for_detached(done, remaining)).await
+          let core = Arc::clone(self);
+          return match tokio::task::spawn_blocking(move || {
+            let mut settlement = JoinSettlement::new(core);
+            let (close, still_running) = wait_for_detached(done, remaining);
+            settlement.settle_after_join(still_running);
+            close
+          })
+          .await
           {
-            Ok((close, still_running)) => {
-              self.settle_after_join(still_running);
-              close
-            }
+            Ok(close) => close,
             Err(_) => {
               self.settle_join_error();
               CloseResult {
@@ -393,7 +558,7 @@ impl DbWorker {
           // Registered while the lifecycle lock is held, so a settle that
           // notifies in between cannot be missed; awaited after this block.
           Some({
-            let mut notified = Box::pin(self.lifecycle_changed.clone().notified_owned());
+            let mut notified = Box::pin(self.lifecycle_changed.notified());
             // Register the waiter before the guard is released: enable() is what
             // makes a notify_waiters() from a settling caller observable.
             notified.as_mut().enable();
@@ -441,15 +606,7 @@ impl DbWorker {
     }
   }
 
-  /// Bounded shutdown of a consumed handle ([`DbWorker::close`] then
-  /// drop). Returns the checkpoint result (busy is a reported failure,
-  /// not an error and not a hang).
-  pub async fn shutdown(self, deadline: Duration) -> FullSaveResult {
-    self.close(deadline).await.full_save
-  }
-
-  /// Synchronous bounded shutdown (see [`DbWorker::shutdown`]).
-  pub fn shutdown_blocking(self, deadline: Duration) -> FullSaveResult {
+  fn shutdown_blocking(&self, deadline: Duration) -> FullSaveResult {
     // A lost join channel means the old thread's exit is unconfirmed: report
     // it as a failure, exactly as `close()`/`reopen()` do, instead of
     // claiming success because no handle or channel is left.
@@ -481,24 +638,7 @@ impl DbWorker {
     }
   }
 
-  /// Reopens a closed handle on the same database path: spawns a new worker
-  /// thread and waits for startup, exactly as Bun's `initDatabase(dataDir)`
-  /// after `closeDatabase()`. An open worker is closed first (Bun's
-  /// `initDatabase` also replaces an existing singleton), and a close already
-  /// in flight is waited for (bounded by `close_deadline`) before anything is
-  /// spawned, so two workers can never own the same database file.
-  ///
-  /// A close that does not finish within `close_deadline` is a hard error:
-  /// the detached thread still owns the connection, so spawning a second
-  /// owner (or letting a restore move the file) would break the
-  /// single-owner-connection invariant. That detached thread is remembered,
-  /// so every later reopen keeps refusing until it reports finished. The
-  /// handle is left closed.
-  ///
-  /// Returns the startup error unchanged when the database cannot be
-  /// opened or verified; the handle is left closed in that case, so a
-  /// caller can never mistake a failed reopen for a served database.
-  pub async fn reopen(&self, close_deadline: Duration) -> Result<()> {
+  async fn reopen(self: &Arc<Self>, close_deadline: Duration) -> Result<()> {
     let started = Instant::now();
     loop {
       match self.decide_reopen(started, close_deadline).await? {
@@ -506,12 +646,18 @@ impl DbWorker {
           let remaining = close_deadline
             .checked_sub(started.elapsed())
             .unwrap_or(Duration::ZERO);
-          let (close, detached) = match tokio::task::spawn_blocking(move || {
-            join_bounded(handle, done, remaining)
+          let core = Arc::clone(self);
+          let close = match tokio::task::spawn_blocking(move || {
+            // Settlement inside the blocking task: an aborted outer future
+            // cannot strand `Closing` (see `close`).
+            let mut settlement = JoinSettlement::new(core);
+            let (close, detached) = join_bounded(handle, done, remaining);
+            settlement.settle_after_join(detached);
+            close
           })
           .await
           {
-            Ok(joined) => joined,
+            Ok(close) => close,
             Err(_) => {
               // The join was cancelled or panicked: settle so `Closing` is
               // never stranded, and refuse the reopen because the old
@@ -523,7 +669,6 @@ impl DbWorker {
               ));
             }
           };
-          self.settle_after_join(detached);
           if !close.closed {
             return Err(CoreError::WorkerNotClosed(format!(
               "close did not finish within {}ms ({}); refusing to reopen",
@@ -539,17 +684,23 @@ impl DbWorker {
           let remaining = close_deadline
             .checked_sub(started.elapsed())
             .unwrap_or(Duration::ZERO);
-          let (close, still_running) =
-            match tokio::task::spawn_blocking(move || wait_for_detached(done, remaining)).await {
-              Ok(waited) => waited,
-              Err(_) => {
-                self.settle_join_error();
-                return Err(CoreError::WorkerNotClosed(
-                  "database worker shutdown task failed; refusing to reopen".to_string(),
-                ));
-              }
-            };
-          self.settle_after_join(still_running);
+          let core = Arc::clone(self);
+          let close = match tokio::task::spawn_blocking(move || {
+            let mut settlement = JoinSettlement::new(core);
+            let (close, still_running) = wait_for_detached(done, remaining);
+            settlement.settle_after_join(still_running);
+            close
+          })
+          .await
+          {
+            Ok(close) => close,
+            Err(_) => {
+              self.settle_join_error();
+              return Err(CoreError::WorkerNotClosed(
+                "database worker shutdown task failed; refusing to reopen".to_string(),
+              ));
+            }
+          };
           if !close.closed {
             return Err(CoreError::WorkerNotClosed(format!(
               "a previous close did not finish within {}ms ({}); refusing to reopen",
@@ -631,7 +782,7 @@ impl DbWorker {
           // Registered while the lifecycle lock is held, so a settle that
           // notifies in between cannot be missed; awaited after this block.
           Some({
-            let mut notified = Box::pin(self.lifecycle_changed.clone().notified_owned());
+            let mut notified = Box::pin(self.lifecycle_changed.notified());
             // Register the waiter before the guard is released: enable() is what
             // makes a notify_waiters() from a settling caller observable.
             notified.as_mut().enable();
@@ -647,7 +798,7 @@ impl DbWorker {
   }
 
   /// Spawns and waits for startup while owning the lifecycle in `Reopening`.
-  async fn spawn_and_wait_async(&self) -> Result<()> {
+  async fn spawn_and_wait_async(self: &Arc<Self>) -> Result<()> {
     let startup_rx = match self.spawn_from_spec() {
       Ok(rx) => rx,
       Err(err) => {
@@ -655,31 +806,37 @@ impl DbWorker {
         return Err(err);
       }
     };
-    let startup = tokio::task::spawn_blocking(move || startup_rx.recv())
-      .await
-      .map_err(|_| CoreError::WorkerShutdown);
-    match startup {
-      Ok(Ok(Ok(()))) => {
-        self.settle_lifecycle(LifecycleState::Running);
-        Ok(())
+    let core = Arc::clone(self);
+    match tokio::task::spawn_blocking(move || {
+      // Settlement inside the blocking task: an aborted outer future cannot
+      // strand `Reopening`.
+      let mut settlement = StartupSettlement::new(core);
+      match startup_rx.recv() {
+        Ok(Ok(())) => {
+          settlement.settle_running();
+          Ok(())
+        }
+        Ok(Err(err)) => {
+          settlement.settle_failed_start();
+          Err(err)
+        }
+        Err(_) => {
+          settlement.settle_failed_start();
+          Err(CoreError::WorkerShutdown)
+        }
       }
-      Ok(Ok(Err(err))) => {
-        self.abandon_failed_start();
-        self.settle_lifecycle(LifecycleState::Closed);
-        Err(err)
-      }
-      Ok(Err(_)) => {
-        self.abandon_failed_start();
-        self.settle_lifecycle(LifecycleState::Closed);
-        Err(CoreError::WorkerShutdown)
-      }
+    })
+    .await
+    {
+      Ok(result) => result,
       Err(err) => {
-        // The startup wait itself was cancelled (runtime shutting down) or
-        // panicked. The spawned thread may still own the connection, so the
-        // lifecycle is settled as detached (or closed) instead of being
-        // stranded in Reopening, which would block every later close/reopen.
-        self.settle_cancelled_spawn();
-        Err(err)
+        // A task cancelled before it ran never settled (the guard never ran):
+        // the spawned thread still owns the connection, so detach it with its
+        // completion channel kept. A panic was already settled by the guard.
+        if err.is_cancelled() {
+          self.settle_cancelled_spawn();
+        }
+        Err(CoreError::WorkerShutdown)
       }
     }
   }
@@ -722,9 +879,9 @@ impl DbWorker {
 #[cfg(test)]
 mod lifecycle_tests {
   use super::*;
-  use crate::core::logging::create_console_logger;
-  use std::sync::atomic::{AtomicU64, Ordering};
-  use std::sync::Arc;
+  use crate::core::logging::{create_console_logger, LogContext, Logger};
+  use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+  use std::sync::{Arc, Mutex};
 
   static COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -749,6 +906,100 @@ mod lifecycle_tests {
     .expect("worker starts")
   }
 
+  /// Waits until the lifecycle matches `want`, yielding to the runtime
+  /// between reads (no sleeps) so the transition tasks can make progress.
+  /// `Closing`/`Reopening` are claimed by their owner without a notification,
+  /// so a `Notify` waiter could miss them; the state itself is the gate.
+  async fn wait_for_lifecycle(worker: &DbWorker, want: impl Fn(LifecycleState) -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+      let state = *worker.core.lifecycle.lock().expect("lifecycle");
+      if want(state) {
+        return;
+      }
+      assert!(
+        Instant::now() < deadline,
+        "the lifecycle stayed in {state:?}"
+      );
+      tokio::task::yield_now().await;
+    }
+  }
+
+  /// Holds a submitted job on the worker thread until the test releases it,
+  /// and signals when it is running. Placing a close/reopen abort behind
+  /// this gate is deterministic: the worker cannot finish before the release.
+  struct HeldJob {
+    entered: std::sync::mpsc::Receiver<()>,
+    release: std::sync::mpsc::Sender<()>,
+    task: tokio::task::JoinHandle<Result<()>>,
+  }
+
+  fn hold_job(worker: &Arc<DbWorker>) -> HeldJob {
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel::<()>();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let worker = Arc::clone(worker);
+    let task = tokio::spawn(async move {
+      worker
+        .submit(move |conn| {
+          let _ = entered_tx.send(());
+          let _ = release_rx.recv();
+          conn.execute_batch("SELECT 1")?;
+          Ok(())
+        })
+        .await
+    });
+    HeldJob {
+      entered: entered_rx,
+      release: release_tx,
+      task,
+    }
+  }
+
+  /// Logger that can block one startup call on a channel gate, so a test can
+  /// abort an async start/reopen exactly while the worker thread is starting.
+  struct GateLogger {
+    armed: AtomicBool,
+    entered: Mutex<Option<std::sync::mpsc::Sender<()>>>,
+    release: Mutex<std::sync::mpsc::Receiver<()>>,
+  }
+
+  impl GateLogger {
+    fn new() -> (
+      Arc<Self>,
+      std::sync::mpsc::Receiver<()>,
+      std::sync::mpsc::Sender<()>,
+    ) {
+      let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+      let (release_tx, release_rx) = std::sync::mpsc::channel();
+      (
+        Arc::new(Self {
+          armed: AtomicBool::new(false),
+          entered: Mutex::new(Some(entered_tx)),
+          release: Mutex::new(release_rx),
+        }),
+        entered_rx,
+        release_tx,
+      )
+    }
+
+    fn arm(&self) {
+      self.armed.store(true, Ordering::SeqCst);
+    }
+  }
+
+  impl Logger for GateLogger {
+    fn info(&self, _message: &str, _context: LogContext<'_>) {
+      if self.armed.swap(false, Ordering::SeqCst) {
+        if let Some(entered) = self.entered.lock().expect("entered gate").take() {
+          let _ = entered.send(());
+        }
+        let _ = self.release.lock().expect("release gate").recv();
+      }
+    }
+    fn warn(&self, _message: &str, _context: LogContext<'_>) {}
+    fn error(&self, _message: &str, _context: LogContext<'_>) {}
+  }
+
   /// Without its completion channel a detached close cannot be proven
   /// finished, so a reopen must refuse instead of spawning a second owner of
   /// the same SQLite file, and the refusal persists.
@@ -757,7 +1008,7 @@ mod lifecycle_tests {
     let dir = temp_dir("t1");
     let worker = start_worker(&dir).await;
     {
-      *worker.lifecycle.lock().expect("lifecycle") = LifecycleState::Detached;
+      *worker.core.lifecycle.lock().expect("lifecycle") = LifecycleState::Detached;
     }
 
     let err = worker
@@ -766,7 +1017,7 @@ mod lifecycle_tests {
       .expect_err("a detached close without its channel must refuse");
     assert!(matches!(err, CoreError::WorkerNotClosed(_)), "{err:?}");
     assert_eq!(
-      *worker.lifecycle.lock().expect("lifecycle"),
+      *worker.core.lifecycle.lock().expect("lifecycle"),
       LifecycleState::DetachedUnconfirmed
     );
 
@@ -778,7 +1029,7 @@ mod lifecycle_tests {
 
     // Restore the real lifecycle and close the live worker.
     {
-      *worker.lifecycle.lock().expect("lifecycle") = LifecycleState::Running;
+      *worker.core.lifecycle.lock().expect("lifecycle") = LifecycleState::Running;
     }
     let close = worker.close(Duration::from_secs(10)).await;
     assert!(close.closed, "{close:?}");
@@ -792,11 +1043,11 @@ mod lifecycle_tests {
     let dir = temp_dir("t2");
     let worker = start_worker(&dir).await;
     {
-      *worker.lifecycle.lock().expect("lifecycle") = LifecycleState::Reopening;
+      *worker.core.lifecycle.lock().expect("lifecycle") = LifecycleState::Reopening;
     }
-    worker.settle_join_error();
+    worker.core.settle_join_error();
     assert_eq!(
-      *worker.lifecycle.lock().expect("lifecycle"),
+      *worker.core.lifecycle.lock().expect("lifecycle"),
       LifecycleState::DetachedUnconfirmed
     );
 
@@ -812,15 +1063,20 @@ mod lifecycle_tests {
     );
 
     // Clean up the still-live worker: stop admission and join it.
-    if let Ok(mut sender) = worker.sender.lock() {
+    if let Ok(mut sender) = worker.core.sender.lock() {
       let _ = sender.take();
     }
-    let worker_thread = worker.handle.lock().ok().and_then(|mut guard| guard.take());
+    let worker_thread = worker
+      .core
+      .handle
+      .lock()
+      .ok()
+      .and_then(|mut guard| guard.take());
     if let Some((handle, _done)) = worker_thread {
       let _ = handle.join();
     }
     {
-      *worker.lifecycle.lock().expect("lifecycle") = LifecycleState::Closed;
+      *worker.core.lifecycle.lock().expect("lifecycle") = LifecycleState::Closed;
     }
     let _ = std::fs::remove_dir_all(&dir);
   }
@@ -831,28 +1087,34 @@ mod lifecycle_tests {
   async fn a_running_state_without_a_handle_enters_reopening_before_spawn() {
     let dir = temp_dir("t3");
     let worker = start_worker(&dir).await;
-    let taken = worker.handle.lock().ok().and_then(|mut guard| guard.take());
+    let taken = worker
+      .core
+      .handle
+      .lock()
+      .ok()
+      .and_then(|mut guard| guard.take());
     assert!(taken.is_some());
 
     let transition = worker
+      .core
       .decide_reopen(Instant::now(), Duration::from_secs(1))
       .await
       .expect("decides");
     assert!(matches!(transition, Transition::Spawn));
     assert_eq!(
-      *worker.lifecycle.lock().expect("lifecycle"),
+      *worker.core.lifecycle.lock().expect("lifecycle"),
       LifecycleState::Reopening
     );
 
     // Clean up: stop admission, join the still-running thread.
-    if let Ok(mut sender) = worker.sender.lock() {
+    if let Ok(mut sender) = worker.core.sender.lock() {
       let _ = sender.take();
     }
     if let Some((handle, _done)) = taken {
       let _ = handle.join();
     }
     {
-      *worker.lifecycle.lock().expect("lifecycle") = LifecycleState::Closed;
+      *worker.core.lifecycle.lock().expect("lifecycle") = LifecycleState::Closed;
     }
     let _ = std::fs::remove_dir_all(&dir);
   }
@@ -864,7 +1126,7 @@ mod lifecycle_tests {
     let dir = temp_dir("t5");
     let worker = start_worker(&dir).await;
     {
-      *worker.lifecycle.lock().expect("lifecycle") = LifecycleState::DetachedUnconfirmed;
+      *worker.core.lifecycle.lock().expect("lifecycle") = LifecycleState::DetachedUnconfirmed;
     }
     let result = worker.shutdown_blocking(Duration::from_secs(10));
     assert!(
@@ -889,15 +1151,15 @@ mod lifecycle_tests {
     let dir = temp_dir("t4");
     let worker = Arc::new(start_worker(&dir).await);
     {
-      *worker.lifecycle.lock().expect("lifecycle") = LifecycleState::Closing;
+      *worker.core.lifecycle.lock().expect("lifecycle") = LifecycleState::Closing;
     }
     let waker = {
       let worker = worker.clone();
       tokio::spawn(async move {
         tokio::time::sleep(Duration::from_millis(50)).await;
-        let mut state = worker.lifecycle.lock().expect("lifecycle");
+        let mut state = worker.core.lifecycle.lock().expect("lifecycle");
         *state = LifecycleState::Closed;
-        worker.lifecycle_changed.notify_waiters();
+        worker.core.lifecycle_changed.notify_waiters();
       })
     };
 
@@ -905,6 +1167,7 @@ mod lifecycle_tests {
     // `decide_reopen` returns `Wait` after one wait iteration (the loop lives
     // in `reopen`), so drive it until it decides.
     let mut transition = worker
+      .core
       .decide_reopen(started, Duration::from_secs(2))
       .await
       .expect("decides");
@@ -913,6 +1176,7 @@ mod lifecycle_tests {
       rounds += 1;
       assert!(rounds < 100, "the wait never settled");
       transition = worker
+        .core
         .decide_reopen(started, Duration::from_secs(2))
         .await
         .expect("decides");
@@ -925,10 +1189,235 @@ mod lifecycle_tests {
     waker.await.expect("the waker task ran: the wait yielded");
 
     {
-      *worker.lifecycle.lock().expect("lifecycle") = LifecycleState::Running;
+      *worker.core.lifecycle.lock().expect("lifecycle") = LifecycleState::Running;
     }
     let close = worker.close(Duration::from_secs(10)).await;
     assert!(close.closed, "{close:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+  }
+
+  /// Aborting the outer `close()` future at the join must not strand
+  /// `Closing`: the blocking join task keeps running and settles it, so a
+  /// later close and reopen both work.
+  #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+  async fn aborting_close_while_a_job_runs_settles_the_lifecycle() {
+    let dir = temp_dir("abort-close");
+    let worker = Arc::new(start_worker(&dir).await);
+    let held = hold_job(&worker);
+    held
+      .entered
+      .recv_timeout(Duration::from_secs(5))
+      .expect("the held job is running on the worker thread");
+
+    let closer = {
+      let worker = Arc::clone(&worker);
+      tokio::spawn(async move { worker.close(Duration::from_secs(30)).await })
+    };
+    // The abort is placed deterministically: the close owns the lifecycle
+    // (`Closing`) and is blocked in the join of the still-running job.
+    wait_for_lifecycle(&worker, |state| state == LifecycleState::Closing).await;
+    closer.abort();
+    assert!(closer
+      .await
+      .expect_err("the close was aborted")
+      .is_cancelled());
+
+    // Release the job: the detached join task completes and settles.
+    held.release.send(()).expect("release the held job");
+    held
+      .task
+      .await
+      .expect("held task joins")
+      .expect("held job ok");
+    wait_for_lifecycle(&worker, |state| state == LifecycleState::Closed).await;
+
+    let close = worker.close(Duration::from_secs(10)).await;
+    assert!(
+      close.closed,
+      "a close after the aborted one settles: {close:?}"
+    );
+    worker
+      .reopen(Duration::from_secs(10))
+      .await
+      .expect("reopen after an aborted close");
+    let probe = worker
+      .submit(|conn| Ok(conn.query_row("SELECT 1", [], |row| row.get::<_, i64>(0))?))
+      .await
+      .expect("the reopened worker serves");
+    assert_eq!(probe, 1);
+    let final_close = worker.close(Duration::from_secs(10)).await;
+    assert!(final_close.closed);
+    let _ = std::fs::remove_dir_all(&dir);
+  }
+
+  /// Aborting the outer `reopen()` future during the shutdown/join of the old
+  /// worker must not strand `Closing`: the blocking join task settles it, so a
+  /// later close and reopen both work.
+  #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+  async fn aborting_reopen_during_the_join_settles_the_lifecycle() {
+    let dir = temp_dir("abort-reopen-join");
+    let worker = Arc::new(start_worker(&dir).await);
+    let held = hold_job(&worker);
+    held
+      .entered
+      .recv_timeout(Duration::from_secs(5))
+      .expect("the held job is running on the worker thread");
+
+    let reopener = {
+      let worker = Arc::clone(&worker);
+      tokio::spawn(async move { worker.reopen(Duration::from_secs(30)).await })
+    };
+    // The abort is placed deterministically: reopen first closes the running
+    // worker (`Closing`) and is blocked in the join of the held job.
+    wait_for_lifecycle(&worker, |state| state == LifecycleState::Closing).await;
+    reopener.abort();
+    assert!(reopener
+      .await
+      .expect_err("the reopen was aborted")
+      .is_cancelled());
+
+    held.release.send(()).expect("release the held job");
+    held
+      .task
+      .await
+      .expect("held task joins")
+      .expect("held job ok");
+    wait_for_lifecycle(&worker, |state| state == LifecycleState::Closed).await;
+
+    let close = worker.close(Duration::from_secs(10)).await;
+    assert!(
+      close.closed,
+      "a close after the aborted reopen settles: {close:?}"
+    );
+    worker
+      .reopen(Duration::from_secs(10))
+      .await
+      .expect("reopen after an aborted reopen");
+    let probe = worker
+      .submit(|conn| Ok(conn.query_row("SELECT 1", [], |row| row.get::<_, i64>(0))?))
+      .await
+      .expect("the reopened worker serves");
+    assert_eq!(probe, 1);
+    let final_close = worker.close(Duration::from_secs(10)).await;
+    assert!(final_close.closed);
+    let _ = std::fs::remove_dir_all(&dir);
+  }
+
+  /// Aborting the outer `reopen()` future while the replacement thread is
+  /// still starting (`Reopening`) must not strand the state: the blocking
+  /// startup wait settles it as running, and the handle serves.
+  #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+  async fn aborting_reopen_during_spawn_settles_the_lifecycle() {
+    let dir = temp_dir("abort-reopen-spawn");
+    let (logger, entered, release) = GateLogger::new();
+    let worker = Arc::new(
+      DbWorker::start(
+        dir.join("rtwiki.sqlite"),
+        dir.join("attachments"),
+        logger.clone(),
+      )
+      .await
+      .expect("worker starts"),
+    );
+    let close = worker.close(Duration::from_secs(10)).await;
+    assert!(close.closed, "{close:?}");
+
+    logger.arm();
+    let reopener = {
+      let worker = Arc::clone(&worker);
+      tokio::spawn(async move { worker.reopen(Duration::from_secs(30)).await })
+    };
+    // The abort is placed deterministically: the replacement thread is inside
+    // startup, blocked on the logger gate, while the outer future awaits it.
+    entered
+      .recv_timeout(Duration::from_secs(5))
+      .expect("the replacement thread reached the startup gate");
+    assert_eq!(
+      *worker.core.lifecycle.lock().expect("lifecycle"),
+      LifecycleState::Reopening
+    );
+    reopener.abort();
+    assert!(reopener
+      .await
+      .expect_err("the reopen was aborted")
+      .is_cancelled());
+
+    // Release startup: the detached blocking wait settles `Running`.
+    release.send(()).expect("release the startup gate");
+    wait_for_lifecycle(&worker, |state| state == LifecycleState::Running).await;
+
+    let probe = worker
+      .submit(|conn| Ok(conn.query_row("SELECT 1", [], |row| row.get::<_, i64>(0))?))
+      .await
+      .expect("the worker the aborted reopen started serves");
+    assert_eq!(probe, 1);
+    let close = worker.close(Duration::from_secs(10)).await;
+    assert!(close.closed, "{close:?}");
+    worker
+      .reopen(Duration::from_secs(10))
+      .await
+      .expect("reopen after the aborted spawn");
+    let final_close = worker.close(Duration::from_secs(10)).await;
+    assert!(final_close.closed);
+    let _ = std::fs::remove_dir_all(&dir);
+  }
+
+  /// Aborting `DbWorker::start()` must not leak the worker thread or its file
+  /// lock: the detached startup finishes, drops the unused handle (which stops
+  /// admission), and the thread drains and closes. On Windows an open SQLite
+  /// connection blocks the rename, so a successful rename proves the lock is
+  /// gone; a clean start on the same path then succeeds.
+  #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+  async fn aborting_start_leaks_no_thread_or_file_lock() {
+    let dir = temp_dir("abort-start");
+    let (logger, entered, release) = GateLogger::new();
+    logger.arm();
+    let db_path = dir.join("rtwiki.sqlite");
+    let starter = {
+      let logger = logger.clone();
+      let db_path = db_path.clone();
+      let attachments = dir.join("attachments");
+      tokio::spawn(async move { DbWorker::start(db_path, attachments, logger).await })
+    };
+    // The abort is placed deterministically: startup is blocked on the gate.
+    entered
+      .recv_timeout(Duration::from_secs(5))
+      .expect("startup reached the gate");
+    starter.abort();
+    assert!(starter
+      .await
+      .expect_err("the start was aborted")
+      .is_cancelled());
+    release.send(()).expect("release the startup gate");
+
+    let moved = dir.join("rtwiki.released.sqlite");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+      match std::fs::rename(&db_path, &moved) {
+        Ok(()) => {
+          std::fs::rename(&moved, &db_path).expect("put the database back");
+          break;
+        }
+        Err(err) => {
+          assert!(
+            Instant::now() < deadline,
+            "the aborted start leaked the database file lock: {err}"
+          );
+          tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+      }
+    }
+
+    let worker = DbWorker::start(db_path, dir.join("attachments"), logger)
+      .await
+      .expect("a clean start after the abort");
+    let probe = worker
+      .submit(|conn| Ok(conn.query_row("SELECT 1", [], |row| row.get::<_, i64>(0))?))
+      .await
+      .expect("the restarted worker serves");
+    assert_eq!(probe, 1);
+    let close = worker.close(Duration::from_secs(10)).await;
+    assert!(close.closed);
     let _ = std::fs::remove_dir_all(&dir);
   }
 }

@@ -29,6 +29,11 @@
 //!   after a successful rollback so the running server stays usable. Bun's
 //!   `closeDatabase()`/`initDatabase()` pair does the same on a module
 //!   singleton; here the singleton is this handle, so no call site changes.
+//! - Lifecycle transitions are **cancellation-safe**: every blocking step
+//!   that settles the lifecycle runs in its own blocking task holding a
+//!   clone of the shared [`WorkerCore`], so dropping or aborting the outer
+//!   async future at an `.await` cannot strand the state in `Closing` or
+//!   `Reopening`.
 
 mod handle;
 mod thread;
@@ -37,7 +42,7 @@ use crate::core::db::checkpoint::FullSaveResult;
 use crate::core::logging::SharedLogger;
 use rusqlite::Connection;
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use tokio::sync::{mpsc, Notify};
 
 /// Bounded number of jobs queued for the DB worker before submitters
@@ -100,22 +105,26 @@ enum LifecycleState {
   Closed,
 }
 
-/// Handle to the single DB worker thread. Clone the `Arc<DbWorker>` (or
-/// share `&DbWorker`) to submit from many tasks; close it via
-/// [`DbWorker::close`] (shared, reopenable) or consume it via
-/// [`DbWorker::shutdown`].
+/// Every mutable slot of one worker handle, shared through an `Arc`.
+///
+/// The `Arc` is what makes lifecycle transitions cancellation-safe: a
+/// close/reopen hands its blocking join (or startup wait) task a clone of the
+/// core, so dropping or aborting the outer async future at an `.await`
+/// cannot strand the lifecycle in `Closing`/`Reopening` - the blocking task
+/// keeps running and settles the state itself (see the RAII guards in
+/// `handle.rs`).
 ///
 /// Lock order: `lifecycle` first, then `sender`, `handle`, `detached_close`
 /// and `spec`. Every transition that touches more than one of those takes
 /// them in that order, so a close and a reopen are serialised by the one
 /// lifecycle lock instead of interleaving on the individual slots.
-pub struct DbWorker {
+struct WorkerCore {
   lifecycle: Mutex<LifecycleState>,
   /// Signalled whenever `lifecycle` changes, so a close/reopen that has to
   /// wait for another transition can await instead of polling. `Notify`
   /// rather than `Condvar`: the waiters are async, and blocking a Tokio
   /// worker thread on a condition variable would starve the runtime.
-  lifecycle_changed: std::sync::Arc<Notify>,
+  lifecycle_changed: Notify,
   sender: Mutex<Option<mpsc::Sender<Job>>>,
   handle: Mutex<Option<WorkerThread>>,
   /// Completion channel of a close that timed out. The detached thread still
@@ -125,6 +134,27 @@ pub struct DbWorker {
   /// it is never received from twice.
   detached_close: Mutex<Option<std::sync::mpsc::Receiver<FullSaveResult>>>,
   spec: Mutex<Option<WorkerSpec>>,
+}
+
+impl WorkerCore {
+  fn new(spec: WorkerSpec) -> Arc<Self> {
+    Arc::new(Self {
+      lifecycle: Mutex::new(LifecycleState::Closed),
+      lifecycle_changed: Notify::new(),
+      sender: Mutex::new(None),
+      handle: Mutex::new(None),
+      detached_close: Mutex::new(None),
+      spec: Mutex::new(Some(spec)),
+    })
+  }
+}
+
+/// Handle to the single DB worker thread. Clone the `Arc<DbWorker>` (or
+/// share `&DbWorker`) to submit from many tasks; close it via
+/// [`DbWorker::close`] (shared, reopenable) or consume it via
+/// [`DbWorker::shutdown`].
+pub struct DbWorker {
+  core: Arc<WorkerCore>,
 }
 
 #[cfg(test)]
@@ -426,7 +456,7 @@ mod tests {
     let first = worker.close(Duration::from_millis(10)).await;
     assert!(!first.closed, "the held job outlives the deadline");
     assert_eq!(
-      *worker.lifecycle.lock().expect("lifecycle"),
+      *worker.core.lifecycle.lock().expect("lifecycle"),
       LifecycleState::Detached
     );
 
@@ -463,16 +493,16 @@ mod tests {
     let dir = temp_root("cancelled");
     let worker = start_worker(&dir).await;
     {
-      let mut state = worker.lifecycle.lock().expect("lifecycle");
+      let mut state = worker.core.lifecycle.lock().expect("lifecycle");
       assert_eq!(*state, LifecycleState::Running);
       // The state a reopen owns while its startup wait is in flight.
       *state = LifecycleState::Reopening;
     }
 
-    worker.settle_cancelled_spawn();
+    worker.core.settle_cancelled_spawn();
 
     {
-      let state = worker.lifecycle.lock().expect("lifecycle");
+      let state = worker.core.lifecycle.lock().expect("lifecycle");
       assert_eq!(
         *state,
         LifecycleState::Detached,
@@ -500,13 +530,13 @@ mod tests {
 
     // With no worker left in the slot, the same settle records Closed.
     {
-      let mut state = worker.lifecycle.lock().expect("lifecycle");
+      let mut state = worker.core.lifecycle.lock().expect("lifecycle");
       assert_eq!(*state, LifecycleState::Closed);
       *state = LifecycleState::Reopening;
     }
-    worker.settle_cancelled_spawn();
+    worker.core.settle_cancelled_spawn();
     assert_eq!(
-      *worker.lifecycle.lock().expect("lifecycle"),
+      *worker.core.lifecycle.lock().expect("lifecycle"),
       LifecycleState::Closed
     );
 
