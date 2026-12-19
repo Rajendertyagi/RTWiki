@@ -1,6 +1,8 @@
 use super::*;
 use rusqlite::Connection;
 use std::fs;
+use std::io::{Read, Write};
+use std::net::TcpListener;
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
@@ -13,14 +15,21 @@ struct TestDb {
 }
 
 impl TestDb {
-  fn new() -> Self {
+  /// A test directory with `data/` created but no database file, as on first
+  /// launch or while a restore has the database swapped out.
+  fn without_db() -> Self {
     let dir = std::env::temp_dir().join(format!(
       "rtwiki-shell-settings-test-{}-{}",
       std::process::id(),
       TEST_COUNTER.fetch_add(1, AtomicOrdering::SeqCst)
     ));
     fs::create_dir_all(dir.join("data")).unwrap();
-    let conn = Connection::open(database_path(&dir)).unwrap();
+    Self { dir }
+  }
+
+  fn new() -> Self {
+    let db = Self::without_db();
+    let conn = Connection::open(database_path(&db.dir)).unwrap();
     conn
       .execute(
         "CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
@@ -28,7 +37,7 @@ impl TestDb {
       )
       .unwrap();
     drop(conn);
-    Self { dir }
+    db
   }
 
   fn set(&self, key: &str, value: &str) {
@@ -137,6 +146,41 @@ fn interop_shell_reads_and_writes_same_db() {
   assert_eq!(raw, "{\"x\":10}");
   // The port row is untouched by the geometry write.
   assert_eq!(configured_port(&db.dir, DEFAULT_PORT), 8090);
+}
+
+#[test]
+fn a_write_does_not_create_a_missing_database() {
+  // A restore can remove the database between the existence check and the
+  // open. The write opens read-write without CREATE, so it must skip instead
+  // of leaving an empty 0-byte database behind.
+  let db = TestDb::without_db();
+  let gate = crate::features::backup::RestoreGate::new();
+  assert!(!write_setting_with_gate(
+    &db.dir,
+    SETTINGS_KEY_WINDOW_GEOMETRY,
+    "{\"x\":1}",
+    &gate
+  ));
+  assert!(
+    !database_path(&db.dir).exists(),
+    "the write attempt created the database"
+  );
+}
+
+#[test]
+fn a_write_succeeds_under_the_gate() {
+  let db = TestDb::new();
+  let gate = crate::features::backup::RestoreGate::new();
+  assert!(write_setting_with_gate(
+    &db.dir,
+    SETTINGS_KEY_WINDOW_GEOMETRY,
+    "{\"x\":1}",
+    &gate
+  ));
+  assert_eq!(
+    read_setting_with_gate(&db.dir, SETTINGS_KEY_WINDOW_GEOMETRY, &gate).as_deref(),
+    Some("{\"x\":1}")
+  );
 }
 
 #[test]
@@ -250,4 +294,42 @@ fn cross_build_interop_bun_writes_rusqlite_reads() {
   );
   // The final value is the last one bun wrote.
   assert_eq!(configured_port(&db.dir, DEFAULT_PORT), 8219);
+}
+
+/// Serves one canned HTTP reply on an ephemeral loopback port, then closes.
+/// The request is drained first so the client's write never races the reply.
+fn serve_once(reply: Vec<u8>) -> u16 {
+  let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+  let port = listener.local_addr().unwrap().port();
+  std::thread::spawn(move || {
+    if let Ok((mut stream, _)) = listener.accept() {
+      let mut request = [0u8; 1024];
+      let _ = stream.read(&mut request);
+      let _ = stream.write_all(&reply);
+    }
+  });
+  port
+}
+
+#[test]
+fn a_normal_health_reply_is_healthy() {
+  let reply = b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{\"app\":\"RTWiki\"}".to_vec();
+  let port = serve_once(reply);
+  assert!(health_ok(port));
+}
+
+#[test]
+fn an_oversized_health_reply_is_truncated_at_the_probe_cap() {
+  // The probe reads through `take(MAX_REPLY_BYTES)`: a huge reply is capped,
+  // never buffered unbounded.
+  let mut reply = b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n".to_vec();
+  reply.resize(super::health::MAX_REPLY_BYTES as usize + 1024, b'A');
+  let port = serve_once(reply);
+  let response = super::health::http_exchange(
+    port,
+    "GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+  )
+  .expect("the capped reply is readable");
+  assert_eq!(response.len(), super::health::MAX_REPLY_BYTES as usize);
+  assert!(super::health::status_ok(&response));
 }

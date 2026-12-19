@@ -18,6 +18,11 @@ pub const HEALTH_CONNECT_TIMEOUT: Duration = Duration::from_millis(150);
 /// timeout so a slow-but-live server is not misread as absent.
 #[cfg(test)]
 pub const IO_TIMEOUT_FOR_TEST: Duration = IO_TIMEOUT;
+/// Hard cap on a buffered health/token reply, matching the Phase 8 `/health`
+/// probe cap (`shell::startup`): the status line and a short JSON body fit
+/// easily, and a hostile or broken server cannot make the read allocate
+/// without bound.
+pub(super) const MAX_REPLY_BYTES: u64 = 64 * 1024;
 pub fn base_url(port: u16) -> String {
   format!("http://127.0.0.1:{port}")
 }
@@ -34,8 +39,10 @@ fn http_exchange_with_timeout(port: u16, request: &str, connect: Duration) -> Op
   stream.set_read_timeout(Some(IO_TIMEOUT)).ok()?;
   stream.set_write_timeout(Some(IO_TIMEOUT)).ok()?;
   stream.write_all(request.as_bytes()).ok()?;
+  // Bounded read: `take` stops at the cap even if the peer never stops
+  // sending, while the read timeout still bounds a slow peer.
   let mut raw = Vec::new();
-  stream.read_to_end(&mut raw).ok()?;
+  stream.take(MAX_REPLY_BYTES).read_to_end(&mut raw).ok()?;
   String::from_utf8(raw).ok()
 }
 

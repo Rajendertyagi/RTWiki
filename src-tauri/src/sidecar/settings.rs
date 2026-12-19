@@ -84,7 +84,11 @@ pub fn write_setting_with_gate(exe_dir: &Path, key: &str, value: &str, gate: &Re
   if !path.exists() {
     return false;
   }
-  let conn = match Connection::open(&path) {
+  // Read-write WITHOUT create: a restore can swap the database out between the
+  // existence check and this open, and a plain `Connection::open` would then
+  // recreate it as an empty 0-byte file. A vanished database is a skip, exactly
+  // like the missing-file case above.
+  let conn = match Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_WRITE) {
     Ok(conn) => conn,
     Err(_) => return false,
   };
