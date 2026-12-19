@@ -183,7 +183,7 @@ The following are already present in the audited source. They are not new work i
 | Interrupted-restore startup guard | `assess_restore_leftovers` runs before DB open; startup refuses to silently create a fresh empty wiki when the live DB is missing but restore leftovers exist | Preserve and extend for journal/state recovery. |
 | Rollback and fail-closed behaviour | Restore moves the previous DB aside, attempts rollback on copy failure, and leaves DB closed if rollback fails | Preserve; add injected-fault coverage around every stage. |
 | Shutdown checkpoint policy | A failed full-save/checkpoint keeps the unclean-exit marker; close is still attempted | Preserve. |
-| Bounded HTTP body handling | Shared JSON read path applies explicit caps; multipart uploads use bounded streaming/backpressure | Preserve the exact limits and error semantics across backends. |
+| Bounded HTTP body handling | Shared JSON read path applies explicit caps; multipart uploads use bounded streaming/backpressure | Preserve the exact limits and error semantics. |
 | Streaming attachment download | Response is streamed in bounded chunks rather than buffering a complete attachment | Preserve. |
 | Browser verification | Current workflow has Playwright jobs against Bun and embedded Rust | After the Phase 0 retirement the embedded-Rust Playwright job is the single canonical browser gate; Bun stays for frontend/shared unit tests. |
 | Locked/pinned toolchains | `bun install --frozen-lockfile`, committed `Cargo.lock`, `cargo ... --locked`, `rust-toolchain.toml` | Preserve. No opportunistic bulk upgrades. |
@@ -588,12 +588,13 @@ Architecture decision (2026-12-19, confirmed): Rust/Axum embedded in `RTWiki.exe
 
 **0b - Execute the retirement (approved 2026-12-19):**
 
-- **Delete `src/server/` completely** together with the 90 Bun-only test files, the `@rtwiki/server/*` tsconfig path mapping and the `src/server/**` Biome ignore.
+- **Delete `src/server/` completely** together with the 89 Bun-only test files, the `@rtwiki/server/*` tsconfig path mapping and the `src/server/**` Biome ignore.
 - **Remove sidecar mode** in `src-tauri/src/`: delete `job.rs`, remove `RTWIKI_SHELL_BACKEND`/`BackendMode::Sidecar`, `start_sidecar_server`, `spawn_sidecar`, `SIDECAR_FILENAME` and the sidecar branches in `lib.rs`/`desktop/backend.rs`/`desktop/lifecycle.rs`/`desktop/state.rs`; relocate the still-needed desktop helpers (`base_url`, `open_in_browser`, `DEFAULT_PORT`, `CloseBehavior`, `health_ok`) into `desktop/` or `shell/`.
 - **Remove the Bun-backend-only tests and interop shell-outs** listed in 0a, keeping all frontend, shared and Playwright tests.
 - **Update `package.json`**: delete Bun-server-only scripts, point local dev/Playwright at embedded Rust (define explicit replacements for `dev` and `start`, which today run `src/server/index.ts`), and prune Bun-server-only dependencies after the per-package check. Pruning changes `bun.lock`: commit that deliberate lockfile update (the one commit where the lockfile is regenerated rather than frozen).
 - **Update `scripts/` and CI:** remove `build:server` and the Bun-backend `browser-tests` job, default `playwright.config.ts` to the Rust server and delete its Bun branch, promote embedded-Rust Playwright (`RTWiki.exe --browser --no-open`) as the single canonical browser-test job, drop Bun setup/install from `rust-tests`/`rust-release-tests` once `backup_interop` is deleted, and simplify `windows-desktop.yml` (no sidecar build/package/smoke/compiled-OpenAPI/image steps; the portable ZIP contains `RTWiki.exe` + `web/`).
 - **Repair documentation and links in the same change:** `docs/PLAN_RUST_BACKEND_MIGRATION.md` links to files under `src/server/`, and `bun scripts/verify-docs.ts` checks local links, so deleting the tree without repairing links fails the gate. Update the authoritative runtime documents (AGENTS.md, README.md, ARCHITECTURE.md, SECURITY.md, CI_CD.md, DEPENDENCY_STATUS.md, and superseded notes in ADR-011/025/060) and mark historical plans as historical rather than rewriting them (Phase 5 C8 does the full reconciliation). AGENTS.md itself must be updated by an authorized agent; the retirement must not leave it claiming a retained rollback path.
+- **Make the known red lifecycle test scheduler-tolerant (required by the gate below):** `shutdown::a_backup_in_flight_is_awaited_and_a_stuck_one_is_reported` gives only 50 ms total (about 30 ms for the DB close after the 40% pre-close reservation). Use deterministic barriers and a generous, scheduler-tolerant test deadline without weakening the production guarantee or removing the assertion, and record a debug **and** release run of that suite.
 - **Gate (on the retired tree):** `bun run format:check`, `bun run lint`, `bun run typecheck`, `bun run check:diagram-runtime`, `bun run build:web`, `bun test`, then from `src-tauri`: `cargo fmt --all -- --check`, `cargo check --locked`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked`, `cargo test --release --locked`; plus embedded-Rust Playwright (`bun --bun x playwright test` with `RTWIKI_BROWSER_TEST_SERVER=rust`), `bun scripts/verify-docs.ts` and the portable Windows smoke (embedded pass). `rg RTWIKI_SHELL_BACKEND` and `rg -F "src/server" src scripts tests` return no matches.
 
 ### Phase 1 - Rust restore, shutdown and shell ownership
@@ -675,7 +676,7 @@ Reconciled against `7edaa6a`. Each item states its source evidence, the smallest
    - *Gate:* `bun test tests/pages-controller-flush.test.ts tests/autosave-controller.test.ts && bun --bun x playwright test tests/browser/close-dialog.pwspec.ts && cd src-tauri && cargo test --locked --test lifecycle`.
 9. **409 conflict resolution.**
    - *Evidence:* `pages-api.ts:23-24` latches `conflictedPages`; no UI clears it, and `updatePage` refuses every later write for that page with `PageVersionConflictError`.
-   - *Change:* add `clearPageConflict(id, freshPage?)` to the API module; an in-app bar on `PageVersionConflictError` for the selected page with "Keep mine" (duplicate the local document, then clear), "Reload server" (fetch, clear the latch, replace the editor), "Save as duplicate" and a dismiss that keeps the latch. Clearing must set the observed version from the server page **before** any later save. Do not clear on a list refresh (the existing comment explains why).
+   - *Change:* add `clearPageConflict(id, freshPage?)` to the API module; an in-app bar on `PageVersionConflictError` for the selected page with three distinct actions - **Overwrite server with mine** (fetch the fresh server version, re-baseline the observed version, save the local content, clear the latch), **Reload server** (fetch the server page, clear the latch, replace the editor), **Save mine as a duplicate page** (POST a new page, clear the latch) - plus a dismiss that keeps the latch. Clearing must set the observed version from the server page **before** any later save. Do not clear on a list refresh (the existing comment explains why).
    - *Tests:* `tests/pages-api-concurrency.test.ts` for the latch semantics; a jsdom bar test for the three actions.
    - *Failure modes:* clearing without a fresh version (the next save overwrites the other tab); an orphan duplicate when the create fails.
    - *Gate:* `bun test tests/pages-api-concurrency.test.ts && bun run typecheck`.
@@ -926,7 +927,7 @@ Each task's tests are the gates named under it (the full suite for its area): a 
 
 - One move per commit: `git mv`, every import updated in the same commit, no reformatting of moved code, no behaviour change.
 - `src/web/core/` does not exist yet; create each subdirectory with its first move, not upfront.
-- Relative imports are the default: the `@rtwiki/web/*` tsconfig alias is currently unused and Vite has no matching `resolve.alias`, so either keep relative imports or add the Vite alias in the same commit.
+- Relative imports are the default: the `@rtwiki/web/*` tsconfig alias exists and `vite.config.ts:76` already defines the matching `resolve.alias`, so either keep relative imports or use the alias - never add a duplicate alias.
 - Each move runs `bun run typecheck && bun run lint && bun test` plus the targeted Playwright spec; a move that changes runtime module identity (lazy chunks, CSS modules) runs the full embedded-Rust suite.
 
 - **F1 - `src/web/core/http/`:** one canonical `apiFetch` + typed `ApiError` + Zod response validation. Phase 2 item 5 creates `src/web/services/http.ts`; this task moves it to `core/http/` and converts the remaining callers. *Evidence:* 15 files still contain a `fetch(` call at `7edaa6a` (63 matching lines, comments included): `services/pages-api.ts` (12), `services/schedule-api.ts` (13), `services/server-settings-api.ts` (10), `services/backup-api.ts` (5), `services/import-api.ts` (4), `features/trash/trash-view.tsx` (6), `features/file-note/file-note-api.ts` (3), `features/shutdown/shutdown-client.ts` (2), `features/page-history/page-history-api.ts` (2), `features/workspace/use-build-update.ts` (1), `features/rich-editor/spell/spell-checker.ts` (1), `features/rich-editor/blocks/document-block.tsx` (1), `features/rich-editor/blocks/attachment-upload.ts` (1), `diagnostics/error-reporter.ts` (1), `diagnostics/debug-log.ts` (1). *Change:* every `/api/*` call goes through `core/http`; keep documented exceptions: the spell-checker dictionary fetch (an asset, not the API), `use-build-update`'s `cache: 'no-store'` probe, and the diagnostics posts (best-effort, never throwing). *Tests:* `tests/http-transport.test.ts`, a grep gate (`rg -F "fetch(" src/web` returns only the documented exceptions; comments count as matches, so review the list), and the pages API concurrency test. *Failure modes:* two HTTP modules existing at once; moving while Phase 2's transport owner still edits `pages-api.ts`; a diagnostics post that starts throwing.
@@ -1047,8 +1048,8 @@ This work has cross-file state machines. Parallelism is useful only when agents 
 | Restore/lifecycle owner | Own RestoreGate, BackupGate interaction, restore supervisor/journal, shutdown integration and related Rust tests | Exclusive ownership of restore/lifecycle files during Phase 1 |
 | Shell settings owner | Own Tauri shell settings boundary, geometry persistence, cache and flush lifecycle | Starts after Phase 1 gate/API design; no independent gate edits |
 | Page API/data owner | Own PageSummary/PageDocument contract and Rust routes/repositories | Exclusive ownership of page contract and list endpoint files during Phase 3 |
-| Frontend resilience owner | Own request sequencing, durable draft recovery and shared transport | Starts after page DTO shape is fixed; avoid editing pages-api concurrently with Page API owner |
-| Contract/verification owner | Own route inventory, differential fixtures, OpenAPI and CI conformance gates | Can prepare fixtures read-only first; integrates after API shape is agreed |
+| Frontend resilience owner | Own request sequencing, durable draft recovery and shared transport | Starts after Phase 1 and precedes the page DTO split (Phase 3); avoid editing pages-api concurrently with the Page API owner |
+| Contract/verification owner | Own route inventory, conformance fixtures, OpenAPI and CI conformance gates | Can prepare fixtures read-only first; integrates after API shape is agreed |
 
 ### Mandatory coordination rules
 
@@ -1122,7 +1123,7 @@ Run the same Playwright suite against:
 | No-op writes | Rust page service/repository tests | Identical title/content/identity values do not create revision/log/version bump |
 | API transport | service tests | Invalid JSON, empty response, network/offline, abort, timeout, server 4xx/5xx, retry policy |
 | Production API conformance | `src-tauri/tests/contract_sweep/`, existing route tests, `tests/openapi-ai-tools.test.ts` | One fixture corpus through the Rust routes, with the generated TypeScript types checked against the Rust DTOs (ts-rs) or the checked-in golden fixtures |
-| OpenAPI | `src-tauri/src/http/openapi/tests.rs`, compiled OpenAPI test | Real production paths and response schemas; untagged destructive endpoints excluded |
+| OpenAPI | `src-tauri/src/http/openapi/tests.rs` | Real production paths; the document carries response descriptions only (no response schemas); untagged destructive endpoints excluded |
 | Bun/sidecar retirement (Phase 0) | `src-tauri/tests/shell_backend.rs`; deleted `src-tauri/tests/backup_interop/`; workflow jobs | `RTWIKI_SHELL_BACKEND` has no effect; `cargo test` passes with no Bun on PATH; the browser suite runs only against the shell |
 | Performance | `src-tauri/tests/search_bench/main.rs` (`#[ignore]`), `tests/browser/perf.pwspec.ts`, DB worker metrics (P3.1) | list bytes, startup load, worker queue P95, search P50/P95/P99, large-document saves |
 
@@ -1256,7 +1257,7 @@ A possible `FTS5`/trigram search upgrade should be a separate research and decis
 
 ## 16. Final recommendation
 
-Implement **Phase 0 (inventory, baseline, then Bun/sidecar retirement) first**, then complete **Phase 1 restore/shutdown correctness** with one owner. Do not start the page-summary refactor or shell-settings rewrite while the destructive restore lifecycle is still ambiguous. Once restore admission, backup candidate identity and panic recovery are proven, move to shell settings ownership, then page-summary/snapshot APIs, then frontend autosave/transport and production contract conformance.
+Implement **Phase 0 (inventory, baseline, then Bun/sidecar retirement) first**, then complete **Phase 1 restore/shutdown correctness** with one owner. Do not start the page-summary refactor or shell-settings rewrite while the destructive restore lifecycle is still ambiguous. Once restore admission, backup candidate identity and panic recovery are proven, move to shell settings ownership, then frontend autosave/transport and desktop durability (Phase 2), then page-summary/snapshot APIs (Phase 3), then production contract conformance (Phase 4).
 
 The most valuable result is not a more complicated Rust backend. It is a backend whose destructive operations have a provable lifecycle, whose SQLite file has one clear owner, whose frontend transfers only the data it needs, and whose single Rust runtime is backed by the retained frontend toolchain and a portable, verifiable data directory.
 
@@ -1298,7 +1299,7 @@ Source: the owner's line-by-line audit of the TypeScript frontend and Rust/Tauri
 - Prune Bun-server-only packages once `src/server/` is retired.
 - Keep note CRUD/search/attachments/streaming on loopback HTTP and OS lifecycle (`window`, `tray`, close-flush, `restart_server`, `autostart`, `notification`, dialogs) on typed Tauri IPC wrappers with matching `remote-loopback.json` permissions.
 
-The phasing for these findings is the single plan in §6 (Phase 0 inventory, then Phases 1-5).
+The phasing for these findings is the single plan in §6 (Phase 0 inventory/baseline and Bun/sidecar retirement, then Phases 1-6).
 
 ---
 
