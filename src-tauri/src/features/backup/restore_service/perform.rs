@@ -10,10 +10,12 @@ use super::PRE_RESTORE_SIDECARS;
 use crate::core::config::DATABASE_FILENAME;
 use crate::core::db::DbWorker;
 use crate::core::logging::SharedLogger;
+use crate::core::remaining_until;
 use serde_json::json;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::time::Instant;
 
 // ---------------------------------------------------------------------------
 // The swap
@@ -99,13 +101,23 @@ pub async fn perform_restore_with(
   // to let go, and keep the gate for the whole close-and-swap so no backup
   // can start in between. A backup that will not stop within the deadline
   // means the database is not touched at all.
-  let Some(_backup) = backup_gate().lock_after_interrupt(deadline).await else {
+  //
+  // One budget for these three stages: the gate, the vacuum-idle wait and
+  // the close each get what is left, so the swap is bounded by `deadline`
+  // rather than by three times it. Validation above is deliberately outside
+  // it: checking a multi-GB candidate can take minutes and must not leave
+  // the close with nothing.
+  let end = Instant::now() + deadline;
+  let Some(_backup) = backup_gate()
+    .lock_after_interrupt(remaining_until(end))
+    .await
+  else {
     return RestoreOutcome::Err(RestoreFailure::SwapFailed {
       detail: "a backup is still running; the database was not moved".to_string(),
       reopen_error: None,
     });
   };
-  if !backup_gate().wait_vacuum_idle(deadline).await {
+  if !backup_gate().wait_vacuum_idle(remaining_until(end)).await {
     return RestoreOutcome::Err(RestoreFailure::SwapFailed {
       detail:
         "a backup's database read did not stop within the deadline; the database was not moved"
@@ -118,7 +130,7 @@ pub async fn perform_restore_with(
   // cannot close within the deadline the files may still be held open, so
   // the swap is refused without touching anything -- moving them then would
   // race the worker still writing.
-  let close = worker.close(deadline).await;
+  let close = worker.close(remaining_until(end)).await;
   if !close.closed {
     return RestoreOutcome::Err(RestoreFailure::SwapFailed {
       detail: close

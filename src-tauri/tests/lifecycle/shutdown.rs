@@ -41,6 +41,13 @@ async fn shutdown_stops_the_schedule_checkpoints_removes_the_marker_and_closes()
     "shutdown must be bounded: {:?}",
     started.elapsed()
   );
+  // An idle shutdown (no backup, no restore, no drain) finishes well inside
+  // the default budget rather than anywhere near it.
+  assert!(
+    started.elapsed() < Duration::from_secs(3),
+    "an idle shutdown is prompt: {:?}",
+    started.elapsed()
+  );
   assert!(
     matches!(
       result,
@@ -262,8 +269,9 @@ async fn a_backup_in_flight_is_awaited_and_a_stuck_one_is_reported() {
   assert!(matches!(result, ShutdownOutcome::Ok { .. }), "{result:?}");
   assert_eq!(fx.logger.count("shutdown_backup_busy"), 0);
 
-  // Reported: a gate held past the deadline is logged and shutdown still
-  // completes, bounded.
+  // Reported: a gate held past the deadline is logged, and because the gate
+  // consumed the whole shared budget the close has nothing left and reports
+  // itself as a database-stage failure (bounded, marker kept).
   let fx = make_fixture();
   let gate = BackupGate::new();
   let mut options = fx.options(free_port());
@@ -274,7 +282,16 @@ async fn a_backup_in_flight_is_awaited_and_a_stuck_one_is_reported() {
   };
   let held = gate.acquire().await;
   let result = lifecycle.request_shutdown(Duration::from_millis(50)).await;
-  assert!(matches!(result, ShutdownOutcome::Ok { .. }), "{result:?}");
+  assert!(
+    matches!(
+      result,
+      ShutdownOutcome::Failed {
+        stage: ShutdownStage::Database,
+        ..
+      }
+    ),
+    "{result:?}"
+  );
   assert_eq!(fx.logger.count("shutdown_backup_busy"), 1);
   drop(held);
 }
@@ -319,4 +336,147 @@ async fn a_busy_full_save_is_reported_but_keeps_the_marker() {
   );
   assert!(fx.worker.is_shutdown());
   reader.execute_batch("COMMIT").expect("release the reader");
+}
+
+// ---------------------------------------------------------------------------
+// One shutdown budget
+// ---------------------------------------------------------------------------
+
+/// One budget for the whole sequence: a stage that spends it leaves only the
+/// remainder for the next, so the total stays near the deadline instead of
+/// growing by a full deadline per stage.
+#[tokio::test]
+async fn one_budget_covers_every_shutdown_stage() {
+  use rtwiki_lib::features::backup::BackupGate;
+
+  let fx = make_fixture();
+  let gate = BackupGate::new();
+  let mut options = fx.options(free_port());
+  options.backup_gate = Some(gate.clone());
+  // The listener drain spends 300 ms of the 400 ms budget, and records when
+  // it finished so the wait after it can be measured on its own.
+  let drain_finished: Arc<Mutex<Option<Instant>>> = Arc::new(Mutex::new(None));
+  let recorded = drain_finished.clone();
+  options.stop_accepting = Some(Arc::new(move || {
+    let recorded = recorded.clone();
+    Box::pin(async move {
+      tokio::time::sleep(Duration::from_millis(300)).await;
+      *recorded.lock().expect("drain time") = Some(Instant::now());
+      Ok(())
+    })
+  }));
+  let outcome = Lifecycle::start(options).await.expect("start");
+  let StartupOutcome::Started { lifecycle, .. } = outcome else {
+    panic!("expected start");
+  };
+  assert!(lifecycle.mark_listener_ready());
+
+  // A backup holds the gate for the rest of the budget (and beyond).
+  let held = gate.acquire().await;
+  let result = lifecycle.request_shutdown(Duration::from_millis(400)).await;
+  let returned = Instant::now();
+  drop(held);
+
+  // The gate wait after the drain gets the ~100 ms left of the budget; a
+  // fresh deadline for every stage would give it another 400 ms.
+  let drained_at = drain_finished
+    .lock()
+    .expect("drain time")
+    .expect("the drain ran");
+  let after_drain = returned.duration_since(drained_at);
+  assert!(
+    after_drain >= Duration::from_millis(90),
+    "the gate wait really waited: {after_drain:?}"
+  );
+  assert!(
+    after_drain < Duration::from_millis(250),
+    "one shared budget, not one per stage: {after_drain:?}"
+  );
+  assert_eq!(fx.logger.count("shutdown_backup_busy"), 1);
+  match result {
+    ShutdownOutcome::Failed { stage, .. } => assert_eq!(stage, ShutdownStage::Database),
+    other => panic!("the close had no budget left: {other:?}"),
+  }
+  assert!(fx.marker().exists(), "a failed close keeps the marker");
+  assert!(fx.worker.is_shutdown());
+}
+
+/// An in-flight scheduled backup is interrupted while shutdown waits for the
+/// schedule: without the interrupt the wait would last until the VACUUM
+/// finished on its own (or the whole budget ran out) before the database
+/// could be closed.
+#[tokio::test]
+async fn an_active_scheduled_vacuum_is_interrupted_and_shutdown_stays_prompt() {
+  use rtwiki_lib::features::backup::backup_gate;
+
+  let fx = make_fixture();
+  // Enough data that the VACUUM outlives the handshake below by a wide
+  // margin (~2 ms per MB measured): the test proves the interrupt, not a
+  // fast vacuum.
+  fx.worker
+    .submit(|conn| {
+      conn.execute_batch(
+        "CREATE TABLE filler (id INTEGER PRIMARY KEY, blob BLOB);
+         INSERT INTO filler(blob)
+         SELECT zeroblob(65536) FROM (
+           WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 2048)
+           SELECT x FROM c
+         );",
+      )?;
+      Ok(())
+    })
+    .await
+    .expect("seed filler");
+
+  let mut options = fx.options(free_port());
+  options.schedule_check_interval = Some(Duration::from_secs(60));
+  options.schedule_kickoff = Some(Duration::from_millis(1));
+  // A scheduled backup vacuums through the process-wide gate, so the
+  // lifecycle must watch that same gate for the interrupt to reach it.
+  options.backup_gate = Some(backup_gate().clone());
+  let outcome = Lifecycle::start(options).await.expect("start");
+  let StartupOutcome::Started { lifecycle, .. } = outcome else {
+    panic!("expected start");
+  };
+
+  // The `.partial` output file appears when VACUUM INTO starts, which is
+  // after the interrupt handle is registered.
+  let partial = partial_path_for(&fx.data_dir(), BackupSlot::Daily);
+  let wait_started = Instant::now();
+  while !partial.exists() {
+    assert!(
+      wait_started.elapsed() < Duration::from_secs(10),
+      "the scheduled backup never started"
+    );
+    tokio::time::sleep(Duration::from_millis(2)).await;
+  }
+
+  let started = Instant::now();
+  let result = lifecycle
+    .request_shutdown(Lifecycle::default_shutdown_deadline())
+    .await;
+  let elapsed = started.elapsed();
+
+  assert!(
+    elapsed < Duration::from_secs(3),
+    "the VACUUM must be interrupted, not awaited: {elapsed:?}"
+  );
+  // The interrupted run is reported through the ordinary failure path, and
+  // no backup was written from a VACUUM the shutdown cut short.
+  assert!(
+    fx.logger.count("backup_failed") >= 1,
+    "{:?}",
+    fx.logger.lines()
+  );
+  assert_eq!(fx.logger.count("backup_written"), 0);
+  assert!(
+    matches!(
+      result,
+      ShutdownOutcome::Ok {
+        full_save_ok: Some(true)
+      }
+    ),
+    "{result:?}"
+  );
+  assert!(fx.worker.is_shutdown());
 }

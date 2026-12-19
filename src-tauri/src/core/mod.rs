@@ -36,6 +36,13 @@ pub use logging::{
 };
 pub use state::AppState;
 
+/// The time left until `end`, or zero once it has passed. One definition for
+/// staged operations that share a single deadline instead of granting every
+/// stage the full one again.
+pub(crate) fn remaining_until(end: tokio::time::Instant) -> std::time::Duration {
+  end.saturating_duration_since(tokio::time::Instant::now())
+}
+
 /// Best-effort text for a panic payload (`panic!("...")`, `panic!("{}", x)` or
 /// a non-string payload). Shared by the DB worker's job containment and the
 /// desktop shell's panic hook so both report the same text for the same panic.

@@ -34,8 +34,9 @@ use tokio::sync::{Mutex as AsyncMutex, Notify};
 
 /// How often a wait for the VACUUM retries the interrupt. The handle is
 /// installed by the blocking task itself, so an interrupt issued just before
-/// that would otherwise be lost; retrying closes the race.
-const INTERRUPT_RETRY: Duration = Duration::from_millis(50);
+/// that would otherwise be lost; retrying closes the race. Shared with the
+/// shutdown's schedule wait, which needs the same cadence.
+pub const INTERRUPT_RETRY: Duration = Duration::from_millis(50);
 
 struct GateInner {
   lock: AsyncMutex<()>,

@@ -2,9 +2,12 @@ use super::super::markers;
 use super::start::step;
 use super::types::{Lifecycle, ShutdownOutcome, ShutdownStage};
 use crate::core::config::{SHUTDOWN_DRAIN_TIMEOUT_MS, SHUTDOWN_FULL_SAVE_TIMEOUT_MS};
+use crate::core::remaining_until;
+use crate::features::backup::backup_service::INTERRUPT_RETRY;
 use serde_json::json;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
+use tokio::time::Instant;
 
 impl Lifecycle {
   /// Creates the clean-exit marker after the HTTP listener is bound and
@@ -49,12 +52,17 @@ impl Lifecycle {
   /// clean-exit marker is kept and nothing is closed, so a later call can
   /// retry once the restore has finished.
   pub async fn request_shutdown(&self, deadline: Duration) -> ShutdownOutcome {
+    // One budget for the whole sequence. Every stage below waits on what is
+    // left of it, so a slow stage shortens the later ones instead of each
+    // getting the full deadline again (which would let the total grow to a
+    // multiple of it).
+    let end = Instant::now() + deadline;
     let mut settled = self.shutdown.lock().await;
     if let Some(outcome) = settled.as_ref() {
       return outcome.clone();
     }
 
-    if !self.restore_gate.wait_idle(deadline).await {
+    if !self.restore_gate.wait_idle(remaining_until(end)).await {
       let restore_in_progress = self.restore_gate.is_restore_in_progress();
       self.logger.warn(
         "Shutdown deferred: a database restore is still running",
@@ -79,39 +87,75 @@ impl Lifecycle {
 
     // Phase 1: stop the backup timers and wait (bounded) for a run already in
     // flight -- it would otherwise log into the logger this sequence closes.
-    if let Some(schedule) = self.schedule.lock().ok().and_then(|mut guard| guard.take()) {
+    // The wait keeps interrupting a running backup VACUUM: it holds a read
+    // transaction that keeps the database file open and the WAL from being
+    // truncated, so waiting without the interrupt would stall shutdown until
+    // the VACUUM finished on its own (or the budget ran out). `interrupt`
+    // never takes the gate's async lock -- a backup trying to finish must be
+    // able to take it.
+    let schedule = self.schedule.lock().ok().and_then(|mut guard| guard.take());
+    if let Some(schedule) = schedule {
       schedule.stop();
-      if !schedule.wait_idle(deadline).await {
-        self.logger.warn(
-          "Backup schedule did not go idle before shutdown",
-          &[("event", json!("shutdown_schedule_busy"))],
-        );
+      loop {
+        self.backup_gate.interrupt();
+        if schedule
+          .wait_idle(remaining_until(end).min(INTERRUPT_RETRY))
+          .await
+        {
+          break;
+        }
+        if remaining_until(end).is_zero() {
+          self.logger.warn(
+            "Backup schedule did not go idle before shutdown",
+            &[("event", json!("shutdown_schedule_busy"))],
+          );
+          break;
+        }
       }
     }
+
+    // The stop hook owns its own drain bound in production; the outer
+    // timeout here only makes sure it cannot outlast the shared budget. A
+    // drain that times out is reported and the database stages continue on
+    // whatever is left (they report themselves if that is nothing):
+    // skipping the close would leave the WAL unchecked rather than saved.
+    let mut drained = true;
     if let Some(stop_accepting) = &self.stop_accepting {
-      if let Err(error) = stop_accepting().await {
-        // Bun's runSafely maps an unexpected stopGracefully throw to the
-        // server stage and skips the full save.
-        self.logger.error(
-          "HTTP server could not be stopped",
-          &[
-            ("event", json!("shutdown_server_stop_failed")),
-            ("error", json!(error)),
-          ],
-        );
-        let outcome = ShutdownOutcome::Failed {
-          stage: ShutdownStage::Server,
-          error,
-          full_save_ok: None,
-        };
-        *settled = Some(outcome.clone());
-        return outcome;
+      match tokio::time::timeout(remaining_until(end), stop_accepting()).await {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => {
+          // Bun's runSafely maps an unexpected stopGracefully throw to the
+          // server stage and skips the full save.
+          self.logger.error(
+            "HTTP server could not be stopped",
+            &[
+              ("event", json!("shutdown_server_stop_failed")),
+              ("error", json!(error)),
+            ],
+          );
+          let outcome = ShutdownOutcome::Failed {
+            stage: ShutdownStage::Server,
+            error,
+            full_save_ok: None,
+          };
+          *settled = Some(outcome.clone());
+          return outcome;
+        }
+        Err(_) => {
+          drained = false;
+          self.logger.warn(
+            "HTTP server drain did not finish before the shutdown deadline",
+            &[("event", json!("shutdown_server_drain_timeout"))],
+          );
+        }
       }
     }
-    self.logger.info(
-      "HTTP server stopped",
-      &[("event", json!("shutdown_server_stopped"))],
-    );
+    if drained {
+      self.logger.info(
+        "HTTP server stopped",
+        &[("event", json!("shutdown_server_stopped"))],
+      );
+    }
 
     // Phase 1b: a backup may still be reading the database on its own
     // read-only connection. Interrupt its VACUUM, wait for it, and keep the
@@ -119,8 +163,14 @@ impl Lifecycle {
     // between: a live reader would keep `wal_checkpoint(TRUNCATE)` busy and
     // hold the file open on Windows. A backup that does not stop in time is
     // reported and shutdown proceeds -- it is bounded like every other wait.
-    let backup = self.backup_gate.lock_after_interrupt(deadline).await;
-    let vacuum_stopped = self.backup_gate.wait_vacuum_idle(deadline).await;
+    let backup = self
+      .backup_gate
+      .lock_after_interrupt(remaining_until(end))
+      .await;
+    let vacuum_stopped = self
+      .backup_gate
+      .wait_vacuum_idle(remaining_until(end))
+      .await;
     if backup.is_none() || !vacuum_stopped {
       self.logger.warn(
         "A backup did not stop before shutdown",
@@ -130,7 +180,7 @@ impl Lifecycle {
 
     // Phases 2+3: drain the DB queue, full save, close -- busy is reported
     // and the close still proceeds.
-    let close = self.worker.close(deadline).await;
+    let close = self.worker.close(remaining_until(end)).await;
     drop(backup);
     let full_save_ok = Some(close.full_save.ok);
     if close.full_save.ok {

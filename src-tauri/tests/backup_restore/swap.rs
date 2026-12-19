@@ -96,6 +96,66 @@ async fn a_held_backup_gate_refuses_the_restore_before_anything_moves() {
   drop(held);
 }
 
+/// The gate, the vacuum-idle wait and the close share one deadline: time spent
+/// on the gate is not handed to the next stage again.
+#[tokio::test]
+async fn a_restore_spends_one_deadline_across_its_stages() {
+  use std::time::Instant;
+
+  let _guard = test_guard().await;
+  let fx = make_fixture();
+  insert_page(&fx.worker, "p1", "Kept").await;
+  take_backup(&fx).await;
+
+  let gate = backup_gate();
+  let held = gate.acquire().await;
+  // Stands in for a detached VACUUM: the gate models it as a count that can
+  // outlive the backup future, not as a flag. Held until the test ends, so it
+  // outlives the restore's budget.
+  let _vacuum = gate.vacuum_activity();
+  let release_gate = tokio::spawn(async move {
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    drop(held);
+  });
+
+  let ops = RecordingOps::new();
+  let started = Instant::now();
+  let outcome = perform_restore_with(
+    &fx.worker,
+    &fx.data_dir(),
+    "rtwiki-backup-daily",
+    shared_logger(&fx.logger),
+    chrono::Utc::now(),
+    &ops,
+    Duration::from_millis(400),
+  )
+  .await;
+  let elapsed = started.elapsed();
+  release_gate.await.expect("release gate");
+
+  match &outcome {
+    RestoreOutcome::Err(RestoreFailure::SwapFailed {
+      detail,
+      reopen_error,
+    }) => {
+      assert!(detail.contains("database read did not stop"), "{detail}");
+      assert_eq!(*reopen_error, None);
+    }
+    other => panic!("expected the vacuum wait to run out: {other:?}"),
+  }
+  // ~250 ms on the gate leaves ~150 ms for the vacuum wait, so the call ends
+  // near 400 ms (plus validation), not at 250 + 400 ms.
+  assert!(
+    elapsed >= Duration::from_millis(400),
+    "the budget was really spent: {elapsed:?}"
+  );
+  assert!(
+    elapsed < Duration::from_millis(550),
+    "one shared deadline: {elapsed:?}"
+  );
+  assert_eq!(page_titles(&fx.database_path()), ["Kept"]);
+}
+
 #[tokio::test]
 async fn a_second_restore_of_the_same_slot_is_possible() {
   let _guard = test_guard().await;
