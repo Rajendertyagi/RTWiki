@@ -1,16 +1,19 @@
 name: Build Windows Desktop App
 
-# Desktop shell (Tauri 2 + WebView2) carrying the Rust backend in-process, with
-# the Bun server retained as the rollback sidecar (owner constraint 2026-12-16).
-# See ADR-060 and ADR-011. Rust compilation happens in the workflows that build
-# src-tauri (this one, windows-build, windows-smoke, and build.yml's rust-tests).
+# The single canonical Windows packaging workflow (the second Windows packaging
+# workflow was consolidated into this one). The desktop shell (Tauri 2 +
+# WebView2) carries
+# the Rust backend in-process, with the Bun server retained as the rollback
+# sidecar (owner constraint 2026-12-16). See ADR-060 and ADR-011. Rust
+# compilation also happens in windows-smoke.yml and build.yml's rust tests.
 # Kept independent of every other workflow: no `needs:`, no concurrency group,
 # no auto-cancel of manual runs.
 #
-# The packaged app is verified three ways: the desktop smoke in embedded mode
+# The packaged app is verified four ways: the desktop smoke in embedded mode
 # (the primary single-process shell), verify-compiled-e2e.ts against the
-# embedded shell, and the desktop smoke again in sidecar mode (the retained
-# rollback path).
+# embedded shell, the desktop smoke again in sidecar mode (the retained
+# rollback path), and the compiled OpenAPI and image/document gates against the
+# retained sidecar. Nothing is uploaded unless all of them pass.
 #
 # `src-tauri/Cargo.lock` is committed, so the Rust dependency set is pinned;
 # the workflow verifies it with `cargo metadata --locked` before building.
@@ -26,7 +29,7 @@ permissions:
 
 jobs:
   windows-desktop:
-    name: Build portable Windows desktop application
+    name: Build and verify the portable Windows desktop application
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
@@ -146,10 +149,31 @@ jobs:
           -DiagDir "${{ runner.temp }}/rtwiki-desktop-diag-sidecar"
           -BackendMode sidecar
 
+      # The retained Bun sidecar keeps its own compiled OpenAPI gate.
+      - name: Verify compiled OpenAPI surface
+        run: bun scripts/verify-compiled-openapi.ts
+        env:
+          RTWiki_E2E_BUILD_DIR: ${{ github.workspace }}/build/server
+
+      - name: Verify compiled image/document detection
+        run: bun run test:compiled-images
+
+      - name: Upload diagnostics on failure
+        if: failure()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: rtwiki-desktop-smoke-diagnostics
+          path: |
+            ${{ runner.temp }}/rtwiki-desktop-diag/
+            ${{ runner.temp }}/rtwiki-desktop-diag-sidecar/
+          if-no-files-found: ignore
+          retention-days: 7
+
       # Portable ZIP of exactly the staged tree (RTWiki.exe, RTWikiServer.exe,
       # web/). Runtime data/ and logs/ are created by the application, never
       # shipped.
       - name: Create portable ZIP
+        if: success()
         shell: pwsh
         run: |
           $zip = "package/RTWiki-${{ steps.version.outputs.version }}-desktop-windows-x64.zip"
@@ -171,22 +195,10 @@ jobs:
           if (-not (Test-Path (Join-Path $extract "web/index.html"))) { throw "ZIP verification failed: web/index.html missing" }
           Write-Host "ZIP verified: RTWiki.exe and RTWikiServer.exe hashes match; web/index.html present"
 
-      - name: Upload diagnostics on failure
-        if: failure()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: rtwiki-desktop-smoke-diagnostics
-          path: |
-            ${{ runner.temp }}/rtwiki-desktop-diag/
-            ${{ runner.temp }}/rtwiki-desktop-diag-sidecar/
-          if-no-files-found: ignore
-          retention-days: 7
-
-      # `strip = true` (Cargo.toml, plan §3.6) removes symbols from the
-      # shipped executable, so the linker's .pdb is the only crash-diagnosis
-      # artifact. Its hash is reported with the executable's below, and it is
-      # uploaded separately (never part of the portable ZIP) with a longer
-      # retention: a crash report can arrive weeks after the build.
+      # The .pdb is the crash-diagnosis artifact for the shipped shell. Its
+      # hash is reported with the executables below, and it is uploaded
+      # separately (never part of the portable ZIP) with a longer retention:
+      # a crash report can arrive weeks after the build.
       - name: Report artifact hashes
         id: artifact
         if: success()

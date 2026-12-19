@@ -158,7 +158,7 @@ pass (28 passed, 2026-12-12).
       656,772 gzip9**. Combined lazy: **7,868,386 raw / 2,592,241
       gzip9**, emitted as separate chunks that load only on first use
       (never in the initial entry). The portable build
-      (`bun run build:server` + `scripts/ci/package-windows.ps1` staging)
+      (`bun run build:server` + `scripts/ci/package-desktop.ps1` staging)
       succeeded: `RTWiki.exe` 124,931,584 B (independently re-measured).
       **No zip delta is claimed:** no pre-Option-B baseline zip was measured
       in this phase, and staging/zip totals from the build run are not

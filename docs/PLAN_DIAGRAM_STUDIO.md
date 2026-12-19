@@ -76,7 +76,7 @@ Verified directly in the repository:
 
 An audit of `package.json`, `.github/workflows/`, `scripts/`, and `src-tauri/` proves Hono is **NOT retired** and **NOT test-only**:
 - **Dev/start/migrate scripts:** `package.json:7` (`dev`), `:14` (`start`), `:27` (`db:migrate`) run `src/server/`.
-- **Packaged CI runtime:** `.github/workflows/windows-build.yml` (`:69-71, :107, :157`), `windows-desktop.yml` (`:4, :86-92, :158`), and `windows-smoke.yml` (`:57`) build and package `RTWikiServer.exe` as the retained rollback sidecar (owner decision `2026-12-16`).
+- **Packaged CI runtime:** `.github/workflows/windows-desktop.yml` (the one canonical packaging workflow) and `windows-smoke.yml` build and package `RTWikiServer.exe` as the retained rollback sidecar (owner decision `2026-12-16`).
 - **Desktop shell supervision:** `scripts/build.ts`, `scripts/ci/package-desktop.ps1`, `scripts/ci/windows-smoke-desktop.ps1` (`$env:RTWIKI_SHELL_BACKEND = 'sidecar'`), and `src-tauri/src/desktop/backend.rs` + `src-tauri/src/sidecar/` actively launch and verify it.
 
 **Rule:** Because Hono remains a supported rollback runtime, its page-type validation (`src/server/services/page-service.ts`), content handling, and search extraction (`src/server/services/search-extraction.ts`) **must stay aligned with Rust** until a separate, complete sidecar-retirement decision is made.

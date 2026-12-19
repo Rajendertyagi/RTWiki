@@ -426,15 +426,14 @@ CI remains the authoritative build for the portable artifact.
 
 ## 13. CI/CD & Quality Gates
 
-**Six workflows. Every action is pinned to a commit SHA. `permissions: contents: read`.**
+**Five workflows. Every action is pinned to a commit SHA. `permissions: contents: read`.**
 
 | Workflow | Trigger | Gates |
 |---|---|---|
 | `build.yml` � *verify* | push to main/develop/`feature/**`, PR to main | `bun install --frozen-lockfile` -> `format:check` -> `lint` -> `typecheck` -> `bun test` -> `build:web` -> `build:server` |
 | `build.yml` � *browser-tests* | same | install -> `build:web` -> `scripts/measure-bundle.ts` -> `playwright install --with-deps chromium` -> `bunx playwright test` -> upload diagnostics on failure |
 | `docs-quality.yml` | � | `bun scripts/verify-docs.ts` |
-| `windows-build.yml` | � | build -> `build:web` -> `build:server` -> `scripts/ci/package-windows.ps1` -> upload portable ZIP |
-| `windows-desktop.yml` | � | adds Rust stable, `validate-ico.ts`, `build:desktop`, desktop smoke test, uploads resolved `Cargo.lock` |
+| `windows-desktop.yml` | push to main/develop, manual | the one canonical Windows packaging workflow: Rust toolchain + cache, `validate-ico.ts`, `cargo metadata --locked`, `build:desktop`, retained sidecar `build:server`, `package-desktop.ps1`, embedded + sidecar desktop smoke, `verify-compiled-e2e.ts` (shell), `verify-compiled-openapi.ts` + `test:compiled-images` (sidecar), portable ZIP, PDB symbol artifact |
 | `windows-smoke.yml` | � | build -> package -> Windows smoke test |
 | `tmp-format.yml` | � | remote `biome check --write`, uploads a patch. **Temporary. VERIFIED** |
 
@@ -790,7 +789,7 @@ bun run test:compiled-images
 `AGENTS.md` � **read first; it is binding** � `docs/SECURITY.md` � read �7, �8, �8.1 before touching the database or backup � `docs/adr/ADR-018-documented-vs-built.md` � **read this before trusting any document** � `docs/BACKUP_PLAN.md` � the current feature's design, with three known defects
 
 ### CI
-`.github/workflows/build.yml` � the two gates that block a merge � `.github/workflows/docs-quality.yml` � `scripts/verify-docs.ts` � `scripts/ci/package-windows.ps1`
+`.github/workflows/build.yml` � the two gates that block a merge � `.github/workflows/docs-quality.yml` � `scripts/verify-docs.ts` � `.github/workflows/windows-desktop.yml` � the canonical Windows packaging workflow
 
 ---
 

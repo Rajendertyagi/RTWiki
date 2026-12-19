@@ -601,8 +601,8 @@ Phase 0: Owner approved (#71). Phase 1: Owner approved (#79). Phase 2: Correctio
 ### Workflow Simplification
 
 - `.github/workflows/build.yml` reduced from 447 to 99 lines — orchestration only.
-- Packaging moved to `scripts/ci/package-windows.ps1` (staging, validation, nesting rejection, no runtime dirs).
-- Windows verification moved to `scripts/ci/windows-smoke.ps1` (identity hashes across build/staged/copied trees, port-free pre-check, captured-PID launch and port-ownership proof, runtime-directory assertion, full endpoint matrix with numeric status inspection, exact MIME and byte-size asset checks, missing-asset 404 and traversal rejection, second-instance behavior, shutdown security matrix, authorized shutdown, exact-PID-only cleanup with token redaction).
+- Packaging was moved to `scripts/ci/package-windows.ps1` (staging, validation, nesting rejection, no runtime dirs); that script has since been deleted in favour of `scripts/ci/package-desktop.ps1`.
+- Windows verification was moved to `scripts/ci/windows-smoke.ps1` (identity hashes across build/staged/copied trees, port-free pre-check, captured-PID launch and port-ownership proof, runtime-directory assertion, full endpoint matrix with numeric status inspection, exact MIME and byte-size asset checks, missing-asset 404 and traversal rejection, second-instance behavior, shutdown security matrix, authorized shutdown, exact-PID-only cleanup with token redaction); that script has since been deleted in favour of `scripts/ci/windows-smoke-desktop.ps1`.
 - `upload-artifact` pinned to officially released v7.0.1.
 - Runtime-directory correction: the application now creates `data/`, `data/attachments/`, `data/backups/`, and `logs/` itself at startup (ADR-005 portable layout); CI asserts their existence after first launch instead of pre-creating them.
 
