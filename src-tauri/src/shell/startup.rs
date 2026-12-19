@@ -23,11 +23,15 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Overall bound on the `/health` probe. Bun aborts the fetch after 2000 ms
 /// (`bootstrap.ts:148-151`); the same bound covers connect and reply here.
 pub const HEALTH_PROBE_TIMEOUT_MS: u64 = 2_000;
+
+/// Hard cap on the buffered `/health` reply, so a hostile server cannot make
+/// the probe allocate without bound.
+const MAX_HEALTH_RESPONSE_BYTES: usize = 64 * 1024;
 
 /// What the `/health` probe found (`ExistingInstanceProbe`,
 /// `bootstrap.ts:132-137`).
@@ -94,43 +98,88 @@ fn body_of(response: &str) -> &str {
 /// unless it is 2xx and names RTWiki. Matches `fetch` semantics: only a
 /// thrown fetch (no response) takes the catch branch.
 pub fn probe_existing_instance(host: &str, port: u16) -> ExistingInstanceProbe {
-  // One overall bound, as Bun's AbortController gives the whole fetch --
-  // not a fresh 2 s for each of connect and read.
-  let timeout = Duration::from_millis(HEALTH_PROBE_TIMEOUT_MS);
-  let started = std::time::Instant::now();
-  let remaining = || {
-    timeout
-      .saturating_sub(started.elapsed())
-      .max(Duration::from_millis(1))
-  };
-  let Some(address) = resolve_address(host, port) else {
-    return ExistingInstanceProbe::Free;
-  };
-  let Ok(mut stream) = TcpStream::connect_timeout(&address, remaining()) else {
-    return ExistingInstanceProbe::Free;
-  };
-  let _ = stream.set_read_timeout(Some(remaining()));
-  let _ = stream.set_write_timeout(Some(remaining()));
-  let request = format!("GET /health HTTP/1.1\r\nHost: {host}:{port}\r\nConnection: close\r\n\r\n");
-  if stream.write_all(request.as_bytes()).is_err() {
-    return ExistingInstanceProbe::Free;
-  }
+  probe_addresses(
+    &resolve_addresses(host, port),
+    host,
+    port,
+    Duration::from_millis(HEALTH_PROBE_TIMEOUT_MS),
+  )
+}
 
-  // Read to EOF (the request asked for `Connection: close`), tolerating a
-  // reply timeout once some bytes have arrived, and never buffering an
-  // unbounded response.
+/// Every address `host` resolves to, IPv4 first: `localhost` can resolve to
+/// `::1` before `127.0.0.1`, and a server may listen on only one family, so
+/// the first address alone is not the answer.
+fn resolve_addresses(host: &str, port: u16) -> Vec<SocketAddr> {
+  let mut addresses: Vec<SocketAddr> = (host, port)
+    .to_socket_addrs()
+    .map(|addresses| addresses.collect())
+    .unwrap_or_default();
+  addresses.sort_by_key(|address| !address.is_ipv4());
+  addresses
+}
+
+/// Probes each address in order under **one** shared deadline, as Bun's
+/// AbortController bounds the whole fetch rather than each attempt. A
+/// connection or read failure moves on to the next address; a definitive
+/// HTTP answer returns at once. Exhausting the addresses (or the budget) is
+/// [`ExistingInstanceProbe::Free`].
+///
+/// The address list is a parameter so tests can pin it instead of relying on
+/// this machine's resolution order.
+fn probe_addresses(
+  addresses: &[SocketAddr],
+  host: &str,
+  port: u16,
+  timeout: Duration,
+) -> ExistingInstanceProbe {
+  let deadline = Instant::now() + timeout;
+  for address in addresses {
+    if let Some(probe) = attempt_address(*address, host, port, deadline) {
+      return probe;
+    }
+  }
+  ExistingInstanceProbe::Free
+}
+
+/// The budget left before `deadline`, or `None` when it is spent. A spent
+/// budget must return without blocking; it must never arm a zero timeout.
+fn remaining_budget(deadline: Instant) -> Option<Duration> {
+  deadline
+    .checked_duration_since(Instant::now())
+    .filter(|remaining| !remaining.is_zero())
+}
+
+/// One connection attempt. `Some` is a definitive HTTP answer; `None` is a
+/// refused connection, a spent budget or a truncated reply, which the caller
+/// may retry on the next address.
+fn attempt_address(
+  address: SocketAddr,
+  host: &str,
+  port: u16,
+  deadline: Instant,
+) -> Option<ExistingInstanceProbe> {
+  let mut stream = TcpStream::connect_timeout(&address, remaining_budget(deadline)?).ok()?;
+  let _ = stream.set_write_timeout(Some(remaining_budget(deadline)?));
+  // HTTP/1.0 asks for no chunked framing, so the body is plain JSON and
+  // reading to EOF is the whole reply.
+  let request = format!("GET /health HTTP/1.0\r\nHost: {host}:{port}\r\nConnection: close\r\n\r\n");
+  stream.write_all(request.as_bytes()).ok()?;
+
   let mut raw = Vec::new();
   let mut buffer = [0u8; 4096];
-  loop {
-    if started.elapsed() >= timeout {
-      break;
-    }
+  let complete = loop {
+    // Refresh per read with what is *left*: a slow server cannot stretch the
+    // total past the deadline one read at a time, and a spent budget returns
+    // without blocking.
+    let remaining = remaining_budget(deadline)?;
+    let _ = stream.set_read_timeout(Some(remaining));
     match stream.read(&mut buffer) {
-      Ok(0) => break,
+      // The request asked for `Connection: close`: EOF ends the reply.
+      Ok(0) => break true,
       Ok(read) => {
         raw.extend_from_slice(&buffer[..read]);
-        if raw.len() >= 64 * 1024 {
-          break;
+        if raw.len() >= MAX_HEALTH_RESPONSE_BYTES {
+          break false;
         }
       }
       Err(err)
@@ -139,39 +188,37 @@ pub fn probe_existing_instance(host: &str, port: u16) -> ExistingInstanceProbe {
           std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
         ) =>
       {
-        break;
+        break false;
       }
-      Err(_) => break,
+      Err(_) => break false,
     }
-  }
-  let response = String::from_utf8_lossy(&raw);
-  let Some(status) = status_of(&response) else {
-    return ExistingInstanceProbe::Free;
   };
+  // A truncated reply is no answer: its JSON may be incomplete.
+  if !complete {
+    return None;
+  }
+  classify_response(&String::from_utf8_lossy(&raw), host, port)
+}
+
+fn classify_response(response: &str, host: &str, port: u16) -> Option<ExistingInstanceProbe> {
+  let status = status_of(response)?;
   if (200..=299).contains(&status) {
-    match serde_json::from_str::<serde_json::Value>(body_of(&response)) {
+    match serde_json::from_str::<serde_json::Value>(body_of(response)) {
       Ok(body) => {
         if body.get("app").and_then(|app| app.as_str()) == Some("RTWiki") {
-          return ExistingInstanceProbe::Detected {
+          return Some(ExistingInstanceProbe::Detected {
             url: format!("http://{host}:{port}/"),
-          };
+          });
         }
         // A real HTTP answer that is not RTWiki.
-        return ExistingInstanceProbe::OccupiedByOther { status };
+        return Some(ExistingInstanceProbe::OccupiedByOther { status });
       }
       // Bun's `res.json()` throw is caught by the fetch catch, which
       // reports no response -- so an unparseable 2xx body is "free".
-      Err(_) => return ExistingInstanceProbe::Free,
+      Err(_) => return None,
     }
   }
-  ExistingInstanceProbe::OccupiedByOther { status }
-}
-
-fn resolve_address(host: &str, port: u16) -> Option<SocketAddr> {
-  (host, port)
-    .to_socket_addrs()
-    .ok()?
-    .find(|address| address.is_ipv4() || address.is_ipv6())
+  Some(ExistingInstanceProbe::OccupiedByOther { status })
 }
 
 /// The persisted port, read **without opening the managed database or
@@ -241,6 +288,118 @@ mod tests {
       let _ = stream.write_all(response.as_bytes());
     });
     (port, handle)
+  }
+
+  /// A one-shot HTTP/1.0 responder (no chunked framing, no Content-Length:
+  /// the body ends at connection close); returns the request it received.
+  fn serve_http_1_0(body: &str) -> (u16, std::thread::JoinHandle<String>) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = listener.local_addr().expect("addr").port();
+    let body = body.to_owned();
+    let handle = std::thread::spawn(move || {
+      let (mut stream, _) = listener.accept().expect("accept");
+      let mut request = [0u8; 1024];
+      let read = stream.read(&mut request).expect("request");
+      let response = format!("HTTP/1.0 200 OK\r\nContent-Type: application/json\r\n\r\n{body}");
+      let _ = stream.write_all(response.as_bytes());
+      String::from_utf8_lossy(&request[..read]).into_owned()
+    });
+    (port, handle)
+  }
+
+  #[test]
+  fn the_probe_asks_for_http_1_0_and_reads_a_plain_json_body() {
+    let (port, server) = serve_http_1_0(r#"{"app":"RTWiki"}"#);
+    assert_eq!(
+      probe_existing_instance("127.0.0.1", port),
+      ExistingInstanceProbe::Detected {
+        url: format!("http://127.0.0.1:{port}/")
+      }
+    );
+    let request = server.join().expect("server");
+    assert!(request.starts_with("GET /health HTTP/1.0\r\n"), "{request}");
+    assert!(
+      request.contains(&format!("Host: 127.0.0.1:{port}\r\n")),
+      "{request}"
+    );
+    assert!(request.contains("Connection: close\r\n"), "{request}");
+  }
+
+  #[test]
+  fn an_oversized_reply_is_never_classified() {
+    // Even a 2xx body that starts like RTWiki's is not trusted past the cap:
+    // the reply is truncated, and a truncated reply is never parsed.
+    let body = format!(
+      "{{\"app\":\"RTWiki\",\"padding\":\"{}\"}}",
+      "x".repeat(MAX_HEALTH_RESPONSE_BYTES)
+    );
+    let (port, server) = serve_http_1_0(&body);
+
+    let timeout = Duration::from_millis(300);
+    let started = Instant::now();
+    let probe = probe_addresses(
+      &[SocketAddr::from(([127, 0, 0, 1], port))],
+      "127.0.0.1",
+      port,
+      timeout,
+    );
+    let elapsed = started.elapsed();
+    assert_eq!(probe, ExistingInstanceProbe::Free);
+    assert!(elapsed < timeout + Duration::from_secs(1), "{elapsed:?}");
+    server.join().expect("server");
+  }
+
+  #[test]
+  fn a_failing_first_address_falls_through_to_a_working_one() {
+    // `[::1]:0` can never be listened on, so the connect fails at once. A
+    // closed `::1` port is not used: on some machines the SYN is dropped and
+    // the connect would spend the whole shared budget instead of failing.
+    let failing_address = SocketAddr::from(([0u16, 0, 0, 0, 0, 0, 0, 1], 0));
+
+    let (port, server) = serve_once("200 OK", r#"{"app":"RTWiki","status":"ok"}"#);
+    let addresses = [failing_address, SocketAddr::from(([127, 0, 0, 1], port))];
+    assert_eq!(
+      probe_addresses(
+        &addresses,
+        "127.0.0.1",
+        port,
+        Duration::from_millis(HEALTH_PROBE_TIMEOUT_MS)
+      ),
+      ExistingInstanceProbe::Detected {
+        url: format!("http://127.0.0.1:{port}/")
+      }
+    );
+    server.join().expect("responder");
+  }
+
+  #[test]
+  fn a_reply_stalled_mid_body_stays_within_the_total_timeout() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = listener.local_addr().expect("addr").port();
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let server = std::thread::spawn(move || {
+      let (mut stream, _) = listener.accept().expect("accept");
+      let mut request = [0u8; 1024];
+      let _ = stream.read(&mut request);
+      let _ = stream
+        .write_all(b"HTTP/1.0 200 OK\r\nContent-Type: application/json\r\n\r\n{\"app\":\"RTWi");
+      // Hold the connection open, mid-body, until the probe gives up.
+      let _ = held.recv();
+    });
+
+    let timeout = Duration::from_millis(300);
+    let started = Instant::now();
+    let probe = probe_addresses(
+      &[SocketAddr::from(([127, 0, 0, 1], port))],
+      "127.0.0.1",
+      port,
+      timeout,
+    );
+    let elapsed = started.elapsed();
+    assert_eq!(probe, ExistingInstanceProbe::Free);
+    assert!(elapsed < timeout + Duration::from_secs(1), "{elapsed:?}");
+    drop(release);
+    server.join().expect("server");
   }
 
   #[test]
