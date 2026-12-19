@@ -15,6 +15,21 @@ const PORT = Number(process.env.PLAYWRIGHT_PORT ?? 8080)
 const baseURL = `http://127.0.0.1:${PORT}`
 
 /**
+ * Which server the suite runs against.
+ *
+ * - `bun` (default): the retained Bun backend from `src/server`, the historical
+ *   behaviour and the rollback comparison.
+ * - `rust`: the embedded Rust backend in the packaged Tauri shell, staged by
+ *   `scripts/serve-browser-tests.ts` and launched in browser mode. Phase 10
+ *   hardening task 4 wires the SAME suite to it (Plan §8: "Run the existing
+ *   Playwright browser suite against the embedded Axum server").
+ */
+const SERVER = process.env.RTWIKI_BROWSER_TEST_SERVER ?? 'bun'
+if (SERVER !== 'bun' && SERVER !== 'rust') {
+  throw new Error(`RTWIKI_BROWSER_TEST_SERVER must be "bun" or "rust", got "${SERVER}"`)
+}
+
+/**
  * A throwaway data directory for the server under test.
  *
  * The suite used to run against the real `data/` directory, so every run created
@@ -54,9 +69,18 @@ export default defineConfig({
     // A wrapper script rather than `src/server/index.ts` directly, because the
     // server under test needs a data directory it is free to destroy. The port is
     // forwarded so single-instance detection probes the port actually bound.
-    command: `bun scripts/serve-browser-tests.ts "${TEST_DATA_DIR}" ${PORT}`,
+    //
+    // In rust mode the same wrapper stages the packaged Tauri shell
+    // (`RTWiki.exe` + `web/`) and launches it with `--browser --no-open`; the
+    // data directory is still the one above, the shell has no data-dir flag.
+    command:
+      SERVER === 'rust'
+        ? `bun scripts/serve-browser-tests.ts rust "${TEST_DATA_DIR}" ${PORT}`
+        : `bun scripts/serve-browser-tests.ts "${TEST_DATA_DIR}" ${PORT}`,
     url: `${baseURL}/health`,
     reuseExistingServer: false,
-    timeout: 30_000
+    // Rust mode copies the shell and its web assets before it can answer, so
+    // it gets a larger cold-start budget than the Bun dev server's 30 s.
+    timeout: SERVER === 'rust' ? 60_000 : 30_000
   }
 })

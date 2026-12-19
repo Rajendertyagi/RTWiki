@@ -209,3 +209,70 @@ jobs:
             test-results/
           if-no-files-found: ignore
           retention-days: 7
+
+  browser-tests-rust:
+    name: Browser tests (Playwright, embedded Rust backend)
+    # Phase 10 hardening task 4 (plan §8): the SAME Playwright suite must also
+    # pass against the embedded Rust backend in the packaged Tauri shell, not
+    # only against the Bun dev server. The browser-tests job above stays as the
+    # rollback comparison, so both servers run the same suite.
+    #
+    # scripts/serve-browser-tests.ts stages RTWiki.exe + web/ in a temp
+    # directory and launches it with `--browser --no-open` (no window) on the
+    # Playwright port with a throwaway data directory, exactly as
+    # verify-compiled-e2e.ts stages the shell.
+    runs-on: windows-latest
+    # 90 min for the suite (the same budget as browser-tests) plus headroom
+    # for the Rust release build this job adds.
+    timeout-minutes: 120
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.4.5"
+      - name: Install dependencies (frozen lockfile)
+        run: bun install --frozen-lockfile
+      - name: Select Rust 1.100.0 toolchain
+        shell: pwsh
+        run: |
+          rustup toolchain install 1.100.0 --profile minimal
+          rustup default 1.100.0
+          rustc --version
+          cargo --version
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: src-tauri
+          # Release profile, shared with the packaging workflows: same
+          # workspace, same profile.
+          shared-key: rtwiki-rust-release
+          cache-on-failure: true
+      # Fail fast with a readable message if the committed .ico is malformed;
+      # the Tauri build needs it and would otherwise fail late.
+      - name: Validate shell icon
+        run: bun scripts/validate-ico.ts src-tauri/icons/icon.ico
+      # build:desktop = `bun run build:web && tauri build --no-bundle -- --locked`:
+      # the Vite frontend (build/web), then the Tauri shell with the Rust
+      # backend embedded (src-tauri/target/release/rtwiki.exe). --no-bundle:
+      # no installer, just the raw shell binary the staging script copies.
+      - name: Build frontend and desktop shell (Tauri)
+        run: bun run build:desktop
+      - name: Install Playwright Chromium
+        run: bunx playwright install chromium
+      - name: Run browser tests against the embedded Rust backend
+        # Same runner as the Bun job (`bun --bun`, see the comment there); the
+        # only difference is which server the Playwright webServer starts.
+        run: bun --bun x playwright test
+        env:
+          RTWIKI_BROWSER_TEST_SERVER: rust
+      - name: Upload browser-test failure diagnostics
+        if: failure()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: playwright-diagnostics-rust
+          path: |
+            test-results/
+          if-no-files-found: ignore
+          retention-days: 7
