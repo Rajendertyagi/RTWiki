@@ -388,6 +388,13 @@ Today `restoreBackup()` maps every fetch/network error to `restore-failed-networ
 
 **Acceptance:** closing the response connection does not make the user think a successful restore failed; retry is safe and idempotent.
 
+**Owner-decided contract (2026-12-20, implemented):**
+
+- The client sends a UUID `operationId` in the existing POST JSON body; the server generates one when it is absent. Acceptance is journaled before the 202, overlapping restores are refused (never queued), and completed ids are retained so a delayed duplicate cannot run a second restore. An unknown outcome is never retried automatically.
+- `GET /api/backup/restore/status?operationId=...` (the filter is optional) answers from the P1.4 journal, so it works while SQLite is closed for the swap. Restore and status stay out of the AI-safe surface.
+- Shell recovery is a native two-step dialog built on Tauri's non-blocking dialog API: retry recovery (only when the live database validates and the journal agrees), restore the pre-restore copy (confirmed; the current database is moved aside, never deleted) or quit.
+- The frontend has one `useRestoreOperation` hook. The Rust journal is authoritative; browser storage is convenience only (it is origin-specific and the port can change). The startup check runs outside the conditionally mounted Backup panel. States: `starting`, `running`, `succeeded`, `failed`, `outcome-unknown`; a second restore is disabled while unresolved.
+
 #### P2.2 Split page summaries from page documents
 
 **Current files**

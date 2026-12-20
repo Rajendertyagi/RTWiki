@@ -1,23 +1,23 @@
 use super::super::backup_gate;
 use super::super::models::{BackupCandidate, BackupValidationReason, ValidationOutcome};
-use super::super::validation::validate_backup_file;
+use super::super::validation::{quick_check_file, validate_backup_file};
 use super::candidate::resolve_backup_candidate;
 use super::file_ops::{RealRestoreFileOps, RestoreFileOps};
 use super::gate::{restore_gate, RestoreGuard};
+use super::operation::{JournalWorkerState, RestoreOperation, RestoreSettlement, RestoreStage};
 use super::staging::{stage_backup, StageFailure, StagedCandidate};
 use super::types::{
   default_restore_deadline, pre_restore_path, with_suffix, RestoreFailure, RestoreOutcome,
 };
 use super::PRE_RESTORE_SIDECARS;
-use crate::core::config::DATABASE_FILENAME;
+use crate::core::config::{DATABASE_FILENAME, PRE_RESTORE_FILENAME_PREFIX};
 use crate::core::db::DbWorker;
 use crate::core::logging::SharedLogger;
 use crate::core::remaining_until;
 use serde_json::json;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::oneshot;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
@@ -49,14 +49,15 @@ pub async fn perform_restore(
   .await
 }
 
-/// Runs the whole restore on an independent task and hands its outcome back
-/// through a oneshot ([`spawn_restore_with`] with the real filesystem and the
-/// default deadline).
+/// Runs the whole restore on an independent supervised task
+/// ([`spawn_restore_with`] with the real filesystem and the default deadline)
+/// and returns the operation handle the route waits on.
 ///
-/// Dropping the returned receiver -- the HTTP caller disconnecting, or its
-/// future being aborted -- does **not** cancel the restore: the task owns
-/// everything it needs. When the restore succeeds the task cancels
-/// `shutdown_signal` itself, even if nobody is left to receive the outcome.
+/// Dropping the handle -- the HTTP caller disconnecting, or its future being
+/// aborted -- does **not** cancel the restore: the supervisor task owns
+/// everything it needs. When the restore succeeds (or needs recovery) the
+/// supervisor cancels `shutdown_signal` itself, even if nobody is left to
+/// receive the outcome.
 pub fn spawn_restore(
   worker: Arc<DbWorker>,
   data_dir: PathBuf,
@@ -64,7 +65,7 @@ pub fn spawn_restore(
   logger: SharedLogger,
   shutdown_signal: CancellationToken,
   now: chrono::DateTime<chrono::Utc>,
-) -> oneshot::Receiver<RestoreOutcome> {
+) -> Arc<RestoreOperation> {
   spawn_restore_with(
     worker,
     data_dir,
@@ -77,17 +78,16 @@ pub fn spawn_restore(
   )
 }
 
-/// [`perform_restore_with`] detached onto its own task, returning the
-/// receiver for its outcome.
+/// [`perform_restore_with`] detached onto a supervised task, returning the
+/// observable operation handle.
 ///
-/// The task is the restore's owner: a caller that goes away mid-restore
-/// leaves it running to completion. On success it sends the outcome first
-/// (ignoring the send error when the receiver is gone) and then cancels
-/// `shutdown_signal` unconditionally, so a disconnected or aborted caller
-/// never leaves the process running on a database that was replaced
-/// underneath it. The cancellation is not conditional on the send: a
-/// connected client still gets the 202, and a gone one still gets the
-/// shutdown.
+/// The supervisor owns the restore's admission permit: it is released only
+/// after the terminal outcome is recorded and any rollback or fail-closed
+/// recovery has finished, so a shutdown's admission barrier (HTTP, Tauri quit
+/// or restore-triggered) waits for settlement before it closes the database.
+/// On success **or** recovery the supervisor cancels `shutdown_signal`
+/// unconditionally, so a disconnected or aborted caller never leaves the
+/// process running on a database that was replaced underneath it.
 #[allow(clippy::too_many_arguments)]
 pub fn spawn_restore_with(
   worker: Arc<DbWorker>,
@@ -98,33 +98,688 @@ pub fn spawn_restore_with(
   now: chrono::DateTime<chrono::Utc>,
   ops: Arc<dyn RestoreFileOps>,
   deadline: Duration,
-) -> oneshot::Receiver<RestoreOutcome> {
-  let (sender, receiver) = oneshot::channel();
-  tokio::spawn(async move {
-    // Admission is taken and settled here, in the runner that owns the
-    // operation: the permit is released BEFORE the shutdown request below,
-    // because that shutdown waits for admitted restores and waiting on
-    // itself would deadlock.
-    let outcome = match restore_gate().acquire().await {
-      Ok(permit) => {
-        let outcome = perform_restore_admitted(
-          worker, data_dir, filename, logger, now, ops, deadline, &permit,
-        )
-        .await;
-        drop(permit);
-        outcome
-      }
-      Err(_refused) => RestoreOutcome::Err(RestoreFailure::AdmissionClosed),
-    };
-    let succeeded = outcome.is_ok();
-    // The receiver is dropped when the client disconnects or the caller
-    // future is aborted; that is expected, not an error to report.
-    let _ = sender.send(outcome);
-    if succeeded {
-      shutdown_signal.cancel();
-    }
+) -> Arc<RestoreOperation> {
+  let operation = RestoreOperation::new(data_dir.clone());
+  spawn_restore_for_operation(
+    worker,
+    data_dir,
+    filename,
+    logger,
+    shutdown_signal,
+    now,
+    ops,
+    deadline,
+    Arc::clone(&operation),
+  );
+  operation
+}
+
+/// Starts the supervisor for an operation the caller already created (and,
+/// for the route, already registered and journaled).
+#[allow(clippy::too_many_arguments)]
+pub fn spawn_restore_for_operation(
+  worker: Arc<DbWorker>,
+  data_dir: PathBuf,
+  filename: String,
+  logger: SharedLogger,
+  shutdown_signal: CancellationToken,
+  now: chrono::DateTime<chrono::Utc>,
+  ops: Arc<dyn RestoreFileOps>,
+  deadline: Duration,
+  operation: Arc<RestoreOperation>,
+) {
+  let supervised = Arc::clone(&operation);
+  let supervisor = tokio::spawn(async move {
+    supervise_restore(
+      worker,
+      data_dir,
+      filename,
+      logger,
+      now,
+      ops,
+      deadline,
+      supervised,
+      Some(shutdown_signal),
+    )
+    .await;
   });
-  receiver
+  // Retained so a shutdown path can join the supervisor after its admission
+  // barrier passed, before the runtime is dropped (P1.4).
+  operation.adopt_supervisor(supervisor);
+  super::operation::register_restore_supervisor(&operation);
+}
+
+/// Performs the swap (`performRestore`, `restore-service.ts:135-282`) through
+/// the supervisor.
+///
+/// Assumes nothing: the backup lease is taken first, the candidate is staged
+/// and validated, and on refusal no file has been touched and the database is
+/// still open. On success the database is left closed (the caller requests
+/// shutdown); on failure it is reopened when the rollback succeeded, and left
+/// closed when it did not.
+///
+/// Every input is owned, so the whole operation can run on a detached task
+/// ([`spawn_restore_with`]) that outlives its caller.
+///
+/// Internal application API: public only so integration tests can inject
+/// [`RestoreFileOps`] and a deadline; it is not a stable library contract.
+#[allow(clippy::too_many_arguments)]
+pub async fn perform_restore_with(
+  worker: Arc<DbWorker>,
+  data_dir: PathBuf,
+  filename: String,
+  logger: SharedLogger,
+  now: chrono::DateTime<chrono::Utc>,
+  ops: Arc<dyn RestoreFileOps>,
+  deadline: Duration,
+) -> RestoreOutcome {
+  let operation = RestoreOperation::new(data_dir.clone());
+  match supervise_restore(
+    worker, data_dir, filename, logger, now, ops, deadline, operation, None,
+  )
+  .await
+  {
+    RestoreSettlement::Finished(outcome) => outcome,
+    RestoreSettlement::NeedsRecovery { detail } => {
+      RestoreOutcome::Err(RestoreFailure::SwapFailed {
+        detail,
+        reopen_error: None,
+      })
+    }
+  }
+}
+
+/// Supervises one restore: owns the admission permit, spawns the restore body,
+/// keeps its `JoinHandle`, classifies an abnormal end and records the terminal
+/// settlement before releasing the permit.
+///
+/// The permit is the settlement barrier: `restore_gate().begin_shutdown` (every
+/// shutdown path) waits for it, and it is dropped only after the outcome is in
+/// [`RestoreOperation`] and any recovery has finished.
+#[allow(clippy::too_many_arguments)]
+async fn supervise_restore(
+  worker: Arc<DbWorker>,
+  data_dir: PathBuf,
+  filename: String,
+  logger: SharedLogger,
+  now: chrono::DateTime<chrono::Utc>,
+  ops: Arc<dyn RestoreFileOps>,
+  deadline: Duration,
+  operation: Arc<RestoreOperation>,
+  shutdown_signal: Option<CancellationToken>,
+) -> RestoreSettlement {
+  // Serialised like Bun's event loop serialises two restore requests, and
+  // refused outright once a shutdown has closed admission. The supervisor --
+  // not the restore task -- holds this for the whole settlement.
+  let permit: RestoreGuard<'static> = match restore_gate().acquire().await {
+    Ok(permit) => permit,
+    Err(_refused) => {
+      let settlement =
+        RestoreSettlement::Finished(RestoreOutcome::Err(RestoreFailure::AdmissionClosed));
+      operation.settle(settlement.clone());
+      return settlement;
+    }
+  };
+
+  let recovery_worker = Arc::clone(&worker);
+  let recovery_dir = data_dir.clone();
+  let recovery_logger = logger.clone();
+  let settlement_logger = logger.clone();
+  let task_operation = Arc::clone(&operation);
+  let task = tokio::spawn(async move {
+    run_restore(
+      worker,
+      data_dir,
+      filename,
+      logger,
+      now,
+      ops,
+      deadline,
+      task_operation,
+    )
+    .await
+  });
+
+  // Classify and recover on their own task so a panic *there* (a bug in the
+  // recovery itself) also becomes a recorded settlement instead of leaving the
+  // operation unsettled and the admission permit to unwind silently.
+  let classifier = {
+    let operation = Arc::clone(&operation);
+    tokio::spawn(async move {
+      match task.await {
+        Ok(outcome) => settle_finished(&recovery_dir, &operation, outcome).await,
+        Err(join) => {
+          recover_task_failure(
+            &recovery_worker,
+            &recovery_dir,
+            &operation,
+            &recovery_logger,
+            join,
+            deadline,
+          )
+          .await
+        }
+      }
+    })
+  };
+  let settlement = match classifier.await {
+    Ok(settlement) => settlement,
+    Err(join) => RestoreSettlement::NeedsRecovery {
+      detail: format!(
+        "The restore supervisor ended abnormally while settling the restore ({join}). The recovery copies were preserved; restart RTWiki to recover."
+      ),
+    },
+  };
+
+  operation.settle(settlement.clone());
+  // The route answers the 202 before the outcome exists, so the settlement is
+  // where a failure is reported.
+  match &settlement {
+    RestoreSettlement::Finished(RestoreOutcome::Err(reason)) => settlement_logger.warn(
+      "Restore refused",
+      &[
+        ("event", json!("restore_refused")),
+        ("kind", json!(reason.kind())),
+      ],
+    ),
+    RestoreSettlement::NeedsRecovery { .. } => settlement_logger.error(
+      "Restore needs recovery",
+      &[("event", json!("restore_needs_recovery"))],
+    ),
+    RestoreSettlement::Finished(RestoreOutcome::Ok { .. }) => {}
+  }
+  // Settlement is recorded and recovery is over: only now may a shutdown
+  // waiting on the admission barrier proceed to close the database.
+  drop(permit);
+  // The slot is free again; the id and outcome are retained for duplicate
+  // rejection and for the status endpoint.
+  super::operation::finish_restore_operation(&operation);
+  if let Some(signal) = shutdown_signal {
+    if !matches!(
+      settlement,
+      RestoreSettlement::Finished(RestoreOutcome::Err(_))
+    ) {
+      // Success or needs-recovery: stop the process so the user reopens
+      // RTWiki (the shell lifecycle observes this token).
+      signal.cancel();
+    }
+  }
+  settlement
+}
+
+/// Maps an ordinary body outcome to its settlement: a failure that left the
+/// live database missing after the swap started is a recovery state, not a
+/// settled failure.
+async fn settle_finished(
+  data_dir: &Path,
+  operation: &RestoreOperation,
+  outcome: RestoreOutcome,
+) -> RestoreSettlement {
+  let RestoreOutcome::Err(RestoreFailure::SwapFailed { detail, .. }) = &outcome else {
+    return RestoreSettlement::Finished(outcome);
+  };
+  // Only a failure after the swap began can have left files inconsistent; a
+  // validation or gate refusal never moved anything.
+  if !operation.stage().may_have_changed_files() {
+    return RestoreSettlement::Finished(outcome);
+  }
+  let inspection_dir = data_dir.to_path_buf();
+  let disk = match tokio::task::spawn_blocking(move || inspect_restore_disk(&inspection_dir)).await {
+    Ok(disk) => disk,
+    Err(err) => {
+      return RestoreSettlement::NeedsRecovery {
+        detail: format!(
+          "{detail} The restore state could not be inspected ({err}); the recovery copies were preserved. Restart RTWiki to recover."
+        ),
+      }
+    }
+  };
+  if disk.live {
+    // The live file exists (usable or not): the body's own outcome -- including
+    // a reopen error -- stays the contract, and startup's integrity check is
+    // the backstop for a corrupt file. Only a *missing* live database is the
+    // state that could be mistaken for an empty wiki later.
+    return RestoreSettlement::Finished(outcome);
+  }
+  RestoreSettlement::NeedsRecovery {
+    detail: format!(
+      "{detail} The live database is missing; the recovery copies were preserved. Restart RTWiki to recover."
+    ),
+  }
+}
+
+/// Converts an abnormal task end (`JoinError`) into a classified settlement.
+///
+/// Before any destructive stage this is a normal failure: if the worker was
+/// already closed it is reopened so RTWiki keeps serving. After one, it fails
+/// closed: the disk is inspected on a blocking thread, every recovery copy is
+/// preserved, and the worker is reopened only when the live database is proven
+/// usable -- otherwise the settlement is [`RestoreSettlement::NeedsRecovery`]
+/// and no empty database is ever opened.
+async fn recover_task_failure(
+  worker: &Arc<DbWorker>,
+  data_dir: &Path,
+  operation: &RestoreOperation,
+  logger: &SharedLogger,
+  join: tokio::task::JoinError,
+  deadline: Duration,
+) -> RestoreSettlement {
+  let stage = operation.stage();
+  let kind = if join.is_panic() {
+    "panic"
+  } else if join.is_cancelled() {
+    "cancelled"
+  } else {
+    "unknown"
+  };
+  // The operation id and stage only: never user content or an absolute path.
+  logger.error(
+    "Restore task ended abnormally",
+    &[
+      ("event", json!("restore_task_failed")),
+      ("operationId", json!(operation.id())),
+      ("stage", json!(stage.as_str())),
+      ("kind", json!(kind)),
+    ],
+  );
+
+  if !stage.may_have_changed_files() {
+    // Nothing destructive started. A close may still have been in flight
+    // (the panic could have happened while awaiting it); settle it and reopen
+    // so the running server stays usable.
+    let mut reopen_error = None;
+    if worker.is_shutdown() {
+      let _ = worker.close(deadline).await;
+      match worker.reopen(deadline).await {
+        Ok(()) => operation.worker_state(JournalWorkerState::Reopened),
+        Err(err) => reopen_error = Some(err.to_string()),
+      }
+    }
+    return RestoreSettlement::Finished(RestoreOutcome::Err(RestoreFailure::SwapFailed {
+      detail: format!(
+        "The restore task ended unexpectedly ({kind}) at stage {}; the database was not changed.",
+        stage.as_str()
+      ),
+      reopen_error,
+    }));
+  }
+
+  // Fail closed. The inspection is real filesystem work plus a read-only
+  // SQLite check, so it runs on the blocking pool.
+  let inspection_dir = data_dir.to_path_buf();
+  let disk = match tokio::task::spawn_blocking(move || inspect_restore_disk(&inspection_dir)).await {
+    Ok(disk) => disk,
+    Err(err) => {
+      return RestoreSettlement::NeedsRecovery {
+        detail: format!(
+          "The restore task ended unexpectedly ({kind}) at stage {} and its files could not be inspected ({err}); the recovery copies were preserved. Restart RTWiki to recover.",
+          stage.as_str()
+        ),
+      }
+    }
+  };
+  if disk.live_usable {
+    match worker.reopen(deadline).await {
+      Ok(()) => {
+        operation.worker_state(JournalWorkerState::Reopened);
+        return RestoreSettlement::Finished(RestoreOutcome::Err(RestoreFailure::SwapFailed {
+          detail: format!(
+            "The restore task ended unexpectedly ({kind}) at stage {}; the live database was verified and RTWiki keeps serving. Recovery copies were preserved in the data folder.",
+            stage.as_str()
+          ),
+          reopen_error: None,
+        }));
+      }
+      Err(err) => {
+        return RestoreSettlement::NeedsRecovery {
+          detail: format!(
+            "The restore task ended unexpectedly ({kind}) at stage {}; the live database exists but could not be reopened ({err}). Restart RTWiki to recover.",
+            stage.as_str()
+          ),
+        }
+      }
+    }
+  }
+  RestoreSettlement::NeedsRecovery {
+    detail: format!(
+      "The restore task ended unexpectedly ({kind}) at stage {} and left the database in an uncertain state. The recovery copies were preserved; restart RTWiki to recover.",
+      stage.as_str()
+    ),
+  }
+}
+
+/// What a restore left on disk when it ended abnormally (or ambiguously).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RestoreDiskState {
+  pub live: bool,
+  /// The live file exists, passes `quick_check` and holds the `pages` table:
+  /// it is a real database, not an empty shell.
+  pub live_usable: bool,
+  pub pre_restore: Vec<PathBuf>,
+  pub partial: Option<PathBuf>,
+  pub staged: Option<PathBuf>,
+}
+
+impl RestoreDiskState {
+  /// Whether any file a restore preserves or writes is present.
+  pub fn has_restore_files(&self) -> bool {
+    !self.pre_restore.is_empty() || self.partial.is_some() || self.staged.is_some()
+  }
+}
+
+/// Inspects `data_dir` without modifying anything. Every open is read-only:
+/// nothing here can create an empty live database.
+pub fn inspect_restore_disk(data_dir: &Path) -> RestoreDiskState {
+  if data_dir.as_os_str().is_empty() {
+    return RestoreDiskState {
+      live: false,
+      live_usable: false,
+      pre_restore: Vec::new(),
+      partial: None,
+      staged: None,
+    };
+  }
+  let live_path = data_dir.join(DATABASE_FILENAME);
+  let live = live_path.is_file();
+  let live_usable = live && live_database_is_usable(&live_path);
+  let mut pre_restore = Vec::new();
+  let mut partial = None;
+  let mut staged = None;
+  if let Ok(entries) = std::fs::read_dir(data_dir) {
+    for entry in entries.flatten() {
+      let name = entry.file_name();
+      let name = name.to_string_lossy();
+      if name.starts_with(PRE_RESTORE_FILENAME_PREFIX) {
+        pre_restore.push(entry.path());
+      } else if name == super::file_ops::RESTORE_PARTIAL_FILENAME {
+        partial = Some(entry.path());
+      } else if name == super::staging::RESTORE_STAGING_FILENAME {
+        staged = Some(entry.path());
+      }
+    }
+  }
+  pre_restore.sort();
+  RestoreDiskState {
+    live,
+    live_usable,
+    pre_restore,
+    partial,
+    staged,
+  }
+}
+
+/// Whether `path` is a real, usable database: `quick_check` passes on a
+/// read-only connection and the wiki schema is present. A freshly created
+/// empty SQLite file would pass `quick_check`, which is exactly what must
+/// never be mistaken for the user's wiki.
+fn live_database_is_usable(path: &Path) -> bool {
+  if !matches!(quick_check_file(path), Ok(true)) {
+    return false;
+  }
+  let Ok(conn) =
+    rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+  else {
+    return false;
+  };
+  conn
+    .query_row("SELECT count(*) FROM pages", [], |row| row.get::<_, i64>(0))
+    .is_ok()
+}
+
+/// The restore body: everything [`perform_restore_with`] used to do directly,
+/// now reporting stages into `operation`.
+#[allow(clippy::too_many_arguments)]
+async fn run_restore(
+  worker: Arc<DbWorker>,
+  data_dir: PathBuf,
+  filename: String,
+  logger: SharedLogger,
+  now: chrono::DateTime<chrono::Utc>,
+  ops: Arc<dyn RestoreFileOps>,
+  deadline: Duration,
+  operation: Arc<RestoreOperation>,
+) -> RestoreOutcome {
+  // The route answers 503 before this, but the service itself can be reached
+  // with no data directory: refuse without touching anything.
+  if data_dir.as_os_str().is_empty() {
+    return RestoreOutcome::Err(RestoreFailure::Unavailable);
+  }
+
+  // The name is checked before any file is read: a client-supplied path is a
+  // request to name a file inside backups/, never permission to reach one.
+  let source = match resolve_backup_candidate(&data_dir, &filename) {
+    Ok(source) => source,
+    Err(outside) => return RestoreOutcome::Err(RestoreFailure::PathOutsideBackups(outside)),
+  };
+  // Only a resolved filename reaches the journal (never a path).
+  operation.candidate(&filename);
+  let live = data_dir.join(DATABASE_FILENAME);
+  let pre_restore = pre_restore_path(&data_dir, now);
+
+  // The backup lease is taken BEFORE the candidate is staged or validated.
+  // A backup job replaces its slot while holding this gate, so taking it
+  // first is what makes the slot's bytes stable for the staging copy; it
+  // stays held until this function returns -- success, refusal or rollback.
+  //
+  // A running backup's read-only connection keeps a read transaction open:
+  // on Windows it holds the database file (the renames below would fail with
+  // a sharing violation) and it keeps the WAL from being truncated (the
+  // close's checkpoint would report busy). Interrupt the VACUUM and wait for
+  // it to let go. One budget covers the gate and the vacuum-idle wait; a
+  // backup that will not stop within it means the database is not touched at
+  // all.
+  operation.enter(RestoreStage::WaitingForBackup);
+  let gate_end = Instant::now() + deadline;
+  let Some(_backup) = backup_gate()
+    .lock_after_interrupt(remaining_until(gate_end))
+    .await
+  else {
+    return RestoreOutcome::Err(RestoreFailure::backup_gate_timeout());
+  };
+  if !backup_gate()
+    .wait_vacuum_idle(remaining_until(gate_end))
+    .await
+  {
+    return RestoreOutcome::Err(RestoreFailure::vacuum_wait_timeout());
+  }
+
+  // One private copy is both validated and restored, so a slot replaced
+  // after validation cannot change what the live database receives.
+  operation.enter(RestoreStage::Validating);
+  let staged = match stage_candidate(data_dir.clone(), source, filename, logger.clone()).await {
+    Ok(staged) => staged,
+    Err(failure) => return RestoreOutcome::Err(failure),
+  };
+
+  // The long validation stage runs OUTSIDE the close/swap deadline:
+  // integrity_check on a multi-GB artifact can take minutes, and the short
+  // budget below must not be spent on it.
+  let candidate = match validate_staged(staged.path().to_path_buf(), logger.clone()).await {
+    Ok(candidate) => candidate,
+    Err(failure) => return RestoreOutcome::Err(failure),
+  };
+  if candidate.byte_size != staged.byte_size() {
+    return RestoreOutcome::Err(RestoreFailure::SwapFailed {
+      detail: "the staged backup changed after it was validated; the database was not moved"
+        .to_string(),
+      reopen_error: None,
+    });
+  }
+  logger.info(
+    "Restore candidate staged and validated",
+    &[
+      ("event", json!("restore_candidate_validated")),
+      ("byteSize", json!(staged.byte_size())),
+      ("sha256", json!(staged.sha256())),
+    ],
+  );
+
+  // The close/swap budget starts only now. The connection is closed
+  // *before* anything is moved, not after. If it cannot close within the
+  // deadline the files may still be held open, so the swap is refused
+  // without touching anything -- moving them then would race the worker
+  // still writing.
+  operation.enter(RestoreStage::ClosingDatabase);
+  let end = Instant::now() + deadline;
+  let close = worker.close(remaining_until(end)).await;
+  if !close.closed {
+    operation.worker_state(JournalWorkerState::Unknown);
+    return RestoreOutcome::Err(RestoreFailure::SwapFailed {
+      detail: close
+        .full_save
+        .detail
+        .unwrap_or_else(|| "database worker did not close".to_string()),
+      reopen_error: None,
+    });
+  }
+  operation.worker_state(JournalWorkerState::Closed);
+
+  // From here until the function returns the database file is being moved,
+  // copied or reopened: the shell's settings reads/writes fail fast instead
+  // of opening it (see `gate`'s module docs).
+  let _swap = restore_gate().begin_swap();
+  // The preserved filename is recorded before the first rename, so a crash
+  // mid-swap still says what to look for.
+  operation.pre_restore(&pre_restore);
+  operation.enter(RestoreStage::PreservingLiveDatabase);
+
+  // 1. Move the current database aside, with its WAL sidecars. Nothing is
+  //    deleted at any point in this function.
+  let moved: std::io::Result<()> = (|| {
+    for suffix in PRE_RESTORE_SIDECARS {
+      let from = with_suffix(&live, suffix);
+      if !ops.exists(&from) {
+        continue;
+      }
+      ops.rename(&from, &with_suffix(&pre_restore, suffix))?;
+    }
+    Ok(())
+  })();
+
+  // 2. Put the backup in place from the staged artifact -- the exact bytes
+  //    validated above. Copied rather than moved: moving the slot would
+  //    consume it, leaving no daily after a daily restore and making a
+  //    second attempt impossible. The production copy is a blocking
+  //    filesystem operation, so it runs off the Tokio workers.
+  operation.enter(RestoreStage::CopyingCandidate);
+  let swap = match moved {
+    Ok(()) => copy_candidate(Arc::clone(&ops), staged.path().to_path_buf(), live.clone()).await,
+    Err(error) => Err(error),
+  };
+
+  let Err(error) = swap else {
+    operation.enter(RestoreStage::Committing);
+    logger.info(
+      "Database replaced from backup",
+      &[
+        ("event", json!("restore_written")),
+        // Bun's code passes the full pre-restore path although its comment
+        // says filename; the filename is logged here so the data directory
+        // (which carries the user's name) never reaches a log file
+        // (SECURITY.md §10). The 202 response still carries the full path.
+        (
+          "preRestore",
+          json!(pre_restore
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default()),
+        ),
+      ],
+    );
+    return RestoreOutcome::Ok {
+      pre_restore_path: pre_restore,
+    };
+  };
+
+  let detail = error.to_string();
+
+  // A partial swap is the one state this cannot leave behind, so the
+  // previous wiki is put back and the half-written `live` is removed.
+  //
+  // The condition is "the pre-restore copy exists", not "live is missing":
+  // a failed copy very often leaves a truncated destination behind (a full
+  // disk does exactly that), and whether `live` exists says nothing about
+  // whether it is valid.
+  let mut rollback_failed = false;
+  let mut rollback_error_detail: Option<String> = None;
+  if ops.exists(&pre_restore) {
+    operation.enter(RestoreStage::RollingBack);
+    let rollback: std::io::Result<()> = (|| {
+      // The partial `live` goes first. On Windows a rename over an existing
+      // file succeeds, so moving the pre-restore main file into place would
+      // otherwise work -- but only after `live` is gone, and leaving a
+      // truncated file in either name is not a rollback.
+      ops.remove_file(&live)?;
+      for suffix in PRE_RESTORE_SIDECARS {
+        let preserved = with_suffix(&pre_restore, suffix);
+        if ops.exists(&preserved) {
+          ops.rename(&preserved, &with_suffix(&live, suffix))?;
+        }
+      }
+      Ok(())
+    })();
+    match rollback {
+      Ok(()) => logger.error(
+        "Restore rolled back after a failed replacement",
+        &[("event", json!("restore_rollback"))],
+      ),
+      Err(rollback_error) => {
+        rollback_failed = true;
+        rollback_error_detail = Some(rollback_error.to_string());
+        logger.error(
+          "Restore rollback failed; the previous database is at the pre-restore path",
+          &[
+            ("event", json!("restore_rollback_failed")),
+            (
+              "detail",
+              json!(rollback_error_detail.clone().unwrap_or_default()),
+            ),
+          ],
+        );
+      }
+    }
+  }
+
+  // Reopen is gated on rollback success. If the rollback itself failed --
+  // after `live` may already have been removed -- reopening would create a
+  // NEW EMPTY database at `live` and the server would continue on it while
+  // the previous wiki sits at the pre-restore path. Leave the connection
+  // closed instead and say so in the detail.
+  let mut reopen_error: Option<String> = None;
+  let effective_detail = if rollback_failed {
+    let rollback_detail = rollback_error_detail.unwrap_or_else(|| "unknown error".to_string());
+    format!(
+      "{detail} Rollback failed ({rollback_detail}); previous database preserved at pre-restore path: {}. Database left closed; restart RTWiki after manual recovery.",
+      pre_restore.display()
+    )
+  } else {
+    match worker.reopen(deadline).await {
+      Ok(()) => {
+        operation.worker_state(JournalWorkerState::Reopened);
+        detail
+      }
+      Err(reopen_err) => {
+        let message = reopen_err.to_string();
+        logger.error(
+          "Restore failed and the database could not be reopened; the previous database may be at the pre-restore path",
+          &[
+            ("event", json!("restore_reopen_failed")),
+            ("detail", json!(message)),
+          ],
+        );
+        reopen_error = Some(message);
+        detail
+      }
+    }
+  };
+
+  // The backup is NOT touched. Deleting it here would be the worst possible
+  // outcome: the user asked to restore from it, the restore failed, and the
+  // one intact copy of their data would be gone with nothing to retry from.
+  RestoreOutcome::Err(RestoreFailure::SwapFailed {
+    detail: effective_detail,
+    reopen_error,
+  })
 }
 
 /// Copies the selected backup to the private staging name and reports the
@@ -179,283 +834,6 @@ async fn validate_staged(
       reopen_error: None,
     }),
   }
-}
-
-/// Performs the swap (`performRestore`, `restore-service.ts:135-282`).
-///
-/// Assumes nothing: the backup lease is taken first, the candidate is staged
-/// and validated, and on refusal no file has been touched and the database is
-/// still open. On success the database is left closed (the caller requests
-/// shutdown); on failure it is reopened when the rollback succeeded, and left
-/// closed when it did not.
-///
-/// Every input is owned, so the whole lifecycle can run on a detached task
-/// ([`spawn_restore_with`]) that outlives its caller.
-///
-/// Internal application API: public only so integration tests can inject
-/// [`RestoreFileOps`] and a deadline; it is not a stable library contract.
-#[allow(clippy::too_many_arguments)]
-pub async fn perform_restore_with(
-  worker: Arc<DbWorker>,
-  data_dir: PathBuf,
-  filename: String,
-  logger: SharedLogger,
-  now: chrono::DateTime<chrono::Utc>,
-  ops: Arc<dyn RestoreFileOps>,
-  deadline: Duration,
-) -> RestoreOutcome {
-  // Serialised like Bun's event loop serialises two restore requests, and
-  // refused outright once a shutdown has closed admission (the permit is held
-  // for the whole swap below).
-  match restore_gate().acquire().await {
-    Ok(permit) => {
-      perform_restore_admitted(
-        worker, data_dir, filename, logger, now, ops, deadline, &permit,
-      )
-      .await
-    }
-    Err(_refused) => RestoreOutcome::Err(RestoreFailure::AdmissionClosed),
-  }
-}
-
-/// [`perform_restore_with`]'s body, run only while `_permit` keeps this
-/// restore admitted (the caller owns the permit so it can settle it
-/// explicitly).
-#[allow(clippy::too_many_arguments)]
-async fn perform_restore_admitted(
-  worker: Arc<DbWorker>,
-  data_dir: PathBuf,
-  filename: String,
-  logger: SharedLogger,
-  now: chrono::DateTime<chrono::Utc>,
-  ops: Arc<dyn RestoreFileOps>,
-  deadline: Duration,
-  _permit: &RestoreGuard<'_>,
-) -> RestoreOutcome {
-  // The route answers 503 before this, but the service itself can be reached
-  // with no data directory: refuse without touching anything.
-  if data_dir.as_os_str().is_empty() {
-    return RestoreOutcome::Err(RestoreFailure::Unavailable);
-  }
-
-  // The name is checked before any file is read: a client-supplied path is a
-  // request to name a file inside backups/, never permission to reach one.
-  let source = match resolve_backup_candidate(&data_dir, &filename) {
-    Ok(source) => source,
-    Err(outside) => return RestoreOutcome::Err(RestoreFailure::PathOutsideBackups(outside)),
-  };
-  let live = data_dir.join(DATABASE_FILENAME);
-  let pre_restore = pre_restore_path(&data_dir, now);
-
-  // The backup lease is taken BEFORE the candidate is staged or validated.
-  // A backup job replaces its slot while holding this gate, so taking it
-  // first is what makes the slot's bytes stable for the staging copy; it
-  // stays held until this function returns -- success, refusal or rollback.
-  //
-  // A running backup's read-only connection keeps a read transaction open:
-  // on Windows it holds the database file (the renames below would fail with
-  // a sharing violation) and it keeps the WAL from being truncated (the
-  // close's checkpoint would report busy). Interrupt the VACUUM and wait for
-  // it to let go. One budget covers the gate and the vacuum-idle wait; a
-  // backup that will not stop within it means the database is not touched at
-  // all.
-  let gate_end = Instant::now() + deadline;
-  let Some(_backup) = backup_gate()
-    .lock_after_interrupt(remaining_until(gate_end))
-    .await
-  else {
-    return RestoreOutcome::Err(RestoreFailure::backup_gate_timeout());
-  };
-  if !backup_gate()
-    .wait_vacuum_idle(remaining_until(gate_end))
-    .await
-  {
-    return RestoreOutcome::Err(RestoreFailure::vacuum_wait_timeout());
-  }
-
-  // One private copy is both validated and restored, so a slot replaced
-  // after validation cannot change what the live database receives.
-  let staged = match stage_candidate(data_dir.clone(), source, filename, logger.clone()).await {
-    Ok(staged) => staged,
-    Err(failure) => return RestoreOutcome::Err(failure),
-  };
-
-  // The long validation stage runs OUTSIDE the close/swap deadline:
-  // integrity_check on a multi-GB artifact can take minutes, and the short
-  // budget below must not be spent on it.
-  let candidate = match validate_staged(staged.path().to_path_buf(), logger.clone()).await {
-    Ok(candidate) => candidate,
-    Err(failure) => return RestoreOutcome::Err(failure),
-  };
-  if candidate.byte_size != staged.byte_size() {
-    return RestoreOutcome::Err(RestoreFailure::SwapFailed {
-      detail: "the staged backup changed after it was validated; the database was not moved"
-        .to_string(),
-      reopen_error: None,
-    });
-  }
-  logger.info(
-    "Restore candidate staged and validated",
-    &[
-      ("event", json!("restore_candidate_validated")),
-      ("byteSize", json!(staged.byte_size())),
-      ("sha256", json!(staged.sha256())),
-    ],
-  );
-
-  // The close/swap budget starts only now. The connection is closed
-  // *before* anything is moved, not after. If it cannot close within the
-  // deadline the files may still be held open, so the swap is refused
-  // without touching anything -- moving them then would race the worker
-  // still writing.
-  let end = Instant::now() + deadline;
-  let close = worker.close(remaining_until(end)).await;
-  if !close.closed {
-    return RestoreOutcome::Err(RestoreFailure::SwapFailed {
-      detail: close
-        .full_save
-        .detail
-        .unwrap_or_else(|| "database worker did not close".to_string()),
-      reopen_error: None,
-    });
-  }
-
-  // From here until the function returns the database file is being moved,
-  // copied or reopened: the shell's synchronous settings reads/writes fail
-  // fast instead of opening it (see `gate`'s module docs).
-  let _swap = restore_gate().begin_swap();
-
-  // 1. Move the current database aside, with its WAL sidecars. Nothing is
-  //    deleted at any point in this function.
-  let moved: std::io::Result<()> = (|| {
-    for suffix in PRE_RESTORE_SIDECARS {
-      let from = with_suffix(&live, suffix);
-      if !ops.exists(&from) {
-        continue;
-      }
-      ops.rename(&from, &with_suffix(&pre_restore, suffix))?;
-    }
-    Ok(())
-  })();
-
-  // 2. Put the backup in place from the staged artifact -- the exact bytes
-  //    validated above. Copied rather than moved: moving the slot would
-  //    consume it, leaving no daily after a daily restore and making a
-  //    second attempt impossible. The production copy is a blocking
-  //    filesystem operation, so it runs off the Tokio workers.
-  let swap = match moved {
-    Ok(()) => copy_candidate(Arc::clone(&ops), staged.path().to_path_buf(), live.clone()).await,
-    Err(error) => Err(error),
-  };
-
-  let Err(error) = swap else {
-    logger.info(
-      "Database replaced from backup",
-      &[
-        ("event", json!("restore_written")),
-        // Bun's code passes the full pre-restore path although its comment
-        // says filename; the filename is logged here so the data directory
-        // (which carries the user's name) never reaches a log file
-        // (SECURITY.md §10). The 202 response still carries the full path.
-        (
-          "preRestore",
-          json!(pre_restore
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_default()),
-        ),
-      ],
-    );
-    return RestoreOutcome::Ok {
-      pre_restore_path: pre_restore,
-    };
-  };
-
-  let detail = error.to_string();
-
-  // A partial swap is the one state this cannot leave behind, so the
-  // previous wiki is put back and the half-written `live` is removed.
-  //
-  // The condition is "the pre-restore copy exists", not "live is missing":
-  // a failed copy very often leaves a truncated destination behind (a full
-  // disk does exactly that), and whether `live` exists says nothing about
-  // whether it is valid.
-  let mut rollback_failed = false;
-  let mut rollback_error_detail: Option<String> = None;
-  if ops.exists(&pre_restore) {
-    let rollback: std::io::Result<()> = (|| {
-      // The partial `live` goes first. On Windows a rename over an existing
-      // file succeeds, so moving the pre-restore main file into place would
-      // otherwise work -- but only after `live` is gone, and leaving a
-      // truncated file in either name is not a rollback.
-      ops.remove_file(&live)?;
-      for suffix in PRE_RESTORE_SIDECARS {
-        let preserved = with_suffix(&pre_restore, suffix);
-        if ops.exists(&preserved) {
-          ops.rename(&preserved, &with_suffix(&live, suffix))?;
-        }
-      }
-      Ok(())
-    })();
-    match rollback {
-      Ok(()) => logger.error(
-        "Restore rolled back after a failed replacement",
-        &[("event", json!("restore_rollback"))],
-      ),
-      Err(rollback_error) => {
-        rollback_failed = true;
-        rollback_error_detail = Some(rollback_error.to_string());
-        logger.error(
-          "Restore rollback failed; the previous database is at the pre-restore path",
-          &[
-            ("event", json!("restore_rollback_failed")),
-            (
-              "detail",
-              json!(rollback_error_detail.clone().unwrap_or_default()),
-            ),
-          ],
-        );
-      }
-    }
-  }
-
-  // Reopen is gated on rollback success. If the rollback itself failed --
-  // after `live` may already have been removed -- reopening would create a
-  // NEW EMPTY database at `live` and the server would continue on it while
-  // the previous wiki sits at the pre-restore path. Leave the connection
-  // closed instead and say so in the detail.
-  let mut reopen_error: Option<String> = None;
-  let effective_detail = if rollback_failed {
-    let rollback_detail = rollback_error_detail.unwrap_or_else(|| "unknown error".to_string());
-    format!(
-      "{detail} Rollback failed ({rollback_detail}); previous database preserved at pre-restore path: {}. Database left closed; restart RTWiki after manual recovery.",
-      pre_restore.display()
-    )
-  } else {
-    match worker.reopen(deadline).await {
-      Ok(()) => detail,
-      Err(reopen_err) => {
-        let message = reopen_err.to_string();
-        logger.error(
-          "Restore failed and the database could not be reopened; the previous database may be at the pre-restore path",
-          &[
-            ("event", json!("restore_reopen_failed")),
-            ("detail", json!(message)),
-          ],
-        );
-        reopen_error = Some(message);
-        detail
-      }
-    }
-  };
-
-  // The backup is NOT touched. Deleting it here would be the worst possible
-  // outcome: the user asked to restore from it, the restore failed, and the
-  // one intact copy of their data would be gone with nothing to retry from.
-  RestoreOutcome::Err(RestoreFailure::SwapFailed {
-    detail: effective_detail,
-    reopen_error,
-  })
 }
 
 /// Runs the candidate copy on a blocking thread when the operations are a

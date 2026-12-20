@@ -462,3 +462,188 @@ async fn a_deferred_barrier_reopens_admission_but_a_committed_one_never_does() {
   drop(terminal);
   assert_eq!(gate.admission(), RestoreAdmission::Stopped);
 }
+
+// ---------------------------------------------------------------------------
+// Journal + files reconciliation (P1.4)
+// ---------------------------------------------------------------------------
+
+fn journal_at(stage: RestoreStage) -> RestoreJournal {
+  RestoreJournal {
+    schema_version: RESTORE_JOURNAL_SCHEMA_VERSION,
+    operation_id: "op-1".to_string(),
+    stage: stage.as_str().to_string(),
+    candidate_filename: Some("rtwiki-backup-daily".to_string()),
+    pre_restore_filename: Some("rtwiki.pre-restore-x.sqlite".to_string()),
+    worker_state: JournalWorkerState::Closed,
+    updated_at: "2026-12-20T00:00:00.000Z".to_string(),
+  }
+}
+
+/// A data directory with an optional journal, preserved file and live database.
+fn restore_dir(label: &str, stage: Option<RestoreStage>, live: bool, pre_restore: bool) -> PathBuf {
+  let dir = temp_dir(label);
+  if let Some(stage) = stage {
+    write_restore_journal(&dir, &journal_at(stage)).expect("journal");
+  }
+  if pre_restore {
+    std::fs::write(
+      dir.join("rtwiki.pre-restore-2026-01-01T00-00-00-000Zrtwiki.sqlite"),
+      b"old",
+    )
+    .expect("pre-restore");
+  }
+  if live {
+    std::fs::write(dir.join("rtwiki.sqlite"), b"live").expect("live");
+  }
+  dir
+}
+
+#[test]
+fn a_destructive_journal_agrees_with_missing_files_and_refuses() {
+  // Journal says files were being replaced, disk has no live DB but a
+  // preserved copy: both agree that a recovery is needed.
+  let dir = restore_dir(
+    "journal-interrupted",
+    Some(RestoreStage::CopyingCandidate),
+    false,
+    true,
+  );
+  let leftover = assess_restore_leftovers(&dir).expect("detected");
+  assert!(matches!(leftover, RestoreLeftover::Interrupted { .. }));
+  assert!(leftover.refuses_startup());
+  match &leftover {
+    RestoreLeftover::Interrupted { journal, .. } => {
+      assert_eq!(
+        journal.as_ref().map(|j| j.operation_id.as_str()),
+        Some("op-1")
+      );
+    }
+    other => panic!("{other:?}"),
+  }
+  assert!(interrupted_restore_message(&leftover).contains("op-1"));
+  let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_destructive_journal_beside_a_live_database_is_ambiguous_and_refuses() {
+  let dir = restore_dir(
+    "journal-live",
+    Some(RestoreStage::CopyingCandidate),
+    true,
+    true,
+  );
+  let leftover = assess_restore_leftovers(&dir).expect("detected");
+  assert!(matches!(leftover, RestoreLeftover::Ambiguous { .. }));
+  assert!(leftover.refuses_startup());
+  assert!(ambiguous_restore_message(&leftover).contains("disagree"));
+  let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_destructive_journal_with_no_file_at_all_is_ambiguous() {
+  let dir = restore_dir(
+    "journal-alone",
+    Some(RestoreStage::PreservingLiveDatabase),
+    false,
+    false,
+  );
+  assert!(matches!(
+    assess_restore_leftovers(&dir),
+    Some(RestoreLeftover::Ambiguous { .. })
+  ));
+  let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_terminal_journal_is_reported_with_a_live_database_and_refused_without_one() {
+  for stage in [RestoreStage::Succeeded, RestoreStage::Failed] {
+    let dir = restore_dir("journal-terminal-live", Some(stage), true, true);
+    assert!(matches!(
+      assess_restore_leftovers(&dir),
+      Some(RestoreLeftover::Completed { .. })
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let dir = restore_dir("journal-terminal-missing", Some(stage), false, true);
+    assert!(matches!(
+      assess_restore_leftovers(&dir),
+      Some(RestoreLeftover::Ambiguous { .. })
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+  }
+}
+
+#[test]
+fn a_needs_recovery_journal_refuses_both_with_and_without_the_live_file() {
+  // Preserved copy and no live DB: the recovery both records ask for.
+  let dir = restore_dir(
+    "recovery-missing",
+    Some(RestoreStage::NeedsRecovery),
+    false,
+    true,
+  );
+  assert!(matches!(
+    assess_restore_leftovers(&dir),
+    Some(RestoreLeftover::Interrupted { .. })
+  ));
+  let _ = std::fs::remove_dir_all(&dir);
+
+  // A live DB does not override "needs recovery": the user must verify it.
+  let dir = restore_dir(
+    "recovery-live",
+    Some(RestoreStage::NeedsRecovery),
+    true,
+    true,
+  );
+  assert!(matches!(
+    assess_restore_leftovers(&dir),
+    Some(RestoreLeftover::Ambiguous { .. })
+  ));
+  let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_unreadable_journal_is_ignored_without_restore_files_and_refused_with_them() {
+  let dir = restore_dir("journal-corrupt-clean", None, true, false);
+  std::fs::write(restore_journal_path(&dir), b"not json").expect("corrupt journal");
+  assert!(matches!(
+    assess_restore_leftovers(&dir),
+    Some(RestoreLeftover::Completed { .. })
+  ));
+  let _ = std::fs::remove_dir_all(&dir);
+
+  let dir = restore_dir("journal-corrupt-files", None, false, true);
+  std::fs::write(restore_journal_path(&dir), b"not json").expect("corrupt journal");
+  assert!(matches!(
+    assess_restore_leftovers(&dir),
+    Some(RestoreLeftover::Ambiguous { .. })
+  ));
+  let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_non_destructive_journal_with_a_live_database_is_only_reported() {
+  let dir = restore_dir(
+    "journal-accepted",
+    Some(RestoreStage::Accepted),
+    true,
+    false,
+  );
+  assert!(matches!(
+    assess_restore_leftovers(&dir),
+    Some(RestoreLeftover::Completed { .. })
+  ));
+  let _ = std::fs::remove_dir_all(&dir);
+
+  let dir = restore_dir(
+    "journal-accepted-missing",
+    Some(RestoreStage::Accepted),
+    false,
+    false,
+  );
+  assert!(matches!(
+    assess_restore_leftovers(&dir),
+    Some(RestoreLeftover::Ambiguous { .. })
+  ));
+  let _ = std::fs::remove_dir_all(&dir);
+}

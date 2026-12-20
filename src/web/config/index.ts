@@ -1231,6 +1231,14 @@ export const UI_TEXT = {
   backupRestoreConfirm: 'Restore and close RTWiki',
   backupRestoreCancel: 'Cancel',
   backupRestoreRefused: 'This backup cannot be restored, so nothing has been changed.',
+  backupRestoreRunning:
+    'A restore is running ({stage}). Wait for it to finish before starting another one.',
+  backupRestoreOutcomeUnknown:
+    'A database restore has an unknown outcome. Restart RTWiki so it can recover its data.',
+  backupRestoreAlreadyRunning:
+    'A restore is already running or was already started. Check its status before trying again.',
+  backupRestoreFailed:
+    'The restore failed. RTWiki kept or reopened your database; if your notes look wrong, close RTWiki and recover a preserved copy from its data folder.',
 
   // Trash — Attachments tab (Phase 1 recovery). Every user-facing string for
   // the soft-deleted attachment list and its purge confirmation lives here.

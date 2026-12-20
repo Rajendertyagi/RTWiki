@@ -12,10 +12,10 @@ import {
   type BackupSlotFile,
   fetchBackups,
   inspectBackup,
-  restoreBackup,
   runBackup,
   saveBackupSettings
 } from '../../services/backup-api.js'
+import { useRestoreOperation } from '../../hooks/use-restore-operation.js'
 import { formatDate, formatRelativeTime } from '../../util/format-date.js'
 import { formatSize } from '../../util/format-size.js'
 import { fetchShutdownToken } from '../shutdown/shutdown-client.js'
@@ -69,8 +69,9 @@ export function BackupPanel(): JSX.Element {
   const [running, setRunning] = useState<BackupSlot | null>(null)
   const [problem, setProblem] = useState<string | null>(null)
   const [confirming, setConfirming] = useState<BackupSlotFile | null>(null)
-  const [restoring, setRestoring] = useState(false)
-  const [reopened, setReopened] = useState(false)
+  const restore = useRestoreOperation()
+  /** True once this panel knows the restore ended without a normal failure. */
+  const reopened = restore.operation?.state === 'succeeded'
   /**
    * The last interval the server confirmed, per period.
    *
@@ -177,23 +178,20 @@ export function BackupPanel(): JSX.Element {
    */
   async function handleConfirmRestore(): Promise<void> {
     if (confirming === null) return
-    setRestoring(true)
     setProblem(null)
     const token = await fetchShutdownToken()
     if (token === null) {
-      setRestoring(false)
       setProblem(UI_TEXT.backupFailedUnavailable)
       return
     }
-    const result = await restoreBackup(confirming.filename, token)
-    setRestoring(false)
-    if (!result.ok) {
-      setConfirming(null)
-      setProblem(UI_TEXT.backupRestoreRefused)
-      return
-    }
+    const refusal = await restore.start(confirming.filename, token)
     setConfirming(null)
-    setReopened(true)
+    if (refusal === null) return
+    setProblem(
+      refusal === 'restore-in-progress' || refusal === 'duplicate-operation'
+        ? UI_TEXT.backupRestoreAlreadyRunning
+        : UI_TEXT.backupRestoreRefused
+    )
   }
 
   if (reopened) {
@@ -223,6 +221,24 @@ export function BackupPanel(): JSX.Element {
       {problem !== null && (
         <Alert color="red" data-testid="backup-panel-problem">
           {problem}
+        </Alert>
+      )}
+
+      {restore.unresolved && restore.operation !== null && (
+        <Alert color="yellow" data-testid="backup-restore-running">
+          {UI_TEXT.backupRestoreRunning.replace('{stage}', restore.operation.stage)}
+        </Alert>
+      )}
+
+      {restore.operation?.state === 'outcome-unknown' && (
+        <Alert color="red" data-testid="backup-restore-outcome-unknown">
+          {UI_TEXT.backupRestoreOutcomeUnknown}
+        </Alert>
+      )}
+
+      {restore.operation?.state === 'failed' && (
+        <Alert color="red" data-testid="backup-restore-failed">
+          {UI_TEXT.backupRestoreFailed}
         </Alert>
       )}
 
@@ -324,7 +340,7 @@ export function BackupPanel(): JSX.Element {
                     size="compact-xs"
                     variant="subtle"
                     color="red"
-                    disabled={!file}
+                    disabled={!file || restore.unresolved}
                     onClick={() => {
                       if (file) void handleRestore(file)
                     }}
@@ -345,7 +361,7 @@ export function BackupPanel(): JSX.Element {
         modifiedAt={confirming?.modifiedAt ?? null}
         byteSize={confirming?.byteSize ?? null}
         preRestorePath="data/rtwiki.pre-restore-<timestamp>.sqlite"
-        busy={restoring}
+        busy={restore.unresolved}
         onCancel={() => setConfirming(null)}
         onConfirm={() => {
           void handleConfirmRestore()

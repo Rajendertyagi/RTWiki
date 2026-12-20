@@ -26,10 +26,13 @@ use rtwiki_lib::core::db::DbWorker;
 use rtwiki_lib::core::logging::{LogContext, Logger, SharedLogger};
 use rtwiki_lib::core::state::AppState;
 use rtwiki_lib::features::backup::{
-  backup_gate, create_backup, perform_restore, perform_restore_with, pre_restore_path,
-  restore_gate, spawn_restore, spawn_restore_with, BackupOutcome, BackupSlot,
-  BackupValidationReason, RealRestoreFileOps, RestoreAdmission, RestoreFailure, RestoreFileOps,
-  RestoreOutcome, ValidationOutcome, RESTORE_STAGING_FILENAME,
+  assess_restore_leftovers, backup_gate, begin_restore_operation, create_backup,
+  finish_restore_operation, interrupted_restore_message, perform_restore, perform_restore_with,
+  pre_restore_path, read_restore_journal, remove_restore_journal, restore_gate, spawn_restore,
+  spawn_restore_with, write_restore_journal, BackupOutcome, BackupSlot, BackupValidationReason,
+  JournalWorkerState, RealRestoreFileOps, RestoreAdmission, RestoreFailure, RestoreFileOps,
+  RestoreJournal, RestoreJournalRead, RestoreLeftover, RestoreOutcome, RestoreSettlement,
+  RestoreStage, ValidationOutcome, RESTORE_JOURNAL_SCHEMA_VERSION, RESTORE_STAGING_FILENAME,
 };
 use rtwiki_lib::http::build_router;
 use rusqlite::{Connection, OpenFlags};
@@ -302,6 +305,23 @@ async fn send(
 
 fn url(path: &str) -> String {
   format!("{ORIGIN}{path}")
+}
+
+/// Waits (bounded) until the operation reports `expected` as its state.
+async fn wait_for_restore_state(operation_id: &str, expected: &str) {
+  let deadline = std::time::Instant::now() + TIMEOUT;
+  loop {
+    if let Some(status) = rtwiki_lib::features::backup::live_restore_status(Some(operation_id)) {
+      if status.state() == expected {
+        return;
+      }
+    }
+    assert!(
+      std::time::Instant::now() < deadline,
+      "restore {operation_id} never reached state {expected}"
+    );
+    tokio::time::sleep(Duration::from_millis(10)).await;
+  }
 }
 
 async fn post_restore(fx: &Fixture, token: Option<&str>, body: &Value) -> HttpResponse {

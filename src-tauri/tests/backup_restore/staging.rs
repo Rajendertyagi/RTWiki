@@ -179,7 +179,7 @@ async fn a_paused_restore_keeps_the_validated_bytes_when_the_slot_is_replaced() 
     Arc::new(RealRestoreFileOps),
     DEADLINE,
   );
-  let restore = tokio::spawn(receiver);
+  let restore = tokio::spawn(async move { receiver.wait().await });
   let record = entered
     .await
     .expect("the restore validated the staged copy");
@@ -197,8 +197,8 @@ async fn a_paused_restore_keeps_the_validated_bytes_when_the_slot_is_replaced() 
   std::fs::write(&slot, &replacement_bytes).expect("replace the slot while paused");
 
   release.send(()).expect("resume the restore");
-  let outcome = restore.await.expect("restore task").expect("outcome");
-  assert!(outcome.is_ok(), "{outcome:?}");
+  let settlement = restore.await.expect("restore task");
+  assert!(settlement.is_ok(), "{settlement:?}");
   // The validated bytes, not the replacement that appeared afterwards.
   assert_eq!(page_titles(&fx.database_path()), ["Original"]);
   // The slot stays intact: never consumed, never deleted.
@@ -230,7 +230,7 @@ async fn no_backup_can_start_while_the_restore_holds_the_backup_lease() {
     Arc::new(RealRestoreFileOps),
     DEADLINE,
   );
-  let restore = tokio::spawn(receiver);
+  let restore = tokio::spawn(async move { receiver.wait().await });
   entered.await.expect("the restore holds the lease");
 
   let data_dir = fx.data_dir();
@@ -248,8 +248,8 @@ async fn no_backup_can_start_while_the_restore_holds_the_backup_lease() {
   );
 
   release.send(()).expect("resume the restore");
-  let outcome = restore.await.expect("restore task").expect("outcome");
-  assert!(outcome.is_ok(), "{outcome:?}");
+  let settlement = restore.await.expect("restore task");
+  assert!(settlement.is_ok(), "{settlement:?}");
   assert_eq!(
     std::fs::read(&slot).expect("slot"),
     slot_bytes,

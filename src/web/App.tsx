@@ -68,6 +68,7 @@ import {
   type WorkspaceStorage
 } from './features/workspace/workspace-session.js'
 import { usePagesController } from './hooks/use-pages-controller.js'
+import { useRestoreOperation } from './hooks/use-restore-operation.js'
 import { AppShellLayout } from './layout/app-shell.js'
 import { Sidebar } from './layout/sidebar.js'
 import { UtilityRail } from './layout/utility-rail.js'
@@ -179,6 +180,10 @@ export function App(): JSX.Element {
   }, [])
 
   const controller = usePagesController({ flushBeforeNavigate: flushQuietly })
+  // Mounted here, not inside the conditionally mounted Settings panel: a
+  // restore left over from the previous run must be visible without opening
+  // Backup Settings. The hook's state is shared, so the panel sees the same.
+  const restoreOperation = useRestoreOperation()
   const [openTabs, setOpenTabs] = useState<OpenTab[]>([])
   // Pane geometry preferences (Slice 2): explicit user widths and collapse
   // flags, persisted to a versioned localStorage store. Never tabs, page
@@ -1301,6 +1306,18 @@ export function App(): JSX.Element {
               title={UI_TEXT.errorTitle}
             >
               {shutdownError ?? UI_TEXT.stopError}
+            </Alert>
+          ) : null}
+
+          {restoreOperation.operation?.state === 'outcome-unknown' ? (
+            <Alert
+              icon={<IconAlertCircle size={16} />}
+              color="red"
+              variant="light"
+              title={UI_TEXT.errorTitle}
+              data-testid="restore-outcome-unknown"
+            >
+              {UI_TEXT.backupRestoreOutcomeUnknown}
             </Alert>
           ) : null}
 

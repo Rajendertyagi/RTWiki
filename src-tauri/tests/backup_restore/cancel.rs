@@ -222,7 +222,7 @@ async fn an_aborted_caller_before_the_close_leaves_the_restore_running() {
     shutdown.clone(),
     chrono::Utc::now(),
   );
-  let caller = tokio::spawn(receiver);
+  let caller = tokio::spawn(async move { receiver.wait().await });
   // One yield runs the spawned restore up to its first await, the held gate.
   tokio::task::yield_now().await;
   assert!(!fx.worker.is_shutdown(), "the restore cannot pass the gate");
@@ -261,7 +261,7 @@ async fn an_aborted_caller_after_the_move_leaves_the_restore_running() {
     ops.clone(),
     DEADLINE,
   );
-  let caller = tokio::spawn(receiver);
+  let caller = tokio::spawn(async move { receiver.wait().await });
   entered.await.expect("the restore reached the copy");
 
   // The database is closed and every original file (main, -wal, -shm) has
@@ -309,7 +309,7 @@ async fn an_aborted_caller_during_the_copy_leaves_the_restore_running() {
     ops,
     DEADLINE,
   );
-  let caller = tokio::spawn(receiver);
+  let caller = tokio::spawn(async move { receiver.wait().await });
   entered.await.expect("the restore reached the copy");
 
   // A copy really is in progress: the destination holds exactly the first
@@ -354,7 +354,7 @@ async fn an_aborted_caller_during_a_failing_copy_still_rolls_back_and_reopens() 
     ops,
     DEADLINE,
   );
-  let caller = tokio::spawn(receiver);
+  let caller = tokio::spawn(async move { receiver.wait().await });
   entered.await.expect("the restore reached the copy");
   assert!(fx.worker.is_shutdown(), "closed before the copy");
   assert_eq!(pre_restore_main_db(&fx.data_dir()).len(), 1);
@@ -406,7 +406,7 @@ async fn an_aborted_caller_after_the_copy_still_requests_shutdown() {
     Arc::new(RealRestoreFileOps),
     DEADLINE,
   );
-  let caller = tokio::spawn(receiver);
+  let caller = tokio::spawn(async move { receiver.wait().await });
   entered.await.expect("the restore copied the backup");
 
   caller.abort();
@@ -421,4 +421,56 @@ async fn an_aborted_caller_after_the_copy_still_requests_shutdown() {
   assert!(fx.worker.is_shutdown(), "left closed for the shutdown");
   assert_eq!(page_titles(&fx.database_path()), ["Kept"]);
   assert_eq!(pre_restore_main_db(&fx.data_dir()).len(), 1);
+}
+
+/// P1.4: the supervisor owns the restore's admission permit until the terminal
+/// outcome is recorded, so a shutdown barrier cannot pass before settlement.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_shutdown_barrier_waits_for_the_supervised_settlement() {
+  let _guard = test_guard().await;
+  let fx = make_fixture();
+  insert_page(&fx.worker, "p1", "Kept").await;
+  take_backup(&fx).await;
+
+  let (ops, entered, release) = GatedOps::new(false, CopyOutcome::Success);
+  let operation = spawn_restore_with(
+    fx.worker.clone(),
+    fx.data_dir(),
+    "rtwiki-backup-daily".to_string(),
+    shared_logger(&fx.logger),
+    CancellationToken::new(),
+    chrono::Utc::now(),
+    ops,
+    DEADLINE,
+  );
+  entered.await.expect("the restore reached the copy");
+
+  // A shutdown started now must wait: the supervisor still holds the permit.
+  let barrier =
+    tokio::spawn(async move { restore_gate().begin_shutdown(Duration::from_secs(10)).await });
+  tokio::time::sleep(Duration::from_millis(50)).await;
+  assert!(
+    !barrier.is_finished(),
+    "the barrier waits for the supervisor"
+  );
+  assert!(operation.settlement().is_none(), "nothing settled yet");
+
+  release.send(()).expect("release the copy");
+  let barrier = barrier
+    .await
+    .expect("barrier task")
+    .expect("the barrier follows settlement");
+  assert!(
+    operation.settlement().is_some(),
+    "the outcome is recorded before the permit is released"
+  );
+  // The supervisor handle is retained, so a quit path can bounded-join it
+  // before the runtime is dropped instead of unwinding it mid-settlement.
+  assert!(
+    rtwiki_lib::features::backup::join_restore_supervisor(Duration::from_secs(5)).await,
+    "the supervisor is joinable and finishes"
+  );
+  // Leave admission open for the rest of this binary's tests.
+  drop(barrier);
+  assert_eq!(restore_gate().admission(), RestoreAdmission::Running);
 }

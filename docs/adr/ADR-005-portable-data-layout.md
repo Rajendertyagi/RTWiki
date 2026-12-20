@@ -179,6 +179,8 @@ sidecars under matching names, because a working WAL database is three files and
 main one would leave the previous database's WAL to be replayed over the restored one. To recover,
 rename all three back.
 
+**The restore journal** (`data/restore-journal.json`, P1.4) is a small versioned recovery record written by a restore: schema version, operation id, stage, candidate and pre-restore filenames, worker state and a timestamp - never an absolute path or user content. It lives beside the database (not inside it) so it survives the file replacement, is written with a temp file plus flush and atomic replace, and is **excluded from backups** (a backup is a database snapshot only). A settled restore removes it; a restore that needs recovery keeps it, and startup reconciles it with the files on disk, refusing when the two disagree. It is a recovery marker like `clean-exit`, not user data.
+
 Logs are **excluded** from backups, as they always have been. There is no backup *or restore* feature
 that gathers `logs/`; the statement is retained because it is still true, not because anything
 implements it.

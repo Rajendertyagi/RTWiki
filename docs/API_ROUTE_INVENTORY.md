@@ -247,7 +247,7 @@ Mounted at `/api/settings`. PUT bodies are capped at 4 KiB; every PUT merges int
 | 61 | `GET /api/settings/ai-tools` | none | `200 {"enabled":<bool>,"groups":{…}}` | 500 | yes (`getApiSettingsAiTools`) | settings |
 | 62 | `PUT /api/settings/ai-tools` | `{enabled?, groups?}` | `200 {"enabled","groups"}` | `400` | **no** | no |
 
-Notes: `enabled: null` keeps the stored flag (`??` merge); `groups` merges per known group and unknown group names are `400`. An appearance write invalidates the pre-paint theme bootstrap cache. There is no settings HTTP route for `window.geometry` (it is read/written by the shell directly today; plan P1.3 owns changing that).
+Notes: `enabled: null` keeps the stored flag (`??` merge); `groups` merges per known group and unknown group names are `400`. An appearance write invalidates the pre-paint theme bootstrap cache. There is no settings HTTP route for `window.geometry`: the shell reads and writes it through the backend's DB worker (P1.3).
 
 ## 15. Backup
 
@@ -259,11 +259,12 @@ Mounted at `/api/backup`. Every handler answers `503 {"error":"Backup is unavail
 | 64 | `GET /api/backup/inspect` | `file=<bare filename>` | — | `200` validation outcome: `{"ok":true,"candidate":{…}}` or `{"ok":false,"reason":<reason>}`; also `{"kind":"unavailable"}` / `{"kind":"path-outside-backups","filename"}` | `400 {"error":"A backup file is required"}`, `503`, `500` | **no** | no |
 | 65 | `PUT /api/backup/settings` | JSON ≤ 1 MiB `{slots:{daily\|weekly\|monthly:{enabled?,intervalHours?}}}` | — | `200` backup settings JSON (same shape as `settings` above) | `400` invalid settings/interval, `503`, `500` | **no** | no |
 | 66 | `POST /api/backup/run` | JSON ≤ 1 MiB `{slot}` | — | `200 {"ok":true,"slot","byteSize"}` | `400 {"error":"Unknown backup period"}`, `409 {"ok":false,"reason":"unavailable"\|"mid-migration-attachments"\|"insufficient-disk-space"\|"write-failed"}`, `503`, `500`, `415`/`413` | **no** | no |
-| 67 | `POST /api/backup/restore` | JSON ≤ 1 MiB `{file}` | `x-rtwiki-shutdown-token` required | `202 {"ok":true,"preRestore":"<path>"}` and the shutdown signal fires | `503` first; then `403 {"error":"Invalid shutdown token"}`; `400 {"error":"A backup file is required"}`; `409 {"ok":false,"reason":{kind:"invalid"\|"path-outside-backups"\|"swap-failed"\|"unavailable"\|"admission-closed",…}}`; `500`; `415`/`413` | **no** | no |
+| 67 | `POST /api/backup/restore` | JSON ≤ 1 MiB `{file, operationId?}` (`operationId` a UUID; generated when absent) | `x-rtwiki-shutdown-token` required | `202 {"ok":true,"operationId":"<uuid>","stage":"accepted","state":"starting"}` (the operation runs in the background; its outcome is read from row 68) | `503` first; then `403 {"error":"Invalid shutdown token"}`; `400 {"error":"A backup file is required"}` / `{"error":"operationId must be a UUID"}`; `409 {"ok":false,"reason":{kind:"restore-in-progress"\|"duplicate-operation",operationId}\|{kind:"admission-closed"}}`; `415`/`413` | **no** | no |
+| 68 | `GET /api/backup/restore/status` | `operationId=<uuid>` (optional filter) | — | `200 {"operation":{operationId,stage,state,candidateFilename,preRestoreFilename,workerState,updatedAt}}`, or `200 {"operation":null}` when nothing is recorded | `404 {"error":"Unknown restore operation"}` for an explicit unknown id; `503`; `500` | **no** | no |
 
 Notes:
-- Preflight order on restore: data directory (`503`) → shutdown token (`403`) → JSON body (`415/413/400`) → filename (`400`).
-- The restore runs on its own task: a client disconnect does not cancel the swap, and success requests shutdown itself. Today the route answers only after the outcome (202/409) and carries no operation id or status endpoint (plan P1.4/P2.1).
+- Preflight order on restore: data directory (`503`) → shutdown token (`403`) → JSON body (`415/413/400`) → filename (`400`) → optional `operationId` UUID (`400`).
+- The restore runs on its own supervised task: a client disconnect does not cancel the swap, and success or a recovery state requests shutdown itself. Since P2.1 the POST only starts the operation (202 with its id); an invalid candidate, a failed swap or a recovery state is reported by the status route, whose state is `starting`/`running`/`succeeded`/`failed`/`outcome-unknown`. One restore runs at a time and a completed `operationId` is refused if repeated.
 - `prePreset` is an additive field listing timetable snapshots accepted by inspect/restore by filename.
 - `byteSize`/`modifiedAt` are `null` for a slot that has no file; every slot is always listed.
 
@@ -273,8 +274,8 @@ Mounted at `/api/shutdown`. Neither route is in OpenAPI or the AI manifest.
 
 | # | Method + path | Headers | Success | Errors | OpenAPI | AI tool |
 |---|---|---|---|---|---|---|
-| 68 | `POST /api/shutdown` | `x-rtwiki-shutdown-token` required; same-origin re-checked in the handler | `202 {"status":"shutting_down"}` (cancels the process shutdown signal; the shell lifecycle owns completion) | `403 {"error":"Forbidden"}` (origin), `403 {"error":"Invalid shutdown token"}`, `405 {"error":"Method not allowed"}` for other methods on `/` | **no** | no |
-| 69 | `GET /api/shutdown/token` | same-origin re-checked in the handler (it is a GET, so the origin middleware does not cover it) | `200 {"token":"<per-process uuid>"}` | `403 {"error":"Forbidden"}`; other methods → `404` | **no** | no |
+| 69 | `POST /api/shutdown` | `x-rtwiki-shutdown-token` required; same-origin re-checked in the handler | `202 {"status":"shutting_down"}` (cancels the process shutdown signal; the shell lifecycle owns completion) | `403 {"error":"Forbidden"}` (origin), `403 {"error":"Invalid shutdown token"}`, `405 {"error":"Method not allowed"}` for other methods on `/` | **no** | no |
+| 70 | `GET /api/shutdown/token` | same-origin re-checked in the handler (it is a GET, so the origin middleware does not cover it) | `200 {"token":"<per-process uuid>"}` | `403 {"error":"Forbidden"}`; other methods → `404` | **no** | no |
 
 Notes: the token is a per-process UUIDv4 (`core/state.rs`), required by this route and by backup restore. The handler-level same-origin check on the GET is load-bearing: without it any page could read the token.
 
@@ -284,8 +285,8 @@ Mounted at `/api/client-errors` and `/api/client-debug-events`. Neither is in Op
 
 | # | Method + path | Body | Success | Errors | OpenAPI | AI tool |
 |---|---|---|---|---|---|---|
-| 70 | `POST /api/client-errors` | JSON ≤ 8 KiB: `ClientErrorSchema` (event enum of 8, pageType enum defaulting to `unknown`, bounded optional strings, correlationId 4–64 `[A-Za-z0-9-]`, optional ISO datetime) | `200 {"ok":true,"id":<correlationId>}` (one scrubbed warn log line) | `403`; `400 {"error":"Expected application/json"}`; `413 {"error":"Payload too large"}`; `429 {"error":"Too many reports"}` (20/min); `400 {"error":"Invalid report"}`; `400 {"error":"Invalid JSON"}`; `405` for non-POST on `/` | **no** | no |
-| 71 | `POST /api/client-debug-events` | JSON ≤ 32 KiB: strict `{session, events:[1..100]}` | `200 {"ok":true,"accepted":<n>}` (appends JSONL to `logs/rtwiki-debug.jsonl`) | `403`; `400` media type; `413`; `429 {"error":"Too many batches"}` (120/min); `400 {"error":"Invalid batch"}`; `405` | **no** | no |
+| 71 | `POST /api/client-errors` | JSON ≤ 8 KiB: `ClientErrorSchema` (event enum of 8, pageType enum defaulting to `unknown`, bounded optional strings, correlationId 4–64 `[A-Za-z0-9-]`, optional ISO datetime) | `200 {"ok":true,"id":<correlationId>}` (one scrubbed warn log line) | `403`; `400 {"error":"Expected application/json"}`; `413 {"error":"Payload too large"}`; `429 {"error":"Too many reports"}` (20/min); `400 {"error":"Invalid report"}`; `400 {"error":"Invalid JSON"}`; `405` for non-POST on `/` | **no** | no |
+| 72 | `POST /api/client-debug-events` | JSON ≤ 32 KiB: strict `{session, events:[1..100]}` | `200 {"ok":true,"accepted":<n>}` (appends JSONL to `logs/rtwiki-debug.jsonl`) | `403`; `400` media type; `413`; `429 {"error":"Too many batches"}` (120/min); `400 {"error":"Invalid batch"}`; `405` | **no** | no |
 
 ## 18. Static fallback (frontend assets and SPA)
 
@@ -308,7 +309,7 @@ Mounted at `/api/client-errors` and `/api/client-debug-events`. Neither is in Op
 
 - **Documented (31 operations, 26 paths, all `ai-safe`):** pages 9 (`/api/pages` GET+POST, `/batch`, `/batch-delete`, `/batch-move`, `/batch-restore`, `/{id}` GET+PATCH+DELETE, `/{id}/convert`, `/{id}/move`, `/{id}/duplicate`, `/{id}/restore`); page attachments 1; diagrams 3; attachments 6; import 1; schedule GETs 4; settings GETs 4.
 - **AI groups:** `pages` (17 tools — the 13 page CRUD/batch/convert/move/duplicate/restore operations plus the 3 diagram operations and the page-attachments list), `attachments` (5), `schedule` (4), `settings` (4), `import` (1) — 31 tools total when everything is enabled.
-- **Deliberately untagged/undocumented (43 operations):** trash list, backlinks, links, revisions list/restore, permanent page delete, recovery operations; attachment trash/view/soft-delete/restore/permanent; all import preview/confirm/discard/file-note-revision routes; all schedule writes and presets; all settings writes; all backup routes; both shutdown routes; both diagnostics routes.
+- **Deliberately untagged/undocumented (44 operations):** trash list, backlinks, links, revisions list/restore, permanent page delete, recovery operations; attachment trash/view/soft-delete/restore/permanent; all import preview/confirm/discard/file-note-revision routes; all schedule writes and presets; all settings writes; all backup routes; both shutdown routes; both diagnostics routes.
 - **Destructive/internal, must stay untagged:** `POST /api/backup/restore`, `POST /api/shutdown`, `DELETE /api/pages/{id}/permanent`, `DELETE /api/attachments/{id}/permanent`, `POST /api/schedule/presets/apply` with `mode:"replace"`, page/attachment soft-delete+restore and trash lists.
 
 ## 20. Gaps and notes for the DTO work
@@ -317,7 +318,7 @@ Mounted at `/api/client-errors` and `/api/client-debug-events`. Neither is in Op
 2. `GET /api/attachments/{id}/markdown` documents a `503` it never returns (§11 note).
 3. `POST /api/pages/{id}/restore` answers `500` for expired recovery data while sibling routes answer `410` (§8 note 19).
 4. `/api/ai/tools` and `/api/shutdown/token` are themselves absent from the OpenAPI document; only feature operations are documented.
-5. There is no operation-id/status protocol for restore yet (`POST /api/backup/restore` is synchronous over the outcome), which P1.4/P2.1 will change; the inventory records today's contract.
+5. The restore operation protocol exists since P2.1: `POST /api/backup/restore` starts an operation (202 with `operationId`) and `GET /api/backup/restore/status` reports it from the restore journal, which is also what the shell's startup recovery dialog reads.
 
 ## Pre-existing embedded-Rust browser baseline (Phase 0, recorded 2026-12-20)
 

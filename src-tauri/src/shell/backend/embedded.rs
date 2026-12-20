@@ -90,6 +90,16 @@ impl EmbeddedBackend {
       // one (a restore still holds the gate) must stay restartable, so
       // `restart_on_port` keeps working and a later attempt can complete.
       self.stopped.store(true, Ordering::SeqCst);
+      // The admission barrier has passed, so no restore holds its permit --
+      // but the supervisor task may still be finishing its settlement tail.
+      // Join it (bounded) here, on every shutdown path, so dropping the
+      // runtime can never unwind it before it recorded the outcome.
+      let remaining = deadline.saturating_sub(started.elapsed());
+      if !crate::features::backup::join_restore_supervisor(remaining).await {
+        log::warn!(
+          "The restore supervisor did not finish before the shutdown deadline; its settlement may be incomplete"
+        );
+      }
       let pool = self.state.parser_pool.clone();
       let remaining = deadline.saturating_sub(started.elapsed());
       if let Ok(false) = tokio::task::spawn_blocking(move || pool.shutdown(remaining)).await {

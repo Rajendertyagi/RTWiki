@@ -509,7 +509,7 @@ async fn restore_request_preflight_matches_bun() {
   .expect_err("empty filename");
   assert_eq!(response.status(), StatusCode::BAD_REQUEST);
 
-  let filename = rtwiki_lib::features::backup::restore_preflight(
+  let parsed = rtwiki_lib::features::backup::restore_preflight(
     request(
       Some(&token),
       "{\"file\":\"rtwiki-backup-daily\"}",
@@ -519,5 +519,36 @@ async fn restore_request_preflight_matches_bun() {
   )
   .await
   .expect("valid preflight");
-  assert_eq!(filename, "rtwiki-backup-daily");
+  assert_eq!(parsed.filename, "rtwiki-backup-daily");
+  assert_eq!(
+    parsed.operation_id, None,
+    "the server generates one when absent"
+  );
+
+  let parsed = rtwiki_lib::features::backup::restore_preflight(
+    request(
+      Some(&token),
+      "{\"file\":\"rtwiki-backup-daily\",\"operationId\":\"6f1c2a9e-4b3d-4f8a-9c1e-2d7b0a5e8f31\"}",
+      Some("application/json"),
+    ),
+    &token,
+  )
+  .await
+  .expect("valid preflight with an operation id");
+  assert_eq!(
+    parsed.operation_id.as_deref(),
+    Some("6f1c2a9e-4b3d-4f8a-9c1e-2d7b0a5e8f31")
+  );
+
+  let response = rtwiki_lib::features::backup::restore_preflight(
+    request(
+      Some(&token),
+      "{\"file\":\"rtwiki-backup-daily\",\"operationId\":\"not-a-uuid\"}",
+      Some("application/json"),
+    ),
+    &token,
+  )
+  .await
+  .expect_err("a malformed operation id is refused");
+  assert_eq!(response.status(), StatusCode::BAD_REQUEST);
 }

@@ -7,7 +7,8 @@ use crate::core::db::DbWorker;
 use crate::core::logging::{create_logger, LoggerOptions, PathRedactionContext, SharedLogger};
 use crate::core::state::AppState;
 use crate::features::backup::{
-  assess_restore_leftovers, interrupted_restore_message, RestoreLeftover,
+  ambiguous_restore_message, assess_restore_leftovers, interrupted_restore_message,
+  remove_restore_journal, RestoreLeftover,
 };
 use crate::http::router::build_router;
 use crate::shell::lifecycle::{Lifecycle, LifecycleOptions, StartupOutcome, StopAccepting};
@@ -100,34 +101,36 @@ pub async fn start_backend(
   //    so without this refusal a crash mid-restore would silently come up as
   //    an empty wiki. A *completed* restore deliberately keeps its previous
   //    database, so only a missing live database is an error. The directory
-  //    scan is blocking file-system work as well.
+  //    scan is blocking file-system work as well. The restore journal is read
+  //    with the files (P1.4): when the two disagree, startup refuses instead
+  //    of guessing.
   let leftovers_dir = paths.data_dir.clone();
   match tokio::task::spawn_blocking(move || assess_restore_leftovers(&leftovers_dir))
     .await
     .map_err(|err| BackendError::Lifecycle(format!("The restore-leftover check failed: {err}")))?
   {
-    Some(leftover @ RestoreLeftover::Interrupted { .. }) => {
-      let error = fail(
-        &logger,
-        BackendError::InterruptedRestore(interrupted_restore_message(&leftover)),
-      );
+    Some(leftover) if leftover.refuses_startup() => {
+      let message = match &leftover {
+        RestoreLeftover::Interrupted { .. } => interrupted_restore_message(&leftover),
+        _ => ambiguous_restore_message(&leftover),
+      };
+      let error = fail(&logger, BackendError::InterruptedRestore(message));
       logger.close();
       return Err(error);
     }
-    Some(RestoreLeftover::Completed {
-      pre_restore,
-      partial,
-      staged,
-    }) => {
+    Some(leftover) => {
       log::warn!(
         "Kept {} previous database file(s) from an earlier restore{} for manual recovery",
-        pre_restore.len(),
-        if partial.is_some() || staged.is_some() {
+        leftover.pre_restore().len(),
+        if leftover.partial().is_some() || leftover.staged().is_some() {
           " (plus a stale restore copy)"
         } else {
           ""
         }
       );
+      // The disk agrees with a settled operation: this is the
+      // verified-recovery point, so a leftover journal can be cleared.
+      remove_restore_journal(&paths.data_dir);
     }
     None => {}
   }

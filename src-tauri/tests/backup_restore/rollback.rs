@@ -1,4 +1,5 @@
 use super::*;
+use tokio_util::sync::CancellationToken;
 
 // ---------------------------------------------------------------------------
 // Injected filesystem failures (Bun's mock.module seam)
@@ -242,4 +243,231 @@ async fn a_failed_rollback_leaves_the_database_closed_and_says_so() {
     .to_string()
     .contains("shut down"));
   assert_eq!(fx.logger.count("error", "restore_rollback_failed"), 1);
+}
+
+// ---------------------------------------------------------------------------
+// Panic supervision (P1.4)
+// ---------------------------------------------------------------------------
+
+/// The preserved main-database copies in `dir`.
+fn preserved_main_databases(dir: &Path) -> Vec<PathBuf> {
+  std::fs::read_dir(dir)
+    .expect("data dir")
+    .filter_map(|entry| entry.ok())
+    .map(|entry| entry.path())
+    .filter(|path| {
+      path
+        .file_name()
+        .map(|name| {
+          let name = name.to_string_lossy();
+          name.starts_with("rtwiki.pre-restore-") && name.ends_with("rtwiki.sqlite")
+        })
+        .unwrap_or(false)
+    })
+    .collect()
+}
+
+/// A panic after the worker closed but before any file moved is an ordinary
+/// failure: the database is untouched, so the supervisor reopens it and
+/// RTWiki keeps serving.
+#[tokio::test]
+async fn a_panic_after_the_worker_close_reopens_an_untouched_database() {
+  use tokio_util::sync::CancellationToken;
+
+  let _guard = test_guard().await;
+  let fx = make_fixture();
+  insert_page(&fx.worker, "p1", "Kept").await;
+  take_backup(&fx).await;
+  let shutdown = CancellationToken::new();
+
+  let operation = spawn_restore_with(
+    fx.worker.clone(),
+    fx.data_dir(),
+    "rtwiki-backup-daily".to_string(),
+    shared_logger(&fx.logger),
+    shutdown.clone(),
+    chrono::Utc::now(),
+    Arc::new(common::PanickingOps::new(common::PanicAt::AfterClose)),
+    DEADLINE,
+  );
+  let settlement = operation.wait().await;
+  assert!(
+    matches!(
+      &settlement,
+      RestoreSettlement::Finished(RestoreOutcome::Err(_))
+    ),
+    "{settlement:?}"
+  );
+  // The worker was closed by the restore and reopened by the supervisor.
+  fx.worker
+    .submit(|conn| {
+      conn.query_row("SELECT count(*) FROM pages", [], |row| row.get::<_, i64>(0))?;
+      Ok(())
+    })
+    .await
+    .expect("the worker serves again");
+  assert_eq!(page_titles(&fx.database_path()), ["Kept"]);
+  assert_eq!(
+    read_restore_journal(&fx.data_dir()),
+    RestoreJournalRead::Absent,
+    "a settled operation leaves no journal"
+  );
+  assert!(
+    !shutdown.is_cancelled(),
+    "a recovered failure does not request shutdown"
+  );
+  assert_eq!(fx.logger.count("error", "restore_task_failed"), 1);
+}
+
+/// A panic after the live database was moved aside fails closed: the worker
+/// stays closed, no empty database is created, the journal records the
+/// recovery state and the controlled shutdown is requested.
+#[tokio::test]
+async fn a_panic_after_the_live_database_moved_needs_recovery_and_keeps_the_journal() {
+  use tokio_util::sync::CancellationToken;
+
+  let _guard = test_guard().await;
+  let fx = make_fixture();
+  insert_page(&fx.worker, "p1", "Kept").await;
+  take_backup(&fx).await;
+  let shutdown = CancellationToken::new();
+
+  let operation = spawn_restore_with(
+    fx.worker.clone(),
+    fx.data_dir(),
+    "rtwiki-backup-daily".to_string(),
+    shared_logger(&fx.logger),
+    shutdown.clone(),
+    chrono::Utc::now(),
+    Arc::new(common::PanickingOps::new(common::PanicAt::AfterMainRename)),
+    DEADLINE,
+  );
+  let settlement = operation.wait().await;
+  assert!(
+    matches!(settlement, RestoreSettlement::NeedsRecovery { .. }),
+    "{settlement:?}"
+  );
+  assert!(
+    shutdown.is_cancelled(),
+    "a recovery state requests the controlled shutdown"
+  );
+  assert!(
+    fx.worker.is_shutdown(),
+    "the worker is never reopened onto an uncertain state"
+  );
+  assert!(
+    !fx.database_path().exists(),
+    "no empty database was created at the live path"
+  );
+  assert_eq!(
+    preserved_main_databases(&fx.data_dir()).len(),
+    1,
+    "the previous wiki is preserved"
+  );
+
+  // The journal and the files agree: startup refuses instead of serving.
+  let leftover = assess_restore_leftovers(&fx.data_dir()).expect("leftover detected");
+  assert!(leftover.refuses_startup());
+  assert!(matches!(leftover, RestoreLeftover::Interrupted { .. }));
+  match &leftover {
+    RestoreLeftover::Interrupted {
+      journal: Some(journal),
+      ..
+    } => {
+      assert_eq!(journal.stage(), Some(RestoreStage::NeedsRecovery));
+      assert_eq!(journal.operation_id, operation.id());
+    }
+    other => panic!("expected the recovery journal: {other:?}"),
+  }
+  assert!(interrupted_restore_message(&leftover).contains("will not start on an empty database"));
+}
+
+/// Every point inside the move-aside window fails closed, not only the first
+/// rename: a panic after a WAL sidecar moved is the same uncertain state.
+#[tokio::test]
+async fn a_panic_after_a_wal_sidecar_moved_also_needs_recovery() {
+  let _guard = test_guard().await;
+  let fx = make_fixture();
+  insert_page(&fx.worker, "p1", "Kept").await;
+  take_backup(&fx).await;
+
+  let operation = spawn_restore_with(
+    fx.worker.clone(),
+    fx.data_dir(),
+    "rtwiki-backup-daily".to_string(),
+    shared_logger(&fx.logger),
+    CancellationToken::new(),
+    chrono::Utc::now(),
+    Arc::new(common::PanickingOps::new(common::PanicAt::AfterWalRename)),
+    DEADLINE,
+  );
+  let settlement = operation.wait().await;
+  assert!(
+    matches!(settlement, RestoreSettlement::NeedsRecovery { .. }),
+    "{settlement:?}"
+  );
+  assert!(fx.worker.is_shutdown());
+  assert!(!fx.database_path().exists(), "never reopened empty");
+  assert_eq!(preserved_main_databases(&fx.data_dir()).len(), 1);
+}
+
+/// A panic in the middle of the candidate copy also fails closed: the
+/// half-written live file is never treated as a database.
+#[tokio::test]
+async fn a_panic_during_the_copy_needs_recovery() {
+  let _guard = test_guard().await;
+  let fx = make_fixture();
+  insert_page(&fx.worker, "p1", "Kept").await;
+  take_backup(&fx).await;
+
+  let operation = spawn_restore_with(
+    fx.worker.clone(),
+    fx.data_dir(),
+    "rtwiki-backup-daily".to_string(),
+    shared_logger(&fx.logger),
+    CancellationToken::new(),
+    chrono::Utc::now(),
+    Arc::new(common::PanickingOps::new(common::PanicAt::DuringCopy)),
+    DEADLINE,
+  );
+  let settlement = operation.wait().await;
+  assert!(
+    matches!(settlement, RestoreSettlement::NeedsRecovery { .. }),
+    "{settlement:?}"
+  );
+  assert!(fx.worker.is_shutdown());
+  assert_eq!(preserved_main_databases(&fx.data_dir()).len(), 1);
+}
+
+/// A panic during the rollback (after the half-written live file was removed)
+/// leaves the previous wiki only under its preserved name: recovery, not a
+/// silent empty database.
+#[tokio::test]
+async fn a_panic_during_the_rollback_needs_recovery() {
+  let _guard = test_guard().await;
+  let fx = make_fixture();
+  insert_page(&fx.worker, "p1", "Kept").await;
+  take_backup(&fx).await;
+
+  let operation = spawn_restore_with(
+    fx.worker.clone(),
+    fx.data_dir(),
+    "rtwiki-backup-daily".to_string(),
+    shared_logger(&fx.logger),
+    CancellationToken::new(),
+    chrono::Utc::now(),
+    Arc::new(common::PanickingOps::new(common::PanicAt::DuringRollback)),
+    DEADLINE,
+  );
+  let settlement = operation.wait().await;
+  assert!(
+    matches!(settlement, RestoreSettlement::NeedsRecovery { .. }),
+    "{settlement:?}"
+  );
+  assert!(fx.worker.is_shutdown());
+  assert!(!fx.database_path().exists(), "never reopened empty");
+  assert_eq!(preserved_main_databases(&fx.data_dir()).len(), 1);
+  assert!(assess_restore_leftovers(&fx.data_dir())
+    .expect("leftover")
+    .refuses_startup());
 }

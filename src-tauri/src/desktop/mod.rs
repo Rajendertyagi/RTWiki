@@ -11,6 +11,7 @@ mod health;
 mod lifecycle;
 mod logging;
 mod panic_hook;
+mod recovery;
 mod settings;
 mod state;
 mod tray;

@@ -1,5 +1,6 @@
 use super::health::{base_url, health_ok};
-use super::lifecycle::{fatal, report_error, BACKEND_STOPPED_EVENT};
+use super::lifecycle::{fatal, quit_app, report_error, BACKEND_STOPPED_EVENT};
+use super::recovery::resolve_restore_recovery;
 use super::state::{backend_entry, shell_port, BackendEntry, BackendSlot, ShellState};
 use super::window::{
   main_window, refresh_close_behavior_from, resolve_close_behavior, reveal_main_window,
@@ -42,6 +43,16 @@ fn start_embedded_backend(app: AppHandle) {
   let Some(state) = app.try_state::<ShellState>() else {
     return;
   };
+  // A crashed restore can leave the database in a state startup refuses.
+  // Ask the user (native, non-blocking dialogs) before the backend starts.
+  if !resolve_restore_recovery(&app) {
+    log::info!("Restore recovery: the user chose to quit");
+    // Published so the quit path does not wait out the startup grace for a
+    // backend that will never start.
+    state.backend.publish(BackendEntry::Stopped);
+    quit_app(&app);
+    return;
+  }
   let paths = state.paths.clone();
   let port = state
     .port

@@ -1,11 +1,23 @@
 use super::*;
 
 // ---------------------------------------------------------------------------
-// Route: success and refusals
+// Route: start operation, status, refusals
 // ---------------------------------------------------------------------------
 
+fn new_operation_id() -> String {
+  uuid::Uuid::new_v4().to_string()
+}
+
+async fn get_status(fx: &Fixture, operation_id: Option<&str>) -> HttpResponse {
+  let path = match operation_id {
+    Some(id) => format!("/api/backup/restore/status?operationId={id}"),
+    None => "/api/backup/restore/status".to_string(),
+  };
+  send(&fx.router, Method::GET, &url(&path), None, None, "").await
+}
+
 #[tokio::test]
-async fn restore_route_swaps_the_database_keeps_the_backup_and_requests_shutdown() {
+async fn restore_route_starts_the_operation_keeps_the_backup_and_requests_shutdown() {
   let _guard = test_guard().await;
   let fx = make_fixture();
   insert_page(&fx.worker, "p1", "Alpha").await;
@@ -17,13 +29,21 @@ async fn restore_route_swaps_the_database_keeps_the_backup_and_requests_shutdown
   assert_eq!(page_titles(&fx.database_path()), ["After", "Alpha"]);
 
   let token = fx.state.shutdown_token.clone();
-  let response = post_restore(&fx, Some(&token), &json!({"file": "rtwiki-backup-daily"})).await;
+  let operation_id = new_operation_id();
+  let response = post_restore(
+    &fx,
+    Some(&token),
+    &json!({"file": "rtwiki-backup-daily", "operationId": operation_id}),
+  )
+  .await;
   assert_eq!(response.status, StatusCode::ACCEPTED);
   let body = response.json();
   assert_eq!(body["ok"], json!(true));
-  let preserved = body["preRestore"].as_str().expect("preRestore path");
-  assert!(preserved.contains("rtwiki.pre-restore-"));
-  assert!(preserved.ends_with("rtwiki.sqlite"));
+  assert_eq!(body["operationId"], json!(operation_id));
+  assert_eq!(body["stage"], json!("accepted"));
+  assert_eq!(body["state"], json!("starting"));
+
+  wait_for_restore_state(&operation_id, "succeeded").await;
 
   // The database is now the backup's content, the backup file survives, and
   // the previous database is kept aside.
@@ -32,14 +52,73 @@ async fn restore_route_swaps_the_database_keeps_the_backup_and_requests_shutdown
     std::fs::read(&backup).expect("backup still there"),
     backup_bytes
   );
-  assert!(Path::new(preserved).exists());
-  assert_eq!(page_titles(Path::new(preserved)), ["After", "Alpha"]);
-  // The route requested shutdown (Bun's fire-and-forget coordinator call).
+  let leftover = assess_restore_leftovers(&fx.data_dir()).expect("kept previous database");
+  assert!(matches!(leftover, RestoreLeftover::Completed { .. }));
+  let preserved = leftover
+    .pre_restore()
+    .iter()
+    .find(|path| path.to_string_lossy().ends_with("rtwiki.sqlite"))
+    .expect("preserved main database")
+    .clone();
+  assert_eq!(page_titles(&preserved), ["After", "Alpha"]);
+  // The supervisor requested shutdown (Bun's fire-and-forget coordinator call).
   assert!(fx.state.shutdown_signal.is_cancelled());
   // Left closed for the shutdown that follows, exactly as Bun leaves it.
   assert!(fx.worker.is_shutdown());
   assert_eq!(fx.logger.count("info", "restore_written"), 1);
   assert_eq!(fx.logger.count("info", "restore_accepted"), 1);
+}
+
+/// The status route answers from the live process and, just as importantly,
+/// from the journal alone - SQLite is not consulted.
+#[tokio::test]
+async fn the_status_route_reports_live_and_journaled_operations() {
+  let _guard = test_guard().await;
+  let fx = make_fixture();
+
+  // Nothing recorded.
+  let response = get_status(&fx, None).await;
+  assert_eq!(response.status, StatusCode::OK);
+  assert_eq!(response.json(), json!({"operation": null}));
+
+  // An explicit unknown id is not a success.
+  let response = get_status(&fx, Some(&new_operation_id())).await;
+  assert_eq!(response.status, StatusCode::NOT_FOUND);
+
+  // An interrupted operation is visible from the journal alone, exactly as a
+  // crashed restore leaves it.
+  let interrupted_id = new_operation_id();
+  let data_dir = fx.data_dir();
+  let preserved = "rtwiki.pre-restore-2026-01-01T00-00-00-000Zrtwiki.sqlite";
+  std::fs::write(data_dir.join(preserved), b"old").expect("pre-restore");
+  write_restore_journal(
+    &data_dir,
+    &RestoreJournal {
+      schema_version: RESTORE_JOURNAL_SCHEMA_VERSION,
+      operation_id: interrupted_id.clone(),
+      stage: "copying_candidate".to_string(),
+      candidate_filename: Some("rtwiki-backup-daily".to_string()),
+      pre_restore_filename: Some(preserved.to_string()),
+      worker_state: JournalWorkerState::Closed,
+      updated_at: "2026-01-01T00:00:00.000Z".to_string(),
+    },
+  )
+  .expect("journal");
+
+  let response = get_status(&fx, Some(&interrupted_id)).await;
+  assert_eq!(response.status, StatusCode::OK);
+  let body = response.json();
+  assert_eq!(body["operation"]["operationId"], json!(interrupted_id));
+  assert_eq!(body["operation"]["stage"], json!("copying_candidate"));
+  assert_eq!(body["operation"]["state"], json!("running"));
+  assert_eq!(body["operation"]["preRestoreFilename"], json!(preserved));
+  // Without a filter it reports the recorded operation too.
+  let response = get_status(&fx, None).await;
+  assert_eq!(
+    response.json()["operation"]["operationId"],
+    json!(interrupted_id)
+  );
+  remove_restore_journal(&data_dir);
 }
 
 #[tokio::test]
@@ -63,7 +142,7 @@ async fn restore_route_refusals_match_bun() {
     assert_eq!(response.json(), json!({"error": "Invalid shutdown token"}));
   }
 
-  // 400: body and filename.
+  // 400: body, filename and operation id.
   let response = send(
     &fx.router,
     Method::POST,
@@ -84,23 +163,39 @@ async fn restore_route_refusals_match_bun() {
       json!({"error": "A backup file is required"})
     );
   }
-
-  // 409: an invalid candidate (Bun answers every restore failure at 409).
-  let response = post_restore(&fx, Some(&token), &json!({"file": "rtwiki-backup-daily"})).await;
-  assert_eq!(response.status, StatusCode::CONFLICT);
+  let response = post_restore(
+    &fx,
+    Some(&token),
+    &json!({"file": "rtwiki-backup-daily", "operationId": "not-a-uuid"}),
+  )
+  .await;
+  assert_eq!(response.status, StatusCode::BAD_REQUEST);
   assert_eq!(
     response.json(),
-    json!({"ok": false, "reason": {"kind": "invalid", "outcome": {"ok": false, "reason": "not-a-file"}}})
+    json!({"error": "operationId must be a UUID"})
   );
+
+  // An invalid candidate is accepted as an operation and fails asynchronously
+  // (the 202 contract): the outcome is read from the status endpoint.
+  let operation_id = new_operation_id();
+  let response = post_restore(
+    &fx,
+    Some(&token),
+    &json!({"file": "rtwiki-backup-daily", "operationId": operation_id}),
+  )
+  .await;
+  assert_eq!(response.status, StatusCode::ACCEPTED);
+  wait_for_restore_state(&operation_id, "failed").await;
   // The database was not touched and is still usable.
   insert_page(&fx.worker, "still", "Usable").await;
   assert!(!fx.state.shutdown_signal.is_cancelled());
   assert_eq!(fx.logger.count("warn", "restore_refused"), 1);
 }
 
-/// P1.2: once shutdown has closed admission, the restore route refuses with
-/// the typed reason instead of starting a restore. The barrier is deliberately
-/// not committed: dropping it reopens admission for the rest of this binary.
+/// P1.2/P2.1: once shutdown has closed admission, the restore route refuses
+/// with the typed reason instead of starting a restore. The barrier is
+/// deliberately not committed: dropping it reopens admission for the rest of
+/// this binary.
 #[tokio::test]
 async fn restore_route_refuses_once_shutdown_closed_admission() {
   let _guard = test_guard().await;
@@ -132,6 +227,45 @@ async fn restore_route_refuses_once_shutdown_closed_admission() {
   );
 }
 
+/// P2.1: one restore at a time, and a completed operation id is never executed
+/// twice.
+#[tokio::test]
+async fn the_route_refuses_an_overlapping_or_repeated_operation() {
+  let _guard = test_guard().await;
+  let fx = make_fixture();
+  let token = fx.state.shutdown_token.clone();
+
+  // A running restore already owns the slot (claimed directly, as the route
+  // claims it).
+  let running_id = new_operation_id();
+  let claimed = begin_restore_operation(fx.data_dir(), Some(running_id.clone())).expect("claim");
+  let response = post_restore(&fx, Some(&token), &json!({"file": "rtwiki-backup-daily"})).await;
+  assert_eq!(response.status, StatusCode::CONFLICT);
+  assert_eq!(
+    response.json(),
+    json!({"ok": false, "reason": {"kind": "restore-in-progress", "operationId": running_id}})
+  );
+
+  // Settle and release the slot; the id is retained.
+  claimed.settle(RestoreSettlement::Finished(RestoreOutcome::Err(
+    RestoreFailure::AdmissionClosed,
+  )));
+  finish_restore_operation(&claimed);
+
+  // A delayed duplicate of the completed id must not run a second restore.
+  let response = post_restore(
+    &fx,
+    Some(&token),
+    &json!({"file": "rtwiki-backup-daily", "operationId": running_id}),
+  )
+  .await;
+  assert_eq!(response.status, StatusCode::CONFLICT);
+  assert_eq!(
+    response.json(),
+    json!({"ok": false, "reason": {"kind": "duplicate-operation", "operationId": running_id}})
+  );
+}
+
 #[tokio::test]
 async fn restore_brings_settings_back_from_the_backup() {
   let _guard = test_guard().await;
@@ -153,8 +287,15 @@ async fn restore_brings_settings_back_from_the_backup() {
   );
 
   let token = fx.state.shutdown_token.clone();
-  let response = post_restore(&fx, Some(&token), &json!({"file": "rtwiki-backup-daily"})).await;
+  let operation_id = new_operation_id();
+  let response = post_restore(
+    &fx,
+    Some(&token),
+    &json!({"file": "rtwiki-backup-daily", "operationId": operation_id}),
+  )
+  .await;
   assert_eq!(response.status, StatusCode::ACCEPTED);
+  wait_for_restore_state(&operation_id, "succeeded").await;
   // A backup is a full workspace snapshot: settings are restored too.
   assert_eq!(
     setting_value(&fx.database_path(), "desktop.closeBehavior").as_deref(),

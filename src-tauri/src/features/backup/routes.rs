@@ -39,8 +39,12 @@
 use super::backup_service::{
   create_backup, list_backups, list_pre_preset_snapshots, slot_filename,
 };
-use super::models::{path_for_json, BackupOutcome, BackupSlot};
-use super::restore_service::{inspect_backup, spawn_restore, RestoreOutcome};
+use super::models::{BackupOutcome, BackupSlot};
+use super::restore_service::{
+  begin_restore_operation, default_restore_deadline, inspect_backup, journal_restore_status,
+  live_restore_status, read_restore_journal, spawn_restore_for_operation, BeginRestoreError,
+  RealRestoreFileOps, RestoreJournalRead, RestoreOperationStatus,
+};
 use super::schedule::due_slots_from_settings;
 use crate::core::config::SHUTDOWN_TOKEN_HEADER;
 use crate::core::error::{internal_error_response, json_error, not_found_response};
@@ -81,21 +85,28 @@ fn data_dir_unavailable(state: &AppState) -> bool {
 // Restore
 // ---------------------------------------------------------------------------
 
+/// The validated request of `POST /api/backup/restore`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RestoreRequest {
+  pub filename: String,
+  /// The client's idempotency key, when it sent one.
+  pub operation_id: Option<String>,
+}
+
 /// The request-validation half of `POST /api/backup/restore`
 /// (`routes/backup.ts:130-143`): constant-time shutdown-token comparison,
-/// then the JSON body, then the required filename. Returns the filename for
-/// Round B's restore service.
+/// then the JSON body, then the required filename and the optional
+/// `operationId` (a UUID; the server generates one when absent).
 ///
 /// The caller must check the data directory **first** (503), as Bun's route
-/// does, and is responsible for the restore itself and for requesting
-/// shutdown on success.
+/// does.
 // The `Err` variant is the HTTP response returned to the client; boxing it
 // would ripple through every route's `?` without a real cost saving.
 #[allow(clippy::result_large_err)]
 pub async fn restore_preflight(
   req: Request<Body>,
   token: &str,
-) -> std::result::Result<String, Response> {
+) -> std::result::Result<RestoreRequest, Response> {
   let provided = req
     .headers()
     .get(SHUTDOWN_TOKEN_HEADER)
@@ -105,17 +116,33 @@ pub async fn restore_preflight(
     return Err(json_error(StatusCode::FORBIDDEN, "Invalid shutdown token"));
   }
   let parsed = read_json(req).await?;
-  let filename = parsed
-    .as_object()
+  let body = parsed.as_object();
+  let filename = match body
     .and_then(|body| body.get("file"))
-    .and_then(Value::as_str);
-  match filename {
-    Some(filename) if !filename.is_empty() => Ok(filename.to_string()),
-    _ => Err(json_error(
-      StatusCode::BAD_REQUEST,
-      "A backup file is required",
-    )),
-  }
+    .and_then(Value::as_str)
+  {
+    Some(filename) if !filename.is_empty() => filename.to_string(),
+    _ => {
+      return Err(json_error(
+        StatusCode::BAD_REQUEST,
+        "A backup file is required",
+      ))
+    }
+  };
+  let operation_id = match body.and_then(|body| body.get("operationId")) {
+    None | Some(Value::Null) => None,
+    Some(Value::String(raw)) if uuid::Uuid::parse_str(raw).is_ok() => Some(raw.clone()),
+    Some(_) => {
+      return Err(json_error(
+        StatusCode::BAD_REQUEST,
+        "operationId must be a UUID",
+      ))
+    }
+  };
+  Ok(RestoreRequest {
+    filename,
+    operation_id,
+  })
 }
 
 // ---------------------------------------------------------------------------
@@ -364,67 +391,147 @@ async fn post_restore(State(state): State<Arc<AppState>>, req: Request<Body>) ->
   if data_dir_unavailable(&state) {
     return unavailable();
   }
-  let filename = match restore_preflight(req, &state.shutdown_token).await {
-    Ok(filename) => filename,
+  let request = match restore_preflight(req, &state.shutdown_token).await {
+    Ok(request) => request,
     Err(response) => return response,
   };
 
-  // The restore runs on its own task: this handler only waits for the
-  // outcome, so a client disconnect (this future dropped) cannot cancel a
-  // swap that has already started. The runner requests shutdown itself on
-  // success -- even when nobody is left to receive the outcome.
-  let outcome = match spawn_restore(
+  // The operation is claimed and its acceptance journaled before the 202 is
+  // answered. An overlapping restore is refused, never queued; a repeated
+  // operation id is refused even after the first one finished.
+  let operation = match begin_restore_operation(state.config.data_dir.clone(), request.operation_id)
+  {
+    Ok(operation) => operation,
+    Err(error) => return begin_restore_refusal(&state, &error),
+  };
+  let operation_id = operation.id().to_string();
+  // The supervisor owns the restore from here: it runs on its own task, so a
+  // client disconnect cannot cancel a swap, and it requests shutdown itself on
+  // success or recovery.
+  spawn_restore_for_operation(
     state.db.clone(),
     state.config.data_dir.clone(),
-    filename,
+    request.filename,
     state.logger.clone(),
     state.shutdown_signal.clone(),
     chrono::Utc::now(),
+    Arc::new(RealRestoreFileOps),
+    default_restore_deadline(),
+    operation,
+  );
+  state.logger.info(
+    "Restore accepted",
+    &[
+      ("event", json!("restore_accepted")),
+      ("operationId", json!(operation_id)),
+    ],
+  );
+  (
+    StatusCode::ACCEPTED,
+    Json(json!({
+      "ok": true,
+      "operationId": operation_id,
+      "stage": "accepted",
+      "state": "starting",
+    })),
   )
-  .await
-  {
-    Ok(outcome) => outcome,
-    Err(_) => {
-      // The sender is only dropped without sending when the restore task
-      // panicked or was aborted; the database state is then unknown.
+    .into_response()
+}
+
+/// The 409 body for a restore that was not accepted.
+fn begin_restore_refusal(state: &AppState, error: &BeginRestoreError) -> Response {
+  let (kind, reason) = match error {
+    BeginRestoreError::Overlapping { operation_id } => (
+      "restore-in-progress",
+      json!({"kind": "restore-in-progress", "operationId": operation_id}),
+    ),
+    BeginRestoreError::Duplicate { operation_id } => (
+      "duplicate-operation",
+      json!({"kind": "duplicate-operation", "operationId": operation_id}),
+    ),
+    BeginRestoreError::AdmissionClosed => ("admission-closed", json!({"kind": "admission-closed"})),
+    // The completed-operation record is unusable: a delayed duplicate cannot
+    // be ruled out, so no restore is admitted until RTWiki is restarted.
+    BeginRestoreError::HistoryUnavailable { .. } => (
+      "restore-history-unavailable",
+      json!({"kind": "restore-history-unavailable"}),
+    ),
+  };
+  state.logger.warn(
+    "Restore refused",
+    &[("event", json!("restore_refused")), ("kind", json!(kind))],
+  );
+  (
+    StatusCode::CONFLICT,
+    Json(json!({"ok": false, "reason": reason})),
+  )
+    .into_response()
+}
+
+/// The JSON view of one operation, shared by the status route.
+fn restore_status_json(status: &RestoreOperationStatus) -> Value {
+  json!({
+    "operationId": status.operation_id,
+    "stage": status.stage.as_str(),
+    "state": status.state(),
+    "candidateFilename": status.candidate_filename,
+    "preRestoreFilename": status.pre_restore_filename,
+    "workerState": status.worker_state,
+    "updatedAt": status.updated_at,
+  })
+}
+
+/// `GET /api/backup/restore/status?operationId=…` (P2.1): read-only view of a
+/// restore operation. The filter is optional; without it the current (or last)
+/// operation is reported.
+///
+/// It deliberately reads the P1.4 journal as well as the live process: SQLite
+/// may be closed for the swap, or the operation may have been interrupted by a
+/// previous run, and the status must still answer.
+async fn get_restore_status(State(state): State<Arc<AppState>>, req: Request<Body>) -> Response {
+  if data_dir_unavailable(&state) {
+    return unavailable();
+  }
+  let requested = query_first(req.uri().query(), "operationId").filter(|id| !id.is_empty());
+
+  if let Some(status) = live_restore_status(requested.as_deref()) {
+    return Json(json!({"operation": restore_status_json(&status)})).into_response();
+  }
+
+  // The journal is filesystem work and must run even with the database closed.
+  let data_dir = state.config.data_dir.clone();
+  let journal = match tokio::task::spawn_blocking(move || read_restore_journal(&data_dir)).await {
+    Ok(journal) => journal,
+    Err(err) => {
       state.logger.error(
-        "Restore task ended without an outcome",
-        &[("event", json!("restore_task_failed"))],
+        "Restore status failed",
+        &[
+          ("event", json!("restore_status_failed")),
+          ("detail", json!(err.to_string())),
+        ],
       );
       return internal_error_response();
     }
   };
-
-  match outcome {
-    RestoreOutcome::Err(reason) => {
-      state.logger.warn(
-        "Restore refused",
-        &[
-          ("event", json!("restore_refused")),
-          ("kind", json!(reason.kind())),
-        ],
-      );
-      (
-        StatusCode::CONFLICT,
-        Json(json!({"ok": false, "reason": reason.to_json()})),
-      )
-        .into_response()
+  let status = match journal {
+    RestoreJournalRead::Valid(journal) => {
+      let status = journal_restore_status(&journal);
+      requested
+        .as_deref()
+        .is_none_or(|id| id == status.operation_id)
+        .then_some(status)
     }
-    RestoreOutcome::Ok { pre_restore_path } => {
-      state.logger.info(
-        "Restore accepted; shutting down so the user reopens RTWiki",
-        &[("event", json!("restore_accepted"))],
-      );
-      // The runner already cancelled the shutdown signal (fire-and-forget,
-      // exactly as Bun's `void coordinator.requestShutdown()`): the response
-      // is the client's acknowledgement, and a gone client does not stop the
-      // shutdown. Phase 9's shell lifecycle observes this token.
-      (
-        StatusCode::ACCEPTED,
-        Json(json!({"ok": true, "preRestore": path_for_json(&pre_restore_path)})),
-      )
-        .into_response()
-    }
+    _ => None,
+  };
+  match status {
+    Some(status) => Json(json!({"operation": restore_status_json(&status)})).into_response(),
+    // An explicit id that nothing knows: the caller must not treat it as success.
+    None if requested.is_some() => (
+      StatusCode::NOT_FOUND,
+      Json(json!({"error": "Unknown restore operation"})),
+    )
+      .into_response(),
+    None => Json(json!({"operation": null})).into_response(),
   }
 }
 
@@ -442,6 +549,10 @@ pub fn backup_router() -> Router<Arc<AppState>> {
     )
     .route("/run", post(post_run).fallback(method_not_found))
     .route("/restore", post(post_restore).fallback(method_not_found))
+    .route(
+      "/restore/status",
+      get(get_restore_status).fallback(method_not_found),
+    )
 }
 
 #[cfg(test)]
