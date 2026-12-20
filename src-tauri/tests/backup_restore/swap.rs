@@ -422,3 +422,47 @@ async fn shell_settings_fall_back_promptly_during_the_swap() {
   assert!(matches!(outcome, RestoreOutcome::Ok { .. }), "{outcome:?}");
   assert_eq!(page_titles(&fx.database_path()), ["Kept"]);
 }
+
+/// P1.4: the recovery record must be durable before the first file moves. A
+/// journal write failure at that boundary stops the swap, nothing is renamed,
+/// and the worker is reopened so RTWiki keeps serving.
+#[tokio::test]
+async fn a_journal_write_failure_stops_the_swap_before_any_rename() {
+  let _guard = test_guard().await;
+  let fx = make_fixture();
+  insert_page(&fx.worker, "p1", "Kept").await;
+  take_backup(&fx).await;
+  // A directory at the journal's temp name makes every atomic write fail.
+  std::fs::create_dir(fx.data_dir().join("restore-journal.json.tmp"))
+    .expect("block the journal temp file");
+
+  let outcome = perform_restore_with(
+    fx.worker.clone(),
+    fx.data_dir(),
+    "rtwiki-backup-daily".to_string(),
+    shared_logger(&fx.logger),
+    chrono::Utc::now(),
+    Arc::new(RealRestoreFileOps),
+    DEADLINE,
+  )
+  .await;
+  match &outcome {
+    RestoreOutcome::Err(RestoreFailure::SwapFailed { detail, .. }) => assert!(
+      detail.contains("could not record its recovery state"),
+      "{detail}"
+    ),
+    other => panic!("expected a swap failure: {other:?}"),
+  }
+  // No destructive change happened: the live database is intact and there is
+  // no preserved copy.
+  assert_eq!(page_titles(&fx.database_path()), ["Kept"]);
+  assert!(preserved_main_databases(&fx.data_dir()).is_empty());
+  // The worker was reopened instead of being left closed.
+  fx.worker
+    .submit(|conn| {
+      conn.query_row("SELECT count(*) FROM pages", [], |row| row.get::<_, i64>(0))?;
+      Ok(())
+    })
+    .await
+    .expect("the worker serves again");
+}

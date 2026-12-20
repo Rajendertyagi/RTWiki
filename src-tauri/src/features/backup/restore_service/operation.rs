@@ -30,8 +30,10 @@ const RESTORE_JOURNAL_TEMP_FILENAME: &str = "restore-journal.json.tmp";
 /// Journal schema version. An unknown version is refused, never guessed at.
 pub const RESTORE_JOURNAL_SCHEMA_VERSION: u32 = 1;
 
-/// The observable stage of one restore operation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// The observable stage of one restore operation. Its serde name (snake_case)
+/// is the one representation, shared by the journal record and the status API.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum RestoreStage {
   /// The request was admitted and the operation created.
   Accepted,
@@ -59,41 +61,6 @@ pub enum RestoreStage {
 }
 
 impl RestoreStage {
-  /// The journal spelling (snake_case), stable across versions.
-  pub const fn as_str(self) -> &'static str {
-    match self {
-      Self::Accepted => "accepted",
-      Self::Validating => "validating",
-      Self::WaitingForBackup => "waiting_for_backup",
-      Self::ClosingDatabase => "closing_database",
-      Self::PreservingLiveDatabase => "preserving_live_database",
-      Self::CopyingCandidate => "copying_candidate",
-      Self::Committing => "committing",
-      Self::Succeeded => "succeeded",
-      Self::RollingBack => "rolling_back",
-      Self::Failed => "failed",
-      Self::NeedsRecovery => "needs_recovery",
-    }
-  }
-
-  pub fn parse(raw: &str) -> Option<Self> {
-    [
-      Self::Accepted,
-      Self::Validating,
-      Self::WaitingForBackup,
-      Self::ClosingDatabase,
-      Self::PreservingLiveDatabase,
-      Self::CopyingCandidate,
-      Self::Committing,
-      Self::Succeeded,
-      Self::RollingBack,
-      Self::Failed,
-      Self::NeedsRecovery,
-    ]
-    .into_iter()
-    .find(|stage| stage.as_str() == raw)
-  }
-
   pub const fn is_terminal(self) -> bool {
     matches!(self, Self::Succeeded | Self::Failed | Self::NeedsRecovery)
   }
@@ -113,6 +80,15 @@ impl RestoreStage {
   }
 }
 
+/// The serde name, for human-readable messages. Delegates to the one
+/// representation instead of keeping a second mapping table.
+impl std::fmt::Display for RestoreStage {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    let value = serde_json::to_value(self).map_err(|_| std::fmt::Error)?;
+    f.write_str(value.as_str().unwrap_or("unknown"))
+  }
+}
+
 /// The SQLite worker's state as recorded in the journal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -129,17 +105,13 @@ pub enum JournalWorkerState {
 pub struct RestoreJournal {
   pub schema_version: u32,
   pub operation_id: String,
-  pub stage: String,
+  /// Typed, so an unknown stage is a refusal to read rather than a silent
+  /// downgrade of the record's meaning.
+  pub stage: RestoreStage,
   pub candidate_filename: Option<String>,
   pub pre_restore_filename: Option<String>,
   pub worker_state: JournalWorkerState,
   pub updated_at: String,
-}
-
-impl RestoreJournal {
-  pub fn stage(&self) -> Option<RestoreStage> {
-    RestoreStage::parse(&self.stage)
-  }
 }
 
 /// What reading the journal found.
@@ -149,8 +121,9 @@ pub enum RestoreJournalRead {
   Absent,
   /// A valid journal of the supported schema version.
   Valid(RestoreJournal),
-  /// A journal exists but cannot be trusted (unreadable, malformed or an
-  /// unknown schema version). Startup must refuse while restore files exist.
+  /// A journal exists but cannot be trusted (unreadable, malformed, an
+  /// unknown schema version, or a stage this version does not know). Startup
+  /// must refuse while restore files exist.
   Unreadable(String),
 }
 
@@ -187,17 +160,28 @@ pub fn read_restore_journal(data_dir: &Path) -> RestoreJournalRead {
   RestoreJournalRead::Valid(journal)
 }
 
+/// Atomically replaces `path` with `bytes`: write the temp file, flush it to
+/// disk, then rename over the destination. A crash leaves either the previous
+/// complete file or the new one, never a torn record.
+///
+/// One helper for both durable records here: the restore journal (replaced on
+/// every stage) and the completed-operation history (a bounded list). Their
+/// semantics stay in their own readers/writers.
+fn replace_file_atomically(path: &Path, temp: &Path, bytes: &[u8]) -> std::io::Result<()> {
+  let mut file = std::fs::File::create(temp)?;
+  file.write_all(bytes)?;
+  file.sync_all()?;
+  drop(file);
+  std::fs::rename(temp, path)
+}
+
 /// Writes the journal atomically: temp file, flush, then replace. A crash
 /// leaves either the previous complete record or the new one.
 pub fn write_restore_journal(data_dir: &Path, journal: &RestoreJournal) -> std::io::Result<()> {
   let path = restore_journal_path(data_dir);
   let temp = data_dir.join(RESTORE_JOURNAL_TEMP_FILENAME);
   let bytes = serde_json::to_vec_pretty(journal).map_err(std::io::Error::other)?;
-  let mut file = std::fs::File::create(&temp)?;
-  file.write_all(&bytes)?;
-  file.sync_all()?;
-  drop(file);
-  std::fs::rename(&temp, &path)
+  replace_file_atomically(&path, &temp, &bytes)
 }
 
 /// Removes the journal (and a stale temp file). Best effort: a missing journal
@@ -285,11 +269,7 @@ fn write_completed_operations(data_dir: &Path, ids: &[String]) -> std::io::Resul
     completed_operation_ids: ids.to_vec(),
   };
   let bytes = serde_json::to_vec_pretty(&record).map_err(std::io::Error::other)?;
-  let mut file = std::fs::File::create(&temp)?;
-  file.write_all(&bytes)?;
-  file.sync_all()?;
-  drop(file);
-  std::fs::rename(&temp, &path)
+  replace_file_atomically(&path, &temp, &bytes)
 }
 
 /// The supervisor's terminal record for one operation.
@@ -340,7 +320,7 @@ pub struct RestoreOperation {
   data_dir: PathBuf,
   state: Mutex<OperationState>,
   settled: Notify,
-  supervisor: Mutex<Option<tokio::task::JoinHandle<()>>>,
+  supervisor: tokio::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
 impl RestoreOperation {
@@ -363,9 +343,11 @@ impl RestoreOperation {
         settlement: None,
       }),
       settled: Notify::new(),
-      supervisor: Mutex::new(None),
+      supervisor: tokio::sync::Mutex::new(None),
     });
-    operation.persist();
+    if let Err(err) = operation.persist() {
+      log::warn!("{err} (operation {})", operation.id);
+    }
     operation
   }
 
@@ -385,30 +367,46 @@ impl RestoreOperation {
     self.lock().settlement.clone()
   }
 
-  /// Moves to `stage` and rewrites the journal.
-  pub fn enter(&self, stage: RestoreStage) {
+  /// Moves to `stage` and rewrites the journal. A persistence failure is
+  /// returned: for a stage that precedes a destructive step the caller must
+  /// stop instead of moving files it could not record.
+  pub fn enter(&self, stage: RestoreStage) -> Result<(), String> {
     self.lock().stage = stage;
-    self.persist();
+    self.persist()
+  }
+
+  /// [`enter`](Self::enter) for a stage whose loss only costs detail: the
+  /// failure is logged, never fatal.
+  pub fn note(&self, stage: RestoreStage) {
+    if let Err(err) = self.enter(stage) {
+      log::warn!("{err} (operation {}, stage {stage})", self.id);
+    }
   }
 
   /// Records the resolved candidate's filename (never a path).
   pub fn candidate(&self, filename: &str) {
     self.lock().candidate_filename = Some(filename.to_string());
-    self.persist();
+    if let Err(err) = self.persist() {
+      log::warn!("{err} (operation {})", self.id);
+    }
   }
 
-  /// Records the preserved database's filename (never a path).
-  pub fn pre_restore(&self, path: &Path) {
+  /// Records the preserved database's filename (never a path). Returns an
+  /// error when the recovery record could not be made durable: the caller
+  /// must not move the database then.
+  pub fn pre_restore(&self, path: &Path) -> Result<(), String> {
     self.lock().pre_restore_filename = path
       .file_name()
       .map(|name| name.to_string_lossy().into_owned());
-    self.persist();
+    self.persist()
   }
 
   /// Records the SQLite worker's state at this stage.
   pub fn worker_state(&self, worker_state: JournalWorkerState) {
     self.lock().worker_state = worker_state;
-    self.persist();
+    if let Err(err) = self.persist() {
+      log::warn!("{err} (operation {})", self.id);
+    }
   }
 
   /// Records the terminal settlement (stage `succeeded`, `failed` or
@@ -422,7 +420,11 @@ impl RestoreOperation {
       state.stage = settlement.stage();
       state.settlement = Some(settlement);
     }
-    self.persist();
+    if let Err(err) = self.persist() {
+      // Nothing more can be done here: the settlement is in memory and the
+      // files on disk are still the authority for startup.
+      log::error!("{err} (operation {}, settlement)", self.id);
+    }
     self.settled.notify_waiters();
   }
 
@@ -441,34 +443,43 @@ impl RestoreOperation {
   }
 
   /// Keeps the supervisor task's handle so a shutdown path can join it.
+  ///
+  /// Called once on a freshly created operation, before it is registered
+  /// anywhere, so the lock is provably uncontended.
   pub fn adopt_supervisor(&self, handle: tokio::task::JoinHandle<()>) {
-    if let Ok(mut slot) = self.supervisor.lock() {
-      *slot = Some(handle);
+    match self.supervisor.try_lock() {
+      Ok(mut slot) => *slot = Some(handle),
+      Err(err) => log::error!("The restore supervisor handle could not be retained: {err:?}"),
     }
   }
 
   /// Bounded join of the supervisor task: `true` when it finished (or was
-  /// already joined), `false` when the budget ran out first. Called after the
-  /// shutdown's admission barrier passed, before the runtime can be dropped.
+  /// already joined), `false` when the budget ran out first.
+  ///
+  /// The handle is awaited through the guard (`&mut *handle`), so a timeout or
+  /// a cancelled join only drops the *wait*, never the handle: a later join
+  /// finds the same supervisor and its real outcome instead of an empty slot
+  /// that looks joined.
   pub async fn join_supervisor(&self, budget: Duration) -> bool {
-    let handle = self
-      .supervisor
-      .lock()
-      .map(|mut slot| slot.take())
-      .unwrap_or(None);
-    match handle {
-      Some(handle) => tokio::time::timeout(budget, handle).await.is_ok(),
-      None => true,
+    let mut slot = self.supervisor.lock().await;
+    let Some(handle) = slot.as_mut() else {
+      return true;
+    };
+    if tokio::time::timeout(budget, &mut *handle).await.is_ok() {
+      *slot = None;
+      true
+    } else {
+      false
     }
   }
 
   /// Writes the current state to the journal. A terminal success/failure
   /// removes it (the recovery is settled); `needs_recovery` keeps it for
-  /// startup. A write failure is reported, never fatal: the files on disk are
-  /// still the authority.
-  fn persist(&self) {
+  /// startup. The caller decides what a write failure means (critical stages
+  /// stop, informational ones only log).
+  fn persist(&self) -> Result<(), String> {
     if self.data_dir.as_os_str().is_empty() {
-      return;
+      return Ok(());
     }
     let (stage, journal) = {
       let state = self.lock();
@@ -477,7 +488,7 @@ impl RestoreOperation {
         RestoreJournal {
           schema_version: RESTORE_JOURNAL_SCHEMA_VERSION,
           operation_id: self.id.clone(),
-          stage: state.stage.as_str().to_string(),
+          stage: state.stage,
           candidate_filename: state.candidate_filename.clone(),
           pre_restore_filename: state.pre_restore_filename.clone(),
           worker_state: state.worker_state,
@@ -487,15 +498,10 @@ impl RestoreOperation {
     };
     if stage.is_terminal() && stage != RestoreStage::NeedsRecovery {
       remove_restore_journal(&self.data_dir);
-      return;
+      return Ok(());
     }
-    if let Err(err) = write_restore_journal(&self.data_dir, &journal) {
-      log::warn!(
-        "Restore journal could not be written: {err} (operation {}, stage {})",
-        self.id,
-        stage.as_str()
-      );
-    }
+    write_restore_journal(&self.data_dir, &journal)
+      .map_err(|err| format!("the restore journal could not be written: {err}"))
   }
 }
 
@@ -787,7 +793,7 @@ pub fn journal_restore_status(journal: &RestoreJournal) -> RestoreOperationStatu
   RestoreOperationStatus {
     operation_id: journal.operation_id.clone(),
     // An unknown stage is treated as an unresolved outcome, never a success.
-    stage: journal.stage().unwrap_or(RestoreStage::NeedsRecovery),
+    stage: journal.stage,
     candidate_filename: journal.candidate_filename.clone(),
     pre_restore_filename: journal.pre_restore_filename.clone(),
     worker_state: journal.worker_state,
@@ -824,7 +830,7 @@ mod tests {
     RestoreJournal {
       schema_version: RESTORE_JOURNAL_SCHEMA_VERSION,
       operation_id: "op-1".to_string(),
-      stage: stage.as_str().to_string(),
+      stage,
       candidate_filename: Some("rtwiki-backup-daily".to_string()),
       pre_restore_filename: Some("rtwiki.pre-restore-x.sqlite".to_string()),
       worker_state: JournalWorkerState::Closed,
@@ -847,9 +853,25 @@ mod tests {
       RestoreStage::Failed,
       RestoreStage::NeedsRecovery,
     ] {
-      assert_eq!(RestoreStage::parse(stage.as_str()), Some(stage));
+      // Serde is the one representation: it round-trips exactly.
+      let encoded = serde_json::to_string(&stage).expect("serialize");
+      let decoded: RestoreStage = serde_json::from_str(&encoded).expect("deserialize");
+      assert_eq!(decoded, stage);
     }
-    assert_eq!(RestoreStage::parse("bogus"), None);
+    // The exact spellings the journal and the API have always used.
+    assert_eq!(
+      serde_json::to_string(&RestoreStage::NeedsRecovery).expect("serialize"),
+      "\"needs_recovery\""
+    );
+    assert_eq!(
+      serde_json::to_string(&RestoreStage::WaitingForBackup).expect("serialize"),
+      "\"waiting_for_backup\""
+    );
+    assert_eq!(
+      serde_json::to_string(&RestoreStage::PreservingLiveDatabase).expect("serialize"),
+      "\"preserving_live_database\""
+    );
+    assert!(serde_json::from_str::<RestoreStage>("\"bogus\"").is_err());
     assert!(!RestoreStage::ClosingDatabase.may_have_changed_files());
     for stage in [
       RestoreStage::PreservingLiveDatabase,
@@ -902,13 +924,17 @@ mod tests {
     let dir = TempDir::new("operation");
     let operation = RestoreOperation::new(dir.path().to_path_buf());
     assert_eq!(operation.stage(), RestoreStage::Accepted);
-    operation.enter(RestoreStage::ClosingDatabase);
+    operation
+      .enter(RestoreStage::ClosingDatabase)
+      .expect("enter");
     operation.candidate("rtwiki-backup-daily");
-    operation.pre_restore(Path::new("rtwiki.pre-restore-x.sqlite"));
+    operation
+      .pre_restore(Path::new("rtwiki.pre-restore-x.sqlite"))
+      .expect("pre-restore");
     operation.worker_state(JournalWorkerState::Closed);
     match read_restore_journal(dir.path()) {
       RestoreJournalRead::Valid(journal) => {
-        assert_eq!(journal.stage(), Some(RestoreStage::ClosingDatabase));
+        assert_eq!(journal.stage, RestoreStage::ClosingDatabase);
         assert_eq!(
           journal.candidate_filename.as_deref(),
           Some("rtwiki-backup-daily")
@@ -950,7 +976,7 @@ mod tests {
     assert_eq!(operation.stage(), RestoreStage::NeedsRecovery);
     match read_restore_journal(dir.path()) {
       RestoreJournalRead::Valid(journal) => {
-        assert_eq!(journal.stage(), Some(RestoreStage::NeedsRecovery));
+        assert_eq!(journal.stage, RestoreStage::NeedsRecovery);
         assert_eq!(journal.operation_id, operation.id());
       }
       other => panic!("expected the recovery journal to stay: {other:?}"),
@@ -1095,5 +1121,34 @@ mod tests {
       Err(BeginRestoreError::HistoryUnavailable { .. }) => {}
       other => panic!("{other:?}"),
     }
+  }
+
+  /// A timed-out join never detaches the supervisor: the handle stays owned by
+  /// the operation, so a later join observes the same task and its outcome.
+  #[tokio::test]
+  async fn a_timed_out_join_keeps_the_supervisor_for_a_later_join() {
+    let dir = TempDir::new("join");
+    let operation = RestoreOperation::new(dir.path().to_path_buf());
+    let settled = std::sync::Arc::clone(&operation);
+    let handle = tokio::spawn(async move {
+      tokio::time::sleep(Duration::from_millis(100)).await;
+      settled.settle(RestoreSettlement::Finished(RestoreOutcome::Ok {
+        pre_restore_path: PathBuf::from("rtwiki.pre-restore-x.sqlite"),
+      }));
+    });
+    operation.adopt_supervisor(handle);
+
+    assert!(
+      !operation.join_supervisor(Duration::from_millis(20)).await,
+      "the short timeout reports not joined"
+    );
+    assert!(
+      operation.join_supervisor(Duration::from_secs(5)).await,
+      "the later join finds the same supervisor"
+    );
+    assert!(
+      operation.settlement().is_some(),
+      "and the supervisor's real outcome is recorded"
+    );
   }
 }

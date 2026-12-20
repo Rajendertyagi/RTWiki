@@ -471,7 +471,7 @@ fn journal_at(stage: RestoreStage) -> RestoreJournal {
   RestoreJournal {
     schema_version: RESTORE_JOURNAL_SCHEMA_VERSION,
     operation_id: "op-1".to_string(),
-    stage: stage.as_str().to_string(),
+    stage,
     candidate_filename: Some("rtwiki-backup-daily".to_string()),
     pre_restore_filename: Some("rtwiki.pre-restore-x.sqlite".to_string()),
     worker_state: JournalWorkerState::Closed,

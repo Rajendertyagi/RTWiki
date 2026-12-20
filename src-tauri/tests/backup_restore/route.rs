@@ -112,7 +112,7 @@ async fn the_status_route_reports_live_and_journaled_operations() {
     &RestoreJournal {
       schema_version: RESTORE_JOURNAL_SCHEMA_VERSION,
       operation_id: interrupted_id.clone(),
-      stage: "copying_candidate".to_string(),
+      stage: RestoreStage::CopyingCandidate,
       candidate_filename: Some("rtwiki-backup-daily".to_string()),
       pre_restore_filename: Some(preserved.to_string()),
       worker_state: JournalWorkerState::Closed,

@@ -472,7 +472,7 @@ fn begin_restore_refusal(state: &AppState, error: &BeginRestoreError) -> Respons
 fn restore_status_json(status: &RestoreOperationStatus) -> Value {
   json!({
     "operationId": status.operation_id,
-    "stage": status.stage.as_str(),
+    "stage": status.stage,
     "state": status.state(),
     "candidateFilename": status.candidate_filename,
     "preRestoreFilename": status.pre_restore_filename,

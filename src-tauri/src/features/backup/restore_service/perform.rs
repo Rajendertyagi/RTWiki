@@ -389,7 +389,7 @@ async fn recover_task_failure(
     &[
       ("event", json!("restore_task_failed")),
       ("operationId", json!(operation.id())),
-      ("stage", json!(stage.as_str())),
+      ("stage", json!(stage)),
       ("kind", json!(kind)),
     ],
   );
@@ -409,7 +409,7 @@ async fn recover_task_failure(
           return RestoreSettlement::NeedsRecovery {
             detail: format!(
               "The restore task ended unexpectedly ({kind}) at stage {}; the database could not be reopened ({err}). Restart RTWiki to recover.",
-              stage.as_str()
+              stage
             ),
           }
         }
@@ -418,7 +418,7 @@ async fn recover_task_failure(
     return RestoreSettlement::Finished(RestoreOutcome::Err(RestoreFailure::SwapFailed {
       detail: format!(
         "The restore task ended unexpectedly ({kind}) at stage {}; the database was not changed.",
-        stage.as_str()
+        stage
       ),
       reopen_error: None,
     }));
@@ -433,7 +433,7 @@ async fn recover_task_failure(
       return RestoreSettlement::NeedsRecovery {
         detail: format!(
           "The restore task ended unexpectedly ({kind}) at stage {} and its files could not be inspected ({err}); the recovery copies were preserved. Restart RTWiki to recover.",
-          stage.as_str()
+          stage
         ),
       }
     }
@@ -445,7 +445,7 @@ async fn recover_task_failure(
         return RestoreSettlement::Finished(RestoreOutcome::Err(RestoreFailure::SwapFailed {
           detail: format!(
             "The restore task ended unexpectedly ({kind}) at stage {}; the live database was verified and RTWiki keeps serving. Recovery copies were preserved in the data folder.",
-            stage.as_str()
+            stage
           ),
           reopen_error: None,
         }));
@@ -454,7 +454,7 @@ async fn recover_task_failure(
         return RestoreSettlement::NeedsRecovery {
           detail: format!(
             "The restore task ended unexpectedly ({kind}) at stage {}; the live database exists but could not be reopened ({err}). Restart RTWiki to recover.",
-            stage.as_str()
+            stage
           ),
         }
       }
@@ -463,7 +463,7 @@ async fn recover_task_failure(
   RestoreSettlement::NeedsRecovery {
     detail: format!(
       "The restore task ended unexpectedly ({kind}) at stage {} and left the database in an uncertain state. The recovery copies were preserved; restart RTWiki to recover.",
-      stage.as_str()
+      stage
     ),
   }
 }
@@ -588,7 +588,7 @@ async fn run_restore(
   // it to let go. One budget covers the gate and the vacuum-idle wait; a
   // backup that will not stop within it means the database is not touched at
   // all.
-  operation.enter(RestoreStage::WaitingForBackup);
+  operation.note(RestoreStage::WaitingForBackup);
   let gate_end = Instant::now() + deadline;
   let Some(_backup) = backup_gate()
     .lock_after_interrupt(remaining_until(gate_end))
@@ -605,7 +605,7 @@ async fn run_restore(
 
   // One private copy is both validated and restored, so a slot replaced
   // after validation cannot change what the live database receives.
-  operation.enter(RestoreStage::Validating);
+  operation.note(RestoreStage::Validating);
   let staged = match stage_candidate(data_dir.clone(), source, filename, logger.clone()).await {
     Ok(staged) => staged,
     Err(failure) => return RestoreOutcome::Err(failure),
@@ -639,7 +639,7 @@ async fn run_restore(
   // deadline the files may still be held open, so the swap is refused
   // without touching anything -- moving them then would race the worker
   // still writing.
-  operation.enter(RestoreStage::ClosingDatabase);
+  operation.note(RestoreStage::ClosingDatabase);
   let end = Instant::now() + deadline;
   let close = worker.close(remaining_until(end)).await;
   if !close.closed {
@@ -659,9 +659,27 @@ async fn run_restore(
   // of opening it (see `gate`'s module docs).
   let _swap = restore_gate().begin_swap();
   // The preserved filename is recorded before the first rename, so a crash
-  // mid-swap still says what to look for.
-  operation.pre_restore(&pre_restore);
-  operation.enter(RestoreStage::PreservingLiveDatabase);
+  // mid-swap still says what to look for. The record must be durable before
+  // the first file moves: if either write fails, nothing is renamed and the
+  // worker is reopened so RTWiki keeps serving.
+  let recorded = operation
+    .pre_restore(&pre_restore)
+    .and_then(|()| operation.enter(RestoreStage::PreservingLiveDatabase));
+  if let Err(detail) = recorded {
+    let reopen_error = match worker.reopen(deadline).await {
+      Ok(()) => {
+        operation.worker_state(JournalWorkerState::Reopened);
+        None
+      }
+      Err(err) => Some(err.to_string()),
+    };
+    return RestoreOutcome::Err(RestoreFailure::SwapFailed {
+      detail: format!(
+        "The restore could not record its recovery state ({detail}); the database was not changed."
+      ),
+      reopen_error,
+    });
+  }
 
   // 1. Move the current database aside, with its WAL sidecars. Nothing is
   //    deleted at any point in this function.
@@ -685,14 +703,16 @@ async fn run_restore(
     Ok(()) => {
       // Only after every preserved file moved: a rename failure must never
       // leave a misleading "copying" stage in the journal.
-      operation.enter(RestoreStage::CopyingCandidate);
+      // The recovery record (pre-restore name + preserving stage) is already
+      // durable, so this informational stage only logs on failure.
+      operation.note(RestoreStage::CopyingCandidate);
       copy_candidate(Arc::clone(&ops), staged.path().to_path_buf(), live.clone()).await
     }
     Err(error) => Err(error),
   };
 
   let Err(error) = swap else {
-    operation.enter(RestoreStage::Committing);
+    operation.note(RestoreStage::Committing);
     logger.info(
       "Database replaced from backup",
       &[
@@ -727,7 +747,7 @@ async fn run_restore(
   let mut rollback_failed = false;
   let mut rollback_error_detail: Option<String> = None;
   if ops.exists(&pre_restore) {
-    operation.enter(RestoreStage::RollingBack);
+    operation.note(RestoreStage::RollingBack);
     let rollback: std::io::Result<()> = (|| {
       // The partial `live` goes first. On Windows a rename over an existing
       // file succeeds, so moving the pre-restore main file into place would

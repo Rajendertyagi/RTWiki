@@ -39,8 +39,8 @@ async fn a_reopen_failure_after_a_successful_rollback_is_surfaced() {
   // Fail closed: the journal stays, so startup will not serve the corrupt DB.
   match read_restore_journal(&fx.data_dir()) {
     RestoreJournalRead::Valid(journal) => assert_eq!(
-      journal.stage(),
-      Some(RestoreStage::NeedsRecovery),
+      journal.stage,
+      RestoreStage::NeedsRecovery,
       "a closed worker that cannot reopen is a recovery state"
     ),
     other => panic!("expected the recovery journal: {other:?}"),
@@ -81,7 +81,7 @@ async fn a_reopen_failure_requests_shutdown_through_the_supervisor() {
   assert!(fx.worker.is_shutdown());
   match read_restore_journal(&fx.data_dir()) {
     RestoreJournalRead::Valid(journal) => {
-      assert_eq!(journal.stage(), Some(RestoreStage::NeedsRecovery));
+      assert_eq!(journal.stage, RestoreStage::NeedsRecovery);
       assert_eq!(journal.operation_id, operation.id());
     }
     other => panic!("expected the recovery journal: {other:?}"),

@@ -218,10 +218,7 @@ fn unique_pre_restore_path(data_dir: &Path, now: chrono::DateTime<chrono::Utc>) 
 fn ensure_fail_closed_journal(data_dir: &Path, preserved: &Path) {
   let existing = read_restore_journal(data_dir);
   if let RestoreJournalRead::Valid(journal) = &existing {
-    if journal
-      .stage()
-      .is_some_and(|stage| stage.may_have_changed_files())
-    {
+    if journal.stage.may_have_changed_files() {
       return;
     }
   }
@@ -232,7 +229,7 @@ fn ensure_fail_closed_journal(data_dir: &Path, preserved: &Path) {
   let journal = RestoreJournal {
     schema_version: RESTORE_JOURNAL_SCHEMA_VERSION,
     operation_id,
-    stage: RestoreStage::NeedsRecovery.as_str().to_string(),
+    stage: RestoreStage::NeedsRecovery,
     candidate_filename: None,
     pre_restore_filename: preserved
       .file_name()
@@ -383,7 +380,7 @@ mod tests {
       &super::super::operation::RestoreJournal {
         schema_version: super::super::operation::RESTORE_JOURNAL_SCHEMA_VERSION,
         operation_id: "11111111-1111-4111-8111-111111111111".to_string(),
-        stage: "needs_recovery".to_string(),
+        stage: RestoreStage::NeedsRecovery,
         candidate_filename: Some("rtwiki-backup-daily".to_string()),
         pre_restore_filename: None,
         worker_state: super::super::operation::JournalWorkerState::Closed,

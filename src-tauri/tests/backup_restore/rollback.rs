@@ -250,7 +250,7 @@ async fn a_failed_rollback_leaves_the_database_closed_and_says_so() {
 // ---------------------------------------------------------------------------
 
 /// The preserved main-database copies in `dir`.
-fn preserved_main_databases(dir: &Path) -> Vec<PathBuf> {
+pub(crate) fn preserved_main_databases(dir: &Path) -> Vec<PathBuf> {
   std::fs::read_dir(dir)
     .expect("data dir")
     .filter_map(|entry| entry.ok())
@@ -374,7 +374,7 @@ async fn a_panic_after_the_live_database_moved_needs_recovery_and_keeps_the_jour
       journal: Some(journal),
       ..
     } => {
-      assert_eq!(journal.stage(), Some(RestoreStage::NeedsRecovery));
+      assert_eq!(journal.stage, RestoreStage::NeedsRecovery);
       assert_eq!(journal.operation_id, operation.id());
     }
     other => panic!("expected the recovery journal: {other:?}"),

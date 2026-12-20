@@ -174,8 +174,8 @@ pub fn assess_restore_leftovers(data_dir: &Path) -> Option<RestoreLeftover> {
         })
       }
     }
-    RestoreJournalRead::Valid(journal) => match journal.stage() {
-      Some(RestoreStage::NeedsRecovery) => {
+    RestoreJournalRead::Valid(journal) => match journal.stage {
+      RestoreStage::NeedsRecovery => {
         // Recovery was recorded as required: a preserved copy with no live
         // database is the agreed interrupted state; a live database does not
         // override the journal (the user must verify it first).
@@ -208,7 +208,7 @@ pub fn assess_restore_leftovers(data_dir: &Path) -> Option<RestoreLeftover> {
           })
         }
       }
-      Some(stage) if stage.is_terminal() => {
+      stage if stage.is_terminal() => {
         if live {
           Some(RestoreLeftover::Completed {
             pre_restore,
@@ -227,7 +227,7 @@ pub fn assess_restore_leftovers(data_dir: &Path) -> Option<RestoreLeftover> {
           })
         }
       }
-      Some(stage) if stage.may_have_changed_files() => {
+      stage if stage.may_have_changed_files() => {
         if live {
           Some(RestoreLeftover::Ambiguous {
             pre_restore,
