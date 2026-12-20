@@ -5,6 +5,25 @@ use super::*;
 // The swap
 // ---------------------------------------------------------------------------
 
+/// Waits until the restore's durable journal reports `want`. The journal is
+/// written before a stage begins, so it is the operation's own progress
+/// signal - a deterministic barrier instead of a guessed sleep.
+async fn wait_for_journal_stage(data_dir: &Path, want: RestoreStage) {
+  let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+  loop {
+    if let RestoreJournalRead::Valid(journal) = read_restore_journal(data_dir) {
+      if journal.stage == want {
+        return;
+      }
+    }
+    assert!(
+      tokio::time::Instant::now() < deadline,
+      "the restore journal never reached {want:?}"
+    );
+    tokio::task::yield_now().await;
+  }
+}
+
 #[tokio::test]
 async fn restore_moves_the_database_and_its_wal_sidecars_aside() {
   let _guard = test_guard().await;
@@ -252,8 +271,9 @@ async fn a_restore_waits_for_a_held_settings_write_before_renaming() {
   };
 
   // The restore may stage and validate meanwhile, but it can never pass the
-  // worker close: no file is renamed and the operation does not finish.
-  tokio::time::sleep(Duration::from_millis(300)).await;
+  // worker close: it records `closing_database` first and then blocks on the
+  // held settings job. That recorded stage is the barrier.
+  wait_for_journal_stage(&fx.data_dir(), RestoreStage::ClosingDatabase).await;
   assert!(
     ops.renamed.lock().expect("renames").is_empty(),
     "no file may move while the settings job is held"

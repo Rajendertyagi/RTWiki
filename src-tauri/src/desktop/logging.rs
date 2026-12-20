@@ -177,11 +177,8 @@ mod tests {
   }
 
   fn test_root(label: &str) -> PathBuf {
-    let root = std::env::temp_dir().join(format!(
-      "rtwiki-shell-log-{label}-{}-{:?}",
-      std::process::id(),
-      std::thread::current().id()
-    ));
+    let root =
+      std::env::temp_dir().join(format!("rtwiki-shell-log-{label}-{}", uuid::Uuid::new_v4()));
     let _ = std::fs::remove_dir_all(&root);
     root
   }

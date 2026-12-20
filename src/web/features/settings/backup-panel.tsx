@@ -6,7 +6,7 @@ import {
 } from '@rtwiki/shared/constants'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { UI_TEXT } from '../../config/index.js'
-import { useRestoreOperation } from '../../hooks/use-restore-operation.js'
+import { isRestoreActive, useRestoreOperation } from '../../hooks/use-restore-operation.js'
 import {
   type BackupFailure,
   type BackupOverview,
@@ -212,6 +212,10 @@ export function BackupPanel(): JSX.Element {
     )
   }
 
+  // The operation a "running" banner may describe: `unresolved` alone also
+  // covers `outcome-unknown`, which has its own banner.
+  const activeRestore = isRestoreActive(restore.operation) ? restore.operation : null
+
   return (
     <Stack gap="md">
       <Text size="xs" c="dimmed">
@@ -224,9 +228,14 @@ export function BackupPanel(): JSX.Element {
         </Alert>
       )}
 
-      {restore.unresolved && restore.operation !== null && (
+      {/*
+        Only an operation still starting or running is "running". `unresolved`
+        also covers `outcome-unknown`, which has its own banner below: keying
+        this one on `unresolved` alone showed both at once.
+      */}
+      {restore.unresolved && activeRestore !== null && (
         <Alert color="yellow" data-testid="backup-restore-running">
-          {UI_TEXT.backupRestoreRunning.replace('{stage}', restore.operation.stage)}
+          {UI_TEXT.backupRestoreRunning.replace('{stage}', activeRestore.stage)}
         </Alert>
       )}
 

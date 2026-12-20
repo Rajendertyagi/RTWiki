@@ -26,6 +26,8 @@ Confidence labels: **VERIFIED** (read from code/config/tests) · **DOCUMENTED** 
 - Phase 0 closed: inventory/baseline `e3c0d29`; sidecar retirement and the legacy Bun backup fixture `50a903f`; Bun backend + TS surface deletion, docs and dev flow `e7e2674`; browser baseline `a09ea56`; `AGENTS.md` pointer refresh and lifecycle-test fix `dc6654e`.
 - Before that: the Phase 10 batch (`5b04837`), Phase 9 (`d17e960`), Phase 8 (`4132d70` onward), Phase 5/6/7 (`bacb233`), the Step-4 modularization workflow (`0bfb38d`), and the original migration phases 0-10.
 
+**Commit range note:** `b3a9df7` (dead re-exports and stale legacy comments in the shell and web) is an out-of-band cleanup commit that sits inside the Phase 1 commit range; it is not part of the Phase 1 restore/lifecycle work unit.
+
 **Where we are:** Phase 1 in progress. P1.1 and P1.2 are done. **P1.3 is next (not started):** shell settings through `DbWorker` (close-behaviour cache, coalesced geometry with a bounded flush in shutdown, no raw SQLite after startup, unique temp roots). Then P1.4 + P2.1 (supervised restore, journal, operation IDs/status route, shell recovery UX). Phases 2-6 follow.
 
 **Verification state:** `cargo test --locked` debug **840 passed / 1 ignored**; `cargo test --release --locked` **814 / 1** (Phase 0 tree); `bun test` **1977 / 0**; embedded-Rust Playwright 933 passed / 32 failed, of which **16 are deterministic pre-existing failures** recorded in `docs/API_ROUTE_INVENTORY.md` (not Phase 0 regressions; revisit after the Phase 3 editor work). clippy, fmt, format:check, lint, typecheck and verify-docs are green.

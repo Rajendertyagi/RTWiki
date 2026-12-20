@@ -93,9 +93,8 @@ async fn bootstrap_theme_values_match_web_sources() {
   // teal[5] for warm-stone dark) and the 260px min-width from
   // `src/web/config/index.ts:162`.
   let dir = std::env::temp_dir().join(format!(
-    "rtwiki-bootstrap-test-{}-{}",
-    std::process::id(),
-    "theme-values"
+    "rtwiki-bootstrap-test-theme-values-{}",
+    uuid::Uuid::new_v4()
   ));
   let _ = std::fs::remove_dir_all(&dir);
   std::fs::create_dir_all(&dir).expect("theme dir");

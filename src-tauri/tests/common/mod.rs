@@ -103,6 +103,25 @@ use tower::ServiceExt;
 
 pub(crate) const TIMEOUT: Duration = Duration::from_secs(120);
 
+/// Waits until a shutdown has closed restore admission. At that point it is
+/// parked on an in-progress restore's permit, which is exactly what the
+/// embedded restore tests assert before releasing the restore. The gate's own
+/// state is the barrier; no sleep guesses how long the shutdown needs.
+pub async fn wait_for_shutdown_to_quiesce() {
+  use rtwiki_lib::features::backup::{restore_gate, RestoreAdmission};
+  let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+  loop {
+    if restore_gate().admission() == RestoreAdmission::Quiescing {
+      return;
+    }
+    assert!(
+      tokio::time::Instant::now() < deadline,
+      "the shutdown never closed restore admission"
+    );
+    tokio::task::yield_now().await;
+  }
+}
+
 pub(crate) const HOST: &str = "127.0.0.1:8080";
 
 pub(crate) const ORIGIN: &str = "http://127.0.0.1:8080";

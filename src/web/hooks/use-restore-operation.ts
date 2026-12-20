@@ -45,9 +45,17 @@ let startupCheckInFlight = false
  */
 let generation = 0
 
-/** The operation is still moving towards an outcome (worth polling). */
+/**
+ * The operation is still moving towards an outcome (worth polling, and the
+ * only state a "running" banner describes). Exported so the panel and the
+ * poller share one definition of active.
+ */
+export function isRestoreActive(operation: RestoreOperation | null): boolean {
+  return operation !== null && (operation.state === 'starting' || operation.state === 'running')
+}
+
 function isActive(operation: RestoreOperation): boolean {
-  return operation.state === 'starting' || operation.state === 'running'
+  return isRestoreActive(operation)
 }
 
 /** Restore must stay disabled until a definite succeeded/failed state. */

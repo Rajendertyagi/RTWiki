@@ -166,17 +166,25 @@ async fn a_shutdown_that_cannot_close_in_time_is_reported_and_keeps_the_marker()
   };
   assert!(lifecycle.mark_listener_ready());
 
-  // One long job holds the worker past the deadline.
+  // One long job holds the worker past the deadline. It is released only
+  // after the shutdown's bounded close has given up, so no sleep has to guess
+  // when the job started.
+  let (entered_tx, entered_rx) = tokio::sync::oneshot::channel::<()>();
+  let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
   let worker = fx.worker.clone();
   let slow = tokio::spawn(async move {
     worker
-      .submit(|_conn| {
-        std::thread::sleep(Duration::from_millis(400));
+      .submit(move |_conn| {
+        let _ = entered_tx.send(());
+        let _ = release_rx.recv();
         Ok(())
       })
       .await
   });
-  tokio::time::sleep(Duration::from_millis(20)).await;
+  tokio::time::timeout(TEST_TIMEOUT, entered_rx)
+    .await
+    .expect("the held job started")
+    .expect("entered signal");
 
   let result = lifecycle.request_shutdown(Duration::from_millis(50)).await;
   match result {
@@ -193,9 +201,12 @@ async fn a_shutdown_that_cannot_close_in_time_is_reported_and_keeps_the_marker()
   // A failed close is not a clean exit: the marker must survive so the next
   // run still reports the unclean shutdown.
   assert!(fx.marker().exists());
+  release_tx.send(()).expect("release the held job");
   let _ = slow.await;
-  // Let the detached worker finish draining before the fixture is dropped.
-  tokio::time::sleep(Duration::from_millis(500)).await;
+  // The timed-out close was detached; a second close joins its completion
+  // deterministically instead of sleeping and hoping the drain finished.
+  let close = fx.worker.close(Duration::from_secs(10)).await;
+  assert!(close.closed, "{close:?}");
 }
 
 #[tokio::test]

@@ -1,21 +1,11 @@
 use super::*;
 use serde_json::json;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-
-static COUNTER: AtomicU64 = AtomicU64::new(0);
 
 fn temp_root(label: &str) -> PathBuf {
-  let nanos = std::time::SystemTime::now()
-    .duration_since(std::time::UNIX_EPOCH)
-    .map(|d| d.as_nanos())
-    .unwrap_or(0);
   let path = std::env::temp_dir().join(format!(
-    "rtwiki-logging-test-{}-{}-{}-{}",
-    label,
-    std::process::id(),
-    nanos,
-    COUNTER.fetch_add(1, Ordering::SeqCst)
+    "rtwiki-logging-test-{label}-{}",
+    uuid::Uuid::new_v4()
   ));
   std::fs::create_dir_all(&path).expect("create temp root");
   path

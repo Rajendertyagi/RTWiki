@@ -213,7 +213,7 @@ mod tests {
     let base = std::env::temp_dir();
     let garbage_path = base.join(format!(
       "rtwiki-integrity-garbage-{}.sqlite",
-      std::process::id()
+      uuid::Uuid::new_v4()
     ));
     std::fs::write(&garbage_path, b"this is not a database").expect("write garbage");
     let conn = Connection::open(&garbage_path).expect("open garbage lazily");
@@ -225,7 +225,7 @@ mod tests {
     // reports non-ok rows, and both must be refused.
     let truncated_path = base.join(format!(
       "rtwiki-integrity-truncated-{}.sqlite",
-      std::process::id()
+      uuid::Uuid::new_v4()
     ));
     {
       let conn = Connection::open(&truncated_path).expect("create valid db");

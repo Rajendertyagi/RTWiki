@@ -163,6 +163,9 @@ beforeAll(() => {
   globals.MouseEvent = dom.window.MouseEvent
   globals.navigator = dom.window.navigator
   globals.IS_REACT_ACT_ENVIRONMENT = true
+  globals.requestAnimationFrame = (cb: FrameRequestCallback): number =>
+    dom.window.setTimeout(() => cb(Date.now()), 0) as unknown as number
+  globals.cancelAnimationFrame = (id: number): void => dom.window.clearTimeout(id)
   console.error = () => {}
   globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) =>
     fetchHandler({ url: String(input), init })) as typeof fetch
@@ -174,6 +177,8 @@ afterAll(() => {
   globalThis.MouseEvent = realMouseEvent
   globalThis.navigator = realNavigator
   globals.IS_REACT_ACT_ENVIRONMENT = realActEnvironment
+  delete globals.requestAnimationFrame
+  delete globals.cancelAnimationFrame
   console.error = realConsoleError
 })
 
@@ -556,4 +561,102 @@ describe('useRestoreOperation ambiguous acceptance', () => {
       mounted.cleanup()
     }
   })
+})
+
+// ---------------------------------------------------------------------------
+// The panel's restore banners (the double-banner bug)
+// ---------------------------------------------------------------------------
+
+function backupOverview(): unknown {
+  return {
+    backups: [],
+    settings: {
+      slots: {
+        daily: { enabled: true, intervalHours: 24, lastRunAt: null },
+        weekly: { enabled: true, intervalHours: 168, lastRunAt: null },
+        monthly: { enabled: true, intervalHours: 720, lastRunAt: null }
+      }
+    },
+    due: [],
+    filenames: {
+      daily: 'rtwiki-backup-daily',
+      weekly: 'rtwiki-backup-weekly',
+      monthly: 'rtwiki-backup-monthly'
+    }
+  }
+}
+
+interface MountedPanel {
+  container: HTMLElement
+  cleanup: () => Promise<void>
+}
+
+/** Mounts the real BackupPanel over the stubbed fetch and shared DOM. */
+async function mountBackupPanel(): Promise<MountedPanel> {
+  reactModule = await import('react')
+  const React = reactModule
+  const { act } = await actEnvironment()
+  const { MantineProvider } = await import('@mantine/core')
+  const { createRoot } = await import('react-dom/client')
+  const { BackupPanel } = await import('../src/web/features/settings/backup-panel.js')
+  const container = dom.window.document.createElement('div')
+  dom.window.document.body.appendChild(container)
+  const root = createRoot(container)
+  await act(async () => {
+    root.render(
+      React.createElement(MantineProvider, { env: 'test' }, React.createElement(BackupPanel))
+    )
+  })
+  await settle()
+  return {
+    container,
+    cleanup: async () => {
+      await act(async () => {
+        root.unmount()
+      })
+      container.remove()
+    }
+  }
+}
+
+describe('BackupPanel restore banners', () => {
+  // `outcome-unknown` is unresolved too, which is exactly what made the
+  // running banner render beside it. Each state may produce at most one.
+  const cases = [
+    { state: 'starting', running: true, unknown: false, failed: false },
+    { state: 'running', running: true, unknown: false, failed: false },
+    { state: 'outcome-unknown', running: false, unknown: true, failed: false },
+    { state: 'failed', running: false, unknown: false, failed: true }
+  ] as const
+
+  for (const expected of cases) {
+    it(`shows the matching banner only for ${expected.state}`, async () => {
+      fetchHandler = ({ url }) => {
+        if (url === '/api/backup') return Promise.resolve(jsonResponse(backupOverview()))
+        if (url === '/api/backup/restore/status') {
+          return Promise.resolve(
+            jsonResponse({ operation: operation('banner-operation', expected.state) })
+          )
+        }
+        return Promise.reject(new Error(`unexpected fetch: ${url}`))
+      }
+
+      const mounted = await mountBackupPanel()
+      try {
+        const has = (testId: string): boolean =>
+          mounted.container.querySelector(`[data-testid="${testId}"]`) !== null
+        expect(has('backup-restore-running')).toBe(expected.running)
+        expect(has('backup-restore-outcome-unknown')).toBe(expected.unknown)
+        expect(has('backup-restore-failed')).toBe(expected.failed)
+        const shown = [
+          'backup-restore-running',
+          'backup-restore-outcome-unknown',
+          'backup-restore-failed'
+        ].filter(has)
+        expect(shown.length).toBeLessThanOrEqual(1)
+      } finally {
+        await mounted.cleanup()
+      }
+    })
+  }
 })

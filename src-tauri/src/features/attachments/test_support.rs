@@ -5,17 +5,13 @@
 use crate::core::db::DbWorker;
 use crate::core::logging::create_console_logger;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-static COUNTER: AtomicU64 = AtomicU64::new(0);
-
 fn temp_root(label: &str) -> PathBuf {
   let dir = std::env::temp_dir().join(format!(
-    "rtwiki-attachments-test-{label}-{}-{}",
-    std::process::id(),
-    COUNTER.fetch_add(1, Ordering::SeqCst)
+    "rtwiki-attachments-test-{label}-{}",
+    uuid::Uuid::new_v4()
   ));
   let _ = std::fs::remove_dir_all(&dir);
   std::fs::create_dir_all(&dir).expect("create temp root");

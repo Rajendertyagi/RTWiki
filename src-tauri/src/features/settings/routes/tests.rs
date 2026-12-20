@@ -29,11 +29,7 @@ fn set_directory_mtime(dir: &std::path::Path, time: std::time::SystemTime) {
 
 /// A fresh, unique themes directory per test.
 fn themes_dir(tag: &str) -> std::path::PathBuf {
-  let dir = std::env::temp_dir().join(format!(
-    "rtwiki-themes-{tag}-{}-{:?}",
-    std::process::id(),
-    std::thread::current().id()
-  ));
+  let dir = std::env::temp_dir().join(format!("rtwiki-themes-{tag}-{}", uuid::Uuid::new_v4()));
   let _ = std::fs::remove_dir_all(&dir);
   std::fs::create_dir_all(&dir).expect("themes dir");
   dir

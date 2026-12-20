@@ -90,7 +90,7 @@ async fn a_panicking_restore_defers_the_http_shutdown_until_settlement() {
         .await
     })
   };
-  tokio::time::sleep(Duration::from_millis(100)).await;
+  common::wait_for_shutdown_to_quiesce().await;
   assert!(
     !shutdown.is_finished(),
     "the shutdown waits for the restore's settlement"

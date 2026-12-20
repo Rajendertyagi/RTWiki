@@ -880,16 +880,13 @@ impl WorkerCore {
 mod lifecycle_tests {
   use super::*;
   use crate::core::logging::{create_console_logger, LogContext, Logger};
-  use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+  use std::sync::atomic::{AtomicBool, Ordering};
   use std::sync::{Arc, Mutex};
-
-  static COUNTER: AtomicU64 = AtomicU64::new(0);
 
   fn temp_dir(label: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
-      "rtwiki-handle-test-{label}-{}-{}",
-      std::process::id(),
-      COUNTER.fetch_add(1, Ordering::SeqCst)
+      "rtwiki-handle-test-{label}-{}",
+      uuid::Uuid::new_v4()
     ));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("create temp dir");
