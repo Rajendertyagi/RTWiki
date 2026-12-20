@@ -318,3 +318,17 @@ Mounted at `/api/client-errors` and `/api/client-debug-events`. Neither is in Op
 3. `POST /api/pages/{id}/restore` answers `500` for expired recovery data while sibling routes answer `410` (§8 note 19).
 4. `/api/ai/tools` and `/api/shutdown/token` are themselves absent from the OpenAPI document; only feature operations are documented.
 5. There is no operation-id/status protocol for restore yet (`POST /api/backup/restore` is synchronous over the outcome), which P1.4/P2.1 will change; the inventory records today's contract.
+
+## Pre-existing embedded-Rust browser baseline (Phase 0, recorded 2026-12-20)
+
+Command: `$env:PLAYWRIGHT_PORT='8188'; bun --bun x playwright test` (embedded Rust shell).
+
+- Full suite: **933 passed / 32 failed** (1.6 h).
+- Rerun of those 32: 16 passed (load/timing flakes) / 16 failed.
+- Rerun of the 16: **16 failed again, same names** - deterministic on this tree.
+
+Classification: pre-existing defects, not Phase 0 regressions. Phase 0 changed no UI code (comments/constants only in `src/web`), none of these specs changed, `git log -- src/web` shows the last frontend commits predate Phase 0, and earlier CI runs already showed browser failures against the Rust backend. To be re-checked after the Phase 3 editor/Shiki overhaul.
+
+The 16 tracked failures: `block-movement` (resize ceiling), `code-note-languages` (JSON token spans), `diagram-template-bar-layout` (family colours, 2), `diagram-template-fidelity` (eventmodeling sizes), `diagram-templates` (bar dropdown, keyboard focus, chooser focus), `rich-note` (diagnostics id - see harness note), `sidebar-filter` (restore visibility), `stability-regressions` (Refresh Preview selection, workspace restore), `tree-dnd` (active page preserved, roots beyond window), `tree-foundation-spike` (keyboard navigation), `visual-blocks` (template picker starter source).
+
+Harness note: the `rich-note` diagnostics case is not a Rust bug - `tests/browser/rich-note.pwspec.ts:367` reads `resolve('logs','rtwiki.log')` in the repo root, while `scripts/serve-browser-tests.ts` stages `RTWiki.exe` under `%TEMP%\rtwiki-playwright-rust` with its logs at `<stage>/logs` (only `data/` is junctioned, `:143,151`). Fix the spec's log path when that case is picked up.
