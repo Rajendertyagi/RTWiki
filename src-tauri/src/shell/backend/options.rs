@@ -82,15 +82,6 @@ pub enum BackendError {
     old_port: u16,
     reason: String,
   },
-  #[error(
-    "Failed to restart on port {port}: {reason}. Reconnecting on port {old_port} failed too: {rollback}. Reopen RTWiki."
-  )]
-  RestartFailed {
-    port: u16,
-    old_port: u16,
-    reason: String,
-    rollback: String,
-  },
   #[error("{0}")]
   InterruptedRestore(String),
   #[error("{0}")]

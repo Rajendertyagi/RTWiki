@@ -92,12 +92,18 @@ function adopt(operation: RestoreOperation, poll = true): void {
     unresolved: isUnresolved(operation),
     error: operation.state === 'failed' ? 'restore-failed' : null
   })
-  if (poll && isActive(operation)) schedulePoll()
+  // An unresolved operation is polled even when its state is already
+  // `outcome-unknown` (an ambiguous 202): the status endpoint is how it is
+  // reconciled. A poll that comes back unreachable stops scheduling.
+  if (poll && isUnresolved(operation)) schedulePoll()
 }
 
 async function poll(): Promise<void> {
   const polled = snapshot.operation
-  if (polled === null || !isActive(polled)) return
+  // Polls any unresolved operation (including an ambiguous acceptance), but
+  // never one whose outcome was already declared unknown by an unreachable
+  // poll -- that one is not retried automatically.
+  if (polled === null || !snapshot.unresolved) return
   const polledGeneration = generation
   const result = await fetchRestoreStatus(polled.operationId)
   // Stale: another operation was adopted while this request was in flight.

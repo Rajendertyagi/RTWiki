@@ -678,25 +678,36 @@ impl Registry {
     Ok(operation)
   }
 
-  /// Releases the slot and retains the full terminal status. Returns the data
-  /// directory whose durable record still has to be updated.
-  fn take_finished(&mut self, operation: &std::sync::Arc<RestoreOperation>) -> Option<PathBuf> {
+  /// Whether `operation` owns the slot, with the data directory whose durable
+  /// record still has to be written. Does **not** release the slot: a second
+  /// restore must not start before the completed id is durable.
+  fn prepare_finish(&self, operation: &std::sync::Arc<RestoreOperation>) -> Option<PathBuf> {
+    let is_active = self
+      .active
+      .as_ref()
+      .is_some_and(|active| std::sync::Arc::ptr_eq(active, operation));
+    // Only a settled operation is retained: an unsettled one keeps its slot.
+    if !is_active || operation.settlement().is_none() {
+      return None;
+    }
+    Some(operation.data_dir.clone())
+  }
+
+  /// Releases the slot after its durable record was written, retaining the
+  /// full terminal status for an explicit-id poll.
+  fn release_finished(&mut self, operation: &std::sync::Arc<RestoreOperation>) {
     let is_active = self
       .active
       .as_ref()
       .is_some_and(|active| std::sync::Arc::ptr_eq(active, operation));
     if !is_active {
-      return None;
+      return;
     }
     self.active = None;
-    let status = operation.snapshot();
-    // Only a settled operation is retained: an unsettled one keeps its slot.
-    status.settlement.as_ref()?;
-    self.completed.push_back(status);
+    self.completed.push_back(operation.snapshot());
     while self.completed.len() > RETAINED_OPERATIONS {
       self.completed.pop_front();
     }
-    Some(operation.data_dir.clone())
   }
 
   /// Records that the durable history cannot be trusted: no further restore is
@@ -751,23 +762,28 @@ pub async fn begin_restore_operation(
   lock_registry().begin(data_dir, requested_id, history)
 }
 
-/// Releases the restore slot once the supervisor settled and appends the id to
-/// the durable record, so a delayed duplicate cannot run a second restore. The
-/// disk write runs on the blocking pool (never under the registry lock); a
-/// failure refuses further restores instead of only logging.
+/// Releases the restore slot once the supervisor settled, but only **after**
+/// the completed id is durable: the slot stays taken (a second restore is
+/// refused) while the record is written, and the write runs on the blocking
+/// pool, never under the registry lock. A write failure keeps the slot
+/// unreusable for restores (history unavailable) instead of only logging.
 pub async fn finish_restore_operation(operation: &std::sync::Arc<RestoreOperation>) {
-  let Some(data_dir) = lock_registry().take_finished(operation) else {
+  let Some(data_dir) = lock_registry().prepare_finish(operation) else {
     return;
   };
   let operation_id = operation.id().to_string();
   let result =
     tokio::task::spawn_blocking(move || persist_completed_id(&data_dir, &operation_id)).await;
-  match result {
-    Ok(Ok(())) => {}
-    Ok(Err(detail)) => lock_registry().record_history_failure(detail),
-    Err(err) => lock_registry()
-      .record_history_failure(format!("the restore history write task failed: {err}")),
+  let failure = match result {
+    Ok(Ok(())) => None,
+    Ok(Err(detail)) => Some(detail),
+    Err(err) => Some(format!("the restore history write task failed: {err}")),
+  };
+  let mut registry = lock_registry();
+  if let Some(detail) = failure {
+    registry.record_history_failure(detail);
   }
+  registry.release_finished(operation);
 }
 
 /// The live status of an operation in this process: the active operation, or a
@@ -1001,8 +1017,9 @@ mod tests {
     operation.settle(RestoreSettlement::Finished(RestoreOutcome::Ok {
       pre_restore_path: PathBuf::from("rtwiki.pre-restore-x.sqlite"),
     }));
-    let data_dir = first_run.take_finished(&operation).expect("finished");
+    let data_dir = first_run.prepare_finish(&operation).expect("prepared");
     persist_completed_id(&data_dir, operation.id()).expect("persist");
+    first_run.release_finished(&operation);
     match read_completed_operations(dir.path()) {
       CompletedOperationsRead::Valid(ids) => assert!(
         ids.contains(&id),
@@ -1029,7 +1046,7 @@ mod tests {
         read_completed_operations(dir.path()),
       )
       .expect("a new operation");
-    let _ = restarted.take_finished(&next);
+    let _ = restarted.prepare_finish(&next);
   }
 
   /// A history record that exists but cannot be trusted refuses admission:
@@ -1077,7 +1094,7 @@ mod tests {
         read_completed_operations(dir.path()),
       )
       .expect("admitted");
-    let _ = registry.take_finished(&operation);
+    let _ = registry.prepare_finish(&operation);
   }
 
   /// A history write that fails is surfaced by refusing further restores:
@@ -1097,12 +1114,13 @@ mod tests {
     operation.settle(RestoreSettlement::Finished(RestoreOutcome::Ok {
       pre_restore_path: PathBuf::from("rtwiki.pre-restore-x.sqlite"),
     }));
-    let data_dir = registry.take_finished(&operation).expect("finished");
+    let data_dir = registry.prepare_finish(&operation).expect("prepared");
     // A directory at the temp name makes the atomic write fail.
     std::fs::create_dir(dir.path().join(RESTORE_OPERATIONS_TEMP_FILENAME))
       .expect("block the temp file");
     let detail = persist_completed_id(&data_dir, operation.id()).expect_err("the write fails");
     registry.record_history_failure(detail);
+    registry.release_finished(&operation);
 
     match registry.begin(
       dir.path().to_path_buf(),
@@ -1150,5 +1168,57 @@ mod tests {
       operation.settlement().is_some(),
       "and the supervisor's real outcome is recorded"
     );
+  }
+
+  /// The completed id is durable before the slot can be reused: a second
+  /// restore stays refused until the record was written, so a runtime teardown
+  /// right after a successful restore cannot lose the duplicate guard.
+  #[tokio::test]
+  async fn a_completed_id_is_durable_before_the_slot_is_reusable() {
+    let dir = TempDir::new("history-order");
+    let id = uuid::Uuid::new_v4().to_string();
+    let mut registry = Registry::default();
+    let operation = registry
+      .begin(
+        dir.path().to_path_buf(),
+        Some(id.clone()),
+        CompletedOperationsRead::Absent,
+      )
+      .expect("the first restore is admitted");
+    operation.settle(RestoreSettlement::Finished(RestoreOutcome::Ok {
+      pre_restore_path: PathBuf::from("rtwiki.pre-restore-x.sqlite"),
+    }));
+
+    let data_dir = registry.prepare_finish(&operation).expect("prepared");
+    // Still owned: a second restore cannot start before the record is written.
+    match registry.begin(
+      dir.path().to_path_buf(),
+      None,
+      CompletedOperationsRead::Absent,
+    ) {
+      Err(BeginRestoreError::Overlapping { .. }) => {}
+      other => panic!("the slot must not be reusable yet: {other:?}"),
+    }
+
+    persist_completed_id(&data_dir, operation.id()).expect("durable");
+    registry.release_finished(&operation);
+
+    // Now the record exists and the slot is reusable; the duplicate is refused.
+    match registry.begin(
+      dir.path().to_path_buf(),
+      Some(id),
+      CompletedOperationsRead::Absent,
+    ) {
+      Err(BeginRestoreError::Duplicate { .. }) => {}
+      other => panic!("the duplicate must be refused: {other:?}"),
+    }
+    let next = registry
+      .begin(
+        dir.path().to_path_buf(),
+        None,
+        CompletedOperationsRead::Absent,
+      )
+      .expect("the slot is reusable");
+    let _ = registry.prepare_finish(&next);
   }
 }

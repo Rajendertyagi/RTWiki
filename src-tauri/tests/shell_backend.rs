@@ -445,12 +445,39 @@ async fn a_failed_rebind_keeps_the_old_listener_serving() {
   }
   let message = error.to_string();
   assert!(message.contains(&format!("still running on port {old_port}")));
+  // The replacement was bound first and failed, so the working server was
+  // never stopped: it still answers on the old port.
   assert_eq!(
     probe_existing_instance(HOST, old_port),
     ExistingInstanceProbe::Detected {
       url: format!("http://{HOST}:{old_port}/")
     },
-    "the rollback must restore the old listener"
+    "an occupied destination leaves the existing server serving"
+  );
+
+  let outcome = backend
+    .shutdown(Lifecycle::default_shutdown_deadline())
+    .await;
+  assert!(matches!(outcome, ShutdownOutcome::Ok { .. }), "{outcome:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn restarting_on_the_same_port_is_a_no_op() {
+  let fixture = Fixture::new(true);
+  let backend = start_running(&fixture).await;
+  let port = backend.current_port();
+
+  let bound = backend
+    .restart_on_port(port, LISTENER_DRAIN_TIMEOUT)
+    .await
+    .expect("the same healthy port is a no-op");
+  assert_eq!(bound, port);
+  assert_eq!(
+    probe_existing_instance(HOST, port),
+    ExistingInstanceProbe::Detected {
+      url: format!("http://{HOST}:{port}/")
+    },
+    "the listener was not disturbed"
   );
 
   let outcome = backend

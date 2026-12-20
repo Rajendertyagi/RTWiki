@@ -108,9 +108,8 @@ fn restore_previous_database_with(
   }
 
   // From here files move. The fail-closed journal is guaranteed before the
-  // first move, so even a failed rollback below cannot let startup mistake a
-  // mixed live path for a settled restore.
-  ensure_fail_closed_journal(data_dir, &preserved);
+  // first move: if it cannot be persisted, nothing is touched.
+  ensure_fail_closed_journal(data_dir, &preserved)?;
 
   let live_main = data_dir.join(DATABASE_FILENAME);
   let aside = unique_pre_restore_path(data_dir, now);
@@ -214,12 +213,13 @@ fn unique_pre_restore_path(data_dir: &Path, now: chrono::DateTime<chrono::Utc>) 
 
 /// Guarantees a journal that makes startup refuse if the moves below are left
 /// half-done: an existing journal already in a file-changing stage is kept,
-/// otherwise one is written at `needs_recovery`.
-fn ensure_fail_closed_journal(data_dir: &Path, preserved: &Path) {
+/// otherwise one is written at `needs_recovery`. An error aborts the recovery
+/// **before** any file moves.
+fn ensure_fail_closed_journal(data_dir: &Path, preserved: &Path) -> Result<(), String> {
   let existing = read_restore_journal(data_dir);
   if let RestoreJournalRead::Valid(journal) = &existing {
     if journal.stage.may_have_changed_files() {
-      return;
+      return Ok(());
     }
   }
   let operation_id = match existing {
@@ -237,9 +237,9 @@ fn ensure_fail_closed_journal(data_dir: &Path, preserved: &Path) {
     worker_state: JournalWorkerState::Closed,
     updated_at: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
   };
-  if let Err(err) = write_restore_journal(data_dir, &journal) {
-    log::warn!("The restore recovery journal could not be written: {err}");
-  }
+  write_restore_journal(data_dir, &journal).map_err(|err| {
+    format!("the restore recovery journal could not be written ({err}); no file was moved")
+  })
 }
 
 #[cfg(test)]
@@ -492,5 +492,30 @@ mod tests {
     );
     assert!(!second.exists());
     assert_eq!(std::fs::read(&first).expect("earlier"), b"earlier copy");
+  }
+
+  /// A journal that cannot be written aborts the recovery before any file move.
+  #[tokio::test]
+  async fn a_journal_write_failure_aborts_recovery_before_moving_anything() {
+    let dir = TempDir::new("journal-blocked");
+    let previous = make_database(dir.path(), "Previous").await;
+    let close = previous.close(std::time::Duration::from_secs(10)).await;
+    assert!(close.closed);
+    let preserved = dir
+      .path()
+      .join("rtwiki.pre-restore-2026-01-01T00-00-00-000Zrtwiki.sqlite");
+    std::fs::rename(dir.path().join(DATABASE_FILENAME), &preserved).expect("preserve");
+    // A directory at the journal's temp name makes the atomic write fail.
+    std::fs::create_dir(dir.path().join("restore-journal.json.tmp"))
+      .expect("block the journal temp file");
+
+    let error = restore_previous_database(dir.path(), chrono::Utc::now(), console().as_ref())
+      .expect_err("the recovery must abort when its state cannot be recorded");
+    assert!(error.contains("could not be written"), "{error}");
+    // Nothing moved: the preserved database is untouched and no aside copy
+    // was created.
+    assert!(preserved.exists());
+    assert!(!dir.path().join(DATABASE_FILENAME).exists());
+    assert_eq!(preserved_main_files(dir.path()).len(), 1);
   }
 }

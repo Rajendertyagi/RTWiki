@@ -159,12 +159,16 @@ export async function startRestore(
       state?: RestoreState
       reason?: { kind: string; operationId?: string }
     }>(res)
-    if (res.status === 202 && body?.ok === true && body.operationId) {
+    if (res.status === 202) {
+      // A 202 is an acceptance whatever its body says -- an unreadable or
+      // incomplete body must never become a hard failure that invites a
+      // retry. Keep the id we sent and let the status endpoint reconcile the
+      // unknown outcome.
       return {
         ok: true,
-        operationId: body.operationId,
-        stage: body.stage ?? 'accepted',
-        state: body.state ?? 'starting'
+        operationId: body?.operationId ?? operationId,
+        stage: body?.stage ?? 'unknown',
+        state: body?.state ?? 'outcome-unknown'
       }
     }
     return { ok: false, reason: body?.reason ?? { kind: `restore-failed-${res.status}` } }

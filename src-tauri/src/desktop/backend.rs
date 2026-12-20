@@ -469,16 +469,19 @@ pub(crate) async fn restart_server(app: AppHandle, port: u16) -> Result<(), Stri
       }
       // Reload the WebView on the new origin. The frontend also navigates
       // after its own health check; doing it here covers a frontend that did
-      // not, and both target the same URL.
+      // not. A failure is reported explicitly: the listener has already moved,
+      // so the window is the only thing left on the old, dead port.
       if let Some(window) = main_window(&app) {
-        match loopback_url(bound).parse() {
-          Ok(url) => {
-            if let Err(err) = window.navigate(url) {
-              log::error!("Failed to navigate to the restarted server: {err}");
-            }
-          }
-          Err(err) => log::error!("Invalid restarted server URL: {err}"),
-        }
+        let url: tauri::Url = loopback_url(bound).parse().map_err(|err| {
+          format!(
+            "RTWiki is now listening on port {bound}, but its URL is invalid ({err}). Reopen RTWiki."
+          )
+        })?;
+        window.navigate(url).map_err(|err| {
+          format!(
+            "RTWiki is now listening on port {bound}, but the window could not be reloaded ({err}). Reload the window or reopen RTWiki."
+          )
+        })?;
       }
       Ok(())
     }

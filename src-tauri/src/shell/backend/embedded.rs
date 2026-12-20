@@ -111,9 +111,12 @@ impl EmbeddedBackend {
     outcome
   }
 
-  /// Stops the current listener, binds `port`, and updates the live port the
-  /// settings API reports. If the new bind fails the old port is rebound and
-  /// a typed error says where RTWiki is still reachable.
+  /// Rebind the listener to `port` without ever stopping the working server
+  /// first: the replacement is bound on the requested port *before* the old
+  /// listener is touched. An occupied port therefore leaves the existing
+  /// server serving and answers the typed [`BackendError::RestartRefused`].
+  /// The same healthy port is a no-op. Updates the live port the settings API
+  /// reports.
   pub async fn restart_on_port(
     &self,
     port: u16,
@@ -126,33 +129,42 @@ impl EmbeddedBackend {
       ));
     }
     let old_port = self.current_port();
-    self.listener.stop(drain_timeout).await;
-    match self.listener.start(port, self.router.clone()).await {
-      Ok(bound) => {
-        self.state.set_current_port(bound);
-        log::info!("RTWiki backend listening on http://{}:{bound}", self.host());
-        Ok(bound)
-      }
-      Err(err) => {
-        let reason = err.to_string();
-        match self.listener.start(old_port, self.router.clone()).await {
-          Ok(bound) => {
-            self.state.set_current_port(bound);
-            Err(BackendError::RestartRefused {
-              port,
-              old_port: bound,
-              reason,
-            })
-          }
-          Err(rollback) => Err(BackendError::RestartFailed {
-            port,
-            old_port,
-            reason,
-            rollback: rollback.to_string(),
-          }),
-        }
-      }
+    if self.listener.is_listening() && port == old_port {
+      log::info!("RTWiki backend already listening on port {port}; nothing to restart");
+      return Ok(old_port);
     }
+    // Bind the replacement FIRST. Until this succeeds the running server is
+    // untouched, so an occupied port is a refusal, not an outage.
+    let prepared = match self.listener.bind(port).await {
+      Ok(prepared) => prepared,
+      Err(err) => {
+        let reason = if err.kind() == std::io::ErrorKind::AddrInUse {
+          format!("port {port} is already in use")
+        } else {
+          err.to_string()
+        };
+        return Err(BackendError::RestartRefused {
+          port,
+          old_port,
+          reason,
+        });
+      }
+    };
+    let bound = prepared.port();
+    if !self
+      .listener
+      .install(prepared, self.router.clone(), drain_timeout)
+      .await
+    {
+      return Err(BackendError::RestartRefused {
+        port,
+        old_port,
+        reason: "the previous HTTP listener is still draining".to_string(),
+      });
+    }
+    self.state.set_current_port(bound);
+    log::info!("RTWiki backend listening on http://{}:{bound}", self.host());
+    Ok(bound)
   }
 }
 

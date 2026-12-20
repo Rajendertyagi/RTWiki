@@ -247,7 +247,7 @@ async fn supervise_restore(
     let operation = Arc::clone(&operation);
     tokio::spawn(async move {
       match task.await {
-        Ok(outcome) => settle_finished(&recovery_dir, &operation, outcome).await,
+        Ok(outcome) => settle_finished(&recovery_worker, &recovery_dir, &operation, outcome).await,
         Err(join) => {
           recover_task_failure(
             &recovery_worker,
@@ -312,6 +312,7 @@ async fn supervise_restore(
 /// live database missing after the swap started is a recovery state, not a
 /// settled failure.
 async fn settle_finished(
+  worker: &Arc<DbWorker>,
   data_dir: &Path,
   operation: &RestoreOperation,
   outcome: RestoreOutcome,
@@ -339,24 +340,26 @@ async fn settle_finished(
       }
     }
   };
-  if disk.live && reopen_error.is_none() {
-    // The live file exists and the worker was reopened: the body's own outcome
-    // stays the contract.
+  // A file existing is not a serving wiki: it must be a usable database
+  // (`quick_check` + the `pages` table) AND the worker must be running again.
+  // Anything else would leave the server alive on a closed -- or empty --
+  // database, so it is a recovery state: the journal stays and the shutdown
+  // signal stops the server.
+  if may_settle_as_finished(&disk, worker.is_shutdown()) {
     return RestoreSettlement::Finished(outcome);
   }
-  // Either the live database is missing, or it exists but the worker could not
-  // be reopened. A settled *failure* would delete the journal and leave the
-  // server running on a permanently closed worker, so this is a recovery
-  // state: the journal stays and the shutdown signal stops the server.
-  let detail = match reopen_error {
-    Some(err) => format!(
-      "{detail} The database could not be reopened after the failed restore ({err}); the recovery copies were preserved. Restart RTWiki to recover."
-    ),
-    None => format!(
-      "{detail} The live database is missing; the recovery copies were preserved. Restart RTWiki to recover."
-    ),
+  let reason = if let Some(err) = reopen_error {
+    format!("the database could not be reopened after the failed restore ({err})")
+  } else if !disk.live_usable {
+    "the live database is missing or unusable".to_string()
+  } else {
+    "the database worker is not serving".to_string()
   };
-  RestoreSettlement::NeedsRecovery { detail }
+  RestoreSettlement::NeedsRecovery {
+    detail: format!(
+      "{detail} {reason}; the recovery copies were preserved. Restart RTWiki to recover."
+    ),
+  }
 }
 
 /// Converts an abnormal task end (`JoinError`) into a classified settlement.
@@ -466,6 +469,14 @@ async fn recover_task_failure(
       stage
     ),
   }
+}
+
+/// Whether a failed restore may be reported as an ordinary failure: the live
+/// database must be a usable database (`quick_check` + the `pages` table) AND
+/// the worker must be serving again. A mere file, or a closed worker beside a
+/// fine file, is a recovery state.
+fn may_settle_as_finished(disk: &RestoreDiskState, worker_shutdown: bool) -> bool {
+  disk.live_usable && !worker_shutdown
 }
 
 /// What a restore left on disk when it ended abnormally (or ambiguously).
@@ -897,4 +908,31 @@ async fn copy_candidate(
   tokio::task::spawn_blocking(move || ops.copy(&source, &destination).map(|_| ()))
     .await
     .map_err(|err| std::io::Error::other(format!("restore copy task failed: {err}")))?
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  fn disk(live: bool, live_usable: bool) -> RestoreDiskState {
+    RestoreDiskState {
+      live,
+      live_usable,
+      pre_restore: Vec::new(),
+      partial: None,
+      staged: None,
+    }
+  }
+
+  /// A live file is not a serving database: settlement needs a usable database
+  /// AND a running worker, otherwise it must fail closed.
+  #[test]
+  fn only_a_usable_live_database_with_a_serving_worker_settles_as_finished() {
+    assert!(may_settle_as_finished(&disk(true, true), false));
+    // A live-but-unusable database is a recovery state.
+    assert!(!may_settle_as_finished(&disk(true, false), false));
+    // So is a closed worker beside a usable file.
+    assert!(!may_settle_as_finished(&disk(true, true), true));
+    assert!(!may_settle_as_finished(&disk(false, false), false));
+  }
 }

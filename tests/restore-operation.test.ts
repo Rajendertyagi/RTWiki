@@ -1,4 +1,5 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, jest } from 'bun:test'
+import { startRestore } from '../src/web/services/backup-api.js'
 import type { RestoreOperationController } from '../src/web/hooks/use-restore-operation.js'
 import {
   __resetRestoreOperationForTests,
@@ -183,8 +184,7 @@ afterEach(() => {
   __resetRestoreOperationForTests()
 })
 
-describe('useRestoreOperation', () => {
-  it('surfaces a polled failure and keeps it distinct from outcome-unknown', async () => {
+describe('useRestoreOperation', () => {  it('surfaces a polled failure and keeps it distinct from outcome-unknown', async () => {
     let startedId: string | null = null
     fetchHandler = ({ url, init }) => {
       if (url === '/api/backup/restore' && init?.method === 'POST') {
@@ -389,5 +389,18 @@ describe('useRestoreOperation', () => {
     } finally {
       mounted.cleanup()
     }
+  })
+})
+
+describe('startRestore', () => {
+  it('treats a malformed 202 as an unknown outcome carrying the sent id, never a hard failure', async () => {
+    fetchHandler = () => Promise.resolve(new Response('not json', { status: 202 }))
+    const result = await startRestore('rtwiki-backup-daily', 'token', 'sent-operation-id')
+    expect(result).not.toBeNull()
+    if (result === null || !result.ok) {
+      throw new Error(`a 202 must not be a failure: ${JSON.stringify(result)}`)
+    }
+    expect(result.operationId).toBe('sent-operation-id')
+    expect(result.state).toBe('outcome-unknown')
   })
 })

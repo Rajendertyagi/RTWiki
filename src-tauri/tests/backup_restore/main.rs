@@ -313,7 +313,7 @@ async fn wait_for_restore_state(operation_id: &str, expected: &str) {
   loop {
     if let Some(status) = rtwiki_lib::features::backup::live_restore_status(Some(operation_id)) {
       if status.state() == expected {
-        return;
+        break;
       }
     }
     assert!(
@@ -321,6 +321,18 @@ async fn wait_for_restore_state(operation_id: &str, expected: &str) {
       "restore {operation_id} never reached state {expected}"
     );
     tokio::time::sleep(Duration::from_millis(10)).await;
+  }
+  if expected == "succeeded" || expected == "failed" {
+    // The supervisor records the settlement just before it releases the
+    // process-wide slot (after writing the durable record). Drain it so the
+    // next test in this binary starts with a free slot.
+    while rtwiki_lib::features::backup::live_restore_status(None).is_some() {
+      assert!(
+        std::time::Instant::now() < deadline,
+        "restore slot was never released"
+      );
+      tokio::time::sleep(Duration::from_millis(5)).await;
+    }
   }
 }
 
