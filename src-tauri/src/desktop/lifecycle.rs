@@ -293,11 +293,11 @@ mod tests {
       backend: Arc::new(BackendSlot::new()),
       port: Mutex::new(0),
       quitting: Mutex::new(true),
-      last_geometry_save: Mutex::new(std::time::Instant::now()),
+      geometry: Arc::new(crate::geom::GeometrySaver::new()),
       close_prompt_signal: ClosePromptSignal::new(),
       close_prompt_open: Mutex::new(None),
       window_revealed: AtomicBool::new(false),
-      close_behavior: Mutex::new(CloseBehavior::Ask),
+      close_behavior: Arc::new(Mutex::new(CloseBehavior::Ask)),
       shutdown_done: AtomicBool::new(true),
     }
   }

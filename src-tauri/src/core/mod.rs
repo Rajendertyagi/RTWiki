@@ -23,8 +23,8 @@ pub use config::{
   MAX_SCHEDULE_JSON_BODY_BYTES, MAX_USER_PORT, MIN_BACKUP_INTERVAL_HOURS, MIN_USER_PORT,
   RENDER_COMPILER_WORKER_PATH, SETTINGS_KEY_AI_TOOLS, SETTINGS_KEY_BACKUP_SLOTS,
   SETTINGS_KEY_CLOSE_BEHAVIOR, SETTINGS_KEY_COLOR_SCHEME, SETTINGS_KEY_REMEMBER_CLOSE_CHOICE,
-  SETTINGS_KEY_SERVER_PORT, SETTINGS_KEY_THEME_ID, SHUTDOWN_FULL_SAVE_TIMEOUT_MS,
-  SHUTDOWN_TOKEN_HEADER,
+  SETTINGS_KEY_SERVER_PORT, SETTINGS_KEY_THEME_ID, SETTINGS_KEY_WINDOW_GEOMETRY,
+  SHUTDOWN_FULL_SAVE_TIMEOUT_MS, SHUTDOWN_TOKEN_HEADER,
 };
 pub use error::{
   forbidden_response, internal_error_response, json_error, json_error_with_code,
@@ -34,7 +34,7 @@ pub use logging::{
   create_console_logger, create_logger, sanitize_path_for_log, ConsoleLogger, FileLogger, LogLevel,
   Logger, LoggerOptions, PathRedactionContext, SharedLogger,
 };
-pub use state::AppState;
+pub use state::{AppState, DesktopSettingsObserver};
 
 /// The time left until `end`, or zero once it has passed. One definition for
 /// staged operations that share a single deadline instead of granting every

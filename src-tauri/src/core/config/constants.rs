@@ -102,6 +102,9 @@ pub const SETTINGS_KEY_BACKUP_SLOTS: &str = "backup.slots";
 pub const SETTINGS_KEY_THEME_ID: &str = "appearance.themeId";
 pub const SETTINGS_KEY_COLOR_SCHEME: &str = "appearance.colorScheme";
 pub const SETTINGS_KEY_AI_TOOLS: &str = "ai.tools";
+/// Saved window geometry. Shell-only: read and written through the DB worker
+/// by the desktop shell (`geom.rs`), never through the settings API.
+pub const SETTINGS_KEY_WINDOW_GEOMETRY: &str = "window.geometry";
 
 /// Bounded time allowed for the full save at shutdown, in milliseconds
 /// (`SHUTDOWN_FULL_SAVE_TIMEOUT_MS`).

@@ -18,7 +18,7 @@ use crate::core::error::Result;
 use crate::core::logging::{LoggerOptions, SharedLogger};
 use crate::documents::worker::ParserWorkerPool;
 use crate::features::import::service::PreviewStore;
-use crate::features::settings::repo::{self, AiToolsSettings, AppearanceSettings};
+use crate::features::settings::repo::{self, AiToolsSettings, AppearanceSettings, DesktopSettings};
 use crate::features::system::diagnostics::{
   RateLimiter, RotatingDebugEventSink, SharedDebugEventSink,
 };
@@ -28,6 +28,14 @@ use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 use tokio_util::sync::CancellationToken;
+
+/// A shell-supplied listener for a successful desktop-settings write. The
+/// desktop shell keeps an in-memory close-behaviour cache that Alt+F4 and the
+/// taskbar close read synchronously, so it must never lag the stored value;
+/// the shell installs one through
+/// [`AppState::with_desktop_settings_observer`]. `None` in headless tests and
+/// the browser build.
+pub type DesktopSettingsObserver = Arc<dyn Fn(&DesktopSettings) + Send + Sync>;
 
 /// Shared backend state, injected into every handler/middleware.
 pub struct AppState {
@@ -96,6 +104,9 @@ pub struct AppState {
   /// application instance, never a process global. The directory scan runs
   /// on the blocking pool; the lock is held only around one entry.
   pub theme_list_cache: Arc<ThemeListCache>,
+  /// Notified after `PUT /api/settings/desktop` stored a new value, so the
+  /// desktop shell's close-behaviour cache is never stale.
+  desktop_settings_observer: Option<DesktopSettingsObserver>,
 }
 
 impl AppState {
@@ -147,6 +158,7 @@ impl AppState {
       frontend_root,
       configured_host_lowercase,
       themes_dir,
+      desktop_settings_observer: None,
     }
   }
 
@@ -185,6 +197,26 @@ impl AppState {
   pub fn with_debug_event_sink(mut self, sink: SharedDebugEventSink) -> Self {
     self.debug_event_sink = sink;
     self
+  }
+
+  /// Installs the desktop shell's observer for successful desktop-settings
+  /// writes (tests inject a recorder; the embedded backend passes the shell's
+  /// close-behaviour cache updater).
+  pub fn with_desktop_settings_observer(
+    mut self,
+    observer: Option<DesktopSettingsObserver>,
+  ) -> Self {
+    self.desktop_settings_observer = observer;
+    self
+  }
+
+  /// Notifies the installed desktop-settings observer, if any. Called only
+  /// after the database write succeeded, so the shell cache never changes on
+  /// a refused write.
+  pub fn notify_desktop_settings(&self, settings: &DesktopSettings) {
+    if let Some(observer) = &self.desktop_settings_observer {
+      observer(settings);
+    }
   }
 
   /// The configured bind host, admitted by the Host allowlist alongside

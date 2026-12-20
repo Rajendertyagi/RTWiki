@@ -30,6 +30,7 @@ impl Lifecycle {
       schedule_check_interval,
       schedule_kickoff,
       stop_accepting,
+      flush_shell_settings,
       existing_instance_probe,
       restore_gate,
       backup_gate,
@@ -232,6 +233,7 @@ impl Lifecycle {
         port,
         schedule: Mutex::new(schedule),
         stop_accepting,
+        flush_shell_settings,
         stopped: AtomicBool::new(false),
         restore_gate: restore_gate
           .unwrap_or_else(|| crate::features::backup::restore_gate().clone()),

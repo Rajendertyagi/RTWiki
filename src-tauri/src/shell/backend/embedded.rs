@@ -1,5 +1,6 @@
 use super::listener::ListenerControl;
 use super::options::BackendError;
+use crate::core::db::DbWorker;
 use crate::core::state::AppState;
 use crate::shell::lifecycle::{Lifecycle, ShutdownOutcome};
 use axum::Router;
@@ -53,6 +54,14 @@ impl EmbeddedBackend {
   /// True once the database worker has begun shutdown (test/observability).
   pub fn database_is_closed(&self) -> bool {
     self.state.db.is_shutdown()
+  }
+
+  /// The database worker this backend owns. The desktop shell attaches its
+  /// geometry writer and close-behaviour refresh here; a borrowed or failed
+  /// start has no worker, so shell settings are never written into another
+  /// instance's database.
+  pub fn database(&self) -> Arc<DbWorker> {
+    Arc::clone(&self.state.db)
   }
 
   /// The token→shutdown glue the shell watcher runs: waits for the HTTP

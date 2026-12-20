@@ -196,3 +196,229 @@ async fn a_second_restore_of_the_same_slot_is_possible() {
   assert!(second.is_ok(), "{second:?}");
   assert_eq!(page_titles(&fx.database_path()), ["Kept"]);
 }
+
+/// P1.3: a settings-style worker job that is already running when a restore
+/// starts is drained before any file moves. The restore closes the worker
+/// first, and the close waits for the in-flight job - so the database cannot
+/// be renamed out from under an open job.
+#[tokio::test]
+async fn a_restore_waits_for_a_held_settings_write_before_renaming() {
+  let _guard = test_guard().await;
+  let fx = make_fixture();
+  insert_page(&fx.worker, "p1", "Kept").await;
+  take_backup(&fx).await;
+
+  // One worker job writing a shell setting, held on the worker thread.
+  let (entered_tx, entered_rx) = tokio::sync::oneshot::channel::<()>();
+  let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+  let holder = fx.worker.clone();
+  let held = tokio::spawn(async move {
+    holder
+      .submit(move |conn| {
+        let _ = entered_tx.send(());
+        let _ = release_rx.recv();
+        conn.execute(
+          "INSERT INTO settings (key, value) VALUES ('window.geometry', '{\"x\":1}') \
+           ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+          [],
+        )?;
+        Ok(())
+      })
+      .await
+  });
+  tokio::time::timeout(Duration::from_secs(5), entered_rx)
+    .await
+    .expect("the settings write started")
+    .expect("entered signal");
+
+  let ops = Arc::new(RecordingOps::new());
+  let restore = {
+    let worker = fx.worker.clone();
+    let data_dir = fx.data_dir();
+    let logger = shared_logger(&fx.logger);
+    let ops = ops.clone();
+    tokio::spawn(async move {
+      perform_restore_with(
+        worker,
+        data_dir,
+        "rtwiki-backup-daily".to_string(),
+        logger,
+        chrono::Utc::now(),
+        ops,
+        DEADLINE,
+      )
+      .await
+    })
+  };
+
+  // The restore may stage and validate meanwhile, but it can never pass the
+  // worker close: no file is renamed and the operation does not finish.
+  tokio::time::sleep(Duration::from_millis(300)).await;
+  assert!(
+    ops.renamed.lock().expect("renames").is_empty(),
+    "no file may move while the settings job is held"
+  );
+  assert!(
+    !restore.is_finished(),
+    "the restore must wait for the held settings job"
+  );
+
+  release_tx.send(()).expect("release the settings job");
+  held.await.expect("held task").expect("held job");
+  let outcome = restore.await.expect("restore task");
+  assert!(matches!(outcome, RestoreOutcome::Ok { .. }), "{outcome:?}");
+  assert!(
+    !ops.renamed.lock().expect("renames").is_empty(),
+    "the restore renamed after the release"
+  );
+  assert_eq!(page_titles(&fx.database_path()), ["Kept"]);
+}
+
+/// Real file operations that pause on the candidate copy: the swap window,
+/// after the worker was closed and the live database renamed aside, with the
+/// restore's swap guard held.
+struct PausingOps {
+  entered: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+  release: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+}
+
+impl PausingOps {
+  fn new() -> (
+    Self,
+    tokio::sync::oneshot::Receiver<()>,
+    std::sync::mpsc::Sender<()>,
+  ) {
+    let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    (
+      Self {
+        entered: Mutex::new(Some(entered_tx)),
+        release: Mutex::new(Some(release_rx)),
+      },
+      entered_rx,
+      release_tx,
+    )
+  }
+}
+
+impl RestoreFileOps for PausingOps {
+  fn exists(&self, path: &Path) -> bool {
+    RealRestoreFileOps.exists(path)
+  }
+  fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+    RealRestoreFileOps.rename(from, to)
+  }
+  fn copy(&self, from: &Path, to: &Path) -> io::Result<u64> {
+    if let Some(entered) = self.entered.lock().expect("entered").take() {
+      let _ = entered.send(());
+      if let Some(release) = self.release.lock().expect("release").take() {
+        let _ = release.recv();
+      }
+    }
+    RealRestoreFileOps.copy(from, to)
+  }
+  fn remove_file(&self, path: &Path) -> io::Result<()> {
+    RealRestoreFileOps.remove_file(path)
+  }
+  // The default `copy_is_blocking` (false) keeps the pause on the restore
+  // task, so the test can act while it is held.
+}
+
+/// P1.3 swap boundary: while a restore is inside the swap (worker closed,
+/// live database renamed aside, candidate copy in progress), the shell's
+/// settings paths must fall back promptly instead of opening a raw handle
+/// against the changing path - and the restore must not be disturbed.
+///
+/// Covered here: the worker-backed primitives the shell uses (the desktop
+/// read behind the close behaviour, the raw geometry write). The Tauri
+/// wrappers (`GeometrySaver`, `refresh_close_behavior`) are private to the
+/// shell crate and are unit-tested in `geom.rs`/`desktop/window.rs`; no shell
+/// runtime path opens a raw SQLite connection any more (only the pre-worker
+/// startup port probe does).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn shell_settings_fall_back_promptly_during_the_swap() {
+  use std::time::Instant;
+
+  let _guard = test_guard().await;
+  let fx = make_fixture();
+  insert_page(&fx.worker, "p1", "Kept").await;
+  take_backup(&fx).await;
+  // A stored close behaviour, so a successful read would be distinguishable.
+  fx.worker
+    .submit(|conn| {
+      conn.execute(
+        "INSERT INTO settings (key, value) VALUES ('desktop.closeBehavior', '\"minimize\"') \
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        [],
+      )?;
+      Ok(())
+    })
+    .await
+    .expect("seed close behaviour");
+
+  let (ops, entered, release) = PausingOps::new();
+  let restore = {
+    let worker = fx.worker.clone();
+    let data_dir = fx.data_dir();
+    let logger = shared_logger(&fx.logger);
+    let ops: Arc<dyn RestoreFileOps> = Arc::new(ops);
+    tokio::spawn(async move {
+      perform_restore_with(
+        worker,
+        data_dir,
+        "rtwiki-backup-daily".to_string(),
+        logger,
+        chrono::Utc::now(),
+        ops,
+        DEADLINE,
+      )
+      .await
+    })
+  };
+
+  // The pause is the candidate copy: the worker has been closed and the live
+  // database renamed aside, so the path is genuinely changing.
+  tokio::time::timeout(Duration::from_secs(10), entered)
+    .await
+    .expect("the restore reached the swap")
+    .expect("entered signal");
+  assert!(restore_gate().is_swapping(), "the swap flag is held");
+  assert!(
+    !fx.database_path().exists(),
+    "the live database is moved aside"
+  );
+
+  // The shell's close-behaviour read and geometry write, attempted while
+  // the swap holds the path. Both go through the worker only.
+  let started = Instant::now();
+  let close_behavior =
+    rtwiki_lib::features::settings::service::read_desktop_settings(&fx.worker).await;
+  let geometry_saved = rtwiki_lib::features::settings::repo::write_setting_raw(
+    &fx.worker,
+    rtwiki_lib::core::config::SETTINGS_KEY_WINDOW_GEOMETRY,
+    "{\"x\":1,\"y\":2,\"width\":800,\"height\":600,\"maximized\":false}",
+  )
+  .await;
+  let elapsed = started.elapsed();
+  assert!(
+    close_behavior.is_err(),
+    "the closed worker cannot answer; the shell keeps its remembered value: {close_behavior:?}"
+  );
+  assert!(!geometry_saved, "the geometry write is refused, not fatal");
+  assert!(
+    elapsed < Duration::from_secs(1),
+    "both fall back promptly instead of waiting on the swap: {elapsed:?}"
+  );
+  // Nothing opened the live path: it is still absent, so no empty database
+  // was recreated behind the restore's back.
+  assert!(
+    !fx.database_path().exists(),
+    "no raw handle touched the changing path"
+  );
+  assert!(!restore.is_finished(), "the restore was not disturbed");
+
+  release.send(()).expect("release the swap");
+  let outcome = restore.await.expect("restore task");
+  assert!(matches!(outcome, RestoreOutcome::Ok { .. }), "{outcome:?}");
+  assert_eq!(page_titles(&fx.database_path()), ["Kept"]);
+}

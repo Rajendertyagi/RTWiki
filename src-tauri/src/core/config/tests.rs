@@ -138,6 +138,7 @@ fn backup_intervals_and_settings_keys_are_the_shared_values() {
   assert_eq!(SETTINGS_KEY_THEME_ID, "appearance.themeId");
   assert_eq!(SETTINGS_KEY_COLOR_SCHEME, "appearance.colorScheme");
   assert_eq!(SETTINGS_KEY_AI_TOOLS, "ai.tools");
+  assert_eq!(SETTINGS_KEY_WINDOW_GEOMETRY, "window.geometry");
   assert_eq!(LOG_MAX_BYTES, 1_000_000);
   assert_eq!(LOG_MAX_ROTATED_FILES, 3);
 }

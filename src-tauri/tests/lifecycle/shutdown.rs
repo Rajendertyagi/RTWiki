@@ -644,3 +644,132 @@ async fn an_active_scheduled_vacuum_is_interrupted_and_shutdown_stays_prompt() {
   );
   assert!(fx.worker.is_shutdown());
 }
+
+// ---------------------------------------------------------------------------
+// Shell settings flush (P1.3)
+// ---------------------------------------------------------------------------
+
+/// The shell's final settings write is awaited after the restore barrier
+/// commits and before the listener drain, and shutdown does not proceed until
+/// it finished.
+#[tokio::test]
+async fn the_shell_settings_flush_runs_before_the_listener_drain() {
+  let fx = make_fixture();
+  let events: Arc<Mutex<Vec<&'static str>>> = Arc::new(Mutex::new(Vec::new()));
+
+  let mut options = fx.options(free_port());
+  let flush_events = events.clone();
+  options.flush_shell_settings = Some(Arc::new(move || {
+    let events = flush_events.clone();
+    Box::pin(async move {
+      // A real DB write takes time; the drain must wait for it.
+      tokio::time::sleep(Duration::from_millis(100)).await;
+      events.lock().expect("events").push("flush");
+      Ok(())
+    })
+  }));
+  let drain_events = events.clone();
+  options.stop_accepting = Some(Arc::new(move || {
+    let events = drain_events.clone();
+    Box::pin(async move {
+      events.lock().expect("events").push("drain");
+      Ok(())
+    })
+  }));
+
+  let outcome = Lifecycle::start(options).await.expect("start");
+  let StartupOutcome::Started { lifecycle, .. } = outcome else {
+    panic!("expected start");
+  };
+  let result = lifecycle
+    .request_shutdown(Lifecycle::default_shutdown_deadline())
+    .await;
+  assert!(matches!(result, ShutdownOutcome::Ok { .. }), "{result:?}");
+  assert_eq!(
+    *events.lock().expect("events"),
+    ["flush", "drain"],
+    "the flush must finish before the listener drain starts"
+  );
+  assert_eq!(fx.logger.count("shutdown_settings_flushed"), 1);
+}
+
+/// A flush that never returns is bounded by the shared pre-close budget,
+/// logged as a warning, and shutdown still closes the database.
+#[tokio::test]
+async fn a_hanging_shell_settings_flush_is_bounded_and_shutdown_still_closes() {
+  let fx = make_fixture();
+  let mut options = fx.options(free_port());
+  options.flush_shell_settings = Some(Arc::new(|| {
+    Box::pin(async {
+      tokio::time::sleep(Duration::from_secs(30)).await;
+      Ok(())
+    })
+  }));
+
+  let outcome = Lifecycle::start(options).await.expect("start");
+  let StartupOutcome::Started { lifecycle, .. } = outcome else {
+    panic!("expected start");
+  };
+  let started = Instant::now();
+  let result = lifecycle.request_shutdown(Duration::from_secs(1)).await;
+  assert!(
+    started.elapsed() < Duration::from_secs(2),
+    "the hanging flush is bounded: {:?}",
+    started.elapsed()
+  );
+  assert!(
+    matches!(
+      result,
+      ShutdownOutcome::Ok {
+        full_save_ok: Some(true)
+      }
+    ),
+    "{result:?}"
+  );
+  assert_eq!(fx.logger.count("shutdown_settings_flush_timeout"), 1);
+  assert!(fx.worker.is_shutdown());
+}
+
+/// A restore still swapping the database defers the whole shutdown: the shell
+/// settings flush must never run against a database a restore owns.
+#[tokio::test]
+async fn a_deferred_shutdown_never_runs_the_shell_settings_flush() {
+  use rtwiki_lib::features::backup::RestoreGate;
+
+  let fx = make_fixture();
+  let gate = RestoreGate::new();
+  let mut options = fx.options(free_port());
+  options.restore_gate = Some(gate.clone());
+  let flushed = Arc::new(AtomicBool::new(false));
+  let flag = flushed.clone();
+  options.flush_shell_settings = Some(Arc::new(move || {
+    let flag = flag.clone();
+    Box::pin(async move {
+      flag.store(true, Ordering::SeqCst);
+      Ok(())
+    })
+  }));
+
+  let outcome = Lifecycle::start(options).await.expect("start");
+  let StartupOutcome::Started { lifecycle, .. } = outcome else {
+    panic!("expected start");
+  };
+  let held = gate.acquire().await.expect("restore admitted");
+  let deferred = lifecycle.request_shutdown(Duration::from_millis(50)).await;
+  assert!(
+    matches!(deferred, ShutdownOutcome::Deferred { .. }),
+    "{deferred:?}"
+  );
+  assert!(
+    !flushed.load(Ordering::SeqCst),
+    "a deferred shutdown must not run the flush"
+  );
+  drop(held);
+
+  // A later attempt completes and does run the hook.
+  let result = lifecycle
+    .request_shutdown(Lifecycle::default_shutdown_deadline())
+    .await;
+  assert!(matches!(result, ShutdownOutcome::Ok { .. }), "{result:?}");
+  assert!(flushed.load(Ordering::SeqCst));
+}

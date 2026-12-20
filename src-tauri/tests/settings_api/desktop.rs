@@ -126,3 +126,49 @@ async fn corrupt_stored_values_reset_on_read_only() {
     Some("\"bogus\"")
   );
 }
+
+// ---------------------------------------------------------------------------
+// Shell observer (P1.3): the close-behaviour cache follows a stored write
+// ---------------------------------------------------------------------------
+
+/// A successful PUT notifies the shell's observer exactly once with the
+/// stored value, and the worker read the shell refresh uses returns it.
+#[tokio::test]
+async fn a_successful_desktop_put_notifies_the_shell_observer() {
+  let fx = make_fixture();
+  let res = put_json(
+    &fx.router,
+    "/api/settings/desktop",
+    &json!({"closeBehavior": "minimize"}),
+  )
+  .await;
+  assert_eq!(res.status, StatusCode::OK, "{}", res.body);
+
+  assert_eq!(
+    fx.observed.values(),
+    vec![("minimize".to_string(), false)],
+    "the observer sees the stored value once"
+  );
+  let refreshed = settings_service::read_desktop_settings(&fx.worker)
+    .await
+    .expect("the worker still serves");
+  assert_eq!(refreshed.close_behavior, "minimize");
+}
+
+/// A refused PUT (validation, before any DB write) must leave the shell's
+/// remembered value alone.
+#[tokio::test]
+async fn a_refused_desktop_put_does_not_notify_the_shell_observer() {
+  let fx = make_fixture();
+  let res = put_json(
+    &fx.router,
+    "/api/settings/desktop",
+    &json!({"closeBehavior": "tray"}),
+  )
+  .await;
+  assert_eq!(res.status, StatusCode::BAD_REQUEST);
+  assert!(
+    fx.observed.values().is_empty(),
+    "a refused write must not update the shell cache"
+  );
+}

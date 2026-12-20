@@ -43,6 +43,8 @@ async fn a_restore_deferred_shutdown_leaves_the_backend_restartable_and_a_later_
     port: 0,
     schedule_check_interval: Some(Duration::from_secs(60)),
     schedule_kickoff: Some(Duration::from_secs(60)),
+    flush_shell_settings: None,
+    desktop_settings_observer: None,
   };
   let backend = match start_backend(&paths, options)
     .await

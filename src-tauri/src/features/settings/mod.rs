@@ -17,7 +17,7 @@ pub use repo::{
   read_backup_settings_core, read_desktop_settings_core, read_raw_core, read_server_port_core,
   read_setting_raw, write_ai_tools_settings_core, write_appearance_settings_core,
   write_backup_settings_core, write_desktop_settings_core, write_raw_core, write_server_port_core,
-  AiToolsSettings, AppearanceSettings, BackupSettings, BackupSlotSettings, DesktopSettings,
-  SettingsError, SettingsReadResult, SettingsResult,
+  write_setting_raw, AiToolsSettings, AppearanceSettings, BackupSettings, BackupSlotSettings,
+  DesktopSettings, SettingsError, SettingsReadResult, SettingsResult,
 };
 pub use routes::settings_router;

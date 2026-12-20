@@ -116,6 +116,37 @@ impl Lifecycle {
       .logger
       .info("Shutting down", &[("event", json!("shutdown"))]);
 
+    // The shell's last settings revision (window geometry) must reach the DB
+    // worker before it closes: awaited here, after admission has committed and
+    // before the listener drain, bounded by the shared pre-close budget. A
+    // deferred attempt returned above, so it never runs against a restore that
+    // still owns the database.
+    if let Some(flush_shell_settings) = &self.flush_shell_settings {
+      match tokio::time::timeout(remaining_until(pre_close_end), flush_shell_settings()).await {
+        Ok(Ok(())) => {
+          self.logger.info(
+            "Shell settings flushed",
+            &[("event", json!("shutdown_settings_flushed"))],
+          );
+        }
+        Ok(Err(error)) => {
+          self.logger.warn(
+            "Shell settings flush failed; continuing shutdown",
+            &[
+              ("event", json!("shutdown_settings_flush_failed")),
+              ("error", json!(error)),
+            ],
+          );
+        }
+        Err(_) => {
+          self.logger.warn(
+            "Shell settings flush did not finish before the shutdown deadline",
+            &[("event", json!("shutdown_settings_flush_timeout"))],
+          );
+        }
+      }
+    }
+
     // Phase 1: stop the backup timers and wait (bounded) for a run already in
     // flight -- it would otherwise log into the logger this sequence closes.
     // The wait keeps interrupting a running backup VACUUM: it holds a read

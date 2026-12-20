@@ -35,7 +35,7 @@ pub use raw::{read_raw_core, read_server_port_core, write_raw_core, write_server
 pub use reads::{
   default_ai_tools_settings, read_ai_tools_settings, read_ai_tools_settings_core,
   read_all_settings_core, read_appearance_settings, read_appearance_settings_core,
-  read_appearance_settings_with_available_core, read_setting_raw,
+  read_appearance_settings_with_available_core, read_setting_raw, write_setting_raw,
 };
 pub use validation::{
   is_close_behavior, is_record, is_valid_ai_tools_settings, is_valid_backup_interval,

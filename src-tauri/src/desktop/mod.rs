@@ -1,6 +1,6 @@
 //! Desktop shell modules (ADR-011): the Tauri window, tray, close lifecycle,
-//! the shell's own log file and the shell's synchronous settings access,
-//! split out of the crate root.
+//! the shell's own log file and the in-memory close-behaviour value, split out
+//! of the crate root.
 //!
 //! This module is private to the crate root. Each submodule is re-exported
 //! here so `lib.rs` keeps its original unqualified paths (`ShellState`,

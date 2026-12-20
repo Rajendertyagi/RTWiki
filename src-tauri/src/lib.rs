@@ -23,8 +23,10 @@
 //! Custom window chrome: on Windows the native title bar is removed
 //! (`decorations(false)`); the frontend renders its own title bar + tab strip
 //! via `<WindowChrome>` in `src/web/components/window-chrome.tsx`. Close
-//! behaviour is read fresh from Rust on every click via the
-//! `get_close_behavior` invoke command so Settings changes apply without restart.
+//! behaviour is held in a small in-memory cache that the backend refreshes
+//! through the DB worker (`get_close_behavior`) and updates after a successful
+//! settings write, so Settings changes apply without restart and the close
+//! handler never opens the database.
 //!
 //! The Rust-side `on_close_request` handler acts as a safety net: it fires
 //! whenever `win.close()` is called (including from the JS chrome), so the
@@ -223,23 +225,23 @@ pub fn run() {
       let no_open = no_open_arg;
       // Publish the handle for the panic hook's best-effort error dialog.
       set_panic_hook_app(app.handle().clone());
-      // The listening port and close behavior are Settings-managed (SQLite
-      // settings table). The port is probed read-only before the managed
-      // database is opened (`probePort`, `bootstrap.ts:235-262`), so a busy or
-      // missing DB can never block startup.
+      // The listening port is Settings-managed (SQLite settings table). The
+      // port is probed read-only before the managed database is opened
+      // (`probePort`, `bootstrap.ts:235-262`), so a busy or missing DB can
+      // never block startup. The close behaviour is NOT read here: the
+      // backend owns the database, the cache starts at the safe default and
+      // is refreshed once the backend publishes.
       let port = startup::probe_port(&paths.data_dir, port_override);
-      let remembered_behavior = close_behavior(&paths.exe_dir, CloseBehavior::Ask);
       app.manage(ShellState {
         paths: paths.clone(),
         backend: Arc::new(BackendSlot::new()),
         port: Mutex::new(port),
         quitting: Mutex::new(false),
-        // Allow the first move/resize event to save immediately.
-        last_geometry_save: Mutex::new(Instant::now() - geom::SAVE_THROTTLE),
+        geometry: Arc::new(geom::GeometrySaver::new()),
         close_prompt_signal: ClosePromptSignal::new(),
         close_prompt_open: Mutex::new(None),
         window_revealed: AtomicBool::new(false),
-        close_behavior: Mutex::new(remembered_behavior),
+        close_behavior: Arc::new(Mutex::new(CloseBehavior::Ask)),
         shutdown_done: AtomicBool::new(false),
       });
       log::info!("Shell listening port: {port}");
@@ -311,29 +313,17 @@ pub fn run() {
             }
             tauri::WindowEvent::CloseRequested { api, .. } => {
               let app = win.app_handle();
-              let (exe_dir, remembered) = match app.try_state::<ShellState>() {
-                Some(state) => (
-                  state.paths.exe_dir.clone(),
-                  state
-                    .close_behavior
-                    .lock()
-                    .ok()
-                    .map(|g| *g)
-                    .unwrap_or(CloseBehavior::Ask),
-                ),
-                None => (PathBuf::new(), CloseBehavior::Ask),
-              };
-              let behavior = close_behavior(&exe_dir, remembered);
-              if let Some(state) = app.try_state::<ShellState>() {
-                if let Ok(mut guard) = state.close_behavior.lock() {
-                  *guard = behavior;
-                }
-              }
+              // The backend owns the stored value; this handler only reads
+              // the in-memory cache (updated after startup, by
+              // `get_close_behavior`, and by the backend's observer after a
+              // successful settings write), so a close press never opens the
+              // database.
+              let behavior = cached_close_behavior(app);
 
               match behavior {
                 CloseBehavior::Minimize => {
                   api.prevent_close();
-                  geom::save_current(&exe_dir, &win);
+                  save_geometry(app);
                   let _ = win.hide();
                 }
                 CloseBehavior::Quit => {
@@ -367,7 +357,6 @@ pub fn run() {
                       // click during boot still shows the dialog.
                       let retry_app = app.clone();
                       let retry_win = win.clone();
-                      let retry_dir = exe_dir.clone();
                       std::thread::spawn(move || {
                         let ready = retry_app
                           .try_state::<ShellState>()
@@ -389,12 +378,12 @@ pub fn run() {
                         if let Some(state) = retry_app.try_state::<ShellState>() {
                           release_close_prompt(&state.close_prompt_open);
                         }
-                        geom::save_current(&retry_dir, &retry_win);
+                        save_geometry(&retry_app);
                         let _ = retry_win.hide();
                       });
                     }
                     ClosePromptClaim::Unavailable => {
-                      geom::save_current(&exe_dir, &win);
+                      save_geometry(app);
                       let _ = win.hide();
                     }
                   }

@@ -1,5 +1,6 @@
 use super::settings::CloseBehavior;
 use crate::core::config::{RuntimePaths, DEFAULT_PORT};
+use crate::geom::GeometrySaver;
 use crate::shell::backend::EmbeddedBackend;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Condvar, Mutex};
@@ -160,7 +161,9 @@ pub(crate) struct ShellState {
   pub(crate) backend: Arc<BackendSlot>,
   pub(crate) port: Mutex<u16>,
   pub(crate) quitting: Mutex<bool>,
-  pub(crate) last_geometry_save: Mutex<Instant>,
+  /// Coalesced window-geometry persistence through the backend's DB worker.
+  /// The writer is attached once the embedded backend owns the database.
+  pub(crate) geometry: Arc<GeometrySaver>,
   /// Set by the in-app close dialog on mount; without a listener, emitting a
   /// close request would show nothing and leave the press unanswered.
   pub(crate) close_prompt_signal: ClosePromptSignal,
@@ -169,8 +172,11 @@ pub(crate) struct ShellState {
   pub(crate) close_prompt_open: Mutex<Option<Instant>>,
   /// Guards the one-time reveal of the main window after the app page loads.
   pub(crate) window_revealed: AtomicBool,
-  /// Last-known close behavior, used as fallback when the DB read fails.
-  pub(crate) close_behavior: Mutex<CloseBehavior>,
+  /// Last-known close behavior, read synchronously by the close handler. The
+  /// backend owns the stored value; this cache is refreshed after startup,
+  /// on `get_close_behavior`, and by the backend's observer after a
+  /// successful settings write - never from a direct database connection.
+  pub(crate) close_behavior: Arc<Mutex<CloseBehavior>>,
   /// Makes graceful shutdown idempotent across window close, menu quit, restart
   /// and system shutdown (ExitRequested).
   pub(crate) shutdown_done: AtomicBool,

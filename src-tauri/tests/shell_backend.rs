@@ -71,6 +71,8 @@ impl Fixture {
       // Keep the backup timers out of the way; shutdown still stops them.
       schedule_check_interval: Some(Duration::from_secs(60)),
       schedule_kickoff: Some(Duration::from_secs(60)),
+      flush_shell_settings: None,
+      desktop_settings_observer: None,
     }
   }
 }

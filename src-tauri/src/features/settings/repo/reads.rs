@@ -4,7 +4,7 @@
 use super::backup::read_backup_settings_core;
 use super::desktop::read_desktop_settings_core;
 use super::models::{AiToolsSettings, AppearanceSettings, SettingsReadResult};
-use super::raw::{parse_json, read_raw_core, read_server_port_core};
+use super::raw::{parse_json, read_raw_core, read_server_port_core, write_raw_core};
 use super::validation::{
   is_close_behavior, is_record, is_valid_ai_tools_settings, is_valid_color_scheme,
   is_valid_theme_id, is_valid_user_port,
@@ -184,6 +184,19 @@ pub async fn read_setting_raw(worker: &DbWorker, key: &str) -> Option<String> {
     .await
     .ok()
     .flatten()
+}
+
+/// Generic raw key write through the worker (the write half of
+/// [`read_setting_raw`]): `false` when the worker is shut down or the upsert
+/// fails, so a caller can treat it as best-effort. The key is not validated
+/// here; only the shell's own geometry key uses it.
+pub async fn write_setting_raw(worker: &DbWorker, key: &str, value: &str) -> bool {
+  let key = key.to_string();
+  let value = value.to_string();
+  worker
+    .submit(move |conn| Ok(write_raw_core(conn, &key, &value).is_ok()))
+    .await
+    .unwrap_or(false)
 }
 
 /// Reads `ai.tools` through the worker. Errors only when the worker is

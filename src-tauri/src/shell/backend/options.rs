@@ -1,15 +1,23 @@
 use crate::core::config::{DEFAULT_HOST, DEFAULT_PORT};
+use crate::core::state::DesktopSettingsObserver;
+use crate::shell::lifecycle::FlushShellSettings;
 use std::path::PathBuf;
 use std::time::Duration;
 
 /// Options for [`start_backend`]. Schedule intervals default to the production
 /// values inside [`Lifecycle`]; tests pass long ones.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct BackendOptions {
   pub host: String,
   pub port: u16,
   pub schedule_check_interval: Option<Duration>,
   pub schedule_kickoff: Option<Duration>,
+  /// The shell's final settings write barrier, awaited during shutdown before
+  /// the database closes. `None` in headless tests.
+  pub flush_shell_settings: Option<FlushShellSettings>,
+  /// The shell's observer for a successful `PUT /api/settings/desktop`, so its
+  /// in-memory close-behaviour cache never lags the stored value.
+  pub desktop_settings_observer: Option<DesktopSettingsObserver>,
 }
 
 impl Default for BackendOptions {
@@ -19,7 +27,27 @@ impl Default for BackendOptions {
       port: DEFAULT_PORT,
       schedule_check_interval: None,
       schedule_kickoff: None,
+      flush_shell_settings: None,
+      desktop_settings_observer: None,
     }
+  }
+}
+
+// The two shell hooks are trait objects without `Debug`: report whether each
+// is installed instead of trying to print the closure.
+impl std::fmt::Debug for BackendOptions {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.debug_struct("BackendOptions")
+      .field("host", &self.host)
+      .field("port", &self.port)
+      .field("schedule_check_interval", &self.schedule_check_interval)
+      .field("schedule_kickoff", &self.schedule_kickoff)
+      .field("flush_shell_settings", &self.flush_shell_settings.is_some())
+      .field(
+        "desktop_settings_observer",
+        &self.desktop_settings_observer.is_some(),
+      )
+      .finish()
   }
 }
 

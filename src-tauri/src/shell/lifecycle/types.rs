@@ -20,6 +20,19 @@ pub type StopAccepting = Arc<
     + Sync,
 >;
 
+/// The shell's final settings-write barrier (P1.3): awaited right after the
+/// restore admission barrier commits and before the listener drain, so the
+/// last queued shell settings revision (window geometry) is submitted to the
+/// DB worker before it closes. Bounded by the caller's remaining pre-close
+/// budget; a failure or timeout is logged and shutdown continues. Same boxed
+/// future shape as [`StopAccepting`].
+pub type FlushShellSettings = Arc<
+  dyn Fn() -> std::pin::Pin<
+      Box<dyn std::future::Future<Output = std::result::Result<(), String>> + Send>,
+    > + Send
+    + Sync,
+>;
+
 /// Everything the headless lifecycle needs.
 pub struct LifecycleOptions {
   pub data_dir: PathBuf,
@@ -30,6 +43,8 @@ pub struct LifecycleOptions {
   pub schedule_check_interval: Option<Duration>,
   pub schedule_kickoff: Option<Duration>,
   pub stop_accepting: Option<StopAccepting>,
+  /// Last shell settings write barrier, awaited before the listener drain.
+  pub flush_shell_settings: Option<FlushShellSettings>,
   /// A running-copy probe the caller already took (the shell probes before
   /// opening the database); `None` makes [`Lifecycle::start`] probe itself.
   pub existing_instance_probe: Option<ExistingInstanceProbe>,
@@ -58,6 +73,7 @@ impl LifecycleOptions {
       schedule_check_interval: None,
       schedule_kickoff: None,
       stop_accepting: None,
+      flush_shell_settings: None,
       existing_instance_probe: None,
       restore_gate: None,
       backup_gate: None,
@@ -131,6 +147,8 @@ pub struct Lifecycle {
   pub(super) port: u16,
   pub(super) schedule: Mutex<Option<BackupSchedule>>,
   pub(super) stop_accepting: Option<StopAccepting>,
+  /// Last shell settings write barrier, run before the listener drain.
+  pub(super) flush_shell_settings: Option<FlushShellSettings>,
   pub(super) stopped: AtomicBool,
   /// The gate a restore holds while it swaps the database.
   pub(super) restore_gate: RestoreGate,

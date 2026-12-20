@@ -25,12 +25,12 @@ use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
 use rtwiki_lib::core::config::{create_config, CreateConfigOverrides};
 use rtwiki_lib::core::db::DbWorker;
-use rtwiki_lib::core::state::AppState;
-use rtwiki_lib::features::settings::repo::SettingsError;
+use rtwiki_lib::core::state::{AppState, DesktopSettingsObserver};
+use rtwiki_lib::features::settings::repo::{DesktopSettings, SettingsError};
 use rtwiki_lib::features::settings::service as settings_service;
 use rtwiki_lib::http::build_router;
 use serde_json::{json, Value};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::time::timeout;
 use tower::ServiceExt;
@@ -40,10 +40,31 @@ const ORIGIN: &str = "http://127.0.0.1:8080";
 const HOST: &str = "127.0.0.1:8080";
 const PORT_MESSAGE: &str = "Port must be an integer between 1024 and 65535";
 
+/// Desktop-settings values the shell observer received, in order: the
+/// harness's stand-in for the desktop close-behaviour cache.
+#[derive(Clone, Default)]
+struct ObservedDesktopSettings {
+  values: Arc<Mutex<Vec<(String, bool)>>>,
+}
+
+impl ObservedDesktopSettings {
+  fn push(&self, settings: &DesktopSettings) {
+    self.values.lock().expect("observed lock").push((
+      settings.close_behavior.clone(),
+      settings.remember_close_choice,
+    ));
+  }
+
+  fn values(&self) -> Vec<(String, bool)> {
+    self.values.lock().expect("observed lock").clone()
+  }
+}
+
 struct Fixture {
   _temp: common::TempDir,
   worker: Arc<DbWorker>,
   logger: common::CapturingLogger,
+  observed: ObservedDesktopSettings,
   _state: Arc<AppState>,
   router: axum::Router,
 }
@@ -87,17 +108,22 @@ fn make_fixture() -> Fixture {
   // not route events. AppState's logger is captured so a 500 test can assert
   // the typed detail reached the server log.
   let logger = common::CapturingLogger::default();
-  let state = Arc::new(AppState::new(
-    config,
-    web_dir,
-    worker.clone(),
-    logger.shared(),
-  ));
+  // The shell observer the desktop close-behaviour cache installs in
+  // production: here it records what it was notified with.
+  let observed = ObservedDesktopSettings::default();
+  let observed_by_observer = observed.clone();
+  let observer: DesktopSettingsObserver =
+    Arc::new(move |settings| observed_by_observer.push(settings));
+  let state = Arc::new(
+    AppState::new(config, web_dir, worker.clone(), logger.shared())
+      .with_desktop_settings_observer(Some(observer)),
+  );
   let router = build_router(state.clone()).expect("build router");
   Fixture {
     _temp: temp,
     worker,
     logger,
+    observed,
     _state: state,
     router,
   }

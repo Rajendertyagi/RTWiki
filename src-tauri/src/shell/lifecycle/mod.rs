@@ -56,6 +56,6 @@ mod start;
 mod types;
 
 pub use types::{
-  Lifecycle, LifecycleOptions, ShutdownOutcome, ShutdownStage, StartupOutcome, StartupReport,
-  StopAccepting,
+  FlushShellSettings, Lifecycle, LifecycleOptions, ShutdownOutcome, ShutdownStage, StartupOutcome,
+  StartupReport, StopAccepting,
 };

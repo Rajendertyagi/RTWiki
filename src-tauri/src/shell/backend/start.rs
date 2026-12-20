@@ -29,6 +29,8 @@ pub async fn start_backend(
 ) -> Result<BackendStart, BackendError> {
   let host = options.host;
   let port = options.port;
+  let flush_shell_settings = options.flush_shell_settings.clone();
+  let desktop_settings_observer = options.desktop_settings_observer.clone();
 
   // 1. Running-copy probe before anything is created (`bootstrap.ts:287-345`).
   // Taken once: the lifecycle below reuses this result instead of probing
@@ -155,12 +157,15 @@ pub async fn start_backend(
       port: Some(port),
     },
   );
-  let state = Arc::new(AppState::new(
-    config,
-    paths.frontend_dist_dir.clone(),
-    worker.clone(),
-    logger.clone(),
-  ));
+  let state = Arc::new(
+    AppState::new(
+      config,
+      paths.frontend_dist_dir.clone(),
+      worker.clone(),
+      logger.clone(),
+    )
+    .with_desktop_settings_observer(desktop_settings_observer),
+  );
   let router = match build_router(state.clone()) {
     Ok(router) => router,
     Err(err) => {
@@ -196,6 +201,7 @@ pub async fn start_backend(
   lifecycle_options.schedule_check_interval = options.schedule_check_interval;
   lifecycle_options.schedule_kickoff = options.schedule_kickoff;
   lifecycle_options.stop_accepting = Some(stop_listener);
+  lifecycle_options.flush_shell_settings = flush_shell_settings;
   lifecycle_options.existing_instance_probe = Some(probe);
 
   let lifecycle = match Lifecycle::start(lifecycle_options).await {

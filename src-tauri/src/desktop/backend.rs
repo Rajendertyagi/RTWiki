@@ -1,20 +1,28 @@
 use super::health::{base_url, health_ok};
 use super::lifecycle::{fatal, report_error, BACKEND_STOPPED_EVENT};
 use super::state::{backend_entry, shell_port, BackendEntry, BackendSlot, ShellState};
-use super::window::{main_window, reveal_main_window};
+use super::window::{
+  main_window, refresh_close_behavior_from, resolve_close_behavior, reveal_main_window,
+};
 use crate::core::config::DEFAULT_HOST;
 use crate::core::config::DEFAULT_PORT;
-use crate::geom;
+use crate::core::state::DesktopSettingsObserver;
+use crate::features::settings::repo::DesktopSettings;
+use crate::geom::{self, GeometryFlush, WindowState};
 use crate::shell;
 use crate::shell::backend::{
   BackendOptions, BackendStart, EmbeddedBackend, LISTENER_DRAIN_TIMEOUT,
 };
 use crate::shell::browser_mode::{loopback_url, open_in_browser, should_open_browser};
-use crate::shell::lifecycle::{Lifecycle, ShutdownOutcome};
+use crate::shell::lifecycle::{FlushShellSettings, Lifecycle, ShutdownOutcome};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
+
+/// How long the shell's final geometry flush may wait for the queued write.
+/// The lifecycle additionally bounds it by the remaining pre-close budget.
+const GEOMETRY_FLUSH_BUDGET: Duration = Duration::from_secs(2);
 
 /// Starts the embedded backend. Runs in parallel with WebView2 window
 /// creation so the slow window engine and the backend boot overlap. Never
@@ -42,11 +50,40 @@ fn start_embedded_backend(app: AppHandle) {
     .map(|guard| *guard)
     .unwrap_or(DEFAULT_PORT);
 
+  // The shell's settings hooks, built from the shared shell state:
+  // - the flush barrier submits the final geometry revision before the DB
+  //   worker closes during shutdown;
+  // - the observer keeps the close-behaviour cache in step with a successful
+  //   `PUT /api/settings/desktop`, so a native close never reads a stale
+  //   startup value.
+  let flush_shell_settings: FlushShellSettings = {
+    let geometry = state.geometry.clone();
+    Arc::new(move || {
+      let geometry = geometry.clone();
+      Box::pin(async move {
+        match geometry.flush(GEOMETRY_FLUSH_BUDGET).await {
+          GeometryFlush::Persisted => Ok(()),
+          GeometryFlush::Skipped(reason) => Err(reason),
+        }
+      })
+    })
+  };
+  let desktop_settings_observer: DesktopSettingsObserver = {
+    let close_behavior = state.close_behavior.clone();
+    Arc::new(move |settings: &DesktopSettings| {
+      let mut cached = close_behavior
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+      *cached = resolve_close_behavior(*cached, Some(&settings.close_behavior));
+    })
+  };
   let options = BackendOptions {
     host: DEFAULT_HOST.to_string(),
     port,
     schedule_check_interval: None,
     schedule_kickoff: None,
+    flush_shell_settings: Some(flush_shell_settings),
+    desktop_settings_observer: Some(desktop_settings_observer),
   };
   let result = tauri::async_runtime::block_on(shell::backend::start_backend(&paths, options));
   let entry = match result {
@@ -64,6 +101,20 @@ fn start_embedded_backend(app: AppHandle) {
       BackendEntry::Failed(message)
     }
   };
+
+  // The embedded backend now owns the database worker: attach the geometry
+  // writer to it and refresh the close-behaviour cache before the result is
+  // published. A borrowed or failed start has no worker, so shell settings
+  // are never written into another instance's database.
+  if let BackendEntry::Running(backend) = &entry {
+    if let Some(state) = app.try_state::<ShellState>() {
+      let geometry = state.geometry.clone();
+      let worker = backend.database();
+      tauri::async_runtime::block_on(geometry.attach(worker.clone()));
+      let behavior = tauri::async_runtime::block_on(refresh_close_behavior_from(&app, &worker));
+      log::info!("Close behaviour after startup: {}", behavior.as_str());
+    }
+  }
 
   // A quit that raced the startup: complete the shutdown here instead of
   // leaving the database open until process exit.
@@ -223,6 +274,18 @@ fn startup_timeout_message() -> String {
     .to_string()
 }
 
+/// The saved window geometry, read through the backend's DB worker. `None`
+/// when this shell does not own a running backend (borrowed, failed, still
+/// starting) or the stored value is unusable. Blocks the calling background
+/// thread, never the UI thread.
+fn load_saved_geometry(app: &AppHandle) -> Option<WindowState> {
+  let BackendEntry::Running(backend) = backend_entry(app)? else {
+    return None;
+  };
+  let worker = backend.database();
+  tauri::async_runtime::block_on(geom::load(&worker))
+}
+
 /// Navigates the window to the app once the server is healthy and reveals it
 /// only after the frontend confirms it rendered. Runs after the window exists.
 pub(crate) fn navigate_and_reveal(app: AppHandle, browser_mode: bool, no_open: bool) {
@@ -232,6 +295,15 @@ pub(crate) fn navigate_and_reveal(app: AppHandle, browser_mode: bool, no_open: b
   if let Err(message) = wait_for_backend_ready(&app, port, Duration::from_secs(10)) {
     fatal(&app, message);
   }
+
+  // Read the saved geometry HERE, on the startup/background thread, before the
+  // main-thread closure: the read goes through the DB worker, and the UI
+  // thread must never block on it. The value is moved into the closure.
+  let saved_geometry = if browser_mode {
+    None
+  } else {
+    load_saved_geometry(&app)
+  };
 
   let ui_app = app.clone();
   let _ = app.run_on_main_thread(move || {
@@ -244,10 +316,8 @@ pub(crate) fn navigate_and_reveal(app: AppHandle, browser_mode: bool, no_open: b
       return;
     }
     if let Some(window) = ui_app.get_webview_window("main") {
-      if let Some(state) = ui_app.try_state::<ShellState>() {
-        if let Some(saved) = geom::load(&state.paths.exe_dir) {
-          geom::apply(&window, &saved);
-        }
+      if let Some(saved) = &saved_geometry {
+        geom::apply(&window, saved);
       }
       // The server is healthy now. Navigate to the real app; the window stays
       // hidden until the page-load handler confirms the app finished loading.
