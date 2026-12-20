@@ -27,8 +27,6 @@ use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::time::timeout;
-use tower::ServiceExt;
 
 const TIMEOUT: Duration = Duration::from_secs(10);
 const ORIGIN: &str = "http://127.0.0.1:8080";
@@ -108,11 +106,7 @@ async fn seed_setting(worker: &DbWorker, key: &str, value: &str) {
     .expect("seed setting");
 }
 
-struct Response {
-  status: StatusCode,
-  headers: HeaderMap,
-  body: String,
-}
+use common::TextResponse as Response;
 
 async fn send(
   router: &axum::Router,
@@ -121,31 +115,7 @@ async fn send(
   headers: &[(&str, &str)],
   body: &str,
 ) -> Response {
-  let mut builder = Request::builder().method(method).uri(uri);
-  for (name, value) in headers {
-    builder = builder.header(*name, *value);
-  }
-  let request = builder
-    .body(Body::from(body.to_string()))
-    .expect("build request");
-  let response = timeout(TIMEOUT, router.clone().oneshot(request))
-    .await
-    .expect("oneshot must not time out")
-    .expect("oneshot must succeed");
-  let status = response.status();
-  let headers = response.headers().clone();
-  let bytes = timeout(
-    TIMEOUT,
-    axum::body::to_bytes(response.into_body(), 4 * 1024 * 1024),
-  )
-  .await
-  .expect("collect must not time out")
-  .expect("collect body");
-  Response {
-    status,
-    headers,
-    body: String::from_utf8_lossy(&bytes).into_owned(),
-  }
+  common::send_text(router, method, uri, headers, body, 4 * 1024 * 1024, TIMEOUT).await
 }
 
 async fn get(router: &axum::Router, path: &str) -> Response {

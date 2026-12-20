@@ -11,10 +11,8 @@ import {
 } from '../src/shared/schemas/render-content.js'
 import { UI_TEXT } from '../src/web/config/index.js'
 import { PAGE_TYPE_REGISTRY } from '../src/web/features/pages/page-type-registry.js'
-import {
-  adaptCompiledModule,
-  compileRenderSource
-} from '../src/web/features/render-note/compiler.js'
+import { compileRenderSource } from '../src/web/features/render-note/compiler.js'
+import { adaptCompiledModule } from '../src/web/features/render-note/compiler-adapt.js'
 import {
   createRenderApi,
   RENDER_REQUEST_OPS,
@@ -370,10 +368,12 @@ describe('compiler worker fallback and init retry (obs 1)', () => {
       })
     }))
     try {
+      // The init cache lives in the compile core, so the fresh instance must
+      // be the core itself; a fresh compiler.js would still share it.
       const mod = await import(
-        `../src/web/features/render-note/compiler.js?obs1-retry=${Date.now()}`
+        `../src/web/features/render-note/compiler-core.js?obs1-retry=${Date.now()}`
       )
-      const first = await mod.compileRenderSource(
+      const first = await mod.compileRenderSourceCore(
         'export default function N(){ return <div/> }',
         'component',
         'jsx'
@@ -381,7 +381,7 @@ describe('compiler worker fallback and init retry (obs 1)', () => {
       expect(first.ok).toBe(false)
       if (!first.ok) expect(first.error).toContain('The Render compiler could not start')
 
-      const second = await mod.compileRenderSource(
+      const second = await mod.compileRenderSourceCore(
         'export default function N(){ return <div/> }',
         'component',
         'jsx'

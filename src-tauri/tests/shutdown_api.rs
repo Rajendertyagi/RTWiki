@@ -9,8 +9,7 @@
 
 mod common;
 
-use axum::body::Body;
-use axum::http::{header, HeaderMap, Method, Request, StatusCode};
+use axum::http::{header, Method, StatusCode};
 use rtwiki_lib::core::config::{create_config, CreateConfigOverrides, SHUTDOWN_TOKEN_HEADER};
 use rtwiki_lib::core::db::DbWorker;
 use rtwiki_lib::core::state::AppState;
@@ -18,8 +17,6 @@ use rtwiki_lib::http::build_router;
 use serde_json::{json, Value};
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::time::timeout;
-use tower::ServiceExt;
 
 const TIMEOUT: Duration = Duration::from_secs(10);
 const ORIGIN: &str = "http://127.0.0.1:8080";
@@ -70,53 +67,32 @@ fn make_fixture_with_token(token: &str) -> Fixture {
   }
 }
 
-struct Response {
-  status: StatusCode,
-  #[allow(dead_code)]
-  headers: HeaderMap,
-  body: String,
-}
-
 async fn send(
   router: &axum::Router,
   method: Method,
   uri: &str,
   headers: &[(&str, &str)],
   body: &str,
-) -> Response {
-  let mut builder = Request::builder().method(method).uri(uri);
-  builder = builder.header("host", HOST);
-  for (name, value) in headers {
-    builder = builder.header(*name, *value);
-  }
-  let request = builder
-    .body(Body::from(body.to_string()))
-    .expect("build request");
-  let response = timeout(TIMEOUT, router.clone().oneshot(request))
-    .await
-    .expect("oneshot must not time out")
-    .expect("oneshot must succeed");
-  let status = response.status();
-  let headers = response.headers().clone();
-  let bytes = timeout(
+) -> common::TextResponse {
+  let mut all_headers = vec![("host", HOST)];
+  all_headers.extend_from_slice(headers);
+  common::send_text(
+    router,
+    method,
+    uri,
+    &all_headers,
+    body,
+    8 * 1024 * 1024,
     TIMEOUT,
-    axum::body::to_bytes(response.into_body(), 8 * 1024 * 1024),
   )
   .await
-  .expect("collect must not time out")
-  .expect("collect body");
-  Response {
-    status,
-    headers,
-    body: String::from_utf8_lossy(&bytes).into_owned(),
-  }
 }
 
 fn url(path: &str) -> String {
   format!("{ORIGIN}{path}")
 }
 
-fn json_body(response: &Response) -> Value {
+fn json_body(response: &common::TextResponse) -> Value {
   serde_json::from_str(&response.body)
     .unwrap_or_else(|err| panic!("body must be JSON: {err}; body: {}", response.body))
 }

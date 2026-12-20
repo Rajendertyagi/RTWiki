@@ -21,8 +21,8 @@ mod presets;
 mod reminders;
 mod updates;
 
-use axum::body::Body;
-use axum::http::{header, Method, Request, StatusCode};
+use axum::http::{Method, StatusCode};
+use common::TextResponse as Response;
 use rtwiki_lib::core::config::{
   create_config, CreateConfigOverrides, MAX_SCHEDULE_JSON_BODY_BYTES,
 };
@@ -33,8 +33,6 @@ use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::time::timeout;
-use tower::ServiceExt;
 
 const TIMEOUT: Duration = Duration::from_secs(15);
 const ORIGIN: &str = "http://127.0.0.1:8080";
@@ -97,11 +95,6 @@ fn make_fixture() -> Fixture {
   }
 }
 
-struct Response {
-  status: StatusCode,
-  body: String,
-}
-
 async fn send(
   router: &axum::Router,
   method: Method,
@@ -109,30 +102,20 @@ async fn send(
   content_type: Option<&str>,
   body: &str,
 ) -> Response {
-  let mut builder = Request::builder().method(method).uri(uri);
-  builder = builder.header("host", HOST);
-  if let Some(ct) = content_type {
-    builder = builder.header(header::CONTENT_TYPE, ct);
+  let mut headers = vec![("host", HOST)];
+  if let Some(content_type) = content_type {
+    headers.push(("content-type", content_type));
   }
-  let request = builder
-    .body(Body::from(body.to_string()))
-    .expect("build request");
-  let response = timeout(TIMEOUT, router.clone().oneshot(request))
-    .await
-    .expect("oneshot must not time out")
-    .expect("oneshot must succeed");
-  let status = response.status();
-  let bytes = timeout(
+  common::send_text(
+    router,
+    method,
+    uri,
+    &headers,
+    body,
+    16 * 1024 * 1024,
     TIMEOUT,
-    axum::body::to_bytes(response.into_body(), 16 * 1024 * 1024),
   )
   .await
-  .expect("collect must not time out")
-  .expect("collect body");
-  Response {
-    status,
-    body: String::from_utf8_lossy(&bytes).into_owned(),
-  }
 }
 
 fn url(path: &str) -> String {

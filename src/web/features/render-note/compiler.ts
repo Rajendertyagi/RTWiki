@@ -1,10 +1,16 @@
-import { RENDER_COMPILER_WORKER_PATH, RENDER_MAX_CODE_BYTES } from '@rtwiki/shared/constants'
+import { RENDER_COMPILER_WORKER_PATH } from '@rtwiki/shared/constants'
 import type { RenderLanguage, RenderMode } from '@rtwiki/shared/schemas/render-content'
-import { init } from 'oxbox'
-import { adaptCompiledModule } from './compiler-adapt.js'
-import { transformRenderSource } from './compiler-transform.js'
+import {
+  type CompileResult,
+  compileRenderSourceCore,
+  renderSourceSizeFailure
+} from './compiler-core.js'
 
-export { type AdaptResult, adaptCompiledModule } from './compiler-adapt.js'
+export type {
+  CompileFailure,
+  CompileResult,
+  CompileSuccess
+} from './compiler-core.js'
 
 /**
  * JSX compilation for Render Notes.
@@ -16,35 +22,11 @@ export { type AdaptResult, adaptCompiledModule } from './compiler-adapt.js'
  * granting `wasm-unsafe-eval`, so the app-wide CSP stays unchanged. In
  * non-browser environments (tests, Bun) the compiler falls back to direct
  * in-process oxbox.
+ *
+ * The compile pipeline itself lives in `compiler-core.ts`, shared with the
+ * worker; this module owns the worker lifecycle, its deadline and the
+ * fallback policy.
  */
-
-let initPromise: Promise<void> | null = null
-
-function ensureInit(): Promise<void> {
-  if (initPromise === null) {
-    initPromise = init().catch((error: unknown) => {
-      // Allow a later attempt after a transient WASM/init failure instead of
-      // caching the rejection forever for the process lifetime.
-      initPromise = null
-      throw error
-    })
-  }
-  return initPromise
-}
-
-export interface CompileSuccess {
-  ok: true
-  /** Classic script ready to execute in the main-app mount. */
-  code: string
-}
-
-export interface CompileFailure {
-  ok: false
-  /** Human-readable reason, shown in the note. */
-  error: string
-}
-
-export type CompileResult = CompileSuccess | CompileFailure
 
 interface WorkerRequest {
   id: number
@@ -196,48 +178,16 @@ function compileInWorker(
   })
 }
 
-async function compileDirect(
-  source: string,
-  mode: RenderMode,
-  language: RenderLanguage
-): Promise<CompileResult> {
-  if (source.length > RENDER_MAX_CODE_BYTES) {
-    return { ok: false, error: 'The JSX source is too large to compile.' }
-  }
-
-  try {
-    await ensureInit()
-  } catch (error) {
-    return {
-      ok: false,
-      error: `The Render compiler could not start: ${error instanceof Error ? error.message : String(error)}`
-    }
-  }
-
-  const transformed = transformRenderSource(source, language)
-  if (!transformed.ok) {
-    return {
-      ok: false,
-      error: `The linked source could not be compiled: ${transformed.error}`
-    }
-  }
-
-  const adapted = adaptCompiledModule(transformed.code, mode)
-  if (!adapted.ok) {
-    return { ok: false, error: adapted.error ?? 'The compiled source could not be prepared.' }
-  }
-  return { ok: true, code: adapted.code }
-}
-
 /** Compiles a Render Note source for the main-app mount. Never throws. */
 export async function compileRenderSource(
   source: string,
   mode: RenderMode,
   language: RenderLanguage
 ): Promise<CompileResult> {
-  if (source.length > RENDER_MAX_CODE_BYTES) {
-    return { ok: false, error: 'The Render source is too large to compile.' }
-  }
+  // Pre-flight the size so an oversized source is never posted to the worker;
+  // the pipeline repeats the same guard for its own callers.
+  const tooLarge = renderSourceSizeFailure(source)
+  if (tooLarge !== null) return tooLarge
   if (canUseCompilerWorker()) {
     if (workerBroken) {
       // A worker failure is never papered over by compiling on the UI thread:
@@ -256,5 +206,5 @@ export async function compileRenderSource(
     }
     return result
   }
-  return compileDirect(source, mode, language)
+  return compileRenderSourceCore(source, mode, language)
 }

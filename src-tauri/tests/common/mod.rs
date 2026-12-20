@@ -273,6 +273,67 @@ pub(crate) async fn delete(router: &axum::Router, path: &str) -> Response {
 }
 
 // ---------------------------------------------------------------------------
+// String-bodied HTTP helpers for the route suites. They assert on text
+// bodies, while the attachment/import suites above compare exact bytes.
+// ---------------------------------------------------------------------------
+
+/// A route response whose body is decoded as UTF-8 text.
+pub(crate) struct TextResponse {
+  pub(crate) status: StatusCode,
+  pub(crate) headers: HeaderMap,
+  pub(crate) body: String,
+}
+
+impl TextResponse {
+  pub(crate) fn json(&self) -> Value {
+    serde_json::from_str(&self.body)
+      .unwrap_or_else(|err| panic!("body must be JSON: {err}; body: {}", self.body))
+  }
+}
+
+/// Runs one request against the router and collects a text response.
+///
+/// The caller supplies the full URI, every request header (including
+/// `host`), the body, the response body cap and the timeout, so each suite
+/// keeps its exact host/origin/limit semantics while sharing the request
+/// execution and response collection.
+pub(crate) async fn send_text(
+  router: &axum::Router,
+  method: Method,
+  uri: &str,
+  headers: &[(&str, &str)],
+  body: &str,
+  body_limit: usize,
+  request_timeout: Duration,
+) -> TextResponse {
+  let mut builder = Request::builder().method(method).uri(uri);
+  for (name, value) in headers {
+    builder = builder.header(*name, *value);
+  }
+  let request = builder
+    .body(Body::from(body.to_string()))
+    .expect("build request");
+  let response = timeout(request_timeout, router.clone().oneshot(request))
+    .await
+    .expect("oneshot must not time out")
+    .expect("oneshot must succeed");
+  let status = response.status();
+  let headers = response.headers().clone();
+  let bytes = timeout(
+    request_timeout,
+    axum::body::to_bytes(response.into_body(), body_limit),
+  )
+  .await
+  .expect("collect must not time out")
+  .expect("collect body");
+  TextResponse {
+    status,
+    headers,
+    body: String::from_utf8_lossy(&bytes).into_owned(),
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Restore fault injection (shared by the backup_restore and shell_backend
 // suites): the file-operation seam a restore runs through.
 // ---------------------------------------------------------------------------

@@ -52,7 +52,6 @@ import { configureDebugLoggingFromStorage } from './diagnostics/debug-log.js'
 import { installGlobalErrorReporting } from './diagnostics/error-reporter.js'
 import { THEME_SHOWCASE_PATH, ThemeShowcase } from './features/theme-showcase/theme-showcase.js'
 import { createDbColorSchemeManager } from './theme/color-scheme-manager.js'
-import { migrateLocalStorageToDatabase } from './theme/migrate-local-storage.js'
 import { ThemeProvider } from './theme/theme-provider.js'
 // Centralized customization entry: loaded last so hierarchy/layout variables
 // can override defaults without touching component CSS modules.
@@ -71,11 +70,6 @@ const rootElement = document.getElementById('root')
 if (!rootElement) {
   throw new Error('RTWiki: root element #root not found in index.html')
 }
-
-// Migrate the two legacy localStorage preferences into the database before
-// render. The pre-paint bootstrap has already applied the correct palette, so
-// awaiting this cannot cause a flash.
-await migrateLocalStorageToDatabase()
 
 /**
  * Internal theming reference (gate C4). A dedicated, extensionless path renders

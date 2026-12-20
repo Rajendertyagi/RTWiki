@@ -21,7 +21,8 @@ mod sweep;
 mod validation;
 
 use axum::body::Body;
-use axum::http::{header, HeaderMap, Method, Request, StatusCode};
+use axum::http::{header, Method, Request, StatusCode};
+use common::TextResponse as HttpResponse;
 use rtwiki_lib::core::config::{create_config, CreateConfigOverrides, BACKUP_SLOTS};
 use rtwiki_lib::core::db::DbWorker;
 use rtwiki_lib::core::logging::{LogContext, Logger, SharedLogger};
@@ -40,7 +41,6 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::time::timeout;
-use tower::ServiceExt;
 
 const TIMEOUT: Duration = Duration::from_secs(10);
 const HOST: &str = "127.0.0.1:8080";
@@ -312,19 +312,6 @@ fn migration_names(conn: &Connection) -> Vec<String> {
 // HTTP helpers
 // ---------------------------------------------------------------------------
 
-struct HttpResponse {
-  status: StatusCode,
-  #[allow(dead_code)]
-  headers: HeaderMap,
-  body: String,
-}
-
-impl HttpResponse {
-  fn json(&self) -> Value {
-    serde_json::from_str(&self.body).unwrap_or_else(|_| panic!("not JSON: {}", self.body))
-  }
-}
-
 async fn send(
   router: &axum::Router,
   method: Method,
@@ -332,34 +319,20 @@ async fn send(
   content_type: Option<&str>,
   body: &str,
 ) -> HttpResponse {
-  let mut builder = Request::builder()
-    .method(method)
-    .uri(uri)
-    .header("host", HOST);
+  let mut headers = vec![("host", HOST)];
   if let Some(content_type) = content_type {
-    builder = builder.header(header::CONTENT_TYPE, content_type);
+    headers.push(("content-type", content_type));
   }
-  let request = builder
-    .body(Body::from(body.to_string()))
-    .expect("build request");
-  let response = timeout(TIMEOUT, router.clone().oneshot(request))
-    .await
-    .expect("oneshot must not time out")
-    .expect("oneshot must succeed");
-  let status = response.status();
-  let headers = response.headers().clone();
-  let bytes = timeout(
+  common::send_text(
+    router,
+    method,
+    uri,
+    &headers,
+    body,
+    8 * 1024 * 1024,
     TIMEOUT,
-    axum::body::to_bytes(response.into_body(), 8 * 1024 * 1024),
   )
   .await
-  .expect("collect must not time out")
-  .expect("collect body");
-  HttpResponse {
-    status,
-    headers,
-    body: String::from_utf8_lossy(&bytes).into_owned(),
-  }
 }
 
 fn url(path: &str) -> String {

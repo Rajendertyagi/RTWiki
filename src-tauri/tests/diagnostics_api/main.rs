@@ -14,8 +14,8 @@ mod common;
 mod client_errors;
 mod debug_events;
 
-use axum::body::Body;
-use axum::http::{header, HeaderMap, Method, Request, StatusCode};
+use axum::http::{header, Method, StatusCode};
+use common::TextResponse as Response;
 use rtwiki_lib::core::config::{create_config, CreateConfigOverrides};
 use rtwiki_lib::core::db::DbWorker;
 use rtwiki_lib::core::logging::{FileLogger, LogContext, Logger, LoggerOptions, SharedLogger};
@@ -27,8 +27,6 @@ use rtwiki_lib::http::build_router;
 use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::time::timeout;
-use tower::ServiceExt;
 
 const TIMEOUT: Duration = Duration::from_secs(10);
 const ORIGIN: &str = "http://127.0.0.1:8080";
@@ -177,13 +175,6 @@ fn make_fixture_with_host(host: &str) -> Fixture {
   }
 }
 
-struct Response {
-  status: StatusCode,
-  #[allow(dead_code)]
-  headers: HeaderMap,
-  body: String,
-}
-
 async fn send(
   router: &axum::Router,
   method: Method,
@@ -191,32 +182,18 @@ async fn send(
   headers: &[(&str, &str)],
   body: &str,
 ) -> Response {
-  let mut builder = Request::builder().method(method).uri(uri);
-  builder = builder.header("host", HOST);
-  for (name, value) in headers {
-    builder = builder.header(*name, *value);
-  }
-  let request = builder
-    .body(Body::from(body.to_string()))
-    .expect("build request");
-  let response = timeout(TIMEOUT, router.clone().oneshot(request))
-    .await
-    .expect("oneshot must not time out")
-    .expect("oneshot must succeed");
-  let status = response.status();
-  let headers = response.headers().clone();
-  let bytes = timeout(
+  let mut all_headers = vec![("host", HOST)];
+  all_headers.extend_from_slice(headers);
+  common::send_text(
+    router,
+    method,
+    uri,
+    &all_headers,
+    body,
+    8 * 1024 * 1024,
     TIMEOUT,
-    axum::body::to_bytes(response.into_body(), 8 * 1024 * 1024),
   )
   .await
-  .expect("collect must not time out")
-  .expect("collect body");
-  Response {
-    status,
-    headers,
-    body: String::from_utf8_lossy(&bytes).into_owned(),
-  }
 }
 
 fn url(path: &str) -> String {
