@@ -1,8 +1,10 @@
 use super::super::backup_gate;
-use super::super::models::{BackupCandidate, InspectOutcome, ValidationOutcome};
-use super::candidate::inspect_backup;
+use super::super::models::{BackupCandidate, BackupValidationReason, ValidationOutcome};
+use super::super::validation::validate_backup_file;
+use super::candidate::resolve_backup_candidate;
 use super::file_ops::{RealRestoreFileOps, RestoreFileOps};
-use super::gate::restore_gate;
+use super::gate::{restore_gate, RestoreGuard};
+use super::staging::{stage_backup, StageFailure, StagedCandidate};
 use super::types::{
   default_restore_deadline, pre_restore_path, with_suffix, RestoreFailure, RestoreOutcome,
 };
@@ -99,8 +101,21 @@ pub fn spawn_restore_with(
 ) -> oneshot::Receiver<RestoreOutcome> {
   let (sender, receiver) = oneshot::channel();
   tokio::spawn(async move {
-    let outcome =
-      perform_restore_with(worker, data_dir, filename, logger, now, ops, deadline).await;
+    // Admission is taken and settled here, in the runner that owns the
+    // operation: the permit is released BEFORE the shutdown request below,
+    // because that shutdown waits for admitted restores and waiting on
+    // itself would deadlock.
+    let outcome = match restore_gate().acquire().await {
+      Ok(permit) => {
+        let outcome = perform_restore_admitted(
+          worker, data_dir, filename, logger, now, ops, deadline, &permit,
+        )
+        .await;
+        drop(permit);
+        outcome
+      }
+      Err(_refused) => RestoreOutcome::Err(RestoreFailure::AdmissionClosed),
+    };
     let succeeded = outcome.is_ok();
     // The receiver is dropped when the client disconnects or the caller
     // future is aborted; that is expected, not an error to report.
@@ -112,23 +127,67 @@ pub fn spawn_restore_with(
   receiver
 }
 
-/// Validates the candidate without blocking a Tokio worker: on a multi-GB
-/// backup `integrity_check`/`foreign_key_check` run for minutes, and the
-/// inspect route does the same through its own `spawn_blocking`.
-async fn inspect_backup_blocking(
+/// Copies the selected backup to the private staging name and reports the
+/// staged artifact, without blocking a Tokio worker: the copy is a real
+/// filesystem read of a possibly multi-GB file.
+async fn stage_candidate(
   data_dir: std::path::PathBuf,
+  source: std::path::PathBuf,
   filename: String,
   logger: SharedLogger,
-) -> std::result::Result<InspectOutcome, tokio::task::JoinError> {
-  tokio::task::spawn_blocking(move || inspect_backup(&data_dir, &filename, logger.as_ref())).await
+) -> std::result::Result<StagedCandidate, RestoreFailure> {
+  match tokio::task::spawn_blocking(move || stage_backup(&data_dir, &source)).await {
+    Ok(Ok(staged)) => Ok(staged),
+    Ok(Err(StageFailure::PathOutside)) => Err(RestoreFailure::PathOutsideBackups(filename)),
+    Ok(Err(StageFailure::Missing)) => {
+      // The same refusal (and log event) inspect used to produce for a
+      // missing slot, now raised while staging instead of validating.
+      logger.warn(
+        "Backup file refused",
+        &[
+          ("event", json!("backup_validate")),
+          ("reason", json!("not-a-file")),
+        ],
+      );
+      Err(RestoreFailure::Invalid(ValidationOutcome::Err(
+        BackupValidationReason::NotAFile,
+      )))
+    }
+    Ok(Err(StageFailure::Io(detail))) => Err(RestoreFailure::SwapFailed {
+      detail: format!("could not stage the backup: {detail}"),
+      reopen_error: None,
+    }),
+    Err(join) => Err(RestoreFailure::SwapFailed {
+      detail: format!("restore staging task failed: {join}"),
+      reopen_error: None,
+    }),
+  }
+}
+
+/// Validates the exact staged artifact ([`validate_backup_file`]) without
+/// blocking a Tokio worker -- `integrity_check`/`foreign_key_check` run for
+/// minutes on a multi-GB database.
+async fn validate_staged(
+  path: std::path::PathBuf,
+  logger: SharedLogger,
+) -> std::result::Result<BackupCandidate, RestoreFailure> {
+  match tokio::task::spawn_blocking(move || validate_backup_file(&path, logger.as_ref())).await {
+    Ok(ValidationOutcome::Ok(candidate)) => Ok(candidate),
+    Ok(outcome @ ValidationOutcome::Err(_)) => Err(RestoreFailure::Invalid(outcome)),
+    Err(join) => Err(RestoreFailure::SwapFailed {
+      detail: format!("backup validation task failed: {join}"),
+      reopen_error: None,
+    }),
+  }
 }
 
 /// Performs the swap (`performRestore`, `restore-service.ts:135-282`).
 ///
-/// Assumes nothing: the candidate is validated first, and on refusal no
-/// file has been touched and the database is still open. On success the
-/// database is left closed (the caller requests shutdown); on failure it is
-/// reopened when the rollback succeeded, and left closed when it did not.
+/// Assumes nothing: the backup lease is taken first, the candidate is staged
+/// and validated, and on refusal no file has been touched and the database is
+/// still open. On success the database is left closed (the caller requests
+/// shutdown); on failure it is reopened when the rollback succeeded, and left
+/// closed when it did not.
 ///
 /// Every input is owned, so the whole lifecycle can run on a detached task
 /// ([`spawn_restore_with`]) that outlives its caller.
@@ -145,66 +204,111 @@ pub async fn perform_restore_with(
   ops: Arc<dyn RestoreFileOps>,
   deadline: Duration,
 ) -> RestoreOutcome {
-  // Serialised like Bun's event loop serialises two restore requests.
-  let _gate = restore_gate().acquire().await;
+  // Serialised like Bun's event loop serialises two restore requests, and
+  // refused outright once a shutdown has closed admission (the permit is held
+  // for the whole swap below).
+  match restore_gate().acquire().await {
+    Ok(permit) => {
+      perform_restore_admitted(
+        worker, data_dir, filename, logger, now, ops, deadline, &permit,
+      )
+      .await
+    }
+    Err(_refused) => RestoreOutcome::Err(RestoreFailure::AdmissionClosed),
+  }
+}
 
-  let candidate: BackupCandidate =
-    match inspect_backup_blocking(data_dir.clone(), filename, logger.clone()).await {
-      Ok(InspectOutcome::Validation(ValidationOutcome::Ok(candidate))) => candidate,
-      Ok(InspectOutcome::Validation(outcome @ ValidationOutcome::Err(_))) => {
-        return RestoreOutcome::Err(RestoreFailure::Invalid(outcome));
-      }
-      Ok(InspectOutcome::Unavailable) => return RestoreOutcome::Err(RestoreFailure::Unavailable),
-      Ok(InspectOutcome::PathOutsideBackups(filename)) => {
-        return RestoreOutcome::Err(RestoreFailure::PathOutsideBackups(filename));
-      }
-      Err(join) => {
-        return RestoreOutcome::Err(RestoreFailure::SwapFailed {
-          detail: format!("backup validation task failed: {join}"),
-          reopen_error: None,
-        });
-      }
-    };
-  let source = candidate.path;
+/// [`perform_restore_with`]'s body, run only while `_permit` keeps this
+/// restore admitted (the caller owns the permit so it can settle it
+/// explicitly).
+#[allow(clippy::too_many_arguments)]
+async fn perform_restore_admitted(
+  worker: Arc<DbWorker>,
+  data_dir: PathBuf,
+  filename: String,
+  logger: SharedLogger,
+  now: chrono::DateTime<chrono::Utc>,
+  ops: Arc<dyn RestoreFileOps>,
+  deadline: Duration,
+  _permit: &RestoreGuard<'_>,
+) -> RestoreOutcome {
+  // The route answers 503 before this, but the service itself can be reached
+  // with no data directory: refuse without touching anything.
+  if data_dir.as_os_str().is_empty() {
+    return RestoreOutcome::Err(RestoreFailure::Unavailable);
+  }
+
+  // The name is checked before any file is read: a client-supplied path is a
+  // request to name a file inside backups/, never permission to reach one.
+  let source = match resolve_backup_candidate(&data_dir, &filename) {
+    Ok(source) => source,
+    Err(outside) => return RestoreOutcome::Err(RestoreFailure::PathOutsideBackups(outside)),
+  };
   let live = data_dir.join(DATABASE_FILENAME);
   let pre_restore = pre_restore_path(&data_dir, now);
 
+  // The backup lease is taken BEFORE the candidate is staged or validated.
+  // A backup job replaces its slot while holding this gate, so taking it
+  // first is what makes the slot's bytes stable for the staging copy; it
+  // stays held until this function returns -- success, refusal or rollback.
+  //
   // A running backup's read-only connection keeps a read transaction open:
   // on Windows it holds the database file (the renames below would fail with
   // a sharing violation) and it keeps the WAL from being truncated (the
-  // close's checkpoint would report busy). Interrupt the VACUUM, wait for it
-  // to let go, and keep the gate for the whole close-and-swap so no backup
-  // can start in between. A backup that will not stop within the deadline
-  // means the database is not touched at all.
-  //
-  // One budget for these three stages: the gate, the vacuum-idle wait and
-  // the close each get what is left, so the swap is bounded by `deadline`
-  // rather than by three times it. Validation above is deliberately outside
-  // it: checking a multi-GB candidate can take minutes and must not leave
-  // the close with nothing.
-  let end = Instant::now() + deadline;
+  // close's checkpoint would report busy). Interrupt the VACUUM and wait for
+  // it to let go. One budget covers the gate and the vacuum-idle wait; a
+  // backup that will not stop within it means the database is not touched at
+  // all.
+  let gate_end = Instant::now() + deadline;
   let Some(_backup) = backup_gate()
-    .lock_after_interrupt(remaining_until(end))
+    .lock_after_interrupt(remaining_until(gate_end))
     .await
   else {
-    return RestoreOutcome::Err(RestoreFailure::SwapFailed {
-      detail: "a backup is still running; the database was not moved".to_string(),
-      reopen_error: None,
-    });
+    return RestoreOutcome::Err(RestoreFailure::backup_gate_timeout());
   };
-  if !backup_gate().wait_vacuum_idle(remaining_until(end)).await {
+  if !backup_gate()
+    .wait_vacuum_idle(remaining_until(gate_end))
+    .await
+  {
+    return RestoreOutcome::Err(RestoreFailure::vacuum_wait_timeout());
+  }
+
+  // One private copy is both validated and restored, so a slot replaced
+  // after validation cannot change what the live database receives.
+  let staged = match stage_candidate(data_dir.clone(), source, filename, logger.clone()).await {
+    Ok(staged) => staged,
+    Err(failure) => return RestoreOutcome::Err(failure),
+  };
+
+  // The long validation stage runs OUTSIDE the close/swap deadline:
+  // integrity_check on a multi-GB artifact can take minutes, and the short
+  // budget below must not be spent on it.
+  let candidate = match validate_staged(staged.path().to_path_buf(), logger.clone()).await {
+    Ok(candidate) => candidate,
+    Err(failure) => return RestoreOutcome::Err(failure),
+  };
+  if candidate.byte_size != staged.byte_size() {
     return RestoreOutcome::Err(RestoreFailure::SwapFailed {
-      detail:
-        "a backup's database read did not stop within the deadline; the database was not moved"
-          .to_string(),
+      detail: "the staged backup changed after it was validated; the database was not moved"
+        .to_string(),
       reopen_error: None,
     });
   }
+  logger.info(
+    "Restore candidate staged and validated",
+    &[
+      ("event", json!("restore_candidate_validated")),
+      ("byteSize", json!(staged.byte_size())),
+      ("sha256", json!(staged.sha256())),
+    ],
+  );
 
-  // The connection is closed *before* anything is moved, not after. If it
-  // cannot close within the deadline the files may still be held open, so
-  // the swap is refused without touching anything -- moving them then would
-  // race the worker still writing.
+  // The close/swap budget starts only now. The connection is closed
+  // *before* anything is moved, not after. If it cannot close within the
+  // deadline the files may still be held open, so the swap is refused
+  // without touching anything -- moving them then would race the worker
+  // still writing.
+  let end = Instant::now() + deadline;
   let close = worker.close(remaining_until(end)).await;
   if !close.closed {
     return RestoreOutcome::Err(RestoreFailure::SwapFailed {
@@ -234,12 +338,13 @@ pub async fn perform_restore_with(
     Ok(())
   })();
 
-  // 2. Put the backup in place. Copied rather than moved: moving would
-  //    consume the slot, leaving no daily after a daily restore and making a
+  // 2. Put the backup in place from the staged artifact -- the exact bytes
+  //    validated above. Copied rather than moved: moving the slot would
+  //    consume it, leaving no daily after a daily restore and making a
   //    second attempt impossible. The production copy is a blocking
   //    filesystem operation, so it runs off the Tokio workers.
   let swap = match moved {
-    Ok(()) => copy_candidate(Arc::clone(&ops), source, live.clone()).await,
+    Ok(()) => copy_candidate(Arc::clone(&ops), staged.path().to_path_buf(), live.clone()).await,
     Err(error) => Err(error),
   };
 

@@ -98,6 +98,40 @@ async fn restore_route_refusals_match_bun() {
   assert_eq!(fx.logger.count("warn", "restore_refused"), 1);
 }
 
+/// P1.2: once shutdown has closed admission, the restore route refuses with
+/// the typed reason instead of starting a restore. The barrier is deliberately
+/// not committed: dropping it reopens admission for the rest of this binary.
+#[tokio::test]
+async fn restore_route_refuses_once_shutdown_closed_admission() {
+  let _guard = test_guard().await;
+  let fx = make_fixture();
+  let token = fx.state.shutdown_token.clone();
+
+  let barrier = restore_gate()
+    .begin_shutdown(Duration::from_secs(1))
+    .await
+    .expect("admission closes");
+  assert_eq!(restore_gate().admission(), RestoreAdmission::Quiescing);
+
+  let response = post_restore(&fx, Some(&token), &json!({"file": "rtwiki-backup-daily"})).await;
+  assert_eq!(response.status, StatusCode::CONFLICT);
+  assert_eq!(
+    response.json(),
+    json!({"ok": false, "reason": {"kind": "admission-closed"}})
+  );
+  assert_eq!(fx.logger.count("warn", "restore_refused"), 1);
+  assert!(!fx.state.shutdown_signal.is_cancelled());
+  // Nothing was opened or moved: the worker still serves.
+  insert_page(&fx.worker, "still", "Usable").await;
+
+  drop(barrier);
+  assert_eq!(
+    restore_gate().admission(),
+    RestoreAdmission::Running,
+    "the uncommitted barrier reopens admission"
+  );
+}
+
 #[tokio::test]
 async fn restore_brings_settings_back_from_the_backup() {
   let _guard = test_guard().await;

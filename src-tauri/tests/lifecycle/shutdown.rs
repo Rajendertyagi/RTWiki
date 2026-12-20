@@ -200,7 +200,7 @@ async fn a_shutdown_that_cannot_close_in_time_is_reported_and_keeps_the_marker()
 
 #[tokio::test]
 async fn a_restore_in_progress_defers_shutdown_until_it_finishes() {
-  use rtwiki_lib::features::backup::RestoreGate;
+  use rtwiki_lib::features::backup::{RestoreAdmission, RestoreGate};
 
   let fx = make_fixture();
   let gate = RestoreGate::new();
@@ -213,7 +213,7 @@ async fn a_restore_in_progress_defers_shutdown_until_it_finishes() {
   assert!(lifecycle.mark_listener_ready());
   assert!(fx.marker().exists());
 
-  let held = gate.acquire().await;
+  let held = gate.acquire().await.expect("restore admitted");
   let deferred = lifecycle.request_shutdown(Duration::from_millis(50)).await;
   assert_eq!(
     deferred,
@@ -225,12 +225,113 @@ async fn a_restore_in_progress_defers_shutdown_until_it_finishes() {
   // Nothing was stopped or closed under the restore, and the marker stays.
   assert!(!fx.worker.is_shutdown());
   assert!(fx.marker().exists());
+  // The deferred attempt reopens admission (the desktop quit latch is reset
+  // to match) and the admitted restore keeps its permit.
+  assert_eq!(gate.admission(), RestoreAdmission::Running);
+  assert!(gate.is_restore_in_progress());
   drop(held);
 
   let outcome = lifecycle
     .request_shutdown(Lifecycle::default_shutdown_deadline())
     .await;
   assert!(matches!(outcome, ShutdownOutcome::Ok { .. }), "{outcome:?}");
+  assert!(fx.worker.is_shutdown());
+  // The sequence ran: admission is terminal and never reopens.
+  assert_eq!(gate.admission(), RestoreAdmission::Stopped);
+  let refused = gate
+    .acquire()
+    .await
+    .expect_err("no restore can enter a stopped gate");
+  assert_eq!(refused.admission, RestoreAdmission::Stopped);
+}
+
+/// P1.2: a shutdown that has closed admission refuses a new restore while it
+/// is stopping the listener - it is not queued to run after the idle check.
+#[tokio::test]
+async fn a_shutdown_that_closed_admission_refuses_a_new_restore() {
+  use rtwiki_lib::features::backup::{RestoreAdmission, RestoreGate};
+
+  let fx = make_fixture();
+  let gate = RestoreGate::new();
+  let mut options = fx.options(free_port());
+  options.restore_gate = Some(gate.clone());
+  // The drain pauses the shutdown inside its sequence: admission is already
+  // closed and committed when the test tries to start a restore.
+  let (entered_tx, entered_rx) = tokio::sync::oneshot::channel::<()>();
+  let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
+  let entered = Mutex::new(Some(entered_tx));
+  let release = Mutex::new(Some(release_rx));
+  options.stop_accepting = Some(Arc::new(move || {
+    let entered = entered.lock().expect("entered hook").take();
+    let release = release.lock().expect("release hook").take();
+    Box::pin(async move {
+      if let Some(entered) = entered {
+        let _ = entered.send(());
+      }
+      if let Some(release) = release {
+        let _ = release.await;
+      }
+      Ok(())
+    })
+  }));
+  let outcome = Lifecycle::start(options).await.expect("start");
+  let StartupOutcome::Started { lifecycle, .. } = outcome else {
+    panic!("expected start");
+  };
+
+  let shutdown = lifecycle.request_shutdown(Duration::from_secs(5));
+  let drive = async {
+    entered_rx.await.expect("the drain started");
+    assert_eq!(
+      gate.admission(),
+      RestoreAdmission::Stopped,
+      "the sequence has begun: admission is terminal"
+    );
+    let refused = gate
+      .acquire()
+      .await
+      .expect_err("a new restore is refused, not queued");
+    assert_eq!(refused.admission, RestoreAdmission::Stopped);
+    let _ = release_tx.send(());
+  };
+  let (result, ()) = tokio::join!(shutdown, drive);
+  assert!(matches!(result, ShutdownOutcome::Ok { .. }), "{result:?}");
+}
+
+/// P1.2: a restore admitted before the shutdown quiesces is waited for (with a
+/// long enough deadline the shutdown does not defer), and nothing closes
+/// while it holds its permit.
+#[tokio::test]
+async fn a_restore_admitted_before_shutdown_is_waited_for() {
+  use rtwiki_lib::features::backup::{RestoreAdmission, RestoreGate};
+
+  let fx = make_fixture();
+  let gate = RestoreGate::new();
+  let mut options = fx.options(free_port());
+  options.restore_gate = Some(gate.clone());
+  let outcome = Lifecycle::start(options).await.expect("start");
+  let StartupOutcome::Started { lifecycle, .. } = outcome else {
+    panic!("expected start");
+  };
+
+  let held = gate.acquire().await.expect("restore admitted");
+  let shutdown = lifecycle.request_shutdown(Duration::from_secs(5));
+  let release = async {
+    tokio::time::timeout(Duration::from_secs(5), async {
+      while gate.admission() != RestoreAdmission::Quiescing {
+        tokio::task::yield_now().await;
+      }
+    })
+    .await
+    .expect("the shutdown closed admission");
+    assert!(
+      !fx.worker.is_shutdown(),
+      "the database must not close under an admitted restore"
+    );
+    drop(held);
+  };
+  let (result, ()) = tokio::join!(shutdown, release);
+  assert!(matches!(result, ShutdownOutcome::Ok { .. }), "{result:?}");
   assert!(fx.worker.is_shutdown());
 }
 

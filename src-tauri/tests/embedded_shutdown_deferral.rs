@@ -9,7 +9,7 @@
 mod common;
 
 use rtwiki_lib::core::config::RuntimePaths;
-use rtwiki_lib::features::backup::restore_gate;
+use rtwiki_lib::features::backup::{restore_gate, RestoreAdmission};
 use rtwiki_lib::shell::backend::{
   start_backend, BackendOptions, BackendStart, LISTENER_DRAIN_TIMEOUT,
 };
@@ -54,7 +54,7 @@ async fn a_restore_deferred_shutdown_leaves_the_backend_restartable_and_a_later_
 
   // Hold the gate exactly as a restore mid-swap does. A short deadline keeps
   // the deferral bounded; the gate never becomes idle.
-  let held = restore_gate().acquire().await;
+  let held = restore_gate().acquire().await.expect("held restore gate");
   let outcome = backend.shutdown(Duration::from_millis(100)).await;
   assert_eq!(
     outcome,
@@ -68,6 +68,11 @@ async fn a_restore_deferred_shutdown_leaves_the_backend_restartable_and_a_later_
     "a deferred shutdown closes nothing"
   );
   assert!(backend.is_listening(), "a deferred shutdown keeps serving");
+  // Admission was reopened: the deferred attempt did no work, and a later
+  // quit must be able to retry (the desktop quit latch is reset to match).
+  // The admitted restore keeps its permit meanwhile.
+  assert_eq!(restore_gate().admission(), RestoreAdmission::Running);
+  assert!(restore_gate().is_restore_in_progress());
 
   // `stopped` must not have been latched by the deferred attempt: a port
   // change still rebinds instead of refusing with "reopen RTWiki".
@@ -92,4 +97,12 @@ async fn a_restore_deferred_shutdown_leaves_the_backend_restartable_and_a_later_
   );
   assert!(backend.database_is_closed());
   assert!(!backend.is_listening());
+  // Once the sequence has begun, admission is terminal: no restore can enter
+  // the process again.
+  assert_eq!(restore_gate().admission(), RestoreAdmission::Stopped);
+  let refused = restore_gate()
+    .acquire()
+    .await
+    .expect_err("a stopped gate refuses restores forever");
+  assert_eq!(refused.admission, RestoreAdmission::Stopped);
 }

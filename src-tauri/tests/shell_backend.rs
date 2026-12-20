@@ -16,6 +16,7 @@
 mod common;
 
 use rtwiki_lib::core::config::{RuntimePaths, CLEAN_EXIT_MARKER_FILENAME};
+use rtwiki_lib::features::backup::{restore_gate, RestoreAdmission, RESTORE_STAGING_FILENAME};
 use rtwiki_lib::shell::backend::{
   start_backend, BackendError, BackendOptions, BackendStart, EmbeddedBackend,
   LISTENER_DRAIN_TIMEOUT,
@@ -212,6 +213,49 @@ async fn kept_pre_restore_files_from_a_completed_restore_do_not_block_startup() 
     b"previous wiki",
   )
   .expect("pre-restore file");
+
+  let backend = start_running(&fixture).await;
+  let outcome = backend
+    .shutdown(Lifecycle::default_shutdown_deadline())
+    .await;
+  assert!(matches!(outcome, ShutdownOutcome::Ok { .. }), "{outcome:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_interrupted_staged_restore_refuses_to_create_an_empty_database() {
+  let fixture = Fixture::new(true);
+  // A restore crashed after staging the candidate but before anything landed:
+  // no live database, a staged candidate.
+  std::fs::write(
+    fixture.paths.data_dir.join(RESTORE_STAGING_FILENAME),
+    b"staged candidate",
+  )
+  .expect("staged file");
+
+  let error = start_backend(&fixture.paths, fixture.options(0))
+    .await
+    .expect_err("an interrupted restore must refuse startup");
+  assert!(
+    matches!(error, BackendError::InterruptedRestore(_)),
+    "{error}"
+  );
+  assert!(error.to_string().contains("did not finish"), "{error}");
+  assert!(
+    !fixture.paths.database_path.exists(),
+    "refusing must not create (and later migrate) an empty database"
+  );
+  assert!(!fixture.marker().exists());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stale_staged_candidate_with_a_live_database_does_not_block_startup() {
+  let fixture = Fixture::new(true);
+  drop(rusqlite::Connection::open(&fixture.paths.database_path).expect("live database"));
+  std::fs::write(
+    fixture.paths.data_dir.join(RESTORE_STAGING_FILENAME),
+    b"stale staged candidate",
+  )
+  .expect("staged file");
 
   let backend = start_running(&fixture).await;
   let outcome = backend
@@ -488,4 +532,12 @@ async fn the_http_shutdown_route_cancels_the_signal_the_shell_watches() {
     .shutdown(Lifecycle::default_shutdown_deadline())
     .await;
   assert!(matches!(outcome, ShutdownOutcome::Ok { .. }), "{outcome:?}");
+  // The shutdown closed admission for good: a restore that arrives after the
+  // HTTP request is refused instead of entering a stopped backend.
+  assert_eq!(restore_gate().admission(), RestoreAdmission::Stopped);
+  let refused = restore_gate()
+    .acquire()
+    .await
+    .expect_err("a stopped backend admits no restore");
+  assert_eq!(refused.admission, RestoreAdmission::Stopped);
 }

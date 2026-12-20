@@ -2,7 +2,18 @@ use super::*;
 use crate::core::logging::create_console_logger;
 use crate::features::backup::models::{BackupValidationReason, InspectOutcome, ValidationOutcome};
 use serde_json::json;
+use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
+
+fn sha256_hex(bytes: &[u8]) -> String {
+  use std::fmt::Write as _;
+  let digest = Sha256::digest(bytes);
+  let mut text = String::with_capacity(digest.len() * 2);
+  for byte in digest {
+    let _ = write!(text, "{byte:02x}");
+  }
+  text
+}
 
 fn temp_dir(label: &str) -> PathBuf {
   let path = std::env::temp_dir().join(format!("rtwiki-backup-{label}-{}", uuid::Uuid::new_v4()));
@@ -168,6 +179,124 @@ fn a_durable_copy_replaces_the_live_database_and_leaves_no_partial() {
 }
 
 #[test]
+fn lease_refusals_use_the_existing_swap_failed_contract() {
+  assert_eq!(
+    RestoreFailure::backup_gate_timeout().to_json(),
+    json!({"kind": "swap-failed", "detail": BACKUP_GATE_TIMEOUT_DETAIL})
+  );
+  assert_eq!(
+    RestoreFailure::vacuum_wait_timeout().to_json(),
+    json!({"kind": "swap-failed", "detail": VACUUM_WAIT_TIMEOUT_DETAIL})
+  );
+}
+
+#[test]
+fn staging_records_the_size_and_digest_of_the_copied_bytes_and_cleans_up() {
+  let dir = temp_dir("staging");
+  let backups = dir.join("backups");
+  std::fs::create_dir_all(&backups).expect("backups");
+  let source = backups.join("rtwiki-backup-daily");
+  let bytes = b"SQLite format 3\0 staging does not validate".to_vec();
+  std::fs::write(&source, &bytes).expect("source");
+
+  let staged = stage_backup(&dir, &source).expect("staged");
+  assert_eq!(staged.byte_size(), bytes.len() as u64);
+  assert_eq!(staged.sha256(), sha256_hex(&bytes));
+  let staged_path = staged.path().to_path_buf();
+  assert_eq!(
+    std::fs::read(&staged_path).expect("staged bytes"),
+    bytes,
+    "the staged artifact is exactly the slot's bytes"
+  );
+  drop(staged);
+  assert!(!staged_path.exists(), "the staging file is removed on drop");
+  assert_eq!(
+    std::fs::read(&source).expect("slot"),
+    bytes,
+    "the slot is never consumed"
+  );
+  let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn staging_replaces_a_stale_plain_staging_file() {
+  let dir = temp_dir("staging-stale");
+  let backups = dir.join("backups");
+  std::fs::create_dir_all(&backups).expect("backups");
+  let source = backups.join("rtwiki-backup-daily");
+  let bytes = b"fresh candidate".to_vec();
+  std::fs::write(&source, &bytes).expect("source");
+  std::fs::write(dir.join(RESTORE_STAGING_FILENAME), b"stale").expect("stale staging");
+
+  let staged = stage_backup(&dir, &source).expect("staged over the stale file");
+  assert_eq!(std::fs::read(staged.path()).expect("staged"), bytes);
+  let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn staging_refuses_a_missing_backup() {
+  let dir = temp_dir("staging-missing");
+  std::fs::create_dir_all(dir.join("backups")).expect("backups");
+  assert_eq!(
+    stage_backup(&dir, &dir.join("backups").join("rtwiki-backup-daily")).err(),
+    Some(StageFailure::Missing)
+  );
+  assert!(!dir.join(RESTORE_STAGING_FILENAME).exists());
+  let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn staging_refuses_a_source_outside_the_backups_directory() {
+  let dir = temp_dir("staging-outside");
+  std::fs::create_dir_all(dir.join("backups")).expect("backups");
+  let live = dir.join("rtwiki.sqlite");
+  std::fs::write(&live, b"live").expect("live");
+  assert_eq!(
+    stage_backup(&dir, &live).err(),
+    Some(StageFailure::PathOutside)
+  );
+  assert!(!dir.join(RESTORE_STAGING_FILENAME).exists());
+  let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn staging_refuses_a_directory_at_the_staging_name() {
+  let dir = temp_dir("staging-dir");
+  let backups = dir.join("backups");
+  std::fs::create_dir_all(&backups).expect("backups");
+  let source = backups.join("rtwiki-backup-daily");
+  std::fs::write(&source, b"candidate").expect("source");
+  std::fs::create_dir(dir.join(RESTORE_STAGING_FILENAME)).expect("blocking directory");
+
+  match stage_backup(&dir, &source) {
+    Err(StageFailure::Io(detail)) => assert!(detail.contains("directory"), "{detail}"),
+    other => panic!("expected a staging I/O refusal: {other:?}"),
+  }
+  assert_eq!(std::fs::read(&source).expect("slot"), b"candidate");
+  let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_staged_candidate_is_fatal_only_when_the_live_database_is_gone() {
+  let dir = temp_dir("leftovers-staged");
+  std::fs::write(dir.join(RESTORE_STAGING_FILENAME), b"staged").expect("staged");
+  let leftover = assess_restore_leftovers(&dir).expect("detected");
+  assert!(matches!(leftover, RestoreLeftover::Interrupted { .. }));
+  assert_eq!(
+    leftover.staged(),
+    Some(dir.join(RESTORE_STAGING_FILENAME).as_path())
+  );
+  assert!(interrupted_restore_message(&leftover).contains(RESTORE_STAGING_FILENAME));
+
+  // A live database downgrades the same leftover to a report.
+  std::fs::write(dir.join("rtwiki.sqlite"), b"live").expect("live");
+  let leftover = assess_restore_leftovers(&dir).expect("detected");
+  assert!(matches!(leftover, RestoreLeftover::Completed { .. }));
+  assert!(leftover.staged().is_some());
+  let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn restore_leftovers_are_only_fatal_when_the_live_database_is_gone() {
   let dir = temp_dir("leftovers");
   assert_eq!(assess_restore_leftovers(&dir), None);
@@ -200,15 +329,136 @@ fn restore_leftovers_are_only_fatal_when_the_live_database_is_gone() {
 }
 
 #[tokio::test]
-async fn the_restore_gate_serialises_and_reports_activity() {
+async fn the_restore_gate_admits_one_restore_and_reports_activity() {
   let gate = RestoreGate::new();
-  let held = gate.acquire().await;
+  assert_eq!(gate.admission(), RestoreAdmission::Running);
+  let held = gate.acquire().await.expect("first restore is admitted");
   assert!(gate.is_restore_in_progress());
+  // A second restore waits behind the first while admission is open.
+  let mut second = Box::pin(gate.acquire());
   assert!(
-    !gate.wait_idle(std::time::Duration::from_millis(20)).await,
-    "a held gate is not idle"
+    tokio::time::timeout(std::time::Duration::from_millis(20), &mut second)
+      .await
+      .is_err(),
+    "one restore runs at a time"
   );
   drop(held);
+  let second = tokio::time::timeout(std::time::Duration::from_millis(50), second)
+    .await
+    .expect("the queued restore runs after the first")
+    .expect("admitted");
+  drop(second);
   assert!(!gate.is_restore_in_progress());
-  assert!(gate.wait_idle(std::time::Duration::from_millis(50)).await);
+}
+
+/// Waits (bounded, by yielding, never sleeping) for the gate to reach a phase.
+async fn wait_for_admission(gate: &RestoreGate, expected: RestoreAdmission) {
+  tokio::time::timeout(std::time::Duration::from_secs(5), async {
+    while gate.admission() != expected {
+      tokio::task::yield_now().await;
+    }
+  })
+  .await
+  .expect("the gate never reached the expected admission phase");
+}
+
+/// P1.2: once shutdown closes admission, a new restore is **refused at once**
+/// - even while the admitted restore still runs - instead of being queued to
+/// start after the shutdown's idle check.
+#[tokio::test]
+async fn a_quiescing_gate_refuses_a_new_restore_instead_of_queueing_it() {
+  let gate = RestoreGate::new();
+  let held = gate.acquire().await.expect("first restore is admitted");
+
+  let begin = gate.begin_shutdown(std::time::Duration::from_secs(5));
+  let drive = async {
+    wait_for_admission(&gate, RestoreAdmission::Quiescing).await;
+    let refused = tokio::time::timeout(std::time::Duration::from_millis(50), gate.acquire())
+      .await
+      .expect("the refusal is immediate, not queued behind the held permit")
+      .expect_err("a quiescing gate refuses new restores");
+    assert_eq!(refused.admission, RestoreAdmission::Quiescing);
+    // The admitted restore keeps its permit; releasing it completes the
+    // barrier.
+    drop(held);
+  };
+  let (barrier, ()) = tokio::join!(begin, drive);
+  let mut barrier = barrier.expect("the barrier follows the released permit");
+  assert_eq!(gate.admission(), RestoreAdmission::Quiescing);
+  barrier.commit();
+  assert_eq!(gate.admission(), RestoreAdmission::Stopped);
+}
+
+/// P1.2: a restore admitted before quiescing is waited for, and its permit is
+/// not taken away by the barrier.
+#[tokio::test]
+async fn a_restore_admitted_before_quiescing_is_waited_for() {
+  let gate = RestoreGate::new();
+  let held = gate.acquire().await.expect("restore admitted");
+
+  let begin = gate.begin_shutdown(std::time::Duration::from_secs(5));
+  let drive = async {
+    wait_for_admission(&gate, RestoreAdmission::Quiescing).await;
+    assert!(
+      gate.is_restore_in_progress(),
+      "the barrier cannot take the admitted restore's permit"
+    );
+    drop(held);
+  };
+  let (barrier, ()) = tokio::join!(begin, drive);
+  let barrier = barrier.expect("the barrier completes once the restore settles");
+  assert_eq!(
+    gate.admission(),
+    RestoreAdmission::Quiescing,
+    "an uncommitted barrier keeps admission closed while it is held"
+  );
+  drop(barrier);
+  assert_eq!(
+    gate.admission(),
+    RestoreAdmission::Running,
+    "dropping an uncommitted barrier reopens admission"
+  );
+}
+
+/// P1.2 deferred-timeout policy: only a shutdown that truly gives up reopens
+/// admission; a barrier that committed is terminal forever.
+#[tokio::test]
+async fn a_deferred_barrier_reopens_admission_but_a_committed_one_never_does() {
+  let gate = RestoreGate::new();
+  let held = gate.acquire().await.expect("restore admitted");
+
+  let deferred = gate
+    .begin_shutdown(std::time::Duration::from_millis(20))
+    .await;
+  assert!(deferred.is_err(), "the restore outlasts the wait");
+  assert_eq!(
+    gate.admission(),
+    RestoreAdmission::Running,
+    "a deferred shutdown reopens admission"
+  );
+  assert!(
+    gate.is_restore_in_progress(),
+    "the active restore keeps its permit"
+  );
+
+  drop(held);
+  let mut barrier = gate
+    .begin_shutdown(std::time::Duration::from_secs(1))
+    .await
+    .expect("idle now");
+  barrier.commit();
+  drop(barrier);
+  assert_eq!(gate.admission(), RestoreAdmission::Stopped);
+
+  let refused = gate.acquire().await.expect_err("stopped is terminal");
+  assert_eq!(refused.admission, RestoreAdmission::Stopped);
+  // A later shutdown attempt still proceeds (it never reopens), so shutdown
+  // stays idempotent without an admission gate of its own.
+  let terminal = gate
+    .begin_shutdown(std::time::Duration::from_secs(1))
+    .await
+    .expect("a terminal barrier");
+  assert!(terminal.is_committed());
+  drop(terminal);
+  assert_eq!(gate.admission(), RestoreAdmission::Stopped);
 }

@@ -64,10 +64,9 @@ pub(crate) fn graceful_shutdown(app: &AppHandle, reason: &str) -> bool {
     Some(BackendEntry::Running(backend)) => {
       let outcome =
         tauri::async_runtime::block_on(backend.shutdown(Lifecycle::default_shutdown_deadline()));
-      match outcome {
+      match &outcome {
         ShutdownOutcome::Ok { full_save_ok } => {
           log::info!("Graceful shutdown: embedded backend stopped (full save: {full_save_ok:?})");
-          true
         }
         ShutdownOutcome::Failed {
           stage,
@@ -77,14 +76,13 @@ pub(crate) fn graceful_shutdown(app: &AppHandle, reason: &str) -> bool {
           log::error!(
             "Graceful shutdown: embedded backend failed at {stage:?}: {error} (full save: {full_save_ok:?})"
           );
-          true
         }
         ShutdownOutcome::Deferred { .. } => {
           // Reported by `settle_graceful_shutdown` (the backend's own logger
           // already records the restore detail); nothing was stopped.
-          false
         }
       }
+      shutdown_completed(&outcome)
     }
     Some(BackendEntry::Borrowed { url }) => {
       log::info!("Graceful shutdown: using a borrowed server at {url}; leaving it running");
@@ -106,6 +104,13 @@ pub(crate) fn graceful_shutdown(app: &AppHandle, reason: &str) -> bool {
     }
   };
   settle_graceful_shutdown(&state, completed, reason)
+}
+
+/// Whether one shutdown attempt finished the sequence. Only a deferral did no
+/// work and must run again; every other outcome (a clean stop, or a failure
+/// after the sequence began) is final.
+fn shutdown_completed(outcome: &ShutdownOutcome) -> bool {
+  !matches!(outcome, ShutdownOutcome::Deferred { .. })
 }
 
 /// The one place a shutdown attempt's result is worded: a deferred attempt is
@@ -350,6 +355,37 @@ mod tests {
   fn only_a_completed_shutdown_decides_to_exit() {
     assert_eq!(quit_decision(true), QuitDecision::Exit);
     assert_eq!(quit_decision(false), QuitDecision::StayOpen);
+  }
+
+  /// The Tauri exit/quit decision reads the outcome: only `Deferred` is an
+  /// incomplete attempt (it reopens admission and resets the latches), while a
+  /// clean stop and a failure after the sequence began are final.
+  #[test]
+  fn only_a_deferred_outcome_is_an_incomplete_shutdown() {
+    use crate::shell::lifecycle::ShutdownStage;
+
+    let deferred = ShutdownOutcome::Deferred {
+      restore_in_progress: true,
+    };
+    assert!(!shutdown_completed(&deferred));
+    assert_eq!(
+      quit_decision(shutdown_completed(&deferred)),
+      QuitDecision::StayOpen
+    );
+    assert!(shutdown_completed(&ShutdownOutcome::Ok {
+      full_save_ok: Some(true)
+    }));
+    assert!(shutdown_completed(&ShutdownOutcome::Failed {
+      stage: ShutdownStage::Database,
+      error: "database worker did not close".to_string(),
+      full_save_ok: Some(false),
+    }));
+    assert_eq!(
+      quit_decision(shutdown_completed(&ShutdownOutcome::Ok {
+        full_save_ok: None
+      })),
+      QuitDecision::Exit
+    );
   }
 
   /// A deferred attempt must release the gate, or no later quit could ever

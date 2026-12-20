@@ -213,7 +213,7 @@ async fn an_aborted_caller_before_the_close_leaves_the_restore_running() {
   take_backup(&fx).await;
   let shutdown = CancellationToken::new();
 
-  let held = restore_gate().acquire().await;
+  let held = restore_gate().acquire().await.expect("held restore gate");
   let receiver = spawn_restore(
     fx.worker.clone(),
     fx.data_dir(),

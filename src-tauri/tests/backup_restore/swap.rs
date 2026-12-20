@@ -96,8 +96,9 @@ async fn a_held_backup_gate_refuses_the_restore_before_anything_moves() {
   drop(held);
 }
 
-/// The gate, the vacuum-idle wait and the close share one deadline: time spent
-/// on the gate is not handed to the next stage again.
+/// The gate and the vacuum-idle wait share one deadline: time spent on the
+/// gate is not handed to the vacuum wait again. (The close/swap budget is a
+/// separate one that starts only after validation -- see `staging.rs`.)
 #[tokio::test]
 async fn a_restore_spends_one_deadline_across_its_stages() {
   use std::time::Instant;

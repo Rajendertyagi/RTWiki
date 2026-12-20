@@ -16,6 +16,7 @@ mod cancel;
 mod reopen;
 mod rollback;
 mod route;
+mod staging;
 mod swap;
 
 use axum::body::Body;
@@ -26,8 +27,9 @@ use rtwiki_lib::core::logging::{LogContext, Logger, SharedLogger};
 use rtwiki_lib::core::state::AppState;
 use rtwiki_lib::features::backup::{
   backup_gate, create_backup, perform_restore, perform_restore_with, pre_restore_path,
-  restore_gate, spawn_restore, spawn_restore_with, BackupOutcome, BackupSlot, RealRestoreFileOps,
-  RestoreFailure, RestoreFileOps, RestoreOutcome,
+  restore_gate, spawn_restore, spawn_restore_with, BackupOutcome, BackupSlot,
+  BackupValidationReason, RealRestoreFileOps, RestoreAdmission, RestoreFailure, RestoreFileOps,
+  RestoreOutcome, ValidationOutcome, RESTORE_STAGING_FILENAME,
 };
 use rtwiki_lib::http::build_router;
 use rusqlite::{Connection, OpenFlags};

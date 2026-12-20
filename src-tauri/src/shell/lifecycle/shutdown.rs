@@ -56,9 +56,12 @@ impl Lifecycle {
   ///
   /// A restore in progress defers the whole sequence: closing the database
   /// and the logger while it is still renaming or copying files would kill
-  /// the process mid-swap. The wait is bounded by `deadline`; on timeout the
+  /// the process mid-swap. Admission is closed atomically first (no new
+  /// restore can enter, not merely none after an idle check), the wait is
+  /// bounded by `deadline`, and on timeout the barrier reopens admission, the
   /// clean-exit marker is kept and nothing is closed, so a later call can
-  /// retry once the restore has finished.
+  /// retry once the restore has finished. Once the sequence has passed the
+  /// barrier, admission is terminal and is never reopened.
   pub async fn request_shutdown(&self, deadline: Duration) -> ShutdownOutcome {
     // One budget for the whole sequence. Every stage below waits on what is
     // left of it, so a slow stage shortens the later ones instead of each
@@ -75,23 +78,34 @@ impl Lifecycle {
       return outcome.clone();
     }
 
-    if !self
+    // Close admission and wait for an already-admitted restore. The barrier
+    // is held for the whole sequence: dropping it between "idle" and
+    // "stopped" would reopen the very gap this replaces.
+    let mut barrier = match self
       .restore_gate
-      .wait_idle(remaining_until(pre_close_end))
+      .begin_shutdown(remaining_until(pre_close_end))
       .await
     {
-      let restore_in_progress = self.restore_gate.is_restore_in_progress();
-      self.logger.warn(
-        "Shutdown deferred: a database restore is still running",
-        &[
-          ("event", json!("shutdown_deferred_restore")),
-          ("restoreInProgress", json!(restore_in_progress)),
-        ],
-      );
-      return ShutdownOutcome::Deferred {
-        restore_in_progress,
-      };
-    }
+      Ok(barrier) => barrier,
+      Err(wait) => {
+        // The only path that reopens admission: this attempt did nothing and
+        // returns `Deferred` (the desktop quit latch is reset to match).
+        self.logger.warn(
+          "Shutdown deferred: a database restore is still running",
+          &[
+            ("event", json!("shutdown_deferred_restore")),
+            ("restoreInProgress", json!(wait.restore_in_progress)),
+          ],
+        );
+        return ShutdownOutcome::Deferred {
+          restore_in_progress: wait.restore_in_progress,
+        };
+      }
+    };
+    // From here the sequence will stop the listener and close the database:
+    // admission is terminal (`Stopped`) and never reopens, whatever the
+    // outcome below.
+    barrier.commit();
 
     self.stopped.store(true, Ordering::SeqCst);
     self.logger.info(

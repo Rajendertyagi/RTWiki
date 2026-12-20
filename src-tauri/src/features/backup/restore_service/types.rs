@@ -25,9 +25,40 @@ pub enum RestoreFailure {
     detail: String,
     reopen_error: Option<String>,
   },
+  /// Shutdown had already closed restore admission when this restore asked to
+  /// start. Nothing was read or moved; the backend is stopping (P1.2).
+  AdmissionClosed,
 }
 
+/// The detail a restore reports when a backup held the backup gate past the
+/// gate-wait budget (the existing 409 `swap-failed` shape).
+pub const BACKUP_GATE_TIMEOUT_DETAIL: &str =
+  "a backup is still running; the database was not moved";
+
+/// The detail a restore reports when a VACUUM would not drain within the
+/// gate-wait budget.
+pub const VACUUM_WAIT_TIMEOUT_DETAIL: &str =
+  "a backup's database read did not stop within the deadline; the database was not moved";
+
 impl RestoreFailure {
+  /// A restore that could not take the backup lease within the gate-wait
+  /// budget. The database has not been touched.
+  pub fn backup_gate_timeout() -> Self {
+    RestoreFailure::SwapFailed {
+      detail: BACKUP_GATE_TIMEOUT_DETAIL.to_string(),
+      reopen_error: None,
+    }
+  }
+
+  /// A restore whose VACUUM would not drain within the gate-wait budget.
+  /// The database has not been touched.
+  pub fn vacuum_wait_timeout() -> Self {
+    RestoreFailure::SwapFailed {
+      detail: VACUUM_WAIT_TIMEOUT_DETAIL.to_string(),
+      reopen_error: None,
+    }
+  }
+
   /// The `kind` the route logs (`outcome.reason.kind`, `routes/backup.ts:148`).
   pub fn kind(&self) -> &'static str {
     match self {
@@ -35,6 +66,7 @@ impl RestoreFailure {
       RestoreFailure::Invalid(_) => "invalid",
       RestoreFailure::PathOutsideBackups(_) => "path-outside-backups",
       RestoreFailure::SwapFailed { .. } => "swap-failed",
+      RestoreFailure::AdmissionClosed => "admission-closed",
     }
   }
 
@@ -62,6 +94,7 @@ impl RestoreFailure {
           );
         }
       }
+      RestoreFailure::AdmissionClosed => {}
     }
     Value::Object(object)
   }

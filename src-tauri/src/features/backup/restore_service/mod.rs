@@ -4,8 +4,12 @@
 //! A restore replaces a live wiki, so this module is deliberately the most
 //! conservative code in the feature:
 //!
-//! - The candidate is validated by [`validate_backup_file`] before anything
-//!   is moved, through its own read-only connection.
+//! - The candidate is copied once, under the backup lease, to a private
+//!   staging name in `data/` and **that exact artifact** is validated by
+//!   [`validate_backup_file`] before anything is moved, through its own
+//!   read-only connection. The slot can then be replaced without changing
+//!   what the restore consumes, and the size and SHA-256 of the validated
+//!   bytes are recorded.
 //! - The current database is **moved aside**, never deleted, so a bad
 //!   restore is recoverable by hand (SECURITY.md §8).
 //! - The WAL sidecars move with it. RTWiki runs in WAL mode, so a working
@@ -17,10 +21,12 @@
 //!   failure is silent and the restore appears to have worked.
 //! - The backup file is copied, not consumed, so restoring a slot leaves
 //!   that slot intact and a second restore of the same file is possible. The
-//!   copy goes through `rtwiki.restore-partial`, is fsynced and only then
-//!   renamed onto the live path: a crash leaves either the old database or
-//!   the complete new one, and startup refuses to migrate an empty database
-//!   when a preserved copy exists.
+//!   final copy goes through `rtwiki.restore-partial`, is fsynced and only
+//!   then renamed onto the live path: a crash leaves either the old database
+//!   or the complete new one, and startup refuses to migrate an empty
+//!   database when a preserved copy exists. The staging copy
+//!   (`rtwiki.restore-candidate`) is a separate name, so the two crash stages
+//!   stay distinguishable.
 //! - The database connection is closed **before** anything moves (on
 //!   Windows SQLite does not open its files with `FILE_SHARE_DELETE`, so a
 //!   rename of an open database fails with `EBUSY`/`EPERM`), and reopened
@@ -44,15 +50,21 @@ mod file_ops;
 mod gate;
 mod leftovers;
 mod perform;
+mod staging;
 mod types;
 
 pub use candidate::{inspect_backup, resolve_backup_candidate};
 pub use file_ops::{durable_copy, RealRestoreFileOps, RestoreFileOps, RESTORE_PARTIAL_FILENAME};
-pub use gate::{restore_gate, RestoreGate, RestoreGuard, SwapGuard};
+pub use gate::{
+  restore_gate, RestoreAdmission, RestoreGate, RestoreGuard, RestoreRefused, RestoreStillRunning,
+  ShutdownBarrier, SwapGuard,
+};
 pub use leftovers::{assess_restore_leftovers, interrupted_restore_message, RestoreLeftover};
 pub use perform::{perform_restore, perform_restore_with, spawn_restore, spawn_restore_with};
+pub use staging::{stage_backup, StageFailure, StagedCandidate, RESTORE_STAGING_FILENAME};
 pub use types::{
   default_restore_deadline, pre_restore_path, pre_restore_stamp, RestoreFailure, RestoreOutcome,
+  BACKUP_GATE_TIMEOUT_DETAIL, VACUUM_WAIT_TIMEOUT_DETAIL,
 };
 
 #[cfg(test)]

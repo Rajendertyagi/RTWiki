@@ -67,6 +67,11 @@ base64 = "=0.22.1"
 # lockfile through uuid/lopdf, so declaring it directly adds no compiled
 # code; the exact pin keeps that locked version.
 getrandom = "=0.4.3"
+# SHA-256 of the staged restore candidate, recorded beside its size so the
+# bytes validated and the bytes restored can be named (Phase 1 P1.1). Already
+# compiled into the tree through pdf_oxide/lopdf (0.11.1), so declaring it
+# directly adds no compiled code; the exact pin keeps that locked version.
+sha2 = "=0.11.1"
 opener = "=0.9.0"
 # Read-only access to the settings table owned by the Bun server. Pinned to an
 # exact 0.43.0 release. `bundled` compiles SQLite from source so no system

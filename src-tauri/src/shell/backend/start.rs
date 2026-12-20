@@ -115,12 +115,13 @@ pub async fn start_backend(
     Some(RestoreLeftover::Completed {
       pre_restore,
       partial,
+      staged,
     }) => {
       log::warn!(
         "Kept {} previous database file(s) from an earlier restore{} for manual recovery",
         pre_restore.len(),
-        if partial.is_some() {
-          " (plus a stale partial copy)"
+        if partial.is_some() || staged.is_some() {
+          " (plus a stale restore copy)"
         } else {
           ""
         }

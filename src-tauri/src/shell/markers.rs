@@ -18,7 +18,8 @@
 //!   open; nothing here deletes them.
 //! - A backup `.partial`: swept by
 //!   [`crate::features::backup::sweep_partial_backups`] at startup.
-//! - Pre-restore files (`rtwiki.pre-restore-*`) and a restore partial
+//! - Pre-restore files (`rtwiki.pre-restore-*`), a staged restore candidate
+//!   (`rtwiki.restore-candidate`) and a restore partial
 //!   (`rtwiki.restore-partial`): **deliberately kept**. They are the previous
 //!   wiki a failed or interrupted restore preserved for manual recovery.
 //!   Startup refuses to create (and migrate) an empty database when the live

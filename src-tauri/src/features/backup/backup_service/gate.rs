@@ -263,6 +263,23 @@ mod tests {
   }
 
   #[tokio::test]
+  async fn a_backup_cannot_acquire_the_gate_while_the_restore_lease_is_held() {
+    let gate = BackupGate::new();
+    let lease = gate
+      .lock_after_interrupt(Duration::from_millis(50))
+      .await
+      .expect("a free gate is acquired");
+    let mut acquire = Box::pin(gate.acquire());
+    assert!(
+      poll_once(acquire.as_mut()).is_pending(),
+      "a backup must wait while the restore holds the lease"
+    );
+    drop(lease);
+    let guard = acquire.await;
+    drop(guard);
+  }
+
+  #[tokio::test]
   async fn overlapping_vacuum_activities_keep_the_wait_until_both_drop() {
     let gate = BackupGate::new();
     let first = gate.vacuum_activity();

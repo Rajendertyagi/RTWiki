@@ -67,8 +67,9 @@ pub use restore_service::{
   assess_restore_leftovers, durable_copy, inspect_backup, interrupted_restore_message,
   perform_restore, perform_restore_with, pre_restore_path, pre_restore_stamp,
   resolve_backup_candidate, restore_gate, spawn_restore, spawn_restore_with, RealRestoreFileOps,
-  RestoreFailure, RestoreFileOps, RestoreGate, RestoreLeftover, RestoreOutcome,
-  RESTORE_PARTIAL_FILENAME,
+  RestoreAdmission, RestoreFailure, RestoreFileOps, RestoreGate, RestoreLeftover, RestoreOutcome,
+  RestoreRefused, RestoreStillRunning, ShutdownBarrier, RESTORE_PARTIAL_FILENAME,
+  RESTORE_STAGING_FILENAME,
 };
 pub use routes::{backup_router, restore_preflight};
 pub use schedule::{
