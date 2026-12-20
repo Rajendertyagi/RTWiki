@@ -25,12 +25,10 @@ async fn a_reopen_failure_after_a_successful_rollback_is_surfaced() {
   )
   .await;
   match &outcome {
-    RestoreOutcome::Err(RestoreFailure::SwapFailed {
-      detail,
-      reopen_error,
-    }) => {
-      assert!(reopen_error.is_none(), "{reopen_error:?}");
-      assert!(detail.contains("could not be reopened"), "{detail}");
+    RestoreOutcome::Err(RestoreFailure::SwapFailed { detail, .. }) => {
+      // The rolled-back file is corrupt, so the settlement fails closed
+      // instead of reporting an ordinary failure.
+      assert!(detail.contains("Restart RTWiki to recover"), "{detail}");
     }
     other => panic!("expected swap-failed: {other:?}"),
   }

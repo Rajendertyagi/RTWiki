@@ -189,8 +189,13 @@ pub async fn start_backend(
     Arc::new(move || {
       let listener = listener.clone();
       Box::pin(async move {
-        listener.stop(LISTENER_DRAIN_TIMEOUT).await;
-        Ok(())
+        // The actual drain outcome, not a blanket Ok: a timed-out drain is a
+        // server-stage failure the lifecycle reports, never a clean stop.
+        if listener.stop(LISTENER_DRAIN_TIMEOUT).await {
+          Ok(())
+        } else {
+          Err("the HTTP listener did not finish draining before the shutdown deadline".to_string())
+        }
       })
     })
   };

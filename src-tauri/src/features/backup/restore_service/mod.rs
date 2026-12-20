@@ -71,9 +71,10 @@ pub use leftovers::{
 pub use operation::{
   begin_restore_operation, finish_restore_operation, join_restore_supervisor,
   journal_restore_status, live_restore_status, read_restore_journal, register_restore_supervisor,
-  remove_restore_journal, restore_journal_path, write_restore_journal, BeginRestoreError,
-  JournalWorkerState, RestoreJournal, RestoreJournalRead, RestoreOperation, RestoreOperationStatus,
-  RestoreSettlement, RestoreStage, RESTORE_JOURNAL_FILENAME, RESTORE_JOURNAL_SCHEMA_VERSION,
+  remove_restore_journal, restore_journal_path, restore_operations_path, write_restore_journal,
+  BeginRestoreError, JournalWorkerState, RestoreJournal, RestoreJournalRead, RestoreOperation,
+  RestoreOperationStatus, RestoreSettlement, RestoreStage, RESTORE_JOURNAL_FILENAME,
+  RESTORE_JOURNAL_SCHEMA_VERSION,
 };
 pub use perform::{
   inspect_restore_disk, perform_restore, perform_restore_with, spawn_restore,

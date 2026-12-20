@@ -288,8 +288,15 @@ async fn supervise_restore(
     ),
     RestoreSettlement::Finished(RestoreOutcome::Ok { .. }) => {}
   }
-  // Settlement is recorded and recovery is over: only now may a shutdown
-  // waiting on the admission barrier proceed to close the database.
+  // Durable completion is part of the settlement barrier: the completed id is
+  // written (and the operation slot released) BEFORE the permit is released,
+  // so a shutdown cannot overtake an unresolved persistence. The journal is
+  // only discarded afterwards.
+  let history_settled = super::operation::finish_restore_operation(&operation).await;
+  operation.complete(history_settled);
+  // Settlement is recorded, recovery is over and the history is durable: only
+  // now may a shutdown waiting on the admission barrier proceed to close the
+  // database.
   drop(permit);
   if let Some(signal) = shutdown_signal {
     if !matches!(
@@ -297,38 +304,43 @@ async fn supervise_restore(
       RestoreSettlement::Finished(RestoreOutcome::Err(_))
     ) {
       // Success or needs-recovery: stop the process so the user reopens
-      // RTWiki (the shell lifecycle observes this token). Done before the
-      // history write so the shutdown is not delayed by it.
+      // RTWiki (the shell lifecycle observes this token).
       signal.cancel();
     }
   }
-  // The slot is free again; the id and outcome are retained for duplicate
-  // rejection and for the status endpoint.
-  super::operation::finish_restore_operation(&operation).await;
   settlement
 }
 
-/// Maps an ordinary body outcome to its settlement: a failure that left the
-/// live database missing after the swap started is a recovery state, not a
-/// settled failure.
+/// The bounded budget for proving the database can serve again during the
+/// settlement of a failed restore (a close or reopen that is already in flight
+/// is waited for, never assumed).
+const RECOVERY_REOPEN_BUDGET: Duration = Duration::from_secs(5);
+
+/// Maps an ordinary body outcome to its settlement: a failure is only ordinary
+/// when the database is actually serving afterwards.
+///
+/// Absence of file changes does not prove that: a failed close, or a journal
+/// persistence failure whose reopening attempt then failed, can leave the
+/// worker closed while nothing moved. A recovery state keeps the journal and
+/// makes the supervisor request the controlled shutdown.
 async fn settle_finished(
   worker: &Arc<DbWorker>,
   data_dir: &Path,
   operation: &RestoreOperation,
   outcome: RestoreOutcome,
 ) -> RestoreSettlement {
-  let RestoreOutcome::Err(RestoreFailure::SwapFailed {
-    detail,
-    reopen_error,
-  }) = &outcome
-  else {
+  let RestoreOutcome::Err(failure) = &outcome else {
     return RestoreSettlement::Finished(outcome);
   };
-  // Only a failure after the swap began can have left files inconsistent; a
-  // validation or gate refusal never moved anything.
-  if !operation.stage().may_have_changed_files() {
+  // Fast path: nothing destructive ran and the worker is still serving.
+  if !operation.stage().may_have_changed_files() && !worker.is_shutdown() {
     return RestoreSettlement::Finished(outcome);
   }
+  let detail = match failure {
+    RestoreFailure::SwapFailed { detail, .. } => detail.clone(),
+    other => format!("The restore failed ({})", other.kind()),
+  };
+
   let inspection_dir = data_dir.to_path_buf();
   let disk = match tokio::task::spawn_blocking(move || inspect_restore_disk(&inspection_dir)).await {
     Ok(disk) => disk,
@@ -340,26 +352,28 @@ async fn settle_finished(
       }
     }
   };
-  // A file existing is not a serving wiki: it must be a usable database
-  // (`quick_check` + the `pages` table) AND the worker must be running again.
-  // Anything else would leave the server alive on a closed -- or empty --
-  // database, so it is a recovery state: the journal stays and the shutdown
-  // signal stops the server.
-  if may_settle_as_finished(&disk, worker.is_shutdown()) {
-    return RestoreSettlement::Finished(outcome);
+  if !disk.live_usable {
+    return RestoreSettlement::NeedsRecovery {
+      detail: format!(
+        "{detail} The live database is missing or unusable; the recovery copies were preserved. Restart RTWiki to recover."
+      ),
+    };
   }
-  let reason = if let Some(err) = reopen_error {
-    format!("the database could not be reopened after the failed restore ({err})")
-  } else if !disk.live_usable {
-    "the live database is missing or unusable".to_string()
-  } else {
-    "the database worker is not serving".to_string()
-  };
-  RestoreSettlement::NeedsRecovery {
-    detail: format!(
-      "{detail} {reason}; the recovery copies were preserved. Restart RTWiki to recover."
-    ),
+  if worker.is_shutdown() {
+    // The live file is a real database, so reopening cannot create an empty
+    // one -- but it must be confirmed, not assumed.
+    match worker.reopen(RECOVERY_REOPEN_BUDGET).await {
+      Ok(()) => {}
+      Err(err) => {
+        return RestoreSettlement::NeedsRecovery {
+          detail: format!(
+            "{detail} The database could not be reopened ({err}); the recovery copies were preserved. Restart RTWiki to recover."
+          ),
+        }
+      }
+    }
   }
+  RestoreSettlement::Finished(outcome)
 }
 
 /// Converts an abnormal task end (`JoinError`) into a classified settlement.
@@ -469,14 +483,6 @@ async fn recover_task_failure(
       stage
     ),
   }
-}
-
-/// Whether a failed restore may be reported as an ordinary failure: the live
-/// database must be a usable database (`quick_check` + the `pages` table) AND
-/// the worker must be serving again. A mere file, or a closed worker beside a
-/// fine file, is a recovery state.
-fn may_settle_as_finished(disk: &RestoreDiskState, worker_shutdown: bool) -> bool {
-  disk.live_usable && !worker_shutdown
 }
 
 /// What a restore left on disk when it ended abnormally (or ambiguously).
@@ -913,26 +919,90 @@ async fn copy_candidate(
 #[cfg(test)]
 mod tests {
   use super::*;
+  use crate::core::logging::create_console_logger;
 
-  fn disk(live: bool, live_usable: bool) -> RestoreDiskState {
-    RestoreDiskState {
-      live,
-      live_usable,
-      pre_restore: Vec::new(),
-      partial: None,
-      staged: None,
+  struct TempDir(PathBuf);
+
+  impl TempDir {
+    fn new(label: &str) -> Self {
+      let dir =
+        std::env::temp_dir().join(format!("rtwiki-settle-{label}-{}", uuid::Uuid::new_v4()));
+      std::fs::create_dir_all(&dir).expect("temp dir");
+      Self(dir)
+    }
+    fn path(&self) -> &Path {
+      &self.0
     }
   }
 
-  /// A live file is not a serving database: settlement needs a usable database
-  /// AND a running worker, otherwise it must fail closed.
-  #[test]
-  fn only_a_usable_live_database_with_a_serving_worker_settles_as_finished() {
-    assert!(may_settle_as_finished(&disk(true, true), false));
-    // A live-but-unusable database is a recovery state.
-    assert!(!may_settle_as_finished(&disk(true, false), false));
-    // So is a closed worker beside a usable file.
-    assert!(!may_settle_as_finished(&disk(true, true), true));
-    assert!(!may_settle_as_finished(&disk(false, false), false));
+  impl Drop for TempDir {
+    fn drop(&mut self) {
+      let _ = std::fs::remove_dir_all(&self.0);
+    }
+  }
+
+  async fn worker(dir: &Path) -> Arc<DbWorker> {
+    Arc::new(
+      DbWorker::start(
+        dir.join(DATABASE_FILENAME),
+        dir.join("attachments"),
+        create_console_logger(),
+      )
+      .await
+      .expect("worker starts"),
+    )
+  }
+
+  fn operation(dir: &Path) -> Arc<RestoreOperation> {
+    let operation = RestoreOperation::new(dir.to_path_buf());
+    operation.note(RestoreStage::ClosingDatabase);
+    operation
+  }
+
+  fn swap_failed() -> RestoreOutcome {
+    RestoreOutcome::Err(RestoreFailure::SwapFailed {
+      detail: "injected failure".to_string(),
+      reopen_error: None,
+    })
+  }
+
+  /// A failure with a closed worker but a usable live database is not ordinary
+  /// until the worker serves again.
+  #[tokio::test]
+  async fn a_closed_worker_is_reopened_before_a_failure_settles() {
+    let dir = TempDir::new("reopen");
+    let worker = worker(dir.path()).await;
+    let close = worker.close(Duration::from_secs(10)).await;
+    assert!(close.closed, "{close:?}");
+
+    let settlement =
+      settle_finished(&worker, dir.path(), &operation(dir.path()), swap_failed()).await;
+    assert!(
+      matches!(settlement, RestoreSettlement::Finished(_)),
+      "{settlement:?}"
+    );
+    assert!(!worker.is_shutdown(), "the worker serves again");
+    let close = worker.close(Duration::from_secs(10)).await;
+    assert!(close.closed, "{close:?}");
+  }
+
+  /// A live file that is not a usable database is never reopened (that could
+  /// create an empty wiki): the settlement is a recovery state.
+  #[tokio::test]
+  async fn an_unusable_live_database_after_a_failure_needs_recovery() {
+    let dir = TempDir::new("recovery");
+    let worker = worker(dir.path()).await;
+    let close = worker.close(Duration::from_secs(10)).await;
+    assert!(close.closed, "{close:?}");
+    std::fs::write(dir.path().join(DATABASE_FILENAME), b"not a database")
+      .expect("corrupt the live file");
+
+    let settlement =
+      settle_finished(&worker, dir.path(), &operation(dir.path()), swap_failed()).await;
+    assert!(
+      matches!(settlement, RestoreSettlement::NeedsRecovery { .. }),
+      "{settlement:?}"
+    );
+    assert!(worker.is_shutdown(), "never reopened onto an unusable file");
   }
 }

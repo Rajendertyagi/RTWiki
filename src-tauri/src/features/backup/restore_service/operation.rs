@@ -473,35 +473,39 @@ impl RestoreOperation {
     }
   }
 
-  /// Writes the current state to the journal. A terminal success/failure
-  /// removes it (the recovery is settled); `needs_recovery` keeps it for
-  /// startup. The caller decides what a write failure means (critical stages
-  /// stop, informational ones only log).
+  /// Writes the current state to the journal. The record is kept at every stage,
+  /// including a terminal one: [`complete`](Self::complete) discards it only
+  /// once the completed id is durable. The caller decides what a write failure
+  /// means (critical stages stop, informational ones only log).
   fn persist(&self) -> Result<(), String> {
     if self.data_dir.as_os_str().is_empty() {
       return Ok(());
     }
-    let (stage, journal) = {
+    let journal = {
       let state = self.lock();
-      (
-        state.stage,
-        RestoreJournal {
-          schema_version: RESTORE_JOURNAL_SCHEMA_VERSION,
-          operation_id: self.id.clone(),
-          stage: state.stage,
-          candidate_filename: state.candidate_filename.clone(),
-          pre_restore_filename: state.pre_restore_filename.clone(),
-          worker_state: state.worker_state,
-          updated_at: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
-        },
-      )
+      RestoreJournal {
+        schema_version: RESTORE_JOURNAL_SCHEMA_VERSION,
+        operation_id: self.id.clone(),
+        stage: state.stage,
+        candidate_filename: state.candidate_filename.clone(),
+        pre_restore_filename: state.pre_restore_filename.clone(),
+        worker_state: state.worker_state,
+        updated_at: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+      }
     };
-    if stage.is_terminal() && stage != RestoreStage::NeedsRecovery {
-      remove_restore_journal(&self.data_dir);
-      return Ok(());
-    }
     write_restore_journal(&self.data_dir, &journal)
       .map_err(|err| format!("the restore journal could not be written: {err}"))
+  }
+
+  /// Discards the journal once the operation's history is durable. A recovery
+  /// state keeps it (startup needs it), and so does a failed history write:
+  /// the record naming the operation is the last authoritative trace.
+  pub fn complete(&self, history_settled: bool) {
+    let stage = self.stage();
+    if !history_settled || !matches!(stage, RestoreStage::Succeeded | RestoreStage::Failed) {
+      return;
+    }
+    remove_restore_journal(&self.data_dir);
   }
 }
 
@@ -767,9 +771,12 @@ pub async fn begin_restore_operation(
 /// refused) while the record is written, and the write runs on the blocking
 /// pool, never under the registry lock. A write failure keeps the slot
 /// unreusable for restores (history unavailable) instead of only logging.
-pub async fn finish_restore_operation(operation: &std::sync::Arc<RestoreOperation>) {
+///
+/// Returns whether the history is settled (`true` also when the operation was
+/// not registered, e.g. an in-process test restore).
+pub async fn finish_restore_operation(operation: &std::sync::Arc<RestoreOperation>) -> bool {
   let Some(data_dir) = lock_registry().prepare_finish(operation) else {
-    return;
+    return true;
   };
   let operation_id = operation.id().to_string();
   let result =
@@ -780,10 +787,12 @@ pub async fn finish_restore_operation(operation: &std::sync::Arc<RestoreOperatio
     Err(err) => Some(format!("the restore history write task failed: {err}")),
   };
   let mut registry = lock_registry();
+  let settled = failure.is_none();
   if let Some(detail) = failure {
     registry.record_history_failure(detail);
   }
   registry.release_finished(operation);
+  settled
 }
 
 /// The live status of an operation in this process: the active operation, or a
@@ -978,7 +987,13 @@ mod tests {
     assert_eq!(operation.stage(), RestoreStage::Succeeded);
     let settlement = waiter.await.expect("waiter");
     assert!(settlement.is_ok(), "{settlement:?}");
-    // A settled operation leaves no journal behind.
+    // The settled record stays until the completed id is durable...
+    match read_restore_journal(dir.path()) {
+      RestoreJournalRead::Valid(journal) => assert_eq!(journal.stage, RestoreStage::Succeeded),
+      other => panic!("expected the settled journal: {other:?}"),
+    }
+    // ...and only then is it discarded.
+    operation.complete(true);
     assert_eq!(read_restore_journal(dir.path()), RestoreJournalRead::Absent);
   }
 

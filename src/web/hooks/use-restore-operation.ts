@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useSyncExternalStore } from 'react'
 import {
   fetchRestoreStatus,
-  startRestore,
   type RestoreOperation,
-  type RestoreState
+  type RestoreState,
+  startRestore
 } from '../services/backup-api.js'
 
 /**
@@ -131,7 +131,9 @@ async function poll(): Promise<void> {
         error: null
       })
       return
-    // Never retried automatically: the server may be shutting down.
+    // Never retried automatically: the server may be shutting down, or its
+    // answer was not a trustworthy operation record.
+    case 'invalid':
     case 'unreachable':
       publish({
         operation: { ...polled, state: 'outcome-unknown' },
@@ -192,49 +194,46 @@ export function useRestoreOperation(): RestoreOperationController {
     void checkOnStartup()
   }, [])
 
-  const start = useCallback(
-    async (filename: string, token: string): Promise<string | null> => {
-      // Never a second restore while the previous outcome is unresolved.
-      if (snapshot.unresolved) return 'restore-in-progress'
-      const operationId = crypto.randomUUID()
-      adopt(
-        {
-          operationId,
-          stage: 'accepted',
-          state: 'starting' satisfies RestoreState,
-          candidateFilename: filename,
-          preRestoreFilename: null
-        },
-        // No poll until the server accepted the operation.
-        false
-      )
-      const result = await startRestore(filename, token, operationId)
-      // A newer operation was adopted while this request was in flight.
-      if (snapshot.operation?.operationId !== operationId) return 'superseded'
-      if (result === null) {
-        publish({
-          operation: { ...snapshot.operation, state: 'outcome-unknown' },
-          // The request may have reached the server: restore stays disabled.
-          unresolved: true,
-          error: 'network'
-        })
-        return 'network'
-      }
-      if (!result.ok) {
-        publish({ operation: null, unresolved: false, error: result.reason.kind })
-        return result.reason.kind
-      }
-      adopt({
-        operationId: result.operationId,
-        stage: result.stage,
-        state: result.state,
+  const start = useCallback(async (filename: string, token: string): Promise<string | null> => {
+    // Never a second restore while the previous outcome is unresolved.
+    if (snapshot.unresolved) return 'restore-in-progress'
+    const operationId = crypto.randomUUID()
+    adopt(
+      {
+        operationId,
+        stage: 'accepted',
+        state: 'starting' satisfies RestoreState,
         candidateFilename: filename,
         preRestoreFilename: null
+      },
+      // No poll until the server accepted the operation.
+      false
+    )
+    const result = await startRestore(filename, token, operationId)
+    // A newer operation was adopted while this request was in flight.
+    if (snapshot.operation?.operationId !== operationId) return 'superseded'
+    if (result === null) {
+      publish({
+        operation: { ...snapshot.operation, state: 'outcome-unknown' },
+        // The request may have reached the server: restore stays disabled.
+        unresolved: true,
+        error: 'network'
       })
-      return null
-    },
-    []
-  )
+      return 'network'
+    }
+    if (!result.ok) {
+      publish({ operation: null, unresolved: false, error: result.reason.kind })
+      return result.reason.kind
+    }
+    adopt({
+      operationId: result.operationId,
+      stage: result.stage,
+      state: result.state,
+      candidateFilename: filename,
+      preRestoreFilename: null
+    })
+    return null
+  }, [])
 
   return { operation: state.operation, unresolved: state.unresolved, error: state.error, start }
 }

@@ -69,13 +69,13 @@ pub use restore_service::{
   journal_restore_status, live_restore_status, perform_restore, perform_restore_with,
   pre_restore_path, pre_restore_stamp, read_restore_journal, register_restore_supervisor,
   remove_restore_journal, resolve_backup_candidate, restore_gate, restore_journal_path,
-  restore_previous_database, retry_restore_recovery, spawn_restore, spawn_restore_for_operation,
-  spawn_restore_with, write_restore_journal, BeginRestoreError, JournalWorkerState,
-  RealRestoreFileOps, RecoveryRetryOutcome, RestoreAdmission, RestoreFailure, RestoreFileOps,
-  RestoreGate, RestoreJournal, RestoreJournalRead, RestoreLeftover, RestoreOperation,
-  RestoreOperationStatus, RestoreOutcome, RestoreRefused, RestoreSettlement, RestoreStage,
-  RestoreStillRunning, ShutdownBarrier, RESTORE_JOURNAL_FILENAME, RESTORE_JOURNAL_SCHEMA_VERSION,
-  RESTORE_PARTIAL_FILENAME, RESTORE_STAGING_FILENAME,
+  restore_operations_path, restore_previous_database, retry_restore_recovery, spawn_restore,
+  spawn_restore_for_operation, spawn_restore_with, write_restore_journal, BeginRestoreError,
+  JournalWorkerState, RealRestoreFileOps, RecoveryRetryOutcome, RestoreAdmission, RestoreFailure,
+  RestoreFileOps, RestoreGate, RestoreJournal, RestoreJournalRead, RestoreLeftover,
+  RestoreOperation, RestoreOperationStatus, RestoreOutcome, RestoreRefused, RestoreSettlement,
+  RestoreStage, RestoreStillRunning, ShutdownBarrier, RESTORE_JOURNAL_FILENAME,
+  RESTORE_JOURNAL_SCHEMA_VERSION, RESTORE_PARTIAL_FILENAME, RESTORE_STAGING_FILENAME,
 };
 pub use routes::{backup_router, restore_preflight};
 pub use schedule::{

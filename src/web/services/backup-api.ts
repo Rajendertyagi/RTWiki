@@ -164,11 +164,18 @@ export async function startRestore(
       // incomplete body must never become a hard failure that invites a
       // retry. Keep the id we sent and let the status endpoint reconcile the
       // unknown outcome.
+      const trustworthy =
+        body?.ok !== false &&
+        body?.operationId === operationId &&
+        (body?.state === undefined ||
+          (isRestoreState(body.state) && ACCEPTANCE_STATES.includes(body.state)))
       return {
         ok: true,
-        operationId: body?.operationId ?? operationId,
-        stage: body?.stage ?? 'unknown',
-        state: body?.state ?? 'outcome-unknown'
+        // The id we sent is the only one this tab can reconcile, whatever the
+        // body claims.
+        operationId,
+        stage: trustworthy ? (body?.stage ?? 'accepted') : 'unknown',
+        state: trustworthy ? (body?.state ?? 'starting') : 'outcome-unknown'
       }
     }
     return { ok: false, reason: body?.reason ?? { kind: `restore-failed-${res.status}` } }
@@ -182,26 +189,60 @@ export type RestoreStatusResult =
   | { kind: 'none' }
   // An explicit id the server does not know (e.g. after a restart).
   | { kind: 'unknown' }
+  // The response was not a trustworthy operation record.
+  | { kind: 'invalid' }
   | { kind: 'unreachable' }
 
 /**
  * Reads a restore operation's state. The server reads its durable journal, so
  * this answers even while SQLite is closed for the swap. Without an id the
  * active (or journaled) operation is reported -- a settled one only by its
- * explicit id.
+ * explicit id. A structurally invalid answer is never trusted as an operation.
  */
-export async function fetchRestoreStatus(
-  operationId?: string
-): Promise<RestoreStatusResult> {
+export async function fetchRestoreStatus(operationId?: string): Promise<RestoreStatusResult> {
   const query = operationId ? `?operationId=${encodeURIComponent(operationId)}` : ''
   try {
     const res = await fetch(`/api/backup/restore/status${query}`)
     if (res.status === 404) return { kind: 'unknown' }
     if (!res.ok) return { kind: 'unreachable' }
-    const body = await readJson<{ operation: RestoreOperation | null }>(res)
-    if (!body) return { kind: 'unreachable' }
-    return body.operation ? { kind: 'operation', operation: body.operation } : { kind: 'none' }
+    const body = await readJson<{ operation?: unknown }>(res)
+    if (!body || typeof body !== 'object' || !('operation' in body)) return { kind: 'invalid' }
+    if (body.operation === null) return { kind: 'none' }
+    const operation = parseRestoreOperation(body.operation)
+    return operation ? { kind: 'operation', operation } : { kind: 'invalid' }
   } catch {
     return { kind: 'unreachable' }
+  }
+}
+
+const RESTORE_STATES: readonly RestoreState[] = [
+  'starting',
+  'running',
+  'succeeded',
+  'failed',
+  'outcome-unknown'
+]
+/** States a 202 may legitimately carry: an acceptance cannot be terminal. */
+const ACCEPTANCE_STATES: readonly RestoreState[] = ['starting', 'running']
+
+function isRestoreState(value: unknown): value is RestoreState {
+  return typeof value === 'string' && (RESTORE_STATES as readonly string[]).includes(value)
+}
+
+/** Validates one operation record from the status endpoint. */
+function parseRestoreOperation(raw: unknown): RestoreOperation | null {
+  if (raw === null || typeof raw !== 'object') return null
+  const value = raw as Record<string, unknown>
+  if (typeof value.operationId !== 'string' || value.operationId === '') return null
+  if (typeof value.stage !== 'string') return null
+  if (!isRestoreState(value.state)) return null
+  if (value.candidateFilename !== null && typeof value.candidateFilename !== 'string') return null
+  if (value.preRestoreFilename !== null && typeof value.preRestoreFilename !== 'string') return null
+  return {
+    operationId: value.operationId,
+    stage: value.stage,
+    state: value.state,
+    candidateFilename: (value.candidateFilename as string | null) ?? null,
+    preRestoreFilename: (value.preRestoreFilename as string | null) ?? null
   }
 }

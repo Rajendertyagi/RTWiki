@@ -6,6 +6,7 @@ import {
 } from '@rtwiki/shared/constants'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { UI_TEXT } from '../../config/index.js'
+import { useRestoreOperation } from '../../hooks/use-restore-operation.js'
 import {
   type BackupFailure,
   type BackupOverview,
@@ -15,7 +16,6 @@ import {
   runBackup,
   saveBackupSettings
 } from '../../services/backup-api.js'
-import { useRestoreOperation } from '../../hooks/use-restore-operation.js'
 import { formatDate, formatRelativeTime } from '../../util/format-date.js'
 import { formatSize } from '../../util/format-size.js'
 import { fetchShutdownToken } from '../shutdown/shutdown-client.js'

@@ -466,3 +466,66 @@ async fn a_journal_write_failure_stops_the_swap_before_any_rename() {
     .await
     .expect("the worker serves again");
 }
+
+/// A close that times out leaves the worker unavailable. Absence of file
+/// changes is not enough: the settlement must prove the database serves again
+/// (bounded reopen) or keep recovery state.
+#[tokio::test]
+async fn a_close_timeout_with_a_held_job_settles_as_needs_recovery() {
+  use tokio_util::sync::CancellationToken;
+
+  let _guard = test_guard().await;
+  let fx = make_fixture();
+  insert_page(&fx.worker, "p1", "Kept").await;
+  take_backup(&fx).await;
+  let shutdown = CancellationToken::new();
+
+  // One long job holds the worker past the restore's close deadline.
+  let (entered_tx, entered_rx) = tokio::sync::oneshot::channel::<()>();
+  let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+  let holder = fx.worker.clone();
+  let held = tokio::spawn(async move {
+    holder
+      .submit(move |_conn| {
+        let _ = entered_tx.send(());
+        let _ = release_rx.recv();
+        Ok(())
+      })
+      .await
+  });
+  tokio::time::timeout(Duration::from_secs(5), entered_rx)
+    .await
+    .expect("the held job started")
+    .expect("entered signal");
+
+  let operation = spawn_restore_with(
+    fx.worker.clone(),
+    fx.data_dir(),
+    "rtwiki-backup-daily".to_string(),
+    shared_logger(&fx.logger),
+    shutdown.clone(),
+    chrono::Utc::now(),
+    Arc::new(RealRestoreFileOps),
+    Duration::from_millis(100),
+  );
+  let settlement = operation.wait().await;
+  assert!(
+    matches!(settlement, RestoreSettlement::NeedsRecovery { .. }),
+    "a close that timed out must not settle as ordinary: {settlement:?}"
+  );
+  assert!(
+    shutdown.is_cancelled(),
+    "recovery requests the controlled shutdown"
+  );
+  assert!(fx.worker.is_shutdown());
+
+  // Cleanup: release the job and prove the database can be reopened.
+  release_tx.send(()).expect("release");
+  held.await.expect("held task").expect("held job");
+  fx.worker
+    .reopen(Duration::from_secs(10))
+    .await
+    .expect("reopen after the job was released");
+  let close = fx.worker.close(Duration::from_secs(10)).await;
+  assert!(close.closed, "{close:?}");
+}

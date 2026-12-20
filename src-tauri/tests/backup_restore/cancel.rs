@@ -433,7 +433,12 @@ async fn a_shutdown_barrier_waits_for_the_supervised_settlement() {
   take_backup(&fx).await;
 
   let (ops, entered, release) = GatedOps::new(false, CopyOutcome::Success);
-  let operation = spawn_restore_with(
+  // Registered like the route registers it, so the durable-history step is
+  // the production one.
+  let operation = begin_restore_operation(fx.data_dir(), Some(uuid::Uuid::new_v4().to_string()))
+    .await
+    .expect("the restore slot is free");
+  spawn_restore_for_operation(
     fx.worker.clone(),
     fx.data_dir(),
     "rtwiki-backup-daily".to_string(),
@@ -442,6 +447,7 @@ async fn a_shutdown_barrier_waits_for_the_supervised_settlement() {
     chrono::Utc::now(),
     ops,
     DEADLINE,
+    Arc::clone(&operation),
   );
   entered.await.expect("the restore reached the copy");
 
@@ -463,6 +469,18 @@ async fn a_shutdown_barrier_waits_for_the_supervised_settlement() {
   assert!(
     operation.settlement().is_some(),
     "the outcome is recorded before the permit is released"
+  );
+  // Durable completion is part of the same barrier: by the time it passes,
+  // the completed id is on disk and the settled journal is gone, so a
+  // shutdown can never discard the authoritative record first.
+  let history = std::fs::read_to_string(rtwiki_lib::features::backup::restore_operations_path(
+    &fx.data_dir(),
+  ))
+  .expect("the completed id is durable");
+  assert!(history.contains(operation.id()), "{history}");
+  assert!(
+    !rtwiki_lib::features::backup::restore_journal_path(&fx.data_dir()).exists(),
+    "the journal is only discarded after the durable record"
   );
   // The supervisor handle is retained, so a quit path can bounded-join it
   // before the runtime is dropped instead of unwinding it mid-settlement.

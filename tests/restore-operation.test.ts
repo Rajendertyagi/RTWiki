@@ -1,10 +1,14 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, jest } from 'bun:test'
-import { startRestore } from '../src/web/services/backup-api.js'
 import type { RestoreOperationController } from '../src/web/hooks/use-restore-operation.js'
 import {
   __resetRestoreOperationForTests,
   useRestoreOperation
 } from '../src/web/hooks/use-restore-operation.js'
+import {
+  fetchRestoreStatus,
+  type RestoreState,
+  startRestore
+} from '../src/web/services/backup-api.js'
 import { sharedDom } from './utils/dom-harness.js'
 
 /**
@@ -184,7 +188,8 @@ afterEach(() => {
   __resetRestoreOperationForTests()
 })
 
-describe('useRestoreOperation', () => {  it('surfaces a polled failure and keeps it distinct from outcome-unknown', async () => {
+describe('useRestoreOperation', () => {
+  it('surfaces a polled failure and keeps it distinct from outcome-unknown', async () => {
     let startedId: string | null = null
     fetchHandler = ({ url, init }) => {
       if (url === '/api/backup/restore' && init?.method === 'POST') {
@@ -204,7 +209,9 @@ describe('useRestoreOperation', () => {  it('surfaces a polled failure and keeps
 
     const mounted = await mount()
     try {
-      expect(await call(() => mounted.controller().start('rtwiki-backup-daily', 'token'))).toBeNull()
+      expect(
+        await call(() => mounted.controller().start('rtwiki-backup-daily', 'token'))
+      ).toBeNull()
       // The route accepted; the failure arrives asynchronously through a poll.
       await advance(500)
       const controller = mounted.controller()
@@ -259,20 +266,17 @@ describe('useRestoreOperation', () => {  it('surfaces a polled failure and keeps
 
   it('drops a stale poll from an older operation', async () => {
     const oldStatus = deferred<Response>()
-    let posts = 0
+    const sentIds: string[] = []
     fetchHandler = ({ url, init }) => {
       if (url === '/api/backup/restore' && init?.method === 'POST') {
-        posts += 1
-        const operationId = posts === 1 ? 'old-operation' : 'new-operation'
+        const sent = (JSON.parse(String(init.body)) as { operationId: string }).operationId
+        sentIds.push(sent)
         return Promise.resolve(
-          jsonResponse(
-            { ok: true, operationId, stage: 'accepted', state: 'starting' },
-            202
-          )
+          jsonResponse({ ok: true, operationId: sent, stage: 'accepted', state: 'starting' }, 202)
         )
       }
       if (url.startsWith('/api/backup/restore/status')) {
-        return url.includes('operationId=old-operation')
+        return url.includes(`operationId=${sentIds[0]}`)
           ? oldStatus.promise
           : Promise.resolve(jsonResponse({ operation: null }))
       }
@@ -291,10 +295,10 @@ describe('useRestoreOperation', () => {  it('surfaces a polled failure and keeps
       await call(() => mounted.controller().start('rtwiki-backup-daily', 'token'))
 
       // The old poll answers: it must be dropped, not overwrite the newer one.
-      oldStatus.resolve(jsonResponse({ operation: operation('old-operation', 'failed') }))
+      oldStatus.resolve(jsonResponse({ operation: operation(sentIds[0], 'failed') }))
       await settle()
       expect(mounted.controller().operation?.state).toBe('starting')
-      expect(mounted.controller().operation?.operationId).not.toBe('old-operation')
+      expect(mounted.controller().operation?.operationId).toBe(sentIds[1])
     } finally {
       mounted.cleanup()
     }
@@ -302,14 +306,13 @@ describe('useRestoreOperation', () => {  it('surfaces a polled failure and keeps
 
   it('does not let the startup check overwrite a manually started operation', async () => {
     const startupAnswer = deferred<Response>()
+    let sentId: string | null = null
     fetchHandler = ({ url, init }) => {
       if (url === '/api/backup/restore/status') return startupAnswer.promise
       if (url === '/api/backup/restore' && init?.method === 'POST') {
+        sentId = (JSON.parse(String(init.body)) as { operationId: string }).operationId
         return Promise.resolve(
-          jsonResponse(
-            { ok: true, operationId: 'manual-operation', stage: 'accepted', state: 'starting' },
-            202
-          )
+          jsonResponse({ ok: true, operationId: sentId, stage: 'accepted', state: 'starting' }, 202)
         )
       }
       return Promise.reject(new Error(`unexpected fetch: ${url}`))
@@ -322,7 +325,8 @@ describe('useRestoreOperation', () => {  it('surfaces a polled failure and keeps
       startupAnswer.resolve(jsonResponse({ operation: operation('older-operation', 'failed') }))
       await settle()
 
-      expect(mounted.controller().operation?.operationId).toBe('manual-operation')
+      expect(sentId).not.toBeNull()
+      expect(mounted.controller().operation?.operationId).toBe(sentId!)
       expect(mounted.controller().operation?.state).toBe('starting')
     } finally {
       mounted.cleanup()
@@ -402,5 +406,154 @@ describe('startRestore', () => {
     }
     expect(result.operationId).toBe('sent-operation-id')
     expect(result.state).toBe('outcome-unknown')
+  })
+})
+
+describe('startRestore response validation', () => {
+  const sentId = 'sent-operation-id'
+  const cases: { name: string; body: string; state: RestoreState; operationId: string }[] = [
+    { name: 'unreadable body', body: 'not json', state: 'outcome-unknown', operationId: sentId },
+    {
+      name: 'contradictory refusal with a wrong id and a terminal state',
+      body: JSON.stringify({ ok: false, operationId: 'wrong-id', state: 'failed' }),
+      state: 'outcome-unknown',
+      operationId: sentId
+    },
+    {
+      name: 'mismatched id',
+      body: JSON.stringify({ ok: true, operationId: 'wrong-id', state: 'starting' }),
+      state: 'outcome-unknown',
+      operationId: sentId
+    },
+    {
+      name: 'terminal state in a 202',
+      body: JSON.stringify({ ok: true, operationId: sentId, state: 'failed' }),
+      state: 'outcome-unknown',
+      operationId: sentId
+    },
+    {
+      name: 'invented state',
+      body: JSON.stringify({ ok: true, operationId: sentId, state: 'banana' }),
+      state: 'outcome-unknown',
+      operationId: sentId
+    },
+    {
+      name: 'valid starting',
+      body: JSON.stringify({ ok: true, operationId: sentId, stage: 'accepted', state: 'starting' }),
+      state: 'starting',
+      operationId: sentId
+    },
+    {
+      name: 'valid running',
+      body: JSON.stringify({
+        ok: true,
+        operationId: sentId,
+        stage: 'copying_candidate',
+        state: 'running'
+      }),
+      state: 'running',
+      operationId: sentId
+    },
+    {
+      name: 'missing state is an ambiguous acceptance',
+      body: JSON.stringify({ ok: true, operationId: sentId }),
+      state: 'starting',
+      operationId: sentId
+    }
+  ]
+  for (const testCase of cases) {
+    it(testCase.name, async () => {
+      fetchHandler = () => Promise.resolve(new Response(testCase.body, { status: 202 }))
+      const result = await startRestore('rtwiki-backup-daily', 'token', sentId)
+      if (result === null || !result.ok) {
+        throw new Error(`a 202 must never be a hard failure: ${JSON.stringify(result)}`)
+      }
+      expect(result.operationId).toBe(testCase.operationId)
+      expect(result.state).toBe(testCase.state)
+    })
+  }
+})
+
+describe('fetchRestoreStatus response validation', () => {
+  const valid = {
+    operationId: 'operation-id',
+    stage: 'accepted',
+    state: 'running',
+    candidateFilename: 'rtwiki-backup-daily',
+    preRestoreFilename: null
+  }
+  const cases: { name: string; body: unknown; kind: string }[] = [
+    { name: 'missing operation field', body: {}, kind: 'invalid' },
+    { name: 'non-object operation', body: { operation: 7 }, kind: 'invalid' },
+    {
+      name: 'missing operation id',
+      body: { operation: { ...valid, operationId: '' } },
+      kind: 'invalid'
+    },
+    { name: 'unknown state', body: { operation: { ...valid, state: 'banana' } }, kind: 'invalid' },
+    { name: 'null operation', body: { operation: null }, kind: 'none' },
+    { name: 'valid operation', body: { operation: valid }, kind: 'operation' }
+  ]
+  for (const testCase of cases) {
+    it(testCase.name, async () => {
+      fetchHandler = () => Promise.resolve(jsonResponse(testCase.body))
+      const result = await fetchRestoreStatus()
+      expect(result.kind).toBe(testCase.kind as never)
+    })
+  }
+})
+
+describe('useRestoreOperation ambiguous acceptance', () => {
+  it('keeps restore disabled until a trustworthy status arrives', async () => {
+    let statusState = 'running'
+    fetchHandler = ({ url, init }) => {
+      if (url === '/api/backup/restore' && init?.method === 'POST') {
+        // Structurally invalid acceptance: no id, terminal state.
+        return Promise.resolve(
+          new Response(JSON.stringify({ ok: false, operationId: 'wrong-id', state: 'failed' }), {
+            status: 202
+          })
+        )
+      }
+      if (url.startsWith('/api/backup/restore/status')) {
+        const operationId = new URL(url, 'http://127.0.0.1').searchParams.get('operationId')
+        return Promise.resolve(
+          jsonResponse({
+            operation: {
+              operationId,
+              stage: statusState,
+              state: statusState,
+              candidateFilename: 'rtwiki-backup-daily',
+              preRestoreFilename: null
+            }
+          })
+        )
+      }
+      return Promise.reject(new Error(`unexpected fetch: ${url}`))
+    }
+
+    const mounted = await mount()
+    try {
+      expect(
+        await call(() => mounted.controller().start('rtwiki-backup-daily', 'token'))
+      ).toBeNull()
+      expect(mounted.controller().operation?.state).toBe('outcome-unknown')
+      expect(mounted.controller().unresolved).toBe(true)
+      // No second restore while the acceptance is ambiguous.
+      expect(await mounted.controller().start('rtwiki-backup-daily', 'token')).toBe(
+        'restore-in-progress'
+      )
+      // The first poll reconciles it as still running.
+      await advance(500)
+      expect(mounted.controller().operation?.state).toBe('running')
+      expect(mounted.controller().unresolved).toBe(true)
+      // A trustworthy terminal status resolves it.
+      statusState = 'succeeded'
+      await advance(500)
+      expect(mounted.controller().operation?.state).toBe('succeeded')
+      expect(mounted.controller().unresolved).toBe(false)
+    } finally {
+      mounted.cleanup()
+    }
   })
 })

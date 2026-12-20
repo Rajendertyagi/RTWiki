@@ -82,3 +82,105 @@ async fn an_occupied_port_is_reported_as_addr_in_use() {
 
   assert!(first.stop(Duration::from_secs(5)).await);
 }
+
+/// P1.4/P2.1: the lifecycle's outer timeout can cancel the `stop_accepting`
+/// future. When that hook is the real listener drain, the serve task must stay
+/// owned after the cancellation and a later stop must settle it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_cancelled_listener_drain_stays_owned_through_the_lifecycle() {
+  use super::listener::ListenerControl;
+  use crate::core::db::DbWorker;
+  use crate::core::logging::create_console_logger;
+  use crate::features::backup::RestoreGate;
+  use crate::shell::lifecycle::{Lifecycle, LifecycleOptions, ShutdownOutcome, StartupOutcome};
+  use axum::routing::get;
+  use std::sync::Arc;
+  use tokio::io::{AsyncReadExt, AsyncWriteExt};
+  use tokio::sync::{mpsc, watch};
+
+  let base = std::env::temp_dir().join(format!("rtwiki-lifecycle-drain-{}", uuid::Uuid::new_v4()));
+  std::fs::create_dir_all(&base).expect("base dir");
+  let worker = Arc::new(
+    DbWorker::start_blocking(
+      base.join("rtwiki.sqlite"),
+      base.join("attachments"),
+      create_console_logger(),
+    )
+    .expect("worker starts"),
+  );
+
+  // A handler that signals it started and waits for the test to release it.
+  let (entered_tx, mut entered_rx) = mpsc::channel(1);
+  let (release_tx, release_rx) = watch::channel(false);
+  let router = axum::Router::new().route(
+    "/slow",
+    get(move || {
+      let entered = entered_tx.clone();
+      let mut release = release_rx.clone();
+      async move {
+        let _ = entered.send(()).await;
+        let _ = release.wait_for(|open| *open).await;
+        "ok"
+      }
+    }),
+  );
+  let control = Arc::new(ListenerControl::new("127.0.0.1"));
+  let port = control.start(0, router).await.expect("listener");
+  let client = tokio::spawn(async move {
+    let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
+      .await
+      .expect("connect");
+    stream
+      .write_all(
+        format!("GET /slow HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n")
+          .as_bytes(),
+      )
+      .await
+      .expect("write request");
+    let mut response = Vec::new();
+    let _ = stream.read_to_end(&mut response).await;
+    String::from_utf8_lossy(&response).into_owned()
+  });
+  entered_rx.recv().await.expect("the handler started");
+
+  let mut options = LifecycleOptions::new(
+    base.clone(),
+    worker.clone(),
+    create_console_logger(),
+    "127.0.0.1",
+    0,
+  );
+  options.restore_gate = Some(RestoreGate::new());
+  let stopper = control.clone();
+  options.stop_accepting = Some(Arc::new(move || {
+    let stopper = stopper.clone();
+    Box::pin(async move {
+      if stopper.stop(Duration::from_secs(30)).await {
+        Ok(())
+      } else {
+        Err("the HTTP listener did not drain".to_string())
+      }
+    })
+  }));
+  let outcome = Lifecycle::start(options).await.expect("start");
+  let StartupOutcome::Started { lifecycle, .. } = outcome else {
+    panic!("expected start");
+  };
+
+  // 40% of this is the pre-close budget: the outer timeout cancels the drain.
+  let result = lifecycle.request_shutdown(Duration::from_millis(300)).await;
+  assert!(matches!(result, ShutdownOutcome::Ok { .. }), "{result:?}");
+  assert!(
+    control.owned_handles().await >= 1,
+    "the cancelled drain left the serve task owned"
+  );
+
+  release_tx.send(true).expect("release the handler");
+  assert!(
+    control.stop(Duration::from_secs(5)).await,
+    "a later stop settles it"
+  );
+  let response = client.await.expect("client task");
+  assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+  let _ = std::fs::remove_dir_all(&base);
+}

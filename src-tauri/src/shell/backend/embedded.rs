@@ -129,7 +129,10 @@ impl EmbeddedBackend {
       ));
     }
     let old_port = self.current_port();
-    if self.listener.is_listening() && port == old_port {
+    // Readiness comes from the owned task lifecycle, not the last published
+    // port: after a timed-out stop the port is already unpublished while the
+    // serve task may still be running.
+    if port == old_port && self.listener.is_ready().await {
       log::info!("RTWiki backend already listening on port {port}; nothing to restart");
       return Ok(old_port);
     }

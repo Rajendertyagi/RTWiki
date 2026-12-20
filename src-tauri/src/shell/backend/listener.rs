@@ -27,7 +27,11 @@ impl ListenerSlot {
 }
 
 /// The serving listener plus, at most, one cancelled predecessor that is still
-/// draining after a timed-out stop (kept so a later stop can settle it).
+/// draining after a timed-out swap.
+///
+/// Both slots are the persistent owners of their serve tasks: every wait below
+/// goes through a mutable reference into this state, so cancelling the
+/// enclosing future can never drop (detach) a task.
 #[derive(Default)]
 struct ListenerState {
   current: Option<ListenerSlot>,
@@ -51,8 +55,9 @@ impl PreparedListener {
 pub(super) struct ListenerControl {
   host: String,
   state: tokio::sync::Mutex<ListenerState>,
-  /// The serving port for synchronous readers (`url()`, restart checks);
-  /// 0 while no listener is serving.
+  /// The last published serving port for synchronous readers (`url()`); 0
+  /// while nothing is published. [`is_ready`](Self::is_ready) is the
+  /// lifecycle-aware answer.
   port: AtomicU16,
 }
 
@@ -86,7 +91,8 @@ impl ListenerControl {
   }
 
   /// Binds `requested_port` without serving it yet. A taken port surfaces as
-  /// `AddrInUse` and changes nothing.
+  /// `AddrInUse` and changes nothing. Cancelling this future drops only an
+  /// unserved socket.
   pub(super) async fn bind(&self, requested_port: u16) -> std::io::Result<PreparedListener> {
     // `TcpListener::bind` accepts the (host, port) pair directly, so no
     // blocking `ToSocketAddrs` call is made on an async worker.
@@ -99,8 +105,12 @@ impl ListenerControl {
   /// previous one with a bounded drain. The previous listener keeps serving
   /// until this runs.
   ///
+  /// Cancellation-safe: the replacement is published before the old task is
+  /// awaited, and the old task is stored in `retiring` before that await, so a
+  /// cancelled install leaves the new listener serving and the old one owned.
+  ///
   /// Returns false (dropping the prepared listener, never served) when a
-  /// predecessor from an earlier timed-out stop could not be settled first:
+  /// predecessor from an earlier timed-out swap could not be settled first:
   /// the current listener keeps serving instead of accumulating tasks.
   pub(super) async fn install(
     &self,
@@ -109,6 +119,7 @@ impl ListenerControl {
     timeout: Duration,
   ) -> bool {
     let mut state = self.state.lock().await;
+    // One retiring listener at a time.
     if let Some(retiring) = state.retiring.as_mut() {
       if !retiring.settle(timeout).await {
         log::warn!("The previous HTTP listener is still draining; keeping the current one");
@@ -118,38 +129,41 @@ impl ListenerControl {
     }
     let new_slot = Self::spawn(prepared.listener, router);
     let port = new_slot.port;
-    if let Some(mut old) = state.current.take() {
+    // Publish the replacement BEFORE any further await: from here on a
+    // cancellation leaves it serving.
+    let old = state.current.replace(new_slot);
+    self.port.store(port, Ordering::SeqCst);
+    if let Some(old) = old {
       old.cancel.cancel();
-      if !old.settle(timeout).await {
+      // Persistent ownership before the cancellable wait.
+      state.retiring = Some(old);
+    }
+    if let Some(retiring) = state.retiring.as_mut() {
+      if retiring.settle(timeout).await {
+        state.retiring = None;
+      } else {
         log::warn!(
           "The previous HTTP listener did not drain within {timeout:?}; it accepts no new connections and is kept for a later stop"
         );
-        state.retiring = Some(old);
       }
     }
-    state.current = Some(new_slot);
-    self.port.store(port, Ordering::SeqCst);
     true
   }
 
   /// Boot path: bind and serve `requested_port`. Returns the actually bound
   /// port (relevant for port 0 in tests).
   pub(super) async fn start(&self, requested_port: u16, router: Router) -> std::io::Result<u16> {
-    {
-      let state = self.state.lock().await;
-      if state.current.is_some() {
-        return Err(std::io::Error::other(
-          "a listener is already running; stop it before rebinding",
-        ));
-      }
-    }
     let prepared = self.bind(requested_port).await?;
-    let port = prepared.port();
-    if !self.install(prepared, router, Duration::from_secs(1)).await {
+    let mut state = self.state.lock().await;
+    if state.current.is_some() {
       return Err(std::io::Error::other(
-        "the previous HTTP listener is still draining",
+        "a listener is already running; stop it before rebinding",
       ));
     }
+    let slot = Self::spawn(prepared.listener, router);
+    let port = slot.port;
+    state.current = Some(slot);
+    self.port.store(port, Ordering::SeqCst);
     Ok(port)
   }
 
@@ -158,52 +172,58 @@ impl ListenerControl {
   /// reported as a warning, not an error: the listener already accepts no new
   /// connections. Returns true when every serve task was settled.
   ///
-  /// The serve handles are always retained: a listener that times out stays
-  /// owned (in `current` or `retiring`) so a later stop can settle it.
+  /// Cancellation-safe: the tasks are cancelled in place and awaited through
+  /// the shared state, so a cancelled stop leaves every handle owned.
   pub(super) async fn stop(&self, timeout: Duration) -> bool {
     let mut state = self.state.lock().await;
     let deadline = Instant::now() + timeout;
-    // Cancel in place: the handle stays owned even if a predecessor below
-    // cannot be settled.
+    self.port.store(0, Ordering::SeqCst);
+    // Cancel in place; ownership never leaves the state.
     if let Some(slot) = state.current.as_mut() {
       slot.cancel.cancel();
     }
-    self.port.store(0, Ordering::SeqCst);
+    if let Some(slot) = state.retiring.as_mut() {
+      slot.cancel.cancel();
+    }
 
-    // Settle a predecessor first: at most one listener is ever retiring, so a
-    // timed-out predecessor has to finish before the current one can be kept.
+    // Settle a predecessor first: at most one listener is ever retiring.
     if let Some(retiring) = state.retiring.as_mut() {
       if !retiring
         .settle(deadline.saturating_duration_since(Instant::now()))
         .await
       {
         log::warn!(
-          "A previous HTTP listener is still draining; the current one was cancelled and stays owned for a later stop"
+          "A previous HTTP listener is still draining; the current one was cancelled and both stay owned for a later stop"
         );
-        // Both are cancelled and accept nothing; `current` stays in its slot,
-        // so nothing is detached and a later stop can settle both.
         return false;
       }
       state.retiring = None;
     }
 
-    match state.current.take() {
-      Some(mut slot) => {
-        if slot
-          .settle(deadline.saturating_duration_since(Instant::now()))
-          .await
-        {
-          true
-        } else {
-          log::warn!(
-            "HTTP listener did not drain within {timeout:?}; continuing (it accepts no new connections)"
-          );
-          state.retiring = Some(slot);
-          false
-        }
+    if let Some(current) = state.current.as_mut() {
+      if !current
+        .settle(deadline.saturating_duration_since(Instant::now()))
+        .await
+      {
+        log::warn!(
+          "HTTP listener did not drain within {timeout:?}; continuing (it accepts no new connections)"
+        );
+        return false;
       }
-      None => true,
+      state.current = None;
     }
+    true
+  }
+
+  /// Whether a listener is actually serving: the current slot exists, its
+  /// serve task has not been cancelled and has not finished. Read from the
+  /// owned task lifecycle, not from the last published port.
+  pub(super) async fn is_ready(&self) -> bool {
+    let state = self.state.lock().await;
+    state
+      .current
+      .as_ref()
+      .is_some_and(|slot| !slot.cancel.is_cancelled() && !slot.serve.is_finished())
   }
 
   pub(super) fn current_port(&self) -> Option<u16> {
@@ -216,6 +236,13 @@ impl ListenerControl {
   pub(super) fn is_listening(&self) -> bool {
     self.port.load(Ordering::SeqCst) != 0
   }
+
+  /// Test-only: how many serve handles the control still owns (0, 1 or 2).
+  #[cfg(test)]
+  pub(super) async fn owned_handles(&self) -> usize {
+    let state = self.state.lock().await;
+    usize::from(state.current.is_some()) + usize::from(state.retiring.is_some())
+  }
 }
 
 #[cfg(test)]
@@ -224,6 +251,59 @@ mod tests {
   use axum::routing::get;
   use std::sync::Arc;
   use tokio::io::{AsyncReadExt, AsyncWriteExt};
+  use tokio::sync::{mpsc, watch};
+
+  /// A router whose `/slow` handler signals that it started and then waits for
+  /// the test to release it. `/health` answers at once. No sleeps: the test
+  /// synchronises on the handler's own signal.
+  fn gated_router() -> (Router, mpsc::Receiver<()>, watch::Sender<bool>) {
+    let (entered_tx, entered_rx) = mpsc::channel(4);
+    let (release_tx, release_rx) = watch::channel(false);
+    let router = Router::new()
+      .route("/health", get(|| async { "ok" }))
+      .route(
+        "/slow",
+        get(move || {
+          let entered = entered_tx.clone();
+          let mut release = release_rx.clone();
+          async move {
+            let _ = entered.send(()).await;
+            let _ = release.wait_for(|open| *open).await;
+            "ok"
+          }
+        }),
+      );
+    (router, entered_rx, release_tx)
+  }
+
+  /// One real HTTP GET, with its response verified by the caller.
+  async fn http_get(port: u16, path: &str) -> String {
+    let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
+      .await
+      .expect("connect");
+    stream
+      .write_all(
+        format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n")
+          .as_bytes(),
+      )
+      .await
+      .expect("write request");
+    let mut response = Vec::new();
+    stream
+      .read_to_end(&mut response)
+      .await
+      .expect("read response");
+    String::from_utf8_lossy(&response).into_owned()
+  }
+
+  /// Waits until `condition` holds, yielding to the runtime (no sleeps).
+  async fn wait_until(what: &str, mut condition: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !condition() {
+      assert!(Instant::now() < deadline, "timed out waiting for {what}");
+      tokio::task::yield_now().await;
+    }
+  }
 
   /// One in-flight request keeps Axum's graceful shutdown waiting, so a short
   /// drain timeout fires. The serve handle must survive that timeout: a later
@@ -231,55 +311,39 @@ mod tests {
   #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
   async fn a_slow_drain_times_out_and_a_later_stop_settles_it() {
     let control = Arc::new(ListenerControl::new("127.0.0.1"));
-    let router = Router::new().route(
-      "/slow",
-      get(|| async {
-        tokio::time::sleep(Duration::from_millis(500)).await;
-        "ok"
-      }),
-    );
+    let (router, mut entered, release) = gated_router();
     let port = control.start(0, router).await.expect("start");
 
-    let client = tokio::spawn(async move {
-      let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
-        .await
-        .expect("connect");
-      stream
-        .write_all(
-          format!("GET /slow HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n")
-            .as_bytes(),
-        )
-        .await
-        .expect("write request");
-      let mut response = Vec::new();
-      let _ = stream.read_to_end(&mut response).await;
-    });
-    // Let the request reach the handler before draining.
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    let client = tokio::spawn(async move { http_get(port, "/slow").await });
+    entered.recv().await.expect("the handler started");
 
     assert!(
       !control.stop(Duration::from_millis(50)).await,
       "the in-flight request outlasts the short timeout"
     );
     assert!(
+      !control.is_ready().await,
+      "a cancelled listener is not ready even if its task is still running"
+    );
+
+    release.send(true).expect("release the handler");
+    assert!(
       control.stop(Duration::from_secs(5)).await,
       "a later stop settles the retained serve task"
     );
-    client.await.expect("client");
-    let state = control.state.lock().await;
-    assert!(
-      state.retiring.is_none() && state.current.is_none(),
-      "no serve task is left behind"
-    );
-    drop(state);
+    let response = client.await.expect("client task");
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
   }
 
-  /// A successful install serves the new port and retires the old listener.
+  /// The normal replacement path: the new listener serves, the old one is
+  /// drained and its port closed.
   #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-  async fn installing_a_prepared_listener_swaps_and_drains_the_old_one() {
+  async fn installing_a_prepared_listener_serves_the_new_port_and_retires_the_old() {
     let control = Arc::new(ListenerControl::new("127.0.0.1"));
-    let router = Router::new().route("/health", get(|| async { "ok" }));
+    let (router, _entered, _release) = gated_router();
     let first = control.start(0, router.clone()).await.expect("first");
+    assert!(control.is_ready().await);
+    assert!(http_get(first, "/health").await.starts_with("HTTP/1.1 200"));
 
     let prepared = control.bind(0).await.expect("bind replacement");
     let second = prepared.port();
@@ -290,88 +354,159 @@ mod tests {
         .await,
       "the old listener drains and the new one is installed"
     );
+    assert!(control.is_ready().await);
     assert_eq!(control.current_port(), Some(second));
-    // The old port is gone (its socket was closed when the task settled).
+    assert!(
+      http_get(second, "/health")
+        .await
+        .starts_with("HTTP/1.1 200"),
+      "the new listener serves"
+    );
     assert!(
       tokio::net::TcpStream::connect(("127.0.0.1", first))
         .await
         .is_err(),
-      "the old listener stopped"
+      "the old listener's socket is closed"
     );
     assert!(control.stop(Duration::from_secs(5)).await);
   }
 
-  /// A stuck predecessor must never cost the current serve handle: `stop`
-  /// cancels the current listener in place and leaves it owned, so a later
-  /// stop (after the predecessor drains) still settles both tasks.
+  /// Cancelling the install future mid-drain must not detach either task: the
+  /// replacement is already current and serving, the old one is still owned in
+  /// `retiring`, and a later stop settles it.
   #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-  async fn a_stuck_retiring_listener_leaves_the_current_handle_owned() {
+  async fn a_cancelled_install_keeps_both_listeners_owned() {
     let control = Arc::new(ListenerControl::new("127.0.0.1"));
-    let router = Router::new().route(
-      "/slow",
-      get(|| async {
-        tokio::time::sleep(Duration::from_millis(500)).await;
-        "ok"
-      }),
-    );
-    let first_port = control.start(0, router.clone()).await.expect("first");
-    let client = tokio::spawn(async move {
-      let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", first_port))
-        .await
-        .expect("connect");
-      stream
-        .write_all(
-          format!(
-            "GET /slow HTTP/1.1\r\nHost: 127.0.0.1:{first_port}\r\nConnection: close\r\n\r\n"
-          )
-          .as_bytes(),
-        )
-        .await
-        .expect("write request");
-      let mut response = Vec::new();
-      let _ = stream.read_to_end(&mut response).await;
-    });
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    let (router, mut entered, release) = gated_router();
+    let first = control.start(0, router.clone()).await.expect("first");
+    let client = tokio::spawn(async move { http_get(first, "/slow").await });
+    entered.recv().await.expect("the handler started");
 
-    // A short drain timeout leaves the first listener in `retiring`.
-    assert!(!control.stop(Duration::from_millis(50)).await);
+    let prepared = control.bind(0).await.expect("bind");
+    let second = prepared.port();
+    let installing = {
+      let control = Arc::clone(&control);
+      tokio::spawn(async move {
+        control
+          .install(prepared, router, Duration::from_secs(30))
+          .await
+      })
+    };
+    // The install publishes the replacement before it awaits the old drain.
+    wait_until("the replacement to be published", || {
+      control.current_port() == Some(second)
+    })
+    .await;
+    installing.abort();
+    assert!(installing
+      .await
+      .expect_err("the install was aborted")
+      .is_cancelled());
+
+    assert!(
+      http_get(second, "/health")
+        .await
+        .starts_with("HTTP/1.1 200"),
+      "the published replacement keeps serving after the cancellation"
+    );
     {
       let state = control.state.lock().await;
+      assert!(state.current.is_some());
       assert!(
         state.retiring.is_some(),
-        "the first listener is stuck retiring"
+        "the cancelled install kept the old handle"
       );
-      assert!(state.current.is_none());
     }
 
-    // A second listener becomes current directly (install() refuses while the
-    // predecessor is stuck, which is exactly the state under test).
-    let prepared = control.bind(0).await.expect("bind second");
-    let second = ListenerControl::spawn(prepared.listener, router);
-    let second_port = second.port;
-    control.state.lock().await.current = Some(second);
+    release.send(true).expect("release the handler");
+    assert!(control.stop(Duration::from_secs(5)).await);
+    let response = client.await.expect("client task");
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+  }
 
-    // The predecessor still will not settle: the stop reports failure but the
-    // second handle stays owned in `current`, never detached.
-    assert!(!control.stop(Duration::from_millis(20)).await);
+  /// Cancelling the stop future mid-drain must leave the listener owned too.
+  #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+  async fn a_cancelled_stop_keeps_the_listener_owned() {
+    let control = Arc::new(ListenerControl::new("127.0.0.1"));
+    let (router, mut entered, release) = gated_router();
+    let port = control.start(0, router).await.expect("start");
+    let client = tokio::spawn(async move { http_get(port, "/slow").await });
+    entered.recv().await.expect("the handler started");
+
+    let stopping = {
+      let control = Arc::clone(&control);
+      tokio::spawn(async move { control.stop(Duration::from_secs(30)).await })
+    };
+    // The stop cancels the slot before it awaits the drain.
+    wait_until("the stop to cancel the listener", || {
+      !control.is_listening()
+    })
+    .await;
+    stopping.abort();
+    assert!(stopping
+      .await
+      .expect_err("the stop was aborted")
+      .is_cancelled());
     {
       let state = control.state.lock().await;
       assert!(
         state.current.is_some(),
-        "the current serve handle must stay owned"
+        "the cancelled stop left the handle owned"
       );
-      assert_eq!(
-        state.current.as_ref().map(|slot| slot.port),
-        Some(second_port)
+    }
+
+    release.send(true).expect("release the handler");
+    assert!(control.stop(Duration::from_secs(5)).await);
+    let response = client.await.expect("client task");
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+  }
+
+  /// A predecessor that will not drain must never cost the current handle:
+  /// after a timed-out swap and a timed-out stop, both stay owned and a final
+  /// stop settles them once the slow request finishes.
+  #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+  async fn a_stuck_retiring_listener_leaves_the_current_handle_owned() {
+    let control = Arc::new(ListenerControl::new("127.0.0.1"));
+    let (router, mut entered, release) = gated_router();
+    let first = control.start(0, router.clone()).await.expect("first");
+    let client = tokio::spawn(async move { http_get(first, "/slow").await });
+    entered.recv().await.expect("the handler started");
+
+    // A short drain timeout leaves the first listener in `retiring` while the
+    // replacement is already current.
+    let prepared = control.bind(0).await.expect("bind");
+    let second = prepared.port();
+    assert!(
+      control
+        .install(prepared, router, Duration::from_millis(50))
+        .await
+    );
+    {
+      let state = control.state.lock().await;
+      assert!(state.current.is_some());
+      assert!(
+        state.retiring.is_some(),
+        "the first listener is still draining"
+      );
+    }
+
+    // The stop cannot settle the predecessor: the current handle stays owned.
+    assert!(!control.stop(Duration::from_millis(20)).await);
+    {
+      let state = control.state.lock().await;
+      assert!(
+        state.current.as_ref().map(|slot| slot.port) == Some(second),
+        "the current serve handle must stay owned"
       );
       assert!(state.retiring.is_some());
     }
 
-    // Once the slow request finishes, one final stop settles everything.
-    client.await.expect("client");
+    release.send(true).expect("release the handler");
     assert!(control.stop(Duration::from_secs(5)).await);
     let state = control.state.lock().await;
     assert!(state.current.is_none() && state.retiring.is_none());
     drop(state);
+    let response = client.await.expect("client task");
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
   }
 }
