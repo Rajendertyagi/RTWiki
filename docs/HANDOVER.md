@@ -13,6 +13,31 @@ Confidence labels: **VERIFIED** (read from code/config/tests) · **DOCUMENTED** 
 
 ---
 
+## 0. Current migration context (2026-12-20) - read this first
+
+**Repo/branch:** `D:\Temp\RTWiki`, `feature/rust-backend-migration`, HEAD `0022642` (pushed). `develop`/`main` remain untouched; nothing is merged.
+
+**What we are doing:** hardening the integration between the React/TypeScript frontend and the embedded Rust/Axum backend, following `docs/RTWiki_Frontend_Rust_Integration_Durability_Plan.md` (7 phases; the plan is audited and APPROVED). Rust/Axum inside `RTWiki.exe` is the only backend; Bun is only the frontend/workspace build, package and unit-test toolchain. The Bun backend (`src/server/`) and Tauri sidecar mode are already deleted (Phase 0).
+
+**How we work:** one small task at a time. Coding runs on `opencode/subq-savant-1.4-free#max`; every diff is audited read-only by `opencode/iceman-free`. Findings go back until APPROVED, then a checkpoint commit. Never advance until the current phase is verified. Commit only the necessary files (never `git add -A`). Update the plan/ADRs/API inventory when a contract changes. Never merge into `develop`/`main` without explicit authorization.
+
+**Done in this session (newest first):**
+- Phase 1 P1.1 (backup-gate lease + staged, hashed, validated restore artifact) and P1.2 (atomic shutdown admission barrier) - audited, committed `0022642`.
+- Phase 0 closed: inventory/baseline `e3c0d29`; sidecar retirement and the legacy Bun backup fixture `50a903f`; Bun backend + TS surface deletion, docs and dev flow `e7e2674`; browser baseline `a09ea56`; `AGENTS.md` pointer refresh and lifecycle-test fix `dc6654e`.
+- Before that: the Phase 10 batch (`5b04837`), Phase 9 (`d17e960`), Phase 8 (`4132d70` onward), Phase 5/6/7 (`bacb233`), the Step-4 modularization workflow (`0bfb38d`), and the original migration phases 0-10.
+
+**Where we are:** Phase 1 in progress. P1.1 and P1.2 are done. **P1.3 is next (not started):** shell settings through `DbWorker` (close-behaviour cache, coalesced geometry with a bounded flush in shutdown, no raw SQLite after startup, unique temp roots). Then P1.4 + P2.1 (supervised restore, journal, operation IDs/status route, shell recovery UX). Phases 2-6 follow.
+
+**Verification state:** `cargo test --locked` debug **840 passed / 1 ignored**; `cargo test --release --locked` **814 / 1** (Phase 0 tree); `bun test` **1977 / 0**; embedded-Rust Playwright 933 passed / 32 failed, of which **16 are deterministic pre-existing failures** recorded in `docs/API_ROUTE_INVENTORY.md` (not Phase 0 regressions; revisit after the Phase 3 editor work). clippy, fmt, format:check, lint, typecheck and verify-docs are green.
+
+**Known flakes:** `tests/shell_backend.rs::an_existing_rtwiki_instance_is_borrowed_and_nothing_is_created` (`PortInUse`, load-dependent). The release CI job was cancelled once - most likely its 60-minute timeout against a cold release build.
+
+**Open owner calls:** `ts-rs` vs checked-in golden fixtures (Phase 4); optional portable crash-recovery drafts (defer unless needed).
+
+**Operational notes:** `D:` was full at points and build targets were cleaned (92 GB); builds can be cold and slow. The RTWiki app was killed for measurements and not restarted. Never kill a user's RTWiki instance.
+
+---
+
 ## 1. Project Overview
 
 **What it is.** A local-first, offline personal knowledge wiki that runs entirely on one Windows PC. No accounts, no internet at runtime, no cloud. **VERIFIED** from `README.md` and `src/server/config/index.ts` (loopback bind to `127.0.0.1:8080`).
