@@ -15,6 +15,9 @@ edition = "2021"
 # entry point calling `rtwiki_lib::run()`.
 [lib]
 name = "rtwiki_lib"
+# The crate is an application library with no published API docs: a doc-test
+# harness would only add a compile+link cycle to every test run.
+doctest = false
 
 [build-dependencies]
 tauri-build = { version = "2.7.6", features = [] }
@@ -131,3 +134,13 @@ lto = "thin"
 codegen-units = 1
 panic = "unwind"
 debug = "line-tables-only"
+
+# Verification-only release profile (owner-approved): the same optimisations
+# as release without the costly LTO/single-codegen-unit link, so the
+# integration suites can run in release mode in a fraction of the time. The
+# shipped binary always uses `[profile.release]` above, which stays untouched.
+[profile.release-test]
+inherits = "release"
+lto = false
+codegen-units = 16
+debug = false

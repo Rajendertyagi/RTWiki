@@ -183,7 +183,8 @@ export type RestoreStatusResult =
 /**
  * Reads a restore operation's state. The server reads its durable journal, so
  * this answers even while SQLite is closed for the swap. Without an id the
- * current (or last) operation is reported.
+ * active (or journaled) operation is reported -- a settled one only by its
+ * explicit id.
  */
 export async function fetchRestoreStatus(
   operationId?: string

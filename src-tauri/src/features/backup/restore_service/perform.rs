@@ -291,19 +291,20 @@ async fn supervise_restore(
   // Settlement is recorded and recovery is over: only now may a shutdown
   // waiting on the admission barrier proceed to close the database.
   drop(permit);
-  // The slot is free again; the id and outcome are retained for duplicate
-  // rejection and for the status endpoint.
-  super::operation::finish_restore_operation(&operation);
   if let Some(signal) = shutdown_signal {
     if !matches!(
       settlement,
       RestoreSettlement::Finished(RestoreOutcome::Err(_))
     ) {
       // Success or needs-recovery: stop the process so the user reopens
-      // RTWiki (the shell lifecycle observes this token).
+      // RTWiki (the shell lifecycle observes this token). Done before the
+      // history write so the shutdown is not delayed by it.
       signal.cancel();
     }
   }
+  // The slot is free again; the id and outcome are retained for duplicate
+  // rejection and for the status endpoint.
+  super::operation::finish_restore_operation(&operation).await;
   settlement
 }
 
@@ -315,7 +316,11 @@ async fn settle_finished(
   operation: &RestoreOperation,
   outcome: RestoreOutcome,
 ) -> RestoreSettlement {
-  let RestoreOutcome::Err(RestoreFailure::SwapFailed { detail, .. }) = &outcome else {
+  let RestoreOutcome::Err(RestoreFailure::SwapFailed {
+    detail,
+    reopen_error,
+  }) = &outcome
+  else {
     return RestoreSettlement::Finished(outcome);
   };
   // Only a failure after the swap began can have left files inconsistent; a
@@ -334,18 +339,24 @@ async fn settle_finished(
       }
     }
   };
-  if disk.live {
-    // The live file exists (usable or not): the body's own outcome -- including
-    // a reopen error -- stays the contract, and startup's integrity check is
-    // the backstop for a corrupt file. Only a *missing* live database is the
-    // state that could be mistaken for an empty wiki later.
+  if disk.live && reopen_error.is_none() {
+    // The live file exists and the worker was reopened: the body's own outcome
+    // stays the contract.
     return RestoreSettlement::Finished(outcome);
   }
-  RestoreSettlement::NeedsRecovery {
-    detail: format!(
+  // Either the live database is missing, or it exists but the worker could not
+  // be reopened. A settled *failure* would delete the journal and leave the
+  // server running on a permanently closed worker, so this is a recovery
+  // state: the journal stays and the shutdown signal stops the server.
+  let detail = match reopen_error {
+    Some(err) => format!(
+      "{detail} The database could not be reopened after the failed restore ({err}); the recovery copies were preserved. Restart RTWiki to recover."
+    ),
+    None => format!(
       "{detail} The live database is missing; the recovery copies were preserved. Restart RTWiki to recover."
     ),
-  }
+  };
+  RestoreSettlement::NeedsRecovery { detail }
 }
 
 /// Converts an abnormal task end (`JoinError`) into a classified settlement.
@@ -387,12 +398,21 @@ async fn recover_task_failure(
     // Nothing destructive started. A close may still have been in flight
     // (the panic could have happened while awaiting it); settle it and reopen
     // so the running server stays usable.
-    let mut reopen_error = None;
     if worker.is_shutdown() {
       let _ = worker.close(deadline).await;
       match worker.reopen(deadline).await {
         Ok(()) => operation.worker_state(JournalWorkerState::Reopened),
-        Err(err) => reopen_error = Some(err.to_string()),
+        // A closed worker that cannot be reopened must not be reported as a
+        // settled failure: the journal stays and the shutdown signal stops
+        // the server instead of leaving it alive on a dead database.
+        Err(err) => {
+          return RestoreSettlement::NeedsRecovery {
+            detail: format!(
+              "The restore task ended unexpectedly ({kind}) at stage {}; the database could not be reopened ({err}). Restart RTWiki to recover.",
+              stage.as_str()
+            ),
+          }
+        }
       }
     }
     return RestoreSettlement::Finished(RestoreOutcome::Err(RestoreFailure::SwapFailed {
@@ -400,7 +420,7 @@ async fn recover_task_failure(
         "The restore task ended unexpectedly ({kind}) at stage {}; the database was not changed.",
         stage.as_str()
       ),
-      reopen_error,
+      reopen_error: None,
     }));
   }
 
@@ -661,9 +681,13 @@ async fn run_restore(
   //    consume it, leaving no daily after a daily restore and making a
   //    second attempt impossible. The production copy is a blocking
   //    filesystem operation, so it runs off the Tokio workers.
-  operation.enter(RestoreStage::CopyingCandidate);
   let swap = match moved {
-    Ok(()) => copy_candidate(Arc::clone(&ops), staged.path().to_path_buf(), live.clone()).await,
+    Ok(()) => {
+      // Only after every preserved file moved: a rename failure must never
+      // leave a misleading "copying" stage in the journal.
+      operation.enter(RestoreStage::CopyingCandidate);
+      copy_candidate(Arc::clone(&ops), staged.path().to_path_buf(), live.clone()).await
+    }
     Err(error) => Err(error),
   };
 
@@ -676,7 +700,7 @@ async fn run_restore(
         // Bun's code passes the full pre-restore path although its comment
         // says filename; the filename is logged here so the data directory
         // (which carries the user's name) never reaches a log file
-        // (SECURITY.md §10). The 202 response still carries the full path.
+        // (SECURITY.md §10).
         (
           "preRestore",
           json!(pre_restore

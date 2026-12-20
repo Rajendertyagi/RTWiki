@@ -79,15 +79,20 @@ function schedulePoll(): void {
   }, POLL_INTERVAL_MS)
 }
 
-/** Makes `operation` the one tracked operation, invalidating older work. */
-function adopt(operation: RestoreOperation): void {
+/**
+ * Makes `operation` the one tracked operation, invalidating older work.
+ * `poll` starts the status poll; it stays false while the start POST is in
+ * flight, because polling an operation the server has not accepted yet would
+ * answer 404 and flip the UI to `outcome-unknown`.
+ */
+function adopt(operation: RestoreOperation, poll = true): void {
   generation += 1
   publish({
     operation,
     unresolved: isUnresolved(operation),
     error: operation.state === 'failed' ? 'restore-failed' : null
   })
-  if (isActive(operation)) schedulePoll()
+  if (poll && isActive(operation)) schedulePoll()
 }
 
 async function poll(): Promise<void> {
@@ -156,9 +161,10 @@ export interface RestoreOperationController {
 }
 
 /**
- * Test-only reset of the shared store: clears the snapshot, listeners, poll
- * timer and startup flags. It bumps the generation instead of zeroing it, so a
- * promise still in flight from the previous test is dropped instead of
+ * Test-only reset of the shared store: clears the snapshot, poll timer and
+ * startup flags. Subscriptions are kept (a mounted test root keeps rendering);
+ * they are removed on unmount. It bumps the generation instead of zeroing it,
+ * so a promise still in flight from the previous test is dropped instead of
  * overwriting the fresh state. Exported for the hook tests; not application
  * API.
  */
@@ -169,7 +175,6 @@ export function __resetRestoreOperationForTests(): void {
   }
   generation += 1
   snapshot = INITIAL
-  listeners.clear()
   startupChecked = false
   startupCheckInFlight = false
 }
@@ -186,13 +191,17 @@ export function useRestoreOperation(): RestoreOperationController {
       // Never a second restore while the previous outcome is unresolved.
       if (snapshot.unresolved) return 'restore-in-progress'
       const operationId = crypto.randomUUID()
-      adopt({
-        operationId,
-        stage: 'accepted',
-        state: 'starting' satisfies RestoreState,
-        candidateFilename: filename,
-        preRestoreFilename: null
-      })
+      adopt(
+        {
+          operationId,
+          stage: 'accepted',
+          state: 'starting' satisfies RestoreState,
+          candidateFilename: filename,
+          preRestoreFilename: null
+        },
+        // No poll until the server accepted the operation.
+        false
+      )
       const result = await startRestore(filename, token, operationId)
       // A newer operation was adopted while this request was in flight.
       if (snapshot.operation?.operationId !== operationId) return 'superseded'

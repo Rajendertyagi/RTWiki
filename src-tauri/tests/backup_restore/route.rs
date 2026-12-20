@@ -61,8 +61,24 @@ async fn restore_route_starts_the_operation_keeps_the_backup_and_requests_shutdo
     .expect("preserved main database")
     .clone();
   assert_eq!(page_titles(&preserved), ["After", "Alpha"]);
+  // The completed operation keeps its metadata for a terminal poll, instead of
+  // degrading to a bare id.
+  let status = rtwiki_lib::features::backup::live_restore_status(Some(&operation_id))
+    .expect("the completed operation is retained");
+  assert_eq!(status.state(), "succeeded");
+  assert_eq!(
+    status.candidate_filename.as_deref(),
+    Some("rtwiki-backup-daily")
+  );
+  assert!(status.pre_restore_filename.is_some());
+  assert_ne!(
+    status.worker_state,
+    rtwiki_lib::features::backup::JournalWorkerState::Unknown
+  );
   // The supervisor requested shutdown (Bun's fire-and-forget coordinator call).
-  assert!(fx.state.shutdown_signal.is_cancelled());
+  tokio::time::timeout(TIMEOUT, fx.state.shutdown_signal.cancelled())
+    .await
+    .expect("the supervisor requests shutdown");
   // Left closed for the shutdown that follows, exactly as Bun leaves it.
   assert!(fx.worker.is_shutdown());
   assert_eq!(fx.logger.count("info", "restore_written"), 1);
@@ -238,7 +254,9 @@ async fn the_route_refuses_an_overlapping_or_repeated_operation() {
   // A running restore already owns the slot (claimed directly, as the route
   // claims it).
   let running_id = new_operation_id();
-  let claimed = begin_restore_operation(fx.data_dir(), Some(running_id.clone())).expect("claim");
+  let claimed = begin_restore_operation(fx.data_dir(), Some(running_id.clone()))
+    .await
+    .expect("claim");
   let response = post_restore(&fx, Some(&token), &json!({"file": "rtwiki-backup-daily"})).await;
   assert_eq!(response.status, StatusCode::CONFLICT);
   assert_eq!(
@@ -250,7 +268,7 @@ async fn the_route_refuses_an_overlapping_or_repeated_operation() {
   claimed.settle(RestoreSettlement::Finished(RestoreOutcome::Err(
     RestoreFailure::AdmissionClosed,
   )));
-  finish_restore_operation(&claimed);
+  finish_restore_operation(&claimed).await;
 
   // A delayed duplicate of the completed id must not run a second restore.
   let response = post_restore(

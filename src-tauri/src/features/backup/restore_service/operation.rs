@@ -609,7 +609,10 @@ const RETAINED_OPERATIONS: usize = 64;
 #[derive(Default)]
 struct Registry {
   active: Option<std::sync::Arc<RestoreOperation>>,
-  completed: VecDeque<(String, RestoreSettlement)>,
+  /// Full terminal status of settled operations: an explicit-id poll after
+  /// completion still carries the candidate/pre-restore names and worker
+  /// state instead of a bare id.
+  completed: VecDeque<RestoreOperationStatus>,
   /// Why completed-id persistence is unavailable, if it failed. While set, no
   /// restore is admitted: after a restart the id could be forgotten and the
   /// same operation executed twice.
@@ -623,11 +626,13 @@ static REGISTRY: Mutex<Registry> = Mutex::new(Registry {
 });
 
 impl Registry {
-  /// Claims the one restore slot and checks the durable completed-id record.
+  /// Claims the one restore slot. `history` is the durable completed-id record,
+  /// read by the caller off this lock (and off the async workers).
   fn begin(
     &mut self,
     data_dir: PathBuf,
     requested_id: Option<String>,
+    history: CompletedOperationsRead,
   ) -> Result<std::sync::Arc<RestoreOperation>, BeginRestoreError> {
     if restore_gate().admission() != RestoreAdmission::Running {
       return Err(BeginRestoreError::AdmissionClosed);
@@ -645,7 +650,7 @@ impl Registry {
     let operation_id = requested_id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     // The in-memory record covers this process; the durable one covers every
     // earlier run, so a delayed duplicate never executes a second restore.
-    let durably_completed = match read_completed_operations(&data_dir) {
+    let durably_completed = match history {
       CompletedOperationsRead::Absent => false,
       CompletedOperationsRead::Valid(ids) => ids.contains(&operation_id),
       // Fail closed: the record might name this id, and forgetting it would
@@ -658,7 +663,7 @@ impl Registry {
       || self
         .completed
         .iter()
-        .any(|(completed, _)| completed == &operation_id)
+        .any(|status| status.operation_id == operation_id)
     {
       return Err(BeginRestoreError::Duplicate { operation_id });
     }
@@ -667,50 +672,32 @@ impl Registry {
     Ok(operation)
   }
 
-  /// Releases the slot and appends the id to the durable record. A failed
-  /// persistence is not just logged: further restores are refused, because the
-  /// duplicate guarantee would silently be lost at the next restart.
-  fn finish(&mut self, operation: &std::sync::Arc<RestoreOperation>) {
+  /// Releases the slot and retains the full terminal status. Returns the data
+  /// directory whose durable record still has to be updated.
+  fn take_finished(&mut self, operation: &std::sync::Arc<RestoreOperation>) -> Option<PathBuf> {
     let is_active = self
       .active
       .as_ref()
       .is_some_and(|active| std::sync::Arc::ptr_eq(active, operation));
     if !is_active {
-      return;
+      return None;
     }
     self.active = None;
-    let Some(settlement) = operation.settlement() else {
-      return;
-    };
-    let operation_id = operation.id().to_string();
-    self.completed.push_back((operation_id.clone(), settlement));
+    let status = operation.snapshot();
+    // Only a settled operation is retained: an unsettled one keeps its slot.
+    status.settlement.as_ref()?;
+    self.completed.push_back(status);
     while self.completed.len() > RETAINED_OPERATIONS {
       self.completed.pop_front();
     }
-    // The durable list outlives the process: a bounded record beside the
-    // journal, so a restart still refuses the id.
-    let mut ids = match read_completed_operations(&operation.data_dir) {
-      CompletedOperationsRead::Absent => Vec::new(),
-      CompletedOperationsRead::Valid(ids) => ids,
-      // Never overwrite a record that could not be read: that would drop the
-      // ids it holds.
-      CompletedOperationsRead::Unusable(detail) => {
-        log::error!("Restore history is unreadable; refusing further restores: {detail}");
-        self.history_unavailable = Some(detail);
-        return;
-      }
-    };
-    if !ids.contains(&operation_id) {
-      ids.push(operation_id);
-    }
-    while ids.len() > RETAINED_OPERATIONS {
-      ids.remove(0);
-    }
-    if let Err(err) = write_completed_operations(&operation.data_dir, &ids) {
-      let detail = format!("the restore history record could not be written: {err}");
-      log::error!("{detail}; refusing further restores until RTWiki restarts");
-      self.history_unavailable = Some(detail);
-    }
+    Some(operation.data_dir.clone())
+  }
+
+  /// Records that the durable history cannot be trusted: no further restore is
+  /// admitted rather than silently losing the duplicate guarantee.
+  fn record_history_failure(&mut self, detail: String) {
+    log::error!("{detail}; refusing further restores until RTWiki restarts");
+    self.history_unavailable = Some(detail);
   }
 }
 
@@ -718,22 +705,63 @@ fn lock_registry() -> MutexGuard<'static, Registry> {
   REGISTRY.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Appends one completed id to the durable record. `Err` is a reason for the
+/// caller to refuse further restores.
+fn persist_completed_id(data_dir: &Path, operation_id: &str) -> Result<(), String> {
+  let mut ids = match read_completed_operations(data_dir) {
+    CompletedOperationsRead::Absent => Vec::new(),
+    CompletedOperationsRead::Valid(ids) => ids,
+    // Never overwrite a record that could not be read: that would drop the
+    // ids it holds.
+    CompletedOperationsRead::Unusable(detail) => return Err(detail),
+  };
+  if !ids.iter().any(|id| id == operation_id) {
+    ids.push(operation_id.to_string());
+  }
+  while ids.len() > RETAINED_OPERATIONS {
+    ids.remove(0);
+  }
+  write_completed_operations(data_dir, &ids)
+    .map_err(|err| format!("the restore history record could not be written: {err}"))
+}
+
 /// Claims the one restore slot for a new operation and journals its acceptance
 /// before returning, so the 202 response never precedes the durable record.
 /// `requested_id` is the client's operation id; absent means a server-generated
 /// UUID. A completed id -- from this process or any earlier one -- is refused.
-pub fn begin_restore_operation(
+///
+/// The durable record is read on the blocking pool, never under the registry
+/// lock and never on an async worker.
+pub async fn begin_restore_operation(
   data_dir: PathBuf,
   requested_id: Option<String>,
 ) -> Result<std::sync::Arc<RestoreOperation>, BeginRestoreError> {
-  lock_registry().begin(data_dir, requested_id)
+  let read_dir = data_dir.clone();
+  let history = tokio::task::spawn_blocking(move || read_completed_operations(&read_dir))
+    .await
+    .unwrap_or_else(|err| {
+      CompletedOperationsRead::Unusable(format!("the restore history could not be read: {err}"))
+    });
+  lock_registry().begin(data_dir, requested_id, history)
 }
 
-/// Releases the restore slot once the supervisor settled, retaining the id and
-/// outcome in memory and on disk so a delayed duplicate cannot run a second
-/// restore.
-pub fn finish_restore_operation(operation: &std::sync::Arc<RestoreOperation>) {
-  lock_registry().finish(operation);
+/// Releases the restore slot once the supervisor settled and appends the id to
+/// the durable record, so a delayed duplicate cannot run a second restore. The
+/// disk write runs on the blocking pool (never under the registry lock); a
+/// failure refuses further restores instead of only logging.
+pub async fn finish_restore_operation(operation: &std::sync::Arc<RestoreOperation>) {
+  let Some(data_dir) = lock_registry().take_finished(operation) else {
+    return;
+  };
+  let operation_id = operation.id().to_string();
+  let result =
+    tokio::task::spawn_blocking(move || persist_completed_id(&data_dir, &operation_id)).await;
+  match result {
+    Ok(Ok(())) => {}
+    Ok(Err(detail)) => lock_registry().record_history_failure(detail),
+    Err(err) => lock_registry()
+      .record_history_failure(format!("the restore history write task failed: {err}")),
+  }
 }
 
 /// The live status of an operation in this process: the active operation, or a
@@ -749,16 +777,8 @@ pub fn live_restore_status(requested_id: Option<&str>) -> Option<RestoreOperatio
   registry
     .completed
     .iter()
-    .find(|(id, _)| id == requested_id)
-    .map(|(id, settlement)| RestoreOperationStatus {
-      operation_id: id.clone(),
-      stage: settlement.stage(),
-      candidate_filename: None,
-      pre_restore_filename: None,
-      worker_state: JournalWorkerState::Unknown,
-      updated_at: None,
-      settlement: Some(settlement.clone()),
-    })
+    .find(|status| status.operation_id == requested_id)
+    .cloned()
 }
 
 /// A status view built from the durable journal: it answers while SQLite is
@@ -946,12 +966,17 @@ mod tests {
 
     let mut first_run = Registry::default();
     let operation = first_run
-      .begin(dir.path().to_path_buf(), Some(id.clone()))
+      .begin(
+        dir.path().to_path_buf(),
+        Some(id.clone()),
+        read_completed_operations(dir.path()),
+      )
       .expect("the first restore is admitted");
     operation.settle(RestoreSettlement::Finished(RestoreOutcome::Ok {
       pre_restore_path: PathBuf::from("rtwiki.pre-restore-x.sqlite"),
     }));
-    first_run.finish(&operation);
+    let data_dir = first_run.take_finished(&operation).expect("finished");
+    persist_completed_id(&data_dir, operation.id()).expect("persist");
     match read_completed_operations(dir.path()) {
       CompletedOperationsRead::Valid(ids) => assert!(
         ids.contains(&id),
@@ -962,15 +987,23 @@ mod tests {
 
     // A restart: a brand-new in-memory registry over the same data directory.
     let mut restarted = Registry::default();
-    match restarted.begin(dir.path().to_path_buf(), Some(id.clone())) {
+    match restarted.begin(
+      dir.path().to_path_buf(),
+      Some(id.clone()),
+      read_completed_operations(dir.path()),
+    ) {
       Err(BeginRestoreError::Duplicate { operation_id }) => assert_eq!(operation_id, id),
       other => panic!("a delayed duplicate must be refused: {other:?}"),
     }
     // A different id is still admitted.
     let next = restarted
-      .begin(dir.path().to_path_buf(), None)
+      .begin(
+        dir.path().to_path_buf(),
+        None,
+        read_completed_operations(dir.path()),
+      )
       .expect("a new operation");
-    restarted.finish(&next);
+    let _ = restarted.take_finished(&next);
   }
 
   /// A history record that exists but cannot be trusted refuses admission:
@@ -985,6 +1018,7 @@ mod tests {
     match registry.begin(
       dir.path().to_path_buf(),
       Some(uuid::Uuid::new_v4().to_string()),
+      read_completed_operations(dir.path()),
     ) {
       Err(BeginRestoreError::HistoryUnavailable { .. }) => {}
       other => panic!("a malformed history record must fail closed: {other:?}"),
@@ -999,7 +1033,11 @@ mod tests {
       serde_json::to_vec(&future).expect("serialize"),
     )
     .expect("write");
-    match registry.begin(dir.path().to_path_buf(), None) {
+    match registry.begin(
+      dir.path().to_path_buf(),
+      None,
+      read_completed_operations(dir.path()),
+    ) {
       Err(BeginRestoreError::HistoryUnavailable { .. }) => {}
       other => panic!("an unsupported history version must fail closed: {other:?}"),
     }
@@ -1007,9 +1045,13 @@ mod tests {
     // A missing record is an empty history: admission works again.
     std::fs::remove_file(&record_path).expect("remove");
     let operation = registry
-      .begin(dir.path().to_path_buf(), None)
+      .begin(
+        dir.path().to_path_buf(),
+        None,
+        read_completed_operations(dir.path()),
+      )
       .expect("admitted");
-    registry.finish(&operation);
+    let _ = registry.take_finished(&operation);
   }
 
   /// A history write that fails is surfaced by refusing further restores:
@@ -1020,25 +1062,36 @@ mod tests {
     let mut registry = Registry::default();
     let id = uuid::Uuid::new_v4().to_string();
     let operation = registry
-      .begin(dir.path().to_path_buf(), Some(id.clone()))
+      .begin(
+        dir.path().to_path_buf(),
+        Some(id.clone()),
+        CompletedOperationsRead::Absent,
+      )
       .expect("the first restore is admitted");
     operation.settle(RestoreSettlement::Finished(RestoreOutcome::Ok {
       pre_restore_path: PathBuf::from("rtwiki.pre-restore-x.sqlite"),
     }));
+    let data_dir = registry.take_finished(&operation).expect("finished");
     // A directory at the temp name makes the atomic write fail.
     std::fs::create_dir(dir.path().join(RESTORE_OPERATIONS_TEMP_FILENAME))
       .expect("block the temp file");
-    registry.finish(&operation);
+    let detail = persist_completed_id(&data_dir, operation.id()).expect_err("the write fails");
+    registry.record_history_failure(detail);
 
     match registry.begin(
       dir.path().to_path_buf(),
       Some(uuid::Uuid::new_v4().to_string()),
+      CompletedOperationsRead::Absent,
     ) {
       Err(BeginRestoreError::HistoryUnavailable { .. }) => {}
       other => panic!("a failed history write must refuse the next restore: {other:?}"),
     }
     // The recorded id stays refused in memory as well.
-    match registry.begin(dir.path().to_path_buf(), Some(id)) {
+    match registry.begin(
+      dir.path().to_path_buf(),
+      Some(id),
+      CompletedOperationsRead::Absent,
+    ) {
       Err(BeginRestoreError::HistoryUnavailable { .. }) => {}
       other => panic!("{other:?}"),
     }

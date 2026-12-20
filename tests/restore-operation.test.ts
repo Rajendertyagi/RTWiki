@@ -11,6 +11,7 @@ import { sharedDom } from './utils/dom-harness.js'
  *
  * - an asynchronous `failed` status surfaces `error = 'restore-failed'` and is
  *   resolved, never confused with `outcome-unknown`;
+ * - no poll starts before the POST was accepted;
  * - a stale poll, or the startup check, cannot overwrite a newer operation;
  * - a network failure keeps the operation unresolved so a second restore can
  *   never start on an unknown outcome.
@@ -35,7 +36,6 @@ interface Fetched {
 
 let fetchHandler: (request: Fetched) => Promise<Response> = () =>
   Promise.reject(new Error('no fetch handler'))
-let requests: Fetched[] = []
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -125,10 +125,9 @@ async function mount(): Promise<Mounted> {
   })
   await settle()
 
-  const snapshot = (): string =>
-    dom.window.document.querySelector('[data-testid="snapshot"]')?.textContent ?? '(missing)'
   return {
-    snapshot,
+    snapshot: () =>
+      dom.window.document.querySelector('[data-testid="snapshot"]')?.textContent ?? '(missing)',
     controller: () => {
       if (!captured) throw new Error('controller not captured')
       return captured
@@ -160,11 +159,8 @@ beforeAll(() => {
   globals.navigator = dom.window.navigator
   globals.IS_REACT_ACT_ENVIRONMENT = true
   console.error = () => {}
-  globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
-    const request = { url: String(input), init }
-    requests.push(request)
-    return fetchHandler(request)
-  }) as typeof fetch
+  globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) =>
+    fetchHandler({ url: String(input), init })) as typeof fetch
 })
 
 afterAll(() => {
@@ -179,7 +175,6 @@ afterAll(() => {
 beforeEach(() => {
   __resetRestoreOperationForTests()
   jest.useFakeTimers()
-  requests = []
   fetchHandler = () => Promise.reject(new Error('no fetch handler'))
 })
 
@@ -223,42 +218,83 @@ describe('useRestoreOperation', () => {
     }
   })
 
-  it('drops a stale poll from an older operation', async () => {
+  it('does not poll before the start POST is accepted', async () => {
     const startAnswer = deferred<Response>()
-    const statusAnswer = deferred<Response>()
-    let polledId: string | null = null
+    let polls = 0
     fetchHandler = ({ url, init }) => {
       if (url === '/api/backup/restore' && init?.method === 'POST') return startAnswer.promise
       if (url.startsWith('/api/backup/restore/status')) {
-        polledId =
-          new URL(url, 'http://127.0.0.1').searchParams.get('operationId') ?? polledId
-        return statusAnswer.promise
+        // Count only polls of a tracked operation (the startup check has no id).
+        if (url.includes('operationId=')) polls += 1
+        return Promise.resolve(jsonResponse({ operation: null }))
       }
       return Promise.reject(new Error(`unexpected fetch: ${url}`))
     }
 
     const mounted = await mount()
     try {
-      const starting = call(() => mounted.controller().start('rtwiki-backup-daily', 'token'))
+      // A POST slower than the poll interval: no status request may run yet.
+      const starting = mounted.controller().start('rtwiki-backup-daily', 'token')
       await settle()
-      // Let the first poll start and hang.
-      await advance(500)
-      expect(polledId).not.toBeNull()
+      await advance(600)
+      expect(polls).toBe(0)
+      expect(mounted.controller().operation?.state).toBe('starting')
+      expect(mounted.controller().unresolved).toBe(true)
 
-      // The POST answer adopts a newer operation while that poll is in flight.
       startAnswer.resolve(
         jsonResponse(
-          { ok: true, operationId: 'newer-operation', stage: 'accepted', state: 'starting' },
+          { ok: true, operationId: 'accepted-operation', stage: 'accepted', state: 'starting' },
           202
         )
       )
       await starting
-      // The old poll now answers: it must be dropped.
-      statusAnswer.resolve(jsonResponse({ operation: operation(polledId!, 'failed') }))
       await settle()
+      // Only after the 202 does the poll start.
+      await advance(500)
+      expect(polls).toBe(1)
+    } finally {
+      mounted.cleanup()
+    }
+  })
 
-      expect(mounted.controller().operation?.operationId).toBe('newer-operation')
+  it('drops a stale poll from an older operation', async () => {
+    const oldStatus = deferred<Response>()
+    let posts = 0
+    fetchHandler = ({ url, init }) => {
+      if (url === '/api/backup/restore' && init?.method === 'POST') {
+        posts += 1
+        const operationId = posts === 1 ? 'old-operation' : 'new-operation'
+        return Promise.resolve(
+          jsonResponse(
+            { ok: true, operationId, stage: 'accepted', state: 'starting' },
+            202
+          )
+        )
+      }
+      if (url.startsWith('/api/backup/restore/status')) {
+        return url.includes('operationId=old-operation')
+          ? oldStatus.promise
+          : Promise.resolve(jsonResponse({ operation: null }))
+      }
+      return Promise.reject(new Error(`unexpected fetch: ${url}`))
+    }
+
+    const mounted = await mount()
+    try {
+      await call(() => mounted.controller().start('rtwiki-backup-daily', 'token'))
+      // The first poll of the old operation is now in flight.
+      await advance(500)
+
+      // A fresh store (the reconcile a restart performs) adopts a newer one.
+      __resetRestoreOperationForTests()
+      await settle()
+      await call(() => mounted.controller().start('rtwiki-backup-daily', 'token'))
+
+      // The old poll answers: it must be dropped, not overwrite the newer one.
+      oldStatus.resolve(jsonResponse({ operation: operation('old-operation', 'failed') }))
+      await settle()
       expect(mounted.controller().operation?.state).toBe('starting')
+      expect(mounted.controller().operation?.operationId).not.toBe('old-operation')
     } finally {
       mounted.cleanup()
     }

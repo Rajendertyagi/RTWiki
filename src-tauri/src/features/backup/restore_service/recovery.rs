@@ -14,8 +14,8 @@ use super::operation::{
   read_restore_journal, remove_restore_journal, write_restore_journal, JournalWorkerState,
   RestoreJournal, RestoreJournalRead, RestoreStage, RESTORE_JOURNAL_SCHEMA_VERSION,
 };
-use super::types::{pre_restore_path, with_suffix};
-use crate::core::config::DATABASE_FILENAME;
+use super::types::{pre_restore_path, pre_restore_stamp, with_suffix};
+use crate::core::config::{DATABASE_FILENAME, PRE_RESTORE_FILENAME_PREFIX};
 use crate::core::logging::Logger;
 use crate::features::backup::models::ValidationOutcome;
 use crate::features::backup::validation::validate_backup_file;
@@ -113,7 +113,7 @@ fn restore_previous_database_with(
   ensure_fail_closed_journal(data_dir, &preserved);
 
   let live_main = data_dir.join(DATABASE_FILENAME);
-  let aside = pre_restore_path(data_dir, now);
+  let aside = unique_pre_restore_path(data_dir, now);
   // Every completed move, in order, so a late failure can be reversed.
   let mut moves: Vec<(PathBuf, PathBuf)> = Vec::new();
   let mut failure: Option<String> = None;
@@ -189,6 +189,27 @@ fn restore_previous_database_with(
       "the restored database did not pass validation ({reason:?}); the recovery journal is kept"
     )),
   }
+}
+
+/// `pre_restore_path` made unique when another preserved copy already uses that
+/// millisecond: the timestamp stays and a short tag is inserted before the
+/// database filename, so `ends_with(DATABASE_FILENAME)` filters keep working.
+/// Without this, two renames in the same millisecond would overwrite the
+/// earlier aside file instead of preserving it.
+fn unique_pre_restore_path(data_dir: &Path, now: chrono::DateTime<chrono::Utc>) -> PathBuf {
+  let base = pre_restore_path(data_dir, now);
+  let taken = SIDECARS
+    .iter()
+    .any(|suffix| with_suffix(&base, suffix).exists());
+  if !taken {
+    return base;
+  }
+  let tag = uuid::Uuid::new_v4().simple().to_string();
+  data_dir.join(format!(
+    "{PRE_RESTORE_FILENAME_PREFIX}{}-{}{DATABASE_FILENAME}",
+    pre_restore_stamp(now),
+    &tag[..8]
+  ))
 }
 
 /// Guarantees a journal that makes startup refuse if the moves below are left
@@ -449,5 +470,30 @@ mod tests {
           .unwrap_or(false)
       })
       .collect()
+  }
+
+  /// Two preserved copies in the same millisecond must not overwrite each
+  /// other: the second aside name gets a tag but keeps the database suffix.
+  #[test]
+  fn a_same_millisecond_preserved_name_does_not_collide() {
+    let dir = TempDir::new("unique-name");
+    let now = chrono::DateTime::parse_from_rfc3339("2026-01-01T00:00:00.123Z")
+      .expect("timestamp")
+      .with_timezone(&chrono::Utc);
+    let first = unique_pre_restore_path(dir.path(), now);
+    assert_eq!(first, pre_restore_path(dir.path(), now));
+    std::fs::write(&first, b"earlier copy").expect("earlier copy");
+
+    let second = unique_pre_restore_path(dir.path(), now);
+    assert_ne!(second, first, "the name is unique");
+    assert!(
+      second
+        .file_name()
+        .map(|name| name.to_string_lossy().ends_with(DATABASE_FILENAME))
+        .unwrap_or(false),
+      "the database suffix is preserved: {second:?}"
+    );
+    assert!(!second.exists());
+    assert_eq!(std::fs::read(&first).expect("earlier"), b"earlier copy");
   }
 }

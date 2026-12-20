@@ -381,12 +381,12 @@ async fn post_run(State(state): State<Arc<AppState>>, req: Request<Body>) -> Res
 /// `POST /api/backup/restore` (`routes/backup.ts:130-161`): replace the
 /// database from a backup, then stop.
 ///
-/// Token-gated for the same reason the shutdown route is: after this
-/// returns, the wiki the user is looking at is gone. The token is fetched by
-/// the client from `/api/shutdown/token`, which the origin check already
-/// protects. Bun has no "restore already in progress" refusal -- sequential
-/// handling is an accident of its single event loop -- so there is no extra
-/// 409 here either; the restore service serialises itself instead.
+/// Token-gated for the same reason the shutdown route is: the wiki the user
+/// is looking at is about to be replaced. The token is fetched by the client
+/// from `/api/shutdown/token`, which the origin check already protects.
+/// Since P2.1 this starts one operation and answers 202 with its id; an
+/// overlapping restore, a repeated operation id or a closed admission is
+/// refused with 409 instead of being queued.
 async fn post_restore(State(state): State<Arc<AppState>>, req: Request<Body>) -> Response {
   if data_dir_unavailable(&state) {
     return unavailable();
@@ -399,11 +399,11 @@ async fn post_restore(State(state): State<Arc<AppState>>, req: Request<Body>) ->
   // The operation is claimed and its acceptance journaled before the 202 is
   // answered. An overlapping restore is refused, never queued; a repeated
   // operation id is refused even after the first one finished.
-  let operation = match begin_restore_operation(state.config.data_dir.clone(), request.operation_id)
-  {
-    Ok(operation) => operation,
-    Err(error) => return begin_restore_refusal(&state, &error),
-  };
+  let operation =
+    match begin_restore_operation(state.config.data_dir.clone(), request.operation_id).await {
+      Ok(operation) => operation,
+      Err(error) => return begin_restore_refusal(&state, &error),
+    };
   let operation_id = operation.id().to_string();
   // The supervisor owns the restore from here: it runs on its own task, so a
   // client disconnect cannot cancel a swap, and it requests shutdown itself on
@@ -482,8 +482,9 @@ fn restore_status_json(status: &RestoreOperationStatus) -> Value {
 }
 
 /// `GET /api/backup/restore/status?operationId=…` (P2.1): read-only view of a
-/// restore operation. The filter is optional; without it the current (or last)
-/// operation is reported.
+/// restore operation. The filter is optional: without it the active operation
+/// (or the one recorded in the journal) is reported, never a settled one; an
+/// explicit id also finds the operations settled by this process.
 ///
 /// It deliberately reads the P1.4 journal as well as the live process: SQLite
 /// may be closed for the swap, or the operation may have been interrupted by a
