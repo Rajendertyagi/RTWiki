@@ -30,8 +30,7 @@ export interface RightSidebarRegionProps {
   /** Heading outline, or omitted for a page type that has no headings. */
   outline?: DocumentOutlineEntry[]
   pageTypeLabel: string
-  /** Identity of the open page; optional so legacy callers keep working. */
-  pageType?: PageType
+  pageType: PageType
   icon?: NoteIcon | null
   color?: NoteColor | null
   createdDate: string

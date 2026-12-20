@@ -33,14 +33,12 @@ interface RightSidebarProps {
    */
   outline?: DocumentOutlineEntry[]
   pageTypeLabel: string
-  /** Identity of the open page; optional so legacy callers keep working. */
-  pageType?: PageType
+  pageType: PageType
   icon?: NoteIcon | null
   color?: NoteColor | null
   createdDate: string
   updatedDate: string
-  /** Page whose backlinks are listed; omitted on legacy callers. */
-  pageId?: string
+  pageId: string
   onNavigateToHeading?: (blockId: string) => void
   /** Opens a backlink source through the controller/tab flow. */
   onOpenPage?: (pageId: string) => void

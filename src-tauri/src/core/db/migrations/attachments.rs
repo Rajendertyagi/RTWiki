@@ -13,7 +13,6 @@ use std::collections::HashSet;
 #[derive(Debug, Clone)]
 pub(super) struct AttachmentColumn {
   pub(super) name: String,
-  #[allow(dead_code)]
   col_type: String,
   pub(super) notnull: i64,
   dflt_value: Option<String>,

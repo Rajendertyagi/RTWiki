@@ -28,7 +28,6 @@ pub(crate) const BACKEND_STARTUP_QUIT_GRACE: Duration = Duration::from_secs(15);
 /// The frontend may listen for `backend:error` to show actionable UI.
 pub(crate) fn report_error(app: &AppHandle, message: &str) {
   log::error!("{}", message);
-  // Tauri 2 uses `emit` instead of the deprecated `emit_all`
   let _ = app.emit(BACKEND_ERROR_EVENT, message.to_string());
 }
 

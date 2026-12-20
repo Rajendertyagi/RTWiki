@@ -1,9 +1,10 @@
-//! Windows Job Object that ties the parser worker processes to the shell.
+//! Windows Job Object that ties the parser worker processes to the RTWiki
+//! process.
 //!
-//! Moved here from the crate root (`job.rs`) when sidecar mode was retired
-//! (Phase 0b): the Bun sidecar child it was written for is gone, but the
-//! parser worker pool still spawns child processes and still needs the same
-//! OS guarantee.
+//! It lives beside the document worker pool it serves
+//! (`documents/worker/`): the pool spawns child processes for document
+//! parsing, and this job is the OS guarantee that none of them can outlive
+//! the app.
 //!
 //! The pool creates a job with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` and puts
 //! every worker it spawns into it. The job handle is held for the lifetime of

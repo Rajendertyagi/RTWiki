@@ -735,8 +735,6 @@ function RichEditorInner(props: InnerProps): JSX.Element {
   )
 }
 
-// Re-export for testing
-export { serializeDocument } from './document.js'
 /**
  * The Rich Note's toolbar entry point.
  *
