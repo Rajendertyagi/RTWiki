@@ -890,6 +890,18 @@ keyboard and the 960px preset all stop on exactly that boundary and survive a re
 `widthCeiling` fails 12 of its 18 tests, including *"the 960px preset must store 662 at this viewport,
 stored 788"* and *"the block must end on its 974px boundary, drew 972"*.
 
+**The in-flight size reaches the DOM synchronously, on both surfaces.** The box has to follow the
+pointer *within* the `pointermove` that asks for it, and React state cannot: it reaches the DOM in
+a later commit, so a listener reading the box in the same event sees the previous commit's size.
+Measured on the Rich Note, the first move of a drag read **500** where the pointer asked for the
+**510** ceiling. The shared component therefore writes `--block-width-live` /
+`--block-height-live` straight onto an element that already carries the layout: the Diagram page's
+`Reorder.Item` (the flex item that has to take the dragged width) and, on the Rich Note, the resize
+container itself, because its `max-width: 100%` already resolves against the declared boundary and
+nothing above it has to grow. The stored `--block-width` is a different property name and is left
+alone, so clearing the live value on release cannot remove the committed size. Guarded by
+`block-movement.pwspec.ts`, which samples real bounding rects inside `pointermove`.
+
 **One thing this never meant:** the keyboard was never broken. Pressing Arrow Right on the handle
 widens a narrowed note block correctly.
 

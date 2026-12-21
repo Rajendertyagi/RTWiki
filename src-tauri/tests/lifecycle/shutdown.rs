@@ -471,24 +471,37 @@ impl Drop for RecordOnDrop {
 /// remainder for the next, so the total stays near the deadline instead of
 /// growing by a full deadline per stage. The stages before the close are also
 /// capped, so the close always keeps its reserved share.
+///
+/// The budget is 2 s rather than the 400 ms this test once used. The property
+/// is the *split* (40% before the close, 60% reserved for it), which scales
+/// with the budget, but the close is real work on a real thread: a 240 ms
+/// reserve is smaller than the worker's own bounded shutdown steps (a
+/// `PRAGMA optimize` with a 250 ms busy timeout, then the checkpoint) and was
+/// measured timing out on a loaded CI runner while its sibling test passed
+/// with an even smaller reserve. Production reserves 3 s of its 5 s default
+/// for exactly this reason, so 240 ms was stricter than the product it
+/// describes. At 2 s the close keeps 1.2 s, and an idle close still takes
+/// milliseconds.
 #[tokio::test]
 async fn one_budget_covers_every_shutdown_stage() {
   use rtwiki_lib::features::backup::BackupGate;
 
+  let budget = Duration::from_secs(2);
   let fx = make_fixture();
   let gate = BackupGate::new();
   let mut options = fx.options(free_port());
   options.backup_gate = Some(gate.clone());
-  // The listener drain wants 300 ms of the 400 ms budget. It is cut at the
-  // pre-close cap, and records when it ended (completed or cancelled) so the
-  // wait after it can be measured on its own.
+  // The listener drain never finishes on its own, so only the pre-close cap
+  // can end it: the premise (the pre-close share is spent) does not depend on
+  // how fast the runner schedules a sleep. It records when it ended
+  // (completed or cancelled) so the wait after it can be measured on its own.
   let drain_finished: Arc<Mutex<Option<Instant>>> = Arc::new(Mutex::new(None));
   let recorded = drain_finished.clone();
   options.stop_accepting = Some(Arc::new(move || {
     let recorded = recorded.clone();
     Box::pin(async move {
       let _record = RecordOnDrop(recorded);
-      tokio::time::sleep(Duration::from_millis(300)).await;
+      tokio::time::sleep(Duration::from_secs(10)).await;
       Ok(())
     })
   }));
@@ -500,17 +513,24 @@ async fn one_budget_covers_every_shutdown_stage() {
 
   // A backup holds the gate for the rest of the budget (and beyond).
   let held = gate.acquire().await;
-  let result = lifecycle.request_shutdown(Duration::from_millis(400)).await;
-  let returned = Instant::now();
+  let result = lifecycle.request_shutdown(budget).await;
   drop(held);
 
   // The drain used the whole pre-close share, so the gate wait gets ~0; a
-  // fresh deadline for every stage would give it another 400 ms.
+  // fresh deadline for every stage would give it another share (or the whole
+  // budget). Measured from the log line the wait itself writes, not from the
+  // return: the return also includes the close, whose duration is what the
+  // next assertion is about, and timing it here would make this assertion
+  // fail whenever the close is slow.
   let drained_at = drain_finished
     .lock()
     .expect("drain time")
     .expect("the drain ran");
-  let after_drain = returned.duration_since(drained_at);
+  let busy_at = fx
+    .logger
+    .at("shutdown_backup_busy")
+    .expect("the gate wait was reported");
+  let after_drain = busy_at.duration_since(drained_at);
   assert!(
     after_drain < Duration::from_millis(250),
     "one shared budget, not one per stage: {after_drain:?}"
@@ -540,7 +560,13 @@ async fn a_drain_that_spends_the_whole_deadline_still_closes_the_database() {
   let fx = make_fixture();
   insert_page(&fx.worker, "p1", "Durable").await;
 
-  let deadline = Duration::from_millis(300);
+  // 2 s, not a few hundred milliseconds: the property is the 40/60 split, which
+  // scales with the budget, while the close's own bounded steps (a 250 ms
+  // `PRAGMA optimize` busy timeout, then the checkpoint) do not. A 180 ms reserve
+  // was therefore stricter than the product it describes and could time out on a
+  // loaded runner; production reserves 3 s of its 5 s default for the close. At
+  // 2 s the close keeps 1.2 s, and an idle close still takes milliseconds.
+  let deadline = Duration::from_secs(2);
   let mut options = fx.options(free_port());
   options.stop_accepting = Some(Arc::new(move || {
     Box::pin(async move {

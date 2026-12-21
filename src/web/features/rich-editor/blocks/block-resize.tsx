@@ -320,13 +320,24 @@ export function ResizableBlockContainer({
    * container is capped to `max-width: 100%` of the target, so a container that can
    * grow on its own is not enough — the box that has to grow is the target's.
    *
+   * When the surface declares no ancestor target, the container itself is the box
+   * that is drawn: its `max-width` already resolves against its containing block, so
+   * there is nothing above it that has to grow. Publishing on it keeps the drag in the
+   * same synchronous path instead of falling back to React state, which only reaches
+   * the DOM in a later commit (measured: a `pointermove` listener reading the box in
+   * the same event saw the previous commit's size). The Rich Note is that surface; the
+   * Diagram page passes its `Reorder.Item` because the item, not the container, is the
+   * flex item that has to take the dragged width.
+   *
    * `data-live` goes alongside so the layout drops the row-sharing flex rules for the
    * duration of the drag, which is what lets the target take the dragged width rather
    * than its share of the row.
    */
+  const liveTarget = (): HTMLElement | null => liveStyleTarget?.current ?? containerRef.current
+
   const publishLive = (w: number, h: number): void => {
-    const target = liveStyleTarget?.current
-    if (target === null || target === undefined) return
+    const target = liveTarget()
+    if (target === null) return
     target.style.setProperty('--block-width-live', `${Math.round(w)}px`)
     target.style.setProperty('--block-height-live', `${Math.round(h)}px`)
     target.setAttribute('data-live', 'true')
@@ -344,8 +355,8 @@ export function ResizableBlockContainer({
    * React has published the committed size. See the note there for the measurement.
    */
   const clearLive = (): void => {
-    const target = liveStyleTarget?.current
-    if (target === null || target === undefined) return
+    const target = liveTarget()
+    if (target === null) return
     target.style.removeProperty('--block-width-live')
     target.style.removeProperty('--block-height-live')
     target.removeAttribute('data-live')

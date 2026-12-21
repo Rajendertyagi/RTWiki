@@ -39,7 +39,9 @@ const TEST_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Default)]
 struct RecordingLogger {
-  lines: Arc<Mutex<Vec<String>>>,
+  /// Each line with the instant it was written, so a test can measure a stage
+  /// that has no other observable boundary (the gate wait before the close).
+  lines: Arc<Mutex<Vec<(Instant, String)>>>,
 }
 
 impl RecordingLogger {
@@ -60,11 +62,28 @@ impl RecordingLogger {
       .lines
       .lock()
       .expect("log lock")
-      .push(format!("{level}|{event}|{step}|{message}"));
+      .push((Instant::now(), format!("{level}|{event}|{step}|{message}")));
   }
 
   fn lines(&self) -> Vec<String> {
-    self.lines.lock().expect("log lock").clone()
+    self
+      .lines
+      .lock()
+      .expect("log lock")
+      .iter()
+      .map(|(_, line)| line.clone())
+      .collect()
+  }
+
+  /// When the first line containing `needle` was written.
+  fn at(&self, needle: &str) -> Option<Instant> {
+    self
+      .lines
+      .lock()
+      .expect("log lock")
+      .iter()
+      .find(|(_, line)| line.contains(needle))
+      .map(|(at, _)| *at)
   }
 
   fn position(&self, needle: &str) -> Option<usize> {
@@ -95,7 +114,7 @@ impl Logger for RecordingLogger {
       .lines
       .lock()
       .expect("log lock")
-      .push("info|logger_closed||".to_string());
+      .push((Instant::now(), "info|logger_closed||".to_string()));
   }
 }
 
