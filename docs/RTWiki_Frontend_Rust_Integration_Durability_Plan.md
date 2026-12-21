@@ -643,6 +643,8 @@ Architecture decision (2026-12-19, confirmed): Rust/Axum embedded in `RTWiki.exe
 
 5. **Test hygiene:** unique temp roots per test (no PID-keyed paths or reused Windows temp names), no cross-test dependence on process-global gates where avoidable, and cleanup on every exit path.
 
+**Architecture update (2026-12-21): [ADR-061](adr/ADR-061-sqlite-native-restore-and-control-ledger.md).** The normal restore path is being rebuilt around SQLite's Online Backup API with generation identity and one minimal SQLite control ledger (`data/restore-control.sqlite`), backed by two independently audited Windows feasibility spikes. This **extends** P1.4/P2.1: the filesystem swap, the manual WAL/SHM moves and the two restore JSON files are superseded for the normal path, while the narrowly scoped exceptional recovery path remains. The new path is **not activated** until the Package 2 admission, ownership and shutdown corrections are complete, and the old swap is then removed rather than kept as a parallel implementation. Until that replacement is committed, the P1.1-P1.4/P2.1 text above still describes the interim implementation.
+
 **Gate:** `cd src-tauri && cargo fmt --all -- --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked && cargo test --release --locked`; all restore/backup/lifecycle tests pass in debug and release; on-disk recovery assertions pass on Windows; no request can enter a swap after shutdown closes admission.
 
 ### Phase 2 - Desktop and frontend correctness and durability
@@ -931,6 +933,13 @@ Each item states its evidence, the smallest complete change, its tests, its fail
 ### Phase 5 - Dead-Code, Unused Dependencies & Legacy Cleanup
 
 **Starts only after Phases 1-4 are verified and the Rust cutover is proven.** This is a distinct, independently auditable phase; it is not a bullet under Phase 0. No automated tool's output is ever deleted blindly.
+
+**Owner decision (2026-12-21) - the baseline schema and the remaining compatibility removals run before Phase 2.** RTWiki is still pre-release with no user data or old backups to protect, so the earlier "keep" classification of these items is reversed:
+
+- **Package A (baseline schema):** collapse the 17 historical migrations into one `001_initial` that reproduces the final logical schema exactly (tables, columns, indexes, FTS5, triggers and seeded settings rows). The name-keyed runner, `_migrations` and the integrity check stay; `required_migration_names()` becomes `["001_initial"]` and backup validation keeps deriving its set from it. A database carrying a pre-baseline history is refused **read-only** with a clear message - the refusal must not create `-wal`/`-shm` or otherwise modify the file. Equivalence between the old chain and the baseline is proven before the old chain is deleted, and every fixture is swept for old migration names first.
+- **Package B (compatibility removals):** remove visual-page v1/`mindmap` compatibility, the `mindMap` block alias, the pre-011 attachment read paths and the Bun-era backup fixture (`legacy_backup.rs` and its fixtures); reconcile `AGENTS.md` in the same change.
+- **Sequencing:** Package A -> independent audit -> commit; Package B -> independent audit -> commit; both before Phase 2 starts.
+- Batches 3 (Bun-parity fixtures -> Rust-owned goldens) and 6 (documentation rewrites and historical banners) stay in Phase 5 so no snapshot or document is regenerated twice.
 
 **5.1 Audit tools and reproducible commands (record versions and raw output in the cleanup PR)**
 
