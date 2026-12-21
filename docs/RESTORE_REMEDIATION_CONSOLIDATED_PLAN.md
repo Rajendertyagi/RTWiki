@@ -2,26 +2,29 @@
 
 | Field | Value |
 |-------|-------|
-| **Status** | **Awaiting independent review.** No implementation starts until this plan is reviewed and accepted. |
+| **Status** | **Awaiting independent review (revision 2, after the first consolidated-plan audit).** No implementation starts until this revision is reviewed and accepted. |
 | **Date** | 2026-12-22 |
 | **Branch** | `feature/rust-backend-migration` |
 | **Related ADR** | [ADR-061](adr/ADR-061-sqlite-native-restore-and-control-ledger.md) (Proposed) |
 | **Supersedes (normal restore path)** | The filesystem swap, manual WAL/SHM moves, rollback/reopen inference and the two restore JSON records described in the Phase 1 section of the [durability plan](RTWiki_Frontend_Rust_Integration_Durability_Plan.md) |
 | **Retains** | Staging, SHA-256, containment, validation, backup lease, `VACUUM INTO` backups, admission barrier, `DbWorker`, shutdown token, geometry ownership, and one narrow exceptional recovery path |
 
-This document consolidates ADR-061, the revised Package 1-3 plan and both feasibility spikes into one authoritative record. It prioritizes functionality, data integrity, long-term durability and minimal custom complexity. It adds no security layers, backward-compatibility layer, duplicate mechanism or speculative abstraction.
+This document is the one authoritative record for the restore remediation. It consolidates ADR-061, the Package 1-3 plan and both feasibility spikes, and resolves the findings of the independent audits. It prioritizes functionality, data integrity, long-term durability and minimal custom complexity, and adds no security layer, backward-compatibility layer, duplicate mechanism or speculative abstraction.
 
 ## 1. Provenance and evidence
 
 | Evidence | Location |
 |---|---|
-| Restore feasibility spike report | `D:\Coding\OpenCode\user\tmp\opencode\rtwiki-restore-spike\spike-report.md` |
-| - raw restore measurements | `D:\Coding\OpenCode\user\tmp\opencode\rtwiki-restore-spike\target\measurements.log` |
-| Ledger feasibility spike report | `D:\Coding\OpenCode\user\tmp\opencode\rtwiki-ledger-spike\ledger-report.md` |
+| Restore feasibility spike report | [`docs/evidence/restore-spike-report.md`](evidence/restore-spike-report.md) (originally `D:\Coding\OpenCode\user\tmp\opencode\rtwiki-restore-spike\spike-report.md`) |
+| Restore spike measurements | [`docs/evidence/restore-spike-measurements.log`](evidence/restore-spike-measurements.log) |
+| Ledger feasibility spike report | [`docs/evidence/ledger-spike-report.md`](evidence/ledger-spike-report.md) (originally `D:\Coding\OpenCode\user\tmp\opencode\rtwiki-ledger-spike\ledger-report.md`) |
 | ADR | [ADR-061](adr/ADR-061-sqlite-native-restore-and-control-ledger.md) |
-| Phase 1 audits | Session reports (no files): end-to-end NO GO (2 critical / 8 high / 5 medium); restore spike APPROVED after one fix round; ledger spike APPROVED |
+| Phase 1 end-to-end audit | Session report: NO GO (2 critical / 8 high / 5 medium) |
+| Restore spike audit | Session report: APPROVED after one fix round (E1-E13 in both spike modes) |
+| Ledger spike audit | Session report: APPROVED (SQLite control ledger preferred) |
+| Consolidated-plan audit | Session report: GO WITH CHANGES (architecture) / NO GO (implementation plan) - the corrections in this revision |
 
-Both spikes ran on Windows against the pinned toolchain - `rusqlite 0.43.0`, bundled SQLite 3.54.1, Tokio 1.53.1, Tokio-util 0.7.19, Tauri 2.12.7 - and both were independently audited read-only. Their documented limits (§13) are part of this record.
+The spikes ran on Windows against the pinned toolchain - `rusqlite 0.43.0`, bundled SQLite 3.54.1, Tokio 1.53.1, Tokio-util 0.7.19, Tauri 2.12.7. The reports are now in the repository. The full spike harness source remains on the owner's machine at the paths above; checking it in is an open owner decision (§13), because the repository cleanup deliberately removed spike crates.
 
 ## 2. Problem statement
 
@@ -29,41 +32,60 @@ The current restore replaces the live SQLite database with filesystem moves and 
 
 - **C1** - after an incomplete rollback, the supervisor could reopen a structurally valid but uncertain database (possibly the wrong database, or a main file separated from its committed WAL).
 - **C2** - startup recovery selected the lexicographically newest preserved file instead of the artifact recorded by the operation journal.
-- Further lifecycle and persistence defects: H1-H8 and M1-M5 (§6).
+- Lifecycle and persistence defects **H1-H8** and **M1-M5** (§6).
 
-SQLite treats the WAL as part of the database's persistent state; separating them can lose committed transactions. A custom protocol around this is exactly the kind of complexity the project should not own.
+SQLite treats the WAL as part of the database's persistent state; separating them can lose committed transactions. RTWiki should not own that protocol.
 
 ## 3. Final architecture
 
-### 3.1 Native transactional restore
-Keep the live database filename and replace its contents through the SQLite Online Backup API (`rusqlite` `backup` feature, no new crate) from the validated staged candidate into an exclusive maintenance connection. SQLite owns the destination write transaction: an unfinished copy rolls back on abandon or crash; a committed copy is the restored database. The same primitive preserves the previous database as a standalone snapshot whose exact identity is recorded before the copy.
+### 3.1 Execution model
 
-### 3.2 Generation identity
-A restore generation ID lives in the main database. The expected restored generation is written into the private staged candidate **before** the copy, so it commits with the restore. Startup reconciles the main database against the control ledger:
+The restore runs on an **exclusive maintenance connection while the `DbWorker` is closed and drained** - the existing close/reopen architecture (`restore_service/perform.rs`, `core/db/worker`) - and the worker is reopened only after a verified failure settlement or a successful restore.
 
-| Main database | Control ledger | Decision |
-|---|---|---|
-| Restored generation | expects restored | Record success |
-| Original generation | expects restored | Unsuccessful restore |
-| Neither / unreadable | anything | **Fail closed**, require recovery |
-| Any | missing or corrupt ledger | **Fail closed**, preserve history |
+This is deliberate, not incidental:
+- The worker admits and queues ordinary database operations (`core/db/worker/handle.rs`), and a panicking job does not stop the worker from serving later jobs (`core/db/worker/thread.rs`). An ordinary worker job would therefore need extra guarantees against queued writes and continued service after an uncertain settlement.
+- SQLite requires exclusive control of the destination connection for the duration of an active backup operation.
 
-A valid-looking SQLite file alone never establishes success.
+The spike's worker-job mode (E1b, E10b) is recorded as feasibility evidence only; **it is not the production model**.
 
-### 3.3 Control ledger
+### 3.2 Native transactional restore and preservation
+
+Keep the live database filename and replace its contents through the SQLite Online Backup API (`rusqlite` `backup` feature, no new crate) from the validated staged candidate into the exclusive maintenance connection. SQLite owns the destination write transaction: an unfinished copy rolls back on abandon or crash; a committed copy is the restored database.
+
+The previous database is preserved first as a standalone snapshot through the same API, and its exact identity is recorded durably before the restore begins.
+
+### 3.3 Generation identity
+
+A restore generation ID lives in the main database. The expected restored generation `R` is written into the private staged candidate **before** the copy, so it commits with the restore. The operation record stores the expected original `O` and restored `R` generations. The complete startup matrix is §7.2.
+
+### 3.4 Control ledger
+
 One minimal SQLite database, `data/restore-control.sqlite`, holds restore operation state and history: one operation table, short-lived connections, no additional long-running worker. It replaces `restore-journal.json` and `restore-operations.json`, stores operational metadata only (no notes, attachments or user content), and is excluded from backups.
 
-- Journal mode and synchronization are selected by an explicit comparison of `DELETE + synchronous = EXTRA` against `WAL + synchronous = FULL` on the pinned Windows VFS - the simplest configuration with the strongest supported guarantee. The spike measured `DELETE + FULL` as sufficient; `EXTRA` is to be evaluated, not assumed.
-- **One connection factory** applies that setting on every connection.
+- **Durability: `WAL` with `synchronous = FULL`.** In the pinned SQLite 3.54.1 Windows VFS, `winSync` ignores the directory-sync request (`os_win.c`), so `DELETE + synchronous = EXTRA` cannot provide its extra directory guarantee on Windows; WAL + FULL is SQLite's documented stronger transaction durability. Initialization and crash recovery of this configuration are verified before acceptance.
+- **One connection factory** applies the setting on every connection.
 - A missing, unreadable or corrupt ledger refuses new restores and preserves unresolved history; it never silently resets.
 
-### 3.4 Retained
+### 3.5 Retained
+
 `DbWorker` (one writer), `VACUUM INTO` for scheduled/manual backups, shutdown-token protection, candidate staging with SHA-256, containment and validation, the restore admission barrier, geometry/settings through `DbWorker`, and the existing confirmation UX.
 
-### 3.5 Exceptional recovery
-If the live database cannot be opened: preserve the existing files in a recorded quarantine, verify preservation, restore the exact recorded snapshot into a fresh destination, and keep a durable record so an interrupted recovery is detectable. It never automatically selects another preserved file. This is a bounded recovery path, not a second restore implementation.
+### 3.6 Exceptional recovery (interruption-safe)
 
-### 3.6 Removed after activation
+When the live database cannot be opened, recovery uses only the exact artifact recorded by the ledger, with a durable marker before every move:
+
+1. The ledger already records `needs_recovery` with the exact preserved artifact and the quarantine target.
+2. Before the first move, record the planned quarantine location and the file list.
+3. Move the current files into the quarantine (never overwrite; a pre-existing quarantine forces a refusal).
+4. Verify the quarantine (all recorded files present, sizes and hashes).
+5. Create a fresh destination and restore the recorded snapshot into it through the Backup API.
+6. Validate it (integrity, foreign keys, schema, generation).
+7. Clear the recovery marker atomically.
+
+Interruption at any step leaves the marker plus a recorded state, so the next launch refuses to serve and can resume only from the exact recorded artifacts. It never automatically selects another preserved file.
+
+### 3.7 Removed after activation
+
 The live-database swap, manual WAL/SHM moves, rollback/reopen sequence, partial-copy cleanup, structural rollback inference, newest-file selection, leftover guessing for the normal path, and the two JSON records. No permanent parallel implementation remains.
 
 ## 4. Production callers
@@ -72,7 +94,7 @@ The live-database swap, manual WAL/SHM moves, rollback/reopen sequence, partial-
 |---|---|
 | Restore start | `POST /api/backup/restore` -> `post_restore` (`features/backup/routes.rs`) -> `begin_restore_operation` -> `spawn_restore_for_operation` (supervisor) -> `perform_restore_with` with `RealRestoreFileOps` |
 | Status | `GET /api/backup/restore/status?operationId=...` -> control ledger and live operation state |
-| Shutdown | `Lifecycle::request_shutdown` (restore admission barrier + bounded full save), `EmbeddedBackend::shutdown` (bounded supervisor join), the HTTP shutdown signal watcher, Tauri quit/`ExitRequested` |
+| Shutdown | `Lifecycle::request_shutdown` (restore admission barrier + bounded full save), `EmbeddedBackend::shutdown` (bounded supervisor join), the HTTP shutdown-signal watcher, Tauri quit/`ExitRequested` |
 | Startup | `shell/backend/start.rs` (leftover assessment before the database opens), `desktop/recovery.rs` (native recovery dialogs), generation reconciliation |
 | Database | `core/db/worker` (single writer), `core/state.rs` (`AppState`) |
 | Frontend | `src/web/services/backup-api.ts`, `src/web/hooks/use-restore-operation.ts`, `src/web/features/settings/backup-panel.tsx`, startup check in `src/web/App.tsx` |
@@ -96,37 +118,56 @@ The live-database swap, manual WAL/SHM moves, rollback/reopen sequence, partial-
 
 | ID | Finding | Resolution |
 |---|---|---|
-| C1 | Unsafe reopen after incomplete rollback | Typed settlement (§7.1); uncertain state stays closed with the journal. No structural check overrides it. |
-| C2 | Wrong preserved database selected | Recovery uses the exact artifact recorded by the ledger (§3.5). |
+| C1 | Unsafe reopen after incomplete rollback | Typed settlement (§7.1); uncertain state stays closed with its record. No structural check overrides it. |
+| C2 | Wrong preserved database selected | Recovery uses the exact recorded artifact (§3.6). |
 | H1 | Migration list unavailable at cold start | One authoritative list in `core/db/migrations/`, readable before `run_migrations`; Package A collapses it to `001_initial`. |
-| H2 | Recovery collides with the startup timeout | Recovery is an explicit startup state; the readiness timeout is suspended until it settles. |
-| H3 | 202 without durable acceptance | Acceptance is persisted before 202; otherwise refused. |
-| H4 | Split admission and registration | One authoritative transition for admission, registration and supervisor ownership. |
-| H5 | Premature operation release | Ownership held through ledger completion and terminal shutdown admission. |
-| H6 | Shutdown watcher exits after deferral | Coordinator stays alive until a requested shutdown is terminal. |
-| H7 | Terminal results lost across restart | Terminal results persisted in the control ledger; reconciled before any cleanup. |
-| H8 | Backup activity registration gap | Activity registered before scheduling blocking work, released after the connection is confirmed closed. |
-| M1 | Admission left `Quiescing` on cancel | Admission guard constructed before the first suspension point. |
-| M2 | No reconciliation after a lost POST | Bounded read-only status reconciliation with the submitted ID; never an automatic POST retry. |
-| M3 | Insufficient response validation | Definitive rejection separated from ambiguous outcome; status identity and stage/state validated. |
-| M4 | Duplicate unknown-outcome banners | One owner of the message; ambiguous is never shown as a refusal. |
-| M5 | Skipped DB settlement / misclassified exit | Settlement always preserved; clean completion, recoverable failure and forced exit distinguished. |
+| H2 | Recovery collides with the startup timeout | Recovery is an explicit startup state; readiness timeout suspended until it settles. |
+| H3 | 202 without durable acceptance | Acceptance persisted before 202, otherwise refused (§9.2). |
+| H4 | Split admission and registration | One authoritative transition (§9.2). |
+| H5 | Premature operation release | Ownership through ledger completion and terminal shutdown admission (§9.2). |
+| H6 | Shutdown watcher exits after deferral | Coordinator lives until a requested shutdown is terminal (§9.2). |
+| H7 | Terminal results lost across restart | Terminal results in the control ledger, reconciled before cleanup (§9.3). |
+| H8 | Backup activity registration gap | Registered before blocking work, released after the connection is confirmed closed (§9.2). |
+| M1 | Admission left `Quiescing` on cancel | Guard constructed before the first suspension point (§9.2). |
+| M2 | No reconciliation after a lost POST | Bounded read-only status reconciliation with the submitted ID; no automatic POST retry (§9.3). |
+| M3 | Insufficient response validation | Definitive rejection separated from ambiguous outcome; strict status identity (§9.3). |
+| M4 | Duplicate unknown-outcome banners | One owner; ambiguous is never shown as a refusal (§9.3). |
+| M5 | Skipped DB settlement / misclassified exit | Settlement preserved; clean/recoverable/forced exit distinguished (§9.2). |
 
 ## 7. Failure-handling contracts
 
 ### 7.1 Restore settlement (typed)
-1. **Failure before destructive work** - may return an ordinary failure after confirming the worker state.
-2. **Fully verified rollback** - the recorded artifact is back and validated; ordinary failure.
+1. **Failure before destructive work** - ordinary failure after confirming worker state.
+2. **Fully verified rollback** - recorded artifact back and validated; ordinary failure.
 3. **Successful replacement** - restored generation committed and verified.
-4. **Incomplete rollback / uncertain state** - remains closed, keeps the ledger record, triggers controlled shutdown. A `quick_check` pass never upgrades this state.
+4. **Incomplete rollback / uncertain state** - stays closed, keeps the ledger record, triggers controlled shutdown. A `quick_check` pass never upgrades this state.
 
-### 7.2 Busy, full, read-only, lost response
-- BUSY/LOCKED: bounded retry, then a typed outcome; the live database is unchanged.
+### 7.2 Startup reconciliation matrix
+
+`O` = expected original generation, `R` = expected restored generation of the newest unresolved operation. Generations are unique per operation.
+
+| Main database | Ledger | Decision |
+|---|---|---|
+| absent | absent | Fresh install: create and migrate; no restore decision |
+| absent | unreadable/corrupt | **Fail closed**; never create an empty database |
+| absent | active operation | **Fail closed**; exceptional recovery may restore the recorded snapshot only |
+| present, readable | absent | First initialization: record the current generation as the baseline; infer no restore; create the ledger |
+| present, readable | present but unreadable | Serve only after the database validates; **restore disabled** with an explicit recovery notice; never reset the ledger |
+| present, generation `R` | active operation expecting `O -> R` | Record success; keep history; clear the marker |
+| present, generation `O` | active operation expecting `O -> R` | Record unsuccessful restore; keep history |
+| present, generation neither | active operation | **Fail closed**; require recovery |
+| unreadable | active operation | **Fail closed**; exceptional recovery (§3.6) |
+| present, generation != its `R` | terminal success for that operation | **Fail closed**: the ledger never overrides the database |
+| present | consecutive restores | Only the newest unresolved record decides; matching an older historical entry is never success |
+| present | partially initialized ledger (empty or unknown version) | **Fail closed**; never treated as an empty history |
+
+### 7.3 Busy, full, read-only, lost response
+- BUSY/LOCKED: bounded retry, typed outcome; the live database is unchanged.
 - `SQLITE_FULL`: the destination transaction is abandoned and rolled back; no unverified database is opened.
 - Read-only destination: typed refusal, nothing written.
 - Lost HTTP response: outcome unknown, restore disabled, read-only status reconciliation only.
 
-### 7.3 Shutdown
+### 7.4 Shutdown
 | Situation | Required behaviour |
 |---|---|
 | Normal quit | Stop admission, drain, flush, close |
@@ -136,33 +177,82 @@ The live-database swap, manual WAL/SHM moves, rollback/reopen sequence, partial-
 | Deadline expires | Report pending or failed; never claim the worker closed |
 | Listener drain fails | Continue safe database settlement |
 
-## 8. Implementation plan
+### 7.5 Ledger corruption
+Unreadable history refuses new restores and preserves state; it never resets to empty. A failed history write latches the refusal for the process. Recovery requires an explicit operator action on the recorded file.
 
-### Package 1 - Native restore, control ledger and recovery integrity
-1. Enable `rusqlite/backup`.
-2. Implement the single restore pipeline (worker-job mode; the audited spike proved it in both modes) with live verification, durable ledger acceptance, bounded retry, Backup step, commit, non-fatal checkpoint, terminal record.
-3. Implement pre-restore snapshot + exact identity recording.
-4. Implement generation identity (staged candidate write) and startup reconciliation across main DB + ledger.
-5. Implement the control ledger with the single connection factory; select journal/sync by the documented comparison; fail closed on corrupt/missing history.
-6. Fix C1 (`settle_finished`, `recover_task_failure`), C2, H1, H2.
-7. Convert the spike E-matrix into production regression tests.
+## 8. Restore pipeline (ordered)
 
-### Package 2 - Admission, task ownership and shutdown
-H3, H4, H5, H6, H8, M1, M5. **Activation gate:** the native path goes live only when this package is complete; the old swap is then deleted.
+| # | Step | Durability point | Failure outcome |
+|---|---|---|---|
+| 1 | Validate request (filename, UUID operation ID) | - | 400, nothing started |
+| 2 | Open the control ledger through the factory; refuse if unusable | - | 409/503, restore disabled |
+| 3 | Duplicate-ID and active-operation check (memory + durable) | - | 409 with the existing operation |
+| 4 | Read original generation `O`; record `accepted` with `O`, `R`, candidate | **Ledger durable before 202** | 500, no 202, slot released |
+| 5 | Return `202 {operationId, stage, state}` | - | - |
+| 6 | Acquire restore admission permit; backup lease; interrupt/drain VACUUM | - | 409 refusal (admission closed / backup busy), no files touched |
+| 7 | Stage candidate privately; validate (SHA-256, containment, schema, integrity, FK, page size) | - | Ordinary failure; live untouched |
+| 8 | Write `R` into the staged candidate and checkpoint/close it | Staged file | Ordinary failure; live untouched |
+| 9 | Record candidate filename and preservation target; stage `preserving` | Ledger | Ordinary failure; live untouched |
+| 10 | Close and drain the `DbWorker`; confirm closed | - | Reopen; ordinary failure |
+| 11 | Open the exclusive maintenance connection | - | Reopen; ordinary failure |
+| 12 | Snapshot the live database to the preserved name via Backup; verify; record its exact identity | Ledger | Reopen; ordinary failure; original untouched |
+| 13 | Restore the staged candidate into the live database via Backup; commit | SQLite transaction | Destination rolls back; inspect; reopen if usable, else needs recovery |
+| 14 | Verify the live database (`R`, `quick_check`, `pages`, schema) | - | Needs recovery (uncertain) |
+| 15 | Record `committed` | Ledger | Needs recovery if unwritable |
+| 16 | Checkpoint (non-fatal) | - | Warning; startup treats as restored-with-warning |
+| 17 | Close the maintenance connection; reopen the worker | - | Needs recovery if reopen fails |
+| 18 | Record terminal result and history | Ledger | Refuse further restores; report |
+| 19 | Release the permit; apply the post-restore shutdown policy | - | - |
 
-### Package 3 - Operation status and frontend reconciliation
-H7, M2, M3, M4. The status endpoint reads the control ledger, never the main database worker.
+## 9. Implementation plan
 
-### Later consolidation
+Each task names its production caller, owned files and regression test. Each package is coded, audited and committed separately.
+
+### 9.1 Package 1 - Native restore, control ledger and recovery integrity
+- **P1-T1** Enable `rusqlite/backup` and implement the §8 pipeline in `restore_service/perform.rs` (+ `file_ops.rs` maintenance-connection seam). Tests: §10 E-matrix.
+- **P1-T2** Pre-restore snapshot + exact identity in `restore_service/perform.rs`, `operation.rs`. Test: preserved identity recorded before any move.
+- **P1-T3** Generation identity read/write (`operation.rs`, `perform.rs`, `features/settings` for the `settings` row) and the §7.2 reconciliation in `shell/backend/start.rs`. Tests: the full matrix.
+- **P1-T4** Control ledger `operation.rs`: one table, factory with WAL + `synchronous = FULL`, fail-closed history, bounded retention. Tests: corrupt/missing ledger, failed write latch, restart duplicates.
+- **P1-T5** C1 typed settlement (`perform.rs::settle_finished`, `recover_task_failure`) and C2 exact-artifact recovery (`recovery.rs`). Tests: valid-but-incompletely-rolled-back DB; newer preserved file ignored.
+- **P1-T6** H1 single migration list (`core/db/migrations/`) and H2 recovery startup state (`desktop/recovery.rs`, `desktop/backend.rs`). Tests: cold start with no worker; recovery past the readiness timeout.
+
+### 9.2 Package 2 - Admission, task ownership and shutdown
+- **P2-T1 (H3)** Durable acceptance before 202: `restore_service/operation.rs::begin_restore_operation`, `features/backup/routes.rs::post_restore`. Test: forced ledger write failure => no 202, no slot.
+- **P2-T2 (H4)** One transition for admission + registration + supervisor ownership: `restore_service/gate.rs`, `operation.rs`, `perform.rs`. Test: concurrent POSTs => one wins, no orphan registration.
+- **P2-T3 (H5)** Ownership held through terminal ledger completion and shutdown admission: `operation.rs`, `perform.rs`. Test: second restore refused between settlement and ledger completion.
+- **P2-T4 (H6)** Shutdown coordinator lifetime across deferral: `shell/backend/embedded.rs`, `desktop/backend.rs`, `shell/lifecycle/shutdown.rs`. Test: deferred shutdown, restore completes, shutdown then completes.
+- **P2-T5 (H8)** Backup activity registered before the blocking VACUUM and released after the connection closes: `backup_service/create.rs`, `backup_service/gate.rs`. Test: cancel while queued.
+- **P2-T6 (M1)** Admission guard constructed before the first suspension point: `restore_service/gate.rs`. Test: cancel during `begin_shutdown` does not strand `Quiescing`.
+- **P2-T7 (M5)** Keep database settlement when the listener hook errors, and classify exit: `shell/lifecycle/shutdown.rs`, `desktop/lifecycle.rs`. Tests: server-stage failure still closes the DB; clean/recoverable/forced exit.
+- **Activation gate:** the native path goes live only when this package is complete; the old swap is then deleted.
+
+### 9.3 Package 3 - Operation status and frontend reconciliation
+- **P3-T1 (H7)** Terminal results durable in the ledger; reconcile before cleanup; status reads the ledger: `operation.rs`, `features/backup/routes.rs`, `shell/backend/start.rs`. Test: terminal result after a fresh launch.
+- **P3-T2 (M2)** Lost POST => bounded read-only reconciliation; no automatic POST retry: `use-restore-operation.ts`, `backup-api.ts`.
+- **P3-T3 (M3)** Response validation contract: start `202` requires `ok: true`, `operationId` equal to the submitted one, a known stage and an acceptance state; status requires matching ID, known stage/state, consistent terminal fields; unknown ID is `unknown`; unparseable is `invalid`. A 202 ambiguity is never a hard failure. Tests: table-driven start/status validation.
+- **P3-T4 (M4)** One notification owner: `App.tsx`, `backup-panel.tsx`. Rendering test: at most one banner per state.
+- **P3-T5** Reload recovery: startup check in `App.tsx` reads status from the ledger, disables restores while unresolved, polls only while unresolved with bounded backoff, and stops on terminal, unknown or invalid.
+
+Frontend contract:
+
+| State | Meaning | UI | Restore action | Polling |
+|---|---|---|---|---|
+| `starting` | POST sent, not accepted | Starting | Disabled | Until accepted/refused |
+| `running` | Accepted, stage progressing | Running | Disabled | Yes |
+| `succeeded` | Terminal success | Success | Enabled | Stop |
+| `failed` | Terminal failure | Failure with the server's reason | Enabled | Stop |
+| `outcome-unknown` | No trustworthy answer | Explicit unknown warning | **Disabled** | Read-only, bounded |
+
+### 9.4 Later consolidation
 Migration baseline `001_initial` and compatibility removals (Packages A/B), then Phase 2. Deferred to Phase 5: Bun-parity golden re-baselining and the documentation pass.
 
-## 9. Test coverage
+## 10. Test coverage
 
-### 9.1 Spike matrix (becomes regression coverage)
+### 10.1 Spike matrix (becomes regression coverage)
 | ID | Result |
 |---|---|
 | E1 normal path restore | PASS |
-| E1b normal restore as one worker job | PASS |
+| E1b normal restore as one worker job | PASS - spike evidence only, not the production model |
 | E2 mid-copy kill -> rollback, all rows/BLOBs intact | PASS (path and worker-job) |
 | E3 post-commit kill -> generation identifies restored DB | PASS (both) |
 | E4 uncommitted generation discarded, original kept | PASS (both; WAL discarded) |
@@ -172,18 +262,18 @@ Migration baseline `001_initial` and compatibility removals (Packages A/B), then
 | E8 BUSY/LOCKED bounded retry | PASS (both; ~300 ms) |
 | E9 read-only destination typed refusal | PASS (both) |
 | E10 `DbWorker` close -> restore -> reopen -> serve | PASS |
-| E10b bare `Connection::restore` in a worker job | PASS, deliberately narrow (not the basis for retaining/removing close/reopen) |
+| E10b bare `Connection::restore` in a worker job | PASS, deliberately narrow |
 | E11 missing/corrupt identity fails closed, no empty DB | PASS (E11b path, E11f worker) |
 | E12 `VACUUM INTO` backups remain valid | PASS |
-| E13 busy checkpoint after commit | PASS (both; journal committed, startup Restored with warning) |
+| E13 busy checkpoint after commit | PASS (both; journal committed, startup restored-with-warning) |
 
-### 9.2 Audit gaps that must gain tests
+### 10.2 Audit gaps that must gain tests
 Cold-start recovery without a pre-initialised worker; shutdown deadline expiring mid-recovery; a structurally valid database with an incomplete rollback; durable terminal history after a fresh launch; the real failed-POST frontend path; deterministic geometry admission (no sleeps).
 
-### 9.3 Gates
+### 10.3 Gates
 `cargo fmt --all -- --check`; `cargo clippy --locked --all-targets -j 4 -- -D warnings`; `cargo test --locked -j 4`; scoped `cargo test --profile release-test --locked -j 4`; `bun run format:check`, `bun run lint`, `bun run typecheck`, `bun test`, `bun run build:web`, `bun scripts/verify-docs.ts`; full release + Playwright on GitHub.
 
-## 10. Raw measurement summary
+## 11. Raw measurement summary
 
 Debug profile, one Windows machine, n=5, noisy - directional only, no performance assertion.
 
@@ -193,20 +283,21 @@ Debug profile, one Windows machine, n=5, noisy - directional only, no performanc
 | Peak data-dir usage | 159,227,866 B | 209,928,505 B |
 | Private working set | 12,079,104 B | 12,247,040 B |
 
-A second run gave 224.4 ms vs 813.7 ms. The current implementation, killed mid-copy, leaves no live database and refuses startup (preserved copy intact) - the designed safe-but-manual behaviour the Backup API replaces.
+A second run gave 224.4 ms vs 813.7 ms. The current implementation, killed mid-copy, leaves no live database and refuses startup (preserved copy intact) - the safe-but-manual behaviour the Backup API replaces.
 
-## 11. Reproducible spike evidence
+## 12. Reproducible evidence
 
-- Restore: `cd D:\Coding\OpenCode\user\tmp\opencode\rtwiki-restore-spike && cargo test --locked -j 4` (97 repo unit tests + crash + experiment + measurement tests).
-- Ledger: `cd D:\Coding\OpenCode\user\tmp\opencode\rtwiki-ledger-spike && cargo test --locked -j 4`.
-- Both projects are outside the repository; both reports contain their full command lists and per-experiment output.
+- The two spike reports and the restore measurement log are committed under `docs/evidence/` (§1).
+- Their command lists reproduce the runs from the original project directories on the owner's machine; the harness source is not in the repository (§13).
+- Repo-side gates: §10.3.
 
-## 12. Open decisions
+## 13. Open decisions
 
-1. The control-ledger journal/synchronization configuration (`DELETE + EXTRA` vs `WAL + FULL`) - evaluate on the pinned Windows VFS before acceptance.
+1. Check the minimal spike harness source into the repository (owner decision) so the experiments are fully reproducible from GitHub. The reports and measurements are already committed.
 2. Owner acceptance of ADR-061 (currently Proposed).
+3. Baseline-schema and compatibility-removal packages (later, separately audited).
 
-## 13. Limits of the evidence
+## 14. Limits of the evidence
 
 - No true power cut was performed. Power loss is modelled by crash replay honouring flush boundaries; process kills are separate evidence and do not prove power-loss durability.
 - Windows directory-entry durability is not proven for either storage option.
@@ -214,13 +305,23 @@ A second run gave 224.4 ms vs 813.7 ms. The current implementation, killed mid-c
 - SQLite internals were not routed through the replay harness; real hot-journal/WAL recovery was exercised on actual files.
 - Measurements are debug-profile and noisy.
 
-## 14. Rollout
+## 15. Rollout
 
-1. Independent review of this document.
-2. Package 1 (native restore + ledger + recovery integrity) -> independent audit -> commit.
-3. Package 2 (admission/ownership/shutdown) -> audit -> commit; only then is the native path activated and the old swap deleted.
+1. Independent review of this revision.
+2. Package 1 -> independent audit -> commit.
+3. Package 2 -> audit -> commit; only then is the native path activated and the old swap deleted.
 4. Package 3 -> audit -> commit.
 5. Packages A/B (baseline schema + compatibility removals) -> audits -> commits.
 6. Phase 2.
 
 No implementation begins until this plan passes independent review.
+
+## 16. Reconciliation with the durability plan
+
+The Phase 1 section of [RTWiki_Frontend_Rust_Integration_Durability_Plan.md](RTWiki_Frontend_Rust_Integration_Durability_Plan.md) is annotated with an architecture update linking this document. The following requirements are **explicitly superseded** by ADR-061 and the owner's no-legacy-compatibility decision:
+
+- Retaining the Bun-created legacy backup fixture and its restore test (Phase 0 item, the coverage mapping, the §12 matrix row and the §17 summary). The owner has decided there is no legacy compatibility; Package B removes the fixture and `legacy_backup.rs`.
+- Pre-011 attachment compatibility in backup validation and the legacy attachment read path; visual-page v1/`mindmap` compatibility; the `mindMap` block alias.
+- The two restore JSON records and the filesystem swap in the normal restore path.
+
+Historical ADR text is not rewritten; the supersession is recorded here and in the plan annotation.
