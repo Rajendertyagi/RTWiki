@@ -149,6 +149,41 @@ fn remaining_budget(deadline: Instant) -> Option<Duration> {
     .filter(|remaining| !remaining.is_zero())
 }
 
+/// The complete HTTP response held in `raw`, if there is one.
+///
+/// Complete means the header block is terminated (`\r\n\r\n`), a valid
+/// `Content-Length` is declared, and every declared body byte has arrived.
+/// Extra bytes past the declared body are not part of the response and are
+/// trimmed. `None` for a truncated or malformed buffer.
+///
+/// This exists because a connection reset can arrive *after* the reply was
+/// fully delivered: Windows resets a socket whose peer closed it with unread
+/// request bytes, and the reset must not turn a real answer into "free port".
+fn complete_http_response(raw: &[u8]) -> Option<&str> {
+  let separator = raw.windows(4).position(|window| window == b"\r\n\r\n")?;
+  let headers = std::str::from_utf8(&raw[..separator]).ok()?;
+  let mut content_length: Option<usize> = None;
+  for line in headers.split("\r\n").skip(1) {
+    let Some((name, value)) = line.split_once(':') else {
+      continue;
+    };
+    if !name.eq_ignore_ascii_case("content-length") {
+      continue;
+    }
+    let length: usize = value.trim().parse().ok()?;
+    if content_length.is_some_and(|known| known != length) {
+      // Conflicting duplicate headers: not a response we can trust.
+      return None;
+    }
+    content_length = Some(length);
+  }
+  let end = separator.checked_add(4)?.checked_add(content_length?)?;
+  if raw.len() < end {
+    return None;
+  }
+  std::str::from_utf8(&raw[..end]).ok()
+}
+
 /// One connection attempt. `Some` is a definitive HTTP answer; `None` is a
 /// refused connection, a spent budget or a truncated reply, which the caller
 /// may retry on the next address.
@@ -190,6 +225,17 @@ fn attempt_address(
       {
         break false;
       }
+      Err(err)
+        if matches!(
+          err.kind(),
+          std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::ConnectionAborted
+        ) =>
+      {
+        // The peer may have reset the connection after delivering a whole
+        // reply (a socket closed with unread request bytes does exactly
+        // that). Judge the buffered bytes, not the socket error.
+        break complete_http_response(&raw).is_some();
+      }
       Err(_) => break false,
     }
   };
@@ -197,7 +243,12 @@ fn attempt_address(
   if !complete {
     return None;
   }
-  classify_response(&String::from_utf8_lossy(&raw), host, port)
+  // Classify exactly the complete response when the bytes hold one; an
+  // HTTP/1.0 reply without Content-Length ends at EOF and is classified whole.
+  match complete_http_response(&raw) {
+    Some(response) => classify_response(response, host, port),
+    None => classify_response(&String::from_utf8_lossy(&raw), host, port),
+  }
 }
 
 fn classify_response(response: &str, host: &str, port: u16) -> Option<ExistingInstanceProbe> {
@@ -434,6 +485,71 @@ mod tests {
       ExistingInstanceProbe::OccupiedByOther { status: 418 }
     );
     server.join().expect("responder");
+  }
+
+  #[test]
+  fn a_complete_http_response_is_recognised_by_its_content_length() {
+    assert_eq!(
+      complete_http_response(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello"),
+      Some("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello")
+    );
+
+    // The header name is case-insensitive, its value tolerates whitespace,
+    // and bytes past the declared body are trimmed off.
+    assert_eq!(
+      complete_http_response(b"HTTP/1.1 200 OK\r\ncontent-length:  2 \r\n\r\nokTRAILER"),
+      Some("HTTP/1.1 200 OK\r\ncontent-length:  2 \r\n\r\nok")
+    );
+
+    // A zero-length body is complete as soon as the headers end.
+    assert_eq!(
+      complete_http_response(b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n"),
+      Some("HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n")
+    );
+  }
+
+  #[test]
+  fn a_truncated_http_response_is_not_complete() {
+    // Headers cut before the separator.
+    assert_eq!(
+      complete_http_response(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n"),
+      None
+    );
+    // Declared body longer than what arrived.
+    assert_eq!(
+      complete_http_response(b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nshort"),
+      None
+    );
+    assert_eq!(
+      complete_http_response(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\n"),
+      None
+    );
+  }
+
+  #[test]
+  fn a_malformed_http_response_is_not_complete() {
+    // No Content-Length: the body only ends at EOF, so the buffer alone
+    // cannot be a complete response.
+    assert_eq!(
+      complete_http_response(b"HTTP/1.1 200 OK\r\n\r\nno length"),
+      None
+    );
+    assert_eq!(
+      complete_http_response(b"HTTP/1.1 200 OK\r\nContent-Length: nope\r\n\r\nhello"),
+      None
+    );
+    // Conflicting duplicate headers cannot be trusted.
+    assert_eq!(
+      complete_http_response(
+        b"HTTP/1.1 200 OK\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\nhello"
+      ),
+      None
+    );
+    // An absurd length is rejected, not overflowed.
+    assert_eq!(
+      complete_http_response(b"HTTP/1.1 200 OK\r\nContent-Length: 99999999999999999999999\r\n\r\n"),
+      None
+    );
   }
 
   #[test]

@@ -15,6 +15,8 @@
 
 mod common;
 
+use axum::http::StatusCode;
+use axum::Router;
 use rtwiki_lib::core::config::{RuntimePaths, CLEAN_EXIT_MARKER_FILENAME};
 use rtwiki_lib::features::backup::{restore_gate, RestoreAdmission, RESTORE_STAGING_FILENAME};
 use rtwiki_lib::shell::backend::{
@@ -26,9 +28,7 @@ use rtwiki_lib::shell::startup::{probe_existing_instance, ExistingInstanceProbe}
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
-use std::sync::mpsc;
 use std::sync::Arc;
-use std::thread::JoinHandle;
 use std::time::Duration;
 
 const HOST: &str = "127.0.0.1";
@@ -77,56 +77,50 @@ impl Fixture {
   }
 }
 
-/// A real loopback listener that stays bound (and answers HTTP) until it is
-/// dropped. Used both as "another RTWiki" and as "a foreign app".
+/// A real loopback HTTP server that answers until it is explicitly shut
+/// down. Used both as "another RTWiki" and as "a foreign app".
+///
+/// It is a real `axum::serve` rather than a hand-rolled accept loop: on
+/// Windows an accepted stream inherits the listener's non-blocking mode, so a
+/// hand-rolled loop ignores read timeouts, and closing with unread request
+/// bytes sends a TCP RST that makes the probe misread the port as free.
 struct HeldPort {
   port: u16,
-  stop: Option<mpsc::Sender<()>>,
-  handle: Option<JoinHandle<()>>,
+  stop: Option<tokio::sync::oneshot::Sender<()>>,
+  serving: Option<tokio::task::JoinHandle<()>>,
 }
 
 impl HeldPort {
-  fn new(status: &'static str, body: &'static str) -> Self {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind held port");
-    listener.set_nonblocking(true).expect("nonblocking");
+  async fn start(status: StatusCode, body: &'static str) -> Self {
+    let listener = tokio::net::TcpListener::bind((HOST, 0))
+      .await
+      .expect("bind held port");
     let port = listener.local_addr().expect("addr").port();
-    let (stop_tx, stop_rx) = mpsc::channel::<()>();
-    let handle = std::thread::spawn(move || loop {
-      if stop_rx.try_recv().is_ok() {
-        break;
-      }
-      match listener.accept() {
-        Ok((mut stream, _)) => {
-          let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
-          let mut buffer = [0u8; 2048];
-          let _ = stream.read(&mut buffer);
-          let response = format!(
-            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-            body.len()
-          );
-          let _ = stream.write_all(response.as_bytes());
-        }
-        Err(ref err) if err.kind() == std::io::ErrorKind::WouldBlock => {
-          std::thread::sleep(Duration::from_millis(5));
-        }
-        Err(_) => break,
-      }
+    let app = Router::new().fallback(move || async move { (status, body) });
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let serving = tokio::spawn(async move {
+      axum::serve(listener, app)
+        .with_graceful_shutdown(async move {
+          let _ = stopped.await;
+        })
+        .await
+        .expect("serve held port");
     });
     Self {
       port,
-      stop: Some(stop_tx),
-      handle: Some(handle),
+      stop: Some(stop),
+      serving: Some(serving),
     }
   }
-}
 
-impl Drop for HeldPort {
-  fn drop(&mut self) {
+  /// Stops serving and waits for the server task, so no listener or
+  /// connection outlives the test.
+  async fn shutdown(mut self) {
     if let Some(stop) = self.stop.take() {
       let _ = stop.send(());
     }
-    if let Some(handle) = self.handle.take() {
-      let _ = handle.join();
+    if let Some(serving) = self.serving.take() {
+      serving.await.expect("held port task");
     }
   }
 }
@@ -296,7 +290,7 @@ async fn the_watched_signal_runs_the_bounded_shutdown() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn occupied_port_uses_buns_message_and_leaves_no_marker() {
   let fixture = Fixture::new(true);
-  let foreign = HeldPort::new("418 I'm a teapot", r#"{"app":"Something else"}"#);
+  let foreign = HeldPort::start(StatusCode::IM_A_TEAPOT, r#"{"app":"Something else"}"#).await;
   let error = start_backend(&fixture.paths, fixture.options(foreign.port))
     .await
     .expect_err("an occupied port must refuse to start");
@@ -316,7 +310,7 @@ async fn occupied_port_uses_buns_message_and_leaves_no_marker() {
     database_is_openable(&fixture.paths.database_path),
     "the database must be closed and reopenable after a refused start"
   );
-  drop(foreign);
+  foreign.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -340,10 +334,11 @@ async fn missing_web_assets_is_reported_before_the_database_opens() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_existing_rtwiki_instance_is_borrowed_and_nothing_is_created() {
   let fixture = Fixture::new(true);
-  let other = HeldPort::new(
-    "200 OK",
+  let other = HeldPort::start(
+    StatusCode::OK,
     r#"{"status":"ok","app":"RTWiki","version":"0.1.0"}"#,
-  );
+  )
+  .await;
   match start_backend(&fixture.paths, fixture.options(other.port))
     .await
     .expect("existing instance is not an error")
@@ -355,6 +350,7 @@ async fn an_existing_rtwiki_instance_is_borrowed_and_nothing_is_created() {
   }
   assert!(!fixture.paths.database_path.exists(), "nothing is created");
   assert!(!fixture.marker().exists());
+  other.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -426,7 +422,7 @@ async fn a_failed_rebind_keeps_the_old_listener_serving() {
   let fixture = Fixture::new(true);
   let backend = start_running(&fixture).await;
   let old_port = backend.current_port();
-  let foreign = HeldPort::new("418 I'm a teapot", r#"{"app":"Something else"}"#);
+  let foreign = HeldPort::start(StatusCode::IM_A_TEAPOT, r#"{"app":"Something else"}"#).await;
 
   let error = backend
     .restart_on_port(foreign.port, LISTENER_DRAIN_TIMEOUT)
@@ -459,6 +455,7 @@ async fn a_failed_rebind_keeps_the_old_listener_serving() {
     .shutdown(Lifecycle::default_shutdown_deadline())
     .await;
   assert!(matches!(outcome, ShutdownOutcome::Ok { .. }), "{outcome:?}");
+  foreign.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
