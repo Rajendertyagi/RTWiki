@@ -76,8 +76,8 @@ When the live database cannot be opened, recovery uses only the exact artifact r
 
 1. The ledger already records `needs_recovery` with the exact preserved artifact, the quarantine location and the file manifest.
 2. Before the first move, the planned quarantine location and file list are durable.
-3. Move the current files into the quarantine (never overwrite). A pre-existing quarantine is **resumed**, not refused, when it matches the recorded manifest (same files, sizes and hashes); a quarantine that does not match is a refusal.
-4. Verify the quarantine (all recorded files present, sizes and hashes).
+3. Move the current files into the quarantine (never overwrite), **file by file against the manifest**: a file already present with the recorded size and hash is kept, a missing one is moved, and an unexpected extra file (not in the manifest) is a refusal.
+4. Verify the quarantine (all recorded files present, sizes and hashes) - so an interrupted quarantine **resumes** instead of failing its own manifest comparison.
 5. Create a fresh destination and restore the recorded snapshot into it through the Backup API.
 6. Validate it with `integrity_check`, `foreign_key_check`, the schema check and the generation check - `quick_check` alone is not proof of recovery.
 7. Clear the recovery marker atomically.
@@ -146,20 +146,25 @@ The live-database swap, manual WAL/SHM moves, rollback/reopen sequence, partial-
 
 `O` = expected original generation, `R` = expected restored generation of the newest unresolved operation. Generations are unique per operation.
 
-| Main database | Ledger | Decision |
-|---|---|---|
-| absent | absent | Fresh install: create and migrate; no restore decision |
-| absent | unreadable/corrupt | **Fail closed**; never create an empty database |
-| absent | active operation | **Fail closed**; exceptional recovery may restore the recorded snapshot only |
-| present, readable | absent | First initialization **only** when no restore evidence exists (no generation marker beyond the baseline, no preserved or staged restore files): record the baseline and create the ledger. With any restore evidence, treat the history as lost: **fail closed**, never recreate an empty history |
-| present, readable | present but unreadable | Serve only after the database validates; **restore disabled** with an explicit recovery notice; never reset the ledger |
-| present, generation `R` | active operation expecting `O -> R` | Record success; keep history; clear the marker |
-| present, generation `O` | active operation expecting `O -> R` | Record unsuccessful restore; keep history |
-| present, generation neither | active operation | **Fail closed**; require recovery |
-| unreadable | active operation | **Fail closed**; exceptional recovery (§3.6) |
-| present, generation != its `R` | terminal success for that operation | **Fail closed**: the ledger never overrides the database |
-| present | consecutive restores | Only the newest unresolved record decides; matching an older historical entry is never success |
-| present | partially initialized ledger (empty or unknown version) | **Fail closed**; never treated as an empty history |
+| # | Main database | Ledger | Decision |
+|---|---|---|---|
+| 1 | absent | absent | Fresh install: create and migrate; no restore decision |
+| 2 | absent | unreadable/corrupt | **Fail closed**; never create an empty database |
+| 3 | absent | active operation | **Fail closed**; exceptional recovery may restore the recorded snapshot only |
+| 4 | absent | readable, no active operation | **Fail closed**: a database cannot vanish while history exists; recover only from recorded artifacts |
+| 5 | present, readable | absent | First initialization **only** when no restore evidence exists (no generation marker beyond the baseline, no preserved or staged restore files): record the baseline and create the ledger. With any restore evidence, treat the history as lost: **fail closed**, never recreate an empty history |
+| 6 | present, readable | present but unreadable | Serve only after the database validates; **restore disabled** with an explicit recovery notice; never reset the ledger |
+| 7 | present, readable | readable, terminal history only | Normal start; history retained for duplicate rejection |
+| 8 | present, generation `R` | active operation expecting `O -> R` | Record success; keep history; clear the marker |
+| 9 | present, generation `O` | active operation expecting `O -> R` | Record unsuccessful restore; keep history |
+| 10 | present, generation neither | active operation | **Fail closed**; require recovery |
+| 11 | unreadable | active operation | **Fail closed**; exceptional recovery (§3.6) |
+| 12 | present, generation != its `R` | terminal success for that operation | **Fail closed**: the ledger never overrides the database |
+| 13 | present, generation `R1` (older restore) | newest active operation expecting `O2 = R1 -> R2` | Only the newest unresolved record decides: `R1` matches `O2`, so this is an **unsuccessful restore 2**, never success by matching restore 1's history |
+| 14 | present, generation `R2` | newest active operation expecting `O2 -> R2` | Success for the newest; older history is pruned only after the record is terminal |
+| 15 | present | partially initialized ledger (empty or unknown version) | **Fail closed**; never treated as an empty history |
+
+Consecutive restores therefore form a generation chain: each operation's original generation is the previous operation's restored generation, and only the newest unresolved record is ever matched.
 
 ### 7.3 Busy, full, read-only, lost response
 - BUSY/LOCKED: bounded retry, typed outcome; the live database is unchanged.
@@ -190,7 +195,7 @@ Unreadable history refuses new restores and preserves state; it never resets to 
 | 3 | Duplicate-ID and active-operation check (memory + durable) | - | 409 with the existing operation |
 | 4 | Read original generation `O` from the live database | - | 500; nothing started |
 | 5 | Acquire the restore admission permit, register the supervisor (ownership guaranteed) and take the backup lease (held through validation and publication); interrupt/drain any VACUUM | - | 409 refusal (admission closed / backup busy); nothing recorded, nothing touched |
-| 6 | Record `accepted` with `O`, `R`, candidate and preservation target | **Ledger durable before 202** | 500; release admission; no 202 |
+| 6 | Re-read `O` and re-check the duplicate ID while holding the permit; abort if either changed. Record `accepted` with `O`, `R`, candidate and preservation target | **Ledger durable before 202** | 500/409; release admission; no 202 |
 | 7 | Return `202 {operationId, stage, state}` | - | - |
 | 8 | Stage the candidate privately; validate (SHA-256, containment, schema, `integrity_check`, `foreign_key_check`, page size) | - | Ordinary failure; live untouched |
 | 9 | Write `R` into the staged candidate; checkpoint and close it | Staged file | Ordinary failure; live untouched |
@@ -202,7 +207,7 @@ Unreadable history refuses new restores and preserves state; it never resets to 
 | 15 | Verify the live database: generation `R`, `integrity_check`, `foreign_key_check`, schema, `pages` | - | Needs recovery (uncertain) |
 | 16 | Record terminal success (`R`) | Ledger | Needs recovery if unwritable |
 | 17 | Checkpoint (non-fatal) | - | Warning; startup treats as restored-with-warning |
-| 18 | Close the maintenance connection; reopen the worker | - | Update the record to needs recovery; stay closed |
+| 18 | Close the maintenance connection. **On success do not reopen**: the worker stays closed and the process proceeds to controlled shutdown, so no stale frontend write can reach the restored database. Reopening happens only on the failure settlement of step 14, after the original is verified. | - | If the close itself fails, record needs recovery and stop |
 | 19 | Release the permit, the backup lease and operation ownership; apply the post-restore shutdown policy | - | - |
 
 ## 9. Implementation plan
@@ -222,7 +227,7 @@ Each task names its production caller, owned files and regression test. Each pac
 - **P2-T2 (H4)** One transition for admission + registration + supervisor ownership: `restore_service/gate.rs`, `operation.rs`, `perform.rs`. Test: concurrent POSTs => one wins, no orphan registration.
 - **P2-T3 (H5)** Ownership held through terminal ledger completion and shutdown admission: `operation.rs`, `perform.rs`. Test: second restore refused between settlement and ledger completion.
 - **P2-T4 (H6)** Shutdown coordinator lifetime across deferral: `shell/backend/embedded.rs`, `desktop/backend.rs`, `shell/lifecycle/shutdown.rs`. Test: deferred shutdown, restore completes, shutdown then completes.
-- **P2-T5 (H8)** Backup activity registered before the blocking VACUUM and released after the connection closes; the restore's backup lease is held through validation and publication and released only after settlement: `backup_service/create.rs`, `backup_service/gate.rs`. Test: cancel while queued; a held lease blocks a new backup until settlement.
+- **P2-T5 (H8)** Backup activity registered before the blocking VACUUM and released after the connection closes; ordinary backup activity ownership is held through validation and publication (`backup_service/create.rs:329-357`), and the restore's backup lease is held through validation and publication and released only after settlement: `backup_service/create.rs`, `backup_service/gate.rs`. Test: cancel while queued; a held lease blocks a new backup until settlement.
 - **P2-T6 (M1)** Admission guard constructed before the first suspension point: `restore_service/gate.rs`. Test: cancel during `begin_shutdown` does not strand `Quiescing`.
 - **P2-T7 (M5)** Keep database settlement when the listener hook errors, classify exit, and complete database settlement before requesting a Tauri restart (the direct `restart()` can bypass lifecycle events from the main thread): `shell/lifecycle/shutdown.rs`, `desktop/lifecycle.rs`. Tests: server-stage failure still closes the DB; clean/recoverable/forced exit; no restart before settlement.
 - **Activation gate:** the native path goes live only when this package **and Package 3's frontend reconciliation** are complete; the old swap is then deleted.
@@ -290,14 +295,15 @@ A second run gave 224.4 ms vs 813.7 ms. The current implementation, killed mid-c
 ## 12. Reproducible evidence
 
 - The two spike reports and the restore measurement log are committed under `docs/evidence/` (§1).
-- Their command lists reproduce the runs from the original project directories on the owner's machine; the harness source is not in the repository (§13).
+- The spike harness source is deliberately **not** checked in: the important experiments become production regression tests in Package 1, and the committed reports remain the evidence (§13).
 - Repo-side gates: §10.3.
 
 ## 13. Open decisions
 
-1. Check the minimal spike harness source into the repository (owner decision) so the experiments are fully reproducible from GitHub. The reports and measurements are already committed.
-2. Owner acceptance of ADR-061 (currently Proposed).
-3. Baseline-schema and compatibility-removal packages (later, separately audited).
+1. Owner acceptance of ADR-061 (currently Proposed). On acceptance, reconcile ADR-005 and AGENTS.md with the new portable database layout (the control ledger file).
+2. Baseline-schema and compatibility-removal packages (later, separately audited).
+
+The spike harnesses are **not** checked in by decision: the important experiments become production regression tests (Package 1), and the committed reports stay as evidence.
 
 ## 14. Limits of the evidence
 
