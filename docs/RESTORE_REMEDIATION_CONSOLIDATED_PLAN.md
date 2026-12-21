@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| **Status** | **Awaiting independent review (revision 2, after the first consolidated-plan audit).** No implementation starts until this revision is reviewed and accepted. |
+| **Status** | **Awaiting independent review (revision 3, after the second consolidated-plan audit).** No implementation starts until this revision is reviewed and accepted. |
 | **Date** | 2026-12-22 |
 | **Branch** | `feature/rust-backend-migration` |
 | **Related ADR** | [ADR-061](adr/ADR-061-sqlite-native-restore-and-control-ledger.md) (Proposed) |
@@ -52,7 +52,7 @@ The spike's worker-job mode (E1b, E10b) is recorded as feasibility evidence only
 
 Keep the live database filename and replace its contents through the SQLite Online Backup API (`rusqlite` `backup` feature, no new crate) from the validated staged candidate into the exclusive maintenance connection. SQLite owns the destination write transaction: an unfinished copy rolls back on abandon or crash; a committed copy is the restored database.
 
-The previous database is preserved first as a standalone snapshot through the same API, and its exact identity is recorded durably before the restore begins.
+The previous database is preserved first as a standalone snapshot through the same API, and its exact identity is recorded durably before the restore begins. The backup source is the immutable staged candidate, so SQLite's mid-copy restart-on-source-write behaviour cannot occur. The destination maintenance connection sets and verifies `synchronous = FULL` with a busy timeout: the destination connection's setting decides how durably the copy lands.
 
 ### 3.3 Generation identity
 
@@ -74,15 +74,15 @@ One minimal SQLite database, `data/restore-control.sqlite`, holds restore operat
 
 When the live database cannot be opened, recovery uses only the exact artifact recorded by the ledger, with a durable marker before every move:
 
-1. The ledger already records `needs_recovery` with the exact preserved artifact and the quarantine target.
-2. Before the first move, record the planned quarantine location and the file list.
-3. Move the current files into the quarantine (never overwrite; a pre-existing quarantine forces a refusal).
+1. The ledger already records `needs_recovery` with the exact preserved artifact, the quarantine location and the file manifest.
+2. Before the first move, the planned quarantine location and file list are durable.
+3. Move the current files into the quarantine (never overwrite). A pre-existing quarantine is **resumed**, not refused, when it matches the recorded manifest (same files, sizes and hashes); a quarantine that does not match is a refusal.
 4. Verify the quarantine (all recorded files present, sizes and hashes).
 5. Create a fresh destination and restore the recorded snapshot into it through the Backup API.
-6. Validate it (integrity, foreign keys, schema, generation).
+6. Validate it with `integrity_check`, `foreign_key_check`, the schema check and the generation check - `quick_check` alone is not proof of recovery.
 7. Clear the recovery marker atomically.
 
-Interruption at any step leaves the marker plus a recorded state, so the next launch refuses to serve and can resume only from the exact recorded artifacts. It never automatically selects another preserved file.
+Interruption at any step leaves the marker plus a recorded state, so the next launch refuses to serve and resumes only from the exact recorded artifacts. It never automatically selects another preserved file.
 
 ### 3.7 Removed after activation
 
@@ -140,7 +140,7 @@ The live-database swap, manual WAL/SHM moves, rollback/reopen sequence, partial-
 1. **Failure before destructive work** - ordinary failure after confirming worker state.
 2. **Fully verified rollback** - recorded artifact back and validated; ordinary failure.
 3. **Successful replacement** - restored generation committed and verified.
-4. **Incomplete rollback / uncertain state** - stays closed, keeps the ledger record, triggers controlled shutdown. A `quick_check` pass never upgrades this state.
+4. **Incomplete rollback / uncertain state** - stays closed, keeps the ledger record, triggers controlled shutdown. A `quick_check` pass never upgrades this state: proving recovery requires `integrity_check`, `foreign_key_check`, the schema check and generation identity.
 
 ### 7.2 Startup reconciliation matrix
 
@@ -151,7 +151,7 @@ The live-database swap, manual WAL/SHM moves, rollback/reopen sequence, partial-
 | absent | absent | Fresh install: create and migrate; no restore decision |
 | absent | unreadable/corrupt | **Fail closed**; never create an empty database |
 | absent | active operation | **Fail closed**; exceptional recovery may restore the recorded snapshot only |
-| present, readable | absent | First initialization: record the current generation as the baseline; infer no restore; create the ledger |
+| present, readable | absent | First initialization **only** when no restore evidence exists (no generation marker beyond the baseline, no preserved or staged restore files): record the baseline and create the ledger. With any restore evidence, treat the history as lost: **fail closed**, never recreate an empty history |
 | present, readable | present but unreadable | Serve only after the database validates; **restore disabled** with an explicit recovery notice; never reset the ledger |
 | present, generation `R` | active operation expecting `O -> R` | Record success; keep history; clear the marker |
 | present, generation `O` | active operation expecting `O -> R` | Record unsuccessful restore; keep history |
@@ -176,6 +176,7 @@ The live-database swap, manual WAL/SHM moves, rollback/reopen sequence, partial-
 | Stop Server / HTTP shutdown during restore | Same coordinator; intent retained until terminal |
 | Deadline expires | Report pending or failed; never claim the worker closed |
 | Listener drain fails | Continue safe database settlement |
+| Tauri restart requested | Complete database settlement first; the direct `restart()` API can bypass lifecycle events when called from the main thread |
 
 ### 7.5 Ledger corruption
 Unreadable history refuses new restores and preserves state; it never resets to empty. A failed history write latches the refusal for the process. Recovery requires an explicit operator action on the recorded file.
@@ -185,31 +186,31 @@ Unreadable history refuses new restores and preserves state; it never resets to 
 | # | Step | Durability point | Failure outcome |
 |---|---|---|---|
 | 1 | Validate request (filename, UUID operation ID) | - | 400, nothing started |
-| 2 | Open the control ledger through the factory; refuse if unusable | - | 409/503, restore disabled |
+| 2 | Open the control ledger through the factory (`WAL`, `synchronous = FULL`); refuse if unusable | - | 409/503, restore disabled |
 | 3 | Duplicate-ID and active-operation check (memory + durable) | - | 409 with the existing operation |
-| 4 | Read original generation `O`; record `accepted` with `O`, `R`, candidate | **Ledger durable before 202** | 500, no 202, slot released |
-| 5 | Return `202 {operationId, stage, state}` | - | - |
-| 6 | Acquire restore admission permit; backup lease; interrupt/drain VACUUM | - | 409 refusal (admission closed / backup busy), no files touched |
-| 7 | Stage candidate privately; validate (SHA-256, containment, schema, integrity, FK, page size) | - | Ordinary failure; live untouched |
-| 8 | Write `R` into the staged candidate and checkpoint/close it | Staged file | Ordinary failure; live untouched |
-| 9 | Record candidate filename and preservation target; stage `preserving` | Ledger | Ordinary failure; live untouched |
-| 10 | Close and drain the `DbWorker`; confirm closed | - | Reopen; ordinary failure |
-| 11 | Open the exclusive maintenance connection | - | Reopen; ordinary failure |
-| 12 | Snapshot the live database to the preserved name via Backup; verify; record its exact identity | Ledger | Reopen; ordinary failure; original untouched |
-| 13 | Restore the staged candidate into the live database via Backup; commit | SQLite transaction | Destination rolls back; inspect; reopen if usable, else needs recovery |
-| 14 | Verify the live database (`R`, `quick_check`, `pages`, schema) | - | Needs recovery (uncertain) |
-| 15 | Record `committed` | Ledger | Needs recovery if unwritable |
-| 16 | Checkpoint (non-fatal) | - | Warning; startup treats as restored-with-warning |
-| 17 | Close the maintenance connection; reopen the worker | - | Needs recovery if reopen fails |
-| 18 | Record terminal result and history | Ledger | Refuse further restores; report |
-| 19 | Release the permit; apply the post-restore shutdown policy | - | - |
+| 4 | Read original generation `O` from the live database | - | 500; nothing started |
+| 5 | Acquire the restore admission permit, register the supervisor (ownership guaranteed) and take the backup lease (held through validation and publication); interrupt/drain any VACUUM | - | 409 refusal (admission closed / backup busy); nothing recorded, nothing touched |
+| 6 | Record `accepted` with `O`, `R`, candidate and preservation target | **Ledger durable before 202** | 500; release admission; no 202 |
+| 7 | Return `202 {operationId, stage, state}` | - | - |
+| 8 | Stage the candidate privately; validate (SHA-256, containment, schema, `integrity_check`, `foreign_key_check`, page size) | - | Ordinary failure; live untouched |
+| 9 | Write `R` into the staged candidate; checkpoint and close it | Staged file | Ordinary failure; live untouched |
+| 10 | Record candidate filename and `staged` stage | Ledger | Ordinary failure; live untouched |
+| 11 | Close and drain the `DbWorker`; confirm closed | - | Reopen; ordinary failure |
+| 12 | Open the exclusive maintenance connection (read-write without create; `synchronous = FULL` and busy timeout set and verified) | - | Reopen; ordinary failure |
+| 13 | Snapshot the live database to the preserved name via Backup; verify it fully; record its exact identity | Ledger | Reopen after verifying the original; ordinary failure; original untouched |
+| 14 | Restore the staged candidate (immutable source) into the live database with `Backup::step()` in bounded steps and bounded BUSY/LOCKED retries; success only on `StepResult::Done` | SQLite transaction | Destination rolls back; verify the original generation and full integrity; reopen only then, otherwise needs recovery |
+| 15 | Verify the live database: generation `R`, `integrity_check`, `foreign_key_check`, schema, `pages` | - | Needs recovery (uncertain) |
+| 16 | Record terminal success (`R`) | Ledger | Needs recovery if unwritable |
+| 17 | Checkpoint (non-fatal) | - | Warning; startup treats as restored-with-warning |
+| 18 | Close the maintenance connection; reopen the worker | - | Update the record to needs recovery; stay closed |
+| 19 | Release the permit, the backup lease and operation ownership; apply the post-restore shutdown policy | - | - |
 
 ## 9. Implementation plan
 
 Each task names its production caller, owned files and regression test. Each package is coded, audited and committed separately.
 
 ### 9.1 Package 1 - Native restore, control ledger and recovery integrity
-- **P1-T1** Enable `rusqlite/backup` and implement the §8 pipeline in `restore_service/perform.rs` (+ `file_ops.rs` maintenance-connection seam). Tests: §10 E-matrix.
+- **P1-T1** Enable `rusqlite/backup` and implement the §8 pipeline in `restore_service/perform.rs` (+ `file_ops.rs` maintenance-connection seam). Use `Backup::step()` with bounded BUSY/LOCKED retries (not the unbounded `run_to_completion`), treat only `StepResult::Done` as success, and configure/verify the maintenance connection (`synchronous = FULL`, busy timeout, read-write without create). Tests: §10 E-matrix.
 - **P1-T2** Pre-restore snapshot + exact identity in `restore_service/perform.rs`, `operation.rs`. Test: preserved identity recorded before any move.
 - **P1-T3** Generation identity read/write (`operation.rs`, `perform.rs`, `features/settings` for the `settings` row) and the §7.2 reconciliation in `shell/backend/start.rs`. Tests: the full matrix.
 - **P1-T4** Control ledger `operation.rs`: one table, factory with WAL + `synchronous = FULL`, fail-closed history, bounded retention. Tests: corrupt/missing ledger, failed write latch, restart duplicates.
@@ -221,10 +222,10 @@ Each task names its production caller, owned files and regression test. Each pac
 - **P2-T2 (H4)** One transition for admission + registration + supervisor ownership: `restore_service/gate.rs`, `operation.rs`, `perform.rs`. Test: concurrent POSTs => one wins, no orphan registration.
 - **P2-T3 (H5)** Ownership held through terminal ledger completion and shutdown admission: `operation.rs`, `perform.rs`. Test: second restore refused between settlement and ledger completion.
 - **P2-T4 (H6)** Shutdown coordinator lifetime across deferral: `shell/backend/embedded.rs`, `desktop/backend.rs`, `shell/lifecycle/shutdown.rs`. Test: deferred shutdown, restore completes, shutdown then completes.
-- **P2-T5 (H8)** Backup activity registered before the blocking VACUUM and released after the connection closes: `backup_service/create.rs`, `backup_service/gate.rs`. Test: cancel while queued.
+- **P2-T5 (H8)** Backup activity registered before the blocking VACUUM and released after the connection closes; the restore's backup lease is held through validation and publication and released only after settlement: `backup_service/create.rs`, `backup_service/gate.rs`. Test: cancel while queued; a held lease blocks a new backup until settlement.
 - **P2-T6 (M1)** Admission guard constructed before the first suspension point: `restore_service/gate.rs`. Test: cancel during `begin_shutdown` does not strand `Quiescing`.
-- **P2-T7 (M5)** Keep database settlement when the listener hook errors, and classify exit: `shell/lifecycle/shutdown.rs`, `desktop/lifecycle.rs`. Tests: server-stage failure still closes the DB; clean/recoverable/forced exit.
-- **Activation gate:** the native path goes live only when this package is complete; the old swap is then deleted.
+- **P2-T7 (M5)** Keep database settlement when the listener hook errors, classify exit, and complete database settlement before requesting a Tauri restart (the direct `restart()` can bypass lifecycle events from the main thread): `shell/lifecycle/shutdown.rs`, `desktop/lifecycle.rs`. Tests: server-stage failure still closes the DB; clean/recoverable/forced exit; no restart before settlement.
+- **Activation gate:** the native path goes live only when this package **and Package 3's frontend reconciliation** are complete; the old swap is then deleted.
 
 ### 9.3 Package 3 - Operation status and frontend reconciliation
 - **P3-T1 (H7)** Terminal results durable in the ledger; reconcile before cleanup; status reads the ledger: `operation.rs`, `features/backup/routes.rs`, `shell/backend/start.rs`. Test: terminal result after a fresh launch.
@@ -241,6 +242,7 @@ Frontend contract:
 | `running` | Accepted, stage progressing | Running | Disabled | Yes |
 | `succeeded` | Terminal success | Success | Enabled | Stop |
 | `failed` | Terminal failure | Failure with the server's reason | Enabled | Stop |
+| `needs_recovery` | Terminal: the database requires recovery | Recovery-required message with the next action | **Disabled** | Stop |
 | `outcome-unknown` | No trustworthy answer | Explicit unknown warning | **Disabled** | Read-only, bounded |
 
 ### 9.4 Later consolidation
@@ -309,10 +311,11 @@ A second run gave 224.4 ms vs 813.7 ms. The current implementation, killed mid-c
 
 1. Independent review of this revision.
 2. Package 1 -> independent audit -> commit.
-3. Package 2 -> audit -> commit; only then is the native path activated and the old swap deleted.
+3. Package 2 -> audit -> commit.
 4. Package 3 -> audit -> commit.
-5. Packages A/B (baseline schema + compatibility removals) -> audits -> commits.
-6. Phase 2.
+5. Activation: only when Packages 2 and 3 are complete, switch the native path on and delete the old swap.
+6. Packages A/B (baseline schema + compatibility removals) -> audits -> commits.
+7. Phase 2.
 
 No implementation begins until this plan passes independent review.
 

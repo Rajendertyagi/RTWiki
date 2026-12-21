@@ -28,7 +28,7 @@ Neither spike proved true power-loss durability or Windows directory-entry durab
 5. **Retain** the existing `DbWorker`, the `VACUUM INTO` backup format for scheduled and manual backups, the shutdown-token protection, candidate staging, SHA-256, containment and validation, the restore admission barrier, and the geometry/settings ownership through `DbWorker`.
 6. **Keep one narrowly scoped exceptional recovery path** for an unopenable live database: preserve the existing files in a recorded quarantine, verify preservation, restore the exact recorded snapshot into a fresh destination, and keep a durable record so an interrupted recovery is detectable. It never automatically selects another preserved file.
 
-**Rollout.** The new production restore path is not activated until Package 2's admission, ownership and shutdown corrections are complete. The existing filesystem swap is then removed rather than kept as a permanent parallel implementation, and no legacy compatibility layer is added.
+**Rollout.** The new production restore path is not activated until Package 2's admission, ownership and shutdown corrections and Package 3's frontend reconciliation are complete. The existing filesystem swap is then removed rather than kept as a permanent parallel implementation, and no legacy compatibility layer is added.
 
 ## Consequences
 
