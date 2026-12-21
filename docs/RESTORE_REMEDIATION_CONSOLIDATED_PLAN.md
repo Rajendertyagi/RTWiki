@@ -40,7 +40,7 @@ SQLite treats the WAL as part of the database's persistent state; separating the
 
 ### 3.1 Execution model
 
-The restore runs on an **exclusive maintenance connection while the `DbWorker` is closed and drained** - the existing close/reopen architecture (`restore_service/perform.rs`, `core/db/worker`) - and the worker is reopened only after a verified failure settlement or a successful restore.
+The restore runs on an **exclusive maintenance connection while the `DbWorker` is closed and drained** - the existing close/reopen architecture (`restore_service/perform.rs`, `core/db/worker`) - and the worker is reopened only after a verified failure settlement. A successful restore never reopens it: the process proceeds to controlled shutdown.
 
 This is deliberate, not incidental:
 - The worker admits and queues ordinary database operations (`core/db/worker/handle.rs`), and a panicking job does not stop the worker from serving later jobs (`core/db/worker/thread.rs`). An ordinary worker job would therefore need extra guarantees against queued writes and continued service after an uncertain settlement.
@@ -78,7 +78,7 @@ When the live database cannot be opened, recovery uses only the exact artifact r
 2. Before the first move, the planned quarantine location and file list are durable.
 3. Move the current files into the quarantine (never overwrite), **file by file against the manifest**: a file already present with the recorded size and hash is kept, a missing one is moved, and an unexpected extra file (not in the manifest) is a refusal.
 4. Verify the quarantine (all recorded files present, sizes and hashes) - so an interrupted quarantine **resumes** instead of failing its own manifest comparison.
-5. Create a fresh destination and restore the recorded snapshot into it through the Backup API.
+5. Create a fresh destination and restore the recorded snapshot into it through the Backup API. If an interrupted attempt already created one, validate it first: a complete destination carrying the recorded generation finishes the recovery; otherwise restore the recorded snapshot into it again (never delete it and never re-point to another artifact).
 6. Validate it with `integrity_check`, `foreign_key_check`, the schema check and the generation check - `quick_check` alone is not proof of recovery.
 7. Clear the recovery marker atomically.
 
@@ -166,6 +166,8 @@ The live-database swap, manual WAL/SHM moves, rollback/reopen sequence, partial-
 
 Consecutive restores therefore form a generation chain: each operation's original generation is the previous operation's restored generation, and only the newest unresolved record is ever matched.
 
+**Precedence:** the generation found in the main database is authoritative. Terminal history never authorizes startup when the current generation contradicts the latest committed generation (rows 12-13).
+
 ### 7.3 Busy, full, read-only, lost response
 - BUSY/LOCKED: bounded retry, typed outcome; the live database is unchanged.
 - `SQLITE_FULL`: the destination transaction is abandoned and rolled back; no unverified database is opened.
@@ -208,7 +210,7 @@ Unreadable history refuses new restores and preserves state; it never resets to 
 | 16 | Record terminal success (`R`) | Ledger | Needs recovery if unwritable |
 | 17 | Checkpoint (non-fatal) | - | Warning; startup treats as restored-with-warning |
 | 18 | Close the maintenance connection. **On success do not reopen**: the worker stays closed and the process proceeds to controlled shutdown, so no stale frontend write can reach the restored database. Reopening happens only on the failure settlement of step 14, after the original is verified. | - | If the close itself fails, record needs recovery and stop |
-| 19 | Release the permit, the backup lease and operation ownership; apply the post-restore shutdown policy | - | - |
+| 19 | Close shutdown admission (the restore gate reaches its terminal state), then release operation ownership, the backup lease and the permit; apply the post-restore shutdown policy | - | - |
 
 ## 9. Implementation plan
 
