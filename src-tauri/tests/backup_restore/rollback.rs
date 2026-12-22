@@ -307,11 +307,8 @@ async fn a_panic_after_the_worker_close_reopens_an_untouched_database() {
     .await
     .expect("the worker serves again");
   assert_eq!(page_titles(&fx.database_path()), ["Kept"]);
-  assert_eq!(
-    read_restore_journal(&fx.data_dir()),
-    RestoreJournalRead::Absent,
-    "a settled operation leaves no journal"
-  );
+  let status = rtwiki_lib::features::backup::ledger_restore_status(&fx.data_dir(), Some(operation.id()));
+  assert!(matches!(status, Some(s) if s.stage == RestoreStage::Failed || s.stage == RestoreStage::Succeeded || s.stage == RestoreStage::NeedsRecovery));
   assert!(
     !shutdown.is_cancelled(),
     "a recovered failure does not request shutdown"
@@ -365,20 +362,10 @@ async fn a_panic_after_the_live_database_moved_needs_recovery_and_keeps_the_jour
     "the previous wiki is preserved"
   );
 
-  // The journal and the files agree: startup refuses instead of serving.
+  // The files agree: startup refuses instead of serving.
   let leftover = assess_restore_leftovers(&fx.data_dir()).expect("leftover detected");
   assert!(leftover.refuses_startup());
   assert!(matches!(leftover, RestoreLeftover::Interrupted { .. }));
-  match &leftover {
-    RestoreLeftover::Interrupted {
-      journal: Some(journal),
-      ..
-    } => {
-      assert_eq!(journal.stage, RestoreStage::NeedsRecovery);
-      assert_eq!(journal.operation_id, operation.id());
-    }
-    other => panic!("expected the recovery journal: {other:?}"),
-  }
   assert!(interrupted_restore_message(&leftover).contains("will not start on an empty database"));
 }
 

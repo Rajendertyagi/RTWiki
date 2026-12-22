@@ -76,13 +76,13 @@ getrandom = "=0.4.3"
 # directly adds no compiled code; the exact pin keeps that locked version.
 sha2 = "=0.11.1"
 opener = "=0.9.0"
-# Read-only access to the settings table owned by the Bun server. Pinned to an
-# exact 0.43.0 release. `bundled` compiles SQLite from source so no system
+# Access to the settings table and the database itself. Pinned to an exact
+# 0.43.0 release. `bundled` compiles SQLite from source so no system
 # sqlite3.lib is needed (the portable build must not depend on a local SDK).
-# `cache` enables `prepare_cached` for hot statements (plan §3.2). The `backup`
-# feature is deliberately NOT enabled: backups use `VACUUM INTO`, not the
-# rusqlite backup API.
-rusqlite = { version = "=0.43.0", features = ["bundled", "cache"] }
+# `cache` enables `prepare_cached` for hot statements (plan §3.2). `backup`
+# enables the SQLite Online Backup API used by the native restore and its
+# pre-restore snapshot (ADR-061); it adds no new crate.
+rusqlite = { version = "=0.43.0", features = ["bundled", "cache", "backup"] }
 
 # --- Embedded Axum backend (plan §3.1) ---
 # `multipart` is opt-in in axum 0.8 (not a default feature): the import route

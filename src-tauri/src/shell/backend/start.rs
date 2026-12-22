@@ -6,9 +6,11 @@ use crate::core::config::{create_config, CreateConfigOverrides, RuntimePaths};
 use crate::core::db::DbWorker;
 use crate::core::logging::{create_logger, LoggerOptions, PathRedactionContext, SharedLogger};
 use crate::core::state::AppState;
+use crate::features::backup::restore_service::{
+  apply_startup_decision, reconcile_startup, StartupDecision,
+};
 use crate::features::backup::{
-  ambiguous_restore_message, assess_restore_leftovers, interrupted_restore_message,
-  remove_restore_journal, RestoreLeftover,
+  ambiguous_restore_message, assess_restore_leftovers, interrupted_restore_message, RestoreLeftover,
 };
 use crate::http::router::build_router;
 use crate::shell::lifecycle::{Lifecycle, LifecycleOptions, StartupOutcome, StopAccepting};
@@ -128,11 +130,50 @@ pub async fn start_backend(
           ""
         }
       );
-      // The disk agrees with a settled operation: this is the
-      // verified-recovery point, so a leftover journal can be cleared.
-      remove_restore_journal(&paths.data_dir);
     }
     None => {}
+  }
+
+  // 4b. Generation reconciliation (plan §7.2): the main database's generation
+  //     is matched against the newest unresolved control-ledger operation.
+  //     The database is authoritative; terminal history never authorizes a
+  //     start that contradicts it. Runs before the database is opened, and a
+  //     proven outcome is recorded durably before anything serves.
+  let reconcile_dir = paths.data_dir.clone();
+  let (decision, applied) = tokio::task::spawn_blocking(move || {
+    let decision = reconcile_startup(&reconcile_dir);
+    let applied = apply_startup_decision(&reconcile_dir, &decision);
+    (decision, applied)
+  })
+  .await
+  .map_err(|err| BackendError::Lifecycle(format!("The restore reconciliation failed: {err}")))?;
+  if let Err(detail) = applied {
+    let error = fail(
+      &logger,
+      BackendError::InterruptedRestore(format!(
+        "The restore state could not be recorded ({detail}); RTWiki will not start an unproven database."
+      )),
+    );
+    logger.close();
+    return Err(error);
+  }
+  match decision {
+    StartupDecision::FailClosed { detail } | StartupDecision::RecoveryRequired { detail, .. } => {
+      let error = fail(&logger, BackendError::InterruptedRestore(detail));
+      logger.close();
+      return Err(error);
+    }
+    StartupDecision::Proceed { restore_disabled } => {
+      if let Some(detail) = restore_disabled {
+        log::warn!("{detail}");
+      }
+    }
+    StartupDecision::RecordSuccess { operation_id } => {
+      log::info!("Restore {operation_id} reconciled as successful at startup")
+    }
+    StartupDecision::RecordUnsuccessful { operation_id } => {
+      log::info!("Restore {operation_id} reconciled as unsuccessful at startup")
+    }
   }
 
   // 5. The single-writer database worker (open, pragmas, migrations,

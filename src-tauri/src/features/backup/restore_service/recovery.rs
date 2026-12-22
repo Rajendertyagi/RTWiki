@@ -1,245 +1,289 @@
-//! Manual recovery of an interrupted restore (P2.1).
+//! Recorded-artifact recovery for an interrupted or uncertain restore
+//! (ADR-061, plan §3.6 / C2).
 //!
-//! Startup refuses on an interrupted or ambiguous restore; the desktop shell
-//! then offers the two safe ways forward. Both are implemented here, headless:
+//! Startup refuses when the control ledger or live database is unsettled; the
+//! desktop shell then runs recorded recovery from here, headless:
 //!
-//! - **Retry**: a live database is the truth only if it validates. The journal
-//!   is cleared after that check -- never on a guess.
-//! - **Restore the previous database**: the newest preserved copy is validated
-//!   *before* anything is replaced, the current live files are moved aside
-//!   (never deleted), and the preserved copy is put back with its sidecars.
+//! - Reads the exact preserved artifact recorded for the newest unresolved
+//!   operation in `data/restore-control.sqlite` (never guessing the newest
+//!   file by name).
+//! - Records a durable quarantine manifest before moving any live files aside
+//!   (nothing is deleted), restores the verified recorded snapshot into the
+//!   live path through the SQLite Online Backup API, proves the restored
+//!   database, and resolves the ledger record atomically.
 
-use super::leftovers::assess_restore_leftovers;
-use super::operation::{
-  read_restore_journal, remove_restore_journal, write_restore_journal, JournalWorkerState,
-  RestoreJournal, RestoreJournalRead, RestoreStage, RESTORE_JOURNAL_SCHEMA_VERSION,
+use super::ledger::{
+  inspect_control_ledger, ControlLedger, ControlLedgerRead, LedgerStage, ManifestEntry,
 };
-use super::types::{pre_restore_path, pre_restore_stamp, with_suffix};
-use crate::core::config::{DATABASE_FILENAME, PRE_RESTORE_FILENAME_PREFIX};
+use super::native::backup_to_fresh_file;
+use super::types::with_suffix;
+use super::verify::prove_database;
+use crate::core::config::DATABASE_FILENAME;
 use crate::core::logging::Logger;
-use crate::features::backup::models::ValidationOutcome;
-use crate::features::backup::validation::validate_backup_file;
+use rusqlite::{Connection, OpenFlags};
 use std::path::{Path, PathBuf};
 
 /// The sidecars a WAL database may have.
 const SIDECARS: [&str; 3] = ["", "-wal", "-shm"];
 
-/// What retrying recovery found.
+// (Legacy journal+rename recovery removed from production; the recorded-
+// artifact recovery below is the only production path.)
+
+fn timestamp() -> String {
+  chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+}
+
+// ---------------------------------------------------------------------------
+// Recorded recovery (C2, plan §3.6)
+// ---------------------------------------------------------------------------
+
+/// The exact artifact the control ledger recorded for the newest unresolved
+/// operation. Nothing here is inferred from directory listing.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum RecoveryRetryOutcome {
-  /// The live database validated; the journal was cleared.
-  Recovered,
-  /// There is no live database to verify.
-  NoLiveDatabase,
-  /// The live database exists but failed validation (it was not changed).
-  LiveDatabaseInvalid(String),
+pub struct RecordedRecovery {
+  pub operation_id: String,
+  pub preserved_filename: String,
+  /// The generation the preserved snapshot must carry (the original `O`).
+  pub expected_generation: String,
+  pub quarantine_filename: Option<String>,
+  pub manifest: Option<Vec<ManifestEntry>>,
 }
 
-/// Retries recovery when the live database is present: it is validated
-/// read-only with the same checks a backup gets (integrity, foreign keys,
-/// schema), and only then is the journal cleared. Any other file left by the
-/// restore stays untouched for the user.
-pub fn retry_restore_recovery(data_dir: &Path, logger: &dyn Logger) -> RecoveryRetryOutcome {
-  let live = data_dir.join(DATABASE_FILENAME);
-  if !live.is_file() {
-    return RecoveryRetryOutcome::NoLiveDatabase;
-  }
-  match validate_backup_file(&live, logger) {
-    ValidationOutcome::Ok(_) => {
-      remove_restore_journal(data_dir);
-      RecoveryRetryOutcome::Recovered
-    }
-    ValidationOutcome::Err(reason) => {
-      RecoveryRetryOutcome::LiveDatabaseInvalid(format!("{reason:?}"))
-    }
+/// Reads the recorded recovery plan. `Err` when the ledger cannot be trusted:
+/// recovery then refuses rather than selecting another file.
+pub fn recorded_recovery(data_dir: &Path) -> Result<Option<RecordedRecovery>, String> {
+  match inspect_control_ledger(data_dir) {
+    ControlLedgerRead::Absent => Ok(None),
+    ControlLedgerRead::Unusable(detail) | ControlLedgerRead::Uninitialized(detail) => Err(format!(
+      "the restore control ledger cannot be read ({detail}); recovery refuses to guess"
+    )),
+    ControlLedgerRead::Ready(snapshot) => match snapshot.newest_unresolved() {
+      Some(operation) => match &operation.preserved_filename {
+        Some(preserved_filename) => Ok(Some(RecordedRecovery {
+          operation_id: operation.operation_id.clone(),
+          preserved_filename: preserved_filename.clone(),
+          expected_generation: operation.original_generation.clone(),
+          quarantine_filename: operation.quarantine_filename.clone(),
+          manifest: operation.manifest.clone(),
+        })),
+        None => Err(format!(
+          "restore operation {} is unresolved but recorded no preserved database",
+          operation.operation_id
+        )),
+      },
+      None => Ok(None),
+    },
   }
 }
 
-/// Puts the newest preserved previous database back on the live path.
+/// Recovers the exact recorded database (plan §3.6): quarantine the current
+/// files file by file against a durable manifest, verify the quarantine, then
+/// restore the recorded snapshot into the destination through the Backup API.
+/// Interruption at any step resumes from the same recorded artifacts; another
+/// preserved file is never selected.
 ///
-/// Order matters: the preserved candidate is validated first (nothing is
-/// changed on a refusal), the current live files are moved aside under a fresh
-/// `rtwiki.pre-restore-*` name, the preserved main file and its sidecars are
-/// renamed into place, and the result is validated again. Every file is kept
-/// on every path: a late failure reverses the moves it already made, and the
-/// recovery journal stays so startup refuses if even that rollback fails.
-pub fn restore_previous_database(
+/// Returns the preserved artifact when a recovery ran, `None` when there is
+/// nothing recorded to recover.
+pub fn recover_recorded_database(
   data_dir: &Path,
-  now: chrono::DateTime<chrono::Utc>,
   logger: &dyn Logger,
-) -> Result<PathBuf, String> {
-  restore_previous_database_with(data_dir, now, logger, &mut |from, to| {
-    std::fs::rename(from, to)
-  })
-}
+) -> Result<Option<PathBuf>, String> {
+  let Some(plan) = recorded_recovery(data_dir)? else {
+    return Ok(None);
+  };
+  let ledger = ControlLedger::open(data_dir)?;
+  let preserved = data_dir.join(&plan.preserved_filename);
+  // The recorded snapshot is validated before anything moves.
+  prove_database(&preserved, &[plan.expected_generation.as_str()], logger).map_err(|detail| {
+    format!("the recorded preserved database did not verify ({detail}); nothing was changed")
+  })?;
 
-/// [`restore_previous_database`] with an injectable rename, so a test can fail
-/// a late move deterministically.
-fn restore_previous_database_with(
-  data_dir: &Path,
-  now: chrono::DateTime<chrono::Utc>,
-  logger: &dyn Logger,
-  rename: &mut dyn FnMut(&Path, &Path) -> std::io::Result<()>,
-) -> Result<PathBuf, String> {
-  let leftover = assess_restore_leftovers(data_dir)
-    .ok_or_else(|| "there is no preserved database to restore".to_string())?;
-  // The newest preserved main database (the timestamp in the name sorts).
-  let preserved = leftover
-    .pre_restore()
-    .iter()
-    .filter(|path| {
-      path
-        .file_name()
-        .map(|name| name.to_string_lossy().ends_with(DATABASE_FILENAME))
-        .unwrap_or(false)
-    })
-    .max()
-    .cloned()
-    .ok_or_else(|| "there is no preserved database to restore".to_string())?;
-
-  // Validate before anything moves: a bad preserved copy changes nothing.
-  match validate_backup_file(&preserved, logger) {
-    ValidationOutcome::Ok(_) => {}
-    ValidationOutcome::Err(reason) => {
-      return Err(format!(
-        "the preserved database did not pass validation ({reason:?}); nothing was changed"
-      ))
+  // 2. The quarantine location and file list are durable before the first move.
+  let (quarantine_name, manifest) = match (plan.quarantine_filename, plan.manifest) {
+    (Some(name), Some(manifest)) => (name, manifest),
+    _ => {
+      let name = format!(
+        "rtwiki.restore-quarantine-{}",
+        uuid::Uuid::new_v4().simple()
+      );
+      let manifest = current_live_manifest(data_dir)?;
+      ledger
+        .record_quarantine(&plan.operation_id, &name, &manifest, &timestamp())
+        .map_err(|err| err.0)?;
+      (name, manifest)
     }
+  };
+  let quarantine = data_dir.join(&quarantine_name);
+  std::fs::create_dir_all(&quarantine)
+    .map_err(|err| format!("the recovery quarantine cannot be created: {err}"))?;
+
+  // 3/4. File by file, resuming: a file already in the quarantine with its
+  // recorded identity is kept, a missing one is moved, and an unexpected extra
+  // file is a refusal.
+  if !manifest_complete(&quarantine, &manifest)? {
+    quarantine_files(data_dir, &quarantine, &manifest)?;
+  }
+  verify_manifest(&quarantine, &manifest)?;
+
+  // 5. The destination: validate an interrupted attempt first, otherwise
+  // restore the recorded snapshot into it (creating it if needed). It is never
+  // deleted and never re-pointed to another artifact.
+  let live = data_dir.join(DATABASE_FILENAME);
+  if prove_database(&live, &[plan.expected_generation.as_str()], logger).is_err() {
+    restore_snapshot_into(&preserved, &live)?;
+    prove_database(&live, &[plan.expected_generation.as_str()], logger).map_err(|detail| {
+      format!("the recovered database did not verify ({detail}); the recovery record is kept")
+    })?;
   }
 
-  // From here files move. The fail-closed journal is guaranteed before the
-  // first move: if it cannot be persisted, nothing is touched.
-  ensure_fail_closed_journal(data_dir, &preserved)?;
+  // 7. Clear the recovery marker atomically: the operation becomes terminal
+  // unsuccessful (the original generation is back).
+  ledger
+    .resolve_terminal(
+      &plan.operation_id,
+      LedgerStage::Failed,
+      Some("recovered the recorded database at startup"),
+      &timestamp(),
+    )
+    .map_err(|err| {
+      format!(
+        "the recovered database is live but its outcome could not be recorded ({}); restart RTWiki",
+        err.0
+      )
+    })?;
+  logger.info(
+    &format!(
+      "Recovered restore operation {} from its recorded database",
+      plan.operation_id
+    ),
+    &[],
+  );
+  Ok(Some(preserved))
+}
 
-  let live_main = data_dir.join(DATABASE_FILENAME);
-  let aside = unique_pre_restore_path(data_dir, now);
-  // Every completed move, in order, so a late failure can be reversed.
-  let mut moves: Vec<(PathBuf, PathBuf)> = Vec::new();
-  let mut failure: Option<String> = None;
-
-  // 1. Move the current live files aside (never delete them).
+/// The manifest of the files that would be quarantined now: every existing
+/// live database file with its exact identity.
+fn current_live_manifest(data_dir: &Path) -> Result<Vec<ManifestEntry>, String> {
+  let live = data_dir.join(DATABASE_FILENAME);
+  let mut manifest = Vec::new();
   for suffix in SIDECARS {
-    let live = with_suffix(&live_main, suffix);
-    if !live.exists() {
+    let path = with_suffix(&live, suffix);
+    if !path.is_file() {
       continue;
     }
-    let target = with_suffix(&aside, suffix);
-    match rename(&live, &target) {
-      Ok(()) => moves.push((live, target)),
-      Err(err) => {
-        failure = Some(format!(
-          "the current database could not be moved aside ({err}); nothing was restored"
-        ));
-        break;
-      }
-    }
-  }
-
-  // 2. Put the preserved database back with its sidecars.
-  if failure.is_none() {
-    for suffix in SIDECARS {
-      let from = with_suffix(&preserved, suffix);
-      if !from.exists() {
-        continue;
-      }
-      let to = with_suffix(&live_main, suffix);
-      match rename(&from, &to) {
-        Ok(()) => moves.push((from, to)),
-        Err(err) => {
-          failure = Some(format!(
-            "the preserved database could not be restored: {err}"
-          ));
-          break;
-        }
-      }
-    }
-  }
-
-  if let Some(error) = failure {
-    // Reverse every completed move, newest first, so the live path is never a
-    // mix of two databases. A reverse move that fails too is reported: the
-    // journal is still at `needs_recovery`, so startup refuses.
-    let mut rollback_failed = false;
-    for (from, to) in moves.iter().rev() {
-      if let Err(err) = rename(to, from) {
-        rollback_failed = true;
-        logger.error(
-          &format!("Restore recovery rollback could not move a file back: {err}"),
-          &[],
-        );
-      }
-    }
-    return Err(if rollback_failed {
-      format!(
-        "{error}; the rollback was incomplete and RTWiki will refuse to start until it is resolved"
-      )
-    } else {
-      error
+    let (size, sha256) = super::file_ops::file_size_and_sha256(&path)
+      .map_err(|err| format!("a live database file cannot be hashed: {err}"))?;
+    manifest.push(ManifestEntry {
+      name: path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default(),
+      size,
+      sha256,
     });
   }
-
-  // Prove what is now live before clearing the journal.
-  match validate_backup_file(&live_main, logger) {
-    ValidationOutcome::Ok(_) => {
-      remove_restore_journal(data_dir);
-      Ok(preserved)
-    }
-    ValidationOutcome::Err(reason) => Err(format!(
-      "the restored database did not pass validation ({reason:?}); the recovery journal is kept"
-    )),
-  }
+  Ok(manifest)
 }
 
-/// `pre_restore_path` made unique when another preserved copy already uses that
-/// millisecond: the timestamp stays and a short tag is inserted before the
-/// database filename, so `ends_with(DATABASE_FILENAME)` filters keep working.
-/// Without this, two renames in the same millisecond would overwrite the
-/// earlier aside file instead of preserving it.
-fn unique_pre_restore_path(data_dir: &Path, now: chrono::DateTime<chrono::Utc>) -> PathBuf {
-  let base = pre_restore_path(data_dir, now);
-  let taken = SIDECARS
-    .iter()
-    .any(|suffix| with_suffix(&base, suffix).exists());
-  if !taken {
-    return base;
-  }
-  let tag = uuid::Uuid::new_v4().simple().to_string();
-  data_dir.join(format!(
-    "{PRE_RESTORE_FILENAME_PREFIX}{}-{}{DATABASE_FILENAME}",
-    pre_restore_stamp(now),
-    &tag[..8]
-  ))
-}
-
-/// Guarantees a journal that makes startup refuse if the moves below are left
-/// half-done: an existing journal already in a file-changing stage is kept,
-/// otherwise one is written at `needs_recovery`. An error aborts the recovery
-/// **before** any file moves.
-fn ensure_fail_closed_journal(data_dir: &Path, preserved: &Path) -> Result<(), String> {
-  let existing = read_restore_journal(data_dir);
-  if let RestoreJournalRead::Valid(journal) = &existing {
-    if journal.stage.may_have_changed_files() {
-      return Ok(());
+/// Whether every manifest file is already in `directory` with its recorded
+/// identity (an interrupted quarantine that completed its moves).
+fn manifest_complete(directory: &Path, manifest: &[ManifestEntry]) -> Result<bool, String> {
+  for entry in manifest {
+    let path = directory.join(&entry.name);
+    if !path.is_file() {
+      return Ok(false);
+    }
+    let (size, sha256) = super::file_ops::file_size_and_sha256(&path)
+      .map_err(|err| format!("a quarantined file cannot be hashed: {err}"))?;
+    if size != entry.size || sha256 != entry.sha256 {
+      return Ok(false);
     }
   }
-  let operation_id = match existing {
-    RestoreJournalRead::Valid(journal) => journal.operation_id,
-    _ => uuid::Uuid::new_v4().to_string(),
-  };
-  let journal = RestoreJournal {
-    schema_version: RESTORE_JOURNAL_SCHEMA_VERSION,
-    operation_id,
-    stage: RestoreStage::NeedsRecovery,
-    candidate_filename: None,
-    pre_restore_filename: preserved
-      .file_name()
-      .map(|name| name.to_string_lossy().into_owned()),
-    worker_state: JournalWorkerState::Closed,
-    updated_at: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
-  };
-  write_restore_journal(data_dir, &journal).map_err(|err| {
-    format!("the restore recovery journal could not be written ({err}); no file was moved")
-  })
+  Ok(true)
+}
+
+/// Moves each manifest file from the data directory into the quarantine:
+/// already-present files are kept, missing ones are moved, and a source whose
+/// identity is not the recorded one is refused (never quarantine a different
+/// file). Extra files in the quarantine are refused.
+fn quarantine_files(
+  data_dir: &Path,
+  quarantine: &Path,
+  manifest: &[ManifestEntry],
+) -> Result<(), String> {
+  for entry in manifest {
+    let target = quarantine.join(&entry.name);
+    if target.is_file() {
+      continue;
+    }
+    let source = data_dir.join(&entry.name);
+    if !source.is_file() {
+      return Err(format!(
+        "the recorded file {} is missing from both the data directory and the quarantine",
+        entry.name
+      ));
+    }
+    let (size, sha256) = super::file_ops::file_size_and_sha256(&source)
+      .map_err(|err| format!("a live database file cannot be hashed: {err}"))?;
+    if size != entry.size || sha256 != entry.sha256 {
+      return Err(format!(
+        "the live file {} changed since the quarantine was planned; refusing to move it",
+        entry.name
+      ));
+    }
+    std::fs::rename(&source, &target).map_err(|err| {
+      format!(
+        "the live file {} could not be quarantined: {err}",
+        entry.name
+      )
+    })?;
+  }
+  let recorded: Vec<&str> = manifest.iter().map(|entry| entry.name.as_str()).collect();
+  let entries = std::fs::read_dir(quarantine)
+    .map_err(|err| format!("the recovery quarantine cannot be listed: {err}"))?;
+  for entry in entries.flatten() {
+    let name = entry.file_name().to_string_lossy().into_owned();
+    if !recorded.contains(&name.as_str()) {
+      return Err(format!(
+        "the recovery quarantine holds an unexpected file ({name}) that is not in the recorded manifest"
+      ));
+    }
+  }
+  Ok(())
+}
+
+/// Every recorded file is present with its recorded size and hash.
+fn verify_manifest(directory: &Path, manifest: &[ManifestEntry]) -> Result<(), String> {
+  for entry in manifest {
+    let path = directory.join(&entry.name);
+    let (size, sha256) = super::file_ops::file_size_and_sha256(&path).map_err(|err| {
+      format!(
+        "the quarantine does not hold the recorded file {} ({err})",
+        entry.name
+      )
+    })?;
+    if size != entry.size || sha256 != entry.sha256 {
+      return Err(format!(
+        "the quarantine file {} does not match its recorded identity",
+        entry.name
+      ));
+    }
+  }
+  Ok(())
+}
+
+/// Restores `preserved` into `destination` through the Backup API. The
+/// destination is opened (or created) but never deleted: an interrupted
+/// attempt's file is overwritten transactionally.
+fn restore_snapshot_into(preserved: &Path, destination: &Path) -> Result<(), String> {
+  let source = Connection::open_with_flags(preserved, OpenFlags::SQLITE_OPEN_READ_ONLY)
+    .map_err(|err| format!("the recorded database cannot be opened: {err}"))?;
+  backup_to_fresh_file(
+    &source,
+    destination,
+    std::time::Duration::from_millis(crate::core::config::RESTORE_BACKUP_RETRY_BUDGET_MS),
+    "the recovery destination",
+  )
 }
 
 #[cfg(test)]
@@ -247,6 +291,9 @@ mod tests {
   use super::*;
   use crate::core::db::DbWorker;
   use crate::core::logging::create_console_logger;
+  use crate::features::backup::restore_service::generation::GenerationState;
+  use crate::features::backup::restore_service::ledger::{ControlLedger, RestoreOperationRecord};
+  use crate::features::backup::restore_service::native::live_generation;
 
   struct TempDir(PathBuf);
 
@@ -272,7 +319,6 @@ mod tests {
     create_console_logger()
   }
 
-  /// A real, migrated database at `path` (if missing) that serves one page.
   async fn make_database(dir: &Path, title: &str) -> DbWorker {
     let worker = DbWorker::start_blocking(
       dir.join(DATABASE_FILENAME),
@@ -295,66 +341,43 @@ mod tests {
     worker
   }
 
-  #[tokio::test]
-  async fn a_valid_live_database_is_recovered_and_clears_the_journal() {
-    let dir = TempDir::new("retry-ok");
-    let worker = make_database(dir.path(), "Live").await;
+  /// Builds a migrated database at the live path, writes `generation` into it,
+  /// closes it and renames it to `preserved`.
+  async fn make_preserved(dir: &Path, title: &str, generation: &str, preserved: &Path) {
+    let worker = make_database(dir, title).await;
+    let generation = generation.to_string();
+    worker
+      .submit(move |conn| {
+        crate::features::settings::repo::write_generation_core(conn, &generation)
+          .map_err(|err| crate::core::error::CoreError::Config(err.to_string()))?;
+        Ok(())
+      })
+      .await
+      .expect("generation");
     let close = worker.close(std::time::Duration::from_secs(10)).await;
     assert!(close.closed, "{close:?}");
-    write_journal(dir.path());
-
-    assert_eq!(
-      retry_restore_recovery(dir.path(), console().as_ref()),
-      RecoveryRetryOutcome::Recovered
-    );
-    assert!(!journal_path(dir.path()).exists());
+    std::fs::rename(dir.join(DATABASE_FILENAME), preserved).expect("preserve");
   }
 
-  #[tokio::test]
-  async fn a_missing_or_corrupt_live_database_is_not_recovered() {
-    let dir = TempDir::new("retry-bad");
-    write_journal(dir.path());
-    assert_eq!(
-      retry_restore_recovery(dir.path(), console().as_ref()),
-      RecoveryRetryOutcome::NoLiveDatabase
+  fn unresolved_record(preserved: &Path, original: &str, restored: &str) -> RestoreOperationRecord {
+    let mut record = RestoreOperationRecord::accepted(
+      "11111111-1111-4111-8111-111111111111".to_string(),
+      original.to_string(),
+      restored.to_string(),
+      Some("rtwiki-backup-daily".to_string()),
+      "2026-01-01T00:00:00.000Z",
     );
-    assert!(journal_path(dir.path()).exists(), "the journal is kept");
-
-    std::fs::write(dir.path().join(DATABASE_FILENAME), b"not a database").expect("corrupt live");
-    assert!(matches!(
-      retry_restore_recovery(dir.path(), console().as_ref()),
-      RecoveryRetryOutcome::LiveDatabaseInvalid(_)
-    ));
-    assert!(journal_path(dir.path()).exists(), "the journal is kept");
+    record.stage = LedgerStage::NeedsRecovery;
+    record.preserved_filename = preserved
+      .file_name()
+      .map(|name| name.to_string_lossy().into_owned());
+    record
   }
 
-  #[tokio::test]
-  async fn the_previous_database_is_put_back_and_the_current_one_kept() {
-    let dir = TempDir::new("restore-previous");
-    // The preserved previous wiki...
-    let previous = make_database(dir.path(), "Previous").await;
-    let previous_close = previous.close(std::time::Duration::from_secs(10)).await;
-    assert!(previous_close.closed);
-    let preserved = dir
-      .path()
-      .join("rtwiki.pre-restore-2026-01-01T00-00-00-000Zrtwiki.sqlite");
-    std::fs::rename(dir.path().join(DATABASE_FILENAME), &preserved).expect("preserve");
-    // ...and a current live one the user does not want any more.
-    let current = make_database(dir.path(), "Current").await;
-    let current_close = current.close(std::time::Duration::from_secs(10)).await;
-    assert!(current_close.closed);
-    write_journal(dir.path());
-
-    let restored = restore_previous_database(dir.path(), chrono::Utc::now(), console().as_ref())
-      .expect("restore the previous database");
-    assert_eq!(restored, preserved);
-    assert!(!journal_path(dir.path()).exists());
-
-    // The live database is the previous one, and the current one was moved
-    // aside, not deleted.
+  async fn live_title(dir: &Path) -> String {
     let worker = DbWorker::start_blocking(
-      dir.path().join(DATABASE_FILENAME),
-      dir.path().join("attachments"),
+      dir.join(DATABASE_FILENAME),
+      dir.join("attachments"),
       console(),
     )
     .expect("live opens");
@@ -362,160 +385,113 @@ mod tests {
       .submit(|conn| Ok(conn.query_row("SELECT title FROM pages", [], |row| row.get(0))?))
       .await
       .expect("read");
-    assert_eq!(title, "Previous");
     let close = worker.close(std::time::Duration::from_secs(10)).await;
-    assert!(close.closed);
-    let preserved_now = preserved_main_files(dir.path());
+    assert!(close.closed, "{close:?}");
+    title
+  }
+
+  /// E6: the exact recorded artifact is restored even when a lexicographically
+  /// newer preserved file exists.
+  #[tokio::test]
+  async fn e6_recovery_uses_the_recorded_artifact_not_a_newer_preserved_file() {
+    let dir = TempDir::new("e6");
+    let recorded = dir
+      .path()
+      .join("rtwiki.pre-restore-2026-01-01T00-00-00-000Zrtwiki.sqlite");
+    let newer = dir
+      .path()
+      .join("rtwiki.pre-restore-2026-06-01T00-00-00-000Zrtwiki.sqlite");
+    make_preserved(dir.path(), "Recorded", "generation-recorded", &recorded).await;
+    make_preserved(dir.path(), "Newer", "generation-newer", &newer).await;
+    assert!(newer > recorded, "the decoy is the newest by name");
+
+    let ledger = ControlLedger::open(dir.path()).expect("ledger");
+    ledger
+      .record_accepted(&unresolved_record(
+        &recorded,
+        "generation-recorded",
+        "generation-restored",
+      ))
+      .expect("record");
+
+    let recovered = recover_recorded_database(dir.path(), console().as_ref())
+      .expect("recovery runs")
+      .expect("a recovery was recorded");
+    assert_eq!(recovered, recorded);
     assert_eq!(
-      preserved_now.len(),
-      1,
-      "the current database was kept aside"
+      live_generation(&dir.path().join(DATABASE_FILENAME)),
+      GenerationState::Value("generation-recorded".to_string())
     );
-    assert!(preserved_now[0] != preserved);
+    assert_eq!(live_title(dir.path()).await, "Recorded");
+    // The decoy is untouched and the operation is terminal.
+    assert!(newer.exists());
+    let operation = ledger
+      .find("11111111-1111-4111-8111-111111111111")
+      .expect("read")
+      .expect("present");
+    assert_eq!(operation.stage, LedgerStage::Failed);
   }
 
-  fn write_journal(dir: &Path) {
-    super::super::operation::write_restore_journal(
-      dir,
-      &super::super::operation::RestoreJournal {
-        schema_version: super::super::operation::RESTORE_JOURNAL_SCHEMA_VERSION,
-        operation_id: "11111111-1111-4111-8111-111111111111".to_string(),
-        stage: RestoreStage::NeedsRecovery,
-        candidate_filename: Some("rtwiki-backup-daily".to_string()),
-        pre_restore_filename: None,
-        worker_state: super::super::operation::JournalWorkerState::Closed,
-        updated_at: "2026-01-01T00:00:00.000Z".to_string(),
-      },
-    )
-    .expect("journal");
-  }
-
-  /// A late rename failure must never leave a mixed live database: the moves
-  /// already made are reversed, and the fail-closed journal remains.
+  /// A quarantine interrupted after it moved the live database (and after a
+  /// replacement destination was created) resumes from its manifest instead of
+  /// failing its own comparison, then restores the recorded snapshot.
   #[tokio::test]
-  async fn a_late_rename_failure_rolls_back_and_keeps_the_journal() {
-    let dir = TempDir::new("late-failure");
-    // A preserved previous wiki, with no live database at all.
-    let previous = make_database(dir.path(), "Previous").await;
-    let close = previous.close(std::time::Duration::from_secs(10)).await;
-    assert!(close.closed);
+  async fn a_quarantine_resumes_after_the_destination_was_created() {
+    let dir = TempDir::new("resume");
     let preserved = dir
       .path()
       .join("rtwiki.pre-restore-2026-01-01T00-00-00-000Zrtwiki.sqlite");
-    std::fs::rename(dir.path().join(DATABASE_FILENAME), &preserved).expect("preserve");
-    assert!(!dir.path().join(DATABASE_FILENAME).exists());
-    write_journal(dir.path());
+    make_preserved(dir.path(), "Recorded", "generation-recorded", &preserved).await;
 
-    let preserved_wal = with_suffix(&preserved, "-wal");
-    let mut calls = 0usize;
-    let mut rename = |from: &Path, to: &Path| -> std::io::Result<()> {
-      calls += 1;
-      match calls {
-        // The main database is restored first; materialise a sidecar so the
-        // next rename has something to move.
-        1 => {
-          std::fs::rename(from, to)?;
-          std::fs::write(&preserved_wal, b"sidecar")?;
-          Ok(())
-        }
-        // ...and the sidecar rename fails after the main file already moved.
-        2 => Err(std::io::Error::other("injected late rename failure")),
-        _ => std::fs::rename(from, to),
-      }
-    };
+    // The current live database, a valid different one.
+    let worker = make_database(dir.path(), "Current").await;
+    let close = worker.close(std::time::Duration::from_secs(10)).await;
+    assert!(close.closed, "{close:?}");
+    let live = dir.path().join(DATABASE_FILENAME);
+    let partial_source = dir.path().join("partial-source.sqlite");
+    std::fs::copy(&live, &partial_source).expect("keep a partial source");
 
-    let error = restore_previous_database_with(
-      dir.path(),
-      chrono::Utc::now(),
-      console().as_ref(),
-      &mut rename,
-    )
-    .expect_err("the late failure is reported");
-    assert!(error.contains("could not be restored"), "{error}");
-    assert!(calls >= 3, "the rollback ran: {calls} renames");
+    let ledger = ControlLedger::open(dir.path()).expect("ledger");
+    ledger
+      .record_accepted(&unresolved_record(
+        &preserved,
+        "generation-recorded",
+        "generation-restored",
+      ))
+      .expect("record");
+    let (size, sha256) = super::super::file_ops::file_size_and_sha256(&live).expect("identity");
+    let manifest = vec![ManifestEntry {
+      name: DATABASE_FILENAME.to_string(),
+      size,
+      sha256,
+    }];
+    let quarantine_name = "rtwiki.restore-quarantine-resume";
+    ledger
+      .record_quarantine(
+        "11111111-1111-4111-8111-111111111111",
+        quarantine_name,
+        &manifest,
+        "t",
+      )
+      .expect("plan");
 
-    // Rolled back: the preserved database is back under its own name and the
-    // live path is not a half-restored mix.
-    assert!(preserved.exists(), "the preserved database is back");
-    assert!(
-      !dir.path().join(DATABASE_FILENAME).exists(),
-      "no mixed live database is left"
+    // The interrupted attempt: the live file is already quarantined and a
+    // replacement destination exists at the live path.
+    let quarantine = dir.path().join(quarantine_name);
+    std::fs::create_dir_all(&quarantine).expect("quarantine");
+    std::fs::rename(&live, quarantine.join(DATABASE_FILENAME)).expect("moved");
+    std::fs::copy(&partial_source, &live).expect("partial destination");
+
+    let recovered = recover_recorded_database(dir.path(), console().as_ref())
+      .expect("the manifest comparison resumes")
+      .expect("a recovery was recorded");
+    assert_eq!(recovered, preserved);
+    // The quarantined database is kept, and the destination is the recorded one.
+    assert!(quarantine.join(DATABASE_FILENAME).is_file());
+    assert_eq!(
+      live_generation(&live),
+      GenerationState::Value("generation-recorded".to_string())
     );
-    // Fail closed: the journal remains, so startup still refuses.
-    assert!(journal_path(dir.path()).exists());
-    assert!(assess_restore_leftovers(dir.path())
-      .expect("leftover")
-      .refuses_startup());
-  }
-
-  fn journal_path(dir: &Path) -> PathBuf {
-    super::super::operation::restore_journal_path(dir)
-  }
-
-  fn preserved_main_files(dir: &Path) -> Vec<PathBuf> {
-    std::fs::read_dir(dir)
-      .expect("data dir")
-      .filter_map(|entry| entry.ok())
-      .map(|entry| entry.path())
-      .filter(|path| {
-        path
-          .file_name()
-          .map(|name| {
-            let name = name.to_string_lossy();
-            name.starts_with("rtwiki.pre-restore-") && name.ends_with(DATABASE_FILENAME)
-          })
-          .unwrap_or(false)
-      })
-      .collect()
-  }
-
-  /// Two preserved copies in the same millisecond must not overwrite each
-  /// other: the second aside name gets a tag but keeps the database suffix.
-  #[test]
-  fn a_same_millisecond_preserved_name_does_not_collide() {
-    let dir = TempDir::new("unique-name");
-    let now = chrono::DateTime::parse_from_rfc3339("2026-01-01T00:00:00.123Z")
-      .expect("timestamp")
-      .with_timezone(&chrono::Utc);
-    let first = unique_pre_restore_path(dir.path(), now);
-    assert_eq!(first, pre_restore_path(dir.path(), now));
-    std::fs::write(&first, b"earlier copy").expect("earlier copy");
-
-    let second = unique_pre_restore_path(dir.path(), now);
-    assert_ne!(second, first, "the name is unique");
-    assert!(
-      second
-        .file_name()
-        .map(|name| name.to_string_lossy().ends_with(DATABASE_FILENAME))
-        .unwrap_or(false),
-      "the database suffix is preserved: {second:?}"
-    );
-    assert!(!second.exists());
-    assert_eq!(std::fs::read(&first).expect("earlier"), b"earlier copy");
-  }
-
-  /// A journal that cannot be written aborts the recovery before any file move.
-  #[tokio::test]
-  async fn a_journal_write_failure_aborts_recovery_before_moving_anything() {
-    let dir = TempDir::new("journal-blocked");
-    let previous = make_database(dir.path(), "Previous").await;
-    let close = previous.close(std::time::Duration::from_secs(10)).await;
-    assert!(close.closed);
-    let preserved = dir
-      .path()
-      .join("rtwiki.pre-restore-2026-01-01T00-00-00-000Zrtwiki.sqlite");
-    std::fs::rename(dir.path().join(DATABASE_FILENAME), &preserved).expect("preserve");
-    // A directory at the journal's temp name makes the atomic write fail.
-    std::fs::create_dir(dir.path().join("restore-journal.json.tmp"))
-      .expect("block the journal temp file");
-
-    let error = restore_previous_database(dir.path(), chrono::Utc::now(), console().as_ref())
-      .expect_err("the recovery must abort when its state cannot be recorded");
-    assert!(error.contains("could not be written"), "{error}");
-    // Nothing moved: the preserved database is untouched and no aside copy
-    // was created.
-    assert!(preserved.exists());
-    assert!(!dir.path().join(DATABASE_FILENAME).exists());
-    assert_eq!(preserved_main_files(dir.path()).len(), 1);
+    assert_eq!(live_title(dir.path()).await, "Recorded");
   }
 }

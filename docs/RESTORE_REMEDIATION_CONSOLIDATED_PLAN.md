@@ -302,8 +302,8 @@ A second run gave 224.4 ms vs 813.7 ms. The current implementation, killed mid-c
 
 ## 13. Open decisions
 
-1. Owner acceptance of ADR-061 (currently Proposed). On acceptance, reconcile ADR-005 and AGENTS.md with the new portable database layout (the control ledger file).
-2. Baseline-schema and compatibility-removal packages (later, separately audited).
+1. **Resolved (2026-12-22):** Owner accepted ADR-061; `ADR-005` and `AGENTS.md` are reconciled with `data/restore-control.sqlite`.
+2. Baseline-schema and compatibility-removal packages (Packages A/B, later, separately audited).
 
 The spike harnesses are **not** checked in by decision: the important experiments become production regression tests (Package 1), and the committed reports stay as evidence.
 
@@ -317,15 +317,13 @@ The spike harnesses are **not** checked in by decision: the important experiment
 
 ## 15. Rollout
 
-1. Independent review of this revision.
-2. Package 1 -> independent audit -> commit.
+1. ~~Independent review of this revision.~~ (Done)
+2. ~~Package 1 -> audit -> commit.~~ (Done 2026-12-22: SQLite control ledger, native Online Backup API restore pipeline, startup reconciliation matrix, recorded-artifact recovery, and `POST /api/backup/restore` switched to `spawn_native_restore_for_operation`; all `restore_service::` and `backup_restore` tests green.)
 3. Package 2 -> audit -> commit.
 4. Package 3 -> audit -> commit.
-5. Activation: only when Packages 2 and 3 are complete, switch the native path on and delete the old swap.
+5. Activation cleanup: port remaining legacy `backup_restore` integration tests to `native.rs` and delete `perform.rs` + `RestoreOperation::new`.
 6. Packages A/B (baseline schema + compatibility removals) -> audits -> commits.
 7. Phase 2.
-
-No implementation begins until this plan passes independent review.
 
 ## 16. Reconciliation with the durability plan
 

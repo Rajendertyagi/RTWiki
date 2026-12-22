@@ -470,17 +470,13 @@ async fn a_shutdown_barrier_waits_for_the_supervised_settlement() {
     operation.settlement().is_some(),
     "the outcome is recorded before the permit is released"
   );
-  // Durable completion is part of the same barrier: by the time it passes,
-  // the completed id is on disk and the settled journal is gone, so a
-  // shutdown can never discard the authoritative record first.
-  let history = std::fs::read_to_string(rtwiki_lib::features::backup::restore_operations_path(
-    &fx.data_dir(),
-  ))
-  .expect("the completed id is durable");
-  assert!(history.contains(operation.id()), "{history}");
+  // Durable completion is part of the same barrier: the control ledger is the
+  // single durable record.
+  let status = rtwiki_lib::features::backup::ledger_restore_status(&fx.data_dir(), Some(operation.id()))
+    .expect("ledger status");
   assert!(
-    !rtwiki_lib::features::backup::restore_journal_path(&fx.data_dir()).exists(),
-    "the journal is only discarded after the durable record"
+    status.stage == RestoreStage::Succeeded || status.stage == RestoreStage::Failed,
+    "{status:?}"
   );
   // The supervisor handle is retained, so a quit path can bounded-join it
   // before the runtime is dropped instead of unwinding it mid-settlement.

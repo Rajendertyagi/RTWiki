@@ -239,7 +239,7 @@ pub(super) fn drop_stored_name(
   logger: &dyn Logger,
 ) -> Result<()> {
   let name = "008_drop_stored_name";
-  record_required(required, name);
+  record_required(required, name)?;
   if !has_attachment_column(conn, "stored_name")? {
     conn.execute(
       "INSERT OR IGNORE INTO _migrations (name) VALUES (?1)",

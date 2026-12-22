@@ -243,6 +243,7 @@ pub fn run() {
         window_revealed: AtomicBool::new(false),
         close_behavior: Arc::new(Mutex::new(CloseBehavior::Ask)),
         shutdown_done: AtomicBool::new(false),
+        startup_recovery: Arc::new(StartupRecovery::new()),
       });
       log::info!("Shell listening port: {port}");
 

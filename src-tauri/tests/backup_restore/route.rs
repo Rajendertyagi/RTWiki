@@ -85,8 +85,8 @@ async fn restore_route_starts_the_operation_keeps_the_backup_and_requests_shutdo
   assert_eq!(fx.logger.count("info", "restore_accepted"), 1);
 }
 
-/// The status route answers from the live process and, just as importantly,
-/// from the journal alone - SQLite is not consulted.
+/// The status route answers from the live process and, when the process has no
+/// in-memory record, from the durable control ledger alone.
 #[tokio::test]
 async fn the_status_route_reports_live_and_journaled_operations() {
   let _guard = test_guard().await;
@@ -101,40 +101,37 @@ async fn the_status_route_reports_live_and_journaled_operations() {
   let response = get_status(&fx, Some(&new_operation_id())).await;
   assert_eq!(response.status, StatusCode::NOT_FOUND);
 
-  // An interrupted operation is visible from the journal alone, exactly as a
-  // crashed restore leaves it.
+  // A durable accepted record is visible from the control ledger.
   let interrupted_id = new_operation_id();
   let data_dir = fx.data_dir();
-  let preserved = "rtwiki.pre-restore-2026-01-01T00-00-00-000Zrtwiki.sqlite";
-  std::fs::write(data_dir.join(preserved), b"old").expect("pre-restore");
-  write_restore_journal(
-    &data_dir,
-    &RestoreJournal {
-      schema_version: RESTORE_JOURNAL_SCHEMA_VERSION,
-      operation_id: interrupted_id.clone(),
-      stage: RestoreStage::CopyingCandidate,
-      candidate_filename: Some("rtwiki-backup-daily".to_string()),
-      pre_restore_filename: Some(preserved.to_string()),
-      worker_state: JournalWorkerState::Closed,
-      updated_at: "2026-01-01T00:00:00.000Z".to_string(),
-    },
+  let operation = rtwiki_lib::features::backup::begin_restore_operation_with_candidate(
+    data_dir.clone(),
+    Some(interrupted_id.clone()),
+    Some("rtwiki-backup-daily".to_string()),
   )
-  .expect("journal");
+  .await
+  .expect("begin");
+  // Simulate an interrupted in-flight operation: mark a stage in memory/ledger,
+  // then drop the in-memory active slot by settling and finishing as needs-recovery.
+  operation.enter(RestoreStage::PreservingLiveDatabase).expect("stage");
+  operation.settle(RestoreSettlement::NeedsRecovery {
+    detail: "interrupted".to_string(),
+  });
+  let settled = rtwiki_lib::features::backup::finish_restore_operation(&operation).await;
+  assert!(settled);
 
   let response = get_status(&fx, Some(&interrupted_id)).await;
   assert_eq!(response.status, StatusCode::OK);
   let body = response.json();
   assert_eq!(body["operation"]["operationId"], json!(interrupted_id));
-  assert_eq!(body["operation"]["stage"], json!("copying_candidate"));
-  assert_eq!(body["operation"]["state"], json!("running"));
-  assert_eq!(body["operation"]["preRestoreFilename"], json!(preserved));
+  assert_eq!(body["operation"]["stage"], json!("needs_recovery"));
+  assert_eq!(body["operation"]["state"], json!("outcome-unknown"));
   // Without a filter it reports the recorded operation too.
   let response = get_status(&fx, None).await;
   assert_eq!(
     response.json()["operation"]["operationId"],
     json!(interrupted_id)
   );
-  remove_restore_journal(&data_dir);
 }
 
 #[tokio::test]

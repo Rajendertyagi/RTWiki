@@ -153,6 +153,77 @@ impl ClosePromptSignal {
   }
 }
 
+/// Explicit startup state for restore recovery (H2). While the shell asks the
+/// user how to recover an interrupted restore, the ordinary backend readiness
+/// timeout is suspended: recovery is bounded by its own dialog timeout, and
+/// the navigate/reveal thread must not declare the backend dead after ten
+/// seconds of a question the user is still answering.
+pub(crate) struct StartupRecovery {
+  active: Mutex<bool>,
+  changed: Condvar,
+}
+
+impl StartupRecovery {
+  pub(crate) fn new() -> Self {
+    Self {
+      active: Mutex::new(false),
+      changed: Condvar::new(),
+    }
+  }
+
+  /// Enters the recovery state; the caller must pair it with [`end`](Self::end)
+  /// on every path (a guard would be nicer, but the dialog loop returns
+  /// through several branches).
+  pub(crate) fn begin(&self) {
+    let mut active = self
+      .active
+      .lock()
+      .unwrap_or_else(|poisoned| poisoned.into_inner());
+    *active = true;
+  }
+
+  pub(crate) fn end(&self) {
+    let mut active = self
+      .active
+      .lock()
+      .unwrap_or_else(|poisoned| poisoned.into_inner());
+    *active = false;
+    self.changed.notify_all();
+  }
+
+  pub(crate) fn is_active(&self) -> bool {
+    *self
+      .active
+      .lock()
+      .unwrap_or_else(|poisoned| poisoned.into_inner())
+  }
+
+  /// Waits until recovery settles or `budget` expires; returns whether it is
+  /// settled. Used where a thread must not proceed mid-recovery but must stay
+  /// bounded if the state is ever left set by a bug.
+  pub(crate) fn wait_settled(&self, budget: Duration) -> bool {
+    let deadline = Instant::now() + budget;
+    let mut active = self
+      .active
+      .lock()
+      .unwrap_or_else(|poisoned| poisoned.into_inner());
+    loop {
+      if !*active {
+        return true;
+      }
+      let now = Instant::now();
+      if now >= deadline {
+        return false;
+      }
+      active = self
+        .changed
+        .wait_timeout(active, deadline - now)
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .0;
+    }
+  }
+}
+
 /// Shared shell state stored in Tauri's managed state.
 pub(crate) struct ShellState {
   /// Executable-relative portable paths (same source the backend uses).
@@ -180,6 +251,9 @@ pub(crate) struct ShellState {
   /// Makes graceful shutdown idempotent across window close, menu quit, restart
   /// and system shutdown (ExitRequested).
   pub(crate) shutdown_done: AtomicBool,
+  /// The explicit startup recovery state (H2): readiness waits are suspended
+  /// while a restore-recovery question is open.
+  pub(crate) startup_recovery: Arc<StartupRecovery>,
 }
 pub(crate) fn shell_port(app: &AppHandle) -> u16 {
   app
@@ -287,5 +361,29 @@ mod tests {
       "a poisoned lock must still wait: {:?}",
       started.elapsed()
     );
+  }
+
+  /// H2: the recovery state is explicit - a bounded wait does not settle while
+  /// it is active, and ending it wakes the waiter immediately.
+  #[test]
+  fn startup_recovery_suspends_a_bounded_wait_until_it_settles() {
+    let recovery = Arc::new(StartupRecovery::new());
+    assert!(!recovery.is_active());
+    recovery.begin();
+    assert!(recovery.is_active());
+
+    let waiter = {
+      let recovery = Arc::clone(&recovery);
+      thread::spawn(move || recovery.wait_settled(Duration::from_secs(5)))
+    };
+    // A bounded wait cannot settle while recovery is open: this is the
+    // ordinary readiness timeout being suspended.
+    assert!(!recovery.wait_settled(Duration::from_millis(20)));
+    recovery.end();
+    assert!(
+      waiter.join().expect("waiter thread finishes"),
+      "the settle wakes the waiter"
+    );
+    assert!(!recovery.is_active());
   }
 }

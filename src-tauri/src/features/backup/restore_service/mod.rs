@@ -52,40 +52,60 @@ const PRE_RESTORE_SIDECARS: [&str; 3] = ["", "-wal", "-shm"];
 mod candidate;
 mod file_ops;
 mod gate;
+mod generation;
+mod ledger;
 mod leftovers;
+mod native;
 mod operation;
 mod perform;
+mod reconciliation;
 mod recovery;
 mod staging;
 mod types;
+mod verify;
 
 pub use candidate::{inspect_backup, resolve_backup_candidate};
-pub use file_ops::{durable_copy, RealRestoreFileOps, RestoreFileOps, RESTORE_PARTIAL_FILENAME};
+pub use file_ops::{
+  durable_copy, file_size_and_sha256, hex_digest, MaintenanceConnection, MaintenanceError,
+  RealRestoreFileOps, RestoreFileOps, RESTORE_PARTIAL_FILENAME,
+};
 pub use gate::{
   restore_gate, RestoreAdmission, RestoreGate, RestoreGuard, RestoreRefused, RestoreStillRunning,
   ShutdownBarrier, SwapGuard,
 };
+pub use generation::{read_generation_file, write_generation_into_candidate, GenerationState};
+pub use ledger::{
+  control_ledger_path, inspect_control_ledger, open_control_connection, ControlLedger,
+  ControlLedgerRead, ControlLedgerSnapshot, LedgerStage, LedgerWriteError, ManifestEntry,
+  RestoreOperationRecord,
+};
 pub use leftovers::{
   ambiguous_restore_message, assess_restore_leftovers, interrupted_restore_message, RestoreLeftover,
 };
+pub use native::{
+  live_generation, perform_native_restore, perform_native_restore_and_signal,
+  perform_native_restore_with, spawn_native_restore_for_operation, NativeRestoreOutcome,
+};
 pub use operation::{
-  begin_restore_operation, finish_restore_operation, join_restore_supervisor,
-  journal_restore_status, live_restore_status, read_restore_journal, register_restore_supervisor,
-  remove_restore_journal, restore_journal_path, restore_operations_path, write_restore_journal,
-  BeginRestoreError, JournalWorkerState, RestoreJournal, RestoreJournalRead, RestoreOperation,
-  RestoreOperationStatus, RestoreSettlement, RestoreStage, RESTORE_JOURNAL_FILENAME,
-  RESTORE_JOURNAL_SCHEMA_VERSION,
+  begin_restore_operation, begin_restore_operation_with_candidate, finish_restore_operation,
+  join_restore_supervisor, ledger_restore_status, live_restore_status, register_restore_supervisor,
+  BeginRestoreError, JournalWorkerState, RestoreOperation, RestoreOperationStatus,
+  RestoreSettlement, RestoreStage,
 };
 pub use perform::{
   inspect_restore_disk, perform_restore, perform_restore_with, spawn_restore,
   spawn_restore_for_operation, spawn_restore_with, RestoreDiskState,
 };
-pub use recovery::{restore_previous_database, retry_restore_recovery, RecoveryRetryOutcome};
+pub use reconciliation::{
+  apply_startup_decision, decide_startup, reconcile_startup, StartupDecision,
+};
+pub use recovery::{recorded_recovery, recover_recorded_database, RecordedRecovery};
 pub use staging::{stage_backup, StageFailure, StagedCandidate, RESTORE_STAGING_FILENAME};
 pub use types::{
-  default_restore_deadline, pre_restore_path, pre_restore_stamp, RestoreFailure, RestoreOutcome,
-  BACKUP_GATE_TIMEOUT_DETAIL, VACUUM_WAIT_TIMEOUT_DETAIL,
+  default_restore_deadline, pre_restore_path, pre_restore_stamp, unique_pre_restore_path,
+  RestoreFailure, RestoreOutcome, BACKUP_GATE_TIMEOUT_DETAIL, VACUUM_WAIT_TIMEOUT_DETAIL,
 };
+pub use verify::prove_database;
 
 #[cfg(test)]
 mod tests;

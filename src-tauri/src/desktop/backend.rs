@@ -45,7 +45,13 @@ fn start_embedded_backend(app: AppHandle) {
   };
   // A crashed restore can leave the database in a state startup refuses.
   // Ask the user (native, non-blocking dialogs) before the backend starts.
-  if !resolve_restore_recovery(&app) {
+  // The explicit startup state (H2) suspends the ordinary readiness timeout
+  // while the question is open: recovery is bounded by its own dialog bound.
+  let recovery = Arc::clone(&state.startup_recovery);
+  recovery.begin();
+  let recovered = resolve_restore_recovery(&app);
+  recovery.end();
+  if !recovered {
     log::info!("Restore recovery: the user chose to quit");
     // Published so the quit path does not wait out the startup grace for a
     // backend that will never start.
@@ -251,7 +257,27 @@ fn emits_backend_stopped(outcome: &ShutdownOutcome) -> bool {
 /// waits on the slot and then does one `/health` probe instead of polling
 /// every 50 ms; the bounded poll remains the fallback for a missing slot.
 fn wait_for_backend_ready(app: &AppHandle, port: u16, timeout: Duration) -> Result<(), String> {
-  let deadline = Instant::now() + timeout;
+  let recovery = app
+    .try_state::<ShellState>()
+    .map(|state| Arc::clone(&state.startup_recovery));
+  // H2: while a restore-recovery question is open, the ordinary readiness
+  // timeout is suspended. The wait is still bounded by the recovery's own
+  // dialog bound, which the state reports by settling.
+  let suspend_while_recovering = |deadline: &mut Instant| {
+    let Some(recovery) = &recovery else {
+      return;
+    };
+    if !recovery.is_active() {
+      return;
+    }
+    while recovery.is_active() {
+      let _ = recovery.wait_settled(RECOVERY_WAIT_SLICE);
+    }
+    // The ordinary window restarts once recovery settles - never before.
+    *deadline = suspended_deadline(*deadline, true, timeout);
+  };
+  let mut deadline = Instant::now() + timeout;
+  suspend_while_recovering(&mut deadline);
   // Fast path when a result is already published; otherwise wait on the
   // slot's condvar instead of polling /health.
   let entry = backend_entry(app).or_else(|| {
@@ -271,7 +297,11 @@ fn wait_for_backend_ready(app: &AppHandle, port: u16, timeout: Duration) -> Resu
     // racing quit: fall through to the bounded poll.
     None | Some(BackendEntry::Stopped) => {}
   }
-  while Instant::now() < deadline {
+  loop {
+    suspend_while_recovering(&mut deadline);
+    if Instant::now() >= deadline {
+      break;
+    }
     if health_ok(port) {
       return Ok(());
     }
@@ -279,6 +309,21 @@ fn wait_for_backend_ready(app: &AppHandle, port: u16, timeout: Duration) -> Resu
   }
   Err(startup_timeout_message())
 }
+
+/// The readiness deadline after one recovery check. An active recovery
+/// restarts the ordinary window from now; an inactive one leaves the deadline
+/// alone, so an idle wait still expires.
+fn suspended_deadline(deadline: Instant, recovery_was_active: bool, timeout: Duration) -> Instant {
+  if recovery_was_active {
+    Instant::now() + timeout
+  } else {
+    deadline
+  }
+}
+
+/// How long one suspension slice waits on the startup recovery state before
+/// re-checking it (the state itself is signalled, so a settle wakes it at once).
+const RECOVERY_WAIT_SLICE: Duration = Duration::from_secs(30);
 
 fn startup_timeout_message() -> String {
   "The RTWiki server did not start in time.\n\nCheck logs/rtwiki.log for details, then try again."
@@ -588,6 +633,24 @@ mod tests {
         full_save_ok: Some(false),
       }),
       StartupQuitSettlement::Stopped
+    );
+  }
+
+  /// H2, deterministic: an inactive recovery state never extends the
+  /// readiness deadline (an ordinary start still times out), while an active
+  /// one restarts the window once it settles.
+  #[test]
+  fn only_an_active_recovery_extends_the_readiness_deadline() {
+    let expired = Instant::now() - Duration::from_secs(1);
+    assert_eq!(
+      suspended_deadline(expired, false, Duration::from_secs(10)),
+      expired,
+      "no recovery: the ordinary wait still expires"
+    );
+    let extended = suspended_deadline(expired, true, Duration::from_secs(10));
+    assert!(
+      extended > Instant::now(),
+      "the window restarts after recovery settles"
     );
   }
 

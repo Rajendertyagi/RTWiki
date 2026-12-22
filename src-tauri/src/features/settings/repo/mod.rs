@@ -14,6 +14,7 @@
 mod appearance_ai;
 mod backup;
 mod desktop;
+mod generation;
 mod models;
 mod raw;
 mod reads;
@@ -26,6 +27,10 @@ pub use backup::{
 };
 pub use desktop::{
   default_desktop_settings, read_desktop_settings_core, write_desktop_settings_core,
+};
+pub use generation::{
+  new_generation, read_generation_core, read_generation_strict, write_generation_core,
+  GENERATION_BASELINE,
 };
 pub use models::{
   AiToolsSettings, AppearanceSettings, BackupSettings, BackupSlotSettings, DesktopSettings,

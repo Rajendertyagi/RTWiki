@@ -9,6 +9,7 @@ use super::staging::{stage_backup, StageFailure, StagedCandidate};
 use super::types::{
   default_restore_deadline, pre_restore_path, with_suffix, RestoreFailure, RestoreOutcome,
 };
+use super::verify::{prove_database, recorded_generations};
 use super::PRE_RESTORE_SIDECARS;
 use crate::core::config::{DATABASE_FILENAME, PRE_RESTORE_FILENAME_PREFIX};
 use crate::core::db::DbWorker;
@@ -247,7 +248,16 @@ async fn supervise_restore(
     let operation = Arc::clone(&operation);
     tokio::spawn(async move {
       match task.await {
-        Ok(outcome) => settle_finished(&recovery_worker, &recovery_dir, &operation, outcome).await,
+        Ok(outcome) => {
+          settle_finished(
+            &recovery_worker,
+            &recovery_dir,
+            &operation,
+            &recovery_logger,
+            outcome,
+          )
+          .await
+        }
         Err(join) => {
           recover_task_failure(
             &recovery_worker,
@@ -271,7 +281,7 @@ async fn supervise_restore(
     },
   };
 
-  operation.settle(settlement.clone());
+  operation.settle_silent(settlement.clone());
   // The route answers the 202 before the outcome exists, so the settlement is
   // where a failure is reported.
   match &settlement {
@@ -293,7 +303,6 @@ async fn supervise_restore(
   // so a shutdown cannot overtake an unresolved persistence. The journal is
   // only discarded afterwards.
   let history_settled = super::operation::finish_restore_operation(&operation).await;
-  operation.complete(history_settled);
   // Settlement is recorded, recovery is over and the history is durable: only
   // now may a shutdown waiting on the admission barrier proceed to close the
   // database.
@@ -308,6 +317,7 @@ async fn supervise_restore(
       signal.cancel();
     }
   }
+  operation.complete(history_settled);
   settlement
 }
 
@@ -315,6 +325,50 @@ async fn supervise_restore(
 /// settlement of a failed restore (a close or reopen that is already in flight
 /// is waited for, never assumed).
 const RECOVERY_REOPEN_BUDGET: Duration = Duration::from_secs(5);
+
+/// Proves the live database is one of the generations the operation recorded
+/// (C1). `quick_check` and "the file has a pages table" are deliberately not
+/// enough: an incomplete rollback can leave a structurally valid database that
+/// is the wrong one. The proof is `integrity_check`, `foreign_key_check`, the
+/// schema check and generation identity, from [`prove_database`].
+async fn prove_live_database(
+  data_dir: &Path,
+  operation_id: &str,
+  logger: &SharedLogger,
+) -> Result<String, String> {
+  let live = data_dir.join(DATABASE_FILENAME);
+  let scan_dir = data_dir.to_path_buf();
+  let scan_id = operation_id.to_string();
+  let allowed = tokio::task::spawn_blocking(move || recorded_generations(&scan_dir, &scan_id))
+    .await
+    .map_err(|err| format!("the recovery identity task failed: {err}"))?;
+  if allowed.is_empty() {
+    return Err("no recorded generation identifies the database".to_string());
+  }
+  let logger = logger.clone();
+  tokio::task::spawn_blocking(move || {
+    let allowed: Vec<&str> = allowed.iter().map(String::as_str).collect();
+    prove_database(&live, &allowed, logger.as_ref())
+  })
+  .await
+  .map_err(|err| format!("the recovery proof task failed: {err}"))?
+}
+
+/// Whether a failed restore provably never touched the filesystem: no
+/// preserved, partial or staged artifact exists, and the live database fully
+/// validates (integrity, foreign keys, schema). A rename is atomic and the copy
+/// starts only after every preserved file moved, so the absence of all restore
+/// artifacts is real evidence, unlike a mere `quick_check` pass.
+fn untouched_after_failure(data_dir: &Path, logger: &dyn crate::core::logging::Logger) -> bool {
+  let disk = inspect_restore_disk(data_dir);
+  if disk.has_restore_files() || !disk.live {
+    return false;
+  }
+  matches!(
+    validate_backup_file(&data_dir.join(DATABASE_FILENAME), logger),
+    ValidationOutcome::Ok(_)
+  )
+}
 
 /// Maps an ordinary body outcome to its settlement: a failure is only ordinary
 /// when the database is actually serving afterwards.
@@ -327,41 +381,58 @@ async fn settle_finished(
   worker: &Arc<DbWorker>,
   data_dir: &Path,
   operation: &RestoreOperation,
+  logger: &SharedLogger,
   outcome: RestoreOutcome,
 ) -> RestoreSettlement {
   let RestoreOutcome::Err(failure) = &outcome else {
     return RestoreSettlement::Finished(outcome);
   };
-  // Fast path: nothing destructive ran and the worker is still serving.
-  if !operation.stage().may_have_changed_files() && !worker.is_shutdown() {
+  // Fast path: nothing destructive ran, so the database was never moved. If
+  // the worker was closed anyway (a failure mid-close), it must serve again
+  // before the failure is ordinary - but no generation proof is needed,
+  // because no file-changing step happened.
+  if !operation.stage().may_have_changed_files() {
+    if worker.is_shutdown() {
+      if let Err(err) = worker.reopen(RECOVERY_REOPEN_BUDGET).await {
+        return RestoreSettlement::NeedsRecovery {
+          detail: format!(
+            "The restore failed before changing any file, and the database could not be reopened ({err}). Restart RTWiki to recover."
+          ),
+        };
+      }
+    }
     return RestoreSettlement::Finished(outcome);
   }
   let detail = match failure {
     RestoreFailure::SwapFailed { detail, .. } => detail.clone(),
     other => format!("The restore failed ({})", other.kind()),
   };
-
-  let inspection_dir = data_dir.to_path_buf();
-  let disk = match tokio::task::spawn_blocking(move || inspect_restore_disk(&inspection_dir)).await {
-    Ok(disk) => disk,
-    Err(err) => {
-      return RestoreSettlement::NeedsRecovery {
-        detail: format!(
-          "{detail} The restore state could not be inspected ({err}); the recovery copies were preserved. Restart RTWiki to recover."
-        ),
+  let proof = prove_live_database(data_dir, operation.id(), logger).await;
+  let proof = match proof {
+    Ok(generation) => Ok(generation),
+    // No recorded generation identifies the database. If nothing a restore
+    // preserves or writes exists and the live database fully validates, no
+    // restore step can have touched the filesystem (a rename is atomic, and
+    // the copy only starts after every preserved file moved), so reopening is
+    // safe. Any restore artifact keeps the uncertain state closed.
+    Err(proof_detail) => {
+      if untouched_after_failure(data_dir, logger.as_ref()) {
+        Ok(String::new())
+      } else {
+        Err(proof_detail)
       }
     }
   };
-  if !disk.live_usable {
+  if let Err(proof_detail) = proof {
     return RestoreSettlement::NeedsRecovery {
       detail: format!(
-        "{detail} The live database is missing or unusable; the recovery copies were preserved. Restart RTWiki to recover."
+        "{detail} The database could not be proven recovered ({proof_detail}); the recovery copies were preserved. Restart RTWiki to recover."
       ),
     };
   }
   if worker.is_shutdown() {
-    // The live file is a real database, so reopening cannot create an empty
-    // one -- but it must be confirmed, not assumed.
+    // The live file is proven to be a recorded generation, so reopening
+    // cannot create an empty one -- but it must be confirmed, not assumed.
     match worker.reopen(RECOVERY_REOPEN_BUDGET).await {
       Ok(()) => {}
       Err(err) => {
@@ -441,47 +512,49 @@ async fn recover_task_failure(
     }));
   }
 
-  // Fail closed. The inspection is real filesystem work plus a read-only
-  // SQLite check, so it runs on the blocking pool.
-  let inspection_dir = data_dir.to_path_buf();
-  let disk = match tokio::task::spawn_blocking(move || inspect_restore_disk(&inspection_dir)).await {
-    Ok(disk) => disk,
-    Err(err) => {
-      return RestoreSettlement::NeedsRecovery {
-        detail: format!(
-          "The restore task ended unexpectedly ({kind}) at stage {} and its files could not be inspected ({err}); the recovery copies were preserved. Restart RTWiki to recover.",
-          stage
-        ),
+  // Fail closed, and prove before reopening. A structurally valid file is not
+  // proof: an incomplete rollback can leave the wrong database or a main file
+  // separated from its committed WAL. Only `integrity_check`,
+  // `foreign_key_check`, the schema check and generation identity can prove
+  // recovery, and the generations come from what the operation recorded.
+  let proof = prove_live_database(data_dir, operation.id(), logger).await;
+  let proof = match proof {
+    Ok(generation) => Ok(generation),
+    // See `settle_finished`: no restore artifact plus a fully valid live
+    // database means no restore step touched the filesystem.
+    Err(proof_detail) => {
+      if untouched_after_failure(data_dir, logger.as_ref()) {
+        Ok(String::new())
+      } else {
+        Err(proof_detail)
       }
     }
   };
-  if disk.live_usable {
-    match worker.reopen(deadline).await {
+  match proof {
+    Ok(_) => match worker.reopen(deadline).await {
       Ok(()) => {
         operation.worker_state(JournalWorkerState::Reopened);
-        return RestoreSettlement::Finished(RestoreOutcome::Err(RestoreFailure::SwapFailed {
+        RestoreSettlement::Finished(RestoreOutcome::Err(RestoreFailure::SwapFailed {
           detail: format!(
-            "The restore task ended unexpectedly ({kind}) at stage {}; the live database was verified and RTWiki keeps serving. Recovery copies were preserved in the data folder.",
+            "The restore task ended unexpectedly ({kind}) at stage {}; the live database was proven recovered and RTWiki keeps serving. Recovery copies were preserved in the data folder.",
             stage
           ),
           reopen_error: None,
-        }));
+        }))
       }
-      Err(err) => {
-        return RestoreSettlement::NeedsRecovery {
-          detail: format!(
-            "The restore task ended unexpectedly ({kind}) at stage {}; the live database exists but could not be reopened ({err}). Restart RTWiki to recover.",
-            stage
-          ),
-        }
-      }
-    }
-  }
-  RestoreSettlement::NeedsRecovery {
-    detail: format!(
-      "The restore task ended unexpectedly ({kind}) at stage {} and left the database in an uncertain state. The recovery copies were preserved; restart RTWiki to recover.",
-      stage
-    ),
+      Err(err) => RestoreSettlement::NeedsRecovery {
+        detail: format!(
+          "The restore task ended unexpectedly ({kind}) at stage {}; the live database was proven recovered but could not be reopened ({err}). Restart RTWiki to recover.",
+          stage
+        ),
+      },
+    },
+    Err(proof_detail) => RestoreSettlement::NeedsRecovery {
+      detail: format!(
+        "The restore task ended unexpectedly ({kind}) at stage {} and the database could not be proven recovered ({proof_detail}). The recovery copies were preserved; restart RTWiki to recover.",
+        stage
+      ),
+    },
   }
 }
 
@@ -920,6 +993,10 @@ async fn copy_candidate(
 mod tests {
   use super::*;
   use crate::core::logging::create_console_logger;
+  use crate::features::backup::restore_service::ledger::{
+    ControlLedger, LedgerStage, RestoreOperationRecord,
+  };
+  use crate::features::settings::repo::write_generation_core;
 
   struct TempDir(PathBuf);
 
@@ -975,8 +1052,14 @@ mod tests {
     let close = worker.close(Duration::from_secs(10)).await;
     assert!(close.closed, "{close:?}");
 
-    let settlement =
-      settle_finished(&worker, dir.path(), &operation(dir.path()), swap_failed()).await;
+    let settlement = settle_finished(
+      &worker,
+      dir.path(),
+      &operation(dir.path()),
+      &create_console_logger(),
+      swap_failed(),
+    )
+    .await;
     assert!(
       matches!(settlement, RestoreSettlement::Finished(_)),
       "{settlement:?}"
@@ -997,12 +1080,107 @@ mod tests {
     std::fs::write(dir.path().join(DATABASE_FILENAME), b"not a database")
       .expect("corrupt the live file");
 
-    let settlement =
-      settle_finished(&worker, dir.path(), &operation(dir.path()), swap_failed()).await;
+    let settlement = settle_finished(
+      &worker,
+      dir.path(),
+      &operation(dir.path()),
+      &create_console_logger(),
+      swap_failed(),
+    )
+    .await;
     assert!(
       matches!(settlement, RestoreSettlement::NeedsRecovery { .. }),
       "{settlement:?}"
     );
     assert!(worker.is_shutdown(), "never reopened onto an unusable file");
+  }
+
+  /// A failure that may have changed files, with the live database fully valid
+  /// but nothing recording which database it is: never reopened. The preserved
+  /// artifact is what makes the state uncertain - without one, no restore step
+  /// can have touched the filesystem.
+  #[tokio::test]
+  async fn a_structurally_valid_database_without_a_recorded_generation_needs_recovery() {
+    let dir = TempDir::new("valid-uncertain");
+    let worker = worker(dir.path()).await;
+    let close = worker.close(Duration::from_secs(10)).await;
+    assert!(close.closed, "{close:?}");
+    // A preserved copy from an interrupted restore: the live file cannot be
+    // proven to be the original any more.
+    std::fs::write(
+      dir
+        .path()
+        .join("rtwiki.pre-restore-2026-01-01T00-00-00-000Zrtwiki.sqlite"),
+      b"preserved",
+    )
+    .expect("preserved");
+
+    // Use `with_id` (not `new`) so no generation record is written to the ledger.
+    let operation =
+      RestoreOperation::with_id(dir.path().to_path_buf(), uuid::Uuid::new_v4().to_string());
+    operation.note(RestoreStage::PreservingLiveDatabase);
+    let settlement = settle_finished(
+      &worker,
+      dir.path(),
+      &operation,
+      &create_console_logger(),
+      swap_failed(),
+    )
+    .await;
+    assert!(
+      matches!(settlement, RestoreSettlement::NeedsRecovery { .. }),
+      "a structurally valid but unidentified database is never reopened: {settlement:?}"
+    );
+    assert!(worker.is_shutdown(), "no reopen without proof");
+  }
+
+  /// The same failure with the operation's recorded generation in the ledger is
+  /// proven recovered and reopens.
+  #[tokio::test]
+  async fn a_recorded_generation_proves_recovery_and_reopens() {
+    let dir = TempDir::new("valid-recorded");
+    let worker = worker(dir.path()).await;
+    let original = crate::features::settings::repo::new_generation();
+    let original_for_write = original.clone();
+    worker
+      .submit(move |conn| {
+        write_generation_core(conn, &original_for_write)
+          .map_err(|err| crate::core::error::CoreError::Config(err.to_string()))?;
+        Ok(())
+      })
+      .await
+      .expect("generation");
+    let close = worker.close(Duration::from_secs(10)).await;
+    assert!(close.closed, "{close:?}");
+
+    let operation_id = "22222222-2222-4222-8222-222222222222";
+    let ledger = ControlLedger::open(dir.path()).expect("ledger");
+    let mut record = RestoreOperationRecord::accepted(
+      operation_id.to_string(),
+      original,
+      "generation-restored".to_string(),
+      None,
+      "t",
+    );
+    record.stage = LedgerStage::Restoring;
+    ledger.record_accepted(&record).expect("record");
+
+    let operation = RestoreOperation::with_id(dir.path().to_path_buf(), operation_id.to_string());
+    operation.note(RestoreStage::PreservingLiveDatabase);
+    let settlement = settle_finished(
+      &worker,
+      dir.path(),
+      &operation,
+      &create_console_logger(),
+      swap_failed(),
+    )
+    .await;
+    assert!(
+      matches!(settlement, RestoreSettlement::Finished(_)),
+      "{settlement:?}"
+    );
+    assert!(!worker.is_shutdown(), "a proven recovery serves again");
+    let close = worker.close(Duration::from_secs(10)).await;
+    assert!(close.closed, "{close:?}");
   }
 }

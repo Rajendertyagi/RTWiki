@@ -27,8 +27,8 @@ pub(super) fn migrate_attachment_bytes_to_blobs(
   // `_migrations` only when their work is done, so a mid-migration
   // database is refused by backup validation and retried on the next
   // boot.
-  record_required(required, name);
-  record_required(required, drop_name);
+  record_required(required, name)?;
+  record_required(required, drop_name)?;
 
   // Step 1: the pragma, then the VACUUM that makes it stick. Every boot.
   ensure_auto_vacuum(conn, logger)?;

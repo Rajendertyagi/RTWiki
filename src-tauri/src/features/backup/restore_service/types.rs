@@ -133,6 +133,29 @@ pub fn pre_restore_path(data_dir: &Path, at: chrono::DateTime<chrono::Utc>) -> P
   ))
 }
 
+/// [`pre_restore_path`] made unique when another preserved copy already uses
+/// that millisecond: the timestamp stays and a short tag is inserted before
+/// the database filename, so `ends_with(DATABASE_FILENAME)` filters keep
+/// working. Without this, two preserved copies in the same millisecond would
+/// overwrite the earlier one instead of preserving it.
+pub fn unique_pre_restore_path(data_dir: &Path, at: chrono::DateTime<chrono::Utc>) -> PathBuf {
+  let base = pre_restore_path(data_dir, at);
+  let taken = ["", "-wal", "-shm"]
+    .iter()
+    .any(|suffix| with_suffix(&base, suffix).exists());
+  if !taken {
+    return base;
+  }
+  let tag = uuid::Uuid::new_v4().simple().to_string();
+  data_dir.join(format!(
+    "{}{}-{}{}",
+    PRE_RESTORE_FILENAME_PREFIX,
+    pre_restore_stamp(at),
+    &tag[..8],
+    DATABASE_FILENAME
+  ))
+}
+
 /// `path` with a SQLite sidecar suffix (`""`, `-wal`, `-shm`).
 pub(super) fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
   let mut name = path.as_os_str().to_os_string();

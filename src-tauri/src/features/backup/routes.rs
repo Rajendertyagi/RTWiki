@@ -41,9 +41,9 @@ use super::backup_service::{
 };
 use super::models::{BackupOutcome, BackupSlot};
 use super::restore_service::{
-  begin_restore_operation, default_restore_deadline, inspect_backup, journal_restore_status,
-  live_restore_status, read_restore_journal, spawn_restore_for_operation, BeginRestoreError,
-  RealRestoreFileOps, RestoreJournalRead, RestoreOperationStatus,
+  begin_restore_operation_with_candidate, default_restore_deadline, inspect_backup,
+  ledger_restore_status, live_restore_status, spawn_native_restore_for_operation,
+  BeginRestoreError, RealRestoreFileOps, RestoreOperationStatus,
 };
 use super::schedule::due_slots_from_settings;
 use crate::core::config::SHUTDOWN_TOKEN_HEADER;
@@ -399,16 +399,21 @@ async fn post_restore(State(state): State<Arc<AppState>>, req: Request<Body>) ->
   // The operation is claimed and its acceptance journaled before the 202 is
   // answered. An overlapping restore is refused, never queued; a repeated
   // operation id is refused even after the first one finished.
-  let operation =
-    match begin_restore_operation(state.config.data_dir.clone(), request.operation_id).await {
-      Ok(operation) => operation,
-      Err(error) => return begin_restore_refusal(&state, &error),
-    };
+  let operation = match begin_restore_operation_with_candidate(
+    state.config.data_dir.clone(),
+    request.operation_id,
+    Some(request.filename.clone()),
+  )
+  .await
+  {
+    Ok(operation) => operation,
+    Err(error) => return begin_restore_refusal(&state, &error),
+  };
   let operation_id = operation.id().to_string();
   // The supervisor owns the restore from here: it runs on its own task, so a
   // client disconnect cannot cancel a swap, and it requests shutdown itself on
   // success or recovery.
-  spawn_restore_for_operation(
+  spawn_native_restore_for_operation(
     state.db.clone(),
     state.config.data_dir.clone(),
     request.filename,
@@ -499,10 +504,15 @@ async fn get_restore_status(State(state): State<Arc<AppState>>, req: Request<Bod
     return Json(json!({"operation": restore_status_json(&status)})).into_response();
   }
 
-  // The journal is filesystem work and must run even with the database closed.
+  // The control ledger is the durable record (no JSON journal).
   let data_dir = state.config.data_dir.clone();
-  let journal = match tokio::task::spawn_blocking(move || read_restore_journal(&data_dir)).await {
-    Ok(journal) => journal,
+  let requested_for_task = requested.clone();
+  let status = match tokio::task::spawn_blocking(move || {
+    ledger_restore_status(&data_dir, requested_for_task.as_deref())
+  })
+  .await
+  {
+    Ok(status) => status,
     Err(err) => {
       state.logger.error(
         "Restore status failed",
@@ -514,19 +524,8 @@ async fn get_restore_status(State(state): State<Arc<AppState>>, req: Request<Bod
       return internal_error_response();
     }
   };
-  let status = match journal {
-    RestoreJournalRead::Valid(journal) => {
-      let status = journal_restore_status(&journal);
-      requested
-        .as_deref()
-        .is_none_or(|id| id == status.operation_id)
-        .then_some(status)
-    }
-    _ => None,
-  };
   match status {
     Some(status) => Json(json!({"operation": restore_status_json(&status)})).into_response(),
-    // An explicit id that nothing knows: the caller must not treat it as success.
     None if requested.is_some() => (
       StatusCode::NOT_FOUND,
       Json(json!({"error": "Unknown restore operation"})),

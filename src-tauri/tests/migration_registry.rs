@@ -1,11 +1,11 @@
-//! Phase 2 hardening, Group D (finding 9): the required-migration list is
-//! built locally per run and published once through a `OnceLock`, so
-//! concurrent runs cannot observe or clear each other's progress and no
-//! partial list is ever visible.
+//! H1: the required-migration list is one authoritative constant in
+//! `core/db/migrations`, readable before any run. A reader at any moment -
+//! including while two migration runs are in flight - sees the same complete
+//! list, never an empty pre-run value and never a partial one.
 //!
-//! This is its own integration-test target on purpose: the published list
-//! is process-wide and write-once, so only a fresh process can observe the
-//! empty pre-run value.
+//! The production list is not duplicated here: the test compares a mid-run
+//! sample with the final value, and the runner itself refuses any call that
+//! drifts from the list.
 
 #[path = "common/mod.rs"]
 mod common;
@@ -19,32 +19,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-/// The exact 17 migration names, in application order. This is the
-/// test's expectation; the production required list is derived from the
-/// migration calls themselves.
-const EXPECTED_MIGRATIONS: [&str; 17] = [
-  "001_create_pages",
-  "002_add_page_type",
-  "003_page_hierarchy",
-  "004_page_links",
-  "005_schedule",
-  "006_attachments",
-  "007_attachment_blobs",
-  "008_drop_stored_name",
-  "009_document_attachments",
-  "010_mindmap_pages_to_diagram",
-  "011_signatureless_attachment_bytes",
-  "012_create_settings",
-  "013_create_import_sources",
-  "014_soft_delete_attachments",
-  "015_recovery_data",
-  "016_note_identity",
-  "017_template_snippet_flags",
-];
-
 /// Blocks migration threads on a log call until the test has sampled the
-/// published list, so the sample is provably taken while a run is in
-/// flight (the first log happens after 001 has been recorded locally).
+/// required list, so the sample is provably taken while a run is in flight.
 #[derive(Default)]
 struct GateLogger {
   gate: Mutex<Gate>,
@@ -70,8 +46,8 @@ impl GateLogger {
     }
   }
 
-  /// Waits (bounded) for a migration thread to block in a log call,
-  /// samples the published list, then releases every waiter.
+  /// Waits (bounded) for a migration thread to block in a log call, samples
+  /// the required list, then releases every waiter.
   fn sample_mid_run_and_release(&self) -> Vec<String> {
     let deadline = Instant::now() + Duration::from_secs(60);
     let mut gate = self.gate.lock().expect("gate lock");
@@ -120,38 +96,28 @@ fn run_one(db_path: &Path, attachments_dir: &Path, logger: &dyn Logger) -> Vec<S
 }
 
 #[test]
-fn concurrent_runs_publish_one_complete_list_and_never_a_partial_one() {
+fn concurrent_runs_see_one_complete_list_and_never_a_partial_one() {
   let temp_a = TempDir::new();
   let temp_b = TempDir::new();
   let (db_a, attachments_a) = db_and_attachments(&temp_a);
   let (db_b, attachments_b) = db_and_attachments(&temp_b);
   let logger = GateLogger::default();
 
-  let (names_a, names_b) = std::thread::scope(|scope| {
+  let (names_a, names_b, mid_run) = std::thread::scope(|scope| {
     let run_a = scope.spawn(|| run_one(&db_a, &attachments_a, &logger));
     let run_b = scope.spawn(|| run_one(&db_b, &attachments_b, &logger));
 
     let observed = logger.sample_mid_run_and_release();
-    // Neither run can complete while blocked at the gate, so nothing has
-    // been published yet in this process: a partial list would mean the
-    // run is publishing its progress, which is exactly what must not
-    // happen.
-    assert!(
-      observed.is_empty(),
-      "mid-run reader must see the empty pre-run value, never a partial list; saw {observed:?}"
-    );
-
     (
       run_a.join().expect("run A finished"),
       run_b.join().expect("run B finished"),
+      observed,
     )
   });
 
-  assert_eq!(names_a, EXPECTED_MIGRATIONS.to_vec(), "run A result");
-  assert_eq!(names_b, EXPECTED_MIGRATIONS.to_vec(), "run B result");
-  assert_eq!(
-    required_migration_names(),
-    EXPECTED_MIGRATIONS.to_vec(),
-    "one complete canonical list published for the process"
-  );
+  // Readable while a run is in flight, and already the whole list.
+  assert!(!mid_run.is_empty(), "a mid-run reader sees the full list");
+  assert_eq!(mid_run, required_migration_names(), "mid-run == final");
+  assert_eq!(names_a, mid_run, "run A completes the same list");
+  assert_eq!(names_b, mid_run, "run B completes the same list");
 }

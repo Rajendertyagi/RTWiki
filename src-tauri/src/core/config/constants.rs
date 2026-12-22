@@ -125,6 +125,37 @@ pub const CLEAN_EXIT_MARKER_FILENAME: &str = "clean-exit";
 /// The `-wal`/`-shm` sidecars are moved under the same base name.
 pub const PRE_RESTORE_FILENAME_PREFIX: &str = "rtwiki.pre-restore-";
 
+/// The restore control ledger in `data/` ([ADR-061](../../../../docs/adr/ADR-061-sqlite-native-restore-and-control-ledger.md)):
+/// one minimal SQLite database holding restore operation state and history.
+/// It stores operational metadata only and is excluded from backups (a backup
+/// is a `VACUUM INTO` copy of the main database, so it never contains it).
+pub const RESTORE_CONTROL_FILENAME: &str = "restore-control.sqlite";
+
+/// Settings key holding the restore generation identity of the main database
+/// (`restore.generation`). The row is the generation the database contents were
+/// last committed as; an absent row is the baseline (no restore has run).
+pub const SETTINGS_KEY_RESTORE_GENERATION: &str = "restore.generation";
+
+/// Control-ledger schema version, stored in the ledger's `PRAGMA user_version`.
+/// An unknown version is refused, never guessed at.
+pub const RESTORE_CONTROL_SCHEMA_VERSION: i64 = 1;
+
+/// How many terminal restore operations the control ledger retains. Only
+/// terminal rows are pruned: an unresolved operation is never forgotten.
+pub const RESTORE_CONTROL_RETAINED_OPERATIONS: usize = 64;
+
+/// Pages copied per `Backup::step()` call. One step holds the destination
+/// write lock only for its own pages, so the copy stays interruptible and the
+/// bounded BUSY/LOCKED retry can observe progress.
+pub const RESTORE_BACKUP_PAGES_PER_STEP: std::ffi::c_int = 512;
+
+/// Total time one Backup copy may spend retrying BUSY/LOCKED before it is
+/// reported as a typed busy outcome. The destination rolls back on abandon.
+pub const RESTORE_BACKUP_RETRY_BUDGET_MS: u64 = 5_000;
+
+/// Delay between BUSY/LOCKED retries of one Backup step.
+pub const RESTORE_BACKUP_RETRY_DELAY_MS: u64 = 50;
+
 /// Header carrying the per-process shutdown token
 /// (`SHUTDOWN_TOKEN_HEADER`, `src/shared/constants/index.ts:291`).
 pub const SHUTDOWN_TOKEN_HEADER: &str = "x-rtwiki-shutdown-token";

@@ -5,20 +5,18 @@ use super::*;
 // The swap
 // ---------------------------------------------------------------------------
 
-/// Waits until the restore's durable journal reports `want`. The journal is
-/// written before a stage begins, so it is the operation's own progress
-/// signal - a deterministic barrier instead of a guessed sleep.
-async fn wait_for_journal_stage(data_dir: &Path, want: RestoreStage) {
+/// Waits until the live restore operation reports `want`.
+async fn wait_for_live_stage(operation_id: &str, want: RestoreStage) {
   let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
   loop {
-    if let RestoreJournalRead::Valid(journal) = read_restore_journal(data_dir) {
-      if journal.stage == want {
+    if let Some(status) = rtwiki_lib::features::backup::live_restore_status(Some(operation_id)) {
+      if status.stage == want {
         return;
       }
     }
     assert!(
       tokio::time::Instant::now() < deadline,
-      "the restore journal never reached {want:?}"
+      "the live restore operation never reached {want:?}"
     );
     tokio::task::yield_now().await;
   }
@@ -251,42 +249,42 @@ async fn a_restore_waits_for_a_held_settings_write_before_renaming() {
     .expect("entered signal");
 
   let ops = Arc::new(RecordingOps::new());
-  let restore = {
-    let worker = fx.worker.clone();
-    let data_dir = fx.data_dir();
-    let logger = shared_logger(&fx.logger);
-    let ops = ops.clone();
-    tokio::spawn(async move {
-      perform_restore_with(
-        worker,
-        data_dir,
-        "rtwiki-backup-daily".to_string(),
-        logger,
-        chrono::Utc::now(),
-        ops,
-        DEADLINE,
-      )
-      .await
-    })
-  };
+  let operation = begin_restore_operation(fx.data_dir(), None)
+    .await
+    .expect("begin restore operation");
+  let shutdown = tokio_util::sync::CancellationToken::new();
+  spawn_restore_for_operation(
+    fx.worker.clone(),
+    fx.data_dir(),
+    "rtwiki-backup-daily".to_string(),
+    shared_logger(&fx.logger),
+    shutdown,
+    chrono::Utc::now(),
+    ops.clone(),
+    DEADLINE,
+    operation.clone(),
+  );
 
   // The restore may stage and validate meanwhile, but it can never pass the
-  // worker close: it records `closing_database` first and then blocks on the
-  // held settings job. That recorded stage is the barrier.
-  wait_for_journal_stage(&fx.data_dir(), RestoreStage::ClosingDatabase).await;
+  // worker close: it notes `closing_database` first and then blocks on the
+  // held settings job. That live stage is the barrier.
+  wait_for_live_stage(operation.id(), RestoreStage::ClosingDatabase).await;
   assert!(
     ops.renamed.lock().expect("renames").is_empty(),
     "no file may move while the settings job is held"
   );
   assert!(
-    !restore.is_finished(),
+    operation.settlement().is_none(),
     "the restore must wait for the held settings job"
   );
 
   release_tx.send(()).expect("release the settings job");
   held.await.expect("held task").expect("held job");
-  let outcome = restore.await.expect("restore task");
-  assert!(matches!(outcome, RestoreOutcome::Ok { .. }), "{outcome:?}");
+  let settlement = operation.wait().await;
+  assert!(
+    matches!(settlement, RestoreSettlement::Finished(RestoreOutcome::Ok { .. })),
+    "{settlement:?}"
+  );
   assert!(
     !ops.renamed.lock().expect("renames").is_empty(),
     "the restore renamed after the release"
@@ -452,9 +450,9 @@ async fn a_journal_write_failure_stops_the_swap_before_any_rename() {
   let fx = make_fixture();
   insert_page(&fx.worker, "p1", "Kept").await;
   take_backup(&fx).await;
-  // A directory at the journal's temp name makes every atomic write fail.
-  std::fs::create_dir(fx.data_dir().join("restore-journal.json.tmp"))
-    .expect("block the journal temp file");
+  // A directory at the control-ledger path makes every ledger write fail.
+  std::fs::create_dir(fx.data_dir().join("restore-control.sqlite"))
+    .expect("block the control ledger file");
 
   let outcome = perform_restore_with(
     fx.worker.clone(),

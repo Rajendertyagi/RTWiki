@@ -281,7 +281,7 @@ mod tests {
   use super::*;
   use crate::core::config::RuntimePaths;
   use crate::desktop::settings::CloseBehavior;
-  use crate::desktop::state::{BackendSlot, ClosePromptSignal};
+  use crate::desktop::state::{BackendSlot, ClosePromptSignal, StartupRecovery};
   use std::sync::{Arc, Mutex};
 
   /// A shell state with the quit latch and the shutdown CAS both held, as
@@ -298,6 +298,7 @@ mod tests {
       window_revealed: AtomicBool::new(false),
       close_behavior: Arc::new(Mutex::new(CloseBehavior::Ask)),
       shutdown_done: AtomicBool::new(true),
+      startup_recovery: Arc::new(StartupRecovery::new()),
     }
   }
 

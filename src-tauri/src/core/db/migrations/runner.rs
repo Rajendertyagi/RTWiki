@@ -1,6 +1,6 @@
 use super::attachment_bytes::migrate_attachment_bytes_to_blobs;
 use super::attachments::{attachment_columns, ensure_bytes_stored_column, rebuild_attachments};
-use super::registry::{apply_migration, publish_required};
+use super::registry::apply_migration;
 use crate::core::config::{
   backup_default_interval_hours, BACKUP_SLOTS, DEFAULT_PORT, SETTINGS_KEY_BACKUP_SLOTS,
   SETTINGS_KEY_CLOSE_BEHAVIOR, SETTINGS_KEY_REMEMBER_CLOSE_CHOICE, SETTINGS_KEY_SERVER_PORT,
@@ -375,6 +375,12 @@ pub fn run_migrations(
     },
   )?;
 
-  publish_required(required.clone());
+  // The run really applied the whole authoritative list, in its order. A
+  // short list would mean a migration was silently skipped.
+  if required != super::required_migration_names() {
+    return Err(crate::core::error::CoreError::Migration(
+      "the migration run did not match the authoritative migration list".to_string(),
+    ));
+  }
   Ok(required)
 }

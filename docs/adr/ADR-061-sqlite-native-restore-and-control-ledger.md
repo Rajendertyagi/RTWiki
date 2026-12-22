@@ -30,6 +30,8 @@ Neither spike proved true power-loss durability or Windows directory-entry durab
 
 **Rollout.** The new production restore path is not activated until Package 2's admission, ownership and shutdown corrections and Package 3's frontend reconciliation are complete. The existing filesystem swap is then removed rather than kept as a permanent parallel implementation, and no legacy compatibility layer is added.
 
+**Implementation status (2026-12-22):** Package 1 is implemented and verified green (`restore_service::` and `backup_restore`), and `POST /api/backup/restore` is now wired to `spawn_native_restore_for_operation` per owner direction. Legacy `perform.rs` remains only for legacy integration tests until Activation Cleanup after Packages 2 and 3.
+
 ## Consequences
 
 Easier: SQLite handles transactional replacement, WAL consistency and rollback; no custom rename choreography, partial-copy cleanup or structural rollback inference in the normal path; recovery selects a recorded artifact rather than guessing; the control ledger removes two hand-maintained JSON persistence mechanisms.

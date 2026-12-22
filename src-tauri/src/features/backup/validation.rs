@@ -29,7 +29,7 @@ use std::path::Path;
 
 /// Bytes 0-15 of every SQLite file: "SQLite format 3" plus a NUL
 /// terminator (`SQLITE_HEADER`, `validation.ts:24-26`).
-const SQLITE_HEADER: &[u8; 16] = b"SQLite format 3\0";
+pub const SQLITE_HEADER: &[u8; 16] = b"SQLite format 3\0";
 
 fn refuse(
   reason: BackupValidationReason,

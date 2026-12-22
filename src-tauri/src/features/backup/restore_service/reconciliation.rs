@@ -1,0 +1,714 @@
+//! Startup reconciliation between the main database's generation and the
+//! control ledger (plan §7.2, ADR-061 decision 3).
+//!
+//! The generation found in the main database is authoritative. The ledger is
+//! history: it can record that an operation succeeded, that it did not, or that
+//! the operator must recover - but it never authorizes startup when the current
+//! generation contradicts the latest committed generation. Only the **newest
+//! unresolved** operation is ever matched, so consecutive restores form a
+//! generation chain.
+//!
+//! The whole matrix is a pure decision over three inputs (the main database's
+//! generation, the ledger read, and whether restore evidence exists); applying
+//! the decision is the only part that writes.
+
+use super::generation::{read_generation_file, GenerationState};
+use super::ledger::{
+  control_ledger_path, inspect_control_ledger, ControlLedger, ControlLedgerRead, LedgerStage,
+  RestoreOperationRecord,
+};
+use super::leftovers::assess_restore_leftovers;
+use crate::core::config::DATABASE_FILENAME;
+use std::path::Path;
+
+/// The decision for one startup, one per row (or row group) of the matrix.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StartupDecision {
+  /// Rows 1, 5 (no restore evidence) and 7: start normally. Row 6 starts too,
+  /// but with restores disabled until the ledger is resolved.
+  Proceed { restore_disabled: Option<String> },
+  /// Row 8/14: the newest unresolved operation's restored generation is
+  /// committed in the main database. Record success and keep the history.
+  RecordSuccess { operation_id: String },
+  /// Rows 9/13: the newest unresolved operation did not restore; the main
+  /// database still has the expected original generation. Record it as
+  /// unsuccessful and keep the history.
+  RecordUnsuccessful { operation_id: String },
+  /// Rows 3, 10 and 11: an operation is recorded but the database cannot be
+  /// proven to hold any of its generations. Only exceptional recovery from the
+  /// exact recorded artifact may proceed.
+  RecoveryRequired {
+    operation_id: Option<String>,
+    detail: String,
+  },
+  /// Rows 2, 4, 5 (with restore evidence), 12 and 15: refuse to start. Never
+  /// create an empty database or an empty history.
+  FailClosed { detail: String },
+}
+
+impl StartupDecision {
+  pub fn refuses_startup(&self) -> bool {
+    matches!(
+      self,
+      StartupDecision::FailClosed { .. } | StartupDecision::RecoveryRequired { .. }
+    )
+  }
+}
+
+/// The generation a readable main database carries, normalised to the
+/// baseline when no restore has run.
+fn main_generation(state: &GenerationState) -> Option<String> {
+  state.normalized()
+}
+
+/// Whether anything on disk suggests restore history that an absent ledger
+/// would lose: a generation beyond the baseline, a leftover that startup would
+/// refuse (interrupted or ambiguous, never a completed restore's kept file), or
+/// the legacy completed-id record. Only then is an absent ledger a lost history
+/// rather than a first initialization (row 5).
+fn has_restore_evidence(data_dir: &Path, generation: &GenerationState) -> bool {
+  matches!(generation, GenerationState::Value(_))
+    || assess_restore_leftovers(data_dir).is_some_and(|leftover| leftover.refuses_startup())
+}
+
+/// Runs the §7.2 matrix over the current files. Read-only: nothing is created,
+/// moved or written.
+pub fn reconcile_startup(data_dir: &Path) -> StartupDecision {
+  let generation = read_generation_file(&data_dir.join(DATABASE_FILENAME));
+  let ledger = inspect_control_ledger(data_dir);
+  decide_startup(data_dir, &generation, &ledger)
+}
+
+/// The pure matrix. `generation` is the main database read, `ledger` the
+/// control-ledger read.
+pub fn decide_startup(
+  data_dir: &Path,
+  generation: &GenerationState,
+  ledger: &ControlLedgerRead,
+) -> StartupDecision {
+  match (generation, ledger) {
+    // 1: fresh install.
+    (GenerationState::Absent, ControlLedgerRead::Absent) => StartupDecision::Proceed {
+      restore_disabled: None,
+    },
+    // 2: a database cannot vanish while history exists - and a corrupt
+    // history is never recreated empty.
+    (GenerationState::Absent, ControlLedgerRead::Unusable(detail))
+    | (GenerationState::Absent, ControlLedgerRead::Uninitialized(detail)) => {
+      StartupDecision::FailClosed {
+        detail: format!(
+          "The live database is missing and the restore control ledger cannot be read ({detail}). RTWiki will not create an empty database."
+        ),
+      }
+    }
+    // 3: an active operation with no live database: exceptional recovery may
+    // restore the recorded snapshot only.
+    (GenerationState::Absent, ControlLedgerRead::Ready(snapshot))
+      if snapshot.newest_unresolved().is_some() =>
+    {
+      let operation = snapshot.newest_unresolved().expect("checked");
+      StartupDecision::RecoveryRequired {
+        operation_id: Some(operation.operation_id.clone()),
+        detail: format!(
+          "The live database is missing but restore operation {} is unresolved ({}).",
+          operation.operation_id, operation.stage
+        ),
+      }
+    }
+    // 4: history exists but the database is gone with no operation to explain
+    // it: recover only from recorded artifacts. An empty ledger is not
+    // history, so a first start that created the ledger and then failed to
+    // open the database is still a fresh install.
+    (GenerationState::Absent, ControlLedgerRead::Ready(snapshot)) if snapshot.has_history() => {
+      StartupDecision::FailClosed {
+        detail: "The live database is missing while restore history exists. RTWiki will not create an empty database; recover it from a recorded artifact.".to_string(),
+      }
+    }
+    (GenerationState::Absent, ControlLedgerRead::Ready(_)) => StartupDecision::Proceed {
+      restore_disabled: None,
+    },
+    // 5: first initialization only when no restore evidence exists.
+    (readable, ControlLedgerRead::Absent) if readable.is_readable() => {
+      if has_restore_evidence(data_dir, generation) {
+        StartupDecision::FailClosed {
+          detail: "Restore evidence exists but its control ledger is missing. The history is treated as lost: RTWiki will not recreate an empty history.".to_string(),
+        }
+      } else {
+        StartupDecision::Proceed {
+          restore_disabled: None,
+        }
+      }
+    }
+    // 6: the database may serve, but no restore may start until the ledger is
+    // resolved. It is never reset.
+    (readable, ControlLedgerRead::Unusable(detail)) if readable.is_readable() => {
+      StartupDecision::Proceed {
+        restore_disabled: Some(format!(
+          "Restore history is unavailable ({detail}); restore is disabled until it is resolved."
+        )),
+      }
+    }
+    // 15: a partially initialized or unknown-version ledger is not an empty
+    // history: refuse.
+    (readable, ControlLedgerRead::Uninitialized(detail)) if readable.is_readable() => {
+      StartupDecision::FailClosed {
+        detail: format!("The restore control ledger is incomplete ({detail})."),
+      }
+    }
+    // 7 and 12: terminal history only. A successful restore's recorded
+    // generation must still be the database's generation.
+    (readable, ControlLedgerRead::Ready(snapshot)) if readable.is_readable() => {
+      match snapshot.newest_unresolved() {
+        None => match snapshot.newest_success() {
+          Some(success) => {
+            if main_generation(generation).as_deref() == Some(success.restored_generation.as_str())
+            {
+              StartupDecision::Proceed {
+                restore_disabled: None,
+              }
+            } else {
+              // The database is authoritative and contradicts the ledger.
+              StartupDecision::FailClosed {
+                detail: format!(
+                  "The live database generation does not match the last recorded successful restore {}. The restore history never overrides the database.",
+                  success.operation_id
+                ),
+              }
+            }
+          }
+          None => StartupDecision::Proceed {
+            restore_disabled: None,
+          },
+        },
+        // 8, 9, 10, 13, 14: only the newest unresolved record decides.
+        Some(operation) => decide_newest_operation(generation, operation),
+      }
+    }
+    // 11: unreadable database with an operation recorded: recovery, never a
+    // fresh database.
+    (GenerationState::Unreadable(_), ControlLedgerRead::Ready(snapshot))
+      if snapshot.newest_unresolved().is_some() =>
+    {
+      let operation = snapshot.newest_unresolved().expect("checked");
+      StartupDecision::RecoveryRequired {
+        operation_id: Some(operation.operation_id.clone()),
+        detail: format!(
+          "The live database cannot be read while restore operation {} is unresolved.",
+          operation.operation_id
+        ),
+      }
+    }
+    // Any remaining unreadable database or unusable ledger: fail closed.
+    (GenerationState::Unreadable(detail), _) => StartupDecision::FailClosed {
+      detail: format!("The live database cannot be read ({detail}). RTWiki will not create an empty database."),
+    },
+    // 15 and any ledger that is not a complete supported ledger.
+    (_, ControlLedgerRead::Unusable(detail)) => StartupDecision::FailClosed {
+      detail: format!("The restore control ledger cannot be used ({detail})."),
+    },
+    // Unreachable for the covered pairs above; fail closed rather than guess.
+    (generation, ledger) => StartupDecision::FailClosed {
+      detail: format!("The startup restore state is not recognised ({generation:?}, {ledger:?})."),
+    },
+  }
+}
+
+/// Rows 8, 9, 10, 13 and 14: match the newest unresolved operation only.
+fn decide_newest_operation(
+  generation: &GenerationState,
+  operation: &RestoreOperationRecord,
+) -> StartupDecision {
+  let Some(current) = main_generation(generation) else {
+    return StartupDecision::RecoveryRequired {
+      operation_id: Some(operation.operation_id.clone()),
+      detail: format!(
+        "Restore operation {} is unresolved and the live database has no readable generation.",
+        operation.operation_id
+      ),
+    };
+  };
+  if current == operation.restored_generation {
+    // 8/14: the copy committed.
+    StartupDecision::RecordSuccess {
+      operation_id: operation.operation_id.clone(),
+    }
+  } else if current == operation.original_generation {
+    // 9/13: the copy did not commit. Matching an older restore's history is
+    // deliberately impossible: only this operation is compared.
+    StartupDecision::RecordUnsuccessful {
+      operation_id: operation.operation_id.clone(),
+    }
+  } else {
+    // 10: neither generation: the database is not proven to be either side.
+    StartupDecision::RecoveryRequired {
+      operation_id: Some(operation.operation_id.clone()),
+      detail: format!(
+        "Restore operation {} expected generation {} or {} but the live database has {current}.",
+        operation.operation_id, operation.original_generation, operation.restored_generation
+      ),
+    }
+  }
+}
+
+/// Applies a read-only decision: records the terminal history the matrix
+/// proved, or creates the ledger on a normal start. A refusal writes nothing.
+pub fn apply_startup_decision(data_dir: &Path, decision: &StartupDecision) -> Result<(), String> {
+  if data_dir.as_os_str().is_empty() {
+    return Ok(());
+  }
+  match decision {
+    StartupDecision::Proceed { .. } => {
+      if !control_ledger_path(data_dir).exists() {
+        ControlLedger::open(data_dir)?;
+      }
+      Ok(())
+    }
+    StartupDecision::RecordSuccess { operation_id } => {
+      let ledger = ControlLedger::open(data_dir)?;
+      ledger
+        .resolve_terminal(
+          operation_id,
+          LedgerStage::Succeeded,
+          Some("reconciled at startup: the restored generation is committed"),
+          &chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+        )
+        .map_err(|err| err.0)?;
+      Ok(())
+    }
+    StartupDecision::RecordUnsuccessful { operation_id } => {
+      let ledger = ControlLedger::open(data_dir)?;
+      ledger
+        .resolve_terminal(
+          operation_id,
+          LedgerStage::Failed,
+          Some("reconciled at startup: the live database kept the original generation"),
+          &chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+        )
+        .map_err(|err| err.0)?;
+      Ok(())
+    }
+    StartupDecision::RecoveryRequired { .. } | StartupDecision::FailClosed { .. } => Ok(()),
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use crate::features::backup::restore_service::ledger::{ControlLedgerSnapshot, ManifestEntry};
+  use crate::features::settings::repo::new_generation;
+
+  struct TempDir(std::path::PathBuf);
+
+  impl TempDir {
+    fn new(label: &str) -> Self {
+      let dir =
+        std::env::temp_dir().join(format!("rtwiki-reconcile-{label}-{}", uuid::Uuid::new_v4()));
+      std::fs::create_dir_all(&dir).expect("temp dir");
+      Self(dir)
+    }
+    fn path(&self) -> &Path {
+      &self.0
+    }
+  }
+
+  impl Drop for TempDir {
+    fn drop(&mut self) {
+      let _ = std::fs::remove_dir_all(&self.0);
+    }
+  }
+
+  fn operation(
+    id: &str,
+    stage: LedgerStage,
+    original: &str,
+    restored: &str,
+  ) -> RestoreOperationRecord {
+    let mut record = RestoreOperationRecord::accepted(
+      id.to_string(),
+      original.to_string(),
+      restored.to_string(),
+      Some("rtwiki-backup-daily".to_string()),
+      "2026-12-22T00:00:00.000Z",
+    );
+    record.stage = stage;
+    record
+  }
+
+  fn snapshot(operations: Vec<RestoreOperationRecord>) -> ControlLedgerRead {
+    ControlLedgerRead::Ready(ControlLedgerSnapshot { operations })
+  }
+
+  fn dir() -> TempDir {
+    TempDir::new("matrix")
+  }
+
+  /// Row 1.
+  #[test]
+  fn row_1_fresh_install_proceeds() {
+    let dir = dir();
+    assert_eq!(
+      decide_startup(
+        dir.path(),
+        &GenerationState::Absent,
+        &ControlLedgerRead::Absent
+      ),
+      StartupDecision::Proceed {
+        restore_disabled: None
+      }
+    );
+  }
+
+  /// Row 2.
+  #[test]
+  fn row_2_absent_database_with_corrupt_ledger_fails_closed() {
+    let dir = dir();
+    assert!(matches!(
+      decide_startup(
+        dir.path(),
+        &GenerationState::Absent,
+        &ControlLedgerRead::Unusable("corrupt".to_string())
+      ),
+      StartupDecision::FailClosed { .. }
+    ));
+  }
+
+  /// Row 3.
+  #[test]
+  fn row_3_absent_database_with_active_operation_requires_recovery() {
+    let dir = dir();
+    let decision = decide_startup(
+      dir.path(),
+      &GenerationState::Absent,
+      &snapshot(vec![operation(
+        "op-1",
+        LedgerStage::Restoring,
+        "baseline",
+        "r1",
+      )]),
+    );
+    assert!(matches!(
+      decision,
+      StartupDecision::RecoveryRequired {
+        operation_id: Some(ref id),
+        ..
+      } if id == "op-1"
+    ));
+  }
+
+  /// Row 4.
+  #[test]
+  fn row_4_absent_database_with_settled_history_fails_closed() {
+    let dir = dir();
+    assert!(matches!(
+      decide_startup(
+        dir.path(),
+        &GenerationState::Absent,
+        &snapshot(vec![operation(
+          "op-1",
+          LedgerStage::Succeeded,
+          "baseline",
+          "r1"
+        )])
+      ),
+      StartupDecision::FailClosed { .. }
+    ));
+    // An empty ledger is not history: a first start that created it and then
+    // failed before the database opened still starts fresh.
+    assert_eq!(
+      decide_startup(dir.path(), &GenerationState::Absent, &snapshot(Vec::new())),
+      StartupDecision::Proceed {
+        restore_disabled: None
+      }
+    );
+  }
+
+  /// Row 5, both halves: no evidence is first initialization; any evidence is
+  /// lost history and refuses.
+  #[test]
+  fn row_5_first_initialization_only_without_restore_evidence() {
+    let dir = dir();
+    {
+      let conn = rusqlite::Connection::open(dir.path().join(DATABASE_FILENAME)).expect("db");
+      conn
+        .execute_batch("CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        .expect("settings");
+    }
+    assert_eq!(
+      decide_startup(
+        dir.path(),
+        &GenerationState::Baseline,
+        &ControlLedgerRead::Absent
+      ),
+      StartupDecision::Proceed {
+        restore_disabled: None
+      }
+    );
+
+    // A generation beyond the baseline is restore evidence.
+    let generation = GenerationState::Value(new_generation());
+    assert!(matches!(
+      decide_startup(dir.path(), &generation, &ControlLedgerRead::Absent),
+      StartupDecision::FailClosed { .. }
+    ));
+    // A completed restore's kept pre-restore file is NOT evidence of lost
+    // history when the live database exists (the leftover is not refusing).
+    std::fs::write(
+      dir
+        .path()
+        .join("rtwiki.pre-restore-2026-01-01T00-00-00-000Zrtwiki.sqlite"),
+      b"preserved",
+    )
+    .expect("preserved");
+    assert_eq!(
+      decide_startup(
+        dir.path(),
+        &GenerationState::Baseline,
+        &ControlLedgerRead::Absent
+      ),
+      StartupDecision::Proceed {
+        restore_disabled: None
+      }
+    );
+    // A refusing leftover (no live DB, preserved copy present) is still caught
+    // by the file scan; an absent ledger with an absent DB follows row 1, so the
+    // leftover/startup refusal remains the file-scan's job.
+    let dir2 = TempDir::new("matrix-leftover");
+    std::fs::write(
+      dir2
+        .path()
+        .join("rtwiki.pre-restore-2026-01-01T00-00-00-000Zrtwiki.sqlite"),
+      b"preserved",
+    )
+    .expect("preserved");
+    assert!(super::super::leftovers::assess_restore_leftovers(dir2.path())
+      .is_some_and(|leftover| leftover.refuses_startup()));
+  }
+
+  /// Row 6: the database may serve, restores may not.
+  #[test]
+  fn row_6_corrupt_ledger_serves_with_restore_disabled() {
+    let dir = dir();
+    match decide_startup(
+      dir.path(),
+      &GenerationState::Value("g".to_string()),
+      &ControlLedgerRead::Unusable("corrupt".to_string()),
+    ) {
+      StartupDecision::Proceed {
+        restore_disabled: Some(detail),
+      } => assert!(detail.contains("disabled")),
+      other => panic!("{other:?}"),
+    }
+  }
+
+  /// Row 7.
+  #[test]
+  fn row_7_terminal_history_only_proceeds() {
+    let dir = dir();
+    assert_eq!(
+      decide_startup(
+        dir.path(),
+        &GenerationState::Value("r1".to_string()),
+        &snapshot(vec![operation(
+          "op-1",
+          LedgerStage::Succeeded,
+          "baseline",
+          "r1"
+        )])
+      ),
+      StartupDecision::Proceed {
+        restore_disabled: None
+      }
+    );
+    // An empty but valid ledger is terminal history too.
+    assert_eq!(
+      decide_startup(
+        dir.path(),
+        &GenerationState::Baseline,
+        &snapshot(Vec::new())
+      ),
+      StartupDecision::Proceed {
+        restore_disabled: None
+      }
+    );
+  }
+
+  /// Row 8.
+  #[test]
+  fn row_8_restored_generation_records_success() {
+    let dir = dir();
+    assert_eq!(
+      decide_startup(
+        dir.path(),
+        &GenerationState::Value("r1".to_string()),
+        &snapshot(vec![operation("op-1", LedgerStage::Verifying, "o1", "r1")])
+      ),
+      StartupDecision::RecordSuccess {
+        operation_id: "op-1".to_string()
+      }
+    );
+  }
+
+  /// Row 9.
+  #[test]
+  fn row_9_original_generation_records_unsuccessful() {
+    let dir = dir();
+    assert_eq!(
+      decide_startup(
+        dir.path(),
+        &GenerationState::Value("o1".to_string()),
+        &snapshot(vec![operation("op-1", LedgerStage::Restoring, "o1", "r1")])
+      ),
+      StartupDecision::RecordUnsuccessful {
+        operation_id: "op-1".to_string()
+      }
+    );
+  }
+
+  /// Row 10.
+  #[test]
+  fn row_10_neither_generation_requires_recovery() {
+    let dir = dir();
+    assert!(matches!(
+      decide_startup(
+        dir.path(),
+        &GenerationState::Value("other".to_string()),
+        &snapshot(vec![operation("op-1", LedgerStage::Restoring, "o1", "r1")])
+      ),
+      StartupDecision::RecoveryRequired { .. }
+    ));
+  }
+
+  /// Row 11.
+  #[test]
+  fn row_11_unreadable_database_with_operation_requires_recovery() {
+    let dir = dir();
+    assert!(matches!(
+      decide_startup(
+        dir.path(),
+        &GenerationState::Unreadable("corrupt".to_string()),
+        &snapshot(vec![operation(
+          "op-1",
+          LedgerStage::NeedsRecovery,
+          "o1",
+          "r1"
+        )])
+      ),
+      StartupDecision::RecoveryRequired { .. }
+    ));
+  }
+
+  /// Row 12: terminal success never overrides a contradicting database.
+  #[test]
+  fn row_12_terminal_success_contradicted_by_the_database_fails_closed() {
+    let dir = dir();
+    assert!(matches!(
+      decide_startup(
+        dir.path(),
+        &GenerationState::Value("different".to_string()),
+        &snapshot(vec![operation("op-1", LedgerStage::Succeeded, "o1", "r1")])
+      ),
+      StartupDecision::FailClosed { .. }
+    ));
+  }
+
+  /// Row 13: matching an older restore's generation is an unsuccessful
+  /// restore of the newest operation, never a success.
+  #[test]
+  fn row_13_older_restored_generation_is_unsuccessful_for_the_newest() {
+    let dir = dir();
+    let decision = decide_startup(
+      dir.path(),
+      &GenerationState::Value("r1".to_string()),
+      &snapshot(vec![
+        operation("op-2", LedgerStage::Accepted, "r1", "r2"),
+        operation("op-1", LedgerStage::Succeeded, "o1", "r1"),
+      ]),
+    );
+    assert_eq!(
+      decision,
+      StartupDecision::RecordUnsuccessful {
+        operation_id: "op-2".to_string()
+      }
+    );
+  }
+
+  /// Row 14: the newest operation decides; older history is kept until the
+  /// record is terminal.
+  #[test]
+  fn row_14_newest_restored_generation_is_success() {
+    let dir = dir();
+    assert_eq!(
+      decide_startup(
+        dir.path(),
+        &GenerationState::Value("r2".to_string()),
+        &snapshot(vec![
+          operation("op-2", LedgerStage::Verifying, "r1", "r2"),
+          operation("op-1", LedgerStage::Succeeded, "o1", "r1"),
+        ])
+      ),
+      StartupDecision::RecordSuccess {
+        operation_id: "op-2".to_string()
+      }
+    );
+  }
+
+  /// Row 15.
+  #[test]
+  fn row_15_partially_initialized_ledger_fails_closed() {
+    let dir = dir();
+    assert!(matches!(
+      decide_startup(
+        dir.path(),
+        &GenerationState::Baseline,
+        &ControlLedgerRead::Uninitialized(
+          "the restore control ledger has schema version 0".to_string()
+        )
+      ),
+      StartupDecision::FailClosed { .. }
+    ));
+  }
+
+  /// End to end: the matrix reads the real files and applies the proven record.
+  #[test]
+  fn the_matrix_reads_and_applies_a_successful_restore() {
+    let dir = dir();
+    // A real database carrying generation R.
+    let database = dir.path().join(DATABASE_FILENAME);
+    {
+      let conn = rusqlite::Connection::open(&database).expect("db");
+      conn
+        .execute_batch("CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        .expect("settings");
+      crate::features::settings::repo::write_generation_core(&conn, "r1").expect("generation");
+    }
+    // A ledger with an unresolved operation expecting O -> R.
+    let ledger = ControlLedger::open(dir.path()).expect("ledger");
+    ledger
+      .record_accepted(&operation("op-1", LedgerStage::Verifying, "o1", "r1"))
+      .expect("accepted");
+
+    let decision = reconcile_startup(dir.path());
+    assert_eq!(
+      decision,
+      StartupDecision::RecordSuccess {
+        operation_id: "op-1".to_string()
+      }
+    );
+    apply_startup_decision(dir.path(), &decision).expect("apply");
+    let recorded = ledger.find("op-1").expect("read").expect("present");
+    assert_eq!(recorded.stage, LedgerStage::Succeeded);
+    // The next start is terminal history.
+    assert_eq!(
+      reconcile_startup(dir.path()),
+      StartupDecision::Proceed {
+        restore_disabled: None
+      }
+    );
+    // The manifest type stays part of the ledger contract.
+    let _ = ManifestEntry {
+      name: "rtwiki.sqlite".to_string(),
+      size: 1,
+      sha256: "x".to_string(),
+    };
+  }
+}

@@ -34,15 +34,14 @@ async fn a_reopen_failure_after_a_successful_rollback_is_surfaced() {
   }
   assert_eq!(fx.logger.count("error", "restore_reopen_failed"), 1);
   assert!(fx.worker.is_shutdown());
-  // Fail closed: the journal stays, so startup will not serve the corrupt DB.
-  match read_restore_journal(&fx.data_dir()) {
-    RestoreJournalRead::Valid(journal) => assert_eq!(
-      journal.stage,
-      RestoreStage::NeedsRecovery,
-      "a closed worker that cannot reopen is a recovery state"
-    ),
-    other => panic!("expected the recovery journal: {other:?}"),
-  }
+  // Fail closed: the ledger records needs-recovery.
+  let status = rtwiki_lib::features::backup::ledger_restore_status(&fx.data_dir(), None)
+    .expect("ledger status");
+  assert_eq!(
+    status.stage,
+    RestoreStage::NeedsRecovery,
+    "a closed worker that cannot reopen is a recovery state"
+  );
 }
 
 /// The same failure on the detached path requests the controlled shutdown: the
@@ -77,11 +76,8 @@ async fn a_reopen_failure_requests_shutdown_through_the_supervisor() {
     "a recovery state stops the server instead of leaving it on a dead database"
   );
   assert!(fx.worker.is_shutdown());
-  match read_restore_journal(&fx.data_dir()) {
-    RestoreJournalRead::Valid(journal) => {
-      assert_eq!(journal.stage, RestoreStage::NeedsRecovery);
-      assert_eq!(journal.operation_id, operation.id());
-    }
-    other => panic!("expected the recovery journal: {other:?}"),
-  }
+  let status = rtwiki_lib::features::backup::ledger_restore_status(&fx.data_dir(), Some(operation.id()))
+    .expect("ledger status");
+  assert_eq!(status.stage, RestoreStage::NeedsRecovery);
+  assert_eq!(status.operation_id, operation.id());
 }

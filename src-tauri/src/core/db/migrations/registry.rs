@@ -1,42 +1,45 @@
-use crate::core::error::Result;
+use crate::core::error::{CoreError, Result};
 use crate::core::logging::Logger;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::json;
-use std::sync::OnceLock;
 
 // ---------------------------------------------------------------------------
-// Required-migration set (derived from the calls, as in TypeScript)
+// Required-migration set (one authoritative list)
 // ---------------------------------------------------------------------------
 
-/// The required-migration list of the first [`run_migrations`] that
-/// completed in this process. Nothing writes it while a run is in
-/// flight, so a reader can only see the empty pre-run value or one
-/// complete list — never a partial one. A later run's identical list is
-/// discarded.
-static REQUIRED: OnceLock<Vec<String>> = OnceLock::new();
-
-/// Adds `name` to this run's local required list. Deduplicated because
-/// 008 is reached both at 007/008 entry and again from
-/// [`super::attachments::drop_stored_name`].
-pub(super) fn record_required(required: &mut Vec<String>, name: &str) {
-  if !required.iter().any(|n| n == name) {
-    required.push(name.to_string());
+/// Adds `name` to this run's required list, proving it comes exactly where
+/// [`super::MIGRATION_NAMES`] puts it. Deduplicated because 008 is reached both
+/// at 007/008 entry and again from [`super::attachments::drop_stored_name`].
+///
+/// The list is the authority, not the calls: drift between them is an error,
+/// so a migration can never be applied in an order the cold-start readers
+/// (backup validation, restore verification) do not expect.
+pub(super) fn record_required(required: &mut Vec<String>, name: &str) -> Result<()> {
+  if required.iter().any(|n| n == name) {
+    return Ok(());
+  }
+  match super::MIGRATION_NAMES.get(required.len()) {
+    Some(expected) if *expected == name => {
+      required.push(name.to_string());
+      Ok(())
+    }
+    Some(expected) => Err(CoreError::Migration(format!(
+      "migration order drifted: '{name}' ran where the authoritative list has '{expected}'"
+    ))),
+    None => Err(CoreError::Migration(format!(
+      "migration '{name}' is not in the authoritative list"
+    ))),
   }
 }
 
-/// Publishes a completed run's required list. `OnceLock::set` keeps the
-/// first completed run's list; a later run's `Err` is deliberately
-/// ignored because every run in one build derives the same list.
-pub(super) fn publish_required(required: Vec<String>) {
-  let _ = REQUIRED.set(required);
-}
-
-/// Migration names this build requires, in application order. Published
-/// once by the first completed [`run_migrations`]; **empty before any run
-/// in the process**. Derivation stays in the calls (see
-/// [`record_required`]), so it cannot drift from them.
+/// Migration names this build requires, in application order. Readable at any
+/// time, including before the first [`super::run_migrations`]: it is the one
+/// authoritative list, not a record of what a run happened to do.
 pub fn required_migration_names() -> Vec<String> {
-  REQUIRED.get().cloned().unwrap_or_default()
+  super::MIGRATION_NAMES
+    .iter()
+    .map(|name| (*name).to_string())
+    .collect()
 }
 // ---------------------------------------------------------------------------
 // applyMigration
@@ -74,7 +77,7 @@ where
       .optional()?;
     // Recorded on both paths: an already-applied migration is just as
     // much part of the required set as one applied a moment ago.
-    record_required(required, name);
+    record_required(required, name)?;
     if existing.is_some() {
       conn.execute_batch("COMMIT")?;
       logger.info(
