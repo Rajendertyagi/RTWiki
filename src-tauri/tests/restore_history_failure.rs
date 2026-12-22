@@ -7,12 +7,12 @@
 mod common;
 
 use rtwiki_lib::core::db::DbWorker;
+use rtwiki_lib::features::backup::restore_service::ControlLedger;
 use rtwiki_lib::features::backup::{
-  begin_restore_operation, create_backup, spawn_restore_for_operation, BackupOutcome, BackupSlot,
-  BeginRestoreError, RealRestoreFileOps,
+  begin_restore_operation, finish_restore_operation, BeginRestoreError, RestoreOutcome,
+  RestoreSettlement,
 };
 use std::sync::Arc;
-use std::time::Duration;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_history_write_failure_refuses_the_next_restore() {
@@ -29,53 +29,36 @@ async fn a_history_write_failure_refuses_the_next_restore() {
     .await
     .expect("worker starts"),
   );
-  // A backup the restore can consume.
-  match create_backup(
-    &worker,
-    &data_dir,
-    BackupSlot::Daily,
-    common::test_logger().as_ref(),
-  )
-  .await
-  {
-    Ok(BackupOutcome::Ok { .. }) => {}
-    other => panic!("backup failed: {other:?}"),
-  }
-  // A directory at the history record's temp name makes the durable write fail.
-  std::fs::create_dir(data_dir.join("restore-operations.json.tmp"))
-    .expect("block the history temp file");
+  ControlLedger::init_new(&data_dir).expect("control ledger");
 
   let operation = begin_restore_operation(data_dir.clone(), None)
     .await
     .expect("the restore slot is free");
-  spawn_restore_for_operation(
-    worker.clone(),
-    data_dir.clone(),
-    "rtwiki-backup-daily".to_string(),
-    common::test_logger(),
-    tokio_util::sync::CancellationToken::new(),
-    chrono::Utc::now(),
-    Arc::new(RealRestoreFileOps),
-    Duration::from_secs(10),
-    Arc::clone(&operation),
-  );
-  let settlement = operation.wait().await;
-  assert!(settlement.is_ok(), "{settlement:?}");
 
-  // The supervisor's durable write failed; it records that and refuses the
-  // next restore instead of silently losing the duplicate guarantee.
-  let deadline = std::time::Instant::now() + Duration::from_secs(10);
-  loop {
-    match begin_restore_operation(data_dir.clone(), None).await {
-      Err(BeginRestoreError::HistoryUnavailable { .. }) => break,
-      // The supervisor is still finishing its tail.
-      Err(BeginRestoreError::Overlapping { .. }) => {}
-      other => panic!("expected the history refusal, got {other:?}"),
-    }
-    assert!(
-      std::time::Instant::now() < deadline,
-      "the persistence failure was never recorded"
-    );
-    tokio::time::sleep(Duration::from_millis(10)).await;
+  // Remove the control ledger before terminal settlement so
+  // `finish_restore_operation` (`ControlLedger::open_existing`) fails closed.
+  for suffix in ["", "-wal", "-shm"] {
+    let _ = std::fs::remove_file(data_dir.join(format!("restore-control.sqlite{suffix}")));
   }
+  assert!(
+    !data_dir.join("restore-control.sqlite").exists(),
+    "control ledger must be removed before settlement"
+  );
+  operation.settle(RestoreSettlement::Finished(RestoreOutcome::Ok {
+    pre_restore_path: data_dir.join("rtwiki.pre-restore-test.sqlite"),
+  }));
+
+  let settled = finish_restore_operation(&operation).await;
+  assert!(
+    !settled,
+    "a missing control ledger at settlement must report an unsettled history write"
+  );
+
+  // The registry latched the failure and refuses the next restore instead of
+  // silently losing the duplicate guarantee.
+  match begin_restore_operation(data_dir.clone(), None).await {
+    Err(BeginRestoreError::HistoryUnavailable { .. }) => {}
+    other => panic!("expected the history refusal, got {other:?}"),
+  }
+  let _ = worker.close(std::time::Duration::from_secs(5)).await;
 }

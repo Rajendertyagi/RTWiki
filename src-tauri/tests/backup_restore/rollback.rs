@@ -307,8 +307,11 @@ async fn a_panic_after_the_worker_close_reopens_an_untouched_database() {
     .await
     .expect("the worker serves again");
   assert_eq!(page_titles(&fx.database_path()), ["Kept"]);
-  let status = rtwiki_lib::features::backup::ledger_restore_status(&fx.data_dir(), Some(operation.id()));
-  assert!(matches!(status, Some(s) if s.stage == RestoreStage::Failed || s.stage == RestoreStage::Succeeded || s.stage == RestoreStage::NeedsRecovery));
+  let status =
+    rtwiki_lib::features::backup::ledger_restore_status(&fx.data_dir(), Some(operation.id()));
+  assert!(
+    matches!(status, Some(s) if s.stage == RestoreStage::Failed || s.stage == RestoreStage::Succeeded || s.stage == RestoreStage::NeedsRecovery)
+  );
   assert!(
     !shutdown.is_cancelled(),
     "a recovered failure does not request shutdown"

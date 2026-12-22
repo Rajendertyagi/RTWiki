@@ -45,6 +45,10 @@ pub(crate) fn graceful_shutdown(app: &AppHandle, reason: &str) -> bool {
     log::warn!("Graceful shutdown ({reason}) with no shell state");
     return true;
   };
+  if state.startup_recovery.is_active() {
+    log::info!("Graceful shutdown ({reason}) deferred: startup recovery dialog is active");
+    return false;
+  }
   if state
     .shutdown_done
     .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)

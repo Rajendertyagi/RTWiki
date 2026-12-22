@@ -61,6 +61,17 @@ type WorkerThread = (
   std::sync::mpsc::Receiver<FullSaveResult>,
 );
 
+/// Whether opening the worker connection is allowed to create a missing
+/// database file. Initial startup uses [`OpenMode::CreateOrOpen`];
+/// [`DbWorker::reopen`] strictly uses [`OpenMode::OpenExisting`]
+/// (`SQLITE_OPEN_READ_WRITE` without `SQLITE_OPEN_CREATE`) so restore
+/// settlement can never silently create an empty database.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum OpenMode {
+  CreateOrOpen,
+  OpenExisting,
+}
+
 /// What is needed to (re)spawn the worker thread. Held by the handle so
 /// [`DbWorker::reopen`] can start a new thread after a restore closed the
 /// previous one, exactly as `initDatabase(dataDir)` reopens Bun's singleton.

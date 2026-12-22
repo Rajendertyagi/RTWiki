@@ -113,7 +113,9 @@ async fn the_status_route_reports_live_and_journaled_operations() {
   .expect("begin");
   // Simulate an interrupted in-flight operation: mark a stage in memory/ledger,
   // then drop the in-memory active slot by settling and finishing as needs-recovery.
-  operation.enter(RestoreStage::PreservingLiveDatabase).expect("stage");
+  operation
+    .enter(RestoreStage::PreservingLiveDatabase)
+    .expect("stage");
   operation.settle(RestoreSettlement::NeedsRecovery {
     detail: "interrupted".to_string(),
   });

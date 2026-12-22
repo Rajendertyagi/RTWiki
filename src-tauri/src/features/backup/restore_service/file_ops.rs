@@ -54,15 +54,33 @@ impl From<rusqlite::Error> for MaintenanceError {
 
 impl MaintenanceConnection {
   /// Opens `path` read-write without create and verifies the settings that
-  /// decide restore durability.
+  /// decide restore durability: `journal_mode = WAL`, `synchronous = FULL`,
+  /// `foreign_keys = ON`, and `busy_timeout`.
   pub fn open(path: &Path) -> Result<Self, MaintenanceError> {
     let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     conn.busy_timeout(Duration::from_millis(BUSY_TIMEOUT_MS as u64))?;
+    let current_mode: String = conn.query_row("PRAGMA journal_mode", [], |row| row.get(0))?;
+    let journal_mode = if current_mode.eq_ignore_ascii_case("wal") {
+      current_mode
+    } else {
+      conn.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))?
+    };
+    if !journal_mode.eq_ignore_ascii_case("wal") {
+      return Err(MaintenanceError::NotVerified(format!(
+        "the restore maintenance connection did not take journal_mode = WAL (got '{journal_mode}')"
+      )));
+    }
     conn.execute_batch("PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON")?;
     let synchronous = read_pragma(&conn, "synchronous");
     if synchronous != Some(SYNCHRONOUS_FULL) {
       return Err(MaintenanceError::NotVerified(format!(
         "the restore maintenance connection did not take synchronous = FULL (got {synchronous:?})"
+      )));
+    }
+    let foreign_keys = read_pragma(&conn, "foreign_keys");
+    if foreign_keys != Some(1) {
+      return Err(MaintenanceError::NotVerified(format!(
+        "the restore maintenance connection did not take foreign_keys = ON (got {foreign_keys:?})"
       )));
     }
     let busy_timeout = read_pragma(&conn, "busy_timeout");

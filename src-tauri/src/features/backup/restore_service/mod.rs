@@ -84,7 +84,8 @@ pub use leftovers::{
 };
 pub use native::{
   live_generation, perform_native_restore, perform_native_restore_and_signal,
-  perform_native_restore_with, spawn_native_restore_for_operation, NativeRestoreOutcome,
+  perform_native_restore_with, spawn_native_restore_for_operation, start_native_restore_operation,
+  NativeRestoreOutcome,
 };
 pub use operation::{
   begin_restore_operation, begin_restore_operation_with_candidate, finish_restore_operation,

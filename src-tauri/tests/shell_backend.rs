@@ -18,6 +18,9 @@ mod common;
 use axum::http::StatusCode;
 use axum::Router;
 use rtwiki_lib::core::config::{RuntimePaths, CLEAN_EXIT_MARKER_FILENAME};
+use rtwiki_lib::features::backup::restore_service::{
+  ControlLedger, LedgerStage, RestoreOperationRecord,
+};
 use rtwiki_lib::features::backup::{restore_gate, RestoreAdmission, RESTORE_STAGING_FILENAME};
 use rtwiki_lib::shell::backend::{
   start_backend, BackendError, BackendOptions, BackendStart, EmbeddedBackend,
@@ -199,8 +202,36 @@ async fn an_interrupted_restore_refuses_to_create_an_empty_database() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn kept_pre_restore_files_from_a_completed_restore_do_not_block_startup() {
   let fixture = Fixture::new(true);
-  // A completed restore keeps its previous database; the live one exists.
-  drop(rusqlite::Connection::open(&fixture.paths.database_path).expect("live database"));
+  // A completed restore keeps its previous database; the live one exists and
+  // the control ledger records the completed operation.
+  let ledger = ControlLedger::init_new(&fixture.paths.data_dir).expect("control ledger");
+  let rec = RestoreOperationRecord::accepted(
+    "11111111-1111-4111-8111-111111111111".to_string(),
+    "baseline".to_string(),
+    "gen-completed".to_string(),
+    None,
+    "2026-01-01T00:00:00.000Z",
+  );
+  ledger.record_accepted(&rec).expect("accepted");
+  ledger
+    .record_terminal(
+      &rec.operation_id,
+      LedgerStage::Succeeded,
+      None,
+      "2026-01-01T00:00:01.000Z",
+    )
+    .expect("succeeded");
+  let mut conn = rusqlite::Connection::open(&fixture.paths.database_path).expect("live database");
+  std::fs::create_dir_all(&fixture.paths.attachments_dir).expect("attachments dir");
+  rtwiki_lib::core::db::migrations::run_migrations(
+    &mut conn,
+    &fixture.paths.attachments_dir,
+    common::test_logger().as_ref(),
+  )
+  .expect("migrations");
+  rtwiki_lib::features::settings::repo::write_generation_core(&conn, "gen-completed")
+    .expect("write generation");
+  drop(conn);
   std::fs::write(
     fixture
       .paths
@@ -246,6 +277,7 @@ async fn an_interrupted_staged_restore_refuses_to_create_an_empty_database() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_stale_staged_candidate_with_a_live_database_does_not_block_startup() {
   let fixture = Fixture::new(true);
+  ControlLedger::init_new(&fixture.paths.data_dir).expect("control ledger");
   drop(rusqlite::Connection::open(&fixture.paths.database_path).expect("live database"));
   std::fs::write(
     fixture.paths.data_dir.join(RESTORE_STAGING_FILENAME),

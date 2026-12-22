@@ -41,9 +41,8 @@ use super::backup_service::{
 };
 use super::models::{BackupOutcome, BackupSlot};
 use super::restore_service::{
-  begin_restore_operation_with_candidate, default_restore_deadline, inspect_backup,
-  ledger_restore_status, live_restore_status, spawn_native_restore_for_operation,
-  BeginRestoreError, RealRestoreFileOps, RestoreOperationStatus,
+  default_restore_deadline, inspect_backup, ledger_restore_status, live_restore_status,
+  start_native_restore_operation, BeginRestoreError, RealRestoreFileOps, RestoreOperationStatus,
 };
 use super::schedule::due_slots_from_settings;
 use crate::core::config::SHUTDOWN_TOKEN_HEADER;
@@ -396,34 +395,27 @@ async fn post_restore(State(state): State<Arc<AppState>>, req: Request<Body>) ->
     Err(response) => return response,
   };
 
-  // The operation is claimed and its acceptance journaled before the 202 is
-  // answered. An overlapping restore is refused, never queued; a repeated
-  // operation id is refused even after the first one finished.
-  let operation = match begin_restore_operation_with_candidate(
-    state.config.data_dir.clone(),
-    request.operation_id,
-    Some(request.filename.clone()),
-  )
-  .await
-  {
-    Ok(operation) => operation,
-    Err(error) => return begin_restore_refusal(&state, &error),
-  };
-  let operation_id = operation.id().to_string();
-  // The supervisor owns the restore from here: it runs on its own task, so a
-  // client disconnect cannot cancel a swap, and it requests shutdown itself on
-  // success or recovery.
-  spawn_native_restore_for_operation(
+  // Durable acceptance and supervisor handoff run inside a detached
+  // coordinator task, so a client disconnect mid-admission cannot strand
+  // REGISTRY.active or an accepted ledger row. An overlapping restore is
+  // refused, never queued; a repeated operation id is refused even after the
+  // first one finished.
+  let operation_id = match start_native_restore_operation(
     state.db.clone(),
     state.config.data_dir.clone(),
     request.filename,
+    request.operation_id,
     state.logger.clone(),
     state.shutdown_signal.clone(),
     chrono::Utc::now(),
     Arc::new(RealRestoreFileOps),
     default_restore_deadline(),
-    operation,
-  );
+  )
+  .await
+  {
+    Ok(operation_id) => operation_id,
+    Err(error) => return begin_restore_refusal(&state, &error),
+  };
   state.logger.info(
     "Restore accepted",
     &[

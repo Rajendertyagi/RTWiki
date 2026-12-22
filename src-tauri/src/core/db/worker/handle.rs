@@ -1,5 +1,7 @@
 use super::thread::{join_bounded, spawn_thread, wait_for_detached};
-use super::{CloseResult, DbWorker, Job, LifecycleState, WorkerCore, WorkerSpec, WorkerThread};
+use super::{
+  CloseResult, DbWorker, Job, LifecycleState, OpenMode, WorkerCore, WorkerSpec, WorkerThread,
+};
 use crate::core::db::checkpoint::{full_save_to_main_file, FullSaveResult};
 use crate::core::error::{CoreError, Result};
 use crate::core::logging::SharedLogger;
@@ -272,14 +274,14 @@ impl WorkerCore {
 
   /// Spawns a worker thread from the stored spec and installs its slots. The
   /// caller must own the lifecycle in `Reopening`.
-  fn spawn_from_spec(&self) -> Result<std::sync::mpsc::Receiver<Result<()>>> {
+  fn spawn_from_spec(&self, open_mode: OpenMode) -> Result<std::sync::mpsc::Receiver<Result<()>>> {
     let spec = self
       .spec
       .lock()
       .map_err(|_| CoreError::WorkerShutdown)?
       .clone()
       .ok_or(CoreError::WorkerShutdown)?;
-    let (sender, handle, startup_rx, done_rx) = spawn_thread(spec);
+    let (sender, handle, startup_rx, done_rx) = spawn_thread(spec, open_mode);
     *self.sender.lock().map_err(|_| CoreError::WorkerShutdown)? = Some(sender);
     *self.handle.lock().map_err(|_| CoreError::WorkerShutdown)? = Some((handle, done_rx));
     Ok(startup_rx)
@@ -299,7 +301,7 @@ impl WorkerCore {
       }
       *state = LifecycleState::Reopening;
     }
-    let startup_rx = match self.spawn_from_spec() {
+    let startup_rx = match self.spawn_from_spec(OpenMode::CreateOrOpen) {
       Ok(rx) => rx,
       Err(err) => {
         self.settle_lifecycle(LifecycleState::Closed);
@@ -798,8 +800,10 @@ impl WorkerCore {
   }
 
   /// Spawns and waits for startup while owning the lifecycle in `Reopening`.
+  /// Reopen strictly uses [`OpenMode::OpenExisting`] so a missing database is
+  /// never silently created during restore settlement.
   async fn spawn_and_wait_async(self: &Arc<Self>) -> Result<()> {
-    let startup_rx = match self.spawn_from_spec() {
+    let startup_rx = match self.spawn_from_spec(OpenMode::OpenExisting) {
       Ok(rx) => rx,
       Err(err) => {
         self.settle_lifecycle(LifecycleState::Closed);

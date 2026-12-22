@@ -263,11 +263,16 @@ fn open_control_connection_with_flags(
   writable: bool,
   open_context: &str,
 ) -> Result<Connection, String> {
-  let conn = Connection::open_with_flags(path, flags)
-    .map_err(|err| format!("{open_context}: {err}"))?;
+  let conn =
+    Connection::open_with_flags(path, flags).map_err(|err| format!("{open_context}: {err}"))?;
   conn
     .busy_timeout(Duration::from_millis(BUSY_TIMEOUT_MS as u64))
     .map_err(|err| format!("the restore control ledger busy timeout failed: {err}"))?;
+  if !writable {
+    conn
+      .execute_batch("PRAGMA query_only = ON")
+      .map_err(|err| format!("the restore control ledger query_only setting failed: {err}"))?;
+  }
   if writable {
     let mode: String = conn
       .query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))
@@ -296,24 +301,52 @@ fn open_control_connection_with_flags(
       "the restore control ledger did not take synchronous = FULL (got {synchronous:?})"
     ));
   }
+  let foreign_keys = read_pragma(&conn, "foreign_keys");
+  if foreign_keys != Some(1) {
+    return Err(format!(
+      "the restore control ledger did not take foreign_keys = ON (got {foreign_keys:?})"
+    ));
+  }
+  let busy_timeout = read_pragma(&conn, "busy_timeout");
+  if busy_timeout != Some(BUSY_TIMEOUT_MS) {
+    return Err(format!(
+      "the restore control ledger did not take busy_timeout = {BUSY_TIMEOUT_MS} (got {busy_timeout:?})"
+    ));
+  }
   Ok(conn)
 }
 
 /// The one connection factory. Every control-ledger connection goes through
-/// it, so WAL + `synchronous = FULL` is applied (and verified) in one place and
-/// never per-call.
+/// it, so WAL + `synchronous = FULL` + `foreign_keys = ON` + `busy_timeout` are
+/// applied and verified in one place and never per-call.
+///
+/// For read-only inspection (`writable == false`), opens an existing WAL file
+/// with `SQLITE_OPEN_READ_WRITE` (never `CREATE`) plus `PRAGMA query_only = ON`
+/// so SQLite can complete WAL recovery after a hard crash; falls back to
+/// `SQLITE_OPEN_READ_ONLY` only if the OS denies write access.
 pub fn open_control_connection(path: &Path, writable: bool) -> Result<Connection, String> {
-  let flags = if writable {
-    OpenFlags::SQLITE_OPEN_READ_WRITE
-  } else {
-    OpenFlags::SQLITE_OPEN_READ_ONLY
-  };
-  open_control_connection_with_flags(
+  if writable {
+    return open_control_connection_with_flags(
+      path,
+      OpenFlags::SQLITE_OPEN_READ_WRITE,
+      true,
+      "the restore control ledger cannot be opened",
+    );
+  }
+  match open_control_connection_with_flags(
     path,
-    flags,
-    writable,
+    OpenFlags::SQLITE_OPEN_READ_WRITE,
+    false,
     "the restore control ledger cannot be opened",
-  )
+  ) {
+    Ok(conn) => Ok(conn),
+    Err(_) => open_control_connection_with_flags(
+      path,
+      OpenFlags::SQLITE_OPEN_READ_ONLY,
+      false,
+      "the restore control ledger cannot be opened",
+    ),
+  }
 }
 
 /// The one table. `manifest` is JSON text of [`ManifestEntry`] values; every
@@ -339,9 +372,22 @@ fn db_error(context: &str, err: rusqlite::Error) -> String {
   format!("{context}: {err}")
 }
 
-fn parse_manifest(raw: Option<String>) -> Option<Vec<ManifestEntry>> {
-  let raw = raw?;
-  serde_json::from_str(&raw).ok()
+/// Parses the JSON quarantine manifest stored in the ledger. Malformed JSON
+/// fails closed (never silently downgraded to `None`).
+fn parse_manifest(raw: Option<String>) -> rusqlite::Result<Option<Vec<ManifestEntry>>> {
+  let Some(raw) = raw else {
+    return Ok(None);
+  };
+  serde_json::from_str(&raw).map(Some).map_err(|err| {
+    rusqlite::Error::FromSqlConversionFailure(
+      9,
+      rusqlite::types::Type::Text,
+      Box::new(std::io::Error::new(
+        std::io::ErrorKind::InvalidData,
+        format!("corrupt quarantine manifest JSON: {err}"),
+      )),
+    )
+  })
 }
 
 fn row_to_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<RestoreOperationRecord> {
@@ -358,7 +404,7 @@ fn row_to_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<RestoreOperationRe
     preserved_sha256: row.get(6)?,
     preserved_size: row.get::<_, Option<i64>>(7)?.map(|size| size as u64),
     quarantine_filename: row.get(8)?,
-    manifest: parse_manifest(row.get(9)?),
+    manifest: parse_manifest(row.get(9)?)?,
     detail: row.get(10)?,
     created_at: row.get(11)?,
     updated_at: row.get(12)?,
@@ -466,6 +512,44 @@ pub struct ControlLedger {
 }
 
 impl ControlLedger {
+  /// Opens an **existing** verified control ledger for writing without
+  /// `SQLITE_OPEN_CREATE`. A missing ledger is refused (never silently
+  /// recreated as empty history) and a latched write failure refuses every
+  /// later use in this process.
+  pub fn open_existing(data_dir: &Path) -> Result<Self, String> {
+    if data_dir.as_os_str().is_empty() {
+      return Err("there is no data directory for the restore control ledger".to_string());
+    }
+    let path = control_ledger_path(data_dir);
+    if let Some(detail) = latched_write_failure(&path) {
+      return Err(format!(
+        "the restore control ledger is unavailable after an earlier write failure: {detail}"
+      ));
+    }
+    if !path.exists() {
+      return Err(
+        "the restore control ledger is missing; refusing to recreate an empty history".to_string(),
+      );
+    }
+    let conn = open_control_connection_with_flags(
+      &path,
+      OpenFlags::SQLITE_OPEN_READ_WRITE,
+      true,
+      "the restore control ledger cannot be opened",
+    )?;
+    verify_ledger(&conn).map_err(|fault| match fault {
+      ControlLedgerRead::Uninitialized(detail) | ControlLedgerRead::Unusable(detail) => detail,
+      _ => "the restore control ledger cannot be used".to_string(),
+    })?;
+    Ok(Self { path })
+  }
+
+  /// Initializes a brand-new control ledger when startup reconciliation has
+  /// confirmed no restore evidence exists, or opens an existing verified one.
+  pub fn init_new(data_dir: &Path) -> Result<Self, String> {
+    Self::open(data_dir)
+  }
+
   /// Opens the ledger for writing, creating it only when the file is truly
   /// absent. An existing unusable ledger is refused - it is never reset - and
   /// a latched write failure refuses every later use in this process.
@@ -576,7 +660,8 @@ impl ControlLedger {
   }
 
   /// Moves an operation to a non-terminal stage (or records its detail),
-  /// updating only while it has not settled. Returns whether a row changed.
+  /// updating only while it has not settled. Fails closed when zero rows are
+  /// updated (missing or already-settled operation).
   pub fn update_stage(
     &self,
     operation_id: &str,
@@ -590,7 +675,10 @@ impl ControlLedger {
          WHERE operation_id = ?1 AND stage NOT IN ('succeeded', 'failed')",
         params![operation_id, stage.as_str(), detail, now],
       )?;
-      Ok(changed > 0)
+      if changed == 0 {
+        return Err(rusqlite::Error::QueryReturnedNoRows);
+      }
+      Ok(true)
     })
   }
 
@@ -704,23 +792,51 @@ impl ControlLedger {
       "UPDATE restore_operations SET stage = ?2, detail = COALESCE(?3, detail), updated_at = ?4 \
        WHERE operation_id = ?1 AND {condition}"
     );
-    let changed = self.write("the restore outcome could not be recorded", |conn| {
-      let changed = conn.execute(&sql, params![operation_id, stage.as_str(), detail, now])?;
-      Ok(changed > 0)
-    })?;
-    if changed {
-      // Bounded retention: only terminal rows are pruned, newest kept.
-      let _ = self.write("the restore history could not be pruned", |conn| {
+    self.write("the restore outcome could not be recorded", |conn| {
+      conn.execute_batch("BEGIN IMMEDIATE")?;
+      let outcome = (|| -> rusqlite::Result<bool> {
+        let changed = conn.execute(&sql, params![operation_id, stage.as_str(), detail, now])?;
+        if changed == 0 {
+          // Zero rows affected: allow an idempotent repeat of the exact same
+          // terminal stage, but fail closed if the row is missing or holds a
+          // conflicting terminal stage.
+          let existing_stage: Option<String> = conn
+            .query_row(
+              "SELECT stage FROM restore_operations WHERE operation_id = ?1",
+              params![operation_id],
+              |row| row.get(0),
+            )
+            .optional()?;
+          if existing_stage.as_deref() == Some(stage.as_str()) {
+            return Ok(false);
+          }
+          return Err(rusqlite::Error::QueryReturnedNoRows);
+        }
+        // Bounded retention in the same transaction: only terminal rows are
+        // pruned, newest kept, and the newest `succeeded` row is always exempt
+        // so startup generation verification never loses the latest committed
+        // generation `R`.
         conn.execute(
           "DELETE FROM restore_operations WHERE stage IN ('succeeded', 'failed') AND \
              operation_id NOT IN (SELECT operation_id FROM restore_operations \
-               WHERE stage IN ('succeeded', 'failed') ORDER BY rowid DESC LIMIT ?1)",
+               WHERE stage IN ('succeeded', 'failed') ORDER BY rowid DESC LIMIT ?1) AND \
+             operation_id NOT IN (SELECT operation_id FROM restore_operations \
+               WHERE stage = 'succeeded' ORDER BY rowid DESC LIMIT 1)",
           params![RESTORE_CONTROL_RETAINED_OPERATIONS as i64],
         )?;
-        Ok(())
-      });
-    }
-    Ok(changed)
+        Ok(true)
+      })();
+      match outcome {
+        Ok(changed) => {
+          conn.execute_batch("COMMIT")?;
+          Ok(changed)
+        }
+        Err(err) => {
+          let _ = conn.execute_batch("ROLLBACK");
+          Err(err)
+        }
+      }
+    })
   }
 
   /// One operation by id, from disk. Uses a read-write (no-create) connection
@@ -906,10 +1022,10 @@ mod tests {
       snapshot.newest_success().map(|op| op.operation_id.as_str()),
       Some("op-1")
     );
-    // A second terminal write never overwrites the first.
-    ledger
+    // A contradictory terminal write fails closed and never overwrites the first.
+    assert!(ledger
       .record_terminal("op-2", LedgerStage::Succeeded, None, "t3")
-      .expect("ignored");
+      .is_err());
     assert_eq!(
       ledger.find("op-2").expect("read").map(|op| op.stage),
       Some(LedgerStage::NeedsRecovery)
@@ -1000,6 +1116,111 @@ mod tests {
     assert_eq!(
       operation.quarantine_filename.as_deref(),
       Some("rtwiki.restore-quarantine-1")
+    );
+  }
+
+  /// C4: `open_existing` refuses a missing ledger and never creates the file.
+  #[test]
+  fn c4_open_existing_refuses_missing_ledger_without_creating_it() {
+    let dir = TempDir::new("c4-open-existing");
+    let err = ControlLedger::open_existing(dir.path()).expect_err("missing ledger must fail");
+    assert!(err.contains("missing"), "{err}");
+    assert!(
+      !control_ledger_path(dir.path()).exists(),
+      "open_existing must never create the ledger file"
+    );
+  }
+
+  /// H2: malformed manifest JSON fails closed instead of silently reading as None.
+  #[test]
+  fn h2_corrupt_manifest_json_fails_closed() {
+    let dir = TempDir::new("h2-corrupt-manifest");
+    let ledger = ControlLedger::init_new(dir.path()).expect("init");
+    ledger
+      .record_accepted(&record("op-1", LedgerStage::NeedsRecovery))
+      .expect("accepted");
+    let conn = open_control_connection(&control_ledger_path(dir.path()), true).expect("conn");
+    conn
+      .execute(
+        "UPDATE restore_operations SET manifest = '{not-valid-json' WHERE operation_id = 'op-1'",
+        [],
+      )
+      .expect("corrupt manifest");
+    drop(conn);
+    assert!(
+      matches!(
+        inspect_control_ledger(dir.path()),
+        ControlLedgerRead::Unusable(_)
+      ),
+      "corrupt manifest JSON must fail closed as Unusable"
+    );
+  }
+
+  /// H3: 0-row `update_stage` and `record_terminal` fail closed, while an
+  /// idempotent repeat of the exact same terminal stage returns `Ok(false)`.
+  #[test]
+  fn h3_zero_row_updates_fail_closed_and_idempotent_terminal_repeats_succeed() {
+    let dir1 = TempDir::new("h3-missing-stage");
+    let ledger1 = ControlLedger::init_new(dir1.path()).expect("init");
+    assert!(
+      ledger1
+        .update_stage("does-not-exist", LedgerStage::Staged, None, "t1")
+        .is_err(),
+      "0-row update_stage must fail closed"
+    );
+
+    let dir2 = TempDir::new("h3-idempotent-terminal");
+    let ledger2 = ControlLedger::init_new(dir2.path()).expect("init");
+    ledger2
+      .record_accepted(&record("op-1", LedgerStage::Accepted))
+      .expect("accepted");
+    assert!(ledger2
+      .record_terminal("op-1", LedgerStage::Failed, Some("boom"), "t1")
+      .expect("first terminal write"));
+    // Exact same terminal stage is idempotent (`Ok(false)`).
+    assert!(!ledger2
+      .record_terminal("op-1", LedgerStage::Failed, Some("boom"), "t2")
+      .expect("idempotent repeat"));
+    // Conflicting terminal stage fails closed.
+    assert!(
+      ledger2
+        .record_terminal("op-1", LedgerStage::Succeeded, None, "t3")
+        .is_err(),
+      "conflicting terminal write must fail closed"
+    );
+  }
+
+  /// H4: retention pruning never deletes the newest `Succeeded` row even when
+  /// more than `RESTORE_CONTROL_RETAINED_OPERATIONS` `Failed` rows follow it.
+  #[test]
+  fn h4_retention_preserves_newest_succeeded_past_many_failed_rows() {
+    let dir = TempDir::new("h4-retain-success");
+    let ledger = ControlLedger::init_new(dir.path()).expect("init");
+    ledger
+      .record_accepted(&record("op-success", LedgerStage::Accepted))
+      .expect("accepted");
+    ledger
+      .record_terminal("op-success", LedgerStage::Succeeded, None, "t0")
+      .expect("succeeded");
+
+    for index in 0..(RESTORE_CONTROL_RETAINED_OPERATIONS + 10) {
+      let id = format!("op-fail-{index}");
+      ledger
+        .record_accepted(&record(&id, LedgerStage::Accepted))
+        .expect("accepted");
+      ledger
+        .record_terminal(&id, LedgerStage::Failed, Some("refused"), "t")
+        .expect("failed");
+    }
+
+    let snapshot = match inspect_control_ledger(dir.path()) {
+      ControlLedgerRead::Ready(snapshot) => snapshot,
+      other => panic!("expected Ready snapshot: {other:?}"),
+    };
+    assert_eq!(
+      snapshot.newest_success().map(|op| op.operation_id.as_str()),
+      Some("op-success"),
+      "the newest Succeeded row must survive retention pruning"
     );
   }
 }

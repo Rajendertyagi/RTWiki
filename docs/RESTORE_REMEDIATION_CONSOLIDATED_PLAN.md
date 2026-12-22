@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| **Status** | **Awaiting independent review (revision 3, after the second consolidated-plan audit).** No implementation starts until this revision is reviewed and accepted. |
+| **Status** | **Package 1 remediation implemented and verified green (Groups 1–3 complete after NO GO audit of commit `7d964f9`; ready for independent Package 1 re-audit).** Release gate remains blocked until Package 1 re-audit passes and Packages 2–3 complete. |
 | **Date** | 2026-12-22 |
 | **Branch** | `feature/rust-backend-migration` |
 | **Related ADR** | [ADR-061](adr/ADR-061-sqlite-native-restore-and-control-ledger.md) (Proposed) |
@@ -22,7 +22,8 @@ This document is the one authoritative record for the restore remediation. It co
 | Phase 1 end-to-end audit | Session report: NO GO (2 critical / 8 high / 5 medium) |
 | Restore spike audit | Session report: APPROVED after one fix round (E1-E13 in both spike modes) |
 | Ledger spike audit | Session report: APPROVED (SQLite control ledger preferred) |
-| Consolidated-plan audit | Session report: GO WITH CHANGES (architecture) / NO GO (implementation plan) - the corrections in this revision |
+| Consolidated-plan audit | Session report: GO WITH CHANGES (architecture) / NO GO (implementation plan) - resolved in revision 3 |
+| Package 1 implementation audit (`7d964f9`) | Session report: **NO GO — Corrections required** (4 Critical, 8 High, 6 Medium + `rustfmt` gate); remediation plan in §17 |
 
 The spikes ran on Windows against the pinned toolchain - `rusqlite 0.43.0`, bundled SQLite 3.54.1, Tokio 1.53.1, Tokio-util 0.7.19, Tauri 2.12.7. The reports are now in the repository. The full spike harness source remains on the owner's machine at the paths above; checking it in is an open owner decision (§13), because the repository cleanup deliberately removed spike crates.
 
@@ -318,9 +319,9 @@ The spike harnesses are **not** checked in by decision: the important experiment
 ## 15. Rollout
 
 1. ~~Independent review of this revision.~~ (Done)
-2. ~~Package 1 -> audit -> commit.~~ (Done 2026-12-22: SQLite control ledger, native Online Backup API restore pipeline, startup reconciliation matrix, recorded-artifact recovery, and `POST /api/backup/restore` switched to `spawn_native_restore_for_operation`; all `restore_service::` and `backup_restore` tests green.)
+2. Package 1 (`7d964f9` audited **NO GO**) -> **Package 1 Remediation (§17: Groups 1–3)** -> independent re-audit -> commit.
 3. Package 2 -> audit -> commit.
-4. Package 3 -> audit -> commit.
+4. Package 3 -> audit -> commit (release gate stays blocked until Packages 1–3 operate together cleanly).
 5. Activation cleanup: port remaining legacy `backup_restore` integration tests to `native.rs` and delete `perform.rs` + `RestoreOperation::new`.
 6. Packages A/B (baseline schema + compatibility removals) -> audits -> commits.
 7. Phase 2.
@@ -334,3 +335,64 @@ The Phase 1 section of [RTWiki_Frontend_Rust_Integration_Durability_Plan.md](RTW
 - The two restore JSON records and the filesystem swap in the normal restore path.
 
 Historical ADR text is not rewritten; the supersession is recorded here and in the plan annotation.
+
+## 17. Package 1 Audit Remediation Plan (Commit `7d964f9` -> Re-Audit Gate)
+
+An independent source audit of commit `7d964f9` confirmed the ADR-061 architecture and SQLite Online Backup API choice, but returned **NO GO** on the Package 1 implementation due to 4 Critical (`C1–C4`), 8 High (`H1–H8`), and 6 Medium (`M1–M6`) defects plus a `cargo fmt` CI failure. Every finding below was verified directly against source files and mapped to the official SQLite (`3.54.1`), `rusqlite` (`0.43.0`), Tokio (`1.53.1`), and Tauri (`2.12.7`) APIs — with zero new dependencies, no second worker/pool, and no legacy compatibility baggage.
+
+### 17.1 Official-API Remediation Matrix
+
+| ID | Severity | Verified Source | Root Defect | Durable Official-API Fix |
+|---|---|---|---|---|
+| **C1** | Critical | `native.rs:799-803, 941-958`; `reconciliation.rs:217-250`; `shell/backend/start.rs:143-188` | Startup reconciliation can promote an unresolved or `NeedsRecovery` operation to `RecordSuccess` on generation match alone without re-running full verification or honoring `quarantine_filename`. | SQLite docs (`pragma.html`) state `PRAGMA integrity_check` does **not** detect foreign-key violations. Never promote `NeedsRecovery` or any record with `quarantine_filename` to success; complete/resume exceptional recovery first. For other unresolved operations, run full `prove_database` (`PRAGMA integrity_check` + `PRAGMA foreign_key_check` + required schema + generation) before deciding `RecordSuccess` (`R`) or `RecordFailed` (`O`), and persist success only after proof passes. |
+| **C2** | Critical | `native.rs:732-748`; `recovery.rs:43-99` | `preserved_sha256` and `preserved_size` are stored in the ledger but ignored by `RecordedRecovery` and `recover_recorded_database`. | Carry `preserved_sha256` and `preserved_size` on `RecordedRecovery`. Before moving or restoring any file, verify exact filename, `metadata.len() == preserved_size`, streaming SHA-256 == `preserved_sha256`, generation `O`, and full `prove_database`. Fail closed on any mismatch. |
+| **C3** | Critical | `native.rs:702-709, 866-910, 1064-1103`; `core/db/worker/thread.rs:43` | `DbWorker` uses `Connection::open` (`SQLITE_OPEN_CREATE`), so restore settlement can silently create an empty DB if missing; failed `worker.reopen()` can still settle as ordinary `Failed`. | SQLite `sqlite3_open_v2` / `rusqlite::Connection::open_with_flags` (`c3ref/open.html`): add `OpenMode::{CreateOrOpen, OpenExisting}` to `core/db/worker`. Fresh startup uses `CreateOrOpen`; `DbWorker::reopen()` strictly uses `OpenExisting` (`SQLITE_OPEN_READ_WRITE` without `SQLITE_OPEN_CREATE`). In `settle_maintenance`, prove the original DB (`prove_database` with generation `O`) before reopening, and require confirmed reopen readiness before returning ordinary `Failed`; any proof or reopen failure settles as `NeedsRecovery`. |
+| **C4** | Critical | `reconciliation.rs:69-93, 127-140`; `leftovers.rs:79-126`; `ledger.rs:472-514` | `has_restore_evidence` ignores preserved/staged files when `rtwiki.sqlite` exists and ignores quarantine dirs; `ControlLedger::open` silently creates a missing ledger at runtime. | Separate `ControlLedger::init_new` (`SQLITE_OPEN_READ_WRITE | SQLITE_OPEN_CREATE`) from `ControlLedger::open_existing` (`SQLITE_OPEN_READ_WRITE` only). Runtime restore/status paths call `open_existing` and fail closed if missing. Startup allows `init_new` only when zero restore evidence exists across all preserved snapshots, staged candidates, quarantine dirs, and non-baseline generation markers (regardless of whether `rtwiki.sqlite` is present). |
+| **H1** | High | `routes.rs:402-442`; `ADR-061:31-33` | `POST /api/backup/restore` switched to native restore before Packages 2–3 finished. | Do **not** revert to the broken filesystem swap. Keep the release gate explicitly blocked until Package 1 re-audit + Packages 2–3 complete, then remove `perform.rs` + `RestoreOperation::new` at Activation Cleanup. |
+| **H2** | High | `recovery.rs:102-137, 190-268`; `ledger.rs:342-345`; `reconciliation.rs:217-250` | `parse_manifest` swallows malformed JSON as `None`; `verify_manifest` skips unexpected-file checks when `manifest_complete` is true; startup can bypass unfinished quarantine; recovery skips restore if an existing live file passes `prove_database`. | Make `parse_manifest` return `Result<Option<QuarantineManifest>, LedgerError>` (fail closed on corrupt JSON). Always scan quarantine dir for unexpected files even when `manifest_complete == true`. Block normal startup while any quarantine is unfinished. Always run Backup API restore + full `prove_database` during recorded recovery rather than short-circuiting on an existing file. |
+| **H3** | High | `ledger.rs:690-723`; `native.rs:849-860`; `operation.rs:635-638` | 0-row `UPDATE`s (`Ok(false)`) in `update_stage`, `record_terminal`, and `resolve_terminal` are silently ignored. | `rusqlite::Connection::execute` returns exact `sqlite3_changes` row count (`docs.rs/rusqlite`). Return an explicit `LedgerError` on `0` affected rows and latch failure / `NeedsRecovery` in callers. |
+| **H4** | High | `ledger.rs:711-721`; `reconciliation.rs:158-182` | Retention pruning (`LIMIT RESTORE_CONTROL_RETAINED_OPERATIONS`) can delete the newest `Succeeded` row after many `Failed` rows, breaking startup generation checks. | Exempt the newest `Succeeded` row (in addition to unresolved rows) in the retention `DELETE` predicate so the latest committed generation `R` is never pruned. |
+| **H5** | High | `operation.rs:497-504`; `native.rs:269-289` | `read_original_generation` coerces `Absent`/`Unreadable` to `GENERATION_BASELINE`. | Fail closed whenever the live database generation is absent or unreadable instead of silently substituting `GENERATION_BASELINE`. (An open, readable database whose `settings` table has no generation row is legitimately `GENERATION_BASELINE` - the first-restore case; only `Absent`/`Unreadable` fail closed.) |
+| **H6** | High | `native.rs:325-362`; `validation.rs:179-251` | Candidate `PRAGMA page_size` is not checked against the live DB before closing `DbWorker`. | SQLite docs (`c3ref/backup_finish.html`) specify `sqlite3_backup_step()` fails with `SQLITE_READONLY` if destination is in WAL mode and source/destination page sizes differ. Read `PRAGMA page_size` on both live DB (via `DbWorker`) and staged candidate during pre-close validation; refuse with a typed validation error on mismatch before closing `DbWorker`. |
+| **H7** | High | `desktop/backend.rs:50-53`; `desktop/lifecycle.rs:62-103` | `graceful_shutdown` ignores active `state.startup_recovery` dialogs. | Using Tauri 2 `RunEvent::ExitRequested` + `api.prevent_exit()` (`docs.rs/tauri/2.12.7`), check `state.startup_recovery` in `desktop/lifecycle.rs` so quit/exit cannot collide with an active startup recovery dialog. |
+| **H8** | High | `operation.rs:530-606`; `native.rs:1015-1048` | `begin_restore_operation_with_candidate` (`spawn_blocking`) + `spawn_native_restore_for_operation` is not cancellation-safe if the HTTP handler future drops mid-await. | Tokio docs (`JoinHandle::abort`) confirm started `spawn_blocking` tasks cannot be aborted and dropping a `JoinHandle` detaches. Run acceptance + supervisor handoff inside one `tokio::spawn`-owned coordinator that replies to the HTTP handler via `tokio::sync::oneshot`: if the HTTP client disconnects mid-request, the spawned owner still cleanly either releases the slot on error or runs the supervisor to terminal settlement. |
+| **M1** | Medium | `native.rs:827-830` | `let _ = maintenance.close();` discards close errors on non-success paths before reopening `DbWorker`. | Check `rusqlite::Connection::close()` (`Result<(), (Connection, Error)>`) on all paths before reopening `DbWorker`; if close fails, settle as `NeedsRecovery` rather than reopening alongside an unclosed handle. |
+| **M2** | Medium | `native.rs:329-340` | Staged validation checks `byte_size` but not recorded SHA-256. | Verify the staged candidate's SHA-256 against `candidate_sha256` before closing `DbWorker`. |
+| **M3** | Medium | `native.rs:569-582` | `run_backup` retry budget ignores SQLite's internal `busy_timeout`. | `sqlite3_backup_step()` returns transient `SQLITE_BUSY`/`SQLITE_LOCKED` (`c3ref/backup_finish.html`). Govern retries with a single monotonic `Instant` wall-clock deadline and bounded `busy_timeout`, sleeping briefly only on transient lock errors while time remains. |
+| **M4** | Medium | `native.rs:168, 360, 849` | Synchronous `ControlLedger` I/O runs directly on Tokio async worker threads. | Offload all `ControlLedger` calls from async functions in `native.rs` to `tokio::task::spawn_blocking`. |
+| **M5** | Medium | `perform.rs`; legacy `backup_restore` tests | Legacy swap implementation and tests still present in tree. | Scheduled for Activation Cleanup right after Packages 2–3 (port remaining meaningful tests to `native.rs`, then delete `perform.rs` + `RestoreOperation::new`). |
+| **M6** | Medium | `file_ops.rs:58-74` | `MaintenanceConnection::open` verifies `synchronous = FULL` and `busy_timeout`, but not `journal_mode = WAL` or `foreign_keys = ON`. | SQLite docs (`pragma.html`) confirm `foreign_keys` defaults to OFF per connection. Explicitly set and read back `journal_mode = WAL`, `synchronous = FULL`, `foreign_keys = ON` (`1`), and `busy_timeout` in `MaintenanceConnection::open`. |
+| **CI** | Gate | Workspace formatting | GitHub Actions Rust debug gate failed on `cargo fmt --all -- --check`. | Run `cargo fmt --all` and verify `cargo fmt --all -- --check` before commit. |
+
+### 17.2 Grouped Execution Plan
+
+Each group was implemented, line-by-line audited, and verified with Cargo before advancing:
+
+1. **[DONE] Group 1 — Database Settlement, Verification & Reopen Safety (`C1`, `C3`, `H6`, `M1`, `M2`, `M3`, `M4`, `M6`)**
+   - `src-tauri/src/core/db/worker/{thread.rs, handle.rs, mod.rs}`: Added `OpenMode::{CreateOrOpen, OpenExisting}` using `Connection::open_with_flags`; enforced `OpenExisting` on `reopen()`.
+   - `src-tauri/src/features/backup/restore_service/file_ops.rs`: Verified `journal_mode = WAL`, `foreign_keys = ON`, `synchronous = FULL`, and `busy_timeout` in `MaintenanceConnection::open`.
+   - `src-tauri/src/features/backup/restore_service/{generation.rs, verify.rs}` & `validation.rs`: Added `open_readonly_wal_safe` (`SQLITE_OPEN_READ_WRITE` without `CREATE` + `PRAGMA query_only = ON`, fallback `SQLITE_OPEN_READ_ONLY`) so crashed WAL files recover cleanly without `SQLITE_READONLY_RECOVERY`, while untrusted backup validation stays strictly `SQLITE_OPEN_READ_ONLY`. Consolidated full `prove_database` (`integrity_check`, `foreign_key_check`, required `_migrations`, generation, `pages`) onto one WAL-safe read-only connection.
+   - `src-tauri/src/features/backup/restore_service/native.rs`: Added pre-close `PRAGMA page_size` + staged SHA-256 verification; checked `maintenance.close()` on all paths; proved original DB before `worker.reopen()` and mapped proof/reopen/ledger failures to `NeedsRecovery`; enforced wall-clock `Instant` `retry_budget` with capped/restored `busy_timeout` in `run_backup`; offloaded async `ControlLedger` calls to `spawn_blocking`.
+
+2. **[DONE] Group 2 — Ledger Discipline, Exact Recovery & Lifecycle Ownership (`C2`, `C4`, `H1`, `H2`, `H3`, `H4`, `H5`, `H7`, `H8`)**
+   - `src-tauri/src/features/backup/restore_service/ledger.rs`: Split `init_new` vs `open_existing`; made `parse_manifest` fail closed on corrupt JSON; verified all 4 PRAGMAs (`WAL`, `synchronous = FULL`, `foreign_keys = 1`, `busy_timeout`); failed closed on 0-row `update_stage`/`record_preservation`/`record_quarantine`; ran terminal `UPDATE` + retention `DELETE` (exempting newest `succeeded` row) atomically inside one `BEGIN IMMEDIATE ... COMMIT` transaction while allowing idempotent repeats.
+   - `src-tauri/src/features/backup/restore_service/{reconciliation.rs, leftovers.rs}`: Expanded `has_any_restore_artifacts` to preserved snapshots, partial files, staged candidates, and quarantine dirs; enforced fail-closed startup when ledger is missing with artifacts; blocked promotion of `NeedsRecovery`, `quarantine_filename`, or `manifest`; required full `prove_database` before `RecordSuccess`/`RecordUnsuccessful`.
+   - `src-tauri/src/features/backup/restore_service/recovery.rs`: Enforced `preserved_sha256`, `preserved_size`, and full `prove_database` before moving files; failed closed on half-recorded quarantine plans; always scanned for unexpected quarantine files even on resume; cleared unquarantined Step 5 leftovers and always executed Backup API restore + `prove_database`.
+   - `src-tauri/src/features/backup/restore_service/{operation.rs, native.rs, routes.rs}`: Enforced strict `read_original_generation` (fail closed on `Absent`/`Unreadable`) and verified `preaccepted.original_generation == original_now`; implemented cancellation-safe `start_native_restore_operation` detached coordinator + `oneshot`.
+   - `src-tauri/src/desktop/lifecycle.rs`: Deferred `graceful_shutdown` while `state.startup_recovery.is_active()`.
+
+3. **[DONE] Group 3 — Regression Tests, Formatting & Re-Audit Gate**
+   - Added 16 targeted unit tests across `reconciliation.rs`, `recovery.rs`, `ledger.rs`, and `native.rs` covering `C1`, `C2`, `C3`, `C4`, `H2`, `H3`, `H4`, `H5`, `H6`, and `H8`.
+   - Added real subprocess hard-kill (`Child::kill` / Windows `TerminateProcess`) integration tests in `src-tauri/tests/native_restore_crash.rs` covering `E2` (mid-copy kill rollback) and `E3` (post-commit uncheckpointed WAL kill reconciliation).
+   - Updated `src-tauri/tests/restore_history_failure.rs`, `src-tauri/tests/backup_restore/{main.rs, swap.rs}`, and `src-tauri/tests/shell_backend.rs` to match C4 control-ledger semantics.
+   - Serialized every native test that touches the process-wide restore/backup gates or the restore registry under one test lock (a restore interrupts the backup gate, which silently skipped a parallel test's fixture backup), and `fixture()` now asserts a written backup; the full lib suite is green on three consecutive runs.
+
+### 17.3 Package 1 Re-Audit Readiness Gate
+
+All verification gates passed green on Windows against the pinned toolchain (`rusqlite 0.43.0`, bundled SQLite `3.54.1`, Tokio `1.53.1`, Tauri `2.12.7`):
+- `cargo fmt --all -- --check` — pass
+- `cargo clippy --locked --all-targets -j 4 -- -D warnings` — pass
+- `cargo test --locked -j 4` — pass (all `--lib` and integration suites including `native_restore_crash`, `restore_history_failure`, `backup_restore`, and `shell_backend`)
+- `bun scripts/verify-docs.ts` — pass
+
+Next step: commit and push Package 1 remediation for independent re-audit; keep the release gate blocked until Package 1 re-audit passes and Packages 2–3 complete (`M5` Activation Cleanup removes `perform.rs` + `RestoreOperation::new` after Packages 2–3).

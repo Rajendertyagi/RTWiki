@@ -472,8 +472,9 @@ async fn a_shutdown_barrier_waits_for_the_supervised_settlement() {
   );
   // Durable completion is part of the same barrier: the control ledger is the
   // single durable record.
-  let status = rtwiki_lib::features::backup::ledger_restore_status(&fx.data_dir(), Some(operation.id()))
-    .expect("ledger status");
+  let status =
+    rtwiki_lib::features::backup::ledger_restore_status(&fx.data_dir(), Some(operation.id()))
+      .expect("ledger status");
   assert!(
     status.stage == RestoreStage::Succeeded || status.stage == RestoreStage::Failed,
     "{status:?}"

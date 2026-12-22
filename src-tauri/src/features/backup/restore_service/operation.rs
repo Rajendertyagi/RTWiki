@@ -9,7 +9,9 @@
 
 use super::gate::{restore_gate, RestoreAdmission};
 use super::generation::read_generation_file;
-use super::ledger::{inspect_control_ledger, ControlLedger, ControlLedgerRead, LedgerStage, RestoreOperationRecord};
+use super::ledger::{
+  inspect_control_ledger, ControlLedger, ControlLedgerRead, LedgerStage, RestoreOperationRecord,
+};
 use super::types::RestoreOutcome;
 use crate::core::config::DATABASE_FILENAME;
 use crate::features::settings::repo::{new_generation, GENERATION_BASELINE};
@@ -153,10 +155,10 @@ impl RestoreOperation {
     // begin_restore_operation, which records acceptance as the single source.
     if !data_dir.as_os_str().is_empty() {
       if let Ok(ledger) = ControlLedger::open(&data_dir) {
-        let original = read_original_generation(&data_dir);
+        let original =
+          read_original_generation(&data_dir).unwrap_or_else(|_| GENERATION_BASELINE.to_string());
         let restored = new_generation();
-        let record =
-          RestoreOperationRecord::accepted(id, original, restored, None, &now_string());
+        let record = RestoreOperationRecord::accepted(id, original, restored, None, &now_string());
         let _ = ledger.record_accepted(&record);
       }
     }
@@ -288,9 +290,8 @@ impl RestoreOperation {
     if self.data_dir.as_os_str().is_empty() {
       return Ok(());
     }
-    let ledger = ControlLedger::open(&self.data_dir).map_err(|err| {
-      format!("the restore control ledger could not be opened: {err}")
-    })?;
+    let ledger = ControlLedger::open_existing(&self.data_dir)
+      .map_err(|err| format!("the restore control ledger could not be opened: {err}"))?;
     let now = now_string();
     let ledger_stage = stage.ledger_stage();
     // Acceptance is recorded by begin_restore_operation/new; later stages
@@ -506,12 +507,16 @@ fn lock_registry() -> MutexGuard<'static, Registry> {
   REGISTRY.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn read_original_generation(data_dir: &Path) -> String {
+fn read_original_generation(data_dir: &Path) -> Result<String, String> {
   match read_generation_file(&data_dir.join(DATABASE_FILENAME)) {
-    super::generation::GenerationState::Value(value) => value,
-    super::generation::GenerationState::Baseline
-    | super::generation::GenerationState::Absent
-    | super::generation::GenerationState::Unreadable(_) => GENERATION_BASELINE.to_string(),
+    super::generation::GenerationState::Value(value) => Ok(value),
+    super::generation::GenerationState::Baseline => Ok(GENERATION_BASELINE.to_string()),
+    super::generation::GenerationState::Absent => {
+      Err("the live database is missing; cannot read its generation".to_string())
+    }
+    super::generation::GenerationState::Unreadable(detail) => Err(format!(
+      "the live database generation could not be read: {detail}"
+    )),
   }
 }
 
@@ -550,9 +555,10 @@ fn begin_restore_operation_blocking(
   requested_id: Option<&str>,
   candidate_filename: Option<String>,
 ) -> Result<std::sync::Arc<RestoreOperation>, BeginRestoreError> {
-  let (operation, operation_id) = lock_registry().begin(data_dir.to_path_buf(), requested_id.map(str::to_string))?;
+  let (operation, operation_id) =
+    lock_registry().begin(data_dir.to_path_buf(), requested_id.map(str::to_string))?;
 
-  let ledger = match ControlLedger::open(data_dir) {
+  let ledger = match ControlLedger::open_existing(data_dir) {
     Ok(ledger) => ledger,
     Err(detail) => {
       lock_registry().rollback_active(&operation);
@@ -589,7 +595,13 @@ fn begin_restore_operation_blocking(
   if let Some(name) = &candidate_filename {
     operation.candidate(name);
   }
-  let original = read_original_generation(data_dir);
+  let original = match read_original_generation(data_dir) {
+    Ok(original) => original,
+    Err(detail) => {
+      lock_registry().rollback_active(&operation);
+      return Err(BeginRestoreError::HistoryUnavailable { detail });
+    }
+  };
   let restored = new_generation();
   let record = RestoreOperationRecord::accepted(
     operation_id,
@@ -626,7 +638,7 @@ pub async fn finish_restore_operation(operation: &std::sync::Arc<RestoreOperatio
     _ => None,
   };
   let result = tokio::task::spawn_blocking(move || {
-    let ledger = ControlLedger::open(&data_dir).map_err(|err| err.to_string())?;
+    let ledger = ControlLedger::open_existing(&data_dir).map_err(|err| err.to_string())?;
     let terminal = match stage {
       RestoreStage::Succeeded => LedgerStage::Succeeded,
       RestoreStage::NeedsRecovery => LedgerStage::NeedsRecovery,
@@ -669,13 +681,19 @@ pub fn live_restore_status(requested_id: Option<&str>) -> Option<RestoreOperatio
 }
 
 /// A status view built from the durable control ledger.
-pub fn ledger_restore_status(data_dir: &Path, requested_id: Option<&str>) -> Option<RestoreOperationStatus> {
+pub fn ledger_restore_status(
+  data_dir: &Path,
+  requested_id: Option<&str>,
+) -> Option<RestoreOperationStatus> {
   match inspect_control_ledger(data_dir) {
     ControlLedgerRead::Ready(snapshot) => {
       let record = if let Some(id) = requested_id {
         snapshot.find(id).cloned()
       } else {
-        snapshot.newest_unresolved().cloned().or_else(|| snapshot.operations.first().cloned())
+        snapshot
+          .newest_unresolved()
+          .cloned()
+          .or_else(|| snapshot.operations.first().cloned())
       }?;
       if let Some(id) = requested_id {
         if record.operation_id != id {

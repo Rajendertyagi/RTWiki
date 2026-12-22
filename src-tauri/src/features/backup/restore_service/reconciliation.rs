@@ -17,9 +17,19 @@ use super::ledger::{
   control_ledger_path, inspect_control_ledger, ControlLedger, ControlLedgerRead, LedgerStage,
   RestoreOperationRecord,
 };
-use super::leftovers::assess_restore_leftovers;
+use super::leftovers::has_any_restore_artifacts;
+use super::verify::prove_database;
 use crate::core::config::DATABASE_FILENAME;
+use crate::core::logging::{LogContext, Logger};
 use std::path::Path;
+
+struct SilentLogger;
+
+impl Logger for SilentLogger {
+  fn info(&self, _message: &str, _context: LogContext<'_>) {}
+  fn warn(&self, _message: &str, _context: LogContext<'_>) {}
+  fn error(&self, _message: &str, _context: LogContext<'_>) {}
+}
 
 /// The decision for one startup, one per row (or row group) of the matrix.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,21 +72,49 @@ fn main_generation(state: &GenerationState) -> Option<String> {
 }
 
 /// Whether anything on disk suggests restore history that an absent ledger
-/// would lose: a generation beyond the baseline, a leftover that startup would
-/// refuse (interrupted or ambiguous, never a completed restore's kept file), or
-/// the legacy completed-id record. Only then is an absent ledger a lost history
-/// rather than a first initialization (row 5).
+/// would lose: a generation beyond the baseline or any restore artifact
+/// (preserved snapshot, staged candidate, partial copy, or quarantine
+/// directory), regardless of whether `rtwiki.sqlite` exists (C4). Only when
+/// none exist is an absent ledger a clean first initialization (row 5).
 fn has_restore_evidence(data_dir: &Path, generation: &GenerationState) -> bool {
-  matches!(generation, GenerationState::Value(_))
-    || assess_restore_leftovers(data_dir).is_some_and(|leftover| leftover.refuses_startup())
+  matches!(generation, GenerationState::Value(_)) || has_any_restore_artifacts(data_dir)
 }
 
 /// Runs the §7.2 matrix over the current files. Read-only: nothing is created,
-/// moved or written.
+/// moved or written. Before authorizing a terminal success or unsuccessful
+/// reconciliation on an unresolved operation, repeats full database
+/// verification (`integrity_check`, `foreign_key_check`, required schema, and
+/// generation) so a database that previously failed verification can never be
+/// accepted on generation match alone.
 pub fn reconcile_startup(data_dir: &Path) -> StartupDecision {
-  let generation = read_generation_file(&data_dir.join(DATABASE_FILENAME));
+  let database = data_dir.join(DATABASE_FILENAME);
+  let generation = read_generation_file(&database);
   let ledger = inspect_control_ledger(data_dir);
-  decide_startup(data_dir, &generation, &ledger)
+  let decision = decide_startup(data_dir, &generation, &ledger);
+  let expected = match (&decision, &ledger) {
+    (StartupDecision::RecordSuccess { operation_id }, ControlLedgerRead::Ready(snapshot)) => {
+      snapshot
+        .find(operation_id)
+        .map(|op| (operation_id.clone(), op.restored_generation.clone()))
+    }
+    (StartupDecision::RecordUnsuccessful { operation_id }, ControlLedgerRead::Ready(snapshot)) => {
+      snapshot
+        .find(operation_id)
+        .map(|op| (operation_id.clone(), op.original_generation.clone()))
+    }
+    _ => None,
+  };
+  if let Some((operation_id, expected_generation)) = expected {
+    if let Err(detail) = prove_database(&database, &[expected_generation.as_str()], &SilentLogger) {
+      return StartupDecision::RecoveryRequired {
+        operation_id: Some(operation_id.clone()),
+        detail: format!(
+          "Restore operation {operation_id} matched generation {expected_generation}, but full database verification failed: {detail}"
+        ),
+      };
+    }
+  }
+  decision
 }
 
 /// The pure matrix. `generation` is the main database read, `ledger` the
@@ -87,10 +125,19 @@ pub fn decide_startup(
   ledger: &ControlLedgerRead,
 ) -> StartupDecision {
   match (generation, ledger) {
-    // 1: fresh install.
-    (GenerationState::Absent, ControlLedgerRead::Absent) => StartupDecision::Proceed {
-      restore_disabled: None,
-    },
+    // 1: fresh install only when no restore artifacts exist; otherwise a
+    // missing live database and missing ledger indicate lost state.
+    (GenerationState::Absent, ControlLedgerRead::Absent) => {
+      if has_any_restore_artifacts(data_dir) {
+        StartupDecision::FailClosed {
+          detail: "The live database and restore control ledger are missing, but restore artifacts exist. RTWiki will not create an empty database.".to_string(),
+        }
+      } else {
+        StartupDecision::Proceed {
+          restore_disabled: None,
+        }
+      }
+    }
     // 2: a database cannot vanish while history exists - and a corrupt
     // history is never recreated empty.
     (GenerationState::Absent, ControlLedgerRead::Unusable(detail))
@@ -124,9 +171,17 @@ pub fn decide_startup(
         detail: "The live database is missing while restore history exists. RTWiki will not create an empty database; recover it from a recorded artifact.".to_string(),
       }
     }
-    (GenerationState::Absent, ControlLedgerRead::Ready(_)) => StartupDecision::Proceed {
-      restore_disabled: None,
-    },
+    (GenerationState::Absent, ControlLedgerRead::Ready(_)) => {
+      if has_any_restore_artifacts(data_dir) {
+        StartupDecision::FailClosed {
+          detail: "The live database is missing and the restore control ledger is empty, but restore artifacts exist. RTWiki will not create an empty database.".to_string(),
+        }
+      } else {
+        StartupDecision::Proceed {
+          restore_disabled: None,
+        }
+      }
+    }
     // 5: first initialization only when no restore evidence exists.
     (readable, ControlLedgerRead::Absent) if readable.is_readable() => {
       if has_restore_evidence(data_dir, generation) {
@@ -214,10 +269,24 @@ pub fn decide_startup(
 }
 
 /// Rows 8, 9, 10, 13 and 14: match the newest unresolved operation only.
+/// An operation already marked `NeedsRecovery` or carrying an active quarantine
+/// is never promoted to success or ordinary failure on generation match alone.
 fn decide_newest_operation(
   generation: &GenerationState,
   operation: &RestoreOperationRecord,
 ) -> StartupDecision {
+  if operation.stage == LedgerStage::NeedsRecovery
+    || operation.quarantine_filename.is_some()
+    || operation.manifest.is_some()
+  {
+    return StartupDecision::RecoveryRequired {
+      operation_id: Some(operation.operation_id.clone()),
+      detail: format!(
+        "Restore operation {} requires recovery ({}); complete exceptional recovery before starting RTWiki.",
+        operation.operation_id, operation.stage
+      ),
+    };
+  }
   let Some(current) = main_generation(generation) else {
     return StartupDecision::RecoveryRequired {
       operation_id: Some(operation.operation_id.clone()),
@@ -257,14 +326,14 @@ pub fn apply_startup_decision(data_dir: &Path, decision: &StartupDecision) -> Re
     return Ok(());
   }
   match decision {
-    StartupDecision::Proceed { .. } => {
-      if !control_ledger_path(data_dir).exists() {
-        ControlLedger::open(data_dir)?;
+    StartupDecision::Proceed { restore_disabled } => {
+      if restore_disabled.is_none() && !control_ledger_path(data_dir).exists() {
+        ControlLedger::init_new(data_dir)?;
       }
       Ok(())
     }
     StartupDecision::RecordSuccess { operation_id } => {
-      let ledger = ControlLedger::open(data_dir)?;
+      let ledger = ControlLedger::open_existing(data_dir)?;
       ledger
         .resolve_terminal(
           operation_id,
@@ -276,7 +345,7 @@ pub fn apply_startup_decision(data_dir: &Path, decision: &StartupDecision) -> Re
       Ok(())
     }
     StartupDecision::RecordUnsuccessful { operation_id } => {
-      let ledger = ControlLedger::open(data_dir)?;
+      let ledger = ControlLedger::open_existing(data_dir)?;
       ledger
         .resolve_terminal(
           operation_id,
@@ -450,8 +519,9 @@ mod tests {
       decide_startup(dir.path(), &generation, &ControlLedgerRead::Absent),
       StartupDecision::FailClosed { .. }
     ));
-    // A completed restore's kept pre-restore file is NOT evidence of lost
-    // history when the live database exists (the leftover is not refusing).
+    // A preserved pre-restore file with a missing control ledger IS restore
+    // evidence (C4): startup must fail closed instead of silently recreating an
+    // empty history.
     std::fs::write(
       dir
         .path()
@@ -459,16 +529,14 @@ mod tests {
       b"preserved",
     )
     .expect("preserved");
-    assert_eq!(
+    assert!(matches!(
       decide_startup(
         dir.path(),
         &GenerationState::Baseline,
         &ControlLedgerRead::Absent
       ),
-      StartupDecision::Proceed {
-        restore_disabled: None
-      }
-    );
+      StartupDecision::FailClosed { .. }
+    ));
     // A refusing leftover (no live DB, preserved copy present) is still caught
     // by the file scan; an absent ledger with an absent DB follows row 1, so the
     // leftover/startup refusal remains the file-scan's job.
@@ -480,8 +548,10 @@ mod tests {
       b"preserved",
     )
     .expect("preserved");
-    assert!(super::super::leftovers::assess_restore_leftovers(dir2.path())
-      .is_some_and(|leftover| leftover.refuses_startup()));
+    assert!(
+      super::super::leftovers::assess_restore_leftovers(dir2.path())
+        .is_some_and(|leftover| leftover.refuses_startup())
+    );
   }
 
   /// Row 6: the database may serve, restores may not.
@@ -672,13 +742,14 @@ mod tests {
   #[test]
   fn the_matrix_reads_and_applies_a_successful_restore() {
     let dir = dir();
-    // A real database carrying generation R.
+    // A real migrated database carrying generation R.
     let database = dir.path().join(DATABASE_FILENAME);
     {
-      let conn = rusqlite::Connection::open(&database).expect("db");
-      conn
-        .execute_batch("CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
-        .expect("settings");
+      let mut conn = rusqlite::Connection::open(&database).expect("db");
+      let attachments = dir.path().join("attachments");
+      std::fs::create_dir_all(&attachments).expect("attachments");
+      crate::core::db::migrations::run_migrations(&mut conn, &attachments, &SilentLogger)
+        .expect("migrations");
       crate::features::settings::repo::write_generation_core(&conn, "r1").expect("generation");
     }
     // A ledger with an unresolved operation expecting O -> R.
@@ -710,5 +781,161 @@ mod tests {
       size: 1,
       sha256: "x".to_string(),
     };
+  }
+
+  /// C1: a database matching the expected restored generation `R` that fails
+  /// `PRAGMA foreign_key_check` must never be promoted to `RecordSuccess`.
+  #[test]
+  fn c1_startup_refuses_matching_generation_when_foreign_key_check_fails() {
+    let dir = dir();
+    let database = dir.path().join(DATABASE_FILENAME);
+    {
+      let mut conn = rusqlite::Connection::open(&database).expect("db");
+      let attachments = dir.path().join("attachments");
+      std::fs::create_dir_all(&attachments).expect("attachments");
+      crate::core::db::migrations::run_migrations(&mut conn, &attachments, &SilentLogger)
+        .expect("migrations");
+      crate::features::settings::repo::write_generation_core(&conn, "r-fk").expect("generation");
+      // Disable FK enforcement to inject an orphaned parent reference that
+      // passes `PRAGMA integrity_check` but fails `PRAGMA foreign_key_check`.
+      conn
+        .execute_batch(
+          "PRAGMA foreign_keys = OFF;
+           INSERT INTO pages (id, title, content, page_type, parent_id, position, created_at, updated_at, version)
+           VALUES ('orphan', 'Orphan', 'body', 'rich', 'missing-parent', 0, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z', 0);",
+        )
+        .expect("inject fk violation");
+    }
+    let ledger = ControlLedger::init_new(dir.path()).expect("ledger");
+    ledger
+      .record_accepted(&operation("op-fk", LedgerStage::Verifying, "o-fk", "r-fk"))
+      .expect("accepted");
+
+    let decision = reconcile_startup(dir.path());
+    assert!(
+      matches!(
+        decision,
+        StartupDecision::RecoveryRequired {
+          operation_id: Some(ref id),
+          ref detail,
+        } if id == "op-fk" && detail.contains("ForeignKeyViolation")
+      ),
+      "expected RecoveryRequired on FK violation, got {decision:?}"
+    );
+  }
+
+  /// C1: an operation already marked `NeedsRecovery` is never promoted to
+  /// `RecordSuccess` even if the live database is valid with generation `R`.
+  #[test]
+  fn c1_startup_never_promotes_needs_recovery_even_with_matching_generation() {
+    let dir = dir();
+    let database = dir.path().join(DATABASE_FILENAME);
+    {
+      let mut conn = rusqlite::Connection::open(&database).expect("db");
+      let attachments = dir.path().join("attachments");
+      std::fs::create_dir_all(&attachments).expect("attachments");
+      crate::core::db::migrations::run_migrations(&mut conn, &attachments, &SilentLogger)
+        .expect("migrations");
+      crate::features::settings::repo::write_generation_core(&conn, "r-nr").expect("generation");
+    }
+    let ledger = ControlLedger::init_new(dir.path()).expect("ledger");
+    ledger
+      .record_accepted(&operation(
+        "op-nr",
+        LedgerStage::NeedsRecovery,
+        "o-nr",
+        "r-nr",
+      ))
+      .expect("accepted");
+
+    let decision = reconcile_startup(dir.path());
+    assert!(
+      matches!(
+        decision,
+        StartupDecision::RecoveryRequired {
+          operation_id: Some(ref id),
+          ..
+        } if id == "op-nr"
+      ),
+      "NeedsRecovery must never be promoted: {decision:?}"
+    );
+  }
+
+  /// C4: a missing ledger with preserved, staged, or quarantine artifacts
+  /// always fails closed — both when `rtwiki.sqlite` exists and when it is absent.
+  #[test]
+  fn c4_missing_ledger_with_preserved_staged_or_quarantine_fails_closed() {
+    for (label, artifact, is_dir) in [
+      ("preserved", "rtwiki.pre-restore-2026-01-01.sqlite", false),
+      (
+        "staged",
+        super::super::staging::RESTORE_STAGING_FILENAME,
+        false,
+      ),
+      ("quarantine", "rtwiki.restore-quarantine-abc", true),
+    ] {
+      let d = TempDir::new(&format!("c4-{label}"));
+      let path = d.path().join(artifact);
+      if is_dir {
+        std::fs::create_dir_all(&path).expect("quarantine dir");
+      } else {
+        std::fs::write(&path, b"artifact").expect("artifact file");
+      }
+      // Both with live DB present (Row 5) and absent (Row 1).
+      assert!(
+        matches!(
+          decide_startup(
+            d.path(),
+            &GenerationState::Baseline,
+            &ControlLedgerRead::Absent
+          ),
+          StartupDecision::FailClosed { .. }
+        ),
+        "{label} with live DB must fail closed"
+      );
+      assert!(
+        matches!(
+          decide_startup(
+            d.path(),
+            &GenerationState::Absent,
+            &ControlLedgerRead::Absent
+          ),
+          StartupDecision::FailClosed { .. }
+        ),
+        "{label} without live DB must fail closed"
+      );
+    }
+  }
+
+  /// H2: an unfinished quarantine (directory name or manifest recorded) blocks
+  /// normal startup reconciliation even when the live generation matches.
+  #[test]
+  fn h2_startup_blocks_unfinished_quarantine_and_partial_manifest() {
+    let dir = dir();
+    let mut with_dir = operation("op-q1", LedgerStage::Restoring, "o1", "r1");
+    with_dir.quarantine_filename = Some("rtwiki.restore-quarantine-1".to_string());
+    assert!(matches!(
+      decide_startup(
+        dir.path(),
+        &GenerationState::Value("r1".to_string()),
+        &snapshot(vec![with_dir])
+      ),
+      StartupDecision::RecoveryRequired { .. }
+    ));
+
+    let mut with_manifest = operation("op-q2", LedgerStage::Restoring, "o1", "r1");
+    with_manifest.manifest = Some(vec![ManifestEntry {
+      name: DATABASE_FILENAME.to_string(),
+      size: 128,
+      sha256: "abc".to_string(),
+    }]);
+    assert!(matches!(
+      decide_startup(
+        dir.path(),
+        &GenerationState::Value("o1".to_string()),
+        &snapshot(vec![with_manifest])
+      ),
+      StartupDecision::RecoveryRequired { .. }
+    ));
   }
 }

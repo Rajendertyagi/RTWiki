@@ -98,6 +98,31 @@ fn scan_restore_files(data_dir: &Path) -> (Vec<PathBuf>, Option<PathBuf>, Option
   (pre_restore, partial, staged)
 }
 
+/// Prefix of recovery quarantine directories created beside the live database.
+pub const RESTORE_QUARANTINE_PREFIX: &str = "rtwiki.restore-quarantine-";
+
+/// Whether `data_dir` contains any restore artifact (preserved snapshot,
+/// partial copy, staged candidate, or quarantine directory) regardless of
+/// whether the live database exists. Used by startup reconciliation to detect
+/// lost control-ledger history (C4).
+pub fn has_any_restore_artifacts(data_dir: &Path) -> bool {
+  let Ok(entries) = std::fs::read_dir(data_dir) else {
+    return false;
+  };
+  for entry in entries.flatten() {
+    let name = entry.file_name();
+    let name = name.to_string_lossy();
+    if name.starts_with(PRE_RESTORE_FILENAME_PREFIX)
+      || name == RESTORE_PARTIAL_FILENAME
+      || name == RESTORE_STAGING_FILENAME
+      || name.starts_with(RESTORE_QUARANTINE_PREFIX)
+    {
+      return true;
+    }
+  }
+  false
+}
+
 /// Inspects `data_dir` for files a restore leaves behind. `None` when there is
 /// nothing to report. File scan only: the control ledger is the durable
 /// operation record.

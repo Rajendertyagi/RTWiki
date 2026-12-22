@@ -41,13 +41,26 @@ impl GenerationState {
   }
 }
 
+/// Opens an existing database for read-only inspection. Uses
+/// `SQLITE_OPEN_READ_WRITE` (never `CREATE`) plus `PRAGMA query_only = ON` so
+/// SQLite can recover a crashed WAL file; falls back to
+/// `SQLITE_OPEN_READ_ONLY` only if the OS denies write access.
+pub(super) fn open_readonly_wal_safe(database: &Path) -> rusqlite::Result<Connection> {
+  if let Ok(conn) = Connection::open_with_flags(database, OpenFlags::SQLITE_OPEN_READ_WRITE) {
+    if conn.execute_batch("PRAGMA query_only = ON").is_ok() {
+      return Ok(conn);
+    }
+  }
+  Connection::open_with_flags(database, OpenFlags::SQLITE_OPEN_READ_ONLY)
+}
+
 /// Reads the generation from `database` through its own read-only connection.
 /// Never creates a database and never writes.
 pub fn read_generation_file(database: &Path) -> GenerationState {
   if !database.is_file() {
     return GenerationState::Absent;
   }
-  let conn = match Connection::open_with_flags(database, OpenFlags::SQLITE_OPEN_READ_ONLY) {
+  let conn = match open_readonly_wal_safe(database) {
     Ok(conn) => conn,
     Err(err) => {
       return GenerationState::Unreadable(format!("the database cannot be opened: {err}"))
@@ -65,8 +78,21 @@ pub fn read_generation_file(database: &Path) -> GenerationState {
 /// restore). The candidate is private to the restore, so a read-write open
 /// without create is safe.
 pub fn write_generation_into_candidate(candidate: &Path, generation: &str) -> Result<(), String> {
+  use crate::core::db::pragmas::{read_pragma, BUSY_TIMEOUT_MS, SYNCHRONOUS_FULL};
   let conn = Connection::open_with_flags(candidate, OpenFlags::SQLITE_OPEN_READ_WRITE)
     .map_err(|err| format!("the staged candidate cannot be opened: {err}"))?;
+  conn
+    .busy_timeout(std::time::Duration::from_millis(BUSY_TIMEOUT_MS as u64))
+    .map_err(|err| format!("the staged candidate busy timeout failed: {err}"))?;
+  conn
+    .execute_batch("PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON")
+    .map_err(|err| format!("the staged candidate settings failed: {err}"))?;
+  let synchronous = read_pragma(&conn, "synchronous");
+  if synchronous != Some(SYNCHRONOUS_FULL) {
+    return Err(format!(
+      "the staged candidate did not take synchronous = FULL (got {synchronous:?})"
+    ));
+  }
   write_generation_core(&conn, generation).map_err(|err| {
     format!("the restore generation cannot be written to the staged candidate: {err}")
   })?;

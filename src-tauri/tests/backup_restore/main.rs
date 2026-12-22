@@ -29,9 +29,9 @@ use rtwiki_lib::features::backup::{
   assess_restore_leftovers, backup_gate, begin_restore_operation, create_backup,
   finish_restore_operation, interrupted_restore_message, perform_restore, perform_restore_with,
   pre_restore_path, restore_gate, spawn_restore, spawn_restore_for_operation, spawn_restore_with,
-  BackupOutcome, BackupSlot, BackupValidationReason, RealRestoreFileOps,
-  RestoreAdmission, RestoreFailure, RestoreFileOps, RestoreLeftover, RestoreOutcome,
-  RestoreSettlement, RestoreStage, ValidationOutcome, RESTORE_STAGING_FILENAME,
+  BackupOutcome, BackupSlot, BackupValidationReason, RealRestoreFileOps, RestoreAdmission,
+  RestoreFailure, RestoreFileOps, RestoreLeftover, RestoreOutcome, RestoreSettlement, RestoreStage,
+  ValidationOutcome, RESTORE_STAGING_FILENAME,
 };
 use rtwiki_lib::http::build_router;
 use rusqlite::{Connection, OpenFlags};
@@ -149,6 +149,9 @@ fn make_fixture_with(empty_data_dir: bool) -> Fixture {
   let mut config = create_config(&base, CreateConfigOverrides::default());
   if empty_data_dir {
     config.data_dir = PathBuf::new();
+  } else {
+    rtwiki_lib::features::backup::restore_service::ControlLedger::init_new(&base.join("data"))
+      .expect("control ledger");
   }
   let state = Arc::new(AppState::new(
     config,

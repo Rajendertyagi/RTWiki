@@ -282,7 +282,10 @@ async fn a_restore_waits_for_a_held_settings_write_before_renaming() {
   held.await.expect("held task").expect("held job");
   let settlement = operation.wait().await;
   assert!(
-    matches!(settlement, RestoreSettlement::Finished(RestoreOutcome::Ok { .. })),
+    matches!(
+      settlement,
+      RestoreSettlement::Finished(RestoreOutcome::Ok { .. })
+    ),
     "{settlement:?}"
   );
   assert!(
@@ -450,7 +453,14 @@ async fn a_journal_write_failure_stops_the_swap_before_any_rename() {
   let fx = make_fixture();
   insert_page(&fx.worker, "p1", "Kept").await;
   take_backup(&fx).await;
-  // A directory at the control-ledger path makes every ledger write fail.
+  // Replace the initialized control ledger with a directory so every ledger
+  // write fails.
+  for suffix in ["", "-wal", "-shm"] {
+    let _ = std::fs::remove_file(
+      fx.data_dir()
+        .join(format!("restore-control.sqlite{suffix}")),
+    );
+  }
   std::fs::create_dir(fx.data_dir().join("restore-control.sqlite"))
     .expect("block the control ledger file");
 

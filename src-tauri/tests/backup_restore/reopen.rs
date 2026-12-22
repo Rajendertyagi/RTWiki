@@ -76,8 +76,9 @@ async fn a_reopen_failure_requests_shutdown_through_the_supervisor() {
     "a recovery state stops the server instead of leaving it on a dead database"
   );
   assert!(fx.worker.is_shutdown());
-  let status = rtwiki_lib::features::backup::ledger_restore_status(&fx.data_dir(), Some(operation.id()))
-    .expect("ledger status");
+  let status =
+    rtwiki_lib::features::backup::ledger_restore_status(&fx.data_dir(), Some(operation.id()))
+      .expect("ledger status");
   assert_eq!(status.stage, RestoreStage::NeedsRecovery);
   assert_eq!(status.operation_id, operation.id());
 }

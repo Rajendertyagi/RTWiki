@@ -55,7 +55,7 @@ fn refuse(
 /// Checked before opening so that selecting a photograph gets "this is not
 /// a database" rather than SQLite's own "file is not a database" -- the
 /// same distinction, in words chosen for this application.
-fn has_sqlite_header(path: &Path) -> bool {
+pub(crate) fn has_sqlite_header(path: &Path) -> bool {
   let Ok(mut file) = std::fs::File::open(path) else {
     return false;
   };
@@ -218,15 +218,7 @@ pub fn validate_backup_file_with_required(
     }
   };
 
-  let verdict: rusqlite::Result<Option<BackupValidationReason>> = (|| {
-    if !passes_integrity_check(&conn, logger) {
-      return Ok(Some(BackupValidationReason::Corrupt));
-    }
-    if has_foreign_key_violations(&conn)? {
-      return Ok(Some(BackupValidationReason::ForeignKeyViolation));
-    }
-    schema_matches_build(&conn, required, logger)
-  })();
+  let verdict = validate_connection_with_required(&conn, required, logger);
 
   // Drop before returning: a read-only handle that will not close is not
   // worth failing a validation over, so the close error is ignored, as
@@ -255,6 +247,22 @@ pub fn validate_backup_file_with_required(
       logger,
     ),
   }
+}
+
+/// Runs integrity, foreign-key, and required-migration checks on an already
+/// opened read-only (or `query_only`) connection.
+pub(crate) fn validate_connection_with_required(
+  conn: &Connection,
+  required: &[String],
+  logger: &dyn Logger,
+) -> rusqlite::Result<Option<BackupValidationReason>> {
+  if !passes_integrity_check(conn, logger) {
+    return Ok(Some(BackupValidationReason::Corrupt));
+  }
+  if has_foreign_key_violations(conn)? {
+    return Ok(Some(BackupValidationReason::ForeignKeyViolation));
+  }
+  schema_matches_build(conn, required, logger)
 }
 
 /// `PRAGMA quick_check` on a finished backup file, through its own read-only

@@ -152,11 +152,7 @@ fn show_notice(app: &AppHandle, message: &str) {
   );
 }
 
-fn describe(
-  data_dir: &Path,
-  leftover: Option<&RestoreLeftover>,
-  reason: Option<&str>,
-) -> String {
+fn describe(data_dir: &Path, leftover: Option<&RestoreLeftover>, reason: Option<&str>) -> String {
   let recorded = recorded_recovery(data_dir).ok().flatten();
   let operation = match &recorded {
     Some(plan) => format!(

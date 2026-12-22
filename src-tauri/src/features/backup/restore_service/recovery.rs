@@ -43,14 +43,17 @@ fn timestamp() -> String {
 pub struct RecordedRecovery {
   pub operation_id: String,
   pub preserved_filename: String,
+  pub preserved_sha256: String,
+  pub preserved_size: u64,
   /// The generation the preserved snapshot must carry (the original `O`).
   pub expected_generation: String,
   pub quarantine_filename: Option<String>,
   pub manifest: Option<Vec<ManifestEntry>>,
 }
 
-/// Reads the recorded recovery plan. `Err` when the ledger cannot be trusted:
-/// recovery then refuses rather than selecting another file.
+/// Reads the recorded recovery plan. `Err` when the ledger cannot be trusted
+/// or does not record the full preserved artifact identity (filename, SHA-256,
+/// and byte size): recovery then refuses rather than selecting another file.
 pub fn recorded_recovery(data_dir: &Path) -> Result<Option<RecordedRecovery>, String> {
   match inspect_control_ledger(data_dir) {
     ControlLedgerRead::Absent => Ok(None),
@@ -58,16 +61,24 @@ pub fn recorded_recovery(data_dir: &Path) -> Result<Option<RecordedRecovery>, St
       "the restore control ledger cannot be read ({detail}); recovery refuses to guess"
     )),
     ControlLedgerRead::Ready(snapshot) => match snapshot.newest_unresolved() {
-      Some(operation) => match &operation.preserved_filename {
-        Some(preserved_filename) => Ok(Some(RecordedRecovery {
-          operation_id: operation.operation_id.clone(),
-          preserved_filename: preserved_filename.clone(),
-          expected_generation: operation.original_generation.clone(),
-          quarantine_filename: operation.quarantine_filename.clone(),
-          manifest: operation.manifest.clone(),
-        })),
-        None => Err(format!(
-          "restore operation {} is unresolved but recorded no preserved database",
+      Some(operation) => match (
+        &operation.preserved_filename,
+        &operation.preserved_sha256,
+        operation.preserved_size,
+      ) {
+        (Some(preserved_filename), Some(preserved_sha256), Some(preserved_size)) => {
+          Ok(Some(RecordedRecovery {
+            operation_id: operation.operation_id.clone(),
+            preserved_filename: preserved_filename.clone(),
+            preserved_sha256: preserved_sha256.clone(),
+            preserved_size,
+            expected_generation: operation.original_generation.clone(),
+            quarantine_filename: operation.quarantine_filename.clone(),
+            manifest: operation.manifest.clone(),
+          }))
+        }
+        _ => Err(format!(
+          "restore operation {} is unresolved but recorded no complete preserved database identity",
           operation.operation_id
         )),
       },
@@ -91,17 +102,29 @@ pub fn recover_recorded_database(
   let Some(plan) = recorded_recovery(data_dir)? else {
     return Ok(None);
   };
-  let ledger = ControlLedger::open(data_dir)?;
+  let ledger = ControlLedger::open_existing(data_dir)?;
   let preserved = data_dir.join(&plan.preserved_filename);
-  // The recorded snapshot is validated before anything moves.
+  // 1. Verify exact recorded identity (filename, byte size, SHA-256) and full
+  //    database proof before moving or restoring anything (C2).
+  let (actual_size, actual_sha256) =
+    super::file_ops::file_size_and_sha256(&preserved).map_err(|err| {
+      format!("the recorded preserved database cannot be read ({err}); nothing was changed")
+    })?;
+  if actual_size != plan.preserved_size || actual_sha256 != plan.preserved_sha256 {
+    return Err(format!(
+      "the recorded preserved database {} does not match its recorded size/SHA-256 identity; nothing was changed",
+      plan.preserved_filename
+    ));
+  }
   prove_database(&preserved, &[plan.expected_generation.as_str()], logger).map_err(|detail| {
     format!("the recorded preserved database did not verify ({detail}); nothing was changed")
   })?;
 
   // 2. The quarantine location and file list are durable before the first move.
+  //    A half-recorded quarantine state fails closed instead of overwriting.
   let (quarantine_name, manifest) = match (plan.quarantine_filename, plan.manifest) {
     (Some(name), Some(manifest)) => (name, manifest),
-    _ => {
+    (None, None) => {
       let name = format!(
         "rtwiki.restore-quarantine-{}",
         uuid::Uuid::new_v4().simple()
@@ -112,6 +135,12 @@ pub fn recover_recorded_database(
         .map_err(|err| err.0)?;
       (name, manifest)
     }
+    (Some(_), None) | (None, Some(_)) => {
+      return Err(
+        "the recovery quarantine record is incomplete (missing name or manifest); refusing to overwrite it"
+          .to_string(),
+      );
+    }
   };
   let quarantine = data_dir.join(&quarantine_name);
   std::fs::create_dir_all(&quarantine)
@@ -119,22 +148,33 @@ pub fn recover_recorded_database(
 
   // 3/4. File by file, resuming: a file already in the quarantine with its
   // recorded identity is kept, a missing one is moved, and an unexpected extra
-  // file is a refusal.
+  // file is always refused by `verify_manifest` (even on resume).
   if !manifest_complete(&quarantine, &manifest)? {
     quarantine_files(data_dir, &quarantine, &manifest)?;
   }
   verify_manifest(&quarantine, &manifest)?;
 
-  // 5. The destination: validate an interrupted attempt first, otherwise
-  // restore the recorded snapshot into it (creating it if needed). It is never
-  // deleted and never re-pointed to another artifact.
+  // 5. Now that `verify_manifest` proved the original live files are safely
+  //    quarantined, clear any leftover partial/corrupt files at the live path
+  //    from an earlier interrupted Step 5 attempt so the Backup API copy is
+  //    strictly idempotent across crashes. Never skip restoration based on an
+  //    existing file that merely happens to carry generation O (H2).
   let live = data_dir.join(DATABASE_FILENAME);
-  if prove_database(&live, &[plan.expected_generation.as_str()], logger).is_err() {
-    restore_snapshot_into(&preserved, &live)?;
-    prove_database(&live, &[plan.expected_generation.as_str()], logger).map_err(|detail| {
-      format!("the recovered database did not verify ({detail}); the recovery record is kept")
-    })?;
+  for suffix in SIDECARS {
+    let path = with_suffix(&live, suffix);
+    if path.exists() {
+      std::fs::remove_file(&path).map_err(|err| {
+        format!(
+          "a leftover recovery file ({}) could not be cleared: {err}",
+          path.display()
+        )
+      })?;
+    }
   }
+  restore_snapshot_into(&preserved, &live)?;
+  prove_database(&live, &[plan.expected_generation.as_str()], logger).map_err(|detail| {
+    format!("the recovered database did not verify ({detail}); the recovery record is kept")
+  })?;
 
   // 7. Clear the recovery marker atomically: the operation becomes terminal
   // unsuccessful (the original generation is back).
@@ -252,7 +292,9 @@ fn quarantine_files(
   Ok(())
 }
 
-/// Every recorded file is present with its recorded size and hash.
+/// Every recorded file is present with its recorded size and hash, and no
+/// unexpected extra files exist in the quarantine directory (checked even when
+/// resuming an already-complete quarantine).
 fn verify_manifest(directory: &Path, manifest: &[ManifestEntry]) -> Result<(), String> {
   for entry in manifest {
     let path = directory.join(&entry.name);
@@ -266,6 +308,17 @@ fn verify_manifest(directory: &Path, manifest: &[ManifestEntry]) -> Result<(), S
       return Err(format!(
         "the quarantine file {} does not match its recorded identity",
         entry.name
+      ));
+    }
+  }
+  let recorded: Vec<&str> = manifest.iter().map(|entry| entry.name.as_str()).collect();
+  let entries = std::fs::read_dir(directory)
+    .map_err(|err| format!("the recovery quarantine cannot be listed: {err}"))?;
+  for entry in entries.flatten() {
+    let name = entry.file_name().to_string_lossy().into_owned();
+    if !recorded.contains(&name.as_str()) {
+      return Err(format!(
+        "the recovery quarantine holds an unexpected file ({name}) that is not in the recorded manifest"
       ));
     }
   }
@@ -367,10 +420,14 @@ mod tests {
       Some("rtwiki-backup-daily".to_string()),
       "2026-01-01T00:00:00.000Z",
     );
+    let (size, sha256) =
+      super::super::file_ops::file_size_and_sha256(preserved).expect("preserved identity");
     record.stage = LedgerStage::NeedsRecovery;
     record.preserved_filename = preserved
       .file_name()
       .map(|name| name.to_string_lossy().into_owned());
+    record.preserved_sha256 = Some(sha256);
+    record.preserved_size = Some(size);
     record
   }
 
@@ -493,5 +550,192 @@ mod tests {
       GenerationState::Value("generation-recorded".to_string())
     );
     assert_eq!(live_title(dir.path()).await, "Recorded");
+  }
+
+  /// C2: a tampered preserved snapshot carrying the same generation `O` and
+  /// valid schema is rejected by exact size/SHA-256 verification before
+  /// moving or restoring anything.
+  #[tokio::test]
+  async fn c2_recovery_rejects_tampered_preserved_snapshot_with_same_generation() {
+    let dir = TempDir::new("c2-tampered");
+    let recorded = dir
+      .path()
+      .join("rtwiki.pre-restore-2026-01-01T00-00-00-000Zrtwiki.sqlite");
+    let decoy = dir.path().join("rtwiki.pre-restore-decoy.sqlite");
+    make_preserved(dir.path(), "Original", "generation-same", &recorded).await;
+    make_preserved(
+      dir.path(),
+      "Tampered-Different-Notes",
+      "generation-same",
+      &decoy,
+    )
+    .await;
+
+    let ledger = ControlLedger::init_new(dir.path()).expect("ledger");
+    ledger
+      .record_accepted(&unresolved_record(
+        &recorded,
+        "generation-same",
+        "generation-restored",
+      ))
+      .expect("record");
+
+    // Replace the recorded file with the decoy carrying the exact same generation.
+    std::fs::copy(&decoy, &recorded).expect("overwrite with decoy");
+
+    let err = recover_recorded_database(dir.path(), console().as_ref())
+      .expect_err("tampered preserved file must be rejected");
+    assert!(
+      err.contains("size/SHA-256"),
+      "expected size/SHA-256 mismatch error, got: {err}"
+    );
+    assert!(
+      !dir.path().join(DATABASE_FILENAME).exists(),
+      "nothing was restored on hash mismatch"
+    );
+  }
+
+  /// H2: an unexpected extra file inside an already-complete quarantine
+  /// directory is refused even on resume.
+  #[tokio::test]
+  async fn h2_recovery_rejects_unexpected_extra_file_in_completed_quarantine() {
+    let dir = TempDir::new("h2-extra");
+    let preserved = dir
+      .path()
+      .join("rtwiki.pre-restore-2026-01-01T00-00-00-000Zrtwiki.sqlite");
+    make_preserved(dir.path(), "Recorded", "generation-recorded", &preserved).await;
+
+    let worker = make_database(dir.path(), "Current").await;
+    assert!(
+      worker
+        .close(std::time::Duration::from_secs(10))
+        .await
+        .closed
+    );
+    let live = dir.path().join(DATABASE_FILENAME);
+    let (size, sha256) = super::super::file_ops::file_size_and_sha256(&live).expect("identity");
+
+    let ledger = ControlLedger::init_new(dir.path()).expect("ledger");
+    ledger
+      .record_accepted(&unresolved_record(
+        &preserved,
+        "generation-recorded",
+        "generation-restored",
+      ))
+      .expect("record");
+    let quarantine_name = "rtwiki.restore-quarantine-extra";
+    ledger
+      .record_quarantine(
+        "11111111-1111-4111-8111-111111111111",
+        quarantine_name,
+        &[ManifestEntry {
+          name: DATABASE_FILENAME.to_string(),
+          size,
+          sha256,
+        }],
+        "t",
+      )
+      .expect("plan");
+
+    let quarantine = dir.path().join(quarantine_name);
+    std::fs::create_dir_all(&quarantine).expect("quarantine");
+    std::fs::rename(&live, quarantine.join(DATABASE_FILENAME)).expect("moved");
+    std::fs::write(quarantine.join("unexpected-extra.bin"), b"rogue").expect("extra file");
+
+    let err = recover_recorded_database(dir.path(), console().as_ref())
+      .expect_err("unexpected file in completed quarantine must fail closed");
+    assert!(
+      err.contains("unexpected file"),
+      "expected unexpected-file refusal, got: {err}"
+    );
+  }
+
+  /// H2: a half-recorded quarantine state (`quarantine_filename` set with
+  /// `manifest` NULL) fails closed instead of overwriting the prior record.
+  #[tokio::test]
+  async fn h2_recovery_rejects_half_recorded_quarantine_plan() {
+    let dir = TempDir::new("h2-half");
+    let preserved = dir
+      .path()
+      .join("rtwiki.pre-restore-2026-01-01T00-00-00-000Zrtwiki.sqlite");
+    make_preserved(dir.path(), "Recorded", "generation-recorded", &preserved).await;
+
+    let ledger = ControlLedger::init_new(dir.path()).expect("ledger");
+    let mut rec = unresolved_record(&preserved, "generation-recorded", "generation-restored");
+    rec.quarantine_filename = Some("rtwiki.restore-quarantine-partial".to_string());
+    rec.manifest = None;
+    ledger.record_accepted(&rec).expect("record");
+
+    let err = recover_recorded_database(dir.path(), console().as_ref())
+      .expect_err("half-recorded quarantine must fail closed");
+    assert!(
+      err.contains("incomplete"),
+      "expected incomplete-quarantine refusal, got: {err}"
+    );
+  }
+
+  /// H2: if Step 5 crashed leaving corrupt bytes and a stale `-wal` at the
+  /// live path after quarantine completed, retry clears them idempotently and
+  /// restores the verified preserved snapshot.
+  #[tokio::test]
+  async fn h2_recovery_resumes_idempotently_over_corrupt_step5_leftover() {
+    let dir = TempDir::new("h2-step5");
+    let preserved = dir
+      .path()
+      .join("rtwiki.pre-restore-2026-01-01T00-00-00-000Zrtwiki.sqlite");
+    make_preserved(dir.path(), "Recorded", "generation-recorded", &preserved).await;
+
+    let worker = make_database(dir.path(), "Current").await;
+    assert!(
+      worker
+        .close(std::time::Duration::from_secs(10))
+        .await
+        .closed
+    );
+    let live = dir.path().join(DATABASE_FILENAME);
+    let (size, sha256) = super::super::file_ops::file_size_and_sha256(&live).expect("identity");
+
+    let ledger = ControlLedger::init_new(dir.path()).expect("ledger");
+    ledger
+      .record_accepted(&unresolved_record(
+        &preserved,
+        "generation-recorded",
+        "generation-restored",
+      ))
+      .expect("record");
+    let quarantine_name = "rtwiki.restore-quarantine-step5";
+    ledger
+      .record_quarantine(
+        "11111111-1111-4111-8111-111111111111",
+        quarantine_name,
+        &[ManifestEntry {
+          name: DATABASE_FILENAME.to_string(),
+          size,
+          sha256,
+        }],
+        "t",
+      )
+      .expect("plan");
+
+    let quarantine = dir.path().join(quarantine_name);
+    std::fs::create_dir_all(&quarantine).expect("quarantine");
+    std::fs::rename(&live, quarantine.join(DATABASE_FILENAME)).expect("moved");
+    // Simulate a crashed Step 5 leaving corrupt garbage + stale WAL sidecar.
+    std::fs::write(&live, b"truncated corrupt partial").expect("corrupt live");
+    std::fs::write(with_suffix(&live, "-wal"), b"stale wal").expect("stale wal");
+
+    let recovered = recover_recorded_database(dir.path(), console().as_ref())
+      .expect("Step 5 retry clears corrupt leftover")
+      .expect("recovery ran");
+    assert_eq!(recovered, preserved);
+    assert_eq!(live_title(dir.path()).await, "Recorded");
+    assert_eq!(
+      ledger
+        .find("11111111-1111-4111-8111-111111111111")
+        .expect("read")
+        .expect("present")
+        .stage,
+      LedgerStage::Failed
+    );
   }
 }

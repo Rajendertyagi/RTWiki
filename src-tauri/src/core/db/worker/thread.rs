@@ -1,11 +1,11 @@
-use super::{CloseResult, DbWorker, Job, WorkerSpec, DB_WORKER_QUEUE_CAPACITY};
+use super::{CloseResult, DbWorker, Job, OpenMode, WorkerSpec, DB_WORKER_QUEUE_CAPACITY};
 use crate::core::config::SHUTDOWN_FULL_SAVE_TIMEOUT_MS;
 use crate::core::db::checkpoint::{full_save_to_main_file, FullSaveResult};
 use crate::core::db::migrations::run_migrations;
 use crate::core::db::pragmas::{apply_pragmas, check_integrity};
 use crate::core::error::{CoreError, Result};
 use crate::core::panic_payload_message;
-use rusqlite::Connection;
+use rusqlite::{Connection, OpenFlags};
 use serde_json::json;
 use std::cell::RefCell;
 use std::sync::OnceLock;
@@ -17,6 +17,7 @@ use tokio::sync::mpsc;
 /// closes.
 pub(super) fn spawn_thread(
   spec: WorkerSpec,
+  open_mode: OpenMode,
 ) -> (
   mpsc::Sender<Job>,
   std::thread::JoinHandle<FullSaveResult>,
@@ -35,12 +36,25 @@ pub(super) fn spawn_thread(
   let handle = std::thread::spawn(move || -> FullSaveResult {
     // --- Startup, on this thread, in bootstrap order ---
     let startup: Result<Connection> = (|| {
-      if let Some(parent) = db_path.parent() {
-        if !parent.as_os_str().is_empty() {
-          std::fs::create_dir_all(parent)?;
+      let mut conn = match open_mode {
+        OpenMode::CreateOrOpen => {
+          if let Some(parent) = db_path.parent() {
+            if !parent.as_os_str().is_empty() {
+              std::fs::create_dir_all(parent)?;
+            }
+          }
+          Connection::open_with_flags(
+            &db_path,
+            OpenFlags::SQLITE_OPEN_READ_WRITE
+              | OpenFlags::SQLITE_OPEN_CREATE
+              | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+          )?
         }
-      }
-      let mut conn = Connection::open(&db_path)?;
+        OpenMode::OpenExisting => Connection::open_with_flags(
+          &db_path,
+          OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?,
+      };
       // Prepared-statement cache: the default capacity (16) is smaller
       // than the pages slice's hot set alone (page get/list/update,
       // search upsert, link reads/writes, structure-version reads, and
