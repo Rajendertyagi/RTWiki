@@ -25,7 +25,7 @@ mod loggers;
 mod redaction;
 mod rotating;
 
-pub use loggers::{ConsoleLogger, FileLogger};
+pub use loggers::{ConsoleLogger, FileLogger, NullLogger};
 pub use redaction::{
   event_context, redact_paths_in_text, sanitize_path_for_log, PathRedactionContext,
 };

@@ -23,7 +23,7 @@ use super::file_ops::{file_size_and_sha256, RestoreFileOps};
 use super::gate::restore_gate;
 use super::generation::{read_generation_file, write_generation_into_candidate, GenerationState};
 use super::ledger::{ControlLedger, LedgerStage, RestoreOperationRecord};
-use super::operation::{RestoreOperation, RestoreSettlement, RestoreStage};
+use super::operation::{JournalWorkerState, RestoreOperation, RestoreSettlement, RestoreStage};
 use super::staging::{stage_backup, StageFailure, StagedCandidate};
 use super::types::{unique_pre_restore_path, RestoreOutcome};
 use super::verify::prove_database;
@@ -60,10 +60,15 @@ pub enum NativeRestoreOutcome {
     checkpoint_warning: Option<String>,
   },
   /// The restore did not happen and the database is serving again (the
-  /// worker was reopened after the original was verified).
+  /// worker was reopened after the original was verified), or it was never
+  /// closed in the first place.
   Failed {
     detail: String,
     reopen_error: Option<String>,
+    /// The worker's real state after the failure: untouched and serving, or
+    /// closed and successfully reopened. A failed reopen settles as
+    /// [`Self::NeedsRecovery`] instead, so `Closed` is never reported here.
+    worker_state: JournalWorkerState,
   },
   /// The database could not be proven to be either side of the restore. It
   /// stays closed and the recorded artifacts are preserved.
@@ -213,18 +218,21 @@ async fn perform_native_restore_with_status(
     return NativeRestoreOutcome::Failed {
       detail: "there is no data directory".to_string(),
       reopen_error: None,
+      worker_state: JournalWorkerState::Open,
     };
   }
   let Ok(_source) = resolve_backup_candidate(&data_dir, &filename) else {
     return NativeRestoreOutcome::Failed {
       detail: format!("the backup name '{filename}' is not a file inside backups/"),
       reopen_error: None,
+      worker_state: JournalWorkerState::Open,
     };
   };
   if uuid::Uuid::parse_str(&operation_id).is_err() {
     return NativeRestoreOutcome::Failed {
       detail: "the operation id is not a UUID".to_string(),
       reopen_error: None,
+      worker_state: JournalWorkerState::Open,
     };
   }
 
@@ -235,6 +243,7 @@ async fn perform_native_restore_with_status(
       return NativeRestoreOutcome::Failed {
         detail: format!("restore is disabled: {detail}"),
         reopen_error: None,
+        worker_state: JournalWorkerState::Open,
       }
     }
   };
@@ -251,6 +260,7 @@ async fn perform_native_restore_with_status(
           existing.operation_id, existing.stage
         ),
         reopen_error: None,
+        worker_state: JournalWorkerState::Open,
       }
     }
     Ok(None) => None,
@@ -258,6 +268,7 @@ async fn perform_native_restore_with_status(
       return NativeRestoreOutcome::Failed {
         detail,
         reopen_error: None,
+        worker_state: JournalWorkerState::Open,
       }
     }
   };
@@ -270,6 +281,7 @@ async fn perform_native_restore_with_status(
             active.operation_id
           ),
           reopen_error: None,
+          worker_state: JournalWorkerState::Open,
         }
       }
       Ok(None) => {}
@@ -277,6 +289,7 @@ async fn perform_native_restore_with_status(
         return NativeRestoreOutcome::Failed {
           detail,
           reopen_error: None,
+          worker_state: JournalWorkerState::Open,
         }
       }
     }
@@ -289,6 +302,7 @@ async fn perform_native_restore_with_status(
       return NativeRestoreOutcome::Failed {
         detail,
         reopen_error: None,
+        worker_state: JournalWorkerState::Open,
       }
     }
   };
@@ -302,6 +316,7 @@ async fn perform_native_restore_with_status(
         return NativeRestoreOutcome::Failed {
           detail: format!("restore admission is closed ({:?})", refused.admission),
           reopen_error: None,
+          worker_state: JournalWorkerState::Open,
         }
       }
     }
@@ -316,6 +331,7 @@ async fn perform_native_restore_with_status(
     return NativeRestoreOutcome::Failed {
       detail: "a backup is still running; nothing was changed".to_string(),
       reopen_error: None,
+      worker_state: JournalWorkerState::Open,
     };
   };
   if !backup_gate()
@@ -325,6 +341,7 @@ async fn perform_native_restore_with_status(
     return NativeRestoreOutcome::Failed {
       detail: "a backup's database read did not stop in time; nothing was changed".to_string(),
       reopen_error: None,
+      worker_state: JournalWorkerState::Open,
     };
   }
 
@@ -336,6 +353,7 @@ async fn perform_native_restore_with_status(
       return NativeRestoreOutcome::Failed {
         detail,
         reopen_error: None,
+        worker_state: JournalWorkerState::Open,
       }
     }
   };
@@ -343,6 +361,7 @@ async fn perform_native_restore_with_status(
     return NativeRestoreOutcome::Failed {
       detail: "the database generation changed while the restore was starting".to_string(),
       reopen_error: None,
+      worker_state: JournalWorkerState::Open,
     };
   }
   let (original, restored, preserved) = if let Some(existing) = preaccepted {
@@ -365,6 +384,7 @@ async fn perform_native_restore_with_status(
         return NativeRestoreOutcome::Failed {
           detail: "the operation id was recorded by another restore".to_string(),
           reopen_error: None,
+          worker_state: JournalWorkerState::Open,
         }
       }
       Ok(None) => {}
@@ -372,6 +392,7 @@ async fn perform_native_restore_with_status(
         return NativeRestoreOutcome::Failed {
           detail,
           reopen_error: None,
+          worker_state: JournalWorkerState::Open,
         }
       }
     }
@@ -388,6 +409,7 @@ async fn perform_native_restore_with_status(
       return NativeRestoreOutcome::Failed {
         detail: format!("the restore could not be recorded: {err}"),
         reopen_error: None,
+        worker_state: JournalWorkerState::Open,
       };
     }
     (original, restored, preserved)
@@ -592,6 +614,7 @@ async fn fail_before_close(
     Ok(_) => NativeRestoreOutcome::Failed {
       detail,
       reopen_error: None,
+      worker_state: JournalWorkerState::Open,
     },
     Err(err) => NativeRestoreOutcome::NeedsRecovery {
       detail: format!(
@@ -699,10 +722,54 @@ pub(super) enum BackupStepOutcome {
   BusyExhausted,
 }
 
+/// Restores a connection's previous `busy_timeout` when dropped, so every
+/// exit path - success, error and `?` - leaves the connection as it was found.
+/// It derefs to the connection, so the guarded scope reads like the original.
+struct BusyTimeoutRestore<'a> {
+  connection: &'a mut Connection,
+  previous: Option<i64>,
+}
+
+impl<'a> BusyTimeoutRestore<'a> {
+  /// Captures the current timeout and takes the connection for the scope.
+  fn new(connection: &'a mut Connection) -> Self {
+    let previous = crate::core::db::pragmas::read_pragma(connection, "busy_timeout");
+    Self {
+      connection,
+      previous,
+    }
+  }
+}
+
+impl std::ops::Deref for BusyTimeoutRestore<'_> {
+  type Target = Connection;
+
+  fn deref(&self) -> &Connection {
+    self.connection
+  }
+}
+
+impl std::ops::DerefMut for BusyTimeoutRestore<'_> {
+  fn deref_mut(&mut self) -> &mut Connection {
+    self.connection
+  }
+}
+
+impl Drop for BusyTimeoutRestore<'_> {
+  fn drop(&mut self) {
+    if let Some(previous) = self.previous {
+      let _ = self
+        .connection
+        .busy_timeout(Duration::from_millis(previous.max(0) as u64));
+    }
+  }
+}
+
 /// Runs `Backup::step()` in bounded steps with a bounded BUSY/LOCKED retry.
 /// Only [`StepResult::Done`] is success. Caps the destination connection's
 /// internal `busy_timeout` for the duration of the backup so a single step
-/// cannot overshoot `retry_budget`, then restores the previous `busy_timeout`.
+/// cannot overshoot `retry_budget`, and restores the previous `busy_timeout`
+/// on every exit path through [`BusyTimeoutRestore`].
 /// The `Backup` is dropped before returning: on Done SQLite commits the
 /// destination, on any other return it rolls it back.
 pub(super) fn run_backup(
@@ -710,34 +777,30 @@ pub(super) fn run_backup(
   destination: &mut Connection,
   retry_budget: Duration,
 ) -> rusqlite::Result<BackupStepOutcome> {
-  let original_busy = crate::core::db::pragmas::read_pragma(destination, "busy_timeout");
   let step_busy = retry_budget.min(Duration::from_millis(RESTORE_BACKUP_RETRY_DELAY_MS));
-  destination.busy_timeout(step_busy)?;
-  let result = {
-    let backup = Backup::new(source, destination)?;
-    let deadline = std::time::Instant::now() + retry_budget;
-    loop {
-      match backup.step(RESTORE_BACKUP_PAGES_PER_STEP)? {
-        StepResult::Done => break Ok(BackupStepOutcome::Done),
-        StepResult::Busy | StepResult::Locked => {
-          let now = std::time::Instant::now();
-          if now >= deadline {
-            // Dropping `backup` abandons the destination transaction.
-            break Ok(BackupStepOutcome::BusyExhausted);
-          }
-          let remaining = deadline.saturating_duration_since(now);
-          std::thread::sleep(remaining.min(Duration::from_millis(RESTORE_BACKUP_RETRY_DELAY_MS)));
+  // Declared before the `Backup` so it drops after it: the transaction is
+  // settled first, then the timeout is restored.
+  let mut restore = BusyTimeoutRestore::new(destination);
+  restore.busy_timeout(step_busy)?;
+  let backup = Backup::new(source, &mut restore)?;
+  let deadline = std::time::Instant::now() + retry_budget;
+  loop {
+    match backup.step(RESTORE_BACKUP_PAGES_PER_STEP)? {
+      StepResult::Done => return Ok(BackupStepOutcome::Done),
+      StepResult::Busy | StepResult::Locked => {
+        let now = std::time::Instant::now();
+        if now >= deadline {
+          // Dropping `backup` abandons the destination transaction.
+          return Ok(BackupStepOutcome::BusyExhausted);
         }
-        // `More`, and any future non-terminal variant: keep stepping. Only
-        // `Done` is success.
-        _ => {}
+        let remaining = deadline.saturating_duration_since(now);
+        std::thread::sleep(remaining.min(Duration::from_millis(RESTORE_BACKUP_RETRY_DELAY_MS)));
       }
+      // `More`, and any future non-terminal variant: keep stepping. Only
+      // `Done` is success.
+      _ => {}
     }
-  };
-  if let Some(previous) = original_busy {
-    let _ = destination.busy_timeout(Duration::from_millis(previous.max(0) as u64));
   }
-  result
 }
 
 /// Copies `source` into `destination` through the SQLite Online Backup API
@@ -757,26 +820,29 @@ pub(super) fn backup_to_fresh_file(
     OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE,
   )
   .map_err(|err| format!("{label} cannot be opened: {err}"))?;
-  dest_conn
+  // The guard restores the connection's previous timeout on every exit path,
+  // including the `?`s below (a stepped timeout must never outlive its step).
+  let mut restore = BusyTimeoutRestore::new(&mut dest_conn);
+  restore
     .busy_timeout(Duration::from_millis(BUSY_TIMEOUT_MS as u64))
     .map_err(|err| format!("{label} busy timeout failed: {err}"))?;
-  dest_conn
+  restore
     .execute_batch("PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON")
     .map_err(|err| format!("{label} settings failed: {err}"))?;
-  let synchronous = read_pragma(&dest_conn, "synchronous");
+  let synchronous = read_pragma(&restore, "synchronous");
   if synchronous != Some(SYNCHRONOUS_FULL) {
     return Err(format!(
       "{label} did not take synchronous = FULL (got {synchronous:?})"
     ));
   }
-  match run_backup(source, &mut dest_conn, retry_budget) {
+  match run_backup(source, &mut restore, retry_budget) {
     Ok(BackupStepOutcome::Done) => {}
     Ok(BackupStepOutcome::BusyExhausted) => {
       return Err(format!("{label} stayed busy within the retry budget"));
     }
     Err(err) => return Err(format!("{label} failed: {err}")),
   }
-  let checkpoint: (i64, i64, i64) = dest_conn
+  let checkpoint: (i64, i64, i64) = restore
     .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
       Ok((row.get(0)?, row.get(1)?, row.get(2)?))
     })
@@ -784,6 +850,8 @@ pub(super) fn backup_to_fresh_file(
   if checkpoint.0 != 0 {
     return Err(format!("{label} checkpoint stayed busy ({})", checkpoint.0));
   }
+  // The timeout is restored before the connection is consumed by `close`.
+  drop(restore);
   dest_conn
     .close()
     .map_err(|(_, err)| format!("{label} did not close: {err}"))
@@ -1071,6 +1139,7 @@ async fn reopen_and_settle_failed(
     Ok(_) => NativeRestoreOutcome::Failed {
       detail,
       reopen_error: None,
+      worker_state: JournalWorkerState::Reopened,
     },
     Err(err) => NativeRestoreOutcome::NeedsRecovery {
       detail: format!(
@@ -1307,12 +1376,12 @@ pub fn spawn_native_restore_for_operation(
       NativeRestoreOutcome::Failed {
         detail,
         reopen_error,
+        worker_state,
       } => {
-        supervised.worker_state(if reopen_error.is_some() {
-          super::operation::JournalWorkerState::Closed
-        } else {
-          super::operation::JournalWorkerState::Reopened
-        });
+        // The outcome carries the worker's real state: a pre-close failure
+        // never closed it, and a settled post-close failure only exists after
+        // a successful reopen (a failed reopen is NeedsRecovery).
+        supervised.worker_state(worker_state);
         let failure = super::types::RestoreFailure::SwapFailed {
           detail,
           reopen_error,
@@ -1575,8 +1644,14 @@ mod tests {
     )
     .await;
     assert!(
-      matches!(outcome, NativeRestoreOutcome::Failed { .. }),
-      "{outcome:?}"
+      matches!(
+        &outcome,
+        NativeRestoreOutcome::Failed {
+          worker_state: JournalWorkerState::Reopened,
+          ..
+        }
+      ),
+      "the worker was closed and reopened: {outcome:?}"
     );
     assert!(!worker.is_shutdown(), "the worker serves again");
     let probe = worker
@@ -1791,6 +1866,12 @@ mod tests {
     let outcome = run_backup(&source_conn, &mut destination, Duration::from_millis(150))
       .expect("busy is not an error");
     assert_eq!(outcome, BackupStepOutcome::BusyExhausted);
+    // F5: the stepped timeout is restored on the exhausted path as well.
+    assert_eq!(
+      crate::core::db::pragmas::read_pragma(&destination, "busy_timeout"),
+      Some(1),
+      "the destination keeps its previous busy timeout"
+    );
     assert!(
       started.elapsed() < Duration::from_secs(5),
       "the retry is bounded, not a hang: {:?}",
@@ -1801,6 +1882,31 @@ mod tests {
       .query_row("SELECT count(*) FROM t", [], |row| row.get(0))
       .expect("rows");
     assert_eq!(rows, 1, "the destination is unchanged");
+  }
+
+  /// F5: the busy-timeout guard restores the previous value on every exit -
+  /// an early `?` return included, not only the success path.
+  #[test]
+  fn f5_the_busy_timeout_guard_restores_on_early_return() {
+    use crate::core::db::pragmas::read_pragma;
+
+    let mut conn = Connection::open_in_memory().expect("memory");
+    conn
+      .busy_timeout(Duration::from_millis(4321))
+      .expect("previous timeout");
+    let early: rusqlite::Result<()> = (|| {
+      let restore = BusyTimeoutRestore::new(&mut conn);
+      restore.busy_timeout(Duration::from_millis(7))?;
+      assert_eq!(read_pragma(&restore, "busy_timeout"), Some(7));
+      // The failure a `?` would return after the timeout was stepped.
+      Err(rusqlite::Error::InvalidQuery)
+    })();
+    assert!(early.is_err());
+    assert_eq!(
+      read_pragma(&conn, "busy_timeout"),
+      Some(4321),
+      "the previous timeout is restored after an early return"
+    );
   }
 
   /// E9: a read-only destination is a typed refusal, nothing written.
@@ -2047,12 +2153,16 @@ mod tests {
       NativeRestoreOutcome::Failed {
         detail,
         reopen_error,
+        worker_state,
       } => {
         assert!(
           detail.contains("page size"),
           "expected page-size refusal: {detail}"
         );
         assert!(reopen_error.is_none());
+        // F7: the worker was never closed on this path, so the status must
+        // say so instead of claiming a reopen.
+        assert_eq!(worker_state, JournalWorkerState::Open);
       }
       other => panic!("expected pre-close Failed on page_size mismatch, got {other:?}"),
     }

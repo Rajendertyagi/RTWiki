@@ -25,13 +25,14 @@
 //!   Startup refuses to create (and migrate) an empty database when the live
 //!   one is missing and one of these exists, and reports them otherwise
 //!   ([`crate::features::backup::assess_restore_leftovers`]).
-//! - A restore journal (`restore-journal.json`, P1.4): a small versioned
-//!   recovery record of the last restore operation (stage, candidate and
-//!   pre-restore filenames, worker state). It is **not user content** and not a
-//!   backup: backups are database snapshots only, so a file in `data/` is
-//!   never included. A successful or rolled-back restore removes it; a
-//!   restore that needs recovery keeps it, and startup combines it with the
-//!   files above - refusing when the two disagree.
+//! - A restore control ledger (`restore-control.sqlite`, ADR-061): the
+//!   durable operation record (stage, execution phase, candidate and
+//!   pre-restore filenames, generations, worker state, quarantine manifest).
+//!   It is **not user content** and not a backup: backups are database
+//!   snapshots only, so a file in `data/` is never included. Terminal
+//!   operations stay as history under a bounded retention; an unresolved one
+//!   is kept and startup reconciles it with the files above - refusing when
+//!   the two disagree.
 //!
 //! Guard: an empty data directory (the default test instance) is never
 //! written to. Bun's `joinPaths('', 'clean-exit')` would resolve relative to

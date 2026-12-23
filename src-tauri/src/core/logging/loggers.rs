@@ -88,3 +88,14 @@ impl Logger for ConsoleLogger {
     self.print(LogLevel::Error, message, context);
   }
 }
+
+/// Discards every event. For contexts that require a logger but must stay
+/// silent, such as generating the reference schema in memory.
+#[derive(Debug, Default)]
+pub struct NullLogger;
+
+impl Logger for NullLogger {
+  fn info(&self, _message: &str, _context: LogContext<'_>) {}
+  fn warn(&self, _message: &str, _context: LogContext<'_>) {}
+  fn error(&self, _message: &str, _context: LogContext<'_>) {}
+}

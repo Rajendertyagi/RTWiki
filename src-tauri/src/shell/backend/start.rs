@@ -7,7 +7,7 @@ use crate::core::db::DbWorker;
 use crate::core::logging::{create_logger, LoggerOptions, PathRedactionContext, SharedLogger};
 use crate::core::state::AppState;
 use crate::features::backup::restore_service::{
-  apply_startup_decision, reconcile_startup, StartupDecision,
+  apply_startup_decision, disable_restores, reconcile_startup, StartupDecision,
 };
 use crate::features::backup::{
   ambiguous_restore_message, assess_restore_leftovers, interrupted_restore_message, RestoreLeftover,
@@ -165,6 +165,9 @@ pub async fn start_backend(
     }
     StartupDecision::Proceed { restore_disabled } => {
       if let Some(detail) = restore_disabled {
+        // The decision is not merely a message: admission stays refused for
+        // this data directory until the process restarts.
+        disable_restores(&paths.data_dir, detail.clone());
         log::warn!("{detail}");
       }
     }

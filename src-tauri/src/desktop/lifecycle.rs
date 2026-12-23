@@ -31,6 +31,20 @@ pub(crate) fn report_error(app: &AppHandle, message: &str) {
   let _ = app.emit(BACKEND_ERROR_EVENT, message.to_string());
 }
 
+/// H7: whether a shutdown attempt must be deferred because a startup-recovery
+/// question is still open. Closing the database and the logger under the
+/// recovery would kill the restore mid-way, so the attempt does no work and
+/// leaves the quit latch and the shutdown CAS untouched - a later quit retries
+/// once recovery settles. There is deliberately no deadline here: expiring one
+/// can never force the sequence under an open recovery.
+fn shutdown_deferred(state: &ShellState, reason: &str) -> bool {
+  if !state.startup_recovery.is_active() {
+    return false;
+  }
+  log::info!("Graceful shutdown ({reason}) deferred: startup recovery dialog is active");
+  true
+}
+
 /// Graceful shutdown, shared by every normal close path: window close, quit
 /// menu and system shutdown (ExitRequested). Idempotent — the first caller wins.
 ///
@@ -45,8 +59,7 @@ pub(crate) fn graceful_shutdown(app: &AppHandle, reason: &str) -> bool {
     log::warn!("Graceful shutdown ({reason}) with no shell state");
     return true;
   };
-  if state.startup_recovery.is_active() {
-    log::info!("Graceful shutdown ({reason}) deferred: startup recovery dialog is active");
+  if shutdown_deferred(&state, reason) {
     return false;
   }
   if state
@@ -421,5 +434,47 @@ mod tests {
     });
     assert_eq!(second, None, "a duplicate quit must be ignored");
     assert!(!second_ran, "the second shutdown must never start");
+  }
+
+  /// H7 and the §10.2 gap: while startup recovery is open every shutdown
+  /// attempt is deferred before it can close the database or the logger, even
+  /// after a deadline would have expired; once recovery settles a retry runs.
+  #[test]
+  fn a_shutdown_during_startup_recovery_is_deferred_until_it_settles() {
+    let state = quitting_state();
+    assert!(
+      !shutdown_deferred(&state, "test"),
+      "an idle shell may shut down"
+    );
+
+    state.startup_recovery.begin();
+    assert!(
+      shutdown_deferred(&state, "test"),
+      "an open recovery defers the shutdown"
+    );
+    // A deadline expiring mid-recovery cannot force the sequence: the
+    // bounded wait gives up (false = not settled) and the attempt stays
+    // deferred, with the shutdown latches untouched for a later attempt.
+    assert!(!state
+      .startup_recovery
+      .wait_settled(Duration::from_millis(20)));
+    assert!(shutdown_deferred(&state, "test"));
+    assert!(state.shutdown_done.load(Ordering::SeqCst));
+    assert!(*state.quitting.lock().expect("quit lock"));
+
+    // The quit path maps the deferral to StayOpen and releases its gate.
+    let gate = QuitGate::new();
+    assert_eq!(
+      run_quit_attempt(&gate, || !shutdown_deferred(&state, "test")),
+      Some(QuitDecision::StayOpen)
+    );
+
+    state.startup_recovery.end();
+    assert!(!shutdown_deferred(&state, "test"));
+    assert_eq!(
+      run_quit_attempt(&gate, || !shutdown_deferred(&state, "test")),
+      Some(QuitDecision::Exit),
+      "the retry after recovery settles runs the shutdown"
+    );
   }
 }

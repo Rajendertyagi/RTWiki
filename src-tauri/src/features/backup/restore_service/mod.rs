@@ -1,5 +1,13 @@
-//! Restore execution (Phase 8 Round B) — port of
-//! `src/server/backup/restore-service.ts` (`docs/BACKUP_PLAN.md` §7).
+//! Restore execution (Phase 8 Round B) - `docs/BACKUP_PLAN.md` §7, ADR-061.
+//!
+//! The production path is the native restore ([`native`]): the `DbWorker` is
+//! closed and drained, the current database is preserved as a standalone
+//! pre-restore snapshot through the SQLite Online Backup API with its exact
+//! identity recorded in the control ledger, and the validated candidate is
+//! copied into the live database through the same API. [`perform`] is the
+//! legacy filesystem swap, kept only for its integration tests until
+//! Activation Cleanup; the bullets below that speak of moving files aside
+//! describe it, not the native path.
 //!
 //! A restore replaces a live wiki, so this module is deliberately the most
 //! conservative code in the feature:
@@ -10,24 +18,27 @@
 //!   read-only connection. The slot can then be replaced without changing
 //!   what the restore consumes, and the size and SHA-256 of the validated
 //!   bytes are recorded.
-//! - The current database is **moved aside**, never deleted, so a bad
-//!   restore is recoverable by hand (SECURITY.md §8).
-//! - The WAL sidecars move with it. RTWiki runs in WAL mode, so a working
-//!   database is three files: the main file plus `-wal` and `-shm`.
-//!   Replacing only the main file would leave the previous database's
-//!   `-wal` beside the new one, and SQLite treats a WAL whose contents do
-//!   not match its database as a hot journal -- it replays it, writing the
-//!   old wiki's pages straight back over the one just restored. The
-//!   failure is silent and the restore appears to have worked.
+//! - The current database is **preserved, never deleted**, so a bad restore
+//!   is recoverable by hand (SECURITY.md §8). The native path keeps it as an
+//!   `rtwiki.pre-restore-*` snapshot taken through the Backup API; the legacy
+//!   swap renames it aside under the same name.
+//! - RTWiki runs in WAL mode, so a working database is three files: the main
+//!   file plus `-wal` and `-shm`. The native path lets SQLite own them through
+//!   the Backup API. The legacy swap moves them with the database: replacing
+//!   only the main file would leave the previous database's `-wal` beside the
+//!   new one, and SQLite treats a WAL whose contents do not match its
+//!   database as a hot journal -- it replays it, writing the old wiki's pages
+//!   straight back over the one just restored. The failure is silent and the
+//!   restore appears to have worked.
 //! - The backup file is copied, not consumed, so restoring a slot leaves
 //!   that slot intact and a second restore of the same file is possible. The
-//!   final copy goes through `rtwiki.restore-partial`, is fsynced and only
-//!   then renamed onto the live path: a crash leaves either the old database
-//!   or the complete new one, and startup refuses to migrate an empty
-//!   database when a preserved copy exists. The staging copy
+//!   legacy swap's final copy goes through `rtwiki.restore-partial`, is
+//!   fsynced and only then renamed onto the live path: a crash leaves either
+//!   the old database or the complete new one, and startup refuses to migrate
+//!   an empty database when a preserved copy exists. The staging copy
 //!   (`rtwiki.restore-candidate`) is a separate name, so the two crash stages
 //!   stay distinguishable.
-//! - The database connection is closed **before** anything moves (on
+//! - The database connection is closed **before** the live files change (on
 //!   Windows SQLite does not open its files with `FILE_SHARE_DELETE`, so a
 //!   rename of an open database fails with `EBUSY`/`EPERM`), and reopened
 //!   after a failed restore that rolled back, so the running server stays
@@ -36,14 +47,14 @@
 //! There is no relaunch. Nothing respawns this process, so the user is
 //! told plainly to close and reopen RTWiki.
 //!
-//! Nothing is recorded in the database -- Bun cannot record history here,
-//! because the database is closed for the swap; the record is the log
-//! (`restore_written`, `restore_rollback`, `restore_rollback_failed`,
-//! `restore_reopen_failed`), the preserved pre-restore file and -- since P1.4
-//! -- the small restore journal in `data/` ([`operation`]), which lives
-//! outside the SQLite file so it survives its replacement. The journal is a
-//! recovery record, not user content: it is excluded from backups and removed
-//! once the operation is settled.
+//! Nothing is recorded in the main database: it is closed while the restore
+//! runs. The durable record is the restore control ledger in
+//! `data/restore-control.sqlite` ([`ledger`], ADR-061), which lives outside
+//! the main SQLite file so it survives its replacement, together with the
+//! preserved pre-restore file and the log (`restore_written`,
+//! `restore_rollback`, `restore_rollback_failed`, `restore_reopen_failed`).
+//! The ledger stores operational metadata only - ids, filenames, generations,
+//! sizes, hashes - never user content, and it is excluded from backups.
 
 /// The live database's own sidecars, moved aside alongside it
 /// (`PRE_RESTORE_SIDECARS`, `restore-service.ts:47`).
@@ -76,8 +87,8 @@ pub use gate::{
 pub use generation::{read_generation_file, write_generation_into_candidate, GenerationState};
 pub use ledger::{
   control_ledger_path, inspect_control_ledger, open_control_connection, ControlLedger,
-  ControlLedgerRead, ControlLedgerSnapshot, LedgerStage, LedgerWriteError, ManifestEntry,
-  RestoreOperationRecord,
+  ControlLedgerRead, ControlLedgerSnapshot, ExecutionPhase, LedgerStage, LedgerWriteError,
+  ManifestEntry, RestoreOperationRecord,
 };
 pub use leftovers::{
   ambiguous_restore_message, assess_restore_leftovers, interrupted_restore_message, RestoreLeftover,
@@ -88,10 +99,10 @@ pub use native::{
   NativeRestoreOutcome,
 };
 pub use operation::{
-  begin_restore_operation, begin_restore_operation_with_candidate, finish_restore_operation,
-  join_restore_supervisor, ledger_restore_status, live_restore_status, register_restore_supervisor,
-  BeginRestoreError, JournalWorkerState, RestoreOperation, RestoreOperationStatus,
-  RestoreSettlement, RestoreStage,
+  begin_restore_operation, begin_restore_operation_with_candidate, disable_restores,
+  finish_restore_operation, join_restore_supervisor, ledger_restore_status, live_restore_status,
+  register_restore_supervisor, BeginRestoreError, JournalWorkerState, RestoreOperation,
+  RestoreOperationStatus, RestoreSettlement, RestoreStage,
 };
 pub use perform::{
   inspect_restore_disk, perform_restore, perform_restore_with, spawn_restore,

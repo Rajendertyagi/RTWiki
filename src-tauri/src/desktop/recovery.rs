@@ -11,7 +11,7 @@
 //! The control loop is generic over a [`RecoveryPrompts`] and a
 //! [`RecoveryActions`] seam: the native dialogs and the real backup service
 //! are the production implementations, while unit tests script both without a
-//! window or a database.
+//! window and without the running application's database.
 
 use super::state::ShellState;
 use crate::core::logging::{LogContext, Logger};
@@ -27,10 +27,12 @@ use tauri_plugin_dialog::{
   DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult,
 };
 
-/// The three ways out of an interrupted restore.
+/// The ways out of an interrupted restore. The two recovery entries run the
+/// same recorded recovery; they stay distinct because that is the dialog the
+/// user knows, and each is labelled for what it does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RecoveryChoice {
-  Retry,
+  Recover,
   RestorePrevious,
   Quit,
 }
@@ -38,14 +40,17 @@ enum RecoveryChoice {
 const DIALOG_TIMEOUT: Duration = Duration::from_secs(300);
 
 const RECOVERY_TITLE: &str = "RTWiki - restore recovery";
-const RETRY_LABEL: &str = "Retry recovery";
+/// The recovery button, shared by the choice dialog and its confirmation:
+/// both entries execute the recorded recovery, never a different file.
+const RECOVER_LABEL: &str = "Recover recorded database";
 const RESTORE_PREVIOUS_LABEL: &str = "Restore previous database";
 const QUIT_LABEL: &str = "Quit";
 const CANCEL_LABEL: &str = "Cancel";
 
 trait RecoveryPrompts {
   fn choice(&self, message: &str) -> RecoveryChoice;
-  fn confirm_restore_previous(&self) -> bool;
+  /// The one confirmation required before either recovery choice runs.
+  fn confirm_recovery(&self) -> bool;
   fn notice(&self, message: &str);
 }
 
@@ -99,7 +104,7 @@ fn ask_choice(app: &AppHandle, message: &str) -> RecoveryChoice {
     message.to_string(),
     RECOVERY_TITLE,
     MessageDialogButtons::YesNoCancelCustom(
-      RETRY_LABEL.to_string(),
+      RECOVER_LABEL.to_string(),
       RESTORE_PREVIOUS_LABEL.to_string(),
       QUIT_LABEL.to_string(),
     ),
@@ -109,9 +114,9 @@ fn ask_choice(app: &AppHandle, message: &str) -> RecoveryChoice {
 
 fn choice_from_result(result: MessageDialogResult) -> RecoveryChoice {
   match result {
-    MessageDialogResult::Yes => RecoveryChoice::Retry,
+    MessageDialogResult::Yes => RecoveryChoice::Recover,
     MessageDialogResult::No => RecoveryChoice::RestorePrevious,
-    MessageDialogResult::Custom(label) if label == RETRY_LABEL => RecoveryChoice::Retry,
+    MessageDialogResult::Custom(label) if label == RECOVER_LABEL => RecoveryChoice::Recover,
     MessageDialogResult::Custom(label) if label == RESTORE_PREVIOUS_LABEL => {
       RecoveryChoice::RestorePrevious
     }
@@ -119,18 +124,17 @@ fn choice_from_result(result: MessageDialogResult) -> RecoveryChoice {
   }
 }
 
-fn confirm_restore_previous(app: &AppHandle) -> bool {
+/// The single confirmation both recovery choices share: either one runs the
+/// same recorded recovery, so neither may replace the live files unasked.
+fn confirm_recovery(app: &AppHandle) -> bool {
   let result = ask(
     app,
-    "Restore the previous database?\n\n\
-     The recorded preserved copy is validated before it replaces the live files. \
+    "Recover the recorded database?\n\n\
+     The exact recorded preserved copy is validated before it replaces the live files. \
      The current files are quarantined first - nothing is deleted."
       .to_string(),
     RECOVERY_TITLE,
-    MessageDialogButtons::OkCancelCustom(
-      RESTORE_PREVIOUS_LABEL.to_string(),
-      CANCEL_LABEL.to_string(),
-    ),
+    MessageDialogButtons::OkCancelCustom(RECOVER_LABEL.to_string(), CANCEL_LABEL.to_string()),
   );
   confirm_from_result(result)
 }
@@ -138,7 +142,9 @@ fn confirm_restore_previous(app: &AppHandle) -> bool {
 fn confirm_from_result(result: MessageDialogResult) -> bool {
   match result {
     MessageDialogResult::Ok => true,
-    MessageDialogResult::Custom(label) => label == RESTORE_PREVIOUS_LABEL,
+    // Only an explicit recovery answer confirms; Cancel, a close and the
+    // timeout all decline.
+    MessageDialogResult::Custom(label) => label == RECOVER_LABEL || label == RESTORE_PREVIOUS_LABEL,
     _ => false,
   }
 }
@@ -203,8 +209,8 @@ impl RecoveryPrompts for NativePrompts<'_> {
     ask_choice(self.app, message)
   }
 
-  fn confirm_restore_previous(&self) -> bool {
-    confirm_restore_previous(self.app)
+  fn confirm_recovery(&self) -> bool {
+    confirm_recovery(self.app)
   }
 
   fn notice(&self, message: &str) {
@@ -246,27 +252,16 @@ fn resolve_restore_recovery_loop(
     }
     match prompts.choice(&describe(data_dir, leftover.as_ref(), recovery_reason)) {
       RecoveryChoice::Quit => return false,
-      RecoveryChoice::Retry => match actions.recover() {
-        Ok(Some(restored)) => {
-          prompts.notice(&format!(
-            "Recovered {}. RTWiki will start with it.",
-            file_name(&restored)
-          ));
-          return true;
-        }
-        Ok(None) => prompts.notice(
-          "There is no recorded restore to recover. Keep the preserved files and recover them manually.",
-        ),
-        Err(error) => prompts.notice(&format!("The recorded database was not recovered: {error}")),
-      },
-      RecoveryChoice::RestorePrevious => {
-        if !prompts.confirm_restore_previous() {
+      // Both recovery entries run the same recorded recovery, so one rule
+      // covers both: explicit confirmation first, then the single action.
+      RecoveryChoice::Recover | RecoveryChoice::RestorePrevious => {
+        if !prompts.confirm_recovery() {
           continue;
         }
         match actions.recover() {
           Ok(Some(restored)) => {
             prompts.notice(&format!(
-              "Restored {}. RTWiki will start with it.",
+              "Recovered {}. RTWiki will start with it.",
               file_name(&restored)
             ));
             return true;
@@ -274,7 +269,9 @@ fn resolve_restore_recovery_loop(
           Ok(None) => prompts.notice(
             "There is no recorded restore to recover. Keep the preserved files and recover them manually.",
           ),
-          Err(error) => prompts.notice(&format!("The recorded database was not recovered: {error}")),
+          Err(error) => {
+            prompts.notice(&format!("The recorded database was not recovered: {error}"))
+          }
         }
       }
     }
@@ -295,4 +292,308 @@ pub(crate) fn resolve_restore_recovery(app: &AppHandle) -> bool {
     logger: &logger,
   };
   resolve_restore_recovery_loop(&data_dir, &prompts, &actions)
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use crate::core::config::DATABASE_FILENAME;
+  use crate::features::backup::restore_service::ControlLedger;
+  use std::cell::{Cell, RefCell};
+  use std::collections::VecDeque;
+
+  struct TempDir(PathBuf);
+
+  impl TempDir {
+    fn new() -> Self {
+      let path = std::env::temp_dir().join(format!(
+        "rtwiki-shell-recovery-test-{}",
+        uuid::Uuid::new_v4()
+      ));
+      std::fs::create_dir_all(&path).expect("temp dir");
+      Self(path)
+    }
+
+    fn path(&self) -> &Path {
+      &self.0
+    }
+  }
+
+  impl Drop for TempDir {
+    fn drop(&mut self) {
+      let _ = std::fs::remove_dir_all(&self.0);
+    }
+  }
+
+  /// A data directory startup refuses: no live database, but a preserved copy.
+  fn interrupted_dir() -> TempDir {
+    let dir = TempDir::new();
+    std::fs::write(
+      dir
+        .path()
+        .join("rtwiki.pre-restore-2026-01-01T00-00-00-000Zrtwiki.sqlite"),
+      b"preserved",
+    )
+    .expect("preserved copy");
+    dir
+  }
+
+  /// A leftover startup accepts: the live database is readable (baseline
+  /// generation) and the control ledger is a terminal empty history, so
+  /// reconciliation proceeds while the kept pre-restore copy is still there.
+  /// Only minimal SQLite state is used -- never the application's database.
+  fn settled_leftover_dir() -> TempDir {
+    let dir = TempDir::new();
+    {
+      let conn = rusqlite::Connection::open(dir.path().join(DATABASE_FILENAME)).expect("live db");
+      conn
+        .execute_batch("CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        .expect("settings table");
+    }
+    ControlLedger::init_new(dir.path()).expect("empty terminal ledger");
+    std::fs::write(
+      dir
+        .path()
+        .join("rtwiki.pre-restore-2026-01-01T00-00-00-000Zrtwiki.sqlite"),
+      b"preserved",
+    )
+    .expect("preserved copy");
+    dir
+  }
+
+  #[test]
+  fn dialog_results_map_to_the_expected_choice() {
+    use MessageDialogResult::{Cancel, Custom, No, Ok, Yes};
+
+    assert_eq!(choice_from_result(Yes), RecoveryChoice::Recover);
+    assert_eq!(choice_from_result(No), RecoveryChoice::RestorePrevious);
+    assert_eq!(
+      choice_from_result(Custom(RECOVER_LABEL.to_string())),
+      RecoveryChoice::Recover
+    );
+    assert_eq!(
+      choice_from_result(Custom(RESTORE_PREVIOUS_LABEL.to_string())),
+      RecoveryChoice::RestorePrevious
+    );
+    assert_eq!(
+      choice_from_result(Custom(QUIT_LABEL.to_string())),
+      RecoveryChoice::Quit
+    );
+    // A dialog nobody answered (timeout => Cancel) quits instead of recovering.
+    assert_eq!(choice_from_result(Cancel), RecoveryChoice::Quit);
+    assert_eq!(choice_from_result(Ok), RecoveryChoice::Quit);
+    assert_eq!(
+      choice_from_result(Custom("something else".to_string())),
+      RecoveryChoice::Quit
+    );
+  }
+
+  #[test]
+  fn the_confirmation_maps_only_an_explicit_ok_or_recovery_answer() {
+    use MessageDialogResult::{Cancel, Custom, No, Ok, Yes};
+
+    assert!(confirm_from_result(Ok));
+    assert!(confirm_from_result(Custom(RECOVER_LABEL.to_string())));
+    assert!(confirm_from_result(Custom(
+      RESTORE_PREVIOUS_LABEL.to_string()
+    )));
+    assert!(!confirm_from_result(Cancel));
+    assert!(!confirm_from_result(Custom(CANCEL_LABEL.to_string())));
+    assert!(!confirm_from_result(Yes));
+    assert!(!confirm_from_result(No));
+  }
+
+  #[derive(Default)]
+  struct ScriptedPrompts {
+    choices: RefCell<VecDeque<RecoveryChoice>>,
+    confirmations: RefCell<VecDeque<bool>>,
+    asked: RefCell<Vec<String>>,
+    notices: RefCell<Vec<String>>,
+  }
+
+  impl ScriptedPrompts {
+    fn new(choices: &[RecoveryChoice], confirmations: &[bool]) -> Self {
+      Self {
+        choices: RefCell::new(choices.iter().copied().collect()),
+        confirmations: RefCell::new(confirmations.iter().copied().collect()),
+        asked: RefCell::new(Vec::new()),
+        notices: RefCell::new(Vec::new()),
+      }
+    }
+  }
+
+  impl RecoveryPrompts for ScriptedPrompts {
+    fn choice(&self, message: &str) -> RecoveryChoice {
+      self.asked.borrow_mut().push(message.to_string());
+      self
+        .choices
+        .borrow_mut()
+        .pop_front()
+        .expect("a scripted choice for every question")
+    }
+
+    fn confirm_recovery(&self) -> bool {
+      self
+        .confirmations
+        .borrow_mut()
+        .pop_front()
+        .expect("a scripted confirmation for every question")
+    }
+
+    fn notice(&self, message: &str) {
+      self.notices.borrow_mut().push(message.to_string());
+    }
+  }
+
+  #[derive(Default)]
+  struct ScriptedActions {
+    outcomes: RefCell<VecDeque<Result<Option<PathBuf>, String>>>,
+    calls: Cell<usize>,
+  }
+
+  impl ScriptedActions {
+    fn new(outcomes: &[Result<Option<PathBuf>, String>]) -> Self {
+      Self {
+        outcomes: RefCell::new(outcomes.iter().cloned().collect()),
+        calls: Cell::new(0),
+      }
+    }
+  }
+
+  impl RecoveryActions for ScriptedActions {
+    fn recover(&self) -> Result<Option<PathBuf>, String> {
+      self.calls.set(self.calls.get() + 1);
+      self
+        .outcomes
+        .borrow_mut()
+        .pop_front()
+        .expect("a scripted recovery outcome")
+    }
+  }
+
+  #[test]
+  fn a_quit_choice_stops_startup() {
+    let dir = interrupted_dir();
+    let prompts = ScriptedPrompts::new(&[RecoveryChoice::Quit], &[]);
+    let actions = ScriptedActions::default();
+
+    assert!(!resolve_restore_recovery_loop(
+      dir.path(),
+      &prompts,
+      &actions
+    ));
+    assert_eq!(prompts.asked.borrow().len(), 1);
+    assert_eq!(actions.calls.get(), 0);
+  }
+
+  #[test]
+  fn a_settled_leftover_starts_without_asking() {
+    let dir = settled_leftover_dir();
+    let prompts = ScriptedPrompts::default();
+    let actions = ScriptedActions::default();
+
+    assert!(resolve_restore_recovery_loop(
+      dir.path(),
+      &prompts,
+      &actions
+    ));
+    assert!(prompts.asked.borrow().is_empty());
+    assert_eq!(actions.calls.get(), 0);
+  }
+
+  #[test]
+  fn a_confirmed_recovery_starts_and_names_only_the_file() {
+    let dir = interrupted_dir();
+    let prompts = ScriptedPrompts::new(&[RecoveryChoice::RestorePrevious], &[true]);
+    let actions = ScriptedActions::new(&[Ok(Some(PathBuf::from(
+      "D:/somewhere/data/rtwiki.pre-restore-2026-01-01T00-00-00-000Zrtwiki.sqlite",
+    )))]);
+
+    assert!(resolve_restore_recovery_loop(
+      dir.path(),
+      &prompts,
+      &actions
+    ));
+    assert_eq!(actions.calls.get(), 1);
+    let notices = prompts.notices.borrow();
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert!(
+      notices[0].contains("rtwiki.pre-restore-2026-01-01T00-00-00-000Zrtwiki.sqlite"),
+      "{}",
+      notices[0]
+    );
+    assert!(
+      !notices[0].contains("somewhere"),
+      "the notice names the file, never its directory: {}",
+      notices[0]
+    );
+  }
+
+  #[test]
+  fn a_declined_confirmation_asks_again_without_recovering() {
+    let dir = interrupted_dir();
+    let prompts = ScriptedPrompts::new(
+      &[
+        RecoveryChoice::Recover,
+        RecoveryChoice::RestorePrevious,
+        RecoveryChoice::Quit,
+      ],
+      &[false, false],
+    );
+    let actions = ScriptedActions::default();
+
+    assert!(!resolve_restore_recovery_loop(
+      dir.path(),
+      &prompts,
+      &actions
+    ));
+    assert_eq!(
+      actions.calls.get(),
+      0,
+      "a declined confirmation never recovers"
+    );
+    // Both entries ask the same confirmation: each declined question returned
+    // to the choice instead of running the recovery.
+    assert_eq!(prompts.asked.borrow().len(), 3);
+  }
+
+  #[test]
+  fn a_recovery_error_notices_and_keeps_the_loop() {
+    let dir = interrupted_dir();
+    let prompts = ScriptedPrompts::new(&[RecoveryChoice::Recover, RecoveryChoice::Quit], &[true]);
+    let actions = ScriptedActions::new(&[Err("the ledger cannot be read".to_string())]);
+
+    assert!(!resolve_restore_recovery_loop(
+      dir.path(),
+      &prompts,
+      &actions
+    ));
+    assert_eq!(actions.calls.get(), 1);
+    assert_eq!(prompts.asked.borrow().len(), 2, "the loop asks again");
+    let notices = prompts.notices.borrow();
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert!(
+      notices[0].contains("the ledger cannot be read"),
+      "{}",
+      notices[0]
+    );
+  }
+
+  #[test]
+  fn an_unrecorded_recovery_notices_and_keeps_asking() {
+    let dir = interrupted_dir();
+    let prompts = ScriptedPrompts::new(&[RecoveryChoice::Recover, RecoveryChoice::Quit], &[true]);
+    let actions = ScriptedActions::new(&[Ok(None)]);
+
+    assert!(!resolve_restore_recovery_loop(
+      dir.path(),
+      &prompts,
+      &actions
+    ));
+    assert_eq!(actions.calls.get(), 1);
+    assert_eq!(prompts.asked.borrow().len(), 2);
+    let notices = prompts.notices.borrow();
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert!(notices[0].contains("no recorded restore"), "{}", notices[0]);
+  }
 }

@@ -3,7 +3,7 @@
 //! One minimal SQLite database in `data/` holds restore operation state and
 //! history: a single operation table, short-lived connections and no
 //! long-running worker. It replaces the two JSON records (`restore-journal.json`
-//! and `restore-operations.json`) once the native restore path is activated; it
+//! and `restore-operations.json`) and is what the native restore path uses; it
 //! stores operational metadata only (ids, filenames, generations, sizes,
 //! hashes) and never notes, attachments or other user content.
 //!
@@ -17,14 +17,17 @@
 //! schema version, or is only partially initialized is
 //! [`ControlLedgerRead::Unusable`] or [`ControlLedgerRead::Uninitialized`] -
 //! it is never silently reset to empty history. A missing file is genuinely
-//! absent history ([`ControlLedgerRead::Absent`]) and is created on first use.
+//! absent history ([`ControlLedgerRead::Absent`]); it is created only by an
+//! explicit initialization ([`ControlLedger::init_new`] or
+//! [`ControlLedger::open`]), never by a reader or by admission -
+//! [`ControlLedger::open_existing`] refuses a missing ledger.
 
 use crate::core::config::{
   RESTORE_CONTROL_FILENAME, RESTORE_CONTROL_RETAINED_OPERATIONS, RESTORE_CONTROL_SCHEMA_VERSION,
 };
 use crate::core::db::pragmas::{read_pragma, BUSY_TIMEOUT_MS, SYNCHRONOUS_FULL};
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
@@ -107,6 +110,71 @@ impl std::fmt::Display for LedgerStage {
   }
 }
 
+/// The last durable execution phase of one restore operation, kept in its own
+/// column because a terminal write overwrites `stage` with the outcome. Every
+/// stage update refreshes it; terminal writes never do.
+///
+/// It answers one question at startup: did the operation ever reach a
+/// destructive step? A failure before [`Self::Preserving`] leaves the original
+/// database untouched, so a provably intact original can be settled instead of
+/// demanding a recovery artifact that was never recorded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExecutionPhase {
+  Accepted,
+  Staged,
+  Preserving,
+  Restoring,
+  Verifying,
+  /// Exceptional recovery: the destination is being rebuilt from the exact
+  /// recorded snapshot. Distinct from [`Self::Restoring`], which is the normal
+  /// restore copy.
+  Recovering,
+}
+
+impl ExecutionPhase {
+  pub const fn as_str(self) -> &'static str {
+    match self {
+      Self::Accepted => "accepted",
+      Self::Staged => "staged",
+      Self::Preserving => "preserving",
+      Self::Restoring => "restoring",
+      Self::Verifying => "verifying",
+      Self::Recovering => "recovering",
+    }
+  }
+
+  pub fn parse(value: &str) -> Option<Self> {
+    Some(match value {
+      "accepted" => Self::Accepted,
+      "staged" => Self::Staged,
+      "preserving" => Self::Preserving,
+      "restoring" => Self::Restoring,
+      "verifying" => Self::Verifying,
+      "recovering" => Self::Recovering,
+      _ => return None,
+    })
+  }
+
+  /// The execution phase a stage update records, if it is an execution stage.
+  /// Terminal stages and `needs_recovery` are outcomes, not phases.
+  pub fn from_stage(stage: LedgerStage) -> Option<Self> {
+    Some(match stage {
+      LedgerStage::Accepted => Self::Accepted,
+      LedgerStage::Staged => Self::Staged,
+      LedgerStage::Preserving => Self::Preserving,
+      LedgerStage::Restoring => Self::Restoring,
+      LedgerStage::Verifying => Self::Verifying,
+      LedgerStage::Succeeded | LedgerStage::Failed | LedgerStage::NeedsRecovery => return None,
+    })
+  }
+
+  /// Whether the operation had not yet started changing files: the original
+  /// database is still exactly as it was.
+  pub const fn is_pre_destructive(self) -> bool {
+    matches!(self, Self::Accepted | Self::Staged)
+  }
+}
+
 /// One file of a preserved artifact's manifest: its bare name relative to the
 /// data directory, its size and its SHA-256. The manifest is what makes an
 /// interrupted quarantine resumable and an unexpected extra file a refusal.
@@ -122,6 +190,10 @@ pub struct ManifestEntry {
 pub struct RestoreOperationRecord {
   pub operation_id: String,
   pub stage: LedgerStage,
+  /// The last execution phase before the current stage. Refreshed by every
+  /// stage update and never overwritten by a terminal write, so a settled
+  /// operation still records how far it got.
+  pub phase: ExecutionPhase,
   /// The generation the live database had when the restore was accepted.
   pub original_generation: String,
   /// The generation the staged candidate carries and the restore commits.
@@ -135,6 +207,9 @@ pub struct RestoreOperationRecord {
   /// the current files into, and the file manifest recorded before any move.
   pub quarantine_filename: Option<String>,
   pub manifest: Option<Vec<ManifestEntry>>,
+  /// Live-path files preserved into the quarantine's `live-path`
+  /// subdirectory during exceptional recovery. They are never deleted.
+  pub recovery_manifest: Option<Vec<ManifestEntry>>,
   pub detail: Option<String>,
   pub created_at: String,
   pub updated_at: String,
@@ -153,6 +228,7 @@ impl RestoreOperationRecord {
     Self {
       operation_id,
       stage: LedgerStage::Accepted,
+      phase: ExecutionPhase::Accepted,
       original_generation,
       restored_generation,
       candidate_filename,
@@ -161,6 +237,7 @@ impl RestoreOperationRecord {
       preserved_size: None,
       quarantine_filename: None,
       manifest: None,
+      recovery_manifest: None,
       detail: None,
       created_at: now.to_string(),
       updated_at: now.to_string(),
@@ -365,7 +442,9 @@ const CREATE_OPERATIONS_TABLE: &str = "\
     manifest TEXT,\n\
     detail TEXT,\n\
     created_at TEXT NOT NULL,\n\
-    updated_at TEXT NOT NULL\n\
+    updated_at TEXT NOT NULL,\n\
+    phase TEXT NOT NULL,\n\
+    recovery_manifest TEXT\n\
   )";
 
 fn db_error(context: &str, err: rusqlite::Error) -> String {
@@ -390,30 +469,52 @@ fn parse_manifest(raw: Option<String>) -> rusqlite::Result<Option<Vec<ManifestEn
   })
 }
 
+fn invalid_row(detail: String) -> rusqlite::Error {
+  rusqlite::Error::FromSqlConversionFailure(
+    0,
+    rusqlite::types::Type::Text,
+    Box::new(std::io::Error::new(std::io::ErrorKind::InvalidData, detail)),
+  )
+}
+
 fn row_to_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<RestoreOperationRecord> {
   let stage: String = row.get(1)?;
+  // An unknown stage or phase is a refusal to read the record, never a
+  // downgrade: the history cannot be trusted if a row does not use this
+  // build's vocabulary.
+  let stage = LedgerStage::parse(&stage)
+    .ok_or_else(|| invalid_row(format!("unknown restore stage '{stage}'")))?;
+  let phase: String = row.get(13)?;
+  let phase = ExecutionPhase::parse(&phase)
+    .ok_or_else(|| invalid_row(format!("unknown restore phase '{phase}'")))?;
+  let preserved_size: Option<i64> = row.get(7)?;
+  let preserved_size = preserved_size
+    .map(|size| {
+      u64::try_from(size).map_err(|_| invalid_row(format!("a preserved size is negative ({size})")))
+    })
+    .transpose()?;
   Ok(RestoreOperationRecord {
     operation_id: row.get(0)?,
-    // An unknown stage is a refusal to read the record, never a downgrade:
-    // it maps to `needs_recovery`, the fail-closed interpretation.
-    stage: LedgerStage::parse(&stage).unwrap_or(LedgerStage::NeedsRecovery),
+    stage,
     original_generation: row.get(2)?,
     restored_generation: row.get(3)?,
     candidate_filename: row.get(4)?,
     preserved_filename: row.get(5)?,
     preserved_sha256: row.get(6)?,
-    preserved_size: row.get::<_, Option<i64>>(7)?.map(|size| size as u64),
+    preserved_size,
     quarantine_filename: row.get(8)?,
     manifest: parse_manifest(row.get(9)?)?,
     detail: row.get(10)?,
     created_at: row.get(11)?,
     updated_at: row.get(12)?,
+    phase,
+    recovery_manifest: parse_manifest(row.get(14)?)?,
   })
 }
 
 const SELECT_COLUMNS: &str = "operation_id, stage, original_generation, restored_generation, \
    candidate_filename, preserved_filename, preserved_sha256, preserved_size, \
-   quarantine_filename, manifest, detail, created_at, updated_at";
+   quarantine_filename, manifest, detail, created_at, updated_at, phase, recovery_manifest";
 
 /// Reads every retained operation, newest first. The caller owns the
 /// connection's lifetime.
@@ -424,10 +525,212 @@ fn read_operations(conn: &Connection) -> rusqlite::Result<Vec<RestoreOperationRe
   mapped.collect()
 }
 
+/// The ordered progress of an execution stage. A row's phase can never be
+/// ahead of the stage it is stored with; a terminal stage has no rank.
+fn stage_rank(stage: LedgerStage) -> Option<u8> {
+  match stage {
+    LedgerStage::Accepted => Some(0),
+    LedgerStage::Staged => Some(1),
+    LedgerStage::Preserving => Some(2),
+    LedgerStage::Restoring => Some(3),
+    LedgerStage::Verifying => Some(4),
+    LedgerStage::Succeeded | LedgerStage::Failed | LedgerStage::NeedsRecovery => None,
+  }
+}
+
+fn phase_rank(phase: ExecutionPhase) -> Option<u8> {
+  match phase {
+    ExecutionPhase::Accepted => Some(0),
+    ExecutionPhase::Staged => Some(1),
+    ExecutionPhase::Preserving => Some(2),
+    ExecutionPhase::Restoring => Some(3),
+    ExecutionPhase::Verifying => Some(4),
+    ExecutionPhase::Recovering => None,
+  }
+}
+
+fn is_sha256_hex(value: &str) -> bool {
+  value.len() == 64
+    && value
+      .bytes()
+      .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// A bare file name relative to the data directory: never a path. The
+/// manifest, preserved and quarantine names are all of this shape, and a
+/// separator would let a recorded name escape the directory it is joined to.
+/// The candidate resolver checks the same contract before a name is recorded.
+pub(crate) fn is_bare_name(value: &str) -> bool {
+  !value.is_empty() && !value.contains(['/', '\\'])
+}
+
+fn validate_manifest(label: &str, entries: &[ManifestEntry]) -> Result<(), String> {
+  let mut names = HashSet::new();
+  for entry in entries {
+    if !is_bare_name(&entry.name) {
+      return Err(format!(
+        "the {label} records a name that is not a bare file name"
+      ));
+    }
+    if !is_sha256_hex(&entry.sha256) {
+      return Err(format!(
+        "the {label} records {} without a valid SHA-256",
+        entry.name
+      ));
+    }
+    if !names.insert(entry.name.as_str()) {
+      return Err(format!("the {label} records {} more than once", entry.name));
+    }
+  }
+  Ok(())
+}
+
+/// The one operation contract: the row's contents and the transition they
+/// describe. A violation means the history cannot be trusted, so it is
+/// treated exactly like an unreadable ledger (fail closed, never reset).
+///
+/// Vocabulary and legal transitions:
+/// - the stage and the phase are known values;
+/// - while the stage is an execution stage the phase is exactly that stage
+///   (every stage update writes both), or `recovering` with a recovery
+///   manifest;
+/// - a terminal stage keeps whatever phase it reached: `succeeded` requires
+///   the copy to have committed (`restoring` or later), while `failed` and
+///   `needs_recovery` may be pre-destructive (a close/reopen failure before
+///   anything moved);
+/// - the preserved identity is all-or-none and only exists from the
+///   `preserving` phase onward;
+/// - a quarantine plan is all-or-none, restores from a preserved identity,
+///   and both manifests are well formed;
+/// - `recovering` and a recovery manifest exist together;
+/// - a successful outcome has a preserved identity and a restored
+///   generation distinct from the original.
+///
+/// Terminality itself is enforced by the write predicates: a settled row can
+/// never move again, and `needs_recovery` can only be resolved to a settled
+/// outcome.
+fn validate_operation(operation: &RestoreOperationRecord) -> Result<(), String> {
+  if operation.operation_id.is_empty() {
+    return Err("the operation id is empty".to_string());
+  }
+  if operation.created_at.is_empty() || operation.updated_at.is_empty() {
+    return Err("the record has no timestamp".to_string());
+  }
+  if operation.original_generation.is_empty() {
+    return Err("the record has no original generation".to_string());
+  }
+  if operation.restored_generation.is_empty() {
+    return Err("the record has no restored generation".to_string());
+  }
+  if operation.restored_generation == operation.original_generation {
+    return Err("the record's original and restored generations are the same".to_string());
+  }
+  if let Some(candidate) = &operation.candidate_filename {
+    if !is_bare_name(candidate) {
+      return Err("the candidate name is not a bare file name".to_string());
+    }
+  }
+
+  let preserved_fields = [
+    operation.preserved_filename.is_some(),
+    operation.preserved_sha256.is_some(),
+    operation.preserved_size.is_some(),
+  ];
+  let preserved = preserved_fields[0];
+  if preserved_fields.iter().any(|present| *present != preserved) {
+    return Err("the preserved database identity is incomplete".to_string());
+  }
+  if preserved {
+    let filename = operation.preserved_filename.as_deref().unwrap_or_default();
+    if !is_bare_name(filename) {
+      return Err("the preserved name is not a bare file name".to_string());
+    }
+    let sha256 = operation.preserved_sha256.as_deref().unwrap_or_default();
+    if !is_sha256_hex(sha256) {
+      return Err("the preserved identity has no valid SHA-256".to_string());
+    }
+    if matches!(
+      operation.phase,
+      ExecutionPhase::Accepted | ExecutionPhase::Staged
+    ) {
+      return Err(format!(
+        "a preserved database identity exists at the pre-destructive phase '{}'",
+        operation.phase.as_str()
+      ));
+    }
+  }
+
+  match (&operation.quarantine_filename, &operation.manifest) {
+    (None, None) => {}
+    (Some(name), Some(manifest)) => {
+      if !is_bare_name(name) {
+        return Err("the quarantine name is not a bare file name".to_string());
+      }
+      if !preserved {
+        return Err(
+          "a quarantine plan exists without the preserved database identity it restores"
+            .to_string(),
+        );
+      }
+      validate_manifest("quarantine manifest", manifest)?;
+    }
+    _ => return Err("the quarantine plan is half recorded (name or manifest missing)".to_string()),
+  }
+  if let Some(manifest) = &operation.recovery_manifest {
+    validate_manifest("recovery manifest", manifest)?;
+  }
+  if (operation.phase == ExecutionPhase::Recovering) != operation.recovery_manifest.is_some() {
+    return Err("the recovery phase and its manifest are not recorded together".to_string());
+  }
+
+  match stage_rank(operation.stage) {
+    Some(rank) => {
+      if operation.phase != ExecutionPhase::Recovering && phase_rank(operation.phase) != Some(rank)
+      {
+        return Err(format!(
+          "the record is at stage '{}' but its last phase is '{}'",
+          operation.stage,
+          operation.phase.as_str()
+        ));
+      }
+    }
+    None => {
+      if operation.stage == LedgerStage::Succeeded {
+        // The copy is only declared successful after it committed; an
+        // earlier phase means the record contradicts its own outcome.
+        let committed = phase_rank(operation.phase).is_some_and(|rank| rank >= 3)
+          || operation.phase == ExecutionPhase::Recovering;
+        if !committed {
+          return Err(format!(
+            "the record succeeded at the earlier phase '{}'",
+            operation.phase.as_str()
+          ));
+        }
+      }
+    }
+  }
+  Ok(())
+}
+
+/// Validates every retained operation, not merely that each row can be read.
+/// Cross-row order is deliberately not constrained: several operations may
+/// stay unresolved across crashes, and only the newest one decides startup.
+fn validate_history(snapshot: &ControlLedgerSnapshot) -> Result<(), String> {
+  for operation in &snapshot.operations {
+    validate_operation(operation)
+      .map_err(|detail| format!("operation {}: {detail}", operation.operation_id))?;
+  }
+  Ok(())
+}
+
 /// Verifies that an existing ledger file is a complete ledger of this build's
-/// schema version. A zero `user_version` (an empty or foreign file) is refused:
-/// it is a partially initialized ledger, never an empty history.
-fn verify_ledger(conn: &Connection) -> Result<(), ControlLedgerRead> {
+/// schema version, and that every retained operation is usable. This is the
+/// one validation contract: [`inspect_control_ledger`] and
+/// [`ControlLedger::open_existing`] both run it, so admission can never accept
+/// a history that startup reported as unreadable. A zero `user_version` (an
+/// empty or foreign file) is refused: it is a partially initialized ledger,
+/// never an empty history.
+fn verify_ledger(conn: &Connection) -> Result<ControlLedgerSnapshot, ControlLedgerRead> {
   let version = read_pragma(conn, "user_version").unwrap_or(0);
   if version != RESTORE_CONTROL_SCHEMA_VERSION {
     return Err(ControlLedgerRead::Uninitialized(format!(
@@ -452,7 +755,16 @@ fn verify_ledger(conn: &Connection) -> Result<(), ControlLedgerRead> {
         .to_string(),
     ));
   }
-  Ok(())
+  let operations = read_operations(conn).map_err(|err| {
+    ControlLedgerRead::Unusable(format!("the restore control ledger cannot be read: {err}"))
+  })?;
+  let snapshot = ControlLedgerSnapshot { operations };
+  validate_history(&snapshot).map_err(|detail| {
+    ControlLedgerRead::Unusable(format!(
+      "the restore control ledger history is not usable: {detail}"
+    ))
+  })?;
+  Ok(snapshot)
 }
 
 /// Inspects the control ledger read-only. Never creates, never resets.
@@ -481,14 +793,9 @@ pub fn inspect_control_ledger(data_dir: &Path) -> ControlLedgerRead {
     // foreign ledger, not readable history.
     Err(detail) => return ControlLedgerRead::Uninitialized(detail),
   };
-  if let Err(fault) = verify_ledger(&conn) {
-    return fault;
-  }
-  match read_operations(&conn) {
-    Ok(operations) => ControlLedgerRead::Ready(ControlLedgerSnapshot { operations }),
-    Err(err) => {
-      ControlLedgerRead::Unusable(format!("the restore control ledger cannot be read: {err}"))
-    }
+  match verify_ledger(&conn) {
+    Ok(snapshot) => ControlLedgerRead::Ready(snapshot),
+    Err(fault) => fault,
   }
 }
 
@@ -624,10 +931,24 @@ impl ControlLedger {
   }
 
   /// Records a new operation before its 202. A duplicate id is refused by the
-  /// primary key.
+  /// primary key, and a record the read contract would refuse is never
+  /// written: an accepted row that `open_existing` cannot read back can never
+  /// be settled, which would disable restores permanently after a restart.
   pub fn record_accepted(&self, record: &RestoreOperationRecord) -> Result<(), LedgerWriteError> {
+    validate_operation(record).map_err(|detail| {
+      LedgerWriteError(format!(
+        "the restore control record is not usable: {detail}"
+      ))
+    })?;
     let manifest = record
       .manifest
+      .as_ref()
+      .map(|entries| {
+        serde_json::to_string(entries).map_err(|err| LedgerWriteError(err.to_string()))
+      })
+      .transpose()?;
+    let recovery_manifest = record
+      .recovery_manifest
       .as_ref()
       .map(|entries| {
         serde_json::to_string(entries).map_err(|err| LedgerWriteError(err.to_string()))
@@ -637,8 +958,9 @@ impl ControlLedger {
       conn.execute(
         "INSERT INTO restore_operations (operation_id, stage, original_generation, \
            restored_generation, candidate_filename, preserved_filename, preserved_sha256, \
-           preserved_size, quarantine_filename, manifest, detail, created_at, updated_at) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+           preserved_size, quarantine_filename, manifest, detail, created_at, updated_at, \
+           phase, recovery_manifest) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
         params![
           record.operation_id,
           record.stage.as_str(),
@@ -653,6 +975,8 @@ impl ControlLedger {
           record.detail,
           record.created_at,
           record.updated_at,
+          record.phase.as_str(),
+          recovery_manifest,
         ],
       )?;
       Ok(())
@@ -660,8 +984,11 @@ impl ControlLedger {
   }
 
   /// Moves an operation to a non-terminal stage (or records its detail),
-  /// updating only while it has not settled. Fails closed when zero rows are
-  /// updated (missing or already-settled operation).
+  /// updating only while it has not reached a terminal stage. Every execution
+  /// stage also refreshes the durable phase, which terminal writes never
+  /// overwrite. `needs_recovery` is terminal for execution: only
+  /// [`resolve_terminal`](Self::resolve_terminal) may settle it. Fails closed
+  /// when zero rows are updated (missing, already-settled or needing recovery).
   pub fn update_stage(
     &self,
     operation_id: &str,
@@ -669,12 +996,21 @@ impl ControlLedger {
     detail: Option<&str>,
     now: &str,
   ) -> Result<bool, LedgerWriteError> {
+    let phase = ExecutionPhase::from_stage(stage);
     self.write("the restore control stage could not be recorded", |conn| {
-      let changed = conn.execute(
-        "UPDATE restore_operations SET stage = ?2, detail = COALESCE(?3, detail), updated_at = ?4 \
-         WHERE operation_id = ?1 AND stage NOT IN ('succeeded', 'failed')",
-        params![operation_id, stage.as_str(), detail, now],
-      )?;
+      let changed = if phase.is_some() {
+        conn.execute(
+          "UPDATE restore_operations SET stage = ?2, phase = ?2, detail = COALESCE(?3, detail), \
+           updated_at = ?4 WHERE operation_id = ?1 AND stage NOT IN ('succeeded', 'failed', 'needs_recovery')",
+          params![operation_id, stage.as_str(), detail, now],
+        )?
+      } else {
+        conn.execute(
+          "UPDATE restore_operations SET stage = ?2, detail = COALESCE(?3, detail), updated_at = ?4 \
+           WHERE operation_id = ?1 AND stage NOT IN ('succeeded', 'failed', 'needs_recovery')",
+          params![operation_id, stage.as_str(), detail, now],
+        )?
+      };
       if changed == 0 {
         return Err(rusqlite::Error::QueryReturnedNoRows);
       }
@@ -699,7 +1035,7 @@ impl ControlLedger {
         let changed = conn.execute(
           "UPDATE restore_operations SET preserved_filename = ?2, preserved_sha256 = ?3, \
            preserved_size = ?4, updated_at = ?5 \
-         WHERE operation_id = ?1 AND stage NOT IN ('succeeded', 'failed')",
+         WHERE operation_id = ?1 AND stage NOT IN ('succeeded', 'failed', 'needs_recovery')",
           params![operation_id, preserved_filename, sha256, size as i64, now],
         )?;
         if changed == 0 {
@@ -735,6 +1071,91 @@ impl ControlLedger {
         Ok(())
       },
     )
+  }
+
+  /// Records the exceptional-recovery phase and merges the live-path files
+  /// already moved into the quarantine's `live-path` subdirectory into the
+  /// durable recovery manifest, in one transaction. The phase is distinct from
+  /// `restoring` (the normal restore copy) and terminal writes never overwrite
+  /// it. Returns the merged manifest.
+  pub fn record_recovery(
+    &self,
+    operation_id: &str,
+    entries: &[ManifestEntry],
+    now: &str,
+  ) -> Result<Vec<ManifestEntry>, LedgerWriteError> {
+    let entries = entries.to_vec();
+    self.write("the recovery phase could not be recorded", move |conn| {
+      conn.execute_batch("BEGIN IMMEDIATE")?;
+      let outcome = (|| -> rusqlite::Result<Vec<ManifestEntry>> {
+        let raw: Option<String> = conn.query_row(
+          "SELECT recovery_manifest FROM restore_operations \
+           WHERE operation_id = ?1 AND stage NOT IN ('succeeded', 'failed')",
+          params![operation_id],
+          |row| row.get(0),
+        )?;
+        let mut merged: Vec<ManifestEntry> = match raw {
+          Some(raw) => serde_json::from_str(&raw).map_err(|err| {
+            rusqlite::Error::FromSqlConversionFailure(
+              0,
+              rusqlite::types::Type::Text,
+              Box::new(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("corrupt recovery manifest JSON: {err}"),
+              )),
+            )
+          })?,
+          None => Vec::new(),
+        };
+        for entry in entries {
+          match merged.iter().find(|existing| existing.name == entry.name) {
+            Some(existing) if existing == &entry => {}
+            Some(existing) => {
+              return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
+                std::io::Error::new(
+                  std::io::ErrorKind::InvalidData,
+                  format!(
+                    "the preserved live-path file {} was recorded with a different identity",
+                    existing.name
+                  ),
+                ),
+              )))
+            }
+            None => merged.push(entry),
+          }
+        }
+        let manifest = serde_json::to_string(&merged).map_err(|err| {
+          rusqlite::Error::ToSqlConversionFailure(Box::new(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("the recovery manifest cannot be encoded: {err}"),
+          )))
+        })?;
+        let changed = conn.execute(
+          "UPDATE restore_operations SET phase = ?4, recovery_manifest = ?2, updated_at = ?3 \
+           WHERE operation_id = ?1 AND stage NOT IN ('succeeded', 'failed')",
+          params![
+            operation_id,
+            manifest,
+            now,
+            ExecutionPhase::Recovering.as_str()
+          ],
+        )?;
+        if changed == 0 {
+          return Err(rusqlite::Error::QueryReturnedNoRows);
+        }
+        Ok(merged)
+      })();
+      match outcome {
+        Ok(merged) => {
+          conn.execute_batch("COMMIT")?;
+          Ok(merged)
+        }
+        Err(err) => {
+          let _ = conn.execute_batch("ROLLBACK");
+          Err(err)
+        }
+      }
+    })
   }
 
   /// Records the terminal stage of an operation that has not reached a
@@ -872,6 +1293,7 @@ impl ControlLedger {
 #[cfg(test)]
 mod tests {
   use super::*;
+  use crate::core::config::DATABASE_FILENAME;
 
   struct TempDir(PathBuf);
 
@@ -902,6 +1324,11 @@ mod tests {
       "2026-12-22T00:00:00.000Z",
     );
     record.stage = stage;
+    // A terminal success is only legal once the copy committed; these
+    // fixtures are about history bookkeeping, so give them that phase.
+    if stage == LedgerStage::Succeeded {
+      record.phase = ExecutionPhase::Verifying;
+    }
     record
   }
 
@@ -995,6 +1422,9 @@ mod tests {
       .record_accepted(&record("op-1", LedgerStage::Accepted))
       .expect("op-1");
     ledger
+      .update_stage("op-1", LedgerStage::Verifying, None, "t0")
+      .expect("op-1 reached the committed copy");
+    ledger
       .record_terminal("op-1", LedgerStage::Succeeded, None, "t1")
       .expect("settle op-1");
     ledger
@@ -1046,6 +1476,9 @@ mod tests {
         .record_accepted(&record(&id, LedgerStage::Accepted))
         .expect("accepted");
       ledger
+        .update_stage(&id, LedgerStage::Verifying, None, "t")
+        .expect("committed copy");
+      ledger
         .record_terminal(&id, LedgerStage::Succeeded, None, "t")
         .expect("terminal");
     }
@@ -1087,6 +1520,31 @@ mod tests {
     assert!(refused.0.contains("earlier write failure"), "{refused:?}");
     // A fresh handle over the same path is refused too: the latch is per ledger.
     assert!(ControlLedger::open(dir.path()).is_err());
+  }
+
+  /// A record the read contract would refuse is never persisted: an accepted
+  /// row with a path as its candidate could never be settled, which would
+  /// disable restores permanently after a restart.
+  #[test]
+  fn record_accepted_refuses_a_contract_violating_record() {
+    let dir = TempDir::new("record-contract");
+    let ledger = ControlLedger::init_new(dir.path()).expect("init");
+    let mut malformed = record("op-1", LedgerStage::Accepted);
+    malformed.candidate_filename = Some("backups\\rtwiki-backup-daily".to_string());
+    let err = ledger
+      .record_accepted(&malformed)
+      .expect_err("a candidate that is a path is refused");
+    assert!(err.0.contains("bare file name"), "{err:?}");
+    // Nothing was written, and the refusal did not latch the ledger.
+    match inspect_control_ledger(dir.path()) {
+      ControlLedgerRead::Ready(snapshot) => {
+        assert!(!snapshot.has_history(), "no row for a refused record")
+      }
+      other => panic!("expected the empty ready ledger: {other:?}"),
+    }
+    ledger
+      .record_accepted(&record("op-2", LedgerStage::Accepted))
+      .expect("the ledger still accepts a valid record");
   }
 
   #[test]
@@ -1190,6 +1648,99 @@ mod tests {
     );
   }
 
+  /// R2: a terminal write never overwrites the durable execution phase, so
+  /// the last stage an operation reached survives settlement.
+  #[test]
+  fn r2_terminal_writes_keep_the_last_execution_phase() {
+    let dir = TempDir::new("r2-phase");
+    let ledger = ControlLedger::init_new(dir.path()).expect("init");
+    ledger
+      .record_accepted(&record("op-1", LedgerStage::Accepted))
+      .expect("accepted");
+    ledger
+      .update_stage("op-1", LedgerStage::Staged, None, "t1")
+      .expect("staged");
+    assert!(ledger
+      .record_terminal(
+        "op-1",
+        LedgerStage::NeedsRecovery,
+        Some("close failed"),
+        "t2"
+      )
+      .expect("terminal"));
+    let operation = ledger.find("op-1").expect("read").expect("present");
+    assert_eq!(operation.stage, LedgerStage::NeedsRecovery);
+    assert_eq!(
+      operation.phase,
+      ExecutionPhase::Staged,
+      "the terminal write must not overwrite the phase"
+    );
+  }
+
+  /// R6: the exceptional-recovery phase and its preserved-file manifest are
+  /// durable, merge across resumes, and survive the terminal settlement.
+  #[test]
+  fn r6_recovery_phase_manifest_merges_and_survives_settlement() {
+    let dir = TempDir::new("r6-phase");
+    let ledger = ControlLedger::init_new(dir.path()).expect("init");
+    ledger
+      .record_accepted(&record("op-1", LedgerStage::NeedsRecovery))
+      .expect("accepted");
+    let first = ManifestEntry {
+      name: DATABASE_FILENAME.to_string(),
+      size: 1,
+      sha256: "aa".to_string(),
+    };
+    assert_eq!(
+      ledger
+        .record_recovery("op-1", std::slice::from_ref(&first), "t1")
+        .expect("first recovery record"),
+      vec![first.clone()]
+    );
+    let second = ManifestEntry {
+      name: format!("{DATABASE_FILENAME}-wal"),
+      size: 2,
+      sha256: "bb".to_string(),
+    };
+    let merged = ledger
+      .record_recovery("op-1", std::slice::from_ref(&second), "t2")
+      .expect("merged recovery record");
+    assert_eq!(merged, vec![first.clone(), second.clone()]);
+    let operation = ledger.find("op-1").expect("read").expect("present");
+    assert_eq!(operation.phase, ExecutionPhase::Recovering);
+    assert_eq!(operation.recovery_manifest, Some(merged));
+
+    // Terminal settlement keeps the recovery phase.
+    assert!(ledger
+      .resolve_terminal("op-1", LedgerStage::Failed, None, "t3")
+      .expect("terminal"));
+    assert_eq!(
+      ledger.find("op-1").expect("read").expect("present").phase,
+      ExecutionPhase::Recovering
+    );
+
+    // A conflicting identity for an already recorded name is refused.
+    let other = TempDir::new("r6-conflict");
+    let other_ledger = ControlLedger::init_new(other.path()).expect("init");
+    other_ledger
+      .record_accepted(&record("op-2", LedgerStage::NeedsRecovery))
+      .expect("accepted");
+    other_ledger
+      .record_recovery("op-2", std::slice::from_ref(&first), "t1")
+      .expect("recorded");
+    let conflicting = ManifestEntry {
+      name: DATABASE_FILENAME.to_string(),
+      size: 9,
+      sha256: "zz".to_string(),
+    };
+    assert!(
+      other_ledger
+        .record_recovery("op-2", std::slice::from_ref(&conflicting), "t2")
+        .is_err(),
+      "a different identity for the same recorded name must be refused"
+    );
+  }
+
   /// H4: retention pruning never deletes the newest `Succeeded` row even when
   /// more than `RESTORE_CONTROL_RETAINED_OPERATIONS` `Failed` rows follow it.
   #[test]
@@ -1199,6 +1750,9 @@ mod tests {
     ledger
       .record_accepted(&record("op-success", LedgerStage::Accepted))
       .expect("accepted");
+    ledger
+      .update_stage("op-success", LedgerStage::Verifying, None, "t0")
+      .expect("committed copy");
     ledger
       .record_terminal("op-success", LedgerStage::Succeeded, None, "t0")
       .expect("succeeded");
@@ -1221,6 +1775,153 @@ mod tests {
       snapshot.newest_success().map(|op| op.operation_id.as_str()),
       Some("op-success"),
       "the newest Succeeded row must survive retention pruning"
+    );
+  }
+
+  fn corrupt_row(dir: &Path, sql: &str) {
+    let conn = open_control_connection(&control_ledger_path(dir), true).expect("connection");
+    conn.execute_batch(sql).expect("the row is corrupted");
+  }
+
+  /// R3: a ledger that followed the real transition sequence is usable, and
+  /// the same contract accepts it at admission.
+  #[test]
+  fn r3_a_valid_history_passes_validation() {
+    let dir = TempDir::new("r3-valid");
+    let ledger = ControlLedger::init_new(dir.path()).expect("init");
+    ledger
+      .record_accepted(&record("op-1", LedgerStage::Accepted))
+      .expect("accepted");
+    ledger
+      .update_stage("op-1", LedgerStage::Staged, None, "t1")
+      .expect("staged");
+    ledger
+      .update_stage("op-1", LedgerStage::Preserving, None, "t2")
+      .expect("preserving");
+    ledger
+      .record_preservation(
+        "op-1",
+        "rtwiki.pre-restore-x.sqlite",
+        &"a".repeat(64),
+        10,
+        "t3",
+      )
+      .expect("preserved");
+    ledger
+      .update_stage("op-1", LedgerStage::Restoring, None, "t4")
+      .expect("restoring");
+    ledger
+      .update_stage("op-1", LedgerStage::Verifying, None, "t5")
+      .expect("verifying");
+    ledger
+      .record_terminal("op-1", LedgerStage::Succeeded, None, "t6")
+      .expect("succeeded");
+    match inspect_control_ledger(dir.path()) {
+      ControlLedgerRead::Ready(snapshot) => assert_eq!(snapshot.operations.len(), 1),
+      other => panic!("a valid history must be usable: {other:?}"),
+    }
+    ControlLedger::open_existing(dir.path()).expect("admission accepts a valid history");
+  }
+
+  /// R3: a terminal row whose phase contradicts its outcome makes the whole
+  /// history unusable, and admission refuses exactly like inspection does.
+  #[test]
+  fn r3_a_malformed_terminal_row_is_unusable_and_refuses_admission() {
+    let dir = TempDir::new("r3-terminal");
+    let ledger = ControlLedger::init_new(dir.path()).expect("init");
+    ledger
+      .record_accepted(&record("op-1", LedgerStage::Accepted))
+      .expect("accepted");
+    // `succeeded` while the last phase is still `accepted`: an illegal
+    // transition, because the copy never committed.
+    corrupt_row(
+      dir.path(),
+      "UPDATE restore_operations SET stage = 'succeeded' WHERE operation_id = 'op-1'",
+    );
+    assert!(matches!(
+      inspect_control_ledger(dir.path()),
+      ControlLedgerRead::Unusable(_)
+    ));
+    assert!(
+      ControlLedger::open_existing(dir.path()).is_err(),
+      "admission must refuse the same history startup reported"
+    );
+  }
+
+  /// R3: `succeeded` without a restored generation is not a complete outcome.
+  #[test]
+  fn r3_a_succeeded_row_without_a_restored_generation_is_unusable() {
+    let dir = TempDir::new("r3-no-restored");
+    let ledger = ControlLedger::init_new(dir.path()).expect("init");
+    ledger
+      .record_accepted(&record("op-1", LedgerStage::Accepted))
+      .expect("accepted");
+    corrupt_row(
+      dir.path(),
+      "UPDATE restore_operations SET stage = 'succeeded', phase = 'verifying', \
+       restored_generation = '' WHERE operation_id = 'op-1'",
+    );
+    assert!(matches!(
+      inspect_control_ledger(dir.path()),
+      ControlLedgerRead::Unusable(_)
+    ));
+    assert!(ControlLedger::open_existing(dir.path()).is_err());
+  }
+
+  /// R3: the phase may never be behind the stage the row records.
+  #[test]
+  fn r3_a_phase_behind_the_stage_is_unusable() {
+    let dir = TempDir::new("r3-phase");
+    let ledger = ControlLedger::init_new(dir.path()).expect("init");
+    ledger
+      .record_accepted(&record("op-1", LedgerStage::Accepted))
+      .expect("accepted");
+    corrupt_row(
+      dir.path(),
+      "UPDATE restore_operations SET stage = 'verifying' WHERE operation_id = 'op-1'",
+    );
+    assert!(matches!(
+      inspect_control_ledger(dir.path()),
+      ControlLedgerRead::Unusable(_)
+    ));
+    assert!(ControlLedger::open_existing(dir.path()).is_err());
+  }
+
+  /// R3: `needs_recovery` is terminal for execution. It can only be resolved
+  /// to a settled outcome, never moved back to an execution stage.
+  #[test]
+  fn r3_needs_recovery_never_moves_back_to_an_execution_stage() {
+    let dir = TempDir::new("r3-terminal-forever");
+    let ledger = ControlLedger::init_new(dir.path()).expect("init");
+    ledger
+      .record_accepted(&record("op-1", LedgerStage::Accepted))
+      .expect("accepted");
+    ledger
+      .record_terminal("op-1", LedgerStage::NeedsRecovery, Some("closed"), "t1")
+      .expect("needs recovery");
+    assert!(
+      ledger
+        .update_stage("op-1", LedgerStage::Staged, None, "t2")
+        .is_err(),
+      "a terminal stage must never move back"
+    );
+
+    // The failed write latches this ledger, so the legal exit is checked on
+    // a fresh history.
+    let other = TempDir::new("r3-terminal-resolve");
+    let resolved = ControlLedger::init_new(other.path()).expect("init");
+    resolved
+      .record_accepted(&record("op-2", LedgerStage::Accepted))
+      .expect("accepted");
+    resolved
+      .record_terminal("op-2", LedgerStage::NeedsRecovery, Some("closed"), "t1")
+      .expect("needs recovery");
+    assert!(resolved
+      .resolve_terminal("op-2", LedgerStage::Failed, Some("resolved"), "t3")
+      .expect("the operator resolution is the only exit"));
+    assert_eq!(
+      resolved.find("op-2").expect("read").expect("present").stage,
+      LedgerStage::Failed
     );
   }
 }

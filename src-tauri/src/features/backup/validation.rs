@@ -19,7 +19,7 @@
 //! [`validate_backup_file_with_required`].
 
 use super::models::{BackupCandidate, BackupValidationReason, ValidationOutcome};
-use crate::core::db::migrations::required_migration_names;
+use crate::core::db::migrations::{check_against_reference, required_migration_names};
 use crate::core::logging::Logger;
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde_json::json;
@@ -109,13 +109,22 @@ fn has_foreign_key_violations(conn: &Connection) -> rusqlite::Result<bool> {
   Ok(rows.next()?.is_some())
 }
 
-/// Step 6: the backup's `_migrations` against the running build's required/// set (`schemaMatchesBuild`, `validation.ts:110-153`).
+/// Step 6: the backup's `_migrations` against the running build's required
+/// set (`schemaMatchesBuild`, `validation.ts:110-153`), then its real schema
+/// against the schema this build's migrations create
+/// (`core::db::migrations::check_against_reference`).
 ///
 /// Rejects in both directions. A backup carrying a migration this build has
 /// never heard of was written by a newer RTWiki, and restoring it would run
 /// this build against a schema it does not understand. A backup missing one
 /// the build expects would leave the schema half-migrated -- pages present,
 /// columns absent, with nothing failing loudly.
+///
+/// The migration names are only the version gate: a backup can carry every
+/// name and still be missing a table, column, constraint, index or trigger.
+/// The reference schema is generated from the same migrations in an isolated
+/// in-memory database, so the check follows the real migration list rather
+/// than a hand-maintained copy of it.
 ///
 /// `user_version` is deliberately not consulted: nothing reads it, so
 /// `_migrations` is the only authority that reflects what this build
@@ -163,7 +172,39 @@ fn schema_matches_build(
   if present.iter().any(|name| !required.contains(name)) {
     return Ok(Some(BackupValidationReason::SchemaTooNew));
   }
-  Ok(None)
+
+  // The version gate passed; now every required object must really exist and
+  // be defined as this build defines it (columns from `table_xinfo`,
+  // constraints from the table SQL, indexes and triggers by name and SQL).
+  match check_against_reference(conn) {
+    Ok(None) => Ok(None),
+    Ok(Some(mismatch)) => {
+      logger.warn(
+        "Backup schema does not match this build",
+        &[
+          ("event", json!("backup_validate")),
+          (
+            "reason",
+            json!(BackupValidationReason::SchemaMissingMigration.as_str()),
+          ),
+          ("detail", json!(mismatch.to_string())),
+        ],
+      );
+      Ok(Some(BackupValidationReason::SchemaMissingMigration))
+    }
+    // A schema that cannot be compared (this build's own reference failed to
+    // generate, or the candidate cannot be described) is refused: never pass.
+    Err(detail) => {
+      logger.error(
+        "Cannot validate backup schema against this build",
+        &[
+          ("event", json!("backup_validate")),
+          ("detail", json!(detail)),
+        ],
+      );
+      Ok(Some(BackupValidationReason::SchemaMissingMigration))
+    }
+  }
 }
 
 /// Runs the file-level validation steps against a candidate backup, in
@@ -432,5 +473,71 @@ mod tests {
     // No attachments table at all: nothing is mid-migration.
     let conn = Connection::open_in_memory().expect("memory db");
     assert_eq!(count_attachments_awaiting_bytes(&conn), 0);
+  }
+
+  /// Writes a database migrated exactly like the application's, the shape a
+  /// genuine backup has.
+  fn migrated_database(dir: &Path, name: &str) -> std::path::PathBuf {
+    let path = dir.join(name);
+    let mut conn = Connection::open(&path).expect("database");
+    crate::core::db::migrations::run_migrations(
+      &mut conn,
+      &dir.join("attachments"),
+      logger().as_ref(),
+    )
+    .expect("migrations");
+    path
+  }
+
+  fn temp_dir(label: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("rtwiki-r5-{label}-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    dir
+  }
+
+  /// R5: a genuine backup of this build's schema passes.
+  #[test]
+  fn r5_a_genuine_migrated_database_passes_validation() {
+    let dir = temp_dir("genuine");
+    let path = migrated_database(&dir, "genuine.sqlite");
+    let outcome = validate_backup_file_with_required(
+      &path,
+      &crate::core::db::migrations::required_migration_names(),
+      logger().as_ref(),
+    );
+    assert!(
+      matches!(outcome, ValidationOutcome::Ok(_)),
+      "a genuine backup must validate: {outcome:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+  }
+
+  /// R5: every migration row present but one real object dropped is refused -
+  /// the names alone were not proof of the schema.
+  #[test]
+  fn r5_all_migration_rows_but_a_dropped_object_is_refused() {
+    let dir = temp_dir("dropped");
+    let required = crate::core::db::migrations::required_migration_names();
+    let cases = [
+      ("table", "DROP TABLE page_links"),
+      ("column", "ALTER TABLE pages DROP COLUMN icon"),
+      ("index", "DROP INDEX idx_pages_parent_position"),
+    ];
+    for (label, sql) in cases {
+      let path = migrated_database(&dir, &format!("dropped-{label}.sqlite"));
+      {
+        let conn = Connection::open(&path).expect("database");
+        conn.execute_batch(sql).expect(sql);
+      }
+      let outcome = validate_backup_file_with_required(&path, &required, logger().as_ref());
+      assert!(
+        matches!(
+          outcome,
+          ValidationOutcome::Err(BackupValidationReason::SchemaMissingMigration)
+        ),
+        "a dropped {label} must be refused: {outcome:?}"
+      );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
   }
 }

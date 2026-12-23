@@ -1,4 +1,5 @@
 use super::*;
+use rtwiki_lib::features::backup::restore_service::{inspect_control_ledger, ControlLedgerRead};
 
 // ---------------------------------------------------------------------------
 // Route: start operation, status, refusals
@@ -205,6 +206,49 @@ async fn restore_route_refusals_match_bun() {
   insert_page(&fx.worker, "still", "Usable").await;
   assert!(!fx.state.shutdown_signal.is_cancelled());
   assert_eq!(fx.logger.count("warn", "restore_refused"), 1);
+}
+
+/// A request filename that is a path (or an NTFS stream) is refused before any
+/// durable record is written: an accepted row carrying such a candidate can
+/// never be settled, and would disable restores permanently after a restart.
+#[tokio::test]
+async fn restore_route_refuses_a_path_candidate_without_recording_it() {
+  let _guard = test_guard().await;
+  let fx = make_fixture();
+  let token = fx.state.shutdown_token.clone();
+
+  for file in [
+    "../rtwiki.sqlite",
+    "backups\\rtwiki.sqlite",
+    "C:\\rtwiki.sqlite",
+    "rtwiki.sqlite:stream",
+  ] {
+    let response = post_restore(&fx, Some(&token), &json!({"file": file})).await;
+    assert_eq!(response.status, StatusCode::BAD_REQUEST, "{file}");
+    assert_eq!(
+      response.json(),
+      json!({"ok": false, "reason": {"kind": "invalid-candidate", "filename": file}}),
+      "{file}"
+    );
+  }
+
+  // Nothing durable was written...
+  match inspect_control_ledger(&fx.data_dir()) {
+    ControlLedgerRead::Ready(snapshot) => {
+      assert!(!snapshot.has_history(), "no durable row for a refused name")
+    }
+    other => panic!("expected the ready empty ledger: {other:?}"),
+  }
+  // ...and no history latch: a well-formed request is still admitted.
+  let operation_id = new_operation_id();
+  let response = post_restore(
+    &fx,
+    Some(&token),
+    &json!({"file": "rtwiki-backup-daily", "operationId": operation_id}),
+  )
+  .await;
+  assert_eq!(response.status, StatusCode::ACCEPTED);
+  wait_for_restore_state(&operation_id, "failed").await;
 }
 
 /// P1.2/P2.1: once shutdown has closed admission, the restore route refuses

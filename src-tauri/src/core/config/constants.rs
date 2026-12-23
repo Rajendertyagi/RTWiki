@@ -137,11 +137,16 @@ pub const RESTORE_CONTROL_FILENAME: &str = "restore-control.sqlite";
 pub const SETTINGS_KEY_RESTORE_GENERATION: &str = "restore.generation";
 
 /// Control-ledger schema version, stored in the ledger's `PRAGMA user_version`.
-/// An unknown version is refused, never guessed at.
-pub const RESTORE_CONTROL_SCHEMA_VERSION: i64 = 1;
+/// An unknown version is refused, never guessed at. Version 2 added the durable
+/// execution `phase` (never overwritten by a terminal write) and the
+/// exceptional-recovery manifest.
+pub const RESTORE_CONTROL_SCHEMA_VERSION: i64 = 2;
 
 /// How many terminal restore operations the control ledger retains. Only
 /// terminal rows are pruned: an unresolved operation is never forgotten.
+/// Duplicate-operation rejection follows this bound: an operation ID is
+/// refused while its record exists, so a pruned ID can be accepted again and
+/// raising this single constant widens the window.
 pub const RESTORE_CONTROL_RETAINED_OPERATIONS: usize = 64;
 
 /// Pages copied per `Backup::step()` call. One step holds the destination

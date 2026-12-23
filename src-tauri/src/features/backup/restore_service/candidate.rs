@@ -1,5 +1,6 @@
 use super::super::models::InspectOutcome;
 use super::super::validation::validate_backup_file;
+use super::ledger::is_bare_name;
 use crate::core::logging::Logger;
 use std::path::{Path, PathBuf};
 
@@ -20,6 +21,13 @@ pub fn resolve_backup_candidate(
   data_dir: &Path,
   filename: &str,
 ) -> std::result::Result<PathBuf, String> {
+  // The control ledger records this name and its read contract requires a
+  // bare file name. `Path::file_name` is platform-dependent (`a\b` is one
+  // component on Unix), so the separator contract is checked here once for
+  // every caller instead of only on Windows.
+  if !is_bare_name(filename) {
+    return Err(filename.to_string());
+  }
   let Some(name) = Path::new(filename).file_name() else {
     return Err(filename.to_string());
   };

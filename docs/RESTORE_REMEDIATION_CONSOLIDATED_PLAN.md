@@ -2,10 +2,10 @@
 
 | Field | Value |
 |-------|-------|
-| **Status** | **Package 1 remediation implemented and verified green (Groups 1–3 complete after NO GO audit of commit `7d964f9`; ready for independent Package 1 re-audit).** Release gate remains blocked until Package 1 re-audit passes and Packages 2–3 complete. |
+| **Status** | **Package 1 correction set independently re-audited and APPROVED** (2026-12-23; §18 Groups 1-3 plus the final two findings). Release gate remains blocked until Packages 2-3 complete. |
 | **Date** | 2026-12-22 |
 | **Branch** | `feature/rust-backend-migration` |
-| **Related ADR** | [ADR-061](adr/ADR-061-sqlite-native-restore-and-control-ledger.md) (Proposed) |
+| **Related ADR** | [ADR-061](adr/ADR-061-sqlite-native-restore-and-control-ledger.md) (Accepted) |
 | **Supersedes (normal restore path)** | The filesystem swap, manual WAL/SHM moves, rollback/reopen inference and the two restore JSON records described in the Phase 1 section of the [durability plan](RTWiki_Frontend_Rust_Integration_Durability_Plan.md) |
 | **Retains** | Staging, SHA-256, containment, validation, backup lease, `VACUUM INTO` backups, admission barrier, `DbWorker`, shutdown token, geometry ownership, and one narrow exceptional recovery path |
 
@@ -396,3 +396,46 @@ All verification gates passed green on Windows against the pinned toolchain (`ru
 - `bun scripts/verify-docs.ts` — pass
 
 Next step: commit and push Package 1 remediation for independent re-audit; keep the release gate blocked until Package 1 re-audit passes and Packages 2–3 complete (`M5` Activation Cleanup removes `perform.rs` + `RestoreOperation::new` after Packages 2–3).
+
+## 18. Package 1 Re-Audit Correction Plan (Owner-Approved)
+
+An independent re-audit of `c677315` returned **NO GO** (R1-R6 plus medium/low findings), and a second independent source audit added F1-F7. The owner approved a three-group correction strategy with four mandatory refinements (2026-12-22). The SQLite architecture is unchanged: no additional databases, workers, dependencies, legacy compatibility or redesign.
+
+### 18.1 Merged findings
+
+| ID | Severity | Finding | Group |
+|---|---|---|---|
+| R1 | Critical | Startup reads the live database generation before checking for an unfinished quarantine; the RW + `query_only` reader can still checkpoint and the last WAL close checkpoints and deletes sidecars, mutating files the quarantine manifest pinned | 1 |
+| R2 | High | A pre-destructive failure (close/reopen) settles `NeedsRecovery` with no preserved snapshot, and recovery then demands one - a valid original database becomes unrecoverable | 1 |
+| R4 | High | With no unresolved and no successful operation, startup proceeds without comparing the live generation against an authoritative recorded identity | 1 |
+| R6 | High | Exceptional recovery deletes every live-path file after verifying the quarantine, assuming provenance it never proved | 1 |
+| R3 | High | Corrupt-ledger refusal is not consistently enforced: startup reports it, but admission validates only two rows and `restore_disabled` is never enforced at runtime | 2 |
+| R5 | High | Schema verification compares `_migrations` names only; actual tables, columns, constraints, indexes and triggers are not verified | 2 |
+| F7 | Low | Supervisor status detail reports `Reopened` when the worker was never closed (pre-close failure) | 2 |
+| F1 | Medium | The startup-recovery control loop has no tests at all (the 10-test module was deleted), while its documentation claims otherwise | 3 |
+| F2 | Low | H7 deferral and the "shutdown deadline mid-recovery" case have no behavioural test | 3 |
+| F5 | Low | `run_backup`/`backup_to_fresh_file` can exit before restoring the previous `busy_timeout` | 3 |
+| - | Medium | Recovery confirmation: Retry Recovery performs the same replacement as Restore Previous without asking for confirmation | 3 |
+| - | Medium | Duplicate-operation rejection is bounded by retention; pruned IDs can be accepted again (guarantee to be defined, §18.3) | 3 |
+| F6 | Low | Stale documentation: `restore_service/mod.rs`, `ledger.rs:19-20`, `markers.rs:28`, the plan header, and the ADR-061 route name | 3 |
+| F3/F4 | Low | Legacy-only settlement/creation weaknesses in `perform.rs`/`RestoreOperation::new` | Activation Cleanup (M5) |
+
+### 18.2 Mandatory owner refinements
+
+1. **R1 + R2 - durable phase.** Keep the last durable execution phase in its own ledger field: `record_terminal_where` currently overwrites `stage` with the terminal value (`ledger.rs:791-794`), destroying the evidence R2 needs. Every stage update refreshes the phase field; terminal writes never overwrite it.
+2. **R3 - validate contents and transitions.** Ledger validation must check row contents and state transitions, not merely that every row can be read.
+3. **R5 - real reference schema.** Generate it from the existing migrations in an isolated in-memory database; use `table_xinfo` rather than only `table_info` (SQLite documents that `table_info` omits hidden and generated columns) and verify required constraints, indexes and triggers.
+4. **R6 - distinct recovery phase.** Exceptional recovery gets its own phase; `Restoring` (the normal restore copy) is never reused. A phase marker alone must never authorize deletion of unexpected files - unexpected files are preserved and recorded.
+
+### 18.3 Duplicate-operation retention guarantee
+
+An operation ID is refused as a duplicate while its record exists: every unresolved operation and the newest `RESTORE_CONTROL_RETAINED_OPERATIONS` (64) terminal operations. An older, pruned ID may be accepted again; this bound is documented in ADR-061 and the ledger comment, and raising the single constant widens the window. No additional table is added for it.
+
+### 18.4 Execution order
+
+1. **Group 1** - recovery ordering and durable state: R1, R2 (+ phase field), R4, R6 (+ distinct recovery phase, preserve never delete).
+2. **Group 2** - ledger and schema validation: R3, R5, F7.
+3. **Group 3** - regression tests (F1 recovery-loop module, F2 behavioural tests, R matrix rows), busy-timeout correction (F5), recovery-confirmation consistency, documentation pass (F6).
+4. **Independent complete re-audit** of Package 1 at the final commit.
+
+Each group runs the full debug gates and is returned for independent verification before the next starts. Package 1 remains NO GO until the final re-audit approves it.

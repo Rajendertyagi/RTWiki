@@ -30,6 +30,7 @@ mod attachment_bytes;
 mod attachments;
 mod registry;
 mod runner;
+mod schema;
 
 /// The one authoritative migration list, in application order. It is readable
 /// before any migration runs (cold start, backup validation, restore
@@ -58,6 +59,7 @@ pub const MIGRATION_NAMES: &[&str] = &[
 
 pub use registry::required_migration_names;
 pub use runner::run_migrations;
+pub use schema::{check_against_reference, reference_schema, SchemaMismatch};
 
 #[cfg(test)]
 mod tests {

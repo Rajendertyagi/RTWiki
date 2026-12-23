@@ -80,16 +80,69 @@ fn has_restore_evidence(data_dir: &Path, generation: &GenerationState) -> bool {
   matches!(generation, GenerationState::Value(_)) || has_any_restore_artifacts(data_dir)
 }
 
+/// R1: whether the newest unresolved operation has an unfinished recovery that
+/// must be resumed before the live database may be opened at all. The decision
+/// uses the control ledger alone.
+///
+/// A recorded quarantine (directory or manifest) pinned live files
+/// byte-for-byte, so it always wins. A `NeedsRecovery` operation also has a
+/// recovery pending when its last phase may already have been destructive
+/// (preserving or later) or when a recovery artifact is recorded. A
+/// pre-destructive operation with no recorded artifact is deliberately left to
+/// the matrix: R2 settles it as an unsuccessful restore when the original
+/// database proves intact, and recovery has nothing recorded to restore.
+fn decide_unfinished_recovery(ledger: &ControlLedgerRead) -> Option<StartupDecision> {
+  let ControlLedgerRead::Ready(snapshot) = ledger else {
+    return None;
+  };
+  let operation = snapshot.newest_unresolved()?;
+  let quarantine_unfinished =
+    operation.quarantine_filename.is_some() || operation.manifest.is_some();
+  let recovery_pending = operation.stage == LedgerStage::NeedsRecovery
+    && (operation.recovery_manifest.is_some()
+      || !operation.phase.is_pre_destructive()
+      || operation.preserved_filename.is_some());
+  if !quarantine_unfinished && !recovery_pending {
+    return None;
+  }
+  Some(StartupDecision::RecoveryRequired {
+    operation_id: Some(operation.operation_id.clone()),
+    detail: format!(
+      "Restore operation {} has an unfinished recovery ({}). It must be resumed before RTWiki reads the live database.",
+      operation.operation_id, operation.stage
+    ),
+  })
+}
+
 /// Runs the §7.2 matrix over the current files. Read-only: nothing is created,
 /// moved or written. Before authorizing a terminal success or unsuccessful
 /// reconciliation on an unresolved operation, repeats full database
 /// verification (`integrity_check`, `foreign_key_check`, required schema, and
 /// generation) so a database that previously failed verification can never be
 /// accepted on generation match alone.
+///
+/// The control ledger is inspected **before** the live database is read (R1):
+/// a read-write connection with `PRAGMA query_only = ON` can still checkpoint,
+/// and closing the last WAL connection checkpoints and deletes the WAL/SHM -
+/// files an unfinished quarantine manifest pinned byte-for-byte.
 pub fn reconcile_startup(data_dir: &Path) -> StartupDecision {
-  let database = data_dir.join(DATABASE_FILENAME);
-  let generation = read_generation_file(&database);
   let ledger = inspect_control_ledger(data_dir);
+  reconcile_startup_with(data_dir, ledger, read_generation_file)
+}
+
+/// [`reconcile_startup`] with the ledger read already done and the live read as
+/// a seam: the ordering test proves `read_live` is never called while an
+/// unfinished recovery is recorded.
+fn reconcile_startup_with(
+  data_dir: &Path,
+  ledger: ControlLedgerRead,
+  read_live: impl FnOnce(&Path) -> GenerationState,
+) -> StartupDecision {
+  if let Some(decision) = decide_unfinished_recovery(&ledger) {
+    return decision;
+  }
+  let database = data_dir.join(DATABASE_FILENAME);
+  let generation = read_live(&database);
   let decision = decide_startup(data_dir, &generation, &ledger);
   let expected = match (&decision, &ledger) {
     (StartupDecision::RecordSuccess { operation_id }, ControlLedgerRead::Ready(snapshot)) => {
@@ -231,8 +284,25 @@ pub fn decide_startup(
               }
             }
           }
-          None => StartupDecision::Proceed {
-            restore_disabled: None,
+          // R4: no unresolved and no successful operation means the ledger
+          // records no identity for this database. The baseline is explained
+          // (no restore has run); any other generation is not, and an
+          // unexplained generation must fail closed rather than start.
+          None => match readable {
+            GenerationState::Baseline => StartupDecision::Proceed {
+              restore_disabled: None,
+            },
+            GenerationState::Value(value) => StartupDecision::FailClosed {
+              detail: format!(
+                "The live database generation {value} has no matching restore record in the control ledger. The restore history never overrides the database, and an unexplained generation is not trusted to start."
+              ),
+            },
+            // The arm above already required a readable generation.
+            GenerationState::Absent | GenerationState::Unreadable(_) => {
+              StartupDecision::FailClosed {
+                detail: "The live database generation cannot be read.".to_string(),
+              }
+            }
           },
         },
         // 8, 9, 10, 13, 14: only the newest unresolved record decides.
@@ -270,15 +340,38 @@ pub fn decide_startup(
 
 /// Rows 8, 9, 10, 13 and 14: match the newest unresolved operation only.
 /// An operation already marked `NeedsRecovery` or carrying an active quarantine
-/// is never promoted to success or ordinary failure on generation match alone.
+/// is never promoted to success on generation match alone.
 fn decide_newest_operation(
   generation: &GenerationState,
   operation: &RestoreOperationRecord,
 ) -> StartupDecision {
-  if operation.stage == LedgerStage::NeedsRecovery
-    || operation.quarantine_filename.is_some()
-    || operation.manifest.is_some()
-  {
+  if operation.quarantine_filename.is_some() || operation.manifest.is_some() {
+    return StartupDecision::RecoveryRequired {
+      operation_id: Some(operation.operation_id.clone()),
+      detail: format!(
+        "Restore operation {} requires recovery ({}); complete exceptional recovery before starting RTWiki.",
+        operation.operation_id, operation.stage
+      ),
+    };
+  }
+  if operation.stage == LedgerStage::NeedsRecovery {
+    // R2: a failure before any destructive step (a close or reopen failure)
+    // leaves the original database untouched, and recovery would otherwise
+    // demand a preserved snapshot that was never recorded. When the live
+    // database still carries O, the matrix settles it as an unsuccessful
+    // restore; `reconcile_startup` runs the full database proof before
+    // applying that decision. A phase of `preserving` or later keeps
+    // demanding exceptional recovery, and `NeedsRecovery` is never promoted
+    // to success.
+    if operation.phase.is_pre_destructive() {
+      if let Some(current) = main_generation(generation) {
+        if current == operation.original_generation {
+          return StartupDecision::RecordUnsuccessful {
+            operation_id: operation.operation_id.clone(),
+          };
+        }
+      }
+    }
     return StartupDecision::RecoveryRequired {
       operation_id: Some(operation.operation_id.clone()),
       detail: format!(
@@ -297,7 +390,23 @@ fn decide_newest_operation(
     };
   };
   if current == operation.restored_generation {
-    // 8/14: the copy committed.
+    // 8/14: the copy committed. But a row that never reached the copy
+    // (`accepted`, `staged`, `preserving`) cannot explain a database already
+    // carrying its restored generation: the record and the database
+    // disagree, and the restored generation is never trusted from a stage
+    // that cannot have committed it.
+    if matches!(
+      operation.stage,
+      LedgerStage::Accepted | LedgerStage::Staged | LedgerStage::Preserving
+    ) {
+      return StartupDecision::RecoveryRequired {
+        operation_id: Some(operation.operation_id.clone()),
+        detail: format!(
+          "Restore operation {} is recorded at '{}' but the live database already has its restored generation {}. The record cannot explain the database.",
+          operation.operation_id, operation.stage, operation.restored_generation
+        ),
+      };
+    }
     StartupDecision::RecordSuccess {
       operation_id: operation.operation_id.clone(),
     }
@@ -363,7 +472,9 @@ pub fn apply_startup_decision(data_dir: &Path, decision: &StartupDecision) -> Re
 #[cfg(test)]
 mod tests {
   use super::*;
-  use crate::features::backup::restore_service::ledger::{ControlLedgerSnapshot, ManifestEntry};
+  use crate::features::backup::restore_service::ledger::{
+    ControlLedgerSnapshot, ExecutionPhase, ManifestEntry,
+  };
   use crate::features::settings::repo::new_generation;
 
   struct TempDir(std::path::PathBuf);
@@ -400,6 +511,18 @@ mod tests {
       "2026-12-22T00:00:00.000Z",
     );
     record.stage = stage;
+    // A phase that the stage could not have followed is an unusable record,
+    // so fixtures carry the phase the real pipeline would have written.
+    record.phase = match stage {
+      LedgerStage::Accepted => ExecutionPhase::Accepted,
+      LedgerStage::Staged => ExecutionPhase::Staged,
+      LedgerStage::Preserving => ExecutionPhase::Preserving,
+      LedgerStage::Restoring => ExecutionPhase::Restoring,
+      LedgerStage::Verifying | LedgerStage::Succeeded => ExecutionPhase::Verifying,
+      // Terminal failure keeps the caller's phase (R2 needs the
+      // pre-destructive default); the least destructive one is `accepted`.
+      LedgerStage::Failed | LedgerStage::NeedsRecovery => ExecutionPhase::Accepted,
+    };
     record
   }
 
@@ -616,6 +739,30 @@ mod tests {
         operation_id: "op-1".to_string()
       }
     );
+  }
+
+  /// Row 8, guarded: a stage that cannot have committed the copy never
+  /// explains a live database already carrying its restored generation.
+  #[test]
+  fn row_8_pre_copy_stage_with_restored_generation_requires_recovery() {
+    let dir = dir();
+    for stage in [
+      LedgerStage::Accepted,
+      LedgerStage::Staged,
+      LedgerStage::Preserving,
+    ] {
+      assert!(
+        matches!(
+          decide_startup(
+            dir.path(),
+            &GenerationState::Value("r1".to_string()),
+            &snapshot(vec![operation("op-1", stage, "o1", "r1")])
+          ),
+          StartupDecision::RecoveryRequired { .. }
+        ),
+        "stage {stage} must not be promoted to success"
+      );
+    }
   }
 
   /// Row 9.
@@ -905,6 +1052,187 @@ mod tests {
         "{label} without live DB must fail closed"
       );
     }
+  }
+
+  /// Migrates a real database at the live path and writes `generation`.
+  fn migrated_database(dir: &Path, generation: &str) {
+    let database = dir.join(DATABASE_FILENAME);
+    let mut conn = rusqlite::Connection::open(&database).expect("db");
+    let attachments = dir.join("attachments");
+    std::fs::create_dir_all(&attachments).expect("attachments");
+    crate::core::db::migrations::run_migrations(&mut conn, &attachments, &SilentLogger)
+      .expect("migrations");
+    crate::features::settings::repo::write_generation_core(&conn, generation).expect("generation");
+  }
+
+  /// R1: an unfinished quarantine is answered from the control ledger alone;
+  /// the live database is never opened (a read can checkpoint and delete the
+  /// WAL/SHM the quarantine manifest pinned).
+  #[test]
+  fn r1_unfinished_quarantine_is_decided_before_the_live_database_is_read() {
+    let quarantine_dir = dir();
+    let mut quarantined = operation("op-q", LedgerStage::Restoring, "o1", "r1");
+    quarantined.quarantine_filename = Some("rtwiki.restore-quarantine-1".to_string());
+    let decision =
+      reconcile_startup_with(quarantine_dir.path(), snapshot(vec![quarantined]), |_| {
+        panic!("the live database must not be opened while a quarantine is unfinished")
+      });
+    assert!(
+      matches!(
+        decision,
+        StartupDecision::RecoveryRequired {
+          operation_id: Some(ref id),
+          ..
+        } if id == "op-q"
+      ),
+      "{decision:?}"
+    );
+
+    // The same ordering holds for a needs-recovery operation with a recorded
+    // recovery artifact.
+    let pending_dir = dir();
+    let mut pending = operation("op-p", LedgerStage::NeedsRecovery, "o1", "r1");
+    pending.preserved_filename = Some("rtwiki.pre-restore-1.sqlite".to_string());
+    let decision = reconcile_startup_with(pending_dir.path(), snapshot(vec![pending]), |_| {
+      panic!("the live database must not be opened while a recovery is pending")
+    });
+    assert!(
+      matches!(
+        decision,
+        StartupDecision::RecoveryRequired {
+          operation_id: Some(ref id),
+          ..
+        } if id == "op-p"
+      ),
+      "{decision:?}"
+    );
+
+    // Without an unfinished recovery the live database is read normally.
+    let plain_dir = dir();
+    let called = std::cell::Cell::new(false);
+    let decision = reconcile_startup_with(plain_dir.path(), snapshot(Vec::new()), |_| {
+      called.set(true);
+      GenerationState::Baseline
+    });
+    assert!(called.get(), "an ordinary startup reads the live database");
+    assert_eq!(
+      decision,
+      StartupDecision::Proceed {
+        restore_disabled: None
+      }
+    );
+  }
+
+  /// R2: the matrix settles a pre-destructive `NeedsRecovery` operation on the
+  /// original generation, but keeps demanding recovery after `preserving`,
+  /// and never promotes `NeedsRecovery` to success.
+  #[test]
+  fn r2_matrix_settles_only_pre_destructive_failures() {
+    let dir = dir();
+    let current = GenerationState::Value("o1".to_string());
+    let mut early = operation("op-early", LedgerStage::NeedsRecovery, "o1", "r1");
+    early.phase = ExecutionPhase::Staged;
+    assert_eq!(
+      decide_startup(dir.path(), &current, &snapshot(vec![early])),
+      StartupDecision::RecordUnsuccessful {
+        operation_id: "op-early".to_string()
+      }
+    );
+
+    let mut late = operation("op-late", LedgerStage::NeedsRecovery, "o1", "r1");
+    late.phase = ExecutionPhase::Preserving;
+    assert!(matches!(
+      decide_startup(dir.path(), &current, &snapshot(vec![late])),
+      StartupDecision::RecoveryRequired { .. }
+    ));
+
+    let mut early = operation("op-early", LedgerStage::NeedsRecovery, "o1", "r1");
+    early.phase = ExecutionPhase::Staged;
+    assert!(matches!(
+      decide_startup(
+        dir.path(),
+        &GenerationState::Value("r1".to_string()),
+        &snapshot(vec![early])
+      ),
+      StartupDecision::RecoveryRequired { .. }
+    ));
+  }
+
+  /// R2 end to end: a pre-destructive failure with an intact original settles
+  /// as unsuccessful (full proof runs first) and the next start proceeds.
+  #[test]
+  fn r2_pre_destructive_failure_with_intact_original_settles() {
+    let dir = dir();
+    migrated_database(dir.path(), "o1");
+    let ledger = ControlLedger::init_new(dir.path()).expect("ledger");
+    let earlier = operation("op-0", LedgerStage::Accepted, "o0", "o1");
+    ledger.record_accepted(&earlier).expect("op-0");
+    ledger
+      .update_stage("op-0", LedgerStage::Verifying, None, "t0")
+      .expect("op-0 committed");
+    ledger
+      .record_terminal("op-0", LedgerStage::Succeeded, None, "t0")
+      .expect("op-0 succeeded");
+    let mut failed = operation("op-1", LedgerStage::NeedsRecovery, "o1", "r1");
+    failed.phase = ExecutionPhase::Staged;
+    ledger.record_accepted(&failed).expect("op-1");
+
+    let decision = reconcile_startup(dir.path());
+    assert_eq!(
+      decision,
+      StartupDecision::RecordUnsuccessful {
+        operation_id: "op-1".to_string()
+      }
+    );
+    apply_startup_decision(dir.path(), &decision).expect("apply");
+    assert_eq!(
+      reconcile_startup(dir.path()),
+      StartupDecision::Proceed {
+        restore_disabled: None
+      }
+    );
+  }
+
+  /// R2: a failure after the preserving phase still requires exceptional
+  /// recovery, even when the live database carries the original generation.
+  #[test]
+  fn r2_post_preserving_failure_still_requires_recovery() {
+    let dir = dir();
+    migrated_database(dir.path(), "o1");
+    let ledger = ControlLedger::init_new(dir.path()).expect("ledger");
+    let mut failed = operation("op-1", LedgerStage::NeedsRecovery, "o1", "r1");
+    failed.phase = ExecutionPhase::Preserving;
+    failed.preserved_filename = Some("rtwiki.pre-restore-1.sqlite".to_string());
+    failed.preserved_sha256 = Some("a".repeat(64));
+    failed.preserved_size = Some(1);
+    ledger.record_accepted(&failed).expect("op-1");
+
+    assert!(matches!(
+      reconcile_startup(dir.path()),
+      StartupDecision::RecoveryRequired { .. }
+    ));
+  }
+
+  /// R4: without an unresolved or successful operation, a non-baseline live
+  /// generation is unexplained and fails closed; the baseline proceeds.
+  #[test]
+  fn r4_an_unexplained_generation_fails_closed() {
+    let dir = dir();
+    let history = snapshot(vec![operation("op-1", LedgerStage::Failed, "o1", "r1")]);
+    assert!(matches!(
+      decide_startup(
+        dir.path(),
+        &GenerationState::Value("unexplained".to_string()),
+        &history
+      ),
+      StartupDecision::FailClosed { .. }
+    ));
+    assert_eq!(
+      decide_startup(dir.path(), &GenerationState::Baseline, &history),
+      StartupDecision::Proceed {
+        restore_disabled: None
+      }
+    );
   }
 
   /// H2: an unfinished quarantine (directory name or manifest recorded) blocks

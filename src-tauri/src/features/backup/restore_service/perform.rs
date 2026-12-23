@@ -994,7 +994,7 @@ mod tests {
   use super::*;
   use crate::core::logging::create_console_logger;
   use crate::features::backup::restore_service::ledger::{
-    ControlLedger, LedgerStage, RestoreOperationRecord,
+    ControlLedger, ExecutionPhase, LedgerStage, RestoreOperationRecord,
   };
   use crate::features::settings::repo::write_generation_core;
 
@@ -1163,6 +1163,7 @@ mod tests {
       "t",
     );
     record.stage = LedgerStage::Restoring;
+    record.phase = ExecutionPhase::Restoring;
     ledger.record_accepted(&record).expect("record");
 
     let operation = RestoreOperation::with_id(dir.path().to_path_buf(), operation_id.to_string());

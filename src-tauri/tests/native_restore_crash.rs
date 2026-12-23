@@ -11,8 +11,8 @@ use rtwiki_lib::core::config::DATABASE_FILENAME;
 use rtwiki_lib::core::db::migrations::run_migrations;
 use rtwiki_lib::features::backup::restore_service::{
   apply_startup_decision, inspect_control_ledger, live_generation, prove_database,
-  reconcile_startup, ControlLedger, ControlLedgerRead, GenerationState, LedgerStage,
-  RestoreOperationRecord, StartupDecision,
+  reconcile_startup, ControlLedger, ControlLedgerRead, ExecutionPhase, GenerationState,
+  LedgerStage, RestoreOperationRecord, StartupDecision,
 };
 use rtwiki_lib::features::settings::repo::write_generation_core;
 use rusqlite::backup::{Backup, StepResult};
@@ -176,6 +176,7 @@ fn e2_real_subprocess_kill_mid_copy_rolls_back() {
     "2026-12-22T00:00:00.000Z",
   );
   rec.stage = LedgerStage::Restoring;
+  rec.phase = ExecutionPhase::Restoring;
   ledger.record_accepted(&rec).expect("accepted");
 
   let mut child = spawn_child_and_wait_ready("e2_child_mid_copy_kill", &data_dir);
@@ -298,6 +299,7 @@ fn e3_real_subprocess_kill_post_commit_reconciles_wal() {
     "2026-12-22T00:00:00.000Z",
   );
   rec.stage = LedgerStage::Restoring;
+  rec.phase = ExecutionPhase::Restoring;
   ledger.record_accepted(&rec).expect("accepted");
 
   let mut child = spawn_child_and_wait_ready("e3_child_post_commit_kill", &data_dir);

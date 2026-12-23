@@ -7,7 +7,9 @@
 mod common;
 
 use rtwiki_lib::core::db::DbWorker;
-use rtwiki_lib::features::backup::restore_service::ControlLedger;
+use rtwiki_lib::features::backup::restore_service::{
+  control_ledger_path, open_control_connection, ControlLedger, RestoreOperationRecord,
+};
 use rtwiki_lib::features::backup::{
   begin_restore_operation, finish_restore_operation, BeginRestoreError, RestoreOutcome,
   RestoreSettlement,
@@ -30,6 +32,47 @@ async fn a_history_write_failure_refuses_the_next_restore() {
     .expect("worker starts"),
   );
   ControlLedger::init_new(&data_dir).expect("control ledger");
+
+  // R3: a history that violates the operation contract is refused at
+  // admission, not merely reported by the startup inspection.
+  let malformed_id = uuid::Uuid::new_v4().to_string();
+  {
+    let ledger = ControlLedger::open(&data_dir).expect("ledger");
+    ledger
+      .record_accepted(&RestoreOperationRecord::accepted(
+        malformed_id.clone(),
+        "baseline".to_string(),
+        "restored".to_string(),
+        None,
+        "2026-01-01T00:00:00.000Z",
+      ))
+      .expect("the well-formed row is written");
+  }
+  {
+    // `succeeded` while the last phase is `accepted`: the copy never
+    // committed, so the row cannot be a legal transition. `record_accepted`
+    // now refuses such a record, so the illegal state is injected directly.
+    let conn =
+      open_control_connection(&control_ledger_path(&data_dir), true).expect("ledger connection");
+    conn
+      .execute(
+        "UPDATE restore_operations SET stage = 'succeeded' WHERE operation_id = ?1",
+        [&malformed_id],
+      )
+      .expect("the malformed row is written");
+  }
+  match begin_restore_operation(data_dir.clone(), None).await {
+    Err(BeginRestoreError::HistoryUnavailable { .. }) => {}
+    other => panic!("expected the malformed history refusal, got {other:?}"),
+  }
+  // Clear the malformed row: the refusal did not latch, the history did.
+  {
+    let conn =
+      open_control_connection(&control_ledger_path(&data_dir), true).expect("ledger connection");
+    conn
+      .execute("DELETE FROM restore_operations", [])
+      .expect("clear the malformed row");
+  }
 
   let operation = begin_restore_operation(data_dir.clone(), None)
     .await

@@ -7,6 +7,7 @@
 //! activated in the route still records through this same ledger so there is no
 //! second record system.
 
+use super::candidate::resolve_backup_candidate;
 use super::gate::{restore_gate, RestoreAdmission};
 use super::generation::read_generation_file;
 use super::ledger::{
@@ -402,10 +403,22 @@ impl RestoreOperation {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BeginRestoreError {
-  Overlapping { operation_id: String },
-  Duplicate { operation_id: String },
+  Overlapping {
+    operation_id: String,
+  },
+  Duplicate {
+    operation_id: String,
+  },
   AdmissionClosed,
-  HistoryUnavailable { detail: String },
+  /// The requested backup filename cannot name a file inside `backups/` (a
+  /// path separator, an NTFS alternate data stream, `.`/`..`). It is refused
+  /// before any durable record is written.
+  InvalidCandidate {
+    filename: String,
+  },
+  HistoryUnavailable {
+    detail: String,
+  },
 }
 
 const RETAINED_OPERATIONS: usize = 64;
@@ -507,6 +520,14 @@ fn lock_registry() -> MutexGuard<'static, Registry> {
   REGISTRY.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Latches the startup decision that restores are disabled for `data_dir`
+/// (row 6: the control ledger is unusable while the database may serve).
+/// Admission refuses with [`BeginRestoreError::HistoryUnavailable`] from then
+/// on, so the startup message is not the only signal.
+pub fn disable_restores(data_dir: &Path, detail: String) {
+  lock_registry().record_history_failure(data_dir.to_path_buf(), detail);
+}
+
 fn read_original_generation(data_dir: &Path) -> Result<String, String> {
   match read_generation_file(&data_dir.join(DATABASE_FILENAME)) {
     super::generation::GenerationState::Value(value) => Ok(value),
@@ -555,6 +576,17 @@ fn begin_restore_operation_blocking(
   requested_id: Option<&str>,
   candidate_filename: Option<String>,
 ) -> Result<std::sync::Arc<RestoreOperation>, BeginRestoreError> {
+  // The candidate is recorded in the durable acceptance row, and the ledger's
+  // read contract refuses a row whose candidate is not a bare file name. A
+  // name that would fail later must be refused now: once persisted, such a
+  // row can never be settled and would disable restores after a restart.
+  if let Some(name) = &candidate_filename {
+    if resolve_backup_candidate(data_dir, name).is_err() {
+      return Err(BeginRestoreError::InvalidCandidate {
+        filename: name.clone(),
+      });
+    }
+  }
   let (operation, operation_id) =
     lock_registry().begin(data_dir.to_path_buf(), requested_id.map(str::to_string))?;
 

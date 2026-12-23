@@ -435,21 +435,35 @@ async fn post_restore(State(state): State<Arc<AppState>>, req: Request<Body>) ->
     .into_response()
 }
 
-/// The 409 body for a restore that was not accepted.
+/// The refusal body for a restore that was not accepted. An unusable
+/// candidate filename is a client error (400); every other refusal is the
+/// 409 conflict Bun's contract uses.
 fn begin_restore_refusal(state: &AppState, error: &BeginRestoreError) -> Response {
-  let (kind, reason) = match error {
+  let (status, kind, reason) = match error {
     BeginRestoreError::Overlapping { operation_id } => (
+      StatusCode::CONFLICT,
       "restore-in-progress",
       json!({"kind": "restore-in-progress", "operationId": operation_id}),
     ),
     BeginRestoreError::Duplicate { operation_id } => (
+      StatusCode::CONFLICT,
       "duplicate-operation",
       json!({"kind": "duplicate-operation", "operationId": operation_id}),
     ),
-    BeginRestoreError::AdmissionClosed => ("admission-closed", json!({"kind": "admission-closed"})),
+    BeginRestoreError::AdmissionClosed => (
+      StatusCode::CONFLICT,
+      "admission-closed",
+      json!({"kind": "admission-closed"}),
+    ),
+    BeginRestoreError::InvalidCandidate { filename } => (
+      StatusCode::BAD_REQUEST,
+      "invalid-candidate",
+      json!({"kind": "invalid-candidate", "filename": filename}),
+    ),
     // The completed-operation record is unusable: a delayed duplicate cannot
     // be ruled out, so no restore is admitted until RTWiki is restarted.
     BeginRestoreError::HistoryUnavailable { .. } => (
+      StatusCode::CONFLICT,
       "restore-history-unavailable",
       json!({"kind": "restore-history-unavailable"}),
     ),
@@ -458,11 +472,7 @@ fn begin_restore_refusal(state: &AppState, error: &BeginRestoreError) -> Respons
     "Restore refused",
     &[("event", json!("restore_refused")), ("kind", json!(kind))],
   );
-  (
-    StatusCode::CONFLICT,
-    Json(json!({"ok": false, "reason": reason})),
-  )
-    .into_response()
+  (status, Json(json!({"ok": false, "reason": reason}))).into_response()
 }
 
 /// The JSON view of one operation, shared by the status route.

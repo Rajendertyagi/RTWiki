@@ -26,6 +26,18 @@ use std::path::{Path, PathBuf};
 /// The sidecars a WAL database may have.
 const SIDECARS: [&str; 3] = ["", "-wal", "-shm"];
 
+/// Everything SQLite may leave at the live path when a database is
+/// interrupted: the database, its WAL sidecars, and a rollback journal (a
+/// database in rollback mode, or one interrupted mid-transaction, leaves
+/// `-journal`). Used only where the live path is preserved, never to decide
+/// what a WAL database's own quarantine files are.
+const LIVE_PATH_SUFFIXES: [&str; 4] = ["", "-wal", "-shm", "-journal"];
+
+/// Subdirectory of the recovery quarantine that preserves live-path files
+/// found after the quarantine was verified (the destination of an interrupted
+/// recovery). Files there are recorded with their identity and never deleted.
+const LIVE_PATH_QUARANTINE_SUBDIR: &str = "live-path";
+
 // (Legacy journal+rename recovery removed from production; the recorded-
 // artifact recovery below is the only production path.)
 
@@ -155,22 +167,15 @@ pub fn recover_recorded_database(
   verify_manifest(&quarantine, &manifest)?;
 
   // 5. Now that `verify_manifest` proved the original live files are safely
-  //    quarantined, clear any leftover partial/corrupt files at the live path
-  //    from an earlier interrupted Step 5 attempt so the Backup API copy is
-  //    strictly idempotent across crashes. Never skip restoration based on an
+  //    quarantined, enter the distinct recovery phase and preserve every file
+  //    still at the live path (an interrupted attempt's destination) into the
+  //    quarantine's `live-path` subdirectory. A phase marker alone never
+  //    authorizes deletion: these files are moved with a recorded identity,
+  //    never removed, so the Backup API copy runs over an empty destination and
+  //    stays idempotent across crashes. Never skip restoration based on an
   //    existing file that merely happens to carry generation O (H2).
   let live = data_dir.join(DATABASE_FILENAME);
-  for suffix in SIDECARS {
-    let path = with_suffix(&live, suffix);
-    if path.exists() {
-      std::fs::remove_file(&path).map_err(|err| {
-        format!(
-          "a leftover recovery file ({}) could not be cleared: {err}",
-          path.display()
-        )
-      })?;
-    }
-  }
+  preserve_live_path_files(&ledger, &plan.operation_id, data_dir, &quarantine)?;
   restore_snapshot_into(&preserved, &live)?;
   prove_database(&live, &[plan.expected_generation.as_str()], logger).map_err(|detail| {
     format!("the recovered database did not verify ({detail}); the recovery record is kept")
@@ -205,14 +210,20 @@ pub fn recover_recorded_database(
 /// live database file with its exact identity.
 fn current_live_manifest(data_dir: &Path) -> Result<Vec<ManifestEntry>, String> {
   let live = data_dir.join(DATABASE_FILENAME);
+  file_manifest(
+    SIDECARS
+      .iter()
+      .map(|suffix| with_suffix(&live, suffix))
+      .filter(|path| path.is_file()),
+  )
+}
+
+/// The exact identity (bare name, size, SHA-256) of each given file.
+fn file_manifest(files: impl IntoIterator<Item = PathBuf>) -> Result<Vec<ManifestEntry>, String> {
   let mut manifest = Vec::new();
-  for suffix in SIDECARS {
-    let path = with_suffix(&live, suffix);
-    if !path.is_file() {
-      continue;
-    }
+  for path in files {
     let (size, sha256) = super::file_ops::file_size_and_sha256(&path)
-      .map_err(|err| format!("a live database file cannot be hashed: {err}"))?;
+      .map_err(|err| format!("{} cannot be hashed: {err}", path.display()))?;
     manifest.push(ManifestEntry {
       name: path
         .file_name()
@@ -223,6 +234,104 @@ fn current_live_manifest(data_dir: &Path) -> Result<Vec<ManifestEntry>, String> 
     });
   }
   Ok(manifest)
+}
+
+/// A name in `directory` that does not exist yet: the source's name, then
+/// `name.1`, `name.2`, ... so a second leftover generation never overwrites the
+/// first preserved one.
+fn unique_preserved_name(directory: &Path, source: &Path) -> String {
+  let base = source
+    .file_name()
+    .map(|name| name.to_string_lossy().into_owned())
+    .unwrap_or_default();
+  let mut name = base.clone();
+  let mut counter = 1;
+  while directory.join(&name).exists() {
+    name = format!("{base}.{counter}");
+    counter += 1;
+  }
+  name
+}
+
+/// Preserves every file left at the live path into `quarantine/live-path`,
+/// then records the exceptional-recovery phase with the exact identity of
+/// everything preserved. Nothing is deleted: a file that cannot be moved
+/// refuses the recovery, and a crash between a move and the record is adopted
+/// by identity on the next attempt.
+fn preserve_live_path_files(
+  ledger: &ControlLedger,
+  operation_id: &str,
+  data_dir: &Path,
+  quarantine: &Path,
+) -> Result<(), String> {
+  let subdir = quarantine.join(LIVE_PATH_QUARANTINE_SUBDIR);
+  std::fs::create_dir_all(&subdir)
+    .map_err(|err| format!("the recovery live-path quarantine cannot be created: {err}"))?;
+  let live = data_dir.join(DATABASE_FILENAME);
+  // A rollback journal is included here: left beside the freshly restored
+  // database it could be replayed over it on the next open.
+  for suffix in LIVE_PATH_SUFFIXES {
+    let source = with_suffix(&live, suffix);
+    if !source.exists() {
+      continue;
+    }
+    if !source.is_file() {
+      return Err(format!(
+        "the live-path entry {} is not a file; refusing to recover over it (nothing was deleted)",
+        source.display()
+      ));
+    }
+    let name = unique_preserved_name(&subdir, &source);
+    std::fs::rename(&source, subdir.join(&name)).map_err(|err| {
+      format!(
+        "the live-path file {} could not be preserved into the quarantine ({err}); nothing was deleted",
+        source.display()
+      )
+    })?;
+  }
+  let entries = file_manifest(
+    std::fs::read_dir(&subdir)
+      .map_err(|err| format!("the recovery live-path quarantine cannot be listed: {err}"))?
+      .flatten()
+      .map(|entry| entry.path()),
+  )?;
+  let recorded = ledger
+    .record_recovery(operation_id, &entries, &timestamp())
+    .map_err(|err| err.0)?;
+  verify_preserved_files(&subdir, &recorded)
+}
+
+/// Every recorded preserved file is present with its recorded identity, and
+/// the `live-path` quarantine holds nothing that was not recorded.
+fn verify_preserved_files(directory: &Path, manifest: &[ManifestEntry]) -> Result<(), String> {
+  for entry in manifest {
+    let path = directory.join(&entry.name);
+    let (size, sha256) = super::file_ops::file_size_and_sha256(&path).map_err(|err| {
+      format!(
+        "the preserved live-path file {} is missing ({err})",
+        entry.name
+      )
+    })?;
+    if size != entry.size || sha256 != entry.sha256 {
+      return Err(format!(
+        "the preserved live-path file {} does not match its recorded identity",
+        entry.name
+      ));
+    }
+  }
+  let recorded: Vec<&str> = manifest.iter().map(|entry| entry.name.as_str()).collect();
+  for entry in std::fs::read_dir(directory)
+    .map_err(|err| format!("the recovery live-path quarantine cannot be listed: {err}"))?
+    .flatten()
+  {
+    let name = entry.file_name().to_string_lossy().into_owned();
+    if !recorded.contains(&name.as_str()) {
+      return Err(format!(
+        "the recovery live-path quarantine holds an unrecorded file ({name})"
+      ));
+    }
+  }
+  Ok(())
 }
 
 /// Whether every manifest file is already in `directory` with its recorded
@@ -283,6 +392,11 @@ fn quarantine_files(
     .map_err(|err| format!("the recovery quarantine cannot be listed: {err}"))?;
   for entry in entries.flatten() {
     let name = entry.file_name().to_string_lossy().into_owned();
+    // The live-path subdirectory is verified against its own recorded
+    // manifest; it is never part of the quarantine manifest.
+    if name == LIVE_PATH_QUARANTINE_SUBDIR {
+      continue;
+    }
     if !recorded.contains(&name.as_str()) {
       return Err(format!(
         "the recovery quarantine holds an unexpected file ({name}) that is not in the recorded manifest"
@@ -316,6 +430,11 @@ fn verify_manifest(directory: &Path, manifest: &[ManifestEntry]) -> Result<(), S
     .map_err(|err| format!("the recovery quarantine cannot be listed: {err}"))?;
   for entry in entries.flatten() {
     let name = entry.file_name().to_string_lossy().into_owned();
+    // The live-path subdirectory is verified against its own recorded
+    // manifest; it is never part of the quarantine manifest.
+    if name == LIVE_PATH_QUARANTINE_SUBDIR {
+      continue;
+    }
     if !recorded.contains(&name.as_str()) {
       return Err(format!(
         "the recovery quarantine holds an unexpected file ({name}) that is not in the recorded manifest"
@@ -423,6 +542,9 @@ mod tests {
     let (size, sha256) =
       super::super::file_ops::file_size_and_sha256(preserved).expect("preserved identity");
     record.stage = LedgerStage::NeedsRecovery;
+    // The preserved identity is recorded after the preserving step; the
+    // ledger contract refuses it at an earlier phase.
+    record.phase = super::super::ExecutionPhase::Preserving;
     record.preserved_filename = preserved
       .file_name()
       .map(|name| name.to_string_lossy().into_owned());
@@ -550,6 +672,186 @@ mod tests {
       GenerationState::Value("generation-recorded".to_string())
     );
     assert_eq!(live_title(dir.path()).await, "Recorded");
+    // R6: the interrupted attempt's destination was preserved with its exact
+    // bytes instead of being deleted.
+    assert_eq!(
+      std::fs::read(
+        quarantine
+          .join(LIVE_PATH_QUARANTINE_SUBDIR)
+          .join(DATABASE_FILENAME)
+      )
+      .expect("the partial destination is preserved"),
+      std::fs::read(&partial_source).expect("partial bytes")
+    );
+  }
+
+  /// R6: files at the live path that no record proved are preserved with their
+  /// recorded identity, never deleted, and the recorded snapshot is still the
+  /// one restored.
+  #[tokio::test]
+  async fn r6_an_unexpected_live_path_file_is_preserved_not_deleted() {
+    let dir = TempDir::new("r6-preserve");
+    let preserved = dir
+      .path()
+      .join("rtwiki.pre-restore-2026-01-01T00-00-00-000Zrtwiki.sqlite");
+    make_preserved(dir.path(), "Recorded", "generation-recorded", &preserved).await;
+
+    let worker = make_database(dir.path(), "Unexpected").await;
+    assert!(
+      worker
+        .close(std::time::Duration::from_secs(10))
+        .await
+        .closed
+    );
+    let live = dir.path().join(DATABASE_FILENAME);
+
+    let ledger = ControlLedger::init_new(dir.path()).expect("ledger");
+    ledger
+      .record_accepted(&unresolved_record(
+        &preserved,
+        "generation-recorded",
+        "generation-restored",
+      ))
+      .expect("record");
+    // The quarantine records the files present now; the rogue files below
+    // appear afterwards, as an interrupted attempt's destination would.
+    let manifest = current_live_manifest(dir.path()).expect("live manifest");
+    let quarantine_name = "rtwiki.restore-quarantine-r6";
+    ledger
+      .record_quarantine(
+        "11111111-1111-4111-8111-111111111111",
+        quarantine_name,
+        &manifest,
+        "t",
+      )
+      .expect("plan");
+    let quarantine = dir.path().join(quarantine_name);
+    std::fs::create_dir_all(&quarantine).expect("quarantine");
+    for entry in &manifest {
+      std::fs::rename(dir.path().join(&entry.name), quarantine.join(&entry.name))
+        .expect("quarantined");
+    }
+    let rogue_destination = b"a destination no record proved".to_vec();
+    std::fs::write(&live, &rogue_destination).expect("rogue destination");
+    std::fs::write(with_suffix(&live, "-wal"), b"rogue wal").expect("rogue wal");
+
+    let recovered = recover_recorded_database(dir.path(), console().as_ref())
+      .expect("recovery runs")
+      .expect("a recovery was recorded");
+    assert_eq!(recovered, preserved);
+
+    // Both rogue files are preserved byte for byte - nothing was deleted.
+    let live_path_quarantine = quarantine.join(LIVE_PATH_QUARANTINE_SUBDIR);
+    assert_eq!(
+      std::fs::read(live_path_quarantine.join(DATABASE_FILENAME)).expect("preserved destination"),
+      rogue_destination
+    );
+    assert_eq!(
+      std::fs::read(live_path_quarantine.join(format!("{DATABASE_FILENAME}-wal")))
+        .expect("preserved wal"),
+      b"rogue wal"
+    );
+    // The recorded snapshot is the live database again.
+    assert_eq!(
+      live_generation(&live),
+      GenerationState::Value("generation-recorded".to_string())
+    );
+    assert_eq!(live_title(dir.path()).await, "Recorded");
+    // The recovery phase is durable, and the terminal settlement never
+    // overwrites it.
+    let operation = ledger
+      .find("11111111-1111-4111-8111-111111111111")
+      .expect("read")
+      .expect("present");
+    assert_eq!(operation.stage, LedgerStage::Failed);
+    assert_eq!(
+      operation.phase,
+      crate::features::backup::restore_service::ExecutionPhase::Recovering
+    );
+  }
+
+  /// R6: a rollback journal left at the live path is preserved with its
+  /// recorded identity like every other live-path file. Left beside the
+  /// freshly restored database it could be replayed over it on the next open.
+  #[tokio::test]
+  async fn r6_a_rollback_journal_at_the_live_path_is_preserved_and_recorded() {
+    let dir = TempDir::new("r6-journal");
+    let preserved = dir
+      .path()
+      .join("rtwiki.pre-restore-2026-01-01T00-00-00-000Zrtwiki.sqlite");
+    make_preserved(dir.path(), "Recorded", "generation-recorded", &preserved).await;
+
+    let worker = make_database(dir.path(), "Current").await;
+    assert!(
+      worker
+        .close(std::time::Duration::from_secs(10))
+        .await
+        .closed
+    );
+    let live = dir.path().join(DATABASE_FILENAME);
+
+    let ledger = ControlLedger::init_new(dir.path()).expect("ledger");
+    ledger
+      .record_accepted(&unresolved_record(
+        &preserved,
+        "generation-recorded",
+        "generation-restored",
+      ))
+      .expect("record");
+    let manifest = current_live_manifest(dir.path()).expect("live manifest");
+    let quarantine_name = "rtwiki.restore-quarantine-journal";
+    ledger
+      .record_quarantine(
+        "11111111-1111-4111-8111-111111111111",
+        quarantine_name,
+        &manifest,
+        "t",
+      )
+      .expect("plan");
+    let quarantine = dir.path().join(quarantine_name);
+    std::fs::create_dir_all(&quarantine).expect("quarantine");
+    for entry in &manifest {
+      std::fs::rename(dir.path().join(&entry.name), quarantine.join(&entry.name))
+        .expect("quarantined");
+    }
+    // A rollback journal appears at the live path after the quarantine plan.
+    let journal = with_suffix(&live, "-journal");
+    let journal_bytes = b"hot rollback journal".to_vec();
+    std::fs::write(&journal, &journal_bytes).expect("rogue journal");
+
+    let recovered = recover_recorded_database(dir.path(), console().as_ref())
+      .expect("recovery runs")
+      .expect("a recovery was recorded");
+    assert_eq!(recovered, preserved);
+
+    // Preserved byte for byte under the live-path quarantine, and durable in
+    // the recovery manifest.
+    let preserved_journal = quarantine
+      .join(LIVE_PATH_QUARANTINE_SUBDIR)
+      .join(format!("{DATABASE_FILENAME}-journal"));
+    assert_eq!(
+      std::fs::read(&preserved_journal).expect("the journal is preserved"),
+      journal_bytes
+    );
+    assert!(
+      !journal.exists(),
+      "the journal is moved away from the live path"
+    );
+    let operation = ledger
+      .find("11111111-1111-4111-8111-111111111111")
+      .expect("read")
+      .expect("present");
+    let recorded = operation
+      .recovery_manifest
+      .expect("the preserved files are recorded");
+    let entry = recorded
+      .iter()
+      .find(|entry| entry.name == format!("{DATABASE_FILENAME}-journal"))
+      .expect("the journal is in the recovery manifest");
+    let (size, sha256) =
+      super::super::file_ops::file_size_and_sha256(&preserved_journal).expect("identity");
+    assert_eq!(entry.size, size);
+    assert_eq!(entry.sha256, sha256);
   }
 
   /// C2: a tampered preserved snapshot carrying the same generation `O` and
@@ -661,16 +963,30 @@ mod tests {
     make_preserved(dir.path(), "Recorded", "generation-recorded", &preserved).await;
 
     let ledger = ControlLedger::init_new(dir.path()).expect("ledger");
-    let mut rec = unresolved_record(&preserved, "generation-recorded", "generation-restored");
-    rec.quarantine_filename = Some("rtwiki.restore-quarantine-partial".to_string());
-    rec.manifest = None;
+    let rec = unresolved_record(&preserved, "generation-recorded", "generation-restored");
     ledger.record_accepted(&rec).expect("record");
+    // A half-recorded quarantine state (`quarantine_filename` set with
+    // `manifest` NULL) is refused at read. `record_accepted` refuses such a
+    // record, so the illegal row is injected directly.
+    {
+      let conn = super::super::ledger::open_control_connection(
+        &super::super::ledger::control_ledger_path(dir.path()),
+        true,
+      )
+      .expect("connection");
+      conn
+        .execute(
+          "UPDATE restore_operations SET quarantine_filename = ?1 WHERE operation_id = ?2",
+          rusqlite::params!["rtwiki.restore-quarantine-partial", rec.operation_id],
+        )
+        .expect("half-recorded plan");
+    }
 
     let err = recover_recorded_database(dir.path(), console().as_ref())
       .expect_err("half-recorded quarantine must fail closed");
     assert!(
-      err.contains("incomplete"),
-      "expected incomplete-quarantine refusal, got: {err}"
+      err.contains("quarantine"),
+      "expected a quarantine refusal, got: {err}"
     );
   }
 
