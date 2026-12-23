@@ -574,7 +574,7 @@ fn is_sha256_hex(value: &str) -> bool {
 /// - anything that is not exactly one normal path component (a rooted path or
 ///   a Windows prefix such as `\\?\` or `C:\`).
 pub(crate) fn is_bare_name(value: &str) -> bool {
-  if value.is_empty() || value == "." || value.starts_with("..") {
+  if value.is_empty() || value == "." || value == ".." {
     return false;
   }
   if value.contains(['/', '\\', ':']) {
@@ -2241,7 +2241,6 @@ mod tests {
       "",
       ".",
       "..",
-      "..foo",
       "../rtwiki.sqlite",
       "..\\rtwiki.sqlite",
       "backups/rtwiki.sqlite",
@@ -2256,6 +2255,9 @@ mod tests {
       assert!(!is_bare_name(refused), "{refused:?} must be refused");
     }
     for accepted in [
+      // Only the exact `..` component escapes its parent; `..foo` is one
+      // ordinary file name.
+      "..foo",
       "rtwiki.sqlite",
       "rtwiki.sqlite-wal",
       "rtwiki-backup-daily",

@@ -2,8 +2,8 @@
 
 | Field | Value |
 |-------|-------|
-| **Status** | **Package 1 re-audit round 2: NO GO at `44a9ed8`** (4 remaining findings). Corrections are implemented and awaiting independent re-audit; release gate remains blocked until it approves and Packages 2-3 complete. |
-| **Date** | 2026-12-22 |
+| **Status** | **Package 1 APPROVED at `86c1d09`. Package 2 execution plan revised (§9.2) for PLAN GO audit.** Release gate remains blocked until Packages 2 and 3 complete and pass audit. |
+| **Date** | 2026-12-23 |
 | **Branch** | `feature/rust-backend-migration` |
 | **Related ADR** | [ADR-061](adr/ADR-061-sqlite-native-restore-and-control-ledger.md) (Accepted) |
 | **Supersedes (normal restore path)** | The filesystem swap, manual WAL/SHM moves, rollback/reopen inference and the two restore JSON records described in the Phase 1 section of the [durability plan](RTWiki_Frontend_Rust_Integration_Durability_Plan.md) |
@@ -24,6 +24,8 @@ This document is the one authoritative record for the restore remediation. It co
 | Ledger spike audit | Session report: APPROVED (SQLite control ledger preferred) |
 | Consolidated-plan audit | Session report: GO WITH CHANGES (architecture) / NO GO (implementation plan) - resolved in revision 3 |
 | Package 1 implementation audit (`7d964f9`) | Session report: **NO GO — Corrections required** (4 Critical, 8 High, 6 Medium + `rustfmt` gate); remediation plan in §17 |
+| Package 1 final re-audit (`86c1d09`) | Session report: **APPROVED** (all critical/high/medium corrections, ledger v2, schema validation, and rollback-journal preservation verified) |
+| Package 2 independent plan audit (`86c1d09`) | Session report: Architecture **APPROVED** / Execution plan **NO GO** (3 Critical, 5 High, 2 Medium) — resolved in revised §9.2 |
 
 The spikes ran on Windows against the pinned toolchain - `rusqlite 0.43.0`, bundled SQLite 3.54.1, Tokio 1.53.1, Tokio-util 0.7.19, Tauri 2.12.7. The reports are now in the repository. The full spike harness source remains on the owner's machine at the paths above; checking it in is an open owner decision (§13), because the repository cleanup deliberately removed spike crates.
 
@@ -226,14 +228,55 @@ Each task names its production caller, owned files and regression test. Each pac
 - **P1-T6** H1 single migration list (`core/db/migrations/`) and H2 recovery startup state (`desktop/recovery.rs`, `desktop/backend.rs`). Tests: cold start with no worker; recovery past the readiness timeout.
 
 ### 9.2 Package 2 - Admission, task ownership and shutdown
-- **P2-T1 (H3)** Durable acceptance before 202: `restore_service/operation.rs::begin_restore_operation`, `features/backup/routes.rs::post_restore`. Test: forced ledger write failure => no 202, no slot.
-- **P2-T2 (H4)** One transition for admission + registration + supervisor ownership: `restore_service/gate.rs`, `operation.rs`, `perform.rs`. Test: concurrent POSTs => one wins, no orphan registration.
-- **P2-T3 (H5)** Ownership held through terminal ledger completion and shutdown admission: `operation.rs`, `perform.rs`. Test: second restore refused between settlement and ledger completion.
-- **P2-T4 (H6)** Shutdown coordinator lifetime across deferral: `shell/backend/embedded.rs`, `desktop/backend.rs`, `shell/lifecycle/shutdown.rs`. Test: deferred shutdown, restore completes, shutdown then completes.
-- **P2-T5 (H8)** Backup activity registered before the blocking VACUUM and released after the connection closes; ordinary backup activity ownership is held through validation and publication (`backup_service/create.rs:329-357`), and the restore's backup lease is held through validation and publication and released only after settlement: `backup_service/create.rs`, `backup_service/gate.rs`. Test: cancel while queued; a held lease blocks a new backup until settlement.
-- **P2-T6 (M1)** Admission guard constructed before the first suspension point: `restore_service/gate.rs`. Test: cancel during `begin_shutdown` does not strand `Quiescing`.
-- **P2-T7 (M5)** Keep database settlement when the listener hook errors, classify exit, and complete database settlement before requesting a Tauri restart (the direct `restart()` can bypass lifecycle events from the main thread): `shell/lifecycle/shutdown.rs`, `desktop/lifecycle.rs`. Tests: server-stage failure still closes the DB; clean/recoverable/forced exit; no restart before settlement.
-- **Activation gate:** the native path goes live only when this package **and Package 3's frontend reconciliation** are complete; the old swap is then deleted.
+
+Package 2 targets the **active native restore production path** (`features/backup/routes.rs`, `restore_service/{gate.rs, operation.rs, native.rs}`, `backup_service/{gate.rs, create.rs}`, `backup/schedule/runner.rs`, `core/db/worker/handle.rs`, `shell/lifecycle/shutdown.rs`, `shell/backend/embedded.rs`, `desktop/{backend.rs, lifecycle.rs}`, and `features/system/shutdown.rs`). No development effort is spent on the obsolete `perform.rs` filesystem swap; `perform.rs` and `RestoreOperation::new` are deleted at Activation Cleanup once Packages 2 and 3 complete. The release gate remains blocked until Packages 2 and 3 both pass audit. Pinned dependencies (`rusqlite 0.43.0`, `tokio 1.53.1`, `tokio-util 0.7.19`, `tauri 2.12.7`, `axum 0.8.9`) are retained with zero new production dependencies, no second worker/pool, and no extra coordinator layer.
+
+**Production entry points covered:** manual backups, scheduled backups (including `record_backup_run` DB bookkeeping), window close, tray Quit, HTTP Stop Server (`POST /api/shutdown`), system exit (`ExitRequested`), successful restore shutdown, recovery-required shutdown, listener port restart, and geometry persistence.
+
+Implemented sequentially in **3 coherent groups** because they share ownership boundaries:
+
+#### Group A - Restore admission, single supervisor owner and authoritative finalization (`P2-T1`, `P2-T2`, `P2-T3`, `P2-T6`; audit `C1`, `C2`, `H1`)
+- **Single consolidated supervisor (`C1`, `H1` — `routes.rs`, `restore_service/{gate.rs, operation.rs, native.rs}`):** Consolidate `start_native_restore_operation` and `spawn_native_restore_for_operation` into **one** `tokio::spawn`-owned supervisor task (no separate coordinator + supervisor) replying to `POST /api/backup/restore` over `tokio::sync::oneshot`. Exact ordered sequence:
+  1. Validate request (`routes.rs::restore_preflight`: token, bare candidate name, optional UUID).
+  2. Acquire exclusive restore admission synchronously via `RestoreGate::try_acquire_owned() -> Result<OwnedRestoreGuard, RestoreRefused>` (`Arc<GateInner>`, `'static + Send`).
+  3. Claim `REGISTRY.active` and register the supervisor's `JoinHandle` synchronously **before** work begins (eliminate `try_lock()` in `operation.rs`; retain the handle across join timeouts and classify outcomes as `SupervisorJoin::{Completed, Panicked, Cancelled, TimedOut}`).
+  4. Acquire `OwnedBackupGuard` (`backup_gate().lock_owned_after_interrupt(deadline)`) and drain conflicting backup activity (`wait_activity_idle(deadline)`).
+  5. Re-check duplicate/unresolved operation ID in `ControlLedger` and re-read original generation `O` from live `DbWorker`.
+  6. Persist durable `accepted` row (`O`, `R`, candidate) in `ControlLedger`. Any refusal before this step releases `OwnedBackupGuard`, `OwnedRestoreGuard`, and `REGISTRY.active` without leaving an accepted row or emitting `202`.
+  7. Reply `Ok(operation_id)` over `oneshot` -> HTTP returns `202 Accepted`. Disconnecting the HTTP client after durable acceptance drops only `rx`; the owned supervisor continues to terminal settlement.
+  8. Execute the native restore pipeline (§8 steps 8-18).
+- **One authoritative finalization path (`C2` — `operation.rs`, `native.rs`):** Eliminate duplicate terminal ledger writes between `native.rs` and `finish_restore_operation`. One finalizer executes in strict order:
+  1. Confirm database and maintenance-connection settlement according to outcome:
+     - **Successful:** keep `DbWorker` closed; proceed to controlled shutdown.
+     - **Verified failure:** prove original DB and reopen `DbWorker` (`OpenExisting`) for normal operation unless shutdown is already pending.
+     - **Uncertain (`NeedsRecovery`):** keep database unavailable and require startup reconciliation/recovery.
+  2. Persist the durable terminal ledger state **once**. If the ledger write fails, downgrade to `NeedsRecovery` (never publish an ordinary `Succeeded` or `Failed`), latch `history_unavailable`, and keep the database unavailable.
+  3. Apply shutdown admission: for `Succeeded` and `NeedsRecovery`, close `RestoreGate` + `BackupGate` admission (`Stopped`) and trigger persistent shutdown **before** releasing ownership.
+  4. Release `OwnedBackupGuard` and `OwnedRestoreGuard`.
+  5. Update `REGISTRY` (clear `active` only after admission is closed for terminal-shutdown outcomes; retain `history_unavailable` latch on write failure).
+  6. Publish the final `RestoreSettlement` to `operation.complete(...)` and wake `wait()` **last**, so no caller can observe a terminal result before settlement and durability finish.
+- **Cancellation-safe admission guard (`P2-T6` — `restore_service/gate.rs`):** Construct `ShutdownBarrier` **before** the first `.await` in `begin_shutdown`. Dropping an uncommitted barrier reopens `Quiescing -> Running` and notifies waiters; once shutdown is accepted (Group C), admission stays closed against new restores and backups until terminal settlement.
+
+#### Group B - Ordinary backup ownership, cancellation and scheduled bookkeeping (`P2-T5`; audit `H2`)
+- **`backup_service/gate.rs`:** Add `OwnedBackupGuard` (`tokio::sync::Mutex::lock_owned`), `BackupActivity` (generalizing `VacuumActivity`), and a shutdown-closed flag so once shutdown is accepted, `acquire()` refuses new manual and scheduled backups immediately (`BackupFailure::Unavailable`) rather than queuing them. Inside the blocking closure, check interrupt/shutdown state right after opening the connection and before running `VACUUM INTO` so an interrupt issued while queued in `spawn_blocking` stops the backup before it starts (per SQLite's `sqlite3_interrupt` contract).
+- **`backup_service/create.rs`:** Construct `BackupActivity` **before** calling `tokio::task::spawn_blocking` for `vacuum_into_slot`, `quick_check_file`, `rename_with_retry`, and `remove_partial_async`, moving it into each blocking closure so it drops *after* the SQLite connection or file handle closes — even if the async caller is cancelled while queued.
+- **`backup/schedule/runner.rs`:** Hold `BackupActivity` across `create_backup` + `settings_service::record_backup_run` and stop starting additional due slots once shutdown is accepted, so shutdown allows in-flight bookkeeping to settle before closing `DbWorker`.
+
+#### Group C - Persistent shutdown coordination, truthful completion and restart contract (`P2-T4`, `P2-T7`; audit `C3`, `H3`, `H4`, `H5`, `M2`)
+- **Truthful repeated database close (`H5` — `core/db/worker/handle.rs`):** Retain `last_close: Option<CloseResult>` in `DbWorkerCore` (cleared on `reopen()`). Repeated `close()` calls on an already-closed worker return the actual recorded `CloseResult` instead of synthesizing `FullSaveResult::success()`, preserving real checkpoint failures and recovery markers.
+- **Persistent shutdown owner (`C3`, `H3` — `shell/lifecycle/shutdown.rs`, `shell/backend/embedded.rs`, `desktop/{backend.rs, lifecycle.rs}`):** Extend `Lifecycle` to own **one persistent shutdown task** publishing terminal `ShutdownOutcome` over `tokio::sync::watch`:
+  - The first trigger (window close, tray Quit, `ExitRequested`, `POST /api/shutdown`, or post-restore shutdown) marks shutdown accepted (closing `RestoreGate` + `BackupGate` admission against new restores and backups until terminal settlement) and starts the single owned shutdown task.
+  - If an admitted restore is running, the owned shutdown task waits on `restore_gate().wait_restore_idle().await` (backed by `Notify`, zero polling) and completes shutdown automatically once the restore settles — no second click, HTTP request, or restart is required.
+  - A caller's timeout only bounds how long *that caller* awaits the `watch` receiver (`Deferred`); it never cancels the owned shutdown task and never reopens admission. Concurrent shutdown callers join the same operation.
+  - `watch_embedded_shutdown` (`desktop/backend.rs`) awaits terminal completion (never exiting on `Deferred`) and emits `backend:stopped` only after actual terminal settlement; `desktop/lifecycle.rs` stays attached to the same persistent owner instead of resetting quit flags to demand a second click.
+  - `restart_on_port` (`embedded.rs`) refuses rebinds once shutdown is accepted/terminal.
+- **Database settlement on listener error and exit classification (`H4`, `P2-T7` — `shell/lifecycle/shutdown.rs`, `desktop/lifecycle.rs`):** If `stop_accepting()` returns `Ok(Err(error))`, record `server_error` and **continue** through backup/schedule drain, `worker.close(...)`, clean-exit marker handling (kept unless `close.closed && close.full_save.ok`), and logger flush/close. Classify terminal outcomes via `ShutdownExitClass::{Clean, Recoverable, Forced}` so timeouts or failed closes are never reported as clean shutdown. Any future Tauri process restart must use `app.request_restart()` only *after* verified database settlement (never direct `restart()` from the main thread before settlement).
+- **Backend-to-frontend shutdown contract (`M2` — `features/system/shutdown.rs`, `desktop/backend.rs`):** `POST /api/shutdown` returning `202` means shutdown intent was accepted by the persistent lifecycle coordinator, **not** that shutdown has completed. Authoritative completion is published by the coordinator (`backend:stopped` and terminal `ShutdownOutcome`); Package 3 (`src/web/features/shutdown/shutdown-client.ts`, `src/web/App.tsx`) reconciles frontend state against this contract.
+
+#### Mandatory Package 2 acceptance tests (deterministic barriers, no timing sleeps)
+- **Admission and restore ownership (Group A):** concurrent restore requests; shutdown immediately before and immediately after durable acceptance; HTTP disconnect before and after acceptance; ledger acceptance write failure (`409`, no `202`, no slot); terminal ledger write failure (no ordinary `Succeeded`, latched refusal); supervisor panic; second restore refused during finalization; cancelled uncommitted `begin_shutdown` does not strand `Quiescing`.
+- **Backup ownership (Group B):** cancellation before blocking execution begins (queued); cancellation during `VACUUM`; cancellation during `quick_check` validation or slot rename publication; restore competing with manual backup; restore competing with scheduled backup; shutdown during scheduled backup `record_backup_run` bookkeeping.
+- **Shutdown and restart (Group C):** deferred shutdown completes automatically after restore finishes; concurrent shutdown requests join the same operation; listener stop failure still settles the database; worker-close timeout followed by settlement and truthful repeated `close()`; checkpoint failure preserves clean-exit marker; geometry flush overlapping shutdown; startup recovery overlapping Quit; port restart refused during terminal shutdown; Tauri exit/restart only after verified settlement.
 
 ### 9.3 Package 3 - Operation status and frontend reconciliation
 - **P3-T1 (H7)** Terminal results durable in the ledger; reconcile before cleanup; status reads the ledger: `operation.rs`, `features/backup/routes.rs`, `shell/backend/start.rs`. Test: terminal result after a fresh launch.
@@ -319,8 +362,8 @@ The spike harnesses are **not** checked in by decision: the important experiment
 ## 15. Rollout
 
 1. ~~Independent review of this revision.~~ (Done)
-2. Package 1 (`7d964f9` audited **NO GO**) -> **Package 1 Remediation (§17: Groups 1–3)** -> independent re-audit -> commit.
-3. Package 2 -> audit -> commit.
+2. ~~Package 1 (`7d964f9` audited NO GO -> §17 remediation -> final re-audit **APPROVED** at `86c1d09`).~~ (Done)
+3. Package 2 (§9.2 revised for PLAN GO audit -> Groups A -> B -> C -> implementation audit -> commit).
 4. Package 3 -> audit -> commit (release gate stays blocked until Packages 1–3 operate together cleanly).
 5. Activation cleanup: port remaining legacy `backup_restore` integration tests to `native.rs` and delete `perform.rs` + `RestoreOperation::new`.
 6. Packages A/B (baseline schema + compatibility removals) -> audits -> commits.
