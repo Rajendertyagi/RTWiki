@@ -930,12 +930,13 @@ fn run_maintenance(inputs: MaintenanceInputs) -> MaintenanceOutcome {
   };
 
   let outcome: MaintenanceOutcome = 'phase: {
-    if let Err(detail) = note_stage(&ledger, &operation_id, LedgerStage::Preserving, &now) {
-      break 'phase MaintenanceOutcome::Refused { detail };
-    }
-
     // 13. Snapshot the live database to the preserved name through the same
     //     Backup API with verified `synchronous = FULL` and checked `.close()`.
+    //     The snapshot only READS the live database and writes a NEW file; it
+    //     changes nothing at the live path. The durable phase therefore stays
+    //     pre-destructive until the snapshot's exact identity is recorded, so
+    //     a failure here leaves an untouched original that startup can settle
+    //     instead of demanding a recovery artifact that was never created.
     if let Err(detail) = backup_to_fresh_file(
       maintenance.connection(),
       &pre_restore,
@@ -962,6 +963,9 @@ fn run_maintenance(inputs: MaintenanceInputs) -> MaintenanceOutcome {
       .file_name()
       .map(|name| name.to_string_lossy().into_owned())
       .unwrap_or_default();
+    // This write is the durable point that turns the snapshot into the
+    // preserved identity (and the phase into `preserving`): from here a
+    // replacement attempt may start, and a later failure requires recovery.
     if let Err(err) =
       ledger.record_preservation(&operation_id, &preserved_filename, &sha256, size, &now)
     {
@@ -2236,5 +2240,158 @@ mod tests {
       shutdown.is_cancelled(),
       "restore completed and signalled shutdown"
     );
+  }
+
+  /// A file made read-only for the test's lifetime and restored on drop, so a
+  /// failing assertion never leaves an undeletable temp directory behind.
+  struct ReadOnlyFile(PathBuf);
+
+  impl ReadOnlyFile {
+    fn set(path: &Path) -> Self {
+      let mut permissions = std::fs::metadata(path).expect("metadata").permissions();
+      permissions.set_readonly(true);
+      std::fs::set_permissions(path, permissions).expect("read-only");
+      Self(path.to_path_buf())
+    }
+  }
+
+  impl Drop for ReadOnlyFile {
+    // Clearing the read-only attribute is exactly the point: it is the Windows
+    // file attribute this test set, and a test temp directory must stay
+    // deletable afterwards.
+    #[allow(clippy::permissions_set_readonly_false)]
+    fn drop(&mut self) {
+      let Ok(metadata) = std::fs::metadata(&self.0) else {
+        return;
+      };
+      let mut permissions = metadata.permissions();
+      permissions.set_readonly(false);
+      let _ = std::fs::set_permissions(&self.0, permissions);
+    }
+  }
+
+  /// Opens the real maintenance connection, then blocks the snapshot
+  /// destination and makes the live database read-only: the snapshot fails
+  /// while the original bytes are intact, and the worker cannot reopen.
+  struct FailingSnapshotOps {
+    live: PathBuf,
+    pre_restore: PathBuf,
+    readonly: std::sync::Mutex<Option<ReadOnlyFile>>,
+  }
+
+  impl FailingSnapshotOps {
+    fn release(&self) {
+      let _ = self.readonly.lock().expect("readonly").take();
+    }
+  }
+
+  impl RestoreFileOps for FailingSnapshotOps {
+    fn exists(&self, path: &Path) -> bool {
+      path.exists()
+    }
+    fn rename(&self, from: &Path, to: &Path) -> std::io::Result<()> {
+      std::fs::rename(from, to)
+    }
+    fn copy(&self, from: &Path, to: &Path) -> std::io::Result<u64> {
+      super::super::file_ops::durable_copy(from, to)
+    }
+    fn remove_file(&self, path: &Path) -> std::io::Result<()> {
+      std::fs::remove_file(path)
+    }
+    fn open_maintenance(
+      &self,
+      path: &Path,
+    ) -> Result<MaintenanceConnection, super::super::file_ops::MaintenanceError> {
+      let connection = MaintenanceConnection::open(path)?;
+      // The snapshot writes a NEW file: a directory at its planned name makes
+      // it fail after the maintenance connection is already open.
+      std::fs::create_dir_all(&self.pre_restore).expect("the snapshot destination is blocked");
+      *self.readonly.lock().expect("readonly") = Some(ReadOnlyFile::set(&self.live));
+      Ok(connection)
+    }
+  }
+
+  /// A snapshot failure is not a replacement attempt: the snapshot only reads
+  /// the live database, so an intact original must settle as an untouched
+  /// original that startup accepts and serves - never as an operation that
+  /// demands a recovery artifact which was never recorded.
+  #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+  async fn a_snapshot_failure_with_an_intact_original_settles_and_startup_serves() {
+    let _guard = NATIVE_TEST_LOCK.lock().await;
+    let (dir, worker) = fixture("snapshot-fail").await;
+    let data_dir = dir.path().to_path_buf();
+    let live = data_dir.join(DATABASE_FILENAME);
+    let now = chrono::Utc::now();
+    let pre_restore = unique_pre_restore_path(&data_dir, now);
+    let ops = Arc::new(FailingSnapshotOps {
+      live: live.clone(),
+      pre_restore,
+      readonly: std::sync::Mutex::new(None),
+    });
+    let op_id = operation_id();
+    let outcome = perform_native_restore_with(
+      Arc::clone(&worker),
+      data_dir.clone(),
+      "rtwiki-backup-daily".to_string(),
+      op_id.clone(),
+      create_console_logger(),
+      now,
+      ops.clone(),
+      Duration::from_secs(30),
+      Duration::from_millis(500),
+    )
+    .await;
+    assert!(
+      matches!(outcome, NativeRestoreOutcome::NeedsRecovery { .. }),
+      "the reopen is blocked, so the not-yet-replaced original is unresolved: {outcome:?}"
+    );
+    ops.release();
+
+    // The durable record never claimed a replacement: the snapshot's failure
+    // stayed pre-destructive and no preserved identity was recorded.
+    let ledger = ControlLedger::open_existing(&data_dir).expect("ledger");
+    let operation = ledger.find(&op_id).expect("read").expect("present");
+    assert_eq!(operation.stage, LedgerStage::NeedsRecovery);
+    assert_eq!(
+      operation.phase,
+      super::super::ExecutionPhase::Staged,
+      "taking a snapshot is not a destructive step"
+    );
+    assert_eq!(operation.preserved_filename, None);
+
+    // Startup proves the intact original and settles it as unsuccessful.
+    let decision = super::super::reconcile_startup(&data_dir);
+    assert_eq!(
+      decision,
+      super::super::StartupDecision::RecordUnsuccessful {
+        operation_id: op_id.clone()
+      },
+      "an intact original settles instead of demanding recovery"
+    );
+    super::super::apply_startup_decision(&data_dir, &decision).expect("apply");
+    assert_eq!(
+      super::super::reconcile_startup(&data_dir),
+      super::super::StartupDecision::Proceed {
+        restore_disabled: None
+      }
+    );
+
+    // It serves again, with the original content intact.
+    worker
+      .reopen(Duration::from_secs(10))
+      .await
+      .expect("the original reopens");
+    let title: String = worker
+      .submit(|conn| {
+        Ok(
+          conn.query_row("SELECT title FROM pages WHERE id = 'page-1'", [], |row| {
+            row.get(0)
+          })?,
+        )
+      })
+      .await
+      .expect("the original serves");
+    assert_eq!(title, "Kept");
+    assert!(worker.close(Duration::from_secs(10)).await.closed);
   }
 }

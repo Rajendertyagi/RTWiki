@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| **Status** | **Package 1 correction set independently re-audited and APPROVED** (2026-12-23; §18 Groups 1-3 plus the final two findings). Release gate remains blocked until Packages 2-3 complete. |
+| **Status** | **Package 1 re-audit round 2: NO GO at `44a9ed8`** (4 remaining findings). Corrections are implemented and awaiting independent re-audit; release gate remains blocked until it approves and Packages 2-3 complete. |
 | **Date** | 2026-12-22 |
 | **Branch** | `feature/rust-backend-migration` |
 | **Related ADR** | [ADR-061](adr/ADR-061-sqlite-native-restore-and-control-ledger.md) (Accepted) |

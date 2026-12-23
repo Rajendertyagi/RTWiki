@@ -234,6 +234,31 @@ impl RestoreOperation {
     Ok(())
   }
 
+  /// Records the exact identity of the preserved pre-restore artifact in the
+  /// control ledger. The retired legacy swap calls it after moving the files
+  /// aside, so its history satisfies the same contract as the native pipeline:
+  /// a success always carries the preserved identity recovery restores from.
+  pub fn record_preserved_identity(&self, sha256: &str, size: u64) -> Result<(), String> {
+    if self.data_dir.as_os_str().is_empty() {
+      return Ok(());
+    }
+    let filename = self
+      .lock()
+      .pre_restore_filename
+      .clone()
+      .ok_or_else(|| "the preserved database name was not recorded".to_string())?;
+    let ledger = ControlLedger::open_existing(&self.data_dir)
+      .map_err(|err| format!("the restore control ledger could not be opened: {err}"))?;
+    ledger
+      .record_preservation(&self.id, &filename, sha256, size, &now_string())
+      .map_err(|err| {
+        format!(
+          "the preserved database identity could not be recorded: {}",
+          err.0
+        )
+      })
+  }
+
   pub fn worker_state(&self, worker_state: JournalWorkerState) {
     self.lock().worker_state = worker_state;
   }

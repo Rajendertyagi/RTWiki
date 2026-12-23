@@ -117,7 +117,10 @@ impl std::fmt::Display for LedgerStage {
 /// It answers one question at startup: did the operation ever reach a
 /// destructive step? A failure before [`Self::Preserving`] leaves the original
 /// database untouched, so a provably intact original can be settled instead of
-/// demanding a recovery artifact that was never recorded.
+/// demanding a recovery artifact that was never recorded. Taking the
+/// pre-restore snapshot is not destructive - it reads the live database and
+/// writes a new file - so the phase only becomes `Preserving` once that
+/// snapshot's exact identity is durable.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExecutionPhase {
   Accepted,
@@ -683,6 +686,14 @@ fn validate_operation(operation: &RestoreOperationRecord) -> Result<(), String> 
     return Err("the recovery phase and its manifest are not recorded together".to_string());
   }
 
+  if operation.stage == LedgerStage::Succeeded && !preserved {
+    // The success invariant: a restore is only successful after the copy
+    // committed, and the copy only starts once the preserved database
+    // identity is durable. A success without it is a history that cannot be
+    // recovered from and is refused like any other malformed row.
+    return Err("a successful operation has no preserved database identity".to_string());
+  }
+
   match stage_rank(operation.stage) {
     Some(rank) => {
       if operation.phase != ExecutionPhase::Recovering && phase_rank(operation.phase) != Some(rank)
@@ -987,8 +998,14 @@ impl ControlLedger {
   /// updating only while it has not reached a terminal stage. Every execution
   /// stage also refreshes the durable phase, which terminal writes never
   /// overwrite. `needs_recovery` is terminal for execution: only
-  /// [`resolve_terminal`](Self::resolve_terminal) may settle it. Fails closed
-  /// when zero rows are updated (missing, already-settled or needing recovery).
+  /// [`resolve_terminal`](Self::resolve_terminal) may settle it.
+  ///
+  /// The progression is enforced here, not by the caller: a stage only moves
+  /// forward (a same-stage call refreshes its detail), never backward and
+  /// never onto a terminal value, and reaching the copy/verify stages requires
+  /// the durable preserved identity that recovery restores from. Fails closed
+  /// when zero rows are updated (missing, already-settled, needing recovery or
+  /// an illegal transition).
   pub fn update_stage(
     &self,
     operation_id: &str,
@@ -996,21 +1013,23 @@ impl ControlLedger {
     detail: Option<&str>,
     now: &str,
   ) -> Result<bool, LedgerWriteError> {
-    let phase = ExecutionPhase::from_stage(stage);
+    if ExecutionPhase::from_stage(stage).is_none() {
+      return Err(LedgerWriteError(format!(
+        "'{stage}' is not an execution stage; it is written by the terminal record"
+      )));
+    }
     self.write("the restore control stage could not be recorded", |conn| {
-      let changed = if phase.is_some() {
-        conn.execute(
-          "UPDATE restore_operations SET stage = ?2, phase = ?2, detail = COALESCE(?3, detail), \
-           updated_at = ?4 WHERE operation_id = ?1 AND stage NOT IN ('succeeded', 'failed', 'needs_recovery')",
-          params![operation_id, stage.as_str(), detail, now],
-        )?
-      } else {
-        conn.execute(
-          "UPDATE restore_operations SET stage = ?2, detail = COALESCE(?3, detail), updated_at = ?4 \
-           WHERE operation_id = ?1 AND stage NOT IN ('succeeded', 'failed', 'needs_recovery')",
-          params![operation_id, stage.as_str(), detail, now],
-        )?
-      };
+      let changed = conn.execute(
+        "UPDATE restore_operations SET stage = ?2, phase = ?2, detail = COALESCE(?3, detail), \
+           updated_at = ?4 \
+         WHERE operation_id = ?1 AND stage NOT IN ('succeeded', 'failed', 'needs_recovery') \
+           AND (CASE stage WHEN 'accepted' THEN 0 WHEN 'staged' THEN 1 WHEN 'preserving' THEN 2 \
+                WHEN 'restoring' THEN 3 WHEN 'verifying' THEN 4 ELSE 99 END) \
+               <= (CASE ?2 WHEN 'accepted' THEN 0 WHEN 'staged' THEN 1 WHEN 'preserving' THEN 2 \
+                WHEN 'restoring' THEN 3 WHEN 'verifying' THEN 4 ELSE -1 END) \
+           AND (?2 NOT IN ('restoring', 'verifying') OR preserved_sha256 IS NOT NULL)",
+        params![operation_id, stage.as_str(), detail, now],
+      )?;
       if changed == 0 {
         return Err(rusqlite::Error::QueryReturnedNoRows);
       }
@@ -1018,9 +1037,12 @@ impl ControlLedger {
     })
   }
 
-  /// Records the exact identity of the preserved pre-restore artifact. This is
-  /// the durable point before any destructive step: a failure here stops the
-  /// restore with the original untouched.
+  /// Records the exact identity of the preserved pre-restore artifact and, in
+  /// the same statement, moves the durable record to the `preserving` phase.
+  /// This is the durable point before any destructive step: taking the snapshot
+  /// only reads the live database and writes a new file, so until the identity
+  /// is recorded a failure leaves the original untouched and settleable.
+  /// A failure here stops the restore with the original untouched.
   pub fn record_preservation(
     &self,
     operation_id: &str,
@@ -1029,13 +1051,23 @@ impl ControlLedger {
     size: u64,
     now: &str,
   ) -> Result<(), LedgerWriteError> {
+    if !is_bare_name(preserved_filename) {
+      return Err(LedgerWriteError(
+        "the preserved name is not a bare file name".to_string(),
+      ));
+    }
+    if !is_sha256_hex(sha256) {
+      return Err(LedgerWriteError(
+        "the preserved identity has no valid SHA-256".to_string(),
+      ));
+    }
     self.write(
       "the preserved database identity could not be recorded",
       |conn| {
         let changed = conn.execute(
           "UPDATE restore_operations SET preserved_filename = ?2, preserved_sha256 = ?3, \
-           preserved_size = ?4, updated_at = ?5 \
-         WHERE operation_id = ?1 AND stage NOT IN ('succeeded', 'failed', 'needs_recovery')",
+             preserved_size = ?4, stage = 'preserving', phase = 'preserving', updated_at = ?5 \
+           WHERE operation_id = ?1 AND stage IN ('accepted', 'staged', 'preserving')",
           params![operation_id, preserved_filename, sha256, size as i64, now],
         )?;
         if changed == 0 {
@@ -1047,7 +1079,8 @@ impl ControlLedger {
   }
 
   /// Records the planned quarantine location and file manifest durably
-  /// **before** the first file moves during recovery.
+  /// **before** the first file moves during recovery. The plan restores the
+  /// preserved database, so a row without that recorded identity is refused.
   pub fn record_quarantine(
     &self,
     operation_id: &str,
@@ -1055,6 +1088,12 @@ impl ControlLedger {
     manifest: &[ManifestEntry],
     now: &str,
   ) -> Result<(), LedgerWriteError> {
+    if !is_bare_name(quarantine_filename) {
+      return Err(LedgerWriteError(
+        "the quarantine name is not a bare file name".to_string(),
+      ));
+    }
+    validate_manifest("quarantine manifest", manifest).map_err(LedgerWriteError)?;
     let manifest =
       serde_json::to_string(manifest).map_err(|err| LedgerWriteError(err.to_string()))?;
     self.write(
@@ -1062,7 +1101,8 @@ impl ControlLedger {
       |conn| {
         let changed = conn.execute(
           "UPDATE restore_operations SET quarantine_filename = ?2, manifest = ?3, updated_at = ?4 \
-         WHERE operation_id = ?1 AND stage NOT IN ('succeeded', 'failed')",
+         WHERE operation_id = ?1 AND stage NOT IN ('succeeded', 'failed') \
+           AND preserved_sha256 IS NOT NULL",
           params![operation_id, quarantine_filename, manifest, now],
         )?;
         if changed == 0 {
@@ -1209,9 +1249,20 @@ impl ControlLedger {
         "'{stage}' is not a terminal restore stage"
       )));
     }
+    // The success invariant is part of the write predicate, not only of the
+    // read contract: a success without the preserved identity, or before the
+    // copy could have committed, could never be read back - and a row that
+    // cannot be read disables the whole history.
+    let evidence = if stage == LedgerStage::Succeeded {
+      " AND preserved_filename IS NOT NULL AND preserved_sha256 IS NOT NULL \
+       AND preserved_size IS NOT NULL \
+       AND phase IN ('restoring', 'verifying', 'recovering')"
+    } else {
+      ""
+    };
     let sql = format!(
       "UPDATE restore_operations SET stage = ?2, detail = COALESCE(?3, detail), updated_at = ?4 \
-       WHERE operation_id = ?1 AND {condition}"
+       WHERE operation_id = ?1 AND {condition}{evidence}"
     );
     self.write("the restore outcome could not be recorded", |conn| {
       conn.execute_batch("BEGIN IMMEDIATE")?;
@@ -1324,12 +1375,29 @@ mod tests {
       "2026-12-22T00:00:00.000Z",
     );
     record.stage = stage;
-    // A terminal success is only legal once the copy committed; these
-    // fixtures are about history bookkeeping, so give them that phase.
+    // A terminal success is only legal once the copy committed and the
+    // preserved identity was recorded; these fixtures are about history
+    // bookkeeping, so give them that legal shape.
     if stage == LedgerStage::Succeeded {
       record.phase = ExecutionPhase::Verifying;
+      record.preserved_filename = Some("rtwiki.pre-restore-fixture.sqlite".to_string());
+      record.preserved_sha256 = Some("a".repeat(64));
+      record.preserved_size = Some(1);
     }
     record
+  }
+
+  /// The durable preservation a restore records before it may copy.
+  fn preserve(ledger: &ControlLedger, id: &str) {
+    ledger
+      .record_preservation(
+        id,
+        "rtwiki.pre-restore-fixture.sqlite",
+        &"a".repeat(64),
+        1,
+        "t",
+      )
+      .expect("preserved identity");
   }
 
   #[test]
@@ -1421,6 +1489,7 @@ mod tests {
     ledger
       .record_accepted(&record("op-1", LedgerStage::Accepted))
       .expect("op-1");
+    preserve(&ledger, "op-1");
     ledger
       .update_stage("op-1", LedgerStage::Verifying, None, "t0")
       .expect("op-1 reached the committed copy");
@@ -1475,6 +1544,7 @@ mod tests {
       ledger
         .record_accepted(&record(&id, LedgerStage::Accepted))
         .expect("accepted");
+      preserve(&ledger, &id);
       ledger
         .update_stage(&id, LedgerStage::Verifying, None, "t")
         .expect("committed copy");
@@ -1558,14 +1628,17 @@ mod tests {
       ManifestEntry {
         name: "rtwiki.sqlite".to_string(),
         size: 4096,
-        sha256: "aa".to_string(),
+        sha256: "aa".repeat(32),
       },
       ManifestEntry {
         name: "rtwiki.sqlite-wal".to_string(),
         size: 12,
-        sha256: "bb".to_string(),
+        sha256: "bb".repeat(32),
       },
     ];
+    // A quarantine plan restores the preserved database, so its identity is
+    // recorded first - the ledger refuses a plan without it.
+    preserve(&ledger, "op-1");
     ledger
       .record_quarantine("op-1", "rtwiki.restore-quarantine-1", &manifest, "t")
       .expect("quarantine");
@@ -1750,6 +1823,7 @@ mod tests {
     ledger
       .record_accepted(&record("op-success", LedgerStage::Accepted))
       .expect("accepted");
+    preserve(&ledger, "op-success");
     ledger
       .update_stage("op-success", LedgerStage::Verifying, None, "t0")
       .expect("committed copy");
@@ -1922,6 +1996,128 @@ mod tests {
     assert_eq!(
       resolved.find("op-2").expect("read").expect("present").stage,
       LedgerStage::Failed
+    );
+  }
+
+  /// The progression is enforced by the ledger, not by its callers: a stage
+  /// never moves backward.
+  #[test]
+  fn a_backward_stage_transition_is_refused() {
+    let dir = TempDir::new("backward");
+    let ledger = ControlLedger::init_new(dir.path()).expect("init");
+    ledger
+      .record_accepted(&record("op-1", LedgerStage::Accepted))
+      .expect("accepted");
+    ledger
+      .update_stage("op-1", LedgerStage::Staged, None, "t1")
+      .expect("staged");
+    ledger
+      .update_stage("op-1", LedgerStage::Preserving, None, "t2")
+      .expect("preserving");
+    let err = ledger
+      .update_stage("op-1", LedgerStage::Staged, None, "t3")
+      .expect_err("a stage never moves backward");
+    assert!(
+      err.0.contains("no rows") || err.0.contains("no row"),
+      "{err:?}"
+    );
+    assert_eq!(
+      ledger.find("op-1").expect("read").expect("present").stage,
+      LedgerStage::Preserving,
+      "the refused transition changed nothing"
+    );
+  }
+
+  /// A transition that would skip the evidence recovery depends on is refused:
+  /// the copy and verify stages require the durable preserved identity.
+  #[test]
+  fn a_stage_transition_without_its_required_evidence_is_refused() {
+    let dir = TempDir::new("skip-evidence");
+    let ledger = ControlLedger::init_new(dir.path()).expect("init");
+    ledger
+      .record_accepted(&record("op-1", LedgerStage::Accepted))
+      .expect("accepted");
+    assert!(
+      ledger
+        .update_stage("op-1", LedgerStage::Verifying, None, "t1")
+        .is_err(),
+      "the verify stage cannot be reached without the preserved identity"
+    );
+    assert_eq!(
+      ledger.find("op-1").expect("read").expect("present").stage,
+      LedgerStage::Accepted
+    );
+  }
+
+  /// A terminal stage is written only by the terminal record, never by a
+  /// stage update.
+  #[test]
+  fn a_stage_update_cannot_write_a_terminal_stage() {
+    let dir = TempDir::new("terminal-via-stage");
+    let ledger = ControlLedger::init_new(dir.path()).expect("init");
+    ledger
+      .record_accepted(&record("op-1", LedgerStage::Accepted))
+      .expect("accepted");
+    for stage in [
+      LedgerStage::Succeeded,
+      LedgerStage::Failed,
+      LedgerStage::NeedsRecovery,
+    ] {
+      assert!(
+        ledger.update_stage("op-1", stage, None, "t1").is_err(),
+        "{stage} is written by the terminal record"
+      );
+    }
+  }
+
+  /// The success invariant holds on both sides: a success without a preserved
+  /// identity is refused at write time, and the same row injected directly is
+  /// refused at read time (never a silently accepted history).
+  #[test]
+  fn a_success_without_preservation_is_refused_on_write_and_read() {
+    let dir = TempDir::new("success-no-preservation");
+    let ledger = ControlLedger::init_new(dir.path()).expect("init");
+    ledger
+      .record_accepted(&record("op-1", LedgerStage::Accepted))
+      .expect("accepted");
+    ledger
+      .update_stage("op-1", LedgerStage::Preserving, None, "t1")
+      .expect("preserving");
+    let err = ledger
+      .record_terminal("op-1", LedgerStage::Succeeded, None, "t2")
+      .expect_err("a success without the preserved identity is not writable");
+    assert!(
+      err.0.contains("no rows") || err.0.contains("no row"),
+      "{err:?}"
+    );
+    // The read contract refuses the same row even if it is written directly.
+    corrupt_row(
+      dir.path(),
+      "UPDATE restore_operations SET stage = 'succeeded', phase = 'verifying' \
+       WHERE operation_id = 'op-1'",
+    );
+    assert!(matches!(
+      inspect_control_ledger(dir.path()),
+      ControlLedgerRead::Unusable(_)
+    ));
+  }
+
+  /// A success cannot be recorded before the copy could have committed, even
+  /// with a preserved identity: the phase is the evidence of that step.
+  #[test]
+  fn a_success_before_the_copy_committed_is_refused_on_write() {
+    let dir = TempDir::new("success-too-early");
+    let ledger = ControlLedger::init_new(dir.path()).expect("init");
+    ledger
+      .record_accepted(&record("op-1", LedgerStage::Accepted))
+      .expect("accepted");
+    preserve(&ledger, "op-1");
+    let err = ledger
+      .record_terminal("op-1", LedgerStage::Succeeded, None, "t2")
+      .expect_err("the copy never committed");
+    assert!(
+      err.0.contains("no rows") || err.0.contains("no row"),
+      "{err:?}"
     );
   }
 }

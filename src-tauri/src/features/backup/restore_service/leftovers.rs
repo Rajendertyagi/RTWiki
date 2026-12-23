@@ -101,6 +101,31 @@ fn scan_restore_files(data_dir: &Path) -> (Vec<PathBuf>, Option<PathBuf>, Option
 /// Prefix of recovery quarantine directories created beside the live database.
 pub const RESTORE_QUARANTINE_PREFIX: &str = "rtwiki.restore-quarantine-";
 
+/// The artifacts that mean an interrupted restore may have pinned or
+/// half-written live files: a quarantine directory (with the files it holds), a
+/// staged candidate, or a partial copy. A kept pre-restore snapshot is
+/// deliberately not one of them: a completed restore keeps it on purpose and it
+/// pins nothing at the live path.
+fn is_unresolved_artifact(name: &str) -> bool {
+  name == RESTORE_PARTIAL_FILENAME
+    || name == RESTORE_STAGING_FILENAME
+    || name.starts_with(RESTORE_QUARANTINE_PREFIX)
+}
+
+/// Whether unresolved restore evidence exists on disk, independent of the
+/// control ledger. Startup decides with this before it opens SQLite: when the
+/// ledger cannot be read, these artifacts are the only sign that an unfinished
+/// quarantine may have pinned live files byte-for-byte.
+pub fn has_unresolved_restore_evidence(data_dir: &Path) -> bool {
+  let Ok(entries) = std::fs::read_dir(data_dir) else {
+    return false;
+  };
+  entries.flatten().any(|entry| {
+    let name = entry.file_name();
+    is_unresolved_artifact(&name.to_string_lossy())
+  })
+}
+
 /// Whether `data_dir` contains any restore artifact (preserved snapshot,
 /// partial copy, staged candidate, or quarantine directory) regardless of
 /// whether the live database exists. Used by startup reconciliation to detect
@@ -112,11 +137,7 @@ pub fn has_any_restore_artifacts(data_dir: &Path) -> bool {
   for entry in entries.flatten() {
     let name = entry.file_name();
     let name = name.to_string_lossy();
-    if name.starts_with(PRE_RESTORE_FILENAME_PREFIX)
-      || name == RESTORE_PARTIAL_FILENAME
-      || name == RESTORE_STAGING_FILENAME
-      || name.starts_with(RESTORE_QUARANTINE_PREFIX)
-    {
+    if name.starts_with(PRE_RESTORE_FILENAME_PREFIX) || is_unresolved_artifact(&name) {
       return true;
     }
   }

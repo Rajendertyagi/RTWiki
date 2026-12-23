@@ -783,6 +783,30 @@ async fn run_restore(
     }
     Ok(())
   })();
+  // The shared ledger contract requires a successful operation to carry the
+  // preserved identity. This swap is retired at Activation Cleanup, but until
+  // then its history must stay readable, so the identity of the file it just
+  // preserved is recorded before the copy begins. A failure here rolls back
+  // exactly like any other swap failure.
+  let moved = match moved {
+    Ok(()) => {
+      let preserved = pre_restore.clone();
+      match tokio::task::spawn_blocking(move || super::file_ops::file_size_and_sha256(&preserved))
+        .await
+      {
+        Ok(Ok((size, sha256))) => operation
+          .record_preserved_identity(&sha256, size)
+          .map_err(std::io::Error::other),
+        Ok(Err(err)) => Err(std::io::Error::other(format!(
+          "the preserved database identity cannot be read: {err}"
+        ))),
+        Err(join) => Err(std::io::Error::other(format!(
+          "the preserved identity task failed: {join}"
+        ))),
+      }
+    }
+    Err(error) => Err(error),
+  };
 
   // 2. Put the backup in place from the staged artifact -- the exact bytes
   //    validated above. Copied rather than moved: moving the slot would

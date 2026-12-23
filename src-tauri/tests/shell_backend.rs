@@ -204,6 +204,20 @@ async fn kept_pre_restore_files_from_a_completed_restore_do_not_block_startup() 
   let fixture = Fixture::new(true);
   // A completed restore keeps its previous database; the live one exists and
   // the control ledger records the completed operation.
+  let pre_restore = fixture
+    .paths
+    .data_dir
+    .join("rtwiki.pre-restore-2026-01-01T00-00-00-000Zrtwiki.sqlite");
+  std::fs::write(&pre_restore, b"previous wiki").expect("pre-restore file");
+  let preserved_name = pre_restore
+    .file_name()
+    .map(|name| name.to_string_lossy().into_owned())
+    .expect("preserved name");
+  let (preserved_size, preserved_sha256) =
+    rtwiki_lib::features::backup::restore_service::file_size_and_sha256(&pre_restore)
+      .expect("preserved identity");
+  // The history follows the ledger's own progression contract: a success
+  // always carries the preserved identity recovery restores from.
   let ledger = ControlLedger::init_new(&fixture.paths.data_dir).expect("control ledger");
   let rec = RestoreOperationRecord::accepted(
     "11111111-1111-4111-8111-111111111111".to_string(),
@@ -213,6 +227,31 @@ async fn kept_pre_restore_files_from_a_completed_restore_do_not_block_startup() 
     "2026-01-01T00:00:00.000Z",
   );
   ledger.record_accepted(&rec).expect("accepted");
+  ledger
+    .update_stage(
+      &rec.operation_id,
+      LedgerStage::Staged,
+      None,
+      "2026-01-01T00:00:00.500Z",
+    )
+    .expect("staged");
+  ledger
+    .record_preservation(
+      &rec.operation_id,
+      &preserved_name,
+      &preserved_sha256,
+      preserved_size,
+      "2026-01-01T00:00:00.700Z",
+    )
+    .expect("preservation");
+  ledger
+    .update_stage(
+      &rec.operation_id,
+      LedgerStage::Verifying,
+      None,
+      "2026-01-01T00:00:00.900Z",
+    )
+    .expect("verifying");
   ledger
     .record_terminal(
       &rec.operation_id,
@@ -232,14 +271,6 @@ async fn kept_pre_restore_files_from_a_completed_restore_do_not_block_startup() 
   rtwiki_lib::features::settings::repo::write_generation_core(&conn, "gen-completed")
     .expect("write generation");
   drop(conn);
-  std::fs::write(
-    fixture
-      .paths
-      .data_dir
-      .join("rtwiki.pre-restore-2026-01-01T00-00-00-000Zrtwiki.sqlite"),
-    b"previous wiki",
-  )
-  .expect("pre-restore file");
 
   let backend = start_running(&fixture).await;
   let outcome = backend

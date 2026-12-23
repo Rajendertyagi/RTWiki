@@ -23,15 +23,13 @@ use crate::core::logging::Logger;
 use rusqlite::{Connection, OpenFlags};
 use std::path::{Path, PathBuf};
 
-/// The sidecars a WAL database may have.
-const SIDECARS: [&str; 3] = ["", "-wal", "-shm"];
-
-/// Everything SQLite may leave at the live path when a database is
-/// interrupted: the database, its WAL sidecars, and a rollback journal (a
-/// database in rollback mode, or one interrupted mid-transaction, leaves
-/// `-journal`). Used only where the live path is preserved, never to decide
-/// what a WAL database's own quarantine files are.
-const LIVE_PATH_SUFFIXES: [&str; 4] = ["", "-wal", "-shm", "-journal"];
+/// The complete set of files SQLite associates with the live database: the
+/// database, its WAL sidecars, and a rollback journal (a database in rollback
+/// mode, or one interrupted mid-transaction, leaves `-journal`). SQLite
+/// documents that a database and its hot journal must stay together for
+/// automatic crash recovery, so quarantine planning and live-path preservation
+/// both use this one set and the files always move together.
+const LIVE_DATABASE_SUFFIXES: [&str; 4] = ["", "-wal", "-shm", "-journal"];
 
 /// Subdirectory of the recovery quarantine that preserves live-path files
 /// found after the quarantine was verified (the destination of an interrupted
@@ -207,11 +205,13 @@ pub fn recover_recorded_database(
 }
 
 /// The manifest of the files that would be quarantined now: every existing
-/// live database file with its exact identity.
+/// live database file with its exact identity. The complete associated set
+/// (database, WAL, shared memory and rollback journal) is included, so a hot
+/// journal always moves into the quarantine together with its database.
 fn current_live_manifest(data_dir: &Path) -> Result<Vec<ManifestEntry>, String> {
   let live = data_dir.join(DATABASE_FILENAME);
   file_manifest(
-    SIDECARS
+    LIVE_DATABASE_SUFFIXES
       .iter()
       .map(|suffix| with_suffix(&live, suffix))
       .filter(|path| path.is_file()),
@@ -268,9 +268,10 @@ fn preserve_live_path_files(
   std::fs::create_dir_all(&subdir)
     .map_err(|err| format!("the recovery live-path quarantine cannot be created: {err}"))?;
   let live = data_dir.join(DATABASE_FILENAME);
-  // A rollback journal is included here: left beside the freshly restored
-  // database it could be replayed over it on the next open.
-  for suffix in LIVE_PATH_SUFFIXES {
+  // The same complete associated set as the quarantine plan: a rollback
+  // journal left beside the freshly restored database could be replayed over
+  // it on the next open.
+  for suffix in LIVE_DATABASE_SUFFIXES {
     let source = with_suffix(&live, suffix);
     if !source.exists() {
       continue;
@@ -1052,6 +1053,85 @@ mod tests {
         .expect("present")
         .stage,
       LedgerStage::Failed
+    );
+  }
+
+  /// A rollback journal present when the quarantine is planned is part of the
+  /// same associated file set as its database: it moves into the quarantine
+  /// with it, never into a separate directory. SQLite needs the pair together
+  /// for automatic crash recovery, so the preserved database would be
+  /// incomplete with its hot journal left behind.
+  #[tokio::test]
+  async fn a_hot_journal_at_quarantine_time_moves_with_its_database() {
+    let dir = TempDir::new("journal-together");
+    let preserved = dir
+      .path()
+      .join("rtwiki.pre-restore-2026-01-01T00-00-00-000Zrtwiki.sqlite");
+    make_preserved(dir.path(), "Recorded", "generation-recorded", &preserved).await;
+
+    let worker = make_database(dir.path(), "Current").await;
+    assert!(
+      worker
+        .close(std::time::Duration::from_secs(10))
+        .await
+        .closed
+    );
+    let live = dir.path().join(DATABASE_FILENAME);
+    // A hot rollback journal beside the database: SQLite must recover the pair
+    // together, so it may never be separated from its database.
+    let journal = with_suffix(&live, "-journal");
+    let journal_bytes = b"hot rollback journal".to_vec();
+    std::fs::write(&journal, &journal_bytes).expect("hot journal");
+
+    let ledger = ControlLedger::init_new(dir.path()).expect("ledger");
+    ledger
+      .record_accepted(&unresolved_record(
+        &preserved,
+        "generation-recorded",
+        "generation-restored",
+      ))
+      .expect("record");
+    let manifest = current_live_manifest(dir.path()).expect("live manifest");
+    assert!(
+      manifest
+        .iter()
+        .any(|entry| entry.name == format!("{DATABASE_FILENAME}-journal")),
+      "the quarantine plan includes the journal"
+    );
+    let quarantine_name = "rtwiki.restore-quarantine-journal-together";
+    ledger
+      .record_quarantine(
+        "11111111-1111-4111-8111-111111111111",
+        quarantine_name,
+        &manifest,
+        "t",
+      )
+      .expect("plan");
+
+    let recovered = recover_recorded_database(dir.path(), console().as_ref())
+      .expect("recovery runs")
+      .expect("a recovery was recorded");
+    assert_eq!(recovered, preserved);
+
+    let quarantine = dir.path().join(quarantine_name);
+    assert_eq!(
+      std::fs::read(quarantine.join(format!("{DATABASE_FILENAME}-journal")))
+        .expect("the journal is quarantined with its database"),
+      journal_bytes
+    );
+    assert!(quarantine.join(DATABASE_FILENAME).is_file());
+    assert!(!journal.exists(), "the journal left the live path");
+    // It was part of the first quarantine plan, not the later live-path pass.
+    assert!(
+      !quarantine
+        .join(LIVE_PATH_QUARANTINE_SUBDIR)
+        .join(format!("{DATABASE_FILENAME}-journal"))
+        .exists(),
+      "the journal moved with its database, not separately"
+    );
+    assert_eq!(
+      live_generation(&live),
+      GenerationState::Value("generation-recorded".to_string())
     );
   }
 }

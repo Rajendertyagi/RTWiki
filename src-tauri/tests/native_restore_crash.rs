@@ -300,6 +300,16 @@ fn e3_real_subprocess_kill_post_commit_reconciles_wal() {
   );
   rec.stage = LedgerStage::Restoring;
   rec.phase = ExecutionPhase::Restoring;
+  // The copy only starts after the preserved identity is durable: keep a
+  // snapshot of the original and record it, exactly as the pipeline does.
+  let preserved = data_dir.join("rtwiki.pre-restore-fixture.sqlite");
+  std::fs::copy(&live, &preserved).expect("preserved snapshot");
+  let (size, sha256) =
+    rtwiki_lib::features::backup::restore_service::file_size_and_sha256(&preserved)
+      .expect("preserved identity");
+  rec.preserved_filename = Some("rtwiki.pre-restore-fixture.sqlite".to_string());
+  rec.preserved_sha256 = Some(sha256);
+  rec.preserved_size = Some(size);
   ledger.record_accepted(&rec).expect("accepted");
 
   let mut child = spawn_child_and_wait_ready("e3_child_post_commit_kill", &data_dir);
