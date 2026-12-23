@@ -30,7 +30,7 @@ Neither spike proved true power-loss durability or Windows directory-entry durab
 
 **Rollout.** The new production restore path is not activated until Package 2's admission, ownership and shutdown corrections and Package 3's frontend reconciliation are complete. The existing filesystem swap is then removed rather than kept as a permanent parallel implementation, and no legacy compatibility layer is added.
 
-**Implementation status (2026-12-23):** A second independent re-audit of Package 1 returned NO GO with four remaining findings; the corrections are implemented and **pending independent re-audit**. `POST /api/backup/restore` is wired to `start_native_restore_operation` per owner direction. The release gate stays blocked until that re-audit approves Package 1 and Packages 2-3 complete. Legacy `perform.rs` remains only for legacy integration tests until Activation Cleanup after Packages 2 and 3.
+**Implementation status (2026-12-23):** Package 1 is independently **APPROVED** at `86c1d09` and `POST /api/backup/restore` is wired to the native restore path. The release gate stays blocked until Packages 2 and 3 complete and pass audit, as governed by [RESTORE_REMEDIATION_CONSOLIDATED_PLAN.md](../RESTORE_REMEDIATION_CONSOLIDATED_PLAN.md) §9.2–§9.3. Legacy `perform.rs` remains only for legacy integration tests until Activation Cleanup after Packages 2 and 3.
 
 ## Consequences
 
