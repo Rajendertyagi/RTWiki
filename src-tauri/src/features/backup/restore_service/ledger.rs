@@ -559,12 +559,29 @@ fn is_sha256_hex(value: &str) -> bool {
       .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-/// A bare file name relative to the data directory: never a path. The
-/// manifest, preserved and quarantine names are all of this shape, and a
-/// separator would let a recorded name escape the directory it is joined to.
-/// The candidate resolver checks the same contract before a name is recorded.
+/// The one bare-name contract, shared by the control ledger and the backup
+/// candidate resolver: a name that can be joined to a directory without ever
+/// leaving it. The manifest, preserved, quarantine and candidate names are all
+/// of this shape.
+///
+/// Refused:
+/// - empty, `.`, `..` and every `..`-prefixed name, so a joined path never
+///   reads as a parent traversal;
+/// - any path separator (`/`, `\`);
+/// - any colon, which covers an NTFS alternate data stream (`name:stream`)
+///   and a Windows drive prefix (`C:name`) on every platform, not only where
+///   the path parser recognises the prefix;
+/// - anything that is not exactly one normal path component (a rooted path or
+///   a Windows prefix such as `\\?\` or `C:\`).
 pub(crate) fn is_bare_name(value: &str) -> bool {
-  !value.is_empty() && !value.contains(['/', '\\'])
+  if value.is_empty() || value == "." || value.starts_with("..") {
+    return false;
+  }
+  if value.contains(['/', '\\', ':']) {
+    return false;
+  }
+  let mut components = Path::new(value).components();
+  matches!(components.next(), Some(std::path::Component::Normal(_))) && components.next().is_none()
 }
 
 fn validate_manifest(label: &str, entries: &[ManifestEntry]) -> Result<(), String> {
@@ -854,6 +871,12 @@ fn has_sqlite_header(path: &Path) -> bool {
   matches!(file.read_exact(&mut header), Ok(()) if header == *crate::features::backup::validation::SQLITE_HEADER)
 }
 
+/// The SQL predicate that freezes an operation in exceptional recovery: while
+/// the phase is `recovering` (and therefore a recovery manifest is recorded,
+/// per the read contract), only the recovery writers may change it and
+/// `resolve_terminal` is its only exit. Every ordinary writer carries it.
+const NOT_IN_RECOVERY: &str = "phase != 'recovering' AND recovery_manifest IS NULL";
+
 /// The writable ledger handle. Every method opens a short-lived connection
 /// through [`open_control_connection`]; nothing keeps a connection or a lock
 /// across a restore step.
@@ -1036,9 +1059,12 @@ impl ControlLedger {
   /// The progression is enforced here, not by the caller: a stage only moves
   /// forward (a same-stage call refreshes its detail), never backward and
   /// never onto a terminal value, and reaching the copy/verify stages requires
-  /// the durable preserved identity that recovery restores from. Fails closed
-  /// when zero rows are updated (missing, already-settled, needing recovery or
-  /// an illegal transition).
+  /// the durable preserved identity that recovery restores from. A row in the
+  /// exceptional-recovery phase (or carrying a recovery manifest) is never
+  /// touched: its phase and manifest are written together by
+  /// [`record_recovery`](Self::record_recovery), and `resolve_terminal` is its
+  /// only exit. Fails closed when zero rows are updated (missing,
+  /// already-settled, needing recovery, in recovery or an illegal transition).
   pub fn update_stage(
     &self,
     operation_id: &str,
@@ -1052,7 +1078,7 @@ impl ControlLedger {
       )));
     }
     self.write("the restore control stage could not be recorded", |conn| {
-      let changed = conn.execute(
+      let sql = format!(
         "UPDATE restore_operations SET stage = ?2, phase = ?2, detail = COALESCE(?3, detail), \
            updated_at = ?4 \
          WHERE operation_id = ?1 AND stage NOT IN ('succeeded', 'failed', 'needs_recovery') \
@@ -1060,9 +1086,10 @@ impl ControlLedger {
                 WHEN 'restoring' THEN 3 WHEN 'verifying' THEN 4 ELSE 99 END) \
                <= (CASE ?2 WHEN 'accepted' THEN 0 WHEN 'staged' THEN 1 WHEN 'preserving' THEN 2 \
                 WHEN 'restoring' THEN 3 WHEN 'verifying' THEN 4 ELSE -1 END) \
-           AND (?2 NOT IN ('restoring', 'verifying') OR preserved_sha256 IS NOT NULL)",
-        params![operation_id, stage.as_str(), detail, now],
-      )?;
+           AND (?2 NOT IN ('restoring', 'verifying') OR preserved_sha256 IS NOT NULL) \
+           AND {NOT_IN_RECOVERY}"
+      );
+      let changed = conn.execute(&sql, params![operation_id, stage.as_str(), detail, now])?;
       if changed == 0 {
         return Err(rusqlite::Error::QueryReturnedNoRows);
       }
@@ -1075,7 +1102,9 @@ impl ControlLedger {
   /// This is the durable point before any destructive step: taking the snapshot
   /// only reads the live database and writes a new file, so until the identity
   /// is recorded a failure leaves the original untouched and settleable.
-  /// A failure here stops the restore with the original untouched.
+  /// A failure here stops the restore with the original untouched. A row in
+  /// exceptional recovery is frozen: its preserved identity is what recovery
+  /// restores from and is never replaced.
   pub fn record_preservation(
     &self,
     operation_id: &str,
@@ -1097,10 +1126,14 @@ impl ControlLedger {
     self.write(
       "the preserved database identity could not be recorded",
       |conn| {
-        let changed = conn.execute(
+        let sql = format!(
           "UPDATE restore_operations SET preserved_filename = ?2, preserved_sha256 = ?3, \
              preserved_size = ?4, stage = 'preserving', phase = 'preserving', updated_at = ?5 \
-           WHERE operation_id = ?1 AND stage IN ('accepted', 'staged', 'preserving')",
+           WHERE operation_id = ?1 AND stage IN ('accepted', 'staged', 'preserving') \
+             AND {NOT_IN_RECOVERY}"
+        );
+        let changed = conn.execute(
+          &sql,
           params![operation_id, preserved_filename, sha256, size as i64, now],
         )?;
         if changed == 0 {
@@ -1114,6 +1147,8 @@ impl ControlLedger {
   /// Records the planned quarantine location and file manifest durably
   /// **before** the first file moves during recovery. The plan restores the
   /// preserved database, so a row without that recorded identity is refused.
+  /// Once exceptional recovery has recorded its manifest against this plan it
+  /// is frozen: replacing it would orphan the recovery record.
   pub fn record_quarantine(
     &self,
     operation_id: &str,
@@ -1132,10 +1167,13 @@ impl ControlLedger {
     self.write(
       "the recovery quarantine plan could not be recorded",
       |conn| {
-        let changed = conn.execute(
+        let sql = format!(
           "UPDATE restore_operations SET quarantine_filename = ?2, manifest = ?3, updated_at = ?4 \
          WHERE operation_id = ?1 AND stage NOT IN ('succeeded', 'failed') \
-           AND preserved_sha256 IS NOT NULL",
+           AND preserved_sha256 IS NOT NULL AND {NOT_IN_RECOVERY}"
+        );
+        let changed = conn.execute(
+          &sql,
           params![operation_id, quarantine_filename, manifest, now],
         )?;
         if changed == 0 {
@@ -1161,6 +1199,10 @@ impl ControlLedger {
     entries: &[ManifestEntry],
     now: &str,
   ) -> Result<Vec<ManifestEntry>, LedgerWriteError> {
+    // The same validator the read contract applies to a stored recovery
+    // manifest: an entry the reader would reject is refused before anything
+    // is written, so a write can never make the history unreadable.
+    validate_manifest("recovery manifest", entries).map_err(LedgerWriteError)?;
     let entries = entries.to_vec();
     self.write("the recovery phase could not be recorded", move |conn| {
       conn.execute_batch("BEGIN IMMEDIATE")?;
@@ -1201,6 +1243,15 @@ impl ControlLedger {
             None => merged.push(entry),
           }
         }
+        // The merged result goes through the same validator: an entry already
+        // stored (or a duplicate it would create) can never survive a merge
+        // that the reader would refuse.
+        validate_manifest("recovery manifest", &merged).map_err(|detail| {
+          rusqlite::Error::ToSqlConversionFailure(Box::new(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            detail,
+          )))
+        })?;
         let manifest = serde_json::to_string(&merged).map_err(|err| {
           rusqlite::Error::ToSqlConversionFailure(Box::new(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
@@ -1240,7 +1291,8 @@ impl ControlLedger {
 
   /// Records the terminal stage of an operation that has not reached a
   /// terminal record yet. Only the first terminal record wins; a later one
-  /// changes nothing.
+  /// changes nothing. An operation frozen in exceptional recovery is refused:
+  /// [`resolve_terminal`](Self::resolve_terminal) is its only exit.
   pub fn record_terminal(
     &self,
     operation_id: &str,
@@ -1253,13 +1305,14 @@ impl ControlLedger {
       stage,
       detail,
       now,
-      "stage NOT IN ('succeeded', 'failed', 'needs_recovery')",
+      &format!("stage NOT IN ('succeeded', 'failed', 'needs_recovery') AND {NOT_IN_RECOVERY}"),
     )
   }
 
   /// Resolves an operation the reconciliation matrix proved: a
   /// `needs_recovery` record is waiting for exactly this, while a settled record
-  /// is never overwritten.
+  /// is never overwritten. It is also the only exit for an operation frozen in
+  /// exceptional recovery.
   pub fn resolve_terminal(
     &self,
     operation_id: &str,
@@ -1878,6 +1931,340 @@ mod tests {
         .is_err(),
       "a different identity for the same recorded name must be refused"
     );
+  }
+
+  /// The recovery manifest is written through the same validator the read
+  /// contract applies: an entry with a non-bare name or an invalid hash is
+  /// refused before anything is written, so it can never become a row the
+  /// reader rejects.
+  #[test]
+  fn recovery_manifest_entries_are_validated_before_they_are_written() {
+    let dir = TempDir::new("recovery-validation");
+    let ledger = ControlLedger::init_new(dir.path()).expect("init");
+    needing_recovery(&ledger, "op-1");
+    ledger
+      .record_quarantine(
+        "op-1",
+        "rtwiki.restore-quarantine-1",
+        &[ManifestEntry {
+          name: DATABASE_FILENAME.to_string(),
+          size: 2,
+          sha256: "bb".repeat(32),
+        }],
+        "t0",
+      )
+      .expect("quarantine plan");
+    for (label, entry) in [
+      (
+        "a name that escapes the directory",
+        ManifestEntry {
+          name: "..\\rtwiki.sqlite".to_string(),
+          size: 1,
+          sha256: "aa".repeat(32),
+        },
+      ),
+      (
+        "a drive-prefixed name",
+        ManifestEntry {
+          name: "C:rtwiki.sqlite".to_string(),
+          size: 1,
+          sha256: "aa".repeat(32),
+        },
+      ),
+      (
+        "an invalid SHA-256",
+        ManifestEntry {
+          name: DATABASE_FILENAME.to_string(),
+          size: 1,
+          sha256: "not-a-hash".to_string(),
+        },
+      ),
+    ] {
+      let err = ledger
+        .record_recovery("op-1", std::slice::from_ref(&entry), "t1")
+        .expect_err(label);
+      assert!(err.0.contains("recovery manifest"), "{label}: {err:?}");
+      // Nothing became an unreadable row: the history still validates and the
+      // refused entry was never merged.
+      match inspect_control_ledger(dir.path()) {
+        ControlLedgerRead::Ready(snapshot) => {
+          assert_eq!(
+            snapshot.find("op-1").expect("record").recovery_manifest,
+            None,
+            "{label}: the refused entry must not be recorded"
+          );
+        }
+        other => panic!("{label}: a refused write must not corrupt the ledger: {other:?}"),
+      }
+      // The refusal is not a write failure: the ledger is not latched.
+      assert!(ledger.find("op-1").is_ok(), "{label}: still readable");
+    }
+    // A valid entry still records on the same ledger.
+    let valid = ManifestEntry {
+      name: DATABASE_FILENAME.to_string(),
+      size: 3,
+      sha256: "cc".repeat(32),
+    };
+    assert_eq!(
+      ledger
+        .record_recovery("op-1", std::slice::from_ref(&valid), "t2")
+        .expect("a valid entry still records"),
+      vec![valid]
+    );
+  }
+
+  /// A row in the recovery phase carries the manifest the reader pairs with
+  /// it. An ordinary stage update must never overwrite that phase, because the
+  /// row would keep a recovery manifest without its phase and become
+  /// unreadable history; `resolve_terminal` is its only exit.
+  #[test]
+  fn an_ordinary_stage_update_never_touches_a_recovery_row() {
+    let dir = TempDir::new("recovery-stage");
+    let ledger = ControlLedger::init_new(dir.path()).expect("init");
+    // A non-terminal row with the preserved identity and quarantine plan that
+    // recovery records into.
+    ledger
+      .record_accepted(&record("op-1", LedgerStage::Accepted))
+      .expect("accepted");
+    preserve(&ledger, "op-1");
+    ledger
+      .record_quarantine("op-1", "rtwiki.restore-quarantine-1", &[], "t0")
+      .expect("quarantine plan");
+    let entry = ManifestEntry {
+      name: DATABASE_FILENAME.to_string(),
+      size: 1,
+      sha256: "aa".repeat(32),
+    };
+    ledger
+      .record_recovery("op-1", std::slice::from_ref(&entry), "t1")
+      .expect("recovery recorded");
+    assert!(
+      ledger
+        .update_stage("op-1", LedgerStage::Restoring, None, "t2")
+        .is_err(),
+      "an ordinary stage update must not touch a recovery row"
+    );
+    let operation = ledger.find("op-1").expect("read").expect("present");
+    assert_eq!(
+      operation.stage,
+      LedgerStage::Preserving,
+      "the stage is unchanged"
+    );
+    assert_eq!(operation.phase, ExecutionPhase::Recovering);
+    assert_eq!(operation.recovery_manifest, Some(vec![entry.clone()]));
+    assert!(
+      matches!(
+        inspect_control_ledger(dir.path()),
+        ControlLedgerRead::Ready(_)
+      ),
+      "the row is still consistent for the reader"
+    );
+
+    // The exit: on a fresh history (the refused update latched the first one)
+    // the terminal resolution settles the recovery row.
+    let other = TempDir::new("recovery-stage-exit");
+    let resolved = ControlLedger::init_new(other.path()).expect("init");
+    resolved
+      .record_accepted(&record("op-2", LedgerStage::Accepted))
+      .expect("accepted");
+    preserve(&resolved, "op-2");
+    resolved
+      .record_quarantine("op-2", "rtwiki.restore-quarantine-2", &[], "t0")
+      .expect("quarantine plan");
+    resolved
+      .record_recovery("op-2", std::slice::from_ref(&entry), "t1")
+      .expect("recovery recorded");
+    assert!(resolved
+      .resolve_terminal("op-2", LedgerStage::Failed, None, "t2")
+      .expect("the terminal resolution is the only exit"));
+    assert_eq!(
+      resolved.find("op-2").expect("read").expect("present").stage,
+      LedgerStage::Failed
+    );
+  }
+
+  /// An operation frozen in exceptional recovery at stage `preserving`:
+  /// exactly the row an ordinary writer must never mutate. Returns the recorded
+  /// recovery manifest entry.
+  fn recovering_row(ledger: &ControlLedger, id: &str) -> ManifestEntry {
+    ledger
+      .record_accepted(&record(id, LedgerStage::Accepted))
+      .expect("accepted");
+    preserve(ledger, id);
+    ledger
+      .record_quarantine(id, "rtwiki.restore-quarantine-1", &[], "t0")
+      .expect("quarantine plan");
+    let entry = ManifestEntry {
+      name: DATABASE_FILENAME.to_string(),
+      size: 1,
+      sha256: "aa".repeat(32),
+    };
+    ledger
+      .record_recovery(id, std::slice::from_ref(&entry), "t1")
+      .expect("recovery recorded");
+    entry
+  }
+
+  /// The preservation writer is frozen out of a recovery row: it must never
+  /// overwrite the phase (`recovering` -> `preserving`) while the recovery
+  /// manifest stays, which is exactly the row the reader refuses.
+  #[test]
+  fn record_preservation_never_touches_a_recovery_row() {
+    let dir = TempDir::new("recovery-preservation");
+    let ledger = ControlLedger::init_new(dir.path()).expect("init");
+    let entry = recovering_row(&ledger, "op-1");
+    let refused = ledger
+      .record_preservation(
+        "op-1",
+        "rtwiki.pre-restore-other.sqlite",
+        &"b".repeat(64),
+        2,
+        "t2",
+      )
+      .expect_err("a recovery row is frozen");
+    assert!(
+      refused.0.contains("no rows") || refused.0.contains("no row"),
+      "{refused:?}"
+    );
+    let operation = ledger.find("op-1").expect("read").expect("present");
+    assert_eq!(
+      operation.stage,
+      LedgerStage::Preserving,
+      "the stage is kept"
+    );
+    assert_eq!(
+      operation.phase,
+      ExecutionPhase::Recovering,
+      "the recovery phase is never overwritten"
+    );
+    assert_eq!(
+      operation.preserved_filename.as_deref(),
+      Some("rtwiki.pre-restore-fixture.sqlite"),
+      "the identity recovery restores from is never replaced"
+    );
+    let expected_sha = "a".repeat(64);
+    assert_eq!(
+      operation.preserved_sha256.as_deref(),
+      Some(expected_sha.as_str())
+    );
+    assert_eq!(operation.preserved_size, Some(1));
+    assert_eq!(operation.recovery_manifest, Some(vec![entry]));
+    assert!(
+      matches!(
+        inspect_control_ledger(dir.path()),
+        ControlLedgerRead::Ready(_)
+      ),
+      "the row must stay readable"
+    );
+  }
+
+  /// The quarantine writer is frozen out of a recovery row: it must never
+  /// replace the plan the recovery manifest was recorded against.
+  #[test]
+  fn record_quarantine_never_replaces_a_recovery_rows_plan() {
+    let dir = TempDir::new("recovery-quarantine");
+    let ledger = ControlLedger::init_new(dir.path()).expect("init");
+    let entry = recovering_row(&ledger, "op-1");
+    let replacement = vec![ManifestEntry {
+      name: DATABASE_FILENAME.to_string(),
+      size: 9,
+      sha256: "cc".repeat(32),
+    }];
+    let refused = ledger
+      .record_quarantine("op-1", "rtwiki.restore-quarantine-2", &replacement, "t2")
+      .expect_err("a recovery row is frozen");
+    assert!(
+      refused.0.contains("no rows") || refused.0.contains("no row"),
+      "{refused:?}"
+    );
+    let operation = ledger.find("op-1").expect("read").expect("present");
+    assert_eq!(
+      operation.quarantine_filename.as_deref(),
+      Some("rtwiki.restore-quarantine-1"),
+      "the recorded quarantine is never replaced"
+    );
+    assert_eq!(operation.manifest, Some(Vec::new()));
+    assert_eq!(operation.recovery_manifest, Some(vec![entry]));
+    assert!(matches!(
+      inspect_control_ledger(dir.path()),
+      ControlLedgerRead::Ready(_)
+    ));
+  }
+
+  /// The ordinary terminal writer is frozen out of a recovery row:
+  /// `resolve_terminal` is its only exit.
+  #[test]
+  fn record_terminal_never_settles_a_recovery_row() {
+    let dir = TempDir::new("recovery-terminal");
+    let ledger = ControlLedger::init_new(dir.path()).expect("init");
+    let entry = recovering_row(&ledger, "op-1");
+    let refused = ledger
+      .record_terminal(
+        "op-1",
+        LedgerStage::Failed,
+        Some("ordinary settlement"),
+        "t2",
+      )
+      .expect_err("only resolve_terminal exits a recovery row");
+    assert!(
+      refused.0.contains("no rows") || refused.0.contains("no row"),
+      "{refused:?}"
+    );
+    let operation = ledger.find("op-1").expect("read").expect("present");
+    assert_eq!(
+      operation.stage,
+      LedgerStage::Preserving,
+      "it stays unresolved"
+    );
+    assert_eq!(operation.phase, ExecutionPhase::Recovering);
+    assert_eq!(operation.recovery_manifest, Some(vec![entry]));
+    assert!(matches!(
+      inspect_control_ledger(dir.path()),
+      ControlLedgerRead::Ready(_)
+    ));
+
+    // The documented exit still settles a recovery row.
+    let other = TempDir::new("recovery-terminal-exit");
+    let resolved = ControlLedger::init_new(other.path()).expect("init");
+    recovering_row(&resolved, "op-2");
+    assert!(resolved
+      .resolve_terminal("op-2", LedgerStage::Failed, None, "t2")
+      .expect("resolve_terminal exits the frozen row"));
+  }
+
+  /// The one bare-name contract, shared with the candidate resolver: every
+  /// shape that could escape the directory it is joined to is refused, and
+  /// ordinary file names are accepted.
+  #[test]
+  fn the_bare_name_contract_refuses_every_escaping_shape() {
+    for refused in [
+      "",
+      ".",
+      "..",
+      "..foo",
+      "../rtwiki.sqlite",
+      "..\\rtwiki.sqlite",
+      "backups/rtwiki.sqlite",
+      "backups\\rtwiki.sqlite",
+      "/etc/passwd",
+      "rtwiki.sqlite:stream",
+      "C:",
+      "C:rtwiki.sqlite",
+      "C:\\rtwiki.sqlite",
+      "\\\\server\\share\\rtwiki.sqlite",
+    ] {
+      assert!(!is_bare_name(refused), "{refused:?} must be refused");
+    }
+    for accepted in [
+      "rtwiki.sqlite",
+      "rtwiki.sqlite-wal",
+      "rtwiki-backup-daily",
+      "rtwiki.pre-restore-2026-01-01T00-00-00-000Zrtwiki.sqlite",
+      "rtwiki.restore-quarantine-0123456789abcdef",
+      "notes.txt",
+    ] {
+      assert!(is_bare_name(accepted), "{accepted:?} must be accepted");
+    }
   }
 
   /// The copy/verify stages carry the preserved identity on both sides of the

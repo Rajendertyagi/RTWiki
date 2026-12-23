@@ -80,31 +80,36 @@ fn has_restore_evidence(data_dir: &Path, generation: &GenerationState) -> bool {
   matches!(generation, GenerationState::Value(_)) || has_any_restore_artifacts(data_dir)
 }
 
-/// R1: whether the newest unresolved operation has an unfinished recovery that
-/// must be resumed before the live database may be opened at all. The decision
+/// R1: whether any unresolved operation has an unfinished recovery that must
+/// be resumed before the live database may be opened at all. The decision
 /// uses the control ledger alone.
 ///
-/// A recorded quarantine (directory or manifest) pinned live files
-/// byte-for-byte, so it always wins. A `NeedsRecovery` operation also has a
-/// recovery pending when its last phase may already have been destructive
-/// (preserving or later) or when a recovery artifact is recorded. A
-/// pre-destructive operation with no recorded artifact is deliberately left to
-/// the matrix: R2 settles it as an unsuccessful restore when the original
-/// database proves intact, and recovery has nothing recorded to restore.
+/// Every unresolved operation is inspected, not only the newest: the reader
+/// deliberately permits several unresolved rows across crashes, and an older
+/// row's unfinished quarantine still pinned live files byte-for-byte, so it
+/// always wins. A `NeedsRecovery` operation also has a recovery pending when
+/// its last phase may already have been destructive (preserving or later) or
+/// when a recovery artifact is recorded. A pre-destructive operation with no
+/// recorded artifact is deliberately left to the matrix: R2 settles it as an
+/// unsuccessful restore when the original database proves intact, and recovery
+/// has nothing recorded to restore.
 fn decide_unfinished_recovery(ledger: &ControlLedgerRead) -> Option<StartupDecision> {
   let ControlLedgerRead::Ready(snapshot) = ledger else {
     return None;
   };
-  let operation = snapshot.newest_unresolved()?;
-  let quarantine_unfinished =
-    operation.quarantine_filename.is_some() || operation.manifest.is_some();
-  let recovery_pending = operation.stage == LedgerStage::NeedsRecovery
-    && (operation.recovery_manifest.is_some()
-      || !operation.phase.is_pre_destructive()
-      || operation.preserved_filename.is_some());
-  if !quarantine_unfinished && !recovery_pending {
-    return None;
-  }
+  let operation = snapshot
+    .operations
+    .iter()
+    .filter(|operation| operation.stage.is_unresolved())
+    .find(|operation| {
+      let quarantine_unfinished =
+        operation.quarantine_filename.is_some() || operation.manifest.is_some();
+      let recovery_pending = operation.stage == LedgerStage::NeedsRecovery
+        && (operation.recovery_manifest.is_some()
+          || !operation.phase.is_pre_destructive()
+          || operation.preserved_filename.is_some());
+      quarantine_unfinished || recovery_pending
+    })?;
   Some(StartupDecision::RecoveryRequired {
     operation_id: Some(operation.operation_id.clone()),
     detail: format!(
@@ -1167,6 +1172,31 @@ mod tests {
       StartupDecision::Proceed {
         restore_disabled: None
       }
+    );
+  }
+
+  /// R1: every unresolved operation is inspected before the live database is
+  /// read, not only the newest: an older row's unfinished quarantine still
+  /// pinned live files byte-for-byte, so an ordinary newer row must not let the
+  /// read through.
+  #[test]
+  fn r1_an_older_unresolved_quarantine_blocks_the_live_read() {
+    let dir = dir();
+    let mut older = operation("op-older", LedgerStage::Restoring, "o1", "r1");
+    older.quarantine_filename = Some("rtwiki.restore-quarantine-1".to_string());
+    let newer = operation("op-newer", LedgerStage::Accepted, "r1", "r2");
+    let decision = reconcile_startup_with(dir.path(), snapshot(vec![newer, older]), |_| {
+      panic!("the live database must not be opened while an older quarantine is unfinished")
+    });
+    assert!(
+      matches!(
+        decision,
+        StartupDecision::RecoveryRequired {
+          operation_id: Some(ref id),
+          ..
+        } if id == "op-older"
+      ),
+      "{decision:?}"
     );
   }
 

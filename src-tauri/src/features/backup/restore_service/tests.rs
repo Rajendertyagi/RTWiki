@@ -40,6 +40,7 @@ fn candidate_resolution_accepts_only_a_bare_filename() {
     "..\\..\\server.json",
     "/etc/passwd",
     "C:/Windows/win.ini",
+    "C:rtwiki.sqlite",
     "sub/dir/file.sqlite",
     "",
     ".",
