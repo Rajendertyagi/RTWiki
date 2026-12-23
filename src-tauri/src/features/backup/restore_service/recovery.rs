@@ -4,16 +4,17 @@
 //! Startup refuses when the control ledger or live database is unsettled; the
 //! desktop shell then runs recorded recovery from here, headless:
 //!
-//! - Reads the exact preserved artifact recorded for the newest unresolved
-//!   operation in `data/restore-control.sqlite` (never guessing the newest
-//!   file by name).
+//! - Reads the exact preserved artifact recorded for the operation the one
+//!   authoritative selection chose in `data/restore-control.sqlite` (never
+//!   guessing the newest file by name).
 //! - Records a durable quarantine manifest before moving any live files aside
 //!   (nothing is deleted), restores the verified recorded snapshot into the
 //!   live path through the SQLite Online Backup API, proves the restored
 //!   database, and resolves the ledger record atomically.
 
 use super::ledger::{
-  inspect_control_ledger, ControlLedger, ControlLedgerRead, LedgerStage, ManifestEntry,
+  inspect_control_ledger, ControlLedger, ControlLedgerRead, ControlLedgerSnapshot, LedgerStage,
+  ManifestEntry, RestoreOperationRecord,
 };
 use super::native::backup_to_fresh_file;
 use super::types::with_suffix;
@@ -47,8 +48,9 @@ fn timestamp() -> String {
 // Recorded recovery (C2, plan §3.6)
 // ---------------------------------------------------------------------------
 
-/// The exact artifact the control ledger recorded for the newest unresolved
-/// operation. Nothing here is inferred from directory listing.
+/// The exact artifact the control ledger recorded for the operation the one
+/// authoritative selection chose. Nothing here is inferred from directory
+/// listing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecordedRecovery {
   pub operation_id: String,
@@ -61,57 +63,148 @@ pub struct RecordedRecovery {
   pub manifest: Option<Vec<ManifestEntry>>,
 }
 
-/// Reads the recorded recovery plan. `Err` when the ledger cannot be trusted
-/// or does not record the full preserved artifact identity (filename, SHA-256,
-/// and byte size): recovery then refuses rather than selecting another file.
+/// Whether one unresolved operation records that its recovery has started or
+/// is pending: an unfinished quarantine, or a `needs_recovery` outcome whose
+/// last phase may already have been destructive or which recorded an artifact.
+///
+/// A pre-destructive `needs_recovery` operation with no artifact is
+/// deliberately not evidence: the matrix settles it as an unsuccessful restore
+/// when the original database proves intact, and recovery has nothing recorded
+/// to restore.
+fn carries_recovery_evidence(operation: &RestoreOperationRecord) -> bool {
+  let quarantine_unfinished =
+    operation.quarantine_filename.is_some() || operation.manifest.is_some();
+  let recovery_pending = operation.stage == LedgerStage::NeedsRecovery
+    && (operation.recovery_manifest.is_some()
+      || !operation.phase.is_pre_destructive()
+      || operation.preserved_filename.is_some());
+  quarantine_unfinished || recovery_pending
+}
+
+/// The one authoritative recovery selection over a ledger snapshot: the
+/// unresolved operation whose recovery must run before the live database may
+/// be opened. Startup reconciliation, the recovery dialog and recovery
+/// execution all derive their operation from this function (or from the
+/// operation id it produced), so they can never disagree.
+///
+/// Every unresolved operation is inspected, not only the newest: an older
+/// row's unfinished quarantine still pinned live files byte-for-byte. Several
+/// operations with recovery evidence are ambiguous - nothing safely orders
+/// their preserved snapshots - so the selection refuses instead of guessing.
+pub fn select_recovery_operation(
+  snapshot: &ControlLedgerSnapshot,
+) -> Result<Option<&RestoreOperationRecord>, String> {
+  let mut candidates = snapshot
+    .operations
+    .iter()
+    .filter(|operation| operation.stage.is_unresolved())
+    .filter(|operation| carries_recovery_evidence(operation));
+  let Some(selected) = candidates.next() else {
+    return Ok(None);
+  };
+  let others: Vec<&str> = candidates
+    .map(|operation| operation.operation_id.as_str())
+    .collect();
+  if others.is_empty() {
+    return Ok(Some(selected));
+  }
+  let mut ids = vec![selected.operation_id.as_str()];
+  ids.extend(others);
+  Err(format!(
+    "more than one unresolved restore operation records recovery evidence ({}); refusing to guess which preserved database to recover",
+    ids.join(", ")
+  ))
+}
+
+/// The recorded preserved identity of one operation. `Err` when the record
+/// does not carry the full artifact identity (filename, SHA-256 and byte size):
+/// recovery then refuses rather than selecting another file.
+fn recorded_identity(operation: &RestoreOperationRecord) -> Result<RecordedRecovery, String> {
+  match (
+    &operation.preserved_filename,
+    &operation.preserved_sha256,
+    operation.preserved_size,
+  ) {
+    (Some(preserved_filename), Some(preserved_sha256), Some(preserved_size)) => {
+      Ok(RecordedRecovery {
+        operation_id: operation.operation_id.clone(),
+        preserved_filename: preserved_filename.clone(),
+        preserved_sha256: preserved_sha256.clone(),
+        preserved_size,
+        expected_generation: operation.original_generation.clone(),
+        quarantine_filename: operation.quarantine_filename.clone(),
+        manifest: operation.manifest.clone(),
+      })
+    }
+    _ => Err(format!(
+      "restore operation {} is unresolved but recorded no complete preserved database identity",
+      operation.operation_id
+    )),
+  }
+}
+
+/// Reads the recorded recovery plan for the operation the one authoritative
+/// selection chose. `Err` when the ledger cannot be trusted, the selection is
+/// ambiguous, or the selected operation does not record the full preserved
+/// artifact identity: recovery then refuses rather than selecting another file.
 pub fn recorded_recovery(data_dir: &Path) -> Result<Option<RecordedRecovery>, String> {
   match inspect_control_ledger(data_dir) {
     ControlLedgerRead::Absent => Ok(None),
     ControlLedgerRead::Unusable(detail) | ControlLedgerRead::Uninitialized(detail) => Err(format!(
       "the restore control ledger cannot be read ({detail}); recovery refuses to guess"
     )),
-    ControlLedgerRead::Ready(snapshot) => match snapshot.newest_unresolved() {
-      Some(operation) => match (
-        &operation.preserved_filename,
-        &operation.preserved_sha256,
-        operation.preserved_size,
-      ) {
-        (Some(preserved_filename), Some(preserved_sha256), Some(preserved_size)) => {
-          Ok(Some(RecordedRecovery {
-            operation_id: operation.operation_id.clone(),
-            preserved_filename: preserved_filename.clone(),
-            preserved_sha256: preserved_sha256.clone(),
-            preserved_size,
-            expected_generation: operation.original_generation.clone(),
-            quarantine_filename: operation.quarantine_filename.clone(),
-            manifest: operation.manifest.clone(),
-          }))
-        }
-        _ => Err(format!(
-          "restore operation {} is unresolved but recorded no complete preserved database identity",
-          operation.operation_id
-        )),
-      },
+    ControlLedgerRead::Ready(snapshot) => match select_recovery_operation(&snapshot)? {
+      Some(operation) => recorded_identity(operation).map(Some),
       None => Ok(None),
     },
   }
 }
 
-/// Recovers the exact recorded database (plan §3.6): quarantine the current
-/// files file by file against a durable manifest, verify the quarantine, then
-/// restore the recorded snapshot into the destination through the Backup API.
-/// Interruption at any step resumes from the same recorded artifacts; another
-/// preserved file is never selected.
+/// The recorded recovery identity of exactly `operation_id` - the operation
+/// startup's decision named (or the dialog's selection produced). Execution is
+/// handed that id and reads it by id; it never selects again, so a ledger that
+/// changed since the dialog cannot redirect recovery to another snapshot.
+pub fn recorded_recovery_for(
+  data_dir: &Path,
+  operation_id: &str,
+) -> Result<RecordedRecovery, String> {
+  match inspect_control_ledger(data_dir) {
+    ControlLedgerRead::Absent => Err(format!(
+      "restore operation {operation_id} is not recorded; refusing to recover a different database"
+    )),
+    ControlLedgerRead::Unusable(detail) | ControlLedgerRead::Uninitialized(detail) => Err(format!(
+      "the restore control ledger cannot be read ({detail}); recovery refuses to guess"
+    )),
+    ControlLedgerRead::Ready(snapshot) => {
+      let operation = snapshot.find(operation_id).ok_or_else(|| {
+        format!(
+          "restore operation {operation_id} is not recorded; refusing to recover a different database"
+        )
+      })?;
+      if !operation.stage.is_unresolved() {
+        return Err(format!(
+          "restore operation {operation_id} is already settled ({})",
+          operation.stage
+        ));
+      }
+      recorded_identity(operation)
+    }
+  }
+}
+
+/// Recovers the exact recorded database of `operation_id` (plan §3.6):
+/// quarantine the current files file by file against a durable manifest, verify
+/// the quarantine, then restore the recorded snapshot into the destination
+/// through the Backup API. Interruption at any step resumes from the same
+/// recorded artifacts; another preserved file is never selected.
 ///
-/// Returns the preserved artifact when a recovery ran, `None` when there is
-/// nothing recorded to recover.
+/// Returns the preserved artifact that was restored.
 pub fn recover_recorded_database(
   data_dir: &Path,
+  operation_id: &str,
   logger: &dyn Logger,
-) -> Result<Option<PathBuf>, String> {
-  let Some(plan) = recorded_recovery(data_dir)? else {
-    return Ok(None);
-  };
+) -> Result<PathBuf, String> {
+  let plan = recorded_recovery_for(data_dir, operation_id)?;
   let ledger = ControlLedger::open_existing(data_dir)?;
   let preserved = data_dir.join(&plan.preserved_filename);
   // 1. Verify exact recorded identity (filename, byte size, SHA-256) and full
@@ -201,7 +294,7 @@ pub fn recover_recorded_database(
     ),
     &[],
   );
-  Ok(Some(preserved))
+  Ok(preserved)
 }
 
 /// The manifest of the files that would be quarantined now: every existing
@@ -468,6 +561,8 @@ mod tests {
   use crate::features::backup::restore_service::ledger::{ControlLedger, RestoreOperationRecord};
   use crate::features::backup::restore_service::native::live_generation;
 
+  const OPERATION_ID: &str = "11111111-1111-4111-8111-111111111111";
+
   struct TempDir(PathBuf);
 
   impl TempDir {
@@ -534,7 +629,7 @@ mod tests {
 
   fn unresolved_record(preserved: &Path, original: &str, restored: &str) -> RestoreOperationRecord {
     let mut record = RestoreOperationRecord::accepted(
-      "11111111-1111-4111-8111-111111111111".to_string(),
+      OPERATION_ID.to_string(),
       original.to_string(),
       restored.to_string(),
       Some("rtwiki-backup-daily".to_string()),
@@ -594,9 +689,8 @@ mod tests {
       ))
       .expect("record");
 
-    let recovered = recover_recorded_database(dir.path(), console().as_ref())
-      .expect("recovery runs")
-      .expect("a recovery was recorded");
+    let recovered = recover_recorded_database(dir.path(), OPERATION_ID, console().as_ref())
+      .expect("recovery runs");
     assert_eq!(recovered, recorded);
     assert_eq!(
       live_generation(&dir.path().join(DATABASE_FILENAME)),
@@ -605,10 +699,7 @@ mod tests {
     assert_eq!(live_title(dir.path()).await, "Recorded");
     // The decoy is untouched and the operation is terminal.
     assert!(newer.exists());
-    let operation = ledger
-      .find("11111111-1111-4111-8111-111111111111")
-      .expect("read")
-      .expect("present");
+    let operation = ledger.find(OPERATION_ID).expect("read").expect("present");
     assert_eq!(operation.stage, LedgerStage::Failed);
   }
 
@@ -647,12 +738,7 @@ mod tests {
     }];
     let quarantine_name = "rtwiki.restore-quarantine-resume";
     ledger
-      .record_quarantine(
-        "11111111-1111-4111-8111-111111111111",
-        quarantine_name,
-        &manifest,
-        "t",
-      )
+      .record_quarantine(OPERATION_ID, quarantine_name, &manifest, "t")
       .expect("plan");
 
     // The interrupted attempt: the live file is already quarantined and a
@@ -662,9 +748,8 @@ mod tests {
     std::fs::rename(&live, quarantine.join(DATABASE_FILENAME)).expect("moved");
     std::fs::copy(&partial_source, &live).expect("partial destination");
 
-    let recovered = recover_recorded_database(dir.path(), console().as_ref())
-      .expect("the manifest comparison resumes")
-      .expect("a recovery was recorded");
+    let recovered = recover_recorded_database(dir.path(), OPERATION_ID, console().as_ref())
+      .expect("the manifest comparison resumes");
     assert_eq!(recovered, preserved);
     // The quarantined database is kept, and the destination is the recorded one.
     assert!(quarantine.join(DATABASE_FILENAME).is_file());
@@ -719,12 +804,7 @@ mod tests {
     let manifest = current_live_manifest(dir.path()).expect("live manifest");
     let quarantine_name = "rtwiki.restore-quarantine-r6";
     ledger
-      .record_quarantine(
-        "11111111-1111-4111-8111-111111111111",
-        quarantine_name,
-        &manifest,
-        "t",
-      )
+      .record_quarantine(OPERATION_ID, quarantine_name, &manifest, "t")
       .expect("plan");
     let quarantine = dir.path().join(quarantine_name);
     std::fs::create_dir_all(&quarantine).expect("quarantine");
@@ -736,9 +816,8 @@ mod tests {
     std::fs::write(&live, &rogue_destination).expect("rogue destination");
     std::fs::write(with_suffix(&live, "-wal"), b"rogue wal").expect("rogue wal");
 
-    let recovered = recover_recorded_database(dir.path(), console().as_ref())
-      .expect("recovery runs")
-      .expect("a recovery was recorded");
+    let recovered = recover_recorded_database(dir.path(), OPERATION_ID, console().as_ref())
+      .expect("recovery runs");
     assert_eq!(recovered, preserved);
 
     // Both rogue files are preserved byte for byte - nothing was deleted.
@@ -760,10 +839,7 @@ mod tests {
     assert_eq!(live_title(dir.path()).await, "Recorded");
     // The recovery phase is durable, and the terminal settlement never
     // overwrites it.
-    let operation = ledger
-      .find("11111111-1111-4111-8111-111111111111")
-      .expect("read")
-      .expect("present");
+    let operation = ledger.find(OPERATION_ID).expect("read").expect("present");
     assert_eq!(operation.stage, LedgerStage::Failed);
     assert_eq!(
       operation.phase,
@@ -802,12 +878,7 @@ mod tests {
     let manifest = current_live_manifest(dir.path()).expect("live manifest");
     let quarantine_name = "rtwiki.restore-quarantine-journal";
     ledger
-      .record_quarantine(
-        "11111111-1111-4111-8111-111111111111",
-        quarantine_name,
-        &manifest,
-        "t",
-      )
+      .record_quarantine(OPERATION_ID, quarantine_name, &manifest, "t")
       .expect("plan");
     let quarantine = dir.path().join(quarantine_name);
     std::fs::create_dir_all(&quarantine).expect("quarantine");
@@ -820,9 +891,8 @@ mod tests {
     let journal_bytes = b"hot rollback journal".to_vec();
     std::fs::write(&journal, &journal_bytes).expect("rogue journal");
 
-    let recovered = recover_recorded_database(dir.path(), console().as_ref())
-      .expect("recovery runs")
-      .expect("a recovery was recorded");
+    let recovered = recover_recorded_database(dir.path(), OPERATION_ID, console().as_ref())
+      .expect("recovery runs");
     assert_eq!(recovered, preserved);
 
     // Preserved byte for byte under the live-path quarantine, and durable in
@@ -838,10 +908,7 @@ mod tests {
       !journal.exists(),
       "the journal is moved away from the live path"
     );
-    let operation = ledger
-      .find("11111111-1111-4111-8111-111111111111")
-      .expect("read")
-      .expect("present");
+    let operation = ledger.find(OPERATION_ID).expect("read").expect("present");
     let recorded = operation
       .recovery_manifest
       .expect("the preserved files are recorded");
@@ -886,7 +953,7 @@ mod tests {
     // Replace the recorded file with the decoy carrying the exact same generation.
     std::fs::copy(&decoy, &recorded).expect("overwrite with decoy");
 
-    let err = recover_recorded_database(dir.path(), console().as_ref())
+    let err = recover_recorded_database(dir.path(), OPERATION_ID, console().as_ref())
       .expect_err("tampered preserved file must be rejected");
     assert!(
       err.contains("size/SHA-256"),
@@ -929,7 +996,7 @@ mod tests {
     let quarantine_name = "rtwiki.restore-quarantine-extra";
     ledger
       .record_quarantine(
-        "11111111-1111-4111-8111-111111111111",
+        OPERATION_ID,
         quarantine_name,
         &[ManifestEntry {
           name: DATABASE_FILENAME.to_string(),
@@ -945,7 +1012,7 @@ mod tests {
     std::fs::rename(&live, quarantine.join(DATABASE_FILENAME)).expect("moved");
     std::fs::write(quarantine.join("unexpected-extra.bin"), b"rogue").expect("extra file");
 
-    let err = recover_recorded_database(dir.path(), console().as_ref())
+    let err = recover_recorded_database(dir.path(), OPERATION_ID, console().as_ref())
       .expect_err("unexpected file in completed quarantine must fail closed");
     assert!(
       err.contains("unexpected file"),
@@ -983,7 +1050,7 @@ mod tests {
         .expect("half-recorded plan");
     }
 
-    let err = recover_recorded_database(dir.path(), console().as_ref())
+    let err = recover_recorded_database(dir.path(), OPERATION_ID, console().as_ref())
       .expect_err("half-recorded quarantine must fail closed");
     assert!(
       err.contains("quarantine"),
@@ -1023,7 +1090,7 @@ mod tests {
     let quarantine_name = "rtwiki.restore-quarantine-step5";
     ledger
       .record_quarantine(
-        "11111111-1111-4111-8111-111111111111",
+        OPERATION_ID,
         quarantine_name,
         &[ManifestEntry {
           name: DATABASE_FILENAME.to_string(),
@@ -1041,14 +1108,13 @@ mod tests {
     std::fs::write(&live, b"truncated corrupt partial").expect("corrupt live");
     std::fs::write(with_suffix(&live, "-wal"), b"stale wal").expect("stale wal");
 
-    let recovered = recover_recorded_database(dir.path(), console().as_ref())
-      .expect("Step 5 retry clears corrupt leftover")
-      .expect("recovery ran");
+    let recovered = recover_recorded_database(dir.path(), OPERATION_ID, console().as_ref())
+      .expect("Step 5 retry clears corrupt leftover");
     assert_eq!(recovered, preserved);
     assert_eq!(live_title(dir.path()).await, "Recorded");
     assert_eq!(
       ledger
-        .find("11111111-1111-4111-8111-111111111111")
+        .find(OPERATION_ID)
         .expect("read")
         .expect("present")
         .stage,
@@ -1100,17 +1166,11 @@ mod tests {
     );
     let quarantine_name = "rtwiki.restore-quarantine-journal-together";
     ledger
-      .record_quarantine(
-        "11111111-1111-4111-8111-111111111111",
-        quarantine_name,
-        &manifest,
-        "t",
-      )
+      .record_quarantine(OPERATION_ID, quarantine_name, &manifest, "t")
       .expect("plan");
 
-    let recovered = recover_recorded_database(dir.path(), console().as_ref())
-      .expect("recovery runs")
-      .expect("a recovery was recorded");
+    let recovered = recover_recorded_database(dir.path(), OPERATION_ID, console().as_ref())
+      .expect("recovery runs");
     assert_eq!(recovered, preserved);
 
     let quarantine = dir.path().join(quarantine_name);
@@ -1133,5 +1193,49 @@ mod tests {
       live_generation(&live),
       GenerationState::Value("generation-recorded".to_string())
     );
+  }
+
+  /// Two unresolved operations with recovery evidence are ambiguous: the
+  /// selection refuses instead of ordering them, and the dialog therefore has
+  /// no operation to offer. An exact operation id (which only startup can
+  /// name) is still read by id rather than reselected.
+  #[tokio::test]
+  async fn several_operations_with_recovery_evidence_are_refused_as_ambiguous() {
+    let dir = TempDir::new("ambiguous");
+    let first = dir.path().join("rtwiki.pre-restore-first.sqlite");
+    let second = dir.path().join("rtwiki.pre-restore-second.sqlite");
+    make_preserved(dir.path(), "First", "generation-first", &first).await;
+    make_preserved(dir.path(), "Second", "generation-second", &second).await;
+
+    let ledger = ControlLedger::init_new(dir.path()).expect("ledger");
+    let mut first_record = unresolved_record(&first, "generation-first", "generation-a");
+    first_record.operation_id = OPERATION_ID.to_string();
+    ledger.record_accepted(&first_record).expect("first record");
+    ledger
+      .record_quarantine(OPERATION_ID, "rtwiki.restore-quarantine-first", &[], "t")
+      .expect("first quarantine");
+    let mut second_record = unresolved_record(&second, "generation-second", "generation-b");
+    second_record.operation_id = "22222222-2222-4222-8222-222222222222".to_string();
+    ledger
+      .record_accepted(&second_record)
+      .expect("second record");
+    ledger
+      .record_quarantine(
+        &second_record.operation_id,
+        "rtwiki.restore-quarantine-second",
+        &[],
+        "t",
+      )
+      .expect("second quarantine");
+
+    let error = recorded_recovery(dir.path()).expect_err("the selection is ambiguous");
+    assert!(error.contains(OPERATION_ID), "{error}");
+    assert!(error.contains(&second_record.operation_id), "{error}");
+
+    // The exact id is authoritative: execution reads that operation, it never
+    // re-runs the selection.
+    let exact = recorded_recovery_for(dir.path(), OPERATION_ID).expect("exact id");
+    assert_eq!(exact.operation_id, OPERATION_ID);
+    assert_eq!(exact.preserved_filename, "rtwiki.pre-restore-first.sqlite");
   }
 }

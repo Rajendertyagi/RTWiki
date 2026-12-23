@@ -18,6 +18,7 @@ use super::ledger::{
   RestoreOperationRecord,
 };
 use super::leftovers::{has_any_restore_artifacts, has_unresolved_restore_evidence};
+use super::recovery::select_recovery_operation;
 use super::verify::prove_database;
 use crate::core::config::DATABASE_FILENAME;
 use crate::core::logging::{LogContext, Logger};
@@ -84,39 +85,29 @@ fn has_restore_evidence(data_dir: &Path, generation: &GenerationState) -> bool {
 /// be resumed before the live database may be opened at all. The decision
 /// uses the control ledger alone.
 ///
-/// Every unresolved operation is inspected, not only the newest: the reader
-/// deliberately permits several unresolved rows across crashes, and an older
-/// row's unfinished quarantine still pinned live files byte-for-byte, so it
-/// always wins. A `NeedsRecovery` operation also has a recovery pending when
-/// its last phase may already have been destructive (preserving or later) or
-/// when a recovery artifact is recorded. A pre-destructive operation with no
-/// recorded artifact is deliberately left to the matrix: R2 settles it as an
-/// unsuccessful restore when the original database proves intact, and recovery
-/// has nothing recorded to restore.
+/// The operation is the one [`select_recovery_operation`] chooses - the same
+/// function the recovery dialog and execution derive from, so startup can
+/// never refuse on one operation while recovery acts on another. Every
+/// unresolved operation is inspected, not only the newest: an older row's
+/// unfinished quarantine still pinned live files byte-for-byte. Several
+/// operations with recovery evidence are ambiguous and refuse startup.
 fn decide_unfinished_recovery(ledger: &ControlLedgerRead) -> Option<StartupDecision> {
   let ControlLedgerRead::Ready(snapshot) = ledger else {
     return None;
   };
-  let operation = snapshot
-    .operations
-    .iter()
-    .filter(|operation| operation.stage.is_unresolved())
-    .find(|operation| {
-      let quarantine_unfinished =
-        operation.quarantine_filename.is_some() || operation.manifest.is_some();
-      let recovery_pending = operation.stage == LedgerStage::NeedsRecovery
-        && (operation.recovery_manifest.is_some()
-          || !operation.phase.is_pre_destructive()
-          || operation.preserved_filename.is_some());
-      quarantine_unfinished || recovery_pending
-    })?;
-  Some(StartupDecision::RecoveryRequired {
-    operation_id: Some(operation.operation_id.clone()),
-    detail: format!(
-      "Restore operation {} has an unfinished recovery ({}). It must be resumed before RTWiki reads the live database.",
-      operation.operation_id, operation.stage
-    ),
-  })
+  match select_recovery_operation(snapshot) {
+    Ok(Some(operation)) => Some(StartupDecision::RecoveryRequired {
+      operation_id: Some(operation.operation_id.clone()),
+      detail: format!(
+        "Restore operation {} has an unfinished recovery ({}). It must be resumed before RTWiki reads the live database.",
+        operation.operation_id, operation.stage
+      ),
+    }),
+    Ok(None) => None,
+    // Several operations with recovery evidence: the selection refuses to
+    // order them, and startup must not pick one by row order.
+    Err(detail) => Some(StartupDecision::FailClosed { detail }),
+  }
 }
 
 /// A ledger that cannot be read - including one that is missing - never
@@ -1195,6 +1186,29 @@ mod tests {
           operation_id: Some(ref id),
           ..
         } if id == "op-older"
+      ),
+      "{decision:?}"
+    );
+  }
+
+  /// R1: two unresolved operations that both carry recovery evidence are
+  /// ambiguous. The one selection refuses them rather than ordering by row,
+  /// and startup fails closed with both ids named.
+  #[test]
+  fn r1_several_unresolved_quarantines_are_refused_as_ambiguous() {
+    let dir = dir();
+    let mut first = operation("op-first", LedgerStage::Restoring, "o1", "r1");
+    first.quarantine_filename = Some("rtwiki.restore-quarantine-1".to_string());
+    let mut second = operation("op-second", LedgerStage::Restoring, "o2", "r2");
+    second.quarantine_filename = Some("rtwiki.restore-quarantine-2".to_string());
+    let decision = reconcile_startup_with(dir.path(), snapshot(vec![second, first]), |_| {
+      panic!("the live database must not be opened while recovery evidence is ambiguous")
+    });
+    assert!(
+      matches!(
+        decision,
+        StartupDecision::FailClosed { ref detail }
+          if detail.contains("op-first") && detail.contains("op-second")
       ),
       "{decision:?}"
     );

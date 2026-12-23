@@ -111,7 +111,9 @@ pub use perform::{
 pub use reconciliation::{
   apply_startup_decision, decide_startup, reconcile_startup, StartupDecision,
 };
-pub use recovery::{recorded_recovery, recover_recorded_database, RecordedRecovery};
+pub use recovery::{
+  recorded_recovery, recorded_recovery_for, recover_recorded_database, RecordedRecovery,
+};
 pub use staging::{stage_backup, StageFailure, StagedCandidate, RESTORE_STAGING_FILENAME};
 pub use types::{
   default_restore_deadline, pre_restore_path, pre_restore_stamp, unique_pre_restore_path,
