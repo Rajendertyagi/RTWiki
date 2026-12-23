@@ -1188,6 +1188,11 @@ mod tests {
     );
     record.stage = LedgerStage::Restoring;
     record.phase = ExecutionPhase::Restoring;
+    // A restoring row always carries the preserved identity the copy starts
+    // from; the ledger refuses an active record without it.
+    record.preserved_filename = Some("rtwiki.pre-restore-fixture.sqlite".to_string());
+    record.preserved_sha256 = Some("a".repeat(64));
+    record.preserved_size = Some(1);
     ledger.record_accepted(&record).expect("record");
 
     let operation = RestoreOperation::with_id(dir.path().to_path_buf(), operation_id.to_string());

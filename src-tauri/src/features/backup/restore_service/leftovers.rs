@@ -114,16 +114,27 @@ fn is_unresolved_artifact(name: &str) -> bool {
 
 /// Whether unresolved restore evidence exists on disk, independent of the
 /// control ledger. Startup decides with this before it opens SQLite: when the
-/// ledger cannot be read, these artifacts are the only sign that an unfinished
-/// quarantine may have pinned live files byte-for-byte.
-pub fn has_unresolved_restore_evidence(data_dir: &Path) -> bool {
-  let Ok(entries) = std::fs::read_dir(data_dir) else {
-    return false;
+/// ledger cannot be read or is missing, these artifacts are the only sign that
+/// an unfinished quarantine may have pinned live files byte-for-byte.
+///
+/// `Err` when the directory exists but cannot be inspected: the caller treats
+/// that as uncertainty (evidence may exist), never as its absence. A directory
+/// that does not exist yet (a first run before it is created) holds no
+/// artifacts, so `NotFound` is a definite "no evidence", not a failure.
+pub fn has_unresolved_restore_evidence(data_dir: &Path) -> Result<bool, String> {
+  let entries = match std::fs::read_dir(data_dir) {
+    Ok(entries) => entries,
+    Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+    Err(err) => return Err(format!("the data directory cannot be listed: {err}")),
   };
-  entries.flatten().any(|entry| {
+  for entry in entries {
+    let entry = entry.map_err(|err| format!("the data directory cannot be listed: {err}"))?;
     let name = entry.file_name();
-    is_unresolved_artifact(&name.to_string_lossy())
-  })
+    if is_unresolved_artifact(&name.to_string_lossy()) {
+      return Ok(true);
+    }
+  }
+  Ok(false)
 }
 
 /// Whether `data_dir` contains any restore artifact (preserved snapshot,

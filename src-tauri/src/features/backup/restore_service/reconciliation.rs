@@ -114,27 +114,38 @@ fn decide_unfinished_recovery(ledger: &ControlLedgerRead) -> Option<StartupDecis
   })
 }
 
-/// A ledger that cannot be read never authorizes opening the live database
-/// while unresolved restore artifacts exist on disk: opening it can
-/// checkpoint and delete the WAL/SHM files an unfinished quarantine pinned
-/// byte-for-byte. The ordinary degraded start (serve with restores disabled)
-/// applies only when no such evidence exists.
+/// A ledger that cannot be read - including one that is missing - never
+/// authorizes opening the live database while unresolved restore artifacts
+/// exist on disk: opening it can checkpoint and delete the WAL/SHM files an
+/// unfinished quarantine pinned byte-for-byte. The ordinary degraded start
+/// (serve with restores disabled) applies only when no such evidence exists.
+///
+/// A directory that cannot be inspected is uncertainty, not the absence of
+/// evidence: the guard refuses rather than conclude that no quarantine exists.
 fn decide_unreadable_ledger_with_evidence(
   data_dir: &Path,
   ledger: &ControlLedgerRead,
 ) -> Option<StartupDecision> {
   let detail = match ledger {
-    ControlLedgerRead::Unusable(detail) | ControlLedgerRead::Uninitialized(detail) => detail,
-    ControlLedgerRead::Absent | ControlLedgerRead::Ready(_) => return None,
+    ControlLedgerRead::Unusable(detail) | ControlLedgerRead::Uninitialized(detail) => {
+      format!("The restore control ledger cannot be read ({detail})")
+    }
+    ControlLedgerRead::Absent => "The restore control ledger is missing".to_string(),
+    ControlLedgerRead::Ready(_) => return None,
   };
-  if !has_unresolved_restore_evidence(data_dir) {
-    return None;
+  match has_unresolved_restore_evidence(data_dir) {
+    Ok(false) => None,
+    Ok(true) => Some(StartupDecision::FailClosed {
+      detail: format!(
+        "{detail} and unresolved restore files exist (a quarantine directory, a staged candidate or a partial copy). RTWiki will not open the live database until they are resolved."
+      ),
+    }),
+    Err(scan) => Some(StartupDecision::FailClosed {
+      detail: format!(
+        "{detail} and the restore files cannot be inspected ({scan}). RTWiki will not open the live database because it cannot prove that no unfinished quarantine pinned it."
+      ),
+    }),
   }
-  Some(StartupDecision::FailClosed {
-    detail: format!(
-      "The restore control ledger cannot be read ({detail}) and unresolved restore files exist (a quarantine directory, a staged candidate or a partial copy). RTWiki will not open the live database until they are resolved."
-    ),
-  })
 }
 
 /// Runs the §7.2 matrix over the current files. Read-only: nothing is created,
@@ -551,7 +562,10 @@ mod tests {
     };
     // The copy/verify stages and a success are only legal after the preserved
     // identity is recorded; the ledger refuses them without it.
-    if matches!(stage, LedgerStage::Verifying | LedgerStage::Succeeded) {
+    if matches!(
+      stage,
+      LedgerStage::Restoring | LedgerStage::Verifying | LedgerStage::Succeeded
+    ) {
       record.preserved_filename = Some("rtwiki.pre-restore-fixture.sqlite".to_string());
       record.preserved_sha256 = Some("a".repeat(64));
       record.preserved_size = Some(1);
@@ -1355,6 +1369,71 @@ mod tests {
           restore_disabled: Some(_)
         }
       ),
+      "{decision:?}"
+    );
+  }
+
+  /// A missing ledger never authorizes opening the live database while
+  /// unresolved restore files exist: a read can checkpoint and delete the
+  /// WAL/SHM an unfinished quarantine pinned byte-for-byte.
+  #[test]
+  fn an_absent_ledger_with_unresolved_evidence_never_reads_the_live_database() {
+    for artifact in [
+      "rtwiki.restore-quarantine-1",
+      super::super::staging::RESTORE_STAGING_FILENAME,
+      super::super::file_ops::RESTORE_PARTIAL_FILENAME,
+    ] {
+      let dir = dir();
+      let path = dir.path().join(artifact);
+      if artifact.starts_with(super::super::leftovers::RESTORE_QUARANTINE_PREFIX) {
+        std::fs::create_dir_all(&path).expect("quarantine dir");
+      } else {
+        std::fs::write(&path, b"artifact").expect("artifact file");
+      }
+      let decision = reconcile_startup_with(dir.path(), ControlLedgerRead::Absent, |_| {
+        panic!("the live database must not be opened while unresolved files exist")
+      });
+      assert!(
+        matches!(decision, StartupDecision::FailClosed { .. }),
+        "{artifact}: {decision:?}"
+      );
+    }
+  }
+
+  /// A missing ledger with no restore files is still the fresh-install path:
+  /// the matrix reads the live database and proceeds exactly as before.
+  #[test]
+  fn an_absent_ledger_without_artifacts_still_proceeds() {
+    let dir = dir();
+    let called = std::cell::Cell::new(false);
+    let decision = reconcile_startup_with(dir.path(), ControlLedgerRead::Absent, |_| {
+      called.set(true);
+      GenerationState::Baseline
+    });
+    assert!(
+      called.get(),
+      "an ordinary fresh start reads the live database"
+    );
+    assert_eq!(
+      decision,
+      StartupDecision::Proceed {
+        restore_disabled: None
+      }
+    );
+  }
+
+  /// A directory that cannot be inspected is uncertainty, not the absence of
+  /// evidence: the guard refuses and never opens the live database.
+  #[test]
+  fn an_uninspectable_data_directory_is_treated_as_evidence() {
+    let dir = dir();
+    let not_a_directory = dir.path().join("not-a-directory");
+    std::fs::write(&not_a_directory, b"a file where the data directory belongs").expect("blocker");
+    let decision = reconcile_startup_with(&not_a_directory, ControlLedgerRead::Absent, |_| {
+      panic!("the live database must not be opened when the restore files cannot be inspected")
+    });
+    assert!(
+      matches!(decision, StartupDecision::FailClosed { .. }),
       "{decision:?}"
     );
   }

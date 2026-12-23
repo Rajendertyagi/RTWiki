@@ -177,6 +177,16 @@ fn e2_real_subprocess_kill_mid_copy_rolls_back() {
   );
   rec.stage = LedgerStage::Restoring;
   rec.phase = ExecutionPhase::Restoring;
+  // The copy only starts after the preserved identity is durable: a real
+  // restoring row always carries it, and the ledger refuses one that does not.
+  let preserved = data_dir.join("rtwiki.pre-restore-e2.sqlite");
+  std::fs::copy(&live, &preserved).expect("preserved snapshot");
+  let (size, sha256) =
+    rtwiki_lib::features::backup::restore_service::file_size_and_sha256(&preserved)
+      .expect("preserved identity");
+  rec.preserved_filename = Some("rtwiki.pre-restore-e2.sqlite".to_string());
+  rec.preserved_sha256 = Some(sha256);
+  rec.preserved_size = Some(size);
   ledger.record_accepted(&rec).expect("accepted");
 
   let mut child = spawn_child_and_wait_ready("e2_child_mid_copy_kill", &data_dir);

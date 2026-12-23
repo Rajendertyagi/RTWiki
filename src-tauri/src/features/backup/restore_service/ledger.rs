@@ -606,6 +606,9 @@ fn validate_manifest(label: &str, entries: &[ManifestEntry]) -> Result<(), Strin
 /// - a quarantine plan is all-or-none, restores from a preserved identity,
 ///   and both manifests are well formed;
 /// - `recovering` and a recovery manifest exist together;
+/// - an active `restoring`/`verifying` record has the preserved identity the
+///   copy starts from, and a recovery manifest has both that identity and the
+///   quarantine plan it records into;
 /// - a successful outcome has a preserved identity and a restored
 ///   generation distinct from the original.
 ///
@@ -692,6 +695,36 @@ fn validate_operation(operation: &RestoreOperationRecord) -> Result<(), String> 
     // identity is durable. A success without it is a history that cannot be
     // recovered from and is refused like any other malformed row.
     return Err("a successful operation has no preserved database identity".to_string());
+  }
+  if matches!(
+    operation.stage,
+    LedgerStage::Restoring | LedgerStage::Verifying
+  ) && !preserved
+  {
+    // The same invariant for an active record: the writer's stage predicate
+    // only lets the copy/verify stages be reached once the preserved identity
+    // is durable, so a row that carries one of them without it was not written
+    // by this build's pipeline and cannot be recovered from.
+    return Err(format!(
+      "the active operation at '{}' has no preserved database identity",
+      operation.stage
+    ));
+  }
+  if operation.recovery_manifest.is_some() {
+    // Recovery rebuilds the destination from the preserved snapshot and
+    // records the live-path files into the quarantine, so both must already
+    // be recorded - the writer enforces the same prerequisites.
+    if !preserved {
+      return Err(
+        "a recovery manifest exists without the preserved database identity it restores"
+          .to_string(),
+      );
+    }
+    if operation.quarantine_filename.is_none() {
+      return Err(
+        "a recovery manifest exists without the quarantine plan it records into".to_string(),
+      );
+    }
   }
 
   match stage_rank(operation.stage) {
@@ -1118,6 +1151,10 @@ impl ControlLedger {
   /// durable recovery manifest, in one transaction. The phase is distinct from
   /// `restoring` (the normal restore copy) and terminal writes never overwrite
   /// it. Returns the merged manifest.
+  ///
+  /// Recovery restores the preserved snapshot and records into an existing
+  /// quarantine, so a row without either durable prerequisite is refused -
+  /// the read contract refuses the same row.
   pub fn record_recovery(
     &self,
     operation_id: &str,
@@ -1172,7 +1209,10 @@ impl ControlLedger {
         })?;
         let changed = conn.execute(
           "UPDATE restore_operations SET phase = ?4, recovery_manifest = ?2, updated_at = ?3 \
-           WHERE operation_id = ?1 AND stage NOT IN ('succeeded', 'failed')",
+           WHERE operation_id = ?1 AND stage NOT IN ('succeeded', 'failed') \
+             AND preserved_filename IS NOT NULL AND preserved_sha256 IS NOT NULL \
+             AND preserved_size IS NOT NULL \
+             AND quarantine_filename IS NOT NULL AND manifest IS NOT NULL",
           params![
             operation_id,
             manifest,
@@ -1398,6 +1438,21 @@ mod tests {
         "t",
       )
       .expect("preserved identity");
+  }
+
+  /// An operation that reached the copy stage and then failed: the state
+  /// exceptional recovery starts from, with the preserved identity durable.
+  fn needing_recovery(ledger: &ControlLedger, id: &str) {
+    ledger
+      .record_accepted(&record(id, LedgerStage::Accepted))
+      .expect("accepted");
+    preserve(ledger, id);
+    ledger
+      .update_stage(id, LedgerStage::Restoring, None, "t0")
+      .expect("restoring");
+    ledger
+      .record_terminal(id, LedgerStage::NeedsRecovery, Some("copy failed"), "t0")
+      .expect("needs recovery");
   }
 
   #[test]
@@ -1756,13 +1811,23 @@ mod tests {
   fn r6_recovery_phase_manifest_merges_and_survives_settlement() {
     let dir = TempDir::new("r6-phase");
     let ledger = ControlLedger::init_new(dir.path()).expect("init");
+    needing_recovery(&ledger, "op-1");
     ledger
-      .record_accepted(&record("op-1", LedgerStage::NeedsRecovery))
-      .expect("accepted");
+      .record_quarantine(
+        "op-1",
+        "rtwiki.restore-quarantine-1",
+        &[ManifestEntry {
+          name: DATABASE_FILENAME.to_string(),
+          size: 5,
+          sha256: "dd".repeat(32),
+        }],
+        "t0",
+      )
+      .expect("quarantine plan");
     let first = ManifestEntry {
       name: DATABASE_FILENAME.to_string(),
       size: 1,
-      sha256: "aa".to_string(),
+      sha256: "aa".repeat(32),
     };
     assert_eq!(
       ledger
@@ -1773,7 +1838,7 @@ mod tests {
     let second = ManifestEntry {
       name: format!("{DATABASE_FILENAME}-wal"),
       size: 2,
-      sha256: "bb".to_string(),
+      sha256: "bb".repeat(32),
     };
     let merged = ledger
       .record_recovery("op-1", std::slice::from_ref(&second), "t2")
@@ -1795,16 +1860,17 @@ mod tests {
     // A conflicting identity for an already recorded name is refused.
     let other = TempDir::new("r6-conflict");
     let other_ledger = ControlLedger::init_new(other.path()).expect("init");
+    needing_recovery(&other_ledger, "op-2");
     other_ledger
-      .record_accepted(&record("op-2", LedgerStage::NeedsRecovery))
-      .expect("accepted");
+      .record_quarantine("op-2", "rtwiki.restore-quarantine-2", &[], "t0")
+      .expect("quarantine plan");
     other_ledger
       .record_recovery("op-2", std::slice::from_ref(&first), "t1")
       .expect("recorded");
     let conflicting = ManifestEntry {
       name: DATABASE_FILENAME.to_string(),
       size: 9,
-      sha256: "zz".to_string(),
+      sha256: "cc".repeat(32),
     };
     assert!(
       other_ledger
@@ -1812,6 +1878,158 @@ mod tests {
         .is_err(),
       "a different identity for the same recorded name must be refused"
     );
+  }
+
+  /// The copy/verify stages carry the preserved identity on both sides of the
+  /// contract: the writer cannot reach them without it, and the reader refuses
+  /// an active row that was injected without it.
+  #[test]
+  fn an_active_restoring_or_verifying_record_without_preservation_is_refused_on_read_and_write() {
+    for stage in [LedgerStage::Restoring, LedgerStage::Verifying] {
+      // Write side: neither a direct record nor a stage update can write it.
+      let write_dir = TempDir::new(&format!("active-write-{stage}"));
+      let write_ledger = ControlLedger::init_new(write_dir.path()).expect("init");
+      let mut malformed = record("op-malformed", stage);
+      malformed.phase = ExecutionPhase::from_stage(stage).expect("an execution stage");
+      assert!(
+        write_ledger.record_accepted(&malformed).is_err(),
+        "a {stage} record without the preserved identity must not be written"
+      );
+      write_ledger
+        .record_accepted(&record("op-1", LedgerStage::Accepted))
+        .expect("accepted");
+      assert!(
+        write_ledger
+          .update_stage("op-1", stage, None, "t1")
+          .is_err(),
+        "{stage} must not be reached without the preserved identity"
+      );
+
+      // Read side: the same row written directly is unusable history.
+      let read_dir = TempDir::new(&format!("active-read-{stage}"));
+      let read_ledger = ControlLedger::init_new(read_dir.path()).expect("init");
+      read_ledger
+        .record_accepted(&record("op-1", LedgerStage::Accepted))
+        .expect("accepted");
+      corrupt_row(
+        read_dir.path(),
+        &format!(
+          "UPDATE restore_operations SET stage = '{stage}', phase = '{stage}' \
+           WHERE operation_id = 'op-1'"
+        ),
+      );
+      assert!(
+        matches!(
+          inspect_control_ledger(read_dir.path()),
+          ControlLedgerRead::Unusable(_)
+        ),
+        "{stage} without the preserved identity must be refused on read"
+      );
+      assert!(
+        ControlLedger::open_existing(read_dir.path()).is_err(),
+        "admission must refuse the same history"
+      );
+    }
+  }
+
+  /// Recovery restores the preserved snapshot and records into the
+  /// quarantine: both are prerequisites of the write, and the reader refuses a
+  /// row that carries a recovery manifest without them.
+  #[test]
+  fn a_recovery_without_its_preservation_or_quarantine_is_refused_on_read_and_write() {
+    let entries = vec![ManifestEntry {
+      name: DATABASE_FILENAME.to_string(),
+      size: 1,
+      sha256: "aa".repeat(32),
+    }];
+    let quarantine = vec![ManifestEntry {
+      name: DATABASE_FILENAME.to_string(),
+      size: 2,
+      sha256: "bb".repeat(32),
+    }];
+
+    // Write side: no preserved identity.
+    let no_preserved = TempDir::new("recovery-write-no-preserved");
+    let ledger = ControlLedger::init_new(no_preserved.path()).expect("init");
+    ledger
+      .record_accepted(&record("op-1", LedgerStage::NeedsRecovery))
+      .expect("accepted");
+    assert!(
+      ledger.record_recovery("op-1", &entries, "t1").is_err(),
+      "recovery without the preserved identity must be refused"
+    );
+
+    // Write side: preserved identity, but no quarantine plan.
+    let no_quarantine = TempDir::new("recovery-write-no-quarantine");
+    let ledger = ControlLedger::init_new(no_quarantine.path()).expect("init");
+    ledger
+      .record_accepted(&record("op-1", LedgerStage::Accepted))
+      .expect("accepted");
+    preserve(&ledger, "op-1");
+    assert!(
+      ledger.record_recovery("op-1", &entries, "t1").is_err(),
+      "recovery without the quarantine plan must be refused"
+    );
+
+    // Read side: a recovery manifest without the preserved identity.
+    let read_no_preserved = TempDir::new("recovery-read-no-preserved");
+    let ledger = ControlLedger::init_new(read_no_preserved.path()).expect("init");
+    ledger
+      .record_accepted(&record("op-1", LedgerStage::NeedsRecovery))
+      .expect("accepted");
+    corrupt_row(
+      read_no_preserved.path(),
+      "UPDATE restore_operations SET phase = 'recovering', recovery_manifest = '[]' \
+       WHERE operation_id = 'op-1'",
+    );
+    assert!(
+      matches!(
+        inspect_control_ledger(read_no_preserved.path()),
+        ControlLedgerRead::Unusable(_)
+      ),
+      "a recovery manifest without the preserved identity must be refused on read"
+    );
+
+    // Read side: preserved identity, recovery manifest, but no quarantine.
+    let read_no_quarantine = TempDir::new("recovery-read-no-quarantine");
+    let ledger = ControlLedger::init_new(read_no_quarantine.path()).expect("init");
+    ledger
+      .record_accepted(&record("op-1", LedgerStage::Accepted))
+      .expect("accepted");
+    preserve(&ledger, "op-1");
+    corrupt_row(
+      read_no_quarantine.path(),
+      "UPDATE restore_operations SET phase = 'recovering', recovery_manifest = '[]' \
+       WHERE operation_id = 'op-1'",
+    );
+    assert!(
+      matches!(
+        inspect_control_ledger(read_no_quarantine.path()),
+        ControlLedgerRead::Unusable(_)
+      ),
+      "a recovery manifest without the quarantine plan must be refused on read"
+    );
+
+    // A fully recorded recovery history is readable and admitted.
+    let valid = TempDir::new("recovery-valid");
+    let ledger = ControlLedger::init_new(valid.path()).expect("init");
+    needing_recovery(&ledger, "op-1");
+    ledger
+      .record_quarantine("op-1", "rtwiki.restore-quarantine-1", &quarantine, "t1")
+      .expect("quarantine plan");
+    let merged = ledger
+      .record_recovery("op-1", &entries, "t2")
+      .expect("recovery");
+    assert_eq!(merged, entries);
+    match inspect_control_ledger(valid.path()) {
+      ControlLedgerRead::Ready(snapshot) => {
+        let operation = snapshot.find("op-1").expect("record");
+        assert_eq!(operation.phase, ExecutionPhase::Recovering);
+        assert_eq!(operation.recovery_manifest.as_ref(), Some(&entries));
+      }
+      other => panic!("a valid recovery history must be usable: {other:?}"),
+    }
+    ControlLedger::open_existing(valid.path()).expect("admission accepts the recovery history");
   }
 
   /// H4: retention pruning never deletes the newest `Succeeded` row even when
