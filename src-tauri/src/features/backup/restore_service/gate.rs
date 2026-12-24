@@ -89,6 +89,10 @@ struct GateState {
   in_restore: bool,
   /// Native settlement ownership: never cleared by `Drop`.
   settlement_owned: bool,
+  /// Set when the restore task's `JoinHandle` completed without releasing
+  /// settlement ownership (panic/cancel), so a timed-out reconciliation can
+  /// always be retried even after the handle has been consumed (`C1`).
+  reconcile_pending: bool,
   active_operation: Option<Arc<RestoreOperation>>,
   /// The last operation that owned the gate, retained after ownership release
   /// so panic/cancel reconciliation can complete waiters if the task was
@@ -98,6 +102,9 @@ struct GateState {
   active_worker: Option<Arc<DbWorker>>,
   swapping: bool,
   last_settlement: Option<RestoreSettlement>,
+  /// Operation ID that produced `last_settlement` so `wake_completed_last_operation`
+  /// never wakes a waiter with an unrelated operation's settlement (`H2`).
+  last_settled_operation_id: Option<String>,
 }
 
 struct GateInner {
@@ -144,11 +151,13 @@ impl RestoreGate {
           closed_uncommitted: false,
           in_restore: false,
           settlement_owned: false,
+          reconcile_pending: false,
           active_operation: None,
           last_operation: None,
           active_worker: None,
           swapping: false,
           last_settlement: None,
+          last_settled_operation_id: None,
         }),
         changed: Notify::new(),
         handle_slot: tokio::sync::Mutex::new(None),
@@ -218,6 +227,7 @@ impl RestoreGate {
     }
     state.in_restore = true;
     state.settlement_owned = true;
+    state.reconcile_pending = false;
     state.active_worker = Some(worker);
     state.active_operation = Some(Arc::clone(&operation));
     state.last_operation = Some(operation);
@@ -294,56 +304,76 @@ impl RestoreGate {
     Ok(guard)
   }
 
-  /// Bounded join of the handle in the slot. The handle is taken out before
-  /// awaiting (never held in slot across the await and never re-polled after
-  /// `Ready`); on timeout it is put back untouched. A panicked/cancelled join
-  /// triggers four-case reconciliation before returning.
+  /// Bounded, cancellation-safe join of the restore task handle (`C1`).
+  ///
+  /// Polls `slot.as_mut()` **in place** while holding the async `handle_slot`
+  /// mutex: cancelling this future drops only the guard, leaving `Some(handle)`
+  /// intact in the slot (never detaching the task). Once the handle completes,
+  /// it is cleared and abnormal/unreleased ownership is recorded via
+  /// `reconcile_pending` so subsequent retries still reconcile even when the
+  /// slot is empty.
   pub async fn join_restore_task(
     &self,
     budget: Duration,
   ) -> Result<bool, tokio::sync::TryLockError> {
     let mut slot = self.inner.handle_slot.lock().await;
-    let Some(mut handle) = slot.take() else {
-      return Ok(true);
+    let needs_reconcile = if let Some(handle) = slot.as_mut() {
+      match timeout(budget, handle).await {
+        Ok(join_res) => {
+          *slot = None;
+          let mut state = self.lock_state();
+          let pending = join_res.is_err() || state.settlement_owned;
+          if pending && state.settlement_owned {
+            state.reconcile_pending = true;
+          }
+          pending
+        }
+        Err(_elapsed) => return Ok(false),
+      }
+    } else {
+      let state = self.lock_state();
+      state.reconcile_pending || state.settlement_owned
     };
     drop(slot);
-    match timeout(budget, &mut handle).await {
-      Ok(Ok(())) => Ok(true),
-      Ok(Err(_join_err)) => Ok(self.reconcile_owned_restore(budget).await),
-      Err(_elapsed) => {
-        self.return_handle_to_slot(handle).await;
-        Ok(false)
-      }
+    if needs_reconcile {
+      Ok(self.reconcile_owned_restore(budget).await)
+    } else {
+      let last_operation = self.lock_state().last_operation.clone();
+      self.wake_completed_last_operation(last_operation);
+      Ok(true)
     }
   }
 
-  /// Joins a finished handle from the slot (bounded) and reconciles it if the
-  /// gate's settlement ownership was not cleanly released by the task.
+  /// Joins a finished handle **in place** (bounded) and reconciles it if the
+  /// gate's settlement ownership was not cleanly released by the task (`C1`).
+  /// Also retries pending reconciliation when a previous handle was already
+  /// consumed and its first reconciliation timed out.
   pub(crate) async fn reconcile_panicked_handle_slot(&self, budget: Duration) -> bool {
     let Ok(mut slot) = self.inner.handle_slot.try_lock() else {
       return false;
     };
-    let Some(mut handle) = slot.take() else {
-      return false;
+    let should_reconcile = if let Some(handle) = slot.as_mut() {
+      match timeout(budget.min(RECONCILE_SLICE_BUDGET), handle).await {
+        Ok(_res) => {
+          // Handle output consumed: clear slot and mark pending if still owned.
+          *slot = None;
+          let mut state = self.lock_state();
+          if state.settlement_owned {
+            state.reconcile_pending = true;
+          }
+          true
+        }
+        Err(_elapsed) => false,
+      }
+    } else {
+      let state = self.lock_state();
+      state.reconcile_pending && state.settlement_owned
     };
     drop(slot);
-    match timeout(budget.min(RECONCILE_SLICE_BUDGET), &mut handle).await {
-      Ok(_res) => {
-        // Handle output consumed: never place back into slot or poll again.
-        drop(handle);
-        self.reconcile_owned_restore(budget).await
-      }
-      Err(_elapsed) => {
-        self.return_handle_to_slot(handle).await;
-        false
-      }
-    }
-  }
-
-  async fn return_handle_to_slot(&self, handle: tokio::task::JoinHandle<()>) {
-    let mut slot = self.inner.handle_slot.lock().await;
-    if slot.is_none() {
-      *slot = Some(handle);
+    if should_reconcile {
+      self.reconcile_owned_restore(budget).await
+    } else {
+      false
     }
   }
 
@@ -352,15 +382,19 @@ impl RestoreGate {
   }
 
   /// Wakes any waiter parked on `last_operation` when settlement ownership was
-  /// already released (`!settlement_owned`), so neither panic reconciliation
-  /// (`M-A2`) nor reaping a finished handle for a subsequent restore (`S-3`)
-  /// can strand an `operation.wait()` caller.
+  /// already released (`!settlement_owned`), using only a settlement that
+  /// provably belongs to `last_operation` (`M-A2`, `S-3`, `H2`).
   fn wake_completed_last_operation(&self, last_operation: Option<Arc<RestoreOperation>>) {
     if let Some(operation) = last_operation {
-      if let Some(settlement) = operation
-        .settlement()
-        .or_else(|| self.inner.phase_tx.borrow().last_settlement().cloned())
-      {
+      let settlement = operation.settlement().or_else(|| {
+        let state = self.lock_state();
+        if state.last_settled_operation_id.as_deref() == Some(operation.id()) {
+          state.last_settlement.clone()
+        } else {
+          None
+        }
+      });
+      if let Some(settlement) = settlement {
         operation.complete(settlement);
       }
     }
@@ -423,6 +457,7 @@ impl RestoreGate {
         return;
       }
       state.settlement_owned = false;
+      state.reconcile_pending = false;
       state.in_restore = false;
       state.active_operation = None;
       state.active_worker = None;
@@ -540,8 +575,13 @@ impl RestoreGate {
   pub fn settle_and_release(&self, settlement: RestoreSettlement) {
     let removed = {
       let mut state = self.lock_state();
+      state.last_settled_operation_id = state
+        .active_operation
+        .as_ref()
+        .map(|op| op.id().to_string());
       state.last_settlement = Some(settlement.clone());
       state.settlement_owned = false;
+      state.reconcile_pending = false;
       state.in_restore = false;
       state.active_worker = None;
       let removed = state.active_operation.take();
@@ -566,9 +606,16 @@ impl RestoreGate {
     let removed = {
       let mut state = self.lock_state();
       if let Some(last) = new_last {
+        state.last_settled_operation_id = operation.map(|op| op.id().to_string()).or_else(|| {
+          state
+            .active_operation
+            .as_ref()
+            .map(|op| op.id().to_string())
+        });
         state.last_settlement = Some(last);
       }
       state.settlement_owned = false;
+      state.reconcile_pending = false;
       state.in_restore = false;
       state.active_worker = None;
       let matches_active = match (operation, state.active_operation.as_ref()) {

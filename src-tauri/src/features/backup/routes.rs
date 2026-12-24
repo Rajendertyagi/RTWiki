@@ -444,7 +444,12 @@ async fn post_restore(State(state): State<Arc<AppState>>, req: Request<Body>) ->
   let operation_id = match reply_rx.await {
     Ok(Ok(operation_id)) => operation_id,
     Ok(Err(error)) => return begin_restore_refusal(&state, &error),
-    Err(_) => return begin_restore_refusal(&state, &BeginRestoreError::RestoreStillRunning),
+    Err(_) => {
+      return begin_restore_refusal(
+        &state,
+        &BeginRestoreError::AcceptanceUnknown { operation_id },
+      );
+    }
   };
   state.logger.info(
     "Restore accepted",
@@ -503,6 +508,14 @@ fn begin_restore_refusal(state: &AppState, error: &BeginRestoreError) -> Respons
       StatusCode::CONFLICT,
       "restore-history-unavailable",
       json!({"kind": "restore-history-unavailable"}),
+    ),
+    // The acceptance reply channel closed before confirming refusal or 202:
+    // durable acceptance may already have committed (`H3`), so never misreport
+    // this as a 409 non-acceptance refusal.
+    BeginRestoreError::AcceptanceUnknown { operation_id } => (
+      StatusCode::SERVICE_UNAVAILABLE,
+      "acceptance-unknown",
+      json!({"kind": "acceptance-unknown", "operationId": operation_id}),
     ),
   };
   state.logger.warn(

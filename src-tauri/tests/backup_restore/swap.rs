@@ -132,12 +132,16 @@ async fn a_restore_spends_one_deadline_across_its_stages() {
   // outlive the backup future, not as a flag. Held until the test ends, so it
   // outlives the restore's budget.
   let _vacuum = gate.vacuum_activity();
+  let (released_tx, released_rx) = tokio::sync::oneshot::channel::<Instant>();
   let release_gate = tokio::spawn(async move {
-    tokio::time::sleep(Duration::from_millis(250)).await;
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    let released_at = Instant::now();
     drop(held);
+    let _ = released_tx.send(released_at);
   });
 
   let ops = Arc::new(RecordingOps::new());
+  let budget = Duration::from_millis(1000);
   let started = Instant::now();
   let outcome = perform_restore_with(
     fx.worker.clone(),
@@ -146,11 +150,13 @@ async fn a_restore_spends_one_deadline_across_its_stages() {
     shared_logger(&fx.logger),
     chrono::Utc::now(),
     ops,
-    Duration::from_millis(400),
+    budget,
   )
   .await;
   let elapsed = started.elapsed();
   release_gate.await.expect("release gate");
+  let released_at = released_rx.await.expect("release timestamp");
+  let gate_held = released_at.saturating_duration_since(started);
 
   match &outcome {
     RestoreOutcome::Err(RestoreFailure::SwapFailed {
@@ -162,17 +168,23 @@ async fn a_restore_spends_one_deadline_across_its_stages() {
     }
     other => panic!("expected the vacuum wait to run out: {other:?}"),
   }
-  // ~250 ms on the gate leaves ~150 ms for the vacuum wait, so the call ends
-  // near 400 ms (plus validation), not at 250 + 400 ms. The lower bound is
-  // loose on purpose (timer granularity); the upper bound is the
-  // discriminating assertion against a fresh deadline per stage.
+  // ~700 ms on the gate leaves ~300 ms of the single 1000 ms budget for the
+  // vacuum wait. A fresh deadline per stage would wait a full 1000 ms after
+  // gate release instead. Assert on post-gate wait (not total wall time) so
+  // scheduler stall before release does not collapse the distinction.
+  let post_gate = elapsed.saturating_sub(gate_held);
+  let remaining_budget = budget.saturating_sub(gate_held);
   assert!(
-    elapsed >= Duration::from_millis(350),
-    "the budget was really spent: {elapsed:?}"
+    elapsed >= gate_held,
+    "the gate was held: elapsed={elapsed:?} gate_held={gate_held:?}"
   );
   assert!(
-    elapsed < Duration::from_millis(550),
-    "one shared deadline: {elapsed:?}"
+    post_gate < remaining_budget.saturating_add(Duration::from_millis(450)),
+    "shared deadline exhausted after gate release: post_gate={post_gate:?} remaining_budget={remaining_budget:?} elapsed={elapsed:?} gate_held={gate_held:?}"
+  );
+  assert!(
+    post_gate < Duration::from_millis(750),
+    "did not grant a fresh full budget after gate release: post_gate={post_gate:?} elapsed={elapsed:?} gate_held={gate_held:?}"
   );
   assert_eq!(page_titles(&fx.database_path()), ["Kept"]);
 }

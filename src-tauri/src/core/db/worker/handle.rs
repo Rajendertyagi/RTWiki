@@ -141,6 +141,18 @@ impl DbWorker {
     self.core.close(deadline).await
   }
 
+  /// Bounded close that moves `guard` directly into `DbWorker`'s single
+  /// blocking join closure (no nested `spawn_blocking` + `Handle::block_on`,
+  /// `M1`). If the outer async future is cancelled mid-join, `guard` stays
+  /// alive until the blocking join exits; otherwise it is returned as `Some`.
+  pub(crate) async fn close_holding<G: Send + 'static>(
+    &self,
+    deadline: Duration,
+    guard: G,
+  ) -> (CloseResult, Option<G>) {
+    self.core.close_holding(deadline, guard).await
+  }
+
   /// Bounded shutdown of a consumed handle ([`DbWorker::close`] then
   /// drop). Returns the checkpoint result (busy is a reported failure,
   /// not an error and not a hang).
@@ -195,6 +207,16 @@ impl DbWorker {
   /// to the blocking startup task, exactly as [`DbWorker::reopen`] does.
   pub async fn reopen_fenced(&self, close_deadline: Duration) -> Result<()> {
     self.core.reopen_fenced(close_deadline).await
+  }
+
+  /// Fenced reopen that moves `guard` directly into `DbWorker`'s single
+  /// blocking join/startup closures (`M1`), avoiding nested blocking tasks.
+  pub(crate) async fn reopen_fenced_holding<G: Send + 'static>(
+    &self,
+    close_deadline: Duration,
+    guard: G,
+  ) -> (Result<()>, Option<G>) {
+    self.core.reopen_fenced_holding(close_deadline, guard).await
   }
 
   /// Promotes a privately reopened ([`DbWorker::reopen_fenced`]) worker from
@@ -456,18 +478,30 @@ impl WorkerCore {
   }
 
   async fn close(self: &Arc<Self>, deadline: Duration) -> CloseResult {
+    self.close_holding(deadline, ()).await.0
+  }
+
+  async fn close_holding<G: Send + 'static>(
+    self: &Arc<Self>,
+    deadline: Duration,
+    guard: G,
+  ) -> (CloseResult, Option<G>) {
     let started = Instant::now();
+    let mut guard = Some(guard);
     loop {
       let transition = match self.decide_close(started, deadline).await {
         Ok(transition) => transition,
-        Err(close) => return close,
+        Err(close) => return (close, guard),
       };
       match transition {
         Transition::Closed => {
-          return CloseResult {
-            full_save: FullSaveResult::success(),
-            closed: true,
-          };
+          return (
+            CloseResult {
+              full_save: FullSaveResult::success(),
+              closed: true,
+            },
+            guard,
+          );
         }
         Transition::Join((handle, done)) => {
           // Whatever was left of the deadline after waiting for another
@@ -476,28 +510,32 @@ impl WorkerCore {
             .checked_sub(started.elapsed())
             .unwrap_or(Duration::ZERO);
           let core = Arc::clone(self);
+          let held = guard.take();
           return match tokio::task::spawn_blocking(move || {
-            // The settlement lives here, not in the outer future: if that
-            // future is dropped at the await below, this task still runs and
-            // settles `Closing` (through the guard even on panic).
+            // The settlement and caller guard live here, not in the outer
+            // future: if that future is dropped at the await below, this task
+            // still runs and settles `Closing` before releasing `held` (`M1`).
             let mut settlement = JoinSettlement::new(core);
             let (close, detached) = join_bounded(handle, done, remaining);
             settlement.settle_after_join(detached);
-            close
+            (close, held)
           })
           .await
           {
-            Ok(close) => close,
+            Ok((close, held)) => (close, held),
             Err(_) => {
               // A task cancelled before it ran never joined, so its thread
               // handle and completion channel are gone; a panic was already
               // settled as unconfirmed by the guard. Both are unconfirmed
               // exits, and settling again is idempotent.
               self.settle_join_error();
-              CloseResult {
-                full_save: FullSaveResult::failure("database worker shutdown task failed"),
-                closed: false,
-              }
+              (
+                CloseResult {
+                  full_save: FullSaveResult::failure("database worker shutdown task failed"),
+                  closed: false,
+                },
+                None,
+              )
             }
           };
         }
@@ -506,21 +544,25 @@ impl WorkerCore {
             .checked_sub(started.elapsed())
             .unwrap_or(Duration::ZERO);
           let core = Arc::clone(self);
+          let held = guard.take();
           return match tokio::task::spawn_blocking(move || {
             let mut settlement = JoinSettlement::new(core);
             let (close, still_running) = wait_for_detached(done, remaining);
             settlement.settle_after_join(still_running);
-            close
+            (close, held)
           })
           .await
           {
-            Ok(close) => close,
+            Ok((close, held)) => (close, held),
             Err(_) => {
               self.settle_join_error();
-              CloseResult {
-                full_save: FullSaveResult::failure("database worker shutdown task failed"),
-                closed: false,
-              }
+              (
+                CloseResult {
+                  full_save: FullSaveResult::failure("database worker shutdown task failed"),
+                  closed: false,
+                },
+                None,
+              )
             }
           };
         }
@@ -796,39 +838,62 @@ impl WorkerCore {
   /// write is durable. Only a `Closed` handle can be fenced open; every
   /// other state follows the same refuse/wait rules as [`WorkerCore::reopen`].
   async fn reopen_fenced(self: &Arc<Self>, close_deadline: Duration) -> Result<()> {
+    self.reopen_fenced_holding(close_deadline, ()).await.0
+  }
+
+  async fn reopen_fenced_holding<G: Send + 'static>(
+    self: &Arc<Self>,
+    close_deadline: Duration,
+    guard: G,
+  ) -> (Result<()>, Option<G>) {
     let started = Instant::now();
+    let mut guard = Some(guard);
     loop {
-      match self.decide_reopen(started, close_deadline).await? {
+      let transition = match self.decide_reopen(started, close_deadline).await {
+        Ok(transition) => transition,
+        Err(err) => return (Err(err), guard),
+      };
+      match transition {
         Transition::Join((handle, done)) => {
           let remaining = close_deadline
             .checked_sub(started.elapsed())
             .unwrap_or(Duration::ZERO);
           let core = Arc::clone(self);
+          let held = guard.take();
           let close = match tokio::task::spawn_blocking(move || {
             let mut settlement = JoinSettlement::new(core);
             let (close, detached) = join_bounded(handle, done, remaining);
             settlement.settle_after_join(detached);
-            close
+            (close, held)
           })
           .await
           {
-            Ok(close) => close,
+            Ok((close, held)) => {
+              guard = held;
+              close
+            }
             Err(_) => {
               self.settle_join_error();
-              return Err(CoreError::WorkerNotClosed(
-                "database worker shutdown task failed; refusing to reopen fenced".to_string(),
-              ));
+              return (
+                Err(CoreError::WorkerNotClosed(
+                  "database worker shutdown task failed; refusing to reopen fenced".to_string(),
+                )),
+                None,
+              );
             }
           };
           if !close.closed {
-            return Err(CoreError::WorkerNotClosed(format!(
-              "close did not finish within {}ms ({}); refusing to reopen fenced",
-              close_deadline.as_millis(),
-              close
-                .full_save
-                .detail
-                .unwrap_or_else(|| "no detail".to_string())
-            )));
+            return (
+              Err(CoreError::WorkerNotClosed(format!(
+                "close did not finish within {}ms ({}); refusing to reopen fenced",
+                close_deadline.as_millis(),
+                close
+                  .full_save
+                  .detail
+                  .unwrap_or_else(|| "no detail".to_string())
+              ))),
+              guard,
+            );
           }
         }
         Transition::SettleDetached(done) => {
@@ -836,34 +901,48 @@ impl WorkerCore {
             .checked_sub(started.elapsed())
             .unwrap_or(Duration::ZERO);
           let core = Arc::clone(self);
+          let held = guard.take();
           let close = match tokio::task::spawn_blocking(move || {
             let mut settlement = JoinSettlement::new(core);
             let (close, still_running) = wait_for_detached(done, remaining);
             settlement.settle_after_join(still_running);
-            close
+            (close, held)
           })
           .await
           {
-            Ok(close) => close,
+            Ok((close, held)) => {
+              guard = held;
+              close
+            }
             Err(_) => {
               self.settle_join_error();
-              return Err(CoreError::WorkerNotClosed(
-                "database worker shutdown task failed; refusing to reopen fenced".to_string(),
-              ));
+              return (
+                Err(CoreError::WorkerNotClosed(
+                  "database worker shutdown task failed; refusing to reopen fenced".to_string(),
+                )),
+                None,
+              );
             }
           };
           if !close.closed {
-            return Err(CoreError::WorkerNotClosed(format!(
-              "a previous close did not finish within {}ms ({}); refusing to reopen fenced",
-              close_deadline.as_millis(),
-              close
-                .full_save
-                .detail
-                .unwrap_or_else(|| "no detail".to_string())
-            )));
+            return (
+              Err(CoreError::WorkerNotClosed(format!(
+                "a previous close did not finish within {}ms ({}); refusing to reopen fenced",
+                close_deadline.as_millis(),
+                close
+                  .full_save
+                  .detail
+                  .unwrap_or_else(|| "no detail".to_string())
+              ))),
+              guard,
+            );
           }
         }
-        Transition::Spawn => return self.spawn_and_wait_fenced().await,
+        Transition::Spawn => {
+          return self
+            .spawn_and_wait_with_holding(|settlement| settlement.settle_fenced(), guard)
+            .await;
+        }
         Transition::Closed => unreachable!("reopen never reports closed without spawning"),
         Transition::Wait => continue,
       }
@@ -984,17 +1063,6 @@ impl WorkerCore {
       .await
   }
 
-  /// As [`spawn_and_wait_async`], but settles the lifecycle in
-  /// [`LifecycleState::FencedOpen`] instead of `Running`: the worker is open
-  /// and ready, yet admits zero application jobs until
-  /// [`WorkerCore::enable_serving`] promotes it. Used only by
-  /// [`WorkerCore::reopen_fenced`] (restore settlement, G4).
-  async fn spawn_and_wait_fenced(self: &Arc<Self>) -> Result<()> {
-    self
-      .spawn_and_wait_with(|settlement| settlement.settle_fenced())
-      .await
-  }
-
   /// Spawns and waits for startup while owning the lifecycle in `Reopening`,
   /// settling the outcome through `settle` (the shared startup settlement
   /// path: a dropped outer future or a panic still settles `Reopening`).
@@ -1002,19 +1070,27 @@ impl WorkerCore {
     self: &Arc<Self>,
     settle: impl FnOnce(&mut StartupSettlement) + Send + 'static,
   ) -> Result<()> {
+    self.spawn_and_wait_with_holding(settle, Some(())).await.0
+  }
+
+  async fn spawn_and_wait_with_holding<G: Send + 'static>(
+    self: &Arc<Self>,
+    settle: impl FnOnce(&mut StartupSettlement) + Send + 'static,
+    guard: Option<G>,
+  ) -> (Result<()>, Option<G>) {
     let startup_rx = match self.spawn_from_spec(OpenMode::OpenExisting) {
       Ok(rx) => rx,
       Err(err) => {
         self.settle_lifecycle(LifecycleState::Closed);
-        return Err(err);
+        return (Err(err), guard);
       }
     };
     let core = Arc::clone(self);
     match tokio::task::spawn_blocking(move || {
-      // Settlement inside the blocking task: an aborted outer future cannot
-      // strand `Reopening`.
+      // Settlement and caller guard inside the blocking task: an aborted outer
+      // future cannot strand `Reopening` or drop `guard` early (`M1`).
       let mut settlement = StartupSettlement::new(core);
-      match startup_rx.recv() {
+      let res = match startup_rx.recv() {
         Ok(Ok(())) => {
           settle(&mut settlement);
           Ok(())
@@ -1027,11 +1103,12 @@ impl WorkerCore {
           settlement.settle_failed_start();
           Err(CoreError::WorkerShutdown)
         }
-      }
+      };
+      (res, guard)
     })
     .await
     {
-      Ok(result) => result,
+      Ok((result, guard)) => (result, guard),
       Err(err) => {
         // A task cancelled before it ran never settled (the guard never ran):
         // the spawned thread still owns the connection, so detach it with its
@@ -1039,7 +1116,7 @@ impl WorkerCore {
         if err.is_cancelled() {
           self.settle_cancelled_spawn();
         }
-        Err(CoreError::WorkerShutdown)
+        (Err(CoreError::WorkerShutdown), None)
       }
     }
   }
