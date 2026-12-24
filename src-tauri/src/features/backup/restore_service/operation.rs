@@ -506,6 +506,11 @@ pub fn disable_restores(data_dir: &Path, detail: String) {
   lock_registry().record_history_failure(data_dir.to_path_buf(), detail);
 }
 
+#[cfg(test)]
+pub(crate) fn is_history_unavailable(data_dir: &Path) -> bool {
+  lock_registry().history_failure(data_dir).is_some()
+}
+
 fn read_original_generation(data_dir: &Path) -> Result<String, String> {
   match read_generation_file(&data_dir.join(DATABASE_FILENAME)) {
     super::generation::GenerationState::Value(value) => Ok(value),
@@ -874,18 +879,28 @@ pub(crate) async fn finish_restore_operation_with_lease(
     }
     let write_res: Result<Option<RestoreSettlement>, String> = (|| {
       let ledger = ControlLedger::open_existing(&data_dir).map_err(|err| err.to_string())?;
-      let changed = ledger
-        .record_terminal(&operation_id, terminal, detail.as_deref(), &now_string())
-        .map_err(|err| err.0)?;
-      if changed {
-        Ok(None)
-      } else {
-        // An immutable terminal record already existed (`G-A3`): adopt the
-        // persisted settlement instead of returning the attempted value.
-        let existing = ledger
-          .find(&operation_id)?
-          .ok_or_else(|| "existing terminal restore record could not be read back".to_string())?;
-        Ok(Some(settlement_from_terminal_record(&data_dir, &existing)))
+      match ledger.record_terminal(&operation_id, terminal, detail.as_deref(), &now_string()) {
+        Ok(true) => Ok(None),
+        Ok(false) => {
+          // An immutable terminal record already existed (`G-A3`): adopt the
+          // persisted settlement instead of returning the attempted value.
+          let existing = ledger
+            .find(&operation_id)?
+            .ok_or_else(|| "existing terminal restore record could not be read back".to_string())?;
+          Ok(Some(settlement_from_terminal_record(&data_dir, &existing)))
+        }
+        Err(write_err) => {
+          // Even when the existing immutable terminal record has a conflicting
+          // terminal stage (`succeeded` vs `failed` vs `needs_recovery`), the
+          // authoritative-settlement contract (`G-A3`) adopts the persisted
+          // record instead of taking the write-error path.
+          if let Ok(Some(existing)) = ledger.find(&operation_id) {
+            if existing.stage.is_settled() || existing.stage == LedgerStage::NeedsRecovery {
+              return Ok(Some(settlement_from_terminal_record(&data_dir, &existing)));
+            }
+          }
+          Err(write_err.0)
+        }
       }
     })();
     (write_res, held)

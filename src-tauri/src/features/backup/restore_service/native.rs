@@ -1440,7 +1440,36 @@ pub(crate) async fn native_restore_task(
   )
   .await;
 
-  // 6. Steps 17-19: single terminal writer, publish, drop lease, complete last.
+  // 6. Steps 17-19: if an abnormal blocking-task completion dropped the backup
+  // lease (`G-A1`), never run normal finalization without lease ownership;
+  // route directly through the existing interrupted-restore reconciliation
+  // (blocking idle -> lease reacquisition -> verified worker close -> durable
+  // terminal settlement).
+  if matches!(
+    &outcome,
+    NativeRestoreOutcome::NeedsRecovery { lease: None, .. }
+  ) {
+    restore_gate().publish_settling();
+    let effective = reconcile_interrupted_restore(restore_gate(), &operation, Some(&worker)).await;
+    if matches!(effective, RestoreSettlement::NeedsRecovery { .. }) {
+      logger.error(
+        "Restore needs recovery",
+        &[("event", json!("restore_needs_recovery"))],
+      );
+    }
+    if restore_gate().is_settlement_owned_by(&operation) {
+      restore_gate().mark_reconcile_pending(&operation);
+      shutdown_signal.cancel();
+    } else if !matches!(
+      effective,
+      RestoreSettlement::Finished(RestoreOutcome::Err(_))
+    ) || worker.is_shutdown()
+    {
+      shutdown_signal.cancel();
+    }
+    return;
+  }
+
   restore_gate().publish_settling();
   let (effective, lease, _view, settled) =
     settle_native_outcome(&worker, &operation, outcome, deadline).await;
@@ -4216,32 +4245,100 @@ mod tests {
     assert!(!gate.is_settlement_owned());
   }
 
-  /// G-A1: abnormal `leased_step` completion (panic dropping the backup lease)
-  /// must return `StepFailure::Abnormal` / `NeedsRecovery`, never an ordinary
-  /// `Failed` outcome.
+  /// G-A1: abnormal blocking-task completion (panic dropping the backup lease)
+  /// during a real `native_restore_task` must route through
+  /// `reconcile_interrupted_restore`, reacquire the backup lease, confirm
+  /// worker closure, and persist/complete durable `NeedsRecovery` settlement.
   #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-  async fn g_a1_abnormal_leased_step_returns_needs_recovery_and_drops_lease() {
+  async fn g_a1_abnormal_leased_step_reconciles_under_reacquired_lease_to_durable_needs_recovery() {
+    struct PanickingMaintenanceOps;
+    impl RestoreFileOps for PanickingMaintenanceOps {
+      fn exists(&self, path: &Path) -> bool {
+        RealRestoreFileOps.exists(path)
+      }
+      fn rename(&self, from: &Path, to: &Path) -> std::io::Result<()> {
+        RealRestoreFileOps.rename(from, to)
+      }
+      fn copy(&self, from: &Path, to: &Path) -> std::io::Result<u64> {
+        RealRestoreFileOps.copy(from, to)
+      }
+      fn remove_file(&self, path: &Path) -> std::io::Result<()> {
+        RealRestoreFileOps.remove_file(path)
+      }
+      fn open_maintenance(
+        &self,
+        _path: &Path,
+      ) -> Result<MaintenanceConnection, super::super::file_ops::MaintenanceError> {
+        panic!("simulated blocking-step panic dropping backup lease");
+      }
+    }
+
     let _guard = NATIVE_TEST_LOCK.lock().await;
-    let mut lease = Some(
-      backup_gate()
-        .lock_after_interrupt(Duration::from_secs(5))
-        .await
-        .expect("lease"),
-    );
-    let result: Result<(), String> =
-      leased_step(&mut lease, || panic!("simulated step panic")).await;
-    assert!(result.is_err(), "panicked leased_step must return Err");
+    let (dir, worker) = fixture("g-a1-full-reconcile").await;
+    let operation = RestoreOperation::with_id(dir.path().to_path_buf(), operation_id());
+    let shutdown_signal = CancellationToken::new();
+    let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
+
+    let task = tokio::spawn(native_restore_task(
+      Arc::clone(&worker),
+      dir.path().to_path_buf(),
+      "rtwiki-backup-daily".to_string(),
+      create_console_logger(),
+      shutdown_signal.clone(),
+      chrono::Utc::now(),
+      Arc::new(PanickingMaintenanceOps),
+      Duration::from_secs(10),
+      Duration::from_millis(100),
+      Arc::clone(&operation),
+      reply_tx,
+    ));
+
+    let accepted_id = reply_rx
+      .await
+      .expect("reply channel")
+      .expect("durable acceptance succeeded before blocking panic");
+    assert_eq!(accepted_id, operation.id());
+
+    // Production task settles through interrupted-restore reconciliation without panicking.
+    task.await.expect("native_restore_task settles cleanly");
+    let settled = operation.wait().await;
     assert!(
-      lease.is_none(),
-      "panicked leased_step unwinds and drops the moved backup lease"
+      matches!(settled, RestoreSettlement::NeedsRecovery { .. }),
+      "lost-lease abnormal completion must settle as NeedsRecovery: {settled:?}"
     );
-    // Backup gate is free again once the panicked blocking task unwound.
-    assert!(backup_gate().wait_idle(Duration::from_secs(5)).await);
+    assert!(
+      worker.is_shutdown(),
+      "reconciliation must confirm worker closure before releasing ownership"
+    );
+    assert!(
+      !restore_gate().is_settlement_owned(),
+      "settlement ownership must be released after durable reconciliation"
+    );
+    assert!(
+      shutdown_signal.is_cancelled(),
+      "NeedsRecovery reconciliation must signal shutdown"
+    );
+    assert!(
+      backup_gate().wait_idle(Duration::from_secs(5)).await,
+      "reacquired backup lease must be released cleanly"
+    );
+
+    let persisted = ControlLedger::open_existing(dir.path())
+      .expect("open ledger")
+      .find(&accepted_id)
+      .expect("query ledger")
+      .expect("durable record exists");
+    assert_eq!(
+      persisted.stage,
+      LedgerStage::NeedsRecovery,
+      "durable NeedsRecovery must be recorded in the control ledger"
+    );
   }
 
   /// G-A3: when an immutable terminal record already exists in the ledger,
   /// `finish_restore_operation_with_lease` adopts the persisted settlement
-  /// instead of returning the newly attempted value.
+  /// both for a repeated stage and for a conflicting terminal stage, without
+  /// latching `history_unavailable`.
   #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
   async fn g_a3_terminal_writer_adopts_existing_persisted_terminal_record() {
     let _guard = NATIVE_TEST_LOCK.lock().await;
@@ -4274,8 +4371,7 @@ mod tests {
         if detail == "persisted-authoritative-detail"
     ));
 
-    // Second call attempting a different `Failed` detail must adopt the
-    // existing immutable terminal record's detail (`G-A3`).
+    // 1. Same terminal stage (`Failed`) with different detail -> adopts persisted record.
     let second = RestoreSettlement::Finished(RestoreOutcome::Err(RestoreFailure::SwapFailed {
       detail: "attempted-overwrite-detail".to_string(),
       reopen_error: None,
@@ -4288,6 +4384,25 @@ mod tests {
         if detail == "persisted-authoritative-detail"
     ));
 
-    restore_gate().release_to_idle(Some(adopted), Some(&operation));
+    // 2. Conflicting terminal stage (`Succeeded`) -> adopts authoritative
+    //    existing `Failed` record rather than returning a write error (`G-A3`).
+    let conflicting = RestoreSettlement::Finished(RestoreOutcome::Ok {
+      pre_restore_path: dir.path().join("rtwiki.pre-restore-2026.sqlite"),
+      checkpoint_warning: None,
+    });
+    let adopted_conflict =
+      finish_restore_operation_with_lease(restore_gate(), &operation, conflicting, &mut lease)
+        .await;
+    assert!(matches!(
+      &adopted_conflict,
+      RestoreSettlement::Finished(RestoreOutcome::Err(RestoreFailure::SwapFailed { detail, .. }))
+        if detail == "persisted-authoritative-detail"
+    ));
+    assert!(
+      !super::super::operation::is_history_unavailable(dir.path()),
+      "adopting a conflicting existing terminal record must not latch history_unavailable"
+    );
+
+    restore_gate().release_to_idle(Some(adopted_conflict), Some(&operation));
   }
 }
