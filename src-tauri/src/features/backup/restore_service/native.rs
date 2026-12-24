@@ -30,7 +30,9 @@ use super::operation::{
   RestoreOperation, RestoreSettlement, RestoreStage,
 };
 use super::staging::{stage_backup, StageFailure, StagedCandidate};
-use super::types::{unique_pre_restore_path, RestoreFailure, RestoreOutcome};
+use super::types::{
+  unique_pre_restore_path, RestoreFailure, RestoreOutcome, RESTORE_FENCED_CLOSE_DEADLINE,
+};
 use super::verify::prove_database;
 #[cfg(test)]
 use crate::core::config::RESTORE_BACKUP_RETRY_BUDGET_MS;
@@ -51,6 +53,7 @@ use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::runtime::Handle;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
@@ -134,35 +137,38 @@ fn now_text() -> String {
   chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
 
-async fn open_ledger_async(data_dir: PathBuf) -> Result<ControlLedger, String> {
-  // Pre-spawn blocking guard: registered BEFORE the spawn so a cancelled
-  // task can never let wait_blocking_idle() observe zero while this body
-  // is still queued (R9-F6, NEW-8).
+/// Runs one post-acceptance blocking step while the backup lease and a
+/// pre-spawn blocking-activity guard are owned by the blocking closure itself.
+/// The lease is returned to `lease` only after the closure exits, so aborting
+/// or panicking the async restore task cannot release the backup gate or let
+/// `wait_blocking_idle()` observe `0` while staging, validation, the worker
+/// close/checkpoint or terminal persistence is still running (G2, H-A1).
+/// A blocking-task panic drops the lease during unwind, leaving `None` so the
+/// caller settles as `NeedsRecovery` with no lease.
+async fn leased_step<T, F>(lease: &mut Option<BackupGuard<'static>>, work: F) -> Result<T, String>
+where
+  T: Send + 'static,
+  F: FnOnce() -> T + Send + 'static,
+{
+  let held = lease
+    .take()
+    .expect("the backup lease is held until terminal settlement");
   let _blocking = restore_gate().begin_blocking();
-  tokio::task::spawn_blocking(move || {
+  match tokio::task::spawn_blocking(move || {
     let _blocking = _blocking;
-    ControlLedger::open_existing(&data_dir)
+    let value = work();
+    (value, held)
   })
   .await
-  .map_err(|join| format!("the control ledger task failed: {join}"))?
-}
-
-async fn update_stage_async(
-  ledger: ControlLedger,
-  operation_id: String,
-  stage: LedgerStage,
-  detail: Option<String>,
-  now: String,
-) -> Result<bool, String> {
-  let _blocking = restore_gate().begin_blocking();
-  tokio::task::spawn_blocking(move || {
-    let _blocking = _blocking;
-    ledger
-      .update_stage(&operation_id, stage, detail.as_deref(), &now)
-      .map_err(|err| err.0)
-  })
-  .await
-  .map_err(|join| format!("the control ledger stage task failed: {join}"))?
+  {
+    Ok((value, held)) => {
+      *lease = Some(held);
+      Ok(value)
+    }
+    Err(join) => Err(format!(
+      "the restore blocking task ended abnormally: {join}"
+    )),
+  }
 }
 
 /// Test-only pipeline wrapper: runs lease -> acceptance -> pipeline ->
@@ -266,50 +272,53 @@ async fn perform_native_restore_pipeline(
   let original = record.original_generation.clone();
   let restored = record.restored_generation.clone();
   let filename = record.candidate_filename.clone().unwrap_or_default();
-  let ledger = match open_ledger_async(data_dir.clone()).await {
-    Ok(ledger) => ledger,
-    Err(detail) => {
+  // Every post-acceptance blocking step owns the backup lease and a pre-spawn
+  // blocking guard inside its blocking closure (`leased_step`), so aborting
+  // the async task can never release the lease or let `wait_blocking_idle()`
+  // observe zero while staging, validation, the worker close/checkpoint or
+  // terminal persistence is still running (G2, H-A1).
+  let mut lease = Some(lease);
+  let ledger_dir = data_dir.clone();
+  let ledger = match leased_step(&mut lease, move || {
+    ControlLedger::open_existing(&ledger_dir)
+  })
+  .await
+  {
+    Ok(Ok(ledger)) => ledger,
+    Ok(Err(detail)) => {
       return fail_before_close(format!("restore is disabled: {detail}"), lease);
     }
+    Err(detail) => return NativeRestoreOutcome::NeedsRecovery { detail, lease },
   };
 
   // 8. Stage the candidate privately and validate the exact bytes (including
   //    recorded SHA-256 and WAL page-size compatibility before closing DbWorker).
   //    `Arc` keeps the staged file alive until the LAST blocking reader exits,
   //    even if the async restore task is cancelled (`R10-C1`).
-  let staged = match stage_candidate(data_dir.clone(), filename, logger.clone()).await {
+  let staged = match stage_candidate(&mut lease, data_dir.clone(), filename, logger.clone()).await {
     Ok(staged) => Arc::new(staged),
     Err(detail) => return fail_before_close(detail, lease),
   };
   let byte_size = staged.byte_size();
   let expected_sha256 = staged.sha256().to_string();
-  let candidate = match validate_staged(&staged, logger.clone()).await {
+  let candidate = match validate_staged(&mut lease, &staged, logger.clone()).await {
     Ok(candidate) => candidate,
     Err(detail) => return fail_before_close(detail, lease),
   };
   let staged_for_hash = Arc::clone(&staged);
-  let (actual_size, actual_sha256) = {
-    let _blocking = restore_gate().begin_blocking();
-    match tokio::task::spawn_blocking(move || {
-      let _blocking = _blocking;
-      file_size_and_sha256(staged_for_hash.path())
-    })
-    .await
-    {
-      Ok(Ok(identity)) => identity,
-      Ok(Err(err)) => {
-        return fail_before_close(
-          format!("the staged backup identity cannot be read: {err}"),
-          lease,
-        )
-      }
-      Err(join) => {
-        return fail_before_close(
-          format!("the staged backup verification task failed: {join}"),
-          lease,
-        )
-      }
+  let (actual_size, actual_sha256) = match leased_step(&mut lease, move || {
+    file_size_and_sha256(staged_for_hash.path())
+  })
+  .await
+  {
+    Ok(Ok(identity)) => identity,
+    Ok(Err(err)) => {
+      return fail_before_close(
+        format!("the staged backup identity cannot be read: {err}"),
+        lease,
+      )
     }
+    Err(detail) => return NativeRestoreOutcome::NeedsRecovery { detail, lease },
   };
   if candidate.byte_size != byte_size
     || actual_size != byte_size
@@ -320,44 +329,56 @@ async fn perform_native_restore_pipeline(
       lease,
     );
   }
-  if let Err(detail) = verify_page_size_compatibility(&worker, Arc::clone(&staged)).await {
+  if let Err(detail) =
+    verify_page_size_compatibility(&mut lease, &worker, Arc::clone(&staged)).await
+  {
     return fail_before_close(detail, lease);
   }
 
   // 9. R commits with the copy: write it into the private candidate first.
   let staged_for_write = Arc::clone(&staged);
   let restored_for_write = restored.clone();
-  let _blocking = restore_gate().begin_blocking();
-  match tokio::task::spawn_blocking(move || {
-    let _blocking = _blocking;
+  match leased_step(&mut lease, move || {
     write_generation_into_candidate(staged_for_write.path(), &restored_for_write)
   })
   .await
   {
     Ok(Ok(())) => {}
     Ok(Err(detail)) => return fail_before_close(detail, lease),
-    Err(join) => {
-      return fail_before_close(format!("the generation write task failed: {join}"), lease)
-    }
+    Err(detail) => return NativeRestoreOutcome::NeedsRecovery { detail, lease },
   }
-  if let Err(err) = update_stage_async(
-    ledger.clone(),
-    operation_id.clone(),
-    LedgerStage::Staged,
-    None,
-    now_text(),
-  )
+  let stage_ledger = ledger.clone();
+  let stage_id = operation_id.clone();
+  let stage_now = now_text();
+  match leased_step(&mut lease, move || {
+    stage_ledger
+      .update_stage(&stage_id, LedgerStage::Staged, None, &stage_now)
+      .map_err(|err| err.0)
+  })
   .await
   {
-    return fail_before_close(err, lease);
+    Ok(Ok(_)) => {}
+    Ok(Err(err)) => return fail_before_close(err, lease),
+    Err(detail) => return NativeRestoreOutcome::NeedsRecovery { detail, lease },
   }
 
-  // 11. Close and drain the worker; confirm closed.
+  // 11. Close and drain the worker inside the leased blocking body: the lease
+  // and blocking guard stay held until the drain, checkpoint and join finish,
+  // even if the async restore task is aborted mid-close (H-A1).
   if let Some(op) = &operation {
     op.note_local(RestoreStage::ClosingDatabase);
   }
   let close_end = Instant::now() + deadline;
-  let close = worker.close(remaining_until(close_end)).await;
+  let close_budget = remaining_until(close_end);
+  let close_worker = Arc::clone(&worker);
+  let close = match leased_step(&mut lease, move || {
+    Handle::current().block_on(close_worker.close(close_budget))
+  })
+  .await
+  {
+    Ok(close) => close,
+    Err(detail) => return NativeRestoreOutcome::NeedsRecovery { detail, lease },
+  };
   if !close.closed {
     let detail = close
       .full_save
@@ -365,14 +386,7 @@ async fn perform_native_restore_pipeline(
       .unwrap_or_else(|| "the database worker did not close".to_string());
     let live = data_dir.join(DATABASE_FILENAME);
     return prepare_failed_reopen(
-      detail,
-      false,
-      &worker,
-      Some(lease),
-      &live,
-      &original,
-      &logger,
-      deadline,
+      detail, false, &worker, lease, &live, &original, &logger, deadline,
     )
     .await;
   }
@@ -380,10 +394,10 @@ async fn perform_native_restore_pipeline(
   if let Some(op) = &operation {
     op.note_local(RestoreStage::PreservingLiveDatabase);
   }
-  // 12-18. The maintenance phase on a blocking thread: the backup lease and
-  // the staged-candidate cleanup owner travel INTO the blocking closure and
-  // the lease comes back inside the outcome, so cancelling the async task
-  // cannot release either while maintenance still reads/writes (`R10-C1`).
+  // 12-18. The maintenance phase on a blocking thread: the staged-candidate
+  // cleanup owner travels INTO the blocking closure while `leased_step` owns
+  // the backup lease and blocking guard, so cancelling the async task cannot
+  // release either while maintenance still reads/writes (`R10-C1`, `H-A1`).
   logger.info(
     "Restore maintenance phase starting",
     &[
@@ -396,7 +410,6 @@ async fn perform_native_restore_pipeline(
     pre_restore: preserved.clone(),
     staged: staged.path().to_path_buf(),
     staged_owner: staged,
-    lease,
     operation_id: operation_id.clone(),
     original: original.clone(),
     restored: restored.clone(),
@@ -406,20 +419,9 @@ async fn perform_native_restore_pipeline(
     retry_budget,
     now: now_text(),
   };
-  let _blocking = restore_gate().begin_blocking();
-  let maintenance = tokio::task::spawn_blocking(move || {
-    let _blocking = _blocking;
-    run_maintenance(inputs)
-  })
-  .await;
-  let (phase, lease) = match maintenance {
-    Ok(result) => result,
-    Err(join) => (
-      MaintenanceOutcome::VerifyFailed {
-        detail: format!("the restore maintenance task ended abnormally: {join}"),
-      },
-      None,
-    ),
+  let phase = match leased_step(&mut lease, move || run_maintenance(inputs)).await {
+    Ok(phase) => phase,
+    Err(detail) => return NativeRestoreOutcome::NeedsRecovery { detail, lease },
   };
 
   let live = data_dir.join(DATABASE_FILENAME);
@@ -433,6 +435,7 @@ async fn perform_native_restore_pipeline(
 /// `SQLITE_READONLY` if the destination is in WAL mode and its `page_size`
 /// differs from the source. Check compatibility before closing `DbWorker`.
 async fn verify_page_size_compatibility(
+  lease: &mut Option<BackupGuard<'static>>,
   worker: &DbWorker,
   staged: Arc<StagedCandidate>,
 ) -> Result<(), String> {
@@ -441,16 +444,13 @@ async fn verify_page_size_compatibility(
     .await
     .map_err(|err| format!("the live database page size cannot be read: {err}"))?
     .ok_or_else(|| "the live database reported no page_size".to_string())?;
-  let _blocking = restore_gate().begin_blocking();
-  let staged_page_size = tokio::task::spawn_blocking(move || {
-    let _blocking = _blocking;
+  let staged_page_size = leased_step(lease, move || {
     let conn = Connection::open_with_flags(staged.path(), OpenFlags::SQLITE_OPEN_READ_ONLY)
       .map_err(|err| format!("the staged backup cannot be opened to read page_size: {err}"))?;
     crate::core::db::pragmas::read_pragma(&conn, "page_size")
       .ok_or_else(|| "the staged backup reported no page_size".to_string())
   })
-  .await
-  .map_err(|join| format!("the staged page_size check failed: {join}"))??;
+  .await??;
   if live_page_size != staged_page_size {
     return Err(format!(
       "the backup page size ({staged_page_size}) does not match the live database page size ({live_page_size}); SQLite Online Backup requires matching page sizes in WAL mode"
@@ -462,12 +462,12 @@ async fn verify_page_size_compatibility(
 /// Pre-close failure: nothing destructive ran, the worker is still serving,
 /// and the backup lease is returned to the restore task inside the outcome so
 /// it is held through durable terminal settlement (`R10-C1`).
-fn fail_before_close(detail: String, lease: BackupGuard<'static>) -> NativeRestoreOutcome {
+fn fail_before_close(detail: String, lease: Option<BackupGuard<'static>>) -> NativeRestoreOutcome {
   NativeRestoreOutcome::Failed {
     detail,
     reopen_error: None,
     worker_state: JournalWorkerState::Open,
-    lease: Some(lease),
+    lease,
   }
 }
 
@@ -482,19 +482,14 @@ async fn read_original_generation(worker: &DbWorker) -> Result<String, String> {
 }
 
 async fn stage_candidate(
+  lease: &mut Option<BackupGuard<'static>>,
   data_dir: PathBuf,
   filename: String,
   logger: SharedLogger,
 ) -> Result<StagedCandidate, String> {
   let source = resolve_backup_candidate(&data_dir, &filename)
     .map_err(|outside| format!("the backup name '{outside}' is not inside backups/"))?;
-  let _blocking = restore_gate().begin_blocking();
-  match tokio::task::spawn_blocking(move || {
-    let _blocking = _blocking;
-    stage_backup(&data_dir, &source)
-  })
-  .await
-  {
+  match leased_step(lease, move || stage_backup(&data_dir, &source)).await {
     Ok(Ok(staged)) => Ok(staged),
     Ok(Err(StageFailure::PathOutside)) => Err("the backup resolves outside backups/".to_string()),
     Ok(Err(StageFailure::Missing)) => {
@@ -508,20 +503,19 @@ async fn stage_candidate(
       Err("the backup file does not exist".to_string())
     }
     Ok(Err(StageFailure::Io(detail))) => Err(format!("the backup could not be staged: {detail}")),
-    Err(join) => Err(format!("the staging task failed: {join}")),
+    Err(join) => Err(join),
   }
 }
 
 async fn validate_staged(
+  lease: &mut Option<BackupGuard<'static>>,
   staged: &Arc<StagedCandidate>,
   logger: SharedLogger,
 ) -> Result<crate::features::backup::models::BackupCandidate, String> {
   // Keep the staged candidate alive until the validator (blocking body) exits.
   let keepalive = Arc::clone(staged);
   let path = staged.path().to_path_buf();
-  let _blocking = restore_gate().begin_blocking();
-  match tokio::task::spawn_blocking(move || {
-    let _blocking = _blocking;
+  match leased_step(lease, move || {
     let _staged_owner = keepalive;
     crate::features::backup::validation::validate_backup_file(&path, logger.as_ref())
   })
@@ -531,7 +525,7 @@ async fn validate_staged(
     Ok(crate::features::backup::models::ValidationOutcome::Err(reason)) => {
       Err(format!("the backup did not pass validation ({reason:?})"))
     }
-    Err(join) => Err(format!("the validation task failed: {join}")),
+    Err(join) => Err(join),
   }
 }
 
@@ -546,9 +540,6 @@ struct MaintenanceInputs {
   /// Cleanup owner for the staged file: dropped on the blocking thread after
   /// the maintenance connection closes and the last reader exits (`R10-C1`).
   staged_owner: Arc<StagedCandidate>,
-  /// The backup lease is owned by the blocking body and returned to the task
-  /// inside the outcome, so async cancellation never releases it early.
-  lease: BackupGuard<'static>,
   operation_id: String,
   original: String,
   restored: String,
@@ -771,15 +762,12 @@ fn note_stage(
     .map_err(|err| err.0)
 }
 
-fn run_maintenance(
-  inputs: MaintenanceInputs,
-) -> (MaintenanceOutcome, Option<BackupGuard<'static>>) {
+fn run_maintenance(inputs: MaintenanceInputs) -> MaintenanceOutcome {
   let MaintenanceInputs {
     live,
     pre_restore,
     staged,
     staged_owner,
-    lease,
     operation_id,
     original,
     restored,
@@ -794,12 +782,9 @@ fn run_maintenance(
   let mut maintenance = match ops.open_maintenance(&live) {
     Ok(connection) => connection,
     Err(err) => {
-      return (
-        MaintenanceOutcome::Refused {
-          detail: format!("the restore maintenance connection could not be opened: {err}"),
-        },
-        Some(lease),
-      )
+      return MaintenanceOutcome::Refused {
+        detail: format!("the restore maintenance connection could not be opened: {err}"),
+      };
     }
   };
 
@@ -932,19 +917,21 @@ fn run_maintenance(
       },
     },
   };
-  (final_outcome, Some(lease))
+  final_outcome
 }
 
 /// Proves the original database (if not already proven) and reopens `DbWorker`
-/// privately/fenced (`OpenExisting`, zero application submits). Returns an
-/// outcome only: the worker stays `FencedOpen` until `settle_native_outcome`
-/// persists the terminal `Failed` row and then calls `enable_serving()`.
+/// privately/fenced (`OpenExisting`, zero application submits). Both blocking
+/// operations run inside `leased_step` so the backup lease and blocking guard
+/// cannot drop early on async abort (`H-A1`). Returns an outcome only: the
+/// worker stays `FencedOpen` until `settle_native_outcome` persists the
+/// terminal `Failed` row and then calls `enable_serving()`.
 #[allow(clippy::too_many_arguments)]
 async fn prepare_failed_reopen(
   detail: String,
   already_proven: bool,
   worker: &Arc<DbWorker>,
-  lease: Option<BackupGuard<'static>>,
+  mut lease: Option<BackupGuard<'static>>,
   live: &Path,
   original: &str,
   logger: &SharedLogger,
@@ -956,13 +943,21 @@ async fn prepare_failed_reopen(
     let live = live.to_path_buf();
     let original = original.to_string();
     let logger = Arc::clone(logger);
-    let _blocking = restore_gate().begin_blocking();
-    tokio::task::spawn_blocking(move || {
-      let _blocking = _blocking;
-      prove_original(&live, &original, logger.as_ref())
-    })
-    .await
-    .unwrap_or(false)
+    if lease.is_some() {
+      leased_step(&mut lease, move || {
+        prove_original(&live, &original, logger.as_ref())
+      })
+      .await
+      .unwrap_or(false)
+    } else {
+      let _blocking = restore_gate().begin_blocking();
+      tokio::task::spawn_blocking(move || {
+        let _blocking = _blocking;
+        prove_original(&live, &original, logger.as_ref())
+      })
+      .await
+      .unwrap_or(false)
+    }
   };
   if !proven {
     return NativeRestoreOutcome::NeedsRecovery {
@@ -972,7 +967,20 @@ async fn prepare_failed_reopen(
       lease,
     };
   }
-  if let Err(reopen_err) = worker.reopen_fenced(deadline).await {
+  let reopen_result = if lease.is_some() {
+    let reopen_worker = Arc::clone(worker);
+    match leased_step(&mut lease, move || {
+      Handle::current().block_on(reopen_worker.reopen_fenced(deadline))
+    })
+    .await
+    {
+      Ok(result) => result,
+      Err(join) => Err(crate::core::error::CoreError::Config(join)),
+    }
+  } else {
+    worker.reopen_fenced(deadline).await
+  };
+  if let Err(reopen_err) = reopen_result {
     return NativeRestoreOutcome::NeedsRecovery {
       detail: format!(
         "{detail} Reopening the database worker failed ({reopen_err}); RTWiki keeps the database closed; restart it to recover."
@@ -1116,7 +1124,7 @@ async fn settle_native_outcome(
     ),
   };
 
-  let mut effective = finish_restore_operation(operation, decided.clone()).await;
+  let effective = finish_restore_operation(operation, decided.clone()).await;
   if worker.is_fenced_open() {
     let durable_failed = matches!(
       &decided,
@@ -1126,17 +1134,13 @@ async fn settle_native_outcome(
       worker_state = JournalWorkerState::Reopened;
     } else {
       // Terminal write failed, or promotion refused: close FencedOpen ->
-      // Closing -> Closed, NEVER promote to Running (`G4`).
-      let _close = worker.close(deadline.min(Duration::from_secs(10))).await;
+      // Closing -> Closed, NEVER promote to Running (`G4`). Adopt the
+      // recorded settlement as-is so durable ledger and in-memory outcome
+      // never diverge (`M-A1`).
+      let _close = worker
+        .close(deadline.min(RESTORE_FENCED_CLOSE_DEADLINE))
+        .await;
       worker_state = JournalWorkerState::Closed;
-      if !matches!(effective, RestoreSettlement::NeedsRecovery { .. }) {
-        effective = RestoreSettlement::NeedsRecovery {
-          detail:
-            "the restore outcome was recorded, but the database worker could not resume serving"
-              .to_string(),
-        };
-        operation.store_effective(effective.clone());
-      }
     }
   }
   operation.worker_state(worker_state);
@@ -1233,9 +1237,6 @@ pub(crate) async fn native_restore_task(
       } else {
         BeginRestoreError::RestoreStillRunning
       };
-      operation.complete(RestoreSettlement::Finished(RestoreOutcome::Err(
-        RestoreFailure::AdmissionClosed,
-      )));
       let _ = reply_tx.send(Err(err));
       return;
     }
@@ -1345,7 +1346,8 @@ pub(crate) async fn native_restore_task(
   if !matches!(
     effective,
     RestoreSettlement::Finished(RestoreOutcome::Err(_))
-  ) {
+  ) || worker.is_shutdown()
+  {
     shutdown_signal.cancel();
   }
   drop(lease);
@@ -2168,27 +2170,20 @@ mod tests {
       ));
     }
 
-    // Wait for the detached coordinator + supervisor to finish settlement and
-    // release the active slot. No sleeps: the terminal settlement is published
-    // through the gate's `watch` channel (the latest value is retained, so a
-    // publish before the subscription is never lost) and the gate's task slot
-    // is joined through the public API.
-    let mut phase_rx = restore_gate().phase_rx();
-    // The watch retains the latest value, so a phase published before this
-    // subscription was made is still visible; wait only for the terminal one.
-    let settlement = tokio::time::timeout(Duration::from_secs(30), async {
-      loop {
-        if let super::super::gate::GatePhase::Settled { settlement } = phase_rx.borrow().clone() {
-          break settlement;
-        }
-        phase_rx
-          .changed()
-          .await
-          .expect("the gate phase publisher dropped");
-      }
-    })
-    .await
-    .expect("the restore task never published a settled phase");
+    // Join the registered restore task directly (no sleeps, and immune to the
+    // `Settled -> Idle { last }` watch transition from `L-A1`).
+    assert!(
+      restore_gate()
+        .join_restore_task(Duration::from_secs(30))
+        .await
+        .expect("the handle slot lock is never held across an await"),
+      "the restore task did not finish"
+    );
+    let settlement = restore_gate()
+      .phase()
+      .last_settlement()
+      .cloned()
+      .expect("the restore task published its terminal settlement");
     assert!(
       matches!(
         settlement,
@@ -2196,14 +2191,9 @@ mod tests {
       ),
       "the restore settled as {settlement:?}"
     );
-    // The detached coordinator task has finished, and the in-memory slot was
-    // released, so a second restore is not blocked by the cancelled caller.
     assert!(
-      restore_gate()
-        .join_restore_task(Duration::from_secs(15))
-        .await
-        .expect("the handle slot lock is never held across an await"),
-      "the detached restore task did not finish"
+      matches!(restore_gate().phase(), GatePhase::Idle { last: Some(_) }),
+      "the gate returned to Idle preserving last settlement"
     );
     assert!(
       super::super::operation::live_restore_status(None).is_none(),
@@ -2884,5 +2874,275 @@ mod tests {
     );
     barrier.commit();
     assert!(worker.close(Duration::from_secs(10)).await.closed);
+  }
+
+  /// H-A1: aborting the async restore task mid-`leased_step` must NOT release
+  /// the backup lease or let `wait_blocking_idle()` observe `0` while the
+  /// blocking closure is still running.
+  #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+  async fn h_a1_leased_step_holds_backup_lease_and_blocking_guard_after_async_abort() {
+    let _guard = NATIVE_TEST_LOCK.lock().await;
+    let lease = backup_gate()
+      .lock_after_interrupt(Duration::from_secs(5))
+      .await
+      .expect("backup lease");
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel::<()>();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+
+    let task = tokio::spawn(async move {
+      let mut lease = Some(lease);
+      let _ = leased_step(&mut lease, move || {
+        let _ = entered_tx.send(());
+        let _ = release_rx.recv();
+      })
+      .await;
+    });
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while entered_rx.try_recv().is_err() {
+      assert!(tokio::time::Instant::now() < deadline);
+      tokio::task::yield_now().await;
+    }
+    assert!(restore_gate().blocking_active() >= 1);
+
+    // Abort the async restore task while `spawn_blocking` is still parked.
+    task.abort();
+    let join_err = task.await.expect_err("task was aborted");
+    assert!(join_err.is_cancelled());
+
+    // Both the blocking-activity guard and the backup lease remain held.
+    let mut idle_wait = std::pin::pin!(restore_gate().wait_blocking_idle());
+    poll_once_parked(&mut idle_wait, "blocking closure still running after abort");
+    let mut next_lease = std::pin::pin!(backup_gate().lock_after_interrupt(Duration::from_secs(5)));
+    poll_once_parked(&mut next_lease, "backup lease still held after abort");
+
+    // Once the blocking closure exits, both release deterministically.
+    release_tx.send(()).expect("release blocking closure");
+    tokio::time::timeout(Duration::from_secs(10), idle_wait)
+      .await
+      .expect("wait_blocking_idle completes after blocking exit");
+    let reacquired = tokio::time::timeout(Duration::from_secs(10), next_lease)
+      .await
+      .expect("backup lease releases after blocking exit");
+    assert!(reacquired.is_some());
+  }
+
+  /// M-A1: when durable `Failed` is recorded and the worker cannot resume
+  /// serving (remains closed), `settle_native_outcome` adopts the durable
+  /// `Failed` settlement rather than overwriting it with `NeedsRecovery`.
+  #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+  async fn m_a1_durable_failed_with_closed_worker_adopts_failed_without_needs_recovery() {
+    let _guard = NATIVE_TEST_LOCK.lock().await;
+    let (dir, worker) = fixture("m-a1").await;
+    let gate = RestoreGate::new();
+    let operation = RestoreOperation::with_id(dir.path().to_path_buf(), operation_id());
+    let _permit = gate
+      .try_acquire(Arc::clone(&worker), Arc::clone(&operation))
+      .expect("admitted");
+    accept_restore_operation(
+      &gate,
+      &worker,
+      dir.path().to_path_buf(),
+      &operation,
+      Some("rtwiki-backup-daily".to_string()),
+    )
+    .await
+    .expect("accepted");
+    assert!(worker.close(Duration::from_secs(10)).await.closed);
+
+    let outcome = NativeRestoreOutcome::Failed {
+      detail: "maintenance open refused".to_string(),
+      reopen_error: Some("worker could not resume serving".to_string()),
+      worker_state: JournalWorkerState::Closed,
+      lease: None,
+    };
+    let (effective, _lease, _view) =
+      settle_native_outcome(&worker, &operation, outcome, Duration::from_secs(10)).await;
+    assert!(matches!(
+      effective,
+      RestoreSettlement::Finished(RestoreOutcome::Err(RestoreFailure::SwapFailed { .. }))
+    ));
+    assert_eq!(operation.settlement(), Some(effective));
+    assert!(worker.is_shutdown());
+    let ledger = ControlLedger::open_existing(dir.path()).expect("ledger opens");
+    let record = ledger.find(operation.id()).expect("read").expect("record");
+    assert_eq!(record.stage, LedgerStage::Failed);
+  }
+
+  /// M-A2 & M-A3: if the restore task panics after `settle_and_release` (with
+  /// `store_effective` already called) and before `operation.complete`,
+  /// `join_restore_task` reconciliation wakes parked `operation.wait()` callers
+  /// with the published settlement and leaves `active_worker` cleared.
+  #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+  async fn m_a2_reconcile_wakes_waiter_when_task_panics_after_settle_and_release() {
+    let _guard = NATIVE_TEST_LOCK.lock().await;
+    let (dir, worker) = fixture("m-a2").await;
+    let gate = RestoreGate::new();
+    let operation = RestoreOperation::with_id(dir.path().to_path_buf(), operation_id());
+    let expected = RestoreSettlement::Finished(RestoreOutcome::Ok {
+      pre_restore_path: dir.path().join("pre-restore.sqlite"),
+      checkpoint_warning: None,
+    });
+
+    // Park a waiter BEFORE the task runs.
+    let waiter = {
+      let operation = Arc::clone(&operation);
+      tokio::spawn(async move { operation.wait().await })
+    };
+    tokio::task::yield_now().await;
+
+    {
+      let mut slot = gate.handle_slot().try_lock().expect("free slot");
+      let task_gate = gate.clone();
+      let task_worker = Arc::clone(&worker);
+      let task_op = Arc::clone(&operation);
+      let task_settlement = expected.clone();
+      gate
+        .spawn_registered_restore(&mut slot, || {
+          tokio::spawn(async move {
+            let _permit = task_gate
+              .try_acquire(task_worker, Arc::clone(&task_op))
+              .expect("admitted");
+            // Matches production ordering: finish_restore_operation calls
+            // store_effective (no notify), then settle_and_release, then panic
+            // before operation.complete.
+            task_op.store_effective(task_settlement.clone());
+            task_gate.settle_and_release(task_settlement);
+            panic!("simulated panic between settle_and_release and operation.complete");
+          })
+        })
+        .expect("registered");
+    }
+
+    assert!(
+      gate
+        .join_restore_task(Duration::from_secs(10))
+        .await
+        .expect("slot locks"),
+      "panicked task is joined and reconciled"
+    );
+    let observed = tokio::time::timeout(Duration::from_secs(5), waiter)
+      .await
+      .expect("waiter must not hang")
+      .expect("waiter did not panic");
+    assert_eq!(observed, expected);
+    assert!(matches!(
+      gate.phase(),
+      GatePhase::Idle { last } if last == Some(expected)
+    ));
+    assert!(worker.close(Duration::from_secs(10)).await.closed);
+  }
+
+  /// L-A3: a refused `try_acquire` inside `native_restore_task` returns the
+  /// refusal error on `reply_tx` without storing a synthetic settlement on the
+  /// never-accepted `RestoreOperation`.
+  #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+  async fn l_a3_refused_try_acquire_leaves_operation_without_synthetic_settlement() {
+    let _guard = NATIVE_TEST_LOCK.lock().await;
+    let (dir, worker) = fixture("l-a3").await;
+    let holder_op = RestoreOperation::with_id(dir.path().to_path_buf(), operation_id());
+    let _holder_permit = restore_gate()
+      .try_acquire(Arc::clone(&worker), Arc::clone(&holder_op))
+      .expect("holder admitted");
+
+    let refused_op = RestoreOperation::with_id(dir.path().to_path_buf(), operation_id());
+    let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
+    native_restore_task(
+      Arc::clone(&worker),
+      dir.path().to_path_buf(),
+      "rtwiki-backup-daily".to_string(),
+      create_console_logger(),
+      CancellationToken::new(),
+      chrono::Utc::now(),
+      Arc::new(RealRestoreFileOps),
+      Duration::from_secs(10),
+      Duration::from_millis(500),
+      Arc::clone(&refused_op),
+      reply_tx,
+    )
+    .await;
+
+    let reply = reply_rx.await.expect("reply sent");
+    assert!(matches!(
+      reply,
+      Err(BeginRestoreError::Overlapping { ref operation_id }) if operation_id == holder_op.id()
+    ));
+    assert!(
+      refused_op.settlement().is_none(),
+      "a never-accepted refused operation must not record a synthetic settlement"
+    );
+
+    restore_gate().release_pre_acceptance(&holder_op);
+    assert!(worker.close(Duration::from_secs(10)).await.closed);
+  }
+
+  /// H-A1 (`worker.close()` path): aborting the async restore task while
+  /// `worker.close()` is draining an in-flight DB job inside `leased_step`
+  /// keeps both the backup lease and `wait_blocking_idle()` held until the
+  /// worker finishes closing.
+  #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+  async fn h_a1_worker_close_inside_leased_step_holds_lease_and_guard_until_close_finishes() {
+    let _guard = NATIVE_TEST_LOCK.lock().await;
+    let (_dir, worker) = fixture("h-a1-close").await;
+    let lease = backup_gate()
+      .lock_after_interrupt(Duration::from_secs(5))
+      .await
+      .expect("backup lease");
+
+    let (in_db_tx, in_db_rx) = std::sync::mpsc::channel::<()>();
+    let (release_db_tx, release_db_rx) = std::sync::mpsc::channel::<()>();
+    let blocked_job = {
+      let worker = Arc::clone(&worker);
+      tokio::spawn(async move {
+        let _ = worker
+          .submit(move |_conn| {
+            let _ = in_db_tx.send(());
+            let _ = release_db_rx.recv();
+            Ok(())
+          })
+          .await;
+      })
+    };
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while in_db_rx.try_recv().is_err() {
+      assert!(tokio::time::Instant::now() < deadline);
+      tokio::task::yield_now().await;
+    }
+
+    let (close_entered_tx, close_entered_rx) = std::sync::mpsc::channel::<()>();
+    let close_worker = Arc::clone(&worker);
+    let close_task = tokio::spawn(async move {
+      let mut lease = Some(lease);
+      let _ = leased_step(&mut lease, move || {
+        let _ = close_entered_tx.send(());
+        Handle::current().block_on(close_worker.close(Duration::from_secs(10)))
+      })
+      .await;
+    });
+    while close_entered_rx.try_recv().is_err() {
+      assert!(tokio::time::Instant::now() < deadline);
+      tokio::task::yield_now().await;
+    }
+
+    // Abort the async restore task while `worker.close()` is blocked draining.
+    close_task.abort();
+    assert!(close_task.await.expect_err("aborted").is_cancelled());
+
+    let mut idle_wait = std::pin::pin!(restore_gate().wait_blocking_idle());
+    poll_once_parked(&mut idle_wait, "worker.close() still draining after abort");
+    let mut next_lease = std::pin::pin!(backup_gate().lock_after_interrupt(Duration::from_secs(5)));
+    poll_once_parked(&mut next_lease, "backup lease held during worker.close()");
+
+    // Release the in-flight DB job; close completes, then both guard and lease release.
+    release_db_tx.send(()).expect("release DB job");
+    blocked_job.await.expect("DB job finished");
+    tokio::time::timeout(Duration::from_secs(10), idle_wait)
+      .await
+      .expect("wait_blocking_idle completes once worker.close() exits");
+    assert!(tokio::time::timeout(Duration::from_secs(10), next_lease)
+      .await
+      .expect("backup lease releases once worker.close() exits")
+      .is_some());
+    assert!(worker.is_shutdown());
   }
 }

@@ -13,7 +13,7 @@ use super::generation::read_generation_file;
 use super::ledger::{
   inspect_control_ledger, ControlLedger, ControlLedgerRead, LedgerStage, RestoreOperationRecord,
 };
-use super::types::{RestoreFailure, RestoreOutcome};
+use super::types::{RestoreFailure, RestoreOutcome, RESTORE_FENCED_CLOSE_DEADLINE};
 use crate::core::config::DATABASE_FILENAME;
 use crate::core::db::DbWorker;
 use crate::features::settings::repo::{
@@ -22,7 +22,6 @@ use crate::features::settings::repo::{
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
 use tokio::sync::Notify;
 
 /// The observable stage of one restore operation. Its serde name (snake_case)
@@ -863,7 +862,7 @@ pub async fn reconcile_interrupted_restore(
 /// left untouched.
 async fn close_fenced_without_promoting(worker: &Arc<DbWorker>) {
   if worker.is_fenced_open() {
-    let _close = worker.close(Duration::from_secs(10)).await;
+    let _close = worker.close(RESTORE_FENCED_CLOSE_DEADLINE).await;
   }
 }
 

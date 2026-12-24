@@ -70,6 +70,17 @@ impl GatePhase {
   pub fn is_settled(&self) -> bool {
     matches!(self, Self::Settled { .. } | Self::Idle { .. })
   }
+
+  /// The one settlement reader for the exit class: `Settled` carries the
+  /// decision, `Idle { last }` carries the last recorded settlement after
+  /// ownership release (`L-A1`).
+  pub fn last_settlement(&self) -> Option<&RestoreSettlement> {
+    match self {
+      Self::Settled { settlement } => Some(settlement),
+      Self::Idle { last } => last.as_ref(),
+      Self::Restoring | Self::Settling => None,
+    }
+  }
 }
 
 struct GateState {
@@ -79,6 +90,11 @@ struct GateState {
   /// Native settlement ownership: never cleared by `Drop`.
   settlement_owned: bool,
   active_operation: Option<Arc<RestoreOperation>>,
+  /// The last operation that owned the gate, retained after ownership release
+  /// so panic/cancel reconciliation can complete waiters if the task was
+  /// interrupted between publishing its settlement and `operation.complete`
+  /// (`M-A2`). Overwritten on the next `try_acquire`.
+  last_operation: Option<Arc<RestoreOperation>>,
   active_worker: Option<Arc<DbWorker>>,
   swapping: bool,
   last_settlement: Option<RestoreSettlement>,
@@ -129,6 +145,7 @@ impl RestoreGate {
           in_restore: false,
           settlement_owned: false,
           active_operation: None,
+          last_operation: None,
           active_worker: None,
           swapping: false,
           last_settlement: None,
@@ -202,7 +219,8 @@ impl RestoreGate {
     state.in_restore = true;
     state.settlement_owned = true;
     state.active_worker = Some(worker);
-    state.active_operation = Some(operation);
+    state.active_operation = Some(Arc::clone(&operation));
+    state.last_operation = Some(operation);
     self.publish_locked(&state, GatePhase::Restoring);
     drop(state);
     self.inner.changed.notify_waiters();
@@ -330,13 +348,31 @@ impl RestoreGate {
   }
 
   async fn reconcile_owned_restore(&self, budget: Duration) -> bool {
-    let (operation, worker) = {
+    let (operation, worker, settlement_owned, last_operation) = {
       let state = self.lock_state();
-      if !state.settlement_owned {
-        return true;
-      }
-      (state.active_operation.clone(), state.active_worker.clone())
+      (
+        state.active_operation.clone(),
+        state.active_worker.clone(),
+        state.settlement_owned,
+        state.last_operation.clone(),
+      )
     };
+    if !settlement_owned {
+      // The task published its settlement and released ownership before
+      // panicking, but may have been interrupted before `operation.complete`.
+      // `finish_restore_operation` may have already stored the settlement via
+      // `store_effective` without notifying waiters, so always call `complete`
+      // to wake any parked `wait()` callers (`M-A2`).
+      if let Some(operation) = last_operation {
+        if let Some(settlement) = operation
+          .settlement()
+          .or_else(|| self.inner.phase_tx.borrow().last_settlement().cloned())
+        {
+          operation.complete(settlement);
+        }
+      }
+      return true;
+    }
     let Some(operation) = operation else {
       self.release_to_idle(None, None);
       return true;
@@ -454,10 +490,16 @@ impl RestoreGate {
     self.publish_locked(&state, GatePhase::Settled { settlement });
   }
 
+  fn publish_idle_locked(&self, state: &GateState) {
+    let last = state.last_settlement.clone();
+    self.publish_locked(state, GatePhase::Idle { last });
+  }
+
+  /// Publishes `Idle { last }` at ownership release (`L-A1`). Production
+  /// completion calls this after `settle_and_release` publishes `Settled`.
   pub fn publish_idle(&self) {
     let state = self.lock_state();
-    let last = state.last_settlement.clone();
-    self.publish_locked(&state, GatePhase::Idle { last });
+    self.publish_idle_locked(&state);
   }
 
   pub fn publish_idle_with(&self, recorded: Option<RestoreSettlement>) {
@@ -465,19 +507,20 @@ impl RestoreGate {
     if let Some(recorded) = recorded {
       state.last_settlement = Some(recorded);
     }
-    let last = state.last_settlement.clone();
-    self.publish_locked(&state, GatePhase::Idle { last });
+    self.publish_idle_locked(&state);
   }
 
   /// Publishes `Settled { settlement }` AND releases settlement ownership in
-  /// one `GateState` critical section. `Settled` remains published so watchers
-  /// never miss it (while `is_settled()` is also true for `Settled`).
+  /// one `GateState` critical section. The caller then calls `publish_idle()`
+  /// to transition to `Idle { last: Some(settlement) }` (`L-A1`); `last_settlement`
+  /// is retained so the exit class reads the same value from either phase.
   pub fn settle_and_release(&self, settlement: RestoreSettlement) {
     let removed = {
       let mut state = self.lock_state();
       state.last_settlement = Some(settlement.clone());
       state.settlement_owned = false;
       state.in_restore = false;
+      state.active_worker = None;
       let removed = state.active_operation.take();
       self.publish_locked(&state, GatePhase::Settled { settlement });
       removed
@@ -485,6 +528,7 @@ impl RestoreGate {
     if let Some(operation) = removed {
       record_completed_status(operation.snapshot());
     }
+    self.publish_idle();
     self.inner.changed.notify_waiters();
   }
 
@@ -503,6 +547,7 @@ impl RestoreGate {
       }
       state.settlement_owned = false;
       state.in_restore = false;
+      state.active_worker = None;
       let matches_active = match (operation, state.active_operation.as_ref()) {
         (Some(target), Some(active)) => Arc::ptr_eq(target, active),
         (None, _) => true,
@@ -513,8 +558,7 @@ impl RestoreGate {
       } else {
         None
       };
-      let last = state.last_settlement.clone();
-      self.publish_locked(&state, GatePhase::Idle { last });
+      self.publish_idle_locked(&state);
       removed
     };
     if let Some(operation) = removed {
@@ -920,7 +964,7 @@ mod tests {
   async fn idle_publishing_preserves_the_last_settlement() {
     let gate = RestoreGate::new();
     let mut rx = gate.phase_rx();
-    gate.settle_and_release(settled_ok());
+    gate.publish_settled(settled_ok());
     assert!(matches!(gate.phase(), GatePhase::Settled { .. }));
     gate.publish_idle();
     match gate.phase() {
@@ -932,6 +976,14 @@ mod tests {
       }
       other => panic!("expected Idle, got {other:?}"),
     }
+    // Production completion (`settle_and_release`) transitions to `Idle { last }` (`L-A1`).
+    gate.settle_and_release(settled_ok());
+    assert!(matches!(
+      gate.phase(),
+      GatePhase::Idle {
+        last: Some(RestoreSettlement::Finished(RestoreOutcome::Ok { .. }))
+      }
+    ));
     gate.publish_idle_with(Some(settled_needs_recovery()));
     let phase = rx.borrow_and_update().clone();
     match phase {

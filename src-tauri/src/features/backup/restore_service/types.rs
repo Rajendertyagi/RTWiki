@@ -175,3 +175,7 @@ pub(super) fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
 pub fn default_restore_deadline() -> Duration {
   Duration::from_millis(SHUTDOWN_DRAIN_TIMEOUT_MS + SHUTDOWN_FULL_SAVE_TIMEOUT_MS)
 }
+
+/// The one bounded close deadline for a privately reopened (`FencedOpen`)
+/// worker during restore settlement and reconciliation (`L-A2`).
+pub const RESTORE_FENCED_CLOSE_DEADLINE: Duration = Duration::from_secs(10);
