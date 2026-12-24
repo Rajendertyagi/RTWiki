@@ -371,8 +371,9 @@ async fn perform_native_restore_pipeline(
   let close_end = Instant::now() + deadline;
   let close_budget = remaining_until(close_end);
   let close_worker = Arc::clone(&worker);
+  let handle = Handle::current();
   let close = match leased_step(&mut lease, move || {
-    Handle::current().block_on(close_worker.close(close_budget))
+    handle.block_on(close_worker.close(close_budget))
   })
   .await
   {
@@ -967,10 +968,11 @@ async fn prepare_failed_reopen(
       lease,
     };
   }
+  let reopen_worker = Arc::clone(worker);
+  let handle = Handle::current();
   let reopen_result = if lease.is_some() {
-    let reopen_worker = Arc::clone(worker);
     match leased_step(&mut lease, move || {
-      Handle::current().block_on(reopen_worker.reopen_fenced(deadline))
+      handle.block_on(reopen_worker.reopen_fenced(deadline))
     })
     .await
     {
@@ -978,7 +980,18 @@ async fn prepare_failed_reopen(
       Err(join) => Err(crate::core::error::CoreError::Config(join)),
     }
   } else {
-    worker.reopen_fenced(deadline).await
+    let _blocking = restore_gate().begin_blocking();
+    match tokio::task::spawn_blocking(move || {
+      let _blocking = _blocking;
+      handle.block_on(reopen_worker.reopen_fenced(deadline))
+    })
+    .await
+    {
+      Ok(result) => result,
+      Err(join) => Err(crate::core::error::CoreError::Config(format!(
+        "the restore blocking task ended abnormally: {join}"
+      ))),
+    }
   };
   if let Err(reopen_err) = reopen_result {
     return NativeRestoreOutcome::NeedsRecovery {
@@ -1069,7 +1082,7 @@ async fn settle_native_outcome(
   Option<BackupGuard<'static>>,
   NativeRestoreOutcome,
 ) {
-  let (decided, mut worker_state, lease, mut test_view) = match outcome {
+  let (decided, mut worker_state, mut lease, mut test_view) = match outcome {
     NativeRestoreOutcome::Restored {
       preserved,
       generation,
@@ -1134,12 +1147,26 @@ async fn settle_native_outcome(
       worker_state = JournalWorkerState::Reopened;
     } else {
       // Terminal write failed, or promotion refused: close FencedOpen ->
-      // Closing -> Closed, NEVER promote to Running (`G4`). Adopt the
-      // recorded settlement as-is so durable ledger and in-memory outcome
-      // never diverge (`M-A1`).
-      let _close = worker
-        .close(deadline.min(RESTORE_FENCED_CLOSE_DEADLINE))
+      // Closing -> Closed, NEVER promote to Running (`G4`). Keep both the
+      // backup lease and blocking-activity guard held inside the blocking body
+      // until the close finishes (`A-1`), and adopt the recorded settlement
+      // as-is so durable ledger and in-memory outcome never diverge (`M-A1`).
+      let close_budget = deadline.min(RESTORE_FENCED_CLOSE_DEADLINE);
+      let close_worker = Arc::clone(worker);
+      let handle = Handle::current();
+      if lease.is_some() {
+        let _ = leased_step(&mut lease, move || {
+          handle.block_on(close_worker.close(close_budget))
+        })
         .await;
+      } else {
+        let _blocking = restore_gate().begin_blocking();
+        let _ = tokio::task::spawn_blocking(move || {
+          let _blocking = _blocking;
+          handle.block_on(close_worker.close(close_budget))
+        })
+        .await;
+      }
       worker_state = JournalWorkerState::Closed;
     }
   }
@@ -3113,9 +3140,10 @@ mod tests {
     let close_worker = Arc::clone(&worker);
     let close_task = tokio::spawn(async move {
       let mut lease = Some(lease);
+      let handle = Handle::current();
       let _ = leased_step(&mut lease, move || {
         let _ = close_entered_tx.send(());
-        Handle::current().block_on(close_worker.close(Duration::from_secs(10)))
+        handle.block_on(close_worker.close(Duration::from_secs(10)))
       })
       .await;
     });
