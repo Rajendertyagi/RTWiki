@@ -731,6 +731,7 @@ pub(crate) async fn accept_restore_operation_with_lease(
     &now_string(),
   );
   let record_for_write = record.clone();
+  let op_id_for_unknown = operation.id().to_string();
   let held = lease.take();
   let blocking = gate.begin_blocking();
   let (write_result, held) = tokio::task::spawn_blocking(move || {
@@ -741,8 +742,11 @@ pub(crate) async fn accept_restore_operation_with_lease(
     (result, held)
   })
   .await
-  .map_err(|err| BeginRestoreError::HistoryUnavailable {
-    detail: format!("the restore acceptance write task failed: {err}"),
+  // Abnormal blocking-task completion leaves durability uncertain (`G-A1`):
+  // never convert it into a definite refusal; callers must retain ownership
+  // and route through the four-case ledger reconciliation.
+  .map_err(|_| BeginRestoreError::AcceptanceUnknown {
+    operation_id: op_id_for_unknown,
   })?;
   *lease = held;
   write_result?;
@@ -750,12 +754,45 @@ pub(crate) async fn accept_restore_operation_with_lease(
   Ok(record)
 }
 
+/// Maps an existing immutable terminal ledger record to its authoritative
+/// `RestoreSettlement` (`G-A3`, `reconcile_interrupted_restore`).
+fn settlement_from_terminal_record(
+  data_dir: &Path,
+  record: &RestoreOperationRecord,
+) -> RestoreSettlement {
+  match record.stage {
+    LedgerStage::Succeeded => RestoreSettlement::Finished(RestoreOutcome::Ok {
+      pre_restore_path: record
+        .preserved_filename
+        .as_deref()
+        .map(|name| data_dir.join(name))
+        .unwrap_or_else(|| data_dir.to_path_buf()),
+      checkpoint_warning: record.detail.clone(),
+    }),
+    LedgerStage::NeedsRecovery => RestoreSettlement::NeedsRecovery {
+      detail: record
+        .detail
+        .clone()
+        .unwrap_or_else(|| "restore recorded needs recovery".to_string()),
+    },
+    _ => RestoreSettlement::Finished(RestoreOutcome::Err(RestoreFailure::SwapFailed {
+      detail: record
+        .detail
+        .clone()
+        .unwrap_or_else(|| "restore recorded failure".to_string()),
+      reopen_error: None,
+    })),
+  }
+}
+
 /// The **single terminal writer** for native restore: persists `decided` into
-/// the control ledger exactly once and returns the **effective** settlement.
+/// the control ledger exactly once (or adopts an already-persisted immutable
+/// terminal record, `G-A3`) and returns the **effective** settlement.
 ///
-/// Stores the effective value in memory without waking waiters and **never**
-/// calls `complete()` internally: the owner publishes `GatePhase`, drops the
-/// lease, and calls `operation.complete(effective)` last (`G3`, `NF-8`).
+/// For gate-owned restores (`A-F3`, `G-A5`), this persists durably and returns
+/// `effective` **without** storing it on `operation` or waking waiters: the
+/// owner finishes worker promotion/closure, publishes `GatePhase`, drops the
+/// backup lease, and calls `operation.complete(effective)` last (`G3`, `NF-8`).
 pub async fn finish_restore_operation(
   operation: &Arc<RestoreOperation>,
   decided: RestoreSettlement,
@@ -835,34 +872,45 @@ pub(crate) async fn finish_restore_operation_with_lease(
     {
       hook();
     }
-    let write_res = (|| {
+    let write_res: Result<Option<RestoreSettlement>, String> = (|| {
       let ledger = ControlLedger::open_existing(&data_dir).map_err(|err| err.to_string())?;
-      ledger
+      let changed = ledger
         .record_terminal(&operation_id, terminal, detail.as_deref(), &now_string())
-        .map(|_| ())
-        .map_err(|err| err.0)
+        .map_err(|err| err.0)?;
+      if changed {
+        Ok(None)
+      } else {
+        // An immutable terminal record already existed (`G-A3`): adopt the
+        // persisted settlement instead of returning the attempted value.
+        let existing = ledger
+          .find(&operation_id)?
+          .ok_or_else(|| "existing terminal restore record could not be read back".to_string())?;
+        Ok(Some(settlement_from_terminal_record(&data_dir, &existing)))
+      }
     })();
     (write_res, held)
   })
   .await;
 
-  let failure = match result {
-    Ok((Ok(()), held)) => {
+  let effective = match result {
+    Ok((Ok(Some(adopted)), held)) => {
       *lease = held;
-      None
+      adopted
+    }
+    Ok((Ok(None), held)) => {
+      *lease = held;
+      decided
     }
     Ok((Err(detail), held)) => {
       *lease = held;
-      Some(detail)
-    }
-    Err(err) => Some(format!("the restore history write task failed: {err}")),
-  };
-  let effective = match failure {
-    Some(detail) => {
       lock_registry().record_history_failure(operation.data_dir.clone(), detail.clone());
       RestoreSettlement::NeedsRecovery { detail }
     }
-    None => decided,
+    Err(err) => {
+      let detail = format!("the restore history write task failed: {err}");
+      lock_registry().record_history_failure(operation.data_dir.clone(), detail.clone());
+      RestoreSettlement::NeedsRecovery { detail }
+    }
   };
   // Legacy/non-owned callers finish here; gate-owned restores defer
   // `store_effective` until after worker promotion or verified closure (`H4`).
@@ -976,27 +1024,7 @@ pub async fn reconcile_interrupted_restore(
     }
     Ok(Some(record)) if record.stage.is_settled() || record.stage == LedgerStage::NeedsRecovery => {
       // Case (2): existing terminal record for THIS attempt -> adopt without writing.
-      let settlement = match record.stage {
-        LedgerStage::Succeeded => RestoreSettlement::Finished(RestoreOutcome::Ok {
-          pre_restore_path: record
-            .preserved_filename
-            .as_deref()
-            .map(|name| data_dir.join(name))
-            .unwrap_or_else(|| data_dir.clone()),
-          checkpoint_warning: record.detail.clone(),
-        }),
-        LedgerStage::NeedsRecovery => RestoreSettlement::NeedsRecovery {
-          detail: record
-            .detail
-            .unwrap_or_else(|| "restore recorded needs recovery".to_string()),
-        },
-        _ => RestoreSettlement::Finished(RestoreOutcome::Err(RestoreFailure::SwapFailed {
-          detail: record
-            .detail
-            .unwrap_or_else(|| "restore recorded failure".to_string()),
-          reopen_error: None,
-        })),
-      };
+      let settlement = settlement_from_terminal_record(&data_dir, &record);
       if let Some(worker) = worker {
         if !close_worker_for_recovery(gate, worker, &mut lease).await {
           return settlement;

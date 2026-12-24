@@ -109,14 +109,74 @@ struct GateState {
   last_settled_generation: Option<String>,
 }
 
-/// Operation identity captured under `GateState` **before** releasing
-/// `handle_slot`, so a newer restore registering after slot release can never
-/// be selected by an earlier observer (`A-F1`).
+/// Operation identity and matching settlement captured under `GateState`
+/// **before** releasing `handle_slot`, so a newer restore registering (or
+/// settling) after slot release can never be selected or overwrite the earlier
+/// operation's completion notification (`A-F1`, `G-A2`).
 struct ReconcileTarget {
   operation: Option<Arc<RestoreOperation>>,
   worker: Option<Arc<DbWorker>>,
   settlement_owned: bool,
   last_operation: Option<Arc<RestoreOperation>>,
+  last_settlement: Option<RestoreSettlement>,
+}
+
+fn capture_reconcile_target(state: &GateState) -> ReconcileTarget {
+  let last_settlement = state.last_operation.as_ref().and_then(|op| {
+    if state.last_settled_operation_id.as_deref() == Some(op.id())
+      && state.last_settled_generation.as_deref() == Some(op.target_generation())
+    {
+      state.last_settlement.clone()
+    } else {
+      None
+    }
+  });
+  ReconcileTarget {
+    operation: state.active_operation.clone(),
+    worker: state.active_worker.clone(),
+    settlement_owned: state.settlement_owned,
+    last_operation: state.last_operation.clone(),
+    last_settlement,
+  }
+}
+
+#[cfg(test)]
+struct PostSlotReleaseBarrier {
+  reached: tokio::sync::oneshot::Sender<()>,
+  proceed: tokio::sync::oneshot::Receiver<()>,
+}
+
+#[cfg(test)]
+static POST_SLOT_RELEASE_BARRIER: std::sync::OnceLock<
+  std::sync::Mutex<Option<PostSlotReleaseBarrier>>,
+> = std::sync::OnceLock::new();
+
+#[cfg(test)]
+pub(crate) fn install_post_slot_release_barrier() -> (
+  tokio::sync::oneshot::Receiver<()>,
+  tokio::sync::oneshot::Sender<()>,
+) {
+  let (reached_tx, reached_rx) = tokio::sync::oneshot::channel();
+  let (proceed_tx, proceed_rx) = tokio::sync::oneshot::channel();
+  let slot = POST_SLOT_RELEASE_BARRIER.get_or_init(|| std::sync::Mutex::new(None));
+  *slot.lock().expect("post-slot barrier lock") = Some(PostSlotReleaseBarrier {
+    reached: reached_tx,
+    proceed: proceed_rx,
+  });
+  (reached_rx, proceed_tx)
+}
+
+#[cfg(test)]
+async fn await_post_slot_release_barrier() {
+  let barrier = POST_SLOT_RELEASE_BARRIER
+    .get_or_init(|| std::sync::Mutex::new(None))
+    .lock()
+    .expect("post-slot barrier lock")
+    .take();
+  if let Some(barrier) = barrier {
+    let _ = barrier.reached.send(());
+    let _ = barrier.proceed.await;
+  }
 }
 
 struct GateInner {
@@ -299,11 +359,22 @@ impl RestoreGate {
         restore_in_progress: true,
       })?;
     if let Some(handle) = guard.as_ref() {
-      let (settled_and_free, last_operation) = {
+      let (settled_and_free, last_operation, last_settlement) = {
         let state = self.lock_state();
+        let last_operation = state.last_operation.clone();
+        let last_settlement = last_operation.as_ref().and_then(|op| {
+          if state.last_settled_operation_id.as_deref() == Some(op.id())
+            && state.last_settled_generation.as_deref() == Some(op.target_generation())
+          {
+            state.last_settlement.clone()
+          } else {
+            None
+          }
+        });
         (
           !state.settlement_owned && self.inner.phase_tx.borrow().is_settled(),
-          state.last_operation.clone(),
+          last_operation,
+          last_settlement,
         )
       };
       if !handle.is_finished() || !settled_and_free {
@@ -311,7 +382,7 @@ impl RestoreGate {
           restore_in_progress: true,
         });
       }
-      self.wake_completed_last_operation(last_operation);
+      self.wake_completed_last_operation(last_operation, last_settlement);
       *guard = None;
     }
     Ok(guard)
@@ -344,34 +415,25 @@ impl RestoreGate {
           if pending && state.settlement_owned {
             state.reconcile_pending = true;
           }
-          // Capture exact operation identity BEFORE releasing `slot` (`A-F1`).
-          let target = ReconcileTarget {
-            operation: state.active_operation.clone(),
-            worker: state.active_worker.clone(),
-            settlement_owned: state.settlement_owned,
-            last_operation: state.last_operation.clone(),
-          };
-          (pending, target)
+          // Capture exact operation identity AND matching settlement BEFORE
+          // releasing `slot` (`A-F1`, `G-A2`).
+          (pending, capture_reconcile_target(&state))
         }
         Err(_elapsed) => return Ok(false),
       }
     } else {
       let state = self.lock_state();
       let pending = state.reconcile_pending || state.settlement_owned;
-      let target = ReconcileTarget {
-        operation: state.active_operation.clone(),
-        worker: state.active_worker.clone(),
-        settlement_owned: state.settlement_owned,
-        last_operation: state.last_operation.clone(),
-      };
-      (pending, target)
+      (pending, capture_reconcile_target(&state))
     };
     drop(slot);
+    #[cfg(test)]
+    await_post_slot_release_barrier().await;
     if needs_reconcile {
       let remaining = deadline.saturating_duration_since(Instant::now());
       Ok(self.reconcile_captured_restore(target, remaining).await)
     } else {
-      self.wake_completed_last_operation(target.last_operation);
+      self.wake_completed_last_operation(target.last_operation, target.last_settlement);
       Ok(true)
     }
   }
@@ -396,24 +458,14 @@ impl RestoreGate {
           if state.settlement_owned {
             state.reconcile_pending = true;
           }
-          Some(ReconcileTarget {
-            operation: state.active_operation.clone(),
-            worker: state.active_worker.clone(),
-            settlement_owned: state.settlement_owned,
-            last_operation: state.last_operation.clone(),
-          })
+          Some(capture_reconcile_target(&state))
         }
         Err(_elapsed) => None,
       }
     } else {
       let state = self.lock_state();
       if state.reconcile_pending && state.settlement_owned {
-        Some(ReconcileTarget {
-          operation: state.active_operation.clone(),
-          worker: state.active_worker.clone(),
-          settlement_owned: state.settlement_owned,
-          last_operation: state.last_operation.clone(),
-        })
+        Some(capture_reconcile_target(&state))
       } else {
         None
       }
@@ -432,21 +484,15 @@ impl RestoreGate {
   }
 
   /// Wakes any waiter parked on `last_operation` when settlement ownership was
-  /// already released (`!settlement_owned`), using only a settlement that
-  /// provably matches both `operation_id` and `target_generation` (`M-A2`, `S-3`, `H2`, `R4`).
-  fn wake_completed_last_operation(&self, last_operation: Option<Arc<RestoreOperation>>) {
+  /// already released (`!settlement_owned`), using the exact matching
+  /// settlement captured before `handle_slot` was dropped (`M-A2`, `S-3`, `H2`, `R4`, `G-A2`).
+  fn wake_completed_last_operation(
+    &self,
+    last_operation: Option<Arc<RestoreOperation>>,
+    captured_settlement: Option<RestoreSettlement>,
+  ) {
     if let Some(operation) = last_operation {
-      let settlement = operation.settlement().or_else(|| {
-        let state = self.lock_state();
-        if state.last_settled_operation_id.as_deref() == Some(operation.id())
-          && state.last_settled_generation.as_deref() == Some(operation.target_generation())
-        {
-          state.last_settlement.clone()
-        } else {
-          None
-        }
-      });
-      if let Some(settlement) = settlement {
+      if let Some(settlement) = operation.settlement().or(captured_settlement) {
         operation.complete(settlement);
       }
     }
@@ -454,7 +500,7 @@ impl RestoreGate {
 
   async fn reconcile_captured_restore(&self, target: ReconcileTarget, budget: Duration) -> bool {
     if !target.settlement_owned {
-      self.wake_completed_last_operation(target.last_operation);
+      self.wake_completed_last_operation(target.last_operation, target.last_settlement);
       return true;
     }
     let Some(operation) = target.operation else {
@@ -534,7 +580,7 @@ impl RestoreGate {
   /// When reapable, also wakes any waiter still parked on `last_operation`
   /// from the `M-A2` post-release panic window (`S-3`).
   pub fn is_slot_handle_reapable(&self, handle: &tokio::task::JoinHandle<()>) -> bool {
-    let (reapable, last_operation) = {
+    let (reapable, last_operation, last_settlement) = {
       let state = self.lock_state();
       let reapable = !state.settlement_owned
         && self.inner.phase_tx.borrow().is_settled()
@@ -544,10 +590,19 @@ impl RestoreGate {
       } else {
         None
       };
-      (reapable, last_operation)
+      let last_settlement = last_operation.as_ref().and_then(|op| {
+        if state.last_settled_operation_id.as_deref() == Some(op.id())
+          && state.last_settled_generation.as_deref() == Some(op.target_generation())
+        {
+          state.last_settlement.clone()
+        } else {
+          None
+        }
+      });
+      (reapable, last_operation, last_settlement)
     };
     if reapable {
-      self.wake_completed_last_operation(last_operation);
+      self.wake_completed_last_operation(last_operation, last_settlement);
     }
     reapable
   }

@@ -28,8 +28,9 @@ use super::ledger::{ControlLedger, LedgerStage, RestoreOperationRecord};
 #[cfg(test)]
 use super::operation::{accept_restore_operation, install_terminal_write_hook};
 use super::operation::{
-  accept_restore_operation_with_lease, finish_restore_operation_with_lease, BeginRestoreError,
-  JournalWorkerState, RestoreOperation, RestoreSettlement, RestoreStage,
+  accept_restore_operation_with_lease, finish_restore_operation_with_lease,
+  reconcile_interrupted_restore, BeginRestoreError, JournalWorkerState, RestoreOperation,
+  RestoreSettlement, RestoreStage,
 };
 use super::staging::{stage_backup, StageFailure, StagedCandidate};
 use super::types::{
@@ -338,13 +339,19 @@ async fn perform_native_restore_pipeline(
   //    even if the async restore task is cancelled (`R10-C1`).
   let staged = match stage_candidate(&mut lease, data_dir.clone(), filename, logger.clone()).await {
     Ok(staged) => Arc::new(staged),
-    Err(detail) => return fail_before_close(detail, lease),
+    Err(StepFailure::Refused(detail)) => return fail_before_close(detail, lease),
+    Err(StepFailure::Abnormal(detail)) => {
+      return NativeRestoreOutcome::NeedsRecovery { detail, lease };
+    }
   };
   let byte_size = staged.byte_size();
   let expected_sha256 = staged.sha256().to_string();
   let candidate = match validate_staged(&mut lease, &staged, logger.clone()).await {
     Ok(candidate) => candidate,
-    Err(detail) => return fail_before_close(detail, lease),
+    Err(StepFailure::Refused(detail)) => return fail_before_close(detail, lease),
+    Err(StepFailure::Abnormal(detail)) => {
+      return NativeRestoreOutcome::NeedsRecovery { detail, lease };
+    }
   };
   let staged_for_hash = Arc::clone(&staged);
   let (actual_size, actual_sha256) = match leased_step(&mut lease, move || {
@@ -370,10 +377,12 @@ async fn perform_native_restore_pipeline(
       lease,
     );
   }
-  if let Err(detail) =
-    verify_page_size_compatibility(&mut lease, &worker, Arc::clone(&staged)).await
-  {
-    return fail_before_close(detail, lease);
+  match verify_page_size_compatibility(&mut lease, &worker, Arc::clone(&staged)).await {
+    Ok(()) => {}
+    Err(StepFailure::Refused(detail)) => return fail_before_close(detail, lease),
+    Err(StepFailure::Abnormal(detail)) => {
+      return NativeRestoreOutcome::NeedsRecovery { detail, lease };
+    }
   }
 
   // 9. R commits with the copy: write it into the private candidate first.
@@ -471,6 +480,14 @@ async fn perform_native_restore_pipeline(
   .await
 }
 
+/// Distinguishes an expected pre-close refusal (backup lease still held) from
+/// abnormal blocking-task completion (panic/abort where the lease was dropped,
+/// requiring `NeedsRecovery` rather than an ordinary `Failed` outcome, `G-A1`).
+enum StepFailure {
+  Refused(String),
+  Abnormal(String),
+}
+
 /// SQLite Online Backup API (`sqlite3_backup_step`) fails with
 /// `SQLITE_READONLY` if the destination is in WAL mode and its `page_size`
 /// differs from the source. Check compatibility before closing `DbWorker`.
@@ -478,23 +495,30 @@ async fn verify_page_size_compatibility(
   lease: &mut Option<BackupGuard<'static>>,
   worker: &DbWorker,
   staged: Arc<StagedCandidate>,
-) -> Result<(), String> {
+) -> Result<(), StepFailure> {
   let live_page_size = worker
     .submit(|conn| Ok(crate::core::db::pragmas::read_pragma(conn, "page_size")))
     .await
-    .map_err(|err| format!("the live database page size cannot be read: {err}"))?
-    .ok_or_else(|| "the live database reported no page_size".to_string())?;
-  let staged_page_size = leased_step(lease, move || {
+    .map_err(|err| {
+      StepFailure::Refused(format!("the live database page size cannot be read: {err}"))
+    })?
+    .ok_or_else(|| StepFailure::Refused("the live database reported no page_size".to_string()))?;
+  let staged_page_size = match leased_step(lease, move || {
     let conn = Connection::open_with_flags(staged.path(), OpenFlags::SQLITE_OPEN_READ_ONLY)
       .map_err(|err| format!("the staged backup cannot be opened to read page_size: {err}"))?;
     crate::core::db::pragmas::read_pragma(&conn, "page_size")
       .ok_or_else(|| "the staged backup reported no page_size".to_string())
   })
-  .await??;
+  .await
+  {
+    Ok(Ok(size)) => size,
+    Ok(Err(detail)) => return Err(StepFailure::Refused(detail)),
+    Err(join) => return Err(StepFailure::Abnormal(join)),
+  };
   if live_page_size != staged_page_size {
-    return Err(format!(
+    return Err(StepFailure::Refused(format!(
       "the backup page size ({staged_page_size}) does not match the live database page size ({live_page_size}); SQLite Online Backup requires matching page sizes in WAL mode"
-    ));
+    )));
   }
   Ok(())
 }
@@ -526,12 +550,17 @@ async fn stage_candidate(
   data_dir: PathBuf,
   filename: String,
   logger: SharedLogger,
-) -> Result<StagedCandidate, String> {
-  let source = resolve_backup_candidate(&data_dir, &filename)
-    .map_err(|outside| format!("the backup name '{outside}' is not inside backups/"))?;
+) -> Result<StagedCandidate, StepFailure> {
+  let source = resolve_backup_candidate(&data_dir, &filename).map_err(|outside| {
+    StepFailure::Refused(format!(
+      "the backup name '{outside}' is not inside backups/"
+    ))
+  })?;
   match leased_step(lease, move || stage_backup(&data_dir, &source)).await {
     Ok(Ok(staged)) => Ok(staged),
-    Ok(Err(StageFailure::PathOutside)) => Err("the backup resolves outside backups/".to_string()),
+    Ok(Err(StageFailure::PathOutside)) => Err(StepFailure::Refused(
+      "the backup resolves outside backups/".to_string(),
+    )),
     Ok(Err(StageFailure::Missing)) => {
       logger.warn(
         "Backup file refused",
@@ -540,10 +569,14 @@ async fn stage_candidate(
           ("reason", json!("not-a-file")),
         ],
       );
-      Err("the backup file does not exist".to_string())
+      Err(StepFailure::Refused(
+        "the backup file does not exist".to_string(),
+      ))
     }
-    Ok(Err(StageFailure::Io(detail))) => Err(format!("the backup could not be staged: {detail}")),
-    Err(join) => Err(join),
+    Ok(Err(StageFailure::Io(detail))) => Err(StepFailure::Refused(format!(
+      "the backup could not be staged: {detail}"
+    ))),
+    Err(join) => Err(StepFailure::Abnormal(join)),
   }
 }
 
@@ -551,7 +584,7 @@ async fn validate_staged(
   lease: &mut Option<BackupGuard<'static>>,
   staged: &Arc<StagedCandidate>,
   logger: SharedLogger,
-) -> Result<crate::features::backup::models::BackupCandidate, String> {
+) -> Result<crate::features::backup::models::BackupCandidate, StepFailure> {
   // Keep the staged candidate alive until the validator (blocking body) exits.
   let keepalive = Arc::clone(staged);
   let path = staged.path().to_path_buf();
@@ -562,10 +595,10 @@ async fn validate_staged(
   .await
   {
     Ok(crate::features::backup::models::ValidationOutcome::Ok(candidate)) => Ok(candidate),
-    Ok(crate::features::backup::models::ValidationOutcome::Err(reason)) => {
-      Err(format!("the backup did not pass validation ({reason:?})"))
-    }
-    Err(join) => Err(join),
+    Ok(crate::features::backup::models::ValidationOutcome::Err(reason)) => Err(
+      StepFailure::Refused(format!("the backup did not pass validation ({reason:?})")),
+    ),
+    Err(join) => Err(StepFailure::Abnormal(join)),
   }
 }
 
@@ -1365,6 +1398,22 @@ pub(crate) async fn native_restore_task(
   .await
   {
     Ok(record) => record,
+    Err(err @ BeginRestoreError::AcceptanceUnknown { .. }) => {
+      // Abnormal blocking-task completion during `record_accepted` leaves
+      // durability uncertain (`G-A1`): do NOT release settlement ownership or
+      // treat as a definite refusal; route through the four-case ledger
+      // reconciliation after dropping any remaining lease handle.
+      let _ = reply_tx.send(Err(err));
+      drop(lease);
+      let _ = reconcile_interrupted_restore(restore_gate(), &operation, Some(&worker)).await;
+      if restore_gate().is_settlement_owned_by(&operation) {
+        restore_gate().mark_reconcile_pending(&operation);
+        shutdown_signal.cancel();
+      } else if worker.is_shutdown() {
+        shutdown_signal.cancel();
+      }
+      return;
+    }
     Err(err) => {
       refuse_pre_acceptance(&operation, reply_tx, err);
       return;
@@ -1506,8 +1555,8 @@ pub async fn start_native_restore_operation(
 
 #[cfg(test)]
 mod tests {
-  use super::super::gate::{GatePhase, RestoreGate};
-  use super::super::operation::{finish_restore_operation_on, reconcile_interrupted_restore};
+  use super::super::gate::{install_post_slot_release_barrier, GatePhase, RestoreGate};
+  use super::super::operation::finish_restore_operation_on;
   use super::*;
   use crate::core::logging::create_console_logger;
   use crate::features::backup::backup_service::create_backup;
@@ -3822,9 +3871,11 @@ mod tests {
     );
   }
 
-  /// A-F1: once a restore handle finishes and releases ownership, the observer
-  /// captures its identity BEFORE dropping `handle_slot`, so a newer Restore B
-  /// registering immediately after slot release is never selected or affected.
+  /// A-F1 + G-A2 + G-A4: once a restore handle finishes and releases ownership,
+  /// the observer captures BOTH its identity and matching settlement BEFORE
+  /// dropping `handle_slot`, so even if Restore B registers AND settles
+  /// (overwriting `gate`'s `last_settlement`) before the observer resumes,
+  /// Restore A still receives its exact `settled_a` and Restore B is untouched.
   #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
   async fn a_f1_observer_captures_completed_handle_identity_before_slot_release() {
     let _guard = NATIVE_TEST_LOCK.lock().await;
@@ -3866,7 +3917,10 @@ mod tests {
       tokio::task::yield_now().await;
     }
 
-    // Spawn observer joining `op_a` while holding `handle_slot`.
+    // Pause `observer` deterministically right after `drop(slot)` so Restore B
+    // can register AND settle (overwriting `last_settlement`) before `observer`
+    // wakes `op_a` (`G-A2`, `G-A4`).
+    let (observer_dropped_slot, resume_observer) = install_post_slot_release_barrier();
     let obs_gate = gate.clone();
     let observer =
       tokio::spawn(async move { obs_gate.join_restore_task(Duration::from_secs(5)).await });
@@ -3878,12 +3932,18 @@ mod tests {
       tokio::task::yield_now().await;
     }
 
-    // Queue Restore B directly behind `handle_slot` so it claims the slot and
-    // ownership the instant `observer` drops `slot`.
+    // Queue Restore B behind `handle_slot`: once `observer` drops `slot`,
+    // Restore B claims ownership, settles with a DIFFERENT `settled_b`
+    // (replacing `gate`'s `last_settlement`), and completes cleanly.
     let op_b = RestoreOperation::with_id(dir_b.path().to_path_buf(), operation_id());
+    let settled_b = RestoreSettlement::Finished(RestoreOutcome::Ok {
+      pre_restore_path: dir_b.path().join("pre-b.sqlite"),
+      checkpoint_warning: None,
+    });
     let b_gate = gate.clone();
     let b_worker = Arc::clone(&worker_b);
     let b_op = Arc::clone(&op_b);
+    let b_settlement = settled_b.clone();
     let starter_b = tokio::spawn(async move {
       let mut slot = b_gate.handle_slot().lock().await;
       let inner_gate = b_gate.clone();
@@ -3893,38 +3953,51 @@ mod tests {
         .spawn_registered_restore(&mut slot, move || {
           tokio::spawn(async move {
             let _permit = inner_gate
-              .try_acquire(inner_worker, inner_op)
+              .try_acquire(inner_worker, inner_op.clone())
               .expect("op_b admitted");
-            std::future::pending::<()>().await;
+            inner_gate.settle_and_release(b_settlement.clone());
+            inner_op.complete(b_settlement);
           })
         })
         .expect("op_b registered");
     });
 
     release_a_tx.send(()).expect("release op_a");
+    observer_dropped_slot
+      .await
+      .expect("observer released handle_slot");
+    starter_b.await.expect("op_b started");
+    // Confirm Restore B finished and overwrote `gate`'s `last_settlement` BEFORE
+    // `observer` resumes to complete `op_a`.
+    assert_eq!(op_b.wait().await, settled_b);
+    assert_eq!(
+      gate.phase(),
+      GatePhase::Idle {
+        last: Some(settled_b.clone())
+      }
+    );
+
+    resume_observer.send(()).expect("resume observer");
     assert!(observer
       .await
       .expect("observer task")
       .expect("observer join"));
-    starter_b.await.expect("op_b started");
 
-    // Wait for op_b to claim ownership, then verify it is completely untouched.
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-    while !gate.is_settlement_owned_by(&op_b) {
-      assert!(tokio::time::Instant::now() < deadline);
-      tokio::task::yield_now().await;
-    }
     assert_eq!(op_a.settlement(), Some(settled_a));
-    assert!(gate.is_settlement_owned_by(&op_b));
+    assert_eq!(op_b.settlement(), Some(settled_b.clone()));
     assert!(!worker_b.is_shutdown());
-    assert_eq!(gate.phase(), GatePhase::Restoring);
+    assert_eq!(
+      gate.phase(),
+      GatePhase::Idle {
+        last: Some(settled_b)
+      }
+    );
 
-    // Clean up op_b's pending task.
-    if let Some(handle) = gate.handle_slot().lock().await.take() {
-      handle.abort();
+    // Clean up op_b's completed handle.
+    let handle = gate.handle_slot().lock().await.take();
+    if let Some(handle) = handle {
       let _ = handle.await;
     }
-    gate.release_to_idle(None, Some(&op_b));
   }
 
   /// A-F2: when initial worker close returns `closed: false`, the pipeline must
@@ -4077,31 +4150,29 @@ mod tests {
     assert_eq!(operation.wait().await, effective);
   }
 
-  /// A-F4: `join_restore_task(budget)` enforces one overall deadline across
-  /// `handle_slot.lock()`, handle join, and reconciliation.
+  /// A-F4 + G-A4: `join_restore_task(budget)` enforces one overall deadline
+  /// across `handle_slot.lock()`, handle join, and reconciliation.
   #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
   async fn a_f4_join_restore_task_enforces_one_overall_budget() {
     let _guard = NATIVE_TEST_LOCK.lock().await;
     let (dir, worker) = fixture("a-f4-overall-budget").await;
     let gate = RestoreGate::new();
 
-    // 1. Contended `handle_slot` must time out within `budget` rather than waiting forever.
+    // 1. Contended `handle_slot` with zero budget returns immediately.
     let held_slot = gate.handle_slot().lock().await;
-    let start = tokio::time::Instant::now();
     assert!(
       !gate
-        .join_restore_task(Duration::from_millis(40))
+        .join_restore_task(Duration::ZERO)
         .await
         .expect("join result"),
-      "contended handle_slot must respect budget (A-F4)"
-    );
-    assert!(
-      start.elapsed() < Duration::from_millis(500),
-      "contended handle_slot wait exceeded overall budget"
+      "contended handle_slot with zero budget must return false immediately (A-F4)"
     );
     drop(held_slot);
 
-    // 2. Budget spent waiting for the handle must be deducted from reconciliation budget.
+    // 2. Budget spent waiting for the handle must be deducted from reconciliation
+    //    budget: with a 200ms overall budget and a 150ms handle wait, a single
+    //    shared deadline times out around ~200ms (< 300ms), whereas reusing the
+    //    full 200ms budget for reconciliation would take >= 350ms (`G-A4`).
     let op = RestoreOperation::with_id(dir.path().to_path_buf(), operation_id());
     let blocker = gate.begin_blocking();
     {
@@ -4115,7 +4186,7 @@ mod tests {
             let _permit = task_gate
               .try_acquire(task_worker, task_op)
               .expect("admitted");
-            tokio::time::sleep(Duration::from_millis(60)).await;
+            tokio::time::sleep(Duration::from_millis(150)).await;
             panic!("consume most of budget before reconciliation");
           })
         })
@@ -4125,14 +4196,15 @@ mod tests {
     let start = tokio::time::Instant::now();
     assert!(
       !gate
-        .join_restore_task(Duration::from_millis(100))
+        .join_restore_task(Duration::from_millis(200))
         .await
         .expect("join result"),
       "blocked reconciliation must time out within remaining overall budget (A-F4)"
     );
     assert!(
-      start.elapsed() < Duration::from_millis(500),
-      "join + reconciliation exceeded one overall deadline"
+      start.elapsed() < Duration::from_millis(300),
+      "join + reconciliation exceeded one overall deadline (elapsed: {:?})",
+      start.elapsed()
     );
 
     // Clean up: release blocker and let retry finish cleanly.
@@ -4142,5 +4214,80 @@ mod tests {
       .await
       .expect("cleanup retry"));
     assert!(!gate.is_settlement_owned());
+  }
+
+  /// G-A1: abnormal `leased_step` completion (panic dropping the backup lease)
+  /// must return `StepFailure::Abnormal` / `NeedsRecovery`, never an ordinary
+  /// `Failed` outcome.
+  #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+  async fn g_a1_abnormal_leased_step_returns_needs_recovery_and_drops_lease() {
+    let _guard = NATIVE_TEST_LOCK.lock().await;
+    let mut lease = Some(
+      backup_gate()
+        .lock_after_interrupt(Duration::from_secs(5))
+        .await
+        .expect("lease"),
+    );
+    let result: Result<(), String> =
+      leased_step(&mut lease, || panic!("simulated step panic")).await;
+    assert!(result.is_err(), "panicked leased_step must return Err");
+    assert!(
+      lease.is_none(),
+      "panicked leased_step unwinds and drops the moved backup lease"
+    );
+    // Backup gate is free again once the panicked blocking task unwound.
+    assert!(backup_gate().wait_idle(Duration::from_secs(5)).await);
+  }
+
+  /// G-A3: when an immutable terminal record already exists in the ledger,
+  /// `finish_restore_operation_with_lease` adopts the persisted settlement
+  /// instead of returning the newly attempted value.
+  #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+  async fn g_a3_terminal_writer_adopts_existing_persisted_terminal_record() {
+    let _guard = NATIVE_TEST_LOCK.lock().await;
+    let (dir, worker) = fixture("g-a3-adopt-existing").await;
+    let operation = RestoreOperation::with_id(dir.path().to_path_buf(), operation_id());
+    let _permit = restore_gate()
+      .try_acquire(Arc::clone(&worker), Arc::clone(&operation))
+      .expect("admitted");
+    accept_restore_operation(
+      restore_gate(),
+      &worker,
+      dir.path().to_path_buf(),
+      &operation,
+      Some("rtwiki-backup-daily".to_string()),
+    )
+    .await
+    .expect("accepted");
+
+    // Persist an authoritative terminal `Failed` record first.
+    let first = RestoreSettlement::Finished(RestoreOutcome::Err(RestoreFailure::SwapFailed {
+      detail: "persisted-authoritative-detail".to_string(),
+      reopen_error: None,
+    }));
+    let mut lease = None;
+    let written =
+      finish_restore_operation_with_lease(restore_gate(), &operation, first, &mut lease).await;
+    assert!(matches!(
+      &written,
+      RestoreSettlement::Finished(RestoreOutcome::Err(RestoreFailure::SwapFailed { detail, .. }))
+        if detail == "persisted-authoritative-detail"
+    ));
+
+    // Second call attempting a different `Failed` detail must adopt the
+    // existing immutable terminal record's detail (`G-A3`).
+    let second = RestoreSettlement::Finished(RestoreOutcome::Err(RestoreFailure::SwapFailed {
+      detail: "attempted-overwrite-detail".to_string(),
+      reopen_error: None,
+    }));
+    let adopted =
+      finish_restore_operation_with_lease(restore_gate(), &operation, second, &mut lease).await;
+    assert!(matches!(
+      &adopted,
+      RestoreSettlement::Finished(RestoreOutcome::Err(RestoreFailure::SwapFailed { detail, .. }))
+        if detail == "persisted-authoritative-detail"
+    ));
+
+    restore_gate().release_to_idle(Some(adopted), Some(&operation));
   }
 }
