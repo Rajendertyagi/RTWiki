@@ -130,7 +130,12 @@ pub fn spawn_restore_for_operation(
   operation: Arc<RestoreOperation>,
 ) {
   let supervised = Arc::clone(&operation);
-  let supervisor = tokio::spawn(async move {
+  // The legacy path's supervisor task still runs, but the restore task's
+  // handle is no longer retained on the operation: the one handle slot lives
+  // on the `RestoreGate` for the native route (`P2-T6`). Nothing joins this
+  // handle any more; dropping the runtime unwinds nothing it owns, because
+  // settlement is recorded before the task ends.
+  tokio::spawn(async move {
     supervise_restore(
       worker,
       data_dir,
@@ -144,10 +149,6 @@ pub fn spawn_restore_for_operation(
     )
     .await;
   });
-  // Retained so a shutdown path can join the supervisor after its admission
-  // barrier passed, before the runtime is dropped (P1.4).
-  operation.adopt_supervisor(supervisor);
-  super::operation::register_restore_supervisor(&operation);
 }
 
 /// Performs the swap (`performRestore`, `restore-service.ts:135-282`) through
@@ -302,7 +303,7 @@ async fn supervise_restore(
   // written (and the operation slot released) BEFORE the permit is released,
   // so a shutdown cannot overtake an unresolved persistence. The journal is
   // only discarded afterwards.
-  let history_settled = super::operation::finish_restore_operation(&operation).await;
+  let effective = super::operation::finish_restore_operation(&operation, settlement.clone()).await;
   // Settlement is recorded, recovery is over and the history is durable: only
   // now may a shutdown waiting on the admission barrier proceed to close the
   // database.
@@ -317,7 +318,18 @@ async fn supervise_restore(
       signal.cancel();
     }
   }
-  operation.complete(history_settled);
+  operation.complete();
+  // A history write failure applies needs-recovery in memory (the decided
+  // outcome itself is never rewritten by this caller).
+  if effective != settlement {
+    settlement_logger.warn(
+      "Restore history is not durable",
+      &[
+        ("event", json!("restore_history_unsettled")),
+        ("operationId", json!(operation.id())),
+      ],
+    );
+  }
   settlement
 }
 

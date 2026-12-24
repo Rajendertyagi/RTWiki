@@ -120,8 +120,14 @@ async fn the_status_route_reports_live_and_journaled_operations() {
   operation.settle(RestoreSettlement::NeedsRecovery {
     detail: "interrupted".to_string(),
   });
-  let settled = rtwiki_lib::features::backup::finish_restore_operation(&operation).await;
-  assert!(settled);
+  let settled = rtwiki_lib::features::backup::finish_restore_operation(
+    &operation,
+    RestoreSettlement::NeedsRecovery {
+      detail: "interrupted".to_string(),
+    },
+  )
+  .await;
+  assert!(matches!(settled, RestoreSettlement::NeedsRecovery { .. }));
 
   let response = get_status(&fx, Some(&interrupted_id)).await;
   assert_eq!(response.status, StatusCode::OK);
@@ -265,7 +271,7 @@ async fn restore_route_refuses_once_shutdown_closed_admission() {
     .begin_shutdown(Duration::from_secs(1))
     .await
     .expect("admission closes");
-  assert_eq!(restore_gate().admission(), RestoreAdmission::Quiescing);
+  assert_eq!(restore_gate().admission(), RestoreAdmission::Stopped);
 
   let response = post_restore(&fx, Some(&token), &json!({"file": "rtwiki-backup-daily"})).await;
   assert_eq!(response.status, StatusCode::CONFLICT);
@@ -311,7 +317,11 @@ async fn the_route_refuses_an_overlapping_or_repeated_operation() {
   claimed.settle(RestoreSettlement::Finished(RestoreOutcome::Err(
     RestoreFailure::AdmissionClosed,
   )));
-  finish_restore_operation(&claimed).await;
+  finish_restore_operation(
+    &claimed,
+    RestoreSettlement::Finished(RestoreOutcome::Err(RestoreFailure::AdmissionClosed)),
+  )
+  .await;
 
   // A delayed duplicate of the completed id must not run a second restore.
   let response = post_restore(

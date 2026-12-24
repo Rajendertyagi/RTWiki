@@ -91,14 +91,23 @@ impl EmbeddedBackend {
       // `restart_on_port` keeps working and a later attempt can complete.
       self.stopped.store(true, Ordering::SeqCst);
       // The admission barrier has passed, so no restore holds its permit --
-      // but the supervisor task may still be finishing its settlement tail.
-      // Join it (bounded) here, on every shutdown path, so dropping the
-      // runtime can never unwind it before it recorded the outcome.
+      // but a restore task may still be finishing its settlement tail. Join
+      // its handle from the gate's slot (bounded) here, on every shutdown
+      // path, so dropping the runtime can never unwind it before it recorded
+      // the outcome. The slot lock is taken here, never while `GateState` is
+      // held (NEW-5).
       let remaining = deadline.saturating_sub(started.elapsed());
-      if !crate::features::backup::join_restore_supervisor(remaining).await {
-        log::warn!(
-          "The restore supervisor did not finish before the shutdown deadline; its settlement may be incomplete"
-        );
+      match crate::features::backup::restore_gate()
+        .join_restore_task(remaining)
+        .await
+      {
+        Ok(true) => {}
+        Ok(false) => log::warn!(
+          "The restore task did not finish before the shutdown deadline; its settlement may be incomplete"
+        ),
+        Err(_) => log::warn!(
+          "The restore task's handle slot could not be locked for the shutdown join"
+        ),
       }
       let pool = self.state.parser_pool.clone();
       let remaining = deadline.saturating_sub(started.elapsed());

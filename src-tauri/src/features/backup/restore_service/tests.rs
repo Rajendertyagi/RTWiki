@@ -367,53 +367,46 @@ async fn the_restore_gate_admits_one_restore_and_reports_activity() {
 }
 
 /// Waits (bounded, by yielding, never sleeping) for the gate to reach a phase.
-async fn wait_for_admission(gate: &RestoreGate, expected: RestoreAdmission) {
-  tokio::time::timeout(std::time::Duration::from_secs(5), async {
-    while gate.admission() != expected {
-      tokio::task::yield_now().await;
-    }
-  })
-  .await
-  .expect("the gate never reached the expected admission phase");
-}
-
 /// P1.2: once shutdown closes admission, a new restore is **refused at once**
 /// - even while the admitted restore still runs - instead of being queued to
-/// start after the shutdown's idle check.
+/// start after the shutdown's idle check. There is no `Quiescing` phase:
+/// admission is `Running` or `Stopped`, and closure is immediate.
 #[tokio::test]
-async fn a_quiescing_gate_refuses_a_new_restore_instead_of_queueing_it() {
+async fn a_closing_gate_refuses_a_new_restore_instead_of_queueing_it() {
   let gate = RestoreGate::new();
   let held = gate.acquire().await.expect("first restore is admitted");
 
   let begin = gate.begin_shutdown(std::time::Duration::from_secs(5));
   let drive = async {
-    wait_for_admission(&gate, RestoreAdmission::Quiescing).await;
+    // Admission flips to `Stopped` under the same critical section as the
+    // decision, before the first `.await`, so this is observed at once.
+    assert_eq!(gate.admission(), RestoreAdmission::Stopped);
     let refused = tokio::time::timeout(std::time::Duration::from_millis(50), gate.acquire())
       .await
       .expect("the refusal is immediate, not queued behind the held permit")
-      .expect_err("a quiescing gate refuses new restores");
-    assert_eq!(refused.admission, RestoreAdmission::Quiescing);
+      .expect_err("a closing gate refuses new restores");
+    assert_eq!(refused.admission, RestoreAdmission::Stopped);
     // The admitted restore keeps its permit; releasing it completes the
     // barrier.
     drop(held);
   };
   let (barrier, ()) = tokio::join!(begin, drive);
   let mut barrier = barrier.expect("the barrier follows the released permit");
-  assert_eq!(gate.admission(), RestoreAdmission::Quiescing);
+  assert_eq!(gate.admission(), RestoreAdmission::Stopped);
   barrier.commit();
   assert_eq!(gate.admission(), RestoreAdmission::Stopped);
 }
 
-/// P1.2: a restore admitted before quiescing is waited for, and its permit is
+/// P1.2: a restore admitted before shutdown is waited for, and its permit is
 /// not taken away by the barrier.
 #[tokio::test]
-async fn a_restore_admitted_before_quiescing_is_waited_for() {
+async fn a_restore_admitted_before_shutdown_is_waited_for() {
   let gate = RestoreGate::new();
   let held = gate.acquire().await.expect("restore admitted");
 
   let begin = gate.begin_shutdown(std::time::Duration::from_secs(5));
   let drive = async {
-    wait_for_admission(&gate, RestoreAdmission::Quiescing).await;
+    assert_eq!(gate.admission(), RestoreAdmission::Stopped);
     assert!(
       gate.is_restore_in_progress(),
       "the barrier cannot take the admitted restore's permit"
@@ -424,7 +417,7 @@ async fn a_restore_admitted_before_quiescing_is_waited_for() {
   let barrier = barrier.expect("the barrier completes once the restore settles");
   assert_eq!(
     gate.admission(),
-    RestoreAdmission::Quiescing,
+    RestoreAdmission::Stopped,
     "an uncommitted barrier keeps admission closed while it is held"
   );
   drop(barrier);

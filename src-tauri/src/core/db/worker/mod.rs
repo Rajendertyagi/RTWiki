@@ -63,9 +63,10 @@ type WorkerThread = (
 
 /// Whether opening the worker connection is allowed to create a missing
 /// database file. Initial startup uses [`OpenMode::CreateOrOpen`];
-/// [`DbWorker::reopen`] strictly uses [`OpenMode::OpenExisting`]
-/// (`SQLITE_OPEN_READ_WRITE` without `SQLITE_OPEN_CREATE`) so restore
-/// settlement can never silently create an empty database.
+/// [`DbWorker::reopen`] and [`DbWorker::reopen_fenced`] strictly use
+/// [`OpenMode::OpenExisting`] (`SQLITE_OPEN_READ_WRITE` without
+/// `SQLITE_OPEN_CREATE`) so restore settlement can never silently create an
+/// empty database.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum OpenMode {
   CreateOrOpen,
@@ -100,6 +101,14 @@ pub struct CloseResult {
 enum LifecycleState {
   /// A worker thread is live and accepting jobs.
   Running,
+  /// A privately reopened worker (restore settlement, G4): the database is
+  /// open and ready, but **zero application jobs are accepted** - every
+  /// `submit()` refuses with [`CoreError::WorkerShutdown`] - until
+  /// [`DbWorker::enable_serving`] promotes it to [`LifecycleState::Running`]
+  /// after the terminal ledger write is durable. A close may run from
+  /// `FencedOpen` (`FencedOpen -> Closing -> Closed`), so an unsettled
+  /// database is never exposed to application requests.
+  FencedOpen,
   /// No new jobs are accepted; a caller is settling (joining) the worker.
   Closing,
   /// A caller is spawning a replacement and waiting for its startup.

@@ -87,14 +87,24 @@ async fn a_history_write_failure_refuses_the_next_restore() {
     !data_dir.join("restore-control.sqlite").exists(),
     "control ledger must be removed before settlement"
   );
-  operation.settle(RestoreSettlement::Finished(RestoreOutcome::Ok {
+  let decided = RestoreSettlement::Finished(RestoreOutcome::Ok {
     pre_restore_path: data_dir.join("rtwiki.pre-restore-test.sqlite"),
-  }));
+  });
 
-  let settled = finish_restore_operation(&operation).await;
+  // The single terminal writer reads the stored settlement to derive the
+  // durable stage and detail, and only persists while the operation is still
+  // the active one and settled. Recording it first is what the gate-owned
+  // restore task does (`native.rs`), so the same ordering is asserted here.
+  operation.settle_silent(decided.clone());
+
+  // `finish_restore_operation` is the single terminal writer and returns the
+  // EFFECTIVE settlement: with the control ledger removed the durable write
+  // fails, so the effective value is the in-memory `NeedsRecovery` (plus the
+  // latched history refusal), never the optimistic decided value.
+  let settled = finish_restore_operation(&operation, decided).await;
   assert!(
-    !settled,
-    "a missing control ledger at settlement must report an unsettled history write"
+    matches!(settled, RestoreSettlement::NeedsRecovery { .. }),
+    "a missing control ledger at settlement must report the effective needs-recovery settlement: {settled:?}"
   );
 
   // The registry latched the failure and refuses the next restore instead of

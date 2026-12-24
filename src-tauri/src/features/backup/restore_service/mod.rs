@@ -81,8 +81,8 @@ pub use file_ops::{
   RealRestoreFileOps, RestoreFileOps, RESTORE_PARTIAL_FILENAME,
 };
 pub use gate::{
-  restore_gate, RestoreAdmission, RestoreGate, RestoreGuard, RestoreRefused, RestoreStillRunning,
-  ShutdownBarrier, SwapGuard,
+  restore_gate, GatePhase, RestoreAdmission, RestoreBlockingGuard, RestoreGate, RestoreGuard,
+  RestoreRefused, RestoreStillRunning, ShutdownBarrier, SwapGuard,
 };
 pub use generation::{read_generation_file, write_generation_into_candidate, GenerationState};
 pub use ledger::{
@@ -94,15 +94,13 @@ pub use leftovers::{
   ambiguous_restore_message, assess_restore_leftovers, interrupted_restore_message, RestoreLeftover,
 };
 pub use native::{
-  live_generation, perform_native_restore, perform_native_restore_and_signal,
-  perform_native_restore_with, spawn_native_restore_for_operation, start_native_restore_operation,
+  live_generation, spawn_native_restore_for_operation, start_native_restore_operation,
   NativeRestoreOutcome,
 };
 pub use operation::{
   begin_restore_operation, begin_restore_operation_with_candidate, disable_restores,
-  finish_restore_operation, join_restore_supervisor, ledger_restore_status, live_restore_status,
-  register_restore_supervisor, BeginRestoreError, JournalWorkerState, RestoreOperation,
-  RestoreOperationStatus, RestoreSettlement, RestoreStage,
+  finish_restore_operation, ledger_restore_status, live_restore_status, BeginRestoreError,
+  JournalWorkerState, RestoreOperation, RestoreOperationStatus, RestoreSettlement, RestoreStage,
 };
 pub use perform::{
   inspect_restore_disk, perform_restore, perform_restore_with, spawn_restore,

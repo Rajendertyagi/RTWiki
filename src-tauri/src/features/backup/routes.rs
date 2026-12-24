@@ -455,6 +455,13 @@ fn begin_restore_refusal(state: &AppState, error: &BeginRestoreError) -> Respons
       "admission-closed",
       json!({"kind": "admission-closed"}),
     ),
+    // A live restore task's handle already occupies the gate's handle slot:
+    // refused immediately, nothing spawned, restores never queue (`NF-1`).
+    BeginRestoreError::RestoreStillRunning => (
+      StatusCode::CONFLICT,
+      "restore-in-progress",
+      json!({"kind": "restore-in-progress"}),
+    ),
     BeginRestoreError::InvalidCandidate { filename } => (
       StatusCode::BAD_REQUEST,
       "invalid-candidate",

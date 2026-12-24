@@ -19,7 +19,6 @@ use crate::features::settings::repo::{new_generation, GENERATION_BASELINE};
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
 use tokio::sync::Notify;
 
 /// The observable stage of one restore operation. Its serde name (snake_case)
@@ -145,7 +144,6 @@ pub struct RestoreOperation {
   data_dir: PathBuf,
   state: Mutex<OperationState>,
   settled: Notify,
-  supervisor: tokio::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
 impl RestoreOperation {
@@ -178,7 +176,6 @@ impl RestoreOperation {
         settlement: None,
       }),
       settled: Notify::new(),
-      supervisor: tokio::sync::Mutex::new(None),
     })
   }
 
@@ -292,26 +289,6 @@ impl RestoreOperation {
     }
   }
 
-  pub fn adopt_supervisor(&self, handle: tokio::task::JoinHandle<()>) {
-    match self.supervisor.try_lock() {
-      Ok(mut slot) => *slot = Some(handle),
-      Err(err) => log::error!("The restore supervisor handle could not be retained: {err:?}"),
-    }
-  }
-
-  pub async fn join_supervisor(&self, budget: Duration) -> bool {
-    let mut slot = self.supervisor.lock().await;
-    let Some(handle) = slot.as_mut() else {
-      return true;
-    };
-    if tokio::time::timeout(budget, &mut *handle).await.is_ok() {
-      *slot = None;
-      true
-    } else {
-      false
-    }
-  }
-
   fn persist(&self, stage: RestoreStage, detail: Option<&str>) -> Result<(), String> {
     if self.data_dir.as_os_str().is_empty() {
       return Ok(());
@@ -345,8 +322,13 @@ impl RestoreOperation {
   }
 
   /// Wakes [`wait`](Self::wait) after durable history and any shutdown signal
-  /// have been applied.
-  pub fn complete(&self, _history_settled: bool) {
+  /// have been applied. The settlement must already be recorded: waiters read
+  /// it through [`settlement`](Self::settlement), never through this call.
+  pub fn complete(&self) {
+    debug_assert!(
+      self.lock().settlement.is_some(),
+      "complete() must not run before the settlement is recorded"
+    );
     self.settled.notify_waiters();
   }
 }
@@ -362,26 +344,6 @@ impl std::fmt::Debug for RestoreOperation {
 
 fn now_string() -> String {
   chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
-}
-
-static SUPERVISOR: Mutex<Option<std::sync::Weak<RestoreOperation>>> = Mutex::new(None);
-
-pub fn register_restore_supervisor(operation: &std::sync::Arc<RestoreOperation>) {
-  let weak = std::sync::Arc::downgrade(operation);
-  match SUPERVISOR.lock() {
-    Ok(mut slot) => *slot = Some(weak),
-    Err(poisoned) => *poisoned.into_inner() = Some(weak),
-  }
-}
-
-pub async fn join_restore_supervisor(budget: Duration) -> bool {
-  let operation = SUPERVISOR.lock().map_or(None, |slot| {
-    slot.as_ref().and_then(std::sync::Weak::upgrade)
-  });
-  match operation {
-    Some(operation) => operation.join_supervisor(budget).await,
-    None => true,
-  }
 }
 
 // ---------------------------------------------------------------------------
@@ -435,6 +397,10 @@ pub enum BeginRestoreError {
     operation_id: String,
   },
   AdmissionClosed,
+  /// The gate's handle slot already holds a live restore task's handle: the
+  /// request is refused immediately (409 `restore-in-progress`) and nothing is
+  /// spawned - restores never queue (`NF-1`, `NEW-1`).
+  RestoreStillRunning,
   /// The requested backup filename cannot name a file inside `backups/` (a
   /// path separator, an NTFS alternate data stream, `.`/`..`). It is refused
   /// before any durable record is written.
@@ -675,17 +641,33 @@ fn begin_restore_operation_blocking(
   Ok(operation)
 }
 
-/// Releases the restore slot once the supervisor settled, and always ensures
-/// the terminal outcome is durable in the control ledger (even for direct or
-/// test callers that did not register the operation in `REGISTRY.active`).
-pub async fn finish_restore_operation(operation: &std::sync::Arc<RestoreOperation>) -> bool {
+/// The single terminal writer: persists the decided settlement into the control
+/// ledger (the slot is released either way) and returns the **effective**
+/// settlement that must be published as [`GatePhase::Settled`](super::gate::GatePhase).
+///
+/// A write failure never rewrites the decided outcome: it is applied in memory
+/// as [`RestoreSettlement::NeedsRecovery`] and the per-data-directory
+/// `history_unavailable` latch is set, so the next admission refuses instead of
+/// silently losing the duplicate guarantee.
+pub async fn finish_restore_operation(
+  operation: &std::sync::Arc<RestoreOperation>,
+  decided: RestoreSettlement,
+) -> RestoreSettlement {
   let active_dir = lock_registry().prepare_finish(operation);
   let data_dir = match active_dir {
     Some(dir) => dir,
     None if !operation.data_dir.as_os_str().is_empty() && operation.settlement().is_some() => {
       operation.data_dir.clone()
     }
-    None => return true,
+    // Nothing to finish (no slot and no settlement): the decision stands and
+    // there is no history to persist. The decided settlement is still stored
+    // (first settlement wins) and waiters are woken, so `wait()` can observe
+    // it.
+    None => {
+      operation.settle_silent(decided.clone());
+      operation.complete();
+      return decided;
+    }
   };
   let operation_id = operation.id().to_string();
   let stage = operation.stage();
@@ -713,13 +695,29 @@ pub async fn finish_restore_operation(operation: &std::sync::Arc<RestoreOperatio
     Ok(Err(detail)) => Some(detail),
     Err(err) => Some(format!("the restore history write task failed: {err}")),
   };
-  let mut registry = lock_registry();
-  let settled = failure.is_none();
-  if let Some(detail) = failure {
-    registry.record_history_failure(operation.data_dir.clone(), detail);
-  }
-  registry.release_finished(operation);
-  settled
+  let latch_dir = operation.data_dir.clone();
+  let effective = match failure {
+    Some(detail) => {
+      // The decision is not rewritten: the effective settlement is needs
+      // recovery, and history for this data directory is latched off until the
+      // next restart (NF-1/NF-2).
+      let effective = RestoreSettlement::NeedsRecovery {
+        detail: detail.clone(),
+      };
+      let mut registry = lock_registry();
+      registry.record_history_failure(latch_dir, detail);
+      // Keep the in-memory settlement in step with what was published.
+      operation.settle_silent(effective.clone());
+      registry.release_finished(operation);
+      effective
+    }
+    None => {
+      lock_registry().release_finished(operation);
+      decided
+    }
+  };
+  operation.complete();
+  effective
 }
 
 pub fn live_restore_status(requested_id: Option<&str>) -> Option<RestoreOperationStatus> {

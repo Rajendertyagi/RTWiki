@@ -329,7 +329,7 @@ async fn a_restore_admitted_before_shutdown_is_waited_for() {
   let shutdown = lifecycle.request_shutdown(Duration::from_secs(5));
   let release = async {
     tokio::time::timeout(Duration::from_secs(5), async {
-      while gate.admission() != RestoreAdmission::Quiescing {
+      while gate.admission() != RestoreAdmission::Stopped {
         tokio::task::yield_now().await;
       }
     })

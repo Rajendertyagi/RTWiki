@@ -479,11 +479,15 @@ async fn a_shutdown_barrier_waits_for_the_supervised_settlement() {
     status.stage == RestoreStage::Succeeded || status.stage == RestoreStage::Failed,
     "{status:?}"
   );
-  // The supervisor handle is retained, so a quit path can bounded-join it
-  // before the runtime is dropped instead of unwinding it mid-settlement.
+  // The single restore task's handle is retained on the gate, so a quit path
+  // can bounded-join it before the runtime is dropped instead of unwinding it
+  // mid-settlement (the gate's slot, `P2-T6`).
   assert!(
-    rtwiki_lib::features::backup::join_restore_supervisor(Duration::from_secs(5)).await,
-    "the supervisor is joinable and finishes"
+    restore_gate()
+      .join_restore_task(Duration::from_secs(5))
+      .await
+      .expect("the handle slot locks"),
+    "the restore task is joinable and finishes"
   );
   // Leave admission open for the rest of this binary's tests.
   drop(barrier);

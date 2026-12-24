@@ -66,14 +66,13 @@ pub use models::{
 pub use restore_service::{
   ambiguous_restore_message, assess_restore_leftovers, begin_restore_operation,
   begin_restore_operation_with_candidate, durable_copy, finish_restore_operation, inspect_backup,
-  interrupted_restore_message, join_restore_supervisor, ledger_restore_status, live_restore_status,
-  perform_restore, perform_restore_with, pre_restore_path, pre_restore_stamp,
-  register_restore_supervisor, resolve_backup_candidate, restore_gate, spawn_restore,
-  spawn_restore_for_operation, spawn_restore_with, BeginRestoreError, JournalWorkerState,
-  RealRestoreFileOps, RestoreAdmission, RestoreFailure, RestoreFileOps, RestoreGate,
-  RestoreLeftover, RestoreOperation, RestoreOperationStatus, RestoreOutcome, RestoreRefused,
-  RestoreSettlement, RestoreStage, RestoreStillRunning, ShutdownBarrier, RESTORE_PARTIAL_FILENAME,
-  RESTORE_STAGING_FILENAME,
+  interrupted_restore_message, ledger_restore_status, live_restore_status, perform_restore,
+  perform_restore_with, pre_restore_path, pre_restore_stamp, resolve_backup_candidate,
+  restore_gate, spawn_restore, spawn_restore_for_operation, spawn_restore_with, BeginRestoreError,
+  GatePhase, JournalWorkerState, RealRestoreFileOps, RestoreAdmission, RestoreBlockingGuard,
+  RestoreFailure, RestoreFileOps, RestoreGate, RestoreLeftover, RestoreOperation,
+  RestoreOperationStatus, RestoreOutcome, RestoreRefused, RestoreSettlement, RestoreStage,
+  RestoreStillRunning, ShutdownBarrier, RESTORE_PARTIAL_FILENAME, RESTORE_STAGING_FILENAME,
 };
 pub use routes::{backup_router, restore_preflight};
 pub use schedule::{

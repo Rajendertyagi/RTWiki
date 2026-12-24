@@ -164,6 +164,36 @@ impl DbWorker {
   pub async fn reopen(&self, close_deadline: Duration) -> Result<()> {
     self.core.reopen(close_deadline).await
   }
+
+  /// Restores settlement (G4, §8 step 17): reopens a closed handle
+  /// **privately** - spawns a worker thread on the same path with
+  /// [`OpenMode::OpenExisting`], confirms readiness, and settles the
+  /// lifecycle in [`LifecycleState::FencedOpen`] instead of `Running`. The
+  /// database is open and verified, but every application `submit()`
+  /// refuses with [`CoreError::WorkerShutdown`] and [`DbWorker::reopen`]
+  /// refuses, until [`DbWorker::enable_serving`] promotes it to `Running`
+  /// after the terminal ledger write is durable.
+  ///
+  /// Any transition out of `FencedOpen` that is not `enable_serving()` -
+  /// including an interruption after durable `Failed` but before promotion -
+  /// closes cleanly (`FencedOpen -> Closing -> Closed`) through the ordinary
+  /// [`DbWorker::close`] without ever becoming a serving worker.
+  ///
+  /// Cancellation-safe: dropping the future leaves the lifecycle settlement
+  /// to the blocking startup task, exactly as [`DbWorker::reopen`] does.
+  pub async fn reopen_fenced(&self, close_deadline: Duration) -> Result<()> {
+    self.core.reopen_fenced(close_deadline).await
+  }
+
+  /// Promotes a privately reopened ([`DbWorker::reopen_fenced`]) worker from
+  /// [`LifecycleState::FencedOpen`] to [`LifecycleState::Running`],
+  /// notifying lifecycle waiters. Only a `FencedOpen` worker can be
+  /// promoted; anything else is a contract violation and is refused with
+  /// [`CoreError::WorkerShutdown`]. The caller must already have persisted
+  /// the terminal ledger record durably before calling this (G4).
+  pub fn enable_serving(&self) -> Result<()> {
+    self.core.enable_serving()
+  }
 }
 
 /// Settles the lifecycle of a join that a close/reopen decision already
@@ -222,6 +252,14 @@ impl StartupSettlement {
 
   fn settle_running(&mut self) {
     self.core.settle_lifecycle(LifecycleState::Running);
+    self.settled = true;
+  }
+
+  /// Settles a privately reopened worker in [`LifecycleState::FencedOpen`]
+  /// instead of `Running`: the database is open and ready, but no
+  /// application job is admitted until `enable_serving()` (G4).
+  fn settle_fenced(&mut self) {
+    self.core.settle_lifecycle(LifecycleState::FencedOpen);
     self.settled = true;
   }
 
@@ -544,6 +582,24 @@ impl WorkerCore {
             }
           }
         }
+        // A privately reopened worker (G4) closes exactly like a running
+        // one: `FencedOpen -> Closing -> Closed`. Its sender admits no
+        // application jobs, so dropping it drains nothing and the bounded
+        // join below settles `Closed` (or `Detached` on timeout) - never
+        // through `Running`.
+        LifecycleState::FencedOpen => {
+          *state = LifecycleState::Closing;
+          let sender = self.sender.lock().ok().and_then(|mut guard| guard.take());
+          drop(sender);
+          match self.handle.lock().ok().and_then(|mut guard| guard.take()) {
+            Some(worker) => return Ok(Transition::Join(worker)),
+            None => {
+              *state = LifecycleState::Closed;
+              self.lifecycle_changed.notify_waiters();
+              return Ok(Transition::Closed);
+            }
+          }
+        }
         LifecycleState::Closing | LifecycleState::Reopening => {
           let remaining = deadline
             .checked_sub(started.elapsed())
@@ -721,6 +777,104 @@ impl WorkerCore {
     }
   }
 
+  /// Restore-settlement reopen (G4): like [`WorkerCore::reopen`], but the
+  /// spawned worker settles in [`LifecycleState::FencedOpen`] instead of
+  /// `Running`, admitting zero application jobs until
+  /// [`WorkerCore::enable_serving`] is called after the terminal ledger
+  /// write is durable. Only a `Closed` handle can be fenced open; every
+  /// other state follows the same refuse/wait rules as [`WorkerCore::reopen`].
+  async fn reopen_fenced(self: &Arc<Self>, close_deadline: Duration) -> Result<()> {
+    let started = Instant::now();
+    loop {
+      match self.decide_reopen(started, close_deadline).await? {
+        Transition::Join((handle, done)) => {
+          let remaining = close_deadline
+            .checked_sub(started.elapsed())
+            .unwrap_or(Duration::ZERO);
+          let core = Arc::clone(self);
+          let close = match tokio::task::spawn_blocking(move || {
+            let mut settlement = JoinSettlement::new(core);
+            let (close, detached) = join_bounded(handle, done, remaining);
+            settlement.settle_after_join(detached);
+            close
+          })
+          .await
+          {
+            Ok(close) => close,
+            Err(_) => {
+              self.settle_join_error();
+              return Err(CoreError::WorkerNotClosed(
+                "database worker shutdown task failed; refusing to reopen fenced".to_string(),
+              ));
+            }
+          };
+          if !close.closed {
+            return Err(CoreError::WorkerNotClosed(format!(
+              "close did not finish within {}ms ({}); refusing to reopen fenced",
+              close_deadline.as_millis(),
+              close
+                .full_save
+                .detail
+                .unwrap_or_else(|| "no detail".to_string())
+            )));
+          }
+        }
+        Transition::SettleDetached(done) => {
+          let remaining = close_deadline
+            .checked_sub(started.elapsed())
+            .unwrap_or(Duration::ZERO);
+          let core = Arc::clone(self);
+          let close = match tokio::task::spawn_blocking(move || {
+            let mut settlement = JoinSettlement::new(core);
+            let (close, still_running) = wait_for_detached(done, remaining);
+            settlement.settle_after_join(still_running);
+            close
+          })
+          .await
+          {
+            Ok(close) => close,
+            Err(_) => {
+              self.settle_join_error();
+              return Err(CoreError::WorkerNotClosed(
+                "database worker shutdown task failed; refusing to reopen fenced".to_string(),
+              ));
+            }
+          };
+          if !close.closed {
+            return Err(CoreError::WorkerNotClosed(format!(
+              "a previous close did not finish within {}ms ({}); refusing to reopen fenced",
+              close_deadline.as_millis(),
+              close
+                .full_save
+                .detail
+                .unwrap_or_else(|| "no detail".to_string())
+            )));
+          }
+        }
+        Transition::Spawn => return self.spawn_and_wait_fenced().await,
+        Transition::Closed => unreachable!("reopen never reports closed without spawning"),
+        Transition::Wait => continue,
+      }
+    }
+  }
+
+  /// Promotes a privately reopened worker from [`LifecycleState::FencedOpen`]
+  /// to [`LifecycleState::Running`]. Called only after the terminal ledger
+  /// record is durable (G4); anything else is refused.
+  fn enable_serving(&self) -> Result<()> {
+    let mut state = match self.lifecycle.lock() {
+      Ok(state) => state,
+      Err(poisoned) => poisoned.into_inner(),
+    };
+    if !matches!(*state, LifecycleState::FencedOpen) {
+      return Err(CoreError::WorkerShutdown);
+    }
+    *state = LifecycleState::Running;
+    drop(state);
+    self.lifecycle_changed.notify_waiters();
+    Ok(())
+  }
+
   /// Decides the next reopen step under the lifecycle lock. Only `Spawn`
   /// leaves the lifecycle in `Reopening`; every other return either waits or
   /// has already settled back to `Closed`/`Detached`.
@@ -771,6 +925,16 @@ impl WorkerCore {
           *state = LifecycleState::Reopening;
           return Ok(Transition::Spawn);
         }
+        // A privately reopened worker (G4) is never reopened through the
+        // public path: it is promoted with `enable_serving()` or closed
+        // with `close()`, and a second owner of the same database file can
+        // never be spawned behind its back.
+        LifecycleState::FencedOpen => {
+          return Err(CoreError::WorkerNotClosed(
+            "the database worker is fenced open for restore settlement; refusing to reopen"
+              .to_string(),
+          ))
+        }
         LifecycleState::Closing | LifecycleState::Reopening => {
           let remaining = close_deadline
             .checked_sub(started.elapsed())
@@ -803,6 +967,29 @@ impl WorkerCore {
   /// Reopen strictly uses [`OpenMode::OpenExisting`] so a missing database is
   /// never silently created during restore settlement.
   async fn spawn_and_wait_async(self: &Arc<Self>) -> Result<()> {
+    self
+      .spawn_and_wait_with(|settlement| settlement.settle_running())
+      .await
+  }
+
+  /// As [`spawn_and_wait_async`], but settles the lifecycle in
+  /// [`LifecycleState::FencedOpen`] instead of `Running`: the worker is open
+  /// and ready, yet admits zero application jobs until
+  /// [`WorkerCore::enable_serving`] promotes it. Used only by
+  /// [`WorkerCore::reopen_fenced`] (restore settlement, G4).
+  async fn spawn_and_wait_fenced(self: &Arc<Self>) -> Result<()> {
+    self
+      .spawn_and_wait_with(|settlement| settlement.settle_fenced())
+      .await
+  }
+
+  /// Spawns and waits for startup while owning the lifecycle in `Reopening`,
+  /// settling the outcome through `settle` (the shared startup settlement
+  /// path: a dropped outer future or a panic still settles `Reopening`).
+  async fn spawn_and_wait_with(
+    self: &Arc<Self>,
+    settle: impl FnOnce(&mut StartupSettlement) + Send + 'static,
+  ) -> Result<()> {
     let startup_rx = match self.spawn_from_spec(OpenMode::OpenExisting) {
       Ok(rx) => rx,
       Err(err) => {
@@ -817,7 +1004,7 @@ impl WorkerCore {
       let mut settlement = StartupSettlement::new(core);
       match startup_rx.recv() {
         Ok(Ok(())) => {
-          settlement.settle_running();
+          settle(&mut settlement);
           Ok(())
         }
         Ok(Err(err)) => {
@@ -1419,6 +1606,127 @@ mod lifecycle_tests {
     assert_eq!(probe, 1);
     let close = worker.close(Duration::from_secs(10)).await;
     assert!(close.closed);
+    let _ = std::fs::remove_dir_all(&dir);
+  }
+
+  /// `R10-C2` fence contract (G4): a privately reopened worker settles in
+  /// `FencedOpen` and admits nothing - `submit()` refuses with
+  /// `CoreError::WorkerShutdown` and `reopen()` refuses - until
+  /// `enable_serving()` promotes it to `Running` after the durable terminal
+  /// record. A `Running` worker can never be promoted a second time.
+  #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+  async fn a_fenced_open_worker_admits_nothing_until_enable_serving() {
+    let dir = temp_dir("fenced-open");
+    let worker = Arc::new(start_worker(&dir).await);
+    let close = worker.close(Duration::from_secs(10)).await;
+    assert!(close.closed, "{close:?}");
+
+    worker
+      .reopen_fenced(Duration::from_secs(10))
+      .await
+      .expect("the fenced reopen succeeds");
+    assert_eq!(
+      *worker.core.lifecycle.lock().expect("lifecycle"),
+      LifecycleState::FencedOpen
+    );
+    assert!(
+      worker.is_shutdown(),
+      "a fenced-open worker reports shutdown to application callers"
+    );
+
+    // Application work is refused while the fence is up.
+    let err = worker
+      .submit(|conn| Ok(conn.query_row("SELECT 1", [], |row| row.get::<_, i64>(0))?))
+      .await
+      .expect_err("a fenced-open worker refuses application work");
+    assert!(matches!(err, CoreError::WorkerShutdown), "{err:?}");
+
+    // The public reopen path refuses: a second owner of the same database
+    // file can never be spawned behind the fence.
+    let err = worker
+      .reopen(Duration::from_millis(100))
+      .await
+      .expect_err("a fenced-open worker refuses reopen");
+    assert!(matches!(err, CoreError::WorkerNotClosed(_)), "{err:?}");
+    let message = match &err {
+      CoreError::WorkerNotClosed(message) => message.clone(),
+      other => panic!("expected WorkerNotClosed, got {other:?}"),
+    };
+    assert!(
+      message.contains("fenced open"),
+      "the refusal names the fence: {message}"
+    );
+
+    // The durable record is written; only now may serving be enabled.
+    worker
+      .enable_serving()
+      .expect("the durable record permits promotion");
+    assert_eq!(
+      *worker.core.lifecycle.lock().expect("lifecycle"),
+      LifecycleState::Running
+    );
+    assert!(!worker.is_shutdown());
+    let probe = worker
+      .submit(|conn| Ok(conn.query_row("SELECT 1", [], |row| row.get::<_, i64>(0))?))
+      .await
+      .expect("the promoted worker serves");
+    assert_eq!(probe, 1);
+
+    // Promotion is a one-way door: a second `enable_serving()` is a contract
+    // violation and is refused.
+    let err = worker
+      .enable_serving()
+      .expect_err("a Running worker cannot be promoted twice");
+    assert!(matches!(err, CoreError::WorkerShutdown), "{err:?}");
+
+    let close = worker.close(Duration::from_secs(10)).await;
+    assert!(close.closed, "{close:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+  }
+
+  /// `R10-C2` interruption contract: while the worker is `FencedOpen` (before
+  /// `enable_serving()`), `close()` runs `FencedOpen -> Closing -> Closed` and
+  /// never promotes to `Running`. This is the deterministic form of
+  /// "interruption after the durable `Failed` record but before promotion".
+  #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+  async fn closing_from_fenced_open_never_promotes_to_running() {
+    let dir = temp_dir("fenced-close");
+    let worker = Arc::new(start_worker(&dir).await);
+    let close = worker.close(Duration::from_secs(10)).await;
+    assert!(close.closed, "{close:?}");
+
+    worker
+      .reopen_fenced(Duration::from_secs(10))
+      .await
+      .expect("the fenced reopen succeeds");
+    assert_eq!(
+      *worker.core.lifecycle.lock().expect("lifecycle"),
+      LifecycleState::FencedOpen
+    );
+
+    // No `enable_serving()`: the fence is never lifted. Close must still
+    // succeed, and the lifecycle must end at `Closed`, never `Running`.
+    let close = worker.close(Duration::from_secs(10)).await;
+    assert!(close.closed, "{close:?}");
+    assert_eq!(
+      *worker.core.lifecycle.lock().expect("lifecycle"),
+      LifecycleState::Closed
+    );
+
+    // A closed worker can be reopened through the public path again: the
+    // fence was only ever a state of the private reopen, not a permanent
+    // property of the file.
+    worker
+      .reopen(Duration::from_secs(10))
+      .await
+      .expect("a closed worker reopens normally");
+    let probe = worker
+      .submit(|conn| Ok(conn.query_row("SELECT 1", [], |row| row.get::<_, i64>(0))?))
+      .await
+      .expect("the reopened worker serves");
+    assert_eq!(probe, 1);
+    let final_close = worker.close(Duration::from_secs(10)).await;
+    assert!(final_close.closed);
     let _ = std::fs::remove_dir_all(&dir);
   }
 }
