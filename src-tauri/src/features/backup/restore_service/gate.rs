@@ -27,7 +27,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
 use tokio::sync::{watch, Notify};
-use tokio::time::{timeout, Instant};
+use tokio::time::{timeout, timeout_at, Instant};
 
 use super::operation::{
   reconcile_interrupted_restore, record_completed_status, RestoreOperation, RestoreSettlement,
@@ -107,6 +107,16 @@ struct GateState {
   /// with another attempt's settlement (`H2`, `R4`).
   last_settled_operation_id: Option<String>,
   last_settled_generation: Option<String>,
+}
+
+/// Operation identity captured under `GateState` **before** releasing
+/// `handle_slot`, so a newer restore registering after slot release can never
+/// be selected by an earlier observer (`A-F1`).
+struct ReconcileTarget {
+  operation: Option<Arc<RestoreOperation>>,
+  worker: Option<Arc<DbWorker>>,
+  settlement_owned: bool,
+  last_operation: Option<Arc<RestoreOperation>>,
 }
 
 struct GateInner {
@@ -319,9 +329,14 @@ impl RestoreGate {
     &self,
     budget: Duration,
   ) -> Result<bool, tokio::sync::TryLockError> {
-    let mut slot = self.inner.handle_slot.lock().await;
-    let needs_reconcile = if let Some(handle) = slot.as_mut() {
-      match timeout(budget, handle).await {
+    // Enforce one overall deadline across slot lock, handle join, and
+    // reconciliation (`A-F4`).
+    let deadline = Instant::now() + budget;
+    let Ok(mut slot) = timeout_at(deadline, self.inner.handle_slot.lock()).await else {
+      return Ok(false);
+    };
+    let (needs_reconcile, target) = if let Some(handle) = slot.as_mut() {
+      match timeout_at(deadline, handle).await {
         Ok(join_res) => {
           *slot = None;
           let mut state = self.lock_state();
@@ -329,20 +344,34 @@ impl RestoreGate {
           if pending && state.settlement_owned {
             state.reconcile_pending = true;
           }
-          pending
+          // Capture exact operation identity BEFORE releasing `slot` (`A-F1`).
+          let target = ReconcileTarget {
+            operation: state.active_operation.clone(),
+            worker: state.active_worker.clone(),
+            settlement_owned: state.settlement_owned,
+            last_operation: state.last_operation.clone(),
+          };
+          (pending, target)
         }
         Err(_elapsed) => return Ok(false),
       }
     } else {
       let state = self.lock_state();
-      state.reconcile_pending || state.settlement_owned
+      let pending = state.reconcile_pending || state.settlement_owned;
+      let target = ReconcileTarget {
+        operation: state.active_operation.clone(),
+        worker: state.active_worker.clone(),
+        settlement_owned: state.settlement_owned,
+        last_operation: state.last_operation.clone(),
+      };
+      (pending, target)
     };
     drop(slot);
     if needs_reconcile {
-      Ok(self.reconcile_owned_restore(budget).await)
+      let remaining = deadline.saturating_duration_since(Instant::now());
+      Ok(self.reconcile_captured_restore(target, remaining).await)
     } else {
-      let last_operation = self.lock_state().last_operation.clone();
-      self.wake_completed_last_operation(last_operation);
+      self.wake_completed_last_operation(target.last_operation);
       Ok(true)
     }
   }
@@ -352,29 +381,47 @@ impl RestoreGate {
   /// Also retries pending reconciliation when a previous handle was already
   /// consumed and its first reconciliation timed out.
   pub(crate) async fn reconcile_panicked_handle_slot(&self, budget: Duration) -> bool {
+    let deadline = Instant::now() + budget;
     let Ok(mut slot) = self.inner.handle_slot.try_lock() else {
       return false;
     };
-    let should_reconcile = if let Some(handle) = slot.as_mut() {
-      match timeout(budget.min(RECONCILE_SLICE_BUDGET), handle).await {
+    let target = if let Some(handle) = slot.as_mut() {
+      let slice_deadline = deadline.min(Instant::now() + RECONCILE_SLICE_BUDGET);
+      match timeout_at(slice_deadline, handle).await {
         Ok(_res) => {
-          // Handle output consumed: clear slot and mark pending if still owned.
+          // Handle output consumed: clear slot, mark pending if still owned,
+          // and capture exact operation identity BEFORE releasing `slot` (`A-F1`).
           *slot = None;
           let mut state = self.lock_state();
           if state.settlement_owned {
             state.reconcile_pending = true;
           }
-          true
+          Some(ReconcileTarget {
+            operation: state.active_operation.clone(),
+            worker: state.active_worker.clone(),
+            settlement_owned: state.settlement_owned,
+            last_operation: state.last_operation.clone(),
+          })
         }
-        Err(_elapsed) => false,
+        Err(_elapsed) => None,
       }
     } else {
       let state = self.lock_state();
-      state.reconcile_pending && state.settlement_owned
+      if state.reconcile_pending && state.settlement_owned {
+        Some(ReconcileTarget {
+          operation: state.active_operation.clone(),
+          worker: state.active_worker.clone(),
+          settlement_owned: state.settlement_owned,
+          last_operation: state.last_operation.clone(),
+        })
+      } else {
+        None
+      }
     };
     drop(slot);
-    if should_reconcile {
-      self.reconcile_owned_restore(budget).await
+    if let Some(target) = target {
+      let remaining = deadline.saturating_duration_since(Instant::now());
+      self.reconcile_captured_restore(target, remaining).await
     } else {
       false
     }
@@ -405,27 +452,21 @@ impl RestoreGate {
     }
   }
 
-  async fn reconcile_owned_restore(&self, budget: Duration) -> bool {
-    let (operation, worker, settlement_owned, last_operation) = {
-      let state = self.lock_state();
-      (
-        state.active_operation.clone(),
-        state.active_worker.clone(),
-        state.settlement_owned,
-        state.last_operation.clone(),
-      )
-    };
-    if !settlement_owned {
-      self.wake_completed_last_operation(last_operation);
+  async fn reconcile_captured_restore(&self, target: ReconcileTarget, budget: Duration) -> bool {
+    if !target.settlement_owned {
+      self.wake_completed_last_operation(target.last_operation);
       return true;
     }
-    let Some(operation) = operation else {
+    let Some(operation) = target.operation else {
       self.release_to_idle(None, None);
       return true;
     };
+    if budget.is_zero() {
+      return !self.is_settlement_owned_by(&operation);
+    }
     let reconciled = timeout(
       budget,
-      reconcile_interrupted_restore(self, &operation, worker.as_ref()),
+      reconcile_interrupted_restore(self, &operation, target.worker.as_ref()),
     )
     .await;
     reconciled.is_ok() && !self.is_settlement_owned_by(&operation)
@@ -593,7 +634,7 @@ impl RestoreGate {
   /// to transition to `Idle { last: Some(settlement) }` (`L-A1`); `last_settlement`
   /// is retained so the exit class reads the same value from either phase.
   pub fn settle_and_release(&self, settlement: RestoreSettlement) {
-    let removed = {
+    let cached_snapshot = {
       let mut state = self.lock_state();
       state.last_settled_operation_id = state
         .active_operation
@@ -609,11 +650,14 @@ impl RestoreGate {
       state.in_restore = false;
       state.active_worker = None;
       let removed = state.active_operation.take();
+      let cached_snapshot = removed
+        .as_ref()
+        .map(|op| op.snapshot_with_settlement(settlement.clone()));
       self.publish_locked(&state, GatePhase::Settled { settlement });
-      removed
+      cached_snapshot
     };
-    if let Some(operation) = removed {
-      record_completed_status(operation.snapshot());
+    if let Some(snapshot) = cached_snapshot {
+      record_completed_status(snapshot);
     }
     self.publish_idle();
     self.inner.changed.notify_waiters();
@@ -627,7 +671,7 @@ impl RestoreGate {
     new_last: Option<RestoreSettlement>,
     operation: Option<&Arc<RestoreOperation>>,
   ) {
-    let removed_for_cache = {
+    let cached_snapshot = {
       let mut state = self.lock_state();
       // Revalidate ownership BEFORE clearing any gate state (`R2`).
       if let Some(target) = operation {
@@ -639,7 +683,7 @@ impl RestoreGate {
           return;
         }
       }
-      let has_durable_settlement = new_last.is_some();
+      let durable_settlement = new_last.clone();
       if let Some(last) = new_last {
         let settled_op = operation.or(state.active_operation.as_ref());
         let settled_op_id = settled_op.map(|op| op.id().to_string());
@@ -656,14 +700,13 @@ impl RestoreGate {
       self.publish_idle_locked(&state);
       // Only cache durable settlements; unaccepted/duplicate attempts must
       // never enter `REGISTRY.completed` and shadow an existing record (`R4`).
-      if has_durable_settlement {
-        removed
-      } else {
-        None
+      match (removed, durable_settlement) {
+        (Some(op), Some(last)) => Some(op.snapshot_with_settlement(last)),
+        _ => None,
       }
     };
-    if let Some(operation) = removed_for_cache {
-      record_completed_status(operation.snapshot());
+    if let Some(snapshot) = cached_snapshot {
+      record_completed_status(snapshot);
     }
     self.inner.changed.notify_waiters();
   }

@@ -255,6 +255,44 @@ pub async fn perform_native_restore_with(
   test_view
 }
 
+#[cfg(test)]
+struct BeforeCloseBarrier {
+  reached: tokio::sync::oneshot::Sender<()>,
+  proceed: tokio::sync::oneshot::Receiver<()>,
+}
+
+#[cfg(test)]
+static BEFORE_CLOSE_BARRIER: std::sync::OnceLock<std::sync::Mutex<Option<BeforeCloseBarrier>>> =
+  std::sync::OnceLock::new();
+
+#[cfg(test)]
+fn install_before_close_barrier() -> (
+  tokio::sync::oneshot::Receiver<()>,
+  tokio::sync::oneshot::Sender<()>,
+) {
+  let (reached_tx, reached_rx) = tokio::sync::oneshot::channel();
+  let (proceed_tx, proceed_rx) = tokio::sync::oneshot::channel();
+  let slot = BEFORE_CLOSE_BARRIER.get_or_init(|| std::sync::Mutex::new(None));
+  *slot.lock().expect("before-close barrier lock") = Some(BeforeCloseBarrier {
+    reached: reached_tx,
+    proceed: proceed_rx,
+  });
+  (reached_rx, proceed_tx)
+}
+
+#[cfg(test)]
+async fn await_before_close_barrier() {
+  let barrier = BEFORE_CLOSE_BARRIER
+    .get_or_init(|| std::sync::Mutex::new(None))
+    .lock()
+    .expect("before-close barrier lock")
+    .take();
+  if let Some(barrier) = barrier {
+    let _ = barrier.reached.send(());
+    let _ = barrier.proceed.await;
+  }
+}
+
 /// The native pipeline (§8 steps 8-16): returns an outcome only. Never
 /// acquires admission or the backup lease, never re-reads `O`, never writes
 /// `accepted` or any terminal row, and never publishes settlement (`NR1`).
@@ -371,6 +409,8 @@ async fn perform_native_restore_pipeline(
   if let Some(op) = &operation {
     op.note_local(RestoreStage::ClosingDatabase);
   }
+  #[cfg(test)]
+  await_before_close_barrier().await;
   let close_end = Instant::now() + deadline;
   let close_budget = remaining_until(close_end);
   let blocking = restore_gate().begin_blocking();
@@ -384,11 +424,11 @@ async fn perform_native_restore_pipeline(
       .full_save
       .detail
       .unwrap_or_else(|| "the database worker did not close".to_string());
-    let live = data_dir.join(DATABASE_FILENAME);
-    return prepare_failed_reopen(
-      detail, false, &worker, lease, &live, &original, &logger, deadline,
-    )
-    .await;
+    // `A-F2`: never verify the original database or reopen privately while the
+    // previous worker has not confirmed closure. Return `NeedsRecovery` so
+    // `settle_native_outcome` (`R1`) fences admission, verifies closure, and
+    // retains ownership for retry if closure remains unconfirmed.
+    return NativeRestoreOutcome::NeedsRecovery { detail, lease };
   }
 
   if let Some(op) = &operation {
@@ -1176,11 +1216,10 @@ async fn settle_native_outcome(
     };
   }
   operation.worker_state(worker_state);
-  // Store the observable settlement ONLY after the worker transition
-  // (`enable_serving` or verified `close`) has finished (`H4`, `R1`).
-  if settled {
-    operation.store_effective(effective.clone());
-  }
+  // `A-F3`: do NOT call `operation.store_effective` here. Terminal completion
+  // becomes observable to `operation.settlement()` and `operation.wait()` ONLY
+  // when the caller invokes `operation.complete(effective)` LAST, after gate
+  // publication and backup-lease release.
   if let NativeRestoreOutcome::Failed {
     worker_state: ref mut reported,
     ..
@@ -3053,10 +3092,8 @@ mod tests {
             let _permit = task_gate
               .try_acquire(task_worker, Arc::clone(&task_op))
               .expect("admitted");
-            // Matches production ordering: finish_restore_operation calls
-            // store_effective (no notify), then settle_and_release, then panic
-            // before operation.complete.
-            task_op.store_effective(task_settlement.clone());
+            // Matches production ordering (`A-F3`): settle_and_release runs
+            // before operation.complete; simulate panic in that window.
             task_gate.settle_and_release(task_settlement);
             panic!("simulated panic between settle_and_release and operation.complete");
           })
@@ -3744,7 +3781,6 @@ mod tests {
       detail: "op1 durable needs_recovery".to_string(),
     };
     let _ = super::super::operation::finish_restore_operation(&op1, settled1.clone()).await;
-    op1.store_effective(settled1.clone());
     restore_gate().settle_and_release(settled1.clone());
     op1.complete(settled1);
 
@@ -3784,5 +3820,327 @@ mod tests {
       op3.settlement().is_none(),
       "waiter fallback must not wake op3 with op1's settlement (R4)"
     );
+  }
+
+  /// A-F1: once a restore handle finishes and releases ownership, the observer
+  /// captures its identity BEFORE dropping `handle_slot`, so a newer Restore B
+  /// registering immediately after slot release is never selected or affected.
+  #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+  async fn a_f1_observer_captures_completed_handle_identity_before_slot_release() {
+    let _guard = NATIVE_TEST_LOCK.lock().await;
+    let (dir_a, worker_a) = fixture("a-f1-op-a").await;
+    let (dir_b, worker_b) = fixture("a-f1-op-b").await;
+    let gate = RestoreGate::new();
+
+    let op_a = RestoreOperation::with_id(dir_a.path().to_path_buf(), operation_id());
+    let settled_a = RestoreSettlement::Finished(RestoreOutcome::Ok {
+      pre_restore_path: dir_a.path().join("pre-a.sqlite"),
+      checkpoint_warning: None,
+    });
+    let (release_a_tx, release_a_rx) = tokio::sync::oneshot::channel::<()>();
+    {
+      let mut slot = gate.handle_slot().try_lock().expect("slot free");
+      let task_gate = gate.clone();
+      let task_worker = Arc::clone(&worker_a);
+      let task_op = Arc::clone(&op_a);
+      let task_settlement = settled_a.clone();
+      gate
+        .spawn_registered_restore(&mut slot, move || {
+          tokio::spawn(async move {
+            let _permit = task_gate
+              .try_acquire(task_worker, task_op)
+              .expect("op_a admitted");
+            let _ = release_a_rx.await;
+            // Release ownership cleanly, then panic before `operation.complete`
+            // so the observer takes the `needs_reconcile` path.
+            task_gate.settle_and_release(task_settlement);
+            panic!("op_a panicked after releasing ownership");
+          })
+        })
+        .expect("op_a registered");
+    }
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while !gate.is_settlement_owned_by(&op_a) {
+      assert!(tokio::time::Instant::now() < deadline);
+      tokio::task::yield_now().await;
+    }
+
+    // Spawn observer joining `op_a` while holding `handle_slot`.
+    let obs_gate = gate.clone();
+    let observer =
+      tokio::spawn(async move { obs_gate.join_restore_task(Duration::from_secs(5)).await });
+    // Wait deterministically until `observer` holds `handle_slot` so `starter_b`
+    // queues behind `observer` instead of racing into `op_a`'s occupied slot.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while gate.handle_slot().try_lock().is_ok() {
+      assert!(tokio::time::Instant::now() < deadline);
+      tokio::task::yield_now().await;
+    }
+
+    // Queue Restore B directly behind `handle_slot` so it claims the slot and
+    // ownership the instant `observer` drops `slot`.
+    let op_b = RestoreOperation::with_id(dir_b.path().to_path_buf(), operation_id());
+    let b_gate = gate.clone();
+    let b_worker = Arc::clone(&worker_b);
+    let b_op = Arc::clone(&op_b);
+    let starter_b = tokio::spawn(async move {
+      let mut slot = b_gate.handle_slot().lock().await;
+      let inner_gate = b_gate.clone();
+      let inner_worker = Arc::clone(&b_worker);
+      let inner_op = Arc::clone(&b_op);
+      b_gate
+        .spawn_registered_restore(&mut slot, move || {
+          tokio::spawn(async move {
+            let _permit = inner_gate
+              .try_acquire(inner_worker, inner_op)
+              .expect("op_b admitted");
+            std::future::pending::<()>().await;
+          })
+        })
+        .expect("op_b registered");
+    });
+
+    release_a_tx.send(()).expect("release op_a");
+    assert!(observer
+      .await
+      .expect("observer task")
+      .expect("observer join"));
+    starter_b.await.expect("op_b started");
+
+    // Wait for op_b to claim ownership, then verify it is completely untouched.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while !gate.is_settlement_owned_by(&op_b) {
+      assert!(tokio::time::Instant::now() < deadline);
+      tokio::task::yield_now().await;
+    }
+    assert_eq!(op_a.settlement(), Some(settled_a));
+    assert!(gate.is_settlement_owned_by(&op_b));
+    assert!(!worker_b.is_shutdown());
+    assert_eq!(gate.phase(), GatePhase::Restoring);
+
+    // Clean up op_b's pending task.
+    if let Some(handle) = gate.handle_slot().lock().await.take() {
+      handle.abort();
+      let _ = handle.await;
+    }
+    gate.release_to_idle(None, Some(&op_b));
+  }
+
+  /// A-F2: when initial worker close returns `closed: false`, the pipeline must
+  /// NOT run `prove_original` or `reopen_fenced` while the old worker is still
+  /// draining; it returns `NeedsRecovery` directly so settlement enforces close.
+  #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+  async fn a_f2_unconfirmed_initial_close_returns_needs_recovery_without_reopen() {
+    let _guard = NATIVE_TEST_LOCK.lock().await;
+    let (dir, worker) = fixture("a-f2-unconfirmed-close").await;
+    let operation = RestoreOperation::with_id(dir.path().to_path_buf(), operation_id());
+    let _permit = restore_gate()
+      .try_acquire(Arc::clone(&worker), Arc::clone(&operation))
+      .expect("admitted");
+    let record = accept_restore_operation(
+      restore_gate(),
+      &worker,
+      dir.path().to_path_buf(),
+      &operation,
+      Some("rtwiki-backup-daily".to_string()),
+    )
+    .await
+    .expect("accepted");
+
+    let lease = backup_gate()
+      .lock_after_interrupt(Duration::from_secs(5))
+      .await
+      .expect("lease");
+    let preserved = unique_pre_restore_path(dir.path(), chrono::Utc::now());
+    let (reached_close, proceed_close) = install_before_close_barrier();
+    let pipeline_worker = Arc::clone(&worker);
+    let pipeline_dir = dir.path().to_path_buf();
+    let pipeline_op = Arc::clone(&operation);
+    let pipeline = tokio::spawn(async move {
+      perform_native_restore_pipeline(
+        pipeline_worker,
+        pipeline_dir,
+        record,
+        preserved,
+        lease,
+        create_console_logger(),
+        Arc::new(RealRestoreFileOps),
+        Duration::from_millis(30),
+        Duration::from_millis(30),
+        Some(pipeline_op),
+      )
+      .await
+    });
+
+    // Let pre-close steps (including `verify_page_size_compatibility` via
+    // `worker.submit`) complete, then hold the worker thread inside an active
+    // job right before step 11 so `close_holding` deterministically sees
+    // `closed: false`.
+    reached_close.await.expect("pipeline reached step 11");
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel::<()>();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let held_worker = Arc::clone(&worker);
+    let blocker_job = tokio::spawn(async move {
+      let _ = held_worker
+        .submit(move |_conn| {
+          let _ = entered_tx.send(());
+          let _ = release_rx.recv();
+          Ok(())
+        })
+        .await;
+    });
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while entered_rx.try_recv().is_err() {
+      assert!(tokio::time::Instant::now() < deadline);
+      tokio::task::yield_now().await;
+    }
+    proceed_close.send(()).expect("resume pipeline at step 11");
+
+    let outcome = pipeline.await.expect("pipeline finished");
+    assert!(
+      matches!(outcome, NativeRestoreOutcome::NeedsRecovery { .. }),
+      "unconfirmed initial close must return NeedsRecovery without reopening (A-F2)"
+    );
+    assert!(worker.is_shutdown());
+    assert!(!worker.is_fenced_open());
+
+    release_tx.send(()).expect("release worker job");
+    blocker_job.await.expect("blocker done");
+    assert!(worker.close(Duration::from_secs(10)).await.closed);
+    restore_gate().release_to_idle(None, Some(&operation));
+  }
+
+  /// A-F3: a newly arriving `operation.wait()` must stay parked after
+  /// `settle_native_outcome` and `settle_and_release` until `operation.complete()`
+  /// executes last after backup-lease release.
+  #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+  async fn a_f3_newly_arriving_waiter_stays_parked_until_complete_runs_last() {
+    let _guard = NATIVE_TEST_LOCK.lock().await;
+    let (dir, worker) = fixture("a-f3-waiter-order").await;
+    let operation = RestoreOperation::with_id(dir.path().to_path_buf(), operation_id());
+    let _permit = restore_gate()
+      .try_acquire(Arc::clone(&worker), Arc::clone(&operation))
+      .expect("admitted");
+    accept_restore_operation(
+      restore_gate(),
+      &worker,
+      dir.path().to_path_buf(),
+      &operation,
+      Some("rtwiki-backup-daily".to_string()),
+    )
+    .await
+    .expect("accepted");
+
+    let lease = backup_gate()
+      .lock_after_interrupt(Duration::from_secs(5))
+      .await
+      .expect("lease");
+    let outcome = NativeRestoreOutcome::Failed {
+      detail: "pre-close refusal".to_string(),
+      reopen_error: None,
+      worker_state: JournalWorkerState::Open,
+      lease: Some(lease),
+    };
+    let (effective, lease, _view, settled) =
+      settle_native_outcome(&worker, &operation, outcome, Duration::from_secs(10)).await;
+    assert!(settled);
+
+    // Before gate publication and lease release, newly arriving `wait()` must park.
+    assert!(operation.settlement().is_none());
+    {
+      let mut waiter = std::pin::pin!(operation.wait());
+      poll_once_parked(
+        &mut waiter,
+        "wait() must not observe settlement before settle_and_release (A-F3)",
+      );
+    }
+
+    // Even after `settle_and_release` (while `lease` is still held), `wait()` must still park.
+    restore_gate().settle_and_release(effective.clone());
+    assert!(
+      super::super::operation::live_restore_status(Some(operation.id()))
+        .is_some_and(|s| s.stage == RestoreStage::Failed),
+      "completed status cache still reflects finalized stage"
+    );
+    {
+      let mut waiter = std::pin::pin!(operation.wait());
+      poll_once_parked(
+        &mut waiter,
+        "wait() must not observe settlement before lease drop and complete() (A-F3)",
+      );
+    }
+
+    // Drop lease and call `complete()` LAST: now `wait()` resolves immediately.
+    drop(lease);
+    operation.complete(effective.clone());
+    assert_eq!(operation.wait().await, effective);
+  }
+
+  /// A-F4: `join_restore_task(budget)` enforces one overall deadline across
+  /// `handle_slot.lock()`, handle join, and reconciliation.
+  #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+  async fn a_f4_join_restore_task_enforces_one_overall_budget() {
+    let _guard = NATIVE_TEST_LOCK.lock().await;
+    let (dir, worker) = fixture("a-f4-overall-budget").await;
+    let gate = RestoreGate::new();
+
+    // 1. Contended `handle_slot` must time out within `budget` rather than waiting forever.
+    let held_slot = gate.handle_slot().lock().await;
+    let start = tokio::time::Instant::now();
+    assert!(
+      !gate
+        .join_restore_task(Duration::from_millis(40))
+        .await
+        .expect("join result"),
+      "contended handle_slot must respect budget (A-F4)"
+    );
+    assert!(
+      start.elapsed() < Duration::from_millis(500),
+      "contended handle_slot wait exceeded overall budget"
+    );
+    drop(held_slot);
+
+    // 2. Budget spent waiting for the handle must be deducted from reconciliation budget.
+    let op = RestoreOperation::with_id(dir.path().to_path_buf(), operation_id());
+    let blocker = gate.begin_blocking();
+    {
+      let mut slot = gate.handle_slot().try_lock().expect("slot free");
+      let task_gate = gate.clone();
+      let task_worker = Arc::clone(&worker);
+      let task_op = Arc::clone(&op);
+      gate
+        .spawn_registered_restore(&mut slot, move || {
+          tokio::spawn(async move {
+            let _permit = task_gate
+              .try_acquire(task_worker, task_op)
+              .expect("admitted");
+            tokio::time::sleep(Duration::from_millis(60)).await;
+            panic!("consume most of budget before reconciliation");
+          })
+        })
+        .expect("registered");
+    }
+
+    let start = tokio::time::Instant::now();
+    assert!(
+      !gate
+        .join_restore_task(Duration::from_millis(100))
+        .await
+        .expect("join result"),
+      "blocked reconciliation must time out within remaining overall budget (A-F4)"
+    );
+    assert!(
+      start.elapsed() < Duration::from_millis(500),
+      "join + reconciliation exceeded one overall deadline"
+    );
+
+    // Clean up: release blocker and let retry finish cleanly.
+    drop(blocker);
+    assert!(gate
+      .join_restore_task(Duration::from_secs(10))
+      .await
+      .expect("cleanup retry"));
+    assert!(!gate.is_settlement_owned());
   }
 }

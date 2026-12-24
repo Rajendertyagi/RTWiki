@@ -305,6 +305,20 @@ impl RestoreOperation {
     state.settlement = Some(effective);
   }
 
+  /// Builds a status snapshot with the finalized `settlement` applied so
+  /// `RestoreGate` can record `REGISTRY.completed` at gate release without
+  /// making `operation.settlement()` or `operation.wait()` observable before
+  /// `complete()` runs last (`A-F3`).
+  pub(crate) fn snapshot_with_settlement(
+    &self,
+    settlement: RestoreSettlement,
+  ) -> RestoreOperationStatus {
+    let mut snapshot = self.snapshot();
+    snapshot.stage = settlement.stage();
+    snapshot.settlement = Some(settlement);
+    snapshot
+  }
+
   pub async fn wait(&self) -> RestoreSettlement {
     loop {
       let notified = self.settled.notified();
@@ -944,7 +958,6 @@ pub async fn reconcile_interrupted_restore(
           return effective;
         }
       }
-      operation.store_effective(effective.clone());
       gate.release_to_idle(Some(effective.clone()), Some(operation));
       drop(lease);
       operation.complete(effective.clone());
@@ -989,7 +1002,6 @@ pub async fn reconcile_interrupted_restore(
           return settlement;
         }
       }
-      operation.store_effective(settlement.clone());
       gate.release_to_idle(Some(settlement.clone()), Some(operation));
       drop(lease);
       operation.complete(settlement.clone());
@@ -1012,7 +1024,6 @@ pub async fn reconcile_interrupted_restore(
       };
       let effective =
         finish_restore_operation_with_lease(gate, operation, decided, &mut lease).await;
-      operation.store_effective(effective.clone());
       gate.release_to_idle(Some(effective.clone()), Some(operation));
       drop(lease);
       operation.complete(effective.clone());
