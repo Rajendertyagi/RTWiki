@@ -107,6 +107,18 @@ impl DbWorker {
     self.core.is_shutdown()
   }
 
+  /// True while the worker is privately reopened in `FencedOpen` (database
+  /// ready, zero application `submit()` admitted). Reconciliation uses this to
+  /// close a fenced worker without ever promoting it to `Running` (`G4`).
+  pub fn is_fenced_open(&self) -> bool {
+    let state = self
+      .core
+      .lifecycle
+      .lock()
+      .unwrap_or_else(|poisoned| poisoned.into_inner());
+    matches!(*state, LifecycleState::FencedOpen)
+  }
+
   /// Bounded close on a shared handle: stop accepting jobs, drain the
   /// queue, checkpoint, close. The handle can be reopened afterwards with
   /// [`DbWorker::reopen`].

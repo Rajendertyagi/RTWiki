@@ -93,14 +93,15 @@ pub use ledger::{
 pub use leftovers::{
   ambiguous_restore_message, assess_restore_leftovers, interrupted_restore_message, RestoreLeftover,
 };
-pub use native::{
-  live_generation, spawn_native_restore_for_operation, start_native_restore_operation,
-  NativeRestoreOutcome,
-};
+pub(crate) use native::native_restore_task;
+pub use native::{live_generation, NativeRestoreOutcome};
+#[cfg(test)]
+pub use native::{spawn_native_restore_for_operation, start_native_restore_operation};
 pub use operation::{
   begin_restore_operation, begin_restore_operation_with_candidate, disable_restores,
-  finish_restore_operation, ledger_restore_status, live_restore_status, BeginRestoreError,
-  JournalWorkerState, RestoreOperation, RestoreOperationStatus, RestoreSettlement, RestoreStage,
+  finish_restore_operation, ledger_restore_status, live_restore_status,
+  reconcile_interrupted_restore, BeginRestoreError, JournalWorkerState, RestoreOperation,
+  RestoreOperationStatus, RestoreSettlement, RestoreStage,
 };
 pub use perform::{
   inspect_restore_disk, perform_restore, perform_restore_with, spawn_restore,

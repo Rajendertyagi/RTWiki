@@ -106,6 +106,7 @@ async fn the_status_route_reports_live_and_journaled_operations() {
   let interrupted_id = new_operation_id();
   let data_dir = fx.data_dir();
   let operation = rtwiki_lib::features::backup::begin_restore_operation_with_candidate(
+    fx.worker.clone(),
     data_dir.clone(),
     Some(interrupted_id.clone()),
     Some("rtwiki-backup-daily".to_string()),
@@ -303,7 +304,7 @@ async fn the_route_refuses_an_overlapping_or_repeated_operation() {
   // A running restore already owns the slot (claimed directly, as the route
   // claims it).
   let running_id = new_operation_id();
-  let claimed = begin_restore_operation(fx.data_dir(), Some(running_id.clone()))
+  let claimed = begin_restore_operation(fx.worker.clone(), fx.data_dir(), Some(running_id.clone()))
     .await
     .expect("claim");
   let response = post_restore(&fx, Some(&token), &json!({"file": "rtwiki-backup-daily"})).await;

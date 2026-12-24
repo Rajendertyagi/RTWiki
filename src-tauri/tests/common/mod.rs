@@ -110,15 +110,17 @@ pub(crate) const TIMEOUT: Duration = Duration::from_secs(120);
 /// releasing the restore; the gate's own state is the barrier, no sleep
 /// guesses how long the shutdown needs.
 pub async fn wait_for_shutdown_to_quiesce() {
-  use rtwiki_lib::features::backup::restore_gate;
+  use rtwiki_lib::features::backup::{restore_gate, RestoreAdmission};
   let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
   loop {
-    if restore_gate().is_restore_in_progress() {
+    if restore_gate().admission() == RestoreAdmission::Stopped
+      && restore_gate().is_restore_in_progress()
+    {
       return;
     }
     assert!(
       tokio::time::Instant::now() < deadline,
-      "the shutdown never parked on a restore"
+      "the shutdown never closed admission while the restore was active"
     );
     tokio::task::yield_now().await;
   }

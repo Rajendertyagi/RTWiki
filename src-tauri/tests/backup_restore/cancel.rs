@@ -435,9 +435,13 @@ async fn a_shutdown_barrier_waits_for_the_supervised_settlement() {
   let (ops, entered, release) = GatedOps::new(false, CopyOutcome::Success);
   // Registered like the route registers it, so the durable-history step is
   // the production one.
-  let operation = begin_restore_operation(fx.data_dir(), Some(uuid::Uuid::new_v4().to_string()))
-    .await
-    .expect("the restore slot is free");
+  let operation = begin_restore_operation(
+    fx.worker.clone(),
+    fx.data_dir(),
+    Some(uuid::Uuid::new_v4().to_string()),
+  )
+  .await
+  .expect("the restore slot is free");
   spawn_restore_for_operation(
     fx.worker.clone(),
     fx.data_dir(),

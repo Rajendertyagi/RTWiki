@@ -103,7 +103,13 @@ impl RestoreFailure {
 /// Result of a restore (`RestoreOutcome`, `restore-service.ts:55-57`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RestoreOutcome {
-  Ok { pre_restore_path: PathBuf },
+  Ok {
+    pre_restore_path: PathBuf,
+    /// The maintenance connection's final checkpoint result for the restored
+    /// generation (`None` = clean checkpoint). Carried on the settlement so
+    /// the exit class never falls back to an earlier worker close (`R10-H4`).
+    checkpoint_warning: Option<String>,
+  },
   Err(RestoreFailure),
 }
 

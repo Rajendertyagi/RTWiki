@@ -61,7 +61,7 @@ async fn a_history_write_failure_refuses_the_next_restore() {
       )
       .expect("the malformed row is written");
   }
-  match begin_restore_operation(data_dir.clone(), None).await {
+  match begin_restore_operation(Arc::clone(&worker), data_dir.clone(), None).await {
     Err(BeginRestoreError::HistoryUnavailable { .. }) => {}
     other => panic!("expected the malformed history refusal, got {other:?}"),
   }
@@ -74,7 +74,7 @@ async fn a_history_write_failure_refuses_the_next_restore() {
       .expect("clear the malformed row");
   }
 
-  let operation = begin_restore_operation(data_dir.clone(), None)
+  let operation = begin_restore_operation(Arc::clone(&worker), data_dir.clone(), None)
     .await
     .expect("the restore slot is free");
 
@@ -89,27 +89,38 @@ async fn a_history_write_failure_refuses_the_next_restore() {
   );
   let decided = RestoreSettlement::Finished(RestoreOutcome::Ok {
     pre_restore_path: data_dir.join("rtwiki.pre-restore-test.sqlite"),
+    checkpoint_warning: None,
   });
+  let waiter = {
+    let operation = std::sync::Arc::clone(&operation);
+    tokio::spawn(async move { operation.wait().await })
+  };
 
-  // The single terminal writer reads the stored settlement to derive the
-  // durable stage and detail, and only persists while the operation is still
-  // the active one and settled. Recording it first is what the gate-owned
-  // restore task does (`native.rs`), so the same ordering is asserted here.
-  operation.settle_silent(decided.clone());
-
-  // `finish_restore_operation` is the single terminal writer and returns the
-  // EFFECTIVE settlement: with the control ledger removed the durable write
-  // fails, so the effective value is the in-memory `NeedsRecovery` (plus the
-  // latched history refusal), never the optimistic decided value.
+  // The single terminal writer derives the durable stage/detail from `decided`
+  // and returns the EFFECTIVE settlement: the missing ledger makes the durable
+  // write fail, so `NeedsRecovery` plus the latched history refusal must flow
+  // into both the returned value and the operation's in-memory settlement.
   let settled = finish_restore_operation(&operation, decided).await;
   assert!(
     matches!(settled, RestoreSettlement::NeedsRecovery { .. }),
     "a missing control ledger at settlement must report the effective needs-recovery settlement: {settled:?}"
   );
+  assert_eq!(
+    operation.settlement(),
+    Some(settled.clone()),
+    "in-memory settlement must equal the effective value, never the optimistic decision"
+  );
+  // `complete(effective)` wakes waiters after the effective value is stored.
+  operation.complete(settled.clone());
+  assert_eq!(
+    waiter.await.expect("waiter task"),
+    settled,
+    "wait() must observe the effective settlement after complete(effective)"
+  );
 
   // The registry latched the failure and refuses the next restore instead of
   // silently losing the duplicate guarantee.
-  match begin_restore_operation(data_dir.clone(), None).await {
+  match begin_restore_operation(Arc::clone(&worker), data_dir.clone(), None).await {
     Err(BeginRestoreError::HistoryUnavailable { .. }) => {}
     other => panic!("expected the history refusal, got {other:?}"),
   }

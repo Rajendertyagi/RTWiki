@@ -42,7 +42,8 @@ use super::backup_service::{
 use super::models::{BackupOutcome, BackupSlot};
 use super::restore_service::{
   default_restore_deadline, inspect_backup, ledger_restore_status, live_restore_status,
-  start_native_restore_operation, BeginRestoreError, RealRestoreFileOps, RestoreOperationStatus,
+  native_restore_task, restore_gate, BeginRestoreError, RealRestoreFileOps, RestoreOperation,
+  RestoreOperationStatus,
 };
 use super::schedule::due_slots_from_settings;
 use crate::core::config::SHUTDOWN_TOKEN_HEADER;
@@ -395,26 +396,55 @@ async fn post_restore(State(state): State<Arc<AppState>>, req: Request<Body>) ->
     Err(response) => return response,
   };
 
-  // Durable acceptance and supervisor handoff run inside a detached
-  // coordinator task, so a client disconnect mid-admission cannot strand
-  // REGISTRY.active or an accepted ledger row. An overlapping restore is
-  // refused, never queued; a repeated operation id is refused even after the
-  // first one finished.
-  let operation_id = match start_native_restore_operation(
-    state.db.clone(),
-    state.config.data_dir.clone(),
-    request.filename,
-    request.operation_id,
-    state.logger.clone(),
-    state.shutdown_signal.clone(),
-    chrono::Utc::now(),
-    Arc::new(RealRestoreFileOps),
-    default_restore_deadline(),
-  )
-  .await
-  {
-    Ok(operation_id) => operation_id,
-    Err(error) => return begin_restore_refusal(&state, &error),
+  // Slot-first registration from the route: `try_lock` (never queued), then
+  // spawn the one restore task and store its handle under `GateState` with no
+  // `.await` in between. Refusals happen before acceptance; a client
+  // disconnect after durable acceptance drops only `rx`, and the task
+  // continues to verified settlement (`NF-1`, `NEW-1`, `R10-C1`).
+  let mut slot = match restore_gate().handle_slot().try_lock() {
+    Ok(slot) => slot,
+    Err(_) => return begin_restore_refusal(&state, &BeginRestoreError::RestoreStillRunning),
+  };
+  if let Some(handle) = slot.as_ref() {
+    if restore_gate().is_slot_handle_reapable(handle) {
+      *slot = None;
+    } else {
+      return begin_restore_refusal(&state, &BeginRestoreError::RestoreStillRunning);
+    }
+  }
+  let operation_id = request
+    .operation_id
+    .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+  let operation = RestoreOperation::with_id(state.config.data_dir.clone(), operation_id.clone());
+  let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
+  let registered = restore_gate().spawn_registered_restore(&mut slot, || {
+    tokio::spawn(native_restore_task(
+      state.db.clone(),
+      state.config.data_dir.clone(),
+      request.filename,
+      state.logger.clone(),
+      state.shutdown_signal.clone(),
+      chrono::Utc::now(),
+      Arc::new(RealRestoreFileOps),
+      default_restore_deadline(),
+      std::time::Duration::from_millis(crate::core::config::RESTORE_BACKUP_RETRY_BUDGET_MS),
+      operation,
+      reply_tx,
+    ))
+  });
+  drop(slot);
+  if let Err(refused) = registered {
+    let error = if refused.admission == super::restore_service::RestoreAdmission::Stopped {
+      BeginRestoreError::AdmissionClosed
+    } else {
+      BeginRestoreError::RestoreStillRunning
+    };
+    return begin_restore_refusal(&state, &error);
+  }
+  let operation_id = match reply_rx.await {
+    Ok(Ok(operation_id)) => operation_id,
+    Ok(Err(error)) => return begin_restore_refusal(&state, &error),
+    Err(_) => return begin_restore_refusal(&state, &BeginRestoreError::RestoreStillRunning),
   };
   state.logger.info(
     "Restore accepted",

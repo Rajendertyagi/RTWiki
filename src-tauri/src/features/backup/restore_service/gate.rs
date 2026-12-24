@@ -1,165 +1,116 @@
-//! The restore admission gate (`P2-T6`, Group A, plan §8/§9.2).
+//! The restore admission and settlement gate (`P2-T6`, Group A, plan §8/§9.2).
 //!
-//! One process-wide gate owns restore admission and the settlement phase of
-//! the single restore task:
+//! One process-wide gate owns restore admission, the active restore operation
+//! and settlement ownership in one `std::sync::Mutex<GateState>`:
 //!
-//! - **Admit or refuse restores across shutdown.** Admission has exactly two
-//!   phases, [`RestoreAdmission::Running`] and [`RestoreAdmission::Stopped`]:
-//!   there is no `Quiescing` state and nothing is ever observed stranded
-//!   between closure and commitment. A shutdown closes admission first and
-//!   then waits (bounded) for an already-admitted restore to settle. A restore
-//!   that arrives after admission closed is refused instead of queued.
-//!   [`ShutdownBarrier`] is the only thing that reopens admission, and only
-//!   when it was constructed by the attempt that closed it and was never
-//!   committed.
-//! - **One authoritative settlement owner.** The restore task's
-//!   `JoinHandle` lives in a separate async mutex "handle slot" on the gate;
-//!   admission and settlement ownership are observed through this one
-//!   `GateState`, never a second place. Phase changes are published as
-//!   [`GatePhase`] through a `watch` sender, with every write made under the
-//!   same `GateState` critical section as the decision it reports (`NEW-8`).
-//! - **Blocking work is counted, never assumed.** Tokio 1.53.1 documents that
-//!   a started `spawn_blocking` task cannot be aborted, so a cancelled
-//!   restore task must not be treated as done while its blocking body still
-//!   runs (`R10-C1`). [`RestoreBlockingGuard`] is constructed **before**
-//!   every `spawn_blocking` and moved into the closure;
-//!   [`RestoreGate::wait_blocking_idle`] waits on the count's `watch`, which
-//!   retains the latest value and never loses a wakeup.
-//! - **Publish the swap window.** While the database file is actually being
-//!   moved and copied, the shell's synchronous settings reads/writes must not
-//!   open the database. They fail fast while [`RestoreGate::is_swapping`] is
-//!   set and fall back to their remembered values.
-//!
-//! The state is a [`std::sync::Mutex`] plus a [`tokio::sync::Notify`]: the
-//! mutex is only held for the state transition (never across an `.await`),
-//! and every waiter registers with `Notified::enable()` while still holding
-//! it, so a change between the check and the await cannot be lost.
-//!
-//! [`ShutdownOutcome::Deferred`]: crate::shell::lifecycle::ShutdownOutcome::Deferred
+//! - **Admission is `Running` or `Stopped` only** (no `Quiescing`).
+//! - **Native settlement ownership never releases on `Drop`.** A native task
+//!   claims admission through [`RestoreGate::try_acquire`], which sets
+//!   `settlement_owned` and publishes [`GatePhase::Restoring`] in the same
+//!   critical section. Dropping [`RestoreGuard`] for a native owner (including
+//!   task unwind/cancellation) never clears `settlement_owned`, `in_restore` or
+//!   `GatePhase`; only explicit release (`settle_and_release` / `release_to_idle`)
+//!   or four-case ledger reconciliation releases ownership. Legacy `acquire()`
+//!   permits (`settlement_owner: false`) keep plain permit-drop semantics until
+//!   `perform.rs` is deleted at Activation Cleanup.
+//! - **Every `GatePhase` write happens under the `GateState` lock.** The private
+//!   `publish_locked` helper takes `&GateState`, so callers must hold the lock
+//!   when `send_replace` runs (`NEW-8`).
+//! - **One handle slot, never double-polled.** `handle_slot` is a
+//!   `tokio::sync::Mutex<Option<JoinHandle<()>>>`. Lock order with `GateState`
+//!   is `handle slot -> GateState` (never reversed). A handle is removed from
+//!   the slot before awaiting it (never put back after `Ready`) or joined in
+//!   place and removed synchronously upon completion. An unreconciled panicked
+//!   handle is never dropped by registration.
 
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
 use tokio::sync::{watch, Notify};
-use tokio::time::{timeout_at, Instant};
+use tokio::time::{timeout, Instant};
 
-use super::operation::RestoreSettlement;
+use super::operation::{
+  reconcile_interrupted_restore, record_completed_status, RestoreOperation, RestoreSettlement,
+};
+use crate::core::db::DbWorker;
 
-/// The admission phase of the restore gate. Only two phases exist: there is
-/// no `Quiescing` state, so nothing is ever observed stranded between
-/// admission closure and commitment.
+/// Cadence for waking a barrier loop to inspect the handle slot (watch and
+/// `Notify` changes wake immediately; this only bounds handle-slot discovery).
+const BARRIER_SLOT_CHECK_INTERVAL: Duration = Duration::from_millis(25);
+/// Bounded slice for joining a finished handle in one barrier pass.
+const RECONCILE_SLICE_BUDGET: Duration = Duration::from_secs(2);
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RestoreAdmission {
-  /// New restores may be admitted. One runs at a time; another waits behind it.
   Running,
-  /// The shutdown sequence has begun. Terminal: admission never reopens.
   Stopped,
 }
 
-/// Why a restore was refused admission.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RestoreRefused {
-  /// The phase that refused it (always `Stopped`).
   pub admission: RestoreAdmission,
 }
 
-/// A restore is already running or its settlement has not been cleared: the
-/// request is refused immediately (409) and nothing is spawned - restores
-/// never queue (`NF-1`, `NEW-1`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RestoreStillRunning {
   pub restore_in_progress: bool,
 }
 
-/// The published settlement phase of the single restore task. Written only
-/// under the same `GateState` critical section as the decision it reports, and
-/// always through `watch::Sender::send_replace` (which stores the value even
-/// with zero receivers; `send` would fail and lose it).
+/// The published settlement phase. Written only through `publish_locked`
+/// under `GateState` and always via `watch::Sender::send_replace`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum GatePhase {
-  /// No restore is settling. `last` carries the most recent settlement (or
-  /// the one recorded by startup reconciliation) so a `NeedsRecovery` is not
-  /// lost when the gate goes idle (`F3`).
   Idle { last: Option<RestoreSettlement> },
-  /// A restore task is running its pipeline.
   Restoring,
-  /// The restore outcome is decided; durable history and publication are in
-  /// progress. Not a settled phase: shutdown waits for `Settled`/`Idle`.
   Settling,
-  /// The restore is final. `settlement` is the **effective** value returned
-  /// by `finish_restore_operation`, never the optimistic decided value.
   Settled { settlement: RestoreSettlement },
 }
 
 impl GatePhase {
-  /// Whether shutdown may proceed past this phase. `Settling` is not settled.
   pub fn is_settled(&self) -> bool {
     matches!(self, Self::Settled { .. } | Self::Idle { .. })
   }
 }
 
-#[derive(Debug)]
 struct GateState {
   admission: RestoreAdmission,
-  /// Admission was closed by an uncommitted shutdown attempt (waiting for the
-  /// admitted restore). The barrier reopens admission only while this is set.
   closed_uncommitted: bool,
   in_restore: bool,
+  /// Native settlement ownership: never cleared by `Drop`.
+  settlement_owned: bool,
+  active_operation: Option<Arc<RestoreOperation>>,
+  active_worker: Option<Arc<DbWorker>>,
   swapping: bool,
-  /// The most recent settlement, published with `Idle { last }`.
   last_settlement: Option<RestoreSettlement>,
 }
 
 struct GateInner {
   state: Mutex<GateState>,
   changed: Notify,
-  /// The single restore task's handle. A separate async mutex: the route
-  /// locks this **before** `GateState` and never the reverse, and never holds
-  /// it across an `.await` together with `GateState`.
   handle_slot: tokio::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
+  reconcile_lock: tokio::sync::Mutex<()>,
   phase_tx: watch::Sender<GatePhase>,
-  /// The number of live `spawn_blocking` bodies this restore started.
-  /// Incremented by [`RestoreBlockingGuard`] **before** the spawn and
-  /// decremented when the guard drops (panic included).
   blocking_active: watch::Sender<usize>,
 }
 
-/// The gate handle. Cloning shares the same process-wide state, so a test can
-/// construct an isolated gate while production uses [`restore_gate`].
 #[derive(Clone)]
 pub struct RestoreGate {
   inner: Arc<GateInner>,
 }
 
-/// Held for the whole restore; marks it in progress.
 pub struct RestoreGuard<'a> {
   gate: &'a RestoreGate,
+  settlement_owner: bool,
 }
 
-/// Held for the file swap only; marks it in progress.
 pub struct SwapGuard<'a> {
   gate: &'a RestoreGate,
 }
 
-/// Counts one live `spawn_blocking` body of the restore pipeline.
-///
-/// Construct it **before** `tokio::task::spawn_blocking` and move it into the
-/// closure: a restore task cancelled between the spawn call and the closure's
-/// first poll still leaves the count raised, so `wait_blocking_idle()` cannot
-/// observe zero while blocking work is queued or running (`R10-C1`).
 pub struct RestoreBlockingGuard {
   gate: RestoreGate,
 }
 
-/// The admission barrier a shutdown holds from the moment it closes
-/// admission until the sequence ends.
-///
-/// Dropped **uncommitted** (a shutdown that returns `Deferred`) it reopens
-/// admission when it is the barrier that closed it. Once [`commit`] has been
-/// called it does nothing on drop: `Stopped` is terminal. `Drop` never takes
-/// the handle-slot lock.
-///
-/// [`commit`]: ShutdownBarrier::commit
 pub struct ShutdownBarrier<'a> {
   gate: &'a RestoreGate,
   owns_admission: bool,
@@ -176,11 +127,15 @@ impl RestoreGate {
           admission: RestoreAdmission::Running,
           closed_uncommitted: false,
           in_restore: false,
+          settlement_owned: false,
+          active_operation: None,
+          active_worker: None,
           swapping: false,
           last_settlement: None,
         }),
         changed: Notify::new(),
         handle_slot: tokio::sync::Mutex::new(None),
+        reconcile_lock: tokio::sync::Mutex::new(()),
         phase_tx,
         blocking_active: blocking_tx,
       }),
@@ -195,12 +150,13 @@ impl RestoreGate {
       .unwrap_or_else(PoisonError::into_inner)
   }
 
-  /// Acquires the gate for one restore.
-  ///
-  /// Waits behind another restore while admission is open, but is **refused**
-  /// once shutdown has closed admission: it must never be queued to start
-  /// after the shutdown's idle wait. The error is the typed refusal every
-  /// caller maps to its own contract.
+  /// The ONLY `GatePhase` writer. Taking `&GateState` enforces that the caller
+  /// holds the `GateState` lock at the moment `send_replace` executes.
+  fn publish_locked(&self, _state: &GateState, phase: GatePhase) {
+    self.inner.phase_tx.send_replace(phase);
+  }
+
+  /// Legacy permit acquisition (`perform.rs` and permit-level tests).
   pub async fn acquire(&self) -> Result<RestoreGuard<'_>, RestoreRefused> {
     loop {
       let notified = self.inner.changed.notified();
@@ -211,10 +167,11 @@ impl RestoreGate {
           RestoreAdmission::Running => {
             if !state.in_restore {
               state.in_restore = true;
-              return Ok(RestoreGuard { gate: self });
+              return Ok(RestoreGuard {
+                gate: self,
+                settlement_owner: false,
+              });
             }
-            // Another restore holds the permit: register before releasing the
-            // lock so its release (or a closure of admission) cannot be missed.
             notified.as_mut().enable();
           }
           admission => return Err(RestoreRefused { admission }),
@@ -224,155 +181,353 @@ impl RestoreGate {
     }
   }
 
-  /// Non-blocking admission: the first action of the spawned restore task.
-  /// Never queues, so the slot-first registration cannot leave a task parked
-  /// behind a permit it was refused.
-  pub fn try_acquire(&self) -> Result<RestoreGuard<'_>, RestoreRefused> {
+  /// Native task's synchronous, non-blocking first action: claims admission
+  /// and settlement ownership and publishes `Restoring` in one critical
+  /// section.
+  pub fn try_acquire(
+    &self,
+    worker: Arc<DbWorker>,
+    operation: Arc<RestoreOperation>,
+  ) -> Result<RestoreGuard<'_>, RestoreRefused> {
     let mut state = self.lock_state();
-    match state.admission {
-      RestoreAdmission::Running if !state.in_restore => {
-        state.in_restore = true;
-        Ok(RestoreGuard { gate: self })
-      }
-      _ => Err(RestoreRefused {
+    if state.admission != RestoreAdmission::Running
+      || state.in_restore
+      || state.settlement_owned
+      || state.active_operation.is_some()
+    {
+      return Err(RestoreRefused {
         admission: state.admission,
-      }),
+      });
     }
+    state.in_restore = true;
+    state.settlement_owned = true;
+    state.active_worker = Some(worker);
+    state.active_operation = Some(operation);
+    self.publish_locked(&state, GatePhase::Restoring);
+    drop(state);
+    self.inner.changed.notify_waiters();
+    Ok(RestoreGuard {
+      gate: self,
+      settlement_owner: true,
+    })
   }
 
-  /// Reserves the handle slot for one restore task. The route locks this
-  /// **first** (`try_lock`, never `lock().await`): when a restore task's handle
-  /// is already stored and unfinished, the request is refused immediately
-  /// (409) and nothing is spawned - restores never queue. A handle whose task
-  /// has finished is stale: it is cleared here so the next restore is not
-  /// blocked by it. The caller then spawns the task and stores its handle with
-  /// no `.await` in between, and drops the reservation guard.
+  /// Exposes the handle-slot mutex so `routes.rs` can call `try_lock` directly.
+  pub fn handle_slot(&self) -> &tokio::sync::Mutex<Option<tokio::task::JoinHandle<()>>> {
+    &self.inner.handle_slot
+  }
+
+  /// Spawns and stores the restore task handle while holding BOTH the
+  /// caller's `handle_slot` guard and `GateState` (lock order `slot -> state`).
+  /// Because `try_acquire` locks `GateState`, `Restoring` cannot be observed
+  /// while the slot is empty. Contains no `.await`.
+  pub(crate) fn spawn_registered_restore(
+    &self,
+    slot: &mut Option<tokio::task::JoinHandle<()>>,
+    spawn: impl FnOnce() -> tokio::task::JoinHandle<()>,
+  ) -> Result<(), RestoreRefused> {
+    let state = self.lock_state();
+    if state.admission != RestoreAdmission::Running {
+      return Err(RestoreRefused {
+        admission: state.admission,
+      });
+    }
+    if state.settlement_owned || slot.is_some() {
+      return Err(RestoreRefused {
+        admission: RestoreAdmission::Running,
+      });
+    }
+    let handle = spawn();
+    *slot = Some(handle);
+    drop(state);
+    Ok(())
+  }
+
+  /// Compatibility/test reservation via `try_lock`: never clears a live or
+  /// unreconciled handle; clears only a finished handle once the gate's
+  /// settlement ownership has already been released and phase is settled.
   pub fn try_reserve_handle_slot(
     &self,
   ) -> Result<tokio::sync::MutexGuard<'_, Option<tokio::task::JoinHandle<()>>>, RestoreStillRunning>
   {
-    match self.inner.handle_slot.try_lock() {
-      Ok(mut guard) => {
-        if let Some(handle) = guard.as_ref() {
-          if !handle.is_finished() {
-            return Err(RestoreStillRunning {
-              restore_in_progress: true,
-            });
-          }
-          // The previous task finished: its handle is stale history, not an
-          // in-flight restore.
-          *guard = None;
-        }
-        Ok(guard)
-      }
-      Err(_) => Err(RestoreStillRunning {
+    let mut guard = self
+      .inner
+      .handle_slot
+      .try_lock()
+      .map_err(|_| RestoreStillRunning {
         restore_in_progress: true,
-      }),
+      })?;
+    if let Some(handle) = guard.as_ref() {
+      let settled_and_free = {
+        let state = self.lock_state();
+        !state.settlement_owned && self.inner.phase_tx.borrow().is_settled()
+      };
+      if !handle.is_finished() || !settled_and_free {
+        return Err(RestoreStillRunning {
+          restore_in_progress: true,
+        });
+      }
+      *guard = None;
     }
+    Ok(guard)
   }
 
-  /// The current admission phase.
-  pub fn admission(&self) -> RestoreAdmission {
-    self.lock_state().admission
-  }
-
-  /// Bounded join of the single restore task. The slot lock is taken first
-  /// (the shutdown owner's lock order is handle slot -> `GateState`; it never
-  /// locks the slot while holding `GateState`). `Ok(true)` means the join
-  /// finished within `budget`; `Ok(false)` means it timed out, and the live
-  /// handle is left in the slot (a `TimedOut` join is never completion).
+  /// Bounded join of the handle in the slot. The handle is taken out before
+  /// awaiting (never held in slot across the await and never re-polled after
+  /// `Ready`); on timeout it is put back untouched. A panicked/cancelled join
+  /// triggers four-case reconciliation before returning.
   pub async fn join_restore_task(
     &self,
     budget: Duration,
   ) -> Result<bool, tokio::sync::TryLockError> {
     let mut slot = self.inner.handle_slot.lock().await;
-    let Some(handle) = slot.as_mut() else {
+    let Some(mut handle) = slot.take() else {
       return Ok(true);
     };
-    Ok(tokio::time::timeout(budget, &mut *handle).await.is_ok())
+    drop(slot);
+    match timeout(budget, &mut handle).await {
+      Ok(Ok(())) => Ok(true),
+      Ok(Err(_join_err)) => Ok(self.reconcile_owned_restore(budget).await),
+      Err(_elapsed) => {
+        self.return_handle_to_slot(handle).await;
+        Ok(false)
+      }
+    }
   }
 
-  /// Whether a restore currently holds the permit.
+  /// Joins a finished handle from the slot (bounded) and reconciles it if the
+  /// gate's settlement ownership was not cleanly released by the task.
+  pub(crate) async fn reconcile_panicked_handle_slot(&self, budget: Duration) -> bool {
+    let Ok(mut slot) = self.inner.handle_slot.try_lock() else {
+      return false;
+    };
+    let Some(mut handle) = slot.take() else {
+      return false;
+    };
+    drop(slot);
+    match timeout(budget.min(RECONCILE_SLICE_BUDGET), &mut handle).await {
+      Ok(_res) => {
+        // Handle output consumed: never place back into slot or poll again.
+        drop(handle);
+        self.reconcile_owned_restore(budget).await
+      }
+      Err(_elapsed) => {
+        self.return_handle_to_slot(handle).await;
+        false
+      }
+    }
+  }
+
+  async fn return_handle_to_slot(&self, handle: tokio::task::JoinHandle<()>) {
+    let mut slot = self.inner.handle_slot.lock().await;
+    if slot.is_none() {
+      *slot = Some(handle);
+    }
+  }
+
+  pub(crate) fn reconcile_mutex(&self) -> &tokio::sync::Mutex<()> {
+    &self.inner.reconcile_lock
+  }
+
+  async fn reconcile_owned_restore(&self, budget: Duration) -> bool {
+    let (operation, worker) = {
+      let state = self.lock_state();
+      if !state.settlement_owned {
+        return true;
+      }
+      (state.active_operation.clone(), state.active_worker.clone())
+    };
+    let Some(operation) = operation else {
+      self.release_to_idle(None, None);
+      return true;
+    };
+    let reconciled = timeout(
+      budget,
+      reconcile_interrupted_restore(self, &operation, worker.as_ref()),
+    )
+    .await;
+    reconciled.is_ok() && !self.is_settlement_owned()
+  }
+
+  pub fn active_operation(&self) -> Option<Arc<RestoreOperation>> {
+    self.lock_state().active_operation.clone()
+  }
+
+  pub(crate) fn is_settlement_owned_by(&self, operation: &Arc<RestoreOperation>) -> bool {
+    let state = self.lock_state();
+    state.settlement_owned
+      && state
+        .active_operation
+        .as_ref()
+        .is_some_and(|active| Arc::ptr_eq(active, operation))
+  }
+
+  pub(crate) fn is_settlement_owned(&self) -> bool {
+    self.lock_state().settlement_owned
+  }
+
+  /// Clean pre-acceptance refusal by the task owning `operation`: releases
+  /// settlement ownership and publishes `Idle { last }` while preserving prior
+  /// `last` (refusal reasons are never stored in `last`).
+  pub(crate) fn release_pre_acceptance(&self, operation: &Arc<RestoreOperation>) {
+    {
+      let mut state = self.lock_state();
+      let matches_active = state
+        .active_operation
+        .as_ref()
+        .is_some_and(|active| Arc::ptr_eq(active, operation));
+      if !matches_active {
+        return;
+      }
+      state.settlement_owned = false;
+      state.in_restore = false;
+      state.active_operation = None;
+      state.active_worker = None;
+      let last = state.last_settlement.clone();
+      self.publish_locked(&state, GatePhase::Idle { last });
+    }
+    self.inner.changed.notify_waiters();
+  }
+
+  /// Whether a finished handle in the slot can be reaped synchronously by
+  /// route registration. A panicked native task never clears `settlement_owned`
+  /// (guard `Drop` does not), so its unreconciled handle is never reaped here.
+  pub fn is_slot_handle_reapable(&self, handle: &tokio::task::JoinHandle<()>) -> bool {
+    let state = self.lock_state();
+    !state.settlement_owned && self.inner.phase_tx.borrow().is_settled() && handle.is_finished()
+  }
+
+  pub(crate) fn track_legacy_operation(&self, operation: Arc<RestoreOperation>) {
+    let mut state = self.lock_state();
+    state.active_operation = Some(operation);
+  }
+
+  pub(crate) fn clear_legacy_operation(&self, operation: &Arc<RestoreOperation>) {
+    let mut state = self.lock_state();
+    if state
+      .active_operation
+      .as_ref()
+      .is_some_and(|active| Arc::ptr_eq(active, operation))
+    {
+      state.active_operation = None;
+    }
+  }
+
+  pub fn admission(&self) -> RestoreAdmission {
+    self.lock_state().admission
+  }
+
   pub fn is_restore_in_progress(&self) -> bool {
-    self.lock_state().in_restore
+    let state = self.lock_state();
+    state.in_restore || state.settlement_owned
   }
 
-  /// Whether the file swap is running right now (see the module docs).
   pub fn is_swapping(&self) -> bool {
     self.lock_state().swapping
   }
 
-  /// The published settlement phase.
   pub fn phase(&self) -> GatePhase {
     self.inner.phase_tx.borrow().clone()
   }
 
-  /// A receiver for [`phase`](Self::phase). The watch retains the latest
-  /// value, so a publish between a read and the await is never lost.
+  pub fn last_settlement(&self) -> Option<RestoreSettlement> {
+    self.lock_state().last_settlement.clone()
+  }
+
   pub fn phase_rx(&self) -> watch::Receiver<GatePhase> {
     self.inner.phase_tx.subscribe()
   }
 
-  /// Publishes a phase. Callers hold the `GateState` lock when they decide a
-  /// transition (`NEW-8`); `send_replace` stores the value even with zero
-  /// receivers.
-  fn publish(&self, phase: GatePhase) {
-    let _ = self.inner.phase_tx.send_replace(phase);
-  }
-
-  /// Publishes [`GatePhase::Idle`] carrying the **last settlement recorded so
-  /// far**: the most recent published settlement, or a value the caller hands
-  /// in (a settlement recorded by the shutdown owner after the task's handle
-  /// was joined). A refusal that settles nothing preserves the previous
-  /// `last` rather than clearing it (`F3`).
-  pub fn publish_idle_with(&self, recorded: Option<RestoreSettlement>) {
-    if recorded.is_some() {
-      self.lock_state().last_settlement = recorded;
-    }
-    let last = self.lock_state().last_settlement.clone();
-    self.publish(GatePhase::Idle { last });
-  }
-
-  /// Publishes [`GatePhase::Restoring`] (called with the permit held).
   pub fn publish_restoring(&self) {
-    let _guard = self.lock_state();
-    self.publish(GatePhase::Restoring);
+    let state = self.lock_state();
+    self.publish_locked(&state, GatePhase::Restoring);
   }
 
-  /// Publishes [`GatePhase::Settling`]: the outcome is decided and durable
-  /// history is in progress.
   pub fn publish_settling(&self) {
-    let _guard = self.lock_state();
-    self.publish(GatePhase::Settling);
+    let state = self.lock_state();
+    self.publish_locked(&state, GatePhase::Settling);
   }
 
-  /// Publishes the terminal [`GatePhase::Settled`] with the **effective**
-  /// settlement (the value `finish_restore_operation` returned), under the
-  /// same critical section.
   pub fn publish_settled(&self, settlement: RestoreSettlement) {
     let mut state = self.lock_state();
     state.last_settlement = Some(settlement.clone());
-    self.publish(GatePhase::Settled { settlement });
+    self.publish_locked(&state, GatePhase::Settled { settlement });
   }
 
-  /// Publishes [`GatePhase::Idle`] carrying the most recent settlement, so a
-  /// `NeedsRecovery` survives the release of settlement ownership (`F3`).
   pub fn publish_idle(&self) {
-    let last = self.lock_state().last_settlement.clone();
-    self.publish(GatePhase::Idle { last });
+    let state = self.lock_state();
+    let last = state.last_settlement.clone();
+    self.publish_locked(&state, GatePhase::Idle { last });
   }
 
-  /// Marks the file swap as running. Only called while holding a
-  /// [`RestoreGuard`] in production; public so the settings fail-fast path
-  /// can be tested with an isolated gate.
+  pub fn publish_idle_with(&self, recorded: Option<RestoreSettlement>) {
+    let mut state = self.lock_state();
+    if let Some(recorded) = recorded {
+      state.last_settlement = Some(recorded);
+    }
+    let last = state.last_settlement.clone();
+    self.publish_locked(&state, GatePhase::Idle { last });
+  }
+
+  /// Publishes `Settled { settlement }` AND releases settlement ownership in
+  /// one `GateState` critical section. `Settled` remains published so watchers
+  /// never miss it (while `is_settled()` is also true for `Settled`).
+  pub fn settle_and_release(&self, settlement: RestoreSettlement) {
+    let removed = {
+      let mut state = self.lock_state();
+      state.last_settlement = Some(settlement.clone());
+      state.settlement_owned = false;
+      state.in_restore = false;
+      let removed = state.active_operation.take();
+      self.publish_locked(&state, GatePhase::Settled { settlement });
+      removed
+    };
+    if let Some(operation) = removed {
+      record_completed_status(operation.snapshot());
+    }
+    self.inner.changed.notify_waiters();
+  }
+
+  /// Releases settlement ownership and publishes `Idle { last }` atomically
+  /// under `GateState`. `new_last: None` preserves prior `last` (refusals and
+  /// pre-acceptance cancel never pollute `last`).
+  pub fn release_to_idle(
+    &self,
+    new_last: Option<RestoreSettlement>,
+    operation: Option<&Arc<RestoreOperation>>,
+  ) {
+    let removed = {
+      let mut state = self.lock_state();
+      if let Some(last) = new_last {
+        state.last_settlement = Some(last);
+      }
+      state.settlement_owned = false;
+      state.in_restore = false;
+      let matches_active = match (operation, state.active_operation.as_ref()) {
+        (Some(target), Some(active)) => Arc::ptr_eq(target, active),
+        (None, _) => true,
+        _ => false,
+      };
+      let removed = if matches_active {
+        state.active_operation.take()
+      } else {
+        None
+      };
+      let last = state.last_settlement.clone();
+      self.publish_locked(&state, GatePhase::Idle { last });
+      removed
+    };
+    if let Some(operation) = removed {
+      record_completed_status(operation.snapshot());
+    }
+    self.inner.changed.notify_waiters();
+  }
+
   pub fn begin_swap(&self) -> SwapGuard<'_> {
     self.lock_state().swapping = true;
     SwapGuard { gate: self }
   }
 
-  /// Registers one live `spawn_blocking` body **before** the spawn and
-  /// decrements when the guard drops (panic included). Every write uses
-  /// `send_modify`/`send_replace`, never `send` (R9-F6).
   pub fn begin_blocking(&self) -> RestoreBlockingGuard {
     self
       .inner
@@ -381,92 +536,93 @@ impl RestoreGate {
     RestoreBlockingGuard { gate: self.clone() }
   }
 
-  /// Waits until no restore `spawn_blocking` body is live. The watch retains
-  /// the latest value, so a decrement between a read and this wait cannot be
-  /// lost (a bare `Notify` await could).
   pub async fn wait_blocking_idle(&self) {
     let mut rx = self.inner.blocking_active.subscribe();
-    // A `wait_for` on a `watch::Receiver` is cancel-safe and never spins.
-    while *rx.borrow_and_update() != 0 {
-      let _ = rx.changed().await;
+    loop {
+      let idle = *rx.borrow_and_update() == 0;
+      if idle {
+        break;
+      }
+      if rx.changed().await.is_err() {
+        break;
+      }
     }
   }
 
-  /// The number of live `spawn_blocking` bodies of the restore pipeline
-  /// ([`RestoreBlockingGuard`]s registered before their spawn). Exposed so a
-  /// test can assert the count is raised before the body runs.
   pub fn blocking_active(&self) -> usize {
     *self.inner.blocking_active.borrow()
   }
 
-  /// Atomically closes admission and waits at most `wait` for an
-  /// already-admitted restore to settle, returning the barrier the shutdown
-  /// holds for the rest of its sequence.
-  ///
-  /// The barrier is uncommitted while it is only waiting or idle: dropping it
-  /// reopens admission, which is what a shutdown that returns `Deferred` does.
-  /// [`ShutdownBarrier::commit`] must be called before the sequence starts
-  /// stopping the listener or closing the database; from then on admission is
-  /// terminal.
-  ///
-  /// `Err` means a restore outlasted the wait. Admission has then been
-  /// reopened (when this attempt owned it) and the caller must not stop
-  /// anything.
+  fn barrier_ready(&self) -> bool {
+    let state = self.lock_state();
+    let phase_settled = self.inner.phase_tx.borrow().is_settled();
+    !state.settlement_owned && phase_settled && !state.in_restore
+  }
+
+  /// Closes admission under a short sync lock and constructs the barrier
+  /// **before the first `.await`**. Waits on `GatePhase::Settled | Idle` (never
+  /// native `in_restore` permit drop) AND `wait_blocking_idle()`. Panicked or
+  /// cancelled handles in the slot are joined and reconciled within budget;
+  /// timeouts never count as settlement.
   pub async fn begin_shutdown(
     &self,
     wait: Duration,
   ) -> Result<ShutdownBarrier<'_>, RestoreStillRunning> {
     let deadline = Instant::now() + wait;
-    // Admission closure and the barrier are one authoritative boundary: the
-    // state flip happens under the sync lock before the first `.await`, so no
-    // restore can be admitted after this call returns (P2-T6, R10-H3).
-    let owns_admission = {
+    let mut barrier = {
       let mut state = self.lock_state();
-      match state.admission {
+      let (owns_admission, committed) = match state.admission {
         RestoreAdmission::Running => {
           state.admission = RestoreAdmission::Stopped;
           state.closed_uncommitted = true;
-          true
+          (true, false)
         }
-        RestoreAdmission::Stopped => false,
+        RestoreAdmission::Stopped => (false, !state.closed_uncommitted),
+      };
+      ShutdownBarrier {
+        gate: self,
+        owns_admission,
+        committed,
       }
     };
-    if owns_admission {
-      // Wake restores queued behind the active one now, so they are refused
-      // at once instead of after the restore releases (the check-then-act
-      // gap this barrier replaces).
-      self.inner.changed.notify_waiters();
-    }
+    self.inner.changed.notify_waiters();
+
+    let mut phase_rx = self.phase_rx();
+    let mut blocking_rx = self.inner.blocking_active.subscribe();
     loop {
-      let notified = self.inner.changed.notified();
-      tokio::pin!(notified);
-      {
-        let state = self.lock_state();
-        if !state.in_restore {
-          let committed = state.admission == RestoreAdmission::Stopped && !state.closed_uncommitted;
-          return Ok(ShutdownBarrier {
-            gate: self,
-            owns_admission,
-            committed,
-          });
+      if self.barrier_ready() {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if timeout(
+          remaining.max(Duration::from_millis(1)),
+          self.wait_blocking_idle(),
+        )
+        .await
+        .is_ok()
+          && self.barrier_ready()
+        {
+          return Ok(barrier);
         }
-        notified.as_mut().enable();
+      } else {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        self.reconcile_panicked_handle_slot(remaining).await;
+        if self.barrier_ready() {
+          continue;
+        }
       }
-      if timeout_at(deadline, notified).await.is_err() {
+
+      let now = Instant::now();
+      if now >= deadline {
+        if self.barrier_ready()
+          && timeout(Duration::from_millis(5), self.wait_blocking_idle())
+            .await
+            .is_ok()
+          && self.barrier_ready()
+        {
+          return Ok(barrier);
+        }
         let reopen = {
           let mut state = self.lock_state();
-          // The deadline can expire exactly as the restore finishes: check
-          // the state again before reporting a deferral.
-          if !state.in_restore {
-            let committed =
-              state.admission == RestoreAdmission::Stopped && !state.closed_uncommitted;
-            return Ok(ShutdownBarrier {
-              gate: self,
-              owns_admission,
-              committed,
-            });
-          }
-          if owns_admission && state.closed_uncommitted {
+          if barrier.owns_admission && state.closed_uncommitted {
             state.admission = RestoreAdmission::Running;
             state.closed_uncommitted = false;
             true
@@ -477,17 +633,29 @@ impl RestoreGate {
         if reopen {
           self.inner.changed.notify_waiters();
         }
+        barrier.owns_admission = false;
         return Err(RestoreStillRunning {
           restore_in_progress: true,
         });
+      }
+
+      let notified = self.inner.changed.notified();
+      tokio::pin!(notified);
+      notified.as_mut().enable();
+      let tick = deadline
+        .saturating_duration_since(Instant::now())
+        .min(BARRIER_SLOT_CHECK_INTERVAL);
+      tokio::select! {
+        _ = phase_rx.changed() => {}
+        _ = blocking_rx.changed() => {}
+        _ = &mut notified => {}
+        _ = tokio::time::sleep(tick) => {}
       }
     }
   }
 }
 
 impl ShutdownBarrier<'_> {
-  /// Makes the shutdown terminal: admission is `Stopped` and never reopens.
-  /// Called before the sequence stops the listener or closes the database.
   pub fn commit(&mut self) {
     if self.committed {
       return;
@@ -520,11 +688,9 @@ impl std::fmt::Debug for RestoreGuard<'_> {
 
 impl Drop for RestoreGuard<'_> {
   fn drop(&mut self) {
-    {
-      let mut state = self.gate.lock_state();
-      state.in_restore = false;
+    if !self.settlement_owner {
+      self.gate.lock_state().in_restore = false;
     }
-    // Wake the shutdown waiting on this permit (and any queued restore).
     self.gate.inner.changed.notify_waiters();
   }
 }
@@ -550,8 +716,6 @@ impl Drop for ShutdownBarrier<'_> {
     if self.committed || !self.owns_admission {
       return;
     }
-    // Reopens admission only for an uncommitted, self-owned closure. Never
-    // takes the handle-slot lock (NR6).
     let reopened = {
       let mut state = self.gate.lock_state();
       if state.closed_uncommitted {
@@ -586,8 +750,6 @@ mod tests {
 
   use crate::features::backup::restore_service::types::RestoreOutcome;
 
-  /// A waker that wakes immediately and records the wake, so a test can prove
-  /// the wait registered itself and is parked on the watch.
   #[derive(Clone)]
   struct CountingWaker(StdArc<AtomicUsize>);
 
@@ -603,6 +765,7 @@ mod tests {
   fn settled_ok() -> RestoreSettlement {
     RestoreSettlement::Finished(RestoreOutcome::Ok {
       pre_restore_path: std::path::PathBuf::from("unused"),
+      checkpoint_warning: None,
     })
   }
 
@@ -612,8 +775,6 @@ mod tests {
     }
   }
 
-  /// Polls a future once and asserts it parks (never completes), then returns
-  /// the pinned future so the caller can drop the guard and re-await it.
   fn poll_once_is_parked<F>(futures: &mut std::pin::Pin<&mut F>, why: &str)
   where
     F: Future + ?Sized,
@@ -632,24 +793,12 @@ mod tests {
     );
   }
 
-  /// `R10-C1` pre-spawn guard: the count is raised **before** the
-  /// `spawn_blocking` is constructed (constructing the guard is the only
-  /// observable step; the guard is then moved into the closure). A guard that
-  /// is dropped - including by a panic - decrements, and `wait_blocking_idle`
-  /// observes zero only when every registered body is gone.
   #[tokio::test]
   async fn a_blocking_guard_raises_the_count_before_spawn_and_lowers_it_on_drop() {
     let gate = RestoreGate::new();
     assert_eq!(gate.blocking_active(), 0);
-
-    // Construct BEFORE the spawn, then move into the closure - the exact
-    // pattern every restore `spawn_blocking` site follows.
     let guard = gate.begin_blocking();
-    assert_eq!(
-      gate.blocking_active(),
-      1,
-      "the count is raised before the spawn call, never inside the closure"
-    );
+    assert_eq!(gate.blocking_active(), 1);
     let body = tokio::task::spawn_blocking(move || {
       let _blocking = guard;
       1usize
@@ -659,23 +808,19 @@ mod tests {
       .expect("the blocking body finished")
       .expect("the blocking body did not panic");
     assert_eq!(value, 1);
-    assert_eq!(gate.blocking_active(), 0, "the guard dropped with the body");
-    // A wait made after everything is already idle returns at once.
+    assert_eq!(gate.blocking_active(), 0);
     tokio::time::timeout(StdDuration::from_secs(1), gate.wait_blocking_idle())
       .await
       .expect("an idle gate is idle at once");
   }
 
-  /// The `Drop` of a `RestoreBlockingGuard` is the deterministic release path:
-  /// however the body exits (normally, by cancellation, by panic - a blocking
-  /// task's panic aborts the process in production), the guard is dropped and
-  /// the count returns to zero. A stranding shutdown is impossible.
+  /// A blocking task panic unwinds on its own blocking thread; its guard drops
+  /// during unwind and the count returns to zero (it never aborts the process,
+  /// since Cargo's release profile uses `panic = "unwind"`).
   #[tokio::test]
   async fn dropping_the_guard_releases_the_count_and_wakes_the_wait() {
     let gate = RestoreGate::new();
     let guard = gate.begin_blocking();
-    assert_eq!(gate.blocking_active(), 1);
-    // Park a waiter first: the wake must be delivered, not just observed later.
     let mut waiter = pin!(gate.wait_blocking_idle());
     poll_once_is_parked(&mut waiter, "a live guard");
     drop(guard);
@@ -685,27 +830,19 @@ mod tests {
     assert_eq!(gate.blocking_active(), 0);
   }
 
-  /// `wait_blocking_idle` never loses a wakeup: a decrement that lands between
-  /// the wait's read and its poll is still observed, because the count is a
-  /// `watch` and `changed()` re-checks the stored value.
   #[tokio::test]
   async fn wait_blocking_idle_observes_a_decrement_that_lands_before_the_wait() {
     let gate = RestoreGate::new();
     let guard = gate.begin_blocking();
     let mut waiter = pin!(gate.wait_blocking_idle());
     poll_once_is_parked(&mut waiter, "one live guard");
-    // Drop the guard: the decrement lands between polls, exactly the race the
-    // watch exists to survive.
     drop(guard);
     tokio::time::timeout(StdDuration::from_secs(10), waiter)
       .await
-      .expect("the decrement wakes the wait even when it landed between reads");
+      .expect("the decrement wakes the wait");
     assert_eq!(gate.blocking_active(), 0);
   }
 
-  /// `R10-C1` shutdown contract: while a blocking body is registered, the wait
-  /// stays parked; the moment every guard drops, it completes. A shutdown must
-  /// never reconcile the ledger while a blocking writer is still running.
   #[tokio::test]
   async fn wait_blocking_idle_parks_until_every_registered_body_is_gone() {
     let gate = RestoreGate::new();
@@ -717,21 +854,14 @@ mod tests {
       let _ = entered_tx.send(());
       let _ = release_rx.recv();
     });
-    // Yield until the body has entered (bounded, no sleeps).
     let deadline = tokio::time::Instant::now() + StdDuration::from_secs(10);
     while entered_rx.try_recv().is_err() {
-      assert!(
-        tokio::time::Instant::now() < deadline,
-        "the blocking body never entered"
-      );
+      assert!(tokio::time::Instant::now() < deadline);
       tokio::task::yield_now().await;
     }
     assert_eq!(gate.blocking_active(), 1);
-
-    // The wait is parked while the guard is live.
     let mut waiter = pin!(gate.wait_blocking_idle());
     poll_once_is_parked(&mut waiter, "a live guard parks the shutdown wait");
-
     release_tx.send(()).expect("release the body");
     tokio::time::timeout(StdDuration::from_secs(10), waiter)
       .await
@@ -743,9 +873,6 @@ mod tests {
     assert_eq!(gate.blocking_active(), 0);
   }
 
-  /// Slot-first registration: while a live handle occupies the slot, a second
-  /// reservation is refused and nothing is spawned (`NF-1`, `NEW-1`). A
-  /// finished handle is stale history: the next reservation clears it.
   #[tokio::test]
   async fn the_handle_slot_refuses_a_live_task_and_clears_a_finished_one() {
     let gate = RestoreGate::new();
@@ -756,35 +883,28 @@ mod tests {
         .expect("the first reservation is free");
       *slot = Some(handle);
     }
-    // A live handle: refused immediately, nothing spawned.
     assert!(
       gate
         .try_reserve_handle_slot()
         .expect_err("a live handle occupies the slot")
         .restore_in_progress
     );
-    // Let the trivial task run to completion (a bounded yield, never a sleep).
-    tokio::task::yield_now().await;
-    tokio::task::yield_now().await;
-    // A finished handle is cleared, not refused: the next registration takes it.
+    assert!(gate
+      .join_restore_task(StdDuration::from_secs(2))
+      .await
+      .unwrap());
     let slot = gate
       .try_reserve_handle_slot()
-      .expect("a finished handle is cleared for the next registration");
-    assert!(slot.is_none(), "the stale handle was cleared");
+      .expect("a finished and joined slot is free for registration");
+    assert!(slot.is_none());
   }
 
-  /// A reservation whose guard is held across an `.await` blocks the second
-  /// reservation (the route holds it from before the spawn until the handle is
-  /// stored): the lock order `handle slot -> GateState` is the only order that
-  /// exists.
   #[tokio::test]
   async fn a_held_reservation_blocks_the_next_one_until_it_is_dropped() {
     let gate = RestoreGate::new();
     let held = gate
       .try_reserve_handle_slot()
       .expect("the first reservation succeeds");
-    // The guard is an async `MutexGuard`: holding it across an await keeps the
-    // slot unavailable to every other reader.
     tokio::task::yield_now().await;
     assert!(
       gate
@@ -793,62 +913,38 @@ mod tests {
         .restore_in_progress
     );
     drop(held);
-    assert!(
-      gate.try_reserve_handle_slot().is_ok(),
-      "dropping the reservation frees the slot"
-    );
+    assert!(gate.try_reserve_handle_slot().is_ok());
   }
 
-  /// `F3` publication rule: `Idle { last }` preserves the last settlement -
-  /// a `NeedsRecovery` survives the release of settlement ownership, and a
-  /// caller-supplied value (recorded after the join) is stored.
   #[tokio::test]
   async fn idle_publishing_preserves_the_last_settlement() {
     let gate = RestoreGate::new();
     let mut rx = gate.phase_rx();
-    let last_settlement = {
-      gate.publish_settled(settled_ok());
-      assert!(matches!(gate.phase(), GatePhase::Settled { .. }));
-
-      // A bare `publish_idle` keeps the last settlement recorded.
-      gate.publish_idle();
-      match gate.phase() {
-        GatePhase::Idle { last } => {
-          assert!(
-            matches!(
-              last,
-              Some(RestoreSettlement::Finished(RestoreOutcome::Ok { .. }))
-            ),
-            "the last settlement is preserved: {last:?}"
-          );
-          last.clone()
-        }
-        other => panic!("expected Idle, got {other:?}"),
+    gate.settle_and_release(settled_ok());
+    assert!(matches!(gate.phase(), GatePhase::Settled { .. }));
+    gate.publish_idle();
+    match gate.phase() {
+      GatePhase::Idle { last } => {
+        assert!(matches!(
+          last,
+          Some(RestoreSettlement::Finished(RestoreOutcome::Ok { .. }))
+        ));
       }
-    };
-    assert!(matches!(
-      last_settlement,
-      Some(RestoreSettlement::Finished(RestoreOutcome::Ok { .. }))
-    ));
-
-    // A caller-supplied value replaces it.
+      other => panic!("expected Idle, got {other:?}"),
+    }
     gate.publish_idle_with(Some(settled_needs_recovery()));
-    {
-      let phase = rx.borrow_and_update().clone();
-      match phase {
-        GatePhase::Idle { last } => {
-          assert!(
-            matches!(last, Some(RestoreSettlement::NeedsRecovery { .. })),
-            "the supplied settlement is stored: {last:?}"
-          );
-        }
-        other => panic!("expected Idle, got {other:?}"),
+    let phase = rx.borrow_and_update().clone();
+    match phase {
+      GatePhase::Idle { last } => {
+        assert!(matches!(
+          last,
+          Some(RestoreSettlement::NeedsRecovery { .. })
+        ));
       }
+      other => panic!("expected Idle, got {other:?}"),
     }
   }
 
-  /// `Settling` is never settled: only `Settled { .. }` or `Idle { .. }` let a
-  /// shutdown proceed.
   #[test]
   fn settling_is_not_settled() {
     assert!(!GatePhase::Settling.is_settled());
@@ -860,8 +956,6 @@ mod tests {
     assert!(GatePhase::Idle { last: None }.is_settled());
   }
 
-  /// Admission closure is immediate and there is no `Quiescing` state: the
-  /// barrier's drop reopens only its own uncommitted closure.
   #[tokio::test]
   async fn an_uncommitted_barrier_reopens_and_a_committed_one_never_does() {
     let gate = RestoreGate::new();
@@ -873,11 +967,7 @@ mod tests {
       assert_eq!(gate.admission(), RestoreAdmission::Stopped);
       assert!(!barrier.is_committed());
     }
-    assert_eq!(
-      gate.admission(),
-      RestoreAdmission::Running,
-      "the uncommitted barrier reopens admission"
-    );
+    assert_eq!(gate.admission(), RestoreAdmission::Running);
 
     let mut barrier = gate
       .begin_shutdown(StdDuration::from_secs(1))
@@ -885,10 +975,6 @@ mod tests {
       .expect("admission closes again");
     barrier.commit();
     drop(barrier);
-    assert_eq!(
-      gate.admission(),
-      RestoreAdmission::Stopped,
-      "a committed barrier never reopens"
-    );
+    assert_eq!(gate.admission(), RestoreAdmission::Stopped);
   }
 }

@@ -45,6 +45,7 @@ async fn restore_moves_the_database_and_its_wal_sidecars_aside() {
   .await;
   let RestoreOutcome::Ok {
     pre_restore_path: preserved,
+    ..
   } = outcome
   else {
     panic!("expected success: {outcome:?}");
@@ -249,7 +250,7 @@ async fn a_restore_waits_for_a_held_settings_write_before_renaming() {
     .expect("entered signal");
 
   let ops = Arc::new(RecordingOps::new());
-  let operation = begin_restore_operation(fx.data_dir(), None)
+  let operation = begin_restore_operation(fx.worker.clone(), fx.data_dir(), None)
     .await
     .expect("begin restore operation");
   let shutdown = tokio_util::sync::CancellationToken::new();

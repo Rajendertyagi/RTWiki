@@ -13,28 +13,35 @@
 //! restore.
 //!
 //! Active production restore pipeline (ADR-061): `POST /api/backup/restore`
-//! runs through `spawn_native_restore_for_operation`. Legacy filesystem-swap
-//! code in `perform.rs` remains only for legacy integration tests until
-//! Activation Cleanup.
+//! registers one gate-owned restore task from `routes.rs`. That task runs
+//! admission, backup lease, durable acceptance and this pipeline (steps 8-16)
+//! inline, then performs the single terminal write and settlement (steps 17-19).
+//! Legacy filesystem-swap code in `perform.rs` remains only for legacy
+//! integration tests until Activation Cleanup.
 
 use super::super::backup_gate;
 use super::candidate::resolve_backup_candidate;
 use super::file_ops::{file_size_and_sha256, RestoreFileOps};
-use super::gate::restore_gate;
+use super::gate::{restore_gate, RestoreAdmission};
 use super::generation::{read_generation_file, write_generation_into_candidate, GenerationState};
 use super::ledger::{ControlLedger, LedgerStage, RestoreOperationRecord};
-use super::operation::{JournalWorkerState, RestoreOperation, RestoreSettlement, RestoreStage};
+use super::operation::{
+  accept_restore_operation, finish_restore_operation, BeginRestoreError, JournalWorkerState,
+  RestoreOperation, RestoreSettlement, RestoreStage,
+};
 use super::staging::{stage_backup, StageFailure, StagedCandidate};
-use super::types::{unique_pre_restore_path, RestoreOutcome};
+use super::types::{unique_pre_restore_path, RestoreFailure, RestoreOutcome};
 use super::verify::prove_database;
+#[cfg(test)]
+use crate::core::config::RESTORE_BACKUP_RETRY_BUDGET_MS;
 use crate::core::config::{
-  DATABASE_FILENAME, RESTORE_BACKUP_PAGES_PER_STEP, RESTORE_BACKUP_RETRY_BUDGET_MS,
-  RESTORE_BACKUP_RETRY_DELAY_MS,
+  DATABASE_FILENAME, RESTORE_BACKUP_PAGES_PER_STEP, RESTORE_BACKUP_RETRY_DELAY_MS,
 };
 use crate::core::db::DbWorker;
 use crate::core::logging::SharedLogger;
 use crate::core::remaining_until;
 use crate::features::backup::BackupGuard;
+#[cfg(test)]
 use crate::features::settings::repo::{
   new_generation, read_generation_strict, GENERATION_BASELINE,
 };
@@ -140,44 +147,6 @@ async fn open_ledger_async(data_dir: PathBuf) -> Result<ControlLedger, String> {
   .map_err(|join| format!("the control ledger task failed: {join}"))?
 }
 
-async fn find_operation_async(
-  ledger: ControlLedger,
-  operation_id: String,
-) -> Result<Option<RestoreOperationRecord>, String> {
-  let _blocking = restore_gate().begin_blocking();
-  tokio::task::spawn_blocking(move || {
-    let _blocking = _blocking;
-    ledger.find(&operation_id)
-  })
-  .await
-  .map_err(|join| format!("the control ledger lookup task failed: {join}"))?
-}
-
-async fn newest_unresolved_async(
-  ledger: ControlLedger,
-) -> Result<Option<RestoreOperationRecord>, String> {
-  let _blocking = restore_gate().begin_blocking();
-  tokio::task::spawn_blocking(move || {
-    let _blocking = _blocking;
-    ledger.newest_unresolved()
-  })
-  .await
-  .map_err(|join| format!("the control ledger lookup task failed: {join}"))?
-}
-
-async fn record_accepted_async(
-  ledger: ControlLedger,
-  record: RestoreOperationRecord,
-) -> Result<(), String> {
-  let _blocking = restore_gate().begin_blocking();
-  tokio::task::spawn_blocking(move || {
-    let _blocking = _blocking;
-    ledger.record_accepted(&record).map_err(|err| err.0)
-  })
-  .await
-  .map_err(|join| format!("the control ledger write task failed: {join}"))?
-}
-
 async fn update_stage_async(
   ledger: ControlLedger,
   operation_id: String,
@@ -196,26 +165,10 @@ async fn update_stage_async(
   .map_err(|join| format!("the control ledger stage task failed: {join}"))?
 }
 
-async fn record_terminal_async(
-  ledger: ControlLedger,
-  operation_id: String,
-  stage: LedgerStage,
-  detail: Option<String>,
-  now: String,
-) -> Result<bool, String> {
-  let _blocking = restore_gate().begin_blocking();
-  tokio::task::spawn_blocking(move || {
-    let _blocking = _blocking;
-    ledger
-      .record_terminal(&operation_id, stage, detail.as_deref(), &now)
-      .map_err(|err| err.0)
-  })
-  .await
-  .map_err(|join| format!("the control ledger terminal task failed: {join}"))?
-}
-
-/// The pipeline with an explicit BUSY/LOCKED retry budget (tests use a small
-/// one; production uses the constant).
+/// Test-only pipeline wrapper: runs lease -> acceptance -> pipeline ->
+/// single terminal write -> promotion/close without touching the process-wide
+/// gate's admission state. Production reaches the pipeline only from
+/// `native_restore_task` (NR18).
 #[allow(clippy::too_many_arguments)]
 #[cfg(test)]
 pub async fn perform_native_restore_with(
@@ -229,294 +182,132 @@ pub async fn perform_native_restore_with(
   deadline: Duration,
   retry_budget: Duration,
 ) -> NativeRestoreOutcome {
-  perform_native_restore_with_status(
-    worker,
-    data_dir,
-    filename,
-    operation_id,
-    logger,
-    now,
-    ops,
-    deadline,
-    retry_budget,
-    None,
-  )
-  .await
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn perform_native_restore_with_status(
-  worker: Arc<DbWorker>,
-  data_dir: PathBuf,
-  filename: String,
-  operation_id: String,
-  logger: SharedLogger,
-  now: chrono::DateTime<chrono::Utc>,
-  ops: Arc<dyn RestoreFileOps>,
-  deadline: Duration,
-  retry_budget: Duration,
-  operation: Option<Arc<RestoreOperation>>,
-) -> NativeRestoreOutcome {
-  // 1. Validate the request before anything starts.
-  if data_dir.as_os_str().is_empty() {
-    return NativeRestoreOutcome::Failed {
-      detail: "there is no data directory".to_string(),
-      reopen_error: None,
-      worker_state: JournalWorkerState::Open,
-
-      lease: None,
-    };
-  }
-  let Ok(_source) = resolve_backup_candidate(&data_dir, &filename) else {
-    return NativeRestoreOutcome::Failed {
-      detail: format!("the backup name '{filename}' is not a file inside backups/"),
-      reopen_error: None,
-      worker_state: JournalWorkerState::Open,
-
-      lease: None,
-    };
-  };
-  if uuid::Uuid::parse_str(&operation_id).is_err() {
-    return NativeRestoreOutcome::Failed {
-      detail: "the operation id is not a UUID".to_string(),
-      reopen_error: None,
-      worker_state: JournalWorkerState::Open,
-
-      lease: None,
-    };
-  }
-
-  // 2. The control ledger through the factory; refuse if it is unusable.
-  let ledger = match open_ledger_async(data_dir.clone()).await {
-    Ok(ledger) => ledger,
-    Err(detail) => {
-      return NativeRestoreOutcome::Failed {
-        detail: format!("restore is disabled: {detail}"),
-        reopen_error: None,
-        worker_state: JournalWorkerState::Open,
-
-        lease: None,
-      }
-    }
-  };
-
-  // 3. Duplicate id and active operation, from durable history. An
-  // already-accepted record for this same operation means the supervisor
-  // recorded acceptance before calling the native pipeline.
-  let preaccepted = match find_operation_async(ledger.clone(), operation_id.clone()).await {
-    Ok(Some(existing)) if existing.stage == LedgerStage::Accepted => Some(existing),
-    Ok(Some(existing)) => {
-      return NativeRestoreOutcome::Failed {
-        detail: format!(
-          "the operation {} was already recorded ({})",
-          existing.operation_id, existing.stage
-        ),
-        reopen_error: None,
-        worker_state: JournalWorkerState::Open,
-
-        lease: None,
-      }
-    }
-    Ok(None) => None,
-    Err(detail) => {
-      return NativeRestoreOutcome::Failed {
-        detail,
-        reopen_error: None,
-        worker_state: JournalWorkerState::Open,
-
-        lease: None,
-      }
-    }
-  };
-  if preaccepted.is_none() {
-    match newest_unresolved_async(ledger.clone()).await {
-      Ok(Some(active)) => {
-        return NativeRestoreOutcome::Failed {
-          detail: format!(
-            "another restore ({}) is still unresolved",
-            active.operation_id
-          ),
-          reopen_error: None,
-          worker_state: JournalWorkerState::Open,
-
-          lease: None,
-        }
-      }
-      Ok(None) => {}
-      Err(detail) => {
-        return NativeRestoreOutcome::Failed {
-          detail,
-          reopen_error: None,
-          worker_state: JournalWorkerState::Open,
-
-          lease: None,
-        }
-      }
-    }
-  }
-
-  // 4. The original generation O.
-  let original = match read_original_generation(&worker).await {
-    Ok(generation) => generation,
-    Err(detail) => {
-      return NativeRestoreOutcome::Failed {
-        detail,
-        reopen_error: None,
-        worker_state: JournalWorkerState::Open,
-
-        lease: None,
-      }
-    }
-  };
-
-  // 5. Admission was claimed non-blockingly by the gate-owned restore task
-  //    (`spawn_native_restore_for_operation`, NR1); the pipeline no longer
-  //    acquires the gate permit. The backup lease is taken here and travels
-  //    inside the outcome so it is held continuously through settlement and
-  //    released last (R10-C1).
-  let gate_end = Instant::now() + deadline;
+  let operation = RestoreOperation::with_id(data_dir.clone(), operation_id);
+  let lease_deadline = Instant::now() + deadline;
   let Some(lease) = backup_gate()
-    .lock_after_interrupt(remaining_until(gate_end))
+    .lock_after_interrupt(remaining_until(lease_deadline))
     .await
   else {
     return NativeRestoreOutcome::Failed {
-      detail: "a backup is still running; nothing was changed".to_string(),
+      detail: super::types::BACKUP_GATE_TIMEOUT_DETAIL.to_string(),
       reopen_error: None,
       worker_state: JournalWorkerState::Open,
       lease: None,
     };
   };
   if !backup_gate()
-    .wait_vacuum_idle(remaining_until(gate_end))
+    .wait_vacuum_idle(remaining_until(lease_deadline))
     .await
   {
     return NativeRestoreOutcome::Failed {
-      detail: "a backup's database read did not stop in time; nothing was changed".to_string(),
+      detail: super::types::VACUUM_WAIT_TIMEOUT_DETAIL.to_string(),
       reopen_error: None,
       worker_state: JournalWorkerState::Open,
-
       lease: None,
     };
   }
-
-  // 6. Re-read O and re-check the duplicate id under the permit, then record
-  //    acceptance durably (or reuse the already-accepted record).
-  let original_now = match read_original_generation(&worker).await {
-    Ok(generation) => generation,
-    Err(detail) => {
+  let record = match accept_restore_operation(
+    restore_gate(),
+    &worker,
+    data_dir.clone(),
+    &operation,
+    Some(filename),
+  )
+  .await
+  {
+    Ok(record) => record,
+    Err(err) => {
       return NativeRestoreOutcome::Failed {
-        detail,
+        detail: format!("restore acceptance was refused: {err:?}"),
         reopen_error: None,
         worker_state: JournalWorkerState::Open,
-
-        lease: None,
-      }
-    }
-  };
-  if original_now != original {
-    return NativeRestoreOutcome::Failed {
-      detail: "the database generation changed while the restore was starting".to_string(),
-      reopen_error: None,
-      worker_state: JournalWorkerState::Open,
-
-      lease: None,
-    };
-  }
-  let (original, restored, preserved) = if let Some(existing) = preaccepted {
-    if existing.original_generation != original_now {
-      return fail_before_close(
-        &ledger,
-        &operation_id,
-        "the database generation changed while the restore was starting".to_string(),
-      )
-      .await;
-    }
-    (
-      existing.original_generation,
-      existing.restored_generation,
-      unique_pre_restore_path(&data_dir, now),
-    )
-  } else {
-    match find_operation_async(ledger.clone(), operation_id.clone()).await {
-      Ok(Some(_)) => {
-        return NativeRestoreOutcome::Failed {
-          detail: "the operation id was recorded by another restore".to_string(),
-          reopen_error: None,
-          worker_state: JournalWorkerState::Open,
-
-          lease: None,
-        }
-      }
-      Ok(None) => {}
-      Err(detail) => {
-        return NativeRestoreOutcome::Failed {
-          detail,
-          reopen_error: None,
-          worker_state: JournalWorkerState::Open,
-
-          lease: None,
-        }
-      }
-    }
-    let restored = new_generation();
-    let preserved = unique_pre_restore_path(&data_dir, now);
-    let accepted = RestoreOperationRecord::accepted(
-      operation_id.clone(),
-      original.clone(),
-      restored.clone(),
-      Some(filename.clone()),
-      &now_text(),
-    );
-    if let Err(err) = record_accepted_async(ledger.clone(), accepted).await {
-      return NativeRestoreOutcome::Failed {
-        detail: format!("the restore could not be recorded: {err}"),
-        reopen_error: None,
-        worker_state: JournalWorkerState::Open,
-
         lease: None,
       };
     }
-    (original, restored, preserved)
+  };
+  let preserved = unique_pre_restore_path(&data_dir, now);
+  let outcome = perform_native_restore_pipeline(
+    Arc::clone(&worker),
+    data_dir,
+    record,
+    preserved,
+    lease,
+    logger,
+    ops,
+    deadline,
+    retry_budget,
+    Some(Arc::clone(&operation)),
+  )
+  .await;
+  let (effective, lease, test_view) =
+    settle_native_outcome(&worker, &operation, outcome, deadline).await;
+  drop(lease);
+  operation.complete(effective);
+  test_view
+}
+
+/// The native pipeline (§8 steps 8-16): returns an outcome only. Never
+/// acquires admission or the backup lease, never re-reads `O`, never writes
+/// `accepted` or any terminal row, and never publishes settlement (`NR1`).
+#[allow(clippy::too_many_arguments)]
+async fn perform_native_restore_pipeline(
+  worker: Arc<DbWorker>,
+  data_dir: PathBuf,
+  record: RestoreOperationRecord,
+  preserved: PathBuf,
+  lease: BackupGuard<'static>,
+  logger: SharedLogger,
+  ops: Arc<dyn RestoreFileOps>,
+  deadline: Duration,
+  retry_budget: Duration,
+  operation: Option<Arc<RestoreOperation>>,
+) -> NativeRestoreOutcome {
+  let operation_id = record.operation_id.clone();
+  let original = record.original_generation.clone();
+  let restored = record.restored_generation.clone();
+  let filename = record.candidate_filename.clone().unwrap_or_default();
+  let ledger = match open_ledger_async(data_dir.clone()).await {
+    Ok(ledger) => ledger,
+    Err(detail) => {
+      return fail_before_close(format!("restore is disabled: {detail}"), lease);
+    }
   };
 
   // 8. Stage the candidate privately and validate the exact bytes (including
   //    recorded SHA-256 and WAL page-size compatibility before closing DbWorker).
-  let staged = match stage_candidate(data_dir.clone(), filename.clone(), logger.clone()).await {
-    Ok(staged) => staged,
-    Err(detail) => return fail_before_close(&ledger, &operation_id, detail).await,
+  //    `Arc` keeps the staged file alive until the LAST blocking reader exits,
+  //    even if the async restore task is cancelled (`R10-C1`).
+  let staged = match stage_candidate(data_dir.clone(), filename, logger.clone()).await {
+    Ok(staged) => Arc::new(staged),
+    Err(detail) => return fail_before_close(detail, lease),
   };
   let byte_size = staged.byte_size();
   let expected_sha256 = staged.sha256().to_string();
-  let candidate = match validate_staged(staged.path().to_path_buf(), logger.clone()).await {
+  let candidate = match validate_staged(&staged, logger.clone()).await {
     Ok(candidate) => candidate,
-    Err(detail) => return fail_before_close(&ledger, &operation_id, detail).await,
+    Err(detail) => return fail_before_close(detail, lease),
   };
-  let staged_for_hash = staged.path().to_path_buf();
+  let staged_for_hash = Arc::clone(&staged);
   let (actual_size, actual_sha256) = {
-    // Pre-spawn blocking guard: constructed BEFORE the spawn, moved in.
     let _blocking = restore_gate().begin_blocking();
     match tokio::task::spawn_blocking(move || {
       let _blocking = _blocking;
-      file_size_and_sha256(&staged_for_hash)
+      file_size_and_sha256(staged_for_hash.path())
     })
     .await
     {
       Ok(Ok(identity)) => identity,
       Ok(Err(err)) => {
         return fail_before_close(
-          &ledger,
-          &operation_id,
           format!("the staged backup identity cannot be read: {err}"),
+          lease,
         )
-        .await
       }
       Err(join) => {
         return fail_before_close(
-          &ledger,
-          &operation_id,
           format!("the staged backup verification task failed: {join}"),
+          lease,
         )
-        .await
       }
     }
   };
@@ -525,35 +316,28 @@ async fn perform_native_restore_with_status(
     || actual_sha256 != expected_sha256
   {
     return fail_before_close(
-      &ledger,
-      &operation_id,
       "the staged backup changed after it was validated".to_string(),
-    )
-    .await;
+      lease,
+    );
   }
-  if let Err(detail) = verify_page_size_compatibility(&worker, staged.path().to_path_buf()).await {
-    return fail_before_close(&ledger, &operation_id, detail).await;
+  if let Err(detail) = verify_page_size_compatibility(&worker, Arc::clone(&staged)).await {
+    return fail_before_close(detail, lease);
   }
 
   // 9. R commits with the copy: write it into the private candidate first.
-  let staged_path = staged.path().to_path_buf();
+  let staged_for_write = Arc::clone(&staged);
   let restored_for_write = restored.clone();
   let _blocking = restore_gate().begin_blocking();
   match tokio::task::spawn_blocking(move || {
     let _blocking = _blocking;
-    write_generation_into_candidate(&staged_path, &restored_for_write)
+    write_generation_into_candidate(staged_for_write.path(), &restored_for_write)
   })
   .await
   {
     Ok(Ok(())) => {}
-    Ok(Err(detail)) => return fail_before_close(&ledger, &operation_id, detail).await,
+    Ok(Err(detail)) => return fail_before_close(detail, lease),
     Err(join) => {
-      return fail_before_close(
-        &ledger,
-        &operation_id,
-        format!("the generation write task failed: {join}"),
-      )
-      .await
+      return fail_before_close(format!("the generation write task failed: {join}"), lease)
     }
   }
   if let Err(err) = update_stage_async(
@@ -565,7 +349,7 @@ async fn perform_native_restore_with_status(
   )
   .await
   {
-    return fail_before_close(&ledger, &operation_id, err).await;
+    return fail_before_close(err, lease);
   }
 
   // 11. Close and drain the worker; confirm closed.
@@ -580,12 +364,10 @@ async fn perform_native_restore_with_status(
       .detail
       .unwrap_or_else(|| "the database worker did not close".to_string());
     let live = data_dir.join(DATABASE_FILENAME);
-    return reopen_and_settle_failed(
+    return prepare_failed_reopen(
       detail,
       false,
       &worker,
-      &ledger,
-      &operation_id,
       Some(lease),
       &live,
       &original,
@@ -598,8 +380,10 @@ async fn perform_native_restore_with_status(
   if let Some(op) = &operation {
     op.note_local(RestoreStage::PreservingLiveDatabase);
   }
-  // 12-18. The maintenance phase on a blocking thread: it is real file I/O
-  // and SQLite work, never on an async worker.
+  // 12-18. The maintenance phase on a blocking thread: the backup lease and
+  // the staged-candidate cleanup owner travel INTO the blocking closure and
+  // the lease comes back inside the outcome, so cancelling the async task
+  // cannot release either while maintenance still reads/writes (`R10-C1`).
   logger.info(
     "Restore maintenance phase starting",
     &[
@@ -611,6 +395,8 @@ async fn perform_native_restore_with_status(
     live: data_dir.join(DATABASE_FILENAME),
     pre_restore: preserved.clone(),
     staged: staged.path().to_path_buf(),
+    staged_owner: staged,
+    lease,
     operation_id: operation_id.clone(),
     original: original.clone(),
     restored: restored.clone(),
@@ -620,35 +406,25 @@ async fn perform_native_restore_with_status(
     retry_budget,
     now: now_text(),
   };
-  // The guard is constructed BEFORE the spawn and moved into the closure, so a
-  // cancellation can never let `wait_blocking_idle()` observe zero while this
-  // body is still queued or running (R10-C1).
   let _blocking = restore_gate().begin_blocking();
-  let phase = tokio::task::spawn_blocking(move || {
+  let maintenance = tokio::task::spawn_blocking(move || {
     let _blocking = _blocking;
     run_maintenance(inputs)
   })
   .await;
-  let phase = match phase {
-    Ok(phase) => phase,
-    Err(join) => MaintenanceOutcome::VerifyFailed {
-      detail: format!("the restore maintenance task ended abnormally: {join}"),
-    },
+  let (phase, lease) = match maintenance {
+    Ok(result) => result,
+    Err(join) => (
+      MaintenanceOutcome::VerifyFailed {
+        detail: format!("the restore maintenance task ended abnormally: {join}"),
+      },
+      None,
+    ),
   };
 
   let live = data_dir.join(DATABASE_FILENAME);
-  settle_maintenance(
-    phase,
-    &worker,
-    &ledger,
-    &operation_id,
-    Some(lease),
-    &live,
-    &preserved,
-    &original,
-    &restored,
-    &logger,
-    deadline,
+  resolve_maintenance_outcome(
+    phase, &worker, lease, &live, &preserved, &original, &restored, &logger, deadline,
   )
   .await
 }
@@ -656,18 +432,19 @@ async fn perform_native_restore_with_status(
 /// SQLite Online Backup API (`sqlite3_backup_step`) fails with
 /// `SQLITE_READONLY` if the destination is in WAL mode and its `page_size`
 /// differs from the source. Check compatibility before closing `DbWorker`.
-async fn verify_page_size_compatibility(worker: &DbWorker, staged: PathBuf) -> Result<(), String> {
+async fn verify_page_size_compatibility(
+  worker: &DbWorker,
+  staged: Arc<StagedCandidate>,
+) -> Result<(), String> {
   let live_page_size = worker
     .submit(|conn| Ok(crate::core::db::pragmas::read_pragma(conn, "page_size")))
     .await
     .map_err(|err| format!("the live database page size cannot be read: {err}"))?
     .ok_or_else(|| "the live database reported no page_size".to_string())?;
-  // Guarded before the spawn: the staged page-size read is blocking work the
-  // shutdown must be able to wait for (R10-C1).
   let _blocking = restore_gate().begin_blocking();
   let staged_page_size = tokio::task::spawn_blocking(move || {
     let _blocking = _blocking;
-    let conn = Connection::open_with_flags(&staged, OpenFlags::SQLITE_OPEN_READ_ONLY)
+    let conn = Connection::open_with_flags(staged.path(), OpenFlags::SQLITE_OPEN_READ_ONLY)
       .map_err(|err| format!("the staged backup cannot be opened to read page_size: {err}"))?;
     crate::core::db::pragmas::read_pragma(&conn, "page_size")
       .ok_or_else(|| "the staged backup reported no page_size".to_string())
@@ -682,40 +459,19 @@ async fn verify_page_size_compatibility(worker: &DbWorker, staged: PathBuf) -> R
   Ok(())
 }
 
-/// The pre-close failure: nothing destructive ran, so the worker is still
-/// serving. The terminal record is not best-effort: a latched/unwritten ledger
-/// means the outcome is not durable, so the settlement becomes needs-recovery.
-async fn fail_before_close(
-  ledger: &ControlLedger,
-  operation_id: &str,
-  detail: String,
-) -> NativeRestoreOutcome {
-  match record_terminal_async(
-    ledger.clone(),
-    operation_id.to_string(),
-    LedgerStage::Failed,
-    Some(detail.clone()),
-    now_text(),
-  )
-  .await
-  {
-    Ok(_) => NativeRestoreOutcome::Failed {
-      detail,
-      reopen_error: None,
-      worker_state: JournalWorkerState::Open,
-
-      lease: None,
-    },
-    Err(err) => NativeRestoreOutcome::NeedsRecovery {
-      detail: format!(
-        "{detail} The restore outcome could not be recorded ({err}); restart RTWiki to recover."
-      ),
-
-      lease: None,
-    },
+/// Pre-close failure: nothing destructive ran, the worker is still serving,
+/// and the backup lease is returned to the restore task inside the outcome so
+/// it is held through durable terminal settlement (`R10-C1`).
+fn fail_before_close(detail: String, lease: BackupGuard<'static>) -> NativeRestoreOutcome {
+  NativeRestoreOutcome::Failed {
+    detail,
+    reopen_error: None,
+    worker_state: JournalWorkerState::Open,
+    lease: Some(lease),
   }
 }
 
+#[cfg(test)]
 async fn read_original_generation(worker: &DbWorker) -> Result<String, String> {
   match worker.submit(|conn| Ok(read_generation_strict(conn))).await {
     Ok(Ok(Some(generation))) => Ok(generation),
@@ -757,14 +513,16 @@ async fn stage_candidate(
 }
 
 async fn validate_staged(
-  path: PathBuf,
+  staged: &Arc<StagedCandidate>,
   logger: SharedLogger,
 ) -> Result<crate::features::backup::models::BackupCandidate, String> {
-  // Guarded before the spawn: staging validation is blocking work the shutdown
-  // must be able to wait for (R10-C1).
+  // Keep the staged candidate alive until the validator (blocking body) exits.
+  let keepalive = Arc::clone(staged);
+  let path = staged.path().to_path_buf();
   let _blocking = restore_gate().begin_blocking();
   match tokio::task::spawn_blocking(move || {
     let _blocking = _blocking;
+    let _staged_owner = keepalive;
     crate::features::backup::validation::validate_backup_file(&path, logger.as_ref())
   })
   .await
@@ -785,6 +543,12 @@ struct MaintenanceInputs {
   live: PathBuf,
   pre_restore: PathBuf,
   staged: PathBuf,
+  /// Cleanup owner for the staged file: dropped on the blocking thread after
+  /// the maintenance connection closes and the last reader exits (`R10-C1`).
+  staged_owner: Arc<StagedCandidate>,
+  /// The backup lease is owned by the blocking body and returned to the task
+  /// inside the outcome, so async cancellation never releases it early.
+  lease: BackupGuard<'static>,
   operation_id: String,
   original: String,
   restored: String,
@@ -1007,11 +771,15 @@ fn note_stage(
     .map_err(|err| err.0)
 }
 
-fn run_maintenance(inputs: MaintenanceInputs) -> MaintenanceOutcome {
+fn run_maintenance(
+  inputs: MaintenanceInputs,
+) -> (MaintenanceOutcome, Option<BackupGuard<'static>>) {
   let MaintenanceInputs {
     live,
     pre_restore,
     staged,
+    staged_owner,
+    lease,
     operation_id,
     original,
     restored,
@@ -1021,13 +789,17 @@ fn run_maintenance(inputs: MaintenanceInputs) -> MaintenanceOutcome {
     retry_budget,
     now,
   } = inputs;
+  let _staged_owner = staged_owner;
 
   let mut maintenance = match ops.open_maintenance(&live) {
     Ok(connection) => connection,
     Err(err) => {
-      return MaintenanceOutcome::Refused {
-        detail: format!("the restore maintenance connection could not be opened: {err}"),
-      }
+      return (
+        MaintenanceOutcome::Refused {
+          detail: format!("the restore maintenance connection could not be opened: {err}"),
+        },
+        Some(lease),
+      )
     }
   };
 
@@ -1140,10 +912,9 @@ fn run_maintenance(inputs: MaintenanceInputs) -> MaintenanceOutcome {
     MaintenanceOutcome::Committed { checkpoint_warning }
   };
 
-  match outcome {
-    // 18. Close the maintenance connection on EVERY path. On success the worker
-    //     is never reopened; on any path a close failure is an uncertain state
-    //     that must never reopen `DbWorker` alongside an unclosed handle.
+  let final_outcome = match outcome {
+    // 18. Close the maintenance connection on EVERY path before `_staged_owner`
+    //     drops at function exit.
     MaintenanceOutcome::Committed { checkpoint_warning } => match maintenance.close() {
       Ok(()) => MaintenanceOutcome::Committed { checkpoint_warning },
       Err(err) => MaintenanceOutcome::CloseFailed {
@@ -1160,20 +931,19 @@ fn run_maintenance(inputs: MaintenanceInputs) -> MaintenanceOutcome {
         ),
       },
     },
-  }
+  };
+  (final_outcome, Some(lease))
 }
 
-/// Proves the original database (if not already proven), reopens `DbWorker`
-/// using `OpenExisting`, and only classifies the restore as an ordinary
-/// `Failed` outcome after confirmed worker readiness and durable ledger
-/// recording. Any proof, reopen, or ledger failure settles as `NeedsRecovery`.
+/// Proves the original database (if not already proven) and reopens `DbWorker`
+/// privately/fenced (`OpenExisting`, zero application submits). Returns an
+/// outcome only: the worker stays `FencedOpen` until `settle_native_outcome`
+/// persists the terminal `Failed` row and then calls `enable_serving()`.
 #[allow(clippy::too_many_arguments)]
-async fn reopen_and_settle_failed(
+async fn prepare_failed_reopen(
   detail: String,
   already_proven: bool,
   worker: &Arc<DbWorker>,
-  ledger: &ControlLedger,
-  operation_id: &str,
   lease: Option<BackupGuard<'static>>,
   live: &Path,
   original: &str,
@@ -1186,8 +956,6 @@ async fn reopen_and_settle_failed(
     let live = live.to_path_buf();
     let original = original.to_string();
     let logger = Arc::clone(logger);
-    // Guarded before the spawn: proving the original is blocking work the
-    // shutdown must be able to wait for (R10-C1).
     let _blocking = restore_gate().begin_blocking();
     tokio::task::spawn_blocking(move || {
       let _blocking = _blocking;
@@ -1197,101 +965,36 @@ async fn reopen_and_settle_failed(
     .unwrap_or(false)
   };
   if !proven {
-    let msg = format!("{detail} The original database could not be proven intact.");
-    return match record_terminal_async(
-      ledger.clone(),
-      operation_id.to_string(),
-      LedgerStage::NeedsRecovery,
-      Some(msg.clone()),
-      now_text(),
-    )
-    .await
-    {
-      Ok(_) => NativeRestoreOutcome::NeedsRecovery {
-        detail: format!(
-          "{msg} The recovery copies were preserved. Restart RTWiki to recover."
-        ),
+    return NativeRestoreOutcome::NeedsRecovery {
+      detail: format!(
+        "{detail} The original database could not be proven intact; the recovery copies were preserved. Restart RTWiki to recover."
+      ),
       lease,
-      },
-      Err(err) => NativeRestoreOutcome::NeedsRecovery {
-        detail: format!(
-          "{msg} The restore outcome could not be recorded ({err}); the recovery copies were preserved. Restart RTWiki to recover."
-        ),
-      lease,
-      },
     };
   }
   if let Err(reopen_err) = worker.reopen_fenced(deadline).await {
-    let msg = format!("{detail} Reopening the database worker failed ({reopen_err}).");
-    return match record_terminal_async(
-      ledger.clone(),
-      operation_id.to_string(),
-      LedgerStage::NeedsRecovery,
-      Some(msg.clone()),
-      now_text(),
-    )
-    .await
-    {
-      Ok(_) => NativeRestoreOutcome::NeedsRecovery {
-        detail: format!("{msg} RTWiki keeps the database closed; restart it to recover."),
-      lease,
-      },
-      Err(err) => NativeRestoreOutcome::NeedsRecovery {
-        detail: format!(
-          "{msg} The restore outcome could not be recorded ({err}); RTWiki keeps the database closed; restart it to recover."
-        ),
-      lease,
-      },
-    };
-  }
-  match record_terminal_async(
-    ledger.clone(),
-    operation_id.to_string(),
-    LedgerStage::Failed,
-    Some(detail.clone()),
-    now_text(),
-  )
-  .await
-  {
-    Ok(_) => {
-      // G4: the terminal `Failed` record is durable, so ONLY NOW may the
-      // worker leave `FencedOpen` and start serving. Before this point the
-      // database is open and verified but fenced: `submit()` refuses with
-      // `WorkerShutdown`. A panic or cancellation between the durable write
-      // and this promotion closes from `FencedOpen` without ever becoming a
-      // serving worker.
-      if let Err(promote_err) = worker.enable_serving() {
-        return NativeRestoreOutcome::NeedsRecovery {
-          detail: format!(
-            "{detail} The outcome is recorded but the worker could not resume serving ({promote_err}); restart RTWiki to recover."
-          ),
-          lease,
-        };
-      }
-      NativeRestoreOutcome::Failed {
-        detail,
-        reopen_error: None,
-        worker_state: JournalWorkerState::Reopened,
-        lease,
-      }
-    }
-    Err(err) => NativeRestoreOutcome::NeedsRecovery {
+    return NativeRestoreOutcome::NeedsRecovery {
       detail: format!(
-        "{detail} The restore outcome could not be recorded ({err}); restart RTWiki to recover."
+        "{detail} Reopening the database worker failed ({reopen_err}); RTWiki keeps the database closed; restart it to recover."
       ),
       lease,
-    },
+    };
+  }
+  NativeRestoreOutcome::Failed {
+    detail,
+    reopen_error: None,
+    worker_state: JournalWorkerState::Reopened,
+    lease,
   }
 }
 
-/// Turns the maintenance phase into the final settlement: terminal history,
-/// and the one place that decides whether the worker may reopen.
+/// Maps the maintenance phase to an outcome only. No terminal ledger write
+/// and no worker promotion happen here; `settle_native_outcome` is the single
+/// place that writes the terminal record before enabling serving (`G4`).
 #[allow(clippy::too_many_arguments)]
-async fn settle_maintenance(
+async fn resolve_maintenance_outcome(
   phase: MaintenanceOutcome,
   worker: &Arc<DbWorker>,
-  ledger: &ControlLedger,
-  operation_id: &str,
   lease: Option<BackupGuard<'static>>,
   live: &Path,
   preserved: &Path,
@@ -1301,118 +1004,150 @@ async fn settle_maintenance(
   deadline: Duration,
 ) -> NativeRestoreOutcome {
   match phase {
-    // Success: the record must be durable, and the worker is never reopened.
-    MaintenanceOutcome::Committed { checkpoint_warning } => {
-      match record_terminal_async(
-        ledger.clone(),
-        operation_id.to_string(),
-        LedgerStage::Succeeded,
-        checkpoint_warning.clone(),
-        now_text(),
-      )
-      .await
-      {
-        Ok(_) => NativeRestoreOutcome::Restored {
-          preserved: preserved.to_path_buf(),
-          generation: restored.to_string(),
-          checkpoint_warning,
-        lease,
-        },
-        Err(err) => NativeRestoreOutcome::NeedsRecovery {
-          detail: format!(
-            "the restore committed but its outcome could not be recorded ({err}); restart RTWiki to recover"
-          ),
-        lease,
-        },
-      }
-    }
-    // Nothing destructive happened: prove the original database before
-    // reopening, confirm worker readiness, and record terminal failure.
+    MaintenanceOutcome::Committed { checkpoint_warning } => NativeRestoreOutcome::Restored {
+      preserved: preserved.to_path_buf(),
+      generation: restored.to_string(),
+      checkpoint_warning,
+      lease,
+    },
     MaintenanceOutcome::Refused { detail }
     | MaintenanceOutcome::SnapshotFailed { detail }
     | MaintenanceOutcome::PreservationUnrecorded { detail } => {
-      reopen_and_settle_failed(
-        detail,
-        false,
-        worker,
-        ledger,
-        operation_id,
-        lease,
-        live,
-        original,
-        logger,
-        deadline,
+      prepare_failed_reopen(
+        detail, false, worker, lease, live, original, logger, deadline,
       )
       .await
     }
-    // The copy did not commit. Reopen only when the original was proven.
     MaintenanceOutcome::CopyRefused {
       detail,
       original_proven,
     } => {
       if original_proven {
-        reopen_and_settle_failed(
-          detail,
-          true,
-          worker,
-          ledger,
-          operation_id,
-          lease,
-          live,
-          original,
-          logger,
-          deadline,
+        prepare_failed_reopen(
+          detail, true, worker, lease, live, original, logger, deadline,
         )
         .await
       } else {
-        match record_terminal_async(
-          ledger.clone(),
-          operation_id.to_string(),
-          LedgerStage::NeedsRecovery,
-          Some(detail.clone()),
-          now_text(),
-        )
-        .await
-        {
-          Ok(_) => NativeRestoreOutcome::NeedsRecovery {
-            detail: format!(
-              "{detail} The original database could not be proven intact; the recovery copies were preserved. Restart RTWiki to recover."
-            ),
+        NativeRestoreOutcome::NeedsRecovery {
+          detail: format!(
+            "{detail} The original database could not be proven intact; the recovery copies were preserved. Restart RTWiki to recover."
+          ),
           lease,
-          },
-          Err(err) => NativeRestoreOutcome::NeedsRecovery {
-            detail: format!(
-              "{detail} The original database could not be proven intact and the restore outcome could not be recorded ({err}); the recovery copies were preserved. Restart RTWiki to recover."
-            ),
-          lease,
-          },
         }
       }
     }
-    // Committed but not proven, or not closed: stay closed, keep the record.
     MaintenanceOutcome::VerifyFailed { detail } | MaintenanceOutcome::CloseFailed { detail } => {
-      match record_terminal_async(
-        ledger.clone(),
-        operation_id.to_string(),
-        LedgerStage::NeedsRecovery,
-        Some(detail.clone()),
-        now_text(),
-      )
-      .await
-      {
-        Ok(_) => NativeRestoreOutcome::NeedsRecovery {
-          detail: format!("{detail} RTWiki keeps the database closed; restart it to recover."),
+      NativeRestoreOutcome::NeedsRecovery {
+        detail: format!("{detail} RTWiki keeps the database closed; restart it to recover."),
         lease,
-        },
-        Err(err) => NativeRestoreOutcome::NeedsRecovery {
-          detail: format!(
-            "{detail} The restore outcome could not be recorded ({err}); RTWiki keeps the database closed; restart it to recover."
-          ),
-        lease,
-        },
       }
     }
   }
+}
+
+/// Steps 17-19 settlement for an outcome from the pipeline: calls the single
+/// terminal writer `finish_restore_operation`, promotes a `FencedOpen` worker
+/// ONLY after durable `Failed` persistence (or closes it from `FencedOpen`
+/// without promoting on write failure), and returns `(effective, lease, test_view)`.
+/// The caller publishes `GatePhase`, drops `lease` and calls
+/// `operation.complete(effective)` LAST.
+async fn settle_native_outcome(
+  worker: &Arc<DbWorker>,
+  operation: &Arc<RestoreOperation>,
+  outcome: NativeRestoreOutcome,
+  deadline: Duration,
+) -> (
+  RestoreSettlement,
+  Option<BackupGuard<'static>>,
+  NativeRestoreOutcome,
+) {
+  let (decided, mut worker_state, lease, mut test_view) = match outcome {
+    NativeRestoreOutcome::Restored {
+      preserved,
+      generation,
+      checkpoint_warning,
+      lease,
+    } => {
+      let _ = operation.pre_restore(&preserved);
+      (
+        RestoreSettlement::Finished(RestoreOutcome::Ok {
+          pre_restore_path: preserved.clone(),
+          checkpoint_warning: checkpoint_warning.clone(),
+        }),
+        JournalWorkerState::Closed,
+        lease,
+        NativeRestoreOutcome::Restored {
+          preserved,
+          generation,
+          checkpoint_warning,
+          lease: None,
+        },
+      )
+    }
+    NativeRestoreOutcome::Failed {
+      detail,
+      reopen_error,
+      worker_state,
+      lease,
+    } => (
+      RestoreSettlement::Finished(RestoreOutcome::Err(RestoreFailure::SwapFailed {
+        detail: detail.clone(),
+        reopen_error: reopen_error.clone(),
+      })),
+      worker_state,
+      lease,
+      NativeRestoreOutcome::Failed {
+        detail,
+        reopen_error,
+        worker_state,
+        lease: None,
+      },
+    ),
+    NativeRestoreOutcome::NeedsRecovery { detail, lease } => (
+      RestoreSettlement::NeedsRecovery {
+        detail: detail.clone(),
+      },
+      JournalWorkerState::Closed,
+      lease,
+      NativeRestoreOutcome::NeedsRecovery {
+        detail,
+        lease: None,
+      },
+    ),
+  };
+
+  let mut effective = finish_restore_operation(operation, decided.clone()).await;
+  if worker.is_fenced_open() {
+    let durable_failed = matches!(
+      &decided,
+      RestoreSettlement::Finished(RestoreOutcome::Err(_))
+    ) && effective == decided;
+    if durable_failed && worker.enable_serving().is_ok() {
+      worker_state = JournalWorkerState::Reopened;
+    } else {
+      // Terminal write failed, or promotion refused: close FencedOpen ->
+      // Closing -> Closed, NEVER promote to Running (`G4`).
+      let _close = worker.close(deadline.min(Duration::from_secs(10))).await;
+      worker_state = JournalWorkerState::Closed;
+      if !matches!(effective, RestoreSettlement::NeedsRecovery { .. }) {
+        effective = RestoreSettlement::NeedsRecovery {
+          detail:
+            "the restore outcome was recorded, but the database worker could not resume serving"
+              .to_string(),
+        };
+        operation.store_effective(effective.clone());
+      }
+    }
+  }
+  operation.worker_state(worker_state);
+  if let NativeRestoreOutcome::Failed {
+    worker_state: ref mut reported,
+    ..
+  } = test_view
+  {
+    *reported = worker_state;
+  }
+  (effective, lease, test_view)
 }
 
 /// A read of the live database's generation used by tests and the pipeline's
@@ -1437,6 +1172,7 @@ pub fn live_generation(path: &Path) -> GenerationState {
 /// [`NativeRestoreOutcome`] and is released **last** - after the durable
 /// terminal record and the `GatePhase::Settled` publication - so the lease is
 /// held continuously through settlement (`R10-C1`).
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub fn spawn_native_restore_for_operation(
   worker: Arc<DbWorker>,
@@ -1449,6 +1185,7 @@ pub fn spawn_native_restore_for_operation(
   deadline: Duration,
   operation: Arc<RestoreOperation>,
 ) {
+  let (reply_tx, _reply_rx) = tokio::sync::oneshot::channel();
   tokio::spawn(native_restore_task(
     worker,
     data_dir,
@@ -1458,7 +1195,9 @@ pub fn spawn_native_restore_for_operation(
     now,
     ops,
     deadline,
+    Duration::from_millis(RESTORE_BACKUP_RETRY_BUDGET_MS),
     operation,
+    reply_tx,
   ));
 }
 
@@ -1467,7 +1206,7 @@ pub fn spawn_native_restore_for_operation(
 /// ([`start_native_restore_operation`]); [`spawn_native_restore_for_operation`]
 /// spawns the same body for callers that register it themselves.
 #[allow(clippy::too_many_arguments)]
-async fn native_restore_task(
+pub(crate) async fn native_restore_task(
   worker: Arc<DbWorker>,
   data_dir: PathBuf,
   filename: String,
@@ -1476,90 +1215,117 @@ async fn native_restore_task(
   now: chrono::DateTime<chrono::Utc>,
   ops: Arc<dyn RestoreFileOps>,
   deadline: Duration,
+  retry_budget: Duration,
   operation: Arc<RestoreOperation>,
+  reply_tx: tokio::sync::oneshot::Sender<Result<String, BeginRestoreError>>,
 ) {
-  let supervised = Arc::clone(&operation);
-  // 3. Admission: non-blocking, the task's first action. A refusal here is
-  //    the typed terminal settlement, not a queued wait.
-  let _permit = match restore_gate().try_acquire() {
+  // 1. First action: synchronous, non-blocking admission claim. Ownership
+  //    survives unwind/cancel (RestoreGuard::Drop never clears it).
+  let _permit = match restore_gate().try_acquire(Arc::clone(&worker), Arc::clone(&operation)) {
     Ok(permit) => permit,
     Err(_refused) => {
-      let settlement = RestoreSettlement::Finished(RestoreOutcome::Err(
-        super::types::RestoreFailure::AdmissionClosed,
-      ));
-      supervised.note_local(settlement.stage());
-      supervised.settle_silent(settlement.clone());
-      // The single terminal writer: returns the EFFECTIVE settlement.
-      let effective = super::operation::finish_restore_operation(&supervised, settlement).await;
-      restore_gate().publish_settled(effective.clone());
-      if !matches!(
-        effective,
-        RestoreSettlement::Finished(RestoreOutcome::Err(_))
-      ) {
-        shutdown_signal.cancel();
-      }
-      supervised.complete();
-      // The refusal settled: go Idle carrying the last settlement recorded
-      // (`F3`: never clearing `last` on a refusal).
-      restore_gate().publish_idle_with(Some(effective));
+      let err = if restore_gate().admission() == RestoreAdmission::Stopped {
+        BeginRestoreError::AdmissionClosed
+      } else if let Some(active) = restore_gate().active_operation() {
+        BeginRestoreError::Overlapping {
+          operation_id: active.id().to_string(),
+        }
+      } else {
+        BeginRestoreError::RestoreStillRunning
+      };
+      operation.complete(RestoreSettlement::Finished(RestoreOutcome::Err(
+        RestoreFailure::AdmissionClosed,
+      )));
+      let _ = reply_tx.send(Err(err));
       return;
     }
   };
 
-  restore_gate().publish_restoring();
-  let operation_id = supervised.id().to_string();
-  supervised.note_local(RestoreStage::Validating);
-  let outcome = perform_native_restore_with_status(
-    worker,
+  // 2. Backup lease + VACUUM idle BEFORE durable acceptance (`G1`).
+  let gate_end = Instant::now() + deadline;
+  let lease = match backup_gate()
+    .lock_after_interrupt(remaining_until(gate_end))
+    .await
+  {
+    Some(lease) => lease,
+    None => {
+      refuse_pre_acceptance(
+        &operation,
+        reply_tx,
+        BeginRestoreError::Overlapping {
+          operation_id: operation.id().to_string(),
+        },
+      );
+      return;
+    }
+  };
+  if !backup_gate()
+    .wait_vacuum_idle(remaining_until(gate_end))
+    .await
+  {
+    refuse_pre_acceptance(
+      &operation,
+      reply_tx,
+      BeginRestoreError::Overlapping {
+        operation_id: operation.id().to_string(),
+      },
+    );
+    return;
+  }
+
+  // 3. Durable acceptance reads `O` through `worker.submit` while admission
+  //    and the backup lease are held.
+  let record = match accept_restore_operation(
+    restore_gate(),
+    &worker,
+    data_dir.clone(),
+    &operation,
+    Some(filename),
+  )
+  .await
+  {
+    Ok(record) => record,
+    Err(err) => {
+      refuse_pre_acceptance(&operation, reply_tx, err);
+      return;
+    }
+  };
+  let preserved = unique_pre_restore_path(&data_dir, now);
+  let operation_id = record.operation_id.clone();
+  // 4. 202 only after durable acceptance. A client disconnect drops only rx.
+  let _ = reply_tx.send(Ok(operation_id.clone()));
+
+  // 5. Steps 8-16 inline: the pipeline returns one outcome carrying the lease.
+  operation.note_local(RestoreStage::Validating);
+  let outcome = perform_native_restore_pipeline(
+    Arc::clone(&worker),
     data_dir,
-    filename,
-    operation_id,
+    record,
+    preserved,
+    lease,
     logger.clone(),
-    now,
     ops,
     deadline,
-    Duration::from_millis(RESTORE_BACKUP_RETRY_BUDGET_MS),
-    Some(Arc::clone(&supervised)),
+    retry_budget,
+    Some(Arc::clone(&operation)),
   )
   .await;
 
-  // Destructure so the backup lease travels with the settlement: it is held
-  // here until after the durable settlement and the publication, then
-  // dropped last (R10-C1).
-  let (settlement, lease) = match outcome {
-    NativeRestoreOutcome::Restored {
-      preserved, lease, ..
-    } => {
-      let _ = supervised.pre_restore(&preserved);
-      supervised.worker_state(JournalWorkerState::Closed);
+  // 6. Steps 17-19: single terminal writer, publish, drop lease, complete last.
+  restore_gate().publish_settling();
+  let (effective, lease, _view) =
+    settle_native_outcome(&worker, &operation, outcome, deadline).await;
+  match &effective {
+    RestoreSettlement::Finished(RestoreOutcome::Ok { .. }) => {
       logger.info(
         "Database restored from backup",
         &[
           ("event", json!("restore_written")),
-          ("operationId", json!(supervised.id())),
+          ("operationId", json!(operation.id())),
         ],
       );
-      (
-        RestoreSettlement::Finished(RestoreOutcome::Ok {
-          pre_restore_path: preserved,
-        }),
-        lease,
-      )
     }
-    NativeRestoreOutcome::Failed {
-      detail,
-      reopen_error,
-      worker_state,
-      lease,
-    } => {
-      // The outcome carries the worker's real state: a pre-close failure
-      // never closed it, and a settled post-close failure only exists after
-      // a successful reopen (a failed reopen is NeedsRecovery).
-      supervised.worker_state(worker_state);
-      let failure = super::types::RestoreFailure::SwapFailed {
-        detail,
-        reopen_error,
-      };
+    RestoreSettlement::Finished(RestoreOutcome::Err(failure)) => {
       logger.warn(
         "Restore refused",
         &[
@@ -1567,61 +1333,43 @@ async fn native_restore_task(
           ("kind", json!(failure.kind())),
         ],
       );
-      (
-        RestoreSettlement::Finished(RestoreOutcome::Err(failure)),
-        lease,
-      )
     }
-    NativeRestoreOutcome::NeedsRecovery { detail, lease } => {
-      supervised.worker_state(JournalWorkerState::Closed);
+    RestoreSettlement::NeedsRecovery { .. } => {
       logger.error(
         "Restore needs recovery",
         &[("event", json!("restore_needs_recovery"))],
       );
-      (RestoreSettlement::NeedsRecovery { detail }, lease)
     }
-  };
-  // Mirror terminal stage in memory, record the settlement, persist durably,
-  // publish, and only then release the lease and wake waiters.
-  supervised.note_local(settlement.stage());
-  // The settlement must be stored BEFORE the terminal writer runs:
-  // `finish_restore_operation` reads it to derive the ledger stage/detail and
-  // only persists when the operation is active and settled.
-  supervised.settle_silent(settlement.clone());
-  restore_gate().publish_settling();
-  // The single terminal writer: returns the EFFECTIVE settlement (an
-  // in-memory NeedsRecovery plus the history latch on a write failure).
-  let effective = super::operation::finish_restore_operation(&supervised, settlement).await;
-  // Publish the terminal phase with the effective settlement, under the
-  // same critical section as the decision (NEW-8). Never `Settled` for a
-  // value that is not final.
-  restore_gate().publish_settled(effective.clone());
+  }
+  restore_gate().settle_and_release(effective.clone());
   if !matches!(
     effective,
     RestoreSettlement::Finished(RestoreOutcome::Err(_))
   ) {
     shutdown_signal.cancel();
   }
-  // Release the backup lease LAST, after durable settlement and publication
-  // (R10-C1). `complete` only notifies; `wait()` re-checks the stored value.
   drop(lease);
-  supervised.complete();
+  operation.complete(effective);
 }
 
-/// Cancellation-safe entry point for `POST /api/backup/restore` (H8, `NF-1`).
-///
-/// The slot-first registration, durable acceptance and handle store run inside
-/// a detached coordinator task, and the reply travels over a `oneshot`
-/// channel, so dropping the caller's HTTP future cannot strand
-/// `REGISTRY.active` or an orphaned `accepted` ledger row - and a disconnect
-/// after the durable acceptance drops only `rx`: the restore task continues.
-/// The restore task's handle is registered in the gate's handle slot **before**
-/// any destructive work (route discipline, `R10-C1`): the slot is reserved
-/// first and the request is refused with 409 (`RestoreStillRunning`) while a
-/// previous task is still running, so restores never queue.
-///
-/// Lock discipline: `handle slot -> GateState`; the handle slot is never locked
-/// while `GateState` is held, and `GateState` is never held across an `.await`.
+/// Clean pre-acceptance refusal: releases ownership and publishes `Idle { last }`
+/// preserving prior `last`, completes local waiters, never writes a ledger row.
+fn refuse_pre_acceptance(
+  operation: &Arc<RestoreOperation>,
+  reply_tx: tokio::sync::oneshot::Sender<Result<String, BeginRestoreError>>,
+  err: BeginRestoreError,
+) {
+  restore_gate().release_pre_acceptance(operation);
+  operation.complete(RestoreSettlement::Finished(RestoreOutcome::Err(
+    RestoreFailure::AdmissionClosed,
+  )));
+  let _ = reply_tx.send(Err(err));
+}
+
+/// Test-only route-equivalent registration (H8): synchronous slot-first
+/// registration with no detached coordinator, then awaits the durability
+/// reply. Production `routes.rs` performs the identical registration inline.
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub async fn start_native_restore_operation(
   worker: Arc<DbWorker>,
@@ -1633,88 +1381,43 @@ pub async fn start_native_restore_operation(
   now: chrono::DateTime<chrono::Utc>,
   ops: Arc<dyn RestoreFileOps>,
   deadline: Duration,
-) -> Result<String, super::operation::BeginRestoreError> {
-  let (tx, rx) = tokio::sync::oneshot::channel();
-  tokio::spawn(async move {
-    let result = register_and_accept_native_restore(
-      worker,
-      data_dir,
-      filename,
-      requested_id,
-      logger,
-      shutdown_signal,
-      now,
-      ops,
-      deadline,
-    )
-    .await;
-    let _ = tx.send(result);
-  });
-  rx.await.unwrap_or_else(|_| {
-    Err(super::operation::BeginRestoreError::HistoryUnavailable {
-      detail: "the restore coordinator task stopped before responding".to_string(),
-    })
-  })
-}
-
-/// The slot-first registration itself: reserve the handle slot, run the
-/// durable acceptance under it, spawn the one restore task and store its
-/// handle with no `.await` between the spawn and the store.
-#[allow(clippy::too_many_arguments)]
-async fn register_and_accept_native_restore(
-  worker: Arc<DbWorker>,
-  data_dir: PathBuf,
-  filename: String,
-  requested_id: Option<String>,
-  logger: SharedLogger,
-  shutdown_signal: CancellationToken,
-  now: chrono::DateTime<chrono::Utc>,
-  ops: Arc<dyn RestoreFileOps>,
-  deadline: Duration,
-) -> Result<String, super::operation::BeginRestoreError> {
-  // 1. Slot-first registration: reserve the handle slot before anything is
-  //    spawned. A live task's handle occupies it: refuse now, spawn nothing.
-  let Ok(mut slot) = restore_gate().try_reserve_handle_slot() else {
-    return Err(super::operation::BeginRestoreError::RestoreStillRunning);
-  };
-  // 2. Acceptance (durable) runs on this task; its blocking body is guarded.
-  let begun = super::operation::begin_restore_operation_with_candidate(
+) -> Result<String, BeginRestoreError> {
+  let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
+  let operation = RestoreOperation::with_id(
     data_dir.clone(),
-    requested_id,
-    Some(filename.clone()),
-  )
-  .await;
-  let operation = match begun {
-    Ok(operation) => operation,
-    Err(err) => {
-      // Nothing was spawned: release the reservation so the next request is
-      // not refused by it.
-      drop(slot);
-      return Err(err);
-    }
-  };
-  let operation_id = operation.id().to_string();
-  // 3. Spawn the one restore task, then store its handle with no `.await`
-  //    between the spawn and the store (cancel-safe: an abort of this caller
-  //    cannot lose the handle).
-  let handle = tokio::spawn(native_restore_task(
-    worker,
-    data_dir,
-    filename,
-    logger,
-    shutdown_signal,
-    now,
-    ops,
-    deadline,
-    Arc::clone(&operation),
-  ));
-  *slot = Some(handle);
-  drop(slot);
-  Ok(operation_id)
+    requested_id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
+  );
+  {
+    let Ok(mut slot) = restore_gate().handle_slot().try_lock() else {
+      return Err(BeginRestoreError::RestoreStillRunning);
+    };
+    restore_gate()
+      .spawn_registered_restore(&mut slot, || {
+        tokio::spawn(native_restore_task(
+          worker,
+          data_dir,
+          filename,
+          logger,
+          shutdown_signal,
+          now,
+          ops,
+          deadline,
+          Duration::from_millis(RESTORE_BACKUP_RETRY_BUDGET_MS),
+          operation,
+          reply_tx,
+        ))
+      })
+      .map_err(|_| BeginRestoreError::RestoreStillRunning)?;
+  }
+  reply_rx
+    .await
+    .unwrap_or(Err(BeginRestoreError::RestoreStillRunning))
 }
 
 #[cfg(test)]
 mod tests {
+  use super::super::gate::{GatePhase, RestoreGate};
+  use super::super::operation::{finish_restore_operation_on, reconcile_interrupted_restore};
   use super::*;
   use crate::core::logging::create_console_logger;
   use crate::features::backup::backup_service::create_backup;
@@ -2315,34 +2018,45 @@ mod tests {
   /// vanish without any REGISTRY collision at all.
   static NATIVE_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-  /// H5: `begin_restore_operation` fails closed when the live database is
-  /// missing or unreadable instead of substituting `baseline`.
+  /// H5: production acceptance (`accept_restore_operation`, reading `O`
+  /// through `DbWorker`) fails closed when the live generation is unavailable
+  /// or unreadable instead of substituting `baseline`.
   #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
   async fn h5_missing_or_unreadable_live_generation_fails_closed() {
     let _guard = NATIVE_TEST_LOCK.lock().await;
-    let dir = TempDir::new("h5");
-    ControlLedger::init_new(dir.path()).expect("ledger");
-    // Missing live DB -> HistoryUnavailable (never silently accepted as baseline).
-    let err = super::super::operation::begin_restore_operation(dir.path().to_path_buf(), None)
+    let (dir, worker) = fixture("h5").await;
+    let operation = RestoreOperation::with_id(dir.path().to_path_buf(), operation_id());
+    let gate = RestoreGate::new();
+    // No worker available (live generation cannot be read through DbWorker)
+    // -> HistoryUnavailable, never silently substituted with `baseline`.
+    assert!(worker.close(Duration::from_secs(10)).await.closed);
+    let err = accept_restore_operation(&gate, &worker, dir.path().to_path_buf(), &operation, None)
       .await
-      .expect_err("missing live DB must fail closed");
+      .expect_err("a closed worker must fail closed");
     assert!(
-      matches!(
-        err,
-        super::super::operation::BeginRestoreError::HistoryUnavailable { .. }
-      ),
+      matches!(err, BeginRestoreError::HistoryUnavailable { .. }),
       "{err:?}"
     );
-    // Corrupt live DB -> HistoryUnavailable.
-    std::fs::write(dir.path().join(DATABASE_FILENAME), b"not sqlite").expect("corrupt db");
-    let err = super::super::operation::begin_restore_operation(dir.path().to_path_buf(), None)
+    worker
+      .reopen(Duration::from_secs(10))
       .await
-      .expect_err("corrupt live DB must fail closed");
+      .expect("worker reopens");
+    // Malformed stored generation -> HistoryUnavailable (read_generation_strict).
+    worker
+      .submit(|conn| {
+        conn.execute(
+          "INSERT OR REPLACE INTO settings (key, value) VALUES (?1, 'not-json')",
+          [crate::core::config::SETTINGS_KEY_RESTORE_GENERATION],
+        )?;
+        Ok(())
+      })
+      .await
+      .expect("corrupt the generation row");
+    let err = accept_restore_operation(&gate, &worker, dir.path().to_path_buf(), &operation, None)
+      .await
+      .expect_err("a malformed generation must fail closed");
     assert!(
-      matches!(
-        err,
-        super::super::operation::BeginRestoreError::HistoryUnavailable { .. }
-      ),
+      matches!(err, BeginRestoreError::HistoryUnavailable { .. }),
       "{err:?}"
     );
   }
@@ -2821,6 +2535,354 @@ mod tests {
     assert_eq!(after.stage, before.stage);
     assert_eq!(after.detail, before.detail);
     assert_eq!(after.updated_at, before.updated_at);
+    assert!(worker.close(Duration::from_secs(10)).await.closed);
+  }
+
+  // -------------------------------------------------------------------------
+  // Group A deterministic barrier tests (no timing sleeps)
+  // -------------------------------------------------------------------------
+
+  fn poll_once_parked<F>(future: &mut std::pin::Pin<&mut F>, why: &str)
+  where
+    F: std::future::Future + ?Sized,
+  {
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    assert!(
+      future.as_mut().poll(&mut cx).is_pending(),
+      "{why}: expected the future to be parked"
+    );
+  }
+
+  /// Acceptance and terminal-persistence blocking work both register their
+  /// guard on the gate passed in, and `wait_blocking_idle()` gates
+  /// reconciliation until every such body finishes.
+  #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+  async fn blocking_guards_of_acceptance_and_terminal_write_gate_reconciliation() {
+    let _guard = NATIVE_TEST_LOCK.lock().await;
+    let (dir, worker) = fixture("guard-accept-terminal").await;
+    let gate = RestoreGate::new();
+    let operation = RestoreOperation::with_id(dir.path().to_path_buf(), operation_id());
+
+    // 1. Acceptance registers its own guard on `gate` (0 before/after).
+    assert_eq!(gate.blocking_active(), 0);
+    let _permit = gate
+      .try_acquire(Arc::clone(&worker), Arc::clone(&operation))
+      .expect("admitted");
+    let record = accept_restore_operation(
+      &gate,
+      &worker,
+      dir.path().to_path_buf(),
+      &operation,
+      Some("rtwiki-backup-daily".to_string()),
+    )
+    .await
+    .expect("accepted");
+    assert_eq!(record.operation_id, operation.id());
+    assert_eq!(
+      gate.blocking_active(),
+      0,
+      "acceptance guard dropped on exit"
+    );
+
+    // 2. Terminal persistence registers its guard on `gate` too.
+    let decided = RestoreSettlement::NeedsRecovery {
+      detail: "interrupted before terminal write".to_string(),
+    };
+    let effective = finish_restore_operation_on(&gate, &operation, decided.clone()).await;
+    assert_eq!(effective, decided);
+    assert_eq!(gate.blocking_active(), 0, "terminal guard dropped on exit");
+    assert_eq!(
+      operation.settlement(),
+      Some(decided.clone()),
+      "effective settlement is stored in memory"
+    );
+
+    // 3. Held blocking body (acceptance or terminal writer) parks reconciliation.
+    let held_guard = gate.begin_blocking();
+    let mut reconcile = std::pin::pin!(reconcile_interrupted_restore(
+      &gate,
+      &operation,
+      Some(&worker)
+    ));
+    poll_once_parked(&mut reconcile, "a held blocking writer");
+    assert_eq!(gate.blocking_active(), 1);
+    drop(held_guard);
+    let settled = tokio::time::timeout(Duration::from_secs(10), reconcile)
+      .await
+      .expect("reconciliation completes once blocking work exits");
+    assert_eq!(settled, decided, "existing terminal record is adopted");
+    assert_eq!(operation.wait().await, decided);
+    assert!(!gate.is_settlement_owned());
+  }
+
+  /// Case (1) missing `accepted` record: no terminal write, prior `last`
+  /// preserved, `operation.wait()` completes locally as cancelled.
+  #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+  async fn reconcile_case_missing_accepted_record_preserves_prior_last() {
+    let _guard = NATIVE_TEST_LOCK.lock().await;
+    let (dir, worker) = fixture("reconcile-missing").await;
+    let gate = RestoreGate::new();
+    let operation = RestoreOperation::with_id(dir.path().to_path_buf(), operation_id());
+    let prior = RestoreSettlement::NeedsRecovery {
+      detail: "earlier recovery".to_string(),
+    };
+    gate.publish_settled(prior.clone());
+    gate.publish_restoring();
+    let _permit = gate
+      .try_acquire(Arc::clone(&worker), Arc::clone(&operation))
+      .expect("admitted");
+    let waiter = {
+      let operation = Arc::clone(&operation);
+      tokio::spawn(async move { operation.wait().await })
+    };
+
+    let reconciliation = reconcile_interrupted_restore(&gate, &operation, Some(&worker)).await;
+    assert!(matches!(
+      &reconciliation,
+      RestoreSettlement::Finished(RestoreOutcome::Err(RestoreFailure::AdmissionClosed))
+    ));
+    assert_eq!(waiter.await.expect("waiter"), reconciliation);
+    assert!(matches!(gate.phase(), GatePhase::Idle { last } if last == Some(prior)));
+    assert!(!gate.is_settlement_owned());
+    let ledger = ControlLedger::open_existing(dir.path()).expect("ledger opens");
+    assert!(
+      ledger.find(operation.id()).expect("read").is_none(),
+      "no terminal row is written for a pre-acceptance interruption"
+    );
+  }
+
+  /// Case (2) existing terminal record + interruption after durable `Failed`
+  /// before `enable_serving`: adopt without writing again and close `FencedOpen`
+  /// cleanly without ever promoting to `Running` (`G4`).
+  #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+  async fn reconcile_case_existing_terminal_failed_closes_fenced_worker() {
+    let _guard = NATIVE_TEST_LOCK.lock().await;
+    let (dir, worker) = fixture("reconcile-fenced-failed").await;
+    let gate = RestoreGate::new();
+    let operation = RestoreOperation::with_id(dir.path().to_path_buf(), operation_id());
+    let _permit = gate
+      .try_acquire(Arc::clone(&worker), Arc::clone(&operation))
+      .expect("admitted");
+    accept_restore_operation(
+      &gate,
+      &worker,
+      dir.path().to_path_buf(),
+      &operation,
+      Some("rtwiki-backup-daily".to_string()),
+    )
+    .await
+    .expect("accepted");
+
+    assert!(worker.close(Duration::from_secs(10)).await.closed);
+    worker
+      .reopen_fenced(Duration::from_secs(10))
+      .await
+      .expect("fenced reopen");
+    assert!(worker.is_fenced_open(), "worker is privately reopened");
+    let decided = RestoreSettlement::Finished(RestoreOutcome::Err(RestoreFailure::SwapFailed {
+      detail: "the copy was refused".to_string(),
+      reopen_error: None,
+    }));
+    let effective = finish_restore_operation_on(&gate, &operation, decided.clone()).await;
+    assert_eq!(
+      effective, decided,
+      "durable Failed written while FencedOpen"
+    );
+    let ledger = ControlLedger::open_existing(dir.path()).expect("ledger opens");
+    let before = ledger
+      .find(operation.id())
+      .expect("read")
+      .expect("record")
+      .clone();
+    assert_eq!(before.stage, LedgerStage::Failed);
+    drop(ledger);
+
+    // Interruption window: durable Failed exists, worker still FencedOpen.
+    let settled = reconcile_interrupted_restore(&gate, &operation, Some(&worker)).await;
+    assert_eq!(settled, decided);
+    assert!(
+      !worker.is_fenced_open(),
+      "the fence must be settled cleanly"
+    );
+    assert!(worker.is_shutdown(), "the worker must never resume serving");
+    assert!(matches!(
+      worker
+        .submit(|conn| Ok(conn.query_row("SELECT 1", [], |r| r.get::<_, i64>(0))?))
+        .await,
+      Err(crate::core::error::CoreError::WorkerShutdown)
+    ));
+    assert_eq!(operation.wait().await, decided);
+    assert!(matches!(gate.phase(), GatePhase::Idle { last } if last == Some(decided)));
+    let ledger = ControlLedger::open_existing(dir.path()).expect("ledger opens");
+    let after = ledger
+      .find(operation.id())
+      .expect("read")
+      .expect("record")
+      .clone();
+    assert_eq!(after.stage, before.stage);
+    assert_eq!(
+      after.updated_at, before.updated_at,
+      "no second terminal write"
+    );
+  }
+
+  /// Case (3) accepted unresolved record: write `NeedsRecovery` once, close
+  /// any `FencedOpen` worker without promoting, and complete waiters.
+  #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+  async fn reconcile_case_accepted_unresolved_writes_needs_recovery_and_closes_fence() {
+    let _guard = NATIVE_TEST_LOCK.lock().await;
+    let (dir, worker) = fixture("reconcile-unresolved").await;
+    let gate = RestoreGate::new();
+    let operation = RestoreOperation::with_id(dir.path().to_path_buf(), operation_id());
+    let _permit = gate
+      .try_acquire(Arc::clone(&worker), Arc::clone(&operation))
+      .expect("admitted");
+    accept_restore_operation(
+      &gate,
+      &worker,
+      dir.path().to_path_buf(),
+      &operation,
+      Some("rtwiki-backup-daily".to_string()),
+    )
+    .await
+    .expect("accepted");
+    assert!(worker.close(Duration::from_secs(10)).await.closed);
+    worker
+      .reopen_fenced(Duration::from_secs(10))
+      .await
+      .expect("fenced reopen");
+
+    let settled = reconcile_interrupted_restore(&gate, &operation, Some(&worker)).await;
+    assert!(matches!(settled, RestoreSettlement::NeedsRecovery { .. }));
+    assert!(
+      !worker.is_fenced_open(),
+      "FencedOpen closed without promotion"
+    );
+    assert!(worker.is_shutdown(), "worker stays closed");
+    assert_eq!(operation.wait().await, settled);
+    assert!(matches!(gate.phase(), GatePhase::Idle { last } if last == Some(settled.clone())));
+    let ledger = ControlLedger::open_existing(dir.path()).expect("ledger opens");
+    let record = ledger.find(operation.id()).expect("read").expect("record");
+    assert_eq!(record.stage, LedgerStage::NeedsRecovery);
+  }
+
+  /// Case (4) unreadable ledger: latch `history_unavailable`, settle
+  /// `NeedsRecovery` in memory, and complete waiters without a write.
+  #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+  async fn reconcile_case_unreadable_ledger_latches_history() {
+    let _guard = NATIVE_TEST_LOCK.lock().await;
+    let (dir, worker) = fixture("reconcile-unreadable").await;
+    let gate = RestoreGate::new();
+    let operation = RestoreOperation::with_id(dir.path().to_path_buf(), operation_id());
+    let _permit = gate
+      .try_acquire(Arc::clone(&worker), Arc::clone(&operation))
+      .expect("admitted");
+    for suffix in ["", "-wal", "-shm"] {
+      let _ = std::fs::remove_file(dir.path().join(format!("restore-control.sqlite{suffix}")));
+    }
+    let waiter = {
+      let operation = Arc::clone(&operation);
+      tokio::spawn(async move { operation.wait().await })
+    };
+    let settled = reconcile_interrupted_restore(&gate, &operation, Some(&worker)).await;
+    assert!(matches!(settled, RestoreSettlement::NeedsRecovery { .. }));
+    assert_eq!(waiter.await.expect("waiter"), settled);
+    assert!(matches!(gate.phase(), GatePhase::Idle { last } if last == Some(settled)));
+    assert!(
+      matches!(
+        accept_restore_operation(&gate, &worker, dir.path().to_path_buf(), &operation, None).await,
+        Err(BeginRestoreError::HistoryUnavailable { .. })
+      ),
+      "the history-unavailable latch refuses further restores"
+    );
+  }
+
+  /// A native guard's `Drop` (task panic/cancel unwind) must not release
+  /// settlement ownership or make `GatePhase` look settled; only 4-case
+  /// reconciliation releases the barrier.
+  #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+  async fn native_guard_drop_never_lets_shutdown_pass_before_reconciliation() {
+    let _guard = NATIVE_TEST_LOCK.lock().await;
+    let (dir, worker) = fixture("native-guard-drop").await;
+    let gate = RestoreGate::new();
+    let operation = RestoreOperation::with_id(dir.path().to_path_buf(), operation_id());
+    let permit = gate
+      .try_acquire(Arc::clone(&worker), Arc::clone(&operation))
+      .expect("admitted");
+    let mut shutdown = std::pin::pin!(gate.begin_shutdown(Duration::from_millis(300)));
+    // First poll closes admission synchronously before its first await.
+    poll_once_parked(&mut shutdown, "the native task still owns settlement");
+    assert_eq!(gate.admission(), RestoreAdmission::Stopped);
+    drop(permit); // simulate native task panic/cancel unwind
+    let outcome = tokio::time::timeout(Duration::from_secs(5), shutdown)
+      .await
+      .expect("bound must expire");
+    assert!(outcome.is_err(), "Drop must not let the barrier pass");
+    assert!(gate.is_settlement_owned(), "ownership survives Drop");
+    assert!(matches!(gate.phase(), GatePhase::Restoring));
+    assert_eq!(
+      gate.admission(),
+      RestoreAdmission::Running,
+      "deferred reopens"
+    );
+
+    let settled = reconcile_interrupted_restore(&gate, &operation, Some(&worker)).await;
+    assert!(matches!(
+      settled,
+      RestoreSettlement::Finished(RestoreOutcome::Err(RestoreFailure::AdmissionClosed))
+    ));
+    assert!(!gate.is_settlement_owned());
+    assert!(matches!(gate.phase(), GatePhase::Idle { last: None }));
+    let mut barrier = gate
+      .begin_shutdown(Duration::from_secs(5))
+      .await
+      .expect("barrier follows reconciliation");
+    barrier.commit();
+  }
+
+  /// Admission closure before a task's admission claim prevents any durable
+  /// `accepted` row and never stores a refusal in `GatePhase::Idle { last }`.
+  #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+  async fn shutdown_before_admission_claim_writes_no_accepted_row() {
+    let _guard = NATIVE_TEST_LOCK.lock().await;
+    let (dir, worker) = fixture("admission-before-shutdown").await;
+    let gate = RestoreGate::new();
+    let operation = RestoreOperation::with_id(dir.path().to_path_buf(), operation_id());
+    let (start_tx, start_rx) = tokio::sync::oneshot::channel::<()>();
+    {
+      let mut slot = gate.handle_slot().try_lock().expect("free slot");
+      let task_gate = gate.clone();
+      let task_worker = Arc::clone(&worker);
+      let task_operation = Arc::clone(&operation);
+      gate
+        .spawn_registered_restore(&mut slot, || {
+          tokio::spawn(async move {
+            let _ = start_rx.await;
+            let _ = task_gate.try_acquire(task_worker, task_operation);
+          })
+        })
+        .expect("registered");
+    }
+    let mut barrier = gate
+      .begin_shutdown(Duration::from_secs(5))
+      .await
+      .expect("admission closes while the task has not yet claimed admission");
+    assert_eq!(gate.admission(), RestoreAdmission::Stopped);
+    start_tx.send(()).expect("release the task");
+    assert!(
+      gate
+        .join_restore_task(Duration::from_secs(5))
+        .await
+        .expect("slot locks"),
+      "task finishes after the admission refusal"
+    );
+    assert!(matches!(gate.phase(), GatePhase::Idle { last: None }));
+    let ledger = ControlLedger::open_existing(dir.path()).expect("ledger opens");
+    assert!(
+      ledger.find(operation.id()).expect("read").is_none(),
+      "no accepted row can be written after shutdown acceptance"
+    );
+    barrier.commit();
     assert!(worker.close(Duration::from_secs(10)).await.closed);
   }
 }

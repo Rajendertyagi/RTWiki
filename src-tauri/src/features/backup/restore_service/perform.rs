@@ -282,7 +282,6 @@ async fn supervise_restore(
     },
   };
 
-  operation.settle_silent(settlement.clone());
   // The route answers the 202 before the outcome exists, so the settlement is
   // where a failure is reported.
   match &settlement {
@@ -318,7 +317,9 @@ async fn supervise_restore(
       signal.cancel();
     }
   }
-  operation.complete();
+  // The single terminal writer stored `effective` in memory; notify waiters
+  // with that exact value last.
+  operation.complete(effective.clone());
   // A history write failure applies needs-recovery in memory (the decided
   // outcome itself is never rewritten by this caller).
   if effective != settlement {
@@ -858,6 +859,7 @@ async fn run_restore(
     );
     return RestoreOutcome::Ok {
       pre_restore_path: pre_restore,
+      checkpoint_warning: None,
     };
   };
 
