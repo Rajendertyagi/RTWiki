@@ -102,9 +102,11 @@ struct GateState {
   active_worker: Option<Arc<DbWorker>>,
   swapping: bool,
   last_settlement: Option<RestoreSettlement>,
-  /// Operation ID that produced `last_settlement` so `wake_completed_last_operation`
-  /// never wakes a waiter with an unrelated operation's settlement (`H2`).
+  /// Exact attempt identity `(operation_id, target_generation)` that produced
+  /// `last_settlement` so `wake_completed_last_operation` never wakes a waiter
+  /// with another attempt's settlement (`H2`, `R4`).
   last_settled_operation_id: Option<String>,
+  last_settled_generation: Option<String>,
 }
 
 struct GateInner {
@@ -158,6 +160,7 @@ impl RestoreGate {
           swapping: false,
           last_settlement: None,
           last_settled_operation_id: None,
+          last_settled_generation: None,
         }),
         changed: Notify::new(),
         handle_slot: tokio::sync::Mutex::new(None),
@@ -383,12 +386,14 @@ impl RestoreGate {
 
   /// Wakes any waiter parked on `last_operation` when settlement ownership was
   /// already released (`!settlement_owned`), using only a settlement that
-  /// provably belongs to `last_operation` (`M-A2`, `S-3`, `H2`).
+  /// provably matches both `operation_id` and `target_generation` (`M-A2`, `S-3`, `H2`, `R4`).
   fn wake_completed_last_operation(&self, last_operation: Option<Arc<RestoreOperation>>) {
     if let Some(operation) = last_operation {
       let settlement = operation.settlement().or_else(|| {
         let state = self.lock_state();
-        if state.last_settled_operation_id.as_deref() == Some(operation.id()) {
+        if state.last_settled_operation_id.as_deref() == Some(operation.id())
+          && state.last_settled_generation.as_deref() == Some(operation.target_generation())
+        {
           state.last_settlement.clone()
         } else {
           None
@@ -423,7 +428,7 @@ impl RestoreGate {
       reconcile_interrupted_restore(self, &operation, worker.as_ref()),
     )
     .await;
-    reconciled.is_ok() && !self.is_settlement_owned()
+    reconciled.is_ok() && !self.is_settlement_owned_by(&operation)
   }
 
   pub fn active_operation(&self) -> Option<Arc<RestoreOperation>> {
@@ -439,8 +444,23 @@ impl RestoreGate {
         .is_some_and(|active| Arc::ptr_eq(active, operation))
   }
 
+  #[cfg(test)]
   pub(crate) fn is_settlement_owned(&self) -> bool {
     self.lock_state().settlement_owned
+  }
+
+  /// Marks the active restore operation as needing retryable reconciliation
+  /// while retaining `settlement_owned = true` (e.g. when database closure
+  /// could not be confirmed during settlement, `R1`).
+  pub(crate) fn mark_reconcile_pending(&self, operation: &Arc<RestoreOperation>) {
+    let mut state = self.lock_state();
+    let matches_active = state
+      .active_operation
+      .as_ref()
+      .is_some_and(|active| Arc::ptr_eq(active, operation));
+    if matches_active && state.settlement_owned {
+      state.reconcile_pending = true;
+    }
   }
 
   /// Clean pre-acceptance refusal by the task owning `operation`: releases
@@ -579,6 +599,10 @@ impl RestoreGate {
         .active_operation
         .as_ref()
         .map(|op| op.id().to_string());
+      state.last_settled_generation = state
+        .active_operation
+        .as_ref()
+        .map(|op| op.target_generation().to_string());
       state.last_settlement = Some(settlement.clone());
       state.settlement_owned = false;
       state.reconcile_pending = false;
@@ -603,35 +627,42 @@ impl RestoreGate {
     new_last: Option<RestoreSettlement>,
     operation: Option<&Arc<RestoreOperation>>,
   ) {
-    let removed = {
+    let removed_for_cache = {
       let mut state = self.lock_state();
+      // Revalidate ownership BEFORE clearing any gate state (`R2`).
+      if let Some(target) = operation {
+        let matches_active = state
+          .active_operation
+          .as_ref()
+          .is_some_and(|active| Arc::ptr_eq(target, active));
+        if !matches_active {
+          return;
+        }
+      }
+      let has_durable_settlement = new_last.is_some();
       if let Some(last) = new_last {
-        state.last_settled_operation_id = operation.map(|op| op.id().to_string()).or_else(|| {
-          state
-            .active_operation
-            .as_ref()
-            .map(|op| op.id().to_string())
-        });
+        let settled_op = operation.or(state.active_operation.as_ref());
+        let settled_op_id = settled_op.map(|op| op.id().to_string());
+        let settled_op_gen = settled_op.map(|op| op.target_generation().to_string());
+        state.last_settled_operation_id = settled_op_id;
+        state.last_settled_generation = settled_op_gen;
         state.last_settlement = Some(last);
       }
       state.settlement_owned = false;
       state.reconcile_pending = false;
       state.in_restore = false;
       state.active_worker = None;
-      let matches_active = match (operation, state.active_operation.as_ref()) {
-        (Some(target), Some(active)) => Arc::ptr_eq(target, active),
-        (None, _) => true,
-        _ => false,
-      };
-      let removed = if matches_active {
-        state.active_operation.take()
+      let removed = state.active_operation.take();
+      self.publish_idle_locked(&state);
+      // Only cache durable settlements; unaccepted/duplicate attempts must
+      // never enter `REGISTRY.completed` and shadow an existing record (`R4`).
+      if has_durable_settlement {
+        removed
       } else {
         None
-      };
-      self.publish_idle_locked(&state);
-      removed
+      }
     };
-    if let Some(operation) = removed {
+    if let Some(operation) = removed_for_cache {
       record_completed_status(operation.snapshot());
     }
     self.inner.changed.notify_waiters();

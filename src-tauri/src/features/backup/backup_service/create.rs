@@ -1,4 +1,5 @@
 use super::super::models::{BackupFailure, BackupOutcome, BackupSlot};
+use super::super::restore_service::restore_gate;
 use super::super::validation::quick_check_file;
 use super::gate::backup_gate;
 use super::paths::{backups_dir_for, ensure_backups_dir, partial_path_for, slot_path};
@@ -212,8 +213,25 @@ pub async fn create_backup(
   }
 
   // Serialises whole backups (and the file dance around the VACUUM) and is
-  // the gate a restore or quit interrupts and waits on.
+  // the gate a restore or quit interrupts and waits on. Acquire first so a
+  // restore that holds the backup lease blocks admission here (existing
+  // contract), then refuse if restore settlement is still unresolved in the
+  // gap where the lease is free (`R3`).
   let _gate = backup_gate().acquire().await;
+  if restore_gate().is_restore_in_progress() {
+    logger.warn(
+      "Backup refused: restore in progress",
+      &[
+        ("event", json!("backup_refused")),
+        ("slot", json!(slot.as_str())),
+        ("reason", json!("restore-in-progress")),
+      ],
+    );
+    return Ok(BackupOutcome::Err {
+      reason: BackupFailure::Unavailable,
+      detail: Some("a restore is in progress".to_string()),
+    });
+  }
 
   // One worker job for what used to be two: the mid-migration count and the
   // compacted-output estimate's inputs. The count is a safety gate, so a

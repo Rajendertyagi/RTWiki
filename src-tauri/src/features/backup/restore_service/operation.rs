@@ -876,9 +876,25 @@ pub async fn reconcile_interrupted_restore(
   worker: Option<&Arc<DbWorker>>,
 ) -> RestoreSettlement {
   // Serialize concurrent reconcilers; RAII guard releases on cancel so a
-  // timed-out attempt can never strand the lock. Re-check ledger from scratch.
+  // timed-out attempt can never strand the lock. Revalidate ownership after
+  // acquiring the mutex and again after waiting for blocking work (`R2`) so a
+  // stale reconciler can never affect a newer restore operation.
   let _reconcile_guard = gate.reconcile_mutex().lock().await;
+  if !gate.is_settlement_owned_by(operation) {
+    return operation
+      .settlement()
+      .unwrap_or(RestoreSettlement::Finished(RestoreOutcome::Err(
+        RestoreFailure::AdmissionClosed,
+      )));
+  }
   gate.wait_blocking_idle().await;
+  if !gate.is_settlement_owned_by(operation) {
+    return operation
+      .settlement()
+      .unwrap_or(RestoreSettlement::Finished(RestoreOutcome::Err(
+        RestoreFailure::AdmissionClosed,
+      )));
+  }
 
   let Some(acquired_lease) = backup_gate()
     .lock_after_interrupt(RESTORE_FENCED_CLOSE_DEADLINE)

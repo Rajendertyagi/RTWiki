@@ -248,7 +248,7 @@ pub async fn perform_native_restore_with(
     Some(Arc::clone(&operation)),
   )
   .await;
-  let (effective, lease, test_view) =
+  let (effective, lease, test_view, _settled) =
     settle_native_outcome(&worker, &operation, outcome, deadline).await;
   drop(lease);
   operation.complete(effective);
@@ -1053,9 +1053,10 @@ async fn resolve_maintenance_outcome(
 /// Steps 17-19 settlement for an outcome from the pipeline: calls the single
 /// terminal writer `finish_restore_operation`, promotes a `FencedOpen` worker
 /// ONLY after durable `Failed` persistence (or closes it from `FencedOpen`
-/// without promoting on write failure), and returns `(effective, lease, test_view)`.
-/// The caller publishes `GatePhase`, drops `lease` and calls
-/// `operation.complete(effective)` LAST.
+/// without promoting on write failure), fences and closes the worker on every
+/// `NeedsRecovery` path (`R1`), and returns `(effective, lease, test_view, settled)`.
+/// When `settled` is `false` (closure unconfirmed), the caller MUST retain
+/// gate ownership via `mark_reconcile_pending` instead of publishing.
 async fn settle_native_outcome(
   worker: &Arc<DbWorker>,
   operation: &Arc<RestoreOperation>,
@@ -1065,6 +1066,7 @@ async fn settle_native_outcome(
   RestoreSettlement,
   Option<BackupGuard<'static>>,
   NativeRestoreOutcome,
+  bool,
 ) {
   let (decided, mut worker_state, mut lease, mut test_view) = match outcome {
     NativeRestoreOutcome::Restored {
@@ -1125,6 +1127,8 @@ async fn settle_native_outcome(
   let effective =
     finish_restore_operation_with_lease(restore_gate(), operation, decided.clone(), &mut lease)
       .await;
+  let mut settled = true;
+  let needs_recovery = matches!(&effective, RestoreSettlement::NeedsRecovery { .. });
   if worker.is_fenced_open() {
     let durable_failed = matches!(
       &decided,
@@ -1136,7 +1140,7 @@ async fn settle_native_outcome(
       // Terminal write failed, or promotion refused: fence admission and close
       // FencedOpen -> Closing -> Closed via `close_holding`, NEVER promoting
       // to Running (`G4`, `M1`). Report `Closed` ONLY when `close.closed` is
-      // actually confirmed (`H1`).
+      // actually confirmed (`H1`, `R1`).
       worker.begin_shutdown();
       let close_budget = deadline.min(RESTORE_FENCED_CLOSE_DEADLINE);
       let blocking = restore_gate().begin_blocking();
@@ -1145,17 +1149,38 @@ async fn settle_native_outcome(
       if let Some((_blocking, held)) = returned {
         lease = held;
       }
+      settled = close.closed;
       worker_state = if close.closed {
         JournalWorkerState::Closed
       } else {
         JournalWorkerState::Open
       };
     }
+  } else if needs_recovery {
+    // `R1`: every `NeedsRecovery` path (including terminal-write escalation
+    // while the worker is still `Running`) must fence admission immediately
+    // and confirm worker closure before settlement can release ownership.
+    worker.begin_shutdown();
+    let close_budget = deadline.min(RESTORE_FENCED_CLOSE_DEADLINE);
+    let blocking = restore_gate().begin_blocking();
+    let held = lease.take();
+    let (close, returned) = worker.close_holding(close_budget, (blocking, held)).await;
+    if let Some((_blocking, held)) = returned {
+      lease = held;
+    }
+    settled = close.closed;
+    worker_state = if close.closed {
+      JournalWorkerState::Closed
+    } else {
+      JournalWorkerState::Open
+    };
   }
-  // Store the observable settlement ONLY after the worker transition
-  // (`enable_serving` or verified `close`) has finished (`H4`).
   operation.worker_state(worker_state);
-  operation.store_effective(effective.clone());
+  // Store the observable settlement ONLY after the worker transition
+  // (`enable_serving` or verified `close`) has finished (`H4`, `R1`).
+  if settled {
+    operation.store_effective(effective.clone());
+  }
   if let NativeRestoreOutcome::Failed {
     worker_state: ref mut reported,
     ..
@@ -1163,7 +1188,7 @@ async fn settle_native_outcome(
   {
     *reported = worker_state;
   }
-  (effective, lease, test_view)
+  (effective, lease, test_view, settled)
 }
 
 /// A read of the live database's generation used by tests and the pipeline's
@@ -1329,7 +1354,7 @@ pub(crate) async fn native_restore_task(
 
   // 6. Steps 17-19: single terminal writer, publish, drop lease, complete last.
   restore_gate().publish_settling();
-  let (effective, lease, _view) =
+  let (effective, lease, _view, settled) =
     settle_native_outcome(&worker, &operation, outcome, deadline).await;
   match &effective {
     RestoreSettlement::Finished(RestoreOutcome::Ok { .. }) => {
@@ -1356,6 +1381,15 @@ pub(crate) async fn native_restore_task(
         &[("event", json!("restore_needs_recovery"))],
       );
     }
+  }
+  if !settled {
+    // `R1`: worker closure was not confirmed within budget. Retain
+    // `settlement_owned = true` and mark `reconcile_pending = true` so
+    // shutdown retries reconciliation instead of releasing ownership early.
+    restore_gate().mark_reconcile_pending(&operation);
+    shutdown_signal.cancel();
+    drop(lease);
+    return;
   }
   restore_gate().settle_and_release(effective.clone());
   if !matches!(
@@ -2971,8 +3005,9 @@ mod tests {
       worker_state: JournalWorkerState::Closed,
       lease: None,
     };
-    let (effective, _lease, _view) =
+    let (effective, _lease, _view, settled) =
       settle_native_outcome(&worker, &operation, outcome, Duration::from_secs(10)).await;
+    assert!(settled);
     assert!(matches!(
       effective,
       RestoreSettlement::Finished(RestoreOutcome::Err(RestoreFailure::SwapFailed { .. }))
@@ -3209,8 +3244,9 @@ mod tests {
         worker_state: JournalWorkerState::Reopened,
         lease: Some(lease),
       };
-      let (effective, lease, _view) =
+      let (effective, lease, _view, settled) =
         settle_native_outcome(&settle_worker, &settle_op, outcome, Duration::from_secs(10)).await;
+      assert!(settled);
       restore_gate().settle_and_release(effective.clone());
       drop(lease);
       settle_op.complete(effective);
@@ -3507,5 +3543,246 @@ mod tests {
       .await
       .expect("retry join"));
     assert!(!gate.is_settlement_owned());
+  }
+
+  /// R1: a `NeedsRecovery` settlement while the worker is still `Running` must
+  /// fence admission immediately, retain ownership via `reconcile_pending` when
+  /// closure is unconfirmed, and release ownership only once retry confirms close.
+  #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+  async fn r1_needs_recovery_fences_running_worker_and_retains_ownership_until_close_confirmed() {
+    let _guard = NATIVE_TEST_LOCK.lock().await;
+    let (dir, worker) = fixture("r1-unconfirmed-close").await;
+    let operation = RestoreOperation::with_id(dir.path().to_path_buf(), operation_id());
+    let _permit = restore_gate()
+      .try_acquire(Arc::clone(&worker), Arc::clone(&operation))
+      .expect("admitted");
+    accept_restore_operation(
+      restore_gate(),
+      &worker,
+      dir.path().to_path_buf(),
+      &operation,
+      Some("rtwiki-backup-daily".to_string()),
+    )
+    .await
+    .expect("accepted");
+
+    // Hold the running worker thread inside a job so bounded close times out.
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel::<()>();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let held_worker = Arc::clone(&worker);
+    let blocker_job = tokio::spawn(async move {
+      let _ = held_worker
+        .submit(move |_conn| {
+          let _ = entered_tx.send(());
+          let _ = release_rx.recv();
+          Ok(())
+        })
+        .await;
+    });
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while entered_rx.try_recv().is_err() {
+      assert!(tokio::time::Instant::now() < deadline);
+      tokio::task::yield_now().await;
+    }
+
+    let lease = backup_gate()
+      .lock_after_interrupt(Duration::from_secs(5))
+      .await
+      .expect("lease");
+    let outcome = NativeRestoreOutcome::NeedsRecovery {
+      detail: "simulated recovery on running worker".to_string(),
+      lease: Some(lease),
+    };
+    let (_effective, lease, _view, settled) =
+      settle_native_outcome(&worker, &operation, outcome, Duration::from_millis(30)).await;
+    assert!(!settled, "unconfirmed close must NOT report settled (R1)");
+    assert!(
+      worker.is_shutdown(),
+      "NeedsRecovery must immediately fence a Running worker (R1)"
+    );
+    assert!(
+      operation.settlement().is_none(),
+      "unconfirmed close must NOT expose terminal settlement prematurely (R1/H4)"
+    );
+    restore_gate().mark_reconcile_pending(&operation);
+    drop(lease);
+    assert!(
+      restore_gate().is_settlement_owned(),
+      "ownership must remain held until worker closure is confirmed (R1)"
+    );
+
+    // Release the worker job; retry reconciliation confirms closure and settles.
+    release_tx.send(()).expect("release worker job");
+    blocker_job.await.expect("blocker job done");
+    assert!(restore_gate()
+      .join_restore_task(Duration::from_secs(10))
+      .await
+      .expect("retry join"));
+    assert!(!restore_gate().is_settlement_owned());
+    assert!(matches!(
+      operation.settlement(),
+      Some(RestoreSettlement::NeedsRecovery { .. })
+    ));
+  }
+
+  /// R2: a waiting reconciler and a stale `release_to_idle` call for an earlier
+  /// operation must never clobber a newer active restore operation.
+  #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+  async fn r2_stale_reconciler_and_release_to_idle_do_not_clobber_newer_operation() {
+    let _guard = NATIVE_TEST_LOCK.lock().await;
+    let (dir1, worker1) = fixture("r2-stale-op1").await;
+    let (dir2, worker2) = fixture("r2-active-op2").await;
+    let gate = RestoreGate::new();
+    let op1 = RestoreOperation::with_id(dir1.path().to_path_buf(), operation_id());
+    let _permit1 = gate
+      .try_acquire(Arc::clone(&worker1), Arc::clone(&op1))
+      .expect("op1 admitted");
+
+    // Hold `reconcile_mutex` so a stale reconciler for `op1` parks behind it.
+    let reconcile_hold = gate.reconcile_mutex().lock().await;
+    let stale_gate = gate.clone();
+    let stale_op = Arc::clone(&op1);
+    let stale_worker = Arc::clone(&worker1);
+    let stale_task = tokio::spawn(async move {
+      reconcile_interrupted_restore(&stale_gate, &stale_op, Some(&stale_worker)).await
+    });
+    tokio::task::yield_now().await;
+
+    // Release `op1` and start a brand-new `op2`.
+    gate.release_to_idle(None, Some(&op1));
+    let op2 = RestoreOperation::with_id(dir2.path().to_path_buf(), operation_id());
+    let _permit2 = gate
+      .try_acquire(Arc::clone(&worker2), Arc::clone(&op2))
+      .expect("op2 admitted");
+
+    // Stale `release_to_idle` for `op1` must be a complete no-op while `op2` owns the gate.
+    gate.release_to_idle(None, Some(&op1));
+    assert!(gate.is_settlement_owned_by(&op2));
+    assert!(gate.is_restore_in_progress());
+    assert_eq!(gate.phase(), GatePhase::Restoring);
+
+    // Unblock the waiting stale reconciler for `op1`; it must revalidate and exit untouched.
+    drop(reconcile_hold);
+    let _ = stale_task.await.expect("stale reconciler exited");
+    assert!(gate.is_settlement_owned_by(&op2));
+    assert!(gate.is_restore_in_progress());
+    assert_eq!(gate.phase(), GatePhase::Restoring);
+    assert!(!worker2.is_shutdown());
+
+    gate.release_to_idle(None, Some(&op2));
+  }
+
+  /// R3: an ordinary backup attempted while a restore still owns settlement
+  /// (even when `backup_gate()` itself is free during the cancel/reconcile gap)
+  /// must be refused until settlement releases ownership.
+  #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+  async fn r3_backup_refused_during_unresolved_restore_reconciliation_gap() {
+    let _guard = NATIVE_TEST_LOCK.lock().await;
+    let (dir, worker) = fixture("r3-backup-fence").await;
+    let operation = RestoreOperation::with_id(dir.path().to_path_buf(), operation_id());
+    let _permit = restore_gate()
+      .try_acquire(Arc::clone(&worker), Arc::clone(&operation))
+      .expect("admitted");
+
+    // Backup gate is NOT held here (simulating the gap after a cancelled
+    // blocking closure drops its lease and before reconciliation re-acquires it).
+    let logger = create_console_logger();
+    let outcome = create_backup(
+      &worker,
+      dir.path(),
+      crate::features::backup::models::BackupSlot::Daily,
+      logger.as_ref(),
+    )
+    .await
+    .expect("classified backup refusal");
+    assert!(matches!(
+      outcome,
+      crate::features::backup::models::BackupOutcome::Err {
+        reason: crate::features::backup::models::BackupFailure::Unavailable,
+        ..
+      }
+    ));
+
+    // Once restore releases ownership, ordinary backups are admitted again.
+    restore_gate().release_pre_acceptance(&operation);
+    let after = create_backup(
+      &worker,
+      dir.path(),
+      crate::features::backup::models::BackupSlot::Daily,
+      logger.as_ref(),
+    )
+    .await
+    .expect("backup runs after release");
+    assert!(after.is_ok());
+  }
+
+  /// R4: an unaccepted duplicate `operation_id` attempt must neither wake via
+  /// an earlier attempt's settlement in waiter fallback nor shadow the earlier
+  /// durable operation in `live_restore_status`.
+  #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+  async fn r4_unaccepted_duplicate_id_neither_wakes_with_prior_settlement_nor_shadows_status_cache()
+  {
+    let _guard = NATIVE_TEST_LOCK.lock().await;
+    let (dir, worker) = fixture("r4-duplicate-identity").await;
+    let shared_id = operation_id();
+
+    // Settle `op1` durably with `NeedsRecovery`.
+    let op1 = RestoreOperation::with_id(dir.path().to_path_buf(), shared_id.clone());
+    let _permit1 = restore_gate()
+      .try_acquire(Arc::clone(&worker), Arc::clone(&op1))
+      .expect("op1 admitted");
+    accept_restore_operation(
+      restore_gate(),
+      &worker,
+      dir.path().to_path_buf(),
+      &op1,
+      Some("rtwiki-backup-daily".to_string()),
+    )
+    .await
+    .expect("op1 accepted");
+    let settled1 = RestoreSettlement::NeedsRecovery {
+      detail: "op1 durable needs_recovery".to_string(),
+    };
+    let _ = super::super::operation::finish_restore_operation(&op1, settled1.clone()).await;
+    op1.store_effective(settled1.clone());
+    restore_gate().settle_and_release(settled1.clone());
+    op1.complete(settled1);
+
+    let cached_before = super::super::operation::live_restore_status(Some(&shared_id))
+      .expect("op1 cached in completed status");
+    assert_eq!(cached_before.stage, RestoreStage::NeedsRecovery);
+
+    // Reconcile an unaccepted duplicate `op2` reusing `shared_id`.
+    let op2 = RestoreOperation::with_id(dir.path().to_path_buf(), shared_id.clone());
+    assert_ne!(op1.target_generation(), op2.target_generation());
+    let _permit2 = restore_gate()
+      .try_acquire(Arc::clone(&worker), Arc::clone(&op2))
+      .expect("op2 admitted");
+    let settled2 = reconcile_interrupted_restore(restore_gate(), &op2, Some(&worker)).await;
+    assert!(matches!(
+      settled2,
+      RestoreSettlement::Finished(RestoreOutcome::Err(RestoreFailure::AdmissionClosed))
+    ));
+
+    // `op2` must NOT have entered `REGISTRY.completed` or shadowed `op1`.
+    let cached_after = super::super::operation::live_restore_status(Some(&shared_id))
+      .expect("op1 still visible in completed status");
+    assert_eq!(cached_after.stage, RestoreStage::NeedsRecovery);
+
+    // Waiter fallback (`wake_completed_last_operation`) must check exact
+    // `(operation_id, target_generation)` and NOT wake `op3` with `op1`'s settlement.
+    let op3 = RestoreOperation::with_id(dir.path().to_path_buf(), shared_id.clone());
+    let _permit3 = restore_gate()
+      .try_acquire(Arc::clone(&worker), Arc::clone(&op3))
+      .expect("op3 admitted");
+    restore_gate().release_pre_acceptance(&op3);
+    assert!(restore_gate()
+      .join_restore_task(Duration::from_secs(1))
+      .await
+      .expect("join idle"));
+    assert!(
+      op3.settlement().is_none(),
+      "waiter fallback must not wake op3 with op1's settlement (R4)"
+    );
   }
 }
