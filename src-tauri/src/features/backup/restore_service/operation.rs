@@ -16,6 +16,7 @@ use super::ledger::{
 use super::types::{RestoreFailure, RestoreOutcome, RESTORE_FENCED_CLOSE_DEADLINE};
 use crate::core::config::DATABASE_FILENAME;
 use crate::core::db::DbWorker;
+use crate::features::backup::BackupGuard;
 use crate::features::settings::repo::{
   new_generation, read_generation_strict, GENERATION_BASELINE,
 };
@@ -591,13 +592,36 @@ fn legacy_begin_restore_operation_blocking(
 /// 3. durable `accepted` row write in guarded blocking work.
 ///
 /// Every `spawn_blocking` call registers its `RestoreBlockingGuard` **before**
-/// spawning and moves it into the closure (`G2`).
+/// spawning and moves both the guard and any held `BackupGuard` into the
+/// closure so async cancellation cannot drop the lease while `record_accepted`
+/// is still running (`G2`, `S-2`).
+#[cfg(test)]
 pub(crate) async fn accept_restore_operation(
   gate: &RestoreGate,
   worker: &Arc<DbWorker>,
   data_dir: PathBuf,
   operation: &Arc<RestoreOperation>,
   candidate_filename: Option<String>,
+) -> Result<RestoreOperationRecord, BeginRestoreError> {
+  let mut no_lease = None;
+  accept_restore_operation_with_lease(
+    gate,
+    worker,
+    data_dir,
+    operation,
+    candidate_filename,
+    &mut no_lease,
+  )
+  .await
+}
+
+pub(crate) async fn accept_restore_operation_with_lease(
+  gate: &RestoreGate,
+  worker: &Arc<DbWorker>,
+  data_dir: PathBuf,
+  operation: &Arc<RestoreOperation>,
+  candidate_filename: Option<String>,
+  lease: &mut Option<BackupGuard<'static>>,
 ) -> Result<RestoreOperationRecord, BeginRestoreError> {
   if let Some(name) = &candidate_filename {
     if resolve_backup_candidate(&data_dir, name).is_err() {
@@ -613,36 +637,42 @@ pub(crate) async fn accept_restore_operation(
   let operation_id = operation.id().to_string();
   let check_dir = data_dir.clone();
   let check_id = operation_id.clone();
-  // Pre-spawn blocking guard: raised before `spawn_blocking` is called.
+  // Pre-spawn blocking guard + lease handoff: neither can drop early on abort.
+  let held = lease.take();
   let blocking = gate.begin_blocking();
-  let ledger = tokio::task::spawn_blocking(move || {
+  let (check_result, held) = tokio::task::spawn_blocking(move || {
     let _guard = blocking;
-    let ledger = ControlLedger::open_existing(&check_dir)
-      .map_err(|detail| BeginRestoreError::HistoryUnavailable { detail })?;
-    match ledger.find(&check_id) {
-      Ok(Some(_)) => {
-        return Err(BeginRestoreError::Duplicate {
-          operation_id: check_id.clone(),
-        })
+    let result = (|| {
+      let ledger = ControlLedger::open_existing(&check_dir)
+        .map_err(|detail| BeginRestoreError::HistoryUnavailable { detail })?;
+      match ledger.find(&check_id) {
+        Ok(Some(_)) => {
+          return Err(BeginRestoreError::Duplicate {
+            operation_id: check_id.clone(),
+          })
+        }
+        Ok(None) => {}
+        Err(detail) => return Err(BeginRestoreError::HistoryUnavailable { detail }),
       }
-      Ok(None) => {}
-      Err(detail) => return Err(BeginRestoreError::HistoryUnavailable { detail }),
-    }
-    match ledger.newest_unresolved() {
-      Ok(Some(active)) => {
-        return Err(BeginRestoreError::Overlapping {
-          operation_id: active.operation_id,
-        })
+      match ledger.newest_unresolved() {
+        Ok(Some(active)) => {
+          return Err(BeginRestoreError::Overlapping {
+            operation_id: active.operation_id,
+          })
+        }
+        Ok(None) => {}
+        Err(detail) => return Err(BeginRestoreError::HistoryUnavailable { detail }),
       }
-      Ok(None) => {}
-      Err(detail) => return Err(BeginRestoreError::HistoryUnavailable { detail }),
-    }
-    Ok(ledger)
+      Ok(ledger)
+    })();
+    (result, held)
   })
   .await
   .map_err(|err| BeginRestoreError::HistoryUnavailable {
     detail: format!("the restore acceptance check task failed: {err}"),
-  })??;
+  })?;
+  *lease = held;
+  let ledger = check_result?;
 
   // `O` is read on the live DbWorker while admission and the lease are held.
   let original = worker
@@ -665,17 +695,21 @@ pub(crate) async fn accept_restore_operation(
     &now_string(),
   );
   let record_for_write = record.clone();
+  let held = lease.take();
   let blocking = gate.begin_blocking();
-  tokio::task::spawn_blocking(move || {
+  let (write_result, held) = tokio::task::spawn_blocking(move || {
     let _guard = blocking;
-    ledger
+    let result = ledger
       .record_accepted(&record_for_write)
-      .map_err(|err| BeginRestoreError::HistoryUnavailable { detail: err.0 })
+      .map_err(|err| BeginRestoreError::HistoryUnavailable { detail: err.0 });
+    (result, held)
   })
   .await
   .map_err(|err| BeginRestoreError::HistoryUnavailable {
     detail: format!("the restore acceptance write task failed: {err}"),
-  })??;
+  })?;
+  *lease = held;
+  write_result?;
 
   Ok(record)
 }
@@ -823,7 +857,7 @@ pub async fn reconcile_interrupted_restore(
         })),
       };
       if let Some(worker) = worker {
-        close_fenced_without_promoting(worker).await;
+        close_fenced_without_promoting(gate, worker).await;
       }
       operation.store_effective(settlement.clone());
       gate.release_to_idle(Some(settlement.clone()), Some(operation));
@@ -833,7 +867,7 @@ pub async fn reconcile_interrupted_restore(
     Ok(Some(_)) => {
       // Case (3): accepted but unresolved record -> write NeedsRecovery once.
       if let Some(worker) = worker {
-        close_fenced_without_promoting(worker).await;
+        close_fenced_without_promoting(gate, worker).await;
       }
       let decided = RestoreSettlement::NeedsRecovery {
         detail: "the restore task ended before recording a settlement; needs_recovery was recorded"
@@ -846,11 +880,10 @@ pub async fn reconcile_interrupted_restore(
     }
     Ok(None) => {
       // Case (1): missing `accepted` record -> no terminal write, preserve
-      // prior `last` on the gate, complete waiters locally as cancelled.
-      let prior_last = gate.last_settlement();
+      // prior `last` on the gate atomically, complete waiters locally as cancelled.
       let cancelled =
         RestoreSettlement::Finished(RestoreOutcome::Err(RestoreFailure::AdmissionClosed));
-      gate.release_to_idle(prior_last, Some(operation));
+      gate.release_to_idle(None, Some(operation));
       operation.complete(cancelled.clone());
       cancelled
     }
@@ -858,11 +891,19 @@ pub async fn reconcile_interrupted_restore(
 }
 
 /// Closes a `FencedOpen` worker cleanly (`FencedOpen -> Closing -> Closed`)
-/// without ever promoting it to `Running`. A worker in any other state is
-/// left untouched.
-async fn close_fenced_without_promoting(worker: &Arc<DbWorker>) {
+/// without ever promoting it to `Running`. Runs under a pre-spawn
+/// `RestoreBlockingGuard` so cancelling reconciliation on timeout cannot let a
+/// retry's `wait_blocking_idle()` pass while the close is still running (`S-1`).
+async fn close_fenced_without_promoting(gate: &RestoreGate, worker: &Arc<DbWorker>) {
   if worker.is_fenced_open() {
-    let _close = worker.close(RESTORE_FENCED_CLOSE_DEADLINE).await;
+    let close_worker = Arc::clone(worker);
+    let handle = tokio::runtime::Handle::current();
+    let blocking = gate.begin_blocking();
+    let _ = tokio::task::spawn_blocking(move || {
+      let _guard = blocking;
+      handle.block_on(close_worker.close(RESTORE_FENCED_CLOSE_DEADLINE))
+    })
+    .await;
   }
 }
 

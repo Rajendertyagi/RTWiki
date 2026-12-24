@@ -276,15 +276,19 @@ impl RestoreGate {
         restore_in_progress: true,
       })?;
     if let Some(handle) = guard.as_ref() {
-      let settled_and_free = {
+      let (settled_and_free, last_operation) = {
         let state = self.lock_state();
-        !state.settlement_owned && self.inner.phase_tx.borrow().is_settled()
+        (
+          !state.settlement_owned && self.inner.phase_tx.borrow().is_settled(),
+          state.last_operation.clone(),
+        )
       };
       if !handle.is_finished() || !settled_and_free {
         return Err(RestoreStillRunning {
           restore_in_progress: true,
         });
       }
+      self.wake_completed_last_operation(last_operation);
       *guard = None;
     }
     Ok(guard)
@@ -347,6 +351,21 @@ impl RestoreGate {
     &self.inner.reconcile_lock
   }
 
+  /// Wakes any waiter parked on `last_operation` when settlement ownership was
+  /// already released (`!settlement_owned`), so neither panic reconciliation
+  /// (`M-A2`) nor reaping a finished handle for a subsequent restore (`S-3`)
+  /// can strand an `operation.wait()` caller.
+  fn wake_completed_last_operation(&self, last_operation: Option<Arc<RestoreOperation>>) {
+    if let Some(operation) = last_operation {
+      if let Some(settlement) = operation
+        .settlement()
+        .or_else(|| self.inner.phase_tx.borrow().last_settlement().cloned())
+      {
+        operation.complete(settlement);
+      }
+    }
+  }
+
   async fn reconcile_owned_restore(&self, budget: Duration) -> bool {
     let (operation, worker, settlement_owned, last_operation) = {
       let state = self.lock_state();
@@ -358,19 +377,7 @@ impl RestoreGate {
       )
     };
     if !settlement_owned {
-      // The task published its settlement and released ownership before
-      // panicking, but may have been interrupted before `operation.complete`.
-      // `finish_restore_operation` may have already stored the settlement via
-      // `store_effective` without notifying waiters, so always call `complete`
-      // to wake any parked `wait()` callers (`M-A2`).
-      if let Some(operation) = last_operation {
-        if let Some(settlement) = operation
-          .settlement()
-          .or_else(|| self.inner.phase_tx.borrow().last_settlement().cloned())
-        {
-          operation.complete(settlement);
-        }
-      }
+      self.wake_completed_last_operation(last_operation);
       return true;
     }
     let Some(operation) = operation else {
@@ -428,9 +435,25 @@ impl RestoreGate {
   /// Whether a finished handle in the slot can be reaped synchronously by
   /// route registration. A panicked native task never clears `settlement_owned`
   /// (guard `Drop` does not), so its unreconciled handle is never reaped here.
+  /// When reapable, also wakes any waiter still parked on `last_operation`
+  /// from the `M-A2` post-release panic window (`S-3`).
   pub fn is_slot_handle_reapable(&self, handle: &tokio::task::JoinHandle<()>) -> bool {
-    let state = self.lock_state();
-    !state.settlement_owned && self.inner.phase_tx.borrow().is_settled() && handle.is_finished()
+    let (reapable, last_operation) = {
+      let state = self.lock_state();
+      let reapable = !state.settlement_owned
+        && self.inner.phase_tx.borrow().is_settled()
+        && handle.is_finished();
+      let last_operation = if reapable {
+        state.last_operation.clone()
+      } else {
+        None
+      };
+      (reapable, last_operation)
+    };
+    if reapable {
+      self.wake_completed_last_operation(last_operation);
+    }
+    reapable
   }
 
   pub(crate) fn track_legacy_operation(&self, operation: Arc<RestoreOperation>) {

@@ -25,9 +25,11 @@ use super::file_ops::{file_size_and_sha256, RestoreFileOps};
 use super::gate::{restore_gate, RestoreAdmission};
 use super::generation::{read_generation_file, write_generation_into_candidate, GenerationState};
 use super::ledger::{ControlLedger, LedgerStage, RestoreOperationRecord};
+#[cfg(test)]
+use super::operation::accept_restore_operation;
 use super::operation::{
-  accept_restore_operation, finish_restore_operation, BeginRestoreError, JournalWorkerState,
-  RestoreOperation, RestoreSettlement, RestoreStage,
+  accept_restore_operation_with_lease, finish_restore_operation, BeginRestoreError,
+  JournalWorkerState, RestoreOperation, RestoreSettlement, RestoreStage,
 };
 use super::staging::{stage_backup, StageFailure, StagedCandidate};
 use super::types::{
@@ -84,9 +86,9 @@ pub enum NativeRestoreOutcome {
   Failed {
     detail: String,
     reopen_error: Option<String>,
-    /// The worker's real state after the failure: untouched and serving, or
-    /// closed and successfully reopened. A failed reopen settles as
-    /// [`Self::NeedsRecovery`] instead, so `Closed` is never reported here.
+    /// The worker's real state after the failure: untouched and serving
+    /// (`Open`), closed and successfully reopened (`Reopened`), or `Closed`
+    /// when durable `Failed` succeeded but `enable_serving()` failed (`M-A1`).
     worker_state: JournalWorkerState,
     /// The backup lease, held continuously since step 4 and dropped last.
     lease: Option<BackupGuard<'static>>,
@@ -212,12 +214,14 @@ pub async fn perform_native_restore_with(
       lease: None,
     };
   }
-  let record = match accept_restore_operation(
+  let mut lease = Some(lease);
+  let record = match accept_restore_operation_with_lease(
     restore_gate(),
     &worker,
     data_dir.clone(),
     &operation,
     Some(filename),
+    &mut lease,
   )
   .await
   {
@@ -237,7 +241,7 @@ pub async fn perform_native_restore_with(
     data_dir,
     record,
     preserved,
-    lease,
+    lease.expect("backup lease held through acceptance"),
     logger,
     ops,
     deadline,
@@ -1302,13 +1306,16 @@ pub(crate) async fn native_restore_task(
   }
 
   // 3. Durable acceptance reads `O` through `worker.submit` while admission
-  //    and the backup lease are held.
-  let record = match accept_restore_operation(
+  //    and the backup lease are held (lease moves into the blocking closures
+  //    so async abort cannot release it mid-`record_accepted`, `S-2`).
+  let mut lease = Some(lease);
+  let record = match accept_restore_operation_with_lease(
     restore_gate(),
     &worker,
     data_dir.clone(),
     &operation,
     Some(filename),
+    &mut lease,
   )
   .await
   {
@@ -1330,7 +1337,7 @@ pub(crate) async fn native_restore_task(
     data_dir,
     record,
     preserved,
-    lease,
+    lease.expect("backup lease held through acceptance"),
     logger.clone(),
     ops,
     deadline,
