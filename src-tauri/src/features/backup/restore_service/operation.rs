@@ -879,29 +879,10 @@ pub(crate) async fn finish_restore_operation_with_lease(
     }
     let write_res: Result<Option<RestoreSettlement>, String> = (|| {
       let ledger = ControlLedger::open_existing(&data_dir).map_err(|err| err.to_string())?;
-      match ledger.record_terminal(&operation_id, terminal, detail.as_deref(), &now_string()) {
-        Ok(true) => Ok(None),
-        Ok(false) => {
-          // An immutable terminal record already existed (`G-A3`): adopt the
-          // persisted settlement instead of returning the attempted value.
-          let existing = ledger
-            .find(&operation_id)?
-            .ok_or_else(|| "existing terminal restore record could not be read back".to_string())?;
-          Ok(Some(settlement_from_terminal_record(&data_dir, &existing)))
-        }
-        Err(write_err) => {
-          // Even when the existing immutable terminal record has a conflicting
-          // terminal stage (`succeeded` vs `failed` vs `needs_recovery`), the
-          // authoritative-settlement contract (`G-A3`) adopts the persisted
-          // record instead of taking the write-error path.
-          if let Ok(Some(existing)) = ledger.find(&operation_id) {
-            if existing.stage.is_settled() || existing.stage == LedgerStage::NeedsRecovery {
-              return Ok(Some(settlement_from_terminal_record(&data_dir, &existing)));
-            }
-          }
-          Err(write_err.0)
-        }
-      }
+      let existing = ledger
+        .record_or_adopt_terminal(&operation_id, terminal, detail.as_deref(), &now_string())
+        .map_err(|err| err.0)?;
+      Ok(existing.map(|record| settlement_from_terminal_record(&data_dir, &record)))
     })();
     (write_res, held)
   })
@@ -1005,9 +986,14 @@ pub async fn reconcile_interrupted_restore(
       lease = held;
       Err(detail)
     }
-    Err(join) => Err(format!(
-      "the ledger reconciliation read task failed: {join}"
-    )),
+    Err(join) => {
+      // Abnormal blocking-task completion dropped the backup lease: never
+      // close or release settlement ownership without confirmed lease
+      // ownership; keep `settlement_owned = true` for retry.
+      return RestoreSettlement::NeedsRecovery {
+        detail: format!("the ledger reconciliation read task failed: {join}"),
+      };
+    }
   };
 
   match ledger_read {
@@ -1067,6 +1053,12 @@ pub async fn reconcile_interrupted_restore(
       };
       let effective =
         finish_restore_operation_with_lease(gate, operation, decided, &mut lease).await;
+      if lease.is_none() {
+        // Terminal-write blocking task panicked and dropped the backup lease:
+        // keep `settlement_owned = true` so reconciliation retries under a
+        // reacquired lease rather than releasing ownership without one.
+        return effective;
+      }
       gate.release_to_idle(Some(effective.clone()), Some(operation));
       drop(lease);
       operation.complete(effective.clone());
@@ -1093,6 +1085,9 @@ async fn close_worker_for_recovery(
   worker: &Arc<DbWorker>,
   lease: &mut Option<BackupGuard<'static>>,
 ) -> bool {
+  if lease.is_none() {
+    return false;
+  }
   worker.begin_shutdown();
   let blocking = gate.begin_blocking();
   let held = lease.take();
@@ -1102,7 +1097,7 @@ async fn close_worker_for_recovery(
   if let Some((_blocking, held)) = returned {
     *lease = held;
   }
-  close.closed
+  close.closed && lease.is_some()
 }
 
 /// Records a completed snapshot in the bounded history cache.

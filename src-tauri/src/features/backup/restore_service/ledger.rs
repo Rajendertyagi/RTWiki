@@ -1309,6 +1309,82 @@ impl ControlLedger {
     )
   }
 
+  /// Atomically records a terminal stage or adopts an already-persisted
+  /// immutable terminal record inside one `BEGIN IMMEDIATE` transaction.
+  ///
+  /// Enforces the authoritative-settlement rule centrally: if `operation_id`
+  /// already holds any terminal stage (`succeeded`, `failed`, or
+  /// `needs_recovery`), commits without rewriting or tripping the ledger
+  /// write-failure latch and returns `Ok(Some(existing))`. Otherwise writes
+  /// the new terminal record and returns `Ok(None)`.
+  pub fn record_or_adopt_terminal(
+    &self,
+    operation_id: &str,
+    stage: LedgerStage,
+    detail: Option<&str>,
+    now: &str,
+  ) -> Result<Option<RestoreOperationRecord>, LedgerWriteError> {
+    if !stage.is_settled() && stage != LedgerStage::NeedsRecovery {
+      return Err(LedgerWriteError(format!(
+        "'{stage}' is not a terminal restore stage"
+      )));
+    }
+    let condition =
+      format!("stage NOT IN ('succeeded', 'failed', 'needs_recovery') AND {NOT_IN_RECOVERY}");
+    let evidence = if stage == LedgerStage::Succeeded {
+      " AND preserved_filename IS NOT NULL AND preserved_sha256 IS NOT NULL \
+       AND preserved_size IS NOT NULL \
+       AND phase IN ('restoring', 'verifying', 'recovering')"
+    } else {
+      ""
+    };
+    let select_sql =
+      format!("SELECT {SELECT_COLUMNS} FROM restore_operations WHERE operation_id = ?1");
+    let update_sql = format!(
+      "UPDATE restore_operations SET stage = ?2, detail = COALESCE(?3, detail), updated_at = ?4 \
+       WHERE operation_id = ?1 AND {condition}{evidence}"
+    );
+    self.write("the restore outcome could not be recorded", |conn| {
+      conn.execute_batch("BEGIN IMMEDIATE")?;
+      let outcome = (|| -> rusqlite::Result<Option<RestoreOperationRecord>> {
+        if let Some(existing) = conn
+          .query_row(&select_sql, params![operation_id], row_to_record)
+          .optional()?
+        {
+          if existing.stage.is_settled() || existing.stage == LedgerStage::NeedsRecovery {
+            return Ok(Some(existing));
+          }
+        }
+        let changed = conn.execute(
+          &update_sql,
+          params![operation_id, stage.as_str(), detail, now],
+        )?;
+        if changed == 0 {
+          return Err(rusqlite::Error::QueryReturnedNoRows);
+        }
+        conn.execute(
+          "DELETE FROM restore_operations WHERE stage IN ('succeeded', 'failed') AND \
+             operation_id NOT IN (SELECT operation_id FROM restore_operations \
+               WHERE stage IN ('succeeded', 'failed') ORDER BY rowid DESC LIMIT ?1) AND \
+             operation_id NOT IN (SELECT operation_id FROM restore_operations \
+               WHERE stage = 'succeeded' ORDER BY rowid DESC LIMIT 1)",
+          params![RESTORE_CONTROL_RETAINED_OPERATIONS as i64],
+        )?;
+        Ok(None)
+      })();
+      match outcome {
+        Ok(existing) => {
+          conn.execute_batch("COMMIT")?;
+          Ok(existing)
+        }
+        Err(err) => {
+          let _ = conn.execute_batch("ROLLBACK");
+          Err(err)
+        }
+      }
+    })
+  }
+
   /// Resolves an operation the reconciliation matrix proved: a
   /// `needs_recovery` record is waiting for exactly this, while a settled record
   /// is never overwritten. It is also the only exit for an operation frozen in

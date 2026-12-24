@@ -1196,10 +1196,17 @@ async fn settle_native_outcome(
     ),
   };
 
-  // Move the backup lease into `record_terminal`'s blocking closure (`C2`).
+  // Move the backup lease into terminal persistence's blocking closure (`C2`).
+  let had_lease = lease.is_some();
   let effective =
     finish_restore_operation_with_lease(restore_gate(), operation, decided.clone(), &mut lease)
       .await;
+  if had_lease && lease.is_none() {
+    // Central ownership rule: if terminal persistence panicked and dropped the
+    // backup lease, never promote or close without confirmed lease ownership;
+    // return `settled = false` so the caller routes through reconciliation.
+    return (effective, None, test_view, false);
+  }
   let mut settled = true;
   let needs_recovery = matches!(&effective, RestoreSettlement::NeedsRecovery { .. });
   if worker.is_fenced_open() {
@@ -1213,7 +1220,7 @@ async fn settle_native_outcome(
       // Terminal write failed, or promotion refused: fence admission and close
       // FencedOpen -> Closing -> Closed via `close_holding`, NEVER promoting
       // to Running (`G4`, `M1`). Report `Closed` ONLY when `close.closed` is
-      // actually confirmed (`H1`, `R1`).
+      // actually confirmed (`H1`, `R1`) AND lease ownership is still held.
       worker.begin_shutdown();
       let close_budget = deadline.min(RESTORE_FENCED_CLOSE_DEADLINE);
       let blocking = restore_gate().begin_blocking();
@@ -1222,7 +1229,7 @@ async fn settle_native_outcome(
       if let Some((_blocking, held)) = returned {
         lease = held;
       }
-      settled = close.closed;
+      settled = close.closed && (!had_lease || lease.is_some());
       worker_state = if close.closed {
         JournalWorkerState::Closed
       } else {
@@ -1241,13 +1248,14 @@ async fn settle_native_outcome(
     if let Some((_blocking, held)) = returned {
       lease = held;
     }
-    settled = close.closed;
+    settled = close.closed && (!had_lease || lease.is_some());
     worker_state = if close.closed {
       JournalWorkerState::Closed
     } else {
       JournalWorkerState::Open
     };
   }
+  settled = settled && (!had_lease || lease.is_some());
   operation.worker_state(worker_state);
   // `A-F3`: do NOT call `operation.store_effective` here. Terminal completion
   // becomes observable to `operation.settlement()` and `operation.wait()` ONLY
@@ -1440,39 +1448,27 @@ pub(crate) async fn native_restore_task(
   )
   .await;
 
-  // 6. Steps 17-19: if an abnormal blocking-task completion dropped the backup
-  // lease (`G-A1`), never run normal finalization without lease ownership;
-  // route directly through the existing interrupted-restore reconciliation
-  // (blocking idle -> lease reacquisition -> verified worker close -> durable
-  // terminal settlement).
-  if matches!(
+  // 6. Steps 17-19: central ownership rule -- never settle without confirmed
+  // backup-lease ownership. Any lost lease (whether during the pipeline,
+  // terminal persistence, or worker closure) routes through the existing
+  // interrupted-restore reconciliation (blocking idle -> lease reacquisition
+  // -> verified worker close -> durable terminal settlement).
+  restore_gate().publish_settling();
+  let lost_in_pipeline = matches!(
     &outcome,
     NativeRestoreOutcome::NeedsRecovery { lease: None, .. }
-  ) {
-    restore_gate().publish_settling();
-    let effective = reconcile_interrupted_restore(restore_gate(), &operation, Some(&worker)).await;
-    if matches!(effective, RestoreSettlement::NeedsRecovery { .. }) {
-      logger.error(
-        "Restore needs recovery",
-        &[("event", json!("restore_needs_recovery"))],
-      );
-    }
-    if restore_gate().is_settlement_owned_by(&operation) {
-      restore_gate().mark_reconcile_pending(&operation);
-      shutdown_signal.cancel();
-    } else if !matches!(
-      effective,
-      RestoreSettlement::Finished(RestoreOutcome::Err(_))
-    ) || worker.is_shutdown()
-    {
-      shutdown_signal.cancel();
-    }
+  );
+  if lost_in_pipeline {
+    reconcile_lost_lease_settlement(&worker, &operation, &logger, &shutdown_signal).await;
     return;
   }
 
-  restore_gate().publish_settling();
   let (effective, lease, _view, settled) =
     settle_native_outcome(&worker, &operation, outcome, deadline).await;
+  if lease.is_none() {
+    reconcile_lost_lease_settlement(&worker, &operation, &logger, &shutdown_signal).await;
+    return;
+  }
   match &effective {
     RestoreSettlement::Finished(RestoreOutcome::Ok { .. }) => {
       logger.info(
@@ -1518,6 +1514,33 @@ pub(crate) async fn native_restore_task(
   }
   drop(lease);
   operation.complete(effective);
+}
+
+/// Routes any abnormal lost-lease completion (pipeline, terminal write, or
+/// worker close) through the single existing interrupted-restore reconciliation.
+async fn reconcile_lost_lease_settlement(
+  worker: &Arc<DbWorker>,
+  operation: &Arc<RestoreOperation>,
+  logger: &SharedLogger,
+  shutdown_signal: &CancellationToken,
+) {
+  let effective = reconcile_interrupted_restore(restore_gate(), operation, Some(worker)).await;
+  if matches!(effective, RestoreSettlement::NeedsRecovery { .. }) {
+    logger.error(
+      "Restore needs recovery",
+      &[("event", json!("restore_needs_recovery"))],
+    );
+  }
+  if restore_gate().is_settlement_owned_by(operation) {
+    restore_gate().mark_reconcile_pending(operation);
+    shutdown_signal.cancel();
+  } else if !matches!(
+    effective,
+    RestoreSettlement::Finished(RestoreOutcome::Err(_))
+  ) || worker.is_shutdown()
+  {
+    shutdown_signal.cancel();
+  }
 }
 
 /// Clean pre-acceptance refusal: releases ownership and publishes `Idle { last }`
@@ -4402,7 +4425,80 @@ mod tests {
       !super::super::operation::is_history_unavailable(dir.path()),
       "adopting a conflicting existing terminal record must not latch history_unavailable"
     );
-
+    // Verify the ledger's own process-wide write-failure latch was NOT tripped:
+    // subsequent ledger opens and new restore acceptances remain functional.
+    ControlLedger::open_existing(dir.path())
+      .expect("ledger must remain openable after adopting conflicting terminal record");
     restore_gate().release_to_idle(Some(adopted_conflict), Some(&operation));
+
+    let next_op = RestoreOperation::with_id(dir.path().to_path_buf(), operation_id());
+    let _next_permit = restore_gate()
+      .try_acquire(Arc::clone(&worker), Arc::clone(&next_op))
+      .expect("subsequent restore admission succeeds");
+    accept_restore_operation(
+      restore_gate(),
+      &worker,
+      dir.path().to_path_buf(),
+      &next_op,
+      Some("rtwiki-backup-daily".to_string()),
+    )
+    .await
+    .expect("subsequent restore acceptance succeeds without latched ledger failure");
+    restore_gate().release_to_idle(None, Some(&next_op));
+  }
+
+  /// Central ownership rule: if the terminal-writing blocking task itself
+  /// panics and drops the backup lease, `native_restore_task` must NOT settle
+  /// without a lease; it routes through `reconcile_interrupted_restore` to
+  /// reacquire the lease, confirm worker closure, and settle durably.
+  #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+  async fn g_a1_terminal_write_panic_reconciles_under_reacquired_lease() {
+    let _guard = NATIVE_TEST_LOCK.lock().await;
+    let (dir, worker) = fixture("g-a1-terminal-write-panic").await;
+    let operation = RestoreOperation::with_id(dir.path().to_path_buf(), operation_id());
+    let shutdown_signal = CancellationToken::new();
+    let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
+
+    super::super::operation::install_terminal_write_hook(|| {
+      panic!("simulated terminal-write blocking panic dropping backup lease");
+    });
+
+    let task = tokio::spawn(native_restore_task(
+      Arc::clone(&worker),
+      dir.path().to_path_buf(),
+      "rtwiki-backup-daily".to_string(),
+      create_console_logger(),
+      shutdown_signal.clone(),
+      chrono::Utc::now(),
+      Arc::new(RealRestoreFileOps),
+      Duration::from_secs(10),
+      Duration::from_millis(100),
+      Arc::clone(&operation),
+      reply_tx,
+    ));
+
+    let accepted_id = reply_rx
+      .await
+      .expect("reply channel")
+      .expect("durable acceptance succeeded");
+    assert_eq!(accepted_id, operation.id());
+
+    task.await.expect("native_restore_task settles cleanly");
+    let settled = operation.wait().await;
+    assert!(
+      matches!(settled, RestoreSettlement::NeedsRecovery { .. }),
+      "terminal-write panic must reconcile to durable NeedsRecovery: {settled:?}"
+    );
+    assert!(worker.is_shutdown());
+    assert!(!restore_gate().is_settlement_owned());
+    assert!(shutdown_signal.is_cancelled());
+    assert!(backup_gate().wait_idle(Duration::from_secs(5)).await);
+
+    let persisted = ControlLedger::open_existing(dir.path())
+      .expect("open ledger")
+      .find(&accepted_id)
+      .expect("query ledger")
+      .expect("durable record exists");
+    assert_eq!(persisted.stage, LedgerStage::NeedsRecovery);
   }
 }
