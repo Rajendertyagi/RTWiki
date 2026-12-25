@@ -636,6 +636,11 @@ impl RestoreGate {
     self.lock_state().swapping
   }
 
+  /// Whether two `RestoreGate` handles refer to the same underlying gate.
+  pub fn is_same_gate(&self, other: &Self) -> bool {
+    Arc::ptr_eq(&self.inner, &other.inner)
+  }
+
   pub fn phase(&self) -> GatePhase {
     self.inner.phase_tx.borrow().clone()
   }

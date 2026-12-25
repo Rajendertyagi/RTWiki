@@ -217,6 +217,7 @@ async fn a_restore_in_progress_defers_shutdown_until_it_finishes() {
   let gate = RestoreGate::new();
   let mut options = fx.options(free_port());
   options.restore_gate = Some(gate.clone());
+  options.backup_gate = Some(BackupGate::with_restore_gate(gate.clone()));
   let outcome = Lifecycle::start(options).await.expect("start");
   let StartupOutcome::Started { lifecycle, .. } = outcome else {
     panic!("expected start");
@@ -266,6 +267,7 @@ async fn a_shutdown_that_closed_admission_refuses_a_new_restore() {
   let gate = RestoreGate::new();
   let mut options = fx.options(free_port());
   options.restore_gate = Some(gate.clone());
+  options.backup_gate = Some(BackupGate::with_restore_gate(gate.clone()));
   // The drain pauses the shutdown inside its sequence: admission is already
   // closed and committed when the test tries to start a restore.
   let (entered_tx, entered_rx) = tokio::sync::oneshot::channel::<()>();
@@ -320,6 +322,7 @@ async fn a_restore_admitted_before_shutdown_is_waited_for() {
   let gate = RestoreGate::new();
   let mut options = fx.options(free_port());
   options.restore_gate = Some(gate.clone());
+  options.backup_gate = Some(BackupGate::with_restore_gate(gate.clone()));
   let outcome = Lifecycle::start(options).await.expect("start");
   let StartupOutcome::Started { lifecycle, .. } = outcome else {
     panic!("expected start");
@@ -354,6 +357,7 @@ async fn a_backup_in_flight_is_awaited_and_a_stuck_one_is_reported() {
   let fx = make_fixture();
   let gate = BackupGate::new();
   let mut options = fx.options(free_port());
+  options.restore_gate = Some(gate.restore_gate());
   options.backup_gate = Some(gate.clone());
   let outcome = Lifecycle::start(options).await.expect("start");
   let StartupOutcome::Started { lifecycle, .. } = outcome else {
@@ -391,6 +395,7 @@ async fn a_backup_in_flight_is_awaited_and_a_stuck_one_is_reported() {
   let flushed = Arc::new(AtomicBool::new(false));
   let stopped_accepting = Arc::new(AtomicBool::new(false));
   let mut options = fx.options(free_port());
+  options.restore_gate = Some(gate.restore_gate());
   options.backup_gate = Some(gate.clone());
   let flushed_hook = Arc::clone(&flushed);
   options.flush_shell_settings = Some(Arc::new(move || {
@@ -832,6 +837,7 @@ async fn a_deferred_shutdown_never_runs_the_shell_settings_flush() {
   let gate = RestoreGate::new();
   let mut options = fx.options(free_port());
   options.restore_gate = Some(gate.clone());
+  options.backup_gate = Some(BackupGate::with_restore_gate(gate.clone()));
   let flushed = Arc::new(AtomicBool::new(false));
   let flag = flushed.clone();
   options.flush_shell_settings = Some(Arc::new(move || {
@@ -876,6 +882,7 @@ async fn wait_owners_idle_times_out_without_closing_worker_and_retries_cleanly()
   let fx = make_fixture();
   let gate = BackupGate::new();
   let mut options = fx.options(free_port());
+  options.restore_gate = Some(gate.restore_gate());
   options.backup_gate = Some(gate.clone());
   let outcome = Lifecycle::start(options).await.expect("start");
   let StartupOutcome::Started { lifecycle, .. } = outcome else {

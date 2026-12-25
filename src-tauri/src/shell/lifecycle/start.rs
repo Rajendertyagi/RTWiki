@@ -219,12 +219,20 @@ impl Lifecycle {
     // 7. Backup schedule (stopped first thing at shutdown).
     step(&logger, "backup_schedule", &[]);
     let (restore_gate, backup_gate) = match (restore_gate, backup_gate) {
-      (Some(rg), Some(bg)) => (rg, bg),
+      (Some(rg), Some(bg)) => {
+        debug_assert!(
+          bg.restore_gate().is_same_gate(&rg),
+          "LifecycleOptions::restore_gate and backup_gate must share the same RestoreGate"
+        );
+        // The backup gate's associated restore gate is authoritative so
+        // shutdown and backup admission can never observe different gates.
+        (bg.restore_gate(), bg)
+      }
       (Some(rg), None) => {
         let bg = crate::features::backup::BackupGate::with_restore_gate(rg.clone());
         (rg, bg)
       }
-      (None, Some(bg)) => (crate::features::backup::restore_gate().clone(), bg),
+      (None, Some(bg)) => (bg.restore_gate(), bg),
       (None, None) => (
         crate::features::backup::restore_gate().clone(),
         crate::features::backup::backup_gate().clone(),

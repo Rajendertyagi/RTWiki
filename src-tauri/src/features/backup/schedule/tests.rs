@@ -415,3 +415,116 @@ async fn scheduled_backup_refuses_while_native_restore_is_admitted_and_runs_afte
   let _ = worker.close(Duration::from_secs(5)).await;
   let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// F4: competing in-flight scheduled-backup vs. native-restore contention on an
+/// explicitly paired `(RestoreGate, BackupGate)`: while a scheduled backup is
+/// still active in post-lease bookkeeping, a newly admitted native restore must
+/// wait for the scheduled owner to exit before acquiring the backup lease, and
+/// subsequent due slots (`Weekly`, `Monthly`) must be refused by the active
+/// restore fence.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn native_restore_waits_for_in_flight_scheduled_backup_before_acquiring_lease() {
+  use crate::core::db::DbWorker;
+  use crate::core::logging::create_console_logger;
+  use crate::features::backup::{slot_path, BackupGate, RestoreGate, RestoreOperation};
+  use std::time::Duration;
+
+  let _serial = bookkeeping_test_lock().await;
+  let dir = std::env::temp_dir().join(format!(
+    "rtwiki-schedule-f4-inflight-{}",
+    uuid::Uuid::new_v4()
+  ));
+  std::fs::create_dir_all(&dir).expect("dir");
+  let worker = Arc::new(
+    DbWorker::start_blocking(
+      dir.join("rtwiki.sqlite"),
+      dir.join("attachments"),
+      create_console_logger(),
+    )
+    .expect("worker"),
+  );
+  let restore_gate = RestoreGate::new();
+  let backup_gate = BackupGate::with_restore_gate(restore_gate.clone());
+  let schedule = start_backup_schedule(BackupScheduleOptions {
+    data_dir: dir.clone(),
+    worker: Arc::clone(&worker),
+    logger: create_console_logger(),
+    backup_gate: backup_gate.clone(),
+    check_interval: Some(Duration::from_secs(3_600)),
+    kickoff: Some(Duration::from_secs(3_600)),
+  })
+  .expect("schedule");
+
+  let (reached, release) = runner::install_bookkeeping_barrier(dir.clone());
+  let run_handle = tokio::spawn(async move {
+    schedule.run_due().await;
+    schedule
+  });
+
+  // Slot 1 (`Daily`) finished VACUUM + publish, released the file lease, and
+  // is holding its admitted owner guard inside `record_backup_run`.
+  tokio::time::timeout(Duration::from_secs(10), reached)
+    .await
+    .expect("scheduled backup reached bookkeeping")
+    .expect("reached signal");
+  assert_eq!(backup_gate.admitted_owners(), 1);
+
+  // Admit a competing native restore on the paired RestoreGate.
+  let operation = RestoreOperation::with_id(dir.clone(), "f4-inflight-restore".to_string());
+  let _permit = restore_gate
+    .try_acquire(Arc::clone(&worker), Arc::clone(&operation))
+    .expect("native restore admitted while scheduled backup is in flight");
+
+  // Restore drain must wait while the in-flight scheduled backup owner is active.
+  assert!(
+    !backup_gate
+      .wait_owners_idle(Duration::from_millis(80))
+      .await,
+    "native restore must wait for the in-flight scheduled backup owner to finish"
+  );
+
+  // Release bookkeeping: owner exits cleanly and restore can acquire the lease.
+  release.send(()).expect("release bookkeeping");
+  assert!(
+    backup_gate.wait_owners_idle(Duration::from_secs(5)).await,
+    "in-flight scheduled backup owner must exit cleanly after bookkeeping releases"
+  );
+  let backup_lease = backup_gate
+    .lock_after_interrupt(Duration::from_secs(5))
+    .await
+    .expect("native restore acquires backup lease once scheduled owner exits");
+
+  let schedule = tokio::time::timeout(Duration::from_secs(10), run_handle)
+    .await
+    .expect("run_due finished")
+    .expect("run_due joined");
+
+  assert!(
+    slot_path(&dir, BackupSlot::Daily).is_file(),
+    "in-flight daily slot must complete cleanly"
+  );
+  assert!(
+    !slot_path(&dir, BackupSlot::Weekly).exists(),
+    "weekly slot must be refused while native restore holds ownership"
+  );
+  assert!(
+    !slot_path(&dir, BackupSlot::Monthly).exists(),
+    "monthly slot must be refused while native restore holds ownership"
+  );
+  assert_eq!(backup_gate.admitted_owners(), 0);
+
+  let remaining_due = due_slots(&worker, chrono::Utc::now())
+    .await
+    .expect("due slots");
+  assert!(
+    !remaining_due.contains(&BackupSlot::Daily),
+    "in-flight daily bookkeeping must have persisted before restore took over: {remaining_due:?}"
+  );
+
+  drop(backup_lease);
+  restore_gate.release_pre_acceptance(&operation);
+  schedule.stop();
+  assert!(schedule.wait_idle(Duration::from_secs(5)).await);
+  let _ = worker.close(Duration::from_secs(5)).await;
+  let _ = std::fs::remove_dir_all(&dir);
+}

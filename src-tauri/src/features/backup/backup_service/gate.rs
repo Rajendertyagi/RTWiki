@@ -165,6 +165,11 @@ impl BackupGate {
     }
   }
 
+  /// Returns the [`RestoreGate`] associated with this backup gate.
+  pub fn restore_gate(&self) -> RestoreGate {
+    self.inner.restore_gate.clone()
+  }
+
   /// Whether backup admission has been closed (e.g. by shutdown).
   pub fn is_closed(&self) -> bool {
     self

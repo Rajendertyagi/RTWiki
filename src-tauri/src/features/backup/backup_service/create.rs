@@ -849,13 +849,13 @@ mod tests {
     assert_caller_cancellation_holds_lease_at_stage(BackupStageHook::PartialCleanup).await;
   }
 
-  /// F4: prove caller cancellation WHILE SQLite is actively executing
-  /// `VACUUM INTO` (`.partial` already created by SQLite) retains the
-  /// exclusive lease and owner count until the blocking task finishes cleanly.
-  /// A post-VACUUM `QuickCheck` barrier prevents fast-NVMe races from
-  /// completing the entire backup before the mid-flight assertions run.
+  /// F4: prove caller cancellation after SQLite starts `VACUUM INTO` and
+  /// creates `.partial` still retains the exclusive lease and owner count
+  /// until the blocking task finishes cleanly. A post-VACUUM `QuickCheck`
+  /// barrier deterministically holds the blocking task before publication so
+  /// mid-flight assertions remain race-free regardless of disk speed.
   #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-  async fn caller_cancellation_while_sqlite_vacuum_is_executing_retains_lease() {
+  async fn caller_cancellation_after_vacuum_starts_retains_lease_until_completion() {
     use crate::core::logging::create_console_logger;
 
     let _serial = stage_test_lock().await;
