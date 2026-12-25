@@ -1,4 +1,4 @@
-use super::exit_policy::{
+﻿use super::exit_policy::{
   decide_window_close, exit_action_for_code, should_prevent_exit, WindowCloseDecision,
 };
 use super::{claim_close_prompt, release_close_prompt, run_desktop_exit_executor};
@@ -39,7 +39,7 @@ fn empty_shell_state() -> ShellState {
   }
 }
 
-/// Authoritative 8-row `should_prevent_exit` truth table (`plan §9.2 Group C`).
+/// Authoritative 8-row `should_prevent_exit` truth table (`plan Â§9.2 Group C`).
 #[test]
 fn should_prevent_exit_matches_all_eight_truth_table_rows() {
   let pending_recovery = ShutdownState::Pending(PendingReason::StartupRecovery);
@@ -290,7 +290,7 @@ async fn exit_executor_ignores_stop_server_holds_during_recovery_and_commits_bor
     url: "borrowed-server".to_string(),
   });
   let action = handle.await.expect("executor should complete");
-  assert_eq!(action, ShutdownAction::Quit);
+  assert_eq!(action, Some(ShutdownAction::Quit));
   assert!(intent.is_exit_committed());
 }
 
@@ -310,6 +310,60 @@ async fn exit_executor_commits_restart_action_on_settled_stopped_entry() {
   intent.request(ShutdownAction::Restart);
 
   let action = handle.await.expect("executor should complete");
-  assert_eq!(action, ShutdownAction::Restart);
+  assert_eq!(action, Some(ShutdownAction::Restart));
   assert!(intent.is_exit_committed());
+}
+
+#[test]
+fn normal_window_close_works_after_finished_stop_server() {
+  let intent = ShutdownIntent::new();
+  intent.request(ShutdownAction::StopServer);
+  let exit_in_progress = intent.action().is_some_and(|a| a.is_exit_action());
+  assert!(
+    !exit_in_progress,
+    "StopServer must not be treated as an in-flight application exit (M-02)"
+  );
+  assert_eq!(
+    decide_window_close(CloseBehavior::Quit, exit_in_progress),
+    WindowCloseDecision::RequestQuit
+  );
+  assert_eq!(
+    decide_window_close(CloseBehavior::Ask, exit_in_progress),
+    WindowCloseDecision::PromptUser
+  );
+  assert_eq!(
+    decide_window_close(CloseBehavior::Minimize, exit_in_progress),
+    WindowCloseDecision::HideToTray
+  );
+}
+
+#[tokio::test]
+async fn geometry_capture_before_exit_intent_precedes_saver_sealing() {
+  let base = std::env::temp_dir().join(format!("rtwiki-geom-before-seal-{}", uuid::Uuid::new_v4()));
+  let paths = RuntimePaths::from_base(&base, true);
+  let logger = crate::core::logging::create_console_logger();
+  let worker = Arc::new(
+    crate::core::db::DbWorker::start(paths.database_path.clone(), paths.attachments_dir.clone(), logger)
+      .await
+      .expect("start db worker"),
+  );
+  let saver = Arc::new(crate::geom::GeometrySaver::new());
+  saver.attach(Arc::clone(&worker)).await;
+
+  let final_geom = crate::geom::WindowState {
+    x: 120,
+    y: 80,
+    width: 1280,
+    height: 760,
+    maximized: false,
+  };
+  // Recording geometry BEFORE sealing (M-01) must flush cleanly into SQLite.
+  saver.record(final_geom.clone());
+  let _ = saver.flush(std::time::Duration::from_secs(5)).await;
+
+  let persisted = crate::geom::load(&worker).await;
+  assert_eq!(persisted, Some(final_geom));
+
+  let _ = worker.close(std::time::Duration::from_secs(5)).await;
+  let _ = std::fs::remove_dir_all(&base);
 }

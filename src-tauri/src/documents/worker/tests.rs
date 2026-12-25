@@ -274,3 +274,45 @@ async fn retire_requires_spawned_equal_reaped_before_returning_retired() {
   );
   assert!(pool.is_fully_retired());
 }
+
+#[tokio::test]
+async fn child_guard_drop_reaps_real_process_and_updates_reaped_counter() {
+  use super::pool::ChildGuard;
+  use super::pool_retire::ParserRetireResult;
+  use std::process::{Command, Stdio};
+  use std::sync::atomic::Ordering;
+  use std::time::Duration;
+
+  let pool = Arc::new(ParserWorkerPool::with_exe(PathBuf::from("unused"), 1));
+  #[cfg(windows)]
+  let child = Command::new("cmd")
+    .args(["/C", "exit", "0"])
+    .stdout(Stdio::null())
+    .stderr(Stdio::null())
+    .spawn()
+    .expect("spawn child process");
+  #[cfg(not(windows))]
+  let child = Command::new("true")
+    .stdout(Stdio::null())
+    .stderr(Stdio::null())
+    .spawn()
+    .expect("spawn child process");
+
+  pool.spawned_workers.fetch_add(1, Ordering::SeqCst);
+  {
+    let _guard = ChildGuard::new(
+      child,
+      Arc::clone(&pool.reaped_workers),
+      Arc::clone(&pool.retire_notify),
+    );
+    assert_eq!(pool.reaped_worker_count(), 0);
+  }
+  // Drop unwind path must have reaped the real child and updated accounting (`H-04`).
+  assert_eq!(pool.spawned_worker_count(), 1);
+  assert_eq!(pool.reaped_worker_count(), 1);
+  assert_eq!(
+    pool.retire(Duration::from_millis(200)).await,
+    ParserRetireResult::Retired
+  );
+  assert!(pool.is_fully_retired());
+}

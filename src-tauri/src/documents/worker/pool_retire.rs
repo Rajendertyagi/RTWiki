@@ -156,26 +156,65 @@ impl ParserWorkerPool {
       && self.spawned_worker_count() == self.reaped_worker_count()
   }
 
-  /// Kills and reaps every worker currently in the idle list.
-  pub(super) fn drain_idle_workers(&self) {
-    let idle = std::mem::take(&mut *self.lock_idle());
+  /// Kills and reaps every worker currently in the idle list on a blocking
+  /// thread, retaining any unreaped worker back in `idle` for retry (`H-02`).
+  fn drain_idle_workers_shared(idle_lock: &std::sync::Mutex<Vec<super::pool::Worker>>) {
+    let idle = {
+      let mut guard = idle_lock.lock().unwrap_or_else(|err| err.into_inner());
+      std::mem::take(&mut *guard)
+    };
+    let mut unreaped = Vec::new();
     for worker in idle {
-      if worker.kill() {
-        self.reaped_workers.fetch_add(1, Ordering::SeqCst);
+      if let Some(retained) = worker.kill_or_retain() {
+        unreaped.push(retained);
       }
+    }
+    if !unreaped.is_empty() {
+      let mut guard = idle_lock.lock().unwrap_or_else(|err| err.into_inner());
+      guard.extend(unreaped);
     }
   }
 
-  /// Async bounded retirement for the persistent shutdown coordinator (`GC-H2`):
-  /// closes admission under the single mutex, kills/reaps idle workers, awaits
-  /// `in_flight == 0` on the `watch` channel (never holding a `watch::Ref`
-  /// across `.await`), drains idle once more, and always rechecks
-  /// [`Self::is_fully_retired`] (including after timeout).
-  pub async fn retire(&self, timeout: Duration) -> ParserRetireResult {
-    self.admission.close();
-    self.drain_idle_workers();
+  /// Synchronous idle drain for blocking callers.
+  pub(super) fn drain_idle_workers(&self) {
+    Self::drain_idle_workers_shared(&self.idle);
+  }
 
+  /// Drives the single retained `spawn_blocking` idle-reaper up to `deadline`
+  /// without ever running blocking process waits on a Tokio core thread or
+  /// detaching an in-flight reaper on timeout (`H-02`).
+  async fn drain_idle_workers_async(&self, deadline: tokio::time::Instant) -> bool {
+    let Ok(mut slot) = tokio::time::timeout_at(deadline, self.retire_task.lock()).await else {
+      return false;
+    };
+    if slot.is_none() && self.idle_worker_count() > 0 {
+      let idle = std::sync::Arc::clone(&self.idle);
+      *slot = Some(tokio::task::spawn_blocking(move || {
+        Self::drain_idle_workers_shared(&idle);
+      }));
+    }
+    if let Some(handle) = slot.as_mut() {
+      match tokio::time::timeout_at(deadline, handle).await {
+        Ok(_) => {
+          *slot = None;
+          true
+        }
+        Err(_) => false,
+      }
+    } else {
+      true
+    }
+  }
+
+  /// Async bounded retirement for the persistent shutdown coordinator (`GC-H2`,
+  /// `H-02`, `H-04`): establishes the deadline first, closes admission, drains
+  /// idle workers on `spawn_blocking` (retaining the handle on timeout), awaits
+  /// `in_flight == 0` and reaping completion, and rechecks `is_fully_retired`.
+  pub async fn retire(&self, timeout: Duration) -> ParserRetireResult {
     let deadline = tokio::time::Instant::now() + timeout;
+    self.admission.close();
+    let _ = self.drain_idle_workers_async(deadline).await;
+
     let mut rx = self.admission.subscribe();
     loop {
       let current = *rx.borrow_and_update();
@@ -192,7 +231,7 @@ impl ParserWorkerPool {
 
     // Drain any worker that raced into `idle` before observing `closed`, then
     // recheck the authoritative retirement invariant (including on timeout).
-    self.drain_idle_workers();
+    let _ = self.drain_idle_workers_async(deadline).await;
     if self.is_fully_retired() {
       ParserRetireResult::Retired
     } else {

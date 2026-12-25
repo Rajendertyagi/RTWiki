@@ -198,7 +198,9 @@ enum StartupQuitSettlement {
 
 fn startup_quit_settlement(wait: &ShutdownWait) -> StartupQuitSettlement {
   match wait {
-    ShutdownWait::TimedOut => StartupQuitSettlement::KeepRunning,
+    ShutdownWait::TimedOut | ShutdownWait::CoordinatorFailed(_) => {
+      StartupQuitSettlement::KeepRunning
+    }
     ShutdownWait::Finished(_) => StartupQuitSettlement::Stopped,
   }
 }

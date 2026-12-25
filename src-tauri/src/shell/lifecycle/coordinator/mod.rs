@@ -14,8 +14,7 @@ mod tests;
 use super::super::markers;
 use super::start::step;
 use super::types::{
-  Lifecycle, LifecycleInner, PendingReason, ShutdownExitClass, ShutdownOutcome, ShutdownState,
-  ShutdownWait,
+  Lifecycle, LifecycleInner, PendingReason, ShutdownOutcome, ShutdownState, ShutdownWait,
 };
 use crate::core::config::{SHUTDOWN_DRAIN_TIMEOUT_MS, SHUTDOWN_FULL_SAVE_TIMEOUT_MS};
 use crate::core::shutdown_intent::{ShutdownAction, ShutdownIntent};
@@ -26,8 +25,9 @@ use std::time::Duration;
 use tokio::sync::watch;
 
 /// RAII guard ensuring that if the persistent coordinator task ever panics or
-/// unwinds before publishing a terminal `Finished` outcome, waiters wake
-/// immediately with a `Recoverable` outcome rather than hanging forever.
+/// unwinds before publishing a genuine terminal `Finished` outcome, admission
+/// stays closed and waiters wake with non-terminal `CoordinatorFailed` rather
+/// than fabricating `Finished` (`C-01`).
 struct CoordinatorPanicGuard {
   inner: Arc<LifecycleInner>,
   completed_normally: bool,
@@ -39,28 +39,25 @@ impl Drop for CoordinatorPanicGuard {
     if self.completed_normally {
       return;
     }
+    self.inner.restore_gate.close_admission();
+    self.inner.backup_gate.close_admission();
     self.inner.logger.error(
       "Shutdown coordinator exited unexpectedly",
       &[("event", json!("shutdown_coordinator_panic"))],
     );
     self.inner.logger.flush();
-    let snap = self.inner.intent.snapshot();
-    let outcome = ShutdownOutcome {
-      action: snap.action.unwrap_or(ShutdownAction::StopServer),
-      exit_class: ShutdownExitClass::Recoverable,
-      handled_sequence: snap.sequence,
-      full_save_ok: None,
-      detail: Some("shutdown coordinator exited unexpectedly".to_string()),
-    };
     self
       .inner
       .state_tx
-      .send_replace(ShutdownState::Finished(outcome));
+      .send_replace(ShutdownState::CoordinatorFailed {
+        detail: "shutdown coordinator exited unexpectedly".to_string(),
+      });
   }
 }
 
 /// Spawns the single persistent coordinator task for `inner`.
 pub(super) fn spawn_coordinator(inner: Arc<LifecycleInner>) {
+  inner.restore_gate.attach_coordinator();
   tokio::spawn(async move {
     run_coordinator(inner).await;
   });
@@ -72,30 +69,23 @@ async fn run_coordinator(inner: Arc<LifecycleInner>) {
     completed_normally: false,
   };
   let mut phase_rx = inner.restore_gate.phase_rx();
+  let mut observed_settlement_seq = inner.restore_gate.settlement_seq();
 
-  // Idle / Running loop: wait for either a shutdown intent or a registered
-  // restore task completion (`GC-C2`).
+  // Idle / Running loop: continuously observe either a shutdown intent or
+  // the registered restore task's full lifetime (`GC-C2`, `H-01`).
   loop {
     let snap = inner.intent.snapshot();
     if snap.action.is_some() {
       break;
     }
     let seen_seq = snap.sequence;
-
-    if restore_watch::observe_restore_lifetime_step(&inner).await {
-      continue;
-    }
-
-    let intent_wait = inner.intent.wait_for_change(seen_seq);
-    let restore_notified = inner.restore_gate.changed_notify().notified();
-    tokio::pin!(restore_notified);
-    restore_notified.as_mut().enable();
-
-    tokio::select! {
-      _ = intent_wait => {}
-      _ = phase_rx.changed() => {}
-      _ = &mut restore_notified => {}
-    }
+    restore_watch::await_or_observe_restore(
+      &inner,
+      seen_seq,
+      &mut phase_rx,
+      &mut observed_settlement_seq,
+    )
+    .await;
   }
 
   runner::execute_shutdown_sequence(&inner).await;
@@ -192,27 +182,22 @@ impl Lifecycle {
 
   /// Sequence-matched, cancel-safe wait for `ShutdownState::Finished` where
   /// `outcome.action >= min_action && outcome.handled_sequence >= min_sequence`
-  /// (`GC-H3`). If the coordinator task has exited abnormally (even without
-  /// publishing `Finished`), returns its published `Finished` outcome or
-  /// synthesizes a `Recoverable` outcome immediately so callers cannot livelock.
+  /// (`GC-H3`). Never manufactures `Finished`: if the coordinator task exits
+  /// abnormally without publishing a matching `Finished`, returns
+  /// [`ShutdownWait::CoordinatorFailed`] (`C-01`).
   pub async fn wait_for_finished(
     &self,
     min_action: ShutdownAction,
     min_sequence: u64,
     deadline: Duration,
   ) -> ShutdownWait {
-    let synthesize_dead = || {
-      ShutdownWait::Finished(ShutdownOutcome {
-        action: self
-          .inner
-          .intent
-          .action()
-          .map_or(min_action, |a| a.max(min_action)),
-        exit_class: ShutdownExitClass::Recoverable,
-        handled_sequence: self.inner.intent.sequence().max(min_sequence),
-        full_save_ok: None,
-        detail: Some("coordinator exited without publishing Finished".to_string()),
-      })
+    let failed_wait = |state: &ShutdownState| match state {
+      ShutdownState::CoordinatorFailed { detail } => {
+        ShutdownWait::CoordinatorFailed(detail.clone())
+      }
+      _ => ShutdownWait::CoordinatorFailed(
+        "coordinator exited without publishing Finished".to_string(),
+      ),
     };
     let matches_target = |outcome: &ShutdownOutcome| {
       outcome.action >= min_action && outcome.handled_sequence >= min_sequence
@@ -222,6 +207,7 @@ impl Lifecycle {
       deadline,
       rx.wait_for(|state| {
         !self.inner.coordinator_alive.load(Ordering::SeqCst)
+          || matches!(state, ShutdownState::CoordinatorFailed { .. })
           || matches!(state, ShutdownState::Finished(outcome) if matches_target(outcome))
       }),
     )
@@ -231,53 +217,47 @@ impl Lifecycle {
         ShutdownState::Finished(outcome) if matches_target(outcome) => {
           ShutdownWait::Finished(outcome.clone())
         }
-        _ if !self.inner.coordinator_alive.load(Ordering::SeqCst) => synthesize_dead(),
+        other @ ShutdownState::CoordinatorFailed { .. } => failed_wait(other),
+        other if !self.inner.coordinator_alive.load(Ordering::SeqCst) => failed_wait(other),
         _ => ShutdownWait::TimedOut,
       },
       Ok(Err(_)) => match self.state() {
         ShutdownState::Finished(outcome) if matches_target(&outcome) => {
           ShutdownWait::Finished(outcome)
         }
-        _ => synthesize_dead(),
+        other => failed_wait(&other),
       },
-      Err(_) => {
-        if !self.inner.coordinator_alive.load(Ordering::SeqCst) {
-          match self.state() {
-            ShutdownState::Finished(outcome) if matches_target(&outcome) => {
-              ShutdownWait::Finished(outcome)
-            }
-            _ => synthesize_dead(),
-          }
-        } else {
-          ShutdownWait::TimedOut
+      Err(_) => match self.state() {
+        ShutdownState::Finished(outcome) if matches_target(&outcome) => {
+          ShutdownWait::Finished(outcome)
         }
-      }
+        other @ ShutdownState::CoordinatorFailed { .. } => failed_wait(&other),
+        other if !self.inner.coordinator_alive.load(Ordering::SeqCst) => failed_wait(&other),
+        _ => ShutdownWait::TimedOut,
+      },
     }
   }
 
   /// Awaits the first `ShutdownState::Finished(_)` publication, including
   /// `Finished(StopServer)` where all owned backend resources are settled and
   /// the desktop shell remains open to notify the UI (`backend:stopped`).
-  /// Callers waiting for final process exit should use [`Self::wait_for_finished`]
-  /// with `ShutdownAction::Quit` or `ShutdownAction::Restart`.
+  /// Never fabricates `Finished` on coordinator failure (`C-01`).
   pub async fn wait_for_any_finished(&self) -> ShutdownOutcome {
     let mut rx = self.subscribe_state();
-    let _ = rx
-      .wait_for(|state| matches!(state, ShutdownState::Finished(_)))
-      .await;
-    match self.state() {
-      ShutdownState::Finished(outcome) => outcome,
-      _ => ShutdownOutcome {
-        action: self
-          .inner
-          .intent
-          .action()
-          .unwrap_or(ShutdownAction::StopServer),
-        exit_class: ShutdownExitClass::Recoverable,
-        handled_sequence: self.inner.intent.sequence(),
-        full_save_ok: None,
-        detail: Some("coordinator exited without publishing Finished".to_string()),
-      },
+    loop {
+      if rx
+        .wait_for(|state| matches!(state, ShutdownState::Finished(_)))
+        .await
+        .is_ok()
+      {
+        if let ShutdownState::Finished(outcome) = self.state() {
+          return outcome;
+        }
+      } else {
+        // `self.inner.state_tx` lives as long as `&self`, so channel closure
+        // is unreachable; never fabricate a terminal outcome.
+        std::future::pending::<()>().await;
+      }
     }
   }
 }

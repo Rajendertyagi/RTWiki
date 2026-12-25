@@ -64,7 +64,7 @@ pub struct ParserWorkerPool {
   pub(super) admission: AdmissionState,
   pub(super) max_in_flight: Arc<AtomicUsize>,
   /// Workers waiting for their next request. Length never exceeds `permits`.
-  idle: Mutex<Vec<Worker>>,
+  pub(super) idle: Arc<Mutex<Vec<Worker>>>,
   idle_timeout: Duration,
   /// Kill-on-close Job Object holding every worker this pool spawns, so they
   /// die with the shell even if an explicit kill path is missed. `None` only
@@ -73,7 +73,11 @@ pub struct ParserWorkerPool {
   /// Observability for the lifecycle tests: every spawn and every collected
   /// child status, so `spawned == reaped` proves no worker was left behind.
   pub(super) spawned_workers: AtomicUsize,
-  pub(super) reaped_workers: AtomicUsize,
+  pub(super) reaped_workers: Arc<AtomicUsize>,
+  /// Retained `spawn_blocking` handle for async idle-worker reaping (`H-02`).
+  pub(super) retire_task: tokio::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
+  /// Notified whenever a worker child is reaped so retirement waits never spin (`H-04`).
+  pub(super) retire_notify: Arc<tokio::sync::Notify>,
   /// Worker spawns that were successfully put into `job`.
   assigned_workers: AtomicUsize,
 }
@@ -99,11 +103,13 @@ impl ParserWorkerPool {
       envs: Vec::new(),
       admission: AdmissionState::new(),
       max_in_flight: Arc::new(AtomicUsize::new(0)),
-      idle: Mutex::new(Vec::new()),
+      idle: Arc::new(Mutex::new(Vec::new())),
       idle_timeout: DEFAULT_IDLE_TIMEOUT,
       job,
       spawned_workers: AtomicUsize::new(0),
-      reaped_workers: AtomicUsize::new(0),
+      reaped_workers: Arc::new(AtomicUsize::new(0)),
+      retire_task: tokio::sync::Mutex::new(None),
+      retire_notify: Arc::new(tokio::sync::Notify::new()),
       assigned_workers: AtomicUsize::new(0),
     }
   }
@@ -347,9 +353,6 @@ impl ParserWorkerPool {
           // Hard deadline: kill and reap the worker, then leave a replacement
           // idle so the next parse does not pay the spawn again.
           let reaped = worker.kill();
-          if reaped {
-            self.reaped_workers.fetch_add(1, Ordering::SeqCst);
-          }
           self.spawn_replacement_if_needed();
           return WorkerReport {
             result: Err(DocumentParseError::WorkerTimeout),
@@ -361,9 +364,6 @@ impl ParserWorkerPool {
         }
         ServeOutcome::Broken(message) => {
           let reaped = worker.kill();
-          if reaped {
-            self.reaped_workers.fetch_add(1, Ordering::SeqCst);
-          }
           if attempt < 2 && Instant::now() < deadline_at && !self.is_closed() {
             continue;
           }
@@ -401,13 +401,10 @@ impl ParserWorkerPool {
         Ok(None) => return Ok(worker),
         Ok(Some(_)) => {
           // Exited while idle; try_wait already collected the status.
-          self.reaped_workers.fetch_add(1, Ordering::SeqCst);
           worker.after_exit();
         }
         Err(_) => {
-          if worker.kill() {
-            self.reaped_workers.fetch_add(1, Ordering::SeqCst);
-          }
+          let _ = worker.kill();
         }
       }
     }
@@ -424,9 +421,7 @@ impl ParserWorkerPool {
         return;
       }
     }
-    if worker.retire() {
-      self.reaped_workers.fetch_add(1, Ordering::SeqCst);
-    }
+    let _ = worker.retire();
   }
 
   /// After a timed-out worker was killed, keeps the idle list warm. Skipped
@@ -467,7 +462,11 @@ impl ParserWorkerPool {
     self.spawned_workers.fetch_add(1, Ordering::SeqCst);
     let pid = child.id();
     self.assign_to_job(pid);
-    let mut child = ChildGuard::new(child);
+    let mut child = ChildGuard::new(
+      child,
+      Arc::clone(&self.reaped_workers),
+      Arc::clone(&self.retire_notify),
+    );
     let stdin = child.stdin.take();
     let stdout = child.stdout.take();
     let stderr = child.stderr.take().map(StderrDrain::spawn);
@@ -505,9 +504,9 @@ impl ParserWorkerPool {
 impl Drop for ParserWorkerPool {
   fn drop(&mut self) {
     self.admission.close();
-    let idle = std::mem::take(&mut *self.idle.get_mut().unwrap_or_else(|err| err.into_inner()));
+    let idle = std::mem::take(&mut *self.lock_idle());
     for worker in idle {
-      worker.kill();
+      let _ = worker.kill();
     }
   }
 }
@@ -595,59 +594,91 @@ pub(super) struct Worker {
 
 impl Worker {
   /// Closes stdin so the worker loop ends, then waits (bounded grace, killing
-  /// a lingering worker). Returns whether the status was collected.
+  /// a lingering worker). Accounting is centralized in [`ChildGuard`] (`H-04`).
   fn retire(mut self) -> bool {
     drop(self.stdin.take());
     drop(self.stdout.take());
     let reaped = reap(&mut self.child);
     if reaped {
-      self.child.disarm();
+      self.child.mark_reaped();
     }
     self.stderr.join();
     reaped
   }
 
-  /// Kills immediately and collects the status. Returns whether it was reaped.
-  pub(super) fn kill(mut self) -> bool {
+  /// Kills immediately and collects the status. If `wait()` fails, retains
+  /// `self` so the caller can keep the unreaped handle for retry (`H-02`).
+  pub(super) fn kill_or_retain(mut self) -> Option<Self> {
     drop(self.stdin.take());
     drop(self.stdout.take());
-    let reaped = match self.child.take_child() {
-      Some(mut child) => {
-        let _ = child.kill();
-        child.wait().is_ok()
-      }
-      None => false,
-    };
-    self.stderr.join();
-    reaped
+    if self.child.kill_and_reap() {
+      self.stderr.join();
+      None
+    } else {
+      Some(self)
+    }
   }
 
-  /// The child already exited and `try_wait` collected it: release the pipes
-  /// and the stderr drain.
+  /// Kills immediately and collects the status. Returns whether it was reaped.
+  pub(super) fn kill(self) -> bool {
+    self.kill_or_retain().is_none()
+  }
+
+  /// The child already exited and `try_wait` collected it: record reaping and
+  /// release the pipes and stderr drain.
   fn after_exit(mut self) {
+    self.child.mark_reaped();
     drop(self.stdin.take());
     drop(self.stdout.take());
     self.stderr.join();
   }
 }
 
-/// Owns the worker child: kills and reaps it on drop unless it was already
-/// reaped. The std equivalent of tokio's `Command::kill_on_drop(true)`.
-struct ChildGuard(Option<Child>);
+/// Owns the worker child and centralizes reaping accounting across normal
+/// termination, error paths, and `Drop` unwind (`H-02`, `H-04`).
+pub(super) struct ChildGuard {
+  child: Option<Child>,
+  reaped_workers: Arc<AtomicUsize>,
+  retire_notify: Arc<tokio::sync::Notify>,
+}
 
 impl ChildGuard {
-  fn new(child: Child) -> Self {
-    ChildGuard(Some(child))
+  pub(super) fn new(
+    child: Child,
+    reaped_workers: Arc<AtomicUsize>,
+    retire_notify: Arc<tokio::sync::Notify>,
+  ) -> Self {
+    Self {
+      child: Some(child),
+      reaped_workers,
+      retire_notify,
+    }
   }
 
-  /// Forgets the child handle after its status was collected elsewhere.
-  fn disarm(&mut self) {
-    self.0 = None;
+  /// Records a confirmed reap once and releases the `Child` handle.
+  fn mark_reaped(&mut self) {
+    if self.child.take().is_some() {
+      self.reaped_workers.fetch_add(1, Ordering::SeqCst);
+      self.retire_notify.notify_waiters();
+    }
   }
 
-  /// Moves the child out so the caller can kill/wait it explicitly.
-  fn take_child(&mut self) -> Option<Child> {
-    self.0.take()
+  /// Kills and waits for the child; retains `self.child` if `wait()` fails.
+  fn kill_and_reap(&mut self) -> bool {
+    let Some(child) = self.child.as_mut() else {
+      return true;
+    };
+    if matches!(child.try_wait(), Ok(Some(_))) {
+      self.mark_reaped();
+      return true;
+    }
+    let _ = child.kill();
+    if child.wait().is_ok() {
+      self.mark_reaped();
+      true
+    } else {
+      false
+    }
   }
 }
 
@@ -655,22 +686,25 @@ impl std::ops::Deref for ChildGuard {
   type Target = Child;
 
   fn deref(&self) -> &Child {
-    self.0.as_ref().expect("worker child present until drop")
+    self
+      .child
+      .as_ref()
+      .expect("worker child present until drop")
   }
 }
 
 impl std::ops::DerefMut for ChildGuard {
   fn deref_mut(&mut self) -> &mut Child {
-    self.0.as_mut().expect("worker child present until drop")
+    self
+      .child
+      .as_mut()
+      .expect("worker child present until drop")
   }
 }
 
 impl Drop for ChildGuard {
   fn drop(&mut self) {
-    if let Some(mut child) = self.0.take() {
-      let _ = child.kill();
-      let _ = child.wait();
-    }
+    let _ = self.kill_and_reap();
   }
 }
 

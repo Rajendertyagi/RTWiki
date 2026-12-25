@@ -286,16 +286,24 @@ pub struct ShutdownOutcome {
 pub enum ShutdownState {
   Running,
   Pending(PendingReason),
+  /// Non-terminal failure: the persistent coordinator task exited abnormally
+  /// before proving all owned resources settled (`C-01`). Never authorizes
+  /// process exit (`has_owned_work()` remains `true`).
+  CoordinatorFailed {
+    detail: String,
+  },
   Finished(ShutdownOutcome),
 }
 
 /// Caller-side result of waiting for shutdown completion (`GC-H3`).
 /// `TimedOut` bounds only the caller's wait; the persistent coordinator keeps
-/// running until `Finished`.
+/// running until `Finished`. `CoordinatorFailed` reports an abnormal
+/// coordinator exit without fabricating `Finished` (`C-01`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ShutdownWait {
   Finished(ShutdownOutcome),
   TimedOut,
+  CoordinatorFailed(String),
 }
 
 pub(super) struct LifecycleInner {

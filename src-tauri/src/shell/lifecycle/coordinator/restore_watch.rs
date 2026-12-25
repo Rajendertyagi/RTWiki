@@ -15,42 +15,64 @@ use std::time::Duration;
 /// coordinator is in its idle observation loop.
 const OBSERVE_JOIN_SLICE: Duration = Duration::from_millis(250);
 
-/// Checks whether the restore gate currently holds a registered task handle or
-/// unresolved restore ownership, and if a handle has completed (or reconcile is
-/// pending), joins/reconciles it and applies the `GC-C2` 5-row post-settlement
-/// decision table.
+/// Authoritatively observes either an active registered restore task's
+/// `JoinHandle` (awaited continuously in `tokio::select!`) or an idle wait for
+/// shutdown intent / new restore registration (`GC-C2`, `H-01`).
 ///
-/// Returns `true` if a restore completion or reconciliation was processed.
-pub(super) async fn observe_restore_lifetime_step(inner: &LifecycleInner) -> bool {
-  // Fast non-blocking check: only lock `handle_slot` if a handle is present
-  // and finished, or if unresolved reconciliation is pending.
-  let should_join = {
-    if inner.restore_gate.has_unresolved_restore() {
-      true
-    } else if let Ok(slot) = inner.restore_gate.handle_slot().try_lock() {
-      slot.as_ref().is_some_and(|handle| handle.is_finished())
-    } else {
-      false
+/// Eliminates the missed-completion race because `restore_notified` is
+/// registered before checking the handle slot, and once a handle exists the
+/// coordinator awaits it directly in place (cancel-safe on shutdown intent).
+pub(super) async fn await_or_observe_restore(
+  inner: &LifecycleInner,
+  seen_seq: u64,
+  phase_rx: &mut tokio::sync::watch::Receiver<crate::features::backup::GatePhase>,
+  observed_settlement_seq: &mut u64,
+) {
+  // Register restore notification BEFORE inspecting slot/unresolved state so a
+  // concurrent registration cannot race between check and await (`H-01`).
+  let restore_notified = inner.restore_gate.changed_notify().notified();
+  tokio::pin!(restore_notified);
+  restore_notified.as_mut().enable();
+
+  let completed = if inner.restore_gate.has_unresolved_restore() {
+    matches!(
+      inner
+        .restore_gate
+        .join_restore_task(OBSERVE_JOIN_SLICE)
+        .await,
+      Ok(true)
+    )
+  } else {
+    let cancel = async {
+      let _ = inner.intent.wait_for_change(seen_seq).await;
+    };
+    match inner
+      .restore_gate
+      .await_registered_restore_or_cancel(cancel, OBSERVE_JOIN_SLICE)
+      .await
+    {
+      crate::features::backup::RestoreObserveResult::Completed => true,
+      crate::features::backup::RestoreObserveResult::Cancelled => return,
+      crate::features::backup::RestoreObserveResult::NoHandle => {
+        // Also catch any settlement recorded without a registered handle
+        // (e.g., direct test/legacy path).
+        if inner.restore_gate.settlement_seq() != *observed_settlement_seq {
+          true
+        } else {
+          let intent_wait = inner.intent.wait_for_change(seen_seq);
+          tokio::select! {
+            _ = intent_wait => {}
+            _ = phase_rx.changed() => {}
+            _ = &mut restore_notified => {}
+          }
+          return;
+        }
+      }
     }
   };
-  if !should_join {
-    return false;
-  }
 
-  // Snapshot prior settlement sequence before joining so we can distinguish
-  // "never durably accepted" from a new durable settlement even if two
-  // consecutive settlements carry identical values (`GC-C2` row 1).
-  let prev_seq = inner.restore_gate.settlement_seq();
-
-  // `join_restore_task` awaits handle completion (bounded), waits for
-  // `wait_blocking_idle()`, and reconciles any abnormal panic/cancellation.
-  match inner
-    .restore_gate
-    .join_restore_task(OBSERVE_JOIN_SLICE)
-    .await
-  {
-    Ok(true) => {}
-    Ok(false) | Err(_) => return false,
+  if !completed {
+    return;
   }
 
   // Ensure any blocking restore work has finished before classifying the
@@ -63,18 +85,21 @@ pub(super) async fn observe_restore_lifetime_step(inner: &LifecycleInner) -> boo
     || inner.restore_gate.has_unresolved_restore()
   {
     inner.intent.request(ShutdownAction::StopServer);
-    return true;
+    inner.restore_gate.mark_restore_observed();
+    return;
   }
 
   let current_seq = inner.restore_gate.settlement_seq();
+  let settlement_unchanged = *observed_settlement_seq == current_seq;
+  *observed_settlement_seq = current_seq;
   let current_settlement = inner
     .restore_gate
     .phase()
     .last_settlement()
     .cloned()
     .or_else(|| inner.restore_gate.last_settlement());
-  apply_post_settlement_decision(inner, prev_seq == current_seq, current_settlement.as_ref());
-  true
+  apply_post_settlement_decision(inner, settlement_unchanged, current_settlement.as_ref());
+  inner.restore_gate.mark_restore_observed();
 }
 
 /// Applies the `GC-C2` 5-row post-settlement decision table.

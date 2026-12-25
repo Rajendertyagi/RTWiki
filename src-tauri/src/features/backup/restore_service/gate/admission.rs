@@ -69,6 +69,8 @@ impl RestoreGate {
           settlement_seq: 0,
           last_settled_operation_id: None,
           last_settled_generation: None,
+          coordinator_attached: false,
+          coordinator_observed_handle: true,
         }),
         changed: Notify::new(),
         handle_slot: tokio::sync::Mutex::new(None),
@@ -189,19 +191,23 @@ impl RestoreGate {
     slot: &mut Option<tokio::task::JoinHandle<()>>,
     spawn: impl FnOnce() -> tokio::task::JoinHandle<()>,
   ) -> Result<(), RestoreRefused> {
-    let state = self.lock_state();
+    let mut state = self.lock_state();
     if state.admission != RestoreAdmission::Running {
       return Err(RestoreRefused {
         admission: state.admission,
       });
     }
-    if state.settlement_owned || slot.is_some() {
+    if state.settlement_owned
+      || slot.is_some()
+      || (state.coordinator_attached && !state.coordinator_observed_handle)
+    {
       return Err(RestoreRefused {
         admission: RestoreAdmission::Running,
       });
     }
     let handle = spawn();
     *slot = Some(handle);
+    state.coordinator_observed_handle = false;
     drop(state);
     self.inner.changed.notify_waiters();
     Ok(())
@@ -235,7 +241,9 @@ impl RestoreGate {
           }
         });
         (
-          !state.settlement_owned && self.inner.phase_tx.borrow().is_settled(),
+          !state.settlement_owned
+            && (!state.coordinator_attached || state.coordinator_observed_handle)
+            && self.inner.phase_tx.borrow().is_settled(),
           last_operation,
           last_settlement,
         )
@@ -450,6 +458,7 @@ impl RestoreGate {
     let (reapable, last_operation, last_settlement) = {
       let state = self.lock_state();
       let reapable = !state.settlement_owned
+        && (!state.coordinator_attached || state.coordinator_observed_handle)
         && self.inner.phase_tx.borrow().is_settled()
         && handle.is_finished();
       let last_operation = if reapable {

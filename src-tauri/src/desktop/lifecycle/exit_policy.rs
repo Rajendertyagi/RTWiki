@@ -31,7 +31,9 @@ pub(crate) fn should_prevent_exit(
     return true;
   }
 
-  // Row 8: Tauri restart exit code -> allow ONLY after `Finished(Restart)`.
+  // Row 8: Tauri restart exit code (defense-in-depth only; authoritative
+  // restart protection is enforced by calling `app.request_restart()` solely
+  // from the settled exit executor after `Finished(Restart)` — `M-03`).
   if event_code == Some(tauri::RESTART_EXIT_CODE) {
     return !matches!(
       state,
@@ -82,11 +84,14 @@ pub(crate) enum WindowCloseDecision {
   RequestQuit,
 }
 
+/// Decides how `WindowEvent::CloseRequested` should respond given the user's
+/// configured [`CloseBehavior`] and whether an application exit (`Quit` or
+/// `Restart`, **not** backend-only `StopServer`) is already in progress (`M-02`).
 pub(crate) fn decide_window_close(
   behavior: CloseBehavior,
-  shutdown_requested: bool,
+  exit_in_progress: bool,
 ) -> WindowCloseDecision {
-  if shutdown_requested {
+  if exit_in_progress {
     return WindowCloseDecision::SuppressPrompt;
   }
   match behavior {

@@ -1,7 +1,7 @@
 use super::super::operation::{record_completed_status, RestoreOperation, RestoreSettlement};
 use super::types::{
-  GatePhase, GateState, RestoreAdmission, RestoreBlockingGuard, RestoreGate, RestoreStillRunning,
-  ShutdownBarrier, SwapGuard,
+  capture_reconcile_target, GatePhase, GateState, RestoreAdmission, RestoreBlockingGuard,
+  RestoreGate, RestoreObserveResult, RestoreStillRunning, ShutdownBarrier, SwapGuard,
 };
 use std::sync::Arc;
 use std::time::Duration;
@@ -302,5 +302,55 @@ impl RestoreGate {
         _ = tokio::time::sleep(tick) => {}
       }
     }
+  }
+
+  /// Marks this gate as owned by a persistent shutdown coordinator (`H-01`).
+  pub fn attach_coordinator(&self) {
+    self.lock_state().coordinator_attached = true;
+  }
+
+  /// Marks the most recently completed restore handle as observed by the
+  /// persistent coordinator after its post-settlement decision has been applied.
+  pub fn mark_restore_observed(&self) {
+    self.lock_state().coordinator_observed_handle = true;
+    self.inner.changed.notify_waiters();
+  }
+
+  /// Cancel-safe continuous wait on the registered restore task handle for the
+  /// persistent coordinator (`H-01`). If no handle is registered, returns
+  /// `NoHandle` immediately. If `cancel` resolves first, drops the slot lock
+  /// without removing or aborting the handle.
+  pub async fn await_registered_restore_or_cancel(
+    &self,
+    cancel: impl std::future::Future<Output = ()>,
+    reconcile_budget: Duration,
+  ) -> RestoreObserveResult {
+    let mut slot = self.inner.handle_slot.lock().await;
+    let Some(handle) = slot.as_mut() else {
+      return RestoreObserveResult::NoHandle;
+    };
+    let join_res = tokio::select! {
+      biased;
+      _ = cancel => return RestoreObserveResult::Cancelled,
+      res = handle => res,
+    };
+    *slot = None;
+    let (needs_reconcile, target) = {
+      let mut state = self.lock_state();
+      let pending = join_res.is_err() || state.settlement_owned;
+      if pending && state.settlement_owned {
+        state.reconcile_pending = true;
+      }
+      (pending, capture_reconcile_target(&state))
+    };
+    drop(slot);
+    if needs_reconcile {
+      let _ = self
+        .reconcile_captured_restore(target, reconcile_budget)
+        .await;
+    } else {
+      self.wake_completed_last_operation(target.last_operation, target.last_settlement);
+    }
+    RestoreObserveResult::Completed
   }
 }

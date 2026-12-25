@@ -32,8 +32,8 @@ mod types;
 #[cfg(test)]
 pub(crate) use admission::install_post_slot_release_barrier;
 pub use types::{
-  GatePhase, RestoreAdmission, RestoreBlockingGuard, RestoreGate, RestoreGuard, RestoreRefused,
-  RestoreStillRunning, ShutdownBarrier, SwapGuard,
+  GatePhase, RestoreAdmission, RestoreBlockingGuard, RestoreGate, RestoreGuard,
+  RestoreObserveResult, RestoreRefused, RestoreStillRunning, ShutdownBarrier, SwapGuard,
 };
 
 use std::sync::OnceLock;

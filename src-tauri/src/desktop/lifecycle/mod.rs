@@ -67,6 +67,11 @@ fn request_exit_action(app: &AppHandle, action: ShutdownAction, reason: &str) {
     log::warn!("Exit action ({action:?}, {reason}) with no shell state");
     return;
   };
+  // Capture final window geometry BEFORE recording exit intent so the
+  // coordinator cannot flush and seal `GeometrySaver` first (`M-01`).
+  if action.is_exit_action() {
+    save_geometry(app);
+  }
   let snap = state.shutdown_intent.request(action);
   log::info!(
     "Desktop exit intent recorded ({reason}): requested={action:?}, effective={:?}, seq={}",
@@ -100,15 +105,22 @@ pub(crate) fn spawn_desktop_exit_executor(app: AppHandle) {
     .await;
 
     // Execute the exact action carried by the settled outcome (never re-read
-    // `intent` after `Finished`).
+    // `intent` after `Finished`). Sole production call site for
+    // `app.request_restart()` (`M-03`). Never exit when settlement failed (`C-01`/`C-02`).
     match final_action {
-      ShutdownAction::Restart => {
+      Some(ShutdownAction::Restart) => {
         log::info!("Requesting Tauri restart after verified Finished(Restart)");
         app.request_restart();
       }
-      ShutdownAction::Quit | ShutdownAction::StopServer => {
+      Some(ShutdownAction::Quit | ShutdownAction::StopServer) => {
         log::info!("Exiting Tauri application after verified Finished(Quit)");
         app.exit(0);
+      }
+      None => {
+        report_error(
+          &app,
+          "Shutdown did not settle cleanly; keeping application open to protect owned resources.",
+        );
       }
     }
   });
@@ -116,12 +128,14 @@ pub(crate) fn spawn_desktop_exit_executor(app: AppHandle) {
 
 /// Core async state machine for [`spawn_desktop_exit_executor`], extracted so
 /// its ordering invariants are directly unit-testable without a Tauri runtime.
+/// Returns `None` if settlement failed abnormally (`C-01`/`C-02`) so the caller
+/// never exits while owned resources remain unsettled.
 pub(super) async fn run_desktop_exit_executor(
   intent: Arc<ShutdownIntent>,
   recovery: Arc<StartupRecoveryGate>,
   backend_slot: Arc<BackendSlot>,
   on_save_geometry: impl FnOnce() + Send + 'static,
-) -> ShutdownAction {
+) -> Option<ShutdownAction> {
   // Wait until an exit action (`Quit` or `Restart`) is requested.
   let (requested_action, requested_seq) = {
     let mut snap = intent.snapshot();
@@ -139,15 +153,19 @@ pub(super) async fn run_desktop_exit_executor(
     recovery.wait_ended().await;
   }
 
-  // Best-effort window geometry capture before the DB closes (non-blocking).
+  // Best-effort post-recovery geometry capture before the DB closes.
   on_save_geometry();
 
   // Await startup publication on a blocking thread so we never block an
   // async worker (`R9-F9`) and never authorize exit while startup owns live
-  // resources (`R8-1`).
-  let entry = tokio::task::spawn_blocking(move || backend_slot.wait_unbounded())
-    .await
-    .unwrap_or(BackendEntry::Stopped);
+  // resources (`R8-1`, `C-02`). Never treat a failed wait task as `Stopped`.
+  let entry = match tokio::task::spawn_blocking(move || backend_slot.wait_unbounded()).await {
+    Ok(entry) => entry,
+    Err(err) => {
+      log::error!("Desktop exit startup-slot wait task failed: {err}");
+      return None;
+    }
+  };
 
   match entry {
     BackendEntry::Running(backend) => {
@@ -170,34 +188,46 @@ pub(super) async fn run_desktop_exit_executor(
               outcome.exit_class,
               outcome.full_save_ok
             );
-            break outcome.action;
+            break Some(outcome.action);
           }
           ShutdownWait::TimedOut => {
             log::info!("Desktop exit still pending backend settlement; continuing wait");
+          }
+          ShutdownWait::CoordinatorFailed(detail) => {
+            log::error!(
+              "Desktop exit halted: shutdown coordinator failed without settling resources ({detail})"
+            );
+            break None;
           }
         }
       }
     }
     BackendEntry::Borrowed { url } => {
       log::info!("Desktop exit with borrowed server at {url}; committing shell-only exit");
-      intent
-        .commit_exit_action()
-        .map(|(a, _)| a)
-        .unwrap_or(requested_action)
+      Some(
+        intent
+          .commit_exit_action()
+          .map(|(a, _)| a)
+          .unwrap_or(requested_action),
+      )
     }
     BackendEntry::Failed(message) => {
       log::warn!("Desktop exit after settled startup failure: {message}");
-      intent
-        .commit_exit_action()
-        .map(|(a, _)| a)
-        .unwrap_or(requested_action)
+      Some(
+        intent
+          .commit_exit_action()
+          .map(|(a, _)| a)
+          .unwrap_or(requested_action),
+      )
     }
     BackendEntry::Stopped => {
       log::info!("Desktop exit after settled backend stop");
-      intent
-        .commit_exit_action()
-        .map(|(a, _)| a)
-        .unwrap_or(requested_action)
+      Some(
+        intent
+          .commit_exit_action()
+          .map(|(a, _)| a)
+          .unwrap_or(requested_action),
+      )
     }
   }
 }
@@ -259,15 +289,21 @@ pub(crate) fn handle_window_close_requested(
   api: &tauri::CloseRequestApi,
 ) {
   let behavior = cached_close_behavior(app);
-  let shutdown_requested = app
+  // Only suppress normal window close when an app exit (`Quit` or `Restart`)
+  // is in progress — never when only `StopServer` has been requested/finished (`M-02`).
+  let exit_in_progress = app
     .try_state::<ShellState>()
-    .map(|s| s.shutdown_intent.is_requested())
+    .map(|s| {
+      s.shutdown_intent
+        .action()
+        .is_some_and(|a| a.is_exit_action())
+    })
     .unwrap_or(false);
 
   api.prevent_close();
-  match decide_window_close(behavior, shutdown_requested) {
+  match decide_window_close(behavior, exit_in_progress) {
     WindowCloseDecision::SuppressPrompt => {
-      log::info!("Window close prompt suppressed: shutdown already in flight");
+      log::info!("Window close prompt suppressed: application exit already in flight");
     }
     WindowCloseDecision::HideToTray => {
       save_geometry(app);
@@ -300,6 +336,21 @@ pub(crate) fn handle_window_close_requested(
                   .wait_timeout(CLOSE_PROMPT_READY_TIMEOUT)
               })
               .unwrap_or(false);
+            // Recheck whether an app exit started while waiting (`M-02`).
+            let exit_started = retry_app
+              .try_state::<ShellState>()
+              .map(|s| {
+                s.shutdown_intent
+                  .action()
+                  .is_some_and(|a| a.is_exit_action())
+              })
+              .unwrap_or(false);
+            if exit_started {
+              if let Some(state) = retry_app.try_state::<ShellState>() {
+                release_close_prompt(&state.close_prompt_open);
+              }
+              return;
+            }
             if ready && retry_app.emit(CLOSE_REQUEST_EVENT, ()).is_ok() {
               log::info!("Close dialog handshake completed on retry");
               return;

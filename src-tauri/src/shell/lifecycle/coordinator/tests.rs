@@ -1,4 +1,4 @@
-﻿use super::super::types::{
+use super::super::types::{
   Lifecycle, LifecycleOptions, ListenerStopResult, PendingReason, ShutdownExitClass, ShutdownState,
   ShutdownWait, StartupOutcome, StartupRecoveryGate,
 };
@@ -451,5 +451,274 @@ async fn admitted_backup_owner_completes_db_work_under_shutdown_before_db_closes
     .expect("read persisted setting");
   assert_eq!(stored, "committed");
   let _ = verify.close(Duration::from_secs(5)).await;
+  let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn coordinator_panic_during_active_restore_never_publishes_finished_or_releases_work() {
+  let dir = temp_dir("panic-restore");
+  let worker = start_worker(&dir).await;
+  let rg = RestoreGate::new();
+  let bg = BackupGate::with_restore_gate(rg.clone());
+
+  let mut opts = LifecycleOptions::new(
+    dir.clone(),
+    Arc::clone(&worker),
+    create_console_logger(),
+    "127.0.0.1",
+    0,
+  );
+  opts.restore_gate = Some(rg.clone());
+  opts.backup_gate = Some(bg.clone());
+  let lifecycle = start_lifecycle(opts).await;
+
+  // Active restore holds the gate/DB, so shutdown parks in Pending(RestoreSettling).
+  let _restore_guard = rg.acquire().await.expect("acquire restore permit");
+  let pending = lifecycle
+    .request_shutdown(ShutdownAction::Quit, Duration::from_millis(80))
+    .await;
+  assert_eq!(pending, ShutdownWait::TimedOut);
+  assert_eq!(
+    lifecycle.state(),
+    ShutdownState::Pending(PendingReason::RestoreSettling)
+  );
+
+  // Simulate coordinator unwind/panic while the active restore still owns the DB (`C-01`).
+  let inner = Arc::clone(&lifecycle.inner);
+  let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+    let _guard = super::CoordinatorPanicGuard {
+      inner,
+      completed_normally: false,
+    };
+    panic!("simulated coordinator panic while restore owns DB");
+  }));
+
+  assert!(matches!(
+    lifecycle.state(),
+    ShutdownState::CoordinatorFailed { .. }
+  ));
+  assert!(
+    lifecycle.has_owned_work(),
+    "unsettled coordinator failure must keep has_owned_work() == true"
+  );
+  assert_eq!(
+    rg.admission(),
+    crate::features::backup::RestoreAdmission::Stopped
+  );
+  assert!(bg.is_closed());
+  assert!(
+    !worker.is_shutdown(),
+    "DB must remain open while active restore owns it"
+  );
+
+  drop(_restore_guard);
+  let _ = worker.close(Duration::from_secs(5)).await;
+  let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn coordinator_panic_during_parser_retirement_returns_coordinator_failed() {
+  let dir = temp_dir("panic-parser");
+  let worker = start_worker(&dir).await;
+  let mut opts = LifecycleOptions::new(
+    dir.clone(),
+    Arc::clone(&worker),
+    create_console_logger(),
+    "127.0.0.1",
+    0,
+  );
+  let rg = RestoreGate::new();
+  opts.restore_gate = Some(rg.clone());
+  opts.backup_gate = Some(BackupGate::with_restore_gate(rg));
+  opts.retire_parser_pool = Some(Arc::new(|_| {
+    Box::pin(async {
+      panic!("simulated coordinator panic during parser retirement");
+    })
+  }));
+  let lifecycle = start_lifecycle(opts).await;
+
+  let wait = lifecycle
+    .request_shutdown(ShutdownAction::Quit, Duration::from_secs(5))
+    .await;
+  assert!(
+    matches!(wait, ShutdownWait::CoordinatorFailed(_)),
+    "coordinator panic during parser retirement must return CoordinatorFailed: {wait:?}"
+  );
+  assert!(lifecycle.has_owned_work());
+
+  let _ = worker.close(Duration::from_secs(5)).await;
+  let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn restore_panic_after_settlement_before_stop_server_still_triggers_stop_server() {
+  use crate::features::backup::{RestoreOperation, RestoreOutcome, RestoreSettlement};
+
+  let dir = temp_dir("restore-panic-post-settle");
+  let worker = start_worker(&dir).await;
+  let rg = RestoreGate::new();
+  let bg = BackupGate::with_restore_gate(rg.clone());
+  let intent = Arc::new(ShutdownIntent::new());
+
+  let mut opts = LifecycleOptions::new(
+    dir.clone(),
+    Arc::clone(&worker),
+    create_console_logger(),
+    "127.0.0.1",
+    0,
+  );
+  opts.restore_gate = Some(rg.clone());
+  opts.backup_gate = Some(bg);
+  opts.shutdown_intent = Some(Arc::clone(&intent));
+  let lifecycle = start_lifecycle(opts).await;
+
+  let op = RestoreOperation::with_id(dir.clone(), "op-post-settle-panic".to_string());
+  let rg_task = rg.clone();
+  let worker_task = Arc::clone(&worker);
+  let mut slot = rg.handle_slot().lock().await;
+  rg.spawn_registered_restore(&mut slot, move || {
+    tokio::spawn(async move {
+      let _guard = rg_task
+        .try_acquire(worker_task, op)
+        .expect("acquire native restore");
+      rg_task.settle_and_release(RestoreSettlement::Finished(RestoreOutcome::Ok {
+        pre_restore_path: std::path::PathBuf::from("pre.sqlite"),
+        checkpoint_warning: None,
+      }));
+      panic!("simulated crash after settlement before requesting StopServer");
+    })
+  })
+  .expect("register restore task");
+  drop(slot);
+
+  let settled = tokio::time::timeout(Duration::from_secs(5), lifecycle.wait_for_any_finished())
+    .await
+    .expect("coordinator must observe post-settlement panic and finish StopServer");
+  assert_eq!(settled.action, ShutdownAction::StopServer);
+  assert_eq!(intent.action(), Some(ShutdownAction::StopServer));
+  let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn restore_completion_without_gate_notification_is_observed_by_coordinator() {
+  let dir = temp_dir("restore-no-notify");
+  let worker = start_worker(&dir).await;
+  let rg = RestoreGate::new();
+  let bg = BackupGate::with_restore_gate(rg.clone());
+  let intent = Arc::new(ShutdownIntent::new());
+
+  let mut opts = LifecycleOptions::new(
+    dir.clone(),
+    Arc::clone(&worker),
+    create_console_logger(),
+    "127.0.0.1",
+    0,
+  );
+  opts.restore_gate = Some(rg.clone());
+  opts.backup_gate = Some(bg);
+  opts.shutdown_intent = Some(Arc::clone(&intent));
+  let lifecycle = start_lifecycle(opts).await;
+
+  let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
+  let worker_task = Arc::clone(&worker);
+  let mut slot = rg.handle_slot().lock().await;
+  rg.spawn_registered_restore(&mut slot, move || {
+    tokio::spawn(async move {
+      let _ = release_rx.await;
+      // Close worker and exit WITHOUT sending any RestoreGate notification (`H-01`).
+      let _ = worker_task.close(Duration::from_secs(5)).await;
+    })
+  })
+  .expect("register restore task");
+  drop(slot);
+
+  let _ = release_tx.send(());
+  let settled = tokio::time::timeout(Duration::from_secs(5), lifecycle.wait_for_any_finished())
+    .await
+    .expect("coordinator awaiting JoinHandle directly must catch completion with no gate notify");
+  assert_eq!(settled.action, ShutdownAction::StopServer);
+  let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn concurrent_restore_cannot_reap_unobserved_completed_handle_while_coordinator_attached() {
+  let rg = RestoreGate::new();
+  rg.attach_coordinator();
+
+  let (done_tx, done_rx) = tokio::sync::oneshot::channel::<()>();
+  {
+    let mut slot = rg.handle_slot().lock().await;
+    rg.spawn_registered_restore(&mut slot, move || {
+      tokio::spawn(async move {
+        let _ = done_tx.send(());
+      })
+    })
+    .expect("register restore task");
+  }
+  done_rx.await.expect("restore task completed");
+  // Wait until the JoinHandle reports finished.
+  loop {
+    let slot = rg.handle_slot().lock().await;
+    if slot.as_ref().is_some_and(|h| h.is_finished()) {
+      break;
+    }
+    drop(slot);
+    tokio::task::yield_now().await;
+  }
+
+  // While coordinator has not observed the handle, routes cannot reap or overwrite it (`H-01`).
+  {
+    let slot = rg.handle_slot().lock().await;
+    let handle = slot.as_ref().expect("handle still present");
+    assert!(
+      !rg.is_slot_handle_reapable(handle),
+      "unobserved completed handle must not be reapable by routes"
+    );
+  }
+  assert!(
+    rg.try_reserve_handle_slot().is_err(),
+    "concurrent restore must be refused until coordinator marks handle observed"
+  );
+
+  // Once coordinator marks the restore observed, slot reservation succeeds.
+  rg.mark_restore_observed();
+  assert!(rg.try_reserve_handle_slot().is_ok());
+}
+
+#[tokio::test]
+async fn restart_requested_after_quit_committed_keeps_quit_authoritative() {
+  let dir = temp_dir("restart-after-quit");
+  let worker = start_worker(&dir).await;
+  let intent = Arc::new(ShutdownIntent::new());
+  let mut opts = LifecycleOptions::new(
+    dir.clone(),
+    Arc::clone(&worker),
+    create_console_logger(),
+    "127.0.0.1",
+    0,
+  );
+  let rg = RestoreGate::new();
+  opts.restore_gate = Some(rg.clone());
+  opts.backup_gate = Some(BackupGate::with_restore_gate(rg));
+  opts.shutdown_intent = Some(Arc::clone(&intent));
+  let lifecycle = start_lifecycle(opts).await;
+
+  let quit = lifecycle
+    .request_shutdown(ShutdownAction::Quit, Duration::from_secs(5))
+    .await;
+  assert!(matches!(
+    quit,
+    ShutdownWait::Finished(ref o) if o.action == ShutdownAction::Quit
+  ));
+  assert!(intent.is_exit_committed());
+  assert_eq!(intent.commit_exit_action().map(|(a, _)| a), Some(ShutdownAction::Quit));
+
+  // Late Restart request after Quit is committed must NOT override the committed Quit action.
+  intent.request(ShutdownAction::Restart);
+  assert_eq!(intent.commit_exit_action().map(|(a, _)| a), Some(ShutdownAction::Quit));
+  assert!(matches!(
+    lifecycle.state(),
+    ShutdownState::Finished(ref o) if o.action == ShutdownAction::Quit
+  ));
   let _ = std::fs::remove_dir_all(&dir);
 }

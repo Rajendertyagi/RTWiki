@@ -82,7 +82,7 @@ pub use file_ops::{
 };
 pub use gate::{
   restore_gate, GatePhase, RestoreAdmission, RestoreBlockingGuard, RestoreGate, RestoreGuard,
-  RestoreRefused, RestoreStillRunning, ShutdownBarrier, SwapGuard,
+  RestoreObserveResult, RestoreRefused, RestoreStillRunning, ShutdownBarrier, SwapGuard,
 };
 pub use generation::{read_generation_file, write_generation_into_candidate, GenerationState};
 pub use ledger::{

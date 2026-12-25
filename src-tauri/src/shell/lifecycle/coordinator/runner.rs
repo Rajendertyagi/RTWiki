@@ -334,7 +334,7 @@ async fn retire_parser_pool_stage(inner: &LifecycleInner) {
       if count > 0 {
         let _ = tokio::time::timeout(PARSER_RETIRE_SLICE, rx.changed()).await;
       } else {
-        tokio::task::yield_now().await;
+        tokio::time::sleep(PARSER_RETIRE_SLICE).await;
       }
     } else {
       tokio::time::sleep(PARSER_RETIRE_SLICE).await;

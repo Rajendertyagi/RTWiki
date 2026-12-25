@@ -197,39 +197,44 @@ impl DbWorker {
     self.core.last_close()
   }
 
-  /// Waits up to `timeout` for a detached worker thread to finish exiting (or
-  /// for the worker to leave `LifecycleState::Detached`), using the
-  /// register-before-read `Notify` contract (`GC-H1`). Returns `true` when the
-  /// detached thread has exited (or state is no longer `Detached`) so the
-  /// coordinator can immediately call [`Self::close`] to settle `last_close`.
+  /// Waits up to `timeout` for a detached worker thread to finish exiting
+  /// (`GC-H1`, `H-03`), using the strict register-before-read `Notify` contract.
+  ///
+  /// Returns `true` only when the worker has actually settled (`Closed`,
+  /// `Running`, or `thread_exited == true`). For `Detached` and
+  /// `DetachedUnconfirmed`, parks on `lifecycle_changed` up to `timeout` so the
+  /// shutdown coordinator never enters a tight CPU-consuming retry loop.
   pub async fn wait_for_detached_exit(&self, timeout: Duration) -> bool {
     let deadline = tokio::time::Instant::now() + timeout;
     loop {
-      let notified = {
+      // Register Notify BEFORE checking lifecycle state or `thread_exited` (`H-03`).
+      let notified = self.core.lifecycle_changed.notified();
+      tokio::pin!(notified);
+      notified.as_mut().enable();
+
+      let settled = {
         let state = self
           .core
           .lifecycle
           .lock()
           .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if *state != LifecycleState::Detached
+        matches!(*state, LifecycleState::Closed | LifecycleState::Running)
           || self
             .core
             .thread_exited
             .load(std::sync::atomic::Ordering::Acquire)
-        {
-          return true;
-        }
-        let mut notified = Box::pin(self.core.lifecycle_changed.notified());
-        notified.as_mut().enable();
-        notified
       };
+      if settled {
+        return true;
+      }
+
       if tokio::time::timeout_at(deadline, notified).await.is_err() {
         let state = self
           .core
           .lifecycle
           .lock()
           .unwrap_or_else(std::sync::PoisonError::into_inner);
-        return *state != LifecycleState::Detached
+        return matches!(*state, LifecycleState::Closed | LifecycleState::Running)
           || self
             .core
             .thread_exited

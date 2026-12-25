@@ -1,4 +1,4 @@
-﻿use super::start::ensure_writable_dir;
+use super::start::ensure_writable_dir;
 use super::*;
 use std::time::Duration;
 
@@ -284,23 +284,112 @@ async fn startup_failure_settlement_is_bounded_and_continues_remaining_resources
   owned.parser_pool = Some(Arc::clone(&pool));
   owned.logger = Some(logger);
 
-  let err = owned
+  let Err((err, remaining)) = owned
     .settle_on_failure_with_budget(Duration::from_millis(80))
     .await
-    .expect_err("wedged worker must return explicit bounded settlement error");
+  else {
+    panic!("wedged worker must return explicit bounded settlement error");
+  };
   assert!(
     err.contains("database worker"),
     "error must name the unsettled resource: {err}"
+  );
+  assert!(
+    remaining.worker.is_some() && remaining.logger.is_some(),
+    "unsettled resources must remain owned rather than abandoned (C-02)"
   );
   assert!(
     pool.is_closed(),
     "settlement must continue best-effort to retire remaining owned resources"
   );
 
-  // Release the barrier and clean up the worker thread deterministically.
+  // Release the barrier and let the retained owner finish settling cleanly.
   release_tx.send(()).expect("release worker");
   let _ = held.await;
-  let final_close = worker.close(Duration::from_secs(5)).await;
-  assert!(final_close.closed);
+  if let Err((err, _)) = remaining
+    .settle_on_failure_with_budget(Duration::from_secs(5))
+    .await
+  {
+    panic!("retained startup resources must settle cleanly once unblocked: {err}");
+  }
+  assert!(worker.is_shutdown());
+  let _ = std::fs::remove_dir_all(&base);
+}
+
+#[tokio::test]
+async fn startup_failure_retains_unsettled_lifecycle_and_does_not_request_quit() {
+  use super::startup_cleanup::StartupOwnedResources;
+  use crate::core::config::RuntimePaths;
+  use crate::core::db::DbWorker;
+  use crate::core::logging::create_console_logger;
+  use std::sync::Arc;
+
+  let base = std::env::temp_dir().join(format!(
+    "rtwiki-startup-cleanup-lifecycle-{}",
+    uuid::Uuid::new_v4()
+  ));
+  let paths = RuntimePaths::from_base(&base, true);
+  let logger = create_console_logger();
+  let worker = Arc::new(
+    DbWorker::start(
+      paths.database_path.clone(),
+      paths.attachments_dir.clone(),
+      logger.clone(),
+    )
+    .await
+    .expect("start db worker"),
+  );
+  let intent = Arc::new(crate::core::shutdown_intent::ShutdownIntent::new());
+  let recovery = Arc::new(crate::shell::lifecycle::StartupRecoveryGate::new());
+  recovery.begin();
+
+  let mut opts = crate::shell::lifecycle::LifecycleOptions::new(
+    paths.data_dir.clone(),
+    Arc::clone(&worker),
+    logger.clone(),
+    "127.0.0.1",
+    0,
+  );
+  opts.shutdown_intent = Some(Arc::clone(&intent));
+  opts.startup_recovery = Some(Arc::clone(&recovery));
+  let rg = crate::features::backup::RestoreGate::new();
+  opts.restore_gate = Some(rg.clone());
+  opts.backup_gate = Some(crate::features::backup::BackupGate::with_restore_gate(rg));
+  let lifecycle = match crate::shell::lifecycle::Lifecycle::start(opts)
+    .await
+    .expect("start lifecycle")
+  {
+    crate::shell::lifecycle::StartupOutcome::Started { lifecycle, .. } => *lifecycle,
+    crate::shell::lifecycle::StartupOutcome::ExistingInstance { .. } => {
+      panic!("unexpected existing instance")
+    }
+  };
+
+  let mut owned = StartupOwnedResources::new();
+  owned.lifecycle = Some(lifecycle);
+  owned.logger = Some(logger);
+
+  let Err((err, remaining)) = owned
+    .settle_on_failure_with_budget(Duration::from_millis(60))
+    .await
+  else {
+    panic!("active recovery must keep startup settlement pending");
+  };
+  assert!(err.contains("lifecycle coordinator"));
+  assert!(remaining.lifecycle.is_some());
+  assert_eq!(
+    intent.action(),
+    Some(crate::core::shutdown_intent::ShutdownAction::StopServer),
+    "ordinary startup failure must request StopServer, never desktop Quit (C-02)"
+  );
+
+  recovery.end();
+  if let Err((err, _)) = remaining
+    .settle_on_failure_with_budget(Duration::from_secs(5))
+    .await
+  {
+    panic!("retained lifecycle must settle once recovery ends: {err}");
+  }
+  assert!(worker.is_shutdown());
   let _ = std::fs::remove_dir_all(&base);
 }

@@ -74,6 +74,22 @@ pub(super) struct GateState {
   /// with another attempt's settlement (`H2`, `R4`).
   pub(super) last_settled_operation_id: Option<String>,
   pub(super) last_settled_generation: Option<String>,
+  /// True once a persistent shutdown coordinator has attached as the
+  /// authoritative consumer of registered restore task completions (`H-01`).
+  pub(super) coordinator_attached: bool,
+  /// False from `spawn_registered_restore` until the attached coordinator has
+  /// joined/reconciled the handle and applied its post-settlement decision
+  /// (`H-01`), preventing concurrent routes from removing an unobserved handle.
+  pub(super) coordinator_observed_handle: bool,
+}
+
+/// Outcome of the persistent coordinator's cancel-safe restore handle wait
+/// (`H-01`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RestoreObserveResult {
+  NoHandle,
+  Cancelled,
+  Completed,
 }
 
 /// Operation identity and matching settlement captured under `GateState`

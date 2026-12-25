@@ -548,3 +548,45 @@ async fn last_close_preserves_degraded_outcome_and_never_fabricates_success() {
   assert!(final_close.closed && final_close.full_save.ok);
   let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn detached_unconfirmed_parks_wait_for_detached_exit_without_spinning() {
+  let dir = temp_root("detached-unconfirmed-park");
+  let worker = start_worker(&dir).await;
+
+  {
+    let mut state = worker
+      .core
+      .lifecycle
+      .lock()
+      .unwrap_or_else(std::sync::PoisonError::into_inner);
+    *state = LifecycleState::DetachedUnconfirmed;
+  }
+
+  let started = std::time::Instant::now();
+  let settled = worker
+    .wait_for_detached_exit(Duration::from_millis(60))
+    .await;
+  assert!(
+    !settled,
+    "DetachedUnconfirmed must not report settled before thread exit"
+  );
+  assert!(
+    started.elapsed() >= Duration::from_millis(40),
+    "wait_for_detached_exit must park instead of spinning: {:?}",
+    started.elapsed()
+  );
+
+  // Restore state to Running so the worker thread shuts down cleanly.
+  {
+    let mut state = worker
+      .core
+      .lifecycle
+      .lock()
+      .unwrap_or_else(std::sync::PoisonError::into_inner);
+    *state = LifecycleState::Running;
+  }
+  let final_close = worker.close(Duration::from_secs(10)).await;
+  assert!(final_close.closed);
+  let _ = std::fs::remove_dir_all(&dir);
+}
