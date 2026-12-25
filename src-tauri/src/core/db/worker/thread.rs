@@ -8,9 +8,26 @@ use crate::core::panic_payload_message;
 use rusqlite::{Connection, OpenFlags};
 use serde_json::json;
 use std::cell::RefCell;
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, Notify};
+
+/// Unwind-safe drop guard installed at the very top of the DB worker thread
+/// closure (`GC-H1`). Marks `thread_exited` and notifies `lifecycle_changed`
+/// after `conn` and `done_tx` drop — covering normal exit, startup failure,
+/// and early panics before the command loop with zero extra monitoring threads.
+struct WorkerExitNotify {
+  lifecycle_changed: Arc<Notify>,
+  thread_exited: Arc<AtomicBool>,
+}
+
+impl Drop for WorkerExitNotify {
+  fn drop(&mut self) {
+    self.thread_exited.store(true, Ordering::Release);
+    self.lifecycle_changed.notify_waiters();
+  }
+}
 
 /// Spawns the worker thread. The thread owns its connection, drains the job
 /// queue until every sender is dropped, then runs the bounded full save and
@@ -18,6 +35,8 @@ use tokio::sync::mpsc;
 pub(super) fn spawn_thread(
   spec: WorkerSpec,
   open_mode: OpenMode,
+  lifecycle_changed: Arc<Notify>,
+  thread_exited: Arc<AtomicBool>,
 ) -> (
   mpsc::Sender<Job>,
   std::thread::JoinHandle<FullSaveResult>,
@@ -29,11 +48,19 @@ pub(super) fn spawn_thread(
     attachments_dir,
     logger,
   } = spec;
+  thread_exited.store(false, Ordering::Release);
   let (sender, mut receiver) = mpsc::channel::<Job>(DB_WORKER_QUEUE_CAPACITY);
   let (startup_tx, startup_rx) = std::sync::mpsc::sync_channel::<Result<()>>(1);
   let (done_tx, done_rx) = std::sync::mpsc::channel::<FullSaveResult>();
   let thread_logger = logger;
   let handle = std::thread::spawn(move || -> FullSaveResult {
+    // Declared first so it drops LAST — after `conn`, `startup_tx`, and
+    // `done_tx` — on every exit path (normal close, startup error, or panic).
+    let _exit_notify = WorkerExitNotify {
+      lifecycle_changed,
+      thread_exited,
+    };
+    let done_tx = done_tx;
     // --- Startup, on this thread, in bootstrap order ---
     let startup: Result<Connection> = (|| {
       let mut conn = match open_mode {

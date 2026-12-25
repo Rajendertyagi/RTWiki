@@ -134,17 +134,27 @@ pub enum LifecycleState {
 /// keeps running and settles the state itself (see the RAII guards in
 /// `handle.rs`).
 ///
-/// Lock order: `lifecycle` first, then `sender`, `handle`, `detached_close`
-/// and `spec`. Every transition that touches more than one of those takes
-/// them in that order, so a close and a reopen are serialised by the one
-/// lifecycle lock instead of interleaving on the individual slots.
+/// Lock order: `lifecycle` first, then `last_close`, `sender`, `handle`,
+/// `detached_close` and `spec`. Every transition that touches more than one of
+/// those takes them in that order, so a close and a reopen are serialised by
+/// the one lifecycle lock instead of interleaving on the individual slots.
 struct WorkerCore {
   lifecycle: Mutex<LifecycleState>,
-  /// Signalled whenever `lifecycle` changes, so a close/reopen that has to
-  /// wait for another transition can await instead of polling. `Notify`
-  /// rather than `Condvar`: the waiters are async, and blocking a Tokio
-  /// worker thread on a condition variable would starve the runtime.
-  lifecycle_changed: Notify,
+  /// Signalled whenever `lifecycle` changes or the worker thread exits, so a
+  /// close/reopen or `Pending(DbWorkerDetached)` coordinator can await instead
+  /// of polling. `Arc<Notify>` so the worker thread can hold a clone and wake
+  /// waiters directly on exit with zero extra monitoring threads (`GC-H1`).
+  lifecycle_changed: Arc<Notify>,
+  /// Set to `true` by the worker thread's exit drop guard right before
+  /// notifying `lifecycle_changed`, and reset to `false` on each spawn. Lets a
+  /// `Pending(DbWorkerDetached)` waiter distinguish "detached thread still
+  /// running" from "detached thread exited and its `done_rx` is ready to
+  /// settle" without losing a wakeup (`GC-H1`).
+  thread_exited: Arc<std::sync::atomic::AtomicBool>,
+  /// Actual close result recorded by the blocking join task across all close,
+  /// reopen, and detached-settlement paths, and cleared only after a
+  /// successful reopen (`GC-H5`). Locked strictly after `lifecycle`.
+  last_close: Mutex<Option<CloseResult>>,
   sender: Mutex<Option<mpsc::Sender<Job>>>,
   handle: Mutex<Option<WorkerThread>>,
   /// Completion channel of a close that timed out. The detached thread still
@@ -160,7 +170,9 @@ impl WorkerCore {
   fn new(spec: WorkerSpec) -> Arc<Self> {
     Arc::new(Self {
       lifecycle: Mutex::new(LifecycleState::Closed),
-      lifecycle_changed: Notify::new(),
+      lifecycle_changed: Arc::new(Notify::new()),
+      thread_exited: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+      last_close: Mutex::new(None),
       sender: Mutex::new(None),
       handle: Mutex::new(None),
       detached_close: Mutex::new(None),

@@ -446,3 +446,105 @@ fn join_bounded_times_out_without_polling() {
     .expect("the detached thread reports its full save");
   assert!(reported.ok);
 }
+
+/// `GC-H1`: a detached worker thread signals `wait_for_detached_exit` via its
+/// `WorkerExitNotify` drop guard as soon as the thread unwinds and drops the
+/// SQLite connection, with zero polling delay.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn detached_worker_exit_wakes_waiter_immediately_and_settles_close() {
+  let dir = temp_root("detached-wake");
+  let worker = Arc::new(start_worker(&dir).await);
+
+  let (entered_tx, entered_rx) = std::sync::mpsc::channel::<()>();
+  let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+  let held = {
+    let worker = Arc::clone(&worker);
+    tokio::spawn(async move {
+      worker
+        .submit(move |conn| {
+          let _ = entered_tx.send(());
+          let _ = release_rx.recv();
+          conn.execute_batch("SELECT 1")?;
+          Ok(())
+        })
+        .await
+    })
+  };
+  entered_rx
+    .recv_timeout(Duration::from_secs(5))
+    .expect("held job entered worker thread");
+
+  let first = worker.close(Duration::from_millis(10)).await;
+  assert!(!first.closed, "held job outlives bounded close");
+  assert_eq!(
+    *worker
+      .core
+      .lifecycle
+      .lock()
+      .unwrap_or_else(|p| p.into_inner()),
+    LifecycleState::Detached
+  );
+
+  // Register detached-exit waiter BEFORE releasing the held job.
+  let waiter = {
+    let worker = Arc::clone(&worker);
+    tokio::spawn(async move { worker.wait_for_detached_exit(Duration::from_secs(5)).await })
+  };
+
+  release_tx.send(()).expect("release held job");
+  held.await.expect("held task joins").expect("held job ok");
+
+  assert!(
+    waiter.await.expect("waiter joins"),
+    "detached worker drop guard must wake wait_for_detached_exit"
+  );
+
+  let settled = worker.close(Duration::from_secs(5)).await;
+  assert!(settled.closed, "detached worker settles cleanly");
+  assert!(settled.full_save.ok, "settled close preserves full_save.ok");
+  assert_eq!(worker.last_close(), Some(settled));
+
+  let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `GC-H5`: already-closed `close()` returns the recorded `last_close`
+/// (including degraded checkpoint results), clears `last_close` on `reopen()`,
+/// and never fabricates `FullSaveResult::success()` when no close was recorded.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn last_close_preserves_degraded_outcome_and_never_fabricates_success() {
+  let dir = temp_root("last-close");
+  let worker = start_worker(&dir).await;
+  assert_eq!(worker.last_close(), None);
+
+  let closed = worker.close(Duration::from_secs(10)).await;
+  assert!(closed.closed && closed.full_save.ok);
+  assert_eq!(worker.last_close(), Some(closed.clone()));
+
+  // Record a degraded close result and verify a repeat close() preserves it.
+  let degraded = CloseResult {
+    closed: true,
+    full_save: FullSaveResult::failure("simulated checkpoint failure".to_string()),
+  };
+  worker.core.record_last_close(degraded.clone());
+  assert_eq!(worker.close(Duration::from_secs(1)).await, degraded);
+
+  // If no close result is recorded while Closed, close() must NOT fabricate success.
+  worker.core.clear_last_close();
+  let unrecorded = worker.close(Duration::from_secs(1)).await;
+  assert!(unrecorded.closed);
+  assert!(
+    !unrecorded.full_save.ok,
+    "unrecorded close must report full_save.ok = false, never fabricated success"
+  );
+
+  // Reopen clears last_close so stale outcomes never leak into the next epoch.
+  worker
+    .reopen(Duration::from_secs(10))
+    .await
+    .expect("reopen succeeds");
+  assert_eq!(worker.last_close(), None);
+
+  let final_close = worker.close(Duration::from_secs(10)).await;
+  assert!(final_close.closed && final_close.full_save.ok);
+  let _ = std::fs::remove_dir_all(&dir);
+}

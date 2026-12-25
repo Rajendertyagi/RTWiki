@@ -7,6 +7,7 @@ pub mod config;
 pub mod db;
 pub mod error;
 pub mod logging;
+pub mod shutdown_intent;
 pub mod state;
 
 pub use config::{
@@ -33,6 +34,9 @@ pub use error::{
 pub use logging::{
   create_console_logger, create_logger, sanitize_path_for_log, ConsoleLogger, FileLogger, LogLevel,
   Logger, LoggerOptions, PathRedactionContext, SharedLogger,
+};
+pub use shutdown_intent::{
+  AdmissionCloser, ShutdownAction, ShutdownIntent, ShutdownIntentSnapshot,
 };
 pub use state::{AppState, DesktopSettingsObserver};
 

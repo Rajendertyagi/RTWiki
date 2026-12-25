@@ -18,10 +18,12 @@
 
 mod job;
 mod pool;
+mod pool_retire;
 mod process;
 mod wire;
 
 pub use pool::{ParserWorkerPool, WorkerReport};
+pub use pool_retire::ParserRetireResult;
 pub use process::run_worker;
 
 /// CLI flag selecting worker mode. Checked in `main.rs` before the Tauri

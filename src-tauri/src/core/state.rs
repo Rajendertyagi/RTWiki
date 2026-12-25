@@ -16,6 +16,9 @@ use crate::core::config::{
 use crate::core::db::DbWorker;
 use crate::core::error::Result;
 use crate::core::logging::{LoggerOptions, SharedLogger};
+pub use crate::core::shutdown_intent::{
+  AdmissionCloser, ShutdownAction, ShutdownIntent, ShutdownIntentSnapshot,
+};
 use crate::documents::worker::ParserWorkerPool;
 use crate::features::import::service::PreviewStore;
 use crate::features::settings::repo::{self, AiToolsSettings, AppearanceSettings, DesktopSettings};
@@ -75,11 +78,12 @@ pub struct AppState {
   pub shutdown_token: String,
   /// The one shutdown signal (Phase 5 Round C): cancelling it is
   /// the Rust counterpart of `coordinator.requestShutdown()`
-  /// (`shutdown.ts:60`). Phase 9's shell lifecycle observes this
-  /// token and runs the coordinator sequence (stop accepting →
-  /// drain → full save → close DB → clear clean-exit marker →
-  /// close logger); nothing here exits the process.
+  /// (`shutdown.ts:60`). Replaced by [`Self::shutdown_intent`] in Group C
+  /// Commit C2.
   pub shutdown_signal: CancellationToken,
+  /// Upgrade-only process shutdown intent shared with `ShellState` and the
+  /// persistent shutdown coordinator (Package 2 Group C).
+  pub shutdown_intent: Arc<ShutdownIntent>,
   /// Opt-in client debug-event persistence (`DebugEventSink`,
   /// `app.ts:122`): production appends to
   /// `logs/rtwiki-debug.jsonl` through the rotating sink.
@@ -135,6 +139,7 @@ impl AppState {
     Self {
       shutdown_token: uuid::Uuid::new_v4().to_string(),
       shutdown_signal: CancellationToken::new(),
+      shutdown_intent: Arc::new(ShutdownIntent::new()),
       debug_event_sink,
       client_error_limiter: Arc::new(RateLimiter::new(
         CLIENT_ERROR_RATE_LIMIT_MAX,
@@ -189,6 +194,13 @@ impl AppState {
   /// always uses the per-process UUID from [`AppState::new`]).
   pub fn with_shutdown_token(mut self, token: impl Into<String>) -> Self {
     self.shutdown_token = token.into();
+    self
+  }
+
+  /// Installs the shell-owned [`ShutdownIntent`] so routes and restore
+  /// settlement share the same upgrade-only intent as the desktop shell.
+  pub fn with_shutdown_intent(mut self, intent: Arc<ShutdownIntent>) -> Self {
+    self.shutdown_intent = intent;
     self
   }
 

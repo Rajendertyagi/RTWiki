@@ -15,12 +15,13 @@ use crate::documents::trait_api::{
 use std::io::Write as _;
 use std::path::PathBuf;
 use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
+use super::pool_retire::{AdmissionState, InFlight};
 use super::process::{DEFAULT_IDLE_TIMEOUT, EXIT_GRACE, IDLE_TIMEOUT_ENV};
 use super::wire::{error_from_wire, read_response_frame, WorkerRequest, WorkerResponse};
 use super::WORKER_FLAG;
@@ -49,19 +50,6 @@ pub struct WorkerReport {
   pub elapsed: Duration,
 }
 
-/// Keeps the in-flight gauge accurate for the whole duration of a parse and
-/// releases the semaphore permit on drop (including unwind).
-struct InFlight {
-  _permit: OwnedSemaphorePermit,
-  in_flight: Arc<AtomicUsize>,
-}
-
-impl Drop for InFlight {
-  fn drop(&mut self) {
-    self.in_flight.fetch_sub(1, Ordering::SeqCst);
-  }
-}
-
 /// Parent-side pool: reuses persistent worker processes, bounded by an async
 /// semaphore.
 pub struct ParserWorkerPool {
@@ -71,8 +59,10 @@ pub struct ParserWorkerPool {
   /// so a queued parse holds no memory and no blocking thread.
   semaphore: Arc<Semaphore>,
   envs: Vec<(String, String)>,
-  in_flight: Arc<AtomicUsize>,
-  max_in_flight: Arc<AtomicUsize>,
+  /// Single-mutex admission, in-flight counter, and `watch<usize>` publisher
+  /// (`GC-H2`, see `pool_retire.rs`).
+  pub(super) admission: AdmissionState,
+  pub(super) max_in_flight: Arc<AtomicUsize>,
   /// Workers waiting for their next request. Length never exceeds `permits`.
   idle: Mutex<Vec<Worker>>,
   idle_timeout: Duration,
@@ -80,13 +70,10 @@ pub struct ParserWorkerPool {
   /// die with the shell even if an explicit kill path is missed. `None` only
   /// when the OS refused to create it (logged in [`ParserWorkerPool::with_exe`]).
   job: Option<super::job::WorkerJob>,
-  /// Set by [`ParserWorkerPool::shutdown`] (and drop): new parses refuse,
-  /// returned workers are retired instead of pooled.
-  closed: AtomicBool,
   /// Observability for the lifecycle tests: every spawn and every collected
   /// child status, so `spawned == reaped` proves no worker was left behind.
-  spawned_workers: AtomicUsize,
-  reaped_workers: AtomicUsize,
+  pub(super) spawned_workers: AtomicUsize,
+  pub(super) reaped_workers: AtomicUsize,
   /// Worker spawns that were successfully put into `job`.
   assigned_workers: AtomicUsize,
 }
@@ -110,12 +97,11 @@ impl ParserWorkerPool {
       permits: permits.max(1),
       semaphore: Arc::new(Semaphore::new(permits.max(1))),
       envs: Vec::new(),
-      in_flight: Arc::new(AtomicUsize::new(0)),
+      admission: AdmissionState::new(),
       max_in_flight: Arc::new(AtomicUsize::new(0)),
       idle: Mutex::new(Vec::new()),
       idle_timeout: DEFAULT_IDLE_TIMEOUT,
       job,
-      closed: AtomicBool::new(false),
       spawned_workers: AtomicUsize::new(0),
       reaped_workers: AtomicUsize::new(0),
       assigned_workers: AtomicUsize::new(0),
@@ -171,7 +157,7 @@ impl ParserWorkerPool {
   }
 
   pub fn is_closed(&self) -> bool {
-    self.closed.load(Ordering::SeqCst)
+    self.admission.is_closed()
   }
 
   /// Waits for one concurrency permit. Only the permit is awaited; no
@@ -245,9 +231,10 @@ impl ParserWorkerPool {
         };
       }
     };
-    // Shutdown may have closed the pool while this parse waited for a permit.
-    if self.is_closed() {
-      drop(permit);
+    // Atomically verify `!closed`, increment `in_flight`, and publish on the
+    // watch channel BEFORE `spawn_blocking` so `retire()` cannot observe
+    // `in_flight == 0` while a queued blocking parse is about to start (`GC-H2`).
+    let Some(in_flight) = self.admission.try_admit(permit, &self.max_in_flight) else {
       return WorkerReport {
         result: Err(DocumentParseError::WorkerFailed(
           "parser worker pool is closed".to_string(),
@@ -257,7 +244,7 @@ impl ParserWorkerPool {
         timed_out: false,
         elapsed: started.elapsed(),
       };
-    }
+    };
     let remaining = deadline.saturating_sub(started.elapsed());
     let pool = Arc::clone(self);
     let parser_id = parser_id.to_string();
@@ -265,7 +252,7 @@ impl ParserWorkerPool {
     let limits = limits.clone();
     tokio::task::spawn_blocking(move || {
       pool.run_blocking(
-        permit, started, remaining, &parser_id, format, &bytes, &limits, wants,
+        in_flight, started, remaining, &parser_id, format, &bytes, &limits, wants,
       )
     })
     .await
@@ -285,7 +272,7 @@ impl ParserWorkerPool {
   #[allow(clippy::too_many_arguments)]
   fn run_blocking(
     &self,
-    permit: OwnedSemaphorePermit,
+    _in_flight: InFlight,
     started: Instant,
     deadline_left: Duration,
     parser_id: &str,
@@ -294,14 +281,6 @@ impl ParserWorkerPool {
     limits: &ParseLimits,
     wants: ExtractionWants,
   ) -> WorkerReport {
-    let _in_flight = {
-      let now = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
-      self.max_in_flight.fetch_max(now, Ordering::SeqCst);
-      InFlight {
-        _permit: permit,
-        in_flight: Arc::clone(&self.in_flight),
-      }
-    };
     let deadline_at = Instant::now() + deadline_left;
 
     let request = WorkerRequest {
@@ -518,38 +497,14 @@ impl ParserWorkerPool {
     }
   }
 
-  /// Shuts the pool down within `deadline`: refuses new parses, kills and
-  /// reaps every idle worker, and waits for in-flight parses to hand their
-  /// workers back (they retire instead of pooling once closed).
-  ///
-  /// Returns false when an in-flight parse was still running at the deadline;
-  /// that worker is still bounded by its own parse deadline, which kills it.
-  pub fn shutdown(&self, deadline: Duration) -> bool {
-    self.closed.store(true, Ordering::SeqCst);
-    let idle: Vec<Worker> = std::mem::take(&mut *self.lock_idle());
-    for worker in idle {
-      if worker.kill() {
-        self.reaped_workers.fetch_add(1, Ordering::SeqCst);
-      }
-    }
-    let limit = Instant::now() + deadline;
-    while self.in_flight.load(Ordering::SeqCst) > 0 {
-      if Instant::now() >= limit {
-        return false;
-      }
-      std::thread::sleep(Duration::from_millis(5));
-    }
-    true
-  }
-
-  fn lock_idle(&self) -> std::sync::MutexGuard<'_, Vec<Worker>> {
+  pub(super) fn lock_idle(&self) -> std::sync::MutexGuard<'_, Vec<Worker>> {
     self.idle.lock().unwrap_or_else(|err| err.into_inner())
   }
 }
 
 impl Drop for ParserWorkerPool {
   fn drop(&mut self) {
-    self.closed.store(true, Ordering::SeqCst);
+    self.admission.close();
     let idle = std::mem::take(&mut *self.idle.get_mut().unwrap_or_else(|err| err.into_inner()));
     for worker in idle {
       worker.kill();
@@ -630,7 +585,7 @@ enum Wait {
 }
 
 /// A persistent worker process with its pipes and stderr drain.
-struct Worker {
+pub(super) struct Worker {
   child: ChildGuard,
   stdin: Option<ChildStdin>,
   stdout: Option<ChildStdout>,
@@ -653,7 +608,7 @@ impl Worker {
   }
 
   /// Kills immediately and collects the status. Returns whether it was reaped.
-  fn kill(mut self) -> bool {
+  pub(super) fn kill(mut self) -> bool {
     drop(self.stdin.take());
     drop(self.stdout.take());
     let reaped = match self.child.take_child() {

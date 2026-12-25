@@ -1,5 +1,5 @@
-use super::super::thread::spawn_thread;
-use super::super::{Job, LifecycleState, OpenMode, WorkerCore};
+﻿use super::super::thread::spawn_thread;
+use super::super::{CloseResult, Job, LifecycleState, OpenMode, WorkerCore};
 use crate::core::db::checkpoint::{full_save_to_main_file, FullSaveResult};
 use crate::core::error::{CoreError, Result};
 use rusqlite::Connection;
@@ -25,13 +25,15 @@ impl JoinSettlement {
     }
   }
 
-  /// Records the join outcome: the worker finished (`Closed`) or is still
-  /// running detached (`Detached`, completion channel kept for later).
+  /// Records the join outcome: the worker finished (`Closed`, caching `close`
+  /// in `WorkerCore::last_close`) or is still running detached (`Detached`,
+  /// completion channel kept for later).
   pub(super) fn settle_after_join(
     &mut self,
     detached: Option<std::sync::mpsc::Receiver<FullSaveResult>>,
+    close: CloseResult,
   ) {
-    self.core.settle_after_join(detached);
+    self.core.settle_after_join(detached, close);
     self.settled = true;
   }
 }
@@ -65,7 +67,7 @@ impl StartupSettlement {
   }
 
   pub(super) fn settle_running(&mut self) {
-    self.core.settle_lifecycle(LifecycleState::Running);
+    self.core.settle_opened(LifecycleState::Running);
     self.settled = true;
   }
 
@@ -73,7 +75,7 @@ impl StartupSettlement {
   /// instead of `Running`: the database is open and ready, but no
   /// application job is admitted until `enable_serving()` (G4).
   pub(super) fn settle_fenced(&mut self) {
-    self.core.settle_lifecycle(LifecycleState::FencedOpen);
+    self.core.settle_opened(LifecycleState::FencedOpen);
     self.settled = true;
   }
 
@@ -99,6 +101,56 @@ impl Drop for StartupSettlement {
 impl WorkerCore {
   pub(super) fn lock_lifecycle(&self) -> Result<MutexGuard<'_, LifecycleState>> {
     self.lifecycle.lock().map_err(|_| CoreError::WorkerShutdown)
+  }
+
+  /// Records a confirmed close result (called under `lifecycle` or in the
+  /// consumed `shutdown_blocking` path).
+  pub(in crate::core::db::worker) fn record_last_close(&self, close: CloseResult) {
+    let mut guard = self
+      .last_close
+      .lock()
+      .unwrap_or_else(std::sync::PoisonError::into_inner);
+    *guard = Some(close);
+  }
+
+  /// Clears any cached close result when a fresh worker thread opens.
+  pub(in crate::core::db::worker) fn clear_last_close(&self) {
+    let mut guard = self
+      .last_close
+      .lock()
+      .unwrap_or_else(std::sync::PoisonError::into_inner);
+    *guard = None;
+  }
+
+  /// Returns the cached close result, if any.
+  pub(super) fn last_close(&self) -> Option<CloseResult> {
+    self
+      .last_close
+      .lock()
+      .unwrap_or_else(std::sync::PoisonError::into_inner)
+      .clone()
+  }
+
+  /// Returns the cached close result for an already-`Closed` worker, or a
+  /// truthful confirmed-closed / unrecorded-checkpoint result (`closed: true,
+  /// full_save.ok: false`) when no prior close was recorded (`GC-H5`).
+  pub(super) fn read_last_close_or_unrecorded(&self) -> CloseResult {
+    self.last_close().unwrap_or_else(|| CloseResult {
+      full_save: FullSaveResult::failure("no recorded close"),
+      closed: true,
+    })
+  }
+
+  /// Records a successful open (`Running` or `FencedOpen`), clearing any prior
+  /// `last_close` in the same `lifecycle` critical section (`GC-H5`).
+  pub(super) fn settle_opened(&self, next: LifecycleState) {
+    let mut state = match self.lifecycle.lock() {
+      Ok(state) => state,
+      Err(poisoned) => poisoned.into_inner(),
+    };
+    self.clear_last_close();
+    *state = next;
+    self.lifecycle_changed.notify_waiters();
   }
 
   /// Records the settled state of a spawn attempt and wakes anyone waiting.
@@ -136,14 +188,19 @@ impl WorkerCore {
       .map_err(|_| CoreError::WorkerShutdown)?
       .clone()
       .ok_or(CoreError::WorkerShutdown)?;
-    let (sender, handle, startup_rx, done_rx) = spawn_thread(spec, open_mode);
+    let (sender, handle, startup_rx, done_rx) = spawn_thread(
+      spec,
+      open_mode,
+      Arc::clone(&self.lifecycle_changed),
+      Arc::clone(&self.thread_exited),
+    );
     *self.sender.lock().map_err(|_| CoreError::WorkerShutdown)? = Some(sender);
     *self.handle.lock().map_err(|_| CoreError::WorkerShutdown)? = Some((handle, done_rx));
     Ok(startup_rx)
   }
 
   /// Starts a fresh worker thread from the stored spec and waits for its
-  /// startup to report (open â†’ pragmas â†’ migrations â†’ integrity check).
+  /// startup to report (open Ã¢â€ â€™ pragmas Ã¢â€ â€™ migrations Ã¢â€ â€™ integrity check).
   ///
   /// Takes the shared handle so the same [`StartupSettlement`] guard as
   /// [`WorkerCore::spawn_and_wait_async`] can settle `Reopening` even if the
@@ -261,10 +318,12 @@ impl WorkerCore {
   }
 
   /// Records the outcome of a bounded join: a detached thread keeps its
-  /// completion channel for a later close/reopen, a finished one is closed.
+  /// completion channel for a later close/reopen, a finished one records
+  /// `last_close` and becomes `Closed`.
   pub(super) fn settle_after_join(
     &self,
     detached: Option<std::sync::mpsc::Receiver<FullSaveResult>>,
+    close: CloseResult,
   ) {
     let mut state = match self.lifecycle.lock() {
       Ok(state) => state,
@@ -275,7 +334,10 @@ impl WorkerCore {
         self.restore_detached_close(done);
         *state = LifecycleState::Detached;
       }
-      None => *state = LifecycleState::Closed,
+      None => {
+        self.record_last_close(close);
+        *state = LifecycleState::Closed;
+      }
     }
     self.lifecycle_changed.notify_waiters();
   }

@@ -188,3 +188,89 @@ async fn shutdown_refuses_new_parses_even_on_an_unused_pool() {
     Err(DocumentParseError::WorkerFailed(message)) if message.contains("closed")
   ));
 }
+
+#[tokio::test]
+async fn retire_returns_retired_on_idle_pool_and_blocks_post_close_admission() {
+  use super::pool_retire::ParserRetireResult;
+  use std::time::Duration;
+
+  let pool = Arc::new(ParserWorkerPool::with_exe(PathBuf::from("unused"), 1));
+  assert_eq!(
+    pool.retire(Duration::from_millis(50)).await,
+    ParserRetireResult::Retired
+  );
+  assert!(pool.is_fully_retired());
+
+  let permit = pool.acquire_permit().await.expect("permit available");
+  assert!(
+    pool
+      .admission
+      .try_admit(permit, &pool.max_in_flight)
+      .is_none(),
+    "post-close try_admit must reject admission atomically"
+  );
+  assert_eq!(pool.in_flight_count(), 0);
+}
+
+#[tokio::test]
+async fn retire_stays_pending_while_in_flight_guard_held_and_wakes_on_drop() {
+  use super::pool_retire::ParserRetireResult;
+  use std::time::Duration;
+
+  let pool = Arc::new(ParserWorkerPool::with_exe(PathBuf::from("unused"), 1));
+  let permit = pool.acquire_permit().await.expect("permit available");
+  let guard = pool
+    .admission
+    .try_admit(permit, &pool.max_in_flight)
+    .expect("pre-close admission succeeds");
+  assert_eq!(pool.in_flight_count(), 1);
+
+  // Bounded retire while in_flight > 0 returns Pending and closes admission.
+  assert_eq!(
+    pool.retire(Duration::from_millis(20)).await,
+    ParserRetireResult::Pending
+  );
+  assert!(pool.is_closed());
+  assert!(!pool.is_fully_retired());
+
+  let mut rx = pool.subscribe_in_flight();
+  assert_eq!(*rx.borrow_and_update(), 1);
+
+  // Start a waiting retire task and drop the guard: watch wakes immediately.
+  let waiter = {
+    let pool = Arc::clone(&pool);
+    tokio::spawn(async move { pool.retire(Duration::from_secs(5)).await })
+  };
+  drop(guard);
+
+  assert_eq!(
+    waiter.await.expect("retire waiter joins"),
+    ParserRetireResult::Retired
+  );
+  assert_eq!(*rx.borrow_and_update(), 0);
+  assert!(pool.is_fully_retired());
+}
+
+#[tokio::test]
+async fn retire_requires_spawned_equal_reaped_before_returning_retired() {
+  use super::pool_retire::ParserRetireResult;
+  use std::sync::atomic::Ordering;
+  use std::time::Duration;
+
+  let pool = Arc::new(ParserWorkerPool::with_exe(PathBuf::from("unused"), 1));
+  pool.spawned_workers.fetch_add(1, Ordering::SeqCst);
+
+  assert_eq!(
+    pool.retire(Duration::from_millis(10)).await,
+    ParserRetireResult::Pending,
+    "unreaped worker process must keep retirement Pending"
+  );
+  assert!(!pool.is_fully_retired());
+
+  pool.reaped_workers.fetch_add(1, Ordering::SeqCst);
+  assert_eq!(
+    pool.retire(Duration::from_millis(10)).await,
+    ParserRetireResult::Retired
+  );
+  assert!(pool.is_fully_retired());
+}

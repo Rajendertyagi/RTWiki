@@ -191,6 +191,53 @@ impl DbWorker {
     }
   }
 
+  /// Returns the cached [`CloseResult`] from the last confirmed close, if any
+  /// (`GC-H5`). Cleared after a successful reopen.
+  pub fn last_close(&self) -> Option<CloseResult> {
+    self.core.last_close()
+  }
+
+  /// Waits up to `timeout` for a detached worker thread to finish exiting (or
+  /// for the worker to leave `LifecycleState::Detached`), using the
+  /// register-before-read `Notify` contract (`GC-H1`). Returns `true` when the
+  /// detached thread has exited (or state is no longer `Detached`) so the
+  /// coordinator can immediately call [`Self::close`] to settle `last_close`.
+  pub async fn wait_for_detached_exit(&self, timeout: Duration) -> bool {
+    let deadline = tokio::time::Instant::now() + timeout;
+    loop {
+      let notified = {
+        let state = self
+          .core
+          .lifecycle
+          .lock()
+          .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if *state != LifecycleState::Detached
+          || self
+            .core
+            .thread_exited
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+          return true;
+        }
+        let mut notified = Box::pin(self.core.lifecycle_changed.notified());
+        notified.as_mut().enable();
+        notified
+      };
+      if tokio::time::timeout_at(deadline, notified).await.is_err() {
+        let state = self
+          .core
+          .lifecycle
+          .lock()
+          .unwrap_or_else(std::sync::PoisonError::into_inner);
+        return *state != LifecycleState::Detached
+          || self
+            .core
+            .thread_exited
+            .load(std::sync::atomic::Ordering::Acquire);
+      }
+    }
+  }
+
   /// Bounded shutdown of a consumed handle ([`DbWorker::close`] then
   /// drop). Returns the checkpoint result (busy is a reported failure,
   /// not an error and not a hang).

@@ -25,13 +25,7 @@ impl WorkerCore {
       };
       match transition {
         Transition::Closed => {
-          return (
-            CloseResult {
-              full_save: FullSaveResult::success(),
-              closed: true,
-            },
-            guard,
-          );
+          return (self.read_last_close_or_unrecorded(), guard);
         }
         Transition::Join((handle, done)) => {
           // Whatever was left of the deadline after waiting for another
@@ -47,7 +41,7 @@ impl WorkerCore {
             // still runs and settles `Closing` before releasing `held` (`M1`).
             let mut settlement = JoinSettlement::new(core);
             let (close, detached) = join_bounded(handle, done, remaining);
-            settlement.settle_after_join(detached);
+            settlement.settle_after_join(detached, close.clone());
             (close, held)
           })
           .await
@@ -78,7 +72,7 @@ impl WorkerCore {
           return match tokio::task::spawn_blocking(move || {
             let mut settlement = JoinSettlement::new(core);
             let (close, still_running) = wait_for_detached(done, remaining);
-            settlement.settle_after_join(still_running);
+            settlement.settle_after_join(still_running, close.clone());
             (close, held)
           })
           .await
@@ -233,7 +227,11 @@ impl WorkerCore {
     }
     let worker = self.handle.lock().ok().and_then(|mut guard| guard.take());
     if let Some((handle, done)) = worker {
-      return join_bounded(handle, done, deadline).0.full_save;
+      let (close, _detached) = join_bounded(handle, done, deadline);
+      if close.closed {
+        self.record_last_close(close.clone());
+      }
+      return close.full_save;
     }
     // A previous close timed out: wait for that thread too, bounded.
     let detached = self
@@ -242,8 +240,14 @@ impl WorkerCore {
       .ok()
       .and_then(|mut guard| guard.take());
     match detached {
-      Some(done) => wait_for_detached(done, deadline).0.full_save,
-      None => FullSaveResult::success(),
+      Some(done) => {
+        let (close, _still_running) = wait_for_detached(done, deadline);
+        if close.closed {
+          self.record_last_close(close.clone());
+        }
+        close.full_save
+      }
+      None => self.read_last_close_or_unrecorded().full_save,
     }
   }
 }

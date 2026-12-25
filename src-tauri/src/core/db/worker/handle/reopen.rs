@@ -21,7 +21,7 @@ impl WorkerCore {
             // cannot strand `Closing` (see `close`).
             let mut settlement = JoinSettlement::new(core);
             let (close, detached) = join_bounded(handle, done, remaining);
-            settlement.settle_after_join(detached);
+            settlement.settle_after_join(detached, close.clone());
             close
           })
           .await
@@ -57,7 +57,7 @@ impl WorkerCore {
           let close = match tokio::task::spawn_blocking(move || {
             let mut settlement = JoinSettlement::new(core);
             let (close, still_running) = wait_for_detached(done, remaining);
-            settlement.settle_after_join(still_running);
+            settlement.settle_after_join(still_running, close.clone());
             close
           })
           .await
@@ -120,7 +120,7 @@ impl WorkerCore {
           let close = match tokio::task::spawn_blocking(move || {
             let mut settlement = JoinSettlement::new(core);
             let (close, detached) = join_bounded(handle, done, remaining);
-            settlement.settle_after_join(detached);
+            settlement.settle_after_join(detached, close.clone());
             (close, held)
           })
           .await
@@ -162,7 +162,7 @@ impl WorkerCore {
           let close = match tokio::task::spawn_blocking(move || {
             let mut settlement = JoinSettlement::new(core);
             let (close, still_running) = wait_for_detached(done, remaining);
-            settlement.settle_after_join(still_running);
+            settlement.settle_after_join(still_running, close.clone());
             (close, held)
           })
           .await
