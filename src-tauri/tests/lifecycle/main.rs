@@ -17,8 +17,7 @@ mod startup;
 use rtwiki_lib::core::config::{runtime_paths_for_exe_path, CLEAN_EXIT_MARKER_FILENAME};
 use rtwiki_lib::core::db::DbWorker;
 use rtwiki_lib::core::logging::{LogContext, Logger, SharedLogger};
-use rtwiki_lib::features::backup::partial_path_for;
-use rtwiki_lib::features::backup::BackupSlot;
+use rtwiki_lib::features::backup::{partial_path_for, BackupGate, BackupSlot, RestoreGate};
 use rtwiki_lib::shell::lifecycle::{
   Lifecycle, LifecycleOptions, ShutdownOutcome, ShutdownStage, StartupOutcome,
 };
@@ -168,13 +167,18 @@ impl Fixture {
   }
 
   fn options(&self, port: u16) -> LifecycleOptions {
-    LifecycleOptions::new(
+    let mut options = LifecycleOptions::new(
       self.data_dir(),
       self.worker.clone(),
       shared_logger(&self.logger),
       "127.0.0.1",
       port,
-    )
+    );
+    // Isolate each test from the process-wide gates so parallel lifecycle
+    // tests cannot close or contend on each other's shutdown barriers.
+    options.backup_gate = Some(BackupGate::new());
+    options.restore_gate = Some(RestoreGate::new());
+    options
   }
 }
 

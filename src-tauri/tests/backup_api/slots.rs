@@ -176,11 +176,11 @@ async fn a_failed_rename_preserves_the_previous_good_backup() {
     .share_mode(0)
     .open(&path)
     .expect("hold the slot");
-  let outcome = create_backup(
-    &fx.worker,
-    &fx.data_dir(),
+  let outcome = run_backup(
+    Arc::clone(&fx.worker),
+    fx.data_dir(),
     BackupSlot::Daily,
-    shared_logger(&fx.logger).as_ref(),
+    shared_logger(&fx.logger),
   )
   .await
   .expect("worker still answers");
@@ -231,8 +231,13 @@ async fn concurrent_backups_of_the_same_slot_do_not_destroy_each_other() {
   // port awaits the worker in the middle, so the service serialises itself;
   // without that, the second run deletes the first's in-progress file and the
   // first rename fails.
-  let first = create_backup(&fx.worker, &data_dir, BackupSlot::Daily, logger.as_ref());
-  let second = create_backup(&fx.worker, &data_dir, BackupSlot::Daily, logger.as_ref());
+  let first = run_backup(
+    Arc::clone(&fx.worker),
+    data_dir.clone(),
+    BackupSlot::Daily,
+    Arc::clone(&logger),
+  );
+  let second = run_backup(Arc::clone(&fx.worker), data_dir, BackupSlot::Daily, logger);
   let (first, second) = tokio::join!(first, second);
   assert!(matches!(first, Ok(BackupOutcome::Ok { .. })), "{first:?}");
   assert!(matches!(second, Ok(BackupOutcome::Ok { .. })), "{second:?}");
@@ -281,11 +286,11 @@ async fn backup_refuses_while_the_attachment_migration_is_incomplete() {
     .await
     .expect("mid-migration fixture");
 
-  let outcome = create_backup(
-    &fx.worker,
-    &fx.data_dir(),
+  let outcome = run_backup(
+    Arc::clone(&fx.worker),
+    fx.data_dir(),
     BackupSlot::Daily,
-    shared_logger(&fx.logger).as_ref(),
+    shared_logger(&fx.logger),
   )
   .await
   .expect("worker answers");
@@ -317,4 +322,189 @@ async fn a_fully_migrated_database_is_not_mistaken_for_a_mid_migration_one() {
     .await
     .expect("attachment row");
   take_backup(&fx, BackupSlot::Daily).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn queued_backup_rechecks_closed_gate_after_acquire_without_touching_sqlite() {
+  let _guard = test_guard().await;
+  let fx = make_fixture();
+  let gate = BackupGate::new();
+
+  // Hold the exclusive backup lease so the admitted backup owner queues behind it.
+  let held = gate.acquire().await;
+  let data_dir = fx.data_dir();
+  let logger = shared_logger(&fx.logger);
+  let worker = Arc::clone(&fx.worker);
+  let gate_for_task = gate.clone();
+  let backup = tokio::spawn(async move {
+    run_backup_on(gate_for_task, worker, data_dir, BackupSlot::Daily, logger).await
+  });
+
+  // Wait deterministically until the owner is admitted and queued on the lease.
+  let deadline = tokio::time::Instant::now() + TIMEOUT;
+  while gate.admitted_owners() == 0 {
+    assert!(
+      tokio::time::Instant::now() < deadline,
+      "backup owner was never admitted"
+    );
+    tokio::task::yield_now().await;
+  }
+
+  // Close admission while the backup is queued, then release the lease.
+  gate.close_admission();
+  drop(held);
+
+  let outcome = backup
+    .await
+    .expect("backup task joins")
+    .expect("classified refusal");
+  assert!(
+    matches!(
+      outcome,
+      BackupOutcome::Err {
+        reason: BackupFailure::Unavailable,
+        ..
+      }
+    ),
+    "queued backup must refuse cleanly after shutdown closes admission: {outcome:?}"
+  );
+  assert!(
+    !backup_of(&fx, BackupSlot::Daily).exists(),
+    "refused queued backup must not write a slot"
+  );
+  assert_eq!(gate.admitted_owners(), 0);
+  assert_eq!(fx.logger.count("warn", "backup_refused"), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn caller_cancellation_retains_whole_operation_lease_and_owner_until_completion() {
+  use std::future::Future;
+
+  let _guard = test_guard().await;
+  let fx = make_fixture();
+  let gate = BackupGate::new();
+
+  // Hold the lease so the spawned owner stays alive while the caller cancels.
+  let held = gate.acquire().await;
+  let mut fut = Box::pin(run_backup_on(
+    gate.clone(),
+    Arc::clone(&fx.worker),
+    fx.data_dir(),
+    BackupSlot::Daily,
+    shared_logger(&fx.logger),
+  ));
+  let waker = std::task::Waker::noop();
+  let mut cx = std::task::Context::from_waker(waker);
+  assert!(
+    matches!(fut.as_mut().poll(&mut cx), std::task::Poll::Pending),
+    "backup must wait while the lease is held"
+  );
+  assert_eq!(
+    gate.admitted_owners(),
+    1,
+    "admitted owner must be registered before the caller cancels"
+  );
+
+  // Drop the caller future (HTTP disconnect / caller cancellation): the
+  // independent spawned owner must stay registered and finish cleanly.
+  drop(fut);
+  assert_eq!(
+    gate.admitted_owners(),
+    1,
+    "dropping the caller future must not release the admitted owner"
+  );
+
+  drop(held);
+  assert!(
+    gate.wait_owners_idle(TIMEOUT).await,
+    "independent owner finishes and decrements admitted_owners"
+  );
+  assert!(
+    backup_of(&fx, BackupSlot::Daily).exists(),
+    "independent owner completes the backup despite caller cancellation"
+  );
+  assert!(!partial_path_for(&fx.data_dir(), BackupSlot::Daily).exists());
+  assert!(
+    gate
+      .lock_after_interrupt(Duration::from_millis(50))
+      .await
+      .is_some(),
+    "backup lease is released after the blocking body completes"
+  );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn schedule_due_loop_stops_when_backup_gate_closes() {
+  let _guard = test_guard().await;
+  let fx = make_fixture();
+  let gate = BackupGate::new();
+  gate.close_admission();
+
+  let mut options = BackupScheduleOptions::new(
+    fx.data_dir(),
+    Arc::clone(&fx.worker),
+    shared_logger(&fx.logger),
+  );
+  options.backup_gate = gate.clone();
+  options.check_interval = Some(Duration::from_secs(60));
+  options.kickoff = Some(Duration::from_secs(60));
+
+  let schedule = start_backup_schedule(options).expect("schedule starts");
+  schedule.run_due().await;
+  schedule.stop();
+  assert!(schedule.wait_idle(TIMEOUT).await);
+  assert_eq!(gate.admitted_owners(), 0);
+  assert!(!backup_of(&fx, BackupSlot::Daily).exists());
+  assert!(!backup_of(&fx, BackupSlot::Weekly).exists());
+  assert!(!backup_of(&fx, BackupSlot::Monthly).exists());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn queued_backup_wakes_immediately_on_close_while_lease_still_held() {
+  let _guard = test_guard().await;
+  let fx = make_fixture();
+  let gate = BackupGate::new();
+  // Hold the exclusive backup lease so the admitted backup owner queues on
+  // `acquire_if_open`.
+  let held = gate.acquire().await;
+
+  let backup = tokio::spawn(run_backup_on(
+    gate.clone(),
+    Arc::clone(&fx.worker),
+    fx.data_dir(),
+    BackupSlot::Daily,
+    shared_logger(&fx.logger),
+  ));
+
+  let deadline = tokio::time::Instant::now() + TIMEOUT;
+  while gate.admitted_owners() == 0 {
+    assert!(
+      tokio::time::Instant::now() < deadline,
+      "backup owner should be admitted while queued on the lease"
+    );
+    tokio::time::sleep(Duration::from_millis(5)).await;
+  }
+
+  // Close admission WITHOUT dropping `held`: the queued owner must wake
+  // immediately via `closed_tx`, refuse with `Unavailable`, and drop its
+  // `AdmittedBackupGuard` so `wait_owners_idle` succeeds while `held` is
+  // still alive.
+  gate.close_admission();
+  assert!(
+    gate.wait_owners_idle(Duration::from_millis(500)).await,
+    "queued owner must release admission immediately on close_admission while lease is held"
+  );
+  let outcome = backup.await.expect("join").expect("run");
+  assert!(
+    matches!(
+      outcome,
+      BackupOutcome::Err {
+        reason: BackupFailure::Unavailable,
+        ..
+      }
+    ),
+    "expected Unavailable on closed admission, got {outcome:?}"
+  );
+  assert!(!backup_of(&fx, BackupSlot::Daily).exists());
+  drop(held);
 }

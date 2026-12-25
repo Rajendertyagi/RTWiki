@@ -153,6 +153,42 @@ impl DbWorker {
     self.core.close_holding(deadline, guard).await
   }
 
+  /// Waits up to `timeout` until `predicate(state)` holds on `WorkerCore`'s
+  /// lifecycle state, using the register-before-read `Notify` contract
+  /// (`NEW-7`): locks `lifecycle`, checks `predicate`, calls
+  /// `notified.as_mut().enable()` **while still holding the lock**, drops the
+  /// lock, and awaits `timeout_at(deadline, notified)` in a loop so a
+  /// transition between the check and the await can never be lost.
+  pub async fn wait_for_lifecycle_change<F>(&self, timeout: Duration, mut predicate: F) -> bool
+  where
+    F: FnMut(LifecycleState) -> bool,
+  {
+    let deadline = tokio::time::Instant::now() + timeout;
+    loop {
+      let notified = {
+        let state = self
+          .core
+          .lifecycle
+          .lock()
+          .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if predicate(*state) {
+          return true;
+        }
+        let mut notified = Box::pin(self.core.lifecycle_changed.notified());
+        notified.as_mut().enable();
+        notified
+      };
+      if tokio::time::timeout_at(deadline, notified).await.is_err() {
+        let state = self
+          .core
+          .lifecycle
+          .lock()
+          .unwrap_or_else(std::sync::PoisonError::into_inner);
+        return predicate(*state);
+      }
+    }
+  }
+
   /// Bounded shutdown of a consumed handle ([`DbWorker::close`] then
   /// drop). Returns the checkpoint result (busy is a reported failure,
   /// not an error and not a hang).

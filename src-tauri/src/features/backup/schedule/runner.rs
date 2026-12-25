@@ -1,4 +1,4 @@
-use super::super::backup_service::create_backup;
+use super::super::backup_service::{backup_gate, run_backup_with_bookkeeping, BackupGate};
 use super::super::models::BackupOutcome;
 use super::due::due_slots;
 use crate::core::config::{BACKUP_CHECK_INTERVAL_MS, BACKUP_STARTUP_KICKOFF_MS};
@@ -76,6 +76,8 @@ struct ScheduleInner {
   data_dir: PathBuf,
   worker: Arc<DbWorker>,
   logger: SharedLogger,
+  backup_gate: BackupGate,
+  stop: CancellationToken,
   gate: AsyncMutex<()>,
   activity: Activity,
 }
@@ -95,6 +97,9 @@ impl ScheduleInner {
   }
 
   async fn run_body(&self) {
+    if self.backup_gate.is_closed() || self.stop.is_cancelled() {
+      return;
+    }
     let due = match due_slots(&self.worker, chrono::Utc::now()).await {
       Ok(due) => due,
       Err(err) => {
@@ -103,20 +108,29 @@ impl ScheduleInner {
       }
     };
     for slot in due {
-      match create_backup(&self.worker, &self.data_dir, slot, self.logger.as_ref()).await {
-        Ok(BackupOutcome::Ok { .. }) => {
-          // Stamped only on success. A failed backup leaves the slot due,
-          // so it is retried on the next check instead of being silently
-          // skipped for a whole interval -- a schedule that quietly stops
-          // is the failure this feature exists to prevent.
-          if let Err(err) = settings_service::record_backup_run(&self.worker, slot.as_str()).await {
-            // Bun's bookkeeping throw aborts the remaining slots; only the
-            // reporting differs (the run body must not reject).
-            self.log_error(&err.to_string());
-            return;
-          }
-        }
-        Ok(BackupOutcome::Err { reason, .. }) => {
+      if self.backup_gate.is_closed() || self.stop.is_cancelled() {
+        return;
+      }
+      match run_backup_with_bookkeeping(
+        self.backup_gate.clone(),
+        Arc::clone(&self.worker),
+        self.data_dir.clone(),
+        slot,
+        Arc::clone(&self.logger),
+        Some(self.stop.clone()),
+        |worker, slot| async move {
+          // Stamped only on success, inside the admitted backup owner after
+          // the blocking body drops the file lease so shutdown's
+          // `wait_owners_idle` drains bookkeeping before closing `DbWorker`.
+          settings_service::record_backup_run(&worker, slot.as_str())
+            .await
+            .map(|_| ())
+        },
+      )
+      .await
+      {
+        Ok(Ok(BackupOutcome::Ok { .. })) => {}
+        Ok(Ok(BackupOutcome::Err { reason, .. })) => {
           self.logger.warn(
             "Scheduled backup did not complete",
             &[
@@ -125,6 +139,10 @@ impl ScheduleInner {
               ("reason", json!(reason.as_str())),
             ],
           );
+        }
+        Ok(Err(bookkeeping_err)) => {
+          self.log_error(&bookkeeping_err.to_string());
+          return;
         }
         Err(err) => {
           self.log_error(&err.to_string());
@@ -163,6 +181,7 @@ pub struct BackupScheduleOptions {
   pub data_dir: PathBuf,
   pub worker: Arc<DbWorker>,
   pub logger: SharedLogger,
+  pub backup_gate: BackupGate,
   pub check_interval: Option<Duration>,
   pub kickoff: Option<Duration>,
 }
@@ -173,6 +192,7 @@ impl BackupScheduleOptions {
       data_dir,
       worker,
       logger,
+      backup_gate: backup_gate().clone(),
       check_interval: None,
       kickoff: None,
     }
@@ -223,6 +243,7 @@ pub fn start_backup_schedule(options: BackupScheduleOptions) -> Option<BackupSch
     data_dir,
     worker,
     logger,
+    backup_gate,
     check_interval,
     kickoff,
   } = options;
@@ -231,15 +252,17 @@ pub fn start_backup_schedule(options: BackupScheduleOptions) -> Option<BackupSch
   }
   let check_interval = check_interval.unwrap_or(Duration::from_millis(BACKUP_CHECK_INTERVAL_MS));
   let kickoff = kickoff.unwrap_or(Duration::from_millis(BACKUP_STARTUP_KICKOFF_MS));
+  let stop = CancellationToken::new();
 
   let inner = Arc::new(ScheduleInner {
     data_dir,
     worker,
     logger: logger.clone(),
+    backup_gate,
+    stop: stop.clone(),
     gate: AsyncMutex::new(()),
     activity: Activity::new(),
   });
-  let stop = CancellationToken::new();
 
   // Kickoff timer: one run shortly after startup. The handle is dropped on
   // purpose: the task is detached and ends via `stop`/`activity`.

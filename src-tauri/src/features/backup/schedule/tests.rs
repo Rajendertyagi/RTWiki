@@ -142,6 +142,7 @@ async fn stop_cancels_the_timers_and_wait_idle_returns() {
     data_dir: dir.clone(),
     worker: worker.clone(),
     logger: create_console_logger(),
+    backup_gate: crate::features::backup::backup_gate().clone(),
     check_interval: Some(std::time::Duration::from_secs(3_600)),
     kickoff: Some(std::time::Duration::from_secs(3_600)),
   })

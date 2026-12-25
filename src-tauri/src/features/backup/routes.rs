@@ -36,9 +36,7 @@
 //! middleware, matching Bun: an empty data directory is the default test
 //! instance, which must report unavailability rather than write anywhere.
 
-use super::backup_service::{
-  create_backup, list_backups, list_pre_preset_snapshots, slot_filename,
-};
+use super::backup_service::{list_backups, list_pre_preset_snapshots, slot_filename};
 use super::models::{BackupOutcome, BackupSlot};
 use super::restore_service::{
   default_restore_deadline, inspect_backup, ledger_restore_status, live_restore_status,
@@ -334,11 +332,11 @@ async fn post_run(State(state): State<Arc<AppState>>, req: Request<Body>) -> Res
     return json_error(StatusCode::BAD_REQUEST, "Unknown backup period");
   };
 
-  match create_backup(
-    &state.db,
-    &state.config.data_dir,
+  match super::backup_service::run_backup(
+    Arc::clone(&state.db),
+    state.config.data_dir.clone(),
     slot,
-    state.logger.as_ref(),
+    Arc::clone(&state.logger),
   )
   .await
   {

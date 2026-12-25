@@ -78,18 +78,17 @@ impl Lifecycle {
       return outcome.clone();
     }
 
-    // Close admission and wait for an already-admitted restore. The barrier
-    // is held for the whole sequence: dropping it between "idle" and
-    // "stopped" would reopen the very gap this replaces.
-    let mut barrier = match self
+    // Close restore and backup admission and wait for both to quiesce BEFORE
+    // committing or stopping any subsystem (schedule, HTTP listener, DB).
+    // Both barriers reopen admission on `Drop` if either times out, so a
+    // `Deferred` return never leaves the app in a half-shutdown state.
+    let mut restore_barrier = match self
       .restore_gate
       .begin_shutdown(remaining_until(pre_close_end))
       .await
     {
       Ok(barrier) => barrier,
       Err(wait) => {
-        // The only path that reopens admission: this attempt did nothing and
-        // returns `Deferred` (the desktop quit latch is reset to match).
         self.logger.warn(
           "Shutdown deferred: a database restore is still running",
           &[
@@ -102,10 +101,27 @@ impl Lifecycle {
         };
       }
     };
-    // From here the sequence will stop the listener and close the database:
-    // admission is terminal (`Stopped`) and never reopens, whatever the
-    // outcome below.
-    barrier.commit();
+    let Some(mut backup_barrier) = self
+      .backup_gate
+      .begin_shutdown(remaining_until(pre_close_end))
+      .await
+    else {
+      // Drop `restore_barrier` uncommitted so both restore and backup
+      // admission cleanly reopen and nothing has been stopped.
+      drop(restore_barrier);
+      self.logger.warn(
+        "A backup did not stop before shutdown; deferring shutdown",
+        &[("event", json!("shutdown_backup_busy"))],
+      );
+      return ShutdownOutcome::Deferred {
+        restore_in_progress: false,
+      };
+    };
+    // Both barriers are held and committed together: neither a restore nor a
+    // backup can start again, and `backup_barrier` keeps the exclusive backup
+    // lease held through schedule stop, listener drain, and `worker.close()`.
+    restore_barrier.commit();
+    backup_barrier.commit();
 
     self.stopped.store(true, Ordering::SeqCst);
     self.logger.info(
@@ -219,31 +235,11 @@ impl Lifecycle {
       );
     }
 
-    // Phase 1b: a backup may still be reading the database on its own
-    // read-only connection. Interrupt its VACUUM, wait for it, and keep the
-    // gate held across the close below so no new backup can start in
-    // between: a live reader would keep `wal_checkpoint(TRUNCATE)` busy and
-    // hold the file open on Windows. A backup that does not stop in time is
-    // reported and shutdown proceeds -- it is bounded like every other wait.
-    let backup = self
-      .backup_gate
-      .lock_after_interrupt(remaining_until(pre_close_end))
-      .await;
-    let vacuum_stopped = self
-      .backup_gate
-      .wait_vacuum_idle(remaining_until(pre_close_end))
-      .await;
-    if backup.is_none() || !vacuum_stopped {
-      self.logger.warn(
-        "A backup did not stop before shutdown",
-        &[("event", json!("shutdown_backup_busy"))],
-      );
-    }
-
-    // Phases 2+3: drain the DB queue, full save, close -- busy is reported
-    // and the close still proceeds.
+    // Phases 2+3: drain the DB queue, full save, close -- `backup_barrier`
+    // still holds the exclusive backup lease so no backup can touch the
+    // database during `wal_checkpoint(TRUNCATE)`.
     let close = self.worker.close(remaining_until(end)).await;
-    drop(backup);
+    drop(backup_barrier);
     let full_save_ok = Some(close.full_save.ok);
     if close.full_save.ok {
       self.logger.info(

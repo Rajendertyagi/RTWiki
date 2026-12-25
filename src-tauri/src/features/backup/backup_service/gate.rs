@@ -28,11 +28,13 @@
 //! [`InterruptGuard`], so a panicking VACUUM cannot leak its handle into the
 //! process-wide gate.
 
+use super::super::restore_service::restore_gate;
 use rusqlite::InterruptHandle;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
-use tokio::sync::{Mutex as AsyncMutex, Notify};
+use tokio::sync::{watch, Mutex as AsyncMutex, Notify, OwnedMutexGuard};
+use tokio_util::sync::CancellationToken;
 
 /// How often a wait for the VACUUM retries the interrupt. The handle is
 /// installed by the blocking task itself, so an interrupt issued just before
@@ -40,8 +42,25 @@ use tokio::sync::{Mutex as AsyncMutex, Notify};
 /// shutdown's schedule wait, which needs the same cadence.
 pub const INTERRUPT_RETRY: Duration = Duration::from_millis(50);
 
+struct AdmissionState {
+  closed: bool,
+  owners: usize,
+}
+
 struct GateInner {
-  lock: AsyncMutex<()>,
+  /// Owned-guard mutex so `BackupGuard` is `'static` and can travel into a
+  /// spawned backup owner and its single `spawn_blocking` body (`R10-C1`).
+  lock: Arc<AsyncMutex<()>>,
+  /// Admission closure flag and admitted backup-owner count under one short
+  /// mutex so shutdown admission closure and owner admission are atomic.
+  admission: Mutex<AdmissionState>,
+  /// Publishes admission closure (`true` = closed) so queued backup owners
+  /// waiting on `lock` wake immediately instead of stalling until timeout.
+  closed_tx: watch::Sender<bool>,
+  /// Publishes the admitted-owner count (`0` = idle). Every write uses
+  /// `send_replace`, never `send`, so zero-receiver updates cannot leave a
+  /// stale non-zero count (`R9-F6`).
+  owners_tx: watch::Sender<usize>,
   /// Number of running `VACUUM INTO`s, maintained by the blocking tasks.
   /// Separate from `lock` because a detached VACUUM can outlive a cancelled
   /// backup future.
@@ -59,10 +78,43 @@ pub struct BackupGate {
   inner: Arc<GateInner>,
 }
 
-/// Held for the whole backup operation; serialises backups and keeps restore
-/// and shutdown out while the `.partial` file dance runs.
-pub struct BackupGuard<'a> {
-  _lock: tokio::sync::MutexGuard<'a, ()>,
+/// Held for the whole backup blocking operation; serialises backups and keeps
+/// restore and shutdown out while the `.partial` file dance runs. `'static`
+/// via [`OwnedMutexGuard`] so it moves directly into `spawn_blocking` (`R10-C1`).
+pub struct BackupGuard {
+  _lock: OwnedMutexGuard<()>,
+}
+
+/// RAII shutdown barrier for backup coordination (mirrors
+/// `restore_service::ShutdownBarrier`).
+///
+/// [`BackupGate::begin_shutdown`] closes backup admission before its first
+/// `.await` and drains admitted owners, the exclusive backup lease, and any
+/// running `VACUUM INTO` under one shared timeout. Dropping the barrier
+/// without [`Self::commit`] (including on timeout or cancellation) cleanly
+/// reopens admission so a `Deferred` shutdown never leaves the process in a
+/// half-shutdown state.
+pub struct BackupShutdownBarrier {
+  gate: BackupGate,
+  _lease: Option<BackupGuard>,
+  owns_admission: bool,
+  committed: bool,
+}
+
+impl BackupShutdownBarrier {
+  /// Commits shutdown so backup admission stays permanently closed when the
+  /// barrier drops after `DbWorker::close()`.
+  pub fn commit(&mut self) {
+    self.committed = true;
+  }
+}
+
+/// Counts one admitted independent backup owner (manual or scheduled, covering
+/// its blocking body and any post-lease scheduled bookkeeping). Created BEFORE
+/// `tokio::spawn` and moved into the task so an unpolled or panicked task can
+/// never leak the count (`F15`, `R8-7`, `R9-F6`).
+pub struct AdmittedBackupGuard {
+  gate: BackupGate,
 }
 
 /// Marks one running VACUUM; the count drops on drop from the blocking task.
@@ -83,9 +135,17 @@ pub struct InterruptGuard {
 
 impl BackupGate {
   pub fn new() -> Self {
+    let (closed_tx, _) = watch::channel(false);
+    let (owners_tx, _) = watch::channel(0usize);
     Self {
       inner: Arc::new(GateInner {
-        lock: AsyncMutex::new(()),
+        lock: Arc::new(AsyncMutex::new(())),
+        admission: Mutex::new(AdmissionState {
+          closed: false,
+          owners: 0,
+        }),
+        closed_tx,
+        owners_tx,
         vacuum_running: AtomicUsize::new(0),
         vacuum_done: Notify::new(),
         next_interrupt_id: AtomicU64::new(0),
@@ -94,11 +154,177 @@ impl BackupGate {
     }
   }
 
-  /// Acquires the gate for one backup; serialises concurrent backups.
-  pub async fn acquire(&self) -> BackupGuard<'_> {
-    BackupGuard {
-      _lock: self.inner.lock.lock().await,
+  /// Whether backup admission has been closed (e.g. by shutdown).
+  pub fn is_closed(&self) -> bool {
+    self
+      .inner
+      .admission
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .closed
+  }
+
+  /// Whether backup admission is closed OR a restore holds unresolved ownership
+  /// (`R3` restore fence).
+  pub fn is_closed_or_restore_in_progress(&self) -> bool {
+    self.is_closed() || restore_gate().is_restore_in_progress()
+  }
+
+  /// Closes backup admission atomically under the admission mutex and wakes
+  /// any queued backup owners waiting to acquire the exclusive lease.
+  pub fn close_admission(&self) {
+    let mut state = self
+      .inner
+      .admission
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner);
+    state.closed = true;
+    self.inner.closed_tx.send_replace(true);
+  }
+
+  /// Closes backup admission, drains admitted owners, acquires the exclusive
+  /// backup lease, and waits for any running `VACUUM INTO` to finish under one
+  /// shared `timeout`. Returns `None` on timeout, dropping its internal RAII
+  /// barrier uncommitted so admission cleanly reopens.
+  pub async fn begin_shutdown(&self, timeout: Duration) -> Option<BackupShutdownBarrier> {
+    let deadline = tokio::time::Instant::now() + timeout;
+    let owns_admission = {
+      let mut state = self
+        .inner
+        .admission
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+      let was_closed = state.closed;
+      state.closed = true;
+      self.inner.closed_tx.send_replace(true);
+      !was_closed
+    };
+    let mut barrier = BackupShutdownBarrier {
+      gate: self.clone(),
+      _lease: None,
+      owns_admission,
+      committed: false,
+    };
+
+    let remaining = || deadline.saturating_duration_since(tokio::time::Instant::now());
+    if !self.wait_owners_idle(remaining()).await {
+      return None;
     }
+    let lease = self.lock_after_interrupt(remaining()).await?;
+    barrier._lease = Some(lease);
+    if !self.wait_vacuum_idle(remaining()).await {
+      return None;
+    }
+    Some(barrier)
+  }
+
+  /// Checks `closed` atomically with incrementing the admitted-owner count
+  /// under the admission mutex, and enforces the `R3` restore fence without
+  /// ever nesting `BackupGate` -> `GateState` locks (preserving the Group C
+  /// lock order `intent -> GateState -> BackupGate`). Returns `None` if
+  /// admission is closed or a restore holds unresolved ownership.
+  pub fn try_admit_owner(&self) -> Option<AdmittedBackupGuard> {
+    if restore_gate().is_restore_in_progress() {
+      return None;
+    }
+    let guard = {
+      let mut state = self
+        .inner
+        .admission
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+      if state.closed {
+        return None;
+      }
+      state.owners += 1;
+      self.inner.owners_tx.send_replace(state.owners);
+      AdmittedBackupGuard { gate: self.clone() }
+    };
+    if restore_gate().is_restore_in_progress() {
+      drop(guard);
+      return None;
+    }
+    Some(guard)
+  }
+
+  /// Current number of admitted backup owners (0 = idle).
+  pub fn admitted_owners(&self) -> usize {
+    self
+      .inner
+      .admission
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .owners
+  }
+
+  /// Waits until all admitted backup owners have finished (`owners == 0`),
+  /// retrying [`Self::interrupt`] on [`INTERRUPT_RETRY`] so a long `VACUUM`
+  /// stops promptly. Uses a `watch` receiver (cancel-safe, no lost wakeup) and
+  /// never holds `watch::Ref` across an `.await` (`R8-7`, `R9-F6`).
+  pub async fn wait_owners_idle(&self, timeout: Duration) -> bool {
+    let deadline = tokio::time::Instant::now() + timeout;
+    let mut rx = self.inner.owners_tx.subscribe();
+    loop {
+      let count = *rx.borrow_and_update();
+      if count == 0 {
+        return true;
+      }
+      self.interrupt();
+      let wake = deadline.min(tokio::time::Instant::now() + INTERRUPT_RETRY);
+      match tokio::time::timeout_at(wake, rx.changed()).await {
+        Ok(Ok(())) => {}
+        Ok(Err(_)) => return *rx.borrow_and_update() == 0,
+        Err(_) => {
+          if tokio::time::Instant::now() >= deadline {
+            return *rx.borrow_and_update() == 0;
+          }
+        }
+      }
+    }
+  }
+
+  /// Acquires the gate for one backup; serialises concurrent backups.
+  pub async fn acquire(&self) -> BackupGuard {
+    BackupGuard {
+      _lock: Arc::clone(&self.inner.lock).lock_owned().await,
+    }
+  }
+
+  /// Acquires the exclusive backup lease while admission stays open, no
+  /// restore is in progress, and `cancel` is not triggered. Uses cancel-safe
+  /// `watch::Receiver::wait_for` alongside `Mutex::lock_owned` so a queued
+  /// owner wakes immediately on shutdown, restore start, or schedule stop
+  /// without stalling `wait_owners_idle` until timeout.
+  pub async fn acquire_if_open(&self, cancel: Option<&CancellationToken>) -> Option<BackupGuard> {
+    if self.is_closed_or_restore_in_progress()
+      || cancel.is_some_and(CancellationToken::is_cancelled)
+    {
+      return None;
+    }
+    let mut closed_rx = self.inner.closed_tx.subscribe();
+    let mut restore_rx = restore_gate().phase_rx();
+    let lock_fut = Arc::clone(&self.inner.lock).lock_owned();
+    tokio::pin!(lock_fut);
+    let cancel_fut = async {
+      match cancel {
+        Some(token) => token.cancelled().await,
+        None => std::future::pending::<()>().await,
+      }
+    };
+    let guard = tokio::select! {
+      biased;
+      _ = closed_rx.wait_for(|closed| *closed) => return None,
+      _ = restore_rx.wait_for(|phase| !phase.is_settled()) => return None,
+      _ = cancel_fut => return None,
+      guard = &mut lock_fut => guard,
+    };
+    if self.is_closed_or_restore_in_progress()
+      || cancel.is_some_and(CancellationToken::is_cancelled)
+    {
+      drop(guard);
+      return None;
+    }
+    Some(BackupGuard { _lock: guard })
   }
 
   /// Marks one running VACUUM until the returned guard drops.
@@ -183,12 +409,12 @@ impl BackupGate {
   /// installed its interrupt handle (still counting attachments or opening the
   /// connection) would otherwise miss the single early interrupt and run to
   /// completion while restore or quit waits.
-  pub async fn lock_after_interrupt(&self, timeout: Duration) -> Option<BackupGuard<'_>> {
+  pub async fn lock_after_interrupt(&self, timeout: Duration) -> Option<BackupGuard> {
     let deadline = tokio::time::Instant::now() + timeout;
     loop {
       self.interrupt();
       let wake = deadline.min(tokio::time::Instant::now() + INTERRUPT_RETRY);
-      match tokio::time::timeout_at(wake, self.inner.lock.lock()).await {
+      match tokio::time::timeout_at(wake, Arc::clone(&self.inner.lock).lock_owned()).await {
         Ok(guard) => return Some(BackupGuard { _lock: guard }),
         // Timed out: either the retry tick (interrupt again) or the deadline.
         Err(_) => {
@@ -204,6 +430,36 @@ impl BackupGate {
 impl Default for BackupGate {
   fn default() -> Self {
     Self::new()
+  }
+}
+
+impl Drop for BackupShutdownBarrier {
+  fn drop(&mut self) {
+    // Drop the exclusive lease before reopening admission.
+    let _ = self._lease.take();
+    if !self.committed && self.owns_admission {
+      let mut state = self
+        .gate
+        .inner
+        .admission
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+      state.closed = false;
+      self.gate.inner.closed_tx.send_replace(false);
+    }
+  }
+}
+
+impl Drop for AdmittedBackupGuard {
+  fn drop(&mut self) {
+    let mut state = self
+      .gate
+      .inner
+      .admission
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner);
+    state.owners = state.owners.saturating_sub(1);
+    self.gate.inner.owners_tx.send_replace(state.owners);
   }
 }
 
@@ -449,5 +705,41 @@ mod tests {
       gate.inner.interrupts.lock().expect("slots").is_empty(),
       "the unwind ran the guard's drop"
     );
+  }
+
+  /// Group B (`R9-F6`): zero-receiver updates use `send_replace`, never `send`,
+  /// so an owner that completes before any waiter subscribes never leaves a
+  /// stale non-zero count, and a decrement between read and await still wakes.
+  #[tokio::test]
+  async fn admitted_owner_wait_loses_no_wakeup_and_uses_send_replace() {
+    let gate = BackupGate::new();
+    let owner = gate.try_admit_owner().expect("admitted");
+    assert_eq!(gate.admitted_owners(), 1);
+    drop(owner);
+    // No receiver existed during drop; `wait_owners_idle` must see 0 immediately.
+    assert!(gate.wait_owners_idle(Duration::ZERO).await);
+
+    let owner = gate.try_admit_owner().expect("admitted");
+    let mut wait = Box::pin(gate.wait_owners_idle(Duration::from_secs(3600)));
+    assert!(poll_once(wait.as_mut()).is_pending());
+    drop(owner);
+    assert_eq!(
+      poll_once(wait.as_mut()),
+      std::task::Poll::Ready(true),
+      "decrementing admitted owners wakes wait_owners_idle immediately"
+    );
+  }
+
+  /// Group B (`R10-H3`): closing admission atomically refuses new backup owners.
+  #[tokio::test]
+  async fn close_admission_refuses_new_owners_atomically() {
+    let gate = BackupGate::new();
+    let existing = gate.try_admit_owner().expect("admitted before close");
+    gate.close_admission();
+    assert!(gate.is_closed());
+    assert!(gate.try_admit_owner().is_none(), "refused after close");
+    assert!(!gate.wait_owners_idle(Duration::ZERO).await);
+    drop(existing);
+    assert!(gate.wait_owners_idle(Duration::ZERO).await);
   }
 }

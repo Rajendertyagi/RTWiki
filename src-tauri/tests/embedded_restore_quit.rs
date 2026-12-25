@@ -12,9 +12,7 @@
 mod common;
 
 use rtwiki_lib::core::config::RuntimePaths;
-use rtwiki_lib::features::backup::{
-  create_backup, spawn_restore_with, BackupSlot, RestoreSettlement,
-};
+use rtwiki_lib::features::backup::{run_backup, spawn_restore_with, BackupSlot, RestoreSettlement};
 use rtwiki_lib::shell::backend::{start_backend, BackendOptions, BackendStart};
 use rtwiki_lib::shell::lifecycle::{Lifecycle, ShutdownOutcome};
 use std::sync::Arc;
@@ -55,11 +53,11 @@ async fn a_panicking_restore_defers_the_quit_shutdown_until_settlement() {
     BackendStart::ExistingInstance { url } => panic!("nothing should be running: {url}"),
   };
   let worker = backend.database();
-  create_backup(
-    &worker,
-    &paths.data_dir,
+  run_backup(
+    Arc::clone(&worker),
+    paths.data_dir.clone(),
     BackupSlot::Daily,
-    common::test_logger().as_ref(),
+    common::test_logger(),
   )
   .await
   .expect("backup");

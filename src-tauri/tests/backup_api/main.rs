@@ -28,9 +28,9 @@ use rtwiki_lib::core::db::DbWorker;
 use rtwiki_lib::core::logging::{LogContext, Logger, SharedLogger};
 use rtwiki_lib::core::state::AppState;
 use rtwiki_lib::features::backup::{
-  create_backup, due_slots, due_slots_from_settings, list_backups, partial_path_for, slot_path,
-  start_backup_schedule, sweep_partial_backups, validate_backup_file, BackupFailure, BackupOutcome,
-  BackupSchedule, BackupScheduleOptions, BackupSlot,
+  due_slots, due_slots_from_settings, list_backups, partial_path_for, run_backup, run_backup_on,
+  slot_path, start_backup_schedule, sweep_partial_backups, validate_backup_file, BackupFailure,
+  BackupGate, BackupOutcome, BackupSchedule, BackupScheduleOptions, BackupSlot,
 };
 use rtwiki_lib::features::settings::repo::{BackupSettings, BackupSlotSettings};
 use rtwiki_lib::features::settings::service as settings_service;
@@ -273,11 +273,11 @@ fn backup_of(fx: &Fixture, slot: BackupSlot) -> PathBuf {
 }
 
 async fn take_backup(fx: &Fixture, slot: BackupSlot) -> (PathBuf, u64) {
-  match create_backup(
-    &fx.worker,
-    &fx.data_dir(),
+  match run_backup(
+    Arc::clone(&fx.worker),
+    fx.data_dir(),
     slot,
-    shared_logger(&fx.logger).as_ref(),
+    shared_logger(&fx.logger),
   )
   .await
   {

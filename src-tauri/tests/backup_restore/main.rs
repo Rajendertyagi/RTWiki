@@ -26,9 +26,9 @@ use rtwiki_lib::core::db::DbWorker;
 use rtwiki_lib::core::logging::{LogContext, Logger, SharedLogger};
 use rtwiki_lib::core::state::AppState;
 use rtwiki_lib::features::backup::{
-  assess_restore_leftovers, backup_gate, begin_restore_operation, create_backup,
-  finish_restore_operation, interrupted_restore_message, perform_restore, perform_restore_with,
-  pre_restore_path, restore_gate, spawn_restore, spawn_restore_for_operation, spawn_restore_with,
+  assess_restore_leftovers, backup_gate, begin_restore_operation, finish_restore_operation,
+  interrupted_restore_message, perform_restore, perform_restore_with, pre_restore_path,
+  restore_gate, run_backup, spawn_restore, spawn_restore_for_operation, spawn_restore_with,
   BackupOutcome, BackupSlot, BackupValidationReason, RealRestoreFileOps, RestoreAdmission,
   RestoreFailure, RestoreFileOps, RestoreLeftover, RestoreOutcome, RestoreSettlement, RestoreStage,
   ValidationOutcome, RESTORE_STAGING_FILENAME,
@@ -209,11 +209,11 @@ async fn insert_page(worker: &DbWorker, id: &'static str, title: &'static str) {
 }
 
 async fn take_backup(fx: &Fixture) -> PathBuf {
-  match create_backup(
-    &fx.worker,
-    &fx.data_dir(),
+  match run_backup(
+    Arc::clone(&fx.worker),
+    fx.data_dir(),
     BackupSlot::Daily,
-    shared_logger(&fx.logger).as_ref(),
+    shared_logger(&fx.logger),
   )
   .await
   {

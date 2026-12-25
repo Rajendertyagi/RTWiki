@@ -1,18 +1,21 @@
 use super::super::models::{BackupFailure, BackupOutcome, BackupSlot};
-use super::super::restore_service::restore_gate;
 use super::super::validation::quick_check_file;
-use super::gate::backup_gate;
+use super::gate::{backup_gate, BackupGate, BackupGuard};
 use super::paths::{backups_dir_for, ensure_backups_dir, partial_path_for, slot_path};
 use super::space::{
   error_code, error_detail, has_room_for, is_disk_full, remove_if_present, BackupDbFigures,
 };
 use crate::core::db::DbWorker;
 use crate::core::error::{CoreError, Result};
-use crate::core::logging::Logger;
+use crate::core::logging::{Logger, SharedLogger};
 use rusqlite::{params, Connection, OpenFlags};
 use serde_json::json;
-use std::path::Path;
+use std::convert::Infallible;
+use std::future::Future;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
+use tokio_util::sync::CancellationToken;
 
 /// The slot rename is retried briefly because on Windows a concurrent
 /// inspect/restore validation holds the slot open, and a rename over a held
@@ -115,18 +118,23 @@ fn open_vacuum_connection(db_path: &Path) -> rusqlite::Result<Connection> {
 
 /// Runs the backup's `VACUUM INTO` and drops the connection immediately after.
 ///
-/// The connection is registered with the backup gate while it runs, so a
-/// restore or quit can interrupt it instead of closing the database under it:
-/// a live read transaction keeps the WAL from being truncated and holds the
-/// database file open on Windows. Both the activity count and the interrupt
-/// handle are RAII guards cleared here, inside the blocking task, so neither a
-/// cancelled async caller nor a panic can leave them behind.
-fn vacuum_into_slot(db_path: &Path, target: &Path) -> rusqlite::Result<()> {
+/// Uses the passed `&BackupGate` (never global `backup_gate()` directly) so
+/// isolated tests and production share one path. Re-checks
+/// `gate.is_closed_or_restore_in_progress()` right after `install_interrupt`
+/// (`re-audit H1`, `R3`) to narrow the pre-statement `sqlite3_interrupt` race
+/// alongside the bounded `INTERRUPT_RETRY` loop.
+fn vacuum_into_slot(gate: &BackupGate, db_path: &Path, target: &Path) -> rusqlite::Result<()> {
   let conn = open_vacuum_connection(db_path)?;
-  let _activity = backup_gate().vacuum_activity();
+  let _activity = gate.vacuum_activity();
   // Declared after the activity, so it drops first: the handle is cleared
   // before the running count falls.
-  let _interrupt = backup_gate().install_interrupt(conn.get_interrupt_handle());
+  let _interrupt = gate.install_interrupt(conn.get_interrupt_handle());
+  if gate.is_closed_or_restore_in_progress() {
+    return Err(rusqlite::Error::SqliteFailure(
+      rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_INTERRUPT),
+      None,
+    ));
+  }
   let result = conn
     .execute(
       "VACUUM INTO ?1",
@@ -143,27 +151,16 @@ fn vacuum_into_slot(db_path: &Path, target: &Path) -> rusqlite::Result<()> {
 /// port; the log line carries the specific cause.
 const QUICK_CHECK_FAILED_DETAIL: &str = "the new backup failed PRAGMA quick_check";
 
-/// Best-effort removal of the in-progress file: errors are ignored, exactly
-/// as the previous `let _ = std::fs::remove_file(..)` did. Runs on a blocking
-/// thread so the async caller performs no filesystem work itself.
-async fn remove_partial_async(path: &Path) {
-  let path = path.to_path_buf();
-  let _ = tokio::task::spawn_blocking(move || std::fs::remove_file(path)).await;
-}
-
-/// Classifies a finished `quick_check` task: `None` when the new file passed,
+/// Classifies a finished `quick_check` result: `None` when the new file passed,
 /// otherwise the detail (and SQLite code, when there is one) to log.
-fn quick_check_failure(
-  checked: std::result::Result<rusqlite::Result<bool>, tokio::task::JoinError>,
-) -> Option<(String, Option<&'static str>)> {
+fn quick_check_failure(checked: rusqlite::Result<bool>) -> Option<(String, Option<&'static str>)> {
   match checked {
-    Ok(Ok(true)) => None,
-    Ok(Ok(false)) => Some((QUICK_CHECK_FAILED_DETAIL.to_string(), None)),
-    Ok(Err(err)) => {
+    Ok(true) => None,
+    Ok(false) => Some((QUICK_CHECK_FAILED_DETAIL.to_string(), None)),
+    Err(err) => {
       let err = CoreError::Database(err);
       Some((error_detail(&err), error_code(&err)))
     }
-    Err(join) => Some((join.to_string(), None)),
   }
 }
 
@@ -194,16 +191,168 @@ fn rename_failure(logger: &dyn Logger, slot: BackupSlot, error: std::io::Error) 
   }
 }
 
-/// Takes one slot's backup (`createBackup`, `backup-service.ts:211-306`).
-///
-/// Returns `Ok(Err(..))` for every classified backup failure and
-/// `Err(CoreError)` only when a step the Bun implementation does not catch
-/// fails (the DB worker itself cannot answer, or a blocking task panicked).
-pub async fn create_backup(
-  worker: &DbWorker,
-  data_dir: &Path,
+fn log_unavailable_refusal(logger: &dyn Logger, slot: BackupSlot, closed: bool) -> BackupOutcome {
+  let (message, reason, detail) = if closed {
+    (
+      "Backup refused: shutdown in progress",
+      "shutdown-in-progress",
+      "shutdown is in progress",
+    )
+  } else {
+    (
+      "Backup refused: restore in progress",
+      "restore-in-progress",
+      "a restore is in progress",
+    )
+  };
+  logger.warn(
+    message,
+    &[
+      ("event", json!("backup_refused")),
+      ("slot", json!(slot.as_str())),
+      ("reason", json!(reason)),
+    ],
+  );
+  BackupOutcome::Err {
+    reason: BackupFailure::Unavailable,
+    detail: Some(detail.to_string()),
+  }
+}
+
+/// Shared admitted-owner entry point for manual backups and tests (`R10-C1`,
+/// `R8-5`): admits an independent spawned backup owner on [`backup_gate`] and
+/// returns its outcome over a `oneshot` channel. Caller cancellation drops only
+/// the receiver; the spawned owner still finishes and releases its lease and
+/// admitted-owner guard cleanly.
+pub async fn run_backup(
+  worker: Arc<DbWorker>,
+  data_dir: PathBuf,
   slot: BackupSlot,
-  logger: &dyn Logger,
+  logger: SharedLogger,
+) -> Result<BackupOutcome> {
+  run_backup_on(backup_gate().clone(), worker, data_dir, slot, logger).await
+}
+
+/// Isolated-gate variant of [`run_backup`] for tests using [`BackupGate::new`].
+pub async fn run_backup_on(
+  gate: BackupGate,
+  worker: Arc<DbWorker>,
+  data_dir: PathBuf,
+  slot: BackupSlot,
+  logger: SharedLogger,
+) -> Result<BackupOutcome> {
+  match run_backup_with_bookkeeping::<Infallible, _, _>(
+    gate,
+    worker,
+    data_dir,
+    slot,
+    logger,
+    None,
+    |_, _| async { Ok(()) },
+  )
+  .await
+  {
+    Ok(Ok(outcome)) => Ok(outcome),
+    Ok(Err(infallible)) => match infallible {},
+    Err(err) => Err(err),
+  }
+}
+
+/// Shared admitted-owner entry point with optional cooperative cancellation
+/// (for queued scheduled runs) and typed post-lease bookkeeping
+/// (`record_backup_run` for scheduled backups). The `AdmittedBackupGuard` is
+/// created **before** `tokio::spawn` and moved into the independent task, so
+/// even an unpolled or panicked task decrements the owner count, and scheduled
+/// bookkeeping runs under that guard **after** the blocking body drops the file
+/// lease (`F15`, `R8-5`, `R8-7`, `R10-C1`).
+#[allow(clippy::too_many_arguments)]
+pub async fn run_backup_with_bookkeeping<E, F, Fut>(
+  gate: BackupGate,
+  worker: Arc<DbWorker>,
+  data_dir: PathBuf,
+  slot: BackupSlot,
+  logger: SharedLogger,
+  cancel: Option<CancellationToken>,
+  on_success: F,
+) -> Result<std::result::Result<BackupOutcome, E>>
+where
+  E: Send + 'static,
+  F: FnOnce(Arc<DbWorker>, BackupSlot) -> Fut + Send + 'static,
+  Fut: Future<Output = std::result::Result<(), E>> + Send + 'static,
+{
+  if data_dir.as_os_str().is_empty() {
+    return Ok(Ok(BackupOutcome::Err {
+      reason: BackupFailure::Unavailable,
+      detail: None,
+    }));
+  }
+  if cancel.as_ref().is_some_and(CancellationToken::is_cancelled) {
+    return Ok(Ok(log_unavailable_refusal(logger.as_ref(), slot, true)));
+  }
+  let Some(admitted) = gate.try_admit_owner() else {
+    return Ok(Ok(log_unavailable_refusal(
+      logger.as_ref(),
+      slot,
+      gate.is_closed(),
+    )));
+  };
+  let (tx, rx) = tokio::sync::oneshot::channel();
+  tokio::spawn(async move {
+    let _admitted = admitted;
+    // Acquire the exclusive backup lease ONCE inside the independent owner,
+    // waking immediately if shutdown closes admission, a restore starts, or
+    // the schedule stops while queued.
+    let Some(lease) = gate.acquire_if_open(cancel.as_ref()).await else {
+      let _ = tx.send(Ok(Ok(log_unavailable_refusal(
+        logger.as_ref(),
+        slot,
+        gate.is_closed() || cancel.as_ref().is_some_and(CancellationToken::is_cancelled),
+      ))));
+      return;
+    };
+    let outcome = create_backup(
+      Arc::clone(&worker),
+      data_dir,
+      slot,
+      Arc::clone(&logger),
+      gate,
+      lease,
+    )
+    .await;
+    // Run post-lease bookkeeping (e.g. `record_backup_run`) after the blocking
+    // body has dropped the file lease, still covered by `_admitted` so
+    // shutdown's `wait_owners_idle` drains it before closing `DbWorker`.
+    let result = match outcome {
+      Ok(ok @ BackupOutcome::Ok { .. }) => match on_success(worker, slot).await {
+        Ok(()) => Ok(Ok(ok)),
+        Err(bookkeeping_err) => Ok(Err(bookkeeping_err)),
+      },
+      Ok(other) => Ok(Ok(other)),
+      Err(err) => Err(err),
+    };
+    let _ = tx.send(result);
+  });
+  rx.await.unwrap_or_else(|_| {
+    Err(CoreError::Io(std::io::Error::other(
+      "backup owner task ended unexpectedly",
+    )))
+  })
+}
+
+/// Takes one slot's backup (`createBackup`, `backup-service.ts:211-306`) using
+/// an already-acquired exclusive [`BackupGuard`].
+///
+/// **The lease is taken once, by the caller** (the spawned backup owner in
+/// production): `create_backup` never acquires `BackupGate` itself, and moves
+/// `lease` into **one** `spawn_blocking` body so all filesystem/SQLite work
+/// and synchronous `.partial` cleanup finish before the lease drops (`R10-C1`).
+pub async fn create_backup(
+  worker: Arc<DbWorker>,
+  data_dir: PathBuf,
+  slot: BackupSlot,
+  logger: SharedLogger,
+  gate: BackupGate,
+  lease: BackupGuard,
 ) -> Result<BackupOutcome> {
   if data_dir.as_os_str().is_empty() {
     return Ok(BackupOutcome::Err {
@@ -211,39 +360,19 @@ pub async fn create_backup(
       detail: None,
     });
   }
-
-  // Serialises whole backups (and the file dance around the VACUUM) and is
-  // the gate a restore or quit interrupts and waits on. Acquire first so a
-  // restore that holds the backup lease blocks admission here (existing
-  // contract), then refuse if restore settlement is still unresolved in the
-  // gap where the lease is free (`R3`).
-  let _gate = backup_gate().acquire().await;
-  if restore_gate().is_restore_in_progress() {
-    logger.warn(
-      "Backup refused: restore in progress",
-      &[
-        ("event", json!("backup_refused")),
-        ("slot", json!(slot.as_str())),
-        ("reason", json!("restore-in-progress")),
-      ],
-    );
-    return Ok(BackupOutcome::Err {
-      reason: BackupFailure::Unavailable,
-      detail: Some("a restore is in progress".to_string()),
-    });
+  if gate.is_closed_or_restore_in_progress() {
+    return Ok(log_unavailable_refusal(
+      logger.as_ref(),
+      slot,
+      gate.is_closed(),
+    ));
   }
 
-  // One worker job for what used to be two: the mid-migration count and the
-  // compacted-output estimate's inputs. The count is a safety gate, so a
-  // failed job still refuses with its error, exactly as the old first job
-  // did; a failed pragma read inside the job keeps the old per-read fallback.
+  // Only `BackupDbFigures::read` runs async before the single blocking body.
   let figures = worker
     .submit(|conn| Ok(BackupDbFigures::read(conn)))
     .await?;
 
-  // A one-file backup cannot include bytes that still live in
-  // `data/attachments/`. Refuse rather than produce a backup that looks
-  // complete and is not; the migration resolves on the next boot.
   if figures.awaiting_attachment_bytes > 0 {
     logger.warn(
       "Backup refused: attachment migration incomplete",
@@ -258,144 +387,110 @@ pub async fn create_backup(
       detail: None,
     });
   }
-
-  // Every filesystem step runs on a blocking thread: a Tokio worker must not
-  // sit in disk I/O (directory creation, the free-space query, deletion, the
-  // rename retries or the final metadata read).
-  let data_dir_owned = data_dir.to_path_buf();
-  let ensured = tokio::task::spawn_blocking(move || ensure_backups_dir(&data_dir_owned))
-    .await
-    .map_err(|join| blocking_task_error("directory", join))?;
-  if let Err(err) = ensured {
-    return Ok(BackupOutcome::Err {
-      reason: BackupFailure::Unavailable,
-      detail: Some(err.to_string()),
-    });
+  if gate.is_closed_or_restore_in_progress() {
+    return Ok(log_unavailable_refusal(
+      logger.as_ref(),
+      slot,
+      gate.is_closed(),
+    ));
   }
 
-  let dir = backups_dir_for(data_dir);
-  let expected = figures.expected_output_bytes();
-  let room_dir = dir.clone();
-  let room = tokio::task::spawn_blocking(move || has_room_for(expected, &room_dir))
-    .await
-    .map_err(|join| blocking_task_error("free-space check", join))?;
-  if !room {
-    logger.error(
-      "Backup refused: not enough free space",
-      &[
-        ("event", json!("backup_refused")),
-        ("slot", json!(slot.as_str())),
-        ("reason", json!("insufficient-disk-space")),
-      ],
-    );
-    return Ok(BackupOutcome::Err {
-      reason: BackupFailure::InsufficientDiskSpace,
-      detail: None,
-    });
-  }
-
-  let partial = partial_path_for(data_dir, slot);
-  let target = slot_path(data_dir, slot);
-
-  // A stale `.partial` for this slot would make `VACUUM INTO` refuse the
-  // target, so it is removed first. The startup sweep is the backstop for
-  // the crash case; this covers a retry inside one session. Bun's
-  // `rmSync(partial, {force: true})` ignores a missing file and throws on
-  // anything else -- a directory in its place is such a case.
-  let partial_for_remove = partial.clone();
-  tokio::task::spawn_blocking(move || remove_if_present(&partial_for_remove))
-    .await
-    .map_err(|join| blocking_task_error("partial removal", join))?
-    .map_err(CoreError::Io)?;
-
-  // Its own short-lived read-only connection, off the DB worker: the worker
-  // serves requests while a multi-GB VACUUM runs, and the VACUUM reads a
-  // consistent snapshot (it is not a write on the source, so it takes no
-  // write lock and leaves concurrent readers and WAL writers alone). It is
-  // immune to `incremental_vacuum`, which truncates the main file in this
-  // database's `auto_vacuum = INCREMENTAL` mode -- the pragma appears only in
-  // a comment at `database/index.ts` and is never called. Do not add a call
-  // here: a file-copy backup would be reading a shrinking file, and this one
-  // would not.
   let db_path = worker.database_path().ok_or(CoreError::WorkerShutdown)?;
-  let vacuum_partial = partial.clone();
-  let vacuum = tokio::task::spawn_blocking(move || vacuum_into_slot(&db_path, &vacuum_partial))
-    .await
-    .map_err(|join| blocking_task_error("vacuum", join))?
-    .map_err(CoreError::Database);
+  let expected = figures.expected_output_bytes();
 
-  if let Err(err) = vacuum {
-    remove_partial_async(&partial).await;
-    let detail = error_detail(&err);
-    log_backup_failure(logger, slot, &detail, error_code(&err));
-    let reason = if is_disk_full(&err) {
-      BackupFailure::InsufficientDiskSpace
-    } else {
-      BackupFailure::WriteFailed
-    };
-    return Ok(BackupOutcome::Err {
-      reason,
-      detail: Some(detail),
-    });
-  }
+  // Single blocking body owns `lease` end-to-end and drops it LAST, after all
+  // file work, validation, rename, and synchronous partial cleanup finish
+  // (`R10-C1`): cancelling the async caller cannot release the lease early.
+  tokio::task::spawn_blocking(move || {
+    let _lease = lease;
+    if let Err(err) = ensure_backups_dir(&data_dir) {
+      return Ok(BackupOutcome::Err {
+        reason: BackupFailure::Unavailable,
+        detail: Some(err.to_string()),
+      });
+    }
+    let dir = backups_dir_for(&data_dir);
+    if !has_room_for(expected, &dir) {
+      logger.error(
+        "Backup refused: not enough free space",
+        &[
+          ("event", json!("backup_refused")),
+          ("slot", json!(slot.as_str())),
+          ("reason", json!("insufficient-disk-space")),
+        ],
+      );
+      return Ok(BackupOutcome::Err {
+        reason: BackupFailure::InsufficientDiskSpace,
+        detail: None,
+      });
+    }
 
-  // The fresh file is verified before it may replace a good slot: a
-  // disk-level corruption would otherwise swap a working backup for an
-  // unreadable one. `quick_check` is the cheap form (no index-order checks);
-  // a throw or any non-`ok` row refuses.
-  let check_path = partial.clone();
-  let checked = tokio::task::spawn_blocking(move || quick_check_file(&check_path)).await;
-  if let Some((log_detail, code)) = quick_check_failure(checked) {
-    remove_partial_async(&partial).await;
-    log_backup_failure(logger, slot, &log_detail, code);
-    return Ok(BackupOutcome::Err {
-      reason: BackupFailure::WriteFailed,
-      detail: Some(QUICK_CHECK_FAILED_DETAIL.to_string()),
-    });
-  }
+    let partial = partial_path_for(&data_dir, slot);
+    let target = slot_path(&data_dir, slot);
+    remove_if_present(&partial).map_err(CoreError::Io)?;
 
-  // Rename over an existing file replaces it on Windows (measured), which
-  // is what makes the fixed-slot model work. If it fails, the safe state is
-  // by construction: the slot was never touched, so the previous good
-  // backup survives, and the orphaned `.partial` is swept next startup.
-  let rename_from = partial.clone();
-  let rename_to = target.clone();
-  let renamed = tokio::task::spawn_blocking(move || {
-    rename_with_retry(
-      &rename_from,
-      &rename_to,
+    if gate.is_closed_or_restore_in_progress() {
+      return Ok(log_unavailable_refusal(
+        logger.as_ref(),
+        slot,
+        gate.is_closed(),
+      ));
+    }
+
+    if let Err(err) = vacuum_into_slot(&gate, &db_path, &partial).map_err(CoreError::Database) {
+      let _ = std::fs::remove_file(&partial);
+      let detail = error_detail(&err);
+      log_backup_failure(logger.as_ref(), slot, &detail, error_code(&err));
+      let reason = if is_disk_full(&err) {
+        BackupFailure::InsufficientDiskSpace
+      } else {
+        BackupFailure::WriteFailed
+      };
+      return Ok(BackupOutcome::Err {
+        reason,
+        detail: Some(detail),
+      });
+    }
+
+    let checked = quick_check_file(&partial);
+    if let Some((log_detail, code)) = quick_check_failure(checked) {
+      let _ = std::fs::remove_file(&partial);
+      log_backup_failure(logger.as_ref(), slot, &log_detail, code);
+      return Ok(BackupOutcome::Err {
+        reason: BackupFailure::WriteFailed,
+        detail: Some(QUICK_CHECK_FAILED_DETAIL.to_string()),
+      });
+    }
+
+    if let Err(err) = rename_with_retry(
+      &partial,
+      &target,
       SLOT_RENAME_ATTEMPTS,
       SLOT_RENAME_RETRY_DELAY,
-    )
-  })
-  .await
-  .map_err(|join| blocking_task_error("slot rename", join))?;
-  if let Err(err) = renamed {
-    remove_partial_async(&partial).await;
-    return Ok(rename_failure(logger, slot, err));
-  }
+    ) {
+      let _ = std::fs::remove_file(&partial);
+      return Ok(rename_failure(logger.as_ref(), slot, err));
+    }
 
-  let metadata_path = target.clone();
-  let byte_size = tokio::task::spawn_blocking(move || {
-    std::fs::metadata(&metadata_path).map(|metadata| metadata.len())
+    let byte_size = std::fs::metadata(&target)
+      .map(|metadata| metadata.len())
+      .unwrap_or(0);
+    logger.info(
+      "Backup written",
+      &[
+        ("event", json!("backup_written")),
+        ("slot", json!(slot.as_str())),
+        ("byteSize", json!(byte_size)),
+      ],
+    );
+    Ok(BackupOutcome::Ok {
+      slot,
+      path: target,
+      byte_size,
+    })
   })
   .await
-  .ok()
-  .and_then(std::result::Result::ok)
-  .unwrap_or(0);
-  logger.info(
-    "Backup written",
-    &[
-      ("event", json!("backup_written")),
-      ("slot", json!(slot.as_str())),
-      ("byteSize", json!(byte_size)),
-    ],
-  );
-  Ok(BackupOutcome::Ok {
-    slot,
-    path: target,
-    byte_size,
-  })
+  .map_err(|join| blocking_task_error("execution", join))?
 }
 
 #[cfg(test)]
@@ -435,37 +530,27 @@ mod tests {
 
   #[test]
   fn quick_check_failure_carries_the_detail_of_each_failure() {
-    assert_eq!(quick_check_failure(Ok(Ok(true))), None);
+    assert_eq!(quick_check_failure(Ok(true)), None);
 
-    let (detail, code) = quick_check_failure(Ok(Ok(false))).expect("a non-ok row fails");
+    let (detail, code) = quick_check_failure(Ok(false)).expect("a non-ok row fails");
     assert!(detail.contains("quick_check"), "{detail}");
     assert_eq!(code, None);
 
     let (detail, code) =
-      quick_check_failure(Ok(Err(rusqlite::Error::InvalidQuery))).expect("a throw fails");
+      quick_check_failure(Err(rusqlite::Error::InvalidQuery)).expect("a throw fails");
     assert!(!detail.is_empty(), "the SQLite message is the detail");
     assert_eq!(code, None);
 
     let disk_full =
       rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_FULL), None);
-    let (_, code) = quick_check_failure(Ok(Err(disk_full))).expect("a full disk fails");
+    let (_, code) = quick_check_failure(Err(disk_full)).expect("a full disk fails");
     assert_eq!(code, Some("SQLITE_FULL"));
-  }
-
-  #[tokio::test]
-  async fn a_panicked_quick_check_task_is_a_failure_with_its_detail() {
-    let join = tokio::task::spawn_blocking(|| panic!("quick check panics"))
-      .await
-      .expect_err("the task panicked");
-    let (detail, code) = quick_check_failure(Err(join)).expect("a join failure fails");
-    assert!(!detail.is_empty());
-    assert_eq!(code, None);
   }
 
   #[test]
   fn a_quick_check_failure_is_logged_with_its_detail() {
     let logger = CapturingLogger::default();
-    let (detail, code) = quick_check_failure(Ok(Ok(false))).expect("fails");
+    let (detail, code) = quick_check_failure(Ok(false)).expect("fails");
     log_backup_failure(&logger, BackupSlot::Daily, &detail, code);
     let events = logger.events();
     assert_eq!(events.len(), 1, "{events:?}");

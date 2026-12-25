@@ -78,7 +78,7 @@ pub enum NativeRestoreOutcome {
     /// startup treats it as restored-with-warning.
     checkpoint_warning: Option<String>,
     /// The backup lease, held continuously since step 4 and dropped last.
-    lease: Option<BackupGuard<'static>>,
+    lease: Option<BackupGuard>,
   },
   /// The restore did not happen and the database is serving again (the
   /// worker was reopened after the original was verified), or it was never
@@ -91,14 +91,14 @@ pub enum NativeRestoreOutcome {
     /// when durable `Failed` succeeded but `enable_serving()` failed (`M-A1`).
     worker_state: JournalWorkerState,
     /// The backup lease, held continuously since step 4 and dropped last.
-    lease: Option<BackupGuard<'static>>,
+    lease: Option<BackupGuard>,
   },
   /// The database could not be proven to be either side of the restore. It
   /// stays closed and the recorded artifacts are preserved.
   NeedsRecovery {
     detail: String,
     /// The backup lease, held continuously since step 4 and dropped last.
-    lease: Option<BackupGuard<'static>>,
+    lease: Option<BackupGuard>,
   },
 }
 
@@ -147,7 +147,7 @@ fn now_text() -> String {
 /// close/checkpoint or terminal persistence is still running (G2, H-A1).
 /// A blocking-task panic drops the lease during unwind, leaving `None` so the
 /// caller settles as `NeedsRecovery` with no lease.
-async fn leased_step<T, F>(lease: &mut Option<BackupGuard<'static>>, work: F) -> Result<T, String>
+async fn leased_step<T, F>(lease: &mut Option<BackupGuard>, work: F) -> Result<T, String>
 where
   T: Send + 'static,
   F: FnOnce() -> T + Send + 'static,
@@ -192,6 +192,17 @@ pub async fn perform_native_restore_with(
 ) -> NativeRestoreOutcome {
   let operation = RestoreOperation::with_id(data_dir.clone(), operation_id);
   let lease_deadline = Instant::now() + deadline;
+  if !backup_gate()
+    .wait_owners_idle(remaining_until(lease_deadline))
+    .await
+  {
+    return NativeRestoreOutcome::Failed {
+      detail: super::types::BACKUP_GATE_TIMEOUT_DETAIL.to_string(),
+      reopen_error: None,
+      worker_state: JournalWorkerState::Open,
+      lease: None,
+    };
+  }
   let Some(lease) = backup_gate()
     .lock_after_interrupt(remaining_until(lease_deadline))
     .await
@@ -303,7 +314,7 @@ async fn perform_native_restore_pipeline(
   data_dir: PathBuf,
   record: RestoreOperationRecord,
   preserved: PathBuf,
-  lease: BackupGuard<'static>,
+  lease: BackupGuard,
   logger: SharedLogger,
   ops: Arc<dyn RestoreFileOps>,
   deadline: Duration,
@@ -492,7 +503,7 @@ enum StepFailure {
 /// `SQLITE_READONLY` if the destination is in WAL mode and its `page_size`
 /// differs from the source. Check compatibility before closing `DbWorker`.
 async fn verify_page_size_compatibility(
-  lease: &mut Option<BackupGuard<'static>>,
+  lease: &mut Option<BackupGuard>,
   worker: &DbWorker,
   staged: Arc<StagedCandidate>,
 ) -> Result<(), StepFailure> {
@@ -526,7 +537,7 @@ async fn verify_page_size_compatibility(
 /// Pre-close failure: nothing destructive ran, the worker is still serving,
 /// and the backup lease is returned to the restore task inside the outcome so
 /// it is held through durable terminal settlement (`R10-C1`).
-fn fail_before_close(detail: String, lease: Option<BackupGuard<'static>>) -> NativeRestoreOutcome {
+fn fail_before_close(detail: String, lease: Option<BackupGuard>) -> NativeRestoreOutcome {
   NativeRestoreOutcome::Failed {
     detail,
     reopen_error: None,
@@ -546,7 +557,7 @@ async fn read_original_generation(worker: &DbWorker) -> Result<String, String> {
 }
 
 async fn stage_candidate(
-  lease: &mut Option<BackupGuard<'static>>,
+  lease: &mut Option<BackupGuard>,
   data_dir: PathBuf,
   filename: String,
   logger: SharedLogger,
@@ -581,7 +592,7 @@ async fn stage_candidate(
 }
 
 async fn validate_staged(
-  lease: &mut Option<BackupGuard<'static>>,
+  lease: &mut Option<BackupGuard>,
   staged: &Arc<StagedCandidate>,
   logger: SharedLogger,
 ) -> Result<crate::features::backup::models::BackupCandidate, StepFailure> {
@@ -1004,7 +1015,7 @@ async fn prepare_failed_reopen(
   detail: String,
   already_proven: bool,
   worker: &Arc<DbWorker>,
-  mut lease: Option<BackupGuard<'static>>,
+  mut lease: Option<BackupGuard>,
   live: &Path,
   original: &str,
   logger: &SharedLogger,
@@ -1073,7 +1084,7 @@ async fn prepare_failed_reopen(
 async fn resolve_maintenance_outcome(
   phase: MaintenanceOutcome,
   worker: &Arc<DbWorker>,
-  lease: Option<BackupGuard<'static>>,
+  lease: Option<BackupGuard>,
   live: &Path,
   preserved: &Path,
   original: &str,
@@ -1137,7 +1148,7 @@ async fn settle_native_outcome(
   deadline: Duration,
 ) -> (
   RestoreSettlement,
-  Option<BackupGuard<'static>>,
+  Option<BackupGuard>,
   NativeRestoreOutcome,
   bool,
 ) {
@@ -1359,8 +1370,22 @@ pub(crate) async fn native_restore_task(
     }
   };
 
-  // 2. Backup lease + VACUUM idle BEFORE durable acceptance (`G1`).
+  // 2. Admitted backup owners + backup lease + VACUUM idle BEFORE durable
+  // acceptance (`G1`), all sharing one overall deadline (`A-F4`).
   let gate_end = Instant::now() + deadline;
+  if !backup_gate()
+    .wait_owners_idle(remaining_until(gate_end))
+    .await
+  {
+    refuse_pre_acceptance(
+      &operation,
+      reply_tx,
+      BeginRestoreError::Overlapping {
+        operation_id: operation.id().to_string(),
+      },
+    );
+    return;
+  }
   let lease = match backup_gate()
     .lock_after_interrupt(remaining_until(gate_end))
     .await
@@ -1611,7 +1636,7 @@ mod tests {
   use super::super::operation::finish_restore_operation_on;
   use super::*;
   use crate::core::logging::create_console_logger;
-  use crate::features::backup::backup_service::create_backup;
+  use crate::features::backup::backup_service::run_backup as run_slot_backup;
   use crate::features::backup::models::{BackupOutcome, BackupSlot};
   use crate::features::backup::restore_service::file_ops::{
     MaintenanceConnection, RealRestoreFileOps,
@@ -1666,16 +1691,16 @@ mod tests {
       })
       .await
       .expect("seed page");
-    let outcome = create_backup(
-      &worker,
-      dir.path(),
+    let outcome = run_slot_backup(
+      Arc::clone(&worker),
+      dir.path().to_path_buf(),
       BackupSlot::Daily,
-      create_console_logger().as_ref(),
+      create_console_logger(),
     )
     .await
     .expect("backup");
     // A restore in a parallel test interrupts the process-wide backup gate,
-    // and `create_backup` reports that as `Ok(BackupOutcome::Err)`: the slot
+    // and `run_backup` reports that as `Ok(BackupOutcome::Err)`: the slot
     // would silently not exist. The lock prevents it; this assertion makes
     // the failure unmistakable if it ever happens again.
     assert!(
@@ -3825,11 +3850,11 @@ mod tests {
     // Backup gate is NOT held here (simulating the gap after a cancelled
     // blocking closure drops its lease and before reconciliation re-acquires it).
     let logger = create_console_logger();
-    let outcome = create_backup(
-      &worker,
-      dir.path(),
+    let outcome = run_slot_backup(
+      Arc::clone(&worker),
+      dir.path().to_path_buf(),
       crate::features::backup::models::BackupSlot::Daily,
-      logger.as_ref(),
+      Arc::clone(&logger),
     )
     .await
     .expect("classified backup refusal");
@@ -3843,15 +3868,81 @@ mod tests {
 
     // Once restore releases ownership, ordinary backups are admitted again.
     restore_gate().release_pre_acceptance(&operation);
-    let after = create_backup(
-      &worker,
-      dir.path(),
+    let after = run_slot_backup(
+      Arc::clone(&worker),
+      dir.path().to_path_buf(),
       crate::features::backup::models::BackupSlot::Daily,
-      logger.as_ref(),
+      logger,
     )
     .await
     .expect("backup runs after release");
     assert!(after.is_ok());
+  }
+
+  /// Group B + R3: a backup admitted before restore acceptance that queues
+  /// behind a held lease must re-check `restore_gate().is_restore_in_progress()`
+  /// after acquiring the lease and refuse with `BackupFailure::Unavailable`
+  /// without touching SQLite.
+  #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+  async fn r3_queued_backup_rechecks_restore_in_progress_after_acquire_without_touching_sqlite() {
+    use crate::features::backup::backup_service::{run_backup_on, BackupGate};
+    use crate::features::backup::models::{BackupFailure, BackupOutcome, BackupSlot};
+
+    let _guard = NATIVE_TEST_LOCK.lock().await;
+    let (dir, worker) = fixture("r3-queued-backup-recheck").await;
+    let gate = BackupGate::new();
+    let held = gate.acquire().await;
+
+    let logger = create_console_logger();
+    let worker_for_task = Arc::clone(&worker);
+    let dir_for_task = dir.path().to_path_buf();
+    let gate_for_task = gate.clone();
+    let backup = tokio::spawn(async move {
+      run_backup_on(
+        gate_for_task,
+        worker_for_task,
+        dir_for_task,
+        BackupSlot::Weekly,
+        logger,
+      )
+      .await
+    });
+
+    // Wait deterministically until the backup owner is admitted and queued.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while gate.admitted_owners() == 0 {
+      assert!(Instant::now() < deadline, "backup owner never admitted");
+      tokio::task::yield_now().await;
+    }
+
+    // Restore takes ownership while the backup is queued, then the lease drops.
+    let operation = RestoreOperation::with_id(dir.path().to_path_buf(), operation_id());
+    let _permit = restore_gate()
+      .try_acquire(Arc::clone(&worker), Arc::clone(&operation))
+      .expect("restore admitted");
+    drop(held);
+
+    let outcome = backup
+      .await
+      .expect("backup task joins")
+      .expect("classified backup refusal");
+    assert!(
+      matches!(
+        outcome,
+        BackupOutcome::Err {
+          reason: BackupFailure::Unavailable,
+          ..
+        }
+      ),
+      "queued backup must refuse after acquire when restore is in progress: {outcome:?}"
+    );
+    assert!(
+      !crate::features::backup::slot_path(dir.path(), BackupSlot::Weekly).exists(),
+      "refused queued backup must not write the weekly slot"
+    );
+    assert_eq!(gate.admitted_owners(), 0);
+
+    restore_gate().release_pre_acceptance(&operation);
   }
 
   /// R4: an unaccepted duplicate `operation_id` attempt must neither wake via

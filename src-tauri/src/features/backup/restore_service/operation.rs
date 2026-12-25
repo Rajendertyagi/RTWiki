@@ -662,7 +662,7 @@ pub(crate) async fn accept_restore_operation_with_lease(
   data_dir: PathBuf,
   operation: &Arc<RestoreOperation>,
   candidate_filename: Option<String>,
-  lease: &mut Option<BackupGuard<'static>>,
+  lease: &mut Option<BackupGuard>,
 ) -> Result<RestoreOperationRecord, BeginRestoreError> {
   if let Some(name) = &candidate_filename {
     if resolve_backup_candidate(&data_dir, name).is_err() {
@@ -838,7 +838,7 @@ pub(crate) async fn finish_restore_operation_with_lease(
   gate: &RestoreGate,
   operation: &Arc<RestoreOperation>,
   decided: RestoreSettlement,
-  lease: &mut Option<BackupGuard<'static>>,
+  lease: &mut Option<BackupGuard>,
 ) -> RestoreSettlement {
   let owned = gate.is_settlement_owned_by(operation);
   let data_dir = operation.data_dir.clone();
@@ -954,12 +954,28 @@ pub async fn reconcile_interrupted_restore(
       )));
   }
 
-  let Some(acquired_lease) = backup_gate()
-    .lock_after_interrupt(RESTORE_FENCED_CLOSE_DEADLINE)
-    .await
-  else {
-    // Conflicting backup still holds the lease: keep `settlement_owned = true`
-    // so shutdown stays pending and retries reconciliation (`C2`).
+  let gate_end = tokio::time::Instant::now() + RESTORE_FENCED_CLOSE_DEADLINE;
+  let owners_idle = backup_gate()
+    .wait_owners_idle(gate_end.saturating_duration_since(tokio::time::Instant::now()))
+    .await;
+  let acquired_lease = if owners_idle {
+    backup_gate()
+      .lock_after_interrupt(gate_end.saturating_duration_since(tokio::time::Instant::now()))
+      .await
+  } else {
+    None
+  };
+  let vacuum_idle = if acquired_lease.is_some() {
+    backup_gate()
+      .wait_vacuum_idle(gate_end.saturating_duration_since(tokio::time::Instant::now()))
+      .await
+  } else {
+    false
+  };
+  let (Some(acquired_lease), true) = (acquired_lease, vacuum_idle) else {
+    // Conflicting backup still owns work or holds the lease: keep
+    // `settlement_owned = true` so shutdown stays pending and retries
+    // reconciliation (`C2`).
     return RestoreSettlement::NeedsRecovery {
       detail: "the backup lease could not be acquired during restore reconciliation".to_string(),
     };
@@ -1083,7 +1099,7 @@ pub async fn reconcile_interrupted_restore(
 async fn close_worker_for_recovery(
   gate: &RestoreGate,
   worker: &Arc<DbWorker>,
-  lease: &mut Option<BackupGuard<'static>>,
+  lease: &mut Option<BackupGuard>,
 ) -> bool {
   if lease.is_none() {
     return false;

@@ -39,9 +39,10 @@ mod gate;
 mod paths;
 mod space;
 
-pub use create::create_backup;
+pub use create::{create_backup, run_backup, run_backup_on, run_backup_with_bookkeeping};
 pub use gate::{
-  backup_gate, BackupGate, BackupGuard, InterruptGuard, VacuumActivity, INTERRUPT_RETRY,
+  backup_gate, AdmittedBackupGuard, BackupGate, BackupGuard, BackupShutdownBarrier, InterruptGuard,
+  VacuumActivity, INTERRUPT_RETRY,
 };
 pub use paths::{
   backups_dir_for, list_backups, list_pre_preset_snapshots, partial_path_for, slot_filename,

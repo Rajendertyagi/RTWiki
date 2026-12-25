@@ -218,8 +218,10 @@ impl Lifecycle {
 
     // 7. Backup schedule (stopped first thing at shutdown).
     step(&logger, "backup_schedule", &[]);
+    let backup_gate = backup_gate.unwrap_or_else(|| crate::features::backup::backup_gate().clone());
     let mut schedule_options =
       BackupScheduleOptions::new(data_dir.clone(), worker.clone(), logger.clone());
+    schedule_options.backup_gate = backup_gate.clone();
     schedule_options.check_interval = schedule_check_interval;
     schedule_options.kickoff = schedule_kickoff;
     let schedule = start_backup_schedule(schedule_options);
@@ -237,7 +239,7 @@ impl Lifecycle {
         stopped: AtomicBool::new(false),
         restore_gate: restore_gate
           .unwrap_or_else(|| crate::features::backup::restore_gate().clone()),
-        backup_gate: backup_gate.unwrap_or_else(|| crate::features::backup::backup_gate().clone()),
+        backup_gate,
         shutdown: AsyncMutex::new(None),
       }),
       report,

@@ -98,7 +98,7 @@ pub struct CloseResult {
 /// separate sender and thread slots can never be taken out of order by two
 /// callers (a reopen spawning while a close still joins the old thread).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum LifecycleState {
+pub enum LifecycleState {
   /// A worker thread is live and accepting jobs.
   Running,
   /// A privately reopened worker (restore settlement, G4): the database is
@@ -555,6 +555,50 @@ mod tests {
       *worker.core.lifecycle.lock().expect("lifecycle"),
       LifecycleState::Closed
     );
+
+    let _ = std::fs::remove_dir_all(&dir);
+  }
+
+  /// `wait_for_lifecycle_change` registers its notification interest before
+  /// reading `core.lifecycle`, so it observes both an already-satisfied state
+  /// and a concurrent transition with zero polling delay.
+  #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+  async fn wait_for_lifecycle_change_observes_immediate_and_concurrent_transitions() {
+    let dir = temp_root("lifecycle-wait");
+    let worker = Arc::new(start_worker(&dir).await);
+
+    // Already Running -> returns true immediately.
+    assert!(
+      worker
+        .wait_for_lifecycle_change(Duration::from_millis(50), |state| {
+          state == LifecycleState::Running
+        })
+        .await
+    );
+
+    // Not Closed yet -> times out cleanly.
+    assert!(
+      !worker
+        .wait_for_lifecycle_change(Duration::from_millis(20), |state| {
+          state == LifecycleState::Closed
+        })
+        .await
+    );
+
+    // Concurrent close -> waiter wakes as soon as lifecycle transitions to Closed.
+    let waiter = {
+      let worker = Arc::clone(&worker);
+      tokio::spawn(async move {
+        worker
+          .wait_for_lifecycle_change(Duration::from_secs(5), |state| {
+            state == LifecycleState::Closed
+          })
+          .await
+      })
+    };
+    let close = worker.close(Duration::from_secs(10)).await;
+    assert!(close.closed);
+    assert!(waiter.await.expect("waiter joins"));
 
     let _ = std::fs::remove_dir_all(&dir);
   }

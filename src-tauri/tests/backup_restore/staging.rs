@@ -233,18 +233,35 @@ async fn no_backup_can_start_while_the_restore_holds_the_backup_lease() {
   let restore = tokio::spawn(async move { receiver.wait().await });
   entered.await.expect("the restore holds the lease");
 
+  // The restore holds the exclusive backup lease itself...
+  let acquire = backup_gate().acquire();
+  tokio::pin!(acquire);
+  assert!(
+    matches!(poll_once(acquire.as_mut()), Poll::Pending),
+    "the restore must hold the backup lease during validation"
+  );
+
+  // ...and under Group B's admitted-owner restore fence, `run_backup` refuses
+  // immediately as `Unavailable` instead of starting or touching the slot.
   let data_dir = fx.data_dir();
   let backup_logger = shared_logger(&fx.logger);
-  let backup = create_backup(
-    &fx.worker,
-    &data_dir,
+  let outcome = run_backup(
+    Arc::clone(&fx.worker),
+    data_dir,
     BackupSlot::Daily,
-    backup_logger.as_ref(),
-  );
-  tokio::pin!(backup);
+    backup_logger,
+  )
+  .await
+  .expect("backup call");
   assert!(
-    matches!(poll_once(backup.as_mut()), Poll::Pending),
-    "a backup started while the restore held the lease"
+    matches!(
+      outcome,
+      BackupOutcome::Err {
+        reason: rtwiki_lib::features::backup::BackupFailure::Unavailable,
+        ..
+      }
+    ),
+    "a backup must be refused while the restore holds the lease: {outcome:?}"
   );
 
   release.send(()).expect("resume the restore");

@@ -381,23 +381,78 @@ async fn a_backup_in_flight_is_awaited_and_a_stuck_one_is_reported() {
   assert!(matches!(result, ShutdownOutcome::Ok { .. }), "{result:?}");
   assert_eq!(fx.logger.count("shutdown_backup_busy"), 0);
 
-  // Reported: a gate held past the deadline is logged, but the close keeps
-  // its reserved share of the budget, so an idle worker still checkpoints
-  // and closes cleanly.
+  // Group B (`R8-6`): a backup gate held past the pre-close deadline defers
+  // shutdown BEFORE committing or stopping any subsystem (listener, settings
+  // flush, schedule, DB), cleanly reopens backup admission on barrier drop,
+  // and keeps the clean-exit marker in place. Once the held backup releases,
+  // a retry commits and completes cleanly.
   let fx = make_fixture();
   let gate = BackupGate::new();
+  let flushed = Arc::new(AtomicBool::new(false));
+  let stopped_accepting = Arc::new(AtomicBool::new(false));
   let mut options = fx.options(free_port());
   options.backup_gate = Some(gate.clone());
+  let flushed_hook = Arc::clone(&flushed);
+  options.flush_shell_settings = Some(Arc::new(move || {
+    let flushed_hook = Arc::clone(&flushed_hook);
+    Box::pin(async move {
+      flushed_hook.store(true, Ordering::SeqCst);
+      Ok(())
+    })
+  }));
+  let stop_hook = Arc::clone(&stopped_accepting);
+  options.stop_accepting = Some(Arc::new(move || {
+    let stop_hook = Arc::clone(&stop_hook);
+    Box::pin(async move {
+      stop_hook.store(true, Ordering::SeqCst);
+      Ok(())
+    })
+  }));
   let outcome = Lifecycle::start(options).await.expect("start");
   let StartupOutcome::Started { lifecycle, .. } = outcome else {
     panic!("expected start");
   };
+  assert!(lifecycle.mark_listener_ready());
   let held = gate.acquire().await;
-  // A generous deadline keeps the reserved close share (>= 60% of 1 s) orders
-  // of magnitude above an idle close (~2 ms), so a loaded scheduler cannot
-  // starve the close. The held gate still spends only the 40% pre-close share.
-  let result = lifecycle.request_shutdown(Duration::from_secs(1)).await;
+  let deferred = lifecycle.request_shutdown(Duration::from_millis(250)).await;
   assert_eq!(fx.logger.count("shutdown_backup_busy"), 1);
+  assert!(
+    matches!(
+      deferred,
+      ShutdownOutcome::Deferred {
+        restore_in_progress: false
+      }
+    ),
+    "{deferred:?}"
+  );
+  assert!(
+    !fx.worker.is_shutdown(),
+    "deferring on a busy backup must keep the database worker open"
+  );
+  assert!(
+    fx.marker().exists(),
+    "a deferred shutdown must keep the clean-exit marker"
+  );
+  assert!(
+    !flushed.load(Ordering::SeqCst),
+    "a deferred shutdown must not flush settings or stop subsystems"
+  );
+  assert!(
+    !stopped_accepting.load(Ordering::SeqCst),
+    "a deferred shutdown must not stop the HTTP listener"
+  );
+  assert!(
+    !gate.is_closed(),
+    "dropping an uncommitted BackupShutdownBarrier cleanly reopens backup admission"
+  );
+  assert!(
+    gate.try_admit_owner().is_some(),
+    "backup admission is usable again after a pre-commit deferral"
+  );
+  drop(held);
+
+  // Retry after the backup releases: commits, stops subsystems, closes, and clears the marker.
+  let result = lifecycle.request_shutdown(Duration::from_secs(2)).await;
   assert!(
     matches!(
       result,
@@ -407,8 +462,14 @@ async fn a_backup_in_flight_is_awaited_and_a_stuck_one_is_reported() {
     ),
     "{result:?}"
   );
+  assert!(
+    gate.is_closed(),
+    "committed shutdown permanently closes backup admission"
+  );
+  assert!(flushed.load(Ordering::SeqCst));
+  assert!(stopped_accepting.load(Ordering::SeqCst));
   assert!(!fx.marker().exists(), "a clean close removes the marker");
-  drop(held);
+  assert!(fx.worker.is_shutdown());
 }
 
 #[tokio::test]
@@ -484,23 +545,26 @@ impl Drop for RecordOnDrop {
 /// milliseconds.
 #[tokio::test]
 async fn one_budget_covers_every_shutdown_stage() {
-  use rtwiki_lib::features::backup::BackupGate;
-
   let budget = Duration::from_secs(2);
   let fx = make_fixture();
-  let gate = BackupGate::new();
   let mut options = fx.options(free_port());
-  options.backup_gate = Some(gate.clone());
-  // The listener drain never finishes on its own, so only the pre-close cap
+  // The settings flush never finishes on its own, so only the pre-close cap
   // can end it: the premise (the pre-close share is spent) does not depend on
   // how fast the runner schedules a sleep. It records when it ended
-  // (completed or cancelled) so the wait after it can be measured on its own.
-  let drain_finished: Arc<Mutex<Option<Instant>>> = Arc::new(Mutex::new(None));
-  let recorded = drain_finished.clone();
-  options.stop_accepting = Some(Arc::new(move || {
+  // (completed or cancelled) so the subsequent listener drain timeout can be
+  // measured on its own.
+  let flush_finished: Arc<Mutex<Option<Instant>>> = Arc::new(Mutex::new(None));
+  let recorded = flush_finished.clone();
+  options.flush_shell_settings = Some(Arc::new(move || {
     let recorded = recorded.clone();
     Box::pin(async move {
       let _record = RecordOnDrop(recorded);
+      tokio::time::sleep(Duration::from_secs(10)).await;
+      Ok(())
+    })
+  }));
+  options.stop_accepting = Some(Arc::new(|| {
+    Box::pin(async {
       tokio::time::sleep(Duration::from_secs(10)).await;
       Ok(())
     })
@@ -511,33 +575,26 @@ async fn one_budget_covers_every_shutdown_stage() {
   };
   assert!(lifecycle.mark_listener_ready());
 
-  // A backup holds the gate for the rest of the budget (and beyond).
-  let held = gate.acquire().await;
   let result = lifecycle.request_shutdown(budget).await;
-  drop(held);
 
-  // The drain used the whole pre-close share, so the gate wait gets ~0; a
-  // fresh deadline for every stage would give it another share (or the whole
-  // budget). Measured from the log line the wait itself writes, not from the
-  // return: the return also includes the close, whose duration is what the
-  // next assertion is about, and timing it here would make this assertion
-  // fail whenever the close is slow.
-  let drained_at = drain_finished
+  // The settings flush spent the whole pre-close share, so the listener drain
+  // gets ~0; a fresh deadline for every stage would give it another share.
+  let flushed_at = flush_finished
     .lock()
-    .expect("drain time")
-    .expect("the drain ran");
-  let busy_at = fx
+    .expect("flush time")
+    .expect("the flush ran");
+  let drain_timeout_at = fx
     .logger
-    .at("shutdown_backup_busy")
-    .expect("the gate wait was reported");
-  let after_drain = busy_at.duration_since(drained_at);
+    .at("shutdown_server_drain_timeout")
+    .expect("the listener drain timeout was reported");
+  let after_flush = drain_timeout_at.duration_since(flushed_at);
   assert!(
-    after_drain < Duration::from_millis(250),
-    "one shared budget, not one per stage: {after_drain:?}"
+    after_flush < Duration::from_millis(250),
+    "one shared budget, not one per stage: {after_flush:?}"
   );
-  assert_eq!(fx.logger.count("shutdown_backup_busy"), 1);
-  // The close keeps the reserved >= 60% of the budget, so an idle worker
-  // still checkpoints and closes cleanly.
+  assert_eq!(fx.logger.count("shutdown_settings_flush_timeout"), 1);
+  assert_eq!(fx.logger.count("shutdown_server_drain_timeout"), 1);
+  // The close kept its reserved 60% share of the budget and closed cleanly.
   assert!(
     matches!(
       result,
@@ -608,8 +665,6 @@ async fn a_drain_that_spends_the_whole_deadline_still_closes_the_database() {
 /// could be closed.
 #[tokio::test]
 async fn an_active_scheduled_vacuum_is_interrupted_and_shutdown_stays_prompt() {
-  use rtwiki_lib::features::backup::backup_gate;
-
   let fx = make_fixture();
   // Enough data that the VACUUM outlives the handshake below by a wide
   // margin (~2 ms per MB measured): the test proves the interrupt, not a
@@ -632,9 +687,9 @@ async fn an_active_scheduled_vacuum_is_interrupted_and_shutdown_stays_prompt() {
   let mut options = fx.options(free_port());
   options.schedule_check_interval = Some(Duration::from_secs(60));
   options.schedule_kickoff = Some(Duration::from_millis(1));
-  // A scheduled backup vacuums through the process-wide gate, so the
-  // lifecycle must watch that same gate for the interrupt to reach it.
-  options.backup_gate = Some(backup_gate().clone());
+  // The scheduled backup and lifecycle share the fixture's isolated
+  // `BackupGate`, so shutdown interrupts the VACUUM without contending with
+  // parallel lifecycle tests.
   let outcome = Lifecycle::start(options).await.expect("start");
   let StartupOutcome::Started { lifecycle, .. } = outcome else {
     panic!("expected start");
@@ -809,4 +864,61 @@ async fn a_deferred_shutdown_never_runs_the_shell_settings_flush() {
     .await;
   assert!(matches!(result, ShutdownOutcome::Ok { .. }), "{result:?}");
   assert!(flushed.load(Ordering::SeqCst));
+}
+
+/// Group B: an admitted backup owner still finishing post-lease bookkeeping
+/// (even when the backup lease itself is free) defers shutdown without closing
+/// `DbWorker`, and a retry once the owner finishes closes cleanly.
+#[tokio::test]
+async fn wait_owners_idle_times_out_without_closing_worker_and_retries_cleanly() {
+  use rtwiki_lib::features::backup::BackupGate;
+
+  let fx = make_fixture();
+  let gate = BackupGate::new();
+  let mut options = fx.options(free_port());
+  options.backup_gate = Some(gate.clone());
+  let outcome = Lifecycle::start(options).await.expect("start");
+  let StartupOutcome::Started { lifecycle, .. } = outcome else {
+    panic!("expected start");
+  };
+  assert!(lifecycle.mark_listener_ready());
+
+  // Hold ONLY an admitted owner guard (not the file lease) to represent
+  // post-lease scheduled bookkeeping (`record_backup_run`).
+  let admitted = gate.try_admit_owner().expect("admitted owner");
+  let deferred = lifecycle.request_shutdown(Duration::from_millis(120)).await;
+  assert_eq!(fx.logger.count("shutdown_backup_busy"), 1);
+  assert!(
+    matches!(
+      deferred,
+      ShutdownOutcome::Deferred {
+        restore_in_progress: false
+      }
+    ),
+    "{deferred:?}"
+  );
+  assert!(
+    !fx.worker.is_shutdown(),
+    "wait_owners_idle timeout must not close DbWorker"
+  );
+  assert!(fx.marker().exists(), "deferred shutdown keeps the marker");
+  assert!(
+    !gate.is_closed(),
+    "uncommitted BackupShutdownBarrier reopens admission on deferral"
+  );
+  drop(admitted);
+
+  let retry = lifecycle.request_shutdown(Duration::from_secs(2)).await;
+  assert!(
+    matches!(
+      retry,
+      ShutdownOutcome::Ok {
+        full_save_ok: Some(true)
+      }
+    ),
+    "{retry:?}"
+  );
+  assert!(gate.is_closed());
+  assert!(!fx.marker().exists());
+  assert!(fx.worker.is_shutdown());
 }
