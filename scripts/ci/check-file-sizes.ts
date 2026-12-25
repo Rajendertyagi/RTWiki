@@ -71,14 +71,11 @@ export const LEGACY_BASELINE: Readonly<Record<string, LegacyBaselineEntry>> = {
   'src-tauri/src/core/db/migrations/mod.rs': { allowInlineTests: true },
   'src-tauri/src/core/db/migrations/schema.rs': { allowInlineTests: true },
   'src-tauri/src/core/db/pragmas.rs': { allowInlineTests: true },
-  'src-tauri/src/core/db/worker/handle.rs': { maxCodeLines: 1428, allowInlineTests: true },
-  'src-tauri/src/core/db/worker/mod.rs': { allowInlineTests: true },
   'src-tauri/src/desktop/backend.rs': { maxCodeLines: 554, allowInlineTests: true },
   'src-tauri/src/desktop/health.rs': { allowInlineTests: true },
   'src-tauri/src/desktop/lifecycle.rs': { allowInlineTests: true },
   'src-tauri/src/desktop/logging.rs': { allowInlineTests: true },
   'src-tauri/src/desktop/panic_hook.rs': { allowInlineTests: true },
-  'src-tauri/src/desktop/recovery.rs': { maxCodeLines: 787, allowInlineTests: true },
   'src-tauri/src/desktop/settings.rs': { allowInlineTests: true },
   'src-tauri/src/desktop/state.rs': { allowInlineTests: true },
   'src-tauri/src/desktop/window.rs': { allowInlineTests: true },
@@ -94,14 +91,7 @@ export const LEGACY_BASELINE: Readonly<Record<string, LegacyBaselineEntry>> = {
   'src-tauri/src/features/attachments/routes/read.rs': { allowInlineTests: true },
   'src-tauri/src/features/attachments/routes/upload.rs': { allowInlineTests: true },
   'src-tauri/src/features/attachments/service/retention.rs': { allowInlineTests: true },
-  'src-tauri/src/features/backup/backup_service/create.rs': {
-    maxCodeLines: 771,
-    allowInlineTests: true
-  },
-  'src-tauri/src/features/backup/backup_service/gate.rs': {
-    maxCodeLines: 548,
-    allowInlineTests: true
-  },
+
   'src-tauri/src/features/backup/backup_service/space.rs': { allowInlineTests: true },
   'src-tauri/src/features/backup/restore_service/gate.rs': {
     maxCodeLines: 1026,

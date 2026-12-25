@@ -1,0 +1,332 @@
+use super::super::thread::spawn_thread;
+use super::super::{Job, LifecycleState, OpenMode, WorkerCore};
+use crate::core::db::checkpoint::{full_save_to_main_file, FullSaveResult};
+use crate::core::error::{CoreError, Result};
+use rusqlite::Connection;
+use std::path::PathBuf;
+use std::sync::{Arc, MutexGuard};
+use tokio::sync::oneshot;
+
+/// Settles the lifecycle of a join that a close/reopen decision already
+/// claimed (state `Closing`). It lives inside the blocking task, not the
+/// outer async future: if that future is dropped or its task aborted at the
+/// `.await`, the blocking task keeps running and this guard settles the
+/// state on the way out - exactly once, and even if the task panics.
+pub(super) struct JoinSettlement {
+  core: Arc<WorkerCore>,
+  settled: bool,
+}
+
+impl JoinSettlement {
+  pub(super) fn new(core: Arc<WorkerCore>) -> Self {
+    Self {
+      core,
+      settled: false,
+    }
+  }
+
+  /// Records the join outcome: the worker finished (`Closed`) or is still
+  /// running detached (`Detached`, completion channel kept for later).
+  pub(super) fn settle_after_join(
+    &mut self,
+    detached: Option<std::sync::mpsc::Receiver<FullSaveResult>>,
+  ) {
+    self.core.settle_after_join(detached);
+    self.settled = true;
+  }
+}
+
+impl Drop for JoinSettlement {
+  fn drop(&mut self) {
+    if !self.settled {
+      // The join outcome was lost to a panic: the old thread's exit is
+      // unconfirmed and its completion channel is gone, so never leave
+      // `Closing` looking settled.
+      self.core.settle_join_error();
+    }
+  }
+}
+
+/// Settles the lifecycle of a spawn whose startup wait runs in a blocking
+/// task (state `Reopening`). Same contract as [`JoinSettlement`]: it is
+/// constructed before the wait, so a panic - or a dropped outer future -
+/// still settles `Reopening`.
+pub(super) struct StartupSettlement {
+  core: Arc<WorkerCore>,
+  settled: bool,
+}
+
+impl StartupSettlement {
+  pub(super) fn new(core: Arc<WorkerCore>) -> Self {
+    Self {
+      core,
+      settled: false,
+    }
+  }
+
+  pub(super) fn settle_running(&mut self) {
+    self.core.settle_lifecycle(LifecycleState::Running);
+    self.settled = true;
+  }
+
+  /// Settles a privately reopened worker in [`LifecycleState::FencedOpen`]
+  /// instead of `Running`: the database is open and ready, but no
+  /// application job is admitted until `enable_serving()` (G4).
+  pub(super) fn settle_fenced(&mut self) {
+    self.core.settle_lifecycle(LifecycleState::FencedOpen);
+    self.settled = true;
+  }
+
+  pub(super) fn settle_failed_start(&mut self) {
+    self.core.abandon_failed_start();
+    self.core.settle_lifecycle(LifecycleState::Closed);
+    self.settled = true;
+  }
+}
+
+impl Drop for StartupSettlement {
+  fn drop(&mut self) {
+    if !self.settled {
+      // The startup outcome was lost to a panic: the spawned thread may
+      // still own the connection, so stop admission and keep its completion
+      // channel as detached (or record `Closed` when no thread is left).
+      // Never leave `Reopening` behind.
+      self.core.settle_cancelled_spawn();
+    }
+  }
+}
+
+impl WorkerCore {
+  pub(super) fn lock_lifecycle(&self) -> Result<MutexGuard<'_, LifecycleState>> {
+    self.lifecycle.lock().map_err(|_| CoreError::WorkerShutdown)
+  }
+
+  /// Records the settled state of a spawn attempt and wakes anyone waiting.
+  pub(super) fn settle_lifecycle(&self, next: LifecycleState) {
+    match self.lifecycle.lock() {
+      Ok(mut state) => *state = next,
+      Err(poisoned) => *poisoned.into_inner() = next,
+    }
+    self.lifecycle_changed.notify_waiters();
+  }
+
+  /// Settles the lifecycle after a cancelled or panicked join. The old worker
+  /// thread's exit is unconfirmed and its completion channel was lost with the
+  /// blocking task, so the state becomes [`LifecycleState::DetachedUnconfirmed`]
+  /// and every later reopen is refused rather than risking a second owner of
+  /// the same SQLite file.
+  pub(super) fn settle_join_error(&self) {
+    let mut state = match self.lifecycle.lock() {
+      Ok(state) => state,
+      Err(poisoned) => poisoned.into_inner(),
+    };
+    *state = LifecycleState::DetachedUnconfirmed;
+    self.lifecycle_changed.notify_waiters();
+  }
+
+  /// Spawns a worker thread from the stored spec and installs its slots. The
+  /// caller must own the lifecycle in `Reopening`.
+  pub(super) fn spawn_from_spec(
+    &self,
+    open_mode: OpenMode,
+  ) -> Result<std::sync::mpsc::Receiver<Result<()>>> {
+    let spec = self
+      .spec
+      .lock()
+      .map_err(|_| CoreError::WorkerShutdown)?
+      .clone()
+      .ok_or(CoreError::WorkerShutdown)?;
+    let (sender, handle, startup_rx, done_rx) = spawn_thread(spec, open_mode);
+    *self.sender.lock().map_err(|_| CoreError::WorkerShutdown)? = Some(sender);
+    *self.handle.lock().map_err(|_| CoreError::WorkerShutdown)? = Some((handle, done_rx));
+    Ok(startup_rx)
+  }
+
+  /// Starts a fresh worker thread from the stored spec and waits for its
+  /// startup to report (open â†’ pragmas â†’ migrations â†’ integrity check).
+  ///
+  /// Takes the shared handle so the same [`StartupSettlement`] guard as
+  /// [`WorkerCore::spawn_and_wait_async`] can settle `Reopening` even if the
+  /// blocking wait or the settlement below panics.
+  pub(super) fn spawn_and_wait_blocking(self: &Arc<Self>) -> Result<()> {
+    {
+      let mut state = self.lock_lifecycle()?;
+      if !matches!(*state, LifecycleState::Closed) {
+        return Err(CoreError::WorkerShutdown);
+      }
+      *state = LifecycleState::Reopening;
+    }
+    let startup_rx = match self.spawn_from_spec(OpenMode::CreateOrOpen) {
+      Ok(rx) => rx,
+      Err(err) => {
+        self.settle_lifecycle(LifecycleState::Closed);
+        return Err(err);
+      }
+    };
+    let mut settlement = StartupSettlement::new(Arc::clone(self));
+    match startup_rx.recv() {
+      Ok(Ok(())) => {
+        settlement.settle_running();
+        Ok(())
+      }
+      Ok(Err(err)) => {
+        settlement.settle_failed_start();
+        Err(err)
+      }
+      Err(_) => {
+        settlement.settle_failed_start();
+        Err(CoreError::WorkerShutdown)
+      }
+    }
+  }
+
+  /// Joins a thread whose startup failed and clears the sender so the
+  /// handle reports itself shut down rather than half-open.
+  pub(super) fn abandon_failed_start(&self) {
+    // Stop admission first, then join: the documented lock order is
+    // `sender` before `handle` (the two locks are taken sequentially, never
+    // nested, so this is order hygiene rather than a deadlock fix).
+    if let Ok(mut guard) = self.sender.lock() {
+      let _ = guard.take();
+    }
+    self.join_handle_blocking();
+  }
+
+  pub(super) fn join_handle_blocking(&self) {
+    let worker = self.handle.lock().ok().and_then(|mut g| g.take());
+    if let Some((handle, _done)) = worker {
+      let _ = handle.join();
+    }
+  }
+
+  pub(super) async fn submit<F, T>(&self, f: F) -> Result<T>
+  where
+    F: FnOnce(&mut Connection) -> Result<T> + Send + 'static,
+    T: Send + 'static,
+  {
+    let sender = {
+      let state = self.lock_lifecycle()?;
+      if !matches!(*state, LifecycleState::Running) {
+        return Err(CoreError::WorkerShutdown);
+      }
+      let guard = self.sender.lock().map_err(|_| CoreError::WorkerShutdown)?;
+      guard.clone().ok_or(CoreError::WorkerShutdown)?
+    };
+    let (tx, rx) = oneshot::channel::<Result<T>>();
+    let job: Job = Box::new(move |conn: &mut Connection| {
+      let result = f(conn);
+      let _ = tx.send(result);
+    });
+    sender
+      .send(job)
+      .await
+      .map_err(|_| CoreError::WorkerShutdown)?;
+    rx.await.map_err(|_| CoreError::WorkerShutdown)?
+  }
+
+  pub(super) async fn full_save(&self, timeout_ms: u64) -> Result<FullSaveResult> {
+    self
+      .submit(move |conn| Ok(full_save_to_main_file(conn, timeout_ms)))
+      .await
+  }
+
+  pub(super) fn begin_shutdown(&self) {
+    if let Ok(state) = self.lifecycle.lock() {
+      // Only a running worker has a sender to take; during a transition the
+      // owner already stopped admission.
+      if matches!(*state, LifecycleState::Running) {
+        if let Ok(mut guard) = self.sender.lock() {
+          let _ = guard.take();
+        }
+      }
+    }
+  }
+
+  pub(super) fn database_path(&self) -> Option<PathBuf> {
+    self
+      .spec
+      .lock()
+      .ok()
+      .and_then(|guard| guard.as_ref().map(|spec| spec.db_path.clone()))
+  }
+
+  pub(super) fn is_shutdown(&self) -> bool {
+    let Ok(state) = self.lifecycle.lock() else {
+      return true;
+    };
+    if !matches!(*state, LifecycleState::Running) {
+      return true;
+    }
+    self.sender.lock().map(|g| g.is_none()).unwrap_or(true)
+  }
+
+  /// Records the outcome of a bounded join: a detached thread keeps its
+  /// completion channel for a later close/reopen, a finished one is closed.
+  pub(super) fn settle_after_join(
+    &self,
+    detached: Option<std::sync::mpsc::Receiver<FullSaveResult>>,
+  ) {
+    let mut state = match self.lifecycle.lock() {
+      Ok(state) => state,
+      Err(poisoned) => poisoned.into_inner(),
+    };
+    match detached {
+      Some(done) => {
+        self.restore_detached_close(done);
+        *state = LifecycleState::Detached;
+      }
+      None => *state = LifecycleState::Closed,
+    }
+    self.lifecycle_changed.notify_waiters();
+  }
+
+  /// Takes the pending detached-close channel, if a close timed out earlier.
+  pub(super) fn take_detached_close(&self) -> Option<std::sync::mpsc::Receiver<FullSaveResult>> {
+    self
+      .detached_close
+      .lock()
+      .ok()
+      .and_then(|mut guard| guard.take())
+  }
+
+  /// Puts a still-running detached-close channel back after a timeout.
+  pub(super) fn restore_detached_close(&self, done: std::sync::mpsc::Receiver<FullSaveResult>) {
+    if let Ok(mut guard) = self.detached_close.lock() {
+      *guard = Some(done);
+    }
+  }
+
+  /// Settles the lifecycle after the startup wait was cancelled or panicked.
+  /// The worker thread was already spawned, so it may still own the
+  /// connection: admission is stopped, its completion channel is kept for a
+  /// later close/reopen (exactly like a timed-out close) and the state
+  /// becomes `Detached`. With no thread left in the slot the state is
+  /// `Closed`. Either way the state is written under the lifecycle lock and
+  /// waiters are notified, so `Reopening` is never left behind.
+  pub(in crate::core::db::worker) fn settle_cancelled_spawn(&self) {
+    let mut state = match self.lifecycle.lock() {
+      Ok(state) => state,
+      Err(poisoned) => poisoned.into_inner(),
+    };
+    // Stop admission so the worker drains and exits on its own.
+    if let Ok(mut guard) = self.sender.lock() {
+      let _ = guard.take();
+    }
+    let worker = match self.handle.lock() {
+      Ok(mut guard) => guard.take(),
+      Err(poisoned) => poisoned.into_inner().take(),
+    };
+    match worker {
+      Some((handle, done)) => {
+        // The thread cannot be joined from here (the runtime is going away),
+        // so drop the join handle and keep the completion channel: a later
+        // close or reopen waits on it instead of spawning a second owner.
+        drop(handle);
+        self.restore_detached_close(done);
+        *state = LifecycleState::Detached;
+      }
+      None => *state = LifecycleState::Closed,
+    }
+    self.lifecycle_changed.notify_waiters();
+  }
+}
