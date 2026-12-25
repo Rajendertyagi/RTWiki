@@ -162,6 +162,42 @@ pub fn unique_pre_restore_path(data_dir: &Path, at: chrono::DateTime<chrono::Utc
   ))
 }
 
+/// Validates that `value` is a bare pre-restore preservation filename matching
+/// [`pre_restore_path`] or [`unique_pre_restore_path`]:
+/// `{PRE_RESTORE_FILENAME_PREFIX}{YYYY-MM-DDTHH-MM-SS-mmmZ}[-{8 lowercase hex}]{DATABASE_FILENAME}`.
+pub fn is_valid_pre_restore_filename(value: &str) -> bool {
+  if !super::ledger::is_bare_name(value) {
+    return false;
+  }
+  let Some(rest) = value.strip_prefix(PRE_RESTORE_FILENAME_PREFIX) else {
+    return false;
+  };
+  let Some(middle) = rest.strip_suffix(DATABASE_FILENAME) else {
+    return false;
+  };
+  let (stamp, suffix_hex) = match middle.len() {
+    24 => (middle, None),
+    33 if middle.as_bytes().get(24) == Some(&b'-') => (&middle[..24], Some(&middle[25..])),
+    _ => return false,
+  };
+  if let Some(hex) = suffix_hex {
+    if hex.len() != 8 || !hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+      return false;
+    }
+  }
+  let bytes = stamp.as_bytes();
+  let digit_positions = [0, 1, 2, 3, 5, 6, 8, 9, 11, 12, 14, 15, 17, 18, 20, 21, 22];
+  let dash_positions = [4, 7, 13, 16, 19];
+  if !digit_positions.iter().all(|&i| bytes[i].is_ascii_digit())
+    || !dash_positions.iter().all(|&i| bytes[i] == b'-')
+    || bytes[10] != b'T'
+    || bytes[23] != b'Z'
+  {
+    return false;
+  }
+  chrono::NaiveDateTime::parse_from_str(stamp, "%Y-%m-%dT%H-%M-%S-%3fZ").is_ok()
+}
+
 /// `path` with a SQLite sidecar suffix (`""`, `-wal`, `-shm`).
 pub(super) fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
   let mut name = path.as_os_str().to_os_string();

@@ -354,7 +354,6 @@ async fn a_f2_unconfirmed_initial_close_returns_needs_recovery_without_reopen() 
     .lock_after_interrupt(Duration::from_secs(5))
     .await
     .expect("lease");
-  let preserved = unique_pre_restore_path(dir.path(), chrono::Utc::now());
   let (reached_close, proceed_close) = install_before_close_barrier();
   let pipeline_worker = Arc::clone(&worker);
   let pipeline_dir = dir.path().to_path_buf();
@@ -364,7 +363,6 @@ async fn a_f2_unconfirmed_initial_close_returns_needs_recovery_without_reopen() 
       pipeline_worker,
       pipeline_dir,
       record,
-      preserved,
       lease,
       create_console_logger(),
       Arc::new(RealRestoreFileOps),

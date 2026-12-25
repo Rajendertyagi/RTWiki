@@ -179,7 +179,7 @@ async fn pre007_backfill_copies_bytes_drops_stored_name_and_records() {
   assert!(names.iter().any(|n| n == "007_attachment_blobs"));
   assert!(names.iter().any(|n| n == "008_drop_stored_name"));
 
-  let result = worker.shutdown(Duration::from_secs(5)).await;
+  let result = worker.close(Duration::from_secs(5)).await.full_save;
   assert!(result.ok, "shutdown: {result:?}");
 }
 
@@ -274,7 +274,7 @@ async fn pre007_incomplete_backfill_stands_down_without_throwing() {
     .expect("read row inserted without stored_name");
   assert_eq!(new_stored_name, None);
 
-  let result = worker.shutdown(Duration::from_secs(5)).await;
+  let result = worker.close(Duration::from_secs(5)).await.full_save;
   assert!(result.ok, "shutdown: {result:?}");
 }
 
@@ -333,7 +333,7 @@ async fn pre014_vacuum_branch_enables_auto_vacuum_and_backfills() {
   assert!(names.iter().any(|n| n == "007_attachment_blobs"));
   assert!(names.iter().any(|n| n == "008_drop_stored_name"));
 
-  let result = worker.shutdown(Duration::from_secs(5)).await;
+  let result = worker.close(Duration::from_secs(5)).await.full_save;
   assert!(result.ok, "shutdown: {result:?}");
 }
 
@@ -387,6 +387,6 @@ async fn pre007_size_mismatch_is_reported_without_reading_the_file() {
     "the file was never read (a read would have failed): {lines}"
   );
 
-  let result = worker.shutdown(Duration::from_secs(5)).await;
+  let result = worker.close(Duration::from_secs(5)).await.full_save;
   assert!(result.ok, "shutdown: {result:?}");
 }

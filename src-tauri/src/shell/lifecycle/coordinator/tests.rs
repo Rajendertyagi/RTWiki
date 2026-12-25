@@ -712,19 +712,108 @@ async fn restart_requested_after_quit_committed_keeps_quit_authoritative() {
   ));
   assert!(intent.is_exit_committed());
   assert_eq!(
-    intent.commit_exit_action().map(|(a, _)| a),
+    intent.commit_exit_action().map(|c| c.action),
     Some(ShutdownAction::Quit)
   );
 
   // Late Restart request after Quit is committed must NOT override the committed Quit action.
   intent.request(ShutdownAction::Restart);
   assert_eq!(
-    intent.commit_exit_action().map(|(a, _)| a),
+    intent.commit_exit_action().map(|c| c.action),
     Some(ShutdownAction::Quit)
   );
   assert!(matches!(
     lifecycle.state(),
     ShutdownState::Finished(ref o) if o.action == ShutdownAction::Quit
   ));
+  let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `F1`: when fatal `Quit` overrides an uncommitted `Restart`, a waiter parked
+/// in `wait_for_finished(ShutdownAction::Restart, ..)` wakes with the committed
+/// fatal `Quit` (`exit_code == 1`) instead of timing out.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn wait_for_finished_wakes_restart_waiter_when_fatal_quit_overrides_restart() {
+  let dir = temp_dir("fatal-overrides-restart");
+  let worker = start_worker(&dir).await;
+  let intent = Arc::new(ShutdownIntent::new());
+  let recovery = Arc::new(StartupRecoveryGate::new());
+  recovery.begin();
+
+  let mut opts = LifecycleOptions::new(
+    dir.clone(),
+    Arc::clone(&worker),
+    create_console_logger(),
+    "127.0.0.1",
+    0,
+  );
+  let rg = RestoreGate::new();
+  opts.restore_gate = Some(rg.clone());
+  opts.backup_gate = Some(BackupGate::with_restore_gate(rg));
+  opts.shutdown_intent = Some(Arc::clone(&intent));
+  opts.startup_recovery = Some(Arc::clone(&recovery));
+  let lifecycle = start_lifecycle(opts).await;
+
+  let restart_snap = intent.request(ShutdownAction::Restart);
+  let waiter_lifecycle = lifecycle.clone();
+  let waiter = tokio::spawn(async move {
+    waiter_lifecycle
+      .wait_for_finished(
+        ShutdownAction::Restart,
+        restart_snap.sequence,
+        Duration::from_secs(5),
+      )
+      .await
+  });
+
+  // Override uncommitted Restart with fatal Quit before recovery ends.
+  let (fatal_snap, _dialog_tx) = intent.request_fatal_quit_with_dialog();
+  assert_eq!(fatal_snap.action, Some(ShutdownAction::Quit));
+  assert!(fatal_snap.fatal);
+  recovery.end();
+
+  let settled = waiter.await.expect("waiter joins");
+  match settled {
+    ShutdownWait::Finished(outcome) => {
+      assert_eq!(outcome.action, ShutdownAction::Quit);
+      assert_eq!(outcome.exit_code, 1);
+      assert!(outcome.handled_sequence >= fatal_snap.sequence);
+    }
+    other => panic!("expected fatal Quit to wake Restart waiter, got {other:?}"),
+  }
+  let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `F3`: `enter_startup_settling` must never overwrite `CoordinatorFailed`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn enter_startup_settling_never_overwrites_coordinator_failed() {
+  let dir = temp_dir("startup-settling-guard");
+  let worker = start_worker(&dir).await;
+  let mut opts = LifecycleOptions::new(
+    dir.clone(),
+    Arc::clone(&worker),
+    create_console_logger(),
+    "127.0.0.1",
+    0,
+  );
+  let rg = RestoreGate::new();
+  opts.restore_gate = Some(rg.clone());
+  opts.backup_gate = Some(BackupGate::with_restore_gate(rg));
+  let lifecycle = start_lifecycle(opts).await;
+
+  lifecycle.fail_coordinator_for_test("injected coordinator failure");
+  lifecycle.enter_startup_settling();
+
+  assert!(
+    matches!(
+      lifecycle.state(),
+      ShutdownState::CoordinatorFailed { ref detail } if detail == "injected coordinator failure"
+    ),
+    "CoordinatorFailed must not be overwritten by StartupSettling: {:?}",
+    lifecycle.state()
+  );
+  assert!(lifecycle.has_owned_work());
+
+  let _ = worker.close(Duration::from_secs(5)).await;
   let _ = std::fs::remove_dir_all(&dir);
 }

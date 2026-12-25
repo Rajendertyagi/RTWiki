@@ -1,10 +1,14 @@
-use super::connection::{has_sqlite_header, open_control_connection, read_operations};
+use super::super::types::is_valid_pre_restore_filename;
+use super::connection::{
+  has_sqlite_header, open_control_connection, read_operations, read_operations_v2,
+  validate_schema_columns, V2_COLUMNS, V3_COLUMNS,
+};
 use super::control_ledger_path;
 use super::types::{
   ControlLedgerRead, ControlLedgerSnapshot, ExecutionPhase, LedgerStage, ManifestEntry,
   RestoreOperationRecord,
 };
-use crate::core::config::RESTORE_CONTROL_SCHEMA_VERSION;
+use crate::core::config::{RESTORE_CONTROL_SCHEMA_VERSION, RESTORE_CONTROL_SCHEMA_VERSION_V2};
 use crate::core::db::pragmas::read_pragma;
 use rusqlite::{Connection, OptionalExtension};
 use std::collections::HashSet;
@@ -134,6 +138,14 @@ pub(super) fn validate_operation(operation: &RestoreOperationRecord) -> Result<(
       return Err("the candidate name is not a bare file name".to_string());
     }
   }
+  if let Some(planned) = &operation.planned_preserved_filename {
+    if !is_valid_pre_restore_filename(planned) {
+      return Err(
+        "the planned preservation name does not match the pre-restore naming convention"
+          .to_string(),
+      );
+    }
+  }
 
   let preserved_fields = [
     operation.preserved_filename.is_some(),
@@ -148,6 +160,13 @@ pub(super) fn validate_operation(operation: &RestoreOperationRecord) -> Result<(
     let filename = operation.preserved_filename.as_deref().unwrap_or_default();
     if !is_bare_name(filename) {
       return Err("the preserved name is not a bare file name".to_string());
+    }
+    if let Some(planned) = operation.planned_preserved_filename.as_deref() {
+      if planned != filename {
+        return Err(
+          "the preserved database name does not match the planned preservation target".to_string(),
+        );
+      }
     }
     let sha256 = operation.preserved_sha256.as_deref().unwrap_or_default();
     if !is_sha256_hex(sha256) {
@@ -265,20 +284,7 @@ pub(super) fn validate_history(snapshot: &ControlLedgerSnapshot) -> Result<(), S
   Ok(())
 }
 
-/// Verifies that an existing ledger file is a complete ledger of this build's
-/// schema version, and that every retained operation is usable. This is the
-/// one validation contract: [`inspect_control_ledger`] and
-/// [`ControlLedger::open_existing`] both run it, so admission can never accept
-/// a history that startup reported as unreadable. A zero `user_version` (an
-/// empty or foreign file) is refused: it is a partially initialized ledger,
-/// never an empty history.
-pub(super) fn verify_ledger(conn: &Connection) -> Result<ControlLedgerSnapshot, ControlLedgerRead> {
-  let version = read_pragma(conn, "user_version").unwrap_or(0);
-  if version != RESTORE_CONTROL_SCHEMA_VERSION {
-    return Err(ControlLedgerRead::Uninitialized(format!(
-      "the restore control ledger has schema version {version}, expected {RESTORE_CONTROL_SCHEMA_VERSION}; refusing to treat it as empty history"
-    )));
-  }
+fn require_operations_table(conn: &Connection) -> Result<(), ControlLedgerRead> {
   let table: Option<String> = conn
     .query_row(
       "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'restore_operations'",
@@ -297,6 +303,35 @@ pub(super) fn verify_ledger(conn: &Connection) -> Result<ControlLedgerSnapshot, 
         .to_string(),
     ));
   }
+  Ok(())
+}
+
+fn verify_v2_ledger(conn: &Connection) -> Result<ControlLedgerSnapshot, ControlLedgerRead> {
+  require_operations_table(conn)?;
+  validate_schema_columns(conn, &V2_COLUMNS).map_err(ControlLedgerRead::Unusable)?;
+  let operations = read_operations_v2(conn).map_err(|err| {
+    ControlLedgerRead::Unusable(format!("the restore control ledger cannot be read: {err}"))
+  })?;
+  let snapshot = ControlLedgerSnapshot { operations };
+  validate_history(&snapshot).map_err(|detail| {
+    ControlLedgerRead::Unusable(format!(
+      "the restore control ledger history is not usable: {detail}"
+    ))
+  })?;
+  Ok(snapshot)
+}
+
+/// Verifies that an existing ledger file is a complete v3 ledger and that
+/// every retained operation is usable.
+pub(super) fn verify_ledger(conn: &Connection) -> Result<ControlLedgerSnapshot, ControlLedgerRead> {
+  let version = read_pragma(conn, "user_version").unwrap_or(0);
+  if version != RESTORE_CONTROL_SCHEMA_VERSION {
+    return Err(ControlLedgerRead::Uninitialized(format!(
+      "the restore control ledger has schema version {version}, expected {RESTORE_CONTROL_SCHEMA_VERSION}; refusing to treat it as empty history"
+    )));
+  }
+  require_operations_table(conn)?;
+  validate_schema_columns(conn, &V3_COLUMNS).map_err(ControlLedgerRead::Unusable)?;
   let operations = read_operations(conn).map_err(|err| {
     ControlLedgerRead::Unusable(format!("the restore control ledger cannot be read: {err}"))
   })?;
@@ -307,6 +342,90 @@ pub(super) fn verify_ledger(conn: &Connection) -> Result<ControlLedgerSnapshot, 
     ))
   })?;
   Ok(snapshot)
+}
+
+/// Read-only verification for [`inspect_control_ledger`]: accepts verified v3
+/// or v2 ledgers without mutating the file; refuses every other version.
+pub(super) fn verify_ledger_for_read(
+  conn: &Connection,
+) -> Result<ControlLedgerSnapshot, ControlLedgerRead> {
+  match read_pragma(conn, "user_version").unwrap_or(0) {
+    RESTORE_CONTROL_SCHEMA_VERSION => verify_ledger(conn),
+    RESTORE_CONTROL_SCHEMA_VERSION_V2 => verify_v2_ledger(conn),
+    version => Err(ControlLedgerRead::Uninitialized(format!(
+      "the restore control ledger has schema version {version}, expected {RESTORE_CONTROL_SCHEMA_VERSION}; refusing to treat it as empty history"
+    ))),
+  }
+}
+
+/// Writable open verification: verifies v3 directly, or transactionally
+/// upgrades a verified v2 ledger to v3 inside `BEGIN IMMEDIATE ... COMMIT`,
+/// validating both the original v2 schema/history before migration and the
+/// resulting v3 schema/history before commit.
+pub(super) fn verify_or_migrate_ledger(
+  conn: &Connection,
+) -> Result<ControlLedgerSnapshot, ControlLedgerRead> {
+  match read_pragma(conn, "user_version").unwrap_or(0) {
+    RESTORE_CONTROL_SCHEMA_VERSION => verify_ledger(conn),
+    RESTORE_CONTROL_SCHEMA_VERSION_V2 => {
+      conn.execute_batch("BEGIN IMMEDIATE").map_err(|err| {
+        ControlLedgerRead::Unusable(format!(
+          "the restore control ledger migration transaction could not start: {err}"
+        ))
+      })?;
+      let migrated = (|| -> Result<ControlLedgerSnapshot, ControlLedgerRead> {
+        let version = read_pragma(conn, "user_version").unwrap_or(0);
+        if version == RESTORE_CONTROL_SCHEMA_VERSION {
+          return verify_ledger(conn);
+        }
+        if version != RESTORE_CONTROL_SCHEMA_VERSION_V2 {
+          return Err(ControlLedgerRead::Uninitialized(format!(
+            "the restore control ledger has schema version {version}, expected {RESTORE_CONTROL_SCHEMA_VERSION}; refusing to treat it as empty history"
+          )));
+        }
+        let v2_snapshot = verify_v2_ledger(conn)?;
+        conn
+          .execute_batch("ALTER TABLE restore_operations ADD COLUMN planned_preserved_filename TEXT")
+          .map_err(|err| {
+            ControlLedgerRead::Unusable(format!(
+              "the restore control ledger v2->v3 schema upgrade failed: {err}"
+            ))
+          })?;
+        conn
+          .pragma_update(None, "user_version", RESTORE_CONTROL_SCHEMA_VERSION)
+          .map_err(|err| {
+            ControlLedgerRead::Unusable(format!(
+              "the restore control ledger schema version update failed: {err}"
+            ))
+          })?;
+        let v3_snapshot = verify_ledger(conn)?;
+        if v3_snapshot.operations.len() != v2_snapshot.operations.len() {
+          return Err(ControlLedgerRead::Unusable(
+            "the restore control ledger row count changed during v2->v3 migration".to_string(),
+          ));
+        }
+        Ok(v3_snapshot)
+      })();
+      match migrated {
+        Ok(snapshot) => {
+          if let Err(err) = conn.execute_batch("COMMIT") {
+            let _ = conn.execute_batch("ROLLBACK");
+            return Err(ControlLedgerRead::Unusable(format!(
+              "the restore control ledger migration could not commit: {err}"
+            )));
+          }
+          Ok(snapshot)
+        }
+        Err(fault) => {
+          let _ = conn.execute_batch("ROLLBACK");
+          Err(fault)
+        }
+      }
+    }
+    version => Err(ControlLedgerRead::Uninitialized(format!(
+      "the restore control ledger has schema version {version}, expected {RESTORE_CONTROL_SCHEMA_VERSION}; refusing to treat it as empty history"
+    ))),
+  }
 }
 
 /// Inspects the control ledger read-only. Never creates, never resets.
@@ -335,7 +454,7 @@ pub fn inspect_control_ledger(data_dir: &Path) -> ControlLedgerRead {
     // foreign ledger, not readable history.
     Err(detail) => return ControlLedgerRead::Uninitialized(detail),
   };
-  match verify_ledger(&conn) {
+  match verify_ledger_for_read(&conn) {
     Ok(snapshot) => ControlLedgerRead::Ready(snapshot),
     Err(fault) => fault,
   }

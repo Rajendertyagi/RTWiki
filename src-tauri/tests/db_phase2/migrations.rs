@@ -111,7 +111,7 @@ async fn fresh_db_applies_exactly_17_migrations_with_exact_defaults_and_pragmas(
   assert_eq!(pragmas.4, 2, "synchronous = FULL");
   assert_eq!(pragmas.5, 5000, "busy_timeout");
 
-  let result = worker.shutdown(Duration::from_secs(5)).await;
+  let result = worker.close(Duration::from_secs(5)).await.full_save;
   assert!(result.ok, "clean shutdown checkpoint: {result:?}");
 }
 
@@ -169,7 +169,7 @@ async fn fresh_db_matches_bun_golden_snapshot() {
     .await
     .expect("snapshot dump");
 
-  let result = worker.shutdown(Duration::from_secs(5)).await;
+  let result = worker.close(Duration::from_secs(5)).await.full_save;
   assert!(result.ok, "shutdown: {result:?}");
 
   let fixture: serde_json::Value =
@@ -261,7 +261,7 @@ async fn reopen_recognises_migrations_and_preserves_rows() {
   let worker = start_worker(&db_path, &attachments_dir).await;
   insert_page(&worker, "page-1", "Survivor").await;
   let before = migration_names(&worker).await;
-  let result = worker.shutdown(Duration::from_secs(5)).await;
+  let result = worker.close(Duration::from_secs(5)).await.full_save;
   assert!(result.ok, "first shutdown: {result:?}");
 
   let worker = start_worker(&db_path, &attachments_dir).await;
@@ -279,7 +279,7 @@ async fn reopen_recognises_migrations_and_preserves_rows() {
     .await
     .expect("read surviving page");
   assert_eq!(title, "Survivor");
-  let result = worker.shutdown(Duration::from_secs(5)).await;
+  let result = worker.close(Duration::from_secs(5)).await.full_save;
   assert!(result.ok, "second shutdown: {result:?}");
 }
 
@@ -323,7 +323,7 @@ async fn final_schema_shape_matches_bun_end_state() {
     );
   }
 
-  let result = worker.shutdown(Duration::from_secs(5)).await;
+  let result = worker.close(Duration::from_secs(5)).await.full_save;
   assert!(result.ok, "shutdown: {result:?}");
 }
 
@@ -377,6 +377,6 @@ async fn blob_round_trip_and_signatureless_null_row() {
   assert_eq!(text_data, None, "signature-less row keeps NULL data");
   assert_eq!(text_bytes_stored, 0);
 
-  let result = worker.shutdown(Duration::from_secs(5)).await;
+  let result = worker.close(Duration::from_secs(5)).await.full_save;
   assert!(result.ok, "shutdown: {result:?}");
 }

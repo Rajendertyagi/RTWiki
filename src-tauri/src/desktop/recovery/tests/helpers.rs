@@ -191,6 +191,7 @@ pub(super) async fn recovery_fixture(newer_original: &str) -> RecoveryFixture {
     OLDER_ORIGINAL.to_string(),
     "generation-older-restored".to_string(),
     None,
+    None,
     "2026-01-01T00:00:00.000Z",
   );
   older.stage = LedgerStage::NeedsRecovery;
@@ -205,6 +206,7 @@ pub(super) async fn recovery_fixture(newer_original: &str) -> RecoveryFixture {
     NEWER_ID.to_string(),
     newer_original.to_string(),
     NEWER_RESTORED.to_string(),
+    None,
     None,
     "2026-01-02T00:00:00.000Z",
   );

@@ -173,6 +173,7 @@ fn e2_real_subprocess_kill_mid_copy_rolls_back() {
     "gen-original".to_string(),
     "gen-restored".to_string(),
     Some("rtwiki-backup-daily".to_string()),
+    None,
     "2026-12-22T00:00:00.000Z",
   );
   rec.stage = LedgerStage::Restoring;
@@ -306,6 +307,7 @@ fn e3_real_subprocess_kill_post_commit_reconciles_wal() {
     "gen-original".to_string(),
     "gen-restored".to_string(),
     Some("rtwiki-backup-daily".to_string()),
+    None,
     "2026-12-22T00:00:00.000Z",
   );
   rec.stage = LedgerStage::Restoring;

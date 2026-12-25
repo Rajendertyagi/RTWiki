@@ -22,7 +22,7 @@ mod maintenance;
 mod pipeline;
 mod settlement;
 
-pub(super) use backup_io::backup_to_fresh_file;
+pub(super) use backup_io::restore_into_destination_file;
 pub(crate) use settlement::native_restore_task;
 #[cfg(test)]
 pub use settlement::spawn_native_restore_for_operation;
@@ -225,6 +225,10 @@ pub async fn perform_native_restore_with(
       lease: None,
     };
   }
+  let planned_preserved_filename = unique_pre_restore_path(&data_dir, now)
+    .file_name()
+    .map(|name| name.to_string_lossy().into_owned())
+    .unwrap_or_default();
   let mut lease = Some(lease);
   let record = match accept_restore_operation_with_lease(
     restore_gate(),
@@ -232,6 +236,7 @@ pub async fn perform_native_restore_with(
     data_dir.clone(),
     &operation,
     Some(filename),
+    planned_preserved_filename,
     &mut lease,
   )
   .await
@@ -246,12 +251,10 @@ pub async fn perform_native_restore_with(
       };
     }
   };
-  let preserved = unique_pre_restore_path(&data_dir, now);
   let outcome = perform_native_restore_pipeline(
     Arc::clone(&worker),
     data_dir,
     record,
-    preserved,
     lease.expect("backup lease held through acceptance"),
     logger,
     ops,

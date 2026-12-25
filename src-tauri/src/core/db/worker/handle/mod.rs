@@ -5,7 +5,9 @@ mod reopen;
 #[path = "tests/mod.rs"]
 mod tests;
 
-use super::{CloseResult, DbWorker, LifecycleState, WorkerCore, WorkerSpec, WorkerThread};
+use super::{
+  CloseResult, DbWorker, DetachedWait, LifecycleState, WorkerCore, WorkerSpec, WorkerThread,
+};
 use crate::core::db::checkpoint::FullSaveResult;
 use crate::core::error::{CoreError, Result};
 use crate::core::logging::SharedLogger;
@@ -20,10 +22,9 @@ use std::time::Duration;
 pub(super) enum Transition {
   /// Nothing left to settle; the handle is closed.
   Closed,
-  /// Join this worker thread, bounded by the caller's deadline.
+  /// Join this worker thread (active or previously detached), bounded by the
+  /// caller's deadline.
   Join(WorkerThread),
-  /// Wait for a close that timed out earlier.
-  SettleDetached(std::sync::mpsc::Receiver<FullSaveResult>),
   /// Spawn a replacement worker (reopen only).
   Spawn,
   /// Another transition is in progress; wait for the lifecycle to change.
@@ -198,61 +199,52 @@ impl DbWorker {
   }
 
   /// Waits up to `timeout` for a detached worker thread to finish exiting
-  /// (`GC-H1`, `H-03`), using the strict register-before-read `Notify` contract.
+  /// (`GC-H1`, `H-03`, `F2`), using the strict register-before-read `Notify`
+  /// contract.
   ///
-  /// Returns `true` only when the worker has actually settled (`Closed`,
-  /// `Running`, or `thread_exited == true`). For `Detached` and
-  /// `DetachedUnconfirmed`, parks on `lifecycle_changed` up to `timeout` so the
-  /// shutdown coordinator never enters a tight CPU-consuming retry loop.
-  pub async fn wait_for_detached_exit(&self, timeout: Duration) -> bool {
+  /// Distinguishes confirmed non-detached states (`Settled`), a detached
+  /// thread whose drop guard fired and is ready for `handle.join()` via
+  /// [`DbWorker::close`] (`ReadyToJoin`), a still-running detached thread
+  /// (`TimedOut`), and an unconfirmed lost join (`Unconfirmed`).
+  pub async fn wait_for_detached_exit(&self, timeout: Duration) -> DetachedWait {
     let deadline = tokio::time::Instant::now() + timeout;
+    let classify = || {
+      let state = self
+        .core
+        .lifecycle
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+      match *state {
+        LifecycleState::Closed | LifecycleState::Running | LifecycleState::FencedOpen => {
+          Some(DetachedWait::Settled)
+        }
+        LifecycleState::DetachedUnconfirmed => Some(DetachedWait::Unconfirmed),
+        LifecycleState::Detached
+          if self
+            .core
+            .thread_exited
+            .load(std::sync::atomic::Ordering::Acquire) =>
+        {
+          Some(DetachedWait::ReadyToJoin)
+        }
+        LifecycleState::Detached | LifecycleState::Closing | LifecycleState::Reopening => None,
+      }
+    };
+
     loop {
       // Register Notify BEFORE checking lifecycle state or `thread_exited` (`H-03`).
       let notified = self.core.lifecycle_changed.notified();
       tokio::pin!(notified);
       notified.as_mut().enable();
 
-      let settled = {
-        let state = self
-          .core
-          .lifecycle
-          .lock()
-          .unwrap_or_else(std::sync::PoisonError::into_inner);
-        matches!(*state, LifecycleState::Closed | LifecycleState::Running)
-          || self
-            .core
-            .thread_exited
-            .load(std::sync::atomic::Ordering::Acquire)
-      };
-      if settled {
-        return true;
+      if let Some(outcome) = classify() {
+        return outcome;
       }
 
       if tokio::time::timeout_at(deadline, notified).await.is_err() {
-        let state = self
-          .core
-          .lifecycle
-          .lock()
-          .unwrap_or_else(std::sync::PoisonError::into_inner);
-        return matches!(*state, LifecycleState::Closed | LifecycleState::Running)
-          || self
-            .core
-            .thread_exited
-            .load(std::sync::atomic::Ordering::Acquire);
+        return classify().unwrap_or(DetachedWait::TimedOut);
       }
     }
-  }
-
-  /// Bounded shutdown of a consumed handle ([`DbWorker::close`] then
-  /// drop). Returns the checkpoint result (busy is a reported failure,
-  /// not an error and not a hang).
-  pub async fn shutdown(self, deadline: Duration) -> FullSaveResult {
-    self.close(deadline).await.full_save
-  }
-
-  /// Synchronous bounded shutdown (see [`DbWorker::shutdown`]).
-  pub fn shutdown_blocking(self, deadline: Duration) -> FullSaveResult {
-    self.core.shutdown_blocking(deadline)
   }
 
   /// Reopens a closed handle on the same database path: spawns a new worker

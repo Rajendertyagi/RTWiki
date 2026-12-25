@@ -1,5 +1,5 @@
 ﻿use super::super::thread::spawn_thread;
-use super::super::{CloseResult, Job, LifecycleState, OpenMode, WorkerCore};
+use super::super::{CloseResult, Job, LifecycleState, OpenMode, WorkerCore, WorkerThread};
 use crate::core::db::checkpoint::{full_save_to_main_file, FullSaveResult};
 use crate::core::error::{CoreError, Result};
 use rusqlite::Connection;
@@ -8,31 +8,36 @@ use std::sync::{Arc, MutexGuard};
 use tokio::sync::oneshot;
 
 /// Settles the lifecycle of a join that a close/reopen decision already
-/// claimed (state `Closing`). It lives inside the blocking task, not the
-/// outer async future: if that future is dropped or its task aborted at the
-/// `.await`, the blocking task keeps running and this guard settles the
-/// state on the way out - exactly once, and even if the task panics.
+/// claimed (state `Closing`). Constructed **before** `spawn_blocking` and
+/// moved into the blocking closure so it owns the [`WorkerThread`] even if
+/// the blocking task is cancelled before starting (`F2`). If the outer async
+/// future is dropped at `.await`, the blocking task keeps running and settles
+/// the state on the way out - exactly once.
 pub(super) struct JoinSettlement {
   core: Arc<WorkerCore>,
+  worker: Option<WorkerThread>,
   settled: bool,
 }
 
 impl JoinSettlement {
-  pub(super) fn new(core: Arc<WorkerCore>) -> Self {
+  pub(super) fn new(core: Arc<WorkerCore>, worker: WorkerThread) -> Self {
     Self {
       core,
+      worker: Some(worker),
       settled: false,
     }
   }
 
+  /// Hands ownership of the [`WorkerThread`] to `join_bounded` once the
+  /// blocking task actually begins running.
+  pub(super) fn take_worker(&mut self) -> Option<WorkerThread> {
+    self.worker.take()
+  }
+
   /// Records the join outcome: the worker finished (`Closed`, caching `close`
   /// in `WorkerCore::last_close`) or is still running detached (`Detached`,
-  /// completion channel kept for later).
-  pub(super) fn settle_after_join(
-    &mut self,
-    detached: Option<std::sync::mpsc::Receiver<FullSaveResult>>,
-    close: CloseResult,
-  ) {
+  /// full `WorkerThread` retained for later `handle.join()`).
+  pub(super) fn settle_after_join(&mut self, detached: Option<WorkerThread>, close: CloseResult) {
     self.core.settle_after_join(detached, close);
     self.settled = true;
   }
@@ -41,10 +46,16 @@ impl JoinSettlement {
 impl Drop for JoinSettlement {
   fn drop(&mut self) {
     if !self.settled {
-      // The join outcome was lost to a panic: the old thread's exit is
-      // unconfirmed and its completion channel is gone, so never leave
-      // `Closing` looking settled.
-      self.core.settle_join_error();
+      if let Some(worker) = self.worker.take() {
+        // The blocking task was cancelled before starting (or panicked before
+        // taking the worker): preserve the full `WorkerThread` in
+        // `detached_close` and transition back to `Detached` (`F2`).
+        self.core.settle_restored_detached(worker);
+      } else {
+        // The join itself panicked after consuming the worker: the old
+        // thread's exit is unconfirmed, so never leave `Closing` behind.
+        self.core.settle_join_error();
+      }
     }
   }
 }
@@ -317,21 +328,17 @@ impl WorkerCore {
     self.sender.lock().map(|g| g.is_none()).unwrap_or(true)
   }
 
-  /// Records the outcome of a bounded join: a detached thread keeps its
-  /// completion channel for a later close/reopen, a finished one records
-  /// `last_close` and becomes `Closed`.
-  pub(super) fn settle_after_join(
-    &self,
-    detached: Option<std::sync::mpsc::Receiver<FullSaveResult>>,
-    close: CloseResult,
-  ) {
+  /// Records the outcome of a bounded join: a detached thread retains its full
+  /// [`WorkerThread`] (`JoinHandle` + completion channel) for a later
+  /// close/reopen, a finished one records `last_close` and becomes `Closed`.
+  pub(super) fn settle_after_join(&self, detached: Option<WorkerThread>, close: CloseResult) {
     let mut state = match self.lifecycle.lock() {
       Ok(state) => state,
       Err(poisoned) => poisoned.into_inner(),
     };
     match detached {
-      Some(done) => {
-        self.restore_detached_close(done);
+      Some(worker) => {
+        self.restore_detached_close(worker);
         *state = LifecycleState::Detached;
       }
       None => {
@@ -342,8 +349,21 @@ impl WorkerCore {
     self.lifecycle_changed.notify_waiters();
   }
 
-  /// Takes the pending detached-close channel, if a close timed out earlier.
-  pub(super) fn take_detached_close(&self) -> Option<std::sync::mpsc::Receiver<FullSaveResult>> {
+  /// Restores a [`WorkerThread`] into `detached_close` and transitions
+  /// `Closing -> Detached` when a blocking join task is cancelled before
+  /// running (`F2`).
+  pub(super) fn settle_restored_detached(&self, worker: WorkerThread) {
+    let mut state = match self.lifecycle.lock() {
+      Ok(state) => state,
+      Err(poisoned) => poisoned.into_inner(),
+    };
+    self.restore_detached_close(worker);
+    *state = LifecycleState::Detached;
+    self.lifecycle_changed.notify_waiters();
+  }
+
+  /// Takes the retained detached [`WorkerThread`], if a close timed out earlier.
+  pub(super) fn take_detached_close(&self) -> Option<WorkerThread> {
     self
       .detached_close
       .lock()
@@ -351,17 +371,18 @@ impl WorkerCore {
       .and_then(|mut guard| guard.take())
   }
 
-  /// Puts a still-running detached-close channel back after a timeout.
-  pub(super) fn restore_detached_close(&self, done: std::sync::mpsc::Receiver<FullSaveResult>) {
+  /// Puts a still-running detached [`WorkerThread`] back after a timeout or
+  /// pre-start cancellation.
+  pub(super) fn restore_detached_close(&self, worker: WorkerThread) {
     if let Ok(mut guard) = self.detached_close.lock() {
-      *guard = Some(done);
+      *guard = Some(worker);
     }
   }
 
   /// Settles the lifecycle after the startup wait was cancelled or panicked.
   /// The worker thread was already spawned, so it may still own the
-  /// connection: admission is stopped, its completion channel is kept for a
-  /// later close/reopen (exactly like a timed-out close) and the state
+  /// connection: admission is stopped, its full [`WorkerThread`] (`JoinHandle`
+  /// and completion channel) is kept for a later close/reopen and the state
   /// becomes `Detached`. With no thread left in the slot the state is
   /// `Closed`. Either way the state is written under the lifecycle lock and
   /// waiters are notified, so `Reopening` is never left behind.
@@ -379,12 +400,8 @@ impl WorkerCore {
       Err(poisoned) => poisoned.into_inner().take(),
     };
     match worker {
-      Some((handle, done)) => {
-        // The thread cannot be joined from here (the runtime is going away),
-        // so drop the join handle and keep the completion channel: a later
-        // close or reopen waits on it instead of spawning a second owner.
-        drop(handle);
-        self.restore_detached_close(done);
+      Some(worker) => {
+        self.restore_detached_close(worker);
         *state = LifecycleState::Detached;
       }
       None => *state = LifecycleState::Closed,

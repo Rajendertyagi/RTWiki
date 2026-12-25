@@ -298,9 +298,13 @@ pub(crate) async fn native_restore_task(
     return;
   }
 
-  // 3. Durable acceptance reads `O` through `worker.submit` while admission
-  //    and the backup lease are held (lease moves into the blocking closures
-  //    so async abort cannot release it mid-`record_accepted`, `S-2`).
+  // 3. Durable acceptance generates and persists the planned preservation
+  //    target alongside `O` before HTTP 202 (lease moves into the blocking
+  //    closures so async abort cannot release it mid-`record_accepted`, `S-2`).
+  let planned_preserved_filename = unique_pre_restore_path(&data_dir, now)
+    .file_name()
+    .map(|name| name.to_string_lossy().into_owned())
+    .unwrap_or_default();
   let mut lease = Some(lease);
   let record = match accept_restore_operation_with_lease(
     restore_gate(),
@@ -308,6 +312,7 @@ pub(crate) async fn native_restore_task(
     data_dir.clone(),
     &operation,
     Some(filename),
+    planned_preserved_filename,
     &mut lease,
   )
   .await
@@ -334,18 +339,17 @@ pub(crate) async fn native_restore_task(
       return;
     }
   };
-  let preserved = unique_pre_restore_path(&data_dir, now);
   let operation_id = record.operation_id.clone();
   // 4. 202 only after durable acceptance. A client disconnect drops only rx.
   let _ = reply_tx.send(Ok(operation_id.clone()));
 
-  // 5. Steps 8-16 inline: the pipeline returns one outcome carrying the lease.
+  // 5. Steps 8-16 inline: the pipeline derives `pre_restore` exclusively from
+  //    `record.planned_preserved_filename` and returns one outcome carrying the lease.
   operation.note_local(RestoreStage::Validating);
   let outcome = perform_native_restore_pipeline(
     Arc::clone(&worker),
     data_dir,
     record,
-    preserved,
     lease.expect("backup lease held through acceptance"),
     logger.clone(),
     ops,

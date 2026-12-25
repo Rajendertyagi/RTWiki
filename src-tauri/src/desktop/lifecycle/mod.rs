@@ -12,7 +12,7 @@ mod tests;
 
 use super::state::{BackendEntry, BackendSlot, ClosePromptClaim, ShellState};
 use super::window::{cached_close_behavior, save_geometry};
-use crate::core::shutdown_intent::{ShutdownAction, ShutdownIntent};
+use crate::core::shutdown_intent::{CommittedExit, ShutdownAction, ShutdownIntent};
 use crate::shell::lifecycle::{Lifecycle, ShutdownWait, StartupRecoveryGate};
 use exit_policy::{
   decide_window_close, exit_action_for_code, should_prevent_exit, WindowCloseDecision,
@@ -95,22 +95,26 @@ pub(crate) fn spawn_desktop_exit_executor(app: AppHandle) {
     let recovery = Arc::clone(&state.startup_recovery);
     let backend_slot = Arc::clone(&state.backend);
     let app_for_geom = app.clone();
-    let final_action = run_desktop_exit_executor(intent, recovery, backend_slot, move || {
+    let final_exit = run_desktop_exit_executor(intent, recovery, backend_slot, move || {
       save_geometry(&app_for_geom);
     })
     .await;
 
-    // Execute the exact action carried by the settled outcome (never re-read
-    // `intent` after `Finished`). Sole production call site for
-    // `app.request_restart()` (`M-03`). Never exit when settlement failed (`C-01`/`C-02`).
-    match final_action {
-      Some(ShutdownAction::Restart) => {
+    // Execute the exact action and exit code carried by the settled outcome
+    // (never re-read `intent` after `Finished`). Sole production call site for
+    // `app.request_restart()` (`M-03`) and `app.exit(...)` (`F1`). Never exit
+    // when settlement failed (`C-01`/`C-02`/`F3`).
+    match final_exit {
+      Some(CommittedExit {
+        action: ShutdownAction::Restart,
+        ..
+      }) => {
         log::info!("Requesting Tauri restart after verified Finished(Restart)");
         app.request_restart();
       }
-      Some(ShutdownAction::Quit | ShutdownAction::StopServer) => {
-        log::info!("Exiting Tauri application after verified Finished(Quit)");
-        app.exit(0);
+      Some(CommittedExit { exit_code, .. }) => {
+        log::info!("Exiting Tauri application after verified Finished(Quit) (code={exit_code})");
+        app.exit(exit_code);
       }
       None => {
         report_error(
@@ -131,7 +135,7 @@ pub(super) async fn run_desktop_exit_executor(
   recovery: Arc<StartupRecoveryGate>,
   backend_slot: Arc<BackendSlot>,
   on_save_geometry: impl FnOnce() + Send + 'static,
-) -> Option<ShutdownAction> {
+) -> Option<CommittedExit> {
   // Wait until an exit action (`Quit` or `Restart`) is requested.
   let (requested_action, requested_seq) = {
     let mut snap = intent.snapshot();
@@ -163,7 +167,7 @@ pub(super) async fn run_desktop_exit_executor(
     }
   };
 
-  match entry {
+  let committed = match entry {
     BackendEntry::Running(backend) => {
       // Wait for sequence-matched `Finished(Quit | Restart)` from the
       // persistent coordinator (never relying on `wait_for_any_finished`,
@@ -179,12 +183,17 @@ pub(super) async fn run_desktop_exit_executor(
         {
           ShutdownWait::Finished(outcome) => {
             log::info!(
-              "Desktop exit settled: action={:?}, exit_class={:?}, full_save_ok={:?}",
+              "Desktop exit settled: action={:?}, exit_class={:?}, code={}, full_save_ok={:?}",
               outcome.action,
               outcome.exit_class,
+              outcome.exit_code,
               outcome.full_save_ok
             );
-            break Some(outcome.action);
+            break Some(CommittedExit {
+              action: outcome.action,
+              sequence: outcome.handled_sequence,
+              exit_code: outcome.exit_code,
+            });
           }
           ShutdownWait::TimedOut => {
             log::info!("Desktop exit still pending backend settlement; continuing wait");
@@ -198,34 +207,73 @@ pub(super) async fn run_desktop_exit_executor(
         }
       }
     }
+    BackendEntry::FailedCoordinatorOwned { message, lifecycle } => {
+      log::warn!("Desktop exit awaiting coordinator-owned startup failure settlement: {message}");
+      loop {
+        match lifecycle
+          .wait_for_finished(
+            requested_action,
+            requested_seq,
+            Lifecycle::default_shutdown_deadline(),
+          )
+          .await
+        {
+          ShutdownWait::Finished(outcome) => {
+            break Some(CommittedExit {
+              action: outcome.action,
+              sequence: outcome.handled_sequence,
+              exit_code: outcome.exit_code,
+            });
+          }
+          ShutdownWait::TimedOut => {
+            log::info!("Desktop exit still pending coordinator-owned startup failure");
+          }
+          ShutdownWait::CoordinatorFailed(detail) => {
+            log::error!("Desktop exit halted: startup-failure coordinator failed ({detail})");
+            break None;
+          }
+        }
+      }
+    }
+    BackendEntry::FailedUnsettled { message, .. } => {
+      log::error!(
+        "Desktop exit halted: startup failure retains unsettled owned resources ({message})"
+      );
+      None
+    }
     BackendEntry::Borrowed { url } => {
       log::info!("Desktop exit with borrowed server at {url}; committing shell-only exit");
-      Some(
-        intent
-          .commit_exit_action()
-          .map(|(a, _)| a)
-          .unwrap_or(requested_action),
-      )
+      Some(intent.commit_exit_action().unwrap_or(CommittedExit {
+        action: requested_action,
+        sequence: requested_seq,
+        exit_code: if intent.is_fatal() { 1 } else { 0 },
+      }))
     }
-    BackendEntry::Failed(message) => {
+    BackendEntry::FailedSettled(message) => {
       log::warn!("Desktop exit after settled startup failure: {message}");
-      Some(
-        intent
-          .commit_exit_action()
-          .map(|(a, _)| a)
-          .unwrap_or(requested_action),
-      )
+      Some(intent.commit_exit_action().unwrap_or(CommittedExit {
+        action: requested_action,
+        sequence: requested_seq,
+        exit_code: if intent.is_fatal() { 1 } else { 0 },
+      }))
     }
     BackendEntry::Stopped => {
       log::info!("Desktop exit after settled backend stop");
-      Some(
-        intent
-          .commit_exit_action()
-          .map(|(a, _)| a)
-          .unwrap_or(requested_action),
-      )
+      Some(intent.commit_exit_action().unwrap_or(CommittedExit {
+        action: requested_action,
+        sequence: requested_seq,
+        exit_code: if intent.is_fatal() { 1 } else { 0 },
+      }))
     }
+  }?;
+
+  // If a non-blocking fatal dialog was registered (`F1`), wait for the user
+  // to dismiss it (or for its sender to drop) AFTER resources have settled
+  // and BEFORE calling `app.exit(committed.exit_code)`.
+  if let Some(dialog_rx) = intent.take_fatal_dialog_waiter() {
+    let _ = dialog_rx.await;
   }
+  Some(committed)
 }
 
 /// Handles `RunEvent::ExitRequested { code, api, .. }` strictly via the 8-row
@@ -368,28 +416,36 @@ pub(crate) fn handle_window_close_requested(
   }
 }
 
-/// Show a blocking fatal dialog on the main thread and exit with code 1.
-/// `on_exit_requested` permits `Some(1)` strictly via `should_prevent_exit`
-/// once `has_owned_work == false` and `startup_recovery_active == false`
-/// (zero `EXIT_PERMITTED` latch).
-pub(crate) fn fatal(app: &AppHandle, message: String) -> ! {
+/// Records fatal quit intent (exit code `1`), claims the idempotent
+/// non-blocking error dialog, and lets the persistent exit executor settle all
+/// owned resources and await dialog dismissal before calling `app.exit(1)`
+/// (`F1`). Never calls `blocking_show()`, `std::process::exit()`, or `park()`.
+pub(crate) fn request_fatal_exit(app: &AppHandle, message: String) {
+  let Some(state) = app.try_state::<ShellState>() else {
+    log::error!("Fatal exit requested with no shell state: {message}");
+    return;
+  };
+  let (snap, dialog_tx) = state.shutdown_intent.request_fatal_quit_with_dialog();
+  log::error!(
+    "Fatal desktop exit requested (seq={}, fatal={}, dialog_claimed={}): {message}",
+    snap.sequence,
+    snap.fatal,
+    dialog_tx.is_some()
+  );
+  let Some(dialog_tx) = dialog_tx else {
+    return;
+  };
   let handle = app.clone();
-  if handle
-    .clone()
-    .run_on_main_thread(move || {
-      handle
-        .dialog()
-        .message(message)
-        .title("RTWiki")
-        .kind(MessageDialogKind::Error)
-        .blocking_show();
-      handle.exit(1);
-    })
-    .is_err()
-  {
-    std::process::exit(1);
-  }
-  loop {
-    std::thread::park();
+  if let Err(err) = app.run_on_main_thread(move || {
+    handle
+      .dialog()
+      .message(message)
+      .title("RTWiki")
+      .kind(MessageDialogKind::Error)
+      .show(move |_| {
+        let _ = dialog_tx.send(());
+      });
+  }) {
+    log::warn!("Failed to dispatch non-blocking fatal dialog to main thread: {err}");
   }
 }

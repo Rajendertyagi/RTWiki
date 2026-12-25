@@ -18,6 +18,7 @@
 
 mod job;
 mod pool;
+mod pool_io;
 mod pool_retire;
 mod process;
 mod wire;

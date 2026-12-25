@@ -40,7 +40,7 @@ async fn concurrent_submits_all_succeed_with_exact_count() {
   assert_eq!(count, (TASKS * PER_TASK) as i64);
 
   let worker = Arc::try_unwrap(worker).expect("all task clones dropped");
-  let result = worker.shutdown(Duration::from_secs(5)).await;
+  let result = worker.close(Duration::from_secs(5)).await.full_save;
   assert!(result.ok, "shutdown: {result:?}");
 }
 
@@ -54,7 +54,7 @@ async fn shutdown_checkpoints_rows_into_main_file() {
   for i in 0..3 {
     insert_page(&worker, &format!("page-{i}"), "checkpointed").await;
   }
-  let result = worker.shutdown(Duration::from_secs(5)).await;
+  let result = worker.close(Duration::from_secs(5)).await.full_save;
   assert!(result.ok, "checkpoint busy=0: {result:?}");
 
   // Open the file directly (no worker): rows are in the main DB file.
@@ -84,7 +84,7 @@ async fn checkpoint_busy_is_reported_within_deadline() {
     .expect("holder begins immediate write");
 
   let started = Instant::now();
-  let result = worker.shutdown(Duration::from_secs(5)).await;
+  let result = worker.close(Duration::from_secs(5)).await.full_save;
   let elapsed = started.elapsed();
   assert!(
     elapsed < Duration::from_secs(5),
@@ -199,7 +199,7 @@ async fn submit_after_shutdown_is_rejected_not_panic() {
   );
 
   let worker = Arc::try_unwrap(worker).expect("single owner remains");
-  let result = worker.shutdown(Duration::from_secs(5)).await;
+  let result = worker.close(Duration::from_secs(5)).await.full_save;
   assert!(result.ok, "shutdown after begin_shutdown: {result:?}");
 }
 
@@ -234,7 +234,7 @@ async fn integrity_garbage_and_truncated_report_failure_without_panic() {
   // Truncated copy of a valid database.
   let worker = start_worker(&db_path, &attachments_dir).await;
   insert_page(&worker, "page-1", "truncation victim").await;
-  let result = worker.shutdown(Duration::from_secs(5)).await;
+  let result = worker.close(Duration::from_secs(5)).await.full_save;
   assert!(result.ok, "shutdown before truncation: {result:?}");
   let valid_bytes = std::fs::read(&db_path).expect("read valid db");
   assert!(valid_bytes.len() > 100, "valid db is non-trivial");

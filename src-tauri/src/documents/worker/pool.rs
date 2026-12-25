@@ -1,50 +1,47 @@
 //! Parent side: the bounded worker pool and its process lifecycle.
 //!
 //! Workers are persistent: a parse checks one out of the idle list (spawning
-//! one only when none is idle), writes one framed request and reads one framed
-//! response on the same pipes, then returns the worker to the idle list. The
-//! idle list never exceeds the semaphore's permit count. A worker that misses
-//! the parse deadline is killed, reaped and replaced, so the hard-kill
-//! guarantee is unchanged. Workers retire themselves after an idle timeout;
-//! the pool reaps the exited handle when it is next checked out, at shutdown,
-//! or on drop.
+//! one on demand when none is idle), writes one framed request and reads one
+//! framed response on owned helper threads, then returns the worker to the
+//! idle list. A worker that misses the parse deadline or encounters a broken
+//! pipe is killed and retired through [`RetiringState`], retaining its child
+//! handle, helper I/O threads, and semaphore permit until confirmed settlement
+//! (`F4`). Replacements are spawned only on demand in [`ParserWorkerPool::checkout`].
 
 use crate::documents::trait_api::{
   DocumentFormat, DocumentParseError, ExtractedDocument, ExtractionWants, ParseLimits,
 };
-use std::io::Write as _;
 use std::path::PathBuf;
-use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
-use super::pool_retire::{AdmissionState, InFlight};
+use super::pool_io::serve;
+pub(super) use super::pool_io::{ActiveWorker, ServeOutcome, StderrDrain, Worker};
+use super::pool_retire::{
+  AdmissionState, InFlight, RetiringState, RetiringWorker, WorkerIoThread, REAPER_RETRY_INTERVAL,
+};
 use super::process::{DEFAULT_IDLE_TIMEOUT, EXIT_GRACE, IDLE_TIMEOUT_ENV};
-use super::wire::{error_from_wire, read_response_frame, WorkerRequest, WorkerResponse};
+use super::wire::WorkerRequest;
 use super::WORKER_FLAG;
-
-/// How much of a refused worker's stderr is kept for the log line. Bounded so
-/// a chatty child cannot grow the parent's memory.
-const MAX_WORKER_STDERR_BYTES: usize = 8 * 1024;
 
 /// Win32 CREATE_NO_WINDOW: keeps parser workers fully headless, so spawning
 /// one never flashes a console window.
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-/// Outcome of one worker run, including the observability the timeout
-/// proof needs: whether the child was reaped (`wait()` collected) and how
-/// long the run took.
+/// Outcome of one worker run, including whether the child was reaped within
+/// the inline grace window and how long the run took.
 #[derive(Debug)]
 pub struct WorkerReport {
   pub result: Result<ExtractedDocument, DocumentParseError>,
   pub pid: u32,
-  /// True only when the worker process exited (or was killed) and `wait()`
-  /// collected its status. A parse that handed its worker back to the idle
-  /// pool reports false: the process is alive by design.
+  /// True only when the worker process exited (or was killed) and `try_wait()`
+  /// collected its status and all helper I/O threads finished. A parse that
+  /// handed its worker back to the idle pool reports false: the process is
+  /// alive by design.
   pub reaped: bool,
   pub timed_out: bool,
   pub elapsed: Duration,
@@ -65,6 +62,9 @@ pub struct ParserWorkerPool {
   pub(super) max_in_flight: Arc<AtomicUsize>,
   /// Workers waiting for their next request. Length never exceeds `permits`.
   pub(super) idle: Arc<Mutex<Vec<Worker>>>,
+  /// Unsettled workers owned by the shared background reaper (`F4`).
+  pub(super) retiring: Arc<Mutex<RetiringState>>,
+  pub(super) reaper_retry_interval: Duration,
   idle_timeout: Duration,
   /// Kill-on-close Job Object holding every worker this pool spawns, so they
   /// die with the shell even if an explicit kill path is missed. `None` only
@@ -74,9 +74,7 @@ pub struct ParserWorkerPool {
   /// child status, so `spawned == reaped` proves no worker was left behind.
   pub(super) spawned_workers: AtomicUsize,
   pub(super) reaped_workers: Arc<AtomicUsize>,
-  /// Retained `spawn_blocking` handle for async idle-worker reaping (`H-02`).
-  pub(super) retire_task: tokio::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
-  /// Notified whenever a worker child is reaped so retirement waits never spin (`H-04`).
+  /// Notified whenever a worker child or retiring resource settles (`F4`).
   pub(super) retire_notify: Arc<tokio::sync::Notify>,
   /// Worker spawns that were successfully put into `job`.
   assigned_workers: AtomicUsize,
@@ -104,25 +102,23 @@ impl ParserWorkerPool {
       admission: AdmissionState::new(),
       max_in_flight: Arc::new(AtomicUsize::new(0)),
       idle: Arc::new(Mutex::new(Vec::new())),
+      retiring: Arc::new(Mutex::new(RetiringState::new())),
+      reaper_retry_interval: REAPER_RETRY_INTERVAL,
       idle_timeout: DEFAULT_IDLE_TIMEOUT,
       job,
       spawned_workers: AtomicUsize::new(0),
       reaped_workers: Arc::new(AtomicUsize::new(0)),
-      retire_task: tokio::sync::Mutex::new(None),
       retire_notify: Arc::new(tokio::sync::Notify::new()),
       assigned_workers: AtomicUsize::new(0),
     }
   }
 
-  /// High-water mark of concurrent worker parses. Exposed so the
-  /// concurrency-bound test can prove the semaphore is actually enforced
-  /// on the one path every parse goes through.
+  /// High-water mark of concurrent worker parses.
   pub fn max_in_flight(&self) -> usize {
     self.max_in_flight.load(Ordering::SeqCst)
   }
 
-  /// How long an idle worker waits before retiring itself. Tests use a short
-  /// value; production keeps the default.
+  /// How long an idle worker waits before retiring itself.
   pub fn with_idle_timeout(mut self, idle_timeout: Duration) -> Self {
     self.idle_timeout = idle_timeout;
     self
@@ -150,9 +146,7 @@ impl ParserWorkerPool {
     self.reaped_workers.load(Ordering::SeqCst)
   }
 
-  /// Whether this pool holds a Job Object (always true on non-Windows, where
-  /// it is the documented no-op). Exposed so the lifecycle test can prove the
-  /// kill-on-shell-exit tie exists on Windows.
+  /// Whether this pool holds a Job Object (always true on non-Windows).
   pub fn job_object_active(&self) -> bool {
     self.job.is_some()
   }
@@ -226,8 +220,6 @@ impl ParserWorkerPool {
         }
       }
       Err(_) => {
-        // The permit wait is part of the parse deadline: no process was
-        // spawned and none needs killing.
         return WorkerReport {
           result: Err(DocumentParseError::WorkerTimeout),
           pid: 0,
@@ -237,9 +229,6 @@ impl ParserWorkerPool {
         };
       }
     };
-    // Atomically verify `!closed`, increment `in_flight`, and publish on the
-    // watch channel BEFORE `spawn_blocking` so `retire()` cannot observe
-    // `in_flight == 0` while a queued blocking parse is about to start (`GC-H2`).
     let Some(in_flight) = self.admission.try_admit(permit, &self.max_in_flight) else {
       return WorkerReport {
         result: Err(DocumentParseError::WorkerFailed(
@@ -254,11 +243,11 @@ impl ParserWorkerPool {
     let remaining = deadline.saturating_sub(started.elapsed());
     let pool = Arc::clone(self);
     let parser_id = parser_id.to_string();
-    let bytes = bytes.to_vec();
+    let bytes: Arc<[u8]> = Arc::from(bytes);
     let limits = limits.clone();
     tokio::task::spawn_blocking(move || {
       pool.run_blocking(
-        in_flight, started, remaining, &parser_id, format, &bytes, &limits, wants,
+        in_flight, started, remaining, &parser_id, format, bytes, &limits, wants,
       )
     })
     .await
@@ -273,17 +262,18 @@ impl ParserWorkerPool {
     })
   }
 
-  /// The blocking half: check out a worker, write the request, wait for the
-  /// framed response within the deadline, then pool, kill or replace it.
+  /// The blocking half: check out a worker, write the request and read the
+  /// framed response on owned helper threads within the deadline, then pool
+  /// or retire it through [`RetiringState`].
   #[allow(clippy::too_many_arguments)]
   fn run_blocking(
     &self,
-    _in_flight: InFlight,
+    mut in_flight: InFlight,
     started: Instant,
     deadline_left: Duration,
     parser_id: &str,
     format: DocumentFormat,
-    bytes: &[u8],
+    bytes: Arc<[u8]>,
     limits: &ParseLimits,
     wants: ExtractionWants,
   ) -> WorkerReport {
@@ -297,8 +287,8 @@ impl ParserWorkerPool {
       want_markdown: wants.markdown,
       want_images: wants.images,
     };
-    let header = match serde_json::to_vec(&request) {
-      Ok(header) => header,
+    let header: Arc<[u8]> = match serde_json::to_vec(&request) {
+      Ok(header) => Arc::from(header),
       Err(err) => {
         return WorkerReport {
           result: Err(DocumentParseError::WorkerFailed(format!(
@@ -315,7 +305,7 @@ impl ParserWorkerPool {
     // Two attempts at most: the idle worker may have exited between checkout
     // and the write (its idle timeout); a fresh worker gets the same request.
     for attempt in 1..=2 {
-      let mut worker = match self.checkout() {
+      let worker = match self.checkout() {
         Ok(worker) => worker,
         Err(message) => {
           return WorkerReport {
@@ -327,20 +317,27 @@ impl ParserWorkerPool {
           }
         }
       };
-      let pid = worker.pid;
-      worker.stderr.clear();
+      let mut active = ActiveWorker::new(self, worker);
+      let pid = active.pid();
+      active.clear_stderr();
 
       let remaining = deadline_at.saturating_duration_since(Instant::now());
-      match serve(&mut worker, &header, bytes, remaining) {
+      match serve(
+        active.worker_mut(),
+        Arc::clone(&header),
+        Arc::clone(&bytes),
+        remaining,
+      ) {
         ServeOutcome::Response(result) => {
-          let stderr_text = worker.stderr.take_text();
+          let stderr_text = active.take_stderr_text();
           if result.is_err() && !stderr_text.is_empty() {
             log::warn!(
               "parser worker {pid} refused a parse; stderr: {}",
               stderr_text.trim_end()
             );
           }
-          self.checkin(worker);
+          let worker = active.disarm();
+          self.checkin(worker, &mut in_flight);
           return WorkerReport {
             result,
             pid,
@@ -349,11 +346,12 @@ impl ParserWorkerPool {
             elapsed: started.elapsed(),
           };
         }
-        ServeOutcome::Timeout => {
-          // Hard deadline: kill and reap the worker, then leave a replacement
-          // idle so the next parse does not pay the spawn again.
-          let reaped = worker.kill();
-          self.spawn_replacement_if_needed();
+        ServeOutcome::Timeout { io_threads } => {
+          // Hard deadline: kill and poll within grace; if not yet settled,
+          // retain child, helper I/O threads, and semaphore permit in the
+          // background reaper (`F4`). Replacements spawn on demand only.
+          let retiring = active.into_retiring(io_threads, in_flight.take_permit(), true);
+          let reaped = self.try_retire_bounded(retiring, EXIT_GRACE);
           return WorkerReport {
             result: Err(DocumentParseError::WorkerTimeout),
             pid,
@@ -362,9 +360,21 @@ impl ParserWorkerPool {
             elapsed: started.elapsed(),
           };
         }
-        ServeOutcome::Broken(message) => {
-          let reaped = worker.kill();
-          if attempt < 2 && Instant::now() < deadline_at && !self.is_closed() {
+        ServeOutcome::Broken {
+          message,
+          io_threads,
+        } => {
+          let will_retry = attempt < 2 && Instant::now() < deadline_at && !self.is_closed();
+          // On a retry we keep `in_flight`'s permit for attempt 2; on final
+          // failure we transfer the permit so capacity stays held until settled.
+          let permit = if will_retry {
+            None
+          } else {
+            in_flight.take_permit()
+          };
+          let retiring = active.into_retiring(io_threads, permit, true);
+          let reaped = self.try_retire_bounded(retiring, EXIT_GRACE);
+          if will_retry {
             continue;
           }
           return WorkerReport {
@@ -377,7 +387,6 @@ impl ParserWorkerPool {
         }
       }
     }
-    // The loop always returns; this is unreachable but keeps the type honest.
     WorkerReport {
       result: Err(DocumentParseError::WorkerFailed(
         "parser worker gave no answer".to_string(),
@@ -389,8 +398,8 @@ impl ParserWorkerPool {
     }
   }
 
-  /// Takes an idle worker, or spawns one. Exited idle workers (idle timeout)
-  /// are reaped on the way.
+  /// Takes an idle worker, or spawns one on demand. Exited idle workers are
+  /// accounted once and any lingering stderr drain is handed to the reaper.
   fn checkout(&self) -> Result<Worker, String> {
     loop {
       let candidate = self.lock_idle().pop();
@@ -400,41 +409,40 @@ impl ParserWorkerPool {
       match worker.child.try_wait() {
         Ok(None) => return Ok(worker),
         Ok(Some(_)) => {
-          // Exited while idle; try_wait already collected the status.
-          worker.after_exit();
+          self.record_reaped();
+          drop(worker.stdin.take());
+          drop(worker.stdout.take());
+          if let Some(handle) = worker.stderr.take_handle() {
+            if handle.is_finished() {
+              let _ = handle.join();
+            } else {
+              self.enqueue_retiring(vec![RetiringWorker::new(
+                None,
+                vec![WorkerIoThread::StderrDrain(handle)],
+                None,
+              )]);
+            }
+          }
         }
         Err(_) => {
-          let _ = worker.kill();
+          let retiring = worker.into_retiring(Vec::new(), None, true);
+          self.enqueue_retiring(vec![retiring]);
         }
       }
     }
   }
 
   /// Returns a worker to the idle list, unless the pool is closed or full.
-  fn checkin(&self, worker: Worker) {
+  fn checkin(&self, worker: Worker, in_flight: &mut InFlight) {
     {
-      // `closed` is checked under the idle lock so a concurrent shutdown
-      // that already drained the list cannot miss a worker pushed after.
       let mut idle = self.lock_idle();
       if !self.is_closed() && idle.len() < self.permits {
         idle.push(worker);
         return;
       }
     }
-    let _ = worker.retire();
-  }
-
-  /// After a timed-out worker was killed, keeps the idle list warm. Skipped
-  /// when the pool is closed or another worker is already idle (`permits` is
-  /// at least one, so a non-empty idle list already fills the bound).
-  fn spawn_replacement_if_needed(&self) {
-    let mut idle = self.lock_idle();
-    if self.is_closed() || !idle.is_empty() {
-      return;
-    }
-    if let Ok(worker) = self.spawn_worker() {
-      idle.push(worker);
-    }
+    let retiring = worker.into_retiring(Vec::new(), in_flight.take_permit(), true);
+    let _ = self.try_retire_bounded(retiring, EXIT_GRACE);
   }
 
   fn spawn_worker(&self) -> Result<Worker, String> {
@@ -443,30 +451,22 @@ impl ParserWorkerPool {
       .arg(WORKER_FLAG)
       .stdin(Stdio::piped())
       .stdout(Stdio::piped())
-      // Captured so a worker panic or library diagnostic is not silently
-      // discarded; drained continuously and logged only on refusal.
       .stderr(Stdio::piped());
     #[cfg(windows)]
     {
       use std::os::windows::process::CommandExt;
-      // Headless: no console window when a worker is spawned from the GUI.
       command.creation_flags(CREATE_NO_WINDOW);
     }
     command.env(IDLE_TIMEOUT_ENV, self.idle_timeout.as_millis().to_string());
     for (key, value) in &self.envs {
       command.env(key, value);
     }
-    let child = command
+    let mut child = command
       .spawn()
       .map_err(|err| format!("spawn worker: {err}"))?;
     self.spawned_workers.fetch_add(1, Ordering::SeqCst);
     let pid = child.id();
     self.assign_to_job(pid);
-    let mut child = ChildGuard::new(
-      child,
-      Arc::clone(&self.reaped_workers),
-      Arc::clone(&self.retire_notify),
-    );
     let stdin = child.stdin.take();
     let stdout = child.stdout.take();
     let stderr = child.stderr.take().map(StderrDrain::spawn);
@@ -479,10 +479,6 @@ impl ParserWorkerPool {
     })
   }
 
-  /// Best effort: puts a freshly spawned worker into the pool's Job Object so
-  /// it dies with the shell even when an explicit kill path is missed. A
-  /// failure is logged and the parse continues; shutdown and the parse
-  /// deadline still reap the worker.
   fn assign_to_job(&self, pid: u32) {
     let Some(job) = &self.job else {
       return;
@@ -501,295 +497,27 @@ impl ParserWorkerPool {
   }
 }
 
+/// Non-blocking `Drop` (`F4`): closes admission and issues non-blocking
+/// `child.kill()` on any remaining idle or retiring workers without ever
+/// calling `wait()` or `join()` or inspecting runtime threads.
 impl Drop for ParserWorkerPool {
   fn drop(&mut self) {
     self.admission.close();
     let idle = std::mem::take(&mut *self.lock_idle());
-    for worker in idle {
-      let _ = worker.kill();
+    for mut worker in idle {
+      drop(worker.stdin.take());
+      drop(worker.stdout.take());
+      let _ = worker.child.kill();
     }
-  }
-}
-
-/// What one attempt on a checked-out worker produced.
-enum ServeOutcome {
-  Response(Result<ExtractedDocument, DocumentParseError>),
-  Timeout,
-  Broken(String),
-}
-
-/// Writes the request and reads the response on one worker's pipes. On a
-/// timeout the child is killed here, before joining the reader thread, so the
-/// blocked pipe read ends.
-fn serve(
-  worker: &mut Worker,
-  header: &[u8],
-  bytes: &[u8],
-  deadline_left: Duration,
-) -> ServeOutcome {
-  let child = &mut worker.child;
-  let stdin = worker.stdin.as_mut().expect("worker stdin present");
-  let stdout = worker.stdout.as_mut().expect("worker stdout present");
-  let (tx, rx) = mpsc::channel::<Result<WorkerResponse, String>>();
-
-  let waited = std::thread::scope(|scope| {
-    scope.spawn(move || {
-      let _ = stdin.write_all(&(header.len() as u64).to_le_bytes());
-      let _ = stdin.write_all(header);
-      let _ = stdin.write_all(bytes);
-      let _ = stdin.flush();
-      // stdin stays open: this worker serves the next request too.
-    });
-    scope.spawn(move || {
-      let _ = tx.send(read_response_frame(stdout));
-    });
-    match rx.recv_timeout(deadline_left) {
-      Ok(result) => Wait::Frame(Box::new(result)),
-      Err(mpsc::RecvTimeoutError::Timeout) => {
-        let _ = child.kill();
-        Wait::Timeout
-      }
-      Err(mpsc::RecvTimeoutError::Disconnected) => Wait::Closed,
-    }
-  });
-
-  match waited {
-    Wait::Frame(response) => match *response {
-      Ok(response) => {
-        let result = if response.ok {
-          response.document.ok_or_else(|| {
-            DocumentParseError::WorkerFailed("worker replied ok without a document".to_string())
-          })
-        } else {
-          Err(
-            response
-              .error
-              .map(error_from_wire)
-              .unwrap_or_else(|| DocumentParseError::WorkerFailed("empty error".to_string())),
-          )
-        };
-        ServeOutcome::Response(result)
-      }
-      Err(message) => ServeOutcome::Broken(message),
-    },
-    Wait::Timeout => ServeOutcome::Timeout,
-    Wait::Closed => ServeOutcome::Broken("worker closed stdout without responding".to_string()),
-  }
-}
-
-enum Wait {
-  Frame(Box<Result<WorkerResponse, String>>),
-  Timeout,
-  Closed,
-}
-
-/// A persistent worker process with its pipes and stderr drain.
-pub(super) struct Worker {
-  child: ChildGuard,
-  stdin: Option<ChildStdin>,
-  stdout: Option<ChildStdout>,
-  stderr: StderrDrain,
-  pid: u32,
-}
-
-impl Worker {
-  /// Closes stdin so the worker loop ends, then waits (bounded grace, killing
-  /// a lingering worker). Accounting is centralized in [`ChildGuard`] (`H-04`).
-  fn retire(mut self) -> bool {
-    drop(self.stdin.take());
-    drop(self.stdout.take());
-    let reaped = reap(&mut self.child);
-    if reaped {
-      self.child.mark_reaped();
-    }
-    self.stderr.join();
-    reaped
-  }
-
-  /// Kills immediately and collects the status. If `wait()` fails, retains
-  /// `self` so the caller can keep the unreaped handle for retry (`H-02`).
-  pub(super) fn kill_or_retain(mut self) -> Option<Self> {
-    drop(self.stdin.take());
-    drop(self.stdout.take());
-    if self.child.kill_and_reap() {
-      self.stderr.join();
-      None
-    } else {
-      Some(self)
-    }
-  }
-
-  /// Kills immediately and collects the status. Returns whether it was reaped.
-  pub(super) fn kill(self) -> bool {
-    self.kill_or_retain().is_none()
-  }
-
-  /// The child already exited and `try_wait` collected it: record reaping and
-  /// release the pipes and stderr drain.
-  fn after_exit(mut self) {
-    self.child.mark_reaped();
-    drop(self.stdin.take());
-    drop(self.stdout.take());
-    self.stderr.join();
-  }
-}
-
-/// Owns the worker child and centralizes reaping accounting across normal
-/// termination, error paths, and `Drop` unwind (`H-02`, `H-04`).
-pub(super) struct ChildGuard {
-  child: Option<Child>,
-  reaped_workers: Arc<AtomicUsize>,
-  retire_notify: Arc<tokio::sync::Notify>,
-}
-
-impl ChildGuard {
-  pub(super) fn new(
-    child: Child,
-    reaped_workers: Arc<AtomicUsize>,
-    retire_notify: Arc<tokio::sync::Notify>,
-  ) -> Self {
-    Self {
-      child: Some(child),
-      reaped_workers,
-      retire_notify,
-    }
-  }
-
-  /// Records a confirmed reap once and releases the `Child` handle.
-  fn mark_reaped(&mut self) {
-    if self.child.take().is_some() {
-      self.reaped_workers.fetch_add(1, Ordering::SeqCst);
-      self.retire_notify.notify_waiters();
-    }
-  }
-
-  /// Kills and waits for the child; retains `self.child` if `wait()` fails.
-  fn kill_and_reap(&mut self) -> bool {
-    let Some(child) = self.child.as_mut() else {
-      return true;
+    let retiring = {
+      let mut state = self
+        .retiring
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+      std::mem::take(&mut state.workers)
     };
-    if matches!(child.try_wait(), Ok(Some(_))) {
-      self.mark_reaped();
-      return true;
-    }
-    let _ = child.kill();
-    if child.wait().is_ok() {
-      self.mark_reaped();
-      true
-    } else {
-      false
-    }
-  }
-}
-
-impl std::ops::Deref for ChildGuard {
-  type Target = Child;
-
-  fn deref(&self) -> &Child {
-    self
-      .child
-      .as_ref()
-      .expect("worker child present until drop")
-  }
-}
-
-impl std::ops::DerefMut for ChildGuard {
-  fn deref_mut(&mut self) -> &mut Child {
-    self
-      .child
-      .as_mut()
-      .expect("worker child present until drop")
-  }
-}
-
-impl Drop for ChildGuard {
-  fn drop(&mut self) {
-    let _ = self.kill_and_reap();
-  }
-}
-
-/// Continuously drains one worker's stderr into a bounded tail, so a chatty
-/// worker can never fill the pipe and block. The tail is cleared at checkout
-/// and taken for the log line when a parse is refused.
-struct StderrDrain {
-  tail: Arc<Mutex<Vec<u8>>>,
-  handle: Option<std::thread::JoinHandle<()>>,
-}
-
-impl StderrDrain {
-  fn spawn(stderr: ChildStderr) -> Self {
-    let tail = Arc::new(Mutex::new(Vec::new()));
-    let sink = Arc::clone(&tail);
-    let handle = std::thread::spawn(move || read_bounded_stderr(stderr, sink));
-    StderrDrain {
-      tail,
-      handle: Some(handle),
-    }
-  }
-
-  fn clear(&self) {
-    self
-      .tail
-      .lock()
-      .unwrap_or_else(|err| err.into_inner())
-      .clear();
-  }
-
-  fn take_text(&self) -> String {
-    let mut tail = self.tail.lock().unwrap_or_else(|err| err.into_inner());
-    String::from_utf8_lossy(&std::mem::take(&mut *tail)).into_owned()
-  }
-
-  /// Joins the drain thread. Only called once the child is dead, so the pipe
-  /// is closed and the read returns.
-  fn join(&mut self) {
-    if let Some(handle) = self.handle.take() {
-      let _ = handle.join();
-    }
-  }
-}
-
-impl Default for StderrDrain {
-  fn default() -> Self {
-    StderrDrain {
-      tail: Arc::new(Mutex::new(Vec::new())),
-      handle: None,
-    }
-  }
-}
-
-/// Drains a child's stderr, keeping only the last [`MAX_WORKER_STDERR_BYTES`]
-/// so a chatty worker cannot grow the parent's memory.
-fn read_bounded_stderr(mut stderr: impl std::io::Read, sink: Arc<Mutex<Vec<u8>>>) {
-  let mut buffer = [0u8; 4096];
-  loop {
-    match stderr.read(&mut buffer) {
-      Ok(0) | Err(_) => break,
-      Ok(read) => {
-        let mut kept = sink.lock().unwrap_or_else(|err| err.into_inner());
-        kept.extend_from_slice(&buffer[..read]);
-        if kept.len() > MAX_WORKER_STDERR_BYTES {
-          let excess = kept.len() - MAX_WORKER_STDERR_BYTES;
-          kept.drain(..excess);
-        }
-      }
-    }
-  }
-}
-
-fn reap(child: &mut Child) -> bool {
-  let deadline = Instant::now() + EXIT_GRACE;
-  loop {
-    match child.try_wait() {
-      Ok(Some(_status)) => return true,
-      Ok(None) => {
-        if Instant::now() >= deadline {
-          let _ = child.kill();
-          return child.wait().is_ok();
-        }
-        std::thread::sleep(Duration::from_millis(5));
-      }
-      Err(_) => return false,
+    for mut worker in retiring {
+      worker.kill_nonblocking();
     }
   }
 }

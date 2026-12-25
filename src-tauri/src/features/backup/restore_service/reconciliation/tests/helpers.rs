@@ -23,6 +23,9 @@ impl Drop for TempDir {
   }
 }
 
+pub(super) const FIXTURE_PRESERVED: &str =
+  "rtwiki.pre-restore-2026-12-22T00-00-00-000Zrtwiki.sqlite";
+
 pub(super) fn operation(
   id: &str,
   stage: LedgerStage,
@@ -34,6 +37,7 @@ pub(super) fn operation(
     original.to_string(),
     restored.to_string(),
     Some("rtwiki-backup-daily".to_string()),
+    Some(FIXTURE_PRESERVED.to_string()),
     "2026-12-22T00:00:00.000Z",
   );
   record.stage = stage;
@@ -55,7 +59,7 @@ pub(super) fn operation(
     stage,
     LedgerStage::Restoring | LedgerStage::Verifying | LedgerStage::Succeeded
   ) {
-    record.preserved_filename = Some("rtwiki.pre-restore-fixture.sqlite".to_string());
+    record.preserved_filename = Some(FIXTURE_PRESERVED.to_string());
     record.preserved_sha256 = Some("a".repeat(64));
     record.preserved_size = Some(1);
   }

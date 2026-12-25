@@ -94,23 +94,17 @@ pub(in crate::features::backup::restore_service) fn run_backup(
   }
 }
 
-/// Copies `source` into `destination` through the SQLite Online Backup API
-/// with verified `synchronous = FULL`, `busy_timeout`, `wal_checkpoint(TRUNCATE)`,
-/// and a checked `.close()`. Shared by Step 13 (preserved pre-restore snapshot)
-/// and exceptional recorded-artifact recovery.
-pub(in crate::features::backup::restore_service) fn backup_to_fresh_file(
+/// Shared SQLite Online Backup API core: verifies `synchronous = FULL`,
+/// `foreign_keys = ON`, and `busy_timeout`, executes `run_backup`, truncates
+/// the WAL, and performs a checked `.close()`.
+fn backup_into_connection(
   source: &Connection,
-  destination: &Path,
+  mut dest_conn: Connection,
   retry_budget: Duration,
   label: &str,
 ) -> Result<(), String> {
   use crate::core::db::pragmas::{read_pragma, BUSY_TIMEOUT_MS, SYNCHRONOUS_FULL};
 
-  let mut dest_conn = Connection::open_with_flags(
-    destination,
-    OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE,
-  )
-  .map_err(|err| format!("{label} cannot be opened: {err}"))?;
   // The guard restores the connection's previous timeout on every exit path,
   // including the `?`s below (a stepped timeout must never outlive its step).
   let mut restore = BusyTimeoutRestore::new(&mut dest_conn);
@@ -146,6 +140,62 @@ pub(in crate::features::backup::restore_service) fn backup_to_fresh_file(
   dest_conn
     .close()
     .map_err(|(_, err)| format!("{label} did not close: {err}"))
+}
+
+/// Copies `source` into a brand-new `destination` file using exclusive file
+/// creation (`OpenOptions::create_new(true)`), refusing to overwrite an
+/// existing file or pre-existing `-wal`/`-shm` sidecars. Used by Step 13 for
+/// new pre-restore preservation snapshots.
+pub(in crate::features::backup::restore_service) fn backup_to_exclusive_new_file(
+  source: &Connection,
+  destination: &Path,
+  retry_budget: Duration,
+  label: &str,
+) -> Result<(), String> {
+  use super::super::types::with_suffix;
+
+  for suffix in ["-wal", "-shm"] {
+    let sidecar = with_suffix(destination, suffix);
+    if sidecar.exists() {
+      return Err(format!(
+        "{label} target already has a {suffix} sidecar; refusing to overwrite"
+      ));
+    }
+  }
+  let file = std::fs::OpenOptions::new()
+    .write(true)
+    .create_new(true)
+    .open(destination)
+    .map_err(|err| format!("{label} cannot be created exclusively: {err}"))?;
+  drop(file);
+
+  let outcome = Connection::open_with_flags(destination, OpenFlags::SQLITE_OPEN_READ_WRITE)
+    .map_err(|err| format!("{label} cannot be opened: {err}"))
+    .and_then(|dest_conn| backup_into_connection(source, dest_conn, retry_budget, label));
+  if outcome.is_err() {
+    for suffix in ["", "-wal", "-shm"] {
+      let _ = std::fs::remove_file(with_suffix(destination, suffix));
+    }
+  }
+  outcome
+}
+
+/// Restores `source` transactionally into `destination` (opening or creating
+/// the destination without deleting it, so an interrupted recovery attempt is
+/// overwritten transactionally through the SQLite Online Backup API). Used by
+/// exceptional recorded-artifact recovery.
+pub(in crate::features::backup::restore_service) fn restore_into_destination_file(
+  source: &Connection,
+  destination: &Path,
+  retry_budget: Duration,
+  label: &str,
+) -> Result<(), String> {
+  let dest_conn = Connection::open_with_flags(
+    destination,
+    OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE,
+  )
+  .map_err(|err| format!("{label} cannot be opened: {err}"))?;
+  backup_into_connection(source, dest_conn, retry_budget, label)
 }
 
 /// Maps the SQLite primary result code: 13 is `SQLITE_FULL`, 8 is

@@ -147,13 +147,7 @@ fn record_preservation_never_touches_a_recovery_row() {
   let ledger = ControlLedger::init_new(dir.path()).expect("init");
   let entry = recovering_row(&ledger, "op-1");
   let refused = ledger
-    .record_preservation(
-      "op-1",
-      "rtwiki.pre-restore-other.sqlite",
-      &"b".repeat(64),
-      2,
-      "t2",
-    )
+    .record_preservation("op-1", FIXTURE_PRESERVED, &"b".repeat(64), 2, "t2")
     .expect_err("a recovery row is frozen");
   assert!(
     refused.0.contains("no rows") || refused.0.contains("no row"),
@@ -172,7 +166,7 @@ fn record_preservation_never_touches_a_recovery_row() {
   );
   assert_eq!(
     operation.preserved_filename.as_deref(),
-    Some("rtwiki.pre-restore-fixture.sqlite"),
+    Some(FIXTURE_PRESERVED),
     "the identity recovery restores from is never replaced"
   );
   let expected_sha = "a".repeat(64);

@@ -118,16 +118,68 @@ impl Lifecycle {
   }
 
   /// Publishes `Pending(StartupSettling)` when backend startup fails after
-  /// `Lifecycle::start` and is draining owned resources (`GC-C1`).
+  /// `Lifecycle::start` and is draining owned resources (`GC-C1`, `F3`).
+  /// Never overwrites `Finished` or `CoordinatorFailed`.
   pub fn enter_startup_settling(&self) {
     self.inner.state_tx.send_if_modified(|state| {
-      if matches!(state, ShutdownState::Finished(_)) {
+      if matches!(
+        state,
+        ShutdownState::Finished(_) | ShutdownState::CoordinatorFailed { .. }
+      ) {
         false
       } else {
         *state = ShutdownState::Pending(PendingReason::StartupSettling);
         true
       }
     });
+  }
+
+  #[cfg(test)]
+  pub(crate) fn fail_coordinator_for_test(&self, detail: &str) {
+    self.inner.coordinator_alive.store(false, Ordering::SeqCst);
+    self
+      .inner
+      .state_tx
+      .send_replace(ShutdownState::CoordinatorFailed {
+        detail: detail.to_string(),
+      });
+  }
+
+  /// Test-only lifecycle handle already in `CoordinatorFailed` state, with no
+  /// listener/schedule/parser resources. Avoids starting a real lifecycle.
+  #[cfg(test)]
+  pub(crate) fn coordinator_failed_fixture(
+    worker: Arc<crate::core::db::DbWorker>,
+    data_dir: std::path::PathBuf,
+    intent: Arc<ShutdownIntent>,
+  ) -> Self {
+    let (state_tx, _) = watch::channel(ShutdownState::CoordinatorFailed {
+      detail: "injected coordinator crash".to_string(),
+    });
+    let restore_gate = crate::features::backup::RestoreGate::new();
+    let backup_gate = crate::features::backup::BackupGate::with_restore_gate(restore_gate.clone());
+    Self {
+      inner: Arc::new(LifecycleInner {
+        data_dir,
+        worker,
+        logger: crate::core::logging::create_console_logger(),
+        port: 0,
+        schedule: std::sync::Mutex::new(None),
+        stop_accepting: None,
+        flush_shell_settings: None,
+        retire_parser_pool: None,
+        parser_in_flight_rx: None,
+        restart_lock: Arc::new(tokio::sync::Mutex::new(())),
+        intent,
+        startup_recovery: None,
+        stopped: std::sync::atomic::AtomicBool::new(true),
+        marker_owned_by_shutdown: std::sync::Mutex::new(false),
+        coordinator_alive: std::sync::atomic::AtomicBool::new(false),
+        restore_gate,
+        backup_gate,
+        state_tx,
+      }),
+    }
   }
 
   /// Whether the backup schedule is still held (stopped at shutdown).
@@ -200,7 +252,11 @@ impl Lifecycle {
       ),
     };
     let matches_target = |outcome: &ShutdownOutcome| {
-      outcome.action >= min_action && outcome.handled_sequence >= min_sequence
+      // Fatal Quit (`exit_code != 0`) overrides uncommitted Restart (`F1`), so a
+      // waiter targeting `Restart` wakes with the committed fatal Quit outcome.
+      let action_satisfied = outcome.action >= min_action
+        || (outcome.action == ShutdownAction::Quit && outcome.exit_code != 0);
+      action_satisfied && outcome.handled_sequence >= min_sequence
     };
     let mut rx = self.subscribe_state();
     let waited = tokio::time::timeout(

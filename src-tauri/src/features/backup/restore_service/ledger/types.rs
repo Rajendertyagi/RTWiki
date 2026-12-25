@@ -163,6 +163,12 @@ pub struct RestoreOperationRecord {
   /// The generation the staged candidate carries and the restore commits.
   pub restored_generation: String,
   pub candidate_filename: Option<String>,
+  /// The planned pre-restore snapshot filename persisted during restore
+  /// acceptance before HTTP 202. Distinct from the verified preservation
+  /// artifact (`preserved_filename`, `preserved_sha256`, `preserved_size`),
+  /// which is recorded only after Step 13 creates and verifies the snapshot.
+  /// `None` only for historical v2 records migrated in place.
+  pub planned_preserved_filename: Option<String>,
   /// The exact preserved artifact (bare filename) and its identity.
   pub preserved_filename: Option<String>,
   pub preserved_sha256: Option<String>,
@@ -187,6 +193,7 @@ impl RestoreOperationRecord {
     original_generation: String,
     restored_generation: String,
     candidate_filename: Option<String>,
+    planned_preserved_filename: Option<String>,
     now: &str,
   ) -> Self {
     Self {
@@ -196,6 +203,7 @@ impl RestoreOperationRecord {
       original_generation,
       restored_generation,
       candidate_filename,
+      planned_preserved_filename,
       preserved_filename: None,
       preserved_sha256: None,
       preserved_size: None,

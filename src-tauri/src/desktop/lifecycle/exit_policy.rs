@@ -42,10 +42,15 @@ pub(crate) fn should_prevent_exit(
   }
 
   // Row 5: non-zero fatal exit code (e.g. `Some(1)` after fatal dialog
-  // dismissed and all owned resources settled) -> allow when `None` or
-  // `Finished(_)`.
-  if matches!(event_code, Some(code) if code != 0) {
-    return !matches!(state, None | Some(ShutdownState::Finished(_)));
+  // dismissed and all owned resources settled) -> allow ONLY when the
+  // coordinator/intent has committed fatal `Finished(Quit)` with a matching
+  // exit code (`F1`). Never allow `None` or `Finished(StopServer)`.
+  if let Some(code) = event_code.filter(|&c| c != 0) {
+    return !matches!(
+      state,
+      Some(ShutdownState::Finished(outcome))
+        if outcome.action == ShutdownAction::Quit && outcome.exit_code == code
+    );
   }
 
   // Rows 3, 6, 7: ordinary exit (`None`) or programmatic `app.exit(0)`

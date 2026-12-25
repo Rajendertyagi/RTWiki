@@ -44,6 +44,7 @@ async fn a_history_write_failure_refuses_the_next_restore() {
         "baseline".to_string(),
         "restored".to_string(),
         None,
+        Some("rtwiki.pre-restore-2026-01-01T00-00-00-000Zrtwiki.sqlite".to_string()),
         "2026-01-01T00:00:00.000Z",
       ))
       .expect("the well-formed row is written");

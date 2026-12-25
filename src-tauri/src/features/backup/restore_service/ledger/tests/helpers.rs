@@ -21,12 +21,16 @@ impl Drop for TempDir {
   }
 }
 
+pub(super) const FIXTURE_PRESERVED: &str =
+  "rtwiki.pre-restore-2026-12-22T00-00-00-000Zrtwiki.sqlite";
+
 pub(super) fn record(id: &str, stage: LedgerStage) -> RestoreOperationRecord {
   let mut record = RestoreOperationRecord::accepted(
     id.to_string(),
     "baseline".to_string(),
     format!("restored-{id}"),
     Some("rtwiki-backup-daily".to_string()),
+    Some(FIXTURE_PRESERVED.to_string()),
     "2026-12-22T00:00:00.000Z",
   );
   record.stage = stage;
@@ -35,7 +39,7 @@ pub(super) fn record(id: &str, stage: LedgerStage) -> RestoreOperationRecord {
   // bookkeeping, so give them that legal shape.
   if stage == LedgerStage::Succeeded {
     record.phase = ExecutionPhase::Verifying;
-    record.preserved_filename = Some("rtwiki.pre-restore-fixture.sqlite".to_string());
+    record.preserved_filename = Some(FIXTURE_PRESERVED.to_string());
     record.preserved_sha256 = Some("a".repeat(64));
     record.preserved_size = Some(1);
   }
@@ -45,13 +49,7 @@ pub(super) fn record(id: &str, stage: LedgerStage) -> RestoreOperationRecord {
 /// The durable preservation a restore records before it may copy.
 pub(super) fn preserve(ledger: &ControlLedger, id: &str) {
   ledger
-    .record_preservation(
-      id,
-      "rtwiki.pre-restore-fixture.sqlite",
-      &"a".repeat(64),
-      1,
-      "t",
-    )
+    .record_preservation(id, FIXTURE_PRESERVED, &"a".repeat(64), 1, "t")
     .expect("preserved identity");
 }
 

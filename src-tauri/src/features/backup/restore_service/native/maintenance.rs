@@ -5,7 +5,7 @@ use super::super::operation::JournalWorkerState;
 use super::super::staging::StagedCandidate;
 use super::super::verify::prove_database;
 use super::backup_io::{
-  backup_to_fresh_file, is_full, is_readonly, prove_original, run_backup, BackupStepOutcome,
+  backup_to_exclusive_new_file, is_full, is_readonly, prove_original, run_backup, BackupStepOutcome,
 };
 use super::leased_step;
 use super::NativeRestoreOutcome;
@@ -108,7 +108,7 @@ pub(super) fn run_maintenance(inputs: MaintenanceInputs) -> MaintenanceOutcome {
     //     pre-destructive until the snapshot's exact identity is recorded, so
     //     a failure here leaves an untouched original that startup can settle
     //     instead of demanding a recovery artifact that was never created.
-    if let Err(detail) = backup_to_fresh_file(
+    if let Err(detail) = backup_to_exclusive_new_file(
       maintenance.connection(),
       &pre_restore,
       retry_budget,

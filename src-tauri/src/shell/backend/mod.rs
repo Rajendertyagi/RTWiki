@@ -37,7 +37,8 @@ mod startup_cleanup;
 
 pub use embedded::{BackendStart, EmbeddedBackend};
 pub use options::{BackendError, BackendOptions};
-pub use start::start_backend;
+pub use start::{start_backend, start_backend_with_ownership, StartupFailure};
+pub use startup_cleanup::{StartupFailureOwnership, StartupOwnedResources};
 
 use crate::core::config::SHUTDOWN_DRAIN_TIMEOUT_MS;
 use std::time::Duration;

@@ -205,13 +205,7 @@ fn r3_a_valid_history_passes_validation() {
     .update_stage("op-1", LedgerStage::Preserving, None, "t2")
     .expect("preserving");
   ledger
-    .record_preservation(
-      "op-1",
-      "rtwiki.pre-restore-x.sqlite",
-      &"a".repeat(64),
-      10,
-      "t3",
-    )
+    .record_preservation("op-1", FIXTURE_PRESERVED, &"a".repeat(64), 10, "t3")
     .expect("preserved");
   ledger
     .update_stage("op-1", LedgerStage::Restoring, None, "t4")

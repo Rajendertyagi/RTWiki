@@ -125,6 +125,21 @@ pub enum LifecycleState {
   Closed,
 }
 
+/// Outcome of waiting for a detached DB worker thread to exit (`F2`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DetachedWait {
+  /// The worker is no longer detached (`Closed`, `Running`, or `FencedOpen`).
+  Settled,
+  /// The detached worker thread has exited and its `JoinHandle` is ready to be
+  /// joined via [`DbWorker::close`] to confirm closure.
+  ReadyToJoin,
+  /// The detached worker thread is still running after the wait timeout.
+  TimedOut,
+  /// The worker is in `DetachedUnconfirmed` (join lost to panic); callers must
+  /// never busy-loop or authorize exit.
+  Unconfirmed,
+}
+
 /// Every mutable slot of one worker handle, shared through an `Arc`.
 ///
 /// The `Arc` is what makes lifecycle transitions cancellation-safe: a
@@ -132,7 +147,7 @@ pub enum LifecycleState {
 /// core, so dropping or aborting the outer async future at an `.await`
 /// cannot strand the lifecycle in `Closing`/`Reopening` - the blocking task
 /// keeps running and settles the state itself (see the RAII guards in
-/// `handle.rs`).
+/// `handle/lifecycle.rs`).
 ///
 /// Lock order: `lifecycle` first, then `last_close`, `sender`, `handle`,
 /// `detached_close` and `spec`. Every transition that touches more than one of
@@ -148,8 +163,8 @@ struct WorkerCore {
   /// Set to `true` by the worker thread's exit drop guard right before
   /// notifying `lifecycle_changed`, and reset to `false` on each spawn. Lets a
   /// `Pending(DbWorkerDetached)` waiter distinguish "detached thread still
-  /// running" from "detached thread exited and its `done_rx` is ready to
-  /// settle" without losing a wakeup (`GC-H1`).
+  /// running" from "detached thread exited and its `JoinHandle` is ready to
+  /// join" without losing a wakeup (`GC-H1`, `F2`).
   thread_exited: Arc<std::sync::atomic::AtomicBool>,
   /// Actual close result recorded by the blocking join task across all close,
   /// reopen, and detached-settlement paths, and cleared only after a
@@ -157,12 +172,11 @@ struct WorkerCore {
   last_close: Mutex<Option<CloseResult>>,
   sender: Mutex<Option<mpsc::Sender<Job>>>,
   handle: Mutex<Option<WorkerThread>>,
-  /// Completion channel of a close that timed out. The detached thread still
-  /// owns the connection until it reports here, so a later close or reopen
-  /// waits on this instead of spawning a second owner of the same database
-  /// file. Taken out of the mutex while waiting and put back on timeout, so
-  /// it is never received from twice.
-  detached_close: Mutex<Option<std::sync::mpsc::Receiver<FullSaveResult>>>,
+  /// Retained `JoinHandle` and completion channel of a close that timed out
+  /// (or a cancelled join/spawn). The detached thread still owns the
+  /// connection until `handle.join()` confirms its exit, so a later close or
+  /// reopen joins this `WorkerThread` instead of spawning a second owner.
+  detached_close: Mutex<Option<WorkerThread>>,
   spec: Mutex<Option<WorkerSpec>>,
 }
 

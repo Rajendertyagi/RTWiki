@@ -1,7 +1,9 @@
 use super::super::candidate::resolve_backup_candidate;
 use super::super::gate::{restore_gate, RestoreGate};
 use super::super::ledger::{ControlLedger, LedgerStage, RestoreOperationRecord};
-use super::super::types::{RestoreFailure, RestoreOutcome};
+use super::super::types::{
+  is_valid_pre_restore_filename, unique_pre_restore_path, RestoreFailure, RestoreOutcome,
+};
 use super::registry::{lock_registry, record_completed_status};
 use super::state::{
   now_string, BeginRestoreError, RestoreOperation, RestoreSettlement, RestoreStage,
@@ -33,12 +35,17 @@ pub async fn accept_restore_operation(
   candidate_filename: Option<String>,
 ) -> Result<RestoreOperationRecord, BeginRestoreError> {
   let mut no_lease = None;
+  let planned_preserved_filename = unique_pre_restore_path(&data_dir, chrono::Utc::now())
+    .file_name()
+    .map(|name| name.to_string_lossy().into_owned())
+    .unwrap_or_default();
   accept_restore_operation_with_lease(
     gate,
     worker,
     data_dir,
     operation,
     candidate_filename,
+    planned_preserved_filename,
     &mut no_lease,
   )
   .await
@@ -50,6 +57,7 @@ pub(crate) async fn accept_restore_operation_with_lease(
   data_dir: PathBuf,
   operation: &Arc<RestoreOperation>,
   candidate_filename: Option<String>,
+  planned_preserved_filename: String,
   lease: &mut Option<BackupGuard>,
 ) -> Result<RestoreOperationRecord, BeginRestoreError> {
   if let Some(name) = &candidate_filename {
@@ -58,6 +66,13 @@ pub(crate) async fn accept_restore_operation_with_lease(
         filename: name.clone(),
       });
     }
+  }
+  if !is_valid_pre_restore_filename(&planned_preserved_filename) {
+    return Err(BeginRestoreError::HistoryUnavailable {
+      detail: format!(
+        "the planned preservation filename '{planned_preserved_filename}' does not match the pre-restore naming convention"
+      ),
+    });
   }
   if let Some(detail) = lock_registry().history_failure(&data_dir) {
     return Err(BeginRestoreError::HistoryUnavailable { detail });
@@ -121,6 +136,7 @@ pub(crate) async fn accept_restore_operation_with_lease(
     original,
     operation.target_generation().to_string(),
     candidate_filename,
+    Some(planned_preserved_filename),
     &now_string(),
   );
   let record_for_write = record.clone();

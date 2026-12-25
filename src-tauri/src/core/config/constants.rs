@@ -136,11 +136,17 @@ pub const RESTORE_CONTROL_FILENAME: &str = "restore-control.sqlite";
 /// last committed as; an absent row is the baseline (no restore has run).
 pub const SETTINGS_KEY_RESTORE_GENERATION: &str = "restore.generation";
 
+/// Previous control-ledger schema version supported for transactional upgrade
+/// into [`RESTORE_CONTROL_SCHEMA_VERSION`].
+pub const RESTORE_CONTROL_SCHEMA_VERSION_V2: i64 = 2;
+
 /// Control-ledger schema version, stored in the ledger's `PRAGMA user_version`.
 /// An unknown version is refused, never guessed at. Version 2 added the durable
 /// execution `phase` (never overwritten by a terminal write) and the
-/// exceptional-recovery manifest.
-pub const RESTORE_CONTROL_SCHEMA_VERSION: i64 = 2;
+/// exceptional-recovery manifest. Version 3 added `planned_preserved_filename`,
+/// persisted during restore acceptance before HTTP 202 and distinct from the
+/// verified preservation artifact identity.
+pub const RESTORE_CONTROL_SCHEMA_VERSION: i64 = 3;
 
 /// How many terminal restore operations the control ledger retains. Only
 /// terminal rows are pruned: an unresolved operation is never forgotten.

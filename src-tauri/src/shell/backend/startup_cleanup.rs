@@ -1,15 +1,16 @@
-//! Bounded startup-failure resource settlement (`GC-C1`).
+//! Startup-failure resource settlement with explicit ownership (`GC-C1`, `F3`).
 //!
 //! Tracks every owned resource created across the startup phases. On failure at
 //! any phase, [`StartupOwnedResources::settle_on_failure`] drains every created
-//! resource within a bounded per-resource budget, continuing best-effort across
-//! remaining resources if one is wedged, and returns an explicit error if any
-//! resource did not settle before its deadline.
+//! resource, continuing event-driven cleanup across recoverable timeouts while
+//! halting immediately on non-recoverable states (`CoordinatorFailed` or
+//! `DetachedUnconfirmed`) and returning explicit ownership so unsettled
+//! resources are never dropped or mistaken for settled.
 
 use super::listener::ListenerControl;
 use super::options::BackendError;
 use super::LISTENER_DRAIN_TIMEOUT;
-use crate::core::db::DbWorker;
+use crate::core::db::{DbWorker, DetachedWait};
 use crate::core::logging::SharedLogger;
 use crate::core::shutdown_intent::ShutdownAction;
 use crate::documents::worker::{ParserRetireResult, ParserWorkerPool};
@@ -18,19 +19,43 @@ use serde_json::json;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// Bounded per-resource budget for draining owned resources on startup failure
-/// (`GC-C1`). Prevents a wedged resource from hanging startup failure forever
-/// while still attempting best-effort teardown of every remaining resource.
+/// Bounded per-resource slice for draining owned resources on startup failure
+/// (`GC-C1`, `F3`).
 const STARTUP_SETTLE_BUDGET: Duration = Duration::from_secs(30);
 const STARTUP_SETTLE_SLICE: Duration = Duration::from_millis(250);
 
-/// Tracks every owned resource created across the startup phases (`GC-C1`).
-pub(super) struct StartupOwnedResources {
+/// Explicit ownership outcome of startup-failure cleanup (`F3`).
+pub enum StartupFailureOwnership {
+  /// Every created startup resource settled and the logger closed cleanly.
+  Settled,
+  /// The persistent lifecycle coordinator still owns the remaining resources
+  /// (for example after `CoordinatorFailed`); the caller must retain
+  /// [`Lifecycle`] and never authorize exit while it owns work.
+  CoordinatorOwned(Lifecycle),
+  /// Non-coordinator resources (listener, DB worker, parser pool, logger)
+  /// could not be confirmed settled; retained explicitly so nothing is dropped.
+  Unsettled(Box<StartupOwnedResources>),
+}
+
+/// Tracks every owned resource created across the startup phases (`GC-C1`, `F3`).
+pub struct StartupOwnedResources {
   pub(super) logger: Option<SharedLogger>,
   pub(super) worker: Option<Arc<DbWorker>>,
   pub(super) parser_pool: Option<Arc<ParserWorkerPool>>,
   pub(super) listener: Option<Arc<ListenerControl>>,
   pub(super) lifecycle: Option<Lifecycle>,
+}
+
+enum SettleStep {
+  Settled,
+  Pending {
+    detail: String,
+    remaining: StartupOwnedResources,
+  },
+  NonRecoverable {
+    detail: String,
+    ownership: StartupFailureOwnership,
+  },
 }
 
 impl StartupOwnedResources {
@@ -44,52 +69,99 @@ impl StartupOwnedResources {
     }
   }
 
+  /// Whether any created startup resource is still held unsettled (`F3`).
+  pub fn has_owned_work(&self) -> bool {
+    self.lifecycle.is_some()
+      || self.listener.is_some()
+      || self.worker.is_some()
+      || self.parser_pool.is_some()
+      || self.logger.is_some()
+  }
+
   /// Drains all owned resources until every created resource genuinely settles
-  /// (`GC-C1`, `C-02`). Never abandons or drops unsettled resources on a
-  /// per-slice budget expiration, so `BackendEntry::Failed` is never published
-  /// while live resources remain owned.
-  pub(super) async fn settle_on_failure(mut self) -> Result<(), String> {
+  /// or reaches a non-recoverable unsettled state (`GC-C1`, `C-02`, `F3`).
+  ///
+  /// - Recoverable timeouts keep waiting so live resources are never dropped.
+  /// - Non-recoverable failures (`CoordinatorFailed` or `DetachedUnconfirmed`)
+  ///   stop immediately and return explicit [`StartupFailureOwnership`] so the
+  ///   caller retains ownership and never authorizes process exit.
+  pub(super) async fn settle_on_failure(mut self) -> (Option<String>, StartupFailureOwnership) {
     loop {
-      match self
-        .settle_on_failure_with_budget(STARTUP_SETTLE_BUDGET)
-        .await
-      {
-        Ok(()) => return Ok(()),
-        Err((detail, remaining)) => {
+      match self.settle_step(STARTUP_SETTLE_BUDGET).await {
+        SettleStep::Settled => return (None, StartupFailureOwnership::Settled),
+        SettleStep::Pending { detail, remaining } => {
           log::warn!(
             "Startup failure settlement still pending after {}ms ({detail}); continuing wait",
             STARTUP_SETTLE_BUDGET.as_millis()
           );
           self = remaining;
         }
+        SettleStep::NonRecoverable { detail, ownership } => {
+          return (Some(detail), ownership);
+        }
       }
     }
   }
 
   /// Drains all owned resources with an explicit per-resource `budget`
-  /// (`GC-C1`, `C-02`). If any resource does not settle before its deadline,
-  /// retains ownership of all unsettled resources (never dropping them),
-  /// continues best-effort teardown of remaining owned resources, logs the
-  /// incomplete settlement without closing the logger, and returns
-  /// `Err((detail, self))`.
+  /// (`GC-C1`, `C-02`). Used by tests to verify bounded per-slice behavior and
+  /// resource retention without abandoning unsettled resources.
+  #[cfg(test)]
   pub(super) async fn settle_on_failure_with_budget(
-    mut self,
+    self,
     budget: Duration,
   ) -> Result<(), (String, Self)> {
+    match self.settle_step(budget).await {
+      SettleStep::Settled => Ok(()),
+      SettleStep::Pending { detail, remaining } => Err((detail, remaining)),
+      SettleStep::NonRecoverable { detail, ownership } => {
+        let mut remaining = Self::new();
+        match ownership {
+          StartupFailureOwnership::Settled => return Ok(()),
+          StartupFailureOwnership::CoordinatorOwned(lifecycle) => {
+            remaining.lifecycle = Some(lifecycle);
+          }
+          StartupFailureOwnership::Unsettled(owned) => {
+            remaining = *owned;
+          }
+        }
+        Err((detail, remaining))
+      }
+    }
+  }
+
+  async fn settle_step(mut self, budget: Duration) -> SettleStep {
     let mut unsettled: Vec<&'static str> = Vec::new();
+    let mut non_recoverable = false;
 
     if let Some(lifecycle) = self.lifecycle.take() {
       // Once the persistent coordinator exists, it owns worker, schedule,
       // listener, parser pool, and logger teardown. Publish `StartupSettling`
-      // and request `StopServer` (not `Quit`, so an ordinary backend startup
-      // failure never triggers a desktop app exit — `C-02`).
+      // (without overwriting `CoordinatorFailed` or `Finished`) and request
+      // `StopServer` so an ordinary startup failure never triggers desktop Quit.
       lifecycle.enter_startup_settling();
       match lifecycle
         .request_shutdown(ShutdownAction::StopServer, budget)
         .await
       {
-        ShutdownWait::Finished(_) => return Ok(()),
-        ShutdownWait::TimedOut | ShutdownWait::CoordinatorFailed(_) => {
+        ShutdownWait::Finished(_) => return SettleStep::Settled,
+        ShutdownWait::CoordinatorFailed(detail) => {
+          if let Some(logger) = self.logger.as_ref() {
+            logger.error(
+              "Startup failure cleanup halted: lifecycle coordinator failed",
+              &[
+                ("event", json!("startup_settlement_coordinator_failed")),
+                ("detail", json!(detail)),
+              ],
+            );
+            logger.flush();
+          }
+          return SettleStep::NonRecoverable {
+            detail: format!("lifecycle coordinator failed: {detail}"),
+            ownership: StartupFailureOwnership::CoordinatorOwned(lifecycle),
+          };
+        }
+        ShutdownWait::TimedOut => {
           unsettled.push("lifecycle coordinator");
           self.lifecycle = Some(lifecycle);
           if let Some(logger) = self.logger.as_ref() {
@@ -104,7 +176,10 @@ impl StartupOwnedResources {
             budget.as_millis(),
             unsettled.join(", ")
           );
-          return Err((detail, self));
+          return SettleStep::Pending {
+            detail,
+            remaining: self,
+          };
         }
       }
     }
@@ -149,9 +224,16 @@ impl StartupOwnedResources {
         if wait_rem.is_zero() {
           break;
         }
-        let _ = worker
+        match worker
           .wait_for_detached_exit(wait_rem.min(STARTUP_SETTLE_SLICE))
-          .await;
+          .await
+        {
+          DetachedWait::Settled | DetachedWait::ReadyToJoin | DetachedWait::TimedOut => {}
+          DetachedWait::Unconfirmed => {
+            non_recoverable = true;
+            break;
+          }
+        }
       }
       if !closed {
         unsettled.push("database worker");
@@ -185,7 +267,7 @@ impl StartupOwnedResources {
         logger.flush();
         logger.close();
       }
-      Ok(())
+      SettleStep::Settled
     } else {
       let detail = format!(
         "unsettled startup resources after {}ms: {}",
@@ -202,18 +284,28 @@ impl StartupOwnedResources {
         );
         logger.flush();
       }
-      Err((detail, self))
+      if non_recoverable {
+        SettleStep::NonRecoverable {
+          detail,
+          ownership: StartupFailureOwnership::Unsettled(Box::new(self)),
+        }
+      } else {
+        SettleStep::Pending {
+          detail,
+          remaining: self,
+        }
+      }
     }
   }
 }
 
-pub(super) fn finish_startup_failure(
+pub(super) fn combine_startup_failure(
   error: BackendError,
-  settle: Result<(), String>,
+  cleanup_detail: Option<String>,
 ) -> BackendError {
-  match settle {
-    Ok(()) => error,
-    Err(detail) => {
+  match cleanup_detail {
+    None => error,
+    Some(detail) => {
       BackendError::Lifecycle(format!("{error}; startup cleanup incomplete: {detail}"))
     }
   }

@@ -101,7 +101,7 @@ async fn start_worker(temp: &TempDir) -> DbWorker {
 }
 
 async fn shutdown(worker: DbWorker) {
-  let result = worker.shutdown(Duration::from_secs(5)).await;
+  let result = worker.close(Duration::from_secs(5)).await.full_save;
   assert!(result.ok, "clean shutdown: {result:?}");
 }
 

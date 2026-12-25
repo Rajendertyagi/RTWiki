@@ -393,3 +393,78 @@ async fn startup_failure_retains_unsettled_lifecycle_and_does_not_request_quit()
   assert!(worker.is_shutdown());
   let _ = std::fs::remove_dir_all(&base);
 }
+
+/// `F3`: when the lifecycle coordinator is in `CoordinatorFailed`,
+/// `settle_on_failure` halts immediately (never spinning forever), preserves
+/// `CoordinatorFailed`, and returns `StartupFailureOwnership::CoordinatorOwned`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn startup_failure_halts_on_coordinator_failed_and_returns_coordinator_owned() {
+  use super::startup_cleanup::{StartupFailureOwnership, StartupOwnedResources};
+  use crate::core::config::RuntimePaths;
+  use crate::core::db::DbWorker;
+  use crate::core::logging::create_console_logger;
+  use crate::shell::lifecycle::ShutdownState;
+  use std::sync::Arc;
+
+  let base = std::env::temp_dir().join(format!(
+    "rtwiki-startup-coord-failed-{}",
+    uuid::Uuid::new_v4()
+  ));
+  let paths = RuntimePaths::from_base(&base, true);
+  let logger = create_console_logger();
+  let worker = Arc::new(
+    DbWorker::start(
+      paths.database_path.clone(),
+      paths.attachments_dir.clone(),
+      logger.clone(),
+    )
+    .await
+    .expect("start db worker"),
+  );
+  let mut opts = crate::shell::lifecycle::LifecycleOptions::new(
+    paths.data_dir.clone(),
+    Arc::clone(&worker),
+    logger.clone(),
+    "127.0.0.1",
+    0,
+  );
+  let rg = crate::features::backup::RestoreGate::new();
+  opts.restore_gate = Some(rg.clone());
+  opts.backup_gate = Some(crate::features::backup::BackupGate::with_restore_gate(rg));
+  let lifecycle = match crate::shell::lifecycle::Lifecycle::start(opts)
+    .await
+    .expect("start lifecycle")
+  {
+    crate::shell::lifecycle::StartupOutcome::Started { lifecycle, .. } => *lifecycle,
+    crate::shell::lifecycle::StartupOutcome::ExistingInstance { .. } => {
+      panic!("unexpected existing instance")
+    }
+  };
+  lifecycle.fail_coordinator_for_test("injected startup coordinator failure");
+
+  let mut owned = StartupOwnedResources::new();
+  owned.lifecycle = Some(lifecycle);
+  owned.logger = Some(logger);
+
+  let (detail, ownership) = owned.settle_on_failure().await;
+  assert!(
+    detail
+      .as_deref()
+      .is_some_and(|d| d.contains("coordinator failed")),
+    "expected coordinator failure detail, got {detail:?}"
+  );
+  match ownership {
+    StartupFailureOwnership::CoordinatorOwned(returned) => {
+      assert!(matches!(
+        returned.state(),
+        ShutdownState::CoordinatorFailed { ref detail }
+          if detail == "injected startup coordinator failure"
+      ));
+      assert!(returned.has_owned_work());
+    }
+    _ => panic!("expected StartupFailureOwnership::CoordinatorOwned"),
+  }
+
+  let _ = worker.close(Duration::from_secs(5)).await;
+  let _ = std::fs::remove_dir_all(&base);
+}

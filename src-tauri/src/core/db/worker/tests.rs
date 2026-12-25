@@ -438,13 +438,14 @@ fn join_bounded_times_out_without_polling() {
     started.elapsed() < Duration::from_millis(200),
     "join_bounded returned at the deadline, not after the worker finished"
   );
-  // The completion channel survives the timeout, so the caller can still
-  // observe the detached thread instead of losing it.
-  let detached = detached.expect("the completion channel is kept on timeout");
-  let reported = detached
-    .recv_timeout(Duration::from_secs(5))
-    .expect("the detached thread reports its full save");
-  assert!(reported.ok);
+  // Both the JoinHandle and completion channel survive the timeout (`F2`),
+  // so a subsequent join confirms termination instead of losing the handle.
+  let (retained_handle, retained_done) = detached.expect("WorkerThread is kept on timeout");
+  let (settled, still_detached) =
+    super::thread::join_bounded(retained_handle, retained_done, Duration::from_secs(5));
+  assert!(settled.closed, "retained JoinHandle settles cleanly");
+  assert!(settled.full_save.ok);
+  assert!(still_detached.is_none());
 }
 
 /// `GC-H1`: a detached worker thread signals `wait_for_detached_exit` via its
@@ -494,9 +495,10 @@ async fn detached_worker_exit_wakes_waiter_immediately_and_settles_close() {
   release_tx.send(()).expect("release held job");
   held.await.expect("held task joins").expect("held job ok");
 
-  assert!(
+  assert_eq!(
     waiter.await.expect("waiter joins"),
-    "detached worker drop guard must wake wait_for_detached_exit"
+    super::DetachedWait::ReadyToJoin,
+    "detached worker drop guard must wake wait_for_detached_exit as ReadyToJoin"
   );
 
   let settled = worker.close(Duration::from_secs(5)).await;
@@ -550,7 +552,7 @@ async fn last_close_preserves_degraded_outcome_and_never_fabricates_success() {
 }
 
 #[tokio::test]
-async fn detached_unconfirmed_parks_wait_for_detached_exit_without_spinning() {
+async fn detached_unconfirmed_reports_unconfirmed_and_parks_on_lifecycle_wait() {
   let dir = temp_root("detached-unconfirmed-park");
   let worker = start_worker(&dir).await;
 
@@ -563,17 +565,25 @@ async fn detached_unconfirmed_parks_wait_for_detached_exit_without_spinning() {
     *state = LifecycleState::DetachedUnconfirmed;
   }
 
-  let started = std::time::Instant::now();
-  let settled = worker
-    .wait_for_detached_exit(Duration::from_millis(60))
-    .await;
-  assert!(
-    !settled,
-    "DetachedUnconfirmed must not report settled before thread exit"
+  assert_eq!(
+    worker
+      .wait_for_detached_exit(Duration::from_millis(60))
+      .await,
+    super::DetachedWait::Unconfirmed,
+    "DetachedUnconfirmed must be reported explicitly so callers never spin or authorize exit"
   );
+
+  // Parking on wait_for_lifecycle_change waits until timeout without spinning.
+  let started = std::time::Instant::now();
+  let changed = worker
+    .wait_for_lifecycle_change(Duration::from_millis(60), |state| {
+      state != LifecycleState::DetachedUnconfirmed
+    })
+    .await;
+  assert!(!changed);
   assert!(
     started.elapsed() >= Duration::from_millis(40),
-    "wait_for_detached_exit must park instead of spinning: {:?}",
+    "wait_for_lifecycle_change must park instead of spinning: {:?}",
     started.elapsed()
   );
 

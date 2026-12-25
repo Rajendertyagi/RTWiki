@@ -80,6 +80,7 @@ pub(super) fn unresolved_record(
     original.to_string(),
     restored.to_string(),
     Some("rtwiki-backup-daily".to_string()),
+    None,
     "2026-01-01T00:00:00.000Z",
   );
   let (size, sha256) =

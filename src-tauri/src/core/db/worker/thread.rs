@@ -214,14 +214,12 @@ pub(super) fn spawn_thread(
   (sender, handle, startup_rx, done_rx)
 }
 
-/// A bounded wait for a worker thread: the close outcome, plus the thread's
-/// completion channel when it did not finish in time. The caller keeps the
-/// channel to observe the detached thread later (it must never be received
-/// from twice); on success it is consumed and `None` is returned.
-pub(super) type BoundedJoin = (
-  CloseResult,
-  Option<std::sync::mpsc::Receiver<FullSaveResult>>,
-);
+/// A bounded wait for a worker thread: the close outcome, plus the retained
+/// [`WorkerThread`](super::WorkerThread) (`JoinHandle` + completion channel)
+/// when it did not finish in time. Closure is confirmed only after
+/// `handle.join()` completes; on timeout both the handle and channel are
+/// returned intact so a later close can join the thread (`F2`).
+pub(super) type BoundedJoin = (CloseResult, Option<super::WorkerThread>);
 
 /// The shared timeout outcome: the thread is detached and still running.
 fn close_timed_out(deadline: Duration) -> CloseResult {
@@ -236,9 +234,9 @@ fn close_timed_out(deadline: Duration) -> CloseResult {
 
 /// Waits for the worker thread at most `deadline`, returning whether it
 /// finished. Waiting uses the thread's own completion channel, so no polling
-/// is needed. On timeout the handle is dropped, which detaches the thread; it
-/// still drains and closes on its own, and the returned channel lets the
-/// caller wait for that.
+/// is needed. Closure is confirmed strictly by `handle.join()`. On timeout
+/// the full `(handle, done)` pair is returned so the thread is never detached
+/// without a retained join handle (`F2`).
 pub(super) fn join_bounded(
   handle: std::thread::JoinHandle<FullSaveResult>,
   done: std::sync::mpsc::Receiver<FullSaveResult>,
@@ -255,9 +253,11 @@ pub(super) fn join_bounded(
         None,
       )
     }
-    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => (close_timed_out(deadline), Some(done)),
+    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+      (close_timed_out(deadline), Some((handle, done)))
+    }
     // The thread died before reporting (startup failure or a panic): join it
-    // to collect the outcome instead of waiting forever.
+    // to confirm termination and collect the outcome instead of waiting forever.
     Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
       let full_save = handle.join().unwrap_or_else(|_| {
         FullSaveResult::failure("database worker thread panicked during shutdown")
@@ -270,36 +270,6 @@ pub(super) fn join_bounded(
         None,
       )
     }
-  }
-}
-
-/// Waits at most `deadline` for an already-detached close to report. The
-/// thread still owns the connection until it sends, so a timeout hands the
-/// channel back instead of dropping it: the caller can wait again later.
-pub(super) fn wait_for_detached(
-  done: std::sync::mpsc::Receiver<FullSaveResult>,
-  deadline: Duration,
-) -> BoundedJoin {
-  match done.recv_timeout(deadline) {
-    Ok(full_save) => (
-      CloseResult {
-        full_save,
-        closed: true,
-      },
-      None,
-    ),
-    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => (close_timed_out(deadline), Some(done)),
-    // The thread exited without reporting (startup failure or a panic):
-    // nothing owns the connection any more, so the close counts as finished.
-    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => (
-      CloseResult {
-        full_save: FullSaveResult::failure(
-          "database worker exited without reporting its full save",
-        ),
-        closed: true,
-      },
-      None,
-    ),
   }
 }
 

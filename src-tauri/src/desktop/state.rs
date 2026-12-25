@@ -2,9 +2,9 @@ use super::settings::CloseBehavior;
 use crate::core::config::{RuntimePaths, DEFAULT_PORT};
 use crate::core::shutdown_intent::{ShutdownAction, ShutdownIntent};
 use crate::geom::GeometrySaver;
-use crate::shell::backend::EmbeddedBackend;
+use crate::shell::backend::{EmbeddedBackend, StartupOwnedResources};
 use crate::shell::lifecycle::{
-  ShutdownExitClass, ShutdownOutcome, ShutdownState, StartupRecoveryGate,
+  Lifecycle, ShutdownExitClass, ShutdownOutcome, ShutdownState, StartupRecoveryGate,
 };
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Condvar, Mutex};
@@ -20,7 +20,7 @@ pub(crate) enum ClosePromptClaim {
   Unavailable,
 }
 
-/// What the backend startup thread published for the rest of the shell.
+/// What the backend startup thread published for the rest of the shell (`F3`).
 #[derive(Clone)]
 pub(crate) enum BackendEntry {
   /// The in-process Rust backend owns the listener.
@@ -28,12 +28,35 @@ pub(crate) enum BackendEntry {
   /// Another RTWiki already answers; this shell shows it but never owns,
   /// stops or restarts it.
   Borrowed { url: String },
-  /// Startup failed; the message is already user-facing and all owned
-  /// resources were settled before publishing.
-  Failed(String),
+  /// Startup failed and every created resource was confirmed settled.
+  FailedSettled(String),
+  /// Startup failed while the persistent lifecycle coordinator still owns
+  /// resources (for example after `CoordinatorFailed`).
+  FailedCoordinatorOwned {
+    message: String,
+    lifecycle: Lifecycle,
+  },
+  /// Startup failed with non-coordinator resources still unsettled; retained
+  /// explicitly so nothing is dropped and exit is never authorized.
+  FailedUnsettled {
+    message: String,
+    resources: Arc<Mutex<Option<StartupOwnedResources>>>,
+  },
   /// The startup finished while the shell was quitting (or recovery chose
   /// quit) and all owned resources were settled before publishing.
   Stopped,
+}
+
+impl BackendEntry {
+  /// User-facing startup failure message for any failed startup variant.
+  pub(crate) fn failure_message(&self) -> Option<&str> {
+    match self {
+      Self::FailedSettled(message)
+      | Self::FailedCoordinatorOwned { message, .. }
+      | Self::FailedUnsettled { message, .. } => Some(message.as_str()),
+      Self::Running(_) | Self::Borrowed { .. } | Self::Stopped => None,
+    }
+  }
 }
 
 /// One-shot publication of the backend startup result with a condvar so the
@@ -202,43 +225,61 @@ pub(crate) struct ShellState {
 
 impl ShellState {
   /// Deterministic single source for whether this shell still holds unsettled
-  /// owned backend resources (`GC-C1`, `exit_policy`).
+  /// owned backend resources (`GC-C1`, `F3`, `exit_policy`).
   ///
   /// - `None` (startup still in progress) => `true`
   /// - `Running(backend)` => `backend.has_owned_work()`
-  /// - `Borrowed` / `Failed` / `Stopped` => `false` (startup settled resources)
+  /// - `FailedCoordinatorOwned { lifecycle, .. }` => `lifecycle.has_owned_work()`
+  /// - `FailedUnsettled { resources, .. }` => `true` while resources remain
+  /// - `Borrowed` / `FailedSettled` / `Stopped` => `false`
   pub(crate) fn has_owned_work(&self) -> bool {
     match self.backend.try_get() {
       None => true,
       Some(BackendEntry::Running(backend)) => backend.has_owned_work(),
-      Some(BackendEntry::Borrowed { .. } | BackendEntry::Failed(_) | BackendEntry::Stopped) => {
-        false
-      }
+      Some(BackendEntry::FailedCoordinatorOwned { lifecycle, .. }) => lifecycle.has_owned_work(),
+      Some(BackendEntry::FailedUnsettled { resources, .. }) => resources
+        .lock()
+        .map(|guard| {
+          guard
+            .as_ref()
+            .is_some_and(StartupOwnedResources::has_owned_work)
+        })
+        .unwrap_or(true),
+      Some(
+        BackendEntry::Borrowed { .. } | BackendEntry::FailedSettled(_) | BackendEntry::Stopped,
+      ) => false,
     }
   }
 
-  /// Effective `ShutdownState` projection for `should_prevent_exit`:
+  /// Effective `ShutdownState` projection for `should_prevent_exit` (`F1`, `F3`):
   /// - `Running(backend)` => coordinator's live `ShutdownState`
+  /// - `FailedCoordinatorOwned { lifecycle, .. }` => coordinator's live `ShutdownState`
+  /// - `FailedUnsettled` => `None` (unsettled resources never authorize exit)
   /// - `Borrowed` / `Stopped` with committed exit => `Finished(action, Clean)`
-  /// - `Failed` with committed exit => `Finished(action, Recoverable)`
+  /// - `FailedSettled` with committed exit => `Finished(action, Recoverable)`
   ///   (`full_save_ok: None` because no owned backend/DB ever ran)
   /// - Otherwise => `None`
   pub(crate) fn effective_shutdown_state(&self) -> Option<ShutdownState> {
     match self.backend.try_get() {
       Some(BackendEntry::Running(backend)) => Some(backend.shutdown_state()),
+      Some(BackendEntry::FailedCoordinatorOwned { lifecycle, .. }) => Some(lifecycle.state()),
+      Some(BackendEntry::FailedUnsettled { .. }) | None => None,
       Some(
-        entry @ (BackendEntry::Borrowed { .. } | BackendEntry::Failed(_) | BackendEntry::Stopped),
+        entry @ (BackendEntry::Borrowed { .. }
+        | BackendEntry::FailedSettled(_)
+        | BackendEntry::Stopped),
       ) => {
         if self.shutdown_intent.is_exit_committed() {
           let snap = self.shutdown_intent.snapshot();
           let exit_class = match entry {
-            BackendEntry::Failed(_) => ShutdownExitClass::Recoverable,
+            BackendEntry::FailedSettled(_) => ShutdownExitClass::Recoverable,
             _ => ShutdownExitClass::Clean,
           };
           Some(ShutdownState::Finished(ShutdownOutcome {
             action: snap.action.unwrap_or(ShutdownAction::Quit),
             exit_class,
             handled_sequence: snap.sequence,
+            exit_code: if snap.fatal { 1 } else { 0 },
             full_save_ok: None,
             detail: None,
           }))
@@ -246,7 +287,6 @@ impl ShellState {
           None
         }
       }
-      None => None,
     }
   }
 }

@@ -1,5 +1,5 @@
 use super::super::ledger::{ControlLedger, ManifestEntry};
-use super::super::native::backup_to_fresh_file;
+use super::super::native::restore_into_destination_file;
 use super::super::types::with_suffix;
 use super::{timestamp, LIVE_DATABASE_SUFFIXES, LIVE_PATH_QUARANTINE_SUBDIR};
 use crate::core::config::DATABASE_FILENAME;
@@ -259,7 +259,7 @@ pub(super) fn verify_manifest(directory: &Path, manifest: &[ManifestEntry]) -> R
 pub(super) fn restore_snapshot_into(preserved: &Path, destination: &Path) -> Result<(), String> {
   let source = Connection::open_with_flags(preserved, OpenFlags::SQLITE_OPEN_READ_ONLY)
     .map_err(|err| format!("the recorded database cannot be opened: {err}"))?;
-  backup_to_fresh_file(
+  restore_into_destination_file(
     &source,
     destination,
     std::time::Duration::from_millis(crate::core::config::RESTORE_BACKUP_RETRY_BUDGET_MS),

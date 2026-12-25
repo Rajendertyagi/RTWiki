@@ -120,6 +120,45 @@ pub fn open_control_connection(path: &Path, writable: bool) -> Result<Connection
   }
 }
 
+/// Exact column set of schema version 2, validated before in-place upgrade.
+pub(super) const V2_COLUMNS: [&str; 15] = [
+  "operation_id",
+  "stage",
+  "original_generation",
+  "restored_generation",
+  "candidate_filename",
+  "preserved_filename",
+  "preserved_sha256",
+  "preserved_size",
+  "quarantine_filename",
+  "manifest",
+  "detail",
+  "created_at",
+  "updated_at",
+  "phase",
+  "recovery_manifest",
+];
+
+/// Exact column set of schema version 3.
+pub(super) const V3_COLUMNS: [&str; 16] = [
+  "operation_id",
+  "stage",
+  "original_generation",
+  "restored_generation",
+  "candidate_filename",
+  "preserved_filename",
+  "preserved_sha256",
+  "preserved_size",
+  "quarantine_filename",
+  "manifest",
+  "detail",
+  "created_at",
+  "updated_at",
+  "phase",
+  "recovery_manifest",
+  "planned_preserved_filename",
+];
+
 /// The one table. `manifest` is JSON text of [`ManifestEntry`] values; every
 /// other column is a scalar already displayed by the status API.
 pub(super) const CREATE_OPERATIONS_TABLE: &str = "\
@@ -138,8 +177,33 @@ pub(super) const CREATE_OPERATIONS_TABLE: &str = "\
     created_at TEXT NOT NULL,\n\
     updated_at TEXT NOT NULL,\n\
     phase TEXT NOT NULL,\n\
-    recovery_manifest TEXT\n\
+    recovery_manifest TEXT,\n\
+    planned_preserved_filename TEXT\n\
   )";
+
+/// Verifies that `restore_operations` has the exact expected column set (no
+/// missing or unexpected columns).
+pub(super) fn validate_schema_columns(conn: &Connection, expected: &[&str]) -> Result<(), String> {
+  let mut stmt = conn
+    .prepare("PRAGMA table_info(restore_operations)")
+    .map_err(|err| format!("the restore control ledger schema cannot be inspected: {err}"))?;
+  let actual: Vec<String> = stmt
+    .query_map([], |row| row.get::<_, String>(1))
+    .map_err(|err| format!("the restore control ledger schema cannot be read: {err}"))?
+    .collect::<rusqlite::Result<Vec<_>>>()
+    .map_err(|err| format!("the restore control ledger schema cannot be decoded: {err}"))?;
+  if actual.len() != expected.len()
+    || !expected
+      .iter()
+      .all(|col| actual.iter().any(|name| name == col))
+  {
+    return Err(format!(
+      "the restore control ledger schema columns {:?} do not match expected {:?}",
+      actual, expected
+    ));
+  }
+  Ok(())
+}
 
 pub(super) fn db_error(context: &str, err: rusqlite::Error) -> String {
   format!("{context}: {err}")
@@ -171,7 +235,10 @@ pub(super) fn invalid_row(detail: String) -> rusqlite::Error {
   )
 }
 
-pub(super) fn row_to_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<RestoreOperationRecord> {
+fn row_to_record_with_planned(
+  row: &rusqlite::Row<'_>,
+  planned_preserved_filename: Option<String>,
+) -> rusqlite::Result<RestoreOperationRecord> {
   let stage: String = row.get(1)?;
   // An unknown stage or phase is a refusal to read the record, never a
   // downgrade: the history cannot be trusted if a row does not use this
@@ -193,6 +260,7 @@ pub(super) fn row_to_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<Restore
     original_generation: row.get(2)?,
     restored_generation: row.get(3)?,
     candidate_filename: row.get(4)?,
+    planned_preserved_filename,
     preserved_filename: row.get(5)?,
     preserved_sha256: row.get(6)?,
     preserved_size,
@@ -206,17 +274,42 @@ pub(super) fn row_to_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<Restore
   })
 }
 
-pub(super) const SELECT_COLUMNS: &str =
+pub(super) fn row_to_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<RestoreOperationRecord> {
+  let planned: Option<String> = row.get(15)?;
+  row_to_record_with_planned(row, planned)
+}
+
+fn row_to_record_v2(row: &rusqlite::Row<'_>) -> rusqlite::Result<RestoreOperationRecord> {
+  row_to_record_with_planned(row, None)
+}
+
+pub(super) const SELECT_COLUMNS_V2: &str =
   "operation_id, stage, original_generation, restored_generation, \
    candidate_filename, preserved_filename, preserved_sha256, preserved_size, \
    quarantine_filename, manifest, detail, created_at, updated_at, phase, recovery_manifest";
 
-/// Reads every retained operation, newest first. The caller owns the
-/// connection's lifetime.
+pub(super) const SELECT_COLUMNS: &str =
+  "operation_id, stage, original_generation, restored_generation, \
+   candidate_filename, preserved_filename, preserved_sha256, preserved_size, \
+   quarantine_filename, manifest, detail, created_at, updated_at, phase, recovery_manifest, \
+   planned_preserved_filename";
+
+/// Reads every retained v3 operation, newest first.
 pub(super) fn read_operations(conn: &Connection) -> rusqlite::Result<Vec<RestoreOperationRecord>> {
   let sql = format!("SELECT {SELECT_COLUMNS} FROM restore_operations ORDER BY rowid DESC");
   let mut stmt = conn.prepare(&sql)?;
   let mapped = stmt.query_map([], row_to_record)?;
+  mapped.collect()
+}
+
+/// Reads every retained v2 operation (before migration or read-only inspection),
+/// newest first.
+pub(super) fn read_operations_v2(
+  conn: &Connection,
+) -> rusqlite::Result<Vec<RestoreOperationRecord>> {
+  let sql = format!("SELECT {SELECT_COLUMNS_V2} FROM restore_operations ORDER BY rowid DESC");
+  let mut stmt = conn.prepare(&sql)?;
+  let mapped = stmt.query_map([], row_to_record_v2)?;
   mapped.collect()
 }
 

@@ -275,44 +275,196 @@ async fn retire_requires_spawned_equal_reaped_before_returning_retired() {
   assert!(pool.is_fully_retired());
 }
 
-#[tokio::test]
-async fn child_guard_drop_reaps_real_process_and_updates_reaped_counter() {
-  use super::pool::ChildGuard;
-  use super::pool_retire::ParserRetireResult;
+fn spawn_exiting_child() -> std::process::Child {
   use std::process::{Command, Stdio};
+  #[cfg(windows)]
+  {
+    Command::new("cmd")
+      .args(["/C", "exit", "0"])
+      .stdout(Stdio::null())
+      .stderr(Stdio::null())
+      .spawn()
+      .expect("spawn child process")
+  }
+  #[cfg(not(windows))]
+  {
+    Command::new("true")
+      .stdout(Stdio::null())
+      .stderr(Stdio::null())
+      .spawn()
+      .expect("spawn child process")
+  }
+}
+
+#[tokio::test]
+async fn active_worker_drop_enqueues_nonblocking_and_reaper_settles_without_new_requests() {
+  use super::pool::{ActiveWorker, StderrDrain, Worker};
+  use super::pool_retire::ParserRetireResult;
   use std::sync::atomic::Ordering;
   use std::time::Duration;
 
-  let pool = Arc::new(ParserWorkerPool::with_exe(PathBuf::from("unused"), 1));
-  #[cfg(windows)]
-  let child = Command::new("cmd")
-    .args(["/C", "exit", "0"])
-    .stdout(Stdio::null())
-    .stderr(Stdio::null())
-    .spawn()
-    .expect("spawn child process");
-  #[cfg(not(windows))]
-  let child = Command::new("true")
-    .stdout(Stdio::null())
-    .stderr(Stdio::null())
-    .spawn()
-    .expect("spawn child process");
+  let mut pool = ParserWorkerPool::with_exe(PathBuf::from("unused"), 1);
+  pool.reaper_retry_interval = Duration::from_millis(5);
+  let pool = Arc::new(pool);
 
+  let child = spawn_exiting_child();
+  let pid = child.id();
   pool.spawned_workers.fetch_add(1, Ordering::SeqCst);
+
+  // Drop ActiveWorker on unwind: must enqueue into RetiringState without blocking
+  // and settle in the background even with zero new parse requests (`F4`).
   {
-    let _guard = ChildGuard::new(
+    let worker = Worker {
       child,
-      Arc::clone(&pool.reaped_workers),
-      Arc::clone(&pool.retire_notify),
-    );
-    assert_eq!(pool.reaped_worker_count(), 0);
+      stdin: None,
+      stdout: None,
+      stderr: StderrDrain::default(),
+      pid,
+    };
+    let _active = ActiveWorker::new(&pool, worker);
   }
-  // Drop unwind path must have reaped the real child and updated accounting (`H-04`).
+
+  let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+  while pool.retiring_worker_count() > 0 || pool.reaped_worker_count() < 1 {
+    let notified = pool.retire_notify.notified();
+    tokio::pin!(notified);
+    notified.as_mut().enable();
+    if pool.retiring_worker_count() == 0 && pool.reaped_worker_count() == 1 {
+      break;
+    }
+    tokio::time::timeout_at(deadline, notified)
+      .await
+      .expect("background reaper settles ActiveWorker without new requests");
+  }
+
   assert_eq!(pool.spawned_worker_count(), 1);
   assert_eq!(pool.reaped_worker_count(), 1);
+  assert_eq!(pool.retiring_worker_count(), 0);
   assert_eq!(
     pool.retire(Duration::from_millis(200)).await,
     ParserRetireResult::Retired
   );
   assert!(pool.is_fully_retired());
+}
+
+#[tokio::test]
+async fn reaper_retries_failed_try_wait_retains_permit_and_counts_reap_once() {
+  use super::pool_retire::{ParserRetireResult, RetiringWorker, WorkerIoThread};
+  use std::sync::atomic::Ordering;
+  use std::sync::mpsc;
+  use std::time::Duration;
+
+  let mut pool = ParserWorkerPool::with_exe(PathBuf::from("unused"), 1);
+  pool.reaper_retry_interval = Duration::from_millis(5);
+  let pool = Arc::new(pool);
+
+  let permit = pool.acquire_permit().await.expect("sole permit");
+  let child = spawn_exiting_child();
+  pool.spawned_workers.fetch_add(1, Ordering::SeqCst);
+
+  // Helper thread blocked deterministically until released by the test.
+  let (release_tx, release_rx) = mpsc::channel::<()>();
+  let io_handle = std::thread::spawn(move || {
+    let _ = release_rx.recv();
+  });
+
+  let mut retiring = RetiringWorker::new(
+    Some(child),
+    vec![WorkerIoThread::StderrDrain(io_handle)],
+    Some(permit),
+  );
+  retiring.simulated_try_wait_failures = 2;
+
+  pool.enqueue_retiring(vec![retiring]);
+
+  // Wait until the reaper exhausts the 2 injected try_wait failures and reaps
+  // the child process — while the helper I/O thread is still blocked.
+  let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+  while pool.reaped_worker_count() == 0 {
+    let notified = pool.retire_notify.notified();
+    tokio::pin!(notified);
+    notified.as_mut().enable();
+    if pool.reaped_worker_count() > 0 {
+      break;
+    }
+    tokio::time::timeout_at(deadline, notified)
+      .await
+      .expect("reaper retries after injected try_wait failures and reaps child");
+  }
+
+  // Child is reaped once, but the worker and its semaphore permit remain held
+  // until the helper I/O thread finishes.
+  assert_eq!(pool.reaped_worker_count(), 1);
+  assert_eq!(pool.retiring_worker_count(), 1);
+  assert!(
+    tokio::time::timeout(Duration::from_millis(20), pool.acquire_permit())
+      .await
+      .is_err(),
+    "capacity permit must remain held while helper I/O thread is still unsettled"
+  );
+
+  // Release the helper I/O thread: background reaper settles the worker
+  // without any new parse requests, releases the permit, and does NOT double-count.
+  release_tx.send(()).expect("release helper I/O thread");
+  while pool.retiring_worker_count() > 0 {
+    let notified = pool.retire_notify.notified();
+    tokio::pin!(notified);
+    notified.as_mut().enable();
+    if pool.retiring_worker_count() == 0 {
+      break;
+    }
+    tokio::time::timeout_at(deadline, notified)
+      .await
+      .expect("reaper joins finished helper thread and settles worker");
+  }
+
+  assert_eq!(
+    pool.reaped_worker_count(),
+    1,
+    "reaped process must be counted exactly once"
+  );
+  let reclaimed = tokio::time::timeout(Duration::from_secs(1), pool.acquire_permit())
+    .await
+    .expect("permit released after confirmed settlement");
+  assert!(reclaimed.is_some());
+  drop(reclaimed);
+
+  assert_eq!(
+    pool.retire(Duration::from_millis(200)).await,
+    ParserRetireResult::Retired
+  );
+  assert!(pool.is_fully_retired());
+}
+
+#[tokio::test]
+async fn is_fully_retired_stays_false_while_reaper_owns_active_reaps() {
+  use super::pool_retire::ParserRetireResult;
+  use std::time::Duration;
+
+  let pool = Arc::new(ParserWorkerPool::with_exe(PathBuf::from("unused"), 1));
+  pool.admission.close();
+  {
+    let mut state = pool.retiring.lock().expect("retiring lock");
+    state.active_reaps = 1;
+  }
+
+  assert_eq!(pool.retiring_worker_count(), 1);
+  assert!(
+    !pool.is_fully_retired(),
+    "pool must not report retired while reaper owns an active reap"
+  );
+  assert_eq!(
+    pool.retire(Duration::from_millis(20)).await,
+    ParserRetireResult::Pending
+  );
+
+  {
+    let mut state = pool.retiring.lock().expect("retiring lock");
+    state.active_reaps = 0;
+  }
+  assert!(pool.is_fully_retired());
+  assert_eq!(
+    pool.retire(Duration::from_millis(20)).await,
+    ParserRetireResult::Retired
+  );
 }

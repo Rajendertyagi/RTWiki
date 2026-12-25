@@ -1,4 +1,4 @@
-use super::super::thread::{join_bounded, wait_for_detached};
+use super::super::thread::join_bounded;
 use super::super::{LifecycleState, OpenMode, WorkerCore};
 use super::lifecycle::{JoinSettlement, StartupSettlement};
 use super::Transition;
@@ -11,15 +11,15 @@ impl WorkerCore {
     let started = Instant::now();
     loop {
       match self.decide_reopen(started, close_deadline).await? {
-        Transition::Join((handle, done)) => {
+        Transition::Join(worker) => {
           let remaining = close_deadline
             .checked_sub(started.elapsed())
             .unwrap_or(Duration::ZERO);
-          let core = Arc::clone(self);
+          let mut settlement = JoinSettlement::new(Arc::clone(self), worker);
           let close = match tokio::task::spawn_blocking(move || {
-            // Settlement inside the blocking task: an aborted outer future
-            // cannot strand `Closing` (see `close`).
-            let mut settlement = JoinSettlement::new(core);
+            let (handle, done) = settlement
+              .take_worker()
+              .expect("JoinSettlement owns WorkerThread");
             let (close, detached) = join_bounded(handle, done, remaining);
             settlement.settle_after_join(detached, close.clone());
             close
@@ -28,11 +28,6 @@ impl WorkerCore {
           {
             Ok(close) => close,
             Err(_) => {
-              // The join was cancelled or panicked: settle so `Closing` is
-              // never stranded, and refuse the reopen because the old
-              // thread's exit is unconfirmed. One error contract for every
-              // refusal inside reopen().
-              self.settle_join_error();
               return Err(CoreError::WorkerNotClosed(
                 "database worker shutdown task failed; refusing to reopen".to_string(),
               ));
@@ -41,38 +36,6 @@ impl WorkerCore {
           if !close.closed {
             return Err(CoreError::WorkerNotClosed(format!(
               "close did not finish within {}ms ({}); refusing to reopen",
-              close_deadline.as_millis(),
-              close
-                .full_save
-                .detail
-                .unwrap_or_else(|| "no detail".to_string())
-            )));
-          }
-        }
-        Transition::SettleDetached(done) => {
-          let remaining = close_deadline
-            .checked_sub(started.elapsed())
-            .unwrap_or(Duration::ZERO);
-          let core = Arc::clone(self);
-          let close = match tokio::task::spawn_blocking(move || {
-            let mut settlement = JoinSettlement::new(core);
-            let (close, still_running) = wait_for_detached(done, remaining);
-            settlement.settle_after_join(still_running, close.clone());
-            close
-          })
-          .await
-          {
-            Ok(close) => close,
-            Err(_) => {
-              self.settle_join_error();
-              return Err(CoreError::WorkerNotClosed(
-                "database worker shutdown task failed; refusing to reopen".to_string(),
-              ));
-            }
-          };
-          if !close.closed {
-            return Err(CoreError::WorkerNotClosed(format!(
-              "a previous close did not finish within {}ms ({}); refusing to reopen",
               close_deadline.as_millis(),
               close
                 .full_save
@@ -111,14 +74,16 @@ impl WorkerCore {
         Err(err) => return (Err(err), guard),
       };
       match transition {
-        Transition::Join((handle, done)) => {
+        Transition::Join(worker) => {
           let remaining = close_deadline
             .checked_sub(started.elapsed())
             .unwrap_or(Duration::ZERO);
-          let core = Arc::clone(self);
+          let mut settlement = JoinSettlement::new(Arc::clone(self), worker);
           let held = guard.take();
           let close = match tokio::task::spawn_blocking(move || {
-            let mut settlement = JoinSettlement::new(core);
+            let (handle, done) = settlement
+              .take_worker()
+              .expect("JoinSettlement owns WorkerThread");
             let (close, detached) = join_bounded(handle, done, remaining);
             settlement.settle_after_join(detached, close.clone());
             (close, held)
@@ -130,7 +95,6 @@ impl WorkerCore {
               close
             }
             Err(_) => {
-              self.settle_join_error();
               return (
                 Err(CoreError::WorkerNotClosed(
                   "database worker shutdown task failed; refusing to reopen fenced".to_string(),
@@ -143,48 +107,6 @@ impl WorkerCore {
             return (
               Err(CoreError::WorkerNotClosed(format!(
                 "close did not finish within {}ms ({}); refusing to reopen fenced",
-                close_deadline.as_millis(),
-                close
-                  .full_save
-                  .detail
-                  .unwrap_or_else(|| "no detail".to_string())
-              ))),
-              guard,
-            );
-          }
-        }
-        Transition::SettleDetached(done) => {
-          let remaining = close_deadline
-            .checked_sub(started.elapsed())
-            .unwrap_or(Duration::ZERO);
-          let core = Arc::clone(self);
-          let held = guard.take();
-          let close = match tokio::task::spawn_blocking(move || {
-            let mut settlement = JoinSettlement::new(core);
-            let (close, still_running) = wait_for_detached(done, remaining);
-            settlement.settle_after_join(still_running, close.clone());
-            (close, held)
-          })
-          .await
-          {
-            Ok((close, held)) => {
-              guard = held;
-              close
-            }
-            Err(_) => {
-              self.settle_join_error();
-              return (
-                Err(CoreError::WorkerNotClosed(
-                  "database worker shutdown task failed; refusing to reopen fenced".to_string(),
-                )),
-                None,
-              );
-            }
-          };
-          if !close.closed {
-            return (
-              Err(CoreError::WorkerNotClosed(format!(
-                "a previous close did not finish within {}ms ({}); refusing to reopen fenced",
                 close_deadline.as_millis(),
                 close
                   .full_save
@@ -251,11 +173,11 @@ impl WorkerCore {
           }
         }
         LifecycleState::Detached => match self.take_detached_close() {
-          Some(done) => {
+          Some(worker) => {
             // Claim the settlement like any other transition: a second
-            // caller must wait on Notify, not conclude the channel is lost.
+            // caller must wait on Notify, not conclude the handle is lost.
             *state = LifecycleState::Closing;
-            return Ok(Transition::SettleDetached(done));
+            return Ok(Transition::Join(worker));
           }
           None => {
             // The completion channel is lost: the old thread's exit is

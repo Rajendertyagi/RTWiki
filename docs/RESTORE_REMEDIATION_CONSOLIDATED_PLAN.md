@@ -1,9 +1,9 @@
-﻿# Restore Remediation - Consolidated Audit and Implementation Plan
+# Restore Remediation - Consolidated Audit and Implementation Plan
 
 | Field | Value |
 |-------|-------|
-| **Status** | **Package 1 APPROVED at `86c1d09`. Package 2 Group A implemented and approved (through `47bf15b`). Package 2 Group B implemented and independently re-audited APPROVED at `4d5f628` (end-to-end source/API audit; no blocking findings). Package 2 Group C remains pending.** Release gate remains blocked until Packages 2 and 3 complete and pass audit. |
-| **Date** | 2026-12-24 |
+| **Status** | **Package 1 APPROVED at `86c1d09`. Package 2 Groups A, B, C, and Activation Cleanup implemented and pushed (`47bf15b`, `4d5f628`, `fae1b12`, `7684180`, plus greenfield legacy strip `217e26d`). Package 3 execution contract specified in §9.3 and ready for plan audit / implementation.** Release gate remains blocked until Package 3 completes and passes audit. |
+| **Date** | 2026-12-25 |
 | **Branch** | `feature/rust-backend-migration` |
 | **Related ADR** | [ADR-061](adr/ADR-061-sqlite-native-restore-and-control-ledger.md) (Accepted) |
 | **Supersedes (normal restore path)** | The filesystem swap, manual WAL/SHM moves, rollback/reopen inference and the two restore JSON records described in the Phase 1 section of the [durability plan](RTWiki_Frontend_Rust_Integration_Durability_Plan.md) |
@@ -40,6 +40,7 @@ This document is the one authoritative record for the restore remediation. It co
 | Package 2 final plan re-audit (`f30c98b`) | Session report: Architecture **APPROVED** (`H1`, `H2`, `H4` fixed); **NO GO** on 4 remaining execution-contract contradictions (`C1`, `C2`, `H3`, `H5`) â€” resolved cleanly in Â§6, Â§7.1, Â§7.4, Â§8, Â§9.2 and Â§10.2 by replacing the conflicting rules directly (blocking-activity tracking + backup lease retained through durable step-19 settlement and awaited before panic reconciliation; private/fenced `DbWorker` reopen promoted to `Running` only after durable `Failed` persistence; one atomic admission boundary closing both `RestoreGate` and `BackupGate` with the short-window exception removed; `ExitRequested.code`-based `should_prevent_exit` preventing ordinary user exit throughout startup and recovery while permitting fatal startup exit only when no owned work remains and final exit only after `Finished`) |
 | Package 2 Group A implementation/final audit | Implemented through `47bf15b` (`fix(restore): enforce central lease ownership across settlement and adopt existing terminal records transactionally`); independent re-audit: **APPROVED / GO** (0 Critical/High/Medium blocking findings). Group A closed. |
 | Package 2 Group B implementation/final audit (`4d5f628`) | Implemented across `4803dae`, `0a22aa7`, `3fed9e3`, `4d5f628` (admitted backup owner lifecycle, pre-commit shutdown barrier, B1-B7 audit fixes, F2-F4 fixes, gate-pairing/contention polish). Independent end-to-end re-audit: **APPROVED / GO to Group C** (0 Critical/High blocking findings in Group B; Group C remains mandatory before Package 2 completion). |
+| Package 2 Group C + Activation Cleanup (`fae1b12`, `7684180`, `217e26d`) | Implemented Group C (`345030c`–`fae1b12`), Activation Cleanup (`7684180`: deleted `perform.rs` & legacy restore shims, simplified `RestoreFileOps`/removed `durable_copy`, ported restore tests to native ADR-061), and greenfield legacy strip (`217e26d`: deleted `legacy_backup.rs`/Bun fixtures, test shims, visual-page v1/`mindmap` compat). All Rust (`fmt`, `clippy -D warnings`, `cargo test --locked -j 4`), TS (`format:check`, `typecheck`, `visual-page-content.test.ts`), and `check-file-sizes.ts` gates PASS. |
 
 The spikes ran on Windows against the pinned toolchain - `rusqlite 0.43.0`, bundled SQLite 3.54.1, Tokio 1.53.1, Tokio-util 0.7.19, Tauri 2.12.7. The reports are now in the repository. The full spike harness source remains on the owner's machine at the paths above; checking it in is an open owner decision (Â§13), because the repository cleanup deliberately removed spike crates.
 
@@ -524,22 +525,63 @@ Every ID from every Package 2 audit round is mapped below to the Â§9.2 paragra
 Round-7 IDs are written with a hyphen (`NF-1`..`NF-13`) so they are never confused with the round-3 `NF1`..`NF24`. Round-8 IDs are written `R8-1`..`R8-8`, distinct from the Package 1 re-audit `R1`..`R6` in Â§18. Round-5 IDs are the plain `F1`..`F15`, distinct from the Package 1 findings `F1`..`F7` in Â§18; round-9 IDs are written `R9-F1`..`R9-F10` so they collide with neither. Round-10 IDs are written `R10-C1`, `R10-C2`, `R10-H1`..`R10-H5`, distinct from the early Package 2 `C1`/`C2`/`H1`/`H2`, from the round-5 `F1`-`F15`, and from the Package 1 `C1`-`C4`/`H1`-`H8` in Â§17. The early Package 2 audit IDs (`C1`, `C2`, `H1`, `H2`) are labelled in the table and are distinct from Package 1's Â§17 `C1`-`C4`/`H1`-`H8`.
 
 ### 9.3 Package 3 - Operation status and frontend reconciliation
-- **P3-T1 (H7)** Terminal results durable in the ledger; reconcile before cleanup; status reads the ledger: `operation.rs`, `features/backup/routes.rs`, `shell/backend/start.rs`. Test: terminal result after a fresh launch.
-- **P3-T2 (M2)** Lost POST => bounded read-only reconciliation; no automatic POST retry: `use-restore-operation.ts`, `backup-api.ts`.
-- **P3-T3 (M3)** Response validation contract: start `202` requires `ok: true`, `operationId` equal to the submitted one, a known stage and an acceptance state; status requires matching ID, known stage/state, consistent terminal fields; unknown ID is `unknown`; unparseable is `invalid`. A 202 ambiguity is never a hard failure. Tests: table-driven start/status validation.
-- **P3-T4 (M4)** One notification owner: `App.tsx`, `backup-panel.tsx`. Rendering test: at most one banner per state.
-- **P3-T5** Reload recovery: startup check in `App.tsx` reads status from the ledger, disables restores while unresolved, polls only while unresolved with bounded backoff, and stops on terminal, unknown or invalid.
+
+Package 3 closes the end-to-end contract between the Rust control ledger / status API and the React frontend so every restore outcome is durable across restarts, strictly validated, reconciled without duplicate POSTs, and displayed by exactly one UI owner.
+
+#### Authoritative Wire Contract (Backend + Frontend)
+- **Known `stage` values (`RestoreStage`, snake_case):**
+  - Non-terminal: `accepted`, `validating`, `waiting_for_backup`, `closing_database`, `preserving_live_database`, `copying_candidate`, `committing`, `rolling_back`
+  - Terminal: `succeeded`, `failed`, `needs_recovery`
+- **Canonical `state` values (`RestoreState`):**
+  - Backend-emitted (5): `starting` (`stage == accepted`), `running` (any other non-terminal `stage`), `succeeded` (`stage == succeeded`), `failed` (`stage == failed`), `needs_recovery` (`stage == needs_recovery`). `RestoreOperationStatus::state()` MUST map `RestoreStage::NeedsRecovery => "needs_recovery"` (never `"outcome-unknown"`).
+  - Frontend-only (1): `outcome-unknown` (never emitted as a proven backend stage; used when a `POST` or status poll cannot prove the outcome).
+- **`POST /api/backup/restore` responses:**
+  - `202 Accepted`: `{ "ok": true, "operationId": "<submitted uuid>", "stage": "accepted", "state": "starting" }`.
+  - `400` / `409`: non-acceptance refusal `{ "ok": false, "reason": { "kind": ..., "operationId"?: ... } }`.
+  - `503` (`acceptance-unknown`): durable acceptance may have committed; frontend MUST treat this identically to a lost POST (bounded read-only reconciliation, never a hard refusal or automatic POST retry).
+- **`GET /api/backup/restore/status` responses:**
+  - Operation JSON shape: `{ "operation": { "operationId", "stage", "state", "candidateFilename", "preRestoreFilename", "workerState", "updatedAt", "detail" } }` where `detail: string | null` carries `record.terminal_detail` (from the control ledger) or the live `RestoreSettlement` detail on `failed` and `needs_recovery`, and `null` otherwise.
+  - **Without `?operationId`:** returns active in-memory operation if any, else `snapshot.newest_unresolved()` from the control ledger (**never** a settled `succeeded`/`failed`/`needs_recovery` operation, so reload recovery never gets stuck on historical restores), else `200 { "operation": null }`.
+  - **With `?operationId=<id>`:** returns active/completed in-memory snapshot if present, else `snapshot.find(id)` from the control ledger (including terminal `succeeded`/`failed`/`needs_recovery` across fresh launches), else `404 { "error": "Unknown restore operation" }`.
+  - **Unreadable or corrupt control ledger:** returns `503 { "error": "Restore status is unavailable" }` (never disguised as `404` or `{"operation": null}`).
+
+#### Package 3 Tasks (File Ownership + Guarantees)
+- **P3-T1 (H7) Durable terminal status & Quit command:**
+  - `src-tauri/src/features/backup/restore_service/operation/state.rs`: map `RestoreStage::NeedsRecovery => "needs_recovery"`; add `detail: Option<String>` to `RestoreOperationStatus` (populated from `RestoreSettlement` on live/completed snapshots).
+  - `src-tauri/src/features/backup/restore_service/operation/registry.rs`: return typed `LedgerStatusRead` (`Found` | `NotFound` | `Unavailable(String)`); when `requested_id` is `None`, query only `snapshot.newest_unresolved()` (never fallback to settled `operations.first()`); populate `detail` from `record.terminal_detail`.
+  - `src-tauri/src/features/backup/routes.rs`: emit `detail` in `restore_status_json`; map `LedgerStatusRead::Unavailable` to `503 Service Unavailable`.
+  - `src-tauri/src/shell/backend/start.rs`: retain reconcile-before-open ordering (`reconcile_startup` + `apply_startup_decision` before `DbWorker::start`, preserving ledger terminal history).
+  - `src-tauri/src/desktop/window.rs` & `src-tauri/src/desktop/mod.rs`: expose `#[tauri::command] pub(crate) fn quit_application(app: AppHandle)` calling `quit_app(&app)` directly (decoupled from close-prompt modal state) so the UI Quit RTWiki action works cleanly after `StopServer`.
+  - **Tests:** fresh-launch integration test proving (a) `GET /api/backup/restore/status?operationId=<id>` returns the durable terminal record (`succeeded`, `failed`, `needs_recovery`) with `detail` after a fresh backend start, (b) `GET /api/backup/restore/status` without `operationId` returns `{"operation": null}` after settlement, and (c) corrupt/unreadable ledger returns `503` rather than `404`/`null`.
+- **P3-T2 (M2) Lost POST bounded read-only reconciliation (`use-restore-operation.ts`, `backup-api.ts`):**
+  - On network throw (`null`), `503 acceptance-unknown`, or ambiguous `202`, **never** retry `POST /api/backup/restore`. Transition to `outcome-unknown` (`restoreDisabled = true`, `reconciling = true`) and poll `GET /api/backup/restore/status?operationId=<id>` using a bounded read-only backoff schedule (e.g., `[500, 1000, 2000, 4000, 4000, 4000]` ms, max 6 attempts).
+  - If reconciliation receives a valid `operation`, adopt it (continuing active polling if `starting`/`running`, or stopping immediately on terminal `succeeded`/`failed`/`needs_recovery`). If `invalid` is received or the backoff budget expires on `unknown`/`none`/`unreachable`, stop polling permanently and remain in `outcome-unknown` (`restoreDisabled = true`, `reconciling = false`).
+  - **Tests:** deterministic fake-timer hook tests for lost POST (network throw), `503 acceptance-unknown`, and ambiguous `202` verifying zero POST retries, bounded poll count, resolution when status appears, and permanent stop when budget exhausts.
+- **P3-T3 (M3) Strict start (`202`) & status response validation (`backup-api.ts`):**
+  - `startRestore`: `202` is trustworthy only when `body.ok === true`, `body.operationId === operationId`, `body.stage` is a known non-terminal `RestoreStage`, `body.state` is `'starting' | 'running'`, and `stage` matches `state` (`accepted` <-> `starting`; other non-terminal <-> `running`). Any `202` ambiguity returns `{ ok: true, operationId, stage: 'unknown', state: 'outcome-unknown', detail: null }` (never a hard failure).
+  - `fetchRestoreStatus(operationId?)`: `404` -> `unknown`; non-2xx (`503`, `500`, etc.) or network error -> `unreachable`; `200` with `operation: null` -> `none`; `200` with object -> validates non-empty `operationId` (and `=== requestedId` when an explicit ID was requested), `stage` in known stages, `state` in server states (`starting | running | succeeded | failed | needs_recovery`), strict `stage` <-> `state` consistency, and `string | null` for `candidateFilename`, `preRestoreFilename`, and `detail`. Any mismatch or unparseable body -> `invalid`.
+  - **Tests:** table-driven unit tests covering every valid/ambiguous `202` case and every valid/`unknown`/`invalid`/`unreachable`/`none` status case (including ID mismatch, unknown stage, `stage`/`state` contradiction, and `needs_recovery`).
+- **P3-T4 (M4) Single notification owner (`App.tsx`, `restore-status-banner.tsx`, `backup-panel.tsx`):**
+  - Extract one shell-level `RestoreStatusBanner` rendered **only** in `App.tsx` for all non-null restore states (`starting`/`running`, `succeeded`, `failed`, `needs_recovery`, `outcome-unknown`).
+  - Remove all duplicate restore-state `<Alert>` blocks (`reopened`, `backup-restore-running`, `backup-restore-outcome-unknown`, `backup-restore-failed`) from `backup-panel.tsx`. Keep `backup-panel.tsx`'s `problem` alert strictly for non-restore backup errors (inspect/run/settings failures) and synchronous pre-acceptance `400`/`409` start refusals.
+  - `succeeded` and `needs_recovery` banners display a **Quit RTWiki** button in desktop mode (calling `invoke('quit_application')`) and reopen/recovery guidance; `failed` displays `operation.detail` (fallback generic message) and re-enables restore actions.
+  - **Tests:** React DOM rendering test mounting `App`-level `RestoreStatusBanner` + `BackupPanel` together across all 6 states asserting **at most one** restore banner in the DOM per state, Quit button presence on `succeeded`/`needs_recovery`, server detail on `failed`/`needs_recovery`, and restore buttons disabled on all states except idle/`failed`.
+- **P3-T5 Reload recovery (`App.tsx`, `use-restore-operation.ts`):**
+  - On page load, `useRestoreOperation` runs `checkOnStartup()` once (`GET /api/backup/restore/status` without `operationId`).
+  - If an unresolved `operation` is returned, adopt it, set `restoreDisabled = true`, and poll with bounded backoff; stop immediately on terminal (`succeeded`, `failed`, `needs_recovery`), `unknown`, `invalid`, or `none`, or once transient-unreachable backoff exhausts.
+  - Separate `restoreDisabled` (`operation !== null && operation.state !== 'failed'`) from `reconciling` so `succeeded`, `needs_recovery`, and `outcome-unknown` **all** keep restore actions disabled.
+  - **Tests:** reload-recovery hook tests proving startup adoption of unresolved ledger status, bounded backoff + stop on `unreachable`/`invalid`/`unknown`, and immediate stop on terminal states.
 
 Frontend contract:
 
 | State | Meaning | UI | Restore action | Polling |
 |---|---|---|---|---|
-| `starting` | POST sent, not accepted | Starting | Disabled | Until accepted/refused |
-| `running` | Accepted, stage progressing | Running | Disabled | Yes |
-| `succeeded` | Terminal success (the backend stops; the UI offers Quit RTWiki; no in-place restart) | Success with a Quit action | **Disabled** | Stop |
-| `failed` | Terminal failure | Failure with the server's reason | Enabled | Stop |
-| `needs_recovery` | Terminal: the database requires recovery | Recovery-required message with the next action and a Quit action | **Disabled** | Stop |
-| `outcome-unknown` | No trustworthy answer | Explicit unknown warning | **Disabled** | Read-only, bounded |
+| `starting` | POST sent or accepted at `accepted` stage | Starting | **Disabled** | After 202 acceptance (500 ms, bounded backoff on transient error) |
+| `running` | Accepted, stage progressing | Running (with stage) | **Disabled** | 500 ms (bounded backoff on transient error) |
+| `succeeded` | Terminal success (the backend stops; the UI offers Quit RTWiki; no in-place restart) | Success with a Quit RTWiki action | **Disabled** | Stop |
+| `failed` | Terminal failure | Failure with the server's `detail` reason | **Enabled** | Stop |
+| `needs_recovery` | Terminal: the database requires recovery | Recovery-required message with `detail`, next action, and a Quit RTWiki action | **Disabled** | Stop |
+| `outcome-unknown` | No trustworthy answer (lost POST, `503 acceptance-unknown`, ambiguous `202`, or unresolved poll failure) | Explicit unknown warning | **Disabled** | Read-only, bounded backoff (then stop) |
 
 ### 9.4 Later consolidation
 Package 2 now **ends with Activation Cleanup**: the remaining meaningful legacy `backup_restore` integration tests are ported to `native.rs`, then `perform.rs` and `RestoreOperation::new` are deleted. This is no longer deferred to after Package 3. Then: migration baseline `001_initial` and compatibility removals (Packages A/B), then Phase 2. Deferred to Phase 5: Bun-parity golden re-baselining and the documentation pass.
@@ -608,8 +650,8 @@ The spike harnesses are **not** checked in by decision: the important experiment
 
 1. ~~Independent review of this revision.~~ (Done)
 2. ~~Package 1 (`7d964f9` audited NO GO -> Â§17 remediation -> final re-audit **APPROVED** at `86c1d09`).~~ (Done)
-3. Package 2 (Â§9.2 corrected for the latest re-audit -> re-audit -> Groups A -> B -> C -> implementation audit -> commit). **Package 2 ends with Activation Cleanup:** port the remaining meaningful legacy `backup_restore` integration tests to `native.rs`, then delete `perform.rs` + `RestoreOperation::new` (no longer deferred past Package 3).
-4. Package 3 -> audit -> commit (release gate stays blocked until Packages 1â€“3 operate together cleanly).
+3. ~~Package 2 (Groups A -> B -> C -> audit -> Activation Cleanup: `47bf15b`, `4d5f628`, `fae1b12`, `7684180`, plus greenfield legacy strip `217e26d`).~~ (Done)
+4. Package 3 (plan audit of §9.3 -> implementation -> audit -> commit; release gate stays blocked until Packages 1–3 operate together cleanly).
 5. Packages A/B (baseline schema + compatibility removals) -> audits -> commits.
 6. Phase 2.
 

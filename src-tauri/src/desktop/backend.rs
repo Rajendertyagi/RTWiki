@@ -1,5 +1,5 @@
 use super::health::{base_url, health_ok};
-use super::lifecycle::{fatal, quit_app, report_error, BACKEND_STOPPED_EVENT};
+use super::lifecycle::{quit_app, report_error, request_fatal_exit, BACKEND_STOPPED_EVENT};
 use super::recovery::resolve_restore_recovery;
 use super::state::{backend_entry, shell_port, BackendEntry, BackendSlot, ShellState};
 use super::window::{
@@ -12,12 +12,13 @@ use crate::features::settings::repo::DesktopSettings;
 use crate::geom::{self, GeometryFlush, WindowState};
 use crate::shell;
 use crate::shell::backend::{
-  BackendOptions, BackendStart, EmbeddedBackend, LISTENER_DRAIN_TIMEOUT,
+  BackendOptions, BackendStart, EmbeddedBackend, StartupFailure, StartupFailureOwnership,
+  LISTENER_DRAIN_TIMEOUT,
 };
 use crate::shell::browser_mode::{loopback_url, open_in_browser, should_open_browser};
 use crate::shell::lifecycle::{FlushShellSettings, Lifecycle, ShutdownWait};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 
@@ -103,7 +104,9 @@ fn start_embedded_backend(app: AppHandle) {
     startup_recovery: Some(Arc::clone(&state.startup_recovery)),
     ..BackendOptions::default()
   };
-  let result = tauri::async_runtime::block_on(shell::backend::start_backend(&paths, options));
+  let result = tauri::async_runtime::block_on(shell::backend::start_backend_with_ownership(
+    &paths, options,
+  ));
   let entry = match result {
     Ok(BackendStart::Running(backend)) => {
       log::info!("Embedded Rust backend listening on {}", backend.url());
@@ -113,10 +116,19 @@ fn start_embedded_backend(app: AppHandle) {
       log::info!("Using an existing RTWiki server at {url}; this shell does not own it");
       BackendEntry::Borrowed { url }
     }
-    Err(err) => {
-      let message = err.to_string();
+    Err(StartupFailure { error, ownership }) => {
+      let message = error.to_string();
       report_error(&app, &message);
-      BackendEntry::Failed(message)
+      match ownership {
+        StartupFailureOwnership::Settled => BackendEntry::FailedSettled(message),
+        StartupFailureOwnership::CoordinatorOwned(lifecycle) => {
+          BackendEntry::FailedCoordinatorOwned { message, lifecycle }
+        }
+        StartupFailureOwnership::Unsettled(resources) => BackendEntry::FailedUnsettled {
+          message,
+          resources: Arc::new(Mutex::new(Some(*resources))),
+        },
+      }
     }
   };
 
@@ -263,7 +275,9 @@ fn wait_for_backend_ready(app: &AppHandle, port: u16, timeout: Duration) -> Resu
       .and_then(|state| state.backend.wait(timeout))
   });
   match entry {
-    Some(BackendEntry::Failed(message)) => return Err(message),
+    Some(ref failed) if failed.failure_message().is_some() => {
+      return Err(failed.failure_message().unwrap_or_default().to_string());
+    }
     Some(BackendEntry::Running(_)) | Some(BackendEntry::Borrowed { .. }) => {
       // Published after the listener bound: one probe confirms it answers.
       if health_ok(port) {
@@ -272,7 +286,7 @@ fn wait_for_backend_ready(app: &AppHandle, port: u16, timeout: Duration) -> Resu
     }
     // No slot yet (or no shell state), or the backend was stopped by a
     // racing quit: fall through to the bounded poll.
-    None | Some(BackendEntry::Stopped) => {}
+    None | Some(_) => {}
   }
   loop {
     suspend_while_recovering(&mut deadline);
@@ -326,7 +340,8 @@ pub(crate) fn navigate_and_reveal(app: AppHandle, browser_mode: bool, no_open: b
   // If the server never became healthy, show a clear message now that a window
   // exists — never leave the window hidden with no explanation.
   if let Err(message) = wait_for_backend_ready(&app, port, Duration::from_secs(10)) {
-    fatal(&app, message);
+    request_fatal_exit(&app, message);
+    return;
   }
 
   // Read the saved geometry HERE, on the startup/background thread, before the
@@ -510,7 +525,11 @@ pub(crate) async fn restart_server(app: AppHandle, port: u16) -> Result<(), Stri
     BackendEntry::Borrowed { .. } => {
       Err("This server was started elsewhere and cannot be restarted here".to_string())
     }
-    BackendEntry::Failed(message) => Err(format!("The RTWiki server is not running: {message}")),
+    BackendEntry::FailedSettled(message)
+    | BackendEntry::FailedCoordinatorOwned { message, .. }
+    | BackendEntry::FailedUnsettled { message, .. } => {
+      Err(format!("The RTWiki server is not running: {message}"))
+    }
     BackendEntry::Stopped => Err("The RTWiki server is not running".to_string()),
   }
 }
@@ -546,11 +565,11 @@ mod tests {
     // published so the quit path stops waiting.
     publish_startup_while_quitting(
       &slot,
-      BackendEntry::Failed("start failed".to_string()),
+      BackendEntry::FailedSettled("start failed".to_string()),
       |_| unreachable!("a failed start has no backend to shut down"),
     );
     let (entry, elapsed) = waiter.join().expect("waiter thread joins");
-    assert!(matches!(entry, Some(BackendEntry::Failed(_))));
+    assert!(matches!(entry, Some(BackendEntry::FailedSettled(_))));
     assert!(
       elapsed < Duration::from_secs(2),
       "the quit path must return on the publication, not wait the \
@@ -595,6 +614,7 @@ mod tests {
       action: ShutdownAction::Quit,
       exit_class: ShutdownExitClass::Clean,
       handled_sequence: 1,
+      exit_code: 0,
       full_save_ok: Some(true),
       detail: None,
     });
@@ -709,6 +729,7 @@ mod tests {
       action: ShutdownAction::StopServer,
       exit_class: ShutdownExitClass::Clean,
       handled_sequence: 1,
+      exit_code: 0,
       full_save_ok: Some(true),
       detail: None,
     });

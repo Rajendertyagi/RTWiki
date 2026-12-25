@@ -1,4 +1,4 @@
-use super::super::thread::{join_bounded, wait_for_detached};
+use super::super::thread::join_bounded;
 use super::super::{CloseResult, LifecycleState, WorkerCore};
 use super::lifecycle::JoinSettlement;
 use super::Transition;
@@ -27,19 +27,21 @@ impl WorkerCore {
         Transition::Closed => {
           return (self.read_last_close_or_unrecorded(), guard);
         }
-        Transition::Join((handle, done)) => {
+        Transition::Join(worker) => {
           // Whatever was left of the deadline after waiting for another
           // transition is what this join may use: the whole call stays bounded.
           let remaining = deadline
             .checked_sub(started.elapsed())
             .unwrap_or(Duration::ZERO);
-          let core = Arc::clone(self);
+          // Establish RAII worker ownership BEFORE `spawn_blocking` (`F2`): if
+          // the blocking task is cancelled before starting, `JoinSettlement::drop`
+          // restores `worker` to `detached_close` and returns to `Detached`.
+          let mut settlement = JoinSettlement::new(Arc::clone(self), worker);
           let held = guard.take();
           return match tokio::task::spawn_blocking(move || {
-            // The settlement and caller guard live here, not in the outer
-            // future: if that future is dropped at the await below, this task
-            // still runs and settles `Closing` before releasing `held` (`M1`).
-            let mut settlement = JoinSettlement::new(core);
+            let (handle, done) = settlement
+              .take_worker()
+              .expect("JoinSettlement owns WorkerThread");
             let (close, detached) = join_bounded(handle, done, remaining);
             settlement.settle_after_join(detached, close.clone());
             (close, held)
@@ -47,47 +49,13 @@ impl WorkerCore {
           .await
           {
             Ok((close, held)) => (close, held),
-            Err(_) => {
-              // A task cancelled before it ran never joined, so its thread
-              // handle and completion channel are gone; a panic was already
-              // settled as unconfirmed by the guard. Both are unconfirmed
-              // exits, and settling again is idempotent.
-              self.settle_join_error();
-              (
-                CloseResult {
-                  full_save: FullSaveResult::failure("database worker shutdown task failed"),
-                  closed: false,
-                },
-                None,
-              )
-            }
-          };
-        }
-        Transition::SettleDetached(done) => {
-          let remaining = deadline
-            .checked_sub(started.elapsed())
-            .unwrap_or(Duration::ZERO);
-          let core = Arc::clone(self);
-          let held = guard.take();
-          return match tokio::task::spawn_blocking(move || {
-            let mut settlement = JoinSettlement::new(core);
-            let (close, still_running) = wait_for_detached(done, remaining);
-            settlement.settle_after_join(still_running, close.clone());
-            (close, held)
-          })
-          .await
-          {
-            Ok((close, held)) => (close, held),
-            Err(_) => {
-              self.settle_join_error();
-              (
-                CloseResult {
-                  full_save: FullSaveResult::failure("database worker shutdown task failed"),
-                  closed: false,
-                },
-                None,
-              )
-            }
+            Err(_) => (
+              CloseResult {
+                full_save: FullSaveResult::failure("database worker shutdown task failed"),
+                closed: false,
+              },
+              None,
+            ),
           };
         }
         Transition::Spawn => unreachable!("close never spawns a worker"),
@@ -120,11 +88,11 @@ impl WorkerCore {
       match *state {
         LifecycleState::Closed => return Ok(Transition::Closed),
         LifecycleState::Detached => match self.take_detached_close() {
-          Some(done) => {
+          Some(worker) => {
             // Claim the settlement like any other transition: a second
-            // caller must wait on Notify, not conclude the channel is lost.
+            // caller must wait on Notify, not conclude the handle is lost.
             *state = LifecycleState::Closing;
-            return Ok(Transition::SettleDetached(done));
+            return Ok(Transition::Join(worker));
           }
           None => {
             // Detached always keeps the completion channel; a missing one
@@ -207,47 +175,5 @@ impl WorkerCore {
       let _ = tokio::time::timeout(remaining, notified).await;
     }
     Ok(Transition::Wait)
-  }
-
-  pub(super) fn shutdown_blocking(&self, deadline: Duration) -> FullSaveResult {
-    // A lost join channel means the old thread's exit is unconfirmed: report
-    // it as a failure, exactly as `close()`/`reopen()` do, instead of
-    // claiming success because no handle or channel is left.
-    if let Ok(state) = self.lifecycle.lock() {
-      if matches!(*state, LifecycleState::DetachedUnconfirmed) {
-        return FullSaveResult::failure("the previous database worker exit is unconfirmed");
-      }
-    }
-    // The handle is consumed, so no other caller can race this: taking the
-    // slots directly needs no lifecycle transition.
-    // Stop accepting new jobs; the worker drains what is queued, then
-    // checkpoints and closes.
-    if let Ok(mut guard) = self.sender.lock() {
-      let _ = guard.take();
-    }
-    let worker = self.handle.lock().ok().and_then(|mut guard| guard.take());
-    if let Some((handle, done)) = worker {
-      let (close, _detached) = join_bounded(handle, done, deadline);
-      if close.closed {
-        self.record_last_close(close.clone());
-      }
-      return close.full_save;
-    }
-    // A previous close timed out: wait for that thread too, bounded.
-    let detached = self
-      .detached_close
-      .lock()
-      .ok()
-      .and_then(|mut guard| guard.take());
-    match detached {
-      Some(done) => {
-        let (close, _still_running) = wait_for_detached(done, deadline);
-        if close.closed {
-          self.record_last_close(close.clone());
-        }
-        close.full_save
-      }
-      None => self.read_last_close_or_unrecorded().full_save,
-    }
   }
 }

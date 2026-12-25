@@ -224,6 +224,7 @@ async fn kept_pre_restore_files_from_a_completed_restore_do_not_block_startup() 
     "baseline".to_string(),
     "gen-completed".to_string(),
     None,
+    Some(preserved_name.clone()),
     "2026-01-01T00:00:00.000Z",
   );
   ledger.record_accepted(&rec).expect("accepted");

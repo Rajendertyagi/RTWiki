@@ -140,9 +140,6 @@
     "src-tauri/src/documents/worker/job.rs": {
       "maxInlineTestLines": 10
     },
-    "src-tauri/src/documents/worker/pool.rs": {
-      "maxLines": 747
-    },
     "src-tauri/src/documents/worker/process.rs": {
       "maxInlineTestLines": 74
     },

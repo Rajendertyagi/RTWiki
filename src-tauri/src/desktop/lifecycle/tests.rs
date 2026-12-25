@@ -3,7 +3,7 @@ use super::exit_policy::{
 };
 use super::{claim_close_prompt, release_close_prompt, run_desktop_exit_executor};
 use crate::core::config::RuntimePaths;
-use crate::core::shutdown_intent::{ShutdownAction, ShutdownIntent};
+use crate::core::shutdown_intent::{CommittedExit, ShutdownAction, ShutdownIntent};
 use crate::desktop::settings::CloseBehavior;
 use crate::desktop::state::{
   BackendEntry, BackendSlot, ClosePromptClaim, ClosePromptSignal, ShellState,
@@ -19,7 +19,19 @@ fn finished(action: ShutdownAction) -> ShutdownState {
     action,
     exit_class: ShutdownExitClass::Clean,
     handled_sequence: 1,
+    exit_code: 0,
     full_save_ok: Some(true),
+    detail: None,
+  })
+}
+
+fn finished_fatal_quit() -> ShutdownState {
+  ShutdownState::Finished(ShutdownOutcome {
+    action: ShutdownAction::Quit,
+    exit_class: ShutdownExitClass::Recoverable,
+    handled_sequence: 1,
+    exit_code: 1,
+    full_save_ok: None,
     detail: None,
   })
 }
@@ -77,12 +89,26 @@ fn should_prevent_exit_matches_all_eight_truth_table_rows() {
     true
   ));
 
-  // Row 5: Startup failed before embedded backend, all resources settled,
-  // fatal dialog dismissed -> allow.
-  assert!(!should_prevent_exit(Some(1), None, false, false));
-  assert!(!should_prevent_exit(
+  // Row 5 (`F1`): non-zero fatal exit code requires committed fatal
+  // `Finished(Quit)` with matching `exit_code`. Uncommitted `None`,
+  // `Finished(StopServer)`, or normal `Finished(Quit)` (code 0) must prevent.
+  let finished_fatal = finished_fatal_quit();
+  assert!(should_prevent_exit(Some(1), None, false, false));
+  assert!(should_prevent_exit(
     Some(1),
     Some(&finished_stop),
+    false,
+    false
+  ));
+  assert!(should_prevent_exit(
+    Some(1),
+    Some(&finished_quit),
+    false,
+    false
+  ));
+  assert!(!should_prevent_exit(
+    Some(1),
+    Some(&finished_fatal),
     false,
     false
   ));
@@ -209,12 +235,25 @@ fn shell_state_has_owned_work_and_effective_state_are_deterministic() {
 }
 
 #[test]
-fn settled_failed_startup_allows_fatal_exit_code_one() {
+fn settled_failed_startup_requires_committed_fatal_quit_for_exit_code_one() {
   let state = empty_shell_state();
   state
     .backend
-    .publish(BackendEntry::Failed("port in use".to_string()));
+    .publish(BackendEntry::FailedSettled("port in use".to_string()));
   assert!(!state.has_owned_work());
+  // Before fatal quit is committed, code 1 is still prevented (`F1`).
+  assert!(should_prevent_exit(
+    Some(1),
+    state.effective_shutdown_state().as_ref(),
+    false,
+    state.has_owned_work()
+  ));
+  let _ = state.shutdown_intent.request_fatal_quit_with_dialog();
+  let committed = state
+    .shutdown_intent
+    .commit_exit_action()
+    .expect("fatal quit commits");
+  assert_eq!(committed.exit_code, 1);
   assert!(!should_prevent_exit(
     Some(1),
     state.effective_shutdown_state().as_ref(),
@@ -289,8 +328,11 @@ async fn exit_executor_ignores_stop_server_holds_during_recovery_and_commits_bor
   slot.publish(BackendEntry::Borrowed {
     url: "borrowed-server".to_string(),
   });
-  let action = handle.await.expect("executor should complete");
-  assert_eq!(action, Some(ShutdownAction::Quit));
+  let committed = handle.await.expect("executor should complete");
+  assert_eq!(
+    committed.map(|c| (c.action, c.exit_code)),
+    Some((ShutdownAction::Quit, 0))
+  );
   assert!(intent.is_exit_committed());
 }
 
@@ -309,9 +351,116 @@ async fn exit_executor_commits_restart_action_on_settled_stopped_entry() {
   ));
   intent.request(ShutdownAction::Restart);
 
-  let action = handle.await.expect("executor should complete");
-  assert_eq!(action, Some(ShutdownAction::Restart));
+  let committed = handle.await.expect("executor should complete");
+  assert_eq!(
+    committed.map(|c| (c.action, c.exit_code)),
+    Some((ShutdownAction::Restart, 0))
+  );
   assert!(intent.is_exit_committed());
+}
+
+/// `F1`: the exit executor settles resources, commits fatal `Quit` (code 1),
+/// and awaits dismissal of the non-blocking fatal dialog before returning.
+#[tokio::test]
+async fn exit_executor_waits_for_fatal_dialog_dismissal_before_returning_exit_code_one() {
+  let intent = Arc::new(ShutdownIntent::new());
+  let recovery = Arc::new(StartupRecoveryGate::new());
+  let slot = Arc::new(BackendSlot::new());
+  slot.publish(BackendEntry::FailedSettled("startup failed".to_string()));
+
+  let handle = tokio::spawn(run_desktop_exit_executor(
+    Arc::clone(&intent),
+    recovery,
+    slot,
+    || {},
+  ));
+  let (_snap, dialog_tx) = intent.request_fatal_quit_with_dialog();
+  let dialog_tx = dialog_tx.expect("fatal dialog claimed");
+
+  tokio::time::timeout(std::time::Duration::from_secs(2), async {
+    loop {
+      if intent.is_exit_committed() {
+        break;
+      }
+      tokio::task::yield_now().await;
+    }
+  })
+  .await
+  .expect("exit commit should be observed before dialog dismissal");
+  assert!(
+    !handle.is_finished(),
+    "executor must wait for non-blocking fatal dialog dismissal before exiting"
+  );
+
+  dialog_tx.send(()).expect("dismiss fatal dialog");
+  let committed = handle.await.expect("executor completes after dismissal");
+  assert_eq!(
+    committed,
+    Some(CommittedExit {
+      action: ShutdownAction::Quit,
+      sequence: 1,
+      exit_code: 1,
+    })
+  );
+}
+
+/// `F3`: `FailedCoordinatorOwned` (when coordinator failed) keeps
+/// `has_owned_work() == true`, prevents exit, and halts the exit executor.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn failed_coordinator_owned_halts_exit_executor_and_prevents_exit() {
+  let base = std::env::temp_dir().join(format!(
+    "rtwiki-desktop-coord-owned-{}",
+    uuid::Uuid::new_v4()
+  ));
+  std::fs::create_dir_all(&base).expect("create temp dir");
+  let db_path = base.join("rtwiki.sqlite");
+  let attachments_dir = base.join("attachments");
+  std::fs::create_dir_all(&attachments_dir).expect("create attachments dir");
+  let logger = crate::core::logging::create_console_logger();
+  let worker = Arc::new(
+    crate::core::db::DbWorker::start(db_path, attachments_dir, logger)
+      .await
+      .expect("start db worker"),
+  );
+  let intent = Arc::new(ShutdownIntent::new());
+  let lifecycle = crate::shell::lifecycle::Lifecycle::coordinator_failed_fixture(
+    Arc::clone(&worker),
+    base.clone(),
+    Arc::clone(&intent),
+  );
+
+  let state = empty_shell_state();
+  state.backend.publish(BackendEntry::FailedCoordinatorOwned {
+    message: "startup failed".to_string(),
+    lifecycle,
+  });
+  assert!(state.has_owned_work());
+  assert!(should_prevent_exit(
+    Some(1),
+    state.effective_shutdown_state().as_ref(),
+    false,
+    state.has_owned_work()
+  ));
+
+  let (_snap, _dialog_tx) = intent.request_fatal_quit_with_dialog();
+  let committed = tokio::time::timeout(
+    std::time::Duration::from_secs(2),
+    run_desktop_exit_executor(
+      Arc::clone(&intent),
+      Arc::clone(&state.startup_recovery),
+      Arc::clone(&state.backend),
+      || {},
+    ),
+  )
+  .await
+  .expect("exit executor must not hang");
+  assert!(
+    committed.is_none(),
+    "exit executor must halt without authorizing exit when startup coordinator failed"
+  );
+
+  let _ = worker.close(std::time::Duration::from_secs(5)).await;
+  let _ = std::fs::remove_dir_all(&base);
 }
 
 #[test]

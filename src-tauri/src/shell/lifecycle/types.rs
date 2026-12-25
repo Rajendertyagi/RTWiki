@@ -259,6 +259,9 @@ pub struct ShutdownOutcome {
   pub action: ShutdownAction,
   pub exit_class: ShutdownExitClass,
   pub handled_sequence: u64,
+  /// Process exit code associated with this outcome (`0` for normal
+  /// `StopServer`/`Quit`/`Restart`, `1` for fatal `Quit` — `F1`).
+  pub exit_code: i32,
   /// Whether the governing final database generation's checkpoint and close
   /// succeeded (`R10-H4`):
   /// - Normal shutdown: `close.closed && close.full_save.ok`.

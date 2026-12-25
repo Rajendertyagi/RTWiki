@@ -1,3 +1,4 @@
+use super::super::types::is_valid_pre_restore_filename;
 use super::connection::{
   db_error, latch_write_failure, latched_write_failure, open_control_connection,
   open_control_connection_with_flags, row_to_record, CREATE_OPERATIONS_TABLE, NOT_IN_RECOVERY,
@@ -9,7 +10,7 @@ use super::types::{
   RestoreOperationRecord,
 };
 use super::validation::{
-  is_bare_name, is_sha256_hex, validate_manifest, validate_operation, verify_ledger,
+  is_bare_name, is_sha256_hex, validate_manifest, validate_operation, verify_or_migrate_ledger,
 };
 use crate::core::config::RESTORE_CONTROL_SCHEMA_VERSION;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
@@ -49,7 +50,7 @@ impl ControlLedger {
       true,
       "the restore control ledger cannot be opened",
     )?;
-    verify_ledger(&conn).map_err(|fault| match fault {
+    verify_or_migrate_ledger(&conn).map_err(|fault| match fault {
       ControlLedgerRead::Uninitialized(detail) | ControlLedgerRead::Unusable(detail) => detail,
       _ => "the restore control ledger cannot be used".to_string(),
     })?;
@@ -102,7 +103,7 @@ impl ControlLedger {
         ));
       }
     } else {
-      verify_ledger(&conn).map_err(|fault| match fault {
+      verify_or_migrate_ledger(&conn).map_err(|fault| match fault {
         ControlLedgerRead::Uninitialized(detail) | ControlLedgerRead::Unusable(detail) => detail,
         _ => "the restore control ledger cannot be used".to_string(),
       })?;
@@ -140,6 +141,17 @@ impl ControlLedger {
   /// written: an accepted row that `open_existing` cannot read back can never
   /// be settled, which would disable restores permanently after a restart.
   pub fn record_accepted(&self, record: &RestoreOperationRecord) -> Result<(), LedgerWriteError> {
+    if record.stage == LedgerStage::Accepted
+      && !record
+        .planned_preserved_filename
+        .as_deref()
+        .is_some_and(is_valid_pre_restore_filename)
+    {
+      return Err(LedgerWriteError(
+        "an accepted restore operation must record a valid planned preservation filename"
+          .to_string(),
+      ));
+    }
     validate_operation(record).map_err(|detail| {
       LedgerWriteError(format!(
         "the restore control record is not usable: {detail}"
@@ -164,8 +176,8 @@ impl ControlLedger {
         "INSERT INTO restore_operations (operation_id, stage, original_generation, \
            restored_generation, candidate_filename, preserved_filename, preserved_sha256, \
            preserved_size, quarantine_filename, manifest, detail, created_at, updated_at, \
-           phase, recovery_manifest) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+           phase, recovery_manifest, planned_preserved_filename) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
         params![
           record.operation_id,
           record.stage.as_str(),
@@ -182,6 +194,7 @@ impl ControlLedger {
           record.updated_at,
           record.phase.as_str(),
           recovery_manifest,
+          record.planned_preserved_filename,
         ],
       )?;
       Ok(())
@@ -251,9 +264,9 @@ impl ControlLedger {
     size: u64,
     now: &str,
   ) -> Result<(), LedgerWriteError> {
-    if !is_bare_name(preserved_filename) {
+    if !is_valid_pre_restore_filename(preserved_filename) {
       return Err(LedgerWriteError(
-        "the preserved name is not a bare file name".to_string(),
+        "the preserved name does not match the pre-restore naming convention".to_string(),
       ));
     }
     if !is_sha256_hex(sha256) {
@@ -268,6 +281,7 @@ impl ControlLedger {
           "UPDATE restore_operations SET preserved_filename = ?2, preserved_sha256 = ?3, \
              preserved_size = ?4, stage = 'preserving', phase = 'preserving', updated_at = ?5 \
            WHERE operation_id = ?1 AND stage IN ('accepted', 'staged', 'preserving') \
+             AND (planned_preserved_filename IS NULL OR planned_preserved_filename = ?2) \
              AND {NOT_IN_RECOVERY}"
         );
         let changed = conn.execute(

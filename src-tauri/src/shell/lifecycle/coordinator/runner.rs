@@ -6,8 +6,8 @@ use super::super::types::{
   LifecycleInner, PendingReason, ShutdownExitClass, ShutdownOutcome, ShutdownState,
 };
 use crate::core::config::{SHUTDOWN_DRAIN_TIMEOUT_MS, SHUTDOWN_FULL_SAVE_TIMEOUT_MS};
-use crate::core::db::CloseResult;
-use crate::core::shutdown_intent::ShutdownAction;
+use crate::core::db::{CloseResult, DetachedWait, LifecycleState};
+use crate::core::shutdown_intent::{CommittedExit, ShutdownAction};
 use crate::documents::worker::ParserRetireResult;
 use crate::features::backup::backup_service::INTERRUPT_RETRY;
 use crate::features::backup::restore_service::{RestoreOutcome, RestoreSettlement};
@@ -312,10 +312,22 @@ async fn close_db_worker_stage(inner: &LifecycleInner) -> CloseResult {
       return close;
     }
     publish_pending(inner, PendingReason::DbWorkerDetached);
-    let _ = inner
+    match inner
       .worker
       .wait_for_detached_exit(DETACHED_WAIT_SLICE)
-      .await;
+      .await
+    {
+      DetachedWait::Settled | DetachedWait::ReadyToJoin | DetachedWait::TimedOut => {}
+      DetachedWait::Unconfirmed => {
+        // Park on lifecycle_changed without busy-looping; never authorize exit.
+        let _ = inner
+          .worker
+          .wait_for_lifecycle_change(DETACHED_WAIT_SLICE, |state| {
+            state != LifecycleState::DetachedUnconfirmed
+          })
+          .await;
+      }
+    }
   }
 }
 
@@ -434,6 +446,7 @@ async fn finalize_or_await_upgrade(
         action: ShutdownAction::StopServer,
         exit_class,
         handled_sequence: snap.sequence,
+        exit_code: 0,
         full_save_ok,
         detail: detail.clone(),
       }));
@@ -449,8 +462,9 @@ async fn finalize_or_await_upgrade(
     }
   }
 
-  // Delta-only / final exit commit (`GC-H6`): close logger, atomically commit
-  // the highest exit action under the intent mutex, then publish `Finished`.
+  // Delta-only / final exit commit (`GC-H6`, `F1`): close logger, atomically
+  // commit the highest exit action and exit code under the intent mutex, then
+  // publish `Finished`.
   inner.logger.info(
     "Shutdown complete",
     &[("event", json!("shutdown_complete"))],
@@ -458,17 +472,21 @@ async fn finalize_or_await_upgrade(
   inner.logger.flush();
   inner.logger.close();
 
-  let (committed_action, committed_sequence) =
-    inner.intent.commit_exit_action().unwrap_or_else(|| {
-      let s = inner.intent.snapshot();
-      (s.action.unwrap_or(ShutdownAction::Quit), s.sequence)
-    });
+  let committed = inner.intent.commit_exit_action().unwrap_or_else(|| {
+    let s = inner.intent.snapshot();
+    CommittedExit {
+      action: s.action.unwrap_or(ShutdownAction::Quit),
+      sequence: s.sequence,
+      exit_code: if s.fatal { 1 } else { 0 },
+    }
+  });
   inner
     .state_tx
     .send_replace(ShutdownState::Finished(ShutdownOutcome {
-      action: committed_action,
+      action: committed.action,
       exit_class,
-      handled_sequence: committed_sequence,
+      handled_sequence: committed.sequence,
+      exit_code: committed.exit_code,
       full_save_ok,
       detail,
     }));

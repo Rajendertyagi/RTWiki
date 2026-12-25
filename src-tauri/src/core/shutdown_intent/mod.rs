@@ -40,6 +40,16 @@ pub struct ShutdownIntentSnapshot {
   pub action: Option<ShutdownAction>,
   pub sequence: u64,
   pub exit_committed: bool,
+  pub fatal: bool,
+}
+
+/// Atomically committed exit decision returned by
+/// [`ShutdownIntent::commit_exit_action`] (`F1`, `GC-H6`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CommittedExit {
+  pub action: ShutdownAction,
+  pub sequence: u64,
+  pub exit_code: i32,
 }
 
 #[derive(Default)]
@@ -47,6 +57,9 @@ struct ShutdownIntentState {
   action: Option<ShutdownAction>,
   sequence: u64,
   exit_committed: bool,
+  fatal: bool,
+  fatal_dialog_claimed: bool,
+  fatal_dialog_done: Option<tokio::sync::oneshot::Receiver<()>>,
   closer: Option<AdmissionCloser>,
 }
 
@@ -76,7 +89,9 @@ impl ShutdownIntent {
   /// Synchronously requests `action`.
   ///
   /// - Once [`Self::commit_exit_action`] has committed a final exit action
-  ///   (`exit_committed == true`), further upgrades are rejected (`GC-H6`).
+  ///   (`exit_committed == true`), or once a fatal quit has been recorded
+  ///   (`fatal == true`), further upgrades (including racing `Restart`) are
+  ///   rejected (`GC-H6`, `F1`).
   /// - Otherwise, strict upgrades (`None -> Some(_)` or `action > current`)
   ///   increment `sequence`, invoke the installed [`AdmissionCloser`] under the
   ///   same mutex critical section, and wake waiting coordinators.
@@ -84,7 +99,7 @@ impl ShutdownIntent {
   pub fn request(&self, action: ShutdownAction) -> ShutdownIntentSnapshot {
     let (snapshot, upgraded) = {
       let mut state = self.lock_state();
-      if state.exit_committed {
+      if state.exit_committed || state.fatal {
         return Self::snapshot_from(&state);
       }
       let upgraded = match state.action {
@@ -106,6 +121,57 @@ impl ShutdownIntent {
     snapshot
   }
 
+  /// Atomically records fatal quit intent (exit code `1`), overrides any
+  /// uncommitted `Restart`, closes admission, and claims the single idempotent
+  /// fatal dialog registration under the same mutex (`F1`).
+  ///
+  /// - Returns `Some(sender)` only on the first call before `exit_committed`,
+  ///   so callers show at most one non-blocking fatal dialog. Dropping or
+  ///   sending on `sender` unblocks [`Self::take_fatal_dialog_waiter`].
+  /// - Subsequent calls (or calls after `exit_committed`) return `None`.
+  pub fn request_fatal_quit_with_dialog(
+    &self,
+  ) -> (
+    ShutdownIntentSnapshot,
+    Option<tokio::sync::oneshot::Sender<()>>,
+  ) {
+    let (snapshot, changed, dialog_tx) = {
+      let mut state = self.lock_state();
+      if state.exit_committed {
+        return (Self::snapshot_from(&state), None);
+      }
+      let changed = !state.fatal || state.action != Some(ShutdownAction::Quit);
+      state.fatal = true;
+      state.action = Some(ShutdownAction::Quit);
+      if changed {
+        state.sequence = state.sequence.saturating_add(1);
+        if let Some(closer) = state.closer.as_ref() {
+          closer();
+        }
+      }
+      let dialog_tx = if !state.fatal_dialog_claimed {
+        state.fatal_dialog_claimed = true;
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        state.fatal_dialog_done = Some(rx);
+        Some(tx)
+      } else {
+        None
+      };
+      (Self::snapshot_from(&state), changed, dialog_tx)
+    };
+    if changed {
+      self.notify.notify_waiters();
+    }
+    (snapshot, dialog_tx)
+  }
+
+  /// Takes the oneshot waiter for the registered non-blocking fatal dialog, if
+  /// any (`F1`). Awaited by the desktop exit executor after resource settlement
+  /// and before calling `app.exit(1)`.
+  pub fn take_fatal_dialog_waiter(&self) -> Option<tokio::sync::oneshot::Receiver<()>> {
+    self.lock_state().fatal_dialog_done.take()
+  }
+
   /// Installs the lifecycle's [`AdmissionCloser`] before scheduled work starts
   /// (`GC-H4`). If a shutdown intent was already recorded (for example during
   /// startup or startup recovery), the closer is invoked immediately under the
@@ -121,13 +187,12 @@ impl ShutdownIntent {
   }
 
   /// Atomically commits the highest requested exit action (`Quit` or
-  /// `Restart`) and latches `exit_committed = true` under the intent mutex
-  /// (`GC-H6`), preventing any racing `Restart` from being accepted after
-  /// `Finished(Quit)` is committed.
+  /// `Restart`) and exit code (`1` for fatal quit, `0` otherwise), latching
+  /// `exit_committed = true` under the intent mutex (`GC-H6`, `F1`).
   ///
   /// Returns `None` when no exit action (`Quit` / `Restart`) has been
   /// requested (e.g., `None` or `StopServer` only).
-  pub fn commit_exit_action(&self) -> Option<(ShutdownAction, u64)> {
+  pub fn commit_exit_action(&self) -> Option<CommittedExit> {
     let (result, newly_committed) = {
       let mut state = self.lock_state();
       let action = state.action?;
@@ -136,7 +201,15 @@ impl ShutdownIntent {
       }
       let newly_committed = !state.exit_committed;
       state.exit_committed = true;
-      ((action, state.sequence), newly_committed)
+      let exit_code = if state.fatal { 1 } else { 0 };
+      (
+        CommittedExit {
+          action,
+          sequence: state.sequence,
+          exit_code,
+        },
+        newly_committed,
+      )
     };
     if newly_committed {
       self.notify.notify_waiters();
@@ -144,7 +217,7 @@ impl ShutdownIntent {
     Some(result)
   }
 
-  /// Current point-in-time snapshot of action, sequence, and commit state.
+  /// Current point-in-time snapshot of action, sequence, commit, and fatal state.
   pub fn snapshot(&self) -> ShutdownIntentSnapshot {
     let state = self.lock_state();
     Self::snapshot_from(&state)
@@ -159,6 +232,11 @@ impl ShutdownIntent {
   /// Whether a final exit action (`Quit` or `Restart`) has been committed.
   pub fn is_exit_committed(&self) -> bool {
     self.snapshot().exit_committed
+  }
+
+  /// Whether a fatal quit (exit code `1`) has been recorded.
+  pub fn is_fatal(&self) -> bool {
+    self.snapshot().fatal
   }
 
   /// Currently recorded highest action, if any.
@@ -201,6 +279,7 @@ impl ShutdownIntent {
       action: state.action,
       sequence: state.sequence,
       exit_committed: state.exit_committed,
+      fatal: state.fatal,
     }
   }
 }

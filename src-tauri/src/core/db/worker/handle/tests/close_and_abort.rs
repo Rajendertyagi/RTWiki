@@ -121,26 +121,60 @@ async fn a_running_state_without_a_handle_enters_reopening_before_spawn() {
   let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A consumed handle whose previous close lost its completion channel must
-/// report the failure, not a false success.
+/// Dropping `JoinSettlement` before `take_worker()` (simulating a
+/// `spawn_blocking` task cancelled before starting, `F2`) must preserve the
+/// full `WorkerThread` in `detached_close` and transition `Closing -> Detached`
+/// so a subsequent `close()` joins the thread and confirms closure.
 #[tokio::test]
-async fn shutdown_blocking_reports_an_unconfirmed_exit() {
-  let dir = temp_dir("t5");
+async fn join_settlement_drop_before_start_preserves_worker_handle_in_detached() {
+  let dir = temp_dir("t5-f2-raii");
   let worker = start_worker(&dir).await;
-  {
-    *worker.core.lifecycle.lock().expect("lifecycle") = LifecycleState::DetachedUnconfirmed;
+  // Simulate deciding a close: stop admission, take WorkerThread, enter Closing.
+  if let Ok(mut sender) = worker.core.sender.lock() {
+    let _ = sender.take();
   }
-  let result = worker.shutdown_blocking(Duration::from_secs(10));
-  assert!(
-    !result.ok,
-    "an unconfirmed exit is not a successful shutdown"
+  let worker_thread = worker
+    .core
+    .handle
+    .lock()
+    .expect("handle")
+    .take()
+    .expect("live worker thread");
+  {
+    *worker.core.lifecycle.lock().expect("lifecycle") = LifecycleState::Closing;
+  }
+
+  // Construct JoinSettlement before spawn_blocking and drop it without running.
+  {
+    let _settlement =
+      super::super::lifecycle::JoinSettlement::new(Arc::clone(&worker.core), worker_thread);
+  }
+
+  assert_eq!(
+    *worker.core.lifecycle.lock().expect("lifecycle"),
+    LifecycleState::Detached,
+    "pre-start cancellation must restore Detached, not DetachedUnconfirmed"
   );
   assert!(
-    result
-      .detail
-      .as_deref()
-      .is_some_and(|detail| detail.contains("unconfirmed")),
-    "{result:?}"
+    worker
+      .core
+      .detached_close
+      .lock()
+      .expect("detached")
+      .is_some(),
+    "WorkerThread must remain preserved in detached_close"
+  );
+
+  // A subsequent close() joins the preserved JoinHandle and confirms closure.
+  let settled = worker.close(Duration::from_secs(10)).await;
+  assert!(
+    settled.closed,
+    "preserved WorkerThread settles cleanly: {settled:?}"
+  );
+  assert!(settled.full_save.ok);
+  assert_eq!(
+    *worker.core.lifecycle.lock().expect("lifecycle"),
+    LifecycleState::Closed
   );
   let _ = std::fs::remove_dir_all(&dir);
 }

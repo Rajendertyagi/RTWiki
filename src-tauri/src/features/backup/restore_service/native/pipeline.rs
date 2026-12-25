@@ -5,6 +5,7 @@ use super::super::generation::write_generation_into_candidate;
 use super::super::ledger::{ControlLedger, LedgerStage, RestoreOperationRecord};
 use super::super::operation::{JournalWorkerState, RestoreOperation, RestoreStage};
 use super::super::staging::{stage_backup, StageFailure, StagedCandidate};
+use super::super::types::is_valid_pre_restore_filename;
 use super::maintenance::{resolve_maintenance_outcome, run_maintenance, MaintenanceInputs};
 use super::{leased_step, now_text, NativeRestoreOutcome};
 use crate::core::config::DATABASE_FILENAME;
@@ -67,7 +68,6 @@ pub(super) async fn perform_native_restore_pipeline(
   worker: Arc<DbWorker>,
   data_dir: PathBuf,
   record: RestoreOperationRecord,
-  preserved: PathBuf,
   lease: BackupGuard,
   logger: SharedLogger,
   ops: Arc<dyn RestoreFileOps>,
@@ -85,6 +85,19 @@ pub(super) async fn perform_native_restore_pipeline(
   // observe zero while staging, validation, the worker close/checkpoint or
   // terminal persistence is still running (G2, H-A1).
   let mut lease = Some(lease);
+  let Some(planned_name) = record.planned_preserved_filename.as_deref() else {
+    return fail_before_close(
+      "the restore operation has no planned preservation filename".to_string(),
+      lease,
+    );
+  };
+  if !is_valid_pre_restore_filename(planned_name) {
+    return fail_before_close(
+      format!("the planned preservation filename '{planned_name}' is invalid"),
+      lease,
+    );
+  }
+  let preserved = data_dir.join(planned_name);
   let ledger_dir = data_dir.clone();
   let ledger = match leased_step(&mut lease, move || {
     ControlLedger::open_existing(&ledger_dir)

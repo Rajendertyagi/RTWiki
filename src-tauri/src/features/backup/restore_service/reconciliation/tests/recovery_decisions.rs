@@ -1,5 +1,5 @@
 use super::super::*;
-use super::helpers::{dir, migrated_database, operation, snapshot};
+use super::helpers::{dir, migrated_database, operation, snapshot, FIXTURE_PRESERVED};
 use crate::features::backup::restore_service::ledger::{ExecutionPhase, ManifestEntry};
 
 /// R1: an unfinished quarantine is answered from the control ledger alone;
@@ -153,13 +153,7 @@ fn r2_pre_destructive_failure_with_intact_original_settles() {
   ledger.record_accepted(&earlier).expect("op-0");
   // The preserved identity is the evidence the copy stage requires.
   ledger
-    .record_preservation(
-      "op-0",
-      "rtwiki.pre-restore-fixture.sqlite",
-      &"a".repeat(64),
-      1,
-      "t0",
-    )
+    .record_preservation("op-0", FIXTURE_PRESERVED, &"a".repeat(64), 1, "t0")
     .expect("op-0 preserved");
   ledger
     .update_stage("op-0", LedgerStage::Verifying, None, "t0")
@@ -196,7 +190,7 @@ fn r2_post_preserving_failure_still_requires_recovery() {
   let ledger = ControlLedger::init_new(dir.path()).expect("ledger");
   let mut failed = operation("op-1", LedgerStage::NeedsRecovery, "o1", "r1");
   failed.phase = ExecutionPhase::Preserving;
-  failed.preserved_filename = Some("rtwiki.pre-restore-1.sqlite".to_string());
+  failed.preserved_filename = Some(FIXTURE_PRESERVED.to_string());
   failed.preserved_sha256 = Some("a".repeat(64));
   failed.preserved_size = Some(1);
   ledger.record_accepted(&failed).expect("op-1");
