@@ -92,6 +92,20 @@ impl EmbeddedBackend {
     self.lifecycle.request_shutdown(action, deadline).await
   }
 
+  /// Sequence-matched wait for `ShutdownState::Finished` without issuing a new
+  /// intent request (`GC-H3`).
+  pub async fn wait_for_finished(
+    &self,
+    min_action: ShutdownAction,
+    min_sequence: u64,
+    deadline: Duration,
+  ) -> ShutdownWait {
+    self
+      .lifecycle
+      .wait_for_finished(min_action, min_sequence, deadline)
+      .await
+  }
+
   /// Convenience shutdown helper requesting [`ShutdownAction::Quit`].
   pub async fn shutdown(&self, deadline: Duration) -> ShutdownWait {
     self

@@ -63,13 +63,14 @@ mod geom;
 use desktop::*;
 
 use crate::core::config::{resolve_runtime_paths, RuntimePaths};
+use crate::core::shutdown_intent::ShutdownIntent;
+use crate::shell::lifecycle::StartupRecoveryGate;
 use crate::shell::startup;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Emitter, Manager, RunEvent};
+use tauri::{AppHandle, Manager, RunEvent};
 
 /// Tokio worker threads for the shell runtime.
 pub(crate) const SHELL_RUNTIME_WORKERS: usize = 4;
@@ -97,34 +98,6 @@ fn install_shell_runtime() {
     tauri::async_runtime::set(runtime.handle().clone());
     runtime
   });
-}
-
-/// Claims the close prompt: a second press while a dialog is up is a
-/// duplicate; an unanswered prompt past the grace is lost.
-fn claim_close_prompt(open: &Mutex<Option<Instant>>) -> ClosePromptClaim {
-  match open.lock() {
-    Ok(mut guard) => {
-      if guard
-        .map(|at| at.elapsed() < CLOSE_PROMPT_GRACE)
-        .unwrap_or(false)
-      {
-        ClosePromptClaim::Duplicate
-      } else {
-        *guard = Some(Instant::now());
-        ClosePromptClaim::Granted
-      }
-    }
-    Err(_) => ClosePromptClaim::Unavailable,
-  }
-}
-
-/// Releases an unanswered prompt so the next close press is not treated as a
-/// duplicate for the rest of the grace period (used when the retry handshake
-/// times out and the window is hidden to the tray).
-fn release_close_prompt(open: &Mutex<Option<Instant>>) {
-  if let Ok(mut guard) = open.lock() {
-    *guard = None;
-  }
 }
 
 /// Whether the webview may navigate to `url`.
@@ -236,15 +209,15 @@ pub fn run() {
         paths: paths.clone(),
         backend: Arc::new(BackendSlot::new()),
         port: Mutex::new(port),
-        quitting: Mutex::new(false),
+        shutdown_intent: Arc::new(ShutdownIntent::new()),
         geometry: Arc::new(geom::GeometrySaver::new()),
         close_prompt_signal: ClosePromptSignal::new(),
         close_prompt_open: Mutex::new(None),
         window_revealed: AtomicBool::new(false),
         close_behavior: Arc::new(Mutex::new(CloseBehavior::Ask)),
-        shutdown_done: AtomicBool::new(false),
-        startup_recovery: Arc::new(StartupRecovery::new()),
+        startup_recovery: Arc::new(StartupRecoveryGate::new()),
       });
+      spawn_desktop_exit_executor(app.handle().clone());
       log::info!("Shell listening port: {port}");
 
       // Tray first so Quit is always reachable, even during a slow boot.
@@ -307,92 +280,14 @@ pub fn run() {
         // (including from the JS chrome component). Reads fresh behaviour
         // so Settings changes apply immediately without restart.
         let win = window.clone();
-        window.on_window_event(move |event| {
-          match event {
-            tauri::WindowEvent::Moved(_) | tauri::WindowEvent::Resized(_) => {
-              maybe_save_geometry(win.app_handle());
-            }
-            tauri::WindowEvent::CloseRequested { api, .. } => {
-              let app = win.app_handle();
-              // The backend owns the stored value; this handler only reads
-              // the in-memory cache (updated after startup, by
-              // `get_close_behavior`, and by the backend's observer after a
-              // successful settings write), so a close press never opens the
-              // database.
-              let behavior = cached_close_behavior(app);
-
-              match behavior {
-                CloseBehavior::Minimize => {
-                  api.prevent_close();
-                  save_geometry(app);
-                  let _ = win.hide();
-                }
-                CloseBehavior::Quit => {
-                  api.prevent_close();
-                  quit_app(app);
-                }
-                CloseBehavior::Ask => {
-                  api.prevent_close();
-                  let state = app.try_state::<ShellState>();
-                  let ready = state
-                    .as_ref()
-                    .map(|s| s.close_prompt_signal.is_ready())
-                    .unwrap_or(false);
-                  // Claim the prompt: a second press while a dialog is up is a
-                  // duplicate; an unanswered prompt past the grace is lost.
-                  let claim = match state.as_ref() {
-                    Some(s) => claim_close_prompt(&s.close_prompt_open),
-                    None => ClosePromptClaim::Unavailable,
-                  };
-                  match claim {
-                    ClosePromptClaim::Duplicate => {} // a dialog is already open
-                    ClosePromptClaim::Granted
-                      if ready && app.emit(CLOSE_REQUEST_EVENT, ()).is_ok() =>
-                    {
-                      // The in-app dialog owns this press and will resolve it.
-                    }
-                    ClosePromptClaim::Granted => {
-                      // The readiness handshake has not completed yet (the
-                      // dialog mounts after the page loads). Wait on the
-                      // dialog's readiness signal instead of polling, so a
-                      // click during boot still shows the dialog.
-                      let retry_app = app.clone();
-                      let retry_win = win.clone();
-                      std::thread::spawn(move || {
-                        let ready = retry_app
-                          .try_state::<ShellState>()
-                          .map(|s| {
-                            s.close_prompt_signal
-                              .wait_timeout(CLOSE_PROMPT_READY_TIMEOUT)
-                          })
-                          .unwrap_or(false);
-                        if ready && retry_app.emit(CLOSE_REQUEST_EVENT, ()).is_ok() {
-                          log::info!("Close dialog handshake completed on retry");
-                          return;
-                        }
-                        // Still no listener: log the failure and apply the safe
-                        // default rather than failing silently.
-                        log::warn!("Close dialog handshake failed; hiding to tray");
-                        // Release the claim: otherwise the next close click
-                        // would be treated as a duplicate for the rest of the
-                        // grace period.
-                        if let Some(state) = retry_app.try_state::<ShellState>() {
-                          release_close_prompt(&state.close_prompt_open);
-                        }
-                        save_geometry(&retry_app);
-                        let _ = retry_win.hide();
-                      });
-                    }
-                    ClosePromptClaim::Unavailable => {
-                      save_geometry(app);
-                      let _ = win.hide();
-                    }
-                  }
-                }
-              }
-            }
-            _ => {}
+        window.on_window_event(move |event| match event {
+          tauri::WindowEvent::Moved(_) | tauri::WindowEvent::Resized(_) => {
+            maybe_save_geometry(win.app_handle());
           }
+          tauri::WindowEvent::CloseRequested { api, .. } => {
+            handle_window_close_requested(win.app_handle(), &win, api);
+          }
+          _ => {}
         });
       }
 
@@ -403,11 +298,10 @@ pub fn run() {
     .build(tauri::generate_context!())
     .expect("RTWiki failed to build")
     .run(|app, event| {
-      if let RunEvent::ExitRequested { api, .. } = event {
-        // Covers system shutdown and any exit path that did not go through
-        // quit_app (window close, quit menu, restart). Idempotent, so a
-        // normal quit that already shut down does no work twice.
-        on_exit_requested(app, &api);
+      if let RunEvent::ExitRequested { code, api, .. } = event {
+        // Covers system shutdown, programmatic exit, restart, and any exit
+        // path routed through Tauri's 8-row `should_prevent_exit` truth table.
+        on_exit_requested(app, code, &api);
       }
     });
 }
@@ -438,27 +332,6 @@ mod tests {
     // blocking validation/copy: never Tauri's unbounded default of 512.
     const { assert!(SHELL_RUNTIME_MAX_BLOCKING_THREADS >= 8) };
     const { assert!(SHELL_RUNTIME_MAX_BLOCKING_THREADS < 512) };
-  }
-
-  /// The retry handshake times out well before the claim grace expires, so a
-  /// still-open claim would swallow the user's next close click.
-  #[test]
-  fn a_timed_out_close_prompt_can_be_reopened_immediately() {
-    let open = Mutex::new(None);
-    assert!(matches!(
-      claim_close_prompt(&open),
-      ClosePromptClaim::Granted
-    ));
-    assert!(matches!(
-      claim_close_prompt(&open),
-      ClosePromptClaim::Duplicate
-    ));
-    // What the retry timeout does before hiding to the tray.
-    release_close_prompt(&open);
-    assert!(
-      matches!(claim_close_prompt(&open), ClosePromptClaim::Granted),
-      "the next close click must not be ignored for the grace period"
-    );
   }
 
   fn navigation_allowed(raw: &str, expected_port: u16) -> bool {

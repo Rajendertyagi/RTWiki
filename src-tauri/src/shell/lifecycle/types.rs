@@ -7,9 +7,9 @@ use crate::features::backup::{BackupGate, BackupSchedule, RestoreGate};
 use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 use tokio::sync::{watch, Mutex as AsyncMutex, Notify};
 
 /// Typed outcome of stopping/draining the HTTP listener (`GC-M1`).
@@ -72,10 +72,12 @@ pub type RetireParserPool =
 /// Signal indicating whether the startup-recovery dialog is currently open.
 /// While active, the persistent shutdown coordinator holds in
 /// `Pending(StartupRecovery)` with **no deadline** and resumes automatically
-/// when [`Self::end`] fires (`GC-C1`, Â§7.4).
+/// when [`Self::end`] fires (`GC-C1`, §7.4). Supports both async
+/// (`wait_ended`) and sync (`wait_settled`) waiters from one shared gate.
 #[derive(Default)]
 pub struct StartupRecoveryGate {
-  active: AtomicBool,
+  active: Mutex<bool>,
+  condvar: Condvar,
   changed: Notify,
 }
 
@@ -85,20 +87,32 @@ impl StartupRecoveryGate {
   }
 
   pub fn begin(&self) {
-    self.active.store(true, Ordering::SeqCst);
+    let mut active = self
+      .active
+      .lock()
+      .unwrap_or_else(|poisoned| poisoned.into_inner());
+    *active = true;
     self.changed.notify_waiters();
   }
 
   pub fn end(&self) {
-    self.active.store(false, Ordering::SeqCst);
+    let mut active = self
+      .active
+      .lock()
+      .unwrap_or_else(|poisoned| poisoned.into_inner());
+    *active = false;
+    self.condvar.notify_all();
     self.changed.notify_waiters();
   }
 
   pub fn is_active(&self) -> bool {
-    self.active.load(Ordering::SeqCst)
+    *self
+      .active
+      .lock()
+      .unwrap_or_else(|poisoned| poisoned.into_inner())
   }
 
-  /// Register-before-read wait until startup recovery is no longer active.
+  /// Register-before-read async wait until startup recovery is no longer active.
   pub async fn wait_ended(&self) {
     loop {
       let notified = self.changed.notified();
@@ -108,6 +122,29 @@ impl StartupRecoveryGate {
         return;
       }
       notified.await;
+    }
+  }
+
+  /// Bounded synchronous wait until recovery settles or `budget` expires.
+  pub fn wait_settled(&self, budget: Duration) -> bool {
+    let deadline = Instant::now() + budget;
+    let mut active = self
+      .active
+      .lock()
+      .unwrap_or_else(|poisoned| poisoned.into_inner());
+    loop {
+      if !*active {
+        return true;
+      }
+      let now = Instant::now();
+      if now >= deadline {
+        return false;
+      }
+      active = self
+        .condvar
+        .wait_timeout(active, deadline - now)
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .0;
     }
   }
 }

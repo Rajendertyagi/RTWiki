@@ -99,6 +99,8 @@ fn start_embedded_backend(app: AppHandle) {
     port,
     flush_shell_settings: Some(flush_shell_settings),
     desktop_settings_observer: Some(desktop_settings_observer),
+    shutdown_intent: Some(Arc::clone(&state.shutdown_intent)),
+    startup_recovery: Some(Arc::clone(&state.startup_recovery)),
     ..BackendOptions::default()
   };
   let result = tauri::async_runtime::block_on(shell::backend::start_backend(&paths, options));
@@ -132,16 +134,21 @@ fn start_embedded_backend(app: AppHandle) {
     }
   }
 
-  // A quit that raced the startup: complete the shutdown here instead of
-  // leaving the database open until process exit.
-  let quitting = app
+  // A quit/restart intent that raced startup: settle owned resources before
+  // publishing into `BackendSlot` (`GC-C1`, `R8-1`).
+  let exit_requested = app
     .try_state::<ShellState>()
-    .map(|state| *state.quitting.lock().unwrap_or_else(|e| e.into_inner()))
+    .map(|state| {
+      state
+        .shutdown_intent
+        .action()
+        .is_some_and(|a| a.is_exit_action())
+    })
     .unwrap_or(true);
-  if quitting {
+  if exit_requested {
     if let Some(state) = app.try_state::<ShellState>() {
       publish_startup_while_quitting(&state.backend, entry, |backend| {
-        log::info!("Backend finished starting while quitting; shutting it down");
+        log::info!("Backend finished starting while exit was requested; shutting it down");
         tauri::async_runtime::block_on(backend.shutdown(Lifecycle::default_shutdown_deadline()))
       });
     }
@@ -159,14 +166,14 @@ fn start_embedded_backend(app: AppHandle) {
   }
 }
 
-/// The publication a startup-while-quitting settles on. `graceful_shutdown`
-/// is blocked in [`BackendSlot::wait`] for up to `BACKEND_STARTUP_QUIT_GRACE`,
-/// so every branch must publish instead of returning silently:
+/// The publication when an exit intent raced backend startup. The persistent
+/// desktop exit executor is waiting on `BackendSlot` (`R8-1`), so every branch
+/// must publish instead of returning silently:
 ///
 /// - a completed shutdown publishes [`BackendEntry::Stopped`];
-/// - a deferred shutdown (a restore still holds the gate) publishes the
-///   still-running backend, so the quit path applies the restore gate and
-///   keeps RTWiki open instead of exiting under the swap;
+/// - a `TimedOut` wait (e.g. a restore still settling) keeps
+///   [`BackendEntry::Running`] published so the exit executor continues waiting
+///   for sequence-matched `Finished` and defers exit until settlement completes;
 /// - a borrowed or failed start publishes itself.
 fn publish_startup_while_quitting(
   slot: &BackendSlot,
@@ -196,8 +203,11 @@ fn startup_quit_settlement(wait: &ShutdownWait) -> StartupQuitSettlement {
   }
 }
 
-/// Watches the persistent shutdown coordinator and emits `backend:stopped`
-/// only once shutdown reaches terminal `Finished`.
+/// Watches the persistent shutdown coordinator for UI notification only:
+/// emits `backend:stopped` on the first `Finished` publication (including
+/// `Finished(StopServer)`). Final process exit and `StopServer -> Quit/Restart`
+/// delta upgrades are owned by `spawn_desktop_exit_executor` via
+/// sequence-matched `wait_for_finished`, never by this watcher.
 fn watch_embedded_shutdown(app: AppHandle, backend: Arc<EmbeddedBackend>) {
   tauri::async_runtime::spawn(async move {
     let outcome = backend.wait_for_shutdown().await;

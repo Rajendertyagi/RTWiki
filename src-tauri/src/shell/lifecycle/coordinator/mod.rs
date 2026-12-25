@@ -192,33 +192,57 @@ impl Lifecycle {
 
   /// Sequence-matched, cancel-safe wait for `ShutdownState::Finished` where
   /// `outcome.action >= min_action && outcome.handled_sequence >= min_sequence`
-  /// (`GC-H3`). If the coordinator task has already exited abnormally, returns
-  /// its terminal `Finished` outcome immediately so callers cannot hang.
+  /// (`GC-H3`). If the coordinator task has exited abnormally (even without
+  /// publishing `Finished`), returns its published `Finished` outcome or
+  /// synthesizes a `Recoverable` outcome immediately so callers cannot livelock.
   pub async fn wait_for_finished(
     &self,
     min_action: ShutdownAction,
     min_sequence: u64,
     deadline: Duration,
   ) -> ShutdownWait {
+    let synthesize_dead = || {
+      ShutdownWait::Finished(ShutdownOutcome {
+        action: self.inner.intent.action().unwrap_or(min_action),
+        exit_class: ShutdownExitClass::Recoverable,
+        handled_sequence: self.inner.intent.sequence().max(min_sequence),
+        full_save_ok: None,
+        detail: Some("coordinator exited without publishing Finished".to_string()),
+      })
+    };
     let mut rx = self.subscribe_state();
     let waited = tokio::time::timeout(
       deadline,
       rx.wait_for(|state| {
-        matches!(
-          state,
-          ShutdownState::Finished(outcome)
-            if (outcome.action >= min_action && outcome.handled_sequence >= min_sequence)
-              || !self.inner.coordinator_alive.load(Ordering::SeqCst)
-        )
+        !self.inner.coordinator_alive.load(Ordering::SeqCst)
+          || matches!(
+            state,
+            ShutdownState::Finished(outcome)
+              if outcome.action >= min_action && outcome.handled_sequence >= min_sequence
+          )
       }),
     )
     .await;
     match waited {
       Ok(Ok(guard)) => match &*guard {
         ShutdownState::Finished(outcome) => ShutdownWait::Finished(outcome.clone()),
+        _ if !self.inner.coordinator_alive.load(Ordering::SeqCst) => synthesize_dead(),
         _ => ShutdownWait::TimedOut,
       },
-      Ok(Err(_)) | Err(_) => ShutdownWait::TimedOut,
+      Ok(Err(_)) => match self.state() {
+        ShutdownState::Finished(outcome) => ShutdownWait::Finished(outcome),
+        _ => synthesize_dead(),
+      },
+      Err(_) => {
+        if !self.inner.coordinator_alive.load(Ordering::SeqCst) {
+          match self.state() {
+            ShutdownState::Finished(outcome) => ShutdownWait::Finished(outcome),
+            _ => synthesize_dead(),
+          }
+        } else {
+          ShutdownWait::TimedOut
+        }
+      }
     }
   }
 

@@ -104,9 +104,6 @@
     "src-tauri/src/desktop/health.rs": {
       "maxInlineTestLines": 48
     },
-    "src-tauri/src/desktop/lifecycle.rs": {
-      "maxInlineTestLines": 171
-    },
     "src-tauri/src/desktop/logging.rs": {
       "maxInlineTestLines": 109
     },
