@@ -94,20 +94,8 @@ export const LEGACY_BASELINE: Readonly<Record<string, LegacyBaselineEntry>> = {
 
   'src-tauri/src/features/backup/backup_service/space.rs': { allowInlineTests: true },
   'src-tauri/src/features/backup/restore_service/generation.rs': { allowInlineTests: true },
-  'src-tauri/src/features/backup/restore_service/native.rs': {
-    maxCodeLines: 3850,
-    allowInlineTests: true
-  },
   'src-tauri/src/features/backup/restore_service/perform.rs': {
     maxCodeLines: 933,
-    allowInlineTests: true
-  },
-  'src-tauri/src/features/backup/restore_service/reconciliation.rs': {
-    maxCodeLines: 1209,
-    allowInlineTests: true
-  },
-  'src-tauri/src/features/backup/restore_service/recovery.rs': {
-    maxCodeLines: 983,
     allowInlineTests: true
   },
   'src-tauri/src/features/backup/routes.rs': { allowInlineTests: true },

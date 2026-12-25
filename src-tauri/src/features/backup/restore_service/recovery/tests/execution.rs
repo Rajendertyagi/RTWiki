@@ -1,0 +1,284 @@
+use super::super::*;
+use super::helpers::{
+  console, live_title, make_database, make_preserved, unresolved_record, TempDir, OPERATION_ID,
+};
+use crate::features::backup::restore_service::generation::GenerationState;
+use crate::features::backup::restore_service::ledger::ControlLedger;
+use crate::features::backup::restore_service::native::live_generation;
+use crate::features::backup::restore_service::types::with_suffix;
+
+/// H2: an unexpected extra file inside an already-complete quarantine
+/// directory is refused even on resume.
+#[tokio::test]
+async fn h2_recovery_rejects_unexpected_extra_file_in_completed_quarantine() {
+  let dir = TempDir::new("h2-extra");
+  let preserved = dir
+    .path()
+    .join("rtwiki.pre-restore-2026-01-01T00-00-00-000Zrtwiki.sqlite");
+  make_preserved(dir.path(), "Recorded", "generation-recorded", &preserved).await;
+
+  let worker = make_database(dir.path(), "Current").await;
+  assert!(
+    worker
+      .close(std::time::Duration::from_secs(10))
+      .await
+      .closed
+  );
+  let live = dir.path().join(DATABASE_FILENAME);
+  let (size, sha256) =
+    super::super::super::file_ops::file_size_and_sha256(&live).expect("identity");
+
+  let ledger = ControlLedger::init_new(dir.path()).expect("ledger");
+  ledger
+    .record_accepted(&unresolved_record(
+      &preserved,
+      "generation-recorded",
+      "generation-restored",
+    ))
+    .expect("record");
+  let quarantine_name = "rtwiki.restore-quarantine-extra";
+  ledger
+    .record_quarantine(
+      OPERATION_ID,
+      quarantine_name,
+      &[ManifestEntry {
+        name: DATABASE_FILENAME.to_string(),
+        size,
+        sha256,
+      }],
+      "t",
+    )
+    .expect("plan");
+
+  let quarantine = dir.path().join(quarantine_name);
+  std::fs::create_dir_all(&quarantine).expect("quarantine");
+  std::fs::rename(&live, quarantine.join(DATABASE_FILENAME)).expect("moved");
+  std::fs::write(quarantine.join("unexpected-extra.bin"), b"rogue").expect("extra file");
+
+  let err = recover_recorded_database(dir.path(), OPERATION_ID, console().as_ref())
+    .expect_err("unexpected file in completed quarantine must fail closed");
+  assert!(
+    err.contains("unexpected file"),
+    "expected unexpected-file refusal, got: {err}"
+  );
+}
+
+/// H2: a half-recorded quarantine state (`quarantine_filename` set with
+/// `manifest` NULL) fails closed instead of overwriting the prior record.
+#[tokio::test]
+async fn h2_recovery_rejects_half_recorded_quarantine_plan() {
+  let dir = TempDir::new("h2-half");
+  let preserved = dir
+    .path()
+    .join("rtwiki.pre-restore-2026-01-01T00-00-00-000Zrtwiki.sqlite");
+  make_preserved(dir.path(), "Recorded", "generation-recorded", &preserved).await;
+
+  let ledger = ControlLedger::init_new(dir.path()).expect("ledger");
+  let rec = unresolved_record(&preserved, "generation-recorded", "generation-restored");
+  ledger.record_accepted(&rec).expect("record");
+  // A half-recorded quarantine state (`quarantine_filename` set with
+  // `manifest` NULL) is refused at read. `record_accepted` refuses such a
+  // record, so the illegal row is injected directly.
+  {
+    let conn = super::super::super::ledger::open_control_connection(
+      &super::super::super::ledger::control_ledger_path(dir.path()),
+      true,
+    )
+    .expect("connection");
+    conn
+      .execute(
+        "UPDATE restore_operations SET quarantine_filename = ?1 WHERE operation_id = ?2",
+        rusqlite::params!["rtwiki.restore-quarantine-partial", rec.operation_id],
+      )
+      .expect("half-recorded plan");
+  }
+
+  let err = recover_recorded_database(dir.path(), OPERATION_ID, console().as_ref())
+    .expect_err("half-recorded quarantine must fail closed");
+  assert!(
+    err.contains("quarantine"),
+    "expected a quarantine refusal, got: {err}"
+  );
+}
+
+/// H2: if Step 5 crashed leaving corrupt bytes and a stale `-wal` at the
+/// live path after quarantine completed, retry clears them idempotently and
+/// restores the verified preserved snapshot.
+#[tokio::test]
+async fn h2_recovery_resumes_idempotently_over_corrupt_step5_leftover() {
+  let dir = TempDir::new("h2-step5");
+  let preserved = dir
+    .path()
+    .join("rtwiki.pre-restore-2026-01-01T00-00-00-000Zrtwiki.sqlite");
+  make_preserved(dir.path(), "Recorded", "generation-recorded", &preserved).await;
+
+  let worker = make_database(dir.path(), "Current").await;
+  assert!(
+    worker
+      .close(std::time::Duration::from_secs(10))
+      .await
+      .closed
+  );
+  let live = dir.path().join(DATABASE_FILENAME);
+  let (size, sha256) =
+    super::super::super::file_ops::file_size_and_sha256(&live).expect("identity");
+
+  let ledger = ControlLedger::init_new(dir.path()).expect("ledger");
+  ledger
+    .record_accepted(&unresolved_record(
+      &preserved,
+      "generation-recorded",
+      "generation-restored",
+    ))
+    .expect("record");
+  let quarantine_name = "rtwiki.restore-quarantine-step5";
+  ledger
+    .record_quarantine(
+      OPERATION_ID,
+      quarantine_name,
+      &[ManifestEntry {
+        name: DATABASE_FILENAME.to_string(),
+        size,
+        sha256,
+      }],
+      "t",
+    )
+    .expect("plan");
+
+  let quarantine = dir.path().join(quarantine_name);
+  std::fs::create_dir_all(&quarantine).expect("quarantine");
+  std::fs::rename(&live, quarantine.join(DATABASE_FILENAME)).expect("moved");
+  // Simulate a crashed Step 5 leaving corrupt garbage + stale WAL sidecar.
+  std::fs::write(&live, b"truncated corrupt partial").expect("corrupt live");
+  std::fs::write(with_suffix(&live, "-wal"), b"stale wal").expect("stale wal");
+
+  let recovered = recover_recorded_database(dir.path(), OPERATION_ID, console().as_ref())
+    .expect("Step 5 retry clears corrupt leftover");
+  assert_eq!(recovered, preserved);
+  assert_eq!(live_title(dir.path()).await, "Recorded");
+  assert_eq!(
+    ledger
+      .find(OPERATION_ID)
+      .expect("read")
+      .expect("present")
+      .stage,
+    LedgerStage::Failed
+  );
+}
+
+/// A rollback journal present when the quarantine is planned is part of the
+/// same associated file set as its database: it moves into the quarantine
+/// with it, never into a separate directory. SQLite needs the pair together
+/// for automatic crash recovery, so the preserved database would be
+/// incomplete with its hot journal left behind.
+#[tokio::test]
+async fn a_hot_journal_at_quarantine_time_moves_with_its_database() {
+  let dir = TempDir::new("journal-together");
+  let preserved = dir
+    .path()
+    .join("rtwiki.pre-restore-2026-01-01T00-00-00-000Zrtwiki.sqlite");
+  make_preserved(dir.path(), "Recorded", "generation-recorded", &preserved).await;
+
+  let worker = make_database(dir.path(), "Current").await;
+  assert!(
+    worker
+      .close(std::time::Duration::from_secs(10))
+      .await
+      .closed
+  );
+  let live = dir.path().join(DATABASE_FILENAME);
+  // A hot rollback journal beside the database: SQLite must recover the pair
+  // together, so it may never be separated from its database.
+  let journal = with_suffix(&live, "-journal");
+  let journal_bytes = b"hot rollback journal".to_vec();
+  std::fs::write(&journal, &journal_bytes).expect("hot journal");
+
+  let ledger = ControlLedger::init_new(dir.path()).expect("ledger");
+  ledger
+    .record_accepted(&unresolved_record(
+      &preserved,
+      "generation-recorded",
+      "generation-restored",
+    ))
+    .expect("record");
+  let manifest = current_live_manifest(dir.path()).expect("live manifest");
+  assert!(
+    manifest
+      .iter()
+      .any(|entry| entry.name == format!("{DATABASE_FILENAME}-journal")),
+    "the quarantine plan includes the journal"
+  );
+  let quarantine_name = "rtwiki.restore-quarantine-journal-together";
+  ledger
+    .record_quarantine(OPERATION_ID, quarantine_name, &manifest, "t")
+    .expect("plan");
+
+  let recovered =
+    recover_recorded_database(dir.path(), OPERATION_ID, console().as_ref()).expect("recovery runs");
+  assert_eq!(recovered, preserved);
+
+  let quarantine = dir.path().join(quarantine_name);
+  assert_eq!(
+    std::fs::read(quarantine.join(format!("{DATABASE_FILENAME}-journal")))
+      .expect("the journal is quarantined with its database"),
+    journal_bytes
+  );
+  assert!(quarantine.join(DATABASE_FILENAME).is_file());
+  assert!(!journal.exists(), "the journal left the live path");
+  // It was part of the first quarantine plan, not the later live-path pass.
+  assert!(
+    !quarantine
+      .join(LIVE_PATH_QUARANTINE_SUBDIR)
+      .join(format!("{DATABASE_FILENAME}-journal"))
+      .exists(),
+    "the journal moved with its database, not separately"
+  );
+  assert_eq!(
+    live_generation(&live),
+    GenerationState::Value("generation-recorded".to_string())
+  );
+}
+
+/// Two unresolved operations with recovery evidence are ambiguous: the
+/// selection refuses instead of ordering them, and the dialog therefore has
+/// no operation to offer. An exact operation id (which only startup can
+/// name) is still read by id rather than reselected.
+#[tokio::test]
+async fn several_operations_with_recovery_evidence_are_refused_as_ambiguous() {
+  let dir = TempDir::new("ambiguous");
+  let first = dir.path().join("rtwiki.pre-restore-first.sqlite");
+  let second = dir.path().join("rtwiki.pre-restore-second.sqlite");
+  make_preserved(dir.path(), "First", "generation-first", &first).await;
+  make_preserved(dir.path(), "Second", "generation-second", &second).await;
+
+  let ledger = ControlLedger::init_new(dir.path()).expect("ledger");
+  let mut first_record = unresolved_record(&first, "generation-first", "generation-a");
+  first_record.operation_id = OPERATION_ID.to_string();
+  ledger.record_accepted(&first_record).expect("first record");
+  ledger
+    .record_quarantine(OPERATION_ID, "rtwiki.restore-quarantine-first", &[], "t")
+    .expect("first quarantine");
+  let mut second_record = unresolved_record(&second, "generation-second", "generation-b");
+  second_record.operation_id = "22222222-2222-4222-8222-222222222222".to_string();
+  ledger
+    .record_accepted(&second_record)
+    .expect("second record");
+  ledger
+    .record_quarantine(
+      &second_record.operation_id,
+      "rtwiki.restore-quarantine-second",
+      &[],
+      "t",
+    )
+    .expect("second quarantine");
+
+  let error = recorded_recovery(dir.path()).expect_err("the selection is ambiguous");
+  assert!(error.contains(OPERATION_ID), "{error}");
+  assert!(error.contains(&second_record.operation_id), "{error}");
+
+  // The exact id is authoritative: execution reads that operation, it never
+  // re-runs the selection.
+  let exact = recorded_recovery_for(dir.path(), OPERATION_ID).expect("exact id");
+  assert_eq!(exact.operation_id, OPERATION_ID);
+  assert_eq!(exact.preserved_filename, "rtwiki.pre-restore-first.sqlite");
+}
