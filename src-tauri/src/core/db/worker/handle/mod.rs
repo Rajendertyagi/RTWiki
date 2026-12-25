@@ -1,9 +1,9 @@
-﻿mod close;
+mod close;
 mod lifecycle;
+mod reopen;
 #[cfg(test)]
 #[path = "tests/mod.rs"]
 mod tests;
-mod reopen;
 
 use super::{CloseResult, DbWorker, LifecycleState, WorkerCore, WorkerSpec, WorkerThread};
 use crate::core::db::checkpoint::FullSaveResult;

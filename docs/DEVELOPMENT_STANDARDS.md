@@ -170,9 +170,9 @@ All styles are defined in Mantine theme tokens or CSS modules. Inline `style={{ 
 
 ## 10. Module Size, Cohesion, and Test Separation
 
-- **Preferred module size:** **100–300 lines** of non-comment, non-blank code.
-- **Cohesion review threshold:** Modules above **300 code lines** should be reviewed for cohesion and split by responsibility where appropriate.
-- **Maximum production file size:** **500 code lines** across production Rust (`src-tauri/src/**/*.rs`) and TypeScript (`src/**/*.{ts,tsx}`) files, subject only to explicitly grandfathered legacy debt.
+- **Preferred module size:** **100–300 non-blank lines**.
+- **Cohesion review threshold:** Modules above **300 non-blank lines** should be reviewed for cohesion and split by responsibility where appropriate.
+- **Maximum production file size:** **500 non-blank lines** across production Rust (`src-tauri/src/**/*.rs`) and TypeScript (`src/**/*.{ts,tsx}`) files, subject only to explicitly grandfathered legacy debt.
 - **Split by responsibility, not arbitrarily by line count.** Never introduce needless abstraction layers, duplicated logic, or circular dependencies. If two modules depend on each other, extract the shared concept into a third module.
 - **Minimal explicit public interfaces:** Each module exposes only its intended public interface (named exports in TypeScript; explicit re-exports in Rust). Never widen private production visibility solely to accommodate tests.
 - **Test separation (Rust and TypeScript):**
@@ -180,7 +180,7 @@ All styles are defined in Mantine theme tokens or CSS modules. Inline `style={{ 
   - **Rust integration tests** live under `src-tauri/tests/`.
   - **Frontend unit tests** live under `tests/`, and **browser E2E tests** live in the Playwright test directory.
 
-**Automated enforcement and Git-ratcheted shrinking debt baseline.** `scripts/ci/check-file-sizes.ts` enforces the 500-code-line ceiling (using a conservative, stateless per-line code counter immune to multiline raw strings and template literals), bans new inline Rust `#[cfg(test)] mod ... {` blocks, and verifies that every exempted Rust test file (`tests.rs` or `tests/`) under `src-tauri/src/` is gated by `#[cfg(test)] mod tests;` in its parent module in CI (`.github/workflows/build.yml`). Pre-existing legacy debt in `src/` and `src-tauri/src/` is recorded in `scripts/ci/file-size-baseline.json` with bounded `maxCodeLines` and `maxInlineTestLines` ceilings and ratcheted against the trusted Git base revision on every push and pull request: no new exemptions may be added or restored, grandfathered ceilings may not increase, and resolved exemptions must be permanently removed once refactored. Reducing legacy debt is tracked explicitly rather than relaxing the rule.
+**Automated enforcement and fail-closed Git-ratcheted debt baseline.** `scripts/ci/check-file-sizes.ts` enforces the 500-non-blank-line ceiling (`line.trim().length > 0` — conservative and parser-free so raw strings, template literals, and dereference syntax cannot skew counts; doc comments count toward the 500-line budget), bans new inline Rust `#[cfg(test)] mod ... {` blocks, and verifies that every exempted Rust test file (`tests.rs` or `tests/`) under `src-tauri/src/` is gated by `#[cfg(test)] mod tests;` in its parent module in CI (`.github/workflows/build.yml`). Pre-existing legacy debt is recorded in `scripts/ci/file-size-baseline.json` (`metric: "non-blank-lines-v1"`) with bounded `maxLines` and `maxInlineTestLines` ceilings and ratcheted fail-closed against the trusted Git base revision on every push and pull request: no new exemptions may be added or restored, grandfathered ceilings may not increase, missing base baselines fail CI, and resolved exemptions must be permanently removed once refactored.
 
 ## 11. Dependency Management
 
