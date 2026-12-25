@@ -1,7 +1,6 @@
-use super::super::generation::read_original_generation;
-use super::super::ledger::{ControlLedger, LedgerStage, RestoreOperationRecord};
+use super::super::ledger::{ControlLedger, LedgerStage};
 use super::super::types::RestoreOutcome;
-use crate::features::settings::repo::{new_generation, GENERATION_BASELINE};
+use crate::features::settings::repo::new_generation;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use tokio::sync::Notify;
@@ -137,28 +136,6 @@ pub struct RestoreOperation {
 }
 
 impl RestoreOperation {
-  pub fn new(data_dir: PathBuf) -> std::sync::Arc<Self> {
-    let id = uuid::Uuid::new_v4().to_string();
-    let op = Self::with_id(data_dir.clone(), id.clone());
-    // Best-effort durable acceptance for direct/test callers. The route uses
-    // begin_restore_operation, which records acceptance as the single source.
-    if !data_dir.as_os_str().is_empty() {
-      if let Ok(ledger) = ControlLedger::open(&data_dir) {
-        let original =
-          read_original_generation(&data_dir).unwrap_or_else(|_| GENERATION_BASELINE.to_string());
-        let record = RestoreOperationRecord::accepted(
-          id,
-          original,
-          op.target_generation().to_string(),
-          None,
-          &now_string(),
-        );
-        let _ = ledger.record_accepted(&record);
-      }
-    }
-    op
-  }
-
   pub fn with_id(data_dir: PathBuf, id: String) -> std::sync::Arc<Self> {
     std::sync::Arc::new(Self {
       id,
@@ -231,55 +208,13 @@ impl RestoreOperation {
     Ok(())
   }
 
-  /// Records the exact identity of the preserved pre-restore artifact in the
-  /// control ledger. The retired legacy swap calls it after moving the files
-  /// aside, so its history satisfies the same contract as the native pipeline:
-  /// a success always carries the preserved identity recovery restores from.
-  pub fn record_preserved_identity(&self, sha256: &str, size: u64) -> Result<(), String> {
-    if self.data_dir.as_os_str().is_empty() {
-      return Ok(());
-    }
-    let filename = self
-      .lock()
-      .pre_restore_filename
-      .clone()
-      .ok_or_else(|| "the preserved database name was not recorded".to_string())?;
-    let ledger = ControlLedger::open_existing(&self.data_dir)
-      .map_err(|err| format!("the restore control ledger could not be opened: {err}"))?;
-    ledger
-      .record_preservation(&self.id, &filename, sha256, size, &now_string())
-      .map_err(|err| {
-        format!(
-          "the preserved database identity could not be recorded: {}",
-          err.0
-        )
-      })
-  }
-
   pub fn worker_state(&self, worker_state: JournalWorkerState) {
     self.lock().worker_state = worker_state;
   }
 
-  pub fn settle(&self, settlement: RestoreSettlement) {
-    self.settle_silent(settlement);
-    self.settled.notify_waiters();
-  }
-
-  /// Records the terminal settlement without waking [`wait`](Self::wait) yet.
-  /// Legacy callers only; native settlement uses [`Self::store_effective`]
-  /// inside `finish_restore_operation` and [`Self::complete`] once at the end.
-  pub fn settle_silent(&self, settlement: RestoreSettlement) {
-    let mut state = self.lock();
-    if state.settlement.is_some() {
-      return;
-    }
-    state.stage = settlement.stage();
-    state.settlement = Some(settlement);
-  }
-
-  /// Stores the **effective** settlement in memory without notifying. Unlike
-  /// `settle_silent`, this always overwrites an earlier optimistic value so a
-  /// failed terminal write can never leave an optimistic outcome visible.
+  /// Stores the **effective** settlement in memory without notifying,
+  /// overwriting any earlier value so a failed terminal write can never leave
+  /// an optimistic outcome visible.
   pub(crate) fn store_effective(&self, effective: RestoreSettlement) {
     let mut state = self.lock();
     state.stage = effective.stage();

@@ -109,23 +109,20 @@ async fn the_status_route_reports_live_and_journaled_operations() {
   // A durable accepted record is visible from the control ledger.
   let interrupted_id = new_operation_id();
   let data_dir = fx.data_dir();
-  let operation = rtwiki_lib::features::backup::begin_restore_operation_with_candidate(
-    fx.worker.clone(),
+  let operation = RestoreOperation::with_id(data_dir.clone(), interrupted_id.clone());
+  accept_restore_operation(
+    restore_gate(),
+    &fx.worker,
     data_dir.clone(),
-    Some(interrupted_id.clone()),
+    &operation,
     Some("rtwiki-backup-daily".to_string()),
   )
   .await
-  .expect("begin");
-  // Simulate an interrupted in-flight operation: mark a stage in memory/ledger,
-  // then drop the in-memory active slot by settling and finishing as needs-recovery.
+  .expect("accept");
   operation
     .enter(RestoreStage::PreservingLiveDatabase)
     .expect("stage");
-  operation.settle(RestoreSettlement::NeedsRecovery {
-    detail: "interrupted".to_string(),
-  });
-  let settled = rtwiki_lib::features::backup::finish_restore_operation(
+  let settled = finish_restore_operation(
     &operation,
     RestoreSettlement::NeedsRecovery {
       detail: "interrupted".to_string(),
@@ -305,12 +302,15 @@ async fn the_route_refuses_an_overlapping_or_repeated_operation() {
   let fx = make_fixture();
   let token = fx.state.shutdown_token.clone();
 
-  // A running restore already owns the slot (claimed directly, as the route
-  // claims it).
+  // A running restore already owns the gate permit (the exact native path).
   let running_id = new_operation_id();
-  let claimed = begin_restore_operation(fx.worker.clone(), fx.data_dir(), Some(running_id.clone()))
+  let claimed = RestoreOperation::with_id(fx.data_dir(), running_id.clone());
+  let permit = restore_gate()
+    .try_acquire(fx.worker.clone(), Arc::clone(&claimed))
+    .expect("claim gate");
+  accept_restore_operation(restore_gate(), &fx.worker, fx.data_dir(), &claimed, None)
     .await
-    .expect("claim");
+    .expect("accept");
   let response = post_restore(&fx, Some(&token), &json!({"file": "rtwiki-backup-daily"})).await;
   assert_eq!(response.status, StatusCode::CONFLICT);
   assert_eq!(
@@ -318,15 +318,15 @@ async fn the_route_refuses_an_overlapping_or_repeated_operation() {
     json!({"ok": false, "reason": {"kind": "restore-in-progress", "operationId": running_id}})
   );
 
-  // Settle and release the slot; the id is retained.
-  claimed.settle(RestoreSettlement::Finished(RestoreOutcome::Err(
-    RestoreFailure::AdmissionClosed,
-  )));
-  finish_restore_operation(
+  // Settle durably and release the gate permit; the id is retained in the ledger.
+  let effective = finish_restore_operation(
     &claimed,
     RestoreSettlement::Finished(RestoreOutcome::Err(RestoreFailure::AdmissionClosed)),
   )
   .await;
+  restore_gate().settle_and_release(effective.clone());
+  claimed.complete(effective);
+  drop(permit);
 
   // A delayed duplicate of the completed id must not run a second restore.
   let response = post_restore(

@@ -30,20 +30,17 @@ fn stages_classify() {
 }
 
 #[tokio::test]
-async fn an_operation_settles_once() {
-  let dir = TempDir::new("settle");
+async fn an_operation_completes_and_wakes_waiters() {
+  let dir = TempDir::new("complete");
   let operation = RestoreOperation::with_id(dir.path().to_path_buf(), "op-1".to_string());
   let waiter = {
     let operation = std::sync::Arc::clone(&operation);
     tokio::spawn(async move { operation.wait().await })
   };
-  operation.settle(RestoreSettlement::Finished(RestoreOutcome::Ok {
+  operation.complete(RestoreSettlement::Finished(RestoreOutcome::Ok {
     pre_restore_path: PathBuf::from("x"),
     checkpoint_warning: None,
   }));
-  operation.settle(RestoreSettlement::NeedsRecovery {
-    detail: "late".to_string(),
-  });
   assert_eq!(operation.stage(), RestoreStage::Succeeded);
   let settlement = waiter.await.expect("waiter");
   assert!(settlement.is_ok());

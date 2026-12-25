@@ -7,12 +7,11 @@
 //! artifact immutable for the rest of the restore: nothing else writes the
 //! staging name, and the restore consumes exactly the file it validated.
 //!
-//! The copy lives in `data/` beside the live database, on the same volume, so
-//! the final copy is a local file copy. It is deliberately **not**
-//! [`RESTORE_PARTIAL_FILENAME`](super::file_ops::RESTORE_PARTIAL_FILENAME):
-//! `durable_copy` owns that name for the last copy onto the live path, and a
-//! crash in either stage must be distinguishable at startup
-//! ([`super::leftovers::assess_restore_leftovers`]).
+//! The copy lives in `data/` beside the live database, on the same volume. It
+//! is deliberately **not**
+//! [`RESTORE_PARTIAL_FILENAME`](super::file_ops::RESTORE_PARTIAL_FILENAME),
+//! so startup ([`super::leftovers::assess_restore_leftovers`]) can distinguish
+//! a staging leftover from a partial-write leftover.
 //!
 //! The copy is hashed while it is written, in one pass, so the recorded
 //! SHA-256 is the digest of exactly the staged bytes -- the artifact that is

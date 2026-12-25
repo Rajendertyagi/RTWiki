@@ -361,117 +361,11 @@ pub(crate) async fn send_text(
 // suites): the file-operation seam a restore runs through.
 // ---------------------------------------------------------------------------
 
-use rtwiki_lib::features::backup::{RealRestoreFileOps, RestoreFileOps};
+use rtwiki_lib::features::backup::{MaintenanceConnection, MaintenanceError, RestoreFileOps};
 
-/// Where [`PanickingOps`] panics.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PanicAt {
-  /// In the first `exists` after the worker closed, before any rename.
-  AfterClose,
-  /// On the `-wal` rename: the main database is already moved aside.
-  AfterMainRename,
-  /// On the `-shm` rename: the main file and `-wal` are moved aside.
-  AfterWalRename,
-  /// Inside the candidate copy, after half the bytes were written.
-  DuringCopy,
-  /// In the rollback, before the preserved main database is renamed back
-  /// (the half-written live file is already removed).
-  DuringRollback,
-}
-
-/// Real file operations that panic at one chosen transition. Pretends the
-/// sidecars exist so every rename in the swap runs.
-pub struct PanickingOps {
-  inner: RealRestoreFileOps,
-  panic_at: PanicAt,
-  renames: std::sync::atomic::AtomicUsize,
-  exists_calls: std::sync::atomic::AtomicUsize,
-}
-
-impl PanickingOps {
-  pub fn new(panic_at: PanicAt) -> Self {
-    Self {
-      inner: RealRestoreFileOps,
-      panic_at,
-      renames: std::sync::atomic::AtomicUsize::new(0),
-      exists_calls: std::sync::atomic::AtomicUsize::new(0),
-    }
-  }
-
-  fn is_sidecar(path: &Path) -> bool {
-    let text = path.to_string_lossy();
-    text.ends_with("-wal") || text.ends_with("-shm")
-  }
-}
-
-impl RestoreFileOps for PanickingOps {
-  fn exists(&self, path: &Path) -> bool {
-    if self.panic_at == PanicAt::AfterClose
-      && self
-        .exists_calls
-        .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
-        == 0
-    {
-      panic!("injected panic after the worker closed");
-    }
-    if Self::is_sidecar(path) {
-      return true;
-    }
-    self.inner.exists(path)
-  }
-
-  fn rename(&self, from: &Path, to: &Path) -> std::io::Result<()> {
-    let n = self
-      .renames
-      .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    match self.panic_at {
-      PanicAt::AfterMainRename if n == 1 => {
-        panic!("injected panic after the live database was moved aside")
-      }
-      PanicAt::AfterWalRename if n == 2 => {
-        panic!("injected panic after the WAL sidecar was moved aside")
-      }
-      PanicAt::DuringRollback
-        if from
-          .file_name()
-          .map(|name| name.to_string_lossy().starts_with("rtwiki.pre-restore-"))
-          .unwrap_or(false)
-          && !Self::is_sidecar(from) =>
-      {
-        panic!("injected panic during the rollback")
-      }
-      _ => {}
-    }
-    if Self::is_sidecar(from) {
-      std::fs::write(to, b"sidecar")?;
-      return Ok(());
-    }
-    self.inner.rename(from, to)
-  }
-
-  fn copy(&self, from: &Path, to: &Path) -> std::io::Result<u64> {
-    match self.panic_at {
-      PanicAt::DuringCopy => {
-        // Half the backup reaches the live path before the task dies.
-        let bytes = std::fs::read(from)?;
-        std::fs::write(to, &bytes[..bytes.len() / 2])?;
-        panic!("injected panic during the candidate copy");
-      }
-      // A copy failure is what puts the restore into its rollback, which the
-      // panic then interrupts.
-      PanicAt::DuringRollback => return Err(std::io::Error::other("injected copy failure")),
-      _ => {}
-    }
-    self.inner.copy(from, to)
-  }
-
-  fn remove_file(&self, path: &Path) -> std::io::Result<()> {
-    self.inner.remove_file(path)
-  }
-}
-/// Filesystem operations that pause inside the candidate copy and panic when
-/// released. Lets a test act while a restore still holds its settlement
-/// permit (worker closed, live database moved aside).
+/// Maintenance operations that pause inside `open_maintenance` (after the
+/// `DbWorker` has closed) and panic when released. Lets a test act while a
+/// native restore still holds its settlement permit and blocking guard.
 pub struct PausedPanicOps {
   entered: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
   release: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
@@ -495,44 +389,16 @@ impl PausedPanicOps {
       release_tx,
     )
   }
-
-  fn is_sidecar(path: &Path) -> bool {
-    let text = path.to_string_lossy();
-    text.ends_with("-wal") || text.ends_with("-shm")
-  }
 }
 
 impl RestoreFileOps for PausedPanicOps {
-  fn exists(&self, path: &Path) -> bool {
-    if Self::is_sidecar(path) {
-      return true;
-    }
-    path.exists()
-  }
-
-  fn rename(&self, from: &Path, to: &Path) -> std::io::Result<()> {
-    if Self::is_sidecar(from) {
-      std::fs::write(to, b"sidecar")?;
-      return Ok(());
-    }
-    std::fs::rename(from, to)
-  }
-
-  fn copy(&self, _from: &Path, _to: &Path) -> std::io::Result<u64> {
+  fn open_maintenance(&self, _path: &Path) -> Result<MaintenanceConnection, MaintenanceError> {
     if let Some(entered) = self.entered.lock().expect("entered").take() {
       let _ = entered.send(());
       if let Some(release) = self.release.lock().expect("release").take() {
         let _ = release.recv();
       }
     }
-    panic!("injected panic during the candidate copy");
-  }
-
-  fn remove_file(&self, path: &Path) -> std::io::Result<()> {
-    match std::fs::remove_file(path) {
-      Ok(()) => Ok(()),
-      Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
-      Err(err) => Err(err),
-    }
+    panic!("injected panic during restore maintenance");
   }
 }

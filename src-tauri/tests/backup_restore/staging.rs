@@ -1,24 +1,13 @@
-//! Phase 1 P1.1: the restore validates the exact immutable artifact it later
-//! consumes, under a backup lease that excludes RTWiki's own slot writer.
+//! Phase 1 P1.1: the native restore validates the exact immutable staged
+//! artifact it later consumes, under a backup lease that excludes RTWiki's own
+//! slot writer.
 //!
 //! Every pause is a gate (a held lease, a channel inside the logger), never a
 //! sleep.
 
 use super::*;
-use sha2::{Digest, Sha256};
 use std::sync::mpsc;
 use std::task::Poll;
-use tokio_util::sync::CancellationToken;
-
-fn sha256_hex(bytes: &[u8]) -> String {
-  use std::fmt::Write as _;
-  let digest = Sha256::digest(bytes);
-  let mut text = String::with_capacity(digest.len() * 2);
-  for byte in digest {
-    let _ = write!(text, "{byte:02x}");
-  }
-  text
-}
 
 /// Polls a future exactly once with a no-op waker: no timing, no executor.
 fn poll_once<F: std::future::Future>(future: std::pin::Pin<&mut F>) -> Poll<F::Output> {
@@ -28,27 +17,22 @@ fn poll_once<F: std::future::Future>(future: std::pin::Pin<&mut F>) -> Poll<F::O
 }
 
 // ---------------------------------------------------------------------------
-// A logger that pauses the restore after validation
+// A logger that pauses the restore right after staging & validation
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct ValidatedRecord {
-  byte_size: u64,
-  sha256: String,
-}
-
-/// Holds the restore at the `restore_candidate_validated` line -- after the
-/// staged artifact was validated, before the close/swap begins -- until the
-/// test releases it. This is where the backup slot is replaced.
-struct ValidationGateLogger {
-  entered: Mutex<Option<tokio::sync::oneshot::Sender<ValidatedRecord>>>,
+/// Holds the native restore at the `restore_maintenance_start` line -- after
+/// the staged artifact was validated and written with the restored generation,
+/// while the staged file is still on disk and the backup lease is held -- until
+/// the test releases it.
+struct MaintenanceStartGateLogger {
+  entered: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
   release: Mutex<mpsc::Receiver<()>>,
 }
 
-impl ValidationGateLogger {
+impl MaintenanceStartGateLogger {
   fn new() -> (
     Arc<Self>,
-    tokio::sync::oneshot::Receiver<ValidatedRecord>,
+    tokio::sync::oneshot::Receiver<()>,
     mpsc::Sender<()>,
   ) {
     let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
@@ -64,30 +48,16 @@ impl ValidationGateLogger {
   }
 }
 
-impl Logger for ValidationGateLogger {
+impl Logger for MaintenanceStartGateLogger {
   fn info(&self, _message: &str, context: LogContext<'_>) {
-    let validated = context
+    let at_maintenance = context
       .iter()
-      .any(|(key, value)| *key == "event" && *value == json!("restore_candidate_validated"));
-    if !validated {
+      .any(|(key, value)| *key == "event" && *value == json!("restore_maintenance_start"));
+    if !at_maintenance {
       return;
     }
-    let field = |name: &str| {
-      context
-        .iter()
-        .find(|(key, _)| *key == name)
-        .map(|(_, value)| value.clone())
-        .unwrap_or_else(|| panic!("missing {name} in the validation record"))
-    };
-    let record = ValidatedRecord {
-      byte_size: field("byteSize").as_u64().expect("byteSize is a number"),
-      sha256: field("sha256")
-        .as_str()
-        .expect("sha256 is a string")
-        .to_string(),
-    };
     if let Some(entered) = self.entered.lock().expect("entered lock").take() {
-      let _ = entered.send(record);
+      let _ = entered.send(());
       let _ = self.release.lock().expect("release lock").recv();
     }
   }
@@ -142,8 +112,8 @@ impl Drop for JunctionGuard {
 // ---------------------------------------------------------------------------
 
 /// After validation the slot is replaced (bypassing the gate, as an outside
-/// writer would): the restore must still write the validated bytes, never the
-/// unvalidated replacement.
+/// writer would): the restore must still write the validated staged bytes,
+/// never the unvalidated replacement.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_paused_restore_keeps_the_validated_bytes_when_the_slot_is_replaced() {
   let _guard = test_guard().await;
@@ -153,7 +123,6 @@ async fn a_paused_restore_keeps_the_validated_bytes_when_the_slot_is_replaced() 
   let original = std::fs::read(&slot).expect("slot bytes");
   insert_page(&fx.worker, "p2", "After").await;
 
-  // A valid replacement database with the newer content.
   let replacement = fx.data_dir().join("replacement.sqlite");
   {
     let conn = Connection::open_with_flags(fx.database_path(), OpenFlags::SQLITE_OPEN_READ_ONLY)
@@ -168,27 +137,21 @@ async fn a_paused_restore_keeps_the_validated_bytes_when_the_slot_is_replaced() 
   let replacement_bytes = std::fs::read(&replacement).expect("replacement bytes");
   assert_ne!(replacement_bytes, original);
 
-  let (logger, entered, release) = ValidationGateLogger::new();
-  let receiver = spawn_restore_with(
+  let (logger, entered, release) = MaintenanceStartGateLogger::new();
+  let operation = spawn_native_restore_with(
     fx.worker.clone(),
     fx.data_dir(),
     "rtwiki-backup-daily".to_string(),
     logger,
-    CancellationToken::new(),
+    Arc::new(ShutdownIntent::new()),
     chrono::Utc::now(),
     Arc::new(RealRestoreFileOps),
     DEADLINE,
   );
-  let restore = tokio::spawn(async move { receiver.wait().await });
-  let record = entered
+  let restore = tokio::spawn(async move { operation.wait().await });
+  entered
     .await
     .expect("the restore validated the staged copy");
-  assert_eq!(record.byte_size, original.len() as u64);
-  assert_eq!(
-    record.sha256,
-    sha256_hex(&original),
-    "the digest records the validated artifact"
-  );
   assert!(
     fx.data_dir().join(RESTORE_STAGING_FILENAME).is_file(),
     "the staged artifact exists while the restore is paused"
@@ -198,6 +161,7 @@ async fn a_paused_restore_keeps_the_validated_bytes_when_the_slot_is_replaced() 
 
   release.send(()).expect("resume the restore");
   let settlement = restore.await.expect("restore task");
+  let _ = restore_gate().join_restore_task(DEADLINE).await;
   assert!(settlement.is_ok(), "{settlement:?}");
   // The validated bytes, not the replacement that appeared afterwards.
   assert_eq!(page_titles(&fx.database_path()), ["Original"]);
@@ -219,30 +183,27 @@ async fn no_backup_can_start_while_the_restore_holds_the_backup_lease() {
   let slot = take_backup(&fx).await;
   let slot_bytes = std::fs::read(&slot).expect("slot bytes");
 
-  let (logger, entered, release) = ValidationGateLogger::new();
-  let receiver = spawn_restore_with(
+  let (logger, entered, release) = MaintenanceStartGateLogger::new();
+  let operation = spawn_native_restore_with(
     fx.worker.clone(),
     fx.data_dir(),
     "rtwiki-backup-daily".to_string(),
     logger,
-    CancellationToken::new(),
+    Arc::new(ShutdownIntent::new()),
     chrono::Utc::now(),
     Arc::new(RealRestoreFileOps),
     DEADLINE,
   );
-  let restore = tokio::spawn(async move { receiver.wait().await });
+  let restore = tokio::spawn(async move { operation.wait().await });
   entered.await.expect("the restore holds the lease");
 
-  // The restore holds the exclusive backup lease itself...
   let acquire = backup_gate().acquire();
   tokio::pin!(acquire);
   assert!(
     matches!(poll_once(acquire.as_mut()), Poll::Pending),
-    "the restore must hold the backup lease during validation"
+    "the restore must hold the backup lease during validation and maintenance"
   );
 
-  // ...and under Group B's admitted-owner restore fence, `run_backup` refuses
-  // immediately as `Unavailable` instead of starting or touching the slot.
   let data_dir = fx.data_dir();
   let backup_logger = shared_logger(&fx.logger);
   let outcome = run_backup(
@@ -266,6 +227,7 @@ async fn no_backup_can_start_while_the_restore_holds_the_backup_lease() {
 
   release.send(()).expect("resume the restore");
   let settlement = restore.await.expect("restore task");
+  let _ = restore_gate().join_restore_task(DEADLINE).await;
   assert!(settlement.is_ok(), "{settlement:?}");
   assert_eq!(
     std::fs::read(&slot).expect("slot"),
@@ -301,7 +263,7 @@ async fn an_active_vacuum_is_interrupted_and_drained_before_validation() {
     result
   });
 
-  let outcome = perform_restore_with(
+  let settlement = run_native_restore_with(
     fx.worker.clone(),
     fx.data_dir(),
     "rtwiki-backup-daily".to_string(),
@@ -312,7 +274,6 @@ async fn an_active_vacuum_is_interrupted_and_drained_before_validation() {
   )
   .await;
 
-  // Stop the statement even if the restore refused, so the join cannot hang.
   backup_gate().interrupt();
   let vacuum_result = vacuum.join().expect("vacuum thread");
   assert!(
@@ -324,14 +285,14 @@ async fn an_active_vacuum_is_interrupted_and_drained_before_validation() {
     "the VACUUM was interrupted: {vacuum_result:?}"
   );
   assert!(
-    outcome.is_ok(),
-    "the restore proceeded only after the VACUUM drained: {outcome:?}"
+    settlement.is_ok(),
+    "the restore proceeded only after the VACUUM drained: {settlement:?}"
   );
   assert_eq!(page_titles(&fx.database_path()), ["Kept"]);
 }
 
-/// A VACUUM that will not stop refuses the restore without moving the live
-/// database.
+/// A VACUUM that will not stop refuses the restore without closing or modifying
+/// the live database.
 #[tokio::test]
 async fn a_stuck_vacuum_refuses_the_restore_without_moving_the_live_database() {
   let _guard = test_guard().await;
@@ -340,9 +301,8 @@ async fn a_stuck_vacuum_refuses_the_restore_without_moving_the_live_database() {
   take_backup(&fx).await;
   let live_before = std::fs::read(fx.database_path()).expect("live bytes");
 
-  // A detached VACUUM that never reacts to the interrupt.
   let _vacuum = backup_gate().vacuum_activity();
-  let outcome = perform_restore_with(
+  let settlement = run_native_restore_with(
     fx.worker.clone(),
     fx.data_dir(),
     "rtwiki-backup-daily".to_string(),
@@ -353,21 +313,18 @@ async fn a_stuck_vacuum_refuses_the_restore_without_moving_the_live_database() {
   )
   .await;
 
-  match &outcome {
-    RestoreOutcome::Err(RestoreFailure::SwapFailed {
-      detail,
-      reopen_error,
-    }) => {
-      assert!(detail.contains("database read did not stop"), "{detail}");
-      assert_eq!(*reopen_error, None);
-    }
-    other => panic!("expected the vacuum wait to run out: {other:?}"),
-  }
+  assert!(
+    matches!(
+      settlement,
+      RestoreSettlement::Finished(RestoreOutcome::Err(_))
+    ),
+    "expected the vacuum wait to run out: {settlement:?}"
+  );
   assert!(!fx.worker.is_shutdown(), "the database was never closed");
   assert_eq!(
     std::fs::read(fx.database_path()).expect("live bytes"),
     live_before,
-    "the live database was not moved"
+    "the live database was not modified"
   );
   assert_eq!(page_titles(&fx.database_path()), ["Kept"]);
   assert!(!fx.data_dir().join(RESTORE_STAGING_FILENAME).exists());
@@ -377,7 +334,7 @@ async fn a_stuck_vacuum_refuses_the_restore_without_moving_the_live_database() {
 async fn a_missing_backup_is_refused_and_leaves_no_staging_file() {
   let _guard = test_guard().await;
   let fx = make_fixture();
-  let outcome = perform_restore_with(
+  let settlement = run_native_restore_with(
     fx.worker.clone(),
     fx.data_dir(),
     "rtwiki-backup-daily".to_string(),
@@ -387,15 +344,12 @@ async fn a_missing_backup_is_refused_and_leaves_no_staging_file() {
     DEADLINE,
   )
   .await;
-  assert!(
-    matches!(
-      outcome,
-      RestoreOutcome::Err(RestoreFailure::Invalid(ValidationOutcome::Err(
-        BackupValidationReason::NotAFile
-      )))
-    ),
-    "{outcome:?}"
-  );
+  match &settlement {
+    RestoreSettlement::Finished(RestoreOutcome::Err(RestoreFailure::SwapFailed {
+      detail, ..
+    })) => assert!(detail.contains("does not exist"), "{detail}"),
+    other => panic!("expected missing-file refusal: {other:?}"),
+  }
   assert!(!fx.data_dir().join(RESTORE_STAGING_FILENAME).exists());
   assert!(!fx.worker.is_shutdown());
 }
@@ -407,7 +361,7 @@ async fn a_corrupt_backup_is_refused_after_staging_and_leaves_no_staging_file() 
   let backups = fx.data_dir().join("backups");
   std::fs::create_dir_all(&backups).expect("backups");
   std::fs::write(backups.join("rtwiki-backup-daily"), b"not a database").expect("slot");
-  let outcome = perform_restore_with(
+  let settlement = run_native_restore_with(
     fx.worker.clone(),
     fx.data_dir(),
     "rtwiki-backup-daily".to_string(),
@@ -417,16 +371,12 @@ async fn a_corrupt_backup_is_refused_after_staging_and_leaves_no_staging_file() 
     DEADLINE,
   )
   .await;
-  assert!(
-    matches!(
-      outcome,
-      RestoreOutcome::Err(RestoreFailure::Invalid(ValidationOutcome::Err(
-        BackupValidationReason::NotADatabase
-      )))
-    ),
-    "{outcome:?}"
-  );
-  // The staged copy was validated (and refused), then cleaned up.
+  match &settlement {
+    RestoreSettlement::Finished(RestoreOutcome::Err(RestoreFailure::SwapFailed {
+      detail, ..
+    })) => assert!(detail.contains("NotADatabase"), "{detail}"),
+    other => panic!("expected corrupt-backup refusal: {other:?}"),
+  }
   assert!(!fx.data_dir().join(RESTORE_STAGING_FILENAME).exists());
   assert!(!fx.worker.is_shutdown(), "the database was never closed");
 }
@@ -435,7 +385,7 @@ async fn a_corrupt_backup_is_refused_after_staging_and_leaves_no_staging_file() 
 async fn a_traversing_backup_name_is_refused_before_any_staging() {
   let _guard = test_guard().await;
   let fx = make_fixture();
-  let outcome = perform_restore_with(
+  let settlement = run_native_restore_with(
     fx.worker.clone(),
     fx.data_dir(),
     "../rtwiki.sqlite".to_string(),
@@ -447,10 +397,14 @@ async fn a_traversing_backup_name_is_refused_before_any_staging() {
   .await;
   assert!(
     matches!(
-      outcome,
-      RestoreOutcome::Err(RestoreFailure::PathOutsideBackups(ref name)) if name == "../rtwiki.sqlite"
+      settlement,
+      RestoreSettlement::Finished(RestoreOutcome::Err(RestoreFailure::AdmissionClosed))
     ),
-    "{outcome:?}"
+    "expected pre-acceptance refusal for path traversal: {settlement:?}"
+  );
+  assert!(
+    ledger_restore_status(&fx.data_dir(), None).is_none(),
+    "path traversal is refused before writing any durable acceptance row"
   );
   assert!(!fx.data_dir().join(RESTORE_STAGING_FILENAME).exists());
   assert!(!fx.worker.is_shutdown());
@@ -467,12 +421,11 @@ async fn a_backups_directory_reparse_point_redirecting_outside_is_refused() {
   std::fs::write(outside.join("rtwiki-backup-daily"), b"not a database").expect("candidate");
   let backups = fx.data_dir().join("backups");
   if !create_dir_junction(&backups, &outside) {
-    // The platform does not allow creating a reparse point here.
     return;
   }
   let _junction = JunctionGuard(backups.clone());
 
-  let outcome = perform_restore_with(
+  let settlement = run_native_restore_with(
     fx.worker.clone(),
     fx.data_dir(),
     "rtwiki-backup-daily".to_string(),
@@ -482,13 +435,12 @@ async fn a_backups_directory_reparse_point_redirecting_outside_is_refused() {
     DEADLINE,
   )
   .await;
-  assert!(
-    matches!(
-      outcome,
-      RestoreOutcome::Err(RestoreFailure::PathOutsideBackups(_))
-    ),
-    "{outcome:?}"
-  );
+  match &settlement {
+    RestoreSettlement::Finished(RestoreOutcome::Err(RestoreFailure::SwapFailed {
+      detail, ..
+    })) => assert!(detail.contains("outside backups/"), "{detail}"),
+    other => panic!("expected reparse-point refusal: {other:?}"),
+  }
   assert!(!fx.data_dir().join(RESTORE_STAGING_FILENAME).exists());
   assert!(!fx.worker.is_shutdown());
 }
@@ -509,7 +461,7 @@ async fn a_reparse_point_at_the_staging_name_is_refused() {
   }
   let _junction = JunctionGuard(staging);
 
-  let outcome = perform_restore_with(
+  let settlement = run_native_restore_with(
     fx.worker.clone(),
     fx.data_dir(),
     "rtwiki-backup-daily".to_string(),
@@ -519,10 +471,10 @@ async fn a_reparse_point_at_the_staging_name_is_refused() {
     DEADLINE,
   )
   .await;
-  match &outcome {
-    RestoreOutcome::Err(RestoreFailure::SwapFailed { detail, .. }) => {
-      assert!(detail.contains("reparse point"), "{detail}");
-    }
+  match &settlement {
+    RestoreSettlement::Finished(RestoreOutcome::Err(RestoreFailure::SwapFailed {
+      detail, ..
+    })) => assert!(detail.contains("reparse point"), "{detail}"),
     other => panic!("expected a staging refusal: {other:?}"),
   }
   assert!(

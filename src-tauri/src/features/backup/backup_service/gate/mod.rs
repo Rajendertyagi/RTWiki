@@ -151,6 +151,22 @@ impl BackupGate {
     self.inner.closed_tx.send_replace(true);
   }
 
+  /// Integration-test-only helper: resets the process-wide backup and restore
+  /// gate singletons between serialized tests in `tests/backup_restore/`. Never
+  /// call from production code.
+  #[doc(hidden)]
+  pub fn reset_for_tests(&self) {
+    let mut state = self
+      .inner
+      .admission
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner);
+    state.closed = false;
+    self.inner.closed_tx.send_replace(false);
+    drop(state);
+    self.inner.restore_gate.reset_for_tests();
+  }
+
   /// Closes backup admission, drains admitted owners, acquires the exclusive
   /// backup lease, and waits for any running `VACUUM INTO` to finish under one
   /// shared `timeout`. Returns `None` on timeout, dropping its internal RAII

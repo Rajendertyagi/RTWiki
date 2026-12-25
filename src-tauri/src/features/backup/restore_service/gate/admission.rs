@@ -482,20 +482,4 @@ impl RestoreGate {
     }
     reapable
   }
-
-  pub(crate) fn track_legacy_operation(&self, operation: Arc<RestoreOperation>) {
-    let mut state = self.lock_state();
-    state.active_operation = Some(operation);
-  }
-
-  pub(crate) fn clear_legacy_operation(&self, operation: &Arc<RestoreOperation>) {
-    let mut state = self.lock_state();
-    if state
-      .active_operation
-      .as_ref()
-      .is_some_and(|active| Arc::ptr_eq(active, operation))
-    {
-      state.active_operation = None;
-    }
-  }
 }

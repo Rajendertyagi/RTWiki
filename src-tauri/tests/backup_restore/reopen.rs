@@ -1,84 +1,72 @@
 use super::rollback::*;
 use super::*;
-use tokio_util::sync::CancellationToken;
 
-/// A reopen failure after a successful rollback is not a settled failure: the
-/// worker is closed, so the operation settles as needs-recovery and its journal
-/// stays for startup instead of being deleted.
+/// When the live database cannot be proven original after a failed maintenance
+/// step, native settlement refuses to reopen it, settles fail-closed as
+/// `NeedsRecovery`, and persists that state in the control ledger.
 #[tokio::test]
-async fn a_reopen_failure_after_a_successful_rollback_is_surfaced() {
+async fn a_reopen_failure_after_a_failed_maintenance_is_surfaced() {
   let _guard = test_guard().await;
   let fx = make_fixture();
   insert_page(&fx.worker, "p1", "Before").await;
   take_backup(&fx).await;
 
-  let mut ops = FaultyOps::new(Some(CopyFailure::BeforeCreating));
-  ops.corrupt_after_rollback = true;
-  let outcome = perform_restore_with(
+  let settlement = run_native_restore_with(
     fx.worker.clone(),
     fx.data_dir(),
     "rtwiki-backup-daily".to_string(),
     shared_logger(&fx.logger),
     chrono::Utc::now(),
-    Arc::new(ops),
+    Arc::new(MaintenanceFaultOps::corrupt_and_fail()),
     DEADLINE,
   )
   .await;
-  match &outcome {
-    RestoreOutcome::Err(RestoreFailure::SwapFailed { detail, .. }) => {
-      // The rolled-back file is corrupt, so the settlement fails closed
-      // instead of reporting an ordinary failure.
-      assert!(detail.contains("Restart RTWiki to recover"), "{detail}");
-    }
-    other => panic!("expected swap-failed: {other:?}"),
-  }
-  assert_eq!(fx.logger.count("error", "restore_reopen_failed"), 1);
+  assert!(
+    matches!(settlement, RestoreSettlement::NeedsRecovery { .. }),
+    "expected fail-closed NeedsRecovery: {settlement:?}"
+  );
   assert!(fx.worker.is_shutdown());
-  // Fail closed: the ledger records needs-recovery.
-  let status = rtwiki_lib::features::backup::ledger_restore_status(&fx.data_dir(), None)
-    .expect("ledger status");
+  let status = ledger_restore_status(&fx.data_dir(), None).expect("ledger status");
   assert_eq!(
     status.stage,
     RestoreStage::NeedsRecovery,
-    "a closed worker that cannot reopen is a recovery state"
+    "a closed worker that cannot prove/reopen the original is a recovery state"
   );
 }
 
-/// The same failure on the detached path requests the controlled shutdown: the
+/// The same failure on the spawned path requests controlled shutdown: the
 /// server must not stay alive on a permanently closed worker.
 #[tokio::test]
-async fn a_reopen_failure_requests_shutdown_through_the_supervisor() {
+async fn a_reopen_failure_requests_shutdown_through_the_native_task() {
   let _guard = test_guard().await;
   let fx = make_fixture();
   insert_page(&fx.worker, "p1", "Before").await;
   take_backup(&fx).await;
-  let shutdown = CancellationToken::new();
+  let shutdown = Arc::new(ShutdownIntent::new());
 
-  let mut ops = FaultyOps::new(Some(CopyFailure::BeforeCreating));
-  ops.corrupt_after_rollback = true;
-  let operation = spawn_restore_with(
+  let operation = spawn_native_restore_with(
     fx.worker.clone(),
     fx.data_dir(),
     "rtwiki-backup-daily".to_string(),
     shared_logger(&fx.logger),
-    shutdown.clone(),
+    Arc::clone(&shutdown),
     chrono::Utc::now(),
-    Arc::new(ops),
+    Arc::new(MaintenanceFaultOps::corrupt_and_fail()),
     DEADLINE,
   );
   let settlement = operation.wait().await;
+  let _ = restore_gate().join_restore_task(DEADLINE).await;
   assert!(
     matches!(settlement, RestoreSettlement::NeedsRecovery { .. }),
     "{settlement:?}"
   );
-  assert!(
-    shutdown.is_cancelled(),
+  assert_eq!(
+    shutdown.action(),
+    Some(ShutdownAction::StopServer),
     "a recovery state stops the server instead of leaving it on a dead database"
   );
   assert!(fx.worker.is_shutdown());
-  let status =
-    rtwiki_lib::features::backup::ledger_restore_status(&fx.data_dir(), Some(operation.id()))
-      .expect("ledger status");
+  let status = ledger_restore_status(&fx.data_dir(), Some(operation.id())).expect("ledger status");
   assert_eq!(status.stage, RestoreStage::NeedsRecovery);
   assert_eq!(status.operation_id, operation.id());
 }

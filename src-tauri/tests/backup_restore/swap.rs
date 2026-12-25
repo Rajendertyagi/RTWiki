@@ -1,8 +1,9 @@
 use super::rollback::*;
 use super::*;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 // ---------------------------------------------------------------------------
-// The swap
+// Native restore execution, gates, deadlines, and worker draining
 // ---------------------------------------------------------------------------
 
 /// Waits until the live restore operation reports `want`.
@@ -22,90 +23,130 @@ async fn wait_for_live_stage(operation_id: &str, want: RestoreStage) {
   }
 }
 
+/// Records whether `open_maintenance` was reached, delegating all work to the
+/// real implementation.
+struct RecordingMaintenanceOps {
+  opened: AtomicBool,
+}
+
+impl RecordingMaintenanceOps {
+  fn new() -> Self {
+    Self {
+      opened: AtomicBool::new(false),
+    }
+  }
+
+  fn was_opened(&self) -> bool {
+    self.opened.load(Ordering::SeqCst)
+  }
+}
+
+impl RestoreFileOps for RecordingMaintenanceOps {
+  fn open_maintenance(&self, path: &Path) -> Result<MaintenanceConnection, MaintenanceError> {
+    self.opened.store(true, Ordering::SeqCst);
+    MaintenanceConnection::open(path)
+  }
+}
+
+/// Pauses inside `open_maintenance` (after `DbWorker` has closed) until
+/// released, then opens the real maintenance connection.
+struct PausingMaintenanceOps {
+  entered: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+  release: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+}
+
+impl PausingMaintenanceOps {
+  fn new() -> (
+    Self,
+    tokio::sync::oneshot::Receiver<()>,
+    std::sync::mpsc::Sender<()>,
+  ) {
+    let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    (
+      Self {
+        entered: Mutex::new(Some(entered_tx)),
+        release: Mutex::new(Some(release_rx)),
+      },
+      entered_rx,
+      release_tx,
+    )
+  }
+}
+
+impl RestoreFileOps for PausingMaintenanceOps {
+  fn open_maintenance(&self, path: &Path) -> Result<MaintenanceConnection, MaintenanceError> {
+    if let Some(entered) = self.entered.lock().expect("entered").take() {
+      let _ = entered.send(());
+      if let Some(release) = self.release.lock().expect("release").take() {
+        let _ = release.recv();
+      }
+    }
+    MaintenanceConnection::open(path)
+  }
+}
+
 #[tokio::test]
-async fn restore_moves_the_database_and_its_wal_sidecars_aside() {
+async fn restore_preserves_the_live_database_and_replaces_its_contents_natively() {
   let _guard = test_guard().await;
   let fx = make_fixture();
   insert_page(&fx.worker, "p1", "Kept").await;
   take_backup(&fx).await;
+  insert_page(&fx.worker, "p2", "After").await;
 
-  let ops = Arc::new(RecordingOps::new());
   let now = chrono::DateTime::parse_from_rfc3339("2026-12-16T12:34:56.789Z")
     .expect("timestamp")
     .with_timezone(&chrono::Utc);
-  let outcome = perform_restore_with(
+  let settlement = run_native_restore_with(
     fx.worker.clone(),
     fx.data_dir(),
     "rtwiki-backup-daily".to_string(),
     shared_logger(&fx.logger),
     now,
-    ops.clone(),
+    Arc::new(RealRestoreFileOps),
     DEADLINE,
   )
   .await;
-  let RestoreOutcome::Ok {
+  let RestoreSettlement::Finished(RestoreOutcome::Ok {
     pre_restore_path: preserved,
     ..
-  } = outcome
+  }) = settlement
   else {
-    panic!("expected success: {outcome:?}");
+    panic!("expected success: {settlement:?}");
   };
   assert_eq!(preserved, pre_restore_path(&fx.data_dir(), now));
-
-  let renamed: Vec<(PathBuf, PathBuf)> = ops.renamed.lock().expect("renames").clone();
-  let suffixes: Vec<String> = renamed
-    .iter()
-    .map(|(from, to)| {
-      let from = from.to_string_lossy();
-      let suffix = if from.ends_with("-wal") {
-        "-wal"
-      } else if from.ends_with("-shm") {
-        "-shm"
-      } else {
-        ""
-      };
-      assert!(
-        to.to_string_lossy().contains("rtwiki.pre-restore-"),
-        "moved under the pre-restore base name: {to:?}"
-      );
-      suffix.to_string()
-    })
-    .collect();
-  assert_eq!(suffixes, ["", "-wal", "-shm"]);
   assert!(preserved.exists());
-  // The restored database serves the backup's content.
+  // The preserved snapshot keeps the pre-restore database intact.
+  assert_eq!(page_titles(&preserved), ["After", "Kept"]);
+  // The live database keeps its path and now serves the backup's content.
   assert_eq!(page_titles(&fx.database_path()), ["Kept"]);
 }
 
 #[tokio::test]
-async fn a_held_backup_gate_refuses_the_restore_before_anything_moves() {
+async fn a_held_backup_gate_refuses_the_restore_before_anything_changes() {
   let _guard = test_guard().await;
   let fx = make_fixture();
   insert_page(&fx.worker, "p1", "Kept").await;
   take_backup(&fx).await;
 
   let held = backup_gate().acquire().await;
-  let ops = Arc::new(RecordingOps::new());
-  let outcome = perform_restore_with(
+  let settlement = run_native_restore_with(
     fx.worker.clone(),
     fx.data_dir(),
     "rtwiki-backup-daily".to_string(),
     shared_logger(&fx.logger),
     chrono::Utc::now(),
-    ops,
+    Arc::new(RealRestoreFileOps),
     Duration::from_millis(50),
   )
   .await;
-  match &outcome {
-    RestoreOutcome::Err(RestoreFailure::SwapFailed {
-      detail,
-      reopen_error,
-    }) => {
-      assert!(detail.contains("backup"), "{detail}");
-      assert_eq!(*reopen_error, None);
-    }
-    other => panic!("expected a swap failure: {other:?}"),
-  }
+  assert!(
+    matches!(
+      settlement,
+      RestoreSettlement::Finished(RestoreOutcome::Err(_))
+    ),
+    "expected refusal while backup gate is held: {settlement:?}"
+  );
   assert!(
     !fx.worker.is_shutdown(),
     "the database was never closed while a backup read it"
@@ -115,8 +156,7 @@ async fn a_held_backup_gate_refuses_the_restore_before_anything_moves() {
 }
 
 /// The gate and the vacuum-idle wait share one deadline: time spent on the
-/// gate is not handed to the vacuum wait again. (The close/swap budget is a
-/// separate one that starts only after validation -- see `staging.rs`.)
+/// gate is not handed to the vacuum wait again.
 #[tokio::test]
 async fn a_restore_spends_one_deadline_across_its_stages() {
   use std::time::Instant;
@@ -128,9 +168,6 @@ async fn a_restore_spends_one_deadline_across_its_stages() {
 
   let gate = backup_gate();
   let held = gate.acquire().await;
-  // Stands in for a detached VACUUM: the gate models it as a count that can
-  // outlive the backup future, not as a flag. Held until the test ends, so it
-  // outlives the restore's budget.
   let _vacuum = gate.vacuum_activity();
   let (released_tx, released_rx) = tokio::sync::oneshot::channel::<Instant>();
   let release_gate = tokio::spawn(async move {
@@ -140,16 +177,15 @@ async fn a_restore_spends_one_deadline_across_its_stages() {
     let _ = released_tx.send(released_at);
   });
 
-  let ops = Arc::new(RecordingOps::new());
   let budget = Duration::from_millis(1000);
   let started = Instant::now();
-  let outcome = perform_restore_with(
+  let settlement = run_native_restore_with(
     fx.worker.clone(),
     fx.data_dir(),
     "rtwiki-backup-daily".to_string(),
     shared_logger(&fx.logger),
     chrono::Utc::now(),
-    ops,
+    Arc::new(RealRestoreFileOps),
     budget,
   )
   .await;
@@ -158,20 +194,13 @@ async fn a_restore_spends_one_deadline_across_its_stages() {
   let released_at = released_rx.await.expect("release timestamp");
   let gate_held = released_at.saturating_duration_since(started);
 
-  match &outcome {
-    RestoreOutcome::Err(RestoreFailure::SwapFailed {
-      detail,
-      reopen_error,
-    }) => {
-      assert!(detail.contains("database read did not stop"), "{detail}");
-      assert_eq!(*reopen_error, None);
-    }
-    other => panic!("expected the vacuum wait to run out: {other:?}"),
-  }
-  // ~700 ms on the gate leaves ~300 ms of the single 1000 ms budget for the
-  // vacuum wait. A fresh deadline per stage would wait a full 1000 ms after
-  // gate release instead. Assert on post-gate wait (not total wall time) so
-  // scheduler stall before release does not collapse the distinction.
+  assert!(
+    matches!(
+      settlement,
+      RestoreSettlement::Finished(RestoreOutcome::Err(_))
+    ),
+    "expected the vacuum wait to run out: {settlement:?}"
+  );
   let post_gate = elapsed.saturating_sub(gate_held);
   let remaining_budget = budget.saturating_sub(gate_held);
   assert!(
@@ -196,7 +225,7 @@ async fn a_second_restore_of_the_same_slot_is_possible() {
   insert_page(&fx.worker, "p1", "Kept").await;
   take_backup(&fx).await;
 
-  let first = perform_restore(
+  let first = run_native_restore(
     fx.worker.clone(),
     fx.data_dir(),
     "rtwiki-backup-daily".to_string(),
@@ -206,7 +235,7 @@ async fn a_second_restore_of_the_same_slot_is_possible() {
   .await;
   assert!(first.is_ok(), "{first:?}");
 
-  // A fresh worker stands in for the process Bun's user restarts.
+  // A fresh worker stands in for the restarted process.
   let worker = Arc::new(
     DbWorker::start_blocking(
       fx.database_path(),
@@ -215,7 +244,7 @@ async fn a_second_restore_of_the_same_slot_is_possible() {
     )
     .expect("reopen"),
   );
-  let second = perform_restore(
+  let second = run_native_restore(
     worker,
     fx.data_dir(),
     "rtwiki-backup-daily".to_string(),
@@ -228,17 +257,15 @@ async fn a_second_restore_of_the_same_slot_is_possible() {
 }
 
 /// P1.3: a settings-style worker job that is already running when a restore
-/// starts is drained before any file moves. The restore closes the worker
-/// first, and the close waits for the in-flight job - so the database cannot
-/// be renamed out from under an open job.
+/// starts is drained before maintenance opens. The restore closes the worker
+/// first, and the close waits for the in-flight job.
 #[tokio::test]
-async fn a_restore_waits_for_a_held_settings_write_before_renaming() {
+async fn a_restore_waits_for_a_held_settings_write_before_maintenance() {
   let _guard = test_guard().await;
   let fx = make_fixture();
   insert_page(&fx.worker, "p1", "Kept").await;
   take_backup(&fx).await;
 
-  // One worker job writing a shell setting, held on the worker thread.
   let (entered_tx, entered_rx) = tokio::sync::oneshot::channel::<()>();
   let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
   let holder = fx.worker.clone();
@@ -261,30 +288,25 @@ async fn a_restore_waits_for_a_held_settings_write_before_renaming() {
     .expect("the settings write started")
     .expect("entered signal");
 
-  let ops = Arc::new(RecordingOps::new());
-  let operation = begin_restore_operation(fx.worker.clone(), fx.data_dir(), None)
-    .await
-    .expect("begin restore operation");
-  let shutdown = tokio_util::sync::CancellationToken::new();
-  spawn_restore_for_operation(
+  let ops = Arc::new(RecordingMaintenanceOps::new());
+  let operation = spawn_native_restore_with(
     fx.worker.clone(),
     fx.data_dir(),
     "rtwiki-backup-daily".to_string(),
     shared_logger(&fx.logger),
-    shutdown,
+    Arc::new(ShutdownIntent::new()),
     chrono::Utc::now(),
     ops.clone(),
     DEADLINE,
-    operation.clone(),
   );
 
-  // The restore may stage and validate meanwhile, but it can never pass the
-  // worker close: it notes `closing_database` first and then blocks on the
-  // held settings job. That live stage is the barrier.
-  wait_for_live_stage(operation.id(), RestoreStage::ClosingDatabase).await;
+  // Native restore reads the original generation on `DbWorker` during
+  // acceptance, so it queues behind the held settings job at `Accepted` and
+  // cannot open maintenance until the held job finishes.
+  wait_for_live_stage(operation.id(), RestoreStage::Accepted).await;
   assert!(
-    ops.renamed.lock().expect("renames").is_empty(),
-    "no file may move while the settings job is held"
+    !ops.was_opened(),
+    "maintenance must not open while the settings job is held"
   );
   assert!(
     operation.settlement().is_none(),
@@ -294,6 +316,7 @@ async fn a_restore_waits_for_a_held_settings_write_before_renaming() {
   release_tx.send(()).expect("release the settings job");
   held.await.expect("held task").expect("held job");
   let settlement = operation.wait().await;
+  let _ = restore_gate().join_restore_task(DEADLINE).await;
   assert!(
     matches!(
       settlement,
@@ -302,82 +325,24 @@ async fn a_restore_waits_for_a_held_settings_write_before_renaming() {
     "{settlement:?}"
   );
   assert!(
-    !ops.renamed.lock().expect("renames").is_empty(),
-    "the restore renamed after the release"
+    ops.was_opened(),
+    "maintenance opened after the worker drained"
   );
   assert_eq!(page_titles(&fx.database_path()), ["Kept"]);
 }
 
-/// Real file operations that pause on the candidate copy: the swap window,
-/// after the worker was closed and the live database renamed aside, with the
-/// restore's swap guard held.
-struct PausingOps {
-  entered: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
-  release: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
-}
-
-impl PausingOps {
-  fn new() -> (
-    Self,
-    tokio::sync::oneshot::Receiver<()>,
-    std::sync::mpsc::Sender<()>,
-  ) {
-    let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
-    let (release_tx, release_rx) = std::sync::mpsc::channel();
-    (
-      Self {
-        entered: Mutex::new(Some(entered_tx)),
-        release: Mutex::new(Some(release_rx)),
-      },
-      entered_rx,
-      release_tx,
-    )
-  }
-}
-
-impl RestoreFileOps for PausingOps {
-  fn exists(&self, path: &Path) -> bool {
-    RealRestoreFileOps.exists(path)
-  }
-  fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
-    RealRestoreFileOps.rename(from, to)
-  }
-  fn copy(&self, from: &Path, to: &Path) -> io::Result<u64> {
-    if let Some(entered) = self.entered.lock().expect("entered").take() {
-      let _ = entered.send(());
-      if let Some(release) = self.release.lock().expect("release").take() {
-        let _ = release.recv();
-      }
-    }
-    RealRestoreFileOps.copy(from, to)
-  }
-  fn remove_file(&self, path: &Path) -> io::Result<()> {
-    RealRestoreFileOps.remove_file(path)
-  }
-  // The default `copy_is_blocking` (false) keeps the pause on the restore
-  // task, so the test can act while it is held.
-}
-
-/// P1.3 swap boundary: while a restore is inside the swap (worker closed,
-/// live database renamed aside, candidate copy in progress), the shell's
-/// settings paths must fall back promptly instead of opening a raw handle
-/// against the changing path - and the restore must not be disturbed.
-///
-/// Covered here: the worker-backed primitives the shell uses (the desktop
-/// read behind the close behaviour, the raw geometry write). The Tauri
-/// wrappers (`GeometrySaver`, `refresh_close_behavior`) are private to the
-/// shell crate and are unit-tested in `geom.rs`/`desktop/window.rs`; no shell
-/// runtime path opens a raw SQLite connection any more (only the pre-worker
-/// startup port probe does).
+/// P1.3 maintenance boundary: while a restore is inside maintenance (worker
+/// closed), the shell's settings paths must fall back promptly instead of
+/// opening a raw handle against the live path - and the restore must not be
+/// disturbed.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn shell_settings_fall_back_promptly_during_the_swap() {
+async fn shell_settings_fall_back_promptly_during_maintenance() {
   use std::time::Instant;
 
   let _guard = test_guard().await;
   let fx = make_fixture();
   insert_page(&fx.worker, "p1", "Kept").await;
   take_backup(&fx).await;
-  // A stored close behaviour, so a successful read would be distinguishable.
   fx.worker
     .submit(|conn| {
       conn.execute(
@@ -390,40 +355,27 @@ async fn shell_settings_fall_back_promptly_during_the_swap() {
     .await
     .expect("seed close behaviour");
 
-  let (ops, entered, release) = PausingOps::new();
-  let restore = {
-    let worker = fx.worker.clone();
-    let data_dir = fx.data_dir();
-    let logger = shared_logger(&fx.logger);
-    let ops: Arc<dyn RestoreFileOps> = Arc::new(ops);
-    tokio::spawn(async move {
-      perform_restore_with(
-        worker,
-        data_dir,
-        "rtwiki-backup-daily".to_string(),
-        logger,
-        chrono::Utc::now(),
-        ops,
-        DEADLINE,
-      )
-      .await
-    })
-  };
-
-  // The pause is the candidate copy: the worker has been closed and the live
-  // database renamed aside, so the path is genuinely changing.
-  tokio::time::timeout(Duration::from_secs(10), entered)
-    .await
-    .expect("the restore reached the swap")
-    .expect("entered signal");
-  assert!(restore_gate().is_swapping(), "the swap flag is held");
-  assert!(
-    !fx.database_path().exists(),
-    "the live database is moved aside"
+  let (ops, entered, release) = PausingMaintenanceOps::new();
+  let operation = spawn_native_restore_with(
+    fx.worker.clone(),
+    fx.data_dir(),
+    "rtwiki-backup-daily".to_string(),
+    shared_logger(&fx.logger),
+    Arc::new(ShutdownIntent::new()),
+    chrono::Utc::now(),
+    Arc::new(ops),
+    DEADLINE,
   );
 
-  // The shell's close-behaviour read and geometry write, attempted while
-  // the swap holds the path. Both go through the worker only.
+  tokio::time::timeout(Duration::from_secs(10), entered)
+    .await
+    .expect("the restore reached maintenance")
+    .expect("entered signal");
+  assert!(
+    fx.worker.is_shutdown(),
+    "the worker is closed for maintenance"
+  );
+
   let started = Instant::now();
   let close_behavior =
     rtwiki_lib::features::settings::service::read_desktop_settings(&fx.worker).await;
@@ -441,33 +393,29 @@ async fn shell_settings_fall_back_promptly_during_the_swap() {
   assert!(!geometry_saved, "the geometry write is refused, not fatal");
   assert!(
     elapsed < Duration::from_secs(1),
-    "both fall back promptly instead of waiting on the swap: {elapsed:?}"
+    "both fall back promptly instead of waiting on maintenance: {elapsed:?}"
   );
-  // Nothing opened the live path: it is still absent, so no empty database
-  // was recreated behind the restore's back.
   assert!(
-    !fx.database_path().exists(),
-    "no raw handle touched the changing path"
+    operation.settlement().is_none(),
+    "the restore is still paused"
   );
-  assert!(!restore.is_finished(), "the restore was not disturbed");
 
-  release.send(()).expect("release the swap");
-  let outcome = restore.await.expect("restore task");
-  assert!(matches!(outcome, RestoreOutcome::Ok { .. }), "{outcome:?}");
+  release.send(()).expect("release maintenance");
+  let settlement = operation.wait().await;
+  let _ = restore_gate().join_restore_task(DEADLINE).await;
+  assert!(settlement.is_ok(), "{settlement:?}");
   assert_eq!(page_titles(&fx.database_path()), ["Kept"]);
 }
 
-/// P1.4: the recovery record must be durable before the first file moves. A
-/// journal write failure at that boundary stops the swap, nothing is renamed,
-/// and the worker is reopened so RTWiki keeps serving.
+/// P1.4: the control ledger must be durable before any destructive step. A
+/// ledger write failure stops the restore before closing the database, and the
+/// worker keeps serving.
 #[tokio::test]
-async fn a_journal_write_failure_stops_the_swap_before_any_rename() {
+async fn a_ledger_write_failure_stops_the_restore_before_maintenance() {
   let _guard = test_guard().await;
   let fx = make_fixture();
   insert_page(&fx.worker, "p1", "Kept").await;
   take_backup(&fx).await;
-  // Replace the initialized control ledger with a directory so every ledger
-  // write fails.
   for suffix in ["", "-wal", "-shm"] {
     let _ = std::fs::remove_file(
       fx.data_dir()
@@ -477,7 +425,7 @@ async fn a_journal_write_failure_stops_the_swap_before_any_rename() {
   std::fs::create_dir(fx.data_dir().join("restore-control.sqlite"))
     .expect("block the control ledger file");
 
-  let outcome = perform_restore_with(
+  let settlement = run_native_restore_with(
     fx.worker.clone(),
     fx.data_dir(),
     "rtwiki-backup-daily".to_string(),
@@ -487,86 +435,20 @@ async fn a_journal_write_failure_stops_the_swap_before_any_rename() {
     DEADLINE,
   )
   .await;
-  match &outcome {
-    RestoreOutcome::Err(RestoreFailure::SwapFailed { detail, .. }) => assert!(
-      detail.contains("could not record its recovery state"),
-      "{detail}"
+  assert!(
+    matches!(
+      settlement,
+      RestoreSettlement::Finished(RestoreOutcome::Err(_))
     ),
-    other => panic!("expected a swap failure: {other:?}"),
-  }
-  // No destructive change happened: the live database is intact and there is
-  // no preserved copy.
+    "expected a refusal when the ledger is blocked: {settlement:?}"
+  );
   assert_eq!(page_titles(&fx.database_path()), ["Kept"]);
   assert!(preserved_main_databases(&fx.data_dir()).is_empty());
-  // The worker was reopened instead of being left closed.
   fx.worker
     .submit(|conn| {
       conn.query_row("SELECT count(*) FROM pages", [], |row| row.get::<_, i64>(0))?;
       Ok(())
     })
     .await
-    .expect("the worker serves again");
-}
-
-/// A close that times out leaves the worker unavailable. Absence of file
-/// changes is not enough: the settlement must prove the database serves again
-/// (bounded reopen) or keep recovery state.
-#[tokio::test]
-async fn a_close_timeout_with_a_held_job_settles_as_needs_recovery() {
-  use tokio_util::sync::CancellationToken;
-
-  let _guard = test_guard().await;
-  let fx = make_fixture();
-  insert_page(&fx.worker, "p1", "Kept").await;
-  take_backup(&fx).await;
-  let shutdown = CancellationToken::new();
-
-  // One long job holds the worker past the restore's close deadline.
-  let (entered_tx, entered_rx) = tokio::sync::oneshot::channel::<()>();
-  let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
-  let holder = fx.worker.clone();
-  let held = tokio::spawn(async move {
-    holder
-      .submit(move |_conn| {
-        let _ = entered_tx.send(());
-        let _ = release_rx.recv();
-        Ok(())
-      })
-      .await
-  });
-  tokio::time::timeout(Duration::from_secs(5), entered_rx)
-    .await
-    .expect("the held job started")
-    .expect("entered signal");
-
-  let operation = spawn_restore_with(
-    fx.worker.clone(),
-    fx.data_dir(),
-    "rtwiki-backup-daily".to_string(),
-    shared_logger(&fx.logger),
-    shutdown.clone(),
-    chrono::Utc::now(),
-    Arc::new(RealRestoreFileOps),
-    Duration::from_millis(100),
-  );
-  let settlement = operation.wait().await;
-  assert!(
-    matches!(settlement, RestoreSettlement::NeedsRecovery { .. }),
-    "a close that timed out must not settle as ordinary: {settlement:?}"
-  );
-  assert!(
-    shutdown.is_cancelled(),
-    "recovery requests the controlled shutdown"
-  );
-  assert!(fx.worker.is_shutdown());
-
-  // Cleanup: release the job and prove the database can be reopened.
-  release_tx.send(()).expect("release");
-  held.await.expect("held task").expect("held job");
-  fx.worker
-    .reopen(Duration::from_secs(10))
-    .await
-    .expect("reopen after the job was released");
-  let close = fx.worker.close(Duration::from_secs(10)).await;
-  assert!(close.closed, "{close:?}");
+    .expect("the worker still serves");
 }

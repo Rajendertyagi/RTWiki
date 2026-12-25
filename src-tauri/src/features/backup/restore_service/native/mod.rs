@@ -1,4 +1,4 @@
-﻿//! The native, transactional restore pipeline (plan Ãƒâ€šÃ‚Â§8, ADR-061).
+//! The native, transactional restore pipeline (plan Ãƒâ€šÃ‚Â§8, ADR-061).
 //!
 //! The live database keeps its filename; its contents are replaced through the
 //! SQLite Online Backup API from the validated private staged candidate into an
@@ -16,8 +16,6 @@
 //! registers one gate-owned restore task from `routes.rs`. That task runs
 //! admission, backup lease, durable acceptance and this pipeline (steps 8-16)
 //! inline, then performs the single terminal write and settlement (steps 17-19).
-//! Legacy filesystem-swap code in `perform.rs` remains only for legacy
-//! integration tests until Activation Cleanup.
 
 mod backup_io;
 mod maintenance;
@@ -31,36 +29,32 @@ pub use settlement::spawn_native_restore_for_operation;
 
 #[cfg(test)]
 use super::super::backup_gate;
-#[cfg(test)]
-use super::file_ops::RestoreFileOps;
+use super::file_ops::{RealRestoreFileOps, RestoreFileOps};
 use super::gate::restore_gate;
 use super::generation::{read_generation_file, GenerationState};
 #[cfg(test)]
 use super::ledger::ControlLedger;
-use super::operation::JournalWorkerState;
+#[cfg(test)]
+use super::operation::BeginRestoreError;
 #[cfg(test)]
 use super::operation::{accept_restore_operation, accept_restore_operation_with_lease};
+use super::operation::{JournalWorkerState, RestoreOperation, RestoreSettlement};
 #[cfg(test)]
-use super::operation::{BeginRestoreError, RestoreOperation};
-#[cfg(test)]
-use super::types::{unique_pre_restore_path, RestoreOutcome};
-#[cfg(test)]
+use super::types::unique_pre_restore_path;
+use super::types::{default_restore_deadline, RestoreFailure, RestoreOutcome};
 use crate::core::config::RESTORE_BACKUP_RETRY_BUDGET_MS;
-#[cfg(test)]
 use crate::core::db::DbWorker;
-#[cfg(test)]
 use crate::core::logging::SharedLogger;
 #[cfg(test)]
 use crate::core::remaining_until;
+use crate::core::shutdown_intent::ShutdownIntent;
 use crate::features::backup::BackupGuard;
 #[cfg(test)]
 use pipeline::{perform_native_restore_pipeline, read_original_generation};
 #[cfg(test)]
 use settlement::settle_native_outcome;
 use std::path::{Path, PathBuf};
-#[cfg(test)]
 use std::sync::Arc;
-#[cfg(test)]
 use std::time::Duration;
 #[cfg(test)]
 use tokio::time::Instant;
@@ -277,6 +271,126 @@ pub async fn perform_native_restore_with(
 /// callers.
 pub fn live_generation(path: &Path) -> GenerationState {
   read_generation_file(path)
+}
+
+/// Spawns one gate-registered native restore task using the real filesystem
+/// and the default deadline.
+pub fn spawn_native_restore(
+  worker: Arc<DbWorker>,
+  data_dir: PathBuf,
+  filename: String,
+  logger: SharedLogger,
+  shutdown_intent: Arc<ShutdownIntent>,
+  now: chrono::DateTime<chrono::Utc>,
+) -> Arc<RestoreOperation> {
+  spawn_native_restore_with(
+    worker,
+    data_dir,
+    filename,
+    logger,
+    shutdown_intent,
+    now,
+    Arc::new(RealRestoreFileOps),
+    default_restore_deadline(),
+  )
+}
+
+/// Spawns one gate-registered native restore task (`native_restore_task`) and
+/// returns its observable [`RestoreOperation`].
+#[allow(clippy::too_many_arguments)]
+pub fn spawn_native_restore_with(
+  worker: Arc<DbWorker>,
+  data_dir: PathBuf,
+  filename: String,
+  logger: SharedLogger,
+  shutdown_intent: Arc<ShutdownIntent>,
+  now: chrono::DateTime<chrono::Utc>,
+  ops: Arc<dyn RestoreFileOps>,
+  deadline: Duration,
+) -> Arc<RestoreOperation> {
+  let op_id = uuid::Uuid::new_v4().to_string();
+  let operation = RestoreOperation::with_id(data_dir.clone(), op_id);
+  let (reply_tx, _reply_rx) = tokio::sync::oneshot::channel();
+  let registered = restore_gate()
+    .handle_slot()
+    .try_lock()
+    .ok()
+    .and_then(|mut slot| {
+      restore_gate()
+        .spawn_registered_restore(&mut slot, || {
+          tokio::spawn(native_restore_task(
+            worker,
+            data_dir,
+            filename,
+            logger,
+            shutdown_intent,
+            now,
+            ops,
+            deadline,
+            Duration::from_millis(RESTORE_BACKUP_RETRY_BUDGET_MS),
+            Arc::clone(&operation),
+            reply_tx,
+          ))
+        })
+        .ok()
+    })
+    .is_some();
+  if !registered {
+    operation.complete(RestoreSettlement::Finished(RestoreOutcome::Err(
+      RestoreFailure::AdmissionClosed,
+    )));
+  }
+  operation
+}
+
+/// Runs one native restore to completion with the real filesystem and default
+/// deadline, joining the registered task before returning.
+pub async fn run_native_restore(
+  worker: Arc<DbWorker>,
+  data_dir: PathBuf,
+  filename: String,
+  logger: SharedLogger,
+  now: chrono::DateTime<chrono::Utc>,
+) -> RestoreSettlement {
+  run_native_restore_with(
+    worker,
+    data_dir,
+    filename,
+    logger,
+    now,
+    Arc::new(RealRestoreFileOps),
+    default_restore_deadline(),
+  )
+  .await
+}
+
+/// Runs one native restore to completion with custom [`RestoreFileOps`] and
+/// deadline, joining the registered task before returning.
+#[allow(clippy::too_many_arguments)]
+pub async fn run_native_restore_with(
+  worker: Arc<DbWorker>,
+  data_dir: PathBuf,
+  filename: String,
+  logger: SharedLogger,
+  now: chrono::DateTime<chrono::Utc>,
+  ops: Arc<dyn RestoreFileOps>,
+  deadline: Duration,
+) -> RestoreSettlement {
+  let operation = spawn_native_restore_with(
+    worker,
+    data_dir,
+    filename,
+    logger,
+    Arc::new(ShutdownIntent::new()),
+    now,
+    ops,
+    deadline,
+  );
+  let settlement = operation.wait().await;
+  let _ = restore_gate()
+    .join_restore_task(Duration::from_secs(5))
+    .await;
+  settlement
 }
 
 /// Test-only route-equivalent registration (H8): synchronous slot-first

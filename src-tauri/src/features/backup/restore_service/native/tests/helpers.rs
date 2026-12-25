@@ -80,18 +80,6 @@ pub(super) fn operation_id() -> String {
 pub(super) struct RefusingMaintenanceOps;
 
 impl RestoreFileOps for RefusingMaintenanceOps {
-  fn exists(&self, path: &Path) -> bool {
-    path.exists()
-  }
-  fn rename(&self, from: &Path, to: &Path) -> std::io::Result<()> {
-    std::fs::rename(from, to)
-  }
-  fn copy(&self, from: &Path, to: &Path) -> std::io::Result<u64> {
-    crate::features::backup::restore_service::file_ops::durable_copy(from, to)
-  }
-  fn remove_file(&self, path: &Path) -> std::io::Result<()> {
-    std::fs::remove_file(path)
-  }
   fn open_maintenance(
     &self,
     _path: &Path,
@@ -112,18 +100,6 @@ impl RestoreFileOps for RefusingMaintenanceOps {
 pub(super) struct DeletingMaintenanceOps;
 
 impl RestoreFileOps for DeletingMaintenanceOps {
-  fn exists(&self, path: &Path) -> bool {
-    path.exists()
-  }
-  fn rename(&self, from: &Path, to: &Path) -> std::io::Result<()> {
-    std::fs::rename(from, to)
-  }
-  fn copy(&self, from: &Path, to: &Path) -> std::io::Result<u64> {
-    crate::features::backup::restore_service::file_ops::durable_copy(from, to)
-  }
-  fn remove_file(&self, path: &Path) -> std::io::Result<()> {
-    std::fs::remove_file(path)
-  }
   fn open_maintenance(
     &self,
     path: &Path,
@@ -187,18 +163,6 @@ impl FailingSnapshotOps {
 }
 
 impl RestoreFileOps for FailingSnapshotOps {
-  fn exists(&self, path: &Path) -> bool {
-    path.exists()
-  }
-  fn rename(&self, from: &Path, to: &Path) -> std::io::Result<()> {
-    std::fs::rename(from, to)
-  }
-  fn copy(&self, from: &Path, to: &Path) -> std::io::Result<u64> {
-    crate::features::backup::restore_service::file_ops::durable_copy(from, to)
-  }
-  fn remove_file(&self, path: &Path) -> std::io::Result<()> {
-    std::fs::remove_file(path)
-  }
   fn open_maintenance(
     &self,
     path: &Path,

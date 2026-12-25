@@ -711,11 +711,17 @@ async fn restart_requested_after_quit_committed_keeps_quit_authoritative() {
     ShutdownWait::Finished(ref o) if o.action == ShutdownAction::Quit
   ));
   assert!(intent.is_exit_committed());
-  assert_eq!(intent.commit_exit_action().map(|(a, _)| a), Some(ShutdownAction::Quit));
+  assert_eq!(
+    intent.commit_exit_action().map(|(a, _)| a),
+    Some(ShutdownAction::Quit)
+  );
 
   // Late Restart request after Quit is committed must NOT override the committed Quit action.
   intent.request(ShutdownAction::Restart);
-  assert_eq!(intent.commit_exit_action().map(|(a, _)| a), Some(ShutdownAction::Quit));
+  assert_eq!(
+    intent.commit_exit_action().map(|(a, _)| a),
+    Some(ShutdownAction::Quit)
+  );
   assert!(matches!(
     lifecycle.state(),
     ShutdownState::Finished(ref o) if o.action == ShutdownAction::Quit

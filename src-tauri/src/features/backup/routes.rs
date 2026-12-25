@@ -1,40 +1,16 @@
-//! Backup HTTP routes (Phase 8) — port of
-//! `src/server/routes/backup.ts`, mounted at `/api/backup`.
+//! Backup HTTP routes mounted at `/api/backup`:
+//! `GET /`, `GET /inspect`, `PUT /settings`, `POST /run`, and `POST /restore`.
 //!
-//! All five Bun routes are live after Round B:
+//! `POST /restore` validates the shutdown token, JSON body, and filename via
+//! [`restore_preflight`], then runs
+//! [`native_restore_task`](super::restore_service::native_restore_task) on a
+//! single gate-owned task. A client disconnect cannot cancel the restore; on
+//! success it requests `ShutdownAction::StopServer` on
+//! `AppState::shutdown_intent` and replies 202.
 //!
-//! | Method | Path | |
-//! |---|---|---|
-//! | GET | `/api/backup` | overview |
-//! | GET | `/api/backup/inspect` | candidate validation |
-//! | PUT | `/api/backup/settings` | schedule settings |
-//! | POST | `/api/backup/run` | manual backup |
-//! | POST | `/api/backup/restore` | **replaces the database, then requests shutdown** |
-//!
-//! `POST /restore` is the destructive one: [`restore_preflight`] applies
-//! Bun's order (shutdown token → JSON body → filename), and
-//! [`spawn_restore`](super::restore_service::spawn_restore) validates the
-//! candidate before closing the database, swaps the files with rollback, and
-//! reopens after a rolled-back failure. It runs on its own task, so a client
-//! disconnect cannot cancel the swap; on success it cancels
-//! `AppState::shutdown_signal` itself -- the same fire-and-forget
-//! `coordinator.requestShutdown()` Bun's route performs -- and the route
-//! answers 202 for the connected client, so Phase 9's shell lifecycle can
-//! stop the listener and process.
-//!
-//! Sits behind the app-wide cross-origin guard in `http/router.rs`, so the
-//! Host allowlist and the state-changing-method origin check both apply --
-//! exactly as Bun's app-level guard fires before these handlers.
-//!
-//! OpenAPI: Bun annotates none of these routes (`routes/backup.ts` has no
-//! `describeRoute`), so none is added to `ApiDoc`: they stay out of
-//! `/openapi.json` and the AI tool manifest, which only derives `ai-safe`
-//! operations. `POST /restore` is irreversible and must never be exposed as
-//! an AI tool.
-//!
-//! Every handler guards on the data directory itself rather than a blanket
-//! middleware, matching Bun: an empty data directory is the default test
-//! instance, which must report unavailability rather than write anywhere.
+//! Sits behind the app-wide cross-origin guard in `http/router.rs`, stays out
+//! of `/openapi.json` and the AI tool manifest (`POST /restore` is
+//! irreversible), and guards per-handler on an empty `data_dir` (503).
 
 use super::backup_service::{list_backups, list_pre_preset_snapshots, slot_filename};
 use super::models::{BackupOutcome, BackupSlot};
@@ -490,11 +466,15 @@ fn begin_restore_refusal(state: &AppState, error: &BeginRestoreError) -> Respons
     ),
     // A live restore task's handle already occupies the gate's handle slot:
     // refused immediately, nothing spawned, restores never queue (`NF-1`).
-    BeginRestoreError::RestoreStillRunning => (
-      StatusCode::CONFLICT,
-      "restore-in-progress",
-      json!({"kind": "restore-in-progress"}),
-    ),
+    BeginRestoreError::RestoreStillRunning => {
+      let reason =
+        if let Some(operation_id) = super::restore_service::restore_gate().active_operation_id() {
+          json!({"kind": "restore-in-progress", "operationId": operation_id})
+        } else {
+          json!({"kind": "restore-in-progress"})
+        };
+      (StatusCode::CONFLICT, "restore-in-progress", reason)
+    }
     BeginRestoreError::InvalidCandidate { filename } => (
       StatusCode::BAD_REQUEST,
       "invalid-candidate",

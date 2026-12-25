@@ -12,13 +12,15 @@
 mod common;
 
 use rtwiki_lib::core::config::RuntimePaths;
-use rtwiki_lib::core::shutdown_intent::ShutdownAction;
-use rtwiki_lib::features::backup::{run_backup, spawn_restore_with, BackupSlot, RestoreSettlement};
+use rtwiki_lib::core::shutdown_intent::{ShutdownAction, ShutdownIntent};
+use rtwiki_lib::features::backup::{
+  ledger_restore_status, run_backup, spawn_native_restore_with, BackupSlot, RestoreSettlement,
+  RestoreStage,
+};
 use rtwiki_lib::shell::backend::{start_backend, BackendOptions, BackendStart};
 use rtwiki_lib::shell::lifecycle::{Lifecycle, ShutdownWait};
 use std::sync::Arc;
 use std::time::Duration;
-use tokio_util::sync::CancellationToken;
 
 const HOST: &str = "127.0.0.1";
 const INDEX_HTML: &str =
@@ -65,17 +67,17 @@ async fn a_panicking_restore_defers_the_quit_shutdown_until_settlement() {
   .expect("backup");
 
   let (ops, entered, release) = common::PausedPanicOps::new();
-  let operation = spawn_restore_with(
+  let operation = spawn_native_restore_with(
     worker,
     paths.data_dir.clone(),
     "rtwiki-backup-daily".to_string(),
     common::test_logger(),
-    CancellationToken::new(),
+    Arc::new(ShutdownIntent::new()),
     chrono::Utc::now(),
     Arc::new(ops),
     Duration::from_secs(10),
   );
-  entered.await.expect("the restore reached the swap");
+  entered.await.expect("the restore reached maintenance");
 
   // Exactly what the Tauri quit path calls (`graceful_shutdown`), started
   // while the restore still holds its permit.
@@ -109,8 +111,6 @@ async fn a_panicking_restore_defers_the_quit_shutdown_until_settlement() {
     operation.settlement()
   );
   assert!(backend.database_is_closed());
-  assert!(
-    !paths.database_path.exists(),
-    "recovery never reopened an empty database"
-  );
+  let status = ledger_restore_status(&paths.data_dir, Some(operation.id())).expect("ledger status");
+  assert_eq!(status.stage, RestoreStage::NeedsRecovery);
 }

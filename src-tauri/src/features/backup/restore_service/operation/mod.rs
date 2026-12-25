@@ -1,11 +1,8 @@
-//! The observable restore operation: stage machine, in-memory supervisor
-//! handle, and the durable control-ledger record (ADR-061).
+//! The observable restore operation: stage machine, in-memory handle, and
+//! the durable control-ledger record (ADR-061).
 //!
 //! The control ledger (`data/restore-control.sqlite`) is the single durable
-//! operation record for both the legacy swap path and the native restore path.
-//! The JSON journal/operations files are not used. A restore that has not been
-//! activated in the route still records through this same ledger so there is no
-//! second record system.
+//! operation record for the native restore path.
 
 mod lifecycle;
 mod recovery;
@@ -14,16 +11,12 @@ mod state;
 #[cfg(test)]
 mod tests;
 
-#[cfg(test)]
-pub(crate) use lifecycle::{
-  accept_restore_operation, finish_restore_operation_on, install_terminal_write_hook,
-};
+pub use lifecycle::{accept_restore_operation, finish_restore_operation};
 pub(crate) use lifecycle::{
   accept_restore_operation_with_lease, finish_restore_operation_with_lease,
 };
-pub use lifecycle::{
-  begin_restore_operation, begin_restore_operation_with_candidate, finish_restore_operation,
-};
+#[cfg(test)]
+pub(crate) use lifecycle::{finish_restore_operation_on, install_terminal_write_hook};
 pub use recovery::reconcile_interrupted_restore;
 #[cfg(test)]
 pub(crate) use registry::is_history_unavailable;

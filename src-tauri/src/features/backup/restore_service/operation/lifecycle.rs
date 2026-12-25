@@ -1,6 +1,5 @@
 use super::super::candidate::resolve_backup_candidate;
-use super::super::gate::{restore_gate, RestoreAdmission, RestoreGate};
-use super::super::generation::read_original_generation;
+use super::super::gate::{restore_gate, RestoreGate};
 use super::super::ledger::{ControlLedger, LedgerStage, RestoreOperationRecord};
 use super::super::types::{RestoreFailure, RestoreOutcome};
 use super::registry::{lock_registry, record_completed_status};
@@ -9,114 +8,11 @@ use super::state::{
 };
 use crate::core::db::DbWorker;
 use crate::features::backup::BackupGuard;
-use crate::features::settings::repo::{
-  new_generation, read_generation_strict, GENERATION_BASELINE,
-};
+use crate::features::settings::repo::{read_generation_strict, GENERATION_BASELINE};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 #[cfg(test)]
 use std::sync::{Mutex, PoisonError};
-
-/// Legacy-only entry point retained for `perform.rs` integration tests until
-/// Activation Cleanup deletes the legacy filesystem swap. Production native
-/// restore calls [`accept_restore_operation`] directly while holding admission
-/// and the backup lease inside its one gate-registered restore task.
-pub async fn begin_restore_operation(
-  worker: Arc<DbWorker>,
-  data_dir: PathBuf,
-  requested_id: Option<String>,
-) -> Result<Arc<RestoreOperation>, BeginRestoreError> {
-  begin_restore_operation_with_candidate(worker, data_dir, requested_id, None).await
-}
-
-/// [`begin_restore_operation`] that also records the candidate filename in the
-/// durable acceptance record. Tracks the operation on `RestoreGate`.
-///
-/// Legacy-only: these tests deliberately hold the DB worker thread with a
-/// settings job while creating an operation, so legacy acceptance reads `O`
-/// from the live file rather than through `worker.submit(...)`. Production
-/// native acceptance (`accept_restore_operation`) always reads `O` via
-/// `DbWorker` under admission and the backup lease.
-pub async fn begin_restore_operation_with_candidate(
-  _worker: Arc<DbWorker>,
-  data_dir: PathBuf,
-  requested_id: Option<String>,
-  candidate_filename: Option<String>,
-) -> Result<Arc<RestoreOperation>, BeginRestoreError> {
-  if restore_gate().admission() != RestoreAdmission::Running {
-    return Err(BeginRestoreError::AdmissionClosed);
-  }
-  if let Some(active) = restore_gate().active_operation() {
-    return Err(BeginRestoreError::Overlapping {
-      operation_id: active.id().to_string(),
-    });
-  }
-  let operation_id = requested_id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-  let operation = RestoreOperation::with_id(data_dir.clone(), operation_id.clone());
-  let read_dir = data_dir.clone();
-  let candidate = candidate_filename.clone();
-  let blocking = restore_gate().begin_blocking();
-  tokio::task::spawn_blocking(move || {
-    let _guard = blocking;
-    legacy_begin_restore_operation_blocking(&read_dir, &operation_id, candidate)
-  })
-  .await
-  .map_err(|err| BeginRestoreError::HistoryUnavailable {
-    detail: format!("the legacy restore admission task failed: {err}"),
-  })??;
-  restore_gate().track_legacy_operation(Arc::clone(&operation));
-  Ok(operation)
-}
-
-fn legacy_begin_restore_operation_blocking(
-  data_dir: &Path,
-  operation_id: &str,
-  candidate_filename: Option<String>,
-) -> Result<(), BeginRestoreError> {
-  if let Some(name) = &candidate_filename {
-    if resolve_backup_candidate(data_dir, name).is_err() {
-      return Err(BeginRestoreError::InvalidCandidate {
-        filename: name.clone(),
-      });
-    }
-  }
-  if let Some(detail) = lock_registry().history_failure(data_dir) {
-    return Err(BeginRestoreError::HistoryUnavailable { detail });
-  }
-  let ledger = ControlLedger::open_existing(data_dir)
-    .map_err(|detail| BeginRestoreError::HistoryUnavailable { detail })?;
-  match ledger.find(operation_id) {
-    Ok(Some(_)) => {
-      return Err(BeginRestoreError::Duplicate {
-        operation_id: operation_id.to_string(),
-      })
-    }
-    Ok(None) => {}
-    Err(detail) => return Err(BeginRestoreError::HistoryUnavailable { detail }),
-  }
-  match ledger.newest_unresolved() {
-    Ok(Some(active)) => {
-      return Err(BeginRestoreError::Overlapping {
-        operation_id: active.operation_id,
-      })
-    }
-    Ok(None) => {}
-    Err(detail) => return Err(BeginRestoreError::HistoryUnavailable { detail }),
-  }
-  let original = read_original_generation(data_dir)
-    .map_err(|detail| BeginRestoreError::HistoryUnavailable { detail })?;
-  let record = RestoreOperationRecord::accepted(
-    operation_id.to_string(),
-    original,
-    new_generation(),
-    candidate_filename,
-    &now_string(),
-  );
-  ledger
-    .record_accepted(&record)
-    .map_err(|err| BeginRestoreError::HistoryUnavailable { detail: err.0 })?;
-  Ok(())
-}
 
 /// Durable acceptance for a restore that **already** owns admission and the
 /// backup lease (or runs in a serialized test). Performs:
@@ -129,8 +25,7 @@ fn legacy_begin_restore_operation_blocking(
 /// spawning and moves both the guard and any held `BackupGuard` into the
 /// closure so async cancellation cannot drop the lease while `record_accepted`
 /// is still running (`G2`, `S-2`).
-#[cfg(test)]
-pub(crate) async fn accept_restore_operation(
+pub async fn accept_restore_operation(
   gate: &RestoreGate,
   worker: &Arc<DbWorker>,
   data_dir: PathBuf,
@@ -401,11 +296,11 @@ pub(crate) async fn finish_restore_operation_with_lease(
       RestoreSettlement::NeedsRecovery { detail }
     }
   };
-  // Legacy/non-owned callers finish here; gate-owned restores defer
-  // `store_effective` until after worker promotion or verified closure (`H4`).
+  // Direct/test callers that do not own the gate finish here; gate-owned
+  // restores defer `store_effective` until after worker promotion or verified
+  // closure (`H4`).
   if !owned {
     operation.store_effective(effective.clone());
-    gate.clear_legacy_operation(operation);
     record_completed_status(operation.snapshot());
   }
   effective

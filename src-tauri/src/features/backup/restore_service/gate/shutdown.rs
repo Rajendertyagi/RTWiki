@@ -28,6 +28,42 @@ impl RestoreGate {
     self.lock_state().swapping
   }
 
+  /// Returns the operation ID of the currently active restore, if any.
+  pub fn active_operation_id(&self) -> Option<String> {
+    self
+      .lock_state()
+      .active_operation
+      .as_ref()
+      .map(|op| op.id().to_string())
+  }
+
+  /// Integration-test-only helper: resets the process-wide gate singleton
+  /// between serialized tests in `tests/backup_restore/`. Never call from
+  /// production code.
+  #[doc(hidden)]
+  pub fn reset_for_tests(&self) {
+    if let Ok(mut slot) = self.inner.handle_slot.try_lock() {
+      *slot = None;
+    }
+    let mut state = self.lock_state();
+    state.admission = RestoreAdmission::Running;
+    state.closed_uncommitted = false;
+    state.in_restore = false;
+    state.settlement_owned = false;
+    state.reconcile_pending = false;
+    state.active_operation = None;
+    state.last_operation = None;
+    state.active_worker = None;
+    state.swapping = false;
+    state.last_settlement = None;
+    state.settlement_seq = 0;
+    state.last_settled_operation_id = None;
+    state.last_settled_generation = None;
+    state.coordinator_attached = false;
+    state.coordinator_observed_handle = false;
+    self.publish_locked(&state, GatePhase::Idle { last: None });
+  }
+
   /// Whether two `RestoreGate` handles refer to the same underlying gate.
   pub fn is_same_gate(&self, other: &Self) -> bool {
     Arc::ptr_eq(&self.inner, &other.inner)

@@ -7,30 +7,10 @@
 //! `integrity_check`, `foreign_key_check`, the schema check and the generation
 //! identity.
 
-use super::ledger::{inspect_control_ledger, ControlLedgerRead};
 use crate::core::db::migrations::required_migration_names;
 use crate::core::logging::Logger;
 use crate::features::backup::validation::{has_sqlite_header, validate_connection_with_required};
 use std::path::Path;
-
-/// The generations that identify the database after an uncertain restore: the
-/// operation's recorded original and restored generations from the control
-/// ledger. The control ledger is the single durable record; there is no JSON
-/// journal fallback.
-///
-/// Empty means nothing identifies the database: no proof is possible and
-/// settlement must fail closed.
-pub fn recorded_generations(data_dir: &Path, operation_id: &str) -> Vec<String> {
-  if let ControlLedgerRead::Ready(snapshot) = inspect_control_ledger(data_dir) {
-    if let Some(operation) = snapshot.find(operation_id) {
-      return vec![
-        operation.original_generation.clone(),
-        operation.restored_generation.clone(),
-      ];
-    }
-  }
-  Vec::new()
-}
 
 /// Proves that `path` is an intact RTWiki database whose generation is one of
 /// `allowed`. Returns the matching generation, or a refusal explaining which

@@ -1,8 +1,6 @@
 use super::super::*;
 use crate::core::logging::create_console_logger;
-use crate::features::backup::restore_service::file_ops::{
-  MaintenanceConnection, RealRestoreFileOps, RestoreFileOps,
-};
+use crate::features::backup::restore_service::file_ops::{MaintenanceConnection, RestoreFileOps};
 use crate::features::backup::restore_service::ledger::LedgerStage;
 use crate::features::backup::restore_service::operation::finish_restore_operation_with_lease;
 use crate::features::backup::restore_service::operation::RestoreSettlement;
@@ -18,18 +16,6 @@ use super::helpers::{fixture, operation_id, NATIVE_TEST_LOCK};
 async fn g_a1_abnormal_leased_step_reconciles_under_reacquired_lease_to_durable_needs_recovery() {
   struct PanickingMaintenanceOps;
   impl RestoreFileOps for PanickingMaintenanceOps {
-    fn exists(&self, path: &Path) -> bool {
-      RealRestoreFileOps.exists(path)
-    }
-    fn rename(&self, from: &Path, to: &Path) -> std::io::Result<()> {
-      RealRestoreFileOps.rename(from, to)
-    }
-    fn copy(&self, from: &Path, to: &Path) -> std::io::Result<u64> {
-      RealRestoreFileOps.copy(from, to)
-    }
-    fn remove_file(&self, path: &Path) -> std::io::Result<()> {
-      RealRestoreFileOps.remove_file(path)
-    }
     fn open_maintenance(
       &self,
       _path: &Path,

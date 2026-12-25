@@ -24,19 +24,19 @@ use common::TextResponse as HttpResponse;
 use rtwiki_lib::core::config::{create_config, CreateConfigOverrides};
 use rtwiki_lib::core::db::DbWorker;
 use rtwiki_lib::core::logging::{LogContext, Logger, SharedLogger};
+use rtwiki_lib::core::shutdown_intent::{ShutdownAction, ShutdownIntent};
 use rtwiki_lib::core::state::AppState;
 use rtwiki_lib::features::backup::{
-  assess_restore_leftovers, backup_gate, begin_restore_operation, finish_restore_operation,
-  interrupted_restore_message, perform_restore, perform_restore_with, pre_restore_path,
-  restore_gate, run_backup, spawn_restore, spawn_restore_for_operation, spawn_restore_with,
-  BackupOutcome, BackupSlot, BackupValidationReason, RealRestoreFileOps, RestoreAdmission,
-  RestoreFailure, RestoreFileOps, RestoreLeftover, RestoreOutcome, RestoreSettlement, RestoreStage,
-  ValidationOutcome, RESTORE_STAGING_FILENAME,
+  accept_restore_operation, assess_restore_leftovers, backup_gate, finish_restore_operation,
+  ledger_restore_status, pre_restore_path, restore_gate, run_backup, run_native_restore,
+  run_native_restore_with, spawn_native_restore, spawn_native_restore_with, BackupOutcome,
+  BackupSlot, MaintenanceConnection, MaintenanceError, RealRestoreFileOps, RestoreAdmission,
+  RestoreFailure, RestoreFileOps, RestoreLeftover, RestoreOperation, RestoreOutcome,
+  RestoreSettlement, RestoreStage, RESTORE_STAGING_FILENAME,
 };
 use rtwiki_lib::http::build_router;
 use rusqlite::{Connection, OpenFlags};
 use serde_json::{json, Value};
-use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -127,6 +127,7 @@ struct Fixture {
 }
 
 fn make_fixture_with(empty_data_dir: bool) -> Fixture {
+  rtwiki_lib::features::backup::backup_gate().reset_for_tests();
   let temp = common::TempDir::new();
   let base = temp.join("app");
   std::fs::create_dir_all(&base).expect("app base");

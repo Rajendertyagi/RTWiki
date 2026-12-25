@@ -6,7 +6,6 @@
 //! worker exists) and writes the expected restored generation into the private
 //! staged candidate, so it commits with the restore.
 
-use crate::core::config::DATABASE_FILENAME;
 use crate::features::settings::repo::{
   read_generation_strict, write_generation_core, GENERATION_BASELINE,
 };
@@ -71,21 +70,6 @@ pub fn read_generation_file(database: &Path) -> GenerationState {
     Ok(None) => GenerationState::Baseline,
     Ok(Some(generation)) => GenerationState::Value(generation),
     Err(detail) => GenerationState::Unreadable(detail),
-  }
-}
-
-/// Reads the live database's original generation from `data_dir` without a
-/// `DbWorker`, failing closed when the file is missing or unreadable.
-pub(super) fn read_original_generation(data_dir: &Path) -> Result<String, String> {
-  match read_generation_file(&data_dir.join(DATABASE_FILENAME)) {
-    GenerationState::Value(value) => Ok(value),
-    GenerationState::Baseline => Ok(GENERATION_BASELINE.to_string()),
-    GenerationState::Absent => {
-      Err("the live database is missing; cannot read its generation".to_string())
-    }
-    GenerationState::Unreadable(detail) => Err(format!(
-      "the live database generation could not be read: {detail}"
-    )),
   }
 }
 

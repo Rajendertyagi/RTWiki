@@ -166,10 +166,6 @@
     "src-tauri/src/features/backup/restore_service/generation.rs": {
       "maxInlineTestLines": 74
     },
-    "src-tauri/src/features/backup/restore_service/perform.rs": {
-      "maxLines": 1177,
-      "maxInlineTestLines": 185
-    },
     "src-tauri/src/features/backup/routes.rs": {
       "maxLines": 595,
       "maxInlineTestLines": 11

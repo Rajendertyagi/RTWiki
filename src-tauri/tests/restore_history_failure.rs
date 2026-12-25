@@ -11,8 +11,8 @@ use rtwiki_lib::features::backup::restore_service::{
   control_ledger_path, open_control_connection, ControlLedger, RestoreOperationRecord,
 };
 use rtwiki_lib::features::backup::{
-  begin_restore_operation, finish_restore_operation, BeginRestoreError, RestoreOutcome,
-  RestoreSettlement,
+  accept_restore_operation, finish_restore_operation, restore_gate, BeginRestoreError,
+  RestoreOperation, RestoreOutcome, RestoreSettlement,
 };
 use std::sync::Arc;
 
@@ -61,7 +61,8 @@ async fn a_history_write_failure_refuses_the_next_restore() {
       )
       .expect("the malformed row is written");
   }
-  match begin_restore_operation(Arc::clone(&worker), data_dir.clone(), None).await {
+  let probe = RestoreOperation::with_id(data_dir.clone(), uuid::Uuid::new_v4().to_string());
+  match accept_restore_operation(restore_gate(), &worker, data_dir.clone(), &probe, None).await {
     Err(BeginRestoreError::HistoryUnavailable { .. }) => {}
     other => panic!("expected the malformed history refusal, got {other:?}"),
   }
@@ -74,7 +75,8 @@ async fn a_history_write_failure_refuses_the_next_restore() {
       .expect("clear the malformed row");
   }
 
-  let operation = begin_restore_operation(Arc::clone(&worker), data_dir.clone(), None)
+  let operation = RestoreOperation::with_id(data_dir.clone(), uuid::Uuid::new_v4().to_string());
+  accept_restore_operation(restore_gate(), &worker, data_dir.clone(), &operation, None)
     .await
     .expect("the restore slot is free");
 
@@ -120,7 +122,8 @@ async fn a_history_write_failure_refuses_the_next_restore() {
 
   // The registry latched the failure and refuses the next restore instead of
   // silently losing the duplicate guarantee.
-  match begin_restore_operation(Arc::clone(&worker), data_dir.clone(), None).await {
+  let next = RestoreOperation::with_id(data_dir.clone(), uuid::Uuid::new_v4().to_string());
+  match accept_restore_operation(restore_gate(), &worker, data_dir.clone(), &next, None).await {
     Err(BeginRestoreError::HistoryUnavailable { .. }) => {}
     other => panic!("expected the history refusal, got {other:?}"),
   }

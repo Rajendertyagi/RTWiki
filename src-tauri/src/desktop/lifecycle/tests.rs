@@ -1,4 +1,4 @@
-﻿use super::exit_policy::{
+use super::exit_policy::{
   decide_window_close, exit_action_for_code, should_prevent_exit, WindowCloseDecision,
 };
 use super::{claim_close_prompt, release_close_prompt, run_desktop_exit_executor};
@@ -343,9 +343,13 @@ async fn geometry_capture_before_exit_intent_precedes_saver_sealing() {
   let paths = RuntimePaths::from_base(&base, true);
   let logger = crate::core::logging::create_console_logger();
   let worker = Arc::new(
-    crate::core::db::DbWorker::start(paths.database_path.clone(), paths.attachments_dir.clone(), logger)
-      .await
-      .expect("start db worker"),
+    crate::core::db::DbWorker::start(
+      paths.database_path.clone(),
+      paths.attachments_dir.clone(),
+      logger,
+    )
+    .await
+    .expect("start db worker"),
   );
   let saver = Arc::new(crate::geom::GeometrySaver::new());
   saver.attach(Arc::clone(&worker)).await;

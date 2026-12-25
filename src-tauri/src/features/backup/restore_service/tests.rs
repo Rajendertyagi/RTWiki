@@ -146,40 +146,6 @@ fn failure_json_matches_the_route_contract() {
 }
 
 #[test]
-fn a_failed_durable_copy_leaves_the_live_database_untouched() {
-  let dir = temp_dir("durable-fail");
-  let source = dir.join("source");
-  std::fs::write(&source, vec![7u8; 4096]).expect("source");
-  let live = dir.join("rtwiki.sqlite");
-  std::fs::write(&live, b"previous database").expect("live");
-  // A directory where the partial file belongs makes the copy fail.
-  std::fs::create_dir(dir.join(RESTORE_PARTIAL_FILENAME)).expect("block partial");
-
-  durable_copy(&source, &live).expect_err("the copy must fail");
-
-  // The live path still holds the previous database: that is the point of
-  // copying through the partial name.
-  assert_eq!(std::fs::read(&live).expect("live"), b"previous database");
-  let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn a_durable_copy_replaces_the_live_database_and_leaves_no_partial() {
-  let dir = temp_dir("durable-ok");
-  let source = dir.join("source");
-  std::fs::write(&source, b"new database").expect("source");
-  let live = dir.join("rtwiki.sqlite");
-  std::fs::write(&live, b"old database").expect("live");
-
-  let copied = durable_copy(&source, &live).expect("copy");
-
-  assert_eq!(copied, 12);
-  assert_eq!(std::fs::read(&live).expect("live"), b"new database");
-  assert!(!dir.join(RESTORE_PARTIAL_FILENAME).exists());
-  let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
 fn lease_refusals_use_the_existing_swap_failed_contract() {
   assert_eq!(
     RestoreFailure::backup_gate_timeout().to_json(),
