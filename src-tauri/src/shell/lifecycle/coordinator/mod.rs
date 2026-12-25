@@ -203,40 +203,49 @@ impl Lifecycle {
   ) -> ShutdownWait {
     let synthesize_dead = || {
       ShutdownWait::Finished(ShutdownOutcome {
-        action: self.inner.intent.action().unwrap_or(min_action),
+        action: self
+          .inner
+          .intent
+          .action()
+          .map_or(min_action, |a| a.max(min_action)),
         exit_class: ShutdownExitClass::Recoverable,
         handled_sequence: self.inner.intent.sequence().max(min_sequence),
         full_save_ok: None,
         detail: Some("coordinator exited without publishing Finished".to_string()),
       })
     };
+    let matches_target = |outcome: &ShutdownOutcome| {
+      outcome.action >= min_action && outcome.handled_sequence >= min_sequence
+    };
     let mut rx = self.subscribe_state();
     let waited = tokio::time::timeout(
       deadline,
       rx.wait_for(|state| {
         !self.inner.coordinator_alive.load(Ordering::SeqCst)
-          || matches!(
-            state,
-            ShutdownState::Finished(outcome)
-              if outcome.action >= min_action && outcome.handled_sequence >= min_sequence
-          )
+          || matches!(state, ShutdownState::Finished(outcome) if matches_target(outcome))
       }),
     )
     .await;
     match waited {
       Ok(Ok(guard)) => match &*guard {
-        ShutdownState::Finished(outcome) => ShutdownWait::Finished(outcome.clone()),
+        ShutdownState::Finished(outcome) if matches_target(outcome) => {
+          ShutdownWait::Finished(outcome.clone())
+        }
         _ if !self.inner.coordinator_alive.load(Ordering::SeqCst) => synthesize_dead(),
         _ => ShutdownWait::TimedOut,
       },
       Ok(Err(_)) => match self.state() {
-        ShutdownState::Finished(outcome) => ShutdownWait::Finished(outcome),
+        ShutdownState::Finished(outcome) if matches_target(&outcome) => {
+          ShutdownWait::Finished(outcome)
+        }
         _ => synthesize_dead(),
       },
       Err(_) => {
         if !self.inner.coordinator_alive.load(Ordering::SeqCst) {
           match self.state() {
-            ShutdownState::Finished(outcome) => ShutdownWait::Finished(outcome),
+            ShutdownState::Finished(outcome) if matches_target(&outcome) => {
+              ShutdownWait::Finished(outcome)
+            }
             _ => synthesize_dead(),
           }
         } else {
