@@ -226,7 +226,11 @@ impl WorkerCore {
   /// Decides the next reopen step under the lifecycle lock. Only `Spawn`
   /// leaves the lifecycle in `Reopening`; every other return either waits or
   /// has already settled back to `Closed`/`Detached`.
-  pub(super) async fn decide_reopen(&self, started: Instant, close_deadline: Duration) -> Result<Transition> {
+  pub(super) async fn decide_reopen(
+    &self,
+    started: Instant,
+    close_deadline: Duration,
+  ) -> Result<Transition> {
     // The lifecycle guard is confined to this block and never held across the
     // await below (a std MutexGuard is not Send).
     let wait = {

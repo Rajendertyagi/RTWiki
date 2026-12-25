@@ -1,6 +1,6 @@
-﻿use super::super::*;
-use crate::core::config::DATABASE_FILENAME;
+use super::super::*;
 use super::helpers::*;
+use crate::core::config::DATABASE_FILENAME;
 
 #[test]
 fn record_accepted_refuses_a_contract_violating_record() {

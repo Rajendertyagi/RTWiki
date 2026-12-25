@@ -1,7 +1,7 @@
-﻿use super::super::validation::*;
+use super::super::validation::*;
 use super::super::*;
-use crate::core::config::DATABASE_FILENAME;
 use super::helpers::*;
+use crate::core::config::DATABASE_FILENAME;
 
 #[test]
 fn the_bare_name_contract_refuses_every_escaping_shape() {

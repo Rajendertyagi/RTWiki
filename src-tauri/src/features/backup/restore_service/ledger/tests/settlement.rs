@@ -1,6 +1,6 @@
-﻿use super::super::*;
-use crate::core::config::DATABASE_FILENAME;
+use super::super::*;
 use super::helpers::*;
+use crate::core::config::DATABASE_FILENAME;
 
 #[test]
 fn h3_zero_row_updates_fail_closed_and_idempotent_terminal_repeats_succeed() {
