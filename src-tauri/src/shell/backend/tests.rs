@@ -1,4 +1,4 @@
-use super::start::ensure_writable_dir;
+﻿use super::start::ensure_writable_dir;
 use super::*;
 use std::time::Duration;
 
@@ -54,12 +54,12 @@ async fn the_listener_stop_drains_asynchronously_and_is_idempotent() {
   assert_eq!(control.current_port(), Some(port));
 
   assert!(
-    control.stop(Duration::from_secs(5)).await,
+    control.stop(Duration::from_secs(5)).await.settled,
     "the serve task drains and signals completion"
   );
   assert!(!control.is_listening());
   // Stopping again is a no-op success.
-  assert!(control.stop(Duration::from_secs(5)).await);
+  assert!(control.stop(Duration::from_secs(5)).await.settled);
 }
 
 /// The bind goes through tokio's `(host, port)` resolution now: a taken port
@@ -80,7 +80,7 @@ async fn an_occupied_port_is_reported_as_addr_in_use() {
     .expect_err("the port is taken by the first listener");
   assert_eq!(error.kind(), std::io::ErrorKind::AddrInUse);
 
-  assert!(first.stop(Duration::from_secs(5)).await);
+  assert!(first.stop(Duration::from_secs(5)).await.settled);
 }
 
 /// P1.4/P2.1: the lifecycle's outer timeout can cancel the `stop_accepting`
@@ -92,7 +92,7 @@ async fn a_cancelled_listener_drain_stays_owned_through_the_lifecycle() {
   use crate::core::db::DbWorker;
   use crate::core::logging::create_console_logger;
   use crate::features::backup::RestoreGate;
-  use crate::shell::lifecycle::{Lifecycle, LifecycleOptions, ShutdownOutcome, StartupOutcome};
+  use crate::shell::lifecycle::{Lifecycle, LifecycleOptions, StartupOutcome};
   use axum::routing::get;
   use std::sync::Arc;
   use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -154,33 +154,153 @@ async fn a_cancelled_listener_drain_stays_owned_through_the_lifecycle() {
   let stopper = control.clone();
   options.stop_accepting = Some(Arc::new(move || {
     let stopper = stopper.clone();
-    Box::pin(async move {
-      if stopper.stop(Duration::from_secs(30)).await {
-        Ok(())
-      } else {
-        Err("the HTTP listener did not drain".to_string())
-      }
-    })
+    Box::pin(async move { stopper.stop(Duration::from_millis(50)).await })
   }));
   let outcome = Lifecycle::start(options).await.expect("start");
   let StartupOutcome::Started { lifecycle, .. } = outcome else {
     panic!("expected start");
   };
 
-  // 40% of this is the pre-close budget: the outer timeout cancels the drain.
-  let result = lifecycle.request_shutdown(Duration::from_millis(300)).await;
-  assert!(matches!(result, ShutdownOutcome::Ok { .. }), "{result:?}");
+  // While the slow request is held, the persistent coordinator stays
+  // Pending(ListenerDraining) and never finishes before serve tasks settle (`R10-H2`).
+  let result = lifecycle
+    .request_shutdown(
+      crate::core::shutdown_intent::ShutdownAction::Quit,
+      Duration::from_millis(200),
+    )
+    .await;
+  assert_eq!(result, crate::shell::lifecycle::ShutdownWait::TimedOut);
   assert!(
     control.owned_handles().await >= 1,
-    "the cancelled drain left the serve task owned"
+    "the timed-out drain left the serve task owned"
   );
 
   release_tx.send(true).expect("release the handler");
+  let settled = lifecycle
+    .request_shutdown(
+      crate::core::shutdown_intent::ShutdownAction::Quit,
+      Duration::from_secs(5),
+    )
+    .await;
   assert!(
-    control.stop(Duration::from_secs(5)).await,
-    "a later stop settles it"
+    matches!(
+      settled,
+      crate::shell::lifecycle::ShutdownWait::Finished(ref o)
+        if o.exit_class == crate::shell::lifecycle::ShutdownExitClass::Clean
+    ),
+    "once the slow request ends, the persistent coordinator settles cleanly: {settled:?}"
   );
   let response = client.await.expect("client task");
   assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+  let _ = std::fs::remove_dir_all(&base);
+}
+
+/// `GC-M1`: listener serve errors and task panics are preserved in
+/// `ListenerStopResult.error` with a preserve-first rule (never cleared by a
+/// later clean stop).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn listener_stop_preserves_serve_error_and_panic_across_repeated_stops() {
+  use super::listener::ListenerControl;
+
+  let err_control = ListenerControl::new("127.0.0.1");
+  err_control
+    .install_synthetic_for_test(tokio::spawn(async { Err("socket broken".to_string()) }))
+    .await;
+  let first = err_control.stop(Duration::from_secs(2)).await;
+  assert!(first.settled);
+  assert_eq!(first.error.as_deref(), Some("socket broken"));
+  let second = err_control.stop(Duration::from_secs(2)).await;
+  assert!(second.settled);
+  assert_eq!(
+    second.error.as_deref(),
+    Some("socket broken"),
+    "later clean stop must never clear recorded error"
+  );
+
+  let panic_control = ListenerControl::new("127.0.0.1");
+  panic_control
+    .install_synthetic_for_test(tokio::spawn(async {
+      panic!("listener task exploded");
+    }))
+    .await;
+  let panicked = panic_control.stop(Duration::from_secs(2)).await;
+  assert!(panicked.settled);
+  assert!(
+    panicked
+      .error
+      .as_deref()
+      .is_some_and(|e| e.contains("listener task exploded")),
+    "panic payload must be preserved: {panicked:?}"
+  );
+}
+
+/// `GC-C1`: startup-failure settlement is bounded per resource so a wedged
+/// database worker cannot hang startup failure forever, still retires
+/// remaining owned resources best-effort, and returns an explicit error.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn startup_failure_settlement_is_bounded_and_continues_remaining_resources() {
+  use super::startup_cleanup::StartupOwnedResources;
+  use crate::core::db::DbWorker;
+  use crate::core::logging::create_console_logger;
+  use crate::documents::worker::ParserWorkerPool;
+  use std::sync::Arc;
+
+  let base = std::env::temp_dir().join(format!("rtwiki-settle-bound-{}", uuid::Uuid::new_v4()));
+  std::fs::create_dir_all(&base).expect("base dir");
+  let logger = create_console_logger();
+  let worker = Arc::new(
+    DbWorker::start(
+      base.join("rtwiki.sqlite"),
+      base.join("attachments"),
+      logger.clone(),
+    )
+    .await
+    .expect("worker starts"),
+  );
+  let pool = Arc::new(ParserWorkerPool::new(2));
+
+  // Hold the DB worker thread on a deterministic barrier so close times out.
+  let (entered_tx, entered_rx) = std::sync::mpsc::channel::<()>();
+  let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+  let held = {
+    let worker = Arc::clone(&worker);
+    tokio::spawn(async move {
+      worker
+        .submit(move |conn| {
+          let _ = entered_tx.send(());
+          let _ = release_rx.recv();
+          conn.execute_batch("SELECT 1")?;
+          Ok(())
+        })
+        .await
+    })
+  };
+  entered_rx
+    .recv_timeout(Duration::from_secs(5))
+    .expect("held job entered worker");
+
+  let mut owned = StartupOwnedResources::new();
+  owned.worker = Some(Arc::clone(&worker));
+  owned.parser_pool = Some(Arc::clone(&pool));
+  owned.logger = Some(logger);
+
+  let err = owned
+    .settle_on_failure_with_budget(Duration::from_millis(80))
+    .await
+    .expect_err("wedged worker must return explicit bounded settlement error");
+  assert!(
+    err.contains("database worker"),
+    "error must name the unsettled resource: {err}"
+  );
+  assert!(
+    pool.is_closed(),
+    "settlement must continue best-effort to retire remaining owned resources"
+  );
+
+  // Release the barrier and clean up the worker thread deterministically.
+  release_tx.send(()).expect("release worker");
+  let _ = held.await;
+  let final_close = worker.close(Duration::from_secs(5)).await;
+  assert!(final_close.closed);
   let _ = std::fs::remove_dir_all(&base);
 }

@@ -11,11 +11,13 @@
 mod common;
 
 use rtwiki_lib::core::config::RuntimePaths;
+use rtwiki_lib::core::shutdown_intent::ShutdownAction;
 use rtwiki_lib::features::backup::{run_backup, spawn_restore_with, BackupSlot, RestoreSettlement};
 use rtwiki_lib::shell::backend::{start_backend, BackendOptions, BackendStart};
-use rtwiki_lib::shell::lifecycle::{Lifecycle, ShutdownOutcome};
+use rtwiki_lib::shell::lifecycle::Lifecycle;
 use std::sync::Arc;
 use std::time::Duration;
+use tokio_util::sync::CancellationToken;
 
 const HOST: &str = "127.0.0.1";
 const INDEX_HTML: &str =
@@ -69,23 +71,27 @@ async fn a_panicking_restore_defers_the_http_shutdown_until_settlement() {
     paths.data_dir.clone(),
     "rtwiki-backup-daily".to_string(),
     common::test_logger(),
-    backend.shutdown_signal(),
+    CancellationToken::new(),
     chrono::Utc::now(),
     Arc::new(ops),
     Duration::from_secs(10),
   );
   entered.await.expect("the restore reached the swap");
 
-  // The HTTP path: cancel the watched signal now, while the restore still
-  // holds its permit, so the shutdown's wait is real. The shell watcher runs
-  // exactly this `shutdown_on_signal` for `/api/shutdown`.
-  backend.shutdown_signal().cancel();
+  // The HTTP path: request `StopServer` on `ShutdownIntent` while the restore
+  // still holds its permit, so the persistent coordinator waits for settlement.
+  backend
+    .shutdown_intent()
+    .request(ShutdownAction::StopServer);
   let shutdown = {
     let backend = backend.clone();
     tokio::spawn(async move {
-      backend
-        .shutdown_on_signal(Lifecycle::default_shutdown_deadline())
-        .await
+      tokio::time::timeout(
+        Lifecycle::default_shutdown_deadline(),
+        backend.wait_for_shutdown(),
+      )
+      .await
+      .expect("shutdown finishes")
     })
   };
   common::wait_for_shutdown_to_quiesce().await;
@@ -100,7 +106,7 @@ async fn a_panicking_restore_defers_the_http_shutdown_until_settlement() {
 
   release.send(()).expect("release the panicking copy");
   let outcome = shutdown.await.expect("shutdown task");
-  assert!(matches!(outcome, ShutdownOutcome::Ok { .. }), "{outcome:?}");
+  assert_eq!(outcome.action, ShutdownAction::StopServer, "{outcome:?}");
   // The settlement is recorded before the shutdown could proceed -- the
   // supervisor is joined, not dropped with the runtime.
   assert!(

@@ -173,7 +173,7 @@ async fn h8_dropped_admission_future_does_not_strand_active_slot() {
   let _guard = NATIVE_TEST_LOCK.lock().await;
   let (dir, worker) = fixture("h8").await;
   let op_id = operation_id();
-  let shutdown = CancellationToken::new();
+  let shutdown = Arc::new(crate::core::shutdown_intent::ShutdownIntent::new());
   {
     let mut fut = std::pin::pin!(start_native_restore_operation(
       Arc::clone(&worker),
@@ -181,7 +181,7 @@ async fn h8_dropped_admission_future_does_not_strand_active_slot() {
       "rtwiki-backup-daily".to_string(),
       Some(op_id.clone()),
       create_console_logger(),
-      shutdown.clone(),
+      Arc::clone(&shutdown),
       chrono::Utc::now(),
       Arc::new(RealRestoreFileOps),
       Duration::from_secs(30),
@@ -237,7 +237,7 @@ async fn h8_dropped_admission_future_does_not_strand_active_slot() {
     "the durable terminal record was not written"
   );
   assert!(
-    shutdown.is_cancelled(),
+    shutdown.is_requested(),
     "restore completed and signalled shutdown"
   );
 }

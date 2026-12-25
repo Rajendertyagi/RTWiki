@@ -14,13 +14,13 @@ use super::NativeRestoreOutcome;
 use crate::core::db::DbWorker;
 use crate::core::logging::SharedLogger;
 use crate::core::remaining_until;
+use crate::core::shutdown_intent::{ShutdownAction, ShutdownIntent};
 use crate::features::backup::BackupGuard;
 use serde_json::json;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::time::Instant;
-use tokio_util::sync::CancellationToken;
 
 /// Steps 17-19 settlement for an outcome from the pipeline: calls the single
 /// terminal writer `finish_restore_operation`, promotes a `FencedOpen` worker
@@ -193,7 +193,7 @@ pub fn spawn_native_restore_for_operation(
   data_dir: PathBuf,
   filename: String,
   logger: SharedLogger,
-  shutdown_signal: CancellationToken,
+  shutdown_intent: Arc<ShutdownIntent>,
   now: chrono::DateTime<chrono::Utc>,
   ops: Arc<dyn RestoreFileOps>,
   deadline: Duration,
@@ -205,7 +205,7 @@ pub fn spawn_native_restore_for_operation(
     data_dir,
     filename,
     logger,
-    shutdown_signal,
+    shutdown_intent,
     now,
     ops,
     deadline,
@@ -225,7 +225,7 @@ pub(crate) async fn native_restore_task(
   data_dir: PathBuf,
   filename: String,
   logger: SharedLogger,
-  shutdown_signal: CancellationToken,
+  shutdown_intent: Arc<ShutdownIntent>,
   now: chrono::DateTime<chrono::Utc>,
   ops: Arc<dyn RestoreFileOps>,
   deadline: Duration,
@@ -323,9 +323,9 @@ pub(crate) async fn native_restore_task(
       let _ = reconcile_interrupted_restore(restore_gate(), &operation, Some(&worker)).await;
       if restore_gate().is_settlement_owned_by(&operation) {
         restore_gate().mark_reconcile_pending(&operation);
-        shutdown_signal.cancel();
+        shutdown_intent.request(ShutdownAction::StopServer);
       } else if worker.is_shutdown() {
-        shutdown_signal.cancel();
+        shutdown_intent.request(ShutdownAction::StopServer);
       }
       return;
     }
@@ -366,14 +366,14 @@ pub(crate) async fn native_restore_task(
     NativeRestoreOutcome::NeedsRecovery { lease: None, .. }
   );
   if lost_in_pipeline {
-    reconcile_lost_lease_settlement(&worker, &operation, &logger, &shutdown_signal).await;
+    reconcile_lost_lease_settlement(&worker, &operation, &logger, &shutdown_intent).await;
     return;
   }
 
   let (effective, lease, _view, settled) =
     settle_native_outcome(&worker, &operation, outcome, deadline).await;
   if lease.is_none() {
-    reconcile_lost_lease_settlement(&worker, &operation, &logger, &shutdown_signal).await;
+    reconcile_lost_lease_settlement(&worker, &operation, &logger, &shutdown_intent).await;
     return;
   }
   match &effective {
@@ -407,7 +407,7 @@ pub(crate) async fn native_restore_task(
     // `settlement_owned = true` and mark `reconcile_pending = true` so
     // shutdown retries reconciliation instead of releasing ownership early.
     restore_gate().mark_reconcile_pending(&operation);
-    shutdown_signal.cancel();
+    shutdown_intent.request(ShutdownAction::StopServer);
     drop(lease);
     return;
   }
@@ -417,7 +417,7 @@ pub(crate) async fn native_restore_task(
     RestoreSettlement::Finished(RestoreOutcome::Err(_))
   ) || worker.is_shutdown()
   {
-    shutdown_signal.cancel();
+    shutdown_intent.request(ShutdownAction::StopServer);
   }
   drop(lease);
   operation.complete(effective);
@@ -429,7 +429,7 @@ async fn reconcile_lost_lease_settlement(
   worker: &Arc<DbWorker>,
   operation: &Arc<RestoreOperation>,
   logger: &SharedLogger,
-  shutdown_signal: &CancellationToken,
+  shutdown_intent: &Arc<ShutdownIntent>,
 ) {
   let effective = reconcile_interrupted_restore(restore_gate(), operation, Some(worker)).await;
   if matches!(effective, RestoreSettlement::NeedsRecovery { .. }) {
@@ -440,13 +440,13 @@ async fn reconcile_lost_lease_settlement(
   }
   if restore_gate().is_settlement_owned_by(operation) {
     restore_gate().mark_reconcile_pending(operation);
-    shutdown_signal.cancel();
+    shutdown_intent.request(ShutdownAction::StopServer);
   } else if !matches!(
     effective,
     RestoreSettlement::Finished(RestoreOutcome::Err(_))
   ) || worker.is_shutdown()
   {
-    shutdown_signal.cancel();
+    shutdown_intent.request(ShutdownAction::StopServer);
   }
 }
 

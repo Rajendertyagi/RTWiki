@@ -1,4 +1,4 @@
-//! Phase 8 Round B lifecycle tests: markers, the running-copy decision, the
+﻿//! Phase 8 Round B lifecycle tests: markers, the running-copy decision, the
 //! startup maintenance order and the bounded idempotent shutdown.
 //!
 //! The lifecycle service is headless (`rtwiki_lib::shell::lifecycle`), so
@@ -17,9 +17,11 @@ mod startup;
 use rtwiki_lib::core::config::{runtime_paths_for_exe_path, CLEAN_EXIT_MARKER_FILENAME};
 use rtwiki_lib::core::db::DbWorker;
 use rtwiki_lib::core::logging::{LogContext, Logger, SharedLogger};
+use rtwiki_lib::core::shutdown_intent::ShutdownAction;
 use rtwiki_lib::features::backup::{partial_path_for, BackupGate, BackupSlot, RestoreGate};
 use rtwiki_lib::shell::lifecycle::{
-  Lifecycle, LifecycleOptions, ShutdownOutcome, ShutdownStage, StartupOutcome,
+  Lifecycle, LifecycleOptions, ListenerStopResult, PendingReason, ShutdownExitClass, ShutdownState,
+  ShutdownWait, StartupOutcome,
 };
 use rtwiki_lib::shell::markers;
 use rtwiki_lib::shell::startup::{self as shell_startup, ExistingInstanceProbe, StartupDecision};
@@ -75,6 +77,7 @@ impl RecordingLogger {
   }
 
   /// When the first line containing `needle` was written.
+  #[allow(dead_code)]
   fn at(&self, needle: &str) -> Option<Instant> {
     self
       .lines

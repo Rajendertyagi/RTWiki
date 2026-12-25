@@ -44,7 +44,7 @@ async fn g_a1_abnormal_leased_step_reconciles_under_reacquired_lease_to_durable_
   let _guard = NATIVE_TEST_LOCK.lock().await;
   let (dir, worker) = fixture("g-a1-full-reconcile").await;
   let operation = RestoreOperation::with_id(dir.path().to_path_buf(), operation_id());
-  let shutdown_signal = CancellationToken::new();
+  let shutdown_intent = Arc::new(crate::core::shutdown_intent::ShutdownIntent::new());
   let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
 
   let task = tokio::spawn(native_restore_task(
@@ -52,7 +52,7 @@ async fn g_a1_abnormal_leased_step_reconciles_under_reacquired_lease_to_durable_
     dir.path().to_path_buf(),
     "rtwiki-backup-daily".to_string(),
     create_console_logger(),
-    shutdown_signal.clone(),
+    Arc::clone(&shutdown_intent),
     chrono::Utc::now(),
     Arc::new(PanickingMaintenanceOps),
     Duration::from_secs(10),
@@ -83,7 +83,7 @@ async fn g_a1_abnormal_leased_step_reconciles_under_reacquired_lease_to_durable_
     "settlement ownership must be released after durable reconciliation"
   );
   assert!(
-    shutdown_signal.is_cancelled(),
+    shutdown_intent.is_requested(),
     "NeedsRecovery reconciliation must signal shutdown"
   );
   assert!(
@@ -200,7 +200,7 @@ async fn g_a1_terminal_write_panic_reconciles_under_reacquired_lease() {
   let _guard = NATIVE_TEST_LOCK.lock().await;
   let (dir, worker) = fixture("g-a1-terminal-write-panic").await;
   let operation = RestoreOperation::with_id(dir.path().to_path_buf(), operation_id());
-  let shutdown_signal = CancellationToken::new();
+  let shutdown_intent = Arc::new(crate::core::shutdown_intent::ShutdownIntent::new());
   let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
 
   crate::features::backup::restore_service::operation::install_terminal_write_hook(|| {
@@ -212,7 +212,7 @@ async fn g_a1_terminal_write_panic_reconciles_under_reacquired_lease() {
     dir.path().to_path_buf(),
     "rtwiki-backup-daily".to_string(),
     create_console_logger(),
-    shutdown_signal.clone(),
+    Arc::clone(&shutdown_intent),
     chrono::Utc::now(),
     Arc::new(RealRestoreFileOps),
     Duration::from_secs(10),
@@ -235,7 +235,7 @@ async fn g_a1_terminal_write_panic_reconciles_under_reacquired_lease() {
   );
   assert!(worker.is_shutdown());
   assert!(!restore_gate().is_settlement_owned());
-  assert!(shutdown_signal.is_cancelled());
+  assert!(shutdown_intent.is_requested());
   assert!(backup_gate().wait_idle(Duration::from_secs(5)).await);
 
   let persisted = ControlLedger::open_existing(dir.path())

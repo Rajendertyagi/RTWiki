@@ -66,6 +66,7 @@ impl RestoreGate {
           active_worker: None,
           swapping: false,
           last_settlement: None,
+          settlement_seq: 0,
           last_settled_operation_id: None,
           last_settled_generation: None,
         }),
@@ -150,6 +151,30 @@ impl RestoreGate {
     })
   }
 
+  /// Synchronously closes restore admission (`Running -> Stopped`) under
+  /// `GateState` only (never touches `handle_slot`), for `ShutdownIntent`'s
+  /// `AdmissionCloser` hook (`GC-H4`, `R10-H3`).
+  pub fn close_admission(&self) {
+    {
+      let mut state = self.lock_state();
+      state.admission = RestoreAdmission::Stopped;
+      state.closed_uncommitted = false;
+    }
+    self.inner.changed.notify_waiters();
+  }
+
+  /// Exposes the gate's change notifier so the persistent shutdown coordinator
+  /// wakes immediately when a restore handle is registered or state changes.
+  pub fn changed_notify(&self) -> &Notify {
+    &self.inner.changed
+  }
+
+  /// True when a restore holds unresolved ownership or pending reconciliation.
+  pub fn has_unresolved_restore(&self) -> bool {
+    let state = self.lock_state();
+    state.in_restore || state.settlement_owned || state.reconcile_pending
+  }
+
   /// Exposes the handle-slot mutex so `routes.rs` can call `try_lock` directly.
   pub fn handle_slot(&self) -> &tokio::sync::Mutex<Option<tokio::task::JoinHandle<()>>> {
     &self.inner.handle_slot
@@ -178,6 +203,7 @@ impl RestoreGate {
     let handle = spawn();
     *slot = Some(handle);
     drop(state);
+    self.inner.changed.notify_waiters();
     Ok(())
   }
 

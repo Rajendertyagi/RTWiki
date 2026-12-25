@@ -29,7 +29,7 @@
 
 use crate::core::config::SHUTDOWN_TOKEN_HEADER;
 use crate::core::error::{json_error, not_found_response};
-use crate::core::state::AppState;
+use crate::core::state::{AppState, ShutdownAction};
 use crate::http::middleware::origin::is_same_origin;
 use axum::{
   body::Body,
@@ -105,9 +105,9 @@ pub(crate) async fn post_shutdown(
   if !timing_safe_equal_bytes(provided, state.shutdown_token.as_bytes()) {
     return json_error(StatusCode::FORBIDDEN, "Invalid shutdown token");
   }
-  // Fire-and-forget, as Bun's `void coordinator.requestShutdown()`:
-  // the route answers immediately; Phase 9 owns completion.
-  state.shutdown_signal.cancel();
+  // Fire-and-forget: record `StopServer` on the shared `ShutdownIntent`;
+  // the persistent coordinator owns completion (`M2`, `GC-H4`).
+  state.shutdown_intent.request(ShutdownAction::StopServer);
   (
     StatusCode::ACCEPTED,
     Json(json!({"status": "shutting_down"})),

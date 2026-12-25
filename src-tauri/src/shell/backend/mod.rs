@@ -33,6 +33,7 @@ mod embedded;
 mod listener;
 mod options;
 mod start;
+mod startup_cleanup;
 
 pub use embedded::{BackendStart, EmbeddedBackend};
 pub use options::{BackendError, BackendOptions};

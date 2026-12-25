@@ -184,7 +184,7 @@ async fn l_a3_refused_try_acquire_leaves_operation_without_synthetic_settlement(
     dir.path().to_path_buf(),
     "rtwiki-backup-daily".to_string(),
     create_console_logger(),
-    CancellationToken::new(),
+    Arc::new(crate::core::shutdown_intent::ShutdownIntent::new()),
     chrono::Utc::now(),
     Arc::new(RealRestoreFileOps),
     Duration::from_secs(10),

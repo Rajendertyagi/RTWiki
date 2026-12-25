@@ -1,37 +1,116 @@
-use super::super::startup::ExistingInstanceProbe;
+﻿use super::super::startup::ExistingInstanceProbe;
 use crate::core::db::DbWorker;
 use crate::core::logging::SharedLogger;
+use crate::core::shutdown_intent::{ShutdownAction, ShutdownIntent};
+use crate::documents::worker::ParserRetireResult;
 use crate::features::backup::{BackupGate, BackupSchedule, RestoreGate};
+use std::future::Future;
 use std::path::PathBuf;
-use std::sync::atomic::AtomicBool;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::sync::Mutex as AsyncMutex;
+use tokio::sync::{watch, Mutex as AsyncMutex, Notify};
 
-/// The Phase 9 hook that stops the Axum listener and performs the bounded
-/// drain (`stopGracefully`, `shutdown-coordinator.ts:10-11`). It reports a
-/// failure the coordinator maps to the server stage; in headless tests it
-/// is a recorder or `None`. The future is boxed so the drain can await on the
-/// caller's runtime instead of blocking a thread.
-pub type StopAccepting = Arc<
-  dyn Fn() -> std::pin::Pin<
-      Box<dyn std::future::Future<Output = std::result::Result<(), String>> + Send>,
-    > + Send
-    + Sync,
->;
+/// Typed outcome of stopping/draining the HTTP listener (`GC-M1`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListenerStopResult {
+  /// True when every owned serve task (`current` and `retiring`) has finished.
+  pub settled: bool,
+  /// First recorded serve error or task panic across this listener's lifetime
+  /// (preserve-first; never cleared by a later clean stop).
+  pub error: Option<String>,
+}
 
-/// The shell's final settings-write barrier (P1.3): awaited right after the
-/// restore admission barrier commits and before the listener drain, so the
-/// last queued shell settings revision (window geometry) is submitted to the
-/// DB worker before it closes. Bounded by the caller's remaining pre-close
-/// budget; a failure or timeout is logged and shutdown continues. Same boxed
-/// future shape as [`StopAccepting`].
+impl ListenerStopResult {
+  pub fn ok() -> Self {
+    Self {
+      settled: true,
+      error: None,
+    }
+  }
+
+  /// Compatibility alias used by lifecycle tests.
+  pub fn clean() -> Self {
+    Self::ok()
+  }
+
+  pub fn pending(error: Option<String>) -> Self {
+    Self {
+      settled: false,
+      error,
+    }
+  }
+
+  /// Compatibility alias used by lifecycle tests.
+  pub fn still_draining() -> Self {
+    Self::pending(None)
+  }
+
+  pub fn failed(error: impl Into<String>) -> Self {
+    Self {
+      settled: true,
+      error: Some(error.into()),
+    }
+  }
+}
+
+/// Hook that stops the HTTP listener and drains in-flight connections (`GC-M1`).
+pub type StopAccepting =
+  Arc<dyn Fn() -> Pin<Box<dyn Future<Output = ListenerStopResult> + Send>> + Send + Sync>;
+
+/// The shell's final settings-write barrier (P1.3), awaited after restore
+/// settlement and before `DbWorker::close()`.
 pub type FlushShellSettings = Arc<
-  dyn Fn() -> std::pin::Pin<
-      Box<dyn std::future::Future<Output = std::result::Result<(), String>> + Send>,
-    > + Send
-    + Sync,
+  dyn Fn() -> Pin<Box<dyn Future<Output = std::result::Result<(), String>> + Send>> + Send + Sync,
 >;
+
+/// Hook that retires the parser worker pool with a bounded timeout (`GC-H2`).
+pub type RetireParserPool =
+  Arc<dyn Fn(Duration) -> Pin<Box<dyn Future<Output = ParserRetireResult> + Send>> + Send + Sync>;
+
+/// Signal indicating whether the startup-recovery dialog is currently open.
+/// While active, the persistent shutdown coordinator holds in
+/// `Pending(StartupRecovery)` with **no deadline** and resumes automatically
+/// when [`Self::end`] fires (`GC-C1`, Â§7.4).
+#[derive(Default)]
+pub struct StartupRecoveryGate {
+  active: AtomicBool,
+  changed: Notify,
+}
+
+impl StartupRecoveryGate {
+  pub fn new() -> Self {
+    Self::default()
+  }
+
+  pub fn begin(&self) {
+    self.active.store(true, Ordering::SeqCst);
+    self.changed.notify_waiters();
+  }
+
+  pub fn end(&self) {
+    self.active.store(false, Ordering::SeqCst);
+    self.changed.notify_waiters();
+  }
+
+  pub fn is_active(&self) -> bool {
+    self.active.load(Ordering::SeqCst)
+  }
+
+  /// Register-before-read wait until startup recovery is no longer active.
+  pub async fn wait_ended(&self) {
+    loop {
+      let notified = self.changed.notified();
+      tokio::pin!(notified);
+      notified.as_mut().enable();
+      if !self.is_active() {
+        return;
+      }
+      notified.await;
+    }
+  }
+}
 
 /// Everything the headless lifecycle needs.
 pub struct LifecycleOptions {
@@ -43,16 +122,24 @@ pub struct LifecycleOptions {
   pub schedule_check_interval: Option<Duration>,
   pub schedule_kickoff: Option<Duration>,
   pub stop_accepting: Option<StopAccepting>,
-  /// Last shell settings write barrier, awaited before the listener drain.
+  /// Last shell settings write barrier, awaited before listener drain.
   pub flush_shell_settings: Option<FlushShellSettings>,
-  /// A running-copy probe the caller already took (the shell probes before
-  /// opening the database); `None` makes [`Lifecycle::start`] probe itself.
+  /// Parser-pool retirement hook (`GC-H2`).
+  pub retire_parser_pool: Option<RetireParserPool>,
+  /// Parser-pool `in_flight` count watch for `Pending(ParserRetiring)` wakes.
+  pub parser_in_flight_rx: Option<watch::Receiver<usize>>,
+  /// Shared listener/rebind mutex created before coordinator start (`GC-H4`).
+  pub restart_lock: Option<Arc<AsyncMutex<()>>>,
+  /// Upgrade-only shutdown intent shared with `AppState` and `ShellState`.
+  pub shutdown_intent: Option<Arc<ShutdownIntent>>,
+  /// Optional startup-recovery gate for `Pending(StartupRecovery)` deferral.
+  pub startup_recovery: Option<Arc<StartupRecoveryGate>>,
+  /// A running-copy probe the caller already took; `None` probes inline.
   pub existing_instance_probe: Option<ExistingInstanceProbe>,
-  /// The restore gate shutdown must respect. `None` uses the process-wide
-  /// gate; tests pass an isolated one.
+  /// The restore gate shutdown must respect. `None` uses the process-wide gate.
   pub restore_gate: Option<RestoreGate>,
   /// The backup gate shutdown must interrupt and wait on. `None` uses the
-  /// process-wide gate; tests pass an isolated one.
+  /// process-wide gate.
   pub backup_gate: Option<BackupGate>,
 }
 
@@ -74,6 +161,11 @@ impl LifecycleOptions {
       schedule_kickoff: None,
       stop_accepting: None,
       flush_shell_settings: None,
+      retire_parser_pool: None,
+      parser_in_flight_rx: None,
+      restart_lock: None,
+      shutdown_intent: None,
+      startup_recovery: None,
       existing_instance_probe: None,
       restore_gate: None,
       backup_gate: None,
@@ -81,7 +173,7 @@ impl LifecycleOptions {
   }
 }
 
-/// What the startup maintenance did, for tests and the Phase 9 startup log.
+/// What the startup maintenance did, for tests and the startup log.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct StartupReport {
   pub previous_run_unclean: bool,
@@ -108,53 +200,106 @@ pub enum StartupOutcome {
   },
 }
 
-/// The stage a failed shutdown reached (`ShutdownResult`'s `stage`,
-/// `shutdown-coordinator.ts:5-7`).
+/// Why the persistent shutdown coordinator is still `Pending` (all 7 wait
+/// states from plan Â§9.2 Group C).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ShutdownStage {
-  Server,
-  Database,
-  Logger,
+pub enum PendingReason {
+  StartupRecovery,
+  StartupSettling,
+  RestoreSettling,
+  BackupDraining,
+  DbWorkerDetached,
+  ListenerDraining,
+  ParserRetiring,
 }
 
-/// Final shutdown outcome (`ShutdownResult`,
-/// `shutdown-coordinator.ts:5-7`). `full_save_ok` is `Some(false)` when the
-/// checkpoint was busy or failed -- reported, not fatal.
+/// Durability classification of a finished shutdown (`NF9`, `R10-H4`, `GC-H5`,
+/// `GC-M1`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShutdownExitClass {
+  /// Final DB generation confirmed closed with clean checkpoint, no
+  /// `NeedsRecovery` restore, no listener error/panic, and all tasks settled.
+  Clean,
+  /// All resources are settled, but the clean-exit marker was preserved
+  /// because of a checkpoint warning/failure, `NeedsRecovery` restore, or
+  /// listener error/panic.
+  Recoverable,
+}
+
+/// Terminal outcome published by the persistent shutdown coordinator (`GC-H3`).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ShutdownOutcome {
-  Ok {
-    full_save_ok: Option<bool>,
-  },
-  Failed {
-    stage: ShutdownStage,
-    error: String,
-    full_save_ok: Option<bool>,
-  },
-  /// A restore still held the database swap past the deadline. Nothing was
-  /// stopped or closed, the clean-exit marker was kept, and a later call may
-  /// retry once the restore has finished.
-  Deferred {
-    restore_in_progress: bool,
-  },
+pub struct ShutdownOutcome {
+  pub action: ShutdownAction,
+  pub exit_class: ShutdownExitClass,
+  pub handled_sequence: u64,
+  /// Whether the governing final database generation's checkpoint and close
+  /// succeeded (`R10-H4`):
+  /// - Normal shutdown: `close.closed && close.full_save.ok`.
+  /// - Committed restore (`RestoreOutcome::Ok`): `close.closed && checkpoint_warning.is_none()`
+  ///   (the restore maintenance connection's final checkpoint governs the
+  ///   restored generation).
+  /// - `NeedsRecovery`: `Some(false)`.
+  /// - Abnormal coordinator exit: `None`.
+  pub full_save_ok: Option<bool>,
+  pub detail: Option<String>,
 }
 
-/// A started backend lifecycle: the backup schedule and the one shutdown
-/// operation.
-pub struct Lifecycle {
+/// State published over the single `ShutdownState` watch channel.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ShutdownState {
+  Running,
+  Pending(PendingReason),
+  Finished(ShutdownOutcome),
+}
+
+/// Caller-side result of waiting for shutdown completion (`GC-H3`).
+/// `TimedOut` bounds only the caller's wait; the persistent coordinator keeps
+/// running until `Finished`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ShutdownWait {
+  Finished(ShutdownOutcome),
+  TimedOut,
+}
+
+pub(super) struct LifecycleInner {
   pub(super) data_dir: PathBuf,
   pub(super) worker: Arc<DbWorker>,
   pub(super) logger: SharedLogger,
   pub(super) port: u16,
   pub(super) schedule: Mutex<Option<BackupSchedule>>,
   pub(super) stop_accepting: Option<StopAccepting>,
-  /// Last shell settings write barrier, run before the listener drain.
   pub(super) flush_shell_settings: Option<FlushShellSettings>,
+  pub(super) retire_parser_pool: Option<RetireParserPool>,
+  pub(super) parser_in_flight_rx: Option<watch::Receiver<usize>>,
+  pub(super) restart_lock: Arc<AsyncMutex<()>>,
+  pub(super) intent: Arc<ShutdownIntent>,
+  pub(super) startup_recovery: Option<Arc<StartupRecoveryGate>>,
   pub(super) stopped: AtomicBool,
-  /// The gate a restore holds while it swaps the database.
+  /// Serializes clean-exit marker creation in `mark_listener_ready()` against
+  /// shutdown marker ownership (`GC-H4`), eliminating any TOCTOU window where
+  /// a late readiness call could recreate the marker after shutdown clears it.
+  pub(super) marker_owned_by_shutdown: Mutex<bool>,
+  /// False once the persistent coordinator task has exited (normally or via
+  /// panic guard), preventing waiters from looping forever on an exited task.
+  pub(super) coordinator_alive: AtomicBool,
   pub(super) restore_gate: RestoreGate,
-  /// The gate a backup holds while it vacuums the database.
   pub(super) backup_gate: BackupGate,
-  /// `None` until shutdown runs; the settled outcome afterwards. Held across
-  /// the sequence so a second caller waits for the same result.
-  pub(super) shutdown: AsyncMutex<Option<ShutdownOutcome>>,
+  pub(super) state_tx: watch::Sender<ShutdownState>,
+}
+
+/// Cheap handle to the started backend lifecycle and its persistent shutdown
+/// coordinator (`GC-C1`, `GC-H3`).
+#[derive(Clone)]
+pub struct Lifecycle {
+  pub(super) inner: Arc<LifecycleInner>,
+}
+
+impl std::fmt::Debug for Lifecycle {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.debug_struct("Lifecycle")
+      .field("data_dir", &self.inner.data_dir)
+      .field("schedule_running", &self.schedule_is_running())
+      .field("state", &self.state())
+      .finish_non_exhaustive()
+  }
 }

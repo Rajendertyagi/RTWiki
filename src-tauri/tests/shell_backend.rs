@@ -18,6 +18,7 @@ mod common;
 use axum::http::StatusCode;
 use axum::Router;
 use rtwiki_lib::core::config::{RuntimePaths, CLEAN_EXIT_MARKER_FILENAME};
+use rtwiki_lib::core::shutdown_intent::ShutdownAction;
 use rtwiki_lib::features::backup::restore_service::{
   ControlLedger, LedgerStage, RestoreOperationRecord,
 };
@@ -26,7 +27,7 @@ use rtwiki_lib::shell::backend::{
   start_backend, BackendError, BackendOptions, BackendStart, EmbeddedBackend,
   LISTENER_DRAIN_TIMEOUT,
 };
-use rtwiki_lib::shell::lifecycle::{Lifecycle, ShutdownOutcome};
+use rtwiki_lib::shell::lifecycle::{Lifecycle, ShutdownExitClass, ShutdownWait};
 use rtwiki_lib::shell::startup::{probe_existing_instance, ExistingInstanceProbe};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -74,8 +75,7 @@ impl Fixture {
       // Keep the backup timers out of the way; shutdown still stops them.
       schedule_check_interval: Some(Duration::from_secs(60)),
       schedule_kickoff: Some(Duration::from_secs(60)),
-      flush_shell_settings: None,
-      desktop_settings_observer: None,
+      ..BackendOptions::default()
     }
   }
 }
@@ -276,7 +276,7 @@ async fn kept_pre_restore_files_from_a_completed_restore_do_not_block_startup() 
   let outcome = backend
     .shutdown(Lifecycle::default_shutdown_deadline())
     .await;
-  assert!(matches!(outcome, ShutdownOutcome::Ok { .. }), "{outcome:?}");
+  assert!(matches!(outcome, ShutdownWait::Finished(_)), "{outcome:?}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -320,29 +320,35 @@ async fn a_stale_staged_candidate_with_a_live_database_does_not_block_startup() 
   let outcome = backend
     .shutdown(Lifecycle::default_shutdown_deadline())
     .await;
-  assert!(matches!(outcome, ShutdownOutcome::Ok { .. }), "{outcome:?}");
+  assert!(matches!(outcome, ShutdownWait::Finished(_)), "{outcome:?}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_watched_signal_runs_the_bounded_shutdown() {
   let fixture = Fixture::new(true);
   let backend = start_running(&fixture).await;
-  let signal = backend.shutdown_signal();
+  let intent = backend.shutdown_intent();
 
   let waiter = {
     let backend = backend.clone();
     tokio::spawn(async move {
-      backend
-        .shutdown_on_signal(Lifecycle::default_shutdown_deadline())
-        .await
+      tokio::time::timeout(
+        Lifecycle::default_shutdown_deadline(),
+        backend.wait_for_shutdown(),
+      )
+      .await
+      .expect("shutdown finishes")
     })
   };
   tokio::time::sleep(Duration::from_millis(50)).await;
-  assert!(!waiter.is_finished(), "the routine waits for the signal");
+  assert!(
+    !waiter.is_finished(),
+    "the coordinator waits for ShutdownIntent"
+  );
 
-  signal.cancel();
+  intent.request(ShutdownAction::StopServer);
   let outcome = waiter.await.expect("shutdown task");
-  assert!(matches!(outcome, ShutdownOutcome::Ok { .. }), "{outcome:?}");
+  assert_eq!(outcome.action, ShutdownAction::StopServer, "{outcome:?}");
   assert!(backend.database_is_closed());
   assert!(
     !fixture.marker().exists(),
@@ -477,7 +483,7 @@ async fn configured_port_change_rebinds_in_process_and_closes_the_old_listener()
   let outcome = backend
     .shutdown(Lifecycle::default_shutdown_deadline())
     .await;
-  assert!(matches!(outcome, ShutdownOutcome::Ok { .. }), "{outcome:?}");
+  assert!(matches!(outcome, ShutdownWait::Finished(_)), "{outcome:?}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -517,7 +523,7 @@ async fn a_failed_rebind_keeps_the_old_listener_serving() {
   let outcome = backend
     .shutdown(Lifecycle::default_shutdown_deadline())
     .await;
-  assert!(matches!(outcome, ShutdownOutcome::Ok { .. }), "{outcome:?}");
+  assert!(matches!(outcome, ShutdownWait::Finished(_)), "{outcome:?}");
   foreign.shutdown().await;
 }
 
@@ -543,7 +549,7 @@ async fn restarting_on_the_same_port_is_a_no_op() {
   let outcome = backend
     .shutdown(Lifecycle::default_shutdown_deadline())
     .await;
-  assert!(matches!(outcome, ShutdownOutcome::Ok { .. }), "{outcome:?}");
+  assert!(matches!(outcome, ShutdownWait::Finished(_)), "{outcome:?}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -560,9 +566,8 @@ async fn clean_shutdown_stops_the_listener_checkpoints_and_removes_the_marker() 
   assert!(
     matches!(
       outcome,
-      ShutdownOutcome::Ok {
-        full_save_ok: Some(true)
-      }
+      ShutdownWait::Finished(ref o)
+        if o.full_save_ok == Some(true) && o.exit_class == ShutdownExitClass::Clean
     ),
     "{outcome:?}"
   );
@@ -601,8 +606,8 @@ async fn the_http_shutdown_route_cancels_the_signal_the_shell_watches() {
     .expect("token string")
     .to_string();
 
-  let signal = backend.shutdown_signal();
-  assert!(!signal.is_cancelled());
+  let intent = backend.shutdown_intent();
+  assert!(!intent.is_requested());
   let response = http_request(
     port,
     &format!(
@@ -611,16 +616,20 @@ async fn the_http_shutdown_route_cancels_the_signal_the_shell_watches() {
   );
   assert!(response.starts_with("HTTP/1.1 202"), "{response}");
   assert!(response_body(&response).contains("shutting_down"));
-  assert!(
-    signal.is_cancelled(),
-    "the shell's watcher observes this token"
+  assert_eq!(
+    intent.snapshot().action,
+    Some(ShutdownAction::StopServer),
+    "POST /api/shutdown requests StopServer on ShutdownIntent"
   );
 
-  // The test plays the shell: run the bounded shutdown after the signal.
-  let outcome = backend
-    .shutdown(Lifecycle::default_shutdown_deadline())
-    .await;
-  assert!(matches!(outcome, ShutdownOutcome::Ok { .. }), "{outcome:?}");
+  // The persistent coordinator automatically runs shutdown after the intent.
+  let outcome = tokio::time::timeout(
+    Lifecycle::default_shutdown_deadline(),
+    backend.wait_for_shutdown(),
+  )
+  .await
+  .expect("shutdown finishes");
+  assert_eq!(outcome.action, ShutdownAction::StopServer, "{outcome:?}");
   // The shutdown closed admission for good: a restore that arrives after the
   // HTTP request is refused instead of entering a stopped backend.
   assert_eq!(restore_gate().admission(), RestoreAdmission::Stopped);

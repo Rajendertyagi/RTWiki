@@ -1,10 +1,12 @@
-//! A shutdown attempt that a restore defers must leave the embedded backend
-//! exactly as it was: still serving, still restartable, and with a later
-//! attempt able to complete the sequence.
+//! A shutdown requested while a restore holds the restore gate stays
+//! `Pending(RestoreSettling)` without closing the database or listener, keeps
+//! restore admission closed so no new restore can enter, refuses racing port
+//! rebinds (`GC-H4`), and automatically settles once the restore releases its
+//! permit.
 //!
 //! This target is deliberately one test: it holds the process-wide restore
 //! gate, so it must not share a process with other tests that shut a backend
-//! down (they would be deferred too).
+//! down.
 
 mod common;
 
@@ -13,7 +15,9 @@ use rtwiki_lib::features::backup::{restore_gate, RestoreAdmission};
 use rtwiki_lib::shell::backend::{
   start_backend, BackendOptions, BackendStart, LISTENER_DRAIN_TIMEOUT,
 };
-use rtwiki_lib::shell::lifecycle::{Lifecycle, ShutdownOutcome};
+use rtwiki_lib::shell::lifecycle::{
+  Lifecycle, PendingReason, ShutdownExitClass, ShutdownState, ShutdownWait,
+};
 use std::net::TcpListener;
 use std::time::Duration;
 
@@ -24,8 +28,7 @@ const DEFAULT_THEME: &str =
   r#"{"schemaVersion":1,"id":"default","name":"Test","primaryColor":"blue"}"#;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_restore_deferred_shutdown_leaves_the_backend_restartable_and_a_later_attempt_completes()
-{
+async fn a_restore_pending_shutdown_waits_without_closing_and_auto_resumes_when_released() {
   let temp = common::TempDir::new();
   let base = temp.join("app");
   std::fs::create_dir_all(base.join("data")).expect("data dir");
@@ -43,8 +46,7 @@ async fn a_restore_deferred_shutdown_leaves_the_backend_restartable_and_a_later_
     port: 0,
     schedule_check_interval: Some(Duration::from_secs(60)),
     schedule_kickoff: Some(Duration::from_secs(60)),
-    flush_shell_settings: None,
-    desktop_settings_observer: None,
+    ..BackendOptions::default()
   };
   let backend = match start_backend(&paths, options)
     .await
@@ -54,53 +56,54 @@ async fn a_restore_deferred_shutdown_leaves_the_backend_restartable_and_a_later_
     BackendStart::ExistingInstance { url } => panic!("nothing should be running: {url}"),
   };
 
-  // Hold the gate exactly as a restore mid-swap does. A short deadline keeps
-  // the deferral bounded; the gate never becomes idle.
+  // Hold the gate exactly as a restore mid-swap does. A short caller wait
+  // times out while the persistent coordinator stays `Pending(RestoreSettling)`.
   let held = restore_gate().acquire().await.expect("held restore gate");
-  let outcome = backend.shutdown(Duration::from_millis(100)).await;
+  let wait = backend.shutdown(Duration::from_millis(100)).await;
   assert_eq!(
-    outcome,
-    ShutdownOutcome::Deferred {
-      restore_in_progress: true
-    },
-    "a held restore gate defers the shutdown"
+    wait,
+    ShutdownWait::TimedOut,
+    "a held restore gate keeps shutdown pending"
+  );
+  assert_eq!(
+    backend.shutdown_state(),
+    ShutdownState::Pending(PendingReason::RestoreSettling)
   );
   assert!(
     !backend.database_is_closed(),
-    "a deferred shutdown closes nothing"
+    "a pending shutdown closes nothing under an active restore"
   );
-  assert!(backend.is_listening(), "a deferred shutdown keeps serving");
-  // Admission was reopened: the deferred attempt did no work, and a later
-  // quit must be able to retry (the desktop quit latch is reset to match).
-  // The admitted restore keeps its permit meanwhile.
-  assert_eq!(restore_gate().admission(), RestoreAdmission::Running);
+  assert!(backend.is_listening(), "a pending shutdown keeps serving");
+  // Admission stays closed once shutdown intent is requested (`GC-H4`), while
+  // the already-admitted restore keeps its permit.
+  assert_eq!(restore_gate().admission(), RestoreAdmission::Stopped);
   assert!(restore_gate().is_restore_in_progress());
 
-  // `stopped` must not have been latched by the deferred attempt: a port
-  // change still rebinds instead of refusing with "reopen RTWiki".
+  // `GC-H4`: a racing port rebind must refuse once shutdown intent is requested.
   let new_port = {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind a free port");
     listener.local_addr().expect("addr").port()
   };
-  let bound = backend
-    .restart_on_port(new_port, LISTENER_DRAIN_TIMEOUT)
-    .await
-    .expect("a deferred shutdown leaves the backend restartable");
-  assert_eq!(bound, new_port);
-  assert_eq!(backend.current_port(), new_port);
-
-  drop(held);
-  let outcome = backend
-    .shutdown(Lifecycle::default_shutdown_deadline())
-    .await;
   assert!(
-    matches!(outcome, ShutdownOutcome::Ok { .. }),
-    "a later attempt completes: {outcome:?}"
+    backend
+      .restart_on_port(new_port, LISTENER_DRAIN_TIMEOUT)
+      .await
+      .is_err(),
+    "port rebind must refuse while shutdown is pending"
   );
+
+  // Releasing the restore permit automatically resumes the persistent coordinator.
+  drop(held);
+  let outcome = tokio::time::timeout(
+    Lifecycle::default_shutdown_deadline(),
+    backend.wait_for_shutdown(),
+  )
+  .await
+  .expect("shutdown finishes after restore release");
+  assert_eq!(outcome.exit_class, ShutdownExitClass::Clean, "{outcome:?}");
+  assert_eq!(outcome.full_save_ok, Some(true), "{outcome:?}");
   assert!(backend.database_is_closed());
   assert!(!backend.is_listening());
-  // Once the sequence has begun, admission is terminal: no restore can enter
-  // the process again.
   assert_eq!(restore_gate().admission(), RestoreAdmission::Stopped);
   let refused = restore_gate()
     .acquire()

@@ -76,10 +76,14 @@ async fn restore_route_starts_the_operation_keeps_the_backup_and_requests_shutdo
     status.worker_state,
     rtwiki_lib::features::backup::JournalWorkerState::Unknown
   );
-  // The supervisor requested shutdown (Bun's fire-and-forget coordinator call).
-  tokio::time::timeout(TIMEOUT, fx.state.shutdown_signal.cancelled())
+  // The supervisor requested shutdown (`StopServer` on `ShutdownIntent`).
+  let snap = tokio::time::timeout(TIMEOUT, fx.state.shutdown_intent.wait_for_change(0))
     .await
     .expect("the supervisor requests shutdown");
+  assert_eq!(
+    snap.action,
+    Some(rtwiki_lib::core::shutdown_intent::ShutdownAction::StopServer)
+  );
   // Left closed for the shutdown that follows, exactly as Bun leaves it.
   assert!(fx.worker.is_shutdown());
   assert_eq!(fx.logger.count("info", "restore_written"), 1);
@@ -211,7 +215,7 @@ async fn restore_route_refusals_match_bun() {
   wait_for_restore_state(&operation_id, "failed").await;
   // The database was not touched and is still usable.
   insert_page(&fx.worker, "still", "Usable").await;
-  assert!(!fx.state.shutdown_signal.is_cancelled());
+  assert!(!fx.state.shutdown_intent.is_requested());
   assert_eq!(fx.logger.count("warn", "restore_refused"), 1);
 }
 
@@ -281,7 +285,7 @@ async fn restore_route_refuses_once_shutdown_closed_admission() {
     json!({"ok": false, "reason": {"kind": "admission-closed"}})
   );
   assert_eq!(fx.logger.count("warn", "restore_refused"), 1);
-  assert!(!fx.state.shutdown_signal.is_cancelled());
+  assert!(!fx.state.shutdown_intent.is_requested());
   // Nothing was opened or moved: the worker still serves.
   insert_page(&fx.worker, "still", "Usable").await;
 

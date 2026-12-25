@@ -1,7 +1,9 @@
 use crate::core::config::{DEFAULT_HOST, DEFAULT_PORT};
+use crate::core::shutdown_intent::ShutdownIntent;
 use crate::core::state::DesktopSettingsObserver;
-use crate::shell::lifecycle::FlushShellSettings;
+use crate::shell::lifecycle::{FlushShellSettings, StartupRecoveryGate};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 /// Options for [`start_backend`]. Schedule intervals default to the production
@@ -18,6 +20,10 @@ pub struct BackendOptions {
   /// The shell's observer for a successful `PUT /api/settings/desktop`, so its
   /// in-memory close-behaviour cache never lags the stored value.
   pub desktop_settings_observer: Option<DesktopSettingsObserver>,
+  /// Shared upgrade-only shutdown intent owned by `ShellState` (`GC-H4`).
+  pub shutdown_intent: Option<Arc<ShutdownIntent>>,
+  /// Shared startup-recovery gate for `Pending(StartupRecovery)` deferral.
+  pub startup_recovery: Option<Arc<StartupRecoveryGate>>,
 }
 
 impl Default for BackendOptions {
@@ -29,12 +35,14 @@ impl Default for BackendOptions {
       schedule_kickoff: None,
       flush_shell_settings: None,
       desktop_settings_observer: None,
+      shutdown_intent: None,
+      startup_recovery: None,
     }
   }
 }
 
-// The two shell hooks are trait objects without `Debug`: report whether each
-// is installed instead of trying to print the closure.
+// The shell hooks are trait objects without `Debug`: report whether each is
+// installed instead of trying to print the closure.
 impl std::fmt::Debug for BackendOptions {
   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
     f.debug_struct("BackendOptions")
@@ -47,6 +55,8 @@ impl std::fmt::Debug for BackendOptions {
         "desktop_settings_observer",
         &self.desktop_settings_observer.is_some(),
       )
+      .field("shutdown_intent", &self.shutdown_intent.is_some())
+      .field("startup_recovery", &self.startup_recovery.is_some())
       .finish()
   }
 }

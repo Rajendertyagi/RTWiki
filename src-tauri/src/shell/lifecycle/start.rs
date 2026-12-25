@@ -1,9 +1,13 @@
 use super::super::markers;
 use super::super::startup::{self, StartupDecision};
-use super::types::{Lifecycle, LifecycleOptions, StartupOutcome, StartupReport};
+use super::coordinator::spawn_coordinator;
+use super::types::{
+  Lifecycle, LifecycleInner, LifecycleOptions, ShutdownState, StartupOutcome, StartupReport,
+};
 use crate::core::config::{APP_VERSION, ATTACHMENTS_DIR, BACKUPS_DIR};
 use crate::core::error::{CoreError, Result as CoreResult};
 use crate::core::logging::SharedLogger;
+use crate::core::shutdown_intent::ShutdownIntent;
 use crate::features::attachments::models::{
   DEFAULT_UNREFERENCED_MIN_AGE_MS, TRASHED_ATTACHMENT_RETENTION_DAYS,
 };
@@ -14,8 +18,8 @@ use crate::features::backup::{
 use crate::features::pages::service as pages_service;
 use serde_json::json;
 use std::sync::atomic::AtomicBool;
-use std::sync::Mutex;
-use tokio::sync::Mutex as AsyncMutex;
+use std::sync::{Arc, Mutex};
+use tokio::sync::{watch, Mutex as AsyncMutex};
 
 impl Lifecycle {
   /// Runs the startup maintenance sequence and starts the backup schedule
@@ -31,6 +35,11 @@ impl Lifecycle {
       schedule_kickoff,
       stop_accepting,
       flush_shell_settings,
+      retire_parser_pool,
+      parser_in_flight_rx,
+      restart_lock,
+      shutdown_intent,
+      startup_recovery,
       existing_instance_probe,
       restore_gate,
       backup_gate,
@@ -238,28 +247,58 @@ impl Lifecycle {
         crate::features::backup::backup_gate().clone(),
       ),
     };
-    let mut schedule_options =
-      BackupScheduleOptions::new(data_dir.clone(), worker.clone(), logger.clone());
-    schedule_options.backup_gate = backup_gate.clone();
-    schedule_options.check_interval = schedule_check_interval;
-    schedule_options.kickoff = schedule_kickoff;
-    let schedule = start_backup_schedule(schedule_options);
+    // `GC-H4`: install ShutdownIntent's AdmissionCloser and consume any prior
+    // intent BEFORE starting the backup schedule so no scheduled backup can
+    // slip in after a startup-time quit/shutdown request.
+    let intent = shutdown_intent.unwrap_or_else(|| Arc::new(ShutdownIntent::new()));
+    let prior_intent = {
+      let rg = restore_gate.clone();
+      let bg = backup_gate.clone();
+      intent.install_admission_closer(Arc::new(move || {
+        // Lock order: `intent -> GateState -> BackupGate` (never `handle_slot`).
+        rg.close_admission();
+        bg.close_admission();
+      }))
+    };
+
+    let schedule = if prior_intent.action.is_some() {
+      None
+    } else {
+      let mut schedule_options =
+        BackupScheduleOptions::new(data_dir.clone(), worker.clone(), logger.clone());
+      schedule_options.backup_gate = backup_gate.clone();
+      schedule_options.check_interval = schedule_check_interval;
+      schedule_options.kickoff = schedule_kickoff;
+      start_backup_schedule(schedule_options)
+    };
     report.schedule_started = schedule.is_some();
 
+    let restart_lock = restart_lock.unwrap_or_else(|| Arc::new(AsyncMutex::new(())));
+    let (state_tx, _) = watch::channel(ShutdownState::Running);
+    let inner = Arc::new(LifecycleInner {
+      data_dir,
+      worker,
+      logger,
+      port,
+      schedule: Mutex::new(schedule),
+      stop_accepting,
+      flush_shell_settings,
+      retire_parser_pool,
+      parser_in_flight_rx,
+      restart_lock,
+      intent,
+      startup_recovery,
+      stopped: AtomicBool::new(false),
+      marker_owned_by_shutdown: Mutex::new(false),
+      coordinator_alive: AtomicBool::new(true),
+      restore_gate,
+      backup_gate,
+      state_tx,
+    });
+    spawn_coordinator(Arc::clone(&inner));
+
     Ok(StartupOutcome::Started {
-      lifecycle: Box::new(Self {
-        data_dir,
-        worker,
-        logger,
-        port,
-        schedule: Mutex::new(schedule),
-        stop_accepting,
-        flush_shell_settings,
-        stopped: AtomicBool::new(false),
-        restore_gate,
-        backup_gate,
-        shutdown: AsyncMutex::new(None),
-      }),
+      lifecycle: Box::new(Self { inner }),
       report,
     })
   }

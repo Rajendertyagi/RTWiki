@@ -15,7 +15,7 @@ use crate::shell::backend::{
   BackendOptions, BackendStart, EmbeddedBackend, LISTENER_DRAIN_TIMEOUT,
 };
 use crate::shell::browser_mode::{loopback_url, open_in_browser, should_open_browser};
-use crate::shell::lifecycle::{FlushShellSettings, Lifecycle, ShutdownOutcome};
+use crate::shell::lifecycle::{FlushShellSettings, Lifecycle, ShutdownWait};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -97,10 +97,9 @@ fn start_embedded_backend(app: AppHandle) {
   let options = BackendOptions {
     host: DEFAULT_HOST.to_string(),
     port,
-    schedule_check_interval: None,
-    schedule_kickoff: None,
     flush_shell_settings: Some(flush_shell_settings),
     desktop_settings_observer: Some(desktop_settings_observer),
+    ..BackendOptions::default()
   };
   let result = tauri::async_runtime::block_on(shell::backend::start_backend(&paths, options));
   let entry = match result {
@@ -172,7 +171,7 @@ fn start_embedded_backend(app: AppHandle) {
 fn publish_startup_while_quitting(
   slot: &BackendSlot,
   entry: BackendEntry,
-  shutdown: impl FnOnce(&EmbeddedBackend) -> ShutdownOutcome,
+  shutdown: impl FnOnce(&EmbeddedBackend) -> ShutdownWait,
 ) {
   let settled = match entry {
     BackendEntry::Running(backend) => match startup_quit_settlement(&shutdown(&backend)) {
@@ -184,72 +183,38 @@ fn publish_startup_while_quitting(
   slot.publish(settled);
 }
 
-/// What the startup-while-quitting path does with a started backend once its
-/// shutdown ran.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum StartupQuitSettlement {
-  /// The shutdown was deferred (a restore still holds the gate): keep the
-  /// backend published so the quit path can apply the restore gate.
   KeepRunning,
-  /// The backend is no longer serving: publish [`BackendEntry::Stopped`].
   Stopped,
 }
 
-/// The Running branch decision: only a deferred shutdown keeps the backend
-/// running; a completed or failed shutdown means it is stopped.
-fn startup_quit_settlement(outcome: &ShutdownOutcome) -> StartupQuitSettlement {
-  match outcome {
-    ShutdownOutcome::Deferred { .. } => StartupQuitSettlement::KeepRunning,
-    ShutdownOutcome::Ok { .. } | ShutdownOutcome::Failed { .. } => StartupQuitSettlement::Stopped,
+fn startup_quit_settlement(wait: &ShutdownWait) -> StartupQuitSettlement {
+  match wait {
+    ShutdownWait::TimedOut => StartupQuitSettlement::KeepRunning,
+    ShutdownWait::Finished(_) => StartupQuitSettlement::Stopped,
   }
 }
 
-/// Watches the HTTP shutdown signal (set by `POST /api/shutdown` or a
-/// successful restore) and runs the bounded shutdown sequence through the
-/// extracted [`EmbeddedBackend::shutdown_on_signal`].
-///
-/// The drain is now async (oneshot + timeout), so it runs on the runtime
-/// instead of parking a thread. The app stays open afterwards (the restore UI
-/// tells the user to reopen RTWiki).
+/// Watches the persistent shutdown coordinator and emits `backend:stopped`
+/// only once shutdown reaches terminal `Finished`.
 fn watch_embedded_shutdown(app: AppHandle, backend: Arc<EmbeddedBackend>) {
   tauri::async_runtime::spawn(async move {
-    let outcome = backend
-      .shutdown_on_signal(Lifecycle::default_shutdown_deadline())
-      .await;
-    log::info!("Backend shutdown requested through the HTTP API");
-    match &outcome {
-      ShutdownOutcome::Ok { full_save_ok } => {
-        log::info!("Backend stopped after the HTTP request (full save: {full_save_ok:?})");
-      }
-      ShutdownOutcome::Failed {
-        stage,
-        error,
-        full_save_ok,
-      } => {
-        log::error!(
-          "Backend shutdown after the HTTP request failed at {stage:?}: {error} (full save: {full_save_ok:?})"
-        );
-      }
-      ShutdownOutcome::Deferred {
-        restore_in_progress,
-      } => {
-        log::warn!(
-          "Backend shutdown after the HTTP request was deferred (restore in progress: {restore_in_progress})"
-        );
-      }
-    }
-    // A deferred shutdown stopped nothing: the backend is still serving, so
-    // announcing `backend:stopped` would tell the UI the opposite of the truth.
-    if emits_backend_stopped(&outcome) {
+    let outcome = backend.wait_for_shutdown().await;
+    log::info!(
+      "Backend stopped ({:?}, {:?}, full save: {:?})",
+      outcome.action,
+      outcome.exit_class,
+      outcome.full_save_ok
+    );
+    if emits_backend_stopped(&ShutdownWait::Finished(outcome)) {
       let _ = app.emit(BACKEND_STOPPED_EVENT, ());
     }
   });
 }
 
-/// Whether a shutdown outcome is announced as `backend:stopped`: only one that
-/// actually stopped the backend, never a deferred attempt.
-fn emits_backend_stopped(outcome: &ShutdownOutcome) -> bool {
-  !matches!(outcome, ShutdownOutcome::Deferred { .. })
+fn emits_backend_stopped(wait: &ShutdownWait) -> bool {
+  matches!(wait, ShutdownWait::Finished(_))
 }
 
 /// Waits until the backend is really serving. The startup slot is
@@ -611,27 +576,21 @@ mod tests {
   /// pure branch decision the publication uses.
   #[test]
   fn a_started_backend_is_stopped_unless_its_shutdown_was_deferred() {
-    use crate::shell::lifecycle::ShutdownStage;
-
+    use crate::core::shutdown_intent::ShutdownAction;
+    use crate::shell::lifecycle::{ShutdownExitClass, ShutdownOutcome};
+    let finished = ShutdownWait::Finished(ShutdownOutcome {
+      action: ShutdownAction::Quit,
+      exit_class: ShutdownExitClass::Clean,
+      handled_sequence: 1,
+      full_save_ok: Some(true),
+      detail: None,
+    });
     assert_eq!(
-      startup_quit_settlement(&ShutdownOutcome::Deferred {
-        restore_in_progress: true
-      }),
-      StartupQuitSettlement::KeepRunning,
-      "a deferred shutdown must keep the backend for the quit path's restore gate"
+      startup_quit_settlement(&ShutdownWait::TimedOut),
+      StartupQuitSettlement::KeepRunning
     );
     assert_eq!(
-      startup_quit_settlement(&ShutdownOutcome::Ok {
-        full_save_ok: Some(true)
-      }),
-      StartupQuitSettlement::Stopped
-    );
-    assert_eq!(
-      startup_quit_settlement(&ShutdownOutcome::Failed {
-        stage: ShutdownStage::Database,
-        error: "checkpoint failed".to_string(),
-        full_save_ok: Some(false),
-      }),
+      startup_quit_settlement(&finished),
       StartupQuitSettlement::Stopped
     );
   }
@@ -731,21 +690,16 @@ mod tests {
   /// stop it and is announced exactly once (one emit site in the watcher).
   #[test]
   fn a_deferred_http_shutdown_is_not_announced_as_stopped() {
-    use crate::shell::lifecycle::ShutdownStage;
-
-    assert!(
-      !emits_backend_stopped(&ShutdownOutcome::Deferred {
-        restore_in_progress: true
-      }),
-      "a deferred shutdown leaves the backend serving"
-    );
-    assert!(emits_backend_stopped(&ShutdownOutcome::Ok {
-      full_save_ok: Some(true)
-    }));
-    assert!(emits_backend_stopped(&ShutdownOutcome::Failed {
-      stage: ShutdownStage::Database,
-      error: "close failed".to_string(),
-      full_save_ok: None,
-    }));
+    use crate::core::shutdown_intent::ShutdownAction;
+    use crate::shell::lifecycle::{ShutdownExitClass, ShutdownOutcome};
+    let finished = ShutdownWait::Finished(ShutdownOutcome {
+      action: ShutdownAction::StopServer,
+      exit_class: ShutdownExitClass::Clean,
+      handled_sequence: 1,
+      full_save_ok: Some(true),
+      detail: None,
+    });
+    assert!(!emits_backend_stopped(&ShutdownWait::TimedOut));
+    assert!(emits_backend_stopped(&finished));
   }
 }

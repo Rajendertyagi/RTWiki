@@ -179,7 +179,7 @@ async fn shutdown_defers_while_real_scheduled_bookkeeping_runs_and_closes_after(
   use crate::core::db::DbWorker;
   use crate::core::logging::create_console_logger;
   use crate::features::backup::{slot_path, BackupGate, RestoreGate};
-  use crate::shell::lifecycle::{Lifecycle, LifecycleOptions, ShutdownOutcome, StartupOutcome};
+  use crate::shell::lifecycle::{Lifecycle, LifecycleOptions, StartupOutcome};
   use std::time::Duration;
 
   let _serial = bookkeeping_test_lock().await;
@@ -231,15 +231,16 @@ async fn shutdown_defers_while_real_scheduled_bookkeeping_runs_and_closes_after(
     "admitted owner must remain active during real scheduled bookkeeping"
   );
 
-  let deferred = lifecycle.request_shutdown(Duration::from_millis(120)).await;
-  assert!(
-    matches!(
-      deferred,
-      ShutdownOutcome::Deferred {
-        restore_in_progress: false
-      }
-    ),
-    "shutdown must defer while real bookkeeping is running: {deferred:?}"
+  let wait = lifecycle
+    .request_shutdown(
+      crate::core::shutdown_intent::ShutdownAction::Quit,
+      Duration::from_millis(120),
+    )
+    .await;
+  assert_eq!(
+    wait,
+    crate::shell::lifecycle::ShutdownWait::TimedOut,
+    "shutdown must stay Pending while real bookkeeping is running: {wait:?}"
   );
   assert!(
     !worker.is_shutdown(),
@@ -247,6 +248,8 @@ async fn shutdown_defers_while_real_scheduled_bookkeeping_runs_and_closes_after(
   );
 
   // Let `record_backup_run` finish and close admission so no further slots start.
+  // Once the admitted owner drops, the persistent coordinator automatically
+  // resumes from `Pending(BackupDraining)` and closes `worker`.
   gate.close_admission();
   release.send(()).expect("release bookkeeping");
   assert!(
@@ -254,24 +257,40 @@ async fn shutdown_defers_while_real_scheduled_bookkeeping_runs_and_closes_after(
     "bookkeeping finishes cleanly"
   );
   assert!(slot_path(&dir, BackupSlot::Daily).is_file());
-  let remaining_due = due_slots(&worker, chrono::Utc::now())
+
+  let completed = lifecycle
+    .request_shutdown(
+      crate::core::shutdown_intent::ShutdownAction::Quit,
+      Duration::from_secs(5),
+    )
+    .await;
+  assert!(
+    matches!(
+      completed,
+      crate::shell::lifecycle::ShutdownWait::Finished(ref o)
+        if o.full_save_ok == Some(true)
+          && o.exit_class == crate::shell::lifecycle::ShutdownExitClass::Clean
+    ),
+    "persistent coordinator must finish cleanly after bookkeeping completes: {completed:?}"
+  );
+
+  // Verify on a fresh worker that `record_backup_run` persisted the daily
+  // timestamp to SQLite before the coordinator closed `worker`.
+  let verify_worker = DbWorker::start(
+    dir.join("rtwiki.sqlite"),
+    dir.join("attachments"),
+    create_console_logger(),
+  )
+  .await
+  .expect("reopen worker to verify persisted bookkeeping");
+  let remaining_due = due_slots(&verify_worker, chrono::Utc::now())
     .await
     .expect("due slots");
   assert!(
     !remaining_due.contains(&BackupSlot::Daily),
-    "real record_backup_run must have persisted the daily timestamp: {remaining_due:?}"
+    "real record_backup_run must have persisted the daily timestamp before shutdown closed DB: {remaining_due:?}"
   );
-
-  let completed = lifecycle.request_shutdown(Duration::from_secs(5)).await;
-  assert!(
-    matches!(
-      completed,
-      ShutdownOutcome::Ok {
-        full_save_ok: Some(true)
-      }
-    ),
-    "retry after bookkeeping completes must close cleanly: {completed:?}"
-  );
+  let _ = verify_worker.close(Duration::from_secs(5)).await;
   assert!(worker.is_shutdown());
   let _ = std::fs::remove_dir_all(&dir);
 }

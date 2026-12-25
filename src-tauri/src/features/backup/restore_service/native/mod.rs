@@ -1,4 +1,4 @@
-//! The native, transactional restore pipeline (plan Ã‚Â§8, ADR-061).
+﻿//! The native, transactional restore pipeline (plan Ãƒâ€šÃ‚Â§8, ADR-061).
 //!
 //! The live database keeps its filename; its contents are replaced through the
 //! SQLite Online Backup API from the validated private staged candidate into an
@@ -64,8 +64,6 @@ use std::sync::Arc;
 use std::time::Duration;
 #[cfg(test)]
 use tokio::time::Instant;
-#[cfg(test)]
-use tokio_util::sync::CancellationToken;
 
 /// The outcome of one native restore.
 ///
@@ -292,7 +290,7 @@ pub async fn start_native_restore_operation(
   filename: String,
   requested_id: Option<String>,
   logger: SharedLogger,
-  shutdown_signal: CancellationToken,
+  shutdown_intent: Arc<crate::core::shutdown_intent::ShutdownIntent>,
   now: chrono::DateTime<chrono::Utc>,
   ops: Arc<dyn RestoreFileOps>,
   deadline: Duration,
@@ -311,7 +309,7 @@ pub async fn start_native_restore_operation(
           data_dir,
           filename,
           logger,
-          shutdown_signal,
+          shutdown_intent,
           now,
           ops,
           deadline,

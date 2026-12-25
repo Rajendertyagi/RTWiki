@@ -250,9 +250,6 @@
     "src-tauri/src/lib.rs": {
       "maxInlineTestLines": 90
     },
-    "src-tauri/src/shell/backend/listener.rs": {
-      "maxInlineTestLines": 244
-    },
     "src-tauri/src/shell/browser_mode.rs": {
       "maxInlineTestLines": 39
     },

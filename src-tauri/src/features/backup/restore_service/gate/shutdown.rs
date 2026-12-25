@@ -41,6 +41,12 @@ impl RestoreGate {
     self.lock_state().last_settlement.clone()
   }
 
+  /// Monotonic sequence number incremented each time a durable settlement is
+  /// recorded on this gate.
+  pub fn settlement_seq(&self) -> u64 {
+    self.lock_state().settlement_seq
+  }
+
   pub fn phase_rx(&self) -> watch::Receiver<GatePhase> {
     self.inner.phase_tx.subscribe()
   }
@@ -58,6 +64,7 @@ impl RestoreGate {
   pub fn publish_settled(&self, settlement: RestoreSettlement) {
     let mut state = self.lock_state();
     state.last_settlement = Some(settlement.clone());
+    state.settlement_seq = state.settlement_seq.saturating_add(1);
     self.publish_locked(&state, GatePhase::Settled { settlement });
   }
 
@@ -77,6 +84,7 @@ impl RestoreGate {
     let mut state = self.lock_state();
     if let Some(recorded) = recorded {
       state.last_settlement = Some(recorded);
+      state.settlement_seq = state.settlement_seq.saturating_add(1);
     }
     self.publish_idle_locked(&state);
   }
@@ -97,6 +105,7 @@ impl RestoreGate {
         .as_ref()
         .map(|op| op.target_generation().to_string());
       state.last_settlement = Some(settlement.clone());
+      state.settlement_seq = state.settlement_seq.saturating_add(1);
       state.settlement_owned = false;
       state.reconcile_pending = false;
       state.in_restore = false;
@@ -143,6 +152,7 @@ impl RestoreGate {
         state.last_settled_operation_id = settled_op_id;
         state.last_settled_generation = settled_op_gen;
         state.last_settlement = Some(last);
+        state.settlement_seq = state.settlement_seq.saturating_add(1);
       }
       state.settlement_owned = false;
       state.reconcile_pending = false;

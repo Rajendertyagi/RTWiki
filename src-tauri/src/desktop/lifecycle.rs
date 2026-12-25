@@ -1,6 +1,6 @@
 use super::state::{set_quitting, BackendEntry, ShellState};
 use super::window::save_geometry;
-use crate::shell::lifecycle::{Lifecycle, ShutdownOutcome};
+use crate::shell::lifecycle::{Lifecycle, ShutdownWait};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager};
@@ -78,27 +78,22 @@ pub(crate) fn graceful_shutdown(app: &AppHandle, reason: &str) -> bool {
 
   let completed = match state.backend.wait(BACKEND_STARTUP_QUIT_GRACE) {
     Some(BackendEntry::Running(backend)) => {
-      let outcome =
+      let wait =
         tauri::async_runtime::block_on(backend.shutdown(Lifecycle::default_shutdown_deadline()));
-      match &outcome {
-        ShutdownOutcome::Ok { full_save_ok } => {
-          log::info!("Graceful shutdown: embedded backend stopped (full save: {full_save_ok:?})");
-        }
-        ShutdownOutcome::Failed {
-          stage,
-          error,
-          full_save_ok,
-        } => {
-          log::error!(
-            "Graceful shutdown: embedded backend failed at {stage:?}: {error} (full save: {full_save_ok:?})"
+      match &wait {
+        ShutdownWait::Finished(outcome) => {
+          log::info!(
+            "Graceful shutdown: embedded backend stopped ({:?}, {:?}, full save: {:?})",
+            outcome.action,
+            outcome.exit_class,
+            outcome.full_save_ok
           );
         }
-        ShutdownOutcome::Deferred { .. } => {
-          // Reported by `settle_graceful_shutdown` (the backend's own logger
-          // already records the restore detail); nothing was stopped.
+        ShutdownWait::TimedOut => {
+          log::warn!("Graceful shutdown: embedded backend still pending settlement");
         }
       }
-      shutdown_completed(&outcome)
+      shutdown_completed(&wait)
     }
     Some(BackendEntry::Borrowed { url }) => {
       log::info!("Graceful shutdown: using a borrowed server at {url}; leaving it running");
@@ -122,11 +117,8 @@ pub(crate) fn graceful_shutdown(app: &AppHandle, reason: &str) -> bool {
   settle_graceful_shutdown(&state, completed, reason)
 }
 
-/// Whether one shutdown attempt finished the sequence. Only a deferral did no
-/// work and must run again; every other outcome (a clean stop, or a failure
-/// after the sequence began) is final.
-fn shutdown_completed(outcome: &ShutdownOutcome) -> bool {
-  !matches!(outcome, ShutdownOutcome::Deferred { .. })
+fn shutdown_completed(wait: &ShutdownWait) -> bool {
+  matches!(wait, ShutdownWait::Finished(_))
 }
 
 /// The one place a shutdown attempt's result is worded: a deferred attempt is
@@ -379,28 +371,23 @@ mod tests {
   /// clean stop and a failure after the sequence began are final.
   #[test]
   fn only_a_deferred_outcome_is_an_incomplete_shutdown() {
-    use crate::shell::lifecycle::ShutdownStage;
-
-    let deferred = ShutdownOutcome::Deferred {
-      restore_in_progress: true,
-    };
-    assert!(!shutdown_completed(&deferred));
+    use crate::core::shutdown_intent::ShutdownAction;
+    use crate::shell::lifecycle::{ShutdownExitClass, ShutdownOutcome};
+    let finished = ShutdownWait::Finished(ShutdownOutcome {
+      action: ShutdownAction::Quit,
+      exit_class: ShutdownExitClass::Clean,
+      handled_sequence: 1,
+      full_save_ok: Some(true),
+      detail: None,
+    });
+    assert!(!shutdown_completed(&ShutdownWait::TimedOut));
     assert_eq!(
-      quit_decision(shutdown_completed(&deferred)),
+      quit_decision(shutdown_completed(&ShutdownWait::TimedOut)),
       QuitDecision::StayOpen
     );
-    assert!(shutdown_completed(&ShutdownOutcome::Ok {
-      full_save_ok: Some(true)
-    }));
-    assert!(shutdown_completed(&ShutdownOutcome::Failed {
-      stage: ShutdownStage::Database,
-      error: "database worker did not close".to_string(),
-      full_save_ok: Some(false),
-    }));
+    assert!(shutdown_completed(&finished));
     assert_eq!(
-      quit_decision(shutdown_completed(&ShutdownOutcome::Ok {
-        full_save_ok: None
-      })),
+      quit_decision(shutdown_completed(&finished)),
       QuitDecision::Exit
     );
   }

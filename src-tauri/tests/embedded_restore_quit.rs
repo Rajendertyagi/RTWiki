@@ -12,11 +12,13 @@
 mod common;
 
 use rtwiki_lib::core::config::RuntimePaths;
+use rtwiki_lib::core::shutdown_intent::ShutdownAction;
 use rtwiki_lib::features::backup::{run_backup, spawn_restore_with, BackupSlot, RestoreSettlement};
 use rtwiki_lib::shell::backend::{start_backend, BackendOptions, BackendStart};
-use rtwiki_lib::shell::lifecycle::{Lifecycle, ShutdownOutcome};
+use rtwiki_lib::shell::lifecycle::{Lifecycle, ShutdownWait};
 use std::sync::Arc;
 use std::time::Duration;
+use tokio_util::sync::CancellationToken;
 
 const HOST: &str = "127.0.0.1";
 const INDEX_HTML: &str =
@@ -68,7 +70,7 @@ async fn a_panicking_restore_defers_the_quit_shutdown_until_settlement() {
     paths.data_dir.clone(),
     "rtwiki-backup-daily".to_string(),
     common::test_logger(),
-    backend.shutdown_signal(),
+    CancellationToken::new(),
     chrono::Utc::now(),
     Arc::new(ops),
     Duration::from_secs(10),
@@ -94,7 +96,10 @@ async fn a_panicking_restore_defers_the_quit_shutdown_until_settlement() {
 
   release.send(()).expect("release the panicking copy");
   let outcome = shutdown.await.expect("shutdown task");
-  assert!(matches!(outcome, ShutdownOutcome::Ok { .. }), "{outcome:?}");
+  assert!(
+    matches!(outcome, ShutdownWait::Finished(ref o) if o.action == ShutdownAction::Quit),
+    "{outcome:?}"
+  );
   assert!(
     matches!(
       operation.settlement(),

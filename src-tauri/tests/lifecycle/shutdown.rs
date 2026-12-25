@@ -10,8 +10,6 @@ async fn shutdown_stops_the_schedule_checkpoints_removes_the_marker_and_closes()
   insert_page(&fx.worker, "p1", "Durable").await;
 
   let mut options = fx.options(free_port());
-  // Long enough that a kickoff could not have run before shutdown is
-  // requested; the assertion is on the stopped schedule, not on timing.
   options.schedule_check_interval = Some(Duration::from_secs(60));
   options.schedule_kickoff = Some(Duration::from_secs(60));
   let stopped_accepting = Arc::new(AtomicBool::new(false));
@@ -20,7 +18,7 @@ async fn shutdown_stops_the_schedule_checkpoints_removes_the_marker_and_closes()
     let flag = flag.clone();
     Box::pin(async move {
       flag.store(true, Ordering::SeqCst);
-      Ok(())
+      ListenerStopResult::clean()
     })
   }));
 
@@ -34,38 +32,29 @@ async fn shutdown_stops_the_schedule_checkpoints_removes_the_marker_and_closes()
 
   let started = Instant::now();
   let result = lifecycle
-    .request_shutdown(Lifecycle::default_shutdown_deadline())
+    .request_shutdown(ShutdownAction::Quit, Lifecycle::default_shutdown_deadline())
     .await;
-  assert!(
-    started.elapsed() < TEST_TIMEOUT,
-    "shutdown must be bounded: {:?}",
-    started.elapsed()
-  );
-  // An idle shutdown (no backup, no restore, no drain) finishes well inside
-  // the default budget rather than anywhere near it.
+  assert!(started.elapsed() < TEST_TIMEOUT, "{:?}", started.elapsed());
   assert!(
     started.elapsed() < Duration::from_secs(3),
-    "an idle shutdown is prompt: {:?}",
+    "{:?}",
     started.elapsed()
   );
   assert!(
     matches!(
       result,
-      ShutdownOutcome::Ok {
-        full_save_ok: Some(true)
-      }
+      ShutdownWait::Finished(ref o)
+        if o.action == ShutdownAction::Quit
+          && o.exit_class == ShutdownExitClass::Clean
+          && o.full_save_ok == Some(true)
     ),
     "{result:?}"
   );
   assert!(stopped_accepting.load(Ordering::SeqCst));
   assert!(!fx.marker().exists(), "clean exit removes the marker");
   assert!(fx.worker.is_shutdown());
-  assert!(
-    !lifecycle.schedule_is_running(),
-    "the schedule is stopped first"
-  );
+  assert!(!lifecycle.schedule_is_running(), "schedule stopped first");
 
-  // Clean close: the WAL is checkpointed, and the database opens with its data.
   let wal = PathBuf::from(format!("{}-wal", fx.database_path().display()));
   let wal_len = std::fs::metadata(&wal).map(|meta| meta.len()).unwrap_or(0);
   assert_eq!(wal_len, 0, "no non-empty -wal survives a clean shutdown");
@@ -78,8 +67,6 @@ async fn shutdown_stops_the_schedule_checkpoints_removes_the_marker_and_closes()
   assert_eq!(title, "Durable");
   drop(conn);
 
-  // The strict order: request → stop → save → close DB → marker → complete →
-  // logger. The marker removal itself is asserted above.
   let order = [
     "|shutdown_requested|",
     "|shutdown|",
@@ -104,33 +91,30 @@ async fn shutdown_stops_the_schedule_checkpoints_removes_the_marker_and_closes()
 }
 
 #[tokio::test]
-async fn a_failing_listener_stop_is_the_server_stage_and_skips_the_save() {
+async fn a_failing_listener_stop_still_closes_database_and_reports_recoverable() {
   let fx = make_fixture();
   let mut options = fx.options(free_port());
   options.stop_accepting = Some(Arc::new(|| {
-    Box::pin(async { Err("drain failed".to_string()) })
+    Box::pin(async { ListenerStopResult::failed("drain failed") })
   }));
   let outcome = Lifecycle::start(options).await.expect("start");
   let StartupOutcome::Started { lifecycle, .. } = outcome else {
     panic!("expected start");
   };
+  assert!(lifecycle.mark_listener_ready());
   let result = lifecycle
-    .request_shutdown(Lifecycle::default_shutdown_deadline())
+    .request_shutdown(ShutdownAction::Quit, Lifecycle::default_shutdown_deadline())
     .await;
   match result {
-    ShutdownOutcome::Failed {
-      stage,
-      error,
-      full_save_ok,
-    } => {
-      assert_eq!(stage, ShutdownStage::Server);
-      assert_eq!(error, "drain failed");
-      assert_eq!(full_save_ok, None, "the full save is skipped");
+    ShutdownWait::Finished(outcome) => {
+      assert_eq!(outcome.exit_class, ShutdownExitClass::Recoverable);
+      assert_eq!(outcome.detail.as_deref(), Some("drain failed"));
+      assert_eq!(outcome.full_save_ok, Some(true));
     }
-    other => panic!("expected a server-stage failure: {other:?}"),
+    other => panic!("expected Finished(Recoverable), got {other:?}"),
   }
-  // Bun returns before touching the database; the handle is still open.
-  assert!(!fx.worker.is_shutdown());
+  assert!(fx.worker.is_shutdown());
+  assert!(fx.marker().exists());
 }
 
 #[tokio::test]
@@ -143,12 +127,17 @@ async fn repeated_shutdown_returns_the_same_outcome_and_does_no_work_twice() {
     panic!("expected start");
   };
   let deadline = Lifecycle::default_shutdown_deadline();
-  let first = lifecycle.request_shutdown(deadline).await;
-  let second = lifecycle.request_shutdown(deadline).await;
-  let third = lifecycle.request_shutdown(deadline).await;
+  let first = lifecycle
+    .request_shutdown(ShutdownAction::Quit, deadline)
+    .await;
+  let second = lifecycle
+    .request_shutdown(ShutdownAction::Quit, deadline)
+    .await;
+  let third = lifecycle
+    .request_shutdown(ShutdownAction::Quit, deadline)
+    .await;
   assert_eq!(first, second);
   assert_eq!(second, third);
-  // No marker can be created once shutdown began.
   assert!(!lifecycle.mark_listener_ready());
   assert_eq!(fx.logger.count("|shutdown_requested|"), 1);
   assert_eq!(fx.logger.count("|shutdown_complete|"), 1);
@@ -156,7 +145,7 @@ async fn repeated_shutdown_returns_the_same_outcome_and_does_no_work_twice() {
 }
 
 #[tokio::test]
-async fn a_shutdown_that_cannot_close_in_time_is_reported_and_keeps_the_marker() {
+async fn a_shutdown_blocked_by_a_slow_db_job_keeps_the_marker_and_finishes_when_released() {
   let fx = make_fixture();
   let outcome = Lifecycle::start(fx.options(free_port()))
     .await
@@ -166,9 +155,6 @@ async fn a_shutdown_that_cannot_close_in_time_is_reported_and_keeps_the_marker()
   };
   assert!(lifecycle.mark_listener_ready());
 
-  // One long job holds the worker past the deadline. It is released only
-  // after the shutdown's bounded close has given up, so no sleep has to guess
-  // when the job started.
   let (entered_tx, entered_rx) = tokio::sync::oneshot::channel::<()>();
   let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
   let worker = fx.worker.clone();
@@ -186,31 +172,23 @@ async fn a_shutdown_that_cannot_close_in_time_is_reported_and_keeps_the_marker()
     .expect("the held job started")
     .expect("entered signal");
 
-  let result = lifecycle.request_shutdown(Duration::from_millis(50)).await;
-  match result {
-    ShutdownOutcome::Failed {
-      stage,
-      full_save_ok,
-      ..
-    } => {
-      assert_eq!(stage, ShutdownStage::Database);
-      assert_eq!(full_save_ok, Some(false));
-    }
-    other => panic!("expected a database-stage failure: {other:?}"),
-  }
-  // A failed close is not a clean exit: the marker must survive so the next
-  // run still reports the unclean shutdown.
+  let result = lifecycle
+    .request_shutdown(ShutdownAction::Quit, Duration::from_millis(50))
+    .await;
+  assert_eq!(result, ShutdownWait::TimedOut);
   assert!(fx.marker().exists());
+
   release_tx.send(()).expect("release the held job");
   let _ = slow.await;
-  // The timed-out close was detached; a second close joins its completion
-  // deterministically instead of sleeping and hoping the drain finished.
-  let close = fx.worker.close(Duration::from_secs(10)).await;
-  assert!(close.closed, "{close:?}");
+  let settled = tokio::time::timeout(Duration::from_secs(10), lifecycle.wait_for_any_finished())
+    .await
+    .expect("coordinator settles once the held DB job exits");
+  assert_eq!(settled.action, ShutdownAction::Quit);
+  assert!(fx.worker.is_shutdown());
 }
 
 #[tokio::test]
-async fn a_restore_in_progress_defers_shutdown_until_it_finishes() {
+async fn a_restore_in_progress_keeps_shutdown_pending_and_auto_resumes_when_released() {
   use rtwiki_lib::features::backup::{RestoreAdmission, RestoreGate};
 
   let fx = make_fixture();
@@ -226,39 +204,33 @@ async fn a_restore_in_progress_defers_shutdown_until_it_finishes() {
   assert!(fx.marker().exists());
 
   let held = gate.acquire().await.expect("restore admitted");
-  let deferred = lifecycle.request_shutdown(Duration::from_millis(50)).await;
+  let pending = lifecycle
+    .request_shutdown(ShutdownAction::Quit, Duration::from_millis(50))
+    .await;
+  assert_eq!(pending, ShutdownWait::TimedOut);
   assert_eq!(
-    deferred,
-    ShutdownOutcome::Deferred {
-      restore_in_progress: true
-    },
-    "a restore holding the gate defers the shutdown"
+    lifecycle.state(),
+    ShutdownState::Pending(PendingReason::RestoreSettling)
   );
-  // Nothing was stopped or closed under the restore, and the marker stays.
   assert!(!fx.worker.is_shutdown());
   assert!(fx.marker().exists());
-  // The deferred attempt reopens admission (the desktop quit latch is reset
-  // to match) and the admitted restore keeps its permit.
-  assert_eq!(gate.admission(), RestoreAdmission::Running);
+  assert_eq!(gate.admission(), RestoreAdmission::Stopped);
   assert!(gate.is_restore_in_progress());
   drop(held);
 
-  let outcome = lifecycle
-    .request_shutdown(Lifecycle::default_shutdown_deadline())
-    .await;
-  assert!(matches!(outcome, ShutdownOutcome::Ok { .. }), "{outcome:?}");
+  let outcome = tokio::time::timeout(
+    Lifecycle::default_shutdown_deadline(),
+    lifecycle.wait_for_any_finished(),
+  )
+  .await
+  .expect("shutdown finishes after restore release");
+  assert_eq!(outcome.exit_class, ShutdownExitClass::Clean, "{outcome:?}");
   assert!(fx.worker.is_shutdown());
-  // The sequence ran: admission is terminal and never reopens.
   assert_eq!(gate.admission(), RestoreAdmission::Stopped);
-  let refused = gate
-    .acquire()
-    .await
-    .expect_err("no restore can enter a stopped gate");
+  let refused = gate.acquire().await.expect_err("stopped gate refuses");
   assert_eq!(refused.admission, RestoreAdmission::Stopped);
 }
 
-/// P1.2: a shutdown that has closed admission refuses a new restore while it
-/// is stopping the listener - it is not queued to run after the idle check.
 #[tokio::test]
 async fn a_shutdown_that_closed_admission_refuses_a_new_restore() {
   use rtwiki_lib::features::backup::{RestoreAdmission, RestoreGate};
@@ -268,8 +240,6 @@ async fn a_shutdown_that_closed_admission_refuses_a_new_restore() {
   let mut options = fx.options(free_port());
   options.restore_gate = Some(gate.clone());
   options.backup_gate = Some(BackupGate::with_restore_gate(gate.clone()));
-  // The drain pauses the shutdown inside its sequence: admission is already
-  // closed and committed when the test tries to start a restore.
   let (entered_tx, entered_rx) = tokio::sync::oneshot::channel::<()>();
   let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
   let entered = Mutex::new(Some(entered_tx));
@@ -284,7 +254,7 @@ async fn a_shutdown_that_closed_admission_refuses_a_new_restore() {
       if let Some(release) = release {
         let _ = release.await;
       }
-      Ok(())
+      ListenerStopResult::clean()
     })
   }));
   let outcome = Lifecycle::start(options).await.expect("start");
@@ -292,28 +262,18 @@ async fn a_shutdown_that_closed_admission_refuses_a_new_restore() {
     panic!("expected start");
   };
 
-  let shutdown = lifecycle.request_shutdown(Duration::from_secs(5));
+  let shutdown = lifecycle.request_shutdown(ShutdownAction::Quit, Duration::from_secs(5));
   let drive = async {
     entered_rx.await.expect("the drain started");
-    assert_eq!(
-      gate.admission(),
-      RestoreAdmission::Stopped,
-      "the sequence has begun: admission is terminal"
-    );
-    let refused = gate
-      .acquire()
-      .await
-      .expect_err("a new restore is refused, not queued");
+    assert_eq!(gate.admission(), RestoreAdmission::Stopped);
+    let refused = gate.acquire().await.expect_err("new restore refused");
     assert_eq!(refused.admission, RestoreAdmission::Stopped);
     let _ = release_tx.send(());
   };
   let (result, ()) = tokio::join!(shutdown, drive);
-  assert!(matches!(result, ShutdownOutcome::Ok { .. }), "{result:?}");
+  assert!(matches!(result, ShutdownWait::Finished(_)), "{result:?}");
 }
 
-/// P1.2: a restore admitted before the shutdown quiesces is waited for (with a
-/// long enough deadline the shutdown does not defer), and nothing closes
-/// while it holds its permit.
 #[tokio::test]
 async fn a_restore_admitted_before_shutdown_is_waited_for() {
   use rtwiki_lib::features::backup::{RestoreAdmission, RestoreGate};
@@ -329,7 +289,7 @@ async fn a_restore_admitted_before_shutdown_is_waited_for() {
   };
 
   let held = gate.acquire().await.expect("restore admitted");
-  let shutdown = lifecycle.request_shutdown(Duration::from_secs(5));
+  let shutdown = lifecycle.request_shutdown(ShutdownAction::Quit, Duration::from_secs(5));
   let release = async {
     tokio::time::timeout(Duration::from_secs(5), async {
       while gate.admission() != RestoreAdmission::Stopped {
@@ -338,22 +298,18 @@ async fn a_restore_admitted_before_shutdown_is_waited_for() {
     })
     .await
     .expect("the shutdown closed admission");
-    assert!(
-      !fx.worker.is_shutdown(),
-      "the database must not close under an admitted restore"
-    );
+    assert!(!fx.worker.is_shutdown());
     drop(held);
   };
   let (result, ()) = tokio::join!(shutdown, release);
-  assert!(matches!(result, ShutdownOutcome::Ok { .. }), "{result:?}");
+  assert!(matches!(result, ShutdownWait::Finished(_)), "{result:?}");
   assert!(fx.worker.is_shutdown());
 }
 
 #[tokio::test]
-async fn a_backup_in_flight_is_awaited_and_a_stuck_one_is_reported() {
+async fn a_backup_in_flight_is_awaited_and_a_stuck_one_stays_pending_until_released() {
   use rtwiki_lib::features::backup::BackupGate;
 
-  // Waited: the gate is released while shutdown is waiting.
   let fx = make_fixture();
   let gate = BackupGate::new();
   let mut options = fx.options(free_port());
@@ -367,7 +323,7 @@ async fn a_backup_in_flight_is_awaited_and_a_stuck_one_is_reported() {
   let held = gate.acquire().await;
   let shutdown = async {
     let result = lifecycle
-      .request_shutdown(Lifecycle::default_shutdown_deadline())
+      .request_shutdown(ShutdownAction::Quit, Lifecycle::default_shutdown_deadline())
       .await;
     (result, Instant::now())
   };
@@ -378,102 +334,39 @@ async fn a_backup_in_flight_is_awaited_and_a_stuck_one_is_reported() {
     at
   };
   let ((result, closed_at), released_at) = tokio::join!(shutdown, release);
-  assert!(
-    closed_at >= released_at,
-    "the database close waited for the backup gate"
-  );
-  assert!(matches!(result, ShutdownOutcome::Ok { .. }), "{result:?}");
-  assert_eq!(fx.logger.count("shutdown_backup_busy"), 0);
+  assert!(closed_at >= released_at);
+  assert!(matches!(result, ShutdownWait::Finished(_)), "{result:?}");
 
-  // Group B (`R8-6`): a backup gate held past the pre-close deadline defers
-  // shutdown BEFORE committing or stopping any subsystem (listener, settings
-  // flush, schedule, DB), cleanly reopens backup admission on barrier drop,
-  // and keeps the clean-exit marker in place. Once the held backup releases,
-  // a retry commits and completes cleanly.
   let fx = make_fixture();
   let gate = BackupGate::new();
-  let flushed = Arc::new(AtomicBool::new(false));
-  let stopped_accepting = Arc::new(AtomicBool::new(false));
   let mut options = fx.options(free_port());
   options.restore_gate = Some(gate.restore_gate());
   options.backup_gate = Some(gate.clone());
-  let flushed_hook = Arc::clone(&flushed);
-  options.flush_shell_settings = Some(Arc::new(move || {
-    let flushed_hook = Arc::clone(&flushed_hook);
-    Box::pin(async move {
-      flushed_hook.store(true, Ordering::SeqCst);
-      Ok(())
-    })
-  }));
-  let stop_hook = Arc::clone(&stopped_accepting);
-  options.stop_accepting = Some(Arc::new(move || {
-    let stop_hook = Arc::clone(&stop_hook);
-    Box::pin(async move {
-      stop_hook.store(true, Ordering::SeqCst);
-      Ok(())
-    })
-  }));
   let outcome = Lifecycle::start(options).await.expect("start");
   let StartupOutcome::Started { lifecycle, .. } = outcome else {
     panic!("expected start");
   };
   assert!(lifecycle.mark_listener_ready());
   let held = gate.acquire().await;
-  let deferred = lifecycle.request_shutdown(Duration::from_millis(250)).await;
-  assert_eq!(fx.logger.count("shutdown_backup_busy"), 1);
-  assert!(
-    matches!(
-      deferred,
-      ShutdownOutcome::Deferred {
-        restore_in_progress: false
-      }
-    ),
-    "{deferred:?}"
+  let pending = lifecycle
+    .request_shutdown(ShutdownAction::Quit, Duration::from_millis(350))
+    .await;
+  assert_eq!(pending, ShutdownWait::TimedOut);
+  assert_eq!(
+    lifecycle.state(),
+    ShutdownState::Pending(PendingReason::BackupDraining)
   );
-  assert!(
-    !fx.worker.is_shutdown(),
-    "deferring on a busy backup must keep the database worker open"
-  );
-  assert!(
-    fx.marker().exists(),
-    "a deferred shutdown must keep the clean-exit marker"
-  );
-  assert!(
-    !flushed.load(Ordering::SeqCst),
-    "a deferred shutdown must not flush settings or stop subsystems"
-  );
-  assert!(
-    !stopped_accepting.load(Ordering::SeqCst),
-    "a deferred shutdown must not stop the HTTP listener"
-  );
-  assert!(
-    !gate.is_closed(),
-    "dropping an uncommitted BackupShutdownBarrier cleanly reopens backup admission"
-  );
-  assert!(
-    gate.try_admit_owner().is_some(),
-    "backup admission is usable again after a pre-commit deferral"
-  );
+  assert!(!fx.worker.is_shutdown());
+  assert!(fx.marker().exists());
+  assert!(gate.is_closed());
   drop(held);
 
-  // Retry after the backup releases: commits, stops subsystems, closes, and clears the marker.
-  let result = lifecycle.request_shutdown(Duration::from_secs(2)).await;
-  assert!(
-    matches!(
-      result,
-      ShutdownOutcome::Ok {
-        full_save_ok: Some(true)
-      }
-    ),
-    "{result:?}"
-  );
-  assert!(
-    gate.is_closed(),
-    "committed shutdown permanently closes backup admission"
-  );
-  assert!(flushed.load(Ordering::SeqCst));
-  assert!(stopped_accepting.load(Ordering::SeqCst));
-  assert!(!fx.marker().exists(), "a clean close removes the marker");
+  let outcome = tokio::time::timeout(Duration::from_secs(5), lifecycle.wait_for_any_finished())
+    .await
+    .expect("shutdown finishes after backup release");
+  assert_eq!(outcome.full_save_ok, Some(true), "{outcome:?}");
+  assert_eq!(outcome.exit_class, ShutdownExitClass::Clean, "{outcome:?}");
+  assert!(!fx.marker().exists());
   assert!(fx.worker.is_shutdown());
 }
 
@@ -490,151 +383,42 @@ async fn a_busy_full_save_is_reported_but_keeps_the_marker() {
   assert!(lifecycle.mark_listener_ready());
   assert!(fx.marker().exists());
 
-  // A second connection holding a read transaction keeps the WAL from being
-  // truncated: `wal_checkpoint(TRUNCATE)` reports busy instead of waiting.
   let reader = rusqlite::Connection::open(fx.database_path()).expect("reader");
   reader
     .execute_batch("BEGIN; SELECT count(*) FROM pages;")
     .expect("read transaction");
 
   let result = lifecycle
-    .request_shutdown(Lifecycle::default_shutdown_deadline())
+    .request_shutdown(ShutdownAction::Quit, Lifecycle::default_shutdown_deadline())
     .await;
   match &result {
-    ShutdownOutcome::Ok { full_save_ok } => {
-      assert_eq!(
-        *full_save_ok,
-        Some(false),
-        "a busy checkpoint is reported: {result:?}"
-      );
+    ShutdownWait::Finished(outcome) => {
+      assert_eq!(outcome.full_save_ok, Some(false), "{result:?}");
+      assert_eq!(outcome.exit_class, ShutdownExitClass::Recoverable);
     }
-    other => panic!("expected a completed shutdown with a busy save: {other:?}"),
+    other => panic!("expected Finished(Recoverable), got {other:?}"),
   }
-  // Not a clean exit: the marker survives so the next start reports it.
-  assert!(
-    fx.marker().exists(),
-    "a busy full save must not count as clean"
-  );
+  assert!(fx.marker().exists());
   assert!(fx.worker.is_shutdown());
   reader.execute_batch("COMMIT").expect("release the reader");
 }
 
-// ---------------------------------------------------------------------------
-// One shutdown budget
-// ---------------------------------------------------------------------------
-
-/// Records the instant it is dropped, so a test can time a stage that the
-/// shared budget may cancel as well as one that completes.
-struct RecordOnDrop(Arc<Mutex<Option<Instant>>>);
-
-impl Drop for RecordOnDrop {
-  fn drop(&mut self) {
-    *self.0.lock().expect("drain time") = Some(Instant::now());
-  }
-}
-
-/// One budget for the whole sequence: a stage that spends it leaves only the
-/// remainder for the next, so the total stays near the deadline instead of
-/// growing by a full deadline per stage. The stages before the close are also
-/// capped, so the close always keeps its reserved share.
-///
-/// The budget is 2 s rather than the 400 ms this test once used. The property
-/// is the *split* (40% before the close, 60% reserved for it), which scales
-/// with the budget, but the close is real work on a real thread: a 240 ms
-/// reserve is smaller than the worker's own bounded shutdown steps (a
-/// `PRAGMA optimize` with a 250 ms busy timeout, then the checkpoint) and was
-/// measured timing out on a loaded CI runner while its sibling test passed
-/// with an even smaller reserve. Production reserves 3 s of its 5 s default
-/// for exactly this reason, so 240 ms was stricter than the product it
-/// describes. At 2 s the close keeps 1.2 s, and an idle close still takes
-/// milliseconds.
 #[tokio::test]
-async fn one_budget_covers_every_shutdown_stage() {
-  let budget = Duration::from_secs(2);
-  let fx = make_fixture();
-  let mut options = fx.options(free_port());
-  // The settings flush never finishes on its own, so only the pre-close cap
-  // can end it: the premise (the pre-close share is spent) does not depend on
-  // how fast the runner schedules a sleep. It records when it ended
-  // (completed or cancelled) so the subsequent listener drain timeout can be
-  // measured on its own.
-  let flush_finished: Arc<Mutex<Option<Instant>>> = Arc::new(Mutex::new(None));
-  let recorded = flush_finished.clone();
-  options.flush_shell_settings = Some(Arc::new(move || {
-    let recorded = recorded.clone();
-    Box::pin(async move {
-      let _record = RecordOnDrop(recorded);
-      tokio::time::sleep(Duration::from_secs(10)).await;
-      Ok(())
-    })
-  }));
-  options.stop_accepting = Some(Arc::new(|| {
-    Box::pin(async {
-      tokio::time::sleep(Duration::from_secs(10)).await;
-      Ok(())
-    })
-  }));
-  let outcome = Lifecycle::start(options).await.expect("start");
-  let StartupOutcome::Started { lifecycle, .. } = outcome else {
-    panic!("expected start");
-  };
-  assert!(lifecycle.mark_listener_ready());
-
-  let result = lifecycle.request_shutdown(budget).await;
-
-  // The settings flush spent the whole pre-close share, so the listener drain
-  // gets ~0; a fresh deadline for every stage would give it another share.
-  let flushed_at = flush_finished
-    .lock()
-    .expect("flush time")
-    .expect("the flush ran");
-  let drain_timeout_at = fx
-    .logger
-    .at("shutdown_server_drain_timeout")
-    .expect("the listener drain timeout was reported");
-  let after_flush = drain_timeout_at.duration_since(flushed_at);
-  assert!(
-    after_flush < Duration::from_millis(250),
-    "one shared budget, not one per stage: {after_flush:?}"
-  );
-  assert_eq!(fx.logger.count("shutdown_settings_flush_timeout"), 1);
-  assert_eq!(fx.logger.count("shutdown_server_drain_timeout"), 1);
-  // The close kept its reserved 60% share of the budget and closed cleanly.
-  assert!(
-    matches!(
-      result,
-      ShutdownOutcome::Ok {
-        full_save_ok: Some(true)
-      }
-    ),
-    "{result:?}"
-  );
-  assert!(!fx.marker().exists(), "a clean close removes the marker");
-  assert!(fx.worker.is_shutdown());
-}
-
-/// Regression: a listener drain that spends the whole deadline must not
-/// starve the database close. The pre-close stages are capped to a share of
-/// the budget, so the close keeps its reserved time and still checkpoints and
-/// closes an idle worker.
-#[tokio::test]
-async fn a_drain_that_spends_the_whole_deadline_still_closes_the_database() {
+async fn a_slow_listener_drain_still_closes_the_database_then_settles() {
   let fx = make_fixture();
   insert_page(&fx.worker, "p1", "Durable").await;
 
-  // 2 s, not a few hundred milliseconds: the property is the 40/60 split, which
-  // scales with the budget, while the close's own bounded steps (a 250 ms
-  // `PRAGMA optimize` busy timeout, then the checkpoint) do not. A 180 ms reserve
-  // was therefore stricter than the product it describes and could time out on a
-  // loaded runner; production reserves 3 s of its 5 s default for the close. At
-  // 2 s the close keeps 1.2 s, and an idle close still takes milliseconds.
-  let deadline = Duration::from_secs(2);
+  let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+  let calls_hook = Arc::clone(&calls);
   let mut options = fx.options(free_port());
   options.stop_accepting = Some(Arc::new(move || {
+    let n = calls_hook.fetch_add(1, Ordering::SeqCst);
     Box::pin(async move {
-      // Longer than the deadline: only the pre-close cap can end this.
-      tokio::time::sleep(deadline + Duration::from_secs(1)).await;
-      Ok(())
+      if n == 0 {
+        ListenerStopResult::still_draining()
+      } else {
+        ListenerStopResult::clean()
+      }
     })
   }));
   let outcome = Lifecycle::start(options).await.expect("start");
@@ -643,37 +427,26 @@ async fn a_drain_that_spends_the_whole_deadline_still_closes_the_database() {
   };
   assert!(lifecycle.mark_listener_ready());
 
-  let started = Instant::now();
-  let result = lifecycle.request_shutdown(deadline).await;
-  let elapsed = started.elapsed();
-
+  let result = lifecycle
+    .request_shutdown(ShutdownAction::Quit, Lifecycle::default_shutdown_deadline())
+    .await;
   assert!(
     matches!(
       result,
-      ShutdownOutcome::Ok {
-        full_save_ok: Some(true)
-      }
+      ShutdownWait::Finished(ref o)
+        if o.full_save_ok == Some(true) && o.exit_class == ShutdownExitClass::Clean
     ),
-    "the reserved close budget must still checkpoint and close: {result:?}"
+    "{result:?}"
   );
+  assert_eq!(fx.logger.count("shutdown_server_drain_timeout"), 1);
+  assert!(calls.load(Ordering::SeqCst) >= 2);
   assert!(fx.worker.is_shutdown());
-  assert!(!fx.marker().exists(), "a clean close removes the marker");
-  assert!(
-    elapsed < deadline + Duration::from_millis(250),
-    "still bounded by the one deadline: {elapsed:?}"
-  );
+  assert!(!fx.marker().exists());
 }
 
-/// An in-flight scheduled backup is interrupted while shutdown waits for the
-/// schedule: without the interrupt the wait would last until the VACUUM
-/// finished on its own (or the whole budget ran out) before the database
-/// could be closed.
 #[tokio::test]
 async fn an_active_scheduled_vacuum_is_interrupted_and_shutdown_stays_prompt() {
   let fx = make_fixture();
-  // Enough data that the VACUUM outlives the handshake below by a wide
-  // margin (~2 ms per MB measured): the test proves the interrupt, not a
-  // fast vacuum.
   fx.worker
     .submit(|conn| {
       conn.execute_batch(
@@ -692,16 +465,11 @@ async fn an_active_scheduled_vacuum_is_interrupted_and_shutdown_stays_prompt() {
   let mut options = fx.options(free_port());
   options.schedule_check_interval = Some(Duration::from_secs(60));
   options.schedule_kickoff = Some(Duration::from_millis(1));
-  // The scheduled backup and lifecycle share the fixture's isolated
-  // `BackupGate`, so shutdown interrupts the VACUUM without contending with
-  // parallel lifecycle tests.
   let outcome = Lifecycle::start(options).await.expect("start");
   let StartupOutcome::Started { lifecycle, .. } = outcome else {
     panic!("expected start");
   };
 
-  // The `.partial` output file appears when VACUUM INTO starts, which is
-  // after the interrupt handle is registered.
   let partial = partial_path_for(&fx.data_dir(), BackupSlot::Daily);
   let wait_started = Instant::now();
   while !partial.exists() {
@@ -714,41 +482,23 @@ async fn an_active_scheduled_vacuum_is_interrupted_and_shutdown_stays_prompt() {
 
   let started = Instant::now();
   let result = lifecycle
-    .request_shutdown(Lifecycle::default_shutdown_deadline())
+    .request_shutdown(ShutdownAction::Quit, Lifecycle::default_shutdown_deadline())
     .await;
   let elapsed = started.elapsed();
 
-  assert!(
-    elapsed < Duration::from_secs(3),
-    "the VACUUM must be interrupted, not awaited: {elapsed:?}"
-  );
-  // The interrupted run is reported through the ordinary failure path, and
-  // no backup was written from a VACUUM the shutdown cut short.
-  assert!(
-    fx.logger.count("backup_failed") >= 1,
-    "{:?}",
-    fx.logger.lines()
-  );
+  assert!(elapsed < Duration::from_secs(3), "{elapsed:?}");
+  assert!(fx.logger.count("backup_failed") >= 1);
   assert_eq!(fx.logger.count("backup_written"), 0);
   assert!(
     matches!(
       result,
-      ShutdownOutcome::Ok {
-        full_save_ok: Some(true)
-      }
+      ShutdownWait::Finished(ref o) if o.full_save_ok == Some(true)
     ),
     "{result:?}"
   );
   assert!(fx.worker.is_shutdown());
 }
 
-// ---------------------------------------------------------------------------
-// Shell settings flush (P1.3)
-// ---------------------------------------------------------------------------
-
-/// The shell's final settings write is awaited after the restore barrier
-/// commits and before the listener drain, and shutdown does not proceed until
-/// it finished.
 #[tokio::test]
 async fn the_shell_settings_flush_runs_before_the_listener_drain() {
   let fx = make_fixture();
@@ -759,7 +509,6 @@ async fn the_shell_settings_flush_runs_before_the_listener_drain() {
   options.flush_shell_settings = Some(Arc::new(move || {
     let events = flush_events.clone();
     Box::pin(async move {
-      // A real DB write takes time; the drain must wait for it.
       tokio::time::sleep(Duration::from_millis(100)).await;
       events.lock().expect("events").push("flush");
       Ok(())
@@ -770,7 +519,7 @@ async fn the_shell_settings_flush_runs_before_the_listener_drain() {
     let events = drain_events.clone();
     Box::pin(async move {
       events.lock().expect("events").push("drain");
-      Ok(())
+      ListenerStopResult::clean()
     })
   }));
 
@@ -779,19 +528,13 @@ async fn the_shell_settings_flush_runs_before_the_listener_drain() {
     panic!("expected start");
   };
   let result = lifecycle
-    .request_shutdown(Lifecycle::default_shutdown_deadline())
+    .request_shutdown(ShutdownAction::Quit, Lifecycle::default_shutdown_deadline())
     .await;
-  assert!(matches!(result, ShutdownOutcome::Ok { .. }), "{result:?}");
-  assert_eq!(
-    *events.lock().expect("events"),
-    ["flush", "drain"],
-    "the flush must finish before the listener drain starts"
-  );
+  assert!(matches!(result, ShutdownWait::Finished(_)), "{result:?}");
+  assert_eq!(*events.lock().expect("events"), ["flush", "drain"]);
   assert_eq!(fx.logger.count("shutdown_settings_flushed"), 1);
 }
 
-/// A flush that never returns is bounded by the shared pre-close budget,
-/// logged as a warning, and shutdown still closes the database.
 #[tokio::test]
 async fn a_hanging_shell_settings_flush_is_bounded_and_shutdown_still_closes() {
   let fx = make_fixture();
@@ -808,18 +551,14 @@ async fn a_hanging_shell_settings_flush_is_bounded_and_shutdown_still_closes() {
     panic!("expected start");
   };
   let started = Instant::now();
-  let result = lifecycle.request_shutdown(Duration::from_secs(1)).await;
-  assert!(
-    started.elapsed() < Duration::from_secs(2),
-    "the hanging flush is bounded: {:?}",
-    started.elapsed()
-  );
+  let result = lifecycle
+    .request_shutdown(ShutdownAction::Quit, Duration::from_secs(6))
+    .await;
+  assert!(started.elapsed() < Duration::from_secs(5));
   assert!(
     matches!(
       result,
-      ShutdownOutcome::Ok {
-        full_save_ok: Some(true)
-      }
+      ShutdownWait::Finished(ref o) if o.full_save_ok == Some(true)
     ),
     "{result:?}"
   );
@@ -827,10 +566,8 @@ async fn a_hanging_shell_settings_flush_is_bounded_and_shutdown_still_closes() {
   assert!(fx.worker.is_shutdown());
 }
 
-/// A restore still swapping the database defers the whole shutdown: the shell
-/// settings flush must never run against a database a restore owns.
 #[tokio::test]
-async fn a_deferred_shutdown_never_runs_the_shell_settings_flush() {
+async fn a_pending_restore_never_runs_the_shell_settings_flush_early() {
   use rtwiki_lib::features::backup::RestoreGate;
 
   let fx = make_fixture();
@@ -853,30 +590,29 @@ async fn a_deferred_shutdown_never_runs_the_shell_settings_flush() {
     panic!("expected start");
   };
   let held = gate.acquire().await.expect("restore admitted");
-  let deferred = lifecycle.request_shutdown(Duration::from_millis(50)).await;
-  assert!(
-    matches!(deferred, ShutdownOutcome::Deferred { .. }),
-    "{deferred:?}"
+  let pending = lifecycle
+    .request_shutdown(ShutdownAction::Quit, Duration::from_millis(50))
+    .await;
+  assert_eq!(pending, ShutdownWait::TimedOut);
+  assert_eq!(
+    lifecycle.state(),
+    ShutdownState::Pending(PendingReason::RestoreSettling)
   );
-  assert!(
-    !flushed.load(Ordering::SeqCst),
-    "a deferred shutdown must not run the flush"
-  );
+  assert!(!flushed.load(Ordering::SeqCst));
   drop(held);
 
-  // A later attempt completes and does run the hook.
-  let result = lifecycle
-    .request_shutdown(Lifecycle::default_shutdown_deadline())
-    .await;
-  assert!(matches!(result, ShutdownOutcome::Ok { .. }), "{result:?}");
+  let outcome = tokio::time::timeout(
+    Lifecycle::default_shutdown_deadline(),
+    lifecycle.wait_for_any_finished(),
+  )
+  .await
+  .expect("shutdown finishes after restore release");
+  assert_eq!(outcome.action, ShutdownAction::Quit);
   assert!(flushed.load(Ordering::SeqCst));
 }
 
-/// Group B: an admitted backup owner still finishing post-lease bookkeeping
-/// (even when the backup lease itself is free) defers shutdown without closing
-/// `DbWorker`, and a retry once the owner finishes closes cleanly.
 #[tokio::test]
-async fn wait_owners_idle_times_out_without_closing_worker_and_retries_cleanly() {
+async fn wait_owners_idle_keeps_worker_open_until_owner_finishes() {
   use rtwiki_lib::features::backup::BackupGate;
 
   let fx = make_fixture();
@@ -890,42 +626,25 @@ async fn wait_owners_idle_times_out_without_closing_worker_and_retries_cleanly()
   };
   assert!(lifecycle.mark_listener_ready());
 
-  // Hold ONLY an admitted owner guard (not the file lease) to represent
-  // post-lease scheduled bookkeeping (`record_backup_run`).
   let admitted = gate.try_admit_owner().expect("admitted owner");
-  let deferred = lifecycle.request_shutdown(Duration::from_millis(120)).await;
-  assert_eq!(fx.logger.count("shutdown_backup_busy"), 1);
-  assert!(
-    matches!(
-      deferred,
-      ShutdownOutcome::Deferred {
-        restore_in_progress: false
-      }
-    ),
-    "{deferred:?}"
+  let pending = lifecycle
+    .request_shutdown(ShutdownAction::Quit, Duration::from_millis(350))
+    .await;
+  assert_eq!(pending, ShutdownWait::TimedOut);
+  assert_eq!(
+    lifecycle.state(),
+    ShutdownState::Pending(PendingReason::BackupDraining)
   );
-  assert!(
-    !fx.worker.is_shutdown(),
-    "wait_owners_idle timeout must not close DbWorker"
-  );
-  assert!(fx.marker().exists(), "deferred shutdown keeps the marker");
-  assert!(
-    !gate.is_closed(),
-    "uncommitted BackupShutdownBarrier reopens admission on deferral"
-  );
+  assert!(!fx.worker.is_shutdown());
+  assert!(fx.marker().exists());
+  assert!(gate.is_closed());
   drop(admitted);
 
-  let retry = lifecycle.request_shutdown(Duration::from_secs(2)).await;
-  assert!(
-    matches!(
-      retry,
-      ShutdownOutcome::Ok {
-        full_save_ok: Some(true)
-      }
-    ),
-    "{retry:?}"
-  );
-  assert!(gate.is_closed());
+  let settled = tokio::time::timeout(Duration::from_secs(5), lifecycle.wait_for_any_finished())
+    .await
+    .expect("shutdown finishes after backup owner release");
+  assert_eq!(settled.full_save_ok, Some(true), "{settled:?}");
+  assert_eq!(settled.exit_class, ShutdownExitClass::Clean, "{settled:?}");
   assert!(!fx.marker().exists());
   assert!(fx.worker.is_shutdown());
 }

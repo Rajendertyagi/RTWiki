@@ -198,7 +198,7 @@ async fn generated_tokens_are_uuids_and_unique_per_instance() {
   )
   .await;
   assert_eq!(res.status, StatusCode::FORBIDDEN, "{}", res.body);
-  assert!(!state_a.shutdown_signal.is_cancelled());
+  assert!(!state_a.shutdown_intent.is_requested());
 }
 
 #[tokio::test]
@@ -252,7 +252,7 @@ async fn shutdown_wrong_or_missing_token_refused() {
   .await;
   assert_eq!(res.status, StatusCode::FORBIDDEN, "{}", res.body);
   assert_eq!(json_body(&res), json!({"error": "Invalid shutdown token"}));
-  assert!(!fx.state.shutdown_signal.is_cancelled());
+  assert!(!fx.state.shutdown_intent.is_requested());
 
   // Wrong token: same refusal, and the real token never appears.
   let res = send(
@@ -269,7 +269,7 @@ async fn shutdown_wrong_or_missing_token_refused() {
   assert_eq!(res.status, StatusCode::FORBIDDEN);
   assert_eq!(json_body(&res), json!({"error": "Invalid shutdown token"}));
   assert!(!res.body.contains(TOKEN), "token leaked: {}", res.body);
-  assert!(!fx.state.shutdown_signal.is_cancelled());
+  assert!(!fx.state.shutdown_intent.is_requested());
 }
 
 #[tokio::test]
@@ -288,9 +288,10 @@ async fn shutdown_correct_token_fires_signal_and_answers_202() {
   .await;
   assert_eq!(res.status, StatusCode::ACCEPTED, "{}", res.body);
   assert_eq!(res.body, "{\"status\":\"shutting_down\"}");
-  assert!(
-    fx.state.shutdown_signal.is_cancelled(),
-    "the Phase 9 lifecycle signal must have fired"
+  assert_eq!(
+    fx.state.shutdown_intent.snapshot().action,
+    Some(rtwiki_lib::core::shutdown_intent::ShutdownAction::StopServer),
+    "POST /api/shutdown must request StopServer on ShutdownIntent"
   );
 
   // Idempotent, as Bun's coordinator is: a second POST also answers 202.
@@ -327,7 +328,7 @@ async fn shutdown_cross_origin_post_refused_before_token() {
   .await;
   assert_eq!(res.status, StatusCode::FORBIDDEN, "{}", res.body);
   assert_eq!(json_body(&res)["code"], json!("forbidden"));
-  assert!(!fx.state.shutdown_signal.is_cancelled());
+  assert!(!fx.state.shutdown_intent.is_requested());
 }
 
 #[tokio::test]
@@ -343,7 +344,7 @@ async fn shutdown_method_refusals() {
     );
     assert_eq!(json_body(&res), json!({"error": "Method not allowed"}));
   }
-  assert!(!fx.state.shutdown_signal.is_cancelled());
+  assert!(!fx.state.shutdown_intent.is_requested());
 
   // POST on /token has no Bun route: falls through to notFound.
   let res = send(
@@ -356,5 +357,5 @@ async fn shutdown_method_refusals() {
   .await;
   assert_eq!(res.status, StatusCode::NOT_FOUND, "{}", res.body);
   assert_eq!(json_body(&res), json!({"error": "Not found"}));
-  assert!(!fx.state.shutdown_signal.is_cancelled());
+  assert!(!fx.state.shutdown_intent.is_requested());
 }

@@ -421,7 +421,7 @@ async fn post_restore(State(state): State<Arc<AppState>>, req: Request<Body>) ->
       state.config.data_dir.clone(),
       request.filename,
       state.logger.clone(),
-      state.shutdown_signal.clone(),
+      state.shutdown_intent.clone(),
       chrono::Utc::now(),
       Arc::new(RealRestoreFileOps),
       default_restore_deadline(),

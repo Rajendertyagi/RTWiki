@@ -65,6 +65,10 @@ pub(super) struct GateState {
   pub(super) active_worker: Option<Arc<DbWorker>>,
   pub(super) swapping: bool,
   pub(super) last_settlement: Option<RestoreSettlement>,
+  /// Monotonic counter incremented every time a durable `last_settlement` is
+  /// recorded so observers distinguish a new settlement from an identical
+  /// prior value (`GC-C2`).
+  pub(super) settlement_seq: u64,
   /// Exact attempt identity `(operation_id, target_generation)` that produced
   /// `last_settlement` so `wake_completed_last_operation` never wakes a waiter
   /// with another attempt's settlement (`H2`, `R4`).
