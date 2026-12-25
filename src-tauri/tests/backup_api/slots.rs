@@ -416,7 +416,7 @@ async fn caller_cancellation_retains_whole_operation_lease_and_owner_until_compl
 
   drop(held);
   assert!(
-    gate.wait_owners_idle(TIMEOUT).await,
+    gate.wait_owners_idle_passive(TIMEOUT).await,
     "independent owner finishes and decrements admitted_owners"
   );
   assert!(

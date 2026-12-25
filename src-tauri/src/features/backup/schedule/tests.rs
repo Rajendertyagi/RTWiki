@@ -142,11 +142,17 @@ async fn stop_cancels_the_timers_and_wait_idle_returns() {
     data_dir: dir.clone(),
     worker: worker.clone(),
     logger: create_console_logger(),
-    backup_gate: crate::features::backup::backup_gate().clone(),
+    backup_gate: crate::features::backup::BackupGate::new(),
     check_interval: Some(std::time::Duration::from_secs(3_600)),
     kickoff: Some(std::time::Duration::from_secs(3_600)),
   })
   .expect("schedule");
+  // B3: timer ownership is registered BEFORE `tokio::spawn`, so even before
+  // yielding to the executor `wait_idle(ZERO)` observes active timer tasks.
+  assert!(
+    !schedule.wait_idle(std::time::Duration::ZERO).await,
+    "spawned schedule timers must be registered before first poll"
+  );
   schedule.stop();
   assert!(
     schedule.wait_idle(std::time::Duration::from_secs(5)).await,
@@ -154,5 +160,189 @@ async fn stop_cancels_the_timers_and_wait_idle_returns() {
   );
   drop(schedule);
   let _ = worker.close(std::time::Duration::from_secs(5)).await;
+  let _ = std::fs::remove_dir_all(&dir);
+}
+
+async fn bookkeeping_test_lock() -> tokio::sync::MutexGuard<'static, ()> {
+  static LOCK: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
+  LOCK
+    .get_or_init(|| tokio::sync::Mutex::new(()))
+    .lock()
+    .await
+}
+
+/// B4: pause REAL scheduled `record_backup_run` bookkeeping (after the
+/// exclusive file lease has already been dropped), request shutdown, and
+/// verify the database stays open until bookkeeping finishes and persists.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn shutdown_defers_while_real_scheduled_bookkeeping_runs_and_closes_after() {
+  use crate::core::db::DbWorker;
+  use crate::core::logging::create_console_logger;
+  use crate::features::backup::{slot_path, BackupGate, RestoreGate};
+  use crate::shell::lifecycle::{Lifecycle, LifecycleOptions, ShutdownOutcome, StartupOutcome};
+  use std::time::Duration;
+
+  let _serial = bookkeeping_test_lock().await;
+  let dir = std::env::temp_dir().join(format!("rtwiki-schedule-b4-{}", uuid::Uuid::new_v4()));
+  std::fs::create_dir_all(&dir).expect("dir");
+  let worker = Arc::new(
+    DbWorker::start_blocking(
+      dir.join("rtwiki.sqlite"),
+      dir.join("attachments"),
+      create_console_logger(),
+    )
+    .expect("worker"),
+  );
+  let gate = BackupGate::new();
+  let (reached, release) = runner::install_bookkeeping_barrier(dir.clone());
+
+  let mut options = LifecycleOptions::new(
+    dir.clone(),
+    Arc::clone(&worker),
+    create_console_logger(),
+    "127.0.0.1",
+    0,
+  );
+  options.backup_gate = Some(gate.clone());
+  options.restore_gate = Some(RestoreGate::new());
+  options.schedule_check_interval = Some(Duration::from_secs(3_600));
+  options.schedule_kickoff = Some(Duration::from_millis(1));
+
+  let StartupOutcome::Started { lifecycle, .. } = Lifecycle::start(options).await.expect("start")
+  else {
+    panic!("expected lifecycle start");
+  };
+
+  // Wait until the real scheduled backup finished VACUUM + publish, dropped
+  // the exclusive file lease, and entered real `record_backup_run` bookkeeping.
+  tokio::time::timeout(Duration::from_secs(10), reached)
+    .await
+    .expect("scheduled backup reached bookkeeping")
+    .expect("reached signal");
+
+  assert!(
+    gate.wait_idle(Duration::from_millis(20)).await,
+    "exclusive file lease must already be released during post-lease bookkeeping"
+  );
+  assert_eq!(
+    gate.admitted_owners(),
+    1,
+    "admitted owner must remain active during real scheduled bookkeeping"
+  );
+
+  let deferred = lifecycle.request_shutdown(Duration::from_millis(120)).await;
+  assert!(
+    matches!(
+      deferred,
+      ShutdownOutcome::Deferred {
+        restore_in_progress: false
+      }
+    ),
+    "shutdown must defer while real bookkeeping is running: {deferred:?}"
+  );
+  assert!(
+    !worker.is_shutdown(),
+    "database worker must stay open while real bookkeeping is still running"
+  );
+
+  // Let `record_backup_run` finish and close admission so no further slots start.
+  gate.close_admission();
+  release.send(()).expect("release bookkeeping");
+  assert!(
+    gate.wait_owners_idle_passive(Duration::from_secs(5)).await,
+    "bookkeeping finishes cleanly"
+  );
+  assert!(slot_path(&dir, BackupSlot::Daily).is_file());
+  let remaining_due = due_slots(&worker, chrono::Utc::now())
+    .await
+    .expect("due slots");
+  assert!(
+    !remaining_due.contains(&BackupSlot::Daily),
+    "real record_backup_run must have persisted the daily timestamp: {remaining_due:?}"
+  );
+
+  let completed = lifecycle.request_shutdown(Duration::from_secs(5)).await;
+  assert!(
+    matches!(
+      completed,
+      ShutdownOutcome::Ok {
+        full_save_ok: Some(true)
+      }
+    ),
+    "retry after bookkeeping completes must close cleanly: {completed:?}"
+  );
+  assert!(worker.is_shutdown());
+  let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// B5: when all three slots are due, closing admission while slot 1 is
+/// finishing prevents slots 2 and 3 from starting.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn schedule_due_loop_stops_between_slots_when_admission_closes() {
+  use crate::core::db::DbWorker;
+  use crate::core::logging::create_console_logger;
+  use crate::features::backup::{slot_path, BackupGate};
+  use std::time::Duration;
+
+  let _serial = bookkeeping_test_lock().await;
+  let dir = std::env::temp_dir().join(format!("rtwiki-schedule-b5-{}", uuid::Uuid::new_v4()));
+  std::fs::create_dir_all(&dir).expect("dir");
+  let worker = Arc::new(
+    DbWorker::start_blocking(
+      dir.join("rtwiki.sqlite"),
+      dir.join("attachments"),
+      create_console_logger(),
+    )
+    .expect("worker"),
+  );
+  let gate = BackupGate::new();
+  let schedule = start_backup_schedule(BackupScheduleOptions {
+    data_dir: dir.clone(),
+    worker: Arc::clone(&worker),
+    logger: create_console_logger(),
+    backup_gate: gate.clone(),
+    check_interval: Some(Duration::from_secs(3_600)),
+    kickoff: Some(Duration::from_secs(3_600)),
+  })
+  .expect("schedule");
+
+  let (reached, release) = runner::install_bookkeeping_barrier(dir.clone());
+  let run_handle = tokio::spawn(async move {
+    schedule.run_due().await;
+    schedule
+  });
+
+  // Slot 1 (`Daily`) completed its backup and paused at bookkeeping.
+  tokio::time::timeout(Duration::from_secs(10), reached)
+    .await
+    .expect("slot 1 reached bookkeeping")
+    .expect("reached signal");
+
+  // Close admission between slot 1 and slot 2, then let slot 1 finish.
+  gate.close_admission();
+  release.send(()).expect("release slot 1 bookkeeping");
+
+  let schedule = tokio::time::timeout(Duration::from_secs(10), run_handle)
+    .await
+    .expect("run_due finished")
+    .expect("run_due joined");
+  schedule.stop();
+  assert!(schedule.wait_idle(Duration::from_secs(5)).await);
+
+  assert!(
+    slot_path(&dir, BackupSlot::Daily).is_file(),
+    "first due slot must complete"
+  );
+  assert!(
+    !slot_path(&dir, BackupSlot::Weekly).exists(),
+    "second due slot must not start after admission closes between slots"
+  );
+  assert!(
+    !slot_path(&dir, BackupSlot::Monthly).exists(),
+    "third due slot must not start after admission closes between slots"
+  );
+  assert_eq!(gate.admitted_owners(), 0);
+
+  let _ = worker.close(Duration::from_secs(5)).await;
   let _ = std::fs::remove_dir_all(&dir);
 }

@@ -82,6 +82,9 @@ impl Lifecycle {
     // committing or stopping any subsystem (schedule, HTTP listener, DB).
     // Both barriers reopen admission on `Drop` if either times out, so a
     // `Deferred` return never leaves the app in a half-shutdown state.
+    // Group C integration note (`B6`): atomic simultaneous restore+backup
+    // admission closure at shutdown entry belongs to Group C's persistent
+    // shutdown coordinator; do not add a temporary competing admission layer.
     let mut restore_barrier = match self
       .restore_gate
       .begin_shutdown(remaining_until(pre_close_end))
@@ -174,20 +177,32 @@ impl Lifecycle {
     let schedule = self.schedule.lock().ok().and_then(|mut guard| guard.take());
     if let Some(schedule) = schedule {
       schedule.stop();
+      let mut schedule_retired = false;
       loop {
         self.backup_gate.interrupt();
         if schedule
           .wait_idle(remaining_until(pre_close_end).min(INTERRUPT_RETRY))
           .await
         {
+          schedule_retired = true;
           break;
         }
         if remaining_until(pre_close_end).is_zero() {
           self.logger.warn(
-            "Backup schedule did not go idle before shutdown",
-            &[("event", json!("shutdown_schedule_busy"))],
+            "Backup schedule did not confirm retirement before shutdown",
+            &[
+              ("event", json!("shutdown_schedule_busy")),
+              ("retired", json!(false)),
+            ],
           );
           break;
+        }
+      }
+      if !schedule_retired {
+        // Do not treat timeout as confirmed retirement: retain the handle so
+        // Group C's persistent shutdown coordinator can observe it.
+        if let Ok(mut guard) = self.schedule.lock() {
+          *guard = Some(schedule);
         }
       }
     }

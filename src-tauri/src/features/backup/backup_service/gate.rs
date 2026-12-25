@@ -17,16 +17,13 @@
 //!   shutdown sequence therefore take this gate before `DbWorker::close()`,
 //!   interrupting the running VACUUM through its [`InterruptHandle`].
 //!
-//! The gate tracks two things separately because they can outlive each other:
-//! the operation lock (held by the async backup flow) and the running VACUUM
-//! (held by the blocking task itself). A cancelled backup future releases the
-//! lock while `spawn_blocking` keeps the VACUUM running; waiting on the
-//! running count is what still protects the database file in that case. It is
-//! a count, not a flag, because that cancelled VACUUM can overlap the next
-//! backup, and each VACUUM's interrupt handle is registered under its own id so
-//! one finishing cannot clear the other's. The registration is owned by an
-//! [`InterruptGuard`], so a panicking VACUUM cannot leak its handle into the
-//! process-wide gate.
+//! Each backup runs inside an independent admitted owner (`AdmittedBackupGuard`)
+//! that transfers the `'static` exclusive lease (`BackupGuard`) into a single
+//! `spawn_blocking` body covering `VACUUM INTO`, validation, slot publication,
+//! and partial cleanup. Caller cancellation cannot release the lease early.
+//! The gate also tracks running `VACUUM INTO` handles (`VacuumActivity` and
+//! [`InterruptGuard`]) so restore and shutdown can interrupt SQLite cleanly
+//! and never leak an interrupt handle if a blocking task unwinds.
 
 use super::super::restore_service::restore_gate;
 use rusqlite::InterruptHandle;
@@ -61,9 +58,9 @@ struct GateInner {
   /// `send_replace`, never `send`, so zero-receiver updates cannot leave a
   /// stale non-zero count (`R9-F6`).
   owners_tx: watch::Sender<usize>,
-  /// Number of running `VACUUM INTO`s, maintained by the blocking tasks.
-  /// Separate from `lock` because a detached VACUUM can outlive a cancelled
-  /// backup future.
+  /// Number of active `VACUUM INTO` statements, maintained by RAII
+  /// [`VacuumActivity`] guards inside the blocking task so restore and
+  /// shutdown can confirm no read transaction remains open on the DB file.
   vacuum_running: AtomicUsize,
   vacuum_done: Notify,
   next_interrupt_id: AtomicU64,
@@ -281,6 +278,17 @@ impl BackupGate {
         }
       }
     }
+  }
+
+  /// Passively waits until all admitted backup owners have finished
+  /// (`owners == 0`) without interrupting any running `VACUUM INTO`.
+  /// Intended for tests and observers that want the in-flight backup to
+  /// complete normally; restore and shutdown use [`Self::wait_owners_idle`].
+  pub async fn wait_owners_idle_passive(&self, timeout: Duration) -> bool {
+    let mut rx = self.inner.owners_tx.subscribe();
+    tokio::time::timeout(timeout, rx.wait_for(|count| *count == 0))
+      .await
+      .is_ok_and(|res| res.is_ok())
   }
 
   /// Acquires the gate for one backup; serialises concurrent backups.

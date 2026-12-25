@@ -54,10 +54,9 @@ pub mod schedule;
 pub mod validation;
 
 pub use backup_service::{
-  backup_gate, backups_dir_for, create_backup, list_backups, list_pre_preset_snapshots,
-  partial_path_for, run_backup, run_backup_on, run_backup_with_bookkeeping, slot_filename,
-  slot_path, sweep_partial_backups, AdmittedBackupGuard, BackupGate, BackupGuard,
-  BackupShutdownBarrier, VacuumActivity,
+  backup_gate, backups_dir_for, list_backups, list_pre_preset_snapshots, partial_path_for,
+  run_backup, run_backup_on, slot_filename, slot_path, sweep_partial_backups, AdmittedBackupGuard,
+  BackupGate, BackupGuard, BackupShutdownBarrier, VacuumActivity,
 };
 pub use models::{
   BackupCandidate, BackupFailure, BackupOutcome, BackupSlot, BackupSlotFile, BackupSnapshotFile,

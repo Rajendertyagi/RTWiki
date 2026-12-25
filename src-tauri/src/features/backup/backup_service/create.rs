@@ -1,4 +1,4 @@
-use super::super::models::{BackupFailure, BackupOutcome, BackupSlot};
+﻿use super::super::models::{BackupFailure, BackupOutcome, BackupSlot};
 use super::super::validation::quick_check_file;
 use super::gate::{backup_gate, BackupGate, BackupGuard};
 use super::paths::{backups_dir_for, ensure_backups_dir, partial_path_for, slot_path};
@@ -123,6 +123,73 @@ fn open_vacuum_connection(db_path: &Path) -> rusqlite::Result<Connection> {
 /// `gate.is_closed_or_restore_in_progress()` right after `install_interrupt`
 /// (`re-audit H1`, `R3`) to narrow the pre-statement `sqlite3_interrupt` race
 /// alongside the bounded `INTERRUPT_RETRY` loop.
+#[cfg(test)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BackupStageHook {
+  Vacuum,
+  QuickCheck,
+  Rename,
+  PartialCleanup,
+}
+
+#[cfg(test)]
+struct StageBarrier {
+  stage: BackupStageHook,
+  data_dir: PathBuf,
+  reached: tokio::sync::oneshot::Sender<()>,
+  release: std::sync::mpsc::Receiver<()>,
+}
+
+#[cfg(test)]
+static STAGE_BARRIER: std::sync::OnceLock<std::sync::Mutex<Option<StageBarrier>>> =
+  std::sync::OnceLock::new();
+
+#[cfg(test)]
+fn install_stage_barrier(
+  stage: BackupStageHook,
+  data_dir: PathBuf,
+) -> (
+  tokio::sync::oneshot::Receiver<()>,
+  std::sync::mpsc::Sender<()>,
+) {
+  let (reached_tx, reached_rx) = tokio::sync::oneshot::channel();
+  let (release_tx, release_rx) = std::sync::mpsc::channel();
+  let slot = STAGE_BARRIER.get_or_init(|| std::sync::Mutex::new(None));
+  *slot.lock().expect("stage barrier lock") = Some(StageBarrier {
+    stage,
+    data_dir,
+    reached: reached_tx,
+    release: release_rx,
+  });
+  (reached_rx, release_tx)
+}
+
+#[cfg(test)]
+fn maybe_pause_at_stage(stage: BackupStageHook, path: &Path) {
+  let slot = STAGE_BARRIER.get_or_init(|| std::sync::Mutex::new(None));
+  let barrier = {
+    let mut guard = slot.lock().expect("stage barrier lock");
+    if guard
+      .as_ref()
+      .is_some_and(|b| b.stage == stage && path.starts_with(&b.data_dir))
+    {
+      guard.take()
+    } else {
+      None
+    }
+  };
+  if let Some(barrier) = barrier {
+    let _ = barrier.reached.send(());
+    let _ = barrier.release.recv();
+  }
+}
+
+fn cleanup_partial_file(partial: &Path) {
+  #[cfg(test)]
+  maybe_pause_at_stage(BackupStageHook::PartialCleanup, partial);
+  let _ = std::fs::remove_file(partial);
+}
+
 fn vacuum_into_slot(gate: &BackupGate, db_path: &Path, target: &Path) -> rusqlite::Result<()> {
   let conn = open_vacuum_connection(db_path)?;
   let _activity = gate.vacuum_activity();
@@ -135,6 +202,8 @@ fn vacuum_into_slot(gate: &BackupGate, db_path: &Path, target: &Path) -> rusqlit
       None,
     ));
   }
+  #[cfg(test)]
+  maybe_pause_at_stage(BackupStageHook::Vacuum, target);
   let result = conn
     .execute(
       "VACUUM INTO ?1",
@@ -266,7 +335,7 @@ pub async fn run_backup_on(
 /// bookkeeping runs under that guard **after** the blocking body drops the file
 /// lease (`F15`, `R8-5`, `R8-7`, `R10-C1`).
 #[allow(clippy::too_many_arguments)]
-pub async fn run_backup_with_bookkeeping<E, F, Fut>(
+pub(crate) async fn run_backup_with_bookkeeping<E, F, Fut>(
   gate: BackupGate,
   worker: Arc<DbWorker>,
   data_dir: PathBuf,
@@ -346,7 +415,7 @@ where
 /// production): `create_backup` never acquires `BackupGate` itself, and moves
 /// `lease` into **one** `spawn_blocking` body so all filesystem/SQLite work
 /// and synchronous `.partial` cleanup finish before the lease drops (`R10-C1`).
-pub async fn create_backup(
+async fn create_backup(
   worker: Arc<DbWorker>,
   data_dir: PathBuf,
   slot: BackupSlot,
@@ -438,7 +507,7 @@ pub async fn create_backup(
     }
 
     if let Err(err) = vacuum_into_slot(&gate, &db_path, &partial).map_err(CoreError::Database) {
-      let _ = std::fs::remove_file(&partial);
+      cleanup_partial_file(&partial);
       let detail = error_detail(&err);
       log_backup_failure(logger.as_ref(), slot, &detail, error_code(&err));
       let reason = if is_disk_full(&err) {
@@ -452,9 +521,11 @@ pub async fn create_backup(
       });
     }
 
+    #[cfg(test)]
+    maybe_pause_at_stage(BackupStageHook::QuickCheck, &partial);
     let checked = quick_check_file(&partial);
     if let Some((log_detail, code)) = quick_check_failure(checked) {
-      let _ = std::fs::remove_file(&partial);
+      cleanup_partial_file(&partial);
       log_backup_failure(logger.as_ref(), slot, &log_detail, code);
       return Ok(BackupOutcome::Err {
         reason: BackupFailure::WriteFailed,
@@ -462,13 +533,15 @@ pub async fn create_backup(
       });
     }
 
+    #[cfg(test)]
+    maybe_pause_at_stage(BackupStageHook::Rename, &partial);
     if let Err(err) = rename_with_retry(
       &partial,
       &target,
       SLOT_RENAME_ATTEMPTS,
       SLOT_RENAME_RETRY_DELAY,
     ) {
-      let _ = std::fs::remove_file(&partial);
+      cleanup_partial_file(&partial);
       return Ok(rename_failure(logger.as_ref(), slot, err));
     }
 
@@ -499,7 +572,7 @@ mod tests {
   use crate::core::logging::LogContext;
   use std::sync::{Arc, Mutex};
 
-  /// Captures every event as `level|message|key=value …`.
+  /// Captures every event as `level|message|key=value â€¦`.
   #[derive(Clone, Default)]
   struct CapturingLogger {
     events: Arc<Mutex<Vec<String>>>,
@@ -658,5 +731,115 @@ mod tests {
     .expect_err("invalid input is permanent");
     assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
     assert_eq!(calls.get(), 1);
+  }
+
+  async fn stage_test_lock() -> tokio::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
+    LOCK
+      .get_or_init(|| tokio::sync::Mutex::new(()))
+      .lock()
+      .await
+  }
+
+  async fn assert_caller_cancellation_holds_lease_at_stage(stage: BackupStageHook) {
+    use crate::core::logging::create_console_logger;
+
+    let _serial = stage_test_lock().await;
+    let dir = std::env::temp_dir().join(format!("rtwiki-cancel-stage-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).expect("data dir");
+    let worker = Arc::new(
+      DbWorker::start_blocking(
+        dir.join("rtwiki.sqlite"),
+        dir.join("attachments"),
+        create_console_logger(),
+      )
+      .expect("worker"),
+    );
+    let gate = BackupGate::new();
+    let slot = BackupSlot::Daily;
+    let target = slot_path(&dir, slot);
+    let partial = partial_path_for(&dir, slot);
+
+    if stage == BackupStageHook::PartialCleanup {
+      // Force rename_with_retry to fail deterministically so execution enters
+      // synchronous partial-file cleanup under the exclusive lease.
+      std::fs::create_dir_all(&target).expect("blocking target dir");
+    }
+
+    let (reached, release) = install_stage_barrier(stage, dir.clone());
+    let caller = tokio::spawn(run_backup_on(
+      gate.clone(),
+      Arc::clone(&worker),
+      dir.clone(),
+      slot,
+      create_console_logger(),
+    ));
+
+    tokio::time::timeout(Duration::from_secs(10), reached)
+      .await
+      .expect("blocking task reached stage")
+      .expect("stage signal");
+
+    // Cancel the caller future while the blocking body is mid-stage.
+    caller.abort();
+    let _ = caller.await;
+
+    assert_eq!(
+      gate.admitted_owners(),
+      1,
+      "caller cancellation mid-stage must not release admitted owner"
+    );
+    assert!(
+      !gate.wait_idle(Duration::from_millis(20)).await,
+      "caller cancellation mid-stage must not release the exclusive backup lease"
+    );
+    if stage == BackupStageHook::PartialCleanup {
+      assert!(
+        partial.exists(),
+        "partial file must still exist while paused before cleanup"
+      );
+    }
+
+    release.send(()).expect("release stage barrier");
+    assert!(
+      gate.wait_owners_idle_passive(Duration::from_secs(10)).await,
+      "independent owner must finish cleanly after release"
+    );
+    assert!(
+      gate.wait_idle(Duration::from_millis(50)).await,
+      "exclusive lease must be released once the blocking body completes"
+    );
+    assert!(
+      !partial.exists(),
+      "partial file must not remain after completion"
+    );
+    if stage == BackupStageHook::PartialCleanup {
+      assert!(target.is_dir(), "failed rename leaves target untouched");
+    } else {
+      assert!(target.is_file(), "completed backup slot file must exist");
+    }
+
+    let _ = worker.close(Duration::from_secs(5)).await;
+    let _ = std::fs::remove_dir_all(&dir);
+  }
+
+  #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+  async fn caller_cancellation_during_vacuum_retains_lease_until_completion() {
+    assert_caller_cancellation_holds_lease_at_stage(BackupStageHook::Vacuum).await;
+  }
+
+  #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+  async fn caller_cancellation_during_quick_check_retains_lease_until_completion() {
+    assert_caller_cancellation_holds_lease_at_stage(BackupStageHook::QuickCheck).await;
+  }
+
+  #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+  async fn caller_cancellation_during_rename_retains_lease_until_completion() {
+    assert_caller_cancellation_holds_lease_at_stage(BackupStageHook::Rename).await;
+  }
+
+  #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+  async fn caller_cancellation_during_partial_cleanup_retains_lease_until_cleanup_finishes() {
+    assert_caller_cancellation_holds_lease_at_stage(BackupStageHook::PartialCleanup).await;
   }
 }

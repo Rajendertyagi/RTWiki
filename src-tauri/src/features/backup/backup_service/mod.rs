@@ -39,7 +39,8 @@ mod gate;
 mod paths;
 mod space;
 
-pub use create::{create_backup, run_backup, run_backup_on, run_backup_with_bookkeeping};
+pub(crate) use create::run_backup_with_bookkeeping;
+pub use create::{run_backup, run_backup_on};
 pub use gate::{
   backup_gate, AdmittedBackupGuard, BackupGate, BackupGuard, BackupShutdownBarrier, InterruptGuard,
   VacuumActivity, INTERRUPT_RETRY,

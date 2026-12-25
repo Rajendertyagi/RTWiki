@@ -17,23 +17,33 @@ use tokio_util::sync::CancellationToken;
 /// wait for an in-flight scheduled backup before closing the database and the
 /// logger. Without that wait the run's final `record_backup_run` fails against
 /// a closed database and its error log goes into a closed logger.
-pub(super) struct Activity {
+struct ActivityInner {
   active: AtomicUsize,
   idle: Notify,
+}
+
+pub(super) struct Activity {
+  inner: Arc<ActivityInner>,
 }
 
 impl Activity {
   pub(super) fn new() -> Self {
     Self {
-      active: AtomicUsize::new(0),
-      idle: Notify::new(),
+      inner: Arc::new(ActivityInner {
+        active: AtomicUsize::new(0),
+        idle: Notify::new(),
+      }),
     }
   }
 
-  /// Counts one run/timer wake as active until the guard drops.
-  pub(super) fn enter(&self) -> ActiveRun<'_> {
-    self.active.fetch_add(1, Ordering::SeqCst);
-    ActiveRun { activity: self }
+  /// Counts one run or spawned timer task as active until the owned guard
+  /// drops. Registering **before** `tokio::spawn` ensures `wait_idle` can
+  /// never observe `0` before a newly spawned timer task gets its first poll.
+  pub(super) fn enter(&self) -> ActiveRun {
+    self.inner.active.fetch_add(1, Ordering::SeqCst);
+    ActiveRun {
+      inner: Arc::clone(&self.inner),
+    }
   }
 
   /// Waits until nothing is active, at most `timeout`.
@@ -44,10 +54,10 @@ impl Activity {
       // await cannot be lost. `enable` is what registers: `notified()` alone
       // does nothing until the future is polled, and `notify_waiters` wakes
       // only waiters registered at the time of the call.
-      let notified = self.idle.notified();
+      let notified = self.inner.idle.notified();
       tokio::pin!(notified);
       notified.as_mut().enable();
-      if self.active.load(Ordering::SeqCst) == 0 {
+      if self.inner.active.load(Ordering::SeqCst) == 0 {
         return true;
       }
       if tokio::time::timeout_at(deadline, notified).await.is_err() {
@@ -57,14 +67,62 @@ impl Activity {
   }
 }
 
-pub(super) struct ActiveRun<'a> {
-  activity: &'a Activity,
+pub(super) struct ActiveRun {
+  inner: Arc<ActivityInner>,
 }
 
-impl Drop for ActiveRun<'_> {
+impl Drop for ActiveRun {
   fn drop(&mut self) {
-    self.activity.active.fetch_sub(1, Ordering::SeqCst);
-    self.activity.idle.notify_waiters();
+    self.inner.active.fetch_sub(1, Ordering::SeqCst);
+    self.inner.idle.notify_waiters();
+  }
+}
+
+#[cfg(test)]
+struct BookkeepingBarrier {
+  data_dir: PathBuf,
+  reached: tokio::sync::oneshot::Sender<()>,
+  release: tokio::sync::oneshot::Receiver<()>,
+}
+
+#[cfg(test)]
+static BOOKKEEPING_BARRIER: std::sync::OnceLock<std::sync::Mutex<Option<BookkeepingBarrier>>> =
+  std::sync::OnceLock::new();
+
+#[cfg(test)]
+pub(super) fn install_bookkeeping_barrier(
+  data_dir: PathBuf,
+) -> (
+  tokio::sync::oneshot::Receiver<()>,
+  tokio::sync::oneshot::Sender<()>,
+) {
+  let (reached_tx, reached_rx) = tokio::sync::oneshot::channel();
+  let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+  let slot = BOOKKEEPING_BARRIER.get_or_init(|| std::sync::Mutex::new(None));
+  *slot.lock().expect("bookkeeping barrier lock") = Some(BookkeepingBarrier {
+    data_dir,
+    reached: reached_tx,
+    release: release_rx,
+  });
+  (reached_rx, release_tx)
+}
+
+#[cfg(test)]
+async fn maybe_pause_bookkeeping(data_dir: &std::path::Path) {
+  let barrier = {
+    let mut guard = BOOKKEEPING_BARRIER
+      .get_or_init(|| std::sync::Mutex::new(None))
+      .lock()
+      .expect("bookkeeping barrier lock");
+    if guard.as_ref().is_some_and(|b| b.data_dir == data_dir) {
+      guard.take()
+    } else {
+      None
+    }
+  };
+  if let Some(barrier) = barrier {
+    let _ = barrier.reached.send(());
+    let _ = barrier.release.await;
   }
 }
 
@@ -85,6 +143,7 @@ struct ScheduleInner {
 impl ScheduleInner {
   /// Runs any due slots now. Never overlaps itself and never rejects.
   async fn run_due(&self) {
+    let _active = self.activity.enter();
     let _guard = match self.gate.try_lock() {
       Ok(guard) => guard,
       Err(_) => {
@@ -111,6 +170,8 @@ impl ScheduleInner {
       if self.backup_gate.is_closed() || self.stop.is_cancelled() {
         return;
       }
+      #[cfg(test)]
+      let bookkeeping_data_dir = self.data_dir.clone();
       match run_backup_with_bookkeeping(
         self.backup_gate.clone(),
         Arc::clone(&self.worker),
@@ -118,10 +179,12 @@ impl ScheduleInner {
         slot,
         Arc::clone(&self.logger),
         Some(self.stop.clone()),
-        |worker, slot| async move {
+        move |worker, slot| async move {
           // Stamped only on success, inside the admitted backup owner after
           // the blocking body drops the file lease so shutdown's
           // `wait_owners_idle` drains bookkeeping before closing `DbWorker`.
+          #[cfg(test)]
+          maybe_pause_bookkeeping(&bookkeeping_data_dir).await;
           settings_service::record_backup_run(&worker, slot.as_str())
             .await
             .map(|_| ())
@@ -264,13 +327,15 @@ pub fn start_backup_schedule(options: BackupScheduleOptions) -> Option<BackupSch
     activity: Activity::new(),
   });
 
-  // Kickoff timer: one run shortly after startup. The handle is dropped on
-  // purpose: the task is detached and ends via `stop`/`activity`.
+  // Kickoff timer: one run shortly after startup. Ownership is registered
+  // BEFORE `tokio::spawn` and retained until the task actually exits, so
+  // `wait_idle` can never observe 0 before the task's first poll.
   {
     let inner = inner.clone();
     let stop = stop.clone();
+    let active = inner.activity.enter();
     tokio::spawn(async move {
-      let _active = inner.activity.enter();
+      let _active = active;
       tokio::select! {
         _ = stop.cancelled() => return,
         _ = tokio::time::sleep(kickoff) => {}
@@ -280,15 +345,15 @@ pub fn start_backup_schedule(options: BackupScheduleOptions) -> Option<BackupSch
   }
 
   // Periodic check, like `setInterval`: first run after one interval.
+  // Ownership is registered BEFORE `tokio::spawn` and held for the task's
+  // entire lifetime until `stop` causes it to exit.
   {
     let inner = inner.clone();
     let stop = stop.clone();
+    let active = inner.activity.enter();
     tokio::spawn(async move {
+      let _active = active;
       loop {
-        // Counted across the sleep and the run: after `stop`, the sleep
-        // cancels at once and the count drops, so `wait_idle` never misses
-        // a run that is about to start.
-        let _active = inner.activity.enter();
         tokio::select! {
           _ = stop.cancelled() => return,
           _ = tokio::time::sleep(check_interval) => {}
