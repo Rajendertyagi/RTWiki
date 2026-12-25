@@ -43,6 +43,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
       - name: Set up Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
@@ -55,6 +57,9 @@ jobs:
       - name: Check app version consistency
         run: bun scripts/ci/app-version.ts
       - name: Check production file sizes and Rust test separation
+        env:
+          GITHUB_BASE_REF: ${{ github.base_ref }}
+          GITHUB_EVENT_BEFORE: ${{ github.event.before }}
         run: bun scripts/ci/check-file-sizes.ts
       # Must run before `build:web`, which regenerates diagram-runtime.js and
       # would mask drift in the committed generated source.

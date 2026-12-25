@@ -4,33 +4,40 @@
  *
  * Rules enforced on every production file under `src/` (.ts/.tsx) and
  * `src-tauri/src/` (.rs):
- * 1. Maximum 500 non-comment, non-blank code lines.
+ * 1. Maximum 500 non-comment, non-blank code lines (conservative stateless
+ *    per-line counter immune to multiline raw strings / template literals).
  * 2. Production `.rs` files must not embed inline `#[cfg(test)] mod <name> {`
  *    blocks (use feature-local `tests.rs` or `tests/` via `#[cfg(test)] mod tests;`).
+ * 3. Every exempted Rust test file (`tests.rs` or `tests/**`) under
+ *    `src-tauri/src/` must be gated by `#[cfg(test)] mod tests;` in its parent.
  *
- * Pre-existing legacy debt is recorded in `LEGACY_BASELINE` capped at each
- * file's current size:
- * - No new exemptions may be added for new files.
- * - Grandfathered files must not grow above their recorded ceiling.
+ * Pre-existing legacy debt is recorded in `scripts/ci/file-size-baseline.json`
+ * and ratcheted against Git history:
+ * - No new exemptions may be added or restored.
+ * - Neither `maxCodeLines` nor `maxInlineTestLines` may increase.
  * - Resolved exemptions must be permanently removed (stale entries fail CI).
  *
  * Usage:
- *   bun scripts/ci/check-file-sizes.ts
+ *   bun scripts/ci/check-file-sizes.ts [--base <git-ref>]
  */
-import { readdirSync, readFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { join, relative } from 'node:path'
 
 export const MAX_PRODUCTION_CODE_LINES = 500
+export const BASELINE_RELATIVE_PATH = 'scripts/ci/file-size-baseline.json'
 
 export interface LegacyBaselineEntry {
   readonly maxCodeLines?: number
-  readonly allowInlineTests?: boolean
+  readonly maxInlineTestLines?: number
 }
+
+export type LegacyBaseline = Readonly<Record<string, LegacyBaselineEntry>>
 
 export interface FileMeasurement {
   readonly path: string
   readonly codeLines: number
-  readonly hasInlineRustTests: boolean
+  readonly inlineRustTestLines: number
 }
 
 /**
@@ -42,183 +49,249 @@ export const GENERATED_PRODUCTION_FILES: ReadonlySet<string> = new Set([
   'src/web/features/code/dom-completion-data.ts'
 ])
 
-/**
- * Shrinking legacy debt baseline recorded at commit 4d5f628 (2026-12-25).
- * Remove entries permanently as each file is modularized or has its inline
- * Rust test module extracted.
- */
-export const LEGACY_BASELINE: Readonly<Record<string, LegacyBaselineEntry>> = {
-  // TypeScript legacy files (> 500 code lines)
-  'src/web/App.tsx': { maxCodeLines: 1130 },
-  'src/web/config/index.ts': { maxCodeLines: 978 },
-  'src/web/features/file-note/document-viewer.tsx': { maxCodeLines: 657 },
-  'src/web/features/file-note/file-note-workspace.tsx': { maxCodeLines: 916 },
-  'src/web/features/markdown/markdown-workspace.tsx': { maxCodeLines: 611 },
-  'src/web/features/pages/page-workspace.tsx': { maxCodeLines: 545 },
-  'src/web/features/rich-editor/blocks/diagram-render.ts': { maxCodeLines: 617 },
-  'src/web/features/rich-editor/insert-blocks.ts': { maxCodeLines: 509 },
-  'src/web/features/rich-editor/rich-editor.tsx': { maxCodeLines: 551 },
-  'src/web/features/settings/settings-workspace.tsx': { maxCodeLines: 857 },
-  'src/web/features/sidebar/page-tree.tsx': { maxCodeLines: 793 },
-  'src/web/features/sidebar/wb-tree-host.ts': { maxCodeLines: 1269 },
-  'src/web/features/theme-showcase/theme-showcase.tsx': { maxCodeLines: 625 },
-  'src/web/features/trash/trash-view.tsx': { maxCodeLines: 534 },
-  'src/web/features/visual-pages/mermaid-workspace.tsx': { maxCodeLines: 556 },
-  'src/web/hooks/use-pages-controller.ts': { maxCodeLines: 577 },
-
-  // Rust legacy files (> 500 code lines and/or inline `#[cfg(test)] mod ... {`)
-  'src-tauri/src/core/db/checkpoint.rs': { allowInlineTests: true },
-  'src-tauri/src/core/db/migrations/mod.rs': { allowInlineTests: true },
-  'src-tauri/src/core/db/migrations/schema.rs': { allowInlineTests: true },
-  'src-tauri/src/core/db/pragmas.rs': { allowInlineTests: true },
-  'src-tauri/src/desktop/backend.rs': { maxCodeLines: 554, allowInlineTests: true },
-  'src-tauri/src/desktop/health.rs': { allowInlineTests: true },
-  'src-tauri/src/desktop/lifecycle.rs': { allowInlineTests: true },
-  'src-tauri/src/desktop/logging.rs': { allowInlineTests: true },
-  'src-tauri/src/desktop/panic_hook.rs': { allowInlineTests: true },
-  'src-tauri/src/desktop/settings.rs': { allowInlineTests: true },
-  'src-tauri/src/desktop/state.rs': { allowInlineTests: true },
-  'src-tauri/src/desktop/window.rs': { allowInlineTests: true },
-  'src-tauri/src/documents/anydoc/markdown.rs': { allowInlineTests: true },
-  'src-tauri/src/documents/detect/cfb.rs': { allowInlineTests: true },
-  'src-tauri/src/documents/detect/magic.rs': { allowInlineTests: true },
-  'src-tauri/src/documents/detect/zip_detect.rs': { allowInlineTests: true },
-  'src-tauri/src/documents/odg.rs': { allowInlineTests: true },
-  'src-tauri/src/documents/worker/job.rs': { allowInlineTests: true },
-  'src-tauri/src/documents/worker/pool.rs': { maxCodeLines: 636 },
-  'src-tauri/src/documents/worker/process.rs': { allowInlineTests: true },
-  'src-tauri/src/features/attachments/repo.rs': { maxCodeLines: 711, allowInlineTests: true },
-  'src-tauri/src/features/attachments/routes/read.rs': { allowInlineTests: true },
-  'src-tauri/src/features/attachments/routes/upload.rs': { allowInlineTests: true },
-  'src-tauri/src/features/attachments/service/retention.rs': { allowInlineTests: true },
-
-  'src-tauri/src/features/backup/backup_service/space.rs': { allowInlineTests: true },
-  'src-tauri/src/features/backup/restore_service/generation.rs': { allowInlineTests: true },
-  'src-tauri/src/features/backup/restore_service/perform.rs': {
-    maxCodeLines: 933,
-    allowInlineTests: true
-  },
-  'src-tauri/src/features/backup/routes.rs': { allowInlineTests: true },
-  'src-tauri/src/features/backup/schedule/runner.rs': { allowInlineTests: true },
-  'src-tauri/src/features/backup/validation.rs': { allowInlineTests: true },
-  'src-tauri/src/features/import/pipeline/commit.rs': {
-    maxCodeLines: 506,
-    allowInlineTests: true
-  },
-  'src-tauri/src/features/import/pipeline/detect.rs': { allowInlineTests: true },
-  'src-tauri/src/features/import/pipeline/prepare.rs': { allowInlineTests: true },
-  'src-tauri/src/features/import/routes/fields.rs': { allowInlineTests: true },
-  'src-tauri/src/features/import/routes/handlers_import.rs': {
-    maxCodeLines: 684,
-    allowInlineTests: true
-  },
-  'src-tauri/src/features/import/routes/multipart.rs': { allowInlineTests: true },
-  'src-tauri/src/features/import/service.rs': { allowInlineTests: true },
-  'src-tauri/src/features/pages/models/stored_json.rs': { allowInlineTests: true },
-  'src-tauri/src/features/pages/models/text.rs': { allowInlineTests: true },
-  'src-tauri/src/features/schedule/presets.rs': { allowInlineTests: true },
-  'src-tauri/src/features/schedule/snapshot.rs': { allowInlineTests: true },
-  'src-tauri/src/features/settings/repo/generation.rs': { allowInlineTests: true },
-  'src-tauri/src/features/system/diagnostics/rate_limit.rs': { allowInlineTests: true },
-  'src-tauri/src/features/system/shutdown.rs': { allowInlineTests: true },
-  'src-tauri/src/geom.rs': { maxCodeLines: 627, allowInlineTests: true },
-  'src-tauri/src/http/middleware/headers.rs': { allowInlineTests: true },
-  'src-tauri/src/http/middleware/host.rs': { allowInlineTests: true },
-  'src-tauri/src/http/middleware/origin.rs': { allowInlineTests: true },
-  'src-tauri/src/http/mod.rs': { allowInlineTests: true },
-  'src-tauri/src/http/query.rs': { allowInlineTests: true },
-  'src-tauri/src/lib.rs': { allowInlineTests: true },
-  'src-tauri/src/shell/backend/listener.rs': { allowInlineTests: true },
-  'src-tauri/src/shell/browser_mode.rs': { allowInlineTests: true },
-  'src-tauri/src/shell/cli.rs': { allowInlineTests: true },
-  'src-tauri/src/shell/markers.rs': { allowInlineTests: true },
-  'src-tauri/src/shell/startup.rs': { allowInlineTests: true }
-}
-
-const TEST_ONLY_PATH_PATTERN = /(^|\/)tests\.rs$|\/(tests|__tests__)\/|\.(test|spec)\.tsx?$/
-const INLINE_RUST_TEST_MOD_PATTERN =
-  /#\[cfg\(test\)\](?:\s*#\[[^\]]+\]|\s*\/\/[^\r\n]*|\s)*mod\s+[A-Za-z0-9_]+\s*\{/
+const RUST_TEST_ONLY_PATH_PATTERN = /(^|\/)tests\.rs$|\/tests\//
+const TS_TEST_ONLY_PATH_PATTERN = /\/(tests|__tests__)\/|\.(test|spec)\.tsx?$/
+const CFG_TEST_ATTR_PATTERN = /#\[\s*cfg\s*\(\s*test\s*\)\s*\]/
+const ATTRIBUTE_ONLY_PATTERN = /^(?:#\[[^\]]+\]\s*)+$/
+const INLINE_MOD_OPEN_PATTERN =
+  /^(?:#\[[^\]]+\]\s*)*(?:pub(?:\s*\([^)]*\))?\s+)?mod\s+[A-Za-z_][A-Za-z0-9_]*\s*\{/
+const EXTERNAL_TESTS_MOD_PATTERN = /^(?:pub(?:\s*\([^)]*\))?\s+)?mod\s+tests\s*;/
+const ZERO_SHA = /^0+$/
 
 /** Returns true when `relativePath` (POSIX slashes) is a dedicated test-only file. */
 export function isTestOnlyFile(relativePath: string): boolean {
-  return TEST_ONLY_PATH_PATTERN.test(relativePath)
+  if (relativePath.endsWith('.rs')) {
+    return RUST_TEST_ONLY_PATH_PATTERN.test(relativePath)
+  }
+  return TS_TEST_ONLY_PATH_PATTERN.test(relativePath)
 }
 
 /**
- * Deterministic non-comment, non-blank code-line counter for Rust and TypeScript.
- * Strips `//` line comments and `/* ... *\/` block comments (supporting nested
- * Rust block comments) while preserving string literals.
+ * Conservative stateless per-line comment/blank classifier for Rust and TypeScript.
+ * Deliberately keeps zero cross-line block-comment state so multiline Rust raw
+ * strings (`r#"..."#`) or JS/TS template literals containing `/*` can never
+ * suppress line counting for the rest of a file.
  */
-export function countCodeLines(source: string, isRust: boolean): number {
-  const lines = source.split(/\r?\n/)
-  let blockDepth = 0
-  let count = 0
+export function isCommentOnlyLine(trimmed: string): boolean {
+  if (trimmed.length === 0) return true
+  if (trimmed.startsWith('//')) return true
+  if (trimmed === '*' || trimmed.startsWith('* ') || trimmed.startsWith('*\t')) return true
+  if (trimmed === '*/') return true
 
-  for (const line of lines) {
+  // Single-line block-comment stripping (zero cross-line state): handles nested
+  // `/* outer /* inner */ */` while still counting `/* a */ code() /* b */`.
+  if (trimmed.startsWith('/*')) {
     let i = 0
-    let hasCode = false
-    let inString = false
-    let stringQuote = ''
-
-    while (i < line.length) {
-      const ch = line[i]
-      const next = i + 1 < line.length ? line[i + 1] : ''
-
-      if (blockDepth > 0) {
-        if (isRust && ch === '/' && next === '*') {
-          blockDepth += 1
+    let depth = 0
+    while (i < trimmed.length) {
+      const ch = trimmed[i]
+      const next = i + 1 < trimmed.length ? trimmed[i + 1] : ''
+      if (depth > 0) {
+        if (ch === '/' && next === '*') {
+          depth += 1
           i += 2
           continue
         }
         if (ch === '*' && next === '/') {
-          blockDepth -= 1
+          depth -= 1
           i += 2
           continue
         }
         i += 1
         continue
-      }
-
-      if (inString) {
-        hasCode = true
-        if (ch === '\\' && i + 1 < line.length) {
-          i += 2
-          continue
-        }
-        if (ch === stringQuote) {
-          inString = false
-        }
-        i += 1
-        continue
-      }
-
-      if (ch === '/' && next === '/') {
-        break
       }
       if (ch === '/' && next === '*') {
-        blockDepth += 1
+        depth = 1
         i += 2
         continue
       }
-      if (ch === '"' || (!isRust && (ch === "'" || ch === '`'))) {
-        inString = true
-        stringQuote = ch
-        hasCode = true
-        i += 1
-        continue
+      if (ch === '/' && next === '/') {
+        return true
       }
       if (ch !== ' ' && ch !== '\t' && ch !== '\r') {
-        hasCode = true
+        return false
       }
       i += 1
     }
+    return true
+  }
 
-    if (hasCode) {
+  return false
+}
+
+/**
+ * Deterministic non-comment, non-blank code-line counter for Rust and TypeScript.
+ */
+export function countCodeLines(source: string): number {
+  let count = 0
+  for (const line of source.split(/\r?\n/)) {
+    if (!isCommentOnlyLine(line.trim())) {
       count += 1
     }
   }
-
   return count
+}
+
+/**
+ * If `line` has a Rust raw string starting at `idx` (`r"..."`, `r#"..."#`, etc.),
+ * returns the index immediately after its closing delimiter on the same line
+ * (or `line.length` if it continues onto the next line). Otherwise returns -1.
+ */
+function skipRustRawString(line: string, idx: number): number {
+  if (line[idx] !== 'r') return -1
+  if (idx > 0 && /[A-Za-z0-9_]/.test(line[idx - 1])) return -1
+  let j = idx + 1
+  let hashes = 0
+  while (j < line.length && line[j] === '#') {
+    hashes += 1
+    j += 1
+  }
+  if (j >= line.length || line[j] !== '"') return -1
+  const closer = `"${'#'.repeat(hashes)}`
+  const closeIdx = line.indexOf(closer, j + 1)
+  return closeIdx === -1 ? line.length : closeIdx + closer.length
+}
+
+function stripLineComment(line: string): string {
+  let inString = false
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i]
+    const next = i + 1 < line.length ? line[i + 1] : ''
+    if (inString) {
+      if (ch === '\\' && i + 1 < line.length) {
+        i += 1
+        continue
+      }
+      if (ch === '"') {
+        inString = false
+      }
+      continue
+    }
+    const afterRaw = skipRustRawString(line, i)
+    if (afterRaw !== -1) {
+      i = afterRaw - 1
+      continue
+    }
+    if (ch === '/' && next === '/') {
+      return line.slice(0, i)
+    }
+    if (ch === '"') {
+      inString = true
+    }
+  }
+  return line
+}
+
+function countBraceDelta(codeLine: string): number {
+  let delta = 0
+  let inString = false
+  for (let i = 0; i < codeLine.length; i += 1) {
+    const ch = codeLine[i]
+    if (inString) {
+      if (ch === '\\' && i + 1 < codeLine.length) {
+        i += 1
+        continue
+      }
+      if (ch === '"') {
+        inString = false
+      }
+      continue
+    }
+    const afterRaw = skipRustRawString(codeLine, i)
+    if (afterRaw !== -1) {
+      i = afterRaw - 1
+      continue
+    }
+    if (ch === '"') {
+      inString = true
+      continue
+    }
+    if (ch === "'" && i + 2 < codeLine.length) {
+      if (codeLine[i + 1] === '\\' && i + 3 < codeLine.length && codeLine[i + 3] === "'") {
+        i += 3
+        continue
+      }
+      if (codeLine[i + 2] === "'") {
+        i += 2
+        continue
+      }
+    }
+    if (ch === '{') delta += 1
+    else if (ch === '}') delta -= 1
+  }
+  return delta
+}
+
+/**
+ * Counts non-comment, non-blank code lines inside inline `#[cfg(test)] mod <name> { ... }`
+ * blocks in a Rust file. Supports whitespace inside `#[cfg( test )]`, intervening attributes,
+ * and visibility qualifiers such as `pub(crate) mod tests {`.
+ * Returns 0 when only external `#[cfg(test)] mod tests;` declarations or non-module items exist.
+ */
+export function countInlineRustTestLines(source: string): number {
+  const lines = source.split(/\r?\n/)
+  let pendingCfgTest = false
+  let inTestMod = false
+  let braceDepth = 0
+  let inlineLines = 0
+
+  for (const line of lines) {
+    const trimmed = line.trim()
+    const isComment = isCommentOnlyLine(trimmed)
+
+    if (inTestMod) {
+      if (!isComment) {
+        inlineLines += 1
+      }
+      const codePart = stripLineComment(line)
+      braceDepth += countBraceDelta(codePart)
+      if (braceDepth <= 0) {
+        inTestMod = false
+        braceDepth = 0
+      }
+      continue
+    }
+
+    if (isComment) continue
+
+    const codePart = stripLineComment(line).trim()
+    if (codePart.length === 0) continue
+
+    if (CFG_TEST_ATTR_PATTERN.test(codePart)) {
+      const afterCfg = codePart.replace(CFG_TEST_ATTR_PATTERN, '').trim()
+      if (INLINE_MOD_OPEN_PATTERN.test(afterCfg)) {
+        inlineLines += 1
+        braceDepth = countBraceDelta(afterCfg)
+        if (braceDepth > 0) {
+          inTestMod = true
+        }
+        pendingCfgTest = false
+      } else if (afterCfg.length === 0 || ATTRIBUTE_ONLY_PATTERN.test(afterCfg)) {
+        pendingCfgTest = true
+      } else {
+        pendingCfgTest = false
+      }
+      continue
+    }
+
+    if (pendingCfgTest) {
+      if (ATTRIBUTE_ONLY_PATTERN.test(codePart)) {
+        continue
+      }
+      if (INLINE_MOD_OPEN_PATTERN.test(codePart)) {
+        inlineLines += 1
+        braceDepth = countBraceDelta(codePart)
+        if (braceDepth > 0) {
+          inTestMod = true
+        }
+        pendingCfgTest = false
+        continue
+      }
+      pendingCfgTest = false
+    }
+  }
+
+  return inlineLines
 }
 
 /**
@@ -226,7 +299,201 @@ export function countCodeLines(source: string, isRust: boolean): number {
  * External declarations like `#[cfg(test)] mod tests;` return false.
  */
 export function hasInlineRustTestModule(source: string): boolean {
-  return INLINE_RUST_TEST_MOD_PATTERN.test(source)
+  return countInlineRustTestLines(source) > 0
+}
+
+/**
+ * Verifies that a parent Rust module declares `mod tests;` gated by `#[cfg(test)]`
+ * and contains no ungated `mod tests;` declaration.
+ */
+export function hasCfgTestGatedExternalTestsMod(parentSource: string): boolean {
+  const lines = parentSource.split(/\r?\n/)
+  let pendingCfgTest = false
+  let foundGated = false
+
+  for (const line of lines) {
+    const trimmed = line.trim()
+    if (isCommentOnlyLine(trimmed)) continue
+
+    const codePart = stripLineComment(line).trim()
+    if (codePart.length === 0) continue
+
+    if (CFG_TEST_ATTR_PATTERN.test(codePart)) {
+      const afterCfg = codePart.replace(CFG_TEST_ATTR_PATTERN, '').trim()
+      if (EXTERNAL_TESTS_MOD_PATTERN.test(afterCfg)) {
+        foundGated = true
+        pendingCfgTest = false
+      } else if (afterCfg.length === 0 || ATTRIBUTE_ONLY_PATTERN.test(afterCfg)) {
+        pendingCfgTest = true
+      } else {
+        pendingCfgTest = false
+      }
+      continue
+    }
+
+    if (pendingCfgTest) {
+      if (ATTRIBUTE_ONLY_PATTERN.test(codePart)) {
+        continue
+      }
+      if (EXTERNAL_TESTS_MOD_PATTERN.test(codePart)) {
+        foundGated = true
+        pendingCfgTest = false
+        continue
+      }
+      pendingCfgTest = false
+      continue
+    }
+
+    if (EXTERNAL_TESTS_MOD_PATTERN.test(codePart)) {
+      return false
+    }
+  }
+
+  return foundGated
+}
+
+/**
+ * Verifies that every exempted Rust test file (`tests.rs` or `tests/**`) under
+ * `src-tauri/src/` is gated by `#[cfg(test)] mod tests;` in its parent module.
+ */
+export function verifyRustTestFileGating(
+  repoRoot: string,
+  testFileRelPaths: readonly string[]
+): string[] {
+  const violations: string[] = []
+  const parentDirs = new Set<string>()
+
+  for (const relPath of testFileRelPaths) {
+    if (!relPath.startsWith('src-tauri/src/') || !relPath.endsWith('.rs')) continue
+    const singleMatch = relPath.match(/^(.+)\/tests\.rs$/)
+    if (singleMatch) {
+      parentDirs.add(singleMatch[1])
+      continue
+    }
+    const dirMatch = relPath.match(/^(.+?)\/tests\/.+$/)
+    if (dirMatch) {
+      parentDirs.add(dirMatch[1])
+    }
+  }
+
+  for (const parentDir of [...parentDirs].sort()) {
+    const candidates = [
+      `${parentDir}/mod.rs`,
+      `${parentDir}.rs`,
+      ...(parentDir === 'src-tauri/src' ? ['src-tauri/src/lib.rs', 'src-tauri/src/main.rs'] : [])
+    ]
+    const parentRel = candidates.find((candidate) => existsSync(join(repoRoot, candidate)))
+    if (!parentRel) {
+      violations.push(
+        `${parentDir}/tests: exempted Rust test module has no parent module declaring #[cfg(test)] mod tests;`
+      )
+      continue
+    }
+    const parentSource = readFileSync(join(repoRoot, parentRel), 'utf8')
+    if (!hasCfgTestGatedExternalTestsMod(parentSource)) {
+      violations.push(
+        `${parentRel}: exempted Rust test module under ${parentDir}/tests is not gated by #[cfg(test)] mod tests;`
+      )
+    }
+  }
+
+  return violations
+}
+
+/**
+ * Validates the runtime schema of `scripts/ci/file-size-baseline.json` so malformed
+ * values, unknown fields, empty entries, or out-of-range ceilings cannot bypass checks.
+ */
+export function validateBaselineSchema(
+  raw: unknown,
+  maxLines: number = MAX_PRODUCTION_CODE_LINES
+): string[] {
+  const violations: string[] = []
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+    return [`${BASELINE_RELATIVE_PATH}: root must be a JSON object`]
+  }
+
+  for (const [path, entry] of Object.entries(raw as Record<string, unknown>)) {
+    if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) {
+      violations.push(`${path}: baseline entry must be an object`)
+      continue
+    }
+    const record = entry as Record<string, unknown>
+    const keys = Object.keys(record)
+    if (keys.length === 0) {
+      violations.push(`${path}: empty baseline entry is not allowed; remove it`)
+      continue
+    }
+    for (const key of keys) {
+      if (key !== 'maxCodeLines' && key !== 'maxInlineTestLines') {
+        violations.push(`${path}: unknown baseline key "${key}"`)
+      }
+    }
+    if ('maxCodeLines' in record) {
+      const val = record.maxCodeLines
+      if (typeof val !== 'number' || !Number.isInteger(val) || val <= maxLines) {
+        violations.push(
+          `${path}: maxCodeLines must be an integer > ${maxLines} (got ${String(val)})`
+        )
+      }
+    }
+    if ('maxInlineTestLines' in record) {
+      const val = record.maxInlineTestLines
+      if (typeof val !== 'number' || !Number.isInteger(val) || val < 1) {
+        violations.push(`${path}: maxInlineTestLines must be an integer >= 1 (got ${String(val)})`)
+      }
+    }
+  }
+
+  return violations
+}
+
+/**
+ * Validates that `current` baseline only shrinks or removes entries compared to
+ * `previous` (from a trusted Git base revision). Rejects new keys, restored
+ * keys, newly added ceilings, or increased ceilings.
+ */
+export function validateBaselineRatchet(
+  previous: LegacyBaseline,
+  current: LegacyBaseline
+): string[] {
+  const violations: string[] = []
+
+  for (const [path, curEntry] of Object.entries(current)) {
+    const prevEntry = previous[path]
+    if (!prevEntry) {
+      violations.push(
+        `${path}: baseline ratchet violation — cannot add or restore exemption in ${BASELINE_RELATIVE_PATH}`
+      )
+      continue
+    }
+
+    if (curEntry.maxCodeLines !== undefined) {
+      if (prevEntry.maxCodeLines === undefined) {
+        violations.push(
+          `${path}: baseline ratchet violation — cannot add maxCodeLines exemption (${curEntry.maxCodeLines})`
+        )
+      } else if (curEntry.maxCodeLines > prevEntry.maxCodeLines) {
+        violations.push(
+          `${path}: baseline ratchet violation — maxCodeLines increased from ${prevEntry.maxCodeLines} to ${curEntry.maxCodeLines}`
+        )
+      }
+    }
+
+    if (curEntry.maxInlineTestLines !== undefined) {
+      if (prevEntry.maxInlineTestLines === undefined) {
+        violations.push(
+          `${path}: baseline ratchet violation — cannot add maxInlineTestLines exemption (${curEntry.maxInlineTestLines})`
+        )
+      } else if (curEntry.maxInlineTestLines > prevEntry.maxInlineTestLines) {
+        violations.push(
+          `${path}: baseline ratchet violation — maxInlineTestLines increased from ${prevEntry.maxInlineTestLines} to ${curEntry.maxInlineTestLines}`
+        )
+      }
+    }
+  }
+
+  return violations
 }
 
 /**
@@ -236,7 +503,7 @@ export function hasInlineRustTestModule(source: string): boolean {
  */
 export function evaluateFileSizes(
   measurements: readonly FileMeasurement[],
-  baseline: Readonly<Record<string, LegacyBaselineEntry>> = LEGACY_BASELINE,
+  baseline: LegacyBaseline,
   maxLines: number = MAX_PRODUCTION_CODE_LINES
 ): string[] {
   const violations: string[] = []
@@ -258,19 +525,23 @@ export function evaluateFileSizes(
       }
     } else if (entry?.maxCodeLines !== undefined) {
       violations.push(
-        `${file.path}: ${file.codeLines} code lines is now <= ${maxLines}; permanently remove maxCodeLines from LEGACY_BASELINE`
+        `${file.path}: ${file.codeLines} code lines is now <= ${maxLines}; permanently remove maxCodeLines from ${BASELINE_RELATIVE_PATH}`
       )
     }
 
-    if (file.hasInlineRustTests) {
-      if (!entry?.allowInlineTests) {
+    if (file.inlineRustTestLines > 0) {
+      if (entry?.maxInlineTestLines === undefined) {
         violations.push(
-          `${file.path}: inline #[cfg(test)] mod block is prohibited in production Rust files; extract to tests.rs or tests/`
+          `${file.path}: inline #[cfg(test)] mod block (${file.inlineRustTestLines} code lines) is prohibited in production Rust files; extract to tests.rs or tests/`
+        )
+      } else if (file.inlineRustTestLines > entry.maxInlineTestLines) {
+        violations.push(
+          `${file.path}: ${file.inlineRustTestLines} inline Rust test lines exceeds grandfathered ceiling of ${entry.maxInlineTestLines}`
         )
       }
-    } else if (entry?.allowInlineTests) {
+    } else if (entry?.maxInlineTestLines !== undefined) {
       violations.push(
-        `${file.path}: inline Rust test module was extracted; permanently remove allowInlineTests from LEGACY_BASELINE`
+        `${file.path}: inline Rust test module was extracted; permanently remove maxInlineTestLines from ${BASELINE_RELATIVE_PATH}`
       )
     }
   }
@@ -278,12 +549,67 @@ export function evaluateFileSizes(
   for (const baselinePath of Object.keys(baseline)) {
     if (!seen.has(baselinePath)) {
       violations.push(
-        `${baselinePath}: stale entry in LEGACY_BASELINE (file moved, split, or deleted); permanently remove it`
+        `${baselinePath}: stale entry in ${BASELINE_RELATIVE_PATH} (file moved, split, or deleted); permanently remove it`
       )
     }
   }
 
   return violations
+}
+
+export function loadBaselineFile(repoRoot: string): unknown {
+  const raw = readFileSync(join(repoRoot, BASELINE_RELATIVE_PATH), 'utf8')
+  return JSON.parse(raw) as unknown
+}
+
+function runGit(repoRoot: string, args: readonly string[]): string | null {
+  try {
+    return execFileSync('git', args, {
+      cwd: repoRoot,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore']
+    }).trim()
+  } catch {
+    return null
+  }
+}
+
+function resolveTrustedBaseRefs(repoRoot: string, explicitBase?: string): string[] {
+  if (explicitBase) return [explicitBase]
+
+  const candidates: string[] = []
+  const addRef = (ref: string | null) => {
+    if (ref && !candidates.includes(ref)) {
+      candidates.push(ref)
+    }
+  }
+
+  const prBase = process.env.GITHUB_BASE_REF?.trim()
+  if (prBase) {
+    addRef(runGit(repoRoot, ['merge-base', `origin/${prBase}`, 'HEAD']))
+    addRef(runGit(repoRoot, ['rev-parse', '--verify', `origin/${prBase}^{commit}`]))
+  }
+
+  const eventBefore = process.env.GITHUB_EVENT_BEFORE?.trim()
+  if (eventBefore && !ZERO_SHA.test(eventBefore)) {
+    addRef(runGit(repoRoot, ['rev-parse', '--verify', `${eventBefore}^{commit}`]))
+  } else if (eventBefore && ZERO_SHA.test(eventBefore)) {
+    addRef(runGit(repoRoot, ['merge-base', 'origin/main', 'HEAD']))
+  }
+
+  const localStatus = runGit(repoRoot, ['status', '--porcelain', '--', BASELINE_RELATIVE_PATH])
+  if (localStatus && localStatus.length > 0) {
+    addRef(runGit(repoRoot, ['rev-parse', '--verify', 'HEAD']))
+  }
+
+  addRef(runGit(repoRoot, ['rev-parse', '--verify', 'HEAD~1']))
+  return candidates
+}
+
+function loadBaselineFromGit(repoRoot: string, baseRef: string): LegacyBaseline | null {
+  const content = runGit(repoRoot, ['show', `${baseRef}:${BASELINE_RELATIVE_PATH}`])
+  if (content === null) return null
+  return JSON.parse(content) as LegacyBaseline
 }
 
 function collectFiles(dir: string, extensions: readonly string[], out: string[]): void {
@@ -297,33 +623,80 @@ function collectFiles(dir: string, extensions: readonly string[], out: string[])
   }
 }
 
-function measureRepo(repoRoot: string): FileMeasurement[] {
+function measureRepo(repoRoot: string): {
+  measurements: FileMeasurement[]
+  exemptedRustTestFiles: string[]
+} {
   const paths: string[] = []
   collectFiles(join(repoRoot, 'src-tauri', 'src'), ['.rs'], paths)
   collectFiles(join(repoRoot, 'src'), ['.ts', '.tsx'], paths)
   paths.sort()
 
   const measurements: FileMeasurement[] = []
+  const exemptedRustTestFiles: string[] = []
   for (const fullPath of paths) {
     const relPath = relative(repoRoot, fullPath).replaceAll('\\', '/')
-    if (isTestOnlyFile(relPath) || GENERATED_PRODUCTION_FILES.has(relPath)) {
+    if (isTestOnlyFile(relPath)) {
+      if (relPath.endsWith('.rs')) {
+        exemptedRustTestFiles.push(relPath)
+      }
+      continue
+    }
+    if (GENERATED_PRODUCTION_FILES.has(relPath)) {
       continue
     }
     const source = readFileSync(fullPath, 'utf8')
     const isRust = relPath.endsWith('.rs')
     measurements.push({
       path: relPath,
-      codeLines: countCodeLines(source, isRust),
-      hasInlineRustTests: isRust && hasInlineRustTestModule(source)
+      codeLines: countCodeLines(source),
+      inlineRustTestLines: isRust ? countInlineRustTestLines(source) : 0
     })
   }
-  return measurements
+  return { measurements, exemptedRustTestFiles }
+}
+
+function parseCliBaseArg(argv: readonly string[]): string | undefined {
+  for (let i = 0; i < argv.length; i += 1) {
+    if (argv[i] === '--base' && i + 1 < argv.length) {
+      return argv[i + 1]
+    }
+  }
+  return undefined
 }
 
 if (import.meta.main) {
   const repoRoot = join(import.meta.dir, '..', '..')
-  const measurements = measureRepo(repoRoot)
-  const violations = evaluateFileSizes(measurements)
+  const explicitBase = parseCliBaseArg(process.argv.slice(2))
+  const rawBaseline = loadBaselineFile(repoRoot)
+  const schemaViolations = validateBaselineSchema(rawBaseline)
+  const currentBaseline = rawBaseline as LegacyBaseline
+  const { measurements, exemptedRustTestFiles } = measureRepo(repoRoot)
+
+  const violations: string[] = [...schemaViolations]
+  if (schemaViolations.length === 0) {
+    violations.push(...evaluateFileSizes(measurements, currentBaseline))
+  }
+  violations.push(...verifyRustTestFileGating(repoRoot, exemptedRustTestFiles))
+
+  const baseRefs = resolveTrustedBaseRefs(repoRoot, explicitBase)
+  if (baseRefs.length === 0) {
+    if (process.env.CI === 'true') {
+      violations.push(
+        `Unable to resolve trusted Git base revision for ${BASELINE_RELATIVE_PATH} ratchet check (ensure checkout uses fetch-depth: 0)`
+      )
+    }
+  } else {
+    let previousBaseline: LegacyBaseline | null = null
+    for (const ref of baseRefs) {
+      previousBaseline = loadBaselineFromGit(repoRoot, ref)
+      if (previousBaseline !== null) break
+    }
+    if (previousBaseline !== null && schemaViolations.length === 0) {
+      violations.push(...validateBaselineRatchet(previousBaseline, currentBaseline))
+    }
+  }
+
   if (violations.length > 0) {
     console.error(`File-size and test-separation check failed (${violations.length} violation(s)):`)
     for (const violation of violations) {
@@ -332,6 +705,6 @@ if (import.meta.main) {
     process.exit(1)
   }
   console.log(
-    `File-size and test-separation check passed (${measurements.length} production files checked, ${Object.keys(LEGACY_BASELINE).length} grandfathered legacy entries).`
+    `File-size and test-separation check passed (${measurements.length} production files checked, ${exemptedRustTestFiles.length} gated Rust test files verified, ${Object.keys(currentBaseline).length} grandfathered legacy entries).`
   )
 }

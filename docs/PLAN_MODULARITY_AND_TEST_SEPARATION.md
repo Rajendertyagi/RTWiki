@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Audit-approved (`GO WITH CHANGES` — all 6 audit corrections incorporated); ready for Commit 1 |
+| Status | Commits 1–4 complete (`53d7322..ca82023`); independent audit corrections F1–F7 applied, pending final Gate 5 verification |
 | Repository / branch | `Rajendertyagi/RTWiki`, `feature/rust-backend-migration` |
 | Baseline commit | `4d5f628` (2026-12-25, Package 1 + Package 2 Groups A & B complete) |
 | Scope | Permanent modularity/test-separation governance + zero-behaviour-change refactor of Package 1 and Package 2 (Groups A & B) |
