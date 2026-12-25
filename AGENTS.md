@@ -135,7 +135,7 @@ Mandatory rules:
 
 - TypeScript **strict mode**; no unjustified `any`.
 - No magic strings or numbers — use named constants and enum/union types.
-- **Module size and cohesion** (enforced by `bun scripts/ci/check-file-sizes.ts`; see [Development standards](docs/DEVELOPMENT_STANDARDS.md) §10): prefer **100–300** non-comment, non-blank code lines; review cohesion above **300**; never exceed **500 code lines** in new or refactored production `.rs`/`.ts`/`.tsx` files. Split by responsibility with explicit, minimal interfaces and zero circular dependencies.
+- **Module size and cohesion** (enforced by `bun scripts/ci/check-file-sizes.ts`; see [Development standards](docs/DEVELOPMENT_STANDARDS.md) §10): prefer **100–300** non-blank lines; review cohesion above **300**; never exceed **500 non-blank lines** in new or refactored production `.rs`/`.ts`/`.tsx` files. Split by responsibility with explicit, minimal interfaces and zero circular dependencies.
 - **Test separation:** Keep Rust unit tests in feature-local `tests.rs` or behaviour-split `tests/` modules wired via `#[cfg(test)] mod tests;` (never embed new inline `#[cfg(test)] mod ... {` blocks in production `.rs` files). Never widen private production APIs solely for tests; keep only minimal `#[cfg(test)]` fault-injection hooks where required.
 - Reusable components; no inline CSS except documented runtime-calculated exceptions.
 - Use **Mantine theme tokens** for visual values; use a **central UI text dictionary** for user-facing strings.

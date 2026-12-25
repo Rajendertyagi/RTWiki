@@ -34,6 +34,19 @@ describe('scripts/ci/check-file-sizes', () => {
     expect(countNonBlankLines(tsSource)).toBe(4)
   })
 
+  it('preserves newlines for Rust string line-continuation escapes when scanning inline tests', () => {
+    // A backslash-newline line continuation inside a normal string must not erase
+    // the newline, or the following test lines shift up and are undercounted.
+    const source = [
+      '#[cfg(test)]',
+      'mod tests {',
+      '  const S: &str = "\\',
+      'continued";',
+      '}'
+    ].join('\n')
+    expect(countInlineRustTestLines(source)).toBe(4)
+  })
+
   it('distinguishes dedicated test-only files per language', () => {
     expect(isTestOnlyFile('src-tauri/src/features/backup/schedule/tests.rs')).toBe(true)
     expect(

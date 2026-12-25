@@ -33,7 +33,12 @@ export {
 export const MAX_PRODUCTION_LINES = 500
 export const BASELINE_RELATIVE_PATH = 'scripts/ci/file-size-baseline.json'
 export const BASELINE_METRIC = 'non-blank-lines-v1'
-const AUTHORIZED_METRIC_MIGRATION_BASE = '606906be72eca2308c9c9bb97e56dc9711ba68e0'
+// One-time recalibration: scanner line-continuation fix corrected undercounted inline-test
+// ceilings. Remove after this baseline lands on main.
+const AUTHORIZED_SCANNER_RECALIBRATION_BASES = new Set([
+  '345030c7b608cd70400b5a56d593fb68fdc850dc',
+  '3a220c9aa3d50145b6c893f519553b82356aa74f'
+])
 
 export interface LegacyBaselineEntry {
   readonly maxLines?: number
@@ -301,8 +306,8 @@ if (import.meta.main) {
     violations.push(
       `Fail-closed ratchet error: no trusted Git base revision containing ${BASELINE_RELATIVE_PATH} could be resolved`
     )
-  } else if (baseSha === AUTHORIZED_METRIC_MIGRATION_BASE) {
-    ratchetSummary = `authorized one-time metric migration from ${baseSha.slice(0, 7)}`
+  } else if (AUTHORIZED_SCANNER_RECALIBRATION_BASES.has(baseSha)) {
+    ratchetSummary = `authorized one-time scanner recalibration from ${baseSha.slice(0, 7)}`
   } else {
     const prevRaw = runGit(repoRoot, ['show', `${baseSha}:${BASELINE_RELATIVE_PATH}`])
     if (prevRaw === null) {

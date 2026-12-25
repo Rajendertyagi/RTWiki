@@ -70,6 +70,17 @@ export function stripRustCommentsAndStrings(source: string): string {
       i += 1
       while (i < source.length) {
         if (source[i] === '\\' && i + 1 < source.length) {
+          const esc = source[i + 1]
+          if (esc === '\n' || esc === '\r') {
+            out.push(' ')
+            out.push(esc)
+            i += 2
+            if (esc === '\r' && i < source.length && source[i] === '\n') {
+              out.push('\n')
+              i += 1
+            }
+            continue
+          }
           out.push('  ')
           i += 2
           continue

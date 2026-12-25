@@ -1,19 +1,19 @@
-# Plan — Modularity, Test Separation, and Automated File-Size Governance
+﻿# Plan â€” Modularity, Test Separation, and Automated File-Size Governance
 
 | Field | Value |
 |---|---|
-| Status | Commits 1–4 complete (`53d7322..ca82023`); independent audit corrections F1–F7 applied, pending final Gate 5 verification |
+| Status | Commits 1â€“4 complete (`53d7322..ca82023`); independent audit corrections F1â€“F7 applied, pending final Gate 5 verification |
 | Repository / branch | `Rajendertyagi/RTWiki`, `feature/rust-backend-migration` |
 | Baseline commit | `4d5f628` (2026-12-25, Package 1 + Package 2 Groups A & B complete) |
 | Scope | Permanent modularity/test-separation governance + zero-behaviour-change refactor of Package 1 and Package 2 (Groups A & B) |
 | Behaviour change | **None.** Pure structural modularization, test extraction, and governance enforcement |
-| Related documents | [DEVELOPMENT_STANDARDS.md](DEVELOPMENT_STANDARDS.md) §10, [AGENTS.md](../AGENTS.md) §8, [MODULARIZATION_PLAN.md](MODULARIZATION_PLAN.md) (historical 2026-12-17 pass), [RESTORE_REMEDIATION_CONSOLIDATED_PLAN.md](RESTORE_REMEDIATION_CONSOLIDATED_PLAN.md) |
+| Related documents | [DEVELOPMENT_STANDARDS.md](DEVELOPMENT_STANDARDS.md) Â§10, [AGENTS.md](../AGENTS.md) Â§8, [MODULARIZATION_PLAN.md](MODULARIZATION_PLAN.md) (historical 2026-12-17 pass), [RESTORE_REMEDIATION_CONSOLIDATED_PLAN.md](RESTORE_REMEDIATION_CONSOLIDATED_PLAN.md) |
 
 ---
 
 ## 1. Purpose and Audit Corrections Incorporated
 
-Following completion of Package 1 (`86c1d09`), Package 2 Group A (`47bf15b`), and Package 2 Group B (`4d5f628`), several core Rust files in `restore_service/`, `backup_service/`, `core/db/worker/`, and `desktop/recovery.rs` grew to 770–4,596 lines, mixing production logic with hundreds or thousands of lines of inline `#[cfg(test)]` tests.
+Following completion of Package 1 (`86c1d09`), Package 2 Group A (`47bf15b`), and Package 2 Group B (`4d5f628`), several core Rust files in `restore_service/`, `backup_service/`, `core/db/worker/`, and `desktop/recovery.rs` grew to 770â€“4,596 lines, mixing production logic with hundreds or thousands of lines of inline `#[cfg(test)]` tests.
 
 Before starting Group C (persistent shutdown coordinator closing F1 + B6), we pause feature work to establish permanent modularity governance and refactor Package 1 and Package 2 (Groups A & B) cleanly without changing behaviour.
 
@@ -23,7 +23,7 @@ All six mandatory corrections from the independent plan audit are built into thi
 2. **Explicit restricted visibility:** Converting `foo.rs` into `foo/` changes what `super` resolves to. Every existing `pub(super)` item is explicitly mapped to its original parent scope (for example, `settle_cancelled_spawn` at `core/db/worker/handle.rs:1167`, called by `worker/mod.rs:518,553`, uses `pub(in crate::core::db::worker)`). Re-exports in `mod.rs` remain minimal and identical to the existing public surface; zero private APIs are widened for tests.
 3. **Strict, deterministic file-size checker:** Enforce the 500-code-line ceiling across **all** production `.rs`, `.ts`, and `.tsx` files, distinguish test-only files from production files, disallow new exemptions, fail on stale exemptions once resolved, and cover the checker with its own regression tests.
 4. **Split large test suites by behaviour:** Any extracted unit test suite larger than ~500 lines is split into behaviour-focused modules under `tests/` (with shared `#[cfg(test)]` helpers) rather than creating new giant `tests.rs` monoliths.
-5. **Include `core/db/worker/mod.rs`:** Extract its existing inline `#[cfg(test)] mod tests` (lines 181–630, 450 lines) into `core/db/worker/tests.rs`.
+5. **Include `core/db/worker/mod.rs`:** Extract its existing inline `#[cfg(test)] mod tests` (lines 181â€“630, 450 lines) into `core/db/worker/tests.rs`.
 6. **Reconcile live documentation & run `verify-docs`:** Update any live documentation source paths affected by folder conversions, run `bun scripts/verify-docs.ts` on every commit, and leave historical ADR decision text untouched.
 
 ---
@@ -39,7 +39,7 @@ All six mandatory corrections from the independent plan audit are built into thi
 | `src-tauri/src/features/backup/restore_service/recovery.rs` | 1,241 | 554 | 687 | Split (Commit 4) |
 | `src-tauri/src/features/backup/restore_service/gate.rs` | 1,236 | 988 | 248 | Split (Commit 3) |
 | `src-tauri/src/features/backup/restore_service/operation.rs` | 1,234 | 1,183 | 51 | Split (Commit 3) |
-| `src-tauri/src/features/backup/restore_service/perform.rs` | 1,230 | 1,029 | 201 | **Skip** — legacy path scheduled for deletion in Activation Cleanup |
+| `src-tauri/src/features/backup/restore_service/perform.rs` | 1,230 | 1,029 | 201 | **Skip** â€” legacy path scheduled for deletion in Activation Cleanup |
 | `src-tauri/src/features/backup/backup_service/create.rs` | 949 | 574 | 375 | Split (Commit 2) |
 | `src-tauri/src/desktop/recovery.rs` | 937 | 340 | 597 | Split (Commit 2) |
 | `src-tauri/src/features/backup/backup_service/gate.rs` | 772 | 517 | 255 | Split (Commit 2) |
@@ -51,13 +51,13 @@ All six mandatory corrections from the independent plan audit are built into thi
 
 ## 3. Permanent Coding & Testing Standards
 
-These rules will be formalized in `docs/DEVELOPMENT_STANDARDS.md` §10 and `AGENTS.md` §8 in Commit 1:
+These rules will be formalized in `docs/DEVELOPMENT_STANDARDS.md` Â§10 and `AGENTS.md` Â§8 in Commit 1:
 
 | Rule | Permanent Standard |
 |---|---|
-| Preferred production module size | 100–300 non-comment, non-blank code lines |
-| Cohesion review threshold | > 300 code lines — review cohesion and split by responsibility where appropriate |
-| Maximum production file size | 500 code lines, subject only to explicitly grandfathered legacy debt (strictly shrinking) |
+| Preferred production module size | 100â€“300 non-blank lines |
+| Cohesion review threshold | > 300 non-blank lines â€” review cohesion and split by responsibility where appropriate |
+| Maximum production file size | 500 non-blank lines, subject only to explicitly grandfathered legacy debt (strictly shrinking) |
 | Split criterion | Split by responsibility, never arbitrarily by line count; zero circular dependencies or needless abstraction layers |
 | Rust unit tests | Separate feature-local `tests.rs` or `tests/` registered via `#[cfg(test)] mod tests;` (following `backup/schedule/`). Keep only minimal `#[cfg(test)]` fault-injection hooks in production modules |
 | Large unit test suites | Split by tested behaviour inside `tests/` (with shared `#[cfg(test)]` helpers) |
@@ -70,14 +70,14 @@ These rules will be formalized in `docs/DEVELOPMENT_STANDARDS.md` §10 and `AGEN
 ## 4. Automated File-Size Regression Checker (`scripts/ci/check-file-sizes.ts`)
 
 - **Scope:** Scans all production `.rs` files under `src-tauri/src/` and `.ts`/`.tsx` files under `src/`.
-- **Deterministic code-line counting rule:** Strips blank lines, line comments (`//`, `///`, `//!`), and block comments (`/* ... */`, handling nested Rust block comments safely) while preserving string literals.
+- **Deterministic non-blank-line counting rule:** Counts non-blank lines while preserving string/raw-string literals safely for Rust test scanning.
 - **Test-only classification:** Excludes dedicated test files (`tests.rs`, `**/tests/**/*.rs`, `*.test.ts`, `*.test.tsx`, `*.spec.ts`, `*.spec.tsx`) from the production file ceiling.
 - **Inline Rust test detection:** Flags any production `.rs` file containing an inline `#[cfg(test)] mod ... {` block (only `#[cfg(test)] mod tests;` external module declarations and small `#[cfg(test)]` fault-injection helpers are allowed).
 - **Ratchet / baseline allowlist:**
   - Records only pre-existing oversized legacy files (and pre-existing inline test modules) with their exact current ceiling.
-  - **No new exemptions:** Any unlisted production file > 500 code lines or with an inline test block fails CI immediately.
+  - **No new exemptions:** Any unlisted production file > 500 non-blank lines or with an inline test block fails CI immediately.
   - **No growth:** Any grandfathered file exceeding its recorded ceiling fails CI.
-  - **Permanent removal:** Any grandfathered entry whose file is now ≤ 500 code lines (and free of inline test modules) fails CI until its exemption is permanently deleted from the allowlist.
+  - **Permanent removal:** Any grandfathered entry whose file is now â‰¤ 500 code lines (and free of inline test modules) fails CI until its exemption is permanently deleted from the allowlist.
 - **Self-tests:** `tests/check-file-sizes.test.ts` (run via `bun test`) verifies comment/blank stripping, nested Rust block comments, string-literal safety, inline test block detection, new-file rejection, baseline ceiling enforcement, and stale-exemption failure.
 - **CI integration:** Invoked in `.github/workflows/build.yml` (`verify` job) via `bun scripts/ci/check-file-sizes.ts`.
 
@@ -85,14 +85,14 @@ These rules will be formalized in `docs/DEVELOPMENT_STANDARDS.md` §10 and `AGEN
 
 ## 5. Commit-by-Commit Execution Plan
 
-### Commit 1 — Governance and Automated Enforcement
-- Update `docs/DEVELOPMENT_STANDARDS.md` §10 and `AGENTS.md` §8 with the permanent standards in §3.
+### Commit 1 â€” Governance and Automated Enforcement
+- Update `docs/DEVELOPMENT_STANDARDS.md` Â§10 and `AGENTS.md` Â§8 with the permanent standards in Â§3.
 - Add `scripts/ci/check-file-sizes.ts` (plus its baseline debt map).
 - Add `tests/check-file-sizes.test.ts`.
 - Wire `bun scripts/ci/check-file-sizes.ts` into `.github/workflows/build.yml`.
 - **No Rust production code modified in Commit 1.**
 
-### Commit 2 — `backup_service`, `desktop/recovery`, and `core/db/worker`
+### Commit 2 â€” `backup_service`, `desktop/recovery`, and `core/db/worker`
 - Capture baseline test inventory (`cargo test --locked -- --list`) before editing.
 - **`src-tauri/src/features/backup/backup_service/create/`** (replaces `create.rs`, 949 lines):
   - `mod.rs` (~230): `run_backup`, `run_backup_on`, `run_backup_with_bookkeeping`, `create_backup`.
@@ -108,7 +108,7 @@ These rules will be formalized in `docs/DEVELOPMENT_STANDARDS.md` §10 and `AGEN
   - `prompts.rs` (~140): `NativePrompts`, `ShellActions`, dialog prompt & message helpers.
   - `tests/` (597 split by behaviour): `mod.rs`, `prompts.rs`, `loop_flow.rs`.
 - **`src-tauri/src/core/db/worker/mod.rs`** (630 lines):
-  - Extract inline `#[cfg(test)] mod tests` (lines 181–630) to `src-tauri/src/core/db/worker/tests.rs` via `#[cfg(test)] mod tests;`.
+  - Extract inline `#[cfg(test)] mod tests` (lines 181â€“630) to `src-tauri/src/core/db/worker/tests.rs` via `#[cfg(test)] mod tests;`.
 - **`src-tauri/src/core/db/worker/handle/`** (replaces `handle.rs`, 1,857 lines):
   - `mod.rs` (~260): `DbWorker` public handle API.
   - `lifecycle.rs` (~320): `Transition`, `JoinSettlement`, `StartupSettlement`, startup/shutdown state transitions, `settle_cancelled_spawn` with explicit `pub(in crate::core::db::worker)` visibility.
@@ -117,7 +117,7 @@ These rules will be formalized in `docs/DEVELOPMENT_STANDARDS.md` §10 and `AGEN
   - `tests/` (663 split by behaviour): `mod.rs`, `lifecycle.rs`, `maintenance.rs`.
 - Permanently remove all 5 refactored files from the file-size baseline allowlist.
 
-### Commit 3 — Restore Core (`ledger`, `gate`, `operation`)
+### Commit 3 â€” Restore Core (`ledger`, `gate`, `operation`)
 - **`src-tauri/src/features/backup/restore_service/ledger/`** (replaces `ledger.rs`, 2,806 lines):
   - `mod.rs` (~80): explicit minimal re-exports + `control_ledger_path`.
   - `types.rs` (~250 code): `LedgerStage`, `ExecutionPhase`, `ManifestEntry`, `RestoreOperationRecord`, `ControlLedgerSnapshot`, `ControlLedgerRead`, `LedgerWriteError`.
@@ -141,7 +141,7 @@ These rules will be formalized in `docs/DEVELOPMENT_STANDARDS.md` §10 and `AGEN
   - `tests.rs` (51): all existing unit tests verbatim.
 - Permanently remove all 3 refactored files from the file-size baseline allowlist.
 
-### Commit 4 — Restore Pipeline & Recovery (`native`, `reconciliation`, `recovery`)
+### Commit 4 â€” Restore Pipeline & Recovery (`native`, `reconciliation`, `recovery`)
 - **`src-tauri/src/features/backup/restore_service/native/`** (replaces `native.rs`, 4,596 lines):
   - `mod.rs` (~210 code): `NativeRestoreOutcome`, `perform_native_restore_with`, `start_native_restore_operation`, `live_generation`.
   - `pipeline.rs` (~310 code): `perform_native_restore_pipeline`, `leased_step`, `verify_page_size_compatibility`, `stage_candidate`, `validate_staged`, `#[cfg(test)]` before-close barrier.
@@ -159,8 +159,8 @@ These rules will be formalized in `docs/DEVELOPMENT_STANDARDS.md` §10 and `AGEN
   - `tests/` (687 split by behaviour): `mod.rs`, `helpers.rs`, `selection.rs`, `execution.rs`.
 - Permanently remove all 3 refactored files from the file-size baseline allowlist and reconcile any live documentation path references (`verify-docs`).
 
-### Gate 5 — Independent Behavioural-Equivalence Audit (Mandatory Before Group C)
-- Complete independent audit of Commits 1–4 verifying behavioural equivalence, visibility preservation, and 100% test inventory preservation.
+### Gate 5 â€” Independent Behavioural-Equivalence Audit (Mandatory Before Group C)
+- Complete independent audit of Commits 1â€“4 verifying behavioural equivalence, visibility preservation, and 100% test inventory preservation.
 - Run release build and Playwright verification gates after Commit 4.
 - Only after audit approval: proceed to **Group C** (persistent shutdown coordinator closing **F1** + **B6**), followed by **Activation Cleanup** (port legacy `backup_restore` tests to `native`, delete `perform.rs` & `RestoreOperation::new`).
 
@@ -178,7 +178,7 @@ bun test tests/check-file-sizes.test.ts
 bun scripts/verify-docs.ts
 ```
 
-Additional mandatory checks on Commits 2–4:
+Additional mandatory checks on Commits 2â€“4:
 - Exact `cargo test --locked -- --list` inventory diff against the pre-Commit-2 baseline (zero missing tests, zero weakened assertions).
 - Empty `git diff -- Cargo.toml Cargo.lock src-tauri/Cargo.toml src-tauri/Cargo.lock`.
 - Zero changes to historical ADR decision text.
