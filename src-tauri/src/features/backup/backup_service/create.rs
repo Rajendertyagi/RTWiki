@@ -367,16 +367,19 @@ where
   };
   let (tx, rx) = tokio::sync::oneshot::channel();
   tokio::spawn(async move {
-    let _admitted = admitted;
     // Acquire the exclusive backup lease ONCE inside the independent owner,
     // waking immediately if shutdown closes admission, a restore starts, or
     // the schedule stops while queued.
     let Some(lease) = gate.acquire_if_open(cancel.as_ref()).await else {
-      let _ = tx.send(Ok(Ok(log_unavailable_refusal(
+      let outcome = log_unavailable_refusal(
         logger.as_ref(),
         slot,
         gate.is_closed() || cancel.as_ref().is_some_and(CancellationToken::is_cancelled),
-      ))));
+      );
+      // Release owner count BEFORE publishing completion so a caller receiving
+      // the result immediately observes `admitted_owners() == 0` (`F3`).
+      drop(admitted);
+      let _ = tx.send(Ok(Ok(outcome)));
       return;
     };
     let outcome = create_backup(
@@ -389,7 +392,7 @@ where
     )
     .await;
     // Run post-lease bookkeeping (e.g. `record_backup_run`) after the blocking
-    // body has dropped the file lease, still covered by `_admitted` so
+    // body has dropped the file lease, still covered by `admitted` so
     // shutdown's `wait_owners_idle` drains it before closing `DbWorker`.
     let result = match outcome {
       Ok(ok @ BackupOutcome::Ok { .. }) => match on_success(worker, slot).await {
@@ -399,6 +402,9 @@ where
       Ok(other) => Ok(Ok(other)),
       Err(err) => Err(err),
     };
+    // Release owner count AFTER all work/bookkeeping finishes and BEFORE
+    // publishing completion (`F3`).
+    drop(admitted);
     let _ = tx.send(result);
   });
   rx.await.unwrap_or_else(|_| {
@@ -841,5 +847,103 @@ mod tests {
   #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
   async fn caller_cancellation_during_partial_cleanup_retains_lease_until_cleanup_finishes() {
     assert_caller_cancellation_holds_lease_at_stage(BackupStageHook::PartialCleanup).await;
+  }
+
+  /// F4: prove caller cancellation WHILE SQLite is actively executing
+  /// `VACUUM INTO` (`.partial` already created by SQLite) retains the
+  /// exclusive lease and owner count until the blocking task finishes cleanly.
+  /// A post-VACUUM `QuickCheck` barrier prevents fast-NVMe races from
+  /// completing the entire backup before the mid-flight assertions run.
+  #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+  async fn caller_cancellation_while_sqlite_vacuum_is_executing_retains_lease() {
+    use crate::core::logging::create_console_logger;
+
+    let _serial = stage_test_lock().await;
+    let dir = std::env::temp_dir().join(format!("rtwiki-cancel-live-vac-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).expect("data dir");
+    let worker = Arc::new(
+      DbWorker::start_blocking(
+        dir.join("rtwiki.sqlite"),
+        dir.join("attachments"),
+        create_console_logger(),
+      )
+      .expect("worker"),
+    );
+    // Seed ~64 MB of filler rows so SQLite's `VACUUM INTO` stays actively
+    // executing after creating `.partial`.
+    worker
+      .submit(|conn| {
+        conn.execute_batch(
+          "CREATE TABLE filler (id INTEGER PRIMARY KEY, blob BLOB);
+           INSERT INTO filler(blob)
+           SELECT zeroblob(65536) FROM (
+             WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 1024)
+             SELECT x FROM c
+           );",
+        )?;
+        Ok(())
+      })
+      .await
+      .expect("seed filler");
+
+    let gate = BackupGate::new();
+    let slot = BackupSlot::Daily;
+    let target = slot_path(&dir, slot);
+    let partial = partial_path_for(&dir, slot);
+    let (reached_post_vacuum, release_post_vacuum) =
+      install_stage_barrier(BackupStageHook::QuickCheck, dir.clone());
+
+    let caller = tokio::spawn(run_backup_on(
+      gate.clone(),
+      Arc::clone(&worker),
+      dir.clone(),
+      slot,
+      create_console_logger(),
+    ));
+
+    // Wait until SQLite has created `.partial` inside `VACUUM INTO`.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while !partial.exists() {
+      assert!(
+        tokio::time::Instant::now() < deadline,
+        "SQLite VACUUM INTO never created .partial"
+      );
+      tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+
+    // Cancel the caller future while SQLite is executing VACUUM INTO.
+    caller.abort();
+    let _ = caller.await;
+
+    assert_eq!(
+      gate.admitted_owners(),
+      1,
+      "caller cancellation during active VACUUM INTO must not release owner"
+    );
+    assert!(
+      !gate.wait_idle(Duration::from_millis(20)).await,
+      "caller cancellation during active VACUUM INTO must not release the exclusive lease"
+    );
+
+    // Confirm VACUUM INTO finishes and reaches post-VACUUM validation despite
+    // caller cancellation, then release it to publish the slot.
+    tokio::time::timeout(Duration::from_secs(30), reached_post_vacuum)
+      .await
+      .expect("VACUUM INTO completed and reached quick_check")
+      .expect("post-vacuum signal");
+    release_post_vacuum
+      .send(())
+      .expect("release post-vacuum barrier");
+
+    assert!(
+      gate.wait_owners_idle_passive(Duration::from_secs(30)).await,
+      "independent owner must finish cleanly after caller disconnect"
+    );
+    assert!(gate.wait_idle(Duration::from_millis(50)).await);
+    assert!(target.is_file(), "completed backup slot file must exist");
+    assert!(!partial.exists(), "partial file must be cleaned up");
+
+    let _ = worker.close(Duration::from_secs(5)).await;
+    let _ = std::fs::remove_dir_all(&dir);
   }
 }

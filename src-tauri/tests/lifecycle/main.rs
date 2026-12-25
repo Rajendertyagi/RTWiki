@@ -174,10 +174,11 @@ impl Fixture {
       "127.0.0.1",
       port,
     );
-    // Isolate each test from the process-wide gates so parallel lifecycle
-    // tests cannot close or contend on each other's shutdown barriers.
-    options.backup_gate = Some(BackupGate::new());
-    options.restore_gate = Some(RestoreGate::new());
+    // Isolate each test from the process-wide gates while explicitly pairing
+    // the backup and restore gates for the `R3` restore fence.
+    let restore_gate = RestoreGate::new();
+    options.backup_gate = Some(BackupGate::with_restore_gate(restore_gate.clone()));
+    options.restore_gate = Some(restore_gate);
     options
   }
 }

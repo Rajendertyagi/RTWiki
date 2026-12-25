@@ -193,7 +193,8 @@ async fn shutdown_defers_while_real_scheduled_bookkeeping_runs_and_closes_after(
     )
     .expect("worker"),
   );
-  let gate = BackupGate::new();
+  let restore_gate = RestoreGate::new();
+  let gate = BackupGate::with_restore_gate(restore_gate.clone());
   let (reached, release) = runner::install_bookkeeping_barrier(dir.clone());
 
   let mut options = LifecycleOptions::new(
@@ -204,7 +205,7 @@ async fn shutdown_defers_while_real_scheduled_bookkeeping_runs_and_closes_after(
     0,
   );
   options.backup_gate = Some(gate.clone());
-  options.restore_gate = Some(RestoreGate::new());
+  options.restore_gate = Some(restore_gate);
   options.schedule_check_interval = Some(Duration::from_secs(3_600));
   options.schedule_kickoff = Some(Duration::from_millis(1));
 
@@ -343,6 +344,74 @@ async fn schedule_due_loop_stops_between_slots_when_admission_closes() {
   );
   assert_eq!(gate.admitted_owners(), 0);
 
+  let _ = worker.close(Duration::from_secs(5)).await;
+  let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// F4: actual scheduled-backup contention against an admitted native restore
+/// on an explicitly paired `(RestoreGate, BackupGate)`: scheduled backups
+/// refuse while the native restore holds ownership and succeed once released.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn scheduled_backup_refuses_while_native_restore_is_admitted_and_runs_after_release() {
+  use crate::core::db::DbWorker;
+  use crate::core::logging::create_console_logger;
+  use crate::features::backup::{slot_path, BackupGate, RestoreGate, RestoreOperation};
+  use std::time::Duration;
+
+  let dir = std::env::temp_dir().join(format!("rtwiki-schedule-f4-{}", uuid::Uuid::new_v4()));
+  std::fs::create_dir_all(&dir).expect("dir");
+  let worker = Arc::new(
+    DbWorker::start_blocking(
+      dir.join("rtwiki.sqlite"),
+      dir.join("attachments"),
+      create_console_logger(),
+    )
+    .expect("worker"),
+  );
+  let restore_gate = RestoreGate::new();
+  let backup_gate = BackupGate::with_restore_gate(restore_gate.clone());
+  let schedule = start_backup_schedule(BackupScheduleOptions {
+    data_dir: dir.clone(),
+    worker: Arc::clone(&worker),
+    logger: create_console_logger(),
+    backup_gate: backup_gate.clone(),
+    check_interval: Some(Duration::from_secs(3_600)),
+    kickoff: Some(Duration::from_secs(3_600)),
+  })
+  .expect("schedule");
+
+  // Admit a native restore on the paired RestoreGate.
+  let operation = RestoreOperation::with_id(dir.clone(), "f4-native-restore".to_string());
+  let _permit = restore_gate
+    .try_acquire(Arc::clone(&worker), Arc::clone(&operation))
+    .expect("native restore admitted");
+
+  schedule.run_due().await;
+  assert!(
+    !slot_path(&dir, BackupSlot::Daily).exists(),
+    "scheduled daily backup must be refused while native restore is admitted"
+  );
+  assert!(
+    !slot_path(&dir, BackupSlot::Weekly).exists(),
+    "scheduled weekly backup must be refused while native restore is admitted"
+  );
+  assert!(
+    !slot_path(&dir, BackupSlot::Monthly).exists(),
+    "scheduled monthly backup must be refused while native restore is admitted"
+  );
+  assert_eq!(backup_gate.admitted_owners(), 0);
+
+  // Release native restore ownership: scheduled backup now runs and completes.
+  restore_gate.release_pre_acceptance(&operation);
+  schedule.run_due().await;
+  assert!(
+    slot_path(&dir, BackupSlot::Daily).is_file(),
+    "scheduled backup must succeed after native restore releases ownership"
+  );
+  assert_eq!(backup_gate.admitted_owners(), 0);
+
+  schedule.stop();
+  assert!(schedule.wait_idle(Duration::from_secs(5)).await);
   let _ = worker.close(Duration::from_secs(5)).await;
   let _ = std::fs::remove_dir_all(&dir);
 }

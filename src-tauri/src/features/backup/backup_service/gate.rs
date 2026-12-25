@@ -25,7 +25,7 @@
 //! [`InterruptGuard`]) so restore and shutdown can interrupt SQLite cleanly
 //! and never leak an interrupt handle if a blocking task unwinds.
 
-use super::super::restore_service::restore_gate;
+use super::super::restore_service::{restore_gate, RestoreGate};
 use rusqlite::InterruptHandle;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
@@ -45,6 +45,10 @@ struct AdmissionState {
 }
 
 struct GateInner {
+  /// Associated restore gate for the `R3` restore fence. Production uses the
+  /// process-wide [`restore_gate`]; isolated tests bind their own
+  /// [`RestoreGate`] so parallel tests never contend on global restore state.
+  restore_gate: RestoreGate,
   /// Owned-guard mutex so `BackupGuard` is `'static` and can travel into a
   /// spawned backup owner and its single `spawn_blocking` body (`R10-C1`).
   lock: Arc<AsyncMutex<()>>,
@@ -131,11 +135,21 @@ pub struct InterruptGuard {
 }
 
 impl BackupGate {
+  /// Creates an isolated backup gate paired with its own isolated
+  /// [`RestoreGate`], so parallel tests never observe each other's restore
+  /// state.
   pub fn new() -> Self {
+    Self::with_restore_gate(RestoreGate::new())
+  }
+
+  /// Creates a backup gate explicitly paired with `restore_gate` for the `R3`
+  /// restore fence.
+  pub fn with_restore_gate(restore_gate: RestoreGate) -> Self {
     let (closed_tx, _) = watch::channel(false);
     let (owners_tx, _) = watch::channel(0usize);
     Self {
       inner: Arc::new(GateInner {
+        restore_gate,
         lock: Arc::new(AsyncMutex::new(())),
         admission: Mutex::new(AdmissionState {
           closed: false,
@@ -164,7 +178,7 @@ impl BackupGate {
   /// Whether backup admission is closed OR a restore holds unresolved ownership
   /// (`R3` restore fence).
   pub fn is_closed_or_restore_in_progress(&self) -> bool {
-    self.is_closed() || restore_gate().is_restore_in_progress()
+    self.is_closed() || self.inner.restore_gate.is_restore_in_progress()
   }
 
   /// Closes backup admission atomically under the admission mutex and wakes
@@ -221,7 +235,7 @@ impl BackupGate {
   /// lock order `intent -> GateState -> BackupGate`). Returns `None` if
   /// admission is closed or a restore holds unresolved ownership.
   pub fn try_admit_owner(&self) -> Option<AdmittedBackupGuard> {
-    if restore_gate().is_restore_in_progress() {
+    if self.inner.restore_gate.is_restore_in_progress() {
       return None;
     }
     let guard = {
@@ -237,7 +251,7 @@ impl BackupGate {
       self.inner.owners_tx.send_replace(state.owners);
       AdmittedBackupGuard { gate: self.clone() }
     };
-    if restore_gate().is_restore_in_progress() {
+    if self.inner.restore_gate.is_restore_in_progress() {
       drop(guard);
       return None;
     }
@@ -310,7 +324,7 @@ impl BackupGate {
       return None;
     }
     let mut closed_rx = self.inner.closed_tx.subscribe();
-    let mut restore_rx = restore_gate().phase_rx();
+    let mut restore_rx = self.inner.restore_gate.phase_rx();
     let lock_fut = Arc::clone(&self.inner.lock).lock_owned();
     tokio::pin!(lock_fut);
     let cancel_fut = async {
@@ -490,10 +504,10 @@ impl Drop for InterruptGuard {
   }
 }
 
-/// The one gate this process uses.
+/// The one gate this process uses, paired with the process-wide [`restore_gate`].
 pub fn backup_gate() -> &'static BackupGate {
   static GATE: OnceLock<BackupGate> = OnceLock::new();
-  GATE.get_or_init(BackupGate::new)
+  GATE.get_or_init(|| BackupGate::with_restore_gate(restore_gate().clone()))
 }
 
 #[cfg(test)]

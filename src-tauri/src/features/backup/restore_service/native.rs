@@ -3890,7 +3890,8 @@ mod tests {
 
     let _guard = NATIVE_TEST_LOCK.lock().await;
     let (dir, worker) = fixture("r3-queued-backup-recheck").await;
-    let gate = BackupGate::new();
+    let restore = RestoreGate::new();
+    let gate = BackupGate::with_restore_gate(restore.clone());
     let held = gate.acquire().await;
 
     let logger = create_console_logger();
@@ -3917,7 +3918,7 @@ mod tests {
 
     // Restore takes ownership while the backup is queued, then the lease drops.
     let operation = RestoreOperation::with_id(dir.path().to_path_buf(), operation_id());
-    let _permit = restore_gate()
+    let _permit = restore
       .try_acquire(Arc::clone(&worker), Arc::clone(&operation))
       .expect("restore admitted");
     drop(held);
@@ -3942,7 +3943,7 @@ mod tests {
     );
     assert_eq!(gate.admitted_owners(), 0);
 
-    restore_gate().release_pre_acceptance(&operation);
+    restore.release_pre_acceptance(&operation);
   }
 
   /// R4: an unaccepted duplicate `operation_id` attempt must neither wake via
