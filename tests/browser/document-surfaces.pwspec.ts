@@ -263,7 +263,7 @@ test.describe('Rendered content is a document, not a card', () => {
   test('a radical, an arrow and a formula are visibly drawn in a real browser', async ({
     page,
     request
-  }) => {
+  }, testInfo) => {
     const content = [
       '# Maths',
       '',
@@ -341,7 +341,7 @@ test.describe('Rendered content is a document, not a card', () => {
 
     // Evidence, kept as an artefact rather than an assertion nobody can re-check.
     // Written outside `test-results/`, which Playwright clears at the start of a run.
-    await rendered.screenshot({ path: 'docs/evidence/markdown-math-proof.png' })
+    await rendered.screenshot({ path: testInfo.outputPath('markdown-math-proof.png') })
 
     /**
      * A second, enlarged artefact, taken on the *same* page so the real stylesheet
@@ -360,7 +360,7 @@ test.describe('Rendered content is a document, not a card', () => {
       el.style.display = 'inline-block'
     })
     await page.waitForTimeout(300)
-    await maths.screenshot({ path: 'docs/evidence/markdown-math-zoom.png' })
+    await maths.screenshot({ path: testInfo.outputPath('markdown-math-zoom.png') })
   })
 
   test('maths on a Markdown page are styled, not raw TeX', async ({ page, request }) => {
