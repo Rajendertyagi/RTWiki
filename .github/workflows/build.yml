@@ -54,6 +54,8 @@ jobs:
       # is built.
       - name: Check app version consistency
         run: bun scripts/ci/app-version.ts
+      - name: Check production file sizes and Rust test separation
+        run: bun scripts/ci/check-file-sizes.ts
       # Must run before `build:web`, which regenerates diagram-runtime.js and
       # would mask drift in the committed generated source.
       - name: Check diagram runtime drift

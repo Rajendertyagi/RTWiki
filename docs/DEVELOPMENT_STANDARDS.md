@@ -168,15 +168,19 @@ All styles are defined in Mantine theme tokens or CSS modules. Inline `style={{ 
 | Database tables | `snake_case` | `search_index` — **verified** at `src/server/database/migrations.ts:29`. The earlier example `page_tags` **does not exist**; tags are not an implemented feature |
 | Environment variables | `UPPER_SNAKE_CASE` | `PORT`, `HOST`, `MAX_ATTACHMENT_SIZE` |
 
-## 10. Module Size and Cohesion
+## 10. Module Size, Cohesion, and Test Separation
 
-- Modules must be small and focused. A module that exceeds **300 lines of non-comment, non-blank code** should be split.
-- Each module must have an explicit public interface (named exports). Everything else is private to the module.
-- Circular dependencies are prohibited. If two modules depend on each other, extract the shared concept into a third module.
+- **Preferred module size:** **100–300 lines** of non-comment, non-blank code.
+- **Cohesion review threshold:** Modules above **300 code lines** should be reviewed for cohesion and split by responsibility where appropriate.
+- **Maximum production file size:** **500 code lines** across production Rust (`src-tauri/src/**/*.rs`) and TypeScript (`src/**/*.{ts,tsx}`) files, subject only to explicitly grandfathered legacy debt.
+- **Split by responsibility, not arbitrarily by line count.** Never introduce needless abstraction layers, duplicated logic, or circular dependencies. If two modules depend on each other, extract the shared concept into a third module.
+- **Minimal explicit public interfaces:** Each module exposes only its intended public interface (named exports in TypeScript; explicit re-exports in Rust). Never widen private production visibility solely to accommodate tests.
+- **Test separation (Rust and TypeScript):**
+  - **Rust unit tests** live in feature-local sibling `tests.rs` files or `tests/` directories registered via `#[cfg(test)] mod tests;` (matching `src-tauri/src/features/backup/schedule/`). Split large unit test suites by tested behaviour inside `tests/` with shared `#[cfg(test)]` helpers. Keep only minimal, compile-time-gated (`#[cfg(test)]`) fault-injection hooks in production modules when testing otherwise inaccessible failure paths.
+  - **Rust integration tests** live under `src-tauri/tests/`.
+  - **Frontend unit tests** live under `tests/`, and **browser E2E tests** live in the Playwright test directory.
 
-**Known debt, recorded rather than relaxed.** The 300-line threshold is a target, and the codebase does not currently meet it: **18 modules exceed it**, measured by counting non-comment, non-blank lines across `src/**/*.ts,tsx`. The largest are `src/web/App.tsx` (858), `rich-toolbar.tsx` (617), `html-editor.tsx` (545), `wb-tree-host.ts` (513) and `settings-workspace.tsx` (513).
-
-**The threshold is not being lowered to fit the code, and the debt is not being hidden by deleting the rule.** A new module over 300 lines should be split at creation. Reducing the 18 existing modules is unstarted work, and none of them is a security or correctness risk on its own — the risk would be in *claiming* the rule is met.
+**Automated enforcement and shrinking debt baseline.** `scripts/ci/check-file-sizes.ts` enforces the 500-code-line ceiling and bans new inline Rust `#[cfg(test)] mod ... {` blocks in CI (`.github/workflows/build.yml`). Pre-existing legacy debt in `src/` and `src-tauri/src/` is recorded in the script's baseline allowlist capped at each file's current size: no new exemptions may be added, grandfathered files may not grow, and resolved exemptions must be permanently removed once refactored. Reducing legacy debt is tracked explicitly rather than relaxing the rule.
 
 ## 11. Dependency Management
 
