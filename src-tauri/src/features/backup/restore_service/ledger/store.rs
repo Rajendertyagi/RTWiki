@@ -1,6 +1,7 @@
 use super::connection::{
   db_error, latch_write_failure, latched_write_failure, open_control_connection,
-  open_control_connection_with_flags, row_to_record, CREATE_OPERATIONS_TABLE, SELECT_COLUMNS,
+  open_control_connection_with_flags, row_to_record, CREATE_OPERATIONS_TABLE, NOT_IN_RECOVERY,
+  SELECT_COLUMNS,
 };
 use super::control_ledger_path;
 use super::types::{
@@ -13,9 +14,6 @@ use super::validation::{
 use crate::core::config::RESTORE_CONTROL_SCHEMA_VERSION;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use std::path::{Path, PathBuf};
-
-/// `resolve_terminal` is its only exit. Every ordinary writer carries it.
-pub(super) const NOT_IN_RECOVERY: &str = "phase != 'recovering' AND recovery_manifest IS NULL";
 
 /// The writable ledger handle. Every method opens a short-lived connection
 /// through [`open_control_connection`]; nothing keeps a connection or a lock

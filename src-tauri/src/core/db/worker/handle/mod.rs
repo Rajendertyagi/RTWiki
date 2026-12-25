@@ -1,8 +1,8 @@
-mod close;
+﻿mod close;
 mod lifecycle;
 #[cfg(test)]
 #[path = "tests/mod.rs"]
-mod lifecycle_tests;
+mod tests;
 mod reopen;
 
 use super::{CloseResult, DbWorker, LifecycleState, WorkerCore, WorkerSpec, WorkerThread};
@@ -31,8 +31,8 @@ pub(super) enum Transition {
 }
 
 impl DbWorker {
-  /// Spawn the worker thread and run startup on it (open â†’ pragmas â†’
-  /// migrations â†’ integrity check), blocking until startup reports.
+  /// Spawn the worker thread and run startup on it (open Ã¢â€ â€™ pragmas Ã¢â€ â€™
+  /// migrations Ã¢â€ â€™ integrity check), blocking until startup reports.
   /// Prefer [`DbWorker::start`](Self::start) from async code.
   pub fn start_blocking(
     db_path: PathBuf,
@@ -68,7 +68,7 @@ impl DbWorker {
 
   /// Runs `f` with `&mut Connection` on the worker thread and awaits its
   /// result. After shutdown (or if the worker died) this returns
-  /// [`CoreError::WorkerShutdown`] â€” it never panics. A submit that races a
+  /// [`CoreError::WorkerShutdown`] Ã¢â‚¬â€ it never panics. A submit that races a
   /// close is either admitted before the close takes the lifecycle (and its
   /// job is drained by that close) or refused with the typed error.
   pub async fn submit<F, T>(&self, f: F) -> Result<T>
@@ -227,7 +227,7 @@ impl DbWorker {
     self.core.reopen(close_deadline).await
   }
 
-  /// Restores settlement (G4, Â§8 step 17): reopens a closed handle
+  /// Restores settlement (G4, Ã‚Â§8 step 17): reopens a closed handle
   /// **privately** - spawns a worker thread on the same path with
   /// [`OpenMode::OpenExisting`], confirms readiness, and settles the
   /// lifecycle in [`LifecycleState::FencedOpen`] instead of `Running`. The

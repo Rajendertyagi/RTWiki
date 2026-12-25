@@ -1,13 +1,12 @@
 use super::super::candidate::resolve_backup_candidate;
 use super::super::gate::{restore_gate, RestoreAdmission, RestoreGate};
-use super::super::generation::{read_generation_file, GenerationState};
+use super::super::generation::read_original_generation;
 use super::super::ledger::{ControlLedger, LedgerStage, RestoreOperationRecord};
 use super::super::types::{RestoreFailure, RestoreOutcome};
 use super::registry::{lock_registry, record_completed_status};
 use super::state::{
   now_string, BeginRestoreError, RestoreOperation, RestoreSettlement, RestoreStage,
 };
-use crate::core::config::DATABASE_FILENAME;
 use crate::core::db::DbWorker;
 use crate::features::backup::BackupGuard;
 use crate::features::settings::repo::{
@@ -17,19 +16,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 #[cfg(test)]
 use std::sync::{Mutex, PoisonError};
-
-pub(super) fn read_original_generation(data_dir: &Path) -> Result<String, String> {
-  match read_generation_file(&data_dir.join(DATABASE_FILENAME)) {
-    GenerationState::Value(value) => Ok(value),
-    GenerationState::Baseline => Ok(GENERATION_BASELINE.to_string()),
-    GenerationState::Absent => {
-      Err("the live database is missing; cannot read its generation".to_string())
-    }
-    GenerationState::Unreadable(detail) => Err(format!(
-      "the live database generation could not be read: {detail}"
-    )),
-  }
-}
 
 /// Legacy-only entry point retained for `perform.rs` integration tests until
 /// Activation Cleanup deletes the legacy filesystem swap. Production native

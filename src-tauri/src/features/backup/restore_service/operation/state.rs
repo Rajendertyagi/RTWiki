@@ -1,6 +1,6 @@
+use super::super::generation::read_original_generation;
 use super::super::ledger::{ControlLedger, LedgerStage, RestoreOperationRecord};
 use super::super::types::RestoreOutcome;
-use super::lifecycle::read_original_generation;
 use crate::features::settings::repo::{new_generation, GENERATION_BASELINE};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
