@@ -30,21 +30,11 @@ impl ListenerStopResult {
     }
   }
 
-  /// Compatibility alias used by lifecycle tests.
-  pub fn clean() -> Self {
-    Self::ok()
-  }
-
   pub fn pending(error: Option<String>) -> Self {
     Self {
       settled: false,
       error,
     }
-  }
-
-  /// Compatibility alias used by lifecycle tests.
-  pub fn still_draining() -> Self {
-    Self::pending(None)
   }
 
   pub fn failed(error: impl Into<String>) -> Self {

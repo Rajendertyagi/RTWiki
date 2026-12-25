@@ -187,7 +187,11 @@ async fn malformed_stored_content_answers_422() {
     json!({
       "title": "Broken Diagram",
       "pageType": "diagram",
-      "content": json!({"version": 1, "type": "diagram", "source": "graph TD\n A --> B"}).to_string()
+      "content": json!({
+        "version": 2,
+        "type": "diagram",
+        "blocks": [{"id": "main", "source": "graph TD\n A --> B"}]
+      }).to_string()
     }),
   )
   .await;

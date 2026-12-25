@@ -9,17 +9,9 @@ import {
 /** A minimal, valid 1x1 PNG header block is irrelevant here; sources are opaque. */
 
 describe('visual page content', () => {
-  it('reads a v1 single-source page as a one-block page', () => {
-    // The whole reason there is no data migration: an existing page keeps
-    // working, it simply reads as a page with a single diagram on it.
+  it('rejects retired v1 single-source payloads', () => {
     const stored = JSON.stringify({ version: 1, type: 'diagram', source: 'graph TD\n A-->B' })
-    const parsed = parseVisualPageContent(stored)
-    expect(parsed.ok).toBe(true)
-    if (!parsed.ok) return
-    expect(parsed.value.type).toBe('diagram')
-    expect(parsed.value.blocks).toHaveLength(1)
-    expect(parsed.value.blocks[0].source).toBe('graph TD\n A-->B')
-    expect(parsed.value.blocks[0].id).toBe('main')
+    expect(parseVisualPageContent(stored).ok).toBe(false)
   })
 
   it('reads a v2 page as its ordered blocks', () => {
@@ -36,33 +28,15 @@ describe('visual page content', () => {
     expect(parsed.value.type).toBe('diagram')
   })
 
-  // The Mind Map page is retired, but a stored page records its own type inside
-  // its JSON, independently of the `pages.page_type` column that migration 010
-  // rewrites. Rejecting that marker would make a migrated page's content
-  // unreadable, so it is accepted and reported as the page type that replaced it.
-  it('reads a retired mindmap page as a diagram, blocks and all', () => {
-    const stored = JSON.stringify({
+  it('rejects retired mindmap type markers', () => {
+    const v2 = JSON.stringify({
       version: 2,
       type: 'mindmap',
       blocks: [{ id: 'a', source: 'mindmap\n  root((One))' }]
     })
-    const parsed = parseVisualPageContent(stored)
-    expect(parsed.ok).toBe(true)
-    if (!parsed.ok) return
-    expect(parsed.value.type).toBe('diagram')
-    expect(parsed.value.blocks).toHaveLength(1)
-    expect(parsed.value.blocks[0].source).toBe('mindmap\n  root((One))')
-  })
-
-  it('reads a retired v1 mindmap page too', () => {
-    const stored = JSON.stringify({ version: 1, type: 'mindmap', source: 'mindmap\n  root((Old))' })
-    const parsed = parseVisualPageContent(stored)
-    expect(parsed.ok).toBe(true)
-    if (!parsed.ok) return
-    expect(parsed.value.type).toBe('diagram')
-    expect(parsed.value.blocks).toEqual([
-      { id: 'main', source: 'mindmap\n  root((Old))', language: 'mermaid' }
-    ])
+    const v1 = JSON.stringify({ version: 1, type: 'mindmap', source: 'mindmap\n  root((Old))' })
+    expect(parseVisualPageContent(v2).ok).toBe(false)
+    expect(parseVisualPageContent(v1).ok).toBe(false)
   })
 
   it('still rejects an unknown type marker', () => {

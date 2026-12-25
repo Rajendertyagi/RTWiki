@@ -7,11 +7,8 @@ pub const MAX_VISUAL_PAGE_BLOCKS: usize = 50;
 /// (`DIAGRAM_STARTER_SOURCE`, defined once in shared constants).
 pub const DIAGRAM_STARTER_SOURCE: &str = "graph TD\n    A[Start] --> B[End]";
 
-/// The id a v1 page's single synthetic block reads as
-/// (`LEGACY_SINGLE_BLOCK_ID`). Never persisted by a v1 read; a v1 page
-/// rewritten by a targeted edit serializes back with this id (Bun
-/// behaviour, asserted by its route tests).
-const LEGACY_SINGLE_BLOCK_ID: &str = "main";
+/// Default block id used by newly created starter Diagram pages.
+const DEFAULT_STARTER_BLOCK_ID: &str = "main";
 
 /// `Number.MAX_SAFE_INTEGER`: an over-range digit-string index is still a
 /// valid integer format and is addressed as out of range with this value
@@ -148,20 +145,15 @@ fn parse_visual_block(value: &Value) -> Option<VisualPageBlock> {
   })
 }
 
-/// Stored type markers accepted on read, including the retired
-/// `mindmap` (normalised away to Diagram).
+/// Stored type markers accepted on read.
 fn is_stored_visual_type(value: Option<&Value>) -> bool {
-  matches!(
-    value.and_then(Value::as_str),
-    Some("diagram") | Some("mindmap")
-  )
+  matches!(value.and_then(Value::as_str), Some("diagram"))
 }
 
-/// Parses stored visual-page content into blocks, accepting both
-/// versions. Total: malformed or foreign content yields the contained
+/// Parses stored visual-page content into blocks.
+/// Total: malformed or foreign content yields the contained
 /// error string rather than a throw, so a corrupt page shows a message
-/// instead of taking the workspace down. Port of
-/// `parseVisualPageContent`; the error strings are Bun's verbatim.
+/// instead of taking the workspace down.
 pub fn parse_visual_page_content(stored: &str) -> Result<NormalisedVisualPage, String> {
   if js_trim(stored).is_empty() {
     return Err("Stored content is empty.".to_string());
@@ -199,24 +191,6 @@ fn parse_visual_page_value(raw: &Value) -> Result<NormalisedVisualPage, String> 
         if ok {
           return Ok(NormalisedVisualPage { blocks });
         }
-      }
-    }
-  }
-  // v1: a single source string, read as one synthetic `main` block.
-  if json_number_eq(obj.get("version").unwrap_or(&Value::Null), 1)
-    && is_stored_visual_type(obj.get("type"))
-  {
-    if let Some(source) = obj.get("source").and_then(Value::as_str) {
-      if visual_string_len_ok(source, 0, MAX_TEXT_SOURCE_CHARS) {
-        return Ok(NormalisedVisualPage {
-          blocks: vec![VisualPageBlock {
-            id: LEGACY_SINGLE_BLOCK_ID.to_string(),
-            source: source.to_string(),
-            language: VisualPageDiagramLanguage::Mermaid,
-            width: None,
-            height: None,
-          }],
-        });
       }
     }
   }
@@ -262,7 +236,7 @@ pub fn serialize_visual_page_blocks(blocks: &[VisualPageBlock]) -> String {
 /// Starter content used when a dedicated Diagram page is created.
 pub fn create_starter_visual_content() -> String {
   serialize_visual_page_blocks(&[VisualPageBlock {
-    id: LEGACY_SINGLE_BLOCK_ID.to_string(),
+    id: DEFAULT_STARTER_BLOCK_ID.to_string(),
     source: DIAGRAM_STARTER_SOURCE.to_string(),
     language: VisualPageDiagramLanguage::Mermaid,
     width: None,

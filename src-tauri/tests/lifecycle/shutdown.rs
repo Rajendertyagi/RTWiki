@@ -18,7 +18,7 @@ async fn shutdown_stops_the_schedule_checkpoints_removes_the_marker_and_closes()
     let flag = flag.clone();
     Box::pin(async move {
       flag.store(true, Ordering::SeqCst);
-      ListenerStopResult::clean()
+      ListenerStopResult::ok()
     })
   }));
 
@@ -254,7 +254,7 @@ async fn a_shutdown_that_closed_admission_refuses_a_new_restore() {
       if let Some(release) = release {
         let _ = release.await;
       }
-      ListenerStopResult::clean()
+      ListenerStopResult::ok()
     })
   }));
   let outcome = Lifecycle::start(options).await.expect("start");
@@ -415,9 +415,9 @@ async fn a_slow_listener_drain_still_closes_the_database_then_settles() {
     let n = calls_hook.fetch_add(1, Ordering::SeqCst);
     Box::pin(async move {
       if n == 0 {
-        ListenerStopResult::still_draining()
+        ListenerStopResult::pending(None)
       } else {
-        ListenerStopResult::clean()
+        ListenerStopResult::ok()
       }
     })
   }));
@@ -519,7 +519,7 @@ async fn the_shell_settings_flush_runs_before_the_listener_drain() {
     let events = drain_events.clone();
     Box::pin(async move {
       events.lock().expect("events").push("drain");
-      ListenerStopResult::clean()
+      ListenerStopResult::ok()
     })
   }));
 

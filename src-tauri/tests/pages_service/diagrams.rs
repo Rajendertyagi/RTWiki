@@ -177,15 +177,14 @@ fn diagram_extraction_pure_cases() {
     "table-cell diagrams must not be extracted"
   );
 
-  // Diagram pages: v1 reads as one synthetic main entry; v2 per block.
-  let v1 = extract_diagrams(
-    &PageType::Diagram,
-    &json!({"version":1,"type":"diagram","source":"graph TD\n A --> B"}).to_string(),
-  )
-  .expect("v1");
-  assert_eq!(v1.len(), 1);
-  assert_eq!(v1[0].block_id.as_deref(), Some("main"));
-  assert_eq!(v1[0].source, "graph TD\n A --> B");
+  // Diagram pages: v1 is rejected; v2 extracts per block.
+  assert!(matches!(
+    extract_diagrams(
+      &PageType::Diagram,
+      &json!({"version":1,"type":"diagram","source":"graph TD\n A --> B"}).to_string(),
+    ),
+    Err(PageError::DiagramMalformed(_))
+  ));
   let v2 = extract_diagrams(
     &PageType::Diagram,
     &json!({"version":2,"type":"diagram","blocks":[{"id":"a","source":"first"},{"id":"b","source":"second","language":"plantuml"}]})

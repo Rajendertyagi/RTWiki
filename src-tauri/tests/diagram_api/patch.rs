@@ -110,22 +110,26 @@ async fn patch_diagram_page_v2_and_v1_rewrite() {
     })
   );
 
-  // A v1 page serialises back as v2 with the synthetic 'main' id.
-  let v1 = create_ok(
+  // A single-block v2 diagram page updates in place preserving its block id.
+  let single = create_ok(
     &fx.router,
     json!({
-      "title": "V1",
+      "title": "Single Block",
       "pageType": "diagram",
-      "content": json!({"version": 1, "type": "diagram", "source": "graph TD\n A --> B"}).to_string()
+      "content": json!({
+        "version": 2,
+        "type": "diagram",
+        "blocks": [{"id": "main", "source": "graph TD\n A --> B"}]
+      }).to_string()
     }),
   )
   .await;
-  let v1_id = v1["id"].as_str().expect("id").to_string();
-  let v1_version = v1["version"].as_i64().expect("version");
+  let single_id = single["id"].as_str().expect("id").to_string();
+  let single_version = single["version"].as_i64().expect("version");
   let res = patch_json(
     &fx.router,
-    &patch_diagram_path(&v1_id, "0"),
-    &json!({"version": v1_version, "source": "graph LR\n X --> Y"}),
+    &patch_diagram_path(&single_id, "0"),
+    &json!({"version": single_version, "source": "graph LR\n X --> Y"}),
   )
   .await;
   assert_eq!(res.status, StatusCode::OK, "{}", res.body);

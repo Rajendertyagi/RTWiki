@@ -517,11 +517,12 @@ pub(crate) async fn restart_server(app: AppHandle, port: u16) -> Result<(), Stri
 
 #[cfg(test)]
 mod tests {
-  use super::super::lifecycle::BACKEND_STARTUP_QUIT_GRACE;
   use super::*;
   use std::sync::Arc;
   use std::thread;
   use std::time::{Duration, Instant};
+
+  const STARTUP_WAIT_GRACE: Duration = Duration::from_secs(15);
 
   /// A startup that finishes while quitting must publish, because the quit
   /// path is waiting on the slot (up to the startup grace), not on this
@@ -535,7 +536,7 @@ mod tests {
       let slot = Arc::clone(&slot);
       thread::spawn(move || {
         let started = Instant::now();
-        let entry = slot.wait(BACKEND_STARTUP_QUIT_GRACE);
+        let entry = slot.wait(STARTUP_WAIT_GRACE);
         (entry, started.elapsed())
       })
     };
@@ -553,7 +554,7 @@ mod tests {
     assert!(
       elapsed < Duration::from_secs(2),
       "the quit path must return on the publication, not wait the \
-       {BACKEND_STARTUP_QUIT_GRACE:?} startup grace (waited {elapsed:?})"
+       {STARTUP_WAIT_GRACE:?} startup grace (waited {elapsed:?})"
     );
   }
 
@@ -566,7 +567,7 @@ mod tests {
       let slot = Arc::clone(&slot);
       thread::spawn(move || {
         let started = Instant::now();
-        let entry = slot.wait(BACKEND_STARTUP_QUIT_GRACE);
+        let entry = slot.wait(STARTUP_WAIT_GRACE);
         (entry, started.elapsed())
       })
     };

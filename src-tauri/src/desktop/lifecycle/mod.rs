@@ -37,10 +37,6 @@ pub(crate) const BACKEND_ERROR_EVENT: &str = "backend:error";
 /// Event emitted after an HTTP-requested shutdown (restore or /api/shutdown).
 pub(crate) const BACKEND_STOPPED_EVENT: &str = "backend:stopped";
 
-/// Legacy constant retained for backend slot wakeup unit tests.
-#[cfg(test)]
-pub(crate) const BACKEND_STARTUP_QUIT_GRACE: Duration = Duration::from_secs(15);
-
 /// Emit an event to the frontend and log the message.
 pub(crate) fn report_error(app: &AppHandle, message: &str) {
   log::error!("{}", message);

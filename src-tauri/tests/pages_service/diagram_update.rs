@@ -120,19 +120,16 @@ fn diagram_update_pure_cases() {
   assert_eq!(parsed["blocks"][1]["source"], json!("second updated"));
   assert_eq!(parsed["blocks"][1]["language"], json!("plantuml"));
 
-  let updated = update_diagram_source(
-    &PageType::Diagram,
-    &json!({"version":1,"type":"diagram","source":"graph TD\n A --> B"}).to_string(),
-    0,
-    "graph LR\n X --> Y",
-    None,
-  )
-  .expect("update v1");
-  let parsed: Value = serde_json::from_str(&updated).expect("parse");
-  assert_eq!(
-    parsed,
-    json!({"version":2,"type":"diagram","blocks":[{"id":"main","source":"graph LR\n X --> Y"}]})
-  );
+  assert!(matches!(
+    update_diagram_source(
+      &PageType::Diagram,
+      &json!({"version":1,"type":"diagram","source":"graph TD\n A --> B"}).to_string(),
+      0,
+      "graph LR\n X --> Y",
+      None,
+    ),
+    Err(PageError::DiagramMalformed(_))
+  ));
   assert!(matches!(
     update_diagram_source(&PageType::Diagram, "garbage", 0, "b", None),
     Err(PageError::DiagramMalformed(_))
@@ -140,7 +137,7 @@ fn diagram_update_pure_cases() {
   assert!(matches!(
     update_diagram_source(
       &PageType::Diagram,
-      &json!({"version":1,"type":"diagram","source":"a"}).to_string(),
+      &json!({"version":2,"type":"diagram","blocks":[{"id":"main","source":"a"}]}).to_string(),
       1,
       "b",
       None
