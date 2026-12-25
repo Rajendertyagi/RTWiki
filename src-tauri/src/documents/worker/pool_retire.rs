@@ -12,7 +12,7 @@
 //!   (always rechecked after the bounded watch wait, including on timeout).
 
 use super::pool::ParserWorkerPool;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::{watch, OwnedSemaphorePermit};
@@ -38,6 +38,10 @@ pub(super) struct PoolAdmission {
 /// Short-mutex admission + in-flight counter + `watch<usize>` publisher.
 pub(super) struct AdmissionState {
   inner: Arc<Mutex<PoolAdmission>>,
+  /// Lock-free mirror of `PoolAdmission::closed` (written under `inner` in
+  /// `close()`), so `checkin()` / `spawn_replacement_if_needed()` never nest
+  /// `idle -> admission` locks.
+  closed_flag: AtomicBool,
   rx: watch::Receiver<usize>,
 }
 
@@ -50,16 +54,13 @@ impl AdmissionState {
         in_flight: 0,
         tx,
       })),
+      closed_flag: AtomicBool::new(false),
       rx,
     }
   }
 
   pub(super) fn is_closed(&self) -> bool {
-    self
-      .inner
-      .lock()
-      .unwrap_or_else(std::sync::PoisonError::into_inner)
-      .closed
+    self.closed_flag.load(Ordering::SeqCst)
   }
 
   pub(super) fn in_flight_count(&self) -> usize {
@@ -80,6 +81,7 @@ impl AdmissionState {
       .lock()
       .unwrap_or_else(std::sync::PoisonError::into_inner);
     state.closed = true;
+    self.closed_flag.store(true, Ordering::SeqCst);
   }
 
   /// Atomically verifies `!closed`, increments `in_flight`, publishes the new

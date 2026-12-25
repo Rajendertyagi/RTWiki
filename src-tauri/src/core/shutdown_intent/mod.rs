@@ -128,13 +128,20 @@ impl ShutdownIntent {
   /// Returns `None` when no exit action (`Quit` / `Restart`) has been
   /// requested (e.g., `None` or `StopServer` only).
   pub fn commit_exit_action(&self) -> Option<(ShutdownAction, u64)> {
-    let mut state = self.lock_state();
-    let action = state.action?;
-    if !action.is_exit_action() {
-      return None;
+    let (result, newly_committed) = {
+      let mut state = self.lock_state();
+      let action = state.action?;
+      if !action.is_exit_action() {
+        return None;
+      }
+      let newly_committed = !state.exit_committed;
+      state.exit_committed = true;
+      ((action, state.sequence), newly_committed)
+    };
+    if newly_committed {
+      self.notify.notify_waiters();
     }
-    state.exit_committed = true;
-    Some((action, state.sequence))
+    Some(result)
   }
 
   /// Current point-in-time snapshot of action, sequence, and commit state.
