@@ -465,9 +465,21 @@ async function reconcileById(operationId: string, gen: number): Promise<void> {
       break
     }
     if (result.kind === 'unavailable' || result.kind === 'unreachable') {
-      // F9: in native mode, fall back to read-only desktop IPC status when HTTP is unreachable.
       if (result.kind === 'unreachable' && isNativeMode()) {
-        const ipcStatus = await readDesktopStatus(operationId, now() + STARTUP_IPC_DEADLINE_MS)
+        const ipcDeadline = now() + STARTUP_IPC_DEADLINE_MS
+        const recovery = await readDesktopStartupRecovery(ipcDeadline)
+        if (isStale(gen)) return
+        if (recovery) {
+          publishOperation(snapshot.operation, {
+            startupOutcome: 'blocked',
+            startupRecovery: recovery,
+            restoreReady: false,
+            reconciling: false,
+            statusUnavailable: false
+          })
+          return
+        }
+        const ipcStatus = await readDesktopStatus(operationId, ipcDeadline)
         if (isStale(gen)) return
         if (ipcStatus && ipcStatus.kind === 'found') {
           update({ restoreReady: ipcStatus.restoreReady })
@@ -475,7 +487,6 @@ async function reconcileById(operationId: string, gen: number): Promise<void> {
           return
         }
       }
-      // transient/unavailable: retry within budget
       continue
     }
   }
@@ -817,16 +828,33 @@ export function useRestoreOperation(): RestoreOperationController {
       safeClearStoredOp()
       // F5: hold restoreReady false until the read-only refresh confirms readiness.
       publishOperation(null, { reconciling: false, statusUnavailable: false, restoreReady: false, error: result.reason.kind, startupOutcome: snapshot.startupOutcome })
-      // Read-only status refresh (no POST retry).
+      // Read-only status refresh routed through resolveStartupState() (no POST retry).
       void (async () => {
         const refreshGen = nextGeneration()
         const status = await fetchStatusBounded(undefined, refreshGen, STATUS_TIMEOUT_MS)
         if (isStale(refreshGen) || !status) return
-        if (status.kind === 'found' || status.kind === 'none' || status.kind === 'unknown') {
-          update({ restoreReady: status.restoreReady, bootId: status.bootId })
+        const resolution = resolveStartupState(status, safeReadStoredOp())
+        if (isStale(refreshGen)) return
+        if (resolution.clearSessionStorage) {
+          safeClearStoredOp()
+        } else if (resolution.operation !== null) {
+          safeWriteStoredOp(resolution.operation, resolution.bootId)
         }
-        if (status.kind === 'found') {
-          adoptAuthoritative(status.operation, refreshGen)
+        publish({
+          operation: resolution.operation,
+          unresolved: isUnresolved(resolution.operation),
+          reconciling: resolution.shouldReconcileById,
+          statusUnavailable: false,
+          startupOutcome: resolution.startupOutcome,
+          startupRecovery: resolution.startupRecovery,
+          restoreReady: resolution.restoreReady,
+          bootId: resolution.bootId,
+          error: resolution.operation?.state === 'failed' ? 'restore-failed' : null
+        })
+        if (resolution.shouldReconcileById && resolution.operation) {
+          void reconcileById(resolution.operation.operationId, refreshGen)
+        } else if (resolution.operation && isActive(resolution.operation)) {
+          schedulePoll(POLL_INTERVAL_MS)
         }
       })()
       return result.reason.kind
