@@ -418,4 +418,40 @@ describe('RestoreStatusBanner + BackupPanel single-banner contract', () => {
       }
     })
   }
+
+  it('disables Retry button while reconciling (F11)', async () => {
+    const m = await mountTogether({
+      operation: baseOp,
+      startupOutcome: 'ready',
+      startupRecovery: null,
+      restoreReady: false,
+      statusUnavailable: true,
+      reconciling: true,
+      onRetry: () => {}
+    })
+    try {
+      const btn = m.container.querySelector('[data-testid="restore-status-unavailable"] button') as HTMLButtonElement | null
+      expect(btn).not.toBeNull()
+      expect(btn?.disabled).toBe(true)
+    } finally {
+      await m.cleanup()
+    }
+  })
+
+  it('shows recovery steps inside startupRecovery alert (F12)', async () => {
+    const m = await mountTogether({
+      operation: null,
+      startupOutcome: 'blocked',
+      startupRecovery: startupRecoveryPayload,
+      restoreReady: false,
+      statusUnavailable: false,
+      reconciling: false,
+      onRetry: () => {}
+    })
+    try {
+      expect(m.container.querySelector('[data-testid="restore-recovery-steps"]')?.textContent).toContain('Quit RTWiki')
+    } finally {
+      await m.cleanup()
+    }
+  })
 })

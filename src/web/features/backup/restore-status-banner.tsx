@@ -20,6 +20,24 @@ async function quitDesktop(): Promise<void> {
   await invoke('quit_application')
 }
 
+function formatInvokeError(err: unknown): string {
+  if (typeof err === 'string' && err.trim().length > 0) {
+    return err.trim()
+  }
+  if (err instanceof Error && err.message.trim().length > 0) {
+    return err.message.trim()
+  }
+  if (
+    err &&
+    typeof err === 'object' &&
+    typeof (err as { message?: unknown }).message === 'string' &&
+    (err as { message: string }).message.trim().length > 0
+  ) {
+    return (err as { message: string }).message.trim()
+  }
+  return 'Could not quit RTWiki. Please close the window manually.'
+}
+
 export function RestoreStatusBanner(props: RestoreStatusBannerProps): JSX.Element | null {
   const { operation, startupOutcome, startupRecovery, restoreReady, statusUnavailable, reconciling, onRetry } = props
   const [quitError, setQuitError] = useState<string | null>(null)
@@ -27,7 +45,7 @@ export function RestoreStatusBanner(props: RestoreStatusBannerProps): JSX.Elemen
   const handleQuit = (): void => {
     setQuitError(null)
     void quitDesktop().catch((err: unknown) => {
-      setQuitError(err instanceof Error && err.message ? err.message : 'Could not quit RTWiki. Please close the window manually.')
+      setQuitError(formatInvokeError(err))
     })
   }
   const quitButton = native ? (
@@ -40,6 +58,7 @@ export function RestoreStatusBanner(props: RestoreStatusBannerProps): JSX.Elemen
       {quitError}
     </Text>
   ) : null
+  const retryDisabled = reconciling
 
   if (startupOutcome === 'checking') {
     return (
@@ -58,6 +77,9 @@ export function RestoreStatusBanner(props: RestoreStatusBannerProps): JSX.Elemen
           <Text size="sm">{startupRecovery.detail}</Text>
           <Text size="sm">Data dir: {startupRecovery.dataDir}</Text>
           {startupRecovery.preservedFilename ? <Text size="sm">Preserved: {startupRecovery.preservedFilename}</Text> : null}
+          <Text size="xs" data-testid="restore-recovery-steps">
+            Recovery steps: 1) Quit RTWiki completely. 2) Open the data directory above and preserve any backup copies. 3) Restore or inspect the database before relaunching; do not start another restore.
+          </Text>
           <Group>{quitButton}</Group>
           {quitErrorText}
         </Stack>
@@ -78,7 +100,9 @@ export function RestoreStatusBanner(props: RestoreStatusBannerProps): JSX.Elemen
             <Text size="xs" c="dimmed">Last known: {operation.operationId} ({operation.state})</Text>
           ) : null}
           <Group>
-            <Button size="xs" variant="light" onClick={() => { void onRetry() }}>{UI_TEXT.restoreRetry}</Button>
+            <Button size="xs" variant="light" disabled={retryDisabled} onClick={() => { if (!retryDisabled) void onRetry() }}>
+              {UI_TEXT.restoreRetry}
+            </Button>
           </Group>
         </Stack>
       </Alert>
@@ -94,7 +118,9 @@ export function RestoreStatusBanner(props: RestoreStatusBannerProps): JSX.Elemen
           <Text size="sm">{UI_TEXT.restoreStatusUnavailable}</Text>
           <Text size="xs">Operation: {operation.operationId} · stage: {operation.stage} · state: {operation.state}</Text>
           <Group>
-            <Button size="xs" variant="light" onClick={() => { void onRetry() }}>{UI_TEXT.restoreRetry}</Button>
+            <Button size="xs" variant="light" disabled={retryDisabled} onClick={() => { if (!retryDisabled) void onRetry() }}>
+              {UI_TEXT.restoreRetry}
+            </Button>
           </Group>
         </Stack>
       </Alert>
@@ -140,7 +166,13 @@ export function RestoreStatusBanner(props: RestoreStatusBannerProps): JSX.Elemen
         <Stack gap="xs">
           <Text size="sm">{UI_TEXT.backupRestoreOutcomeUnknown}</Text>
           {!reconciling ? <Text size="sm">{UI_TEXT.restoreRelaunchGuidance}</Text> : null}
-          {!reconciling ? <Group><Button size="xs" variant="light" onClick={() => { void onRetry() }}>{UI_TEXT.restoreRetry}</Button></Group> : null}
+          {!reconciling ? (
+            <Group>
+              <Button size="xs" variant="light" disabled={retryDisabled} onClick={() => { if (!retryDisabled) void onRetry() }}>
+                {UI_TEXT.restoreRetry}
+              </Button>
+            </Group>
+          ) : null}
         </Stack>
       </Alert>
     )
@@ -155,7 +187,11 @@ export function RestoreStatusBanner(props: RestoreStatusBannerProps): JSX.Elemen
           <Text size="sm">{UI_TEXT.backupRestoreFailed}</Text>
           {operation.detail ? <Text size="sm">{operation.detail}</Text> : null}
           <Group>
-            {openWorker && !restoreReady ? <Button size="xs" variant="light" onClick={() => { void onRetry() }}>{UI_TEXT.restoreRetry}</Button> : null}
+            {openWorker && !restoreReady ? (
+              <Button size="xs" variant="light" disabled={retryDisabled} onClick={() => { if (!retryDisabled) void onRetry() }}>
+                {UI_TEXT.restoreRetry}
+              </Button>
+            ) : null}
             {!recoverable ? quitButton : null}
           </Group>
           {!recoverable ? quitErrorText : null}
