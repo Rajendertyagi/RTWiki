@@ -143,11 +143,17 @@
           });
         }
 
-        function remainingMs(deadline) {
-          return Math.max(0, deadline - Date.now());
+        function nowMs() {
+          return window.performance && typeof window.performance.now === 'function'
+            ? window.performance.now()
+            : Date.now();
         }
 
-        var ipcDeadline = Date.now() + 5000;
+        function remainingMs(deadline) {
+          return Math.max(0, deadline - nowMs());
+        }
+
+        var ipcDeadline = nowMs() + 5000;
 
         withTimeout(invoke('get_startup_recovery_status'), remainingMs(ipcDeadline))
           .then(function (startup) {
