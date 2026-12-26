@@ -124,12 +124,15 @@ fn run_persistent_reaper_loop(
         return;
       }
       if !empty {
+        if any_settled {
+          retire_notify.notify_waiters();
+        }
         let interval =
           Duration::from_millis(retry_interval_ms.load(Ordering::SeqCst).max(1) as u64);
         let _ = condvar
           .wait_timeout(state, interval)
           .unwrap_or_else(std::sync::PoisonError::into_inner);
-        (any_settled, true)
+        (false, true)
       } else {
         (any_settled || empty, false)
       }

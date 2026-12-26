@@ -8,9 +8,10 @@
 //! 1. The HTTP response is `202 Accepted` with the matching `operationId`.
 //! 2. While the restore is held deterministically at `open_maintenance` before
 //!    preservation writes the pre-restore file, the on-disk SQLite
-//!    `ControlLedger` ALREADY holds `LedgerStage::Accepted` and a valid
-//!    `planned_preserved_filename`, with `preserved_filename == None` and the
-//!    planned file not yet created on disk.
+//!    `ControlLedger` ALREADY holds `LedgerStage::Staged` (committed after
+//!    durable `Accepted` + HTTP `202`) and a valid `planned_preserved_filename`,
+//!    with `preserved_filename == None` and the planned file not yet created on
+//!    disk.
 //! 3. After releasing the barrier, the restore completes through the production
 //!    shutdown coordinator, closes the database, records
 //!    `LedgerStage::Succeeded`, and writes the preserved pre-restore copy at
@@ -43,8 +44,8 @@ const DEFAULT_THEME: &str =
   r#"{"schemaVersion":1,"id":"default","name":"Test","primaryColor":"blue"}"#;
 
 /// Deterministic barrier on the official `RestoreFileOps::open_maintenance`
-/// seam: pauses the restore right after durable `Accepted` + HTTP `202` and
-/// before preservation writes the pre-restore file, then delegates to
+/// seam: pauses the restore after durable `Accepted` + HTTP `202` + `Staged`
+/// and before preservation writes the pre-restore file, then delegates to
 /// [`RealRestoreFileOps`].
 struct BarrierRestoreFileOps {
   entered_tx: Mutex<Option<mpsc::SyncSender<()>>>,

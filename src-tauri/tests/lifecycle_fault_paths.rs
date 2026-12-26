@@ -6,14 +6,15 @@
 //! 1. Unwritable directory (phase 2) -> `BackendError::Unwritable`, `Settled`.
 //! 2. Missing web assets (phase 3) -> `BackendError::MissingWebAssets`, `Settled`.
 //! 3. Interrupted restore leftover (phase 4) -> `BackendError::InterruptedRestore`, `Settled`.
-//! 4. Corrupt database (phase 5) -> `BackendError::Database`, `Settled`.
-//! 5. Parser reaper init failure (phase 5b) -> `BackendError::Lifecycle`, `Settled`
+//! 4. Corrupt database at reconciliation (phase 4b) -> `BackendError::InterruptedRestore`, `Settled`.
+//! 5. Database worker migration failure (phase 5) -> `BackendError::Database`, `Settled`.
+//! 6. Parser reaper init failure (phase 5b) -> `BackendError::Lifecycle`, `Settled`
 //!    with DB + logger cleaned up through `fail_startup`.
-//! 6. Shutdown requested before bind (phase 7a) -> `CoordinatorOwned(lifecycle)`
+//! 7. Shutdown requested before bind (phase 7a) -> `CoordinatorOwned(lifecycle)`
 //!    until `Quit` closes the logger cleanly.
-//! 7. Post-`Lifecycle` occupied-port bind failure (phase 7b) -> `BackendError::PortInUse`
+//! 8. Post-`Lifecycle` occupied-port bind failure (phase 7b) -> `BackendError::PortInUse`
 //!    + `CoordinatorOwned(lifecycle)` until `Quit` closes the logger cleanly.
-//! 8. Production `Lifecycle` pending listener drain deferral and listener-fault
+//! 9. Production `Lifecycle` pending listener drain deferral and listener-fault
 //!    `Recoverable` (non-`Clean`) classification preserving the clean-exit marker.
 
 mod common;
@@ -181,7 +182,7 @@ async fn startup_failure_matrix_pre_lifecycle_phases_settle_cleanly() {
     assert!(!paths.database_path.exists());
   }
 
-  // Phase 5: corrupt database file fails DbWorker::start and settles logger cleanly.
+  // Phase 4b: corrupt database file fails startup reconciliation closed and settles logger cleanly.
   {
     let temp = common::TempDir::new();
     let paths = fixture_paths(&temp, true);
@@ -192,7 +193,34 @@ async fn startup_failure_matrix_pre_lifecycle_phases_settle_cleanly() {
     };
     assert!(
       matches!(failure.error, BackendError::InterruptedRestore(_)),
-      "expected InterruptedRestore for unreadable/corrupt DB, got {:?}",
+      "expected InterruptedRestore for unreadable/corrupt DB at reconciliation, got {:?}",
+      failure.error
+    );
+    assert!(matches!(
+      failure.ownership,
+      StartupFailureOwnership::Settled
+    ));
+    assert!(!paths.data_dir.join(CLEAN_EXIT_MARKER_FILENAME).exists());
+  }
+
+  // Phase 5: valid SQLite file with malformed `_migrations` schema passes Phase 4/4b
+  // reconciliation and fails inside `DbWorker::start`, settling logger cleanly.
+  {
+    let temp = common::TempDir::new();
+    let paths = fixture_paths(&temp, true);
+    {
+      let conn = rusqlite::Connection::open(&paths.database_path).expect("create sqlite db");
+      conn
+        .execute_batch("CREATE TABLE _migrations (wrong_col INTEGER);")
+        .expect("seed malformed _migrations table");
+    }
+    let failure = match start_backend(&paths, test_options(0)).await {
+      Ok(_) => panic!("malformed _migrations table must fail DbWorker::start"),
+      Err(f) => f,
+    };
+    assert!(
+      matches!(failure.error, BackendError::Database(_)),
+      "expected BackendError::Database from Phase 5 DbWorker::start, got {:?}",
       failure.error
     );
     assert!(matches!(

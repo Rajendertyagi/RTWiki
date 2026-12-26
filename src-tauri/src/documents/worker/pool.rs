@@ -453,7 +453,7 @@ impl ParserWorkerPool {
       }
     }
     let retiring = worker.into_retiring(Vec::new(), in_flight.take_permit(), true);
-    let _ = self.try_retire_bounded(retiring, Instant::now() + EXIT_GRACE);
+    self.enqueue_retiring(vec![retiring]);
   }
 
   /// Spawns one worker process and establishes [`ActiveWorker`] RAII ownership
