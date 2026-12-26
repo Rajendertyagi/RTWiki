@@ -1294,4 +1294,207 @@ describe('useRestoreOperation ambiguous acceptance', () => {
       mounted.cleanup()
     }
   })
+
+  it('never manufactures a bootId when stored bootId is null across startup and reconciliation (B1)', async () => {
+    const adapter = makeFakeAdapter()
+    __resetRestoreOperationForTests({ timer: adapter.timer, now: adapter.now })
+    globalThis.sessionStorage.setItem(
+      STORAGE_KEY,
+      JSON.stringify({
+        operationId: 'op-null-boot',
+        state: 'starting',
+        stage: 'accepted',
+        workerState: 'open',
+        detail: null,
+        bootId: null
+      })
+    )
+
+    let currentBoot = 'boot-observed-1'
+    fetchHandler = ({ url }) => {
+      if (url === '/api/backup/restore/status') {
+        return Promise.resolve(jsonResponse(statusBody(null, true, currentBoot)))
+      }
+      if (url === '/api/backup/restore/status?operationId=op-null-boot') {
+        return Promise.resolve(
+          jsonResponse({ error: 'not-found', restoreReady: true, bootId: currentBoot }, 404)
+        )
+      }
+      return Promise.reject(new Error(`unexpected fetch: ${url}`))
+    }
+
+    const mounted = await mount()
+    try {
+      // Exhaust reconciliation while backend reports boot-observed-1.
+      await adapter.advanceBy(20_000)
+      expect(mounted.controller().operation?.state).toBe('outcome-unknown')
+      expect(mounted.controller().reconciling).toBe(false)
+
+      // B1: stored bootId must still be null, NOT replaced with 'boot-observed-1'.
+      const persistedAfterFirst = JSON.parse(globalThis.sessionStorage.getItem(STORAGE_KEY) ?? 'null')
+      expect(persistedAfterFirst?.bootId).toBeNull()
+
+      // Even if a later boot reports 'boot-observed-2', manual Retry must NOT clear the null-bootId op.
+      currentBoot = 'boot-observed-2'
+      await call(() => mounted.controller().retryReadOnlyStatus())
+      await adapter.advanceBy(20_000)
+      expect(mounted.controller().operation?.state).toBe('outcome-unknown')
+      const persistedAfterSecond = JSON.parse(globalThis.sessionStorage.getItem(STORAGE_KEY) ?? 'null')
+      expect(persistedAfterSecond?.bootId).toBeNull()
+    } finally {
+      mounted.cleanup()
+    }
+  })
+
+  it('completes fresh-boot recovery via manual Retry for an exhausted confirmed active op (B2)', async () => {
+    const adapter = makeFakeAdapter()
+    __resetRestoreOperationForTests({ timer: adapter.timer, now: adapter.now })
+    let sentId: string | null = null
+    let phase: 'offline' | 'fresh-boot' = 'offline'
+
+    fetchHandler = ({ url, init }) => {
+      if (url === '/api/backup/restore' && init?.method === 'POST') {
+        sentId = (JSON.parse(String(init.body)) as { operationId: string }).operationId
+        return Promise.resolve(
+          jsonResponse({ ok: true, operationId: sentId, stage: 'accepted', state: 'starting' }, 202)
+        )
+      }
+      if (url.startsWith('/api/backup/restore/status')) {
+        if (phase === 'offline') return Promise.reject(new Error('offline'))
+        if (url === '/api/backup/restore/status') {
+          return Promise.resolve(jsonResponse(statusBody(null, true, 'boot-2')))
+        }
+        return Promise.resolve(
+          jsonResponse({ error: 'not-found', restoreReady: true, bootId: 'boot-2' }, 404)
+        )
+      }
+      return Promise.reject(new Error(`unexpected fetch: ${url}`))
+    }
+
+    const mounted = await mount({ ready: true, bootId: 'boot-1' })
+    try {
+      await call(() => mounted.controller().start('rtwiki-backup-daily', 'token'))
+      await adapter.advanceBy(500)
+      await adapter.advanceBy(16_000)
+      expect(mounted.controller().operation?.state).toBe('starting')
+      expect(mounted.controller().statusUnavailable).toBe(true)
+      expect(mounted.controller().reconciling).toBe(false)
+
+      // Backend restarted cleanly on boot-2. Manual Retry must run no-ID + by-ID and clear.
+      phase = 'fresh-boot'
+      await call(() => mounted.controller().retryReadOnlyStatus())
+      expect(mounted.controller().startupOutcome).toBe('ready')
+      expect(mounted.controller().restoreReady).toBe(true)
+      expect(mounted.controller().operation).toBeNull()
+      expect(mounted.controller().bootId).toBe('boot-2')
+      expect(globalThis.sessionStorage.getItem(STORAGE_KEY)).toBeNull()
+    } finally {
+      mounted.cleanup()
+    }
+  })
+
+  it('does not schedule active polling when startup is blocked with a rehydrated active op (B3)', async () => {
+    const adapter = makeFakeAdapter()
+    __resetRestoreOperationForTests({ timer: adapter.timer, now: adapter.now })
+    globalThis.sessionStorage.setItem(
+      STORAGE_KEY,
+      JSON.stringify({
+        operationId: 'stale-running-op',
+        state: 'running',
+        stage: 'copying_candidate',
+        workerState: 'open',
+        detail: null,
+        bootId: 'boot-1'
+      })
+    )
+
+    let fetches = 0
+    fetchHandler = ({ url }) => {
+      if (url.startsWith('/api/backup/restore/status')) {
+        fetches += 1
+        return Promise.resolve(jsonResponse({ error: 'unavailable', detail: 'locked' }, 503))
+      }
+      return Promise.reject(new Error(`unexpected fetch: ${url}`))
+    }
+
+    const mounted = await mount()
+    try {
+      expect(mounted.controller().startupOutcome).toBe('blocked')
+      expect(mounted.controller().operation?.operationId).toBe('stale-running-op')
+      expect(mounted.controller().operation?.state).toBe('running')
+      const fetchesAfterBlocked = fetches
+
+      // Advancing timers must NOT trigger active polling while startup is blocked.
+      await adapter.advanceBy(5_000)
+      expect(fetches).toBe(fetchesAfterBlocked)
+      expect(mounted.controller().startupOutcome).toBe('blocked')
+    } finally {
+      mounted.cleanup()
+    }
+  })
+
+  it('preserves stored bootId on IPC found during checking and avoids statusUnavailable on settled stop (B4 + B6)', async () => {
+    const adapter = makeFakeAdapter()
+    let stopCallback: (() => void) | null = null
+    let ipcStatus: unknown = {
+      kind: 'found',
+      operation: operation('ipc-op', 'succeeded', { stage: 'succeeded' }),
+      restoreReady: false
+    }
+    __resetRestoreOperationForTests({
+      timer: adapter.timer,
+      now: adapter.now,
+      desktop: {
+        isNative: () => true,
+        listen: async (_event, cb) => {
+          stopCallback = cb
+          return () => {}
+        },
+        invoke: async (cmd) => {
+          if (cmd === 'get_startup_recovery_status') return null
+          if (cmd === 'get_restore_status') return ipcStatus
+          return null
+        }
+      }
+    })
+    globalThis.sessionStorage.setItem(
+      STORAGE_KEY,
+      JSON.stringify({
+        operationId: 'ipc-op',
+        state: 'running',
+        stage: 'copying_candidate',
+        workerState: 'open',
+        detail: null,
+        bootId: 'boot-preserved'
+      })
+    )
+
+    const startupPending = deferred<Response>()
+    fetchHandler = ({ url }) => {
+      if (url === '/api/backup/restore/status') return startupPending.promise
+      return Promise.reject(new Error(`unexpected fetch: ${url}`))
+    }
+
+    const mounted = await mount()
+    try {
+      expect(mounted.controller().startupOutcome).toBe('checking')
+      stopCallback!()
+      await settle()
+
+      // B4: IPC found during checking must adopt succeeded op AND preserve stored bootId.
+      expect(mounted.controller().operation?.state).toBe('succeeded')
+      const persisted = JSON.parse(globalThis.sessionStorage.getItem(STORAGE_KEY) ?? 'null')
+      expect(persisted?.bootId).toBe('boot-preserved')
+
+      // B6: subsequent backend stop on settled succeeded op must not set statusUnavailable.
+      ipcStatus = { kind: 'unavailable', detail: 'backend exited' }
+      stopCallback!()
+      await settle()
+      expect(mounted.controller().operation?.state).toBe('succeeded')
+      expect(mounted.controller().statusUnavailable).toBe(false)
+      expect(mounted.controller().reconciling).toBe(false)
+    } finally {
+      mounted.cleanup()
+    }
+  })
 })

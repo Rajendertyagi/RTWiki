@@ -400,7 +400,11 @@ function adoptAuthoritative(
   if (isStale(gen)) return
   if (!canAcceptAuthoritative(op)) return
   const terminal = isTerminalState(op.state)
-  const nextBootId = opts && 'bootId' in opts ? opts.bootId ?? null : snapshot.bootId
+  // B4: when IPC found omits bootId (e.g. during checking when snapshot.bootId is null), preserve stored bootId.
+  const nextBootId =
+    opts && 'bootId' in opts
+      ? (opts.bootId ?? null)
+      : (safeReadStoredOp()?.bootId ?? snapshot.bootId)
   safeWriteStoredOp(op, nextBootId)
   commitState({
     operation: op,
@@ -438,8 +442,9 @@ function adoptOutcomeUnknown(
     return
   }
   const unknown = makeOutcomeUnknown(operationId, detail)
-  // A1: preserve original stored bootId across unconfirmed reconciliation so fresh-boot detection works.
-  const preservedBootId = safeReadStoredOp()?.bootId ?? snapshot.bootId
+  // A1 + B1: preserve original stored bootId (including null) across unconfirmed reconciliation.
+  const stored = safeReadStoredOp()
+  const preservedBootId = stored !== null ? stored.bootId : snapshot.bootId
   safeWriteStoredOp(unknown, preservedBootId)
   commitState({
     operation: unknown,
@@ -467,14 +472,10 @@ function applyResolution(
   if (resolution.clearSessionStorage) {
     safeClearStoredOp()
   } else if (resolution.operation !== null) {
-    // A1: preserve original stored bootId whenever the adopted op is unconfirmed or rehydrated while blocked.
-    const isUnconfirmed =
-      resolution.operation.state === 'outcome-unknown' ||
-      resolution.startupOutcome === 'blocked' ||
-      (stored !== null && resolution.operation.state === 'needs_recovery' && resolution.bootId !== stored.bootId)
-    const persistedBootId = isUnconfirmed
-      ? (stored?.bootId ?? resolution.bootId)
-      : (resolution.bootId ?? stored?.bootId ?? null)
+    // A1 + B1 + B5: only backend-confirmed ops may update stored bootId; unconfirmed ops preserve stored.bootId (including null).
+    const persistedBootId = resolution.operationConfirmed
+      ? (resolution.bootId ?? stored?.bootId ?? null)
+      : (stored !== null ? stored.bootId : resolution.bootId)
     safeWriteStoredOp(resolution.operation, persistedBootId)
   }
 
@@ -498,7 +499,8 @@ function applyResolution(
 
   if (resolution.shouldReconcileById && resolution.operation) {
     void reconcileById(resolution.operation.operationId, gen)
-  } else if (resolution.operation && isActive(resolution.operation)) {
+  } else if (resolution.startupOutcome === 'ready' && resolution.operation && isActive(resolution.operation)) {
+    // B3: only schedule active polling when startup resolution is ready, never on blocked rehydrated storage.
     schedulePoll(POLL_INTERVAL_MS)
   } else {
     clearPollTimer()
@@ -764,6 +766,18 @@ async function onBackendStopped(): Promise<void> {
     return
   }
 
+  // B6: do not pollute statusUnavailable on already-settled succeeded/needs_recovery ops.
+  const currentOp = snapshot.operation
+  if (currentOp && (currentOp.state === 'succeeded' || currentOp.state === 'needs_recovery')) {
+    commitState({
+      reconciling: false,
+      statusUnavailable: false,
+      restoreReady: false,
+      error: null
+    })
+    return
+  }
+
   // F14: ensure an unsuccessful IPC lookup does not leave a tracked op permanently stalled.
   commitState({
     reconciling: false,
@@ -776,6 +790,8 @@ async function onBackendStopped(): Promise<void> {
 async function checkOnStartup(options?: { allowExistingOperation?: boolean }): Promise<void> {
   if (startupChecked || startupCheckInFlight) return
   if (!options?.allowExistingOperation && snapshot.operation !== null) return
+  const inMemoryOp = snapshot.operation
+  const inMemoryBootId = snapshot.bootId
   startupCheckInFlight = true
   startupChecked = true
   const gen = nextGeneration()
@@ -797,7 +813,9 @@ async function checkOnStartup(options?: { allowExistingOperation?: boolean }): P
     error: null
   })
 
-  const stored = safeReadStoredOp()
+  const stored =
+    safeReadStoredOp() ??
+    (options?.allowExistingOperation && inMemoryOp ? toStored(inMemoryOp, inMemoryBootId) : null)
   const httpDeadline = now() + STARTUP_HTTP_DEADLINE_MS
   const backoffs = [500, 1000]
   let httpResult: RestoreStatusResult | null = null
@@ -884,25 +902,13 @@ async function checkOnStartup(options?: { allowExistingOperation?: boolean }): P
 }
 
 export async function retryReadOnlyStatus(): Promise<void> {
-  // A4: reject concurrent Retry at controller level instead of relying only on UI disabling.
-  if (startupCheckInFlight || snapshot.reconciling) return
-  const op = snapshot.operation
-  // A3: route blocked startup, idle retry, and exhausted outcome-unknown through full no-ID + by-ID resolution.
-  if (
-    (snapshot.startupOutcome === 'blocked' && snapshot.startupRecovery === null) ||
-    !op ||
-    op.state === 'outcome-unknown'
-  ) {
-    startupChecked = false
-    startupCheckInFlight = false
-    await checkOnStartup({ allowExistingOperation: true })
-    return
-  }
-  const gen = nextGeneration()
-  clearPollTimer()
-  abortActive()
-  commitState({ reconciling: true, statusUnavailable: false, error: null })
-  void reconcileById(op.operationId, gen)
+  // A4: reject concurrent Retry and startup-recovery blocks at controller level.
+  if (startupCheckInFlight || snapshot.reconciling || snapshot.startupRecovery !== null) return
+  // A3 + B2: route all manual Retry actions through full no-ID + by-ID resolution so
+  // both synthetic outcome-unknown and exhausted confirmed ops can complete fresh-boot recovery.
+  startupChecked = false
+  startupCheckInFlight = false
+  await checkOnStartup({ allowExistingOperation: true })
 }
 
 export interface RestoreOperationController {

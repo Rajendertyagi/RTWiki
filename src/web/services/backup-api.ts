@@ -662,6 +662,7 @@ export type StartupIpcResult =
 export interface StartupResolution {
   startupOutcome: 'ready' | 'blocked'
   operation: RestoreOperation | null
+  operationConfirmed: boolean
   startupRecovery: StartupRecoveryPayload | null
   restoreReady: boolean
   bootId: string | null
@@ -683,6 +684,7 @@ function resolveUnknownStatus(
     return {
       startupOutcome: res.restoreReady ? 'ready' : 'blocked',
       operation: null,
+      operationConfirmed: false,
       startupRecovery: null,
       restoreReady: res.restoreReady,
       bootId: res.bootId,
@@ -695,6 +697,7 @@ function resolveUnknownStatus(
     return {
       startupOutcome: res.restoreReady ? 'ready' : 'blocked',
       operation: null,
+      operationConfirmed: false,
       startupRecovery: null,
       restoreReady: res.restoreReady,
       bootId: res.bootId,
@@ -714,6 +717,7 @@ function resolveUnknownStatus(
     return {
       startupOutcome: 'ready',
       operation: null,
+      operationConfirmed: false,
       startupRecovery: null,
       restoreReady: true,
       bootId: res.bootId,
@@ -725,6 +729,7 @@ function resolveUnknownStatus(
     return {
       startupOutcome: 'ready',
       operation: rehydrateStoredOp(storedOp),
+      operationConfirmed: false,
       startupRecovery: null,
       restoreReady: false,
       bootId: res.bootId,
@@ -744,6 +749,7 @@ function resolveUnknownStatus(
       updatedAt: null,
       detail: storedOp.detail
     },
+    operationConfirmed: false,
     startupRecovery: null,
     restoreReady: res.restoreReady,
     bootId: res.bootId,
@@ -762,6 +768,7 @@ export function resolveStartupState(
     return {
       startupOutcome: 'ready',
       operation: httpResult.operation,
+      operationConfirmed: true,
       startupRecovery: null,
       restoreReady: httpResult.restoreReady,
       bootId: httpResult.bootId,
@@ -775,6 +782,7 @@ export function resolveStartupState(
       return {
         startupOutcome: httpResult.restoreReady ? 'ready' : 'blocked',
         operation: null,
+        operationConfirmed: false,
         startupRecovery: null,
         restoreReady: httpResult.restoreReady,
         bootId: httpResult.bootId,
@@ -789,6 +797,7 @@ export function resolveStartupState(
       return {
         startupOutcome: 'blocked',
         operation: rehydrateStoredOp(storedOp),
+        operationConfirmed: false,
         startupRecovery: null,
         restoreReady: false,
         bootId: httpResult.bootId,
@@ -806,6 +815,7 @@ export function resolveStartupState(
         return {
           startupOutcome: opReady ? 'ready' : 'blocked',
           operation: null,
+          operationConfirmed: false,
           startupRecovery: null,
           restoreReady: opReady,
           bootId: byId.bootId,
@@ -817,6 +827,7 @@ export function resolveStartupState(
       return {
         startupOutcome: 'ready',
         operation: op,
+        operationConfirmed: true,
         startupRecovery: null,
         restoreReady: opReady,
         bootId: byId.bootId,
@@ -831,6 +842,7 @@ export function resolveStartupState(
     return {
       startupOutcome: 'blocked',
       operation: storedOp.state === 'succeeded' || storedOp.state === 'failed' ? null : rehydrateStoredOp(storedOp),
+      operationConfirmed: false,
       startupRecovery: null,
       restoreReady: false,
       bootId: httpResult.bootId,
@@ -848,6 +860,7 @@ export function resolveStartupState(
     return {
       startupOutcome: 'blocked',
       operation: unsettledStoredOp,
+      operationConfirmed: false,
       startupRecovery: null,
       restoreReady: false,
       bootId: storedOp?.bootId ?? null,
@@ -865,6 +878,7 @@ export function resolveStartupState(
     return {
       startupOutcome: 'blocked',
       operation: null,
+      operationConfirmed: false,
       startupRecovery: ipcResult.payload,
       restoreReady: false,
       bootId: null,
@@ -876,6 +890,7 @@ export function resolveStartupState(
     return {
       startupOutcome: 'ready',
       operation: toRestoreFromStatusRead(ipcResult.status),
+      operationConfirmed: true,
       startupRecovery: null,
       restoreReady: ipcResult.status.restoreReady,
       bootId: storedOp?.bootId ?? null,
@@ -887,6 +902,7 @@ export function resolveStartupState(
     return {
       startupOutcome: 'blocked',
       operation: unsettledStoredOp,
+      operationConfirmed: false,
       startupRecovery: null,
       restoreReady: false,
       bootId: storedOp?.bootId ?? null,
@@ -898,6 +914,7 @@ export function resolveStartupState(
   return {
     startupOutcome: 'blocked',
     operation: storedOp ? rehydrateStoredOp(storedOp) : null,
+    operationConfirmed: false,
     startupRecovery: null,
     restoreReady: false,
     bootId: storedOp?.bootId ?? null,
