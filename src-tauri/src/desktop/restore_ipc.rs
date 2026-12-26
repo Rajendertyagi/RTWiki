@@ -2,9 +2,9 @@ use super::lifecycle::quit_app;
 use super::state::{BackendEntry, ShellState, StartupRecoveryKind, StartupRecoveryPayload};
 use super::window::main_window;
 use crate::features::backup::restore_service::{
-  admission_restore_ready, assess_restore_leftovers, latest_completed_restore_status,
-  read_restore_status_bounded, JournalWorkerState, RestoreOperationWireStatus, RestoreStage,
-  RestoreStatusRead,
+  admission_restore_ready, completed_restore_status, inspect_control_ledger,
+  read_restore_status_bounded, ControlLedgerRead, JournalWorkerState, RestoreOperationWireStatus,
+  RestoreStage, RestoreStatusRead,
 };
 use crate::shell::backend::LISTENER_DRAIN_TIMEOUT;
 use crate::shell::browser_mode::loopback_url;
@@ -151,9 +151,12 @@ pub(crate) fn startup_recovery_payload_from_error(
     error,
     crate::shell::backend::BackendError::InterruptedRestore(_)
   ) {
-    assess_restore_leftovers(data_dir)
-      .and_then(|leftover| leftover.pre_restore().last().cloned())
-      .and_then(|path| path.file_name().map(|n| n.to_string_lossy().into_owned()))
+    match inspect_control_ledger(data_dir) {
+      ControlLedgerRead::Ready(snapshot) => snapshot
+        .newest_unresolved()
+        .and_then(|record| record.preserved_filename.clone()),
+      _ => None,
+    }
   } else {
     None
   };
@@ -181,12 +184,15 @@ pub(crate) fn latch_last_terminal_restore_with<F>(
   action: crate::core::shutdown_intent::ShutdownAction,
   lookup: F,
 ) where
-  F: FnOnce() -> Option<RestoreOperationWireStatus>,
+  F: FnOnce(&str) -> Option<RestoreOperationWireStatus>,
 {
   if action != crate::core::shutdown_intent::ShutdownAction::StopServer {
     return;
   }
-  if let Some(operation) = lookup().filter(is_stop_server_terminal_restore) {
+  let Some(operation_id) = state.shutdown_intent.stop_server_operation_id() else {
+    return;
+  };
+  if let Some(operation) = lookup(&operation_id).filter(is_stop_server_terminal_restore) {
     let mut latched = state
       .last_terminal_restore
       .lock()
@@ -202,7 +208,7 @@ pub(crate) fn latch_last_terminal_restore(
   let Some(state) = app.try_state::<ShellState>() else {
     return;
   };
-  latch_last_terminal_restore_with(state.inner(), action, latest_completed_restore_status);
+  latch_last_terminal_restore_with(state.inner(), action, completed_restore_status);
 }
 
 /// Restarts the backend this shell owns on a new port. The frontend calls this

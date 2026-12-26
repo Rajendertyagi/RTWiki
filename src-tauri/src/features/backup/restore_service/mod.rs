@@ -82,8 +82,8 @@ pub use native::{
 #[cfg(test)]
 pub use native::{spawn_native_restore_for_operation, start_native_restore_operation};
 pub use operation::{
-  accept_restore_operation, admission_restore_ready, disable_restores, finish_restore_operation,
-  latest_completed_restore_status, ledger_restore_status, live_restore_status,
+  accept_restore_operation, admission_restore_ready, completed_restore_status, disable_restores,
+  finish_restore_operation, ledger_restore_status, live_restore_status,
   read_restore_status_bounded, reconcile_interrupted_restore, BeginRestoreError,
   JournalWorkerState, RestoreOperation, RestoreOperationStatus, RestoreOperationWireStatus,
   RestoreSettlement, RestoreStage, RestoreStatusRead,

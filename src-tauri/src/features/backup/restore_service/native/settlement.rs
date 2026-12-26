@@ -14,7 +14,7 @@ use super::NativeRestoreOutcome;
 use crate::core::db::DbWorker;
 use crate::core::logging::SharedLogger;
 use crate::core::remaining_until;
-use crate::core::shutdown_intent::{ShutdownAction, ShutdownIntent};
+use crate::core::shutdown_intent::ShutdownIntent;
 use crate::features::backup::BackupGuard;
 use serde_json::json;
 use std::path::PathBuf;
@@ -334,7 +334,7 @@ pub(crate) async fn native_restore_task(
       .await;
       if restore_gate().is_settlement_owned_by(&operation) {
         restore_gate().mark_reconcile_pending(&operation);
-        shutdown_intent.request(ShutdownAction::StopServer);
+        shutdown_intent.request_stop_for_restore(operation.id());
       }
       return;
     }
@@ -415,7 +415,7 @@ pub(crate) async fn native_restore_task(
     // `settlement_owned = true` and mark `reconcile_pending = true` so
     // shutdown retries reconciliation instead of releasing ownership early.
     restore_gate().mark_reconcile_pending(&operation);
-    shutdown_intent.request(ShutdownAction::StopServer);
+    shutdown_intent.request_stop_for_restore(operation.id());
     drop(lease);
     return;
   }
@@ -426,7 +426,7 @@ pub(crate) async fn native_restore_task(
     RestoreSettlement::Finished(RestoreOutcome::Err(_))
   ) || worker.is_shutdown()
   {
-    shutdown_intent.request(ShutdownAction::StopServer);
+    shutdown_intent.request_stop_for_restore(operation.id());
   }
   restore_gate().settle_and_release(effective.clone());
   drop(lease);
@@ -456,7 +456,7 @@ async fn reconcile_lost_lease_settlement(
   }
   if restore_gate().is_settlement_owned_by(operation) {
     restore_gate().mark_reconcile_pending(operation);
-    shutdown_intent.request(ShutdownAction::StopServer);
+    shutdown_intent.request_stop_for_restore(operation.id());
   }
 }
 

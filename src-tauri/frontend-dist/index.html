@@ -122,7 +122,34 @@
           return;
         }
 
-        invoke('get_startup_recovery_status')
+        function withTimeout(promise, ms) {
+          if (ms <= 0) {
+            return Promise.reject(new Error('IPC deadline expired'));
+          }
+          return new Promise(function (resolve, reject) {
+            var timer = setTimeout(function () {
+              reject(new Error('IPC deadline expired'));
+            }, ms);
+            promise.then(
+              function (value) {
+                clearTimeout(timer);
+                resolve(value);
+              },
+              function (err) {
+                clearTimeout(timer);
+                reject(err);
+              }
+            );
+          });
+        }
+
+        function remainingMs(deadline) {
+          return Math.max(0, deadline - Date.now());
+        }
+
+        var ipcDeadline = Date.now() + 5000;
+
+        withTimeout(invoke('get_startup_recovery_status'), remainingMs(ipcDeadline))
           .then(function (startup) {
             if (startup && typeof startup === 'object') {
               showPanel(
@@ -133,7 +160,10 @@
               );
               return null;
             }
-            return invoke('get_restore_status', { operationId: null });
+            return withTimeout(
+              invoke('get_restore_status', { operationId: null }),
+              remainingMs(ipcDeadline)
+            );
           })
           .then(function (status) {
             if (!status || typeof status !== 'object') return;

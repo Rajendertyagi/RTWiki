@@ -5,7 +5,7 @@ use super::lifecycle::{finish_restore_operation_with_lease, settlement_from_term
 use super::registry::disable_restores;
 use super::state::{RestoreOperation, RestoreSettlement};
 use crate::core::db::DbWorker;
-use crate::core::shutdown_intent::{ShutdownAction, ShutdownIntent};
+use crate::core::shutdown_intent::ShutdownIntent;
 use crate::features::backup::{backup_gate, BackupGuard};
 use std::sync::Arc;
 
@@ -21,6 +21,7 @@ pub async fn reconcile_interrupted_restore(
 /// whenever the settled outcome or a closed worker requires shutdown.
 fn request_shutdown_before_release(
   shutdown_intent: Option<&Arc<ShutdownIntent>>,
+  operation_id: &str,
   worker: Option<&Arc<DbWorker>>,
   effective: &RestoreSettlement,
 ) {
@@ -30,7 +31,7 @@ fn request_shutdown_before_release(
   ) || worker.is_some_and(|w| w.is_shutdown());
   if needs_shutdown {
     if let Some(intent) = shutdown_intent {
-      intent.request(ShutdownAction::StopServer);
+      intent.request_stop_for_restore(operation_id);
     }
   }
 }
@@ -131,7 +132,7 @@ pub(crate) async fn reconcile_interrupted_restore_with_shutdown(
           return effective;
         }
       }
-      request_shutdown_before_release(shutdown_intent, worker, &effective);
+      request_shutdown_before_release(shutdown_intent, operation.id(), worker, &effective);
       gate.release_to_idle(Some(effective.clone()), Some(operation));
       drop(lease);
       operation.complete(effective.clone());
@@ -143,7 +144,7 @@ pub(crate) async fn reconcile_interrupted_restore_with_shutdown(
       // never adopt or mutate the earlier attempt's durable record.
       let cancelled =
         RestoreSettlement::Finished(RestoreOutcome::Err(RestoreFailure::AdmissionClosed));
-      request_shutdown_before_release(shutdown_intent, worker, &cancelled);
+      request_shutdown_before_release(shutdown_intent, operation.id(), worker, &cancelled);
       gate.release_to_idle(None, Some(operation));
       drop(lease);
       operation.complete(cancelled.clone());
@@ -157,7 +158,7 @@ pub(crate) async fn reconcile_interrupted_restore_with_shutdown(
           return settlement;
         }
       }
-      request_shutdown_before_release(shutdown_intent, worker, &settlement);
+      request_shutdown_before_release(shutdown_intent, operation.id(), worker, &settlement);
       gate.release_to_idle(Some(settlement.clone()), Some(operation));
       drop(lease);
       operation.complete(settlement.clone());
@@ -186,7 +187,7 @@ pub(crate) async fn reconcile_interrupted_restore_with_shutdown(
         // reacquired lease rather than releasing ownership without one.
         return effective;
       }
-      request_shutdown_before_release(shutdown_intent, worker, &effective);
+      request_shutdown_before_release(shutdown_intent, operation.id(), worker, &effective);
       gate.release_to_idle(Some(effective.clone()), Some(operation));
       drop(lease);
       operation.complete(effective.clone());
@@ -197,7 +198,7 @@ pub(crate) async fn reconcile_interrupted_restore_with_shutdown(
       // prior `last` on the gate atomically, complete waiters locally as cancelled.
       let cancelled =
         RestoreSettlement::Finished(RestoreOutcome::Err(RestoreFailure::AdmissionClosed));
-      request_shutdown_before_release(shutdown_intent, worker, &cancelled);
+      request_shutdown_before_release(shutdown_intent, operation.id(), worker, &cancelled);
       gate.release_to_idle(None, Some(operation));
       drop(lease);
       operation.complete(cancelled.clone());

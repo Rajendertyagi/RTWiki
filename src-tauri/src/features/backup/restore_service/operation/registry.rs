@@ -84,14 +84,15 @@ pub(crate) fn record_completed_status(status: RestoreOperationStatus) {
   lock_registry().push_completed(status);
 }
 
-/// Returns the most recently completed terminal restore status recorded in
-/// this process, if any. Synchronous and independent of `RestoreGate`
-/// admission so the desktop shell can latch it after `StopServer` without
-/// spawning a SQLite read.
-pub fn latest_completed_restore_status() -> Option<RestoreOperationWireStatus> {
+/// Returns the completed terminal status for an exact `operation_id` recorded
+/// in this process, if any. Synchronous and independent of `RestoreGate`
+/// admission so the desktop shell can latch the exact restore that triggered
+/// `StopServer` without spawning a SQLite read.
+pub fn completed_restore_status(operation_id: &str) -> Option<RestoreOperationWireStatus> {
   lock_registry()
     .completed
-    .back()
+    .iter()
+    .find(|status| status.operation_id == operation_id)
     .map(RestoreOperationWireStatus::from)
 }
 

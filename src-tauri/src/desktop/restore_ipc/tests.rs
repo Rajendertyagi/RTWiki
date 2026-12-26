@@ -222,20 +222,38 @@ async fn latch_last_terminal_restore_captures_stop_server_outcomes_without_globa
   state.backend.publish(BackendEntry::Stopped);
 
   // Non-StopServer actions must not latch.
-  super::latch_last_terminal_restore_with(&state, ShutdownAction::Quit, || Some(succeeded.clone()));
+  super::latch_last_terminal_restore_with(&state, ShutdownAction::Quit, |_| {
+    Some(succeeded.clone())
+  });
+  assert!(state.last_terminal_restore.lock().unwrap().is_none());
+
+  // Unrelated StopServer (not requested by a restore) must not latch an older restore.
+  super::latch_last_terminal_restore_with(&state, ShutdownAction::StopServer, |_| {
+    Some(succeeded.clone())
+  });
   assert!(state.last_terminal_restore.lock().unwrap().is_none());
 
   // Recoverable open/reopened failures do not trigger StopServer and must not be latched.
-  super::latch_last_terminal_restore_with(&state, ShutdownAction::StopServer, || {
+  state
+    .shutdown_intent
+    .request_stop_for_restore("op-open-failed");
+  super::latch_last_terminal_restore_with(&state, ShutdownAction::StopServer, |id| {
+    assert_eq!(id, "op-open-failed");
     Some(recoverable_failed)
   });
   assert!(state.last_terminal_restore.lock().unwrap().is_none());
 
-  // StopServer latches synchronously for terminal stop-server outcomes.
-  super::latch_last_terminal_restore_with(&state, ShutdownAction::StopServer, || {
+  // StopServer latches synchronously only for the exact restore operation that triggered it.
+  let restore_state = shell_state();
+  restore_state.backend.publish(BackendEntry::Stopped);
+  restore_state
+    .shutdown_intent
+    .request_stop_for_restore("op-stop-server-latch");
+  super::latch_last_terminal_restore_with(&restore_state, ShutdownAction::StopServer, |id| {
+    assert_eq!(id, "op-stop-server-latch");
     Some(succeeded.clone())
   });
-  let latched = state
+  let latched = restore_state
     .last_terminal_restore
     .lock()
     .unwrap()
@@ -247,7 +265,7 @@ async fn latch_last_terminal_restore_captures_stop_server_outcomes_without_globa
 
   // Both no-ID and by-ID IPC reads return the latched status with restoreReady: false.
   for query in [None, Some("op-stop-server-latch".to_string())] {
-    match super::restore_status_for_state(&state, query).await {
+    match super::restore_status_for_state(&restore_state, query).await {
       RestoreStatusRead::Found {
         operation,
         restore_ready,

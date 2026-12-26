@@ -56,6 +56,7 @@ pub struct CommittedExit {
 struct ShutdownIntentState {
   action: Option<ShutdownAction>,
   sequence: u64,
+  stop_server_operation_id: Option<String>,
   exit_committed: bool,
   fatal: bool,
   fatal_dialog_claimed: bool,
@@ -119,6 +120,42 @@ impl ShutdownIntent {
       self.notify.notify_waiters();
     }
     snapshot
+  }
+
+  /// Requests `ShutdownAction::StopServer` and associates it with the exact
+  /// restore operation that triggered the shutdown so the desktop shell never
+  /// latches an unrelated earlier restore outcome.
+  pub fn request_stop_for_restore(&self, operation_id: &str) -> ShutdownIntentSnapshot {
+    let (snapshot, upgraded) = {
+      let mut state = self.lock_state();
+      if state.exit_committed || state.fatal {
+        return Self::snapshot_from(&state);
+      }
+      if state.stop_server_operation_id.is_none() && !operation_id.is_empty() {
+        state.stop_server_operation_id = Some(operation_id.to_string());
+      }
+      let upgraded = match state.action {
+        None => true,
+        Some(current) => ShutdownAction::StopServer > current,
+      };
+      if upgraded {
+        state.action = Some(ShutdownAction::StopServer);
+        state.sequence = state.sequence.saturating_add(1);
+        if let Some(closer) = state.closer.as_ref() {
+          closer();
+        }
+      }
+      (Self::snapshot_from(&state), upgraded)
+    };
+    if upgraded {
+      self.notify.notify_waiters();
+    }
+    snapshot
+  }
+
+  /// Restore operation ID that requested `StopServer`, if any.
+  pub fn stop_server_operation_id(&self) -> Option<String> {
+    self.lock_state().stop_server_operation_id.clone()
   }
 
   /// Atomically records fatal quit intent (exit code `1`), overrides any

@@ -391,24 +391,43 @@ pub(crate) fn navigate_and_reveal(app: AppHandle, browser_mode: bool, no_open: b
       }
       return;
     }
-    if let Some(window) = ui_app.get_webview_window("main") {
-      if let Some(saved) = &saved_geometry {
-        geom::apply(&window, saved);
+    let fail_recovery = |reason: String| {
+      if recovery_mode {
+        let detail = ui_app
+          .try_state::<ShellState>()
+          .and_then(|state| {
+            let mut slot = state
+              .startup_recovery_payload
+              .lock()
+              .unwrap_or_else(|poisoned| poisoned.into_inner());
+            slot.take().map(|payload| payload.detail)
+          })
+          .unwrap_or(reason);
+        request_fatal_exit(&ui_app, detail);
       }
-      let url: tauri::Url = match if recovery_mode {
-        "http://tauri.localhost/index.html".parse()
-      } else {
-        base_url(shell_port(&ui_app)).parse()
-      } {
-        Ok(url) => url,
-        Err(err) => {
-          log::error!("Invalid server URL: {err}");
-          return;
-        }
-      };
-      if let Err(err) = window.navigate(url) {
-        log::error!("Failed to navigate to the app: {err}");
+    };
+    let Some(window) = ui_app.get_webview_window("main") else {
+      fail_recovery("RTWiki could not open the recovery window.".to_string());
+      return;
+    };
+    if let Some(saved) = &saved_geometry {
+      geom::apply(&window, saved);
+    }
+    let url: tauri::Url = match if recovery_mode {
+      "http://tauri.localhost/index.html".parse()
+    } else {
+      base_url(shell_port(&ui_app)).parse()
+    } {
+      Ok(url) => url,
+      Err(err) => {
+        log::error!("Invalid server URL: {err}");
+        fail_recovery(format!("RTWiki could not open the recovery view ({err})."));
+        return;
       }
+    };
+    if let Err(err) = window.navigate(url) {
+      log::error!("Failed to navigate to the app: {err}");
+      fail_recovery(format!("RTWiki could not open the recovery view ({err})."));
     }
   });
   // Browser mode has no main window: the open decision above is the whole
