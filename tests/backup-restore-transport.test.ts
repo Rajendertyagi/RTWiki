@@ -135,6 +135,22 @@ describe('backup restore transport (Slice 3)', () => {
       reason: { kind: 'invalid-shutdown-token' }
     })
 
+    // Unknown refusal kind must remain ambiguous (never definite refusal)
+    mockFetch(async () => jsonResponse({ ok: false, reason: { kind: 'some-future-refusal' } }, 409))
+    await expect(startRestore('f', 't', 'op-1')).resolves.toBeNull()
+
+    // restore-in-progress conflicting with the submitted operationId must remain ambiguous
+    mockFetch(async () => jsonResponse({ ok: false, reason: { kind: 'restore-in-progress', operationId: 'op-1' } }, 409))
+    await expect(startRestore('f', 't', 'op-1')).resolves.toBeNull()
+
+    // restore-in-progress for a different active operation is a definite pre-acceptance refusal
+    mockFetch(async () => jsonResponse({ ok: false, reason: { kind: 'restore-in-progress', operationId: 'op-other' } }, 409))
+    await expect(startRestore('f', 't', 'op-1')).resolves.toMatchObject({
+      ok: false,
+      definite: true,
+      reason: { kind: 'restore-in-progress', operationId: 'op-other' }
+    })
+
     mockFetch(async () => jsonResponse({ nope: true }, 503))
     await expect(startRestore('f', 't', 'op-1')).resolves.toBeNull()
 
@@ -164,12 +180,42 @@ describe('backup restore transport (Slice 3)', () => {
     await expect(pending).resolves.toBeNull()
   })
 
+  it('fetchRestoreStatus enforces timeout while response body stalls after headers', async () => {
+    mockFetch(async (...args: unknown[]) => {
+      const init = (args[1] ?? {}) as RequestInit
+      return {
+        status: 200,
+        ok: true,
+        json: () =>
+          new Promise<unknown>((_resolve, reject) => {
+            init.signal?.addEventListener('abort', () => reject(new Error('body aborted')), { once: true })
+          })
+      } as unknown as Response
+    })
+    const timers: Array<() => void> = []
+    const timer = {
+      setTimeout: (fn: () => void) => {
+        timers.push(fn)
+        return 1 as unknown as ReturnType<typeof setTimeout>
+      },
+      clearTimeout: () => {}
+    }
+    const pending = fetchRestoreStatus('op-1', { timeoutMs: 10, timer })
+    await Promise.resolve()
+    timers[0]?.()
+    await expect(pending).resolves.toEqual({ kind: 'unreachable' })
+  })
+
   it('fetchRestoreStatus maps statuses per spec', async () => {
     mockFetch(async () => jsonResponse({ operation: backendOp, restoreReady: false, bootId: 'boot-1' }, 200))
     await expect(fetchRestoreStatus('op-1')).resolves.toEqual({ kind: 'found', operation: backendOp, restoreReady: false, bootId: 'boot-1' })
 
     mockFetch(async () => jsonResponse({ operation: null, restoreReady: true, bootId: 'boot-1' }, 200))
     await expect(fetchRestoreStatus()).resolves.toEqual({ kind: 'none', restoreReady: true, bootId: 'boot-1' })
+
+    // By-ID HTTP 200 with operation: null must be rejected as invalid
+    mockFetch(async () => jsonResponse({ operation: null, restoreReady: true, bootId: 'boot-1' }, 200))
+    await expect(fetchRestoreStatus('op-1')).resolves.toEqual({ kind: 'invalid' })
 
     mockFetch(async () => jsonResponse({ error: 'Unknown restore operation', restoreReady: true, bootId: 'boot-2' }, 404))
     await expect(fetchRestoreStatus('op-missing')).resolves.toEqual({ kind: 'unknown', restoreReady: true, bootId: 'boot-2' })
@@ -219,7 +265,8 @@ describe('backup restore transport (Slice 3)', () => {
   })
 
   it('parses desktop IPC restore status and startup recovery payload', () => {
-    expect(parseRestoreStatusRead({ kind: 'found', operation: backendOp, restoreReady: false })).not.toBeNull()
+    expect(parseRestoreStatusRead({ kind: 'found', operation: backendOp, restoreReady: false }, 'op-1')).not.toBeNull()
+    expect(parseRestoreStatusRead({ kind: 'found', operation: backendOp, restoreReady: false }, 'op-other')).toBeNull()
     expect(parseRestoreStatusRead({ kind: 'not_found', restoreReady: true })).toEqual({ kind: 'not_found', restoreReady: true })
     expect(parseRestoreStatusRead({ kind: 'unavailable', detail: 'busy' })).toEqual({ kind: 'unavailable', detail: 'busy' })
     expect(parseRestoreStatusRead({ type: 'found', operation: backendOp, restoreReady: false })).toBeNull()
@@ -291,39 +338,40 @@ describe('resolveStartupState', () => {
   it('handles no-id none + stored op using byIdResult (spec table)', () => {
     // settled stored + by-id found terminal
     expect(resolveStartupState({ kind: 'none', restoreReady: true, bootId: 'b1' }, stored({ state: 'succeeded', stage: 'succeeded' }), undefined, { kind: 'found', operation: { ...backendOp, state: 'succeeded', stage: 'succeeded' }, restoreReady: true, bootId: 'b2' })).toMatchObject({
-      startupOutcome: 'ready', operation: null, restoreReady: true, clearSessionStorage: true, shouldReconcileById: false
+      startupOutcome: 'ready', operation: null, restoreReady: true, bootId: 'b2', clearSessionStorage: true, shouldReconcileById: false
     })
-    // unresolved stored + by-id found terminal -> MUST adopt terminal op (do not clear)
+    // unresolved stored + by-id found terminal -> MUST adopt terminal op (do not clear) and propagate latest bootId
     expect(resolveStartupState({ kind: 'none', restoreReady: true, bootId: 'b1' }, stored({ state: 'starting' }), undefined, { kind: 'found', operation: { ...backendOp, state: 'succeeded', stage: 'succeeded' }, restoreReady: false, bootId: 'b2' })).toMatchObject({
       startupOutcome: 'ready',
       operation: { ...backendOp, state: 'succeeded', stage: 'succeeded' },
       restoreReady: false,
+      bootId: 'b2',
       clearSessionStorage: false,
       shouldReconcileById: false
     })
     // settled stored + by-id unknown
     expect(resolveStartupState({ kind: 'none', restoreReady: true, bootId: 'b1' }, stored({ state: 'failed', stage: 'failed' }), undefined, { kind: 'unknown', restoreReady: true, bootId: 'b2' })).toMatchObject({
-      startupOutcome: 'ready', operation: null, restoreReady: true, clearSessionStorage: true
+      startupOutcome: 'ready', operation: null, restoreReady: true, bootId: 'b2', clearSessionStorage: true
     })
     // unsettled stored + by-id found active
     expect(resolveStartupState({ kind: 'none', restoreReady: true, bootId: 'b1' }, stored({ state: 'starting' }), undefined, { kind: 'found', operation: { ...backendOp, state: 'running', stage: 'validating' }, restoreReady: false, bootId: 'b2' })).toMatchObject({
-      startupOutcome: 'ready', restoreReady: false, clearSessionStorage: false, shouldReconcileById: false, operation: { state: 'running' }
+      startupOutcome: 'ready', restoreReady: false, bootId: 'b2', clearSessionStorage: false, shouldReconcileById: false, operation: { state: 'running' }
     })
     // unresolved same-boot by-id unknown
     expect(resolveStartupState({ kind: 'none', restoreReady: true, bootId: 'b1' }, stored({ state: 'starting', bootId: 'b1' }), undefined, { kind: 'unknown', restoreReady: true, bootId: 'b1' })).toMatchObject({
-      startupOutcome: 'ready', clearSessionStorage: false, shouldReconcileById: true, operation: { state: 'outcome-unknown' }
+      startupOutcome: 'ready', bootId: 'b1', clearSessionStorage: false, shouldReconcileById: true, operation: { state: 'outcome-unknown' }
     })
     // unresolved null bootId by-id unknown -> never clear on 404 alone
     expect(resolveStartupState({ kind: 'none', restoreReady: true, bootId: 'b1' }, stored({ state: 'starting', bootId: null }), undefined, { kind: 'unknown', restoreReady: true, bootId: 'b1' })).toMatchObject({
-      startupOutcome: 'ready', clearSessionStorage: false, shouldReconcileById: true, operation: { state: 'outcome-unknown' }
+      startupOutcome: 'ready', bootId: 'b1', clearSessionStorage: false, shouldReconcileById: true, operation: { state: 'outcome-unknown' }
     })
     // fresh boot by-id unknown
-    expect(resolveStartupState({ kind: 'none', restoreReady: true, bootId: 'b1' }, stored({ state: 'starting', bootId: 'old' }), undefined, { kind: 'unknown', restoreReady: true, bootId: 'b1' })).toMatchObject({
-      startupOutcome: 'ready', clearSessionStorage: true, shouldReconcileById: false, operation: null
+    expect(resolveStartupState({ kind: 'none', restoreReady: true, bootId: 'b1' }, stored({ state: 'starting', bootId: 'old' }), undefined, { kind: 'unknown', restoreReady: true, bootId: 'b2' })).toMatchObject({
+      startupOutcome: 'ready', bootId: 'b2', clearSessionStorage: true, shouldReconcileById: false, operation: null
     })
     // by-id unavailable
     expect(resolveStartupState({ kind: 'none', restoreReady: true, bootId: 'b1' }, stored({ state: 'starting' }), undefined, { kind: 'unavailable', detail: 'x' })).toMatchObject({
-      startupOutcome: 'blocked', restoreReady: false, clearSessionStorage: false, shouldReconcileById: false
+      startupOutcome: 'blocked', restoreReady: false, bootId: 'b1', clearSessionStorage: false, shouldReconcileById: false
     })
   })
 

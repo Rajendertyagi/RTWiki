@@ -306,9 +306,20 @@ export function parseBackendRestoreOperation(raw: unknown): BackendRestoreOperat
   return parsed.success ? parsed.data : null
 }
 
-export function parseRestoreStatusRead(raw: unknown): RestoreStatusRead | null {
+export function parseRestoreStatusRead(
+  raw: unknown,
+  expectedOperationId?: string
+): RestoreStatusRead | null {
   const parsed = RestoreStatusReadSchema.safeParse(raw)
-  return parsed.success ? parsed.data : null
+  if (!parsed.success) return null
+  if (
+    expectedOperationId !== undefined &&
+    parsed.data.kind === 'found' &&
+    parsed.data.operation.operationId !== expectedOperationId
+  ) {
+    return null
+  }
+  return parsed.data
 }
 
 export function parseStartupRecoveryPayload(raw: unknown): StartupRecoveryPayload | null {
@@ -383,13 +394,13 @@ export function withTimeout<T>(
   })
 }
 
-async function fetchWithTimeout(
+async function fetchJsonWithTimeout(
   input: string,
   init: RequestInit,
   timeoutMs: number,
   timerAdapter: TimerAdapter = defaultTimerAdapter,
   externalSignal?: AbortSignal
-): Promise<Response> {
+): Promise<{ res: Response; body: unknown }> {
   if (timeoutMs <= 0) {
     throw new Error('timeout')
   }
@@ -405,7 +416,13 @@ async function fetchWithTimeout(
     controller.abort()
   }, timeoutMs)
   try {
-    return await fetch(input, { ...init, signal: controller.signal })
+    const res = await fetch(input, { ...init, signal: controller.signal })
+    const body = await readJson(res)
+    if (controller.signal.aborted) {
+      if (timedOut) throw new Error('timeout')
+      throw new Error('aborted')
+    }
+    return { res, body }
   } catch (error) {
     if (timedOut) throw new Error('timeout')
     throw error
@@ -414,6 +431,15 @@ async function fetchWithTimeout(
     if (externalSignal) externalSignal.removeEventListener('abort', onAbort)
   }
 }
+
+const DEFINITE_PRE_ACCEPTANCE_REFUSAL_KINDS = new Set([
+  'invalid-shutdown-token',
+  'invalid-request',
+  'invalid-candidate',
+  'admission-closed',
+  'restore-history-unavailable',
+  'restore-in-progress'
+])
 
 const RestoreRefusalReasonSchema = z
   .object({
@@ -459,8 +485,9 @@ export async function startRestore(
   const timeoutMs = options?.timeoutMs ?? 10_000
   const timer = options?.timer ?? defaultTimerAdapter
   let res: Response
+  let body: unknown
   try {
-    res = await fetchWithTimeout(
+    ;({ res, body } = await fetchJsonWithTimeout(
       '/api/backup/restore',
       {
         method: 'POST',
@@ -469,12 +496,10 @@ export async function startRestore(
       },
       timeoutMs,
       timer
-    )
+    ))
   } catch {
     return null
   }
-
-  const body = await readJson(res)
 
   if (res.status === 202) {
     const accepted = RestoreAcceptedSchema.safeParse(body)
@@ -504,7 +529,17 @@ export async function startRestore(
     return null
   }
 
-  if ((res.status === 400 || res.status === 403 || res.status === 409) && refusal.success) {
+  if (
+    (res.status === 400 || res.status === 403 || res.status === 409) &&
+    refusal.success &&
+    DEFINITE_PRE_ACCEPTANCE_REFUSAL_KINDS.has(refusal.data.reason.kind)
+  ) {
+    if (
+      refusal.data.reason.kind === 'restore-in-progress' &&
+      refusal.data.reason.operationId === operationId
+    ) {
+      return null
+    }
     return { ok: false, definite: true, reason: refusal.data.reason }
   }
 
@@ -527,19 +562,18 @@ export async function fetchRestoreStatus(
   const timer = options?.timer ?? defaultTimerAdapter
   const query = operationId ? `?operationId=${encodeURIComponent(operationId)}` : ''
   let res: Response
+  let body: unknown
   try {
-    res = await fetchWithTimeout(
+    ;({ res, body } = await fetchJsonWithTimeout(
       `/api/backup/restore/status${query}`,
       { method: 'GET' },
       timeoutMs,
       timer,
       options?.signal
-    )
+    ))
   } catch {
     return { kind: 'unreachable' }
   }
-
-  const body = await readJson(res)
 
   if (res.status === 404) {
     if (!operationId) return { kind: 'invalid' }
@@ -564,6 +598,7 @@ export async function fetchRestoreStatus(
   const record = body as Record<string, unknown>
 
   if (record.operation === null) {
+    if (operationId !== undefined) return { kind: 'invalid' }
     const none = RestoreStatusNoneSchema.safeParse(record)
     if (!none.success) return { kind: 'invalid' }
     return { kind: 'none', restoreReady: none.data.restoreReady, bootId: none.data.bootId }
@@ -594,6 +629,7 @@ export interface StartupResolution {
   operation: RestoreOperation | null
   startupRecovery: StartupRecoveryPayload | null
   restoreReady: boolean
+  bootId: string | null
   clearSessionStorage: boolean
   shouldReconcileById: boolean
 }
@@ -613,6 +649,7 @@ function resolveUnknownStatus(
       operation: null,
       startupRecovery: null,
       restoreReady: res.restoreReady,
+      bootId: res.bootId,
       clearSessionStorage: false,
       shouldReconcileById: false
     }
@@ -624,6 +661,7 @@ function resolveUnknownStatus(
       operation: null,
       startupRecovery: null,
       restoreReady: res.restoreReady,
+      bootId: res.bootId,
       clearSessionStorage: res.restoreReady,
       shouldReconcileById: false
     }
@@ -639,6 +677,7 @@ function resolveUnknownStatus(
       operation: null,
       startupRecovery: null,
       restoreReady: true,
+      bootId: res.bootId,
       clearSessionStorage: true,
       shouldReconcileById: false
     }
@@ -660,6 +699,7 @@ function resolveUnknownStatus(
           },
     startupRecovery: null,
     restoreReady: res.restoreReady,
+    bootId: res.bootId,
     clearSessionStorage: false,
     shouldReconcileById: true
   }
@@ -677,6 +717,7 @@ export function resolveStartupState(
       operation: httpResult.operation,
       startupRecovery: null,
       restoreReady: httpResult.restoreReady,
+      bootId: httpResult.bootId,
       clearSessionStorage: false,
       shouldReconcileById: false
     }
@@ -689,6 +730,7 @@ export function resolveStartupState(
         operation: null,
         startupRecovery: null,
         restoreReady: httpResult.restoreReady,
+        bootId: httpResult.bootId,
         clearSessionStorage: false,
         shouldReconcileById: false
       }
@@ -702,6 +744,7 @@ export function resolveStartupState(
         operation: rehydrateStoredOp(storedOp),
         startupRecovery: null,
         restoreReady: false,
+        bootId: httpResult.bootId,
         clearSessionStorage: false,
         shouldReconcileById: true
       }
@@ -718,6 +761,7 @@ export function resolveStartupState(
           operation: null,
           startupRecovery: null,
           restoreReady: opReady,
+          bootId: byId.bootId,
           clearSessionStorage: opReady,
           shouldReconcileById: false
         }
@@ -728,6 +772,7 @@ export function resolveStartupState(
         operation: op,
         startupRecovery: null,
         restoreReady: opReady,
+        bootId: byId.bootId,
         clearSessionStorage: false,
         shouldReconcileById: false
       }
@@ -741,6 +786,7 @@ export function resolveStartupState(
       operation: storedOp.state === 'succeeded' || storedOp.state === 'failed' ? null : rehydrateStoredOp(storedOp),
       startupRecovery: null,
       restoreReady: false,
+      bootId: httpResult.bootId,
       clearSessionStorage: false,
       shouldReconcileById: false
     }
@@ -752,6 +798,7 @@ export function resolveStartupState(
       operation: null,
       startupRecovery: null,
       restoreReady: false,
+      bootId: null,
       clearSessionStorage: false,
       shouldReconcileById: false
     }
@@ -768,6 +815,7 @@ export function resolveStartupState(
       operation: null,
       startupRecovery: ipcResult.payload,
       restoreReady: false,
+      bootId: null,
       clearSessionStorage: false,
       shouldReconcileById: false
     }
@@ -778,6 +826,7 @@ export function resolveStartupState(
       operation: toRestoreFromStatusRead(ipcResult.status),
       startupRecovery: null,
       restoreReady: ipcResult.status.restoreReady,
+      bootId: storedOp?.bootId ?? null,
       clearSessionStorage: false,
       shouldReconcileById: false
     }
@@ -788,6 +837,7 @@ export function resolveStartupState(
       operation: null,
       startupRecovery: null,
       restoreReady: false,
+      bootId: null,
       clearSessionStorage: false,
       shouldReconcileById: false
     }
@@ -798,6 +848,7 @@ export function resolveStartupState(
     operation: storedOp ? rehydrateStoredOp(storedOp) : null,
     startupRecovery: null,
     restoreReady: false,
+    bootId: storedOp?.bootId ?? null,
     clearSessionStorage: false,
     shouldReconcileById: false
   }
