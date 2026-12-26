@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useSyncExternalStore } from 'react'
+﻿import { useCallback, useEffect, useSyncExternalStore } from 'react'
 import { z } from 'zod'
 import {
   fetchRestoreStatus,
@@ -348,11 +348,17 @@ function canAcceptAuthoritative(op: RestoreOperation): boolean {
   return true
 }
 
-function adoptAuthoritative(op: BackendRestoreOperation, gen: number, opts?: { stopPolling?: boolean; reconcile?: boolean }): void {
+function adoptAuthoritative(
+  op: BackendRestoreOperation,
+  gen: number,
+  opts?: { stopPolling?: boolean; reconcile?: boolean; bootId?: string | null }
+): void {
   if (isStale(gen)) return
   if (!canAcceptAuthoritative(op)) return
   const terminal = isTerminalState(op.state)
-  safeWriteStoredOp(op, snapshot.bootId)
+  const bootId = opts?.bootId ?? snapshot.bootId
+  if (opts?.bootId !== undefined) update({ bootId: opts.bootId })
+  safeWriteStoredOp(op, bootId)
   publishOperation(op, {
     reconciling: opts?.reconcile ?? false,
     statusUnavailable: false,
@@ -529,8 +535,8 @@ async function onBackendStopped(): Promise<void> {
   const status = await readDesktopStatus(operationId, ipcDeadline)
   if (isStale(gen)) return
   if (status && status.kind === 'found') {
+    update({ restoreReady: status.restoreReady, reconciling: false, statusUnavailable: false })
     adoptAuthoritative(status.operation, gen)
-    update({ restoreReady: status.restoreReady })
     return
   }
   if (status && status.kind === 'not_found') {
@@ -823,3 +829,5 @@ export function useRestoreOperation(): RestoreOperationController {
     retryReadOnlyStatus
   }
 }
+
+
