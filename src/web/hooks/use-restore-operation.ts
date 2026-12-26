@@ -6,6 +6,7 @@ import {
   parseStartupRecoveryPayload,
   rehydrateStoredOp,
   resolveStartupState,
+  STAGE_STATE_ALLOWED,
   startRestore,
   withTimeout,
   type BackendRestoreOperation,
@@ -54,7 +55,7 @@ const INITIAL: RestoreOperationStore = {
 }
 
 const StoredRestoreOperationSchema = z
-  .object({
+  .strictObject({
     operationId: z.string().min(1),
     state: z.enum(['starting', 'running', 'succeeded', 'failed', 'needs_recovery', 'outcome-unknown']),
     stage: z.enum([
@@ -75,7 +76,15 @@ const StoredRestoreOperationSchema = z
     detail: z.string().nullable(),
     bootId: z.string().min(1).nullable()
   })
-  .strict()
+  .refine(
+    (value) => {
+      if (value.state === 'outcome-unknown' || value.stage === 'unknown') {
+        return value.state === 'outcome-unknown' && value.stage === 'unknown'
+      }
+      return STAGE_STATE_ALLOWED[value.stage].includes(value.state)
+    },
+    { message: 'stored restore stage/state mismatch' }
+  )
 
 function nowMs(): number {
   return Date.now()
@@ -94,6 +103,7 @@ const listeners = new Set<() => void>()
 let generation = 0
 let listenerEpoch = 0
 let pollTimer: ReturnType<typeof globalThis.setTimeout> | null = null
+let cancelSleep: (() => void) | null = null
 let activeAbort: AbortController | null = null
 let startupChecked = false
 let startupCheckInFlight = false
@@ -163,6 +173,23 @@ function clearPollTimer(): void {
     timerAdapter.clearTimeout(pollTimer)
     pollTimer = null
   }
+  if (cancelSleep !== null) {
+    const resolve = cancelSleep
+    cancelSleep = null
+    resolve()
+  }
+}
+
+function cancellableSleep(ms: number): Promise<void> {
+  clearPollTimer()
+  return new Promise<void>((resolve) => {
+    cancelSleep = resolve
+    pollTimer = timerAdapter.setTimeout(() => {
+      pollTimer = null
+      if (cancelSleep === resolve) cancelSleep = null
+      resolve()
+    }, ms)
+  })
 }
 
 function abortActive(): void {
@@ -279,6 +306,9 @@ async function ensureBackendStopListener(): Promise<void> {
       // ignore
     } finally {
       backendStopListenPromise = null
+      if (listeners.size > 0 && !backendStopUnlisten) {
+        void ensureBackendStopListener()
+      }
     }
   })()
   await backendStopListenPromise
@@ -402,12 +432,7 @@ async function reconcileById(operationId: string, gen: number): Promise<void> {
   for (let attempt = 0; attempt < RECONCILE_BACKOFF_MS.length; attempt++) {
     if (isStale(gen)) return
     const delay = RECONCILE_BACKOFF_MS[attempt]
-    await new Promise<void>((resolve) => {
-      pollTimer = timerAdapter.setTimeout(() => {
-        pollTimer = null
-        resolve()
-      }, delay)
-    })
+    await cancellableSleep(delay)
     if (isStale(gen)) return
     const result = await fetchStatusBounded(operationId, gen, STATUS_TIMEOUT_MS)
     if (isStale(gen) || result === null) return
@@ -420,19 +445,13 @@ async function reconcileById(operationId: string, gen: number): Promise<void> {
       const stored = safeReadStoredOp()
       const current = snapshot.operation
       const opId = current?.operationId ?? stored?.operationId ?? operationId
-      const storedBoot = stored?.bootId ?? null
       update({ restoreReady: result.restoreReady, bootId: result.bootId })
-      const freshBoot =
-        result.restoreReady &&
-        storedBoot !== null &&
-        storedBoot !== result.bootId &&
-        current?.state !== 'needs_recovery' &&
-        stored?.state !== 'needs_recovery'
-      if (freshBoot) {
-        safeClearStoredOp()
-        publishOperation(null, { reconciling: false, statusUnavailable: false, startupOutcome: 'ready', startupRecovery: null, restoreReady: true, bootId: result.bootId, error: null })
-        return
+      if (current && current.state !== 'outcome-unknown') {
+        // F3: never overwrite a confirmed backend operation with synthetic outcome-unknown.
+        publishOperation(current, { reconciling: true, statusUnavailable: false, restoreReady: result.restoreReady, bootId: result.bootId })
+        continue
       }
+      // F4: do not clear on a single by-ID response; keep reconciling until consistent no-ID + by-ID check.
       adoptOutcomeUnknown(opId, gen, current?.detail ?? null, { reconcile: true })
       continue
     }
@@ -446,6 +465,16 @@ async function reconcileById(operationId: string, gen: number): Promise<void> {
       break
     }
     if (result.kind === 'unavailable' || result.kind === 'unreachable') {
+      // F9: in native mode, fall back to read-only desktop IPC status when HTTP is unreachable.
+      if (result.kind === 'unreachable' && isNativeMode()) {
+        const ipcStatus = await readDesktopStatus(operationId, now() + STARTUP_IPC_DEADLINE_MS)
+        if (isStale(gen)) return
+        if (ipcStatus && ipcStatus.kind === 'found') {
+          update({ restoreReady: ipcStatus.restoreReady })
+          adoptAuthoritative(ipcStatus.operation, gen)
+          return
+        }
+      }
       // transient/unavailable: retry within budget
       continue
     }
@@ -475,9 +504,8 @@ async function poll(gen = generation): Promise<void> {
   }
   if (result.kind === 'unknown' || result.kind === 'none') {
     update({ restoreReady: result.restoreReady, bootId: result.bootId })
-    const unknown = makeOutcomeUnknown(op.operationId, op.detail)
-    safeWriteStoredOp(unknown, result.bootId)
-    publishOperation(unknown, { reconciling: true, statusUnavailable: false, restoreReady: result.restoreReady, bootId: result.bootId })
+    // F3: preserve confirmed backend op while reconciling; never downgrade it to synthetic outcome-unknown.
+    publishOperation(op, { reconciling: true, statusUnavailable: false, restoreReady: result.restoreReady, bootId: result.bootId })
     void reconcileById(op.operationId, gen)
     return
   }
@@ -503,11 +531,10 @@ async function onBackendStopped(): Promise<void> {
   const stored = safeReadStoredOp()
   const operationId = op?.operationId ?? stored?.operationId ?? null
 
+  // F8: preserve a 202-accepted confirmed backend op (starting/accepted); only mark reconciling.
   if (op && op.state === 'starting' && op.stage === 'accepted') {
-    // unconfirmed POST or early start: treat as outcome unknown
-    const unknown = makeOutcomeUnknown(op.operationId, op.detail)
-    safeWriteStoredOp(unknown, snapshot.bootId)
-    publishOperation(unknown, { reconciling: true, statusUnavailable: false, restoreReady: false })
+    safeWriteStoredOp(op, snapshot.bootId)
+    publishOperation(op, { reconciling: true, statusUnavailable: false, restoreReady: false })
   }
 
   if (!isNativeMode()) return
@@ -638,14 +665,11 @@ async function checkOnStartup(options?: { allowExistingOperation?: boolean }): P
     return
   }
 
-  if (resolution.clearSessionStorage) safeClearStoredOp()
-
-  // If we did a by-id and got terminal found, persist that terminal op.
-  if (byIdResult?.kind === 'found') {
-    const op = byIdResult.operation
-    if (op.state === 'succeeded' || op.state === 'failed' || op.state === 'needs_recovery') {
-      safeWriteStoredOp(op, byIdResult.bootId)
-    }
+  if (resolution.clearSessionStorage) {
+    safeClearStoredOp()
+  } else if (resolution.operation !== null) {
+    // F2: persist every adopted startup operation (no-ID found, by-ID found, recovery, etc.)
+    safeWriteStoredOp(resolution.operation, resolution.bootId)
   }
 
   startupCheckInFlight = false
@@ -791,7 +815,8 @@ export function useRestoreOperation(): RestoreOperationController {
 
     if (result.ok === false && 'definite' in result && result.definite) {
       safeClearStoredOp()
-      publishOperation(null, { reconciling: false, statusUnavailable: false, error: result.reason.kind, startupOutcome: snapshot.startupOutcome })
+      // F5: hold restoreReady false until the read-only refresh confirms readiness.
+      publishOperation(null, { reconciling: false, statusUnavailable: false, restoreReady: false, error: result.reason.kind, startupOutcome: snapshot.startupOutcome })
       // Read-only status refresh (no POST retry).
       void (async () => {
         const refreshGen = nextGeneration()

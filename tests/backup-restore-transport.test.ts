@@ -209,6 +209,37 @@ describe('backup restore transport (Slice 3)', () => {
     })
   })
 
+  it('startRestore enforces timeout while response body stalls after headers', async () => {
+    mockFetch(async (...args: unknown[]) => {
+      const init = (args[1] ?? {}) as RequestInit
+      return {
+        status: 202,
+        ok: true,
+        json: () =>
+          new Promise<unknown>((_resolve, reject) => {
+            init.signal?.addEventListener('abort', () => reject(new Error('body aborted')), { once: true })
+          })
+      } as unknown as Response
+    })
+    const timers: Array<() => void> = []
+    const timer = {
+      setTimeout: (fn: () => void) => {
+        timers.push(fn)
+        return 1 as unknown as ReturnType<typeof setTimeout>
+      },
+      clearTimeout: () => {}
+    }
+    const pending = startRestore('f', 't', 'op-1', { timeoutMs: 10, timer })
+    await Promise.resolve()
+    timers[0]?.()
+    await expect(pending).resolves.toMatchObject({
+      ok: false,
+      outcomeUnknown: true,
+      operationId: 'op-1',
+      detail: 'timeout'
+    })
+  })
+
   it('fetchRestoreStatus enforces timeout while response body stalls after headers', async () => {
     mockFetch(async (...args: unknown[]) => {
       const init = (args[1] ?? {}) as RequestInit

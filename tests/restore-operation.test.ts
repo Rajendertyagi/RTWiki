@@ -778,7 +778,7 @@ describe('useRestoreOperation', () => {
     }
   })
 
-  it('persists outcome-unknown to sessionStorage when active poll receives unknown', async () => {
+  it('preserves confirmed active op while reconciling when active poll receives unknown (F3)', async () => {
     let sentId: string | null = null
     fetchHandler = ({ url, init }) => {
       if (url === '/api/backup/restore' && init?.method === 'POST') {
@@ -799,12 +799,90 @@ describe('useRestoreOperation', () => {
     try {
       await call(() => mounted.controller().start('rtwiki-backup-daily', 'token'))
       await advance(500)
-      expect(mounted.controller().operation?.state).toBe('outcome-unknown')
+      expect(mounted.controller().operation?.operationId).toBe(sentId!)
+      expect(mounted.controller().operation?.state).toBe('starting')
       expect(mounted.controller().reconciling).toBe(true)
       const persisted = JSON.parse(globalThis.sessionStorage.getItem(STORAGE_KEY) ?? 'null')
       expect(persisted?.operationId).toBe(sentId)
-      expect(persisted?.state).toBe('outcome-unknown')
-      expect(persisted?.bootId).toBe('boot-2')
+      expect(persisted?.state).toBe('starting')
+    } finally {
+      mounted.cleanup()
+    }
+  })
+
+  it('persists no-ID startup found operation to sessionStorage (F2)', async () => {
+    fetchHandler = ({ url }) => {
+      if (url === '/api/backup/restore/status') {
+        return Promise.resolve(jsonResponse(statusBody(operation('startup-op', 'running'), false, 'boot-9')))
+      }
+      return Promise.reject(new Error(`unexpected fetch: ${url}`))
+    }
+
+    const mounted = await mount()
+    try {
+      expect(mounted.controller().operation?.operationId).toBe('startup-op')
+      expect(mounted.controller().operation?.state).toBe('running')
+      const persisted = JSON.parse(globalThis.sessionStorage.getItem(STORAGE_KEY) ?? 'null')
+      expect(persisted?.operationId).toBe('startup-op')
+      expect(persisted?.state).toBe('running')
+      expect(persisted?.bootId).toBe('boot-9')
+    } finally {
+      mounted.cleanup()
+    }
+  })
+
+  it('holds restoreReady false on definite POST refusal until refresh completes (F5)', async () => {
+    const refreshAnswer = deferred<Response>()
+    fetchHandler = ({ url, init }) => {
+      if (url === '/api/backup/restore' && init?.method === 'POST') {
+        return Promise.resolve(
+          jsonResponse({ ok: false, reason: { kind: 'invalid-candidate' } }, 400)
+        )
+      }
+      if (url.startsWith('/api/backup/restore/status')) {
+        return refreshAnswer.promise
+      }
+      return Promise.reject(new Error(`unexpected fetch: ${url}`))
+    }
+
+    const mounted = await mount({ ready: true, bootId: 'boot-1' })
+    try {
+      const err = await call(() => mounted.controller().start('rtwiki-backup-daily', 'token'))
+      expect(err).toBe('invalid-candidate')
+      expect(mounted.controller().restoreReady).toBe(false)
+
+      refreshAnswer.resolve(jsonResponse(statusBody(null, true, 'boot-1')))
+      await settle()
+      expect(mounted.controller().restoreReady).toBe(true)
+    } finally {
+      mounted.cleanup()
+    }
+  })
+
+  it('rejects and clears stored operation with inconsistent stage/state (F10)', async () => {
+    globalThis.sessionStorage.setItem(
+      STORAGE_KEY,
+      JSON.stringify({
+        operationId: 'corrupt-op',
+        state: 'running',
+        stage: 'accepted',
+        workerState: 'open',
+        detail: null,
+        bootId: 'boot-1'
+      })
+    )
+    fetchHandler = ({ url }) => {
+      if (url === '/api/backup/restore/status') {
+        return Promise.resolve(jsonResponse(statusBody(null, true, 'boot-1')))
+      }
+      return Promise.reject(new Error(`unexpected fetch: ${url}`))
+    }
+
+    const mounted = await mount()
+    try {
+      expect(mounted.controller().startupOutcome).toBe('ready')
+      expect(mounted.controller().operation).toBeNull()
+      expect(globalThis.sessionStorage.getItem(STORAGE_KEY)).toBeNull()
     } finally {
       mounted.cleanup()
     }

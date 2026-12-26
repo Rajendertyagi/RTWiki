@@ -208,7 +208,7 @@ const BackendRestoreStateSchema = z.enum([
 
 const RestoreWorkerStateSchema = z.enum(['open', 'closed', 'reopened', 'unknown'])
 
-const STAGE_STATE_ALLOWED: Record<BackendRestoreStage, readonly BackendRestoreState[]> = {
+export const STAGE_STATE_ALLOWED: Record<BackendRestoreStage, readonly BackendRestoreState[]> = {
   accepted: ['starting'],
   validating: ['running'],
   waiting_for_backup: ['running'],
@@ -233,14 +233,8 @@ const BackendRestoreOperationSchema = z
     updatedAt: z.string().nullable(),
     detail: z.string().nullable()
   })
-  .strip()
-  .superRefine((value, ctx) => {
-    if (!STAGE_STATE_ALLOWED[value.stage].includes(value.state)) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        message: 'restore stage/state mismatch'
-      })
-    }
+  .refine((value) => STAGE_STATE_ALLOWED[value.stage].includes(value.state), {
+    message: 'restore stage/state mismatch'
   })
 
 const NonEmptyString = z.string().min(1)
@@ -399,13 +393,14 @@ export function withTimeout<T>(
   })
 }
 
-async function fetchWithTimeout(
+async function fetchJsonWithTimeout(
   input: string,
   init: RequestInit,
   timeoutMs: number,
   timerAdapter: TimerAdapter = defaultTimerAdapter,
   externalSignal?: AbortSignal
-): Promise<Response> {
+): Promise<{ res: Response; body: unknown }> {
+  if (timeoutMs <= 0) throw new Error('timeout')
   const controller = new AbortController()
   let timedOut = false
   const onAbort = () => controller.abort()
@@ -418,7 +413,10 @@ async function fetchWithTimeout(
     controller.abort()
   }, timeoutMs)
   try {
-    return await fetch(input, { ...init, signal: controller.signal })
+    const res = await fetch(input, { ...init, signal: controller.signal })
+    const body = await readJson(res, controller.signal)
+    if (timedOut) throw new Error('timeout')
+    return { res, body }
   } catch (error) {
     if (timedOut) throw new Error('timeout')
     throw error
@@ -428,28 +426,22 @@ async function fetchWithTimeout(
   }
 }
 
-const RestoreRefusalReasonSchema = z
-  .object({
-    kind: z.string().min(1),
-    operationId: z.string().min(1).optional()
-  })
-  .strip()
+const RestoreRefusalReasonSchema = z.object({
+  kind: z.string().min(1),
+  operationId: z.string().min(1).optional()
+})
 
-const RestoreRefusalSchema = z
-  .object({
-    ok: z.literal(false),
-    reason: RestoreRefusalReasonSchema
-  })
-  .strip()
+const RestoreRefusalSchema = z.object({
+  ok: z.literal(false),
+  reason: RestoreRefusalReasonSchema
+})
 
-const RestoreAcceptedSchema = z
-  .object({
-    ok: z.literal(true),
-    operationId: z.string().min(1),
-    stage: z.literal('accepted'),
-    state: z.literal('starting')
-  })
-  .strip()
+const RestoreAcceptedSchema = z.object({
+  ok: z.literal(true),
+  operationId: z.string().min(1),
+  stage: z.literal('accepted'),
+  state: z.literal('starting')
+})
 
 export type RestoreStartResult =
   | { ok: true; operationId: string; stage: 'accepted'; state: 'starting' }
@@ -471,8 +463,9 @@ export async function startRestore(
   const timeoutMs = options?.timeoutMs ?? 10_000
   const timer = options?.timer ?? defaultTimerAdapter
   let res: Response
+  let body: unknown
   try {
-    res = await fetchWithTimeout(
+    const fetched = await fetchJsonWithTimeout(
       '/api/backup/restore',
       {
         method: 'POST',
@@ -482,6 +475,8 @@ export async function startRestore(
       timeoutMs,
       timer
     )
+    res = fetched.res
+    body = fetched.body
   } catch (error) {
     return {
       ok: false,
@@ -491,8 +486,6 @@ export async function startRestore(
       detail: error instanceof Error ? error.message : String(error)
     }
   }
-
-  const body = await readJson(res)
 
   if (res.status === 202) {
     const accepted = RestoreAcceptedSchema.safeParse(body)
