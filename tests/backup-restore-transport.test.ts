@@ -96,19 +96,19 @@ describe('backup restore transport (Slice 3)', () => {
     })
 
     mockFetch(async () => jsonResponse({ ok: true, operationId: 'other', stage: 'accepted', state: 'starting' }, 202))
-    await expect(startRestore('f', 't', 'op-1')).resolves.toEqual({
-      ok: true,
+    await expect(startRestore('f', 't', 'op-1')).resolves.toMatchObject({
+      ok: false,
+      outcomeUnknown: true,
       operationId: 'op-1',
-      stage: 'unknown',
-      state: 'outcome-unknown'
+      reason: { kind: 'ambiguous-202' }
     })
 
     mockFetch(async () => jsonResponse({ ok: true }, 202))
-    await expect(startRestore('f', 't', 'op-1')).resolves.toEqual({
-      ok: true,
+    await expect(startRestore('f', 't', 'op-1')).resolves.toMatchObject({
+      ok: false,
+      outcomeUnknown: true,
       operationId: 'op-1',
-      stage: 'unknown',
-      state: 'outcome-unknown'
+      reason: { kind: 'ambiguous-202' }
     })
   })
 
@@ -124,7 +124,12 @@ describe('backup restore transport (Slice 3)', () => {
     await expect(startRestore('f', 't', 'op-1')).resolves.toMatchObject({ ok: false, duplicate: true })
 
     mockFetch(async () => jsonResponse({ ok: false, reason: { kind: 'duplicate-operation', operationId: 'op-other' } }, 409))
-    await expect(startRestore('f', 't', 'op-1')).resolves.toBeNull()
+    await expect(startRestore('f', 't', 'op-1')).resolves.toMatchObject({
+      ok: false,
+      outcomeUnknown: true,
+      operationId: 'op-1',
+      reason: { kind: 'mismatched-duplicate-operation-id' }
+    })
   })
 
   it('startRestore treats definite refusals as refusals and unknown outcomes as unknown', async () => {
@@ -135,13 +140,23 @@ describe('backup restore transport (Slice 3)', () => {
       reason: { kind: 'invalid-shutdown-token' }
     })
 
-    // Unknown refusal kind must remain ambiguous (never definite refusal)
+    // Unknown refusal kind must remain ambiguous (never definite refusal).
     mockFetch(async () => jsonResponse({ ok: false, reason: { kind: 'some-future-refusal' } }, 409))
-    await expect(startRestore('f', 't', 'op-1')).resolves.toBeNull()
+    await expect(startRestore('f', 't', 'op-1')).resolves.toMatchObject({
+      ok: false,
+      outcomeUnknown: true,
+      operationId: 'op-1',
+      reason: { kind: 'some-future-refusal' }
+    })
 
     // restore-in-progress conflicting with the submitted operationId must remain ambiguous
     mockFetch(async () => jsonResponse({ ok: false, reason: { kind: 'restore-in-progress', operationId: 'op-1' } }, 409))
-    await expect(startRestore('f', 't', 'op-1')).resolves.toBeNull()
+    await expect(startRestore('f', 't', 'op-1')).resolves.toMatchObject({
+      ok: false,
+      outcomeUnknown: true,
+      operationId: 'op-1',
+      reason: { kind: 'restore-in-progress' }
+    })
 
     // restore-in-progress for a different active operation is a definite pre-acceptance refusal
     mockFetch(async () => jsonResponse({ ok: false, reason: { kind: 'restore-in-progress', operationId: 'op-other' } }, 409))
@@ -152,12 +167,22 @@ describe('backup restore transport (Slice 3)', () => {
     })
 
     mockFetch(async () => jsonResponse({ nope: true }, 503))
-    await expect(startRestore('f', 't', 'op-1')).resolves.toBeNull()
+    await expect(startRestore('f', 't', 'op-1')).resolves.toMatchObject({
+      ok: false,
+      outcomeUnknown: true,
+      operationId: 'op-1',
+      reason: { kind: 'server-unavailable' }
+    })
 
     mockFetch(async () => {
       throw new Error('offline')
     })
-    await expect(startRestore('f', 't', 'op-1')).resolves.toBeNull()
+    await expect(startRestore('f', 't', 'op-1')).resolves.toMatchObject({
+      ok: false,
+      outcomeUnknown: true,
+      operationId: 'op-1',
+      reason: { kind: 'network-error' }
+    })
   })
 
   it('startRestore enforces timeout (outcome unknown)', async () => {
@@ -177,7 +202,11 @@ describe('backup restore transport (Slice 3)', () => {
     }
     const pending = startRestore('f', 't', 'op-1', { timeoutMs: 10, timer })
     timers[0]?.()
-    await expect(pending).resolves.toBeNull()
+    await expect(pending).resolves.toMatchObject({
+      ok: false,
+      outcomeUnknown: true,
+      operationId: 'op-1'
+    })
   })
 
   it('fetchRestoreStatus enforces timeout while response body stalls after headers', async () => {

@@ -1,198 +1,724 @@
 import { useCallback, useEffect, useSyncExternalStore } from 'react'
+import { z } from 'zod'
 import {
   fetchRestoreStatus,
+  parseRestoreStatusRead,
+  parseStartupRecoveryPayload,
+  rehydrateStoredOp,
+  resolveStartupState,
+  startRestore,
+  withTimeout,
+  type BackendRestoreOperation,
+  type OutcomeUnknownOperation,
   type RestoreOperation,
-  type RestoreState,
-  startRestore
+  type RestoreStatusRead,
+  type RestoreStatusResult,
+  type StartupRecoveryPayload,
+  type StoredRestoreOperation,
+  type TimerAdapter
 } from '../services/backup-api.js'
+import { isNativeMode } from '../services/native-bridge.js'
 
-/**
- * The one restore-operation hook (P2.1).
- *
- * The Rust journal is the authoritative persistent state; this module keeps
- * only an in-memory convenience copy for the current page load (browser
- * storage would be origin-specific anyway -- the server port can change). The
- * state lives at module level so the startup check in `App` and the Backup
- * panel share one poll instead of running two.
- *
- * A restore is never allowed to start twice: while the tracked operation has
- * no reconciled end (`unresolved`) the UI disables it and `start` refuses.
- * `outcome-unknown` counts as unresolved -- an unknown outcome is never
- * retried automatically.
- */
+const STORAGE_KEY = 'rtwiki.restore.operation.v1'
 const POLL_INTERVAL_MS = 500
+const STATUS_TIMEOUT_MS = 5_000
+const STARTUP_HTTP_DEADLINE_MS = 5_000
+const STARTUP_IPC_DEADLINE_MS = 5_000
+const STARTUP_HTTP_ATTEMPT_TIMEOUT_MS = 2_500
+const RECONCILE_BACKOFF_MS = [500, 1000, 2000, 4000, 4000, 4000] as const
+
+type StartupOutcome = 'checking' | 'ready' | 'blocked'
 
 interface RestoreOperationStore {
   operation: RestoreOperation | null
-  /** True while restore must stay disabled: no reconciled final state yet. */
   unresolved: boolean
-  /** The last start/status problem, for the panel. */
+  reconciling: boolean
+  statusUnavailable: boolean
+  startupOutcome: StartupOutcome
+  startupRecovery: StartupRecoveryPayload | null
+  restoreReady: boolean
+  bootId: string | null
   error: string | null
 }
 
-const INITIAL: RestoreOperationStore = { operation: null, unresolved: false, error: null }
+const INITIAL: RestoreOperationStore = {
+  operation: null,
+  unresolved: false,
+  reconciling: false,
+  statusUnavailable: false,
+  startupOutcome: 'checking',
+  startupRecovery: null,
+  restoreReady: false,
+  bootId: null,
+  error: null
+}
+
+const StoredRestoreOperationSchema = z
+  .object({
+    operationId: z.string().min(1),
+    state: z.enum(['starting', 'running', 'succeeded', 'failed', 'needs_recovery', 'outcome-unknown']),
+    stage: z.enum([
+      'accepted',
+      'validating',
+      'waiting_for_backup',
+      'closing_database',
+      'preserving_live_database',
+      'copying_candidate',
+      'committing',
+      'succeeded',
+      'rolling_back',
+      'failed',
+      'needs_recovery',
+      'unknown'
+    ]),
+    workerState: z.enum(['open', 'closed', 'reopened', 'unknown']),
+    detail: z.string().nullable(),
+    bootId: z.string().min(1).nullable()
+  })
+  .strict()
+
+function nowMs(): number {
+  return Date.now()
+}
+
+const defaultTimerAdapter: TimerAdapter = {
+  setTimeout: (fn, ms) => globalThis.setTimeout(fn, ms),
+  clearTimeout: (id) => globalThis.clearTimeout(id)
+}
+
+let timerAdapter: TimerAdapter = defaultTimerAdapter
+let now: () => number = nowMs
 
 let snapshot: RestoreOperationStore = INITIAL
 const listeners = new Set<() => void>()
-let pollTimer: ReturnType<typeof setTimeout> | null = null
+let generation = 0
+let listenerEpoch = 0
+let pollTimer: ReturnType<typeof globalThis.setTimeout> | null = null
+let activeAbort: AbortController | null = null
 let startupChecked = false
 let startupCheckInFlight = false
-/**
- * Bumped whenever the tracked operation changes identity (a restore starts,
- * or the startup check adopts one). A poll or startup result carrying an
- * older generation is stale and is dropped instead of overwriting the newer
- * operation.
- */
-let generation = 0
+let backendStopUnlisten: (() => void) | null = null
+let backendStopListenPromise: Promise<void> | null = null
 
-/**
- * The operation is still moving towards an outcome (worth polling, and the
- * only state a "running" banner describes). Exported so the panel and the
- * poller share one definition of active.
- */
-export function isRestoreActive(operation: RestoreOperation | null): boolean {
-  return operation !== null && (operation.state === 'starting' || operation.state === 'running')
-}
-
-function isActive(operation: RestoreOperation): boolean {
-  return isRestoreActive(operation)
-}
-
-/** Restore must stay disabled until a definite succeeded/failed state. */
-function isUnresolved(operation: RestoreOperation): boolean {
-  return operation.state !== 'succeeded' && operation.state !== 'failed'
+function emit(): void {
+  for (const listener of listeners) listener()
 }
 
 function publish(next: RestoreOperationStore): void {
   snapshot = next
-  for (const listener of listeners) listener()
+  emit()
 }
 
-function subscribe(listener: () => void): () => void {
-  listeners.add(listener)
-  return () => {
-    listeners.delete(listener)
-  }
+function update(patch: Partial<RestoreOperationStore>): void {
+  snapshot = { ...snapshot, ...patch }
+  emit()
 }
 
 function getSnapshot(): RestoreOperationStore {
   return snapshot
 }
 
-function schedulePoll(): void {
-  if (pollTimer !== null) return
-  pollTimer = setTimeout(() => {
+function subscribe(listener: () => void): () => void {
+  listeners.add(listener)
+  void ensureBackendStopListener()
+  return () => {
+    listeners.delete(listener)
+    if (listeners.size === 0) {
+      void releaseBackendStopListener()
+    }
+  }
+}
+
+function isActive(op: RestoreOperation | null): boolean {
+  return op !== null && (op.state === 'starting' || op.state === 'running')
+}
+
+function isTerminalState(state: string): boolean {
+  return state === 'succeeded' || state === 'failed' || state === 'needs_recovery'
+}
+
+export function isRestoreActive(operation: RestoreOperation | null): boolean {
+  return isActive(operation)
+}
+
+export function isRecoverableOpenFailed(
+  operation: RestoreOperation | null,
+  restoreReady: boolean
+): boolean {
+  return (
+    operation !== null &&
+    operation.state === 'failed' &&
+    (operation.workerState === 'open' || operation.workerState === 'reopened') &&
+    restoreReady === true
+  )
+}
+
+function isUnresolved(op: RestoreOperation | null): boolean {
+  if (op === null) return false
+  return op.state !== 'succeeded' && op.state !== 'failed'
+}
+
+function clearPollTimer(): void {
+  if (pollTimer !== null) {
+    timerAdapter.clearTimeout(pollTimer)
+    pollTimer = null
+  }
+}
+
+function abortActive(): void {
+  if (activeAbort) {
+    activeAbort.abort()
+    activeAbort = null
+  }
+}
+
+function safeReadStoredOp(): StoredRestoreOperation | null {
+  try {
+    const raw = globalThis.sessionStorage?.getItem(STORAGE_KEY)
+    if (!raw) return null
+    const parsed = StoredRestoreOperationSchema.safeParse(JSON.parse(raw))
+    if (!parsed.success) {
+      globalThis.sessionStorage?.removeItem(STORAGE_KEY)
+      return null
+    }
+    return parsed.data
+  } catch {
+    try {
+      globalThis.sessionStorage?.removeItem(STORAGE_KEY)
+    } catch {
+      // ignore
+    }
+    return null
+  }
+}
+
+function toStored(op: RestoreOperation, bootId: string | null): StoredRestoreOperation {
+  return {
+    operationId: op.operationId,
+    state: op.state,
+    stage: op.stage,
+    workerState: op.workerState,
+    detail: op.detail,
+    bootId
+  }
+}
+
+function safeWriteStoredOp(op: RestoreOperation, bootId: string | null): void {
+  try {
+    globalThis.sessionStorage?.setItem(STORAGE_KEY, JSON.stringify(toStored(op, bootId)))
+  } catch {
+    // degrade gracefully
+  }
+}
+
+function safeClearStoredOp(): void {
+  try {
+    globalThis.sessionStorage?.removeItem(STORAGE_KEY)
+  } catch {
+    // degrade gracefully
+  }
+}
+
+function makeOutcomeUnknown(operationId: string, detail: string | null): OutcomeUnknownOperation {
+  return {
+    operationId,
+    stage: 'unknown',
+    state: 'outcome-unknown',
+    candidateFilename: null,
+    preRestoreFilename: null,
+    workerState: 'unknown',
+    updatedAt: null,
+    detail
+  }
+}
+
+function nextGeneration(): number {
+  generation += 1
+  return generation
+}
+
+function isStale(gen: number): boolean {
+  return gen !== generation
+}
+
+function publishOperation(
+  op: RestoreOperation | null,
+  patch: Partial<RestoreOperationStore> = {}
+): void {
+  const unresolved = isUnresolved(op)
+  publish({
+    ...snapshot,
+    operation: op,
+    unresolved,
+    reconciling: patch.reconciling ?? snapshot.reconciling,
+    statusUnavailable: patch.statusUnavailable ?? snapshot.statusUnavailable,
+    startupOutcome: patch.startupOutcome ?? snapshot.startupOutcome,
+    startupRecovery: patch.startupRecovery ?? snapshot.startupRecovery,
+    restoreReady: patch.restoreReady ?? snapshot.restoreReady,
+    bootId: patch.bootId ?? snapshot.bootId,
+    error: patch.error ?? null
+  })
+}
+
+async function ensureBackendStopListener(): Promise<void> {
+  if (!isNativeMode() || listeners.size === 0 || backendStopUnlisten || backendStopListenPromise) return
+  const epoch = listenerEpoch
+  backendStopListenPromise = (async () => {
+    try {
+      const { listen } = await import('@tauri-apps/api/event')
+      if (listeners.size === 0 || epoch !== listenerEpoch) return
+      const unlisten = await listen('backend:stopped', () => {
+        void onBackendStopped()
+      })
+      if (listeners.size === 0 || epoch !== listenerEpoch) {
+        unlisten()
+        return
+      }
+      backendStopUnlisten = unlisten
+    } catch {
+      // ignore
+    } finally {
+      backendStopListenPromise = null
+    }
+  })()
+  await backendStopListenPromise
+}
+
+async function releaseBackendStopListener(): Promise<void> {
+  listenerEpoch += 1
+  const unlisten = backendStopUnlisten
+  backendStopUnlisten = null
+  if (unlisten) {
+    try {
+      unlisten()
+    } catch {
+      // ignore
+    }
+  }
+}
+
+async function invokeDesktop<T>(command: string, args?: Record<string, unknown>): Promise<T> {
+  const { invoke } = await import('@tauri-apps/api/core')
+  return await invoke<T>(command, args)
+}
+
+async function readDesktopStartupRecovery(deadlineMs: number): Promise<StartupRecoveryPayload | null> {
+  const remaining = Math.max(0, deadlineMs - now())
+  if (remaining === 0) return null
+  try {
+    const raw = await withTimeout(invokeDesktop<unknown>('get_startup_recovery_status'), remaining, timerAdapter)
+    return parseStartupRecoveryPayload(raw)
+  } catch {
+    return null
+  }
+}
+
+async function readDesktopStatus(
+  operationId: string | null,
+  deadlineMs: number
+): Promise<RestoreStatusRead | null> {
+  const remaining = Math.max(0, deadlineMs - now())
+  if (remaining === 0) return null
+  try {
+    const raw = await withTimeout(
+      invokeDesktop<unknown>('get_restore_status', { operationId }),
+      remaining,
+      timerAdapter
+    )
+    return parseRestoreStatusRead(raw, operationId ?? undefined)
+  } catch {
+    return null
+  }
+}
+
+function schedulePoll(delayMs: number): void {
+  clearPollTimer()
+  pollTimer = timerAdapter.setTimeout(() => {
     pollTimer = null
     void poll()
-  }, POLL_INTERVAL_MS)
+  }, delayMs)
 }
 
-/**
- * Makes `operation` the one tracked operation, invalidating older work.
- * `poll` starts the status poll; it stays false while the start POST is in
- * flight, because polling an operation the server has not accepted yet would
- * answer 404 and flip the UI to `outcome-unknown`.
- */
-function adopt(operation: RestoreOperation, poll = true): void {
-  generation += 1
-  publish({
-    operation,
-    unresolved: isUnresolved(operation),
-    error: operation.state === 'failed' ? 'restore-failed' : null
+function canAcceptAuthoritative(op: RestoreOperation): boolean {
+  const current = snapshot.operation
+  if (current === null) return true
+  if (current.operationId !== op.operationId) return false
+  // Never let synthetic outcome-unknown overwrite confirmed backend op.
+  if (op.state === 'outcome-unknown' && current.state !== 'outcome-unknown') return false
+  return true
+}
+
+function adoptAuthoritative(op: BackendRestoreOperation, gen: number, opts?: { stopPolling?: boolean; reconcile?: boolean }): void {
+  if (isStale(gen)) return
+  if (!canAcceptAuthoritative(op)) return
+  const terminal = isTerminalState(op.state)
+  publishOperation(op, {
+    reconciling: opts?.reconcile ?? false,
+    statusUnavailable: false,
+    startupOutcome: 'ready',
+    error: op.state === 'failed' ? 'restore-failed' : null
   })
-  // An unresolved operation is polled even when its state is already
-  // `outcome-unknown` (an ambiguous 202): the status endpoint is how it is
-  // reconciled. A poll that comes back unreachable stops scheduling.
-  if (poll && isUnresolved(operation)) schedulePoll()
+  if (!opts?.stopPolling && isActive(op)) schedulePoll(POLL_INTERVAL_MS)
+  if (terminal) clearPollTimer()
 }
 
-async function poll(): Promise<void> {
-  const polled = snapshot.operation
-  // Polls any unresolved operation (including an ambiguous acceptance), but
-  // never one whose outcome was already declared unknown by an unreachable
-  // poll -- that one is not retried automatically.
-  if (polled === null || !snapshot.unresolved) return
-  const polledGeneration = generation
-  const result = await fetchRestoreStatus(polled.operationId)
-  // Stale: another operation was adopted while this request was in flight.
-  if (generation !== polledGeneration || snapshot.operation?.operationId !== polled.operationId) {
+function adoptOutcomeUnknown(operationId: string, gen: number, detail: string | null, opts?: { reconcile?: boolean; error?: string | null }): void {
+  if (isStale(gen)) return
+  const current = snapshot.operation
+  if (current && current.operationId === operationId && current.state !== 'outcome-unknown') {
+    // do not overwrite confirmed backend op
     return
   }
-  switch (result.kind) {
-    case 'found': {
-      const next = result.operation
-      publish({
-        operation: next,
-        unresolved: isUnresolved(next),
-        error: next.state === 'failed' ? 'restore-failed' : null
-      })
-      if (isActive(next)) schedulePoll()
-      return
-    }
-    // The server has no record of it: the outcome cannot be proven, so it is
-    // not shown as success and restore stays disabled.
-    case 'none':
-    case 'unknown':
-      publish({
-        operation: { ...polled, state: 'outcome-unknown' },
-        unresolved: true,
-        error: null
-      })
-      return
-    // Never retried automatically: the server may be shutting down, or its
-    // answer was not a trustworthy operation record.
-    case 'invalid':
-    case 'unreachable':
-      publish({
-        operation: { ...polled, state: 'outcome-unknown' },
-        unresolved: true,
-        error: 'network'
-      })
-      return
+  publishOperation(makeOutcomeUnknown(operationId, detail), {
+    reconciling: opts?.reconcile ?? false,
+    statusUnavailable: false,
+    error: opts?.error ?? null
+  })
+}
+
+async function fetchStatusBounded(operationId: string | undefined, gen: number, timeoutMs: number): Promise<RestoreStatusResult | null> {
+  if (isStale(gen)) return null
+  const controller = new AbortController()
+  activeAbort = controller
+  try {
+    const result = await fetchRestoreStatus(operationId, { timeoutMs, signal: controller.signal, timer: timerAdapter })
+    if (isStale(gen)) return null
+    return result
+  } finally {
+    if (activeAbort === controller) activeAbort = null
   }
 }
 
-/** One startup check per page load, outside any conditionally mounted panel. */
+async function reconcileById(operationId: string, gen: number): Promise<void> {
+  for (let attempt = 0; attempt < RECONCILE_BACKOFF_MS.length; attempt++) {
+    if (isStale(gen)) return
+    const delay = RECONCILE_BACKOFF_MS[attempt]
+    await new Promise<void>((resolve) => {
+      pollTimer = timerAdapter.setTimeout(() => {
+        pollTimer = null
+        resolve()
+      }, delay)
+    })
+    if (isStale(gen)) return
+    const result = await fetchStatusBounded(operationId, gen, STATUS_TIMEOUT_MS)
+    if (isStale(gen) || result === null) return
+    if (result.kind === 'found') {
+      update({ restoreReady: result.restoreReady, bootId: result.bootId })
+      adoptAuthoritative(result.operation, gen)
+      return
+    }
+    if (result.kind === 'unknown') {
+      const stored = safeReadStoredOp()
+      const current = snapshot.operation
+      const opId = current?.operationId ?? stored?.operationId ?? operationId
+      const storedBoot = stored?.bootId ?? null
+      update({ restoreReady: result.restoreReady, bootId: result.bootId })
+      const freshBoot =
+        result.restoreReady &&
+        storedBoot !== null &&
+        storedBoot !== result.bootId &&
+        current?.state !== 'needs_recovery' &&
+        stored?.state !== 'needs_recovery'
+      if (freshBoot) {
+        safeClearStoredOp()
+        publishOperation(null, { reconciling: false, statusUnavailable: false, startupOutcome: 'ready', startupRecovery: null, restoreReady: true, bootId: result.bootId, error: null })
+        return
+      }
+      adoptOutcomeUnknown(opId, gen, current?.detail ?? null, { reconcile: true })
+      continue
+    }
+    if (result.kind === 'none') {
+      update({ restoreReady: result.restoreReady, bootId: result.bootId })
+      // keep trying; no-id none is ambiguous during reconcile
+      continue
+    }
+    if (result.kind === 'invalid') {
+      // invalid payload: stop reconciliation per spec
+      break
+    }
+    if (result.kind === 'unavailable' || result.kind === 'unreachable') {
+      // transient/unavailable: retry within budget
+      continue
+    }
+  }
+
+  if (isStale(gen)) return
+  const current = snapshot.operation
+  if (current && current.state !== 'outcome-unknown') {
+    // preserve confirmed backend operation
+    publishOperation(current, { reconciling: false, statusUnavailable: true, restoreReady: false, error: null })
+    return
+  }
+  publishOperation(current ?? makeOutcomeUnknown(operationId, null), { reconciling: false, statusUnavailable: false, restoreReady: snapshot.restoreReady, error: null })
+}
+
+async function poll(gen = generation): Promise<void> {
+  if (isStale(gen)) return
+  const op = snapshot.operation
+  if (op === null || !isActive(op)) return
+  const result = await fetchStatusBounded(op.operationId, gen, STATUS_TIMEOUT_MS)
+  if (isStale(gen) || result === null) return
+  if (result.kind === 'found') {
+    update({ restoreReady: result.restoreReady, bootId: result.bootId })
+    adoptAuthoritative(result.operation, gen)
+    if (isActive(result.operation)) schedulePoll(POLL_INTERVAL_MS)
+    return
+  }
+  if (result.kind === 'unknown') {
+    update({ restoreReady: result.restoreReady, bootId: result.bootId })
+    // active op became unknown: reconcile
+    publishOperation(makeOutcomeUnknown(op.operationId, op.detail), { reconciling: true, statusUnavailable: false, restoreReady: result.restoreReady, bootId: result.bootId })
+    void reconcileById(op.operationId, gen)
+    return
+  }
+  if (result.kind === 'none') {
+    update({ restoreReady: result.restoreReady, bootId: result.bootId })
+    publishOperation(makeOutcomeUnknown(op.operationId, op.detail), { reconciling: true, statusUnavailable: false, restoreReady: result.restoreReady, bootId: result.bootId })
+    void reconcileById(op.operationId, gen)
+    return
+  }
+  if (result.kind === 'unavailable' || result.kind === 'unreachable') {
+    // Transient/unavailable: preserve confirmed op and run bounded backoff reconciliation.
+    publishOperation(op, { reconciling: true, statusUnavailable: false, restoreReady: false, error: null })
+    void reconcileById(op.operationId, gen)
+    return
+  }
+  if (result.kind === 'invalid') {
+    // Invalid payload: stop immediately, preserve confirmed op, surface statusUnavailable.
+    publishOperation(op, { reconciling: false, statusUnavailable: true, restoreReady: false, error: null })
+    return
+  }
+}
+
+async function onBackendStopped(): Promise<void> {
+  const gen = nextGeneration()
+  clearPollTimer()
+  abortActive()
+  update({ restoreReady: false })
+  const op = snapshot.operation
+  const stored = safeReadStoredOp()
+  const operationId = op?.operationId ?? stored?.operationId ?? null
+
+  if (op && op.state === 'starting' && op.stage === 'accepted') {
+    // unconfirmed POST or early start: treat as outcome unknown
+    const unknown = makeOutcomeUnknown(op.operationId, op.detail)
+    safeWriteStoredOp(unknown, snapshot.bootId)
+    publishOperation(unknown, { reconciling: true, statusUnavailable: false, restoreReady: false })
+  }
+
+  if (!isNativeMode()) return
+
+  if (snapshot.startupOutcome === 'checking') {
+    const ipcDeadline = now() + STARTUP_IPC_DEADLINE_MS
+    const startupRecovery = await readDesktopStartupRecovery(ipcDeadline)
+    if (isStale(gen)) return
+    if (startupRecovery) {
+      publishOperation(snapshot.operation, { startupOutcome: 'blocked', startupRecovery, restoreReady: false, reconciling: false })
+      return
+    }
+    const status = await readDesktopStatus(operationId, ipcDeadline)
+    if (isStale(gen)) return
+    if (status && status.kind === 'found') {
+      adoptAuthoritative(status.operation, gen)
+      update({ startupOutcome: 'ready', startupRecovery: null, restoreReady: status.restoreReady })
+      if (isActive(status.operation)) schedulePoll(POLL_INTERVAL_MS)
+      return
+    }
+    publishOperation(snapshot.operation, { startupOutcome: 'blocked', startupRecovery: null, restoreReady: false, reconciling: false })
+    return
+  }
+
+  const ipcDeadline = now() + STARTUP_IPC_DEADLINE_MS
+  const status = await readDesktopStatus(operationId, ipcDeadline)
+  if (isStale(gen)) return
+  if (status && status.kind === 'found') {
+    adoptAuthoritative(status.operation, gen)
+    update({ restoreReady: status.restoreReady })
+    return
+  }
+  if (status && status.kind === 'not_found') {
+    update({ restoreReady: status.restoreReady })
+  }
+  // unavailable/invalid -> keep current op, restoreReady false already set
+}
+
+
 async function checkOnStartup(): Promise<void> {
   if (startupChecked || startupCheckInFlight || snapshot.operation !== null) return
   startupCheckInFlight = true
   startupChecked = true
-  const checkedGeneration = generation
-  const result = await fetchRestoreStatus()
+  const gen = nextGeneration()
+  clearPollTimer()
+  abortActive()
+  update({ startupOutcome: 'checking', startupRecovery: null, restoreReady: false, bootId: null, statusUnavailable: false, reconciling: false, error: null })
+
+  const stored = safeReadStoredOp()
+  const storedOp = stored ? rehydrateStoredOp(stored) : null
+  const httpDeadline = now() + STARTUP_HTTP_DEADLINE_MS
+  const backoffs = [500, 1000]
+  let httpResult: RestoreStatusResult | null = null
+  let attempt = 0
+  while (!isStale(gen)) {
+    const remaining = httpDeadline - now()
+    if (remaining <= 0) {
+      httpResult = { kind: 'unreachable' }
+      break
+    }
+    httpResult = await fetchStatusBounded(undefined, gen, Math.min(remaining, STARTUP_HTTP_ATTEMPT_TIMEOUT_MS))
+    if (isStale(gen)) { startupCheckInFlight = false; return }
+    if (httpResult === null) { startupCheckInFlight = false; return }
+    if (httpResult.kind !== 'unreachable') break
+    const wait = backoffs[Math.min(attempt, backoffs.length - 1)]
+    attempt += 1
+    const sleepMs = Math.min(wait, Math.max(0, httpDeadline - now()))
+    if (sleepMs <= 0) break
+    await new Promise<void>((resolve) => {
+      pollTimer = timerAdapter.setTimeout(() => {
+        pollTimer = null
+        resolve()
+      }, sleepMs)
+    })
+  }
+  if (isStale(gen)) { startupCheckInFlight = false; return }
+  if (httpResult === null) httpResult = { kind: 'unreachable' }
+
+  let byIdResult: RestoreStatusResult | undefined
+  let ipcResult: { kind: 'startup_recovery'; payload: StartupRecoveryPayload } | { kind: 'status'; status: RestoreStatusRead } | { kind: 'unavailable' } | undefined
+
+  // If no-id says none and we have stored op, do by-id HTTP lookup bounded by remaining HTTP startup deadline.
+  if (httpResult.kind === 'none' && stored) {
+    const remaining = httpDeadline - now()
+    if (remaining <= 0) {
+      byIdResult = { kind: 'unreachable' }
+    } else {
+      byIdResult =
+        (await fetchStatusBounded(
+          stored.operationId,
+          gen,
+          Math.min(remaining, STARTUP_HTTP_ATTEMPT_TIMEOUT_MS)
+        )) ?? undefined
+      if (isStale(gen)) {
+        startupCheckInFlight = false
+        return
+      }
+    }
+  }
+
+  if (httpResult.kind === 'unreachable' && isNativeMode()) {
+    const ipcDeadline = now() + STARTUP_IPC_DEADLINE_MS
+    const startupRecovery = await readDesktopStartupRecovery(ipcDeadline)
+    if (isStale(gen)) {
+      startupCheckInFlight = false
+      return
+    }
+    if (startupRecovery) {
+      ipcResult = { kind: 'startup_recovery', payload: startupRecovery }
+    } else {
+      const opId = stored?.operationId ?? null
+      const status = await readDesktopStatus(opId, ipcDeadline)
+      if (isStale(gen)) {
+        startupCheckInFlight = false
+        return
+      }
+      if (status) ipcResult = { kind: 'status', status }
+      else ipcResult = { kind: 'unavailable' }
+    }
+  }
+
+  const resolution = resolveStartupState(httpResult, stored, ipcResult, byIdResult)
+  if (isStale(gen)) {
+    startupCheckInFlight = false
+    return
+  }
+
+  if (resolution.clearSessionStorage) safeClearStoredOp()
+
+  // If we did a by-id and got terminal found, persist that terminal op.
+  if (byIdResult?.kind === 'found') {
+    const op = byIdResult.operation
+    if (op.state === 'succeeded' || op.state === 'failed' || op.state === 'needs_recovery') {
+      safeWriteStoredOp(op, byIdResult.bootId)
+    }
+  }
+
   startupCheckInFlight = false
-  // A restore started while the check was in flight wins.
-  if (generation !== checkedGeneration || snapshot.operation !== null) return
-  if (result.kind === 'found') adopt(result.operation)
+  publish({
+    operation: resolution.operation,
+    unresolved: isUnresolved(resolution.operation),
+    reconciling: resolution.shouldReconcileById,
+    statusUnavailable: false,
+    startupOutcome: resolution.startupOutcome,
+    startupRecovery: resolution.startupRecovery,
+    restoreReady: resolution.restoreReady,
+    bootId: resolution.bootId,
+    error: resolution.operation?.state === 'failed' ? 'restore-failed' : null
+  })
+
+  if (resolution.shouldReconcileById && resolution.operation) {
+    void reconcileById(resolution.operation.operationId, gen)
+  } else if (resolution.operation && isActive(resolution.operation)) {
+    schedulePoll(POLL_INTERVAL_MS)
+  }
+}
+
+export async function retryReadOnlyStatus(): Promise<void> {
+  const op = snapshot.operation
+  if (snapshot.startupOutcome === 'blocked' && snapshot.startupRecovery === null) {
+    startupChecked = false
+    startupCheckInFlight = false
+    await checkOnStartup()
+    return
+  }
+  if (!op) {
+    startupChecked = false
+    startupCheckInFlight = false
+    await checkOnStartup()
+    return
+  }
+  const gen = nextGeneration()
+  clearPollTimer()
+  abortActive()
+  update({ reconciling: true, statusUnavailable: false, error: null })
+  void reconcileById(op.operationId, gen)
 }
 
 export interface RestoreOperationController {
   operation: RestoreOperation | null
   unresolved: boolean
+  reconciling: boolean
+  statusUnavailable: boolean
+  startupOutcome: StartupOutcome
+  startupRecovery: StartupRecoveryPayload | null
+  restoreReady: boolean
+  bootId: string | null
   error: string | null
-  /**
-   * Starts one restore. Resolves `null` when it was accepted (polling then
-   * reports the outcome), or the refusal kind / `network` on failure.
-   */
   start: (filename: string, token: string) => Promise<string | null>
+  retryReadOnlyStatus: () => Promise<void>
 }
 
-/**
- * Test-only reset of the shared store: clears the snapshot, poll timer and
- * startup flags. Subscriptions are kept (a mounted test root keeps rendering);
- * they are removed on unmount. It bumps the generation instead of zeroing it,
- * so a promise still in flight from the previous test is dropped instead of
- * overwriting the fresh state. Exported for the hook tests; not application
- * API.
- */
-export function __resetRestoreOperationForTests(): void {
-  if (pollTimer !== null) {
-    clearTimeout(pollTimer)
-    pollTimer = null
-  }
+export function __resetRestoreOperationForTests(adapter?: { timer?: TimerAdapter; now?: () => number }): void {
+  clearPollTimer()
+  abortActive()
   generation += 1
+  listenerEpoch += 1
   snapshot = INITIAL
   startupChecked = false
   startupCheckInFlight = false
+  backendStopUnlisten = null
+  backendStopListenPromise = null
+  timerAdapter = adapter?.timer ?? defaultTimerAdapter
+  now = adapter?.now ?? nowMs
+}
+
+export function __setRestoreOperationTestAdapter(adapter: { timer?: TimerAdapter; now?: () => number }): void {
+  if (adapter.timer) timerAdapter = adapter.timer
+  if (adapter.now) now = adapter.now
+}
+
+export function __setRestoreStartupReadyForTests(bootId = 'test-boot'): void {
+  startupChecked = true
+  startupCheckInFlight = false
+  snapshot = { ...snapshot, startupOutcome: 'ready', restoreReady: true, bootId, startupRecovery: null }
 }
 
 export function useRestoreOperation(): RestoreOperationController {
@@ -203,45 +729,96 @@ export function useRestoreOperation(): RestoreOperationController {
   }, [])
 
   const start = useCallback(async (filename: string, token: string): Promise<string | null> => {
-    // Never a second restore while the previous outcome is unresolved.
-    if (snapshot.unresolved) return 'restore-in-progress'
-    const operationId = crypto.randomUUID()
-    adopt(
-      {
-        operationId,
-        stage: 'accepted',
-        state: 'starting' satisfies RestoreState,
-        candidateFilename: filename,
-        preRestoreFilename: null
-      },
-      // No poll until the server accepted the operation.
-      false
-    )
-    const result = await startRestore(filename, token, operationId)
-    // A newer operation was adopted while this request was in flight.
-    if (snapshot.operation?.operationId !== operationId) return 'superseded'
-    if (result === null) {
-      publish({
-        operation: { ...snapshot.operation, state: 'outcome-unknown' },
-        // The request may have reached the server: restore stays disabled.
-        unresolved: true,
-        error: 'network'
-      })
-      return 'network'
+    const current = snapshot
+    if (current.startupOutcome !== 'ready' || current.statusUnavailable || !current.restoreReady) {
+      return 'restore-not-ready'
     }
-    if (!result.ok) {
-      publish({ operation: null, unresolved: false, error: result.reason.kind })
+    if (current.operation !== null && !isRecoverableOpenFailed(current.operation, current.restoreReady)) {
+      return 'restore-in-progress'
+    }
+
+    const operationId = crypto.randomUUID()
+    const gen = nextGeneration()
+    clearPollTimer()
+    abortActive()
+
+    // Synchronous pre-POST overwrite with OutcomeUnknownOperation + current bootId.
+    const pending = makeOutcomeUnknown(operationId, null)
+    safeWriteStoredOp(pending, snapshot.bootId)
+    publishOperation(pending, {
+      reconciling: false,
+      statusUnavailable: false,
+      startupOutcome: 'ready',
+      startupRecovery: null,
+      restoreReady: snapshot.restoreReady,
+      bootId: snapshot.bootId,
+      error: null
+    })
+
+    const result = await startRestore(filename, token, operationId, { timer: timerAdapter })
+    if (isStale(gen)) return 'superseded'
+
+    if (result.ok === true) {
+      const op: BackendRestoreOperation = {
+        operationId: result.operationId,
+        stage: result.stage,
+        state: result.state,
+        candidateFilename: filename,
+        preRestoreFilename: null,
+        workerState: 'open',
+        updatedAt: null,
+        detail: null
+      }
+      safeWriteStoredOp(op, snapshot.bootId)
+      adoptAuthoritative(op, gen)
+      return null
+    }
+
+    if (result.ok === false && 'duplicate' in result && result.duplicate) {
+      const unknown = makeOutcomeUnknown(operationId, 'duplicate-operation')
+      safeWriteStoredOp(unknown, snapshot.bootId)
+      publishOperation(unknown, { reconciling: true, statusUnavailable: false, error: null, startupOutcome: 'ready' })
+      void reconcileById(operationId, gen)
+      return 'duplicate-operation'
+    }
+
+    if (result.ok === false && 'definite' in result && result.definite) {
+      safeClearStoredOp()
+      publishOperation(null, { reconciling: false, statusUnavailable: false, error: result.reason.kind, startupOutcome: snapshot.startupOutcome })
+      // Read-only status refresh (no POST retry).
+      void (async () => {
+        const refreshGen = nextGeneration()
+        const status = await fetchStatusBounded(undefined, refreshGen, STATUS_TIMEOUT_MS)
+        if (isStale(refreshGen) || !status) return
+        if (status.kind === 'found' || status.kind === 'none' || status.kind === 'unknown') {
+          update({ restoreReady: status.restoreReady, bootId: status.bootId })
+        }
+        if (status.kind === 'found') {
+          adoptAuthoritative(status.operation, refreshGen)
+        }
+      })()
       return result.reason.kind
     }
-    adopt({
-      operationId: result.operationId,
-      stage: result.stage,
-      state: result.state,
-      candidateFilename: filename,
-      preRestoreFilename: null
-    })
+
+    // outcomeUnknown (network/timeout/ambiguous 202/503/5xx/invalid/mismatched duplicate id)
+    const unknown = makeOutcomeUnknown(operationId, ('detail' in result ? result.detail : null) ?? result.reason.kind)
+    safeWriteStoredOp(unknown, snapshot.bootId)
+    publishOperation(unknown, { reconciling: true, statusUnavailable: false, error: null, startupOutcome: 'ready' })
+    void reconcileById(operationId, gen)
     return null
   }, [])
 
-  return { operation: state.operation, unresolved: state.unresolved, error: state.error, start }
+  return {
+    operation: state.operation,
+    unresolved: state.unresolved,
+    reconciling: state.reconciling,
+    statusUnavailable: state.statusUnavailable,
+    startupOutcome: state.startupOutcome,
+    startupRecovery: state.startupRecovery,
+    restoreReady: state.restoreReady,
+    bootId: state.bootId,
+    error: state.error,
+    start,
+    retryReadOnlyStatus
+  }
 }

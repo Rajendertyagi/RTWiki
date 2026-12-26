@@ -45,9 +45,26 @@ export type BackupInspection =
   | { kind: 'unavailable' }
   | { kind: 'path-outside-backups'; filename: string }
 
-async function readJson(res: Response): Promise<unknown> {
+async function readJson(res: Response, signal?: AbortSignal): Promise<unknown> {
+  if (signal?.aborted) return null
   try {
-    return await res.json()
+    const jsonPromise = res.json() as Promise<unknown>
+    if (!signal) return await jsonPromise
+    if (signal.aborted) return null
+    return await new Promise<unknown>((resolve) => {
+      const onAbort = () => resolve(null)
+      signal.addEventListener('abort', onAbort, { once: true })
+      jsonPromise.then(
+        (value) => {
+          signal.removeEventListener('abort', onAbort)
+          resolve(value)
+        },
+        () => {
+          signal.removeEventListener('abort', onAbort)
+          resolve(null)
+        }
+      )
+    })
   } catch {
     return null
   }
@@ -131,7 +148,9 @@ export type BackendRestoreState = 'starting' | 'running' | 'succeeded' | 'failed
 
 export type RestoreWorkerState = 'open' | 'closed' | 'reopened' | 'unknown'
 
-/** Legacy wide state kept for Slice 4 hook compatibility. */
+/** Backend state only (no frontend sentinels). */
+export type BackendOnlyRestoreState = BackendRestoreState
+/** Stored state may include frontend outcome-unknown sentinel. */
 export type RestoreState = BackendRestoreState | 'outcome-unknown'
 
 export interface BackendRestoreOperation {
@@ -149,26 +168,14 @@ export interface OutcomeUnknownOperation {
   operationId: string
   stage: 'unknown'
   state: 'outcome-unknown'
-  candidateFilename: string | null
-  preRestoreFilename: string | null
+  candidateFilename: null
+  preRestoreFilename: null
   workerState: 'unknown'
   updatedAt: null
   detail: string | null
 }
 
-/** Legacy-compatible shape used by existing hook (Slice 4 will tighten). */
-export interface LegacyRestoreOperation {
-  operationId: string
-  stage: BackendRestoreStage | 'unknown'
-  state: RestoreState
-  candidateFilename?: string | null
-  preRestoreFilename?: string | null
-  workerState?: RestoreWorkerState
-  updatedAt?: string | null
-  detail?: string | null
-}
-
-export type RestoreOperation = LegacyRestoreOperation
+export type RestoreOperation = BackendRestoreOperation | OutcomeUnknownOperation
 
 export interface StoredRestoreOperation {
   operationId: string
@@ -394,16 +401,13 @@ export function withTimeout<T>(
   })
 }
 
-async function fetchJsonWithTimeout(
+async function fetchWithTimeout(
   input: string,
   init: RequestInit,
   timeoutMs: number,
   timerAdapter: TimerAdapter = defaultTimerAdapter,
   externalSignal?: AbortSignal
-): Promise<{ res: Response; body: unknown }> {
-  if (timeoutMs <= 0) {
-    throw new Error('timeout')
-  }
+): Promise<Response> {
   const controller = new AbortController()
   let timedOut = false
   const onAbort = () => controller.abort()
@@ -416,13 +420,7 @@ async function fetchJsonWithTimeout(
     controller.abort()
   }, timeoutMs)
   try {
-    const res = await fetch(input, { ...init, signal: controller.signal })
-    const body = await readJson(res)
-    if (controller.signal.aborted) {
-      if (timedOut) throw new Error('timeout')
-      throw new Error('aborted')
-    }
-    return { res, body }
+    return await fetch(input, { ...init, signal: controller.signal })
   } catch (error) {
     if (timedOut) throw new Error('timeout')
     throw error
@@ -431,15 +429,6 @@ async function fetchJsonWithTimeout(
     if (externalSignal) externalSignal.removeEventListener('abort', onAbort)
   }
 }
-
-const DEFINITE_PRE_ACCEPTANCE_REFUSAL_KINDS = new Set([
-  'invalid-shutdown-token',
-  'invalid-request',
-  'invalid-candidate',
-  'admission-closed',
-  'restore-history-unavailable',
-  'restore-in-progress'
-])
 
 const RestoreRefusalReasonSchema = z
   .object({
@@ -465,7 +454,7 @@ const RestoreAcceptedSchema = z
   .strip()
 
 export type RestoreStartResult =
-  | { ok: true; operationId: string; stage: BackendRestoreStage | 'unknown'; state: RestoreState }
+  | { ok: true; operationId: string; stage: 'accepted'; state: 'starting' }
   | { ok: false; reason: { kind: string; operationId?: string }; definite?: true; duplicate?: true }
   | {
       ok: false
@@ -474,7 +463,6 @@ export type RestoreStartResult =
       reason: { kind: string }
       detail: string
     }
-  | null
 
 export async function startRestore(
   filename: string,
@@ -485,9 +473,8 @@ export async function startRestore(
   const timeoutMs = options?.timeoutMs ?? 10_000
   const timer = options?.timer ?? defaultTimerAdapter
   let res: Response
-  let body: unknown
   try {
-    ;({ res, body } = await fetchJsonWithTimeout(
+    res = await fetchWithTimeout(
       '/api/backup/restore',
       {
         method: 'POST',
@@ -496,10 +483,18 @@ export async function startRestore(
       },
       timeoutMs,
       timer
-    ))
-  } catch {
-    return null
+    )
+  } catch (error) {
+    return {
+      ok: false,
+      outcomeUnknown: true,
+      operationId,
+      reason: { kind: 'network-error' },
+      detail: error instanceof Error ? error.message : String(error)
+    }
   }
+
+  const body = await readJson(res)
 
   if (res.status === 202) {
     const accepted = RestoreAcceptedSchema.safeParse(body)
@@ -511,9 +506,13 @@ export async function startRestore(
         state: 'starting'
       }
     }
-    // Legacy hook compat (Slice 4 will consume outcomeUnknown shape): preserve the
-    // "accepted but ambiguous" signal as a synthetic outcome-unknown operation.
-    return { ok: true, operationId, stage: 'unknown', state: 'outcome-unknown' }
+    return {
+      ok: false,
+      outcomeUnknown: true,
+      operationId,
+      reason: { kind: 'ambiguous-202' },
+      detail: 'ambiguous-or-malformed-202'
+    }
   }
 
   const refusal = RestoreRefusalSchema.safeParse(body)
@@ -526,24 +525,66 @@ export async function startRestore(
         reason: { kind: 'duplicate-operation', operationId }
       }
     }
-    return null
-  }
-
-  if (
-    (res.status === 400 || res.status === 403 || res.status === 409) &&
-    refusal.success &&
-    DEFINITE_PRE_ACCEPTANCE_REFUSAL_KINDS.has(refusal.data.reason.kind)
-  ) {
-    if (
-      refusal.data.reason.kind === 'restore-in-progress' &&
-      refusal.data.reason.operationId === operationId
-    ) {
-      return null
+    return {
+      ok: false,
+      outcomeUnknown: true,
+      operationId,
+      reason: { kind: 'mismatched-duplicate-operation-id' },
+      detail: 'duplicate-operation-id-mismatch'
     }
-    return { ok: false, definite: true, reason: refusal.data.reason }
   }
 
-  return null
+  if ((res.status === 400 || res.status === 403 || res.status === 409) && refusal.success) {
+    const kind = refusal.data.reason.kind
+    if (kind === 'restore-in-progress') {
+      const reasonOpId = refusal.data.reason.operationId
+      if (reasonOpId && reasonOpId !== operationId) {
+        return { ok: false, definite: true, reason: refusal.data.reason }
+      }
+      return {
+        ok: false,
+        outcomeUnknown: true,
+        operationId,
+        reason: { kind: 'restore-in-progress' },
+        detail: 'restore-in-progress'
+      }
+    }
+    const definiteKinds = new Set([
+      'invalid-shutdown-token',
+      'invalid-request',
+      'invalid-candidate',
+      'admission-closed',
+      'restore-history-unavailable'
+    ])
+    if (definiteKinds.has(kind)) {
+      return { ok: false, definite: true, reason: refusal.data.reason }
+    }
+    return {
+      ok: false,
+      outcomeUnknown: true,
+      operationId,
+      reason: { kind },
+      detail: 'unknown-refusal-kind'
+    }
+  }
+
+  if (res.status === 503 || res.status >= 500) {
+    return {
+      ok: false,
+      outcomeUnknown: true,
+      operationId,
+      reason: { kind: 'server-unavailable' },
+      detail: `http-${res.status}`
+    }
+  }
+
+  return {
+    ok: false,
+    outcomeUnknown: true,
+    operationId,
+    reason: { kind: 'invalid-response' },
+    detail: `http-${res.status}`
+  }
 }
 
 export type RestoreStatusResult =
@@ -561,16 +602,29 @@ export async function fetchRestoreStatus(
   const timeoutMs = options?.timeoutMs ?? 5_000
   const timer = options?.timer ?? defaultTimerAdapter
   const query = operationId ? `?operationId=${encodeURIComponent(operationId)}` : ''
+  if (timeoutMs <= 0) return { kind: 'unreachable' }
   let res: Response
   let body: unknown
   try {
-    ;({ res, body } = await fetchJsonWithTimeout(
-      `/api/backup/restore/status${query}`,
-      { method: 'GET' },
-      timeoutMs,
-      timer,
-      options?.signal
-    ))
+    const controller = new AbortController()
+    let timedOut = false
+    const onAbort = () => controller.abort()
+    if (options?.signal) {
+      if (options.signal.aborted) controller.abort()
+      else options.signal.addEventListener('abort', onAbort, { once: true })
+    }
+    const timerId = timer.setTimeout(() => {
+      timedOut = true
+      controller.abort()
+    }, timeoutMs)
+    try {
+      res = await fetch(`/api/backup/restore/status${query}`, { method: 'GET', signal: controller.signal })
+      body = await readJson(res, controller.signal)
+    } finally {
+      timer.clearTimeout(timerId)
+      if (options?.signal) options.signal.removeEventListener('abort', onAbort)
+    }
+    if (timedOut) return { kind: 'unreachable' }
   } catch {
     return { kind: 'unreachable' }
   }
@@ -598,7 +652,7 @@ export async function fetchRestoreStatus(
   const record = body as Record<string, unknown>
 
   if (record.operation === null) {
-    if (operationId !== undefined) return { kind: 'invalid' }
+    if (operationId) return { kind: 'invalid' }
     const none = RestoreStatusNoneSchema.safeParse(record)
     if (!none.success) return { kind: 'invalid' }
     return { kind: 'none', restoreReady: none.data.restoreReady, bootId: none.data.bootId }
