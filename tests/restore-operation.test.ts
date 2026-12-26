@@ -659,6 +659,124 @@ describe('useRestoreOperation', () => {
       mounted.cleanup()
     }
   })
+
+  it('persists confirmed backend op to sessionStorage inside adoptAuthoritative', async () => {
+    let sentId: string | null = null
+    let statusState: 'running' | 'succeeded' = 'running'
+    fetchHandler = ({ url, init }) => {
+      if (url === '/api/backup/restore' && init?.method === 'POST') {
+        sentId = (JSON.parse(String(init.body)) as { operationId: string }).operationId
+        return Promise.resolve(
+          jsonResponse({ ok: true, operationId: sentId, stage: 'accepted', state: 'starting' }, 202)
+        )
+      }
+      if (url.startsWith('/api/backup/restore/status')) {
+        return Promise.resolve(
+          jsonResponse(statusBody(operation(sentId!, statusState), statusState === 'succeeded', 'boot-1'))
+        )
+      }
+      return Promise.reject(new Error(`unexpected fetch: ${url}`))
+    }
+
+    const mounted = await mount({ ready: true, bootId: 'boot-1' })
+    try {
+      await call(() => mounted.controller().start('rtwiki-backup-daily', 'token'))
+      await advance(500)
+      const persistedRunning = JSON.parse(globalThis.sessionStorage.getItem(STORAGE_KEY) ?? 'null')
+      expect(persistedRunning?.operationId).toBe(sentId)
+      expect(persistedRunning?.state).toBe('running')
+      expect(persistedRunning?.bootId).toBe('boot-1')
+
+      statusState = 'succeeded'
+      await advance(500)
+      const persistedSucceeded = JSON.parse(globalThis.sessionStorage.getItem(STORAGE_KEY) ?? 'null')
+      expect(persistedSucceeded?.operationId).toBe(sentId)
+      expect(persistedSucceeded?.state).toBe('succeeded')
+      expect(persistedSucceeded?.bootId).toBe('boot-1')
+    } finally {
+      mounted.cleanup()
+    }
+  })
+
+  it('retries startup check from blocked state when a stored operation is retained', async () => {
+    const adapter = makeFakeAdapter()
+    __resetRestoreOperationForTests({ timer: adapter.timer, now: adapter.now })
+    globalThis.sessionStorage.setItem(
+      STORAGE_KEY,
+      JSON.stringify({
+        operationId: 'retained-op',
+        state: 'outcome-unknown',
+        stage: 'unknown',
+        workerState: 'unknown',
+        detail: null,
+        bootId: 'boot-1'
+      })
+    )
+    let online = false
+    fetchHandler = ({ url }) => {
+      if (!online) return Promise.reject(new Error('offline'))
+      if (url === '/api/backup/restore/status') {
+        return Promise.resolve(jsonResponse(statusBody(null, true, 'boot-2')))
+      }
+      if (url === '/api/backup/restore/status?operationId=retained-op') {
+        return Promise.resolve(jsonResponse({ error: 'not-found', restoreReady: true, bootId: 'boot-2' }, 404))
+      }
+      return Promise.reject(new Error(`unexpected fetch: ${url}`))
+    }
+
+    const mounted = await mount()
+    try {
+      await adapter.advanceBy(5_500)
+      expect(mounted.controller().startupOutcome).toBe('blocked')
+      expect(mounted.controller().operation?.operationId).toBe('retained-op')
+
+      online = true
+      await call(() => mounted.controller().retryReadOnlyStatus())
+      expect(mounted.controller().startupOutcome).toBe('ready')
+      expect(mounted.controller().operation).toBeNull()
+      expect(mounted.controller().bootId).toBe('boot-2')
+      expect(globalThis.sessionStorage.getItem(STORAGE_KEY)).toBeNull()
+    } finally {
+      mounted.cleanup()
+    }
+  })
+
+  it('degrades gracefully when sessionStorage throws on read, write, and remove', async () => {
+    const originalStorage = globals.sessionStorage
+    globals.sessionStorage = {
+      get length() { return 0 },
+      clear: () => { throw new Error('storage disabled') },
+      getItem: () => { throw new Error('storage disabled') },
+      key: () => null,
+      removeItem: () => { throw new Error('storage disabled') },
+      setItem: () => { throw new Error('storage disabled') }
+    } satisfies Storage
+
+    let sentId: string | null = null
+    fetchHandler = ({ url, init }) => {
+      if (url === '/api/backup/restore' && init?.method === 'POST') {
+        sentId = (JSON.parse(String(init.body)) as { operationId: string }).operationId
+        return Promise.resolve(
+          jsonResponse({ ok: true, operationId: sentId, stage: 'accepted', state: 'starting' }, 202)
+        )
+      }
+      if (url.startsWith('/api/backup/restore/status')) {
+        return Promise.resolve(jsonResponse(statusBody(null, true, 'boot-1')))
+      }
+      return Promise.reject(new Error(`unexpected fetch: ${url}`))
+    }
+
+    const mounted = await mount()
+    try {
+      expect(mounted.controller().startupOutcome).toBe('ready')
+      expect(await call(() => mounted.controller().start('rtwiki-backup-daily', 'token'))).toBeNull()
+      expect(mounted.controller().operation?.operationId).toBe(sentId!)
+      expect(mounted.controller().operation?.state).toBe('starting')
+    } finally {
+      mounted.cleanup()
+      globals.sessionStorage = originalStorage
+    }
+  })
 })
 
 describe('startRestore', () => {

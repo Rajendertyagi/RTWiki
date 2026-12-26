@@ -182,8 +182,8 @@ export function BackupPanel(): JSX.Element {
     }
     const refusal = await restore.start(confirming.filename, token)
     setConfirming(null)
-    if (refusal === null) return
-    if (refusal === 'restore-in-progress' || refusal === 'duplicate-operation') {
+    if (refusal === null || refusal === 'duplicate-operation') return
+    if (refusal === 'restore-in-progress') {
       setProblem(UI_TEXT.backupRestoreAlreadyRunning)
     } else if (refusal === 'restore-not-ready') {
       setProblem(UI_TEXT.restoreBlocked)

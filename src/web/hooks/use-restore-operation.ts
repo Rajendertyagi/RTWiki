@@ -352,6 +352,7 @@ function adoptAuthoritative(op: BackendRestoreOperation, gen: number, opts?: { s
   if (isStale(gen)) return
   if (!canAcceptAuthoritative(op)) return
   const terminal = isTerminalState(op.state)
+  safeWriteStoredOp(op, snapshot.bootId)
   publishOperation(op, {
     reconciling: opts?.reconcile ?? false,
     statusUnavailable: false,
@@ -543,10 +544,15 @@ async function onBackendStopped(): Promise<void> {
 }
 
 
-async function checkOnStartup(): Promise<void> {
-  if (startupChecked || startupCheckInFlight || snapshot.operation !== null) return
+async function checkOnStartup(options?: { allowExistingOperation?: boolean }): Promise<void> {
+  if (startupChecked || startupCheckInFlight) return
+  if (!options?.allowExistingOperation && snapshot.operation !== null) return
   startupCheckInFlight = true
   startupChecked = true
+  const abortStartupStale = (): void => {
+    startupCheckInFlight = false
+    startupChecked = false
+  }
   const gen = nextGeneration()
   clearPollTimer()
   abortActive()
@@ -565,8 +571,7 @@ async function checkOnStartup(): Promise<void> {
       break
     }
     httpResult = await fetchStatusBounded(undefined, gen, Math.min(remaining, STARTUP_HTTP_ATTEMPT_TIMEOUT_MS))
-    if (isStale(gen)) { startupCheckInFlight = false; return }
-    if (httpResult === null) { startupCheckInFlight = false; return }
+    if (isStale(gen) || httpResult === null) { abortStartupStale(); return }
     if (httpResult.kind !== 'unreachable') break
     const wait = backoffs[Math.min(attempt, backoffs.length - 1)]
     attempt += 1
@@ -579,7 +584,7 @@ async function checkOnStartup(): Promise<void> {
       }, sleepMs)
     })
   }
-  if (isStale(gen)) { startupCheckInFlight = false; return }
+  if (isStale(gen)) { abortStartupStale(); return }
   if (httpResult === null) httpResult = { kind: 'unreachable' }
 
   let byIdResult: RestoreStatusResult | undefined
@@ -598,7 +603,7 @@ async function checkOnStartup(): Promise<void> {
           Math.min(remaining, STARTUP_HTTP_ATTEMPT_TIMEOUT_MS)
         )) ?? undefined
       if (isStale(gen)) {
-        startupCheckInFlight = false
+        abortStartupStale()
         return
       }
     }
@@ -608,7 +613,7 @@ async function checkOnStartup(): Promise<void> {
     const ipcDeadline = now() + STARTUP_IPC_DEADLINE_MS
     const startupRecovery = await readDesktopStartupRecovery(ipcDeadline)
     if (isStale(gen)) {
-      startupCheckInFlight = false
+      abortStartupStale()
       return
     }
     if (startupRecovery) {
@@ -617,7 +622,7 @@ async function checkOnStartup(): Promise<void> {
       const opId = stored?.operationId ?? null
       const status = await readDesktopStatus(opId, ipcDeadline)
       if (isStale(gen)) {
-        startupCheckInFlight = false
+        abortStartupStale()
         return
       }
       if (status) ipcResult = { kind: 'status', status }
@@ -627,7 +632,7 @@ async function checkOnStartup(): Promise<void> {
 
   const resolution = resolveStartupState(httpResult, stored, ipcResult, byIdResult)
   if (isStale(gen)) {
-    startupCheckInFlight = false
+    abortStartupStale()
     return
   }
 
@@ -666,7 +671,7 @@ export async function retryReadOnlyStatus(): Promise<void> {
   if (snapshot.startupOutcome === 'blocked' && snapshot.startupRecovery === null) {
     startupChecked = false
     startupCheckInFlight = false
-    await checkOnStartup()
+    await checkOnStartup({ allowExistingOperation: true })
     return
   }
   if (!op) {
