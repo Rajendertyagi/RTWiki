@@ -191,7 +191,11 @@ export function BackupPanel(): JSX.Element {
         setProblem(UI_TEXT.backupRestoreAlreadyRunning)
       } else if (refusal === 'restore-not-ready') {
         setProblem(UI_TEXT.restoreBlocked)
-      } else if (refusal === 'invalid-shutdown-token' || refusal === 'restore-history-unavailable' || refusal === 'admission-closed') {
+      } else if (
+        refusal === 'invalid-shutdown-token' ||
+        refusal === 'restore-history-unavailable' ||
+        refusal === 'admission-closed'
+      ) {
         setProblem(UI_TEXT.backupFailedUnavailable)
       } else {
         setProblem(UI_TEXT.backupRestoreRefused)
@@ -215,7 +219,8 @@ export function BackupPanel(): JSX.Element {
     restore.startupOutcome !== 'ready' ||
     restore.statusUnavailable ||
     !restore.restoreReady ||
-    (restore.operation !== null && !isRecoverableOpenFailed(restore.operation, restore.restoreReady))
+    (restore.operation !== null &&
+      !isRecoverableOpenFailed(restore.operation, restore.restoreReady))
 
   return (
     <Stack gap="md">
@@ -349,7 +354,9 @@ export function BackupPanel(): JSX.Element {
         byteSize={confirming?.byteSize ?? null}
         preRestorePath="data/rtwiki.pre-restore-<timestamp>.sqlite"
         busy={restoreDisabled || submittingRestore}
-        onCancel={() => { if (!submittingRestore) setConfirming(null) }}
+        onCancel={() => {
+          if (!submittingRestore) setConfirming(null)
+        }}
         onConfirm={() => {
           void handleConfirmRestore()
         }}
