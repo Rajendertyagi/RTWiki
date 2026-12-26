@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'bun:test'
+﻿import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'bun:test'
 import { createElement } from 'react'
 import { RestoreStatusBanner } from '../src/web/features/backup/restore-status-banner.js'
 import { BackupPanel } from '../src/web/features/settings/backup-panel.js'
@@ -88,7 +88,7 @@ async function flush(): Promise<void> {
 }
 
 async function mountTogether(
-  bannerProps: Parameters<typeof RestoreStatusBanner>[0]
+  restore: Parameters<typeof RestoreStatusBanner>[0]['restore']
 ): Promise<{ container: HTMLElement; cleanup: () => Promise<void> }> {
   const { act } = await actEnvironment()
   const { MantineProvider } = await import('@mantine/core')
@@ -104,7 +104,7 @@ async function mountTogether(
         createElement(
           'div',
           null,
-          createElement(RestoreStatusBanner, bannerProps),
+          createElement(RestoreStatusBanner, { restore }),
           createElement(BackupPanel)
         )
       )
@@ -123,9 +123,7 @@ async function mountTogether(
 }
 
 function visibleBannerIds(container: HTMLElement): string[] {
-  return BANNER_TEST_IDS.filter(
-    (id) => container.querySelector(`[data-testid="${id}"]`) !== null
-  )
+  return BANNER_TEST_IDS.filter((id) => container.querySelector(`[data-testid="${id}"]`) !== null)
 }
 
 beforeAll(() => {
@@ -173,14 +171,14 @@ afterEach(() => {
 describe('RestoreStatusBanner + BackupPanel single-banner contract', () => {
   const cases: {
     name: string
-    props: Omit<Parameters<typeof RestoreStatusBanner>[0], 'onRetry'>
+    restore: Omit<Parameters<typeof RestoreStatusBanner>[0]['restore'], 'retryReadOnlyStatus'>
     expectedBanner: string | null
     hasRetry?: boolean
     hasStaleBadge?: boolean
   }[] = [
     {
       name: 'checking',
-      props: {
+      restore: {
         operation: null,
         startupOutcome: 'checking',
         startupRecovery: null,
@@ -193,7 +191,7 @@ describe('RestoreStatusBanner + BackupPanel single-banner contract', () => {
     },
     {
       name: 'blocked without operation',
-      props: {
+      restore: {
         operation: null,
         startupOutcome: 'blocked',
         startupRecovery: null,
@@ -206,7 +204,7 @@ describe('RestoreStatusBanner + BackupPanel single-banner contract', () => {
     },
     {
       name: 'blocked in browser mode with retained operation shows stale badge',
-      props: {
+      restore: {
         operation: baseOp,
         startupOutcome: 'blocked',
         startupRecovery: null,
@@ -220,7 +218,7 @@ describe('RestoreStatusBanner + BackupPanel single-banner contract', () => {
     },
     {
       name: 'startupRecovery',
-      props: {
+      restore: {
         operation: null,
         startupOutcome: 'blocked',
         startupRecovery: startupRecoveryPayload,
@@ -233,7 +231,7 @@ describe('RestoreStatusBanner + BackupPanel single-banner contract', () => {
     },
     {
       name: 'starting',
-      props: {
+      restore: {
         operation: { ...baseOp, state: 'starting', stage: 'accepted' },
         startupOutcome: 'ready',
         startupRecovery: null,
@@ -246,7 +244,7 @@ describe('RestoreStatusBanner + BackupPanel single-banner contract', () => {
     },
     {
       name: 'running',
-      props: {
+      restore: {
         operation: baseOp,
         startupOutcome: 'ready',
         startupRecovery: null,
@@ -259,7 +257,7 @@ describe('RestoreStatusBanner + BackupPanel single-banner contract', () => {
     },
     {
       name: 'statusUnavailable on active op',
-      props: {
+      restore: {
         operation: baseOp,
         startupOutcome: 'ready',
         startupRecovery: null,
@@ -272,7 +270,7 @@ describe('RestoreStatusBanner + BackupPanel single-banner contract', () => {
     },
     {
       name: 'succeeded',
-      props: {
+      restore: {
         operation: { ...baseOp, state: 'succeeded', stage: 'succeeded' },
         startupOutcome: 'ready',
         startupRecovery: null,
@@ -285,8 +283,13 @@ describe('RestoreStatusBanner + BackupPanel single-banner contract', () => {
     },
     {
       name: 'needs_recovery',
-      props: {
-        operation: { ...baseOp, state: 'needs_recovery', stage: 'needs_recovery', detail: 'check disk' },
+      restore: {
+        operation: {
+          ...baseOp,
+          state: 'needs_recovery',
+          stage: 'needs_recovery',
+          detail: 'check disk'
+        },
         startupOutcome: 'ready',
         startupRecovery: null,
         restoreReady: false,
@@ -298,7 +301,7 @@ describe('RestoreStatusBanner + BackupPanel single-banner contract', () => {
     },
     {
       name: 'outcome-unknown while reconciling hides Retry',
-      props: {
+      restore: {
         operation: {
           operationId: 'op-unk',
           stage: 'unknown',
@@ -320,7 +323,7 @@ describe('RestoreStatusBanner + BackupPanel single-banner contract', () => {
     },
     {
       name: 'outcome-unknown after reconcile exhaustion shows Retry',
-      props: {
+      restore: {
         operation: {
           operationId: 'op-unk',
           stage: 'unknown',
@@ -342,7 +345,7 @@ describe('RestoreStatusBanner + BackupPanel single-banner contract', () => {
     },
     {
       name: 'failed with open worker and restoreReady=false shows Retry',
-      props: {
+      restore: {
         operation: { ...baseOp, state: 'failed', stage: 'failed', workerState: 'open' },
         startupOutcome: 'ready',
         startupRecovery: null,
@@ -355,7 +358,7 @@ describe('RestoreStatusBanner + BackupPanel single-banner contract', () => {
     },
     {
       name: 'failed with reopened worker and restoreReady=true hides Retry',
-      props: {
+      restore: {
         operation: { ...baseOp, state: 'failed', stage: 'failed', workerState: 'reopened' },
         startupOutcome: 'ready',
         startupRecovery: null,
@@ -368,7 +371,7 @@ describe('RestoreStatusBanner + BackupPanel single-banner contract', () => {
     },
     {
       name: 'failed with closed worker hides Retry',
-      props: {
+      restore: {
         operation: { ...baseOp, state: 'failed', stage: 'failed', workerState: 'closed' },
         startupOutcome: 'ready',
         startupRecovery: null,
@@ -381,7 +384,7 @@ describe('RestoreStatusBanner + BackupPanel single-banner contract', () => {
     },
     {
       name: 'idle ready renders no banner',
-      props: {
+      restore: {
         operation: null,
         startupOutcome: 'ready',
         startupRecovery: null,
@@ -395,7 +398,7 @@ describe('RestoreStatusBanner + BackupPanel single-banner contract', () => {
 
   for (const tc of cases) {
     it(tc.name, async () => {
-      const m = await mountTogether({ ...tc.props, onRetry: () => {} })
+      const m = await mountTogether({ ...tc.restore, retryReadOnlyStatus: async () => {} })
       try {
         const shown = visibleBannerIds(m.container)
         expect(shown.length).toBeLessThanOrEqual(1)
@@ -427,10 +430,12 @@ describe('RestoreStatusBanner + BackupPanel single-banner contract', () => {
       restoreReady: false,
       statusUnavailable: true,
       reconciling: true,
-      onRetry: () => {}
+      retryReadOnlyStatus: async () => {}
     })
     try {
-      const btn = m.container.querySelector('[data-testid="restore-status-unavailable"] button') as HTMLButtonElement | null
+      const btn = m.container.querySelector(
+        '[data-testid="restore-status-unavailable"] button'
+      ) as HTMLButtonElement | null
       expect(btn).not.toBeNull()
       expect(btn?.disabled).toBe(true)
     } finally {
@@ -446,10 +451,12 @@ describe('RestoreStatusBanner + BackupPanel single-banner contract', () => {
       restoreReady: false,
       statusUnavailable: false,
       reconciling: false,
-      onRetry: () => {}
+      retryReadOnlyStatus: async () => {}
     })
     try {
-      expect(m.container.querySelector('[data-testid="restore-recovery-steps"]')?.textContent).toContain('Quit RTWiki')
+      expect(
+        m.container.querySelector('[data-testid="restore-recovery-steps"]')?.textContent
+      ).toContain('Quit RTWiki')
     } finally {
       await m.cleanup()
     }
@@ -463,12 +470,14 @@ describe('RestoreStatusBanner + BackupPanel single-banner contract', () => {
       restoreReady: false,
       statusUnavailable: true,
       reconciling: false,
-      onRetry: () => {}
+      retryReadOnlyStatus: async () => {}
     })
     try {
       const shown = visibleBannerIds(m.container)
       expect(shown).toEqual(['restore-status-unavailable'])
-      expect(m.container.querySelector('[data-testid="restore-status-unavailable"]')?.textContent).toContain('Retry')
+      expect(
+        m.container.querySelector('[data-testid="restore-status-unavailable"]')?.textContent
+      ).toContain('Retry')
     } finally {
       await m.cleanup()
     }

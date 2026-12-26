@@ -5,13 +5,15 @@ import {
   __setRestoreStartupReadyForTests,
   useRestoreOperation
 } from '../src/web/hooks/use-restore-operation.js'
-import {
-  fetchRestoreStatus,
-  startRestore
-} from '../src/web/services/backup-api.js'
+import { fetchRestoreStatus, startRestore } from '../src/web/services/backup-api.js'
 import { sharedDom } from './utils/dom-harness.js'
 
 const STORAGE_KEY = 'rtwiki.restore.operation.v1'
+
+function requireDefined<T>(value: T, label = 'value'): NonNullable<T> {
+  if (value == null) throw new Error(`Expected ${label} to be defined`)
+  return value as NonNullable<T>
+}
 
 let dom: ReturnType<typeof sharedDom>
 const globals = globalThis as unknown as Record<string, unknown>
@@ -52,11 +54,7 @@ function operation(
   overrides: Record<string, unknown> = {}
 ): Record<string, unknown> {
   const defaultStage =
-    state === 'starting'
-      ? 'accepted'
-      : state === 'running'
-        ? 'copying_candidate'
-        : state
+    state === 'starting' ? 'accepted' : state === 'running' ? 'copying_candidate' : state
   return {
     operationId,
     stage: defaultStage,
@@ -203,7 +201,7 @@ function makeFakeAdapter(): {
           }
         }
         if (earliestId === null) break
-        const task = tasks.get(earliestId)!
+        const task = requireDefined(tasks.get(earliestId), 'task')
         tasks.delete(earliestId)
         currentTime = task.at
         task.fn()
@@ -222,12 +220,18 @@ beforeAll(() => {
   globals.navigator = dom.window.navigator
   const storageMap = new Map<string, string>()
   globals.sessionStorage = {
-    get length() { return storageMap.size },
+    get length() {
+      return storageMap.size
+    },
     clear: () => storageMap.clear(),
     getItem: (key: string) => storageMap.get(key) ?? null,
     key: (index: number) => Array.from(storageMap.keys())[index] ?? null,
-    removeItem: (key: string) => { storageMap.delete(key) },
-    setItem: (key: string, value: string) => { storageMap.set(key, String(value)) }
+    removeItem: (key: string) => {
+      storageMap.delete(key)
+    },
+    setItem: (key: string, value: string) => {
+      storageMap.set(key, String(value))
+    }
   } satisfies Storage
   globals.IS_REACT_ACT_ENVIRONMENT = true
   globals.requestAnimationFrame = (cb: FrameRequestCallback): number =>
@@ -277,7 +281,11 @@ describe('useRestoreOperation', () => {
         )
       }
       if (url.startsWith('/api/backup/restore/status')) {
-        return Promise.resolve(jsonResponse(statusBody(operation(startedId!, 'failed'), false)))
+        return Promise.resolve(
+          jsonResponse(
+            statusBody(operation(requireDefined(startedId, 'startedId'), 'failed'), false)
+          )
+        )
       }
       return Promise.reject(new Error(`unexpected fetch: ${url}`))
     }
@@ -422,7 +430,9 @@ describe('useRestoreOperation', () => {
 
     const mounted = await mount({ ready: true })
     try {
-      expect(await call(() => mounted.controller().start('rtwiki-backup-daily', 'token'))).toBeNull()
+      expect(
+        await call(() => mounted.controller().start('rtwiki-backup-daily', 'token'))
+      ).toBeNull()
       const controller = mounted.controller()
       expect(controller.operation?.state).toBe('outcome-unknown')
       expect(controller.unresolved).toBe(true)
@@ -500,12 +510,17 @@ describe('useRestoreOperation', () => {
       if (url === '/api/backup/restore' && init?.method === 'POST') {
         sentId = (JSON.parse(String(init.body)) as { operationId: string }).operationId
         return Promise.resolve(
-          jsonResponse({ ok: false, reason: { kind: 'duplicate-operation', operationId: sentId } }, 409)
+          jsonResponse(
+            { ok: false, reason: { kind: 'duplicate-operation', operationId: sentId } },
+            409
+          )
         )
       }
       if (url.startsWith('/api/backup/restore/status')) {
         reconciledId = new URL(url, 'http://127.0.0.1').searchParams.get('operationId')
-        return Promise.resolve(jsonResponse(statusBody(operation(sentId!, 'running'), false)))
+        return Promise.resolve(
+          jsonResponse(statusBody(operation(requireDefined(sentId, 'sentId'), 'running'), false))
+        )
       }
       return Promise.reject(new Error(`unexpected fetch: ${url}`))
     }
@@ -514,7 +529,7 @@ describe('useRestoreOperation', () => {
     try {
       const err = await call(() => mounted.controller().start('rtwiki-backup-daily', 'token'))
       expect(err).toBe('duplicate-operation')
-      expect(mounted.controller().operation?.operationId).toBe(sentId!)
+      expect(mounted.controller().operation?.operationId).toBe(requireDefined(sentId, 'sentId'))
       expect(mounted.controller().operation?.state).toBe('outcome-unknown')
       expect(mounted.controller().reconciling).toBe(true)
 
@@ -543,7 +558,9 @@ describe('useRestoreOperation', () => {
         return Promise.resolve(jsonResponse(statusBody(null, true, 'boot-2')))
       }
       if (url === '/api/backup/restore/status?operationId=old-op') {
-        return Promise.resolve(jsonResponse({ error: 'not-found', restoreReady: true, bootId: 'boot-2' }, 404))
+        return Promise.resolve(
+          jsonResponse({ error: 'not-found', restoreReady: true, bootId: 'boot-2' }, 404)
+        )
       }
       return Promise.reject(new Error(`unexpected fetch: ${url}`))
     }
@@ -576,7 +593,9 @@ describe('useRestoreOperation', () => {
         return Promise.resolve(jsonResponse(statusBody(null, true, 'boot-1')))
       }
       if (url === '/api/backup/restore/status?operationId=old-op') {
-        return Promise.resolve(jsonResponse({ error: 'not-found', restoreReady: true, bootId: 'boot-1' }, 404))
+        return Promise.resolve(
+          jsonResponse({ error: 'not-found', restoreReady: true, bootId: 'boot-1' }, 404)
+        )
       }
       return Promise.reject(new Error(`unexpected fetch: ${url}`))
     }
@@ -609,7 +628,9 @@ describe('useRestoreOperation', () => {
       }
       if (url.startsWith('/api/backup/restore/status')) {
         if (failPolls) return Promise.reject(new Error('offline'))
-        return Promise.resolve(jsonResponse(statusBody(operation(sentId!, 'running'), false)))
+        return Promise.resolve(
+          jsonResponse(statusBody(operation(requireDefined(sentId, 'sentId'), 'running'), false))
+        )
       }
       return Promise.reject(new Error(`unexpected fetch: ${url}`))
     }
@@ -621,7 +642,7 @@ describe('useRestoreOperation', () => {
       expect(mounted.controller().reconciling).toBe(true)
       // Backoff ladder: 500 + 1000 + 2000 + 4000 + 4000 + 4000 = 15_500ms
       await adapter.advanceBy(16_000)
-      expect(mounted.controller().operation?.operationId).toBe(sentId!)
+      expect(mounted.controller().operation?.operationId).toBe(requireDefined(sentId, 'sentId'))
       expect(mounted.controller().operation?.state).toBe('starting')
       expect(mounted.controller().statusUnavailable).toBe(true)
       expect(mounted.controller().reconciling).toBe(false)
@@ -672,7 +693,13 @@ describe('useRestoreOperation', () => {
       }
       if (url.startsWith('/api/backup/restore/status')) {
         return Promise.resolve(
-          jsonResponse(statusBody(operation(sentId!, statusState), statusState === 'succeeded', 'boot-1'))
+          jsonResponse(
+            statusBody(
+              operation(requireDefined(sentId, 'sentId'), statusState),
+              statusState === 'succeeded',
+              'boot-1'
+            )
+          )
         )
       }
       return Promise.reject(new Error(`unexpected fetch: ${url}`))
@@ -689,7 +716,9 @@ describe('useRestoreOperation', () => {
 
       statusState = 'succeeded'
       await advance(500)
-      const persistedSucceeded = JSON.parse(globalThis.sessionStorage.getItem(STORAGE_KEY) ?? 'null')
+      const persistedSucceeded = JSON.parse(
+        globalThis.sessionStorage.getItem(STORAGE_KEY) ?? 'null'
+      )
       expect(persistedSucceeded?.operationId).toBe(sentId)
       expect(persistedSucceeded?.state).toBe('succeeded')
       expect(persistedSucceeded?.bootId).toBe('boot-1')
@@ -719,7 +748,9 @@ describe('useRestoreOperation', () => {
         return Promise.resolve(jsonResponse(statusBody(null, true, 'boot-2')))
       }
       if (url === '/api/backup/restore/status?operationId=retained-op') {
-        return Promise.resolve(jsonResponse({ error: 'not-found', restoreReady: true, bootId: 'boot-2' }, 404))
+        return Promise.resolve(
+          jsonResponse({ error: 'not-found', restoreReady: true, bootId: 'boot-2' }, 404)
+        )
       }
       return Promise.reject(new Error(`unexpected fetch: ${url}`))
     }
@@ -744,12 +775,22 @@ describe('useRestoreOperation', () => {
   it('degrades gracefully when sessionStorage throws on read, write, and remove', async () => {
     const originalStorage = globals.sessionStorage
     globals.sessionStorage = {
-      get length() { return 0 },
-      clear: () => { throw new Error('storage disabled') },
-      getItem: () => { throw new Error('storage disabled') },
+      get length() {
+        return 0
+      },
+      clear: () => {
+        throw new Error('storage disabled')
+      },
+      getItem: () => {
+        throw new Error('storage disabled')
+      },
       key: () => null,
-      removeItem: () => { throw new Error('storage disabled') },
-      setItem: () => { throw new Error('storage disabled') }
+      removeItem: () => {
+        throw new Error('storage disabled')
+      },
+      setItem: () => {
+        throw new Error('storage disabled')
+      }
     } satisfies Storage
 
     let sentId: string | null = null
@@ -769,8 +810,10 @@ describe('useRestoreOperation', () => {
     const mounted = await mount()
     try {
       expect(mounted.controller().startupOutcome).toBe('ready')
-      expect(await call(() => mounted.controller().start('rtwiki-backup-daily', 'token'))).toBeNull()
-      expect(mounted.controller().operation?.operationId).toBe(sentId!)
+      expect(
+        await call(() => mounted.controller().start('rtwiki-backup-daily', 'token'))
+      ).toBeNull()
+      expect(mounted.controller().operation?.operationId).toBe(requireDefined(sentId, 'sentId'))
       expect(mounted.controller().operation?.state).toBe('starting')
     } finally {
       mounted.cleanup()
@@ -799,7 +842,7 @@ describe('useRestoreOperation', () => {
     try {
       await call(() => mounted.controller().start('rtwiki-backup-daily', 'token'))
       await advance(500)
-      expect(mounted.controller().operation?.operationId).toBe(sentId!)
+      expect(mounted.controller().operation?.operationId).toBe(requireDefined(sentId, 'sentId'))
       expect(mounted.controller().operation?.state).toBe('starting')
       expect(mounted.controller().reconciling).toBe(true)
       const persisted = JSON.parse(globalThis.sessionStorage.getItem(STORAGE_KEY) ?? 'null')
@@ -813,7 +856,9 @@ describe('useRestoreOperation', () => {
   it('persists no-ID startup found operation to sessionStorage (F2)', async () => {
     fetchHandler = ({ url }) => {
       if (url === '/api/backup/restore/status') {
-        return Promise.resolve(jsonResponse(statusBody(operation('startup-op', 'running'), false, 'boot-9')))
+        return Promise.resolve(
+          jsonResponse(statusBody(operation('startup-op', 'running'), false, 'boot-9'))
+        )
       }
       return Promise.reject(new Error(`unexpected fetch: ${url}`))
     }
@@ -907,12 +952,35 @@ describe('startRestore response validation', () => {
   const sentId = 'sent-operation-id'
   const ambiguous: { name: string; body: string }[] = [
     { name: 'unreadable body', body: 'not json' },
-    { name: 'contradictory refusal with a wrong id and a terminal state', body: JSON.stringify({ ok: false, operationId: 'wrong-id', state: 'failed' }) },
-    { name: 'mismatched id', body: JSON.stringify({ ok: true, operationId: 'wrong-id', state: 'starting' }) },
-    { name: 'terminal state in a 202', body: JSON.stringify({ ok: true, operationId: sentId, state: 'failed' }) },
-    { name: 'invented state', body: JSON.stringify({ ok: true, operationId: sentId, state: 'banana' }) },
-    { name: 'missing state is an ambiguous acceptance', body: JSON.stringify({ ok: true, operationId: sentId }) },
-    { name: 'valid running but not accepted/starting is ambiguous for 202', body: JSON.stringify({ ok: true, operationId: sentId, stage: 'copying_candidate', state: 'running' }) }
+    {
+      name: 'contradictory refusal with a wrong id and a terminal state',
+      body: JSON.stringify({ ok: false, operationId: 'wrong-id', state: 'failed' })
+    },
+    {
+      name: 'mismatched id',
+      body: JSON.stringify({ ok: true, operationId: 'wrong-id', state: 'starting' })
+    },
+    {
+      name: 'terminal state in a 202',
+      body: JSON.stringify({ ok: true, operationId: sentId, state: 'failed' })
+    },
+    {
+      name: 'invented state',
+      body: JSON.stringify({ ok: true, operationId: sentId, state: 'banana' })
+    },
+    {
+      name: 'missing state is an ambiguous acceptance',
+      body: JSON.stringify({ ok: true, operationId: sentId })
+    },
+    {
+      name: 'valid running but not accepted/starting is ambiguous for 202',
+      body: JSON.stringify({
+        ok: true,
+        operationId: sentId,
+        stage: 'copying_candidate',
+        state: 'running'
+      })
+    }
   ]
   for (const testCase of ambiguous) {
     it(testCase.name, async () => {
@@ -944,10 +1012,26 @@ describe('startRestore response validation', () => {
 describe('fetchRestoreStatus response validation', () => {
   const valid = operation('operation-id', 'running')
   const cases: { name: string; body: unknown; kind: string }[] = [
-    { name: 'missing operation field', body: { restoreReady: true, bootId: 'b1' }, kind: 'invalid' },
-    { name: 'non-object operation', body: { operation: 7, restoreReady: false, bootId: 'b1' }, kind: 'invalid' },
-    { name: 'missing operation id', body: statusBody({ ...valid, operationId: '' }, false, 'b1'), kind: 'invalid' },
-    { name: 'unknown state', body: statusBody({ ...valid, state: 'banana' }, false, 'b1'), kind: 'invalid' },
+    {
+      name: 'missing operation field',
+      body: { restoreReady: true, bootId: 'b1' },
+      kind: 'invalid'
+    },
+    {
+      name: 'non-object operation',
+      body: { operation: 7, restoreReady: false, bootId: 'b1' },
+      kind: 'invalid'
+    },
+    {
+      name: 'missing operation id',
+      body: statusBody({ ...valid, operationId: '' }, false, 'b1'),
+      kind: 'invalid'
+    },
+    {
+      name: 'unknown state',
+      body: statusBody({ ...valid, state: 'banana' }, false, 'b1'),
+      kind: 'invalid'
+    },
     { name: 'null operation', body: statusBody(null, true, 'b1'), kind: 'none' },
     { name: 'valid operation', body: statusBody(valid, false, 'b1'), kind: 'found' }
   ]
@@ -972,11 +1056,12 @@ describe('useRestoreOperation ambiguous acceptance', () => {
         )
       }
       if (url.startsWith('/api/backup/restore/status')) {
-        const operationId = new URL(url, 'http://127.0.0.1').searchParams.get('operationId')!
+        const operationId = requireDefined(
+          new URL(url, 'http://127.0.0.1').searchParams.get('operationId'),
+          'operationId'
+        )
         return Promise.resolve(
-          jsonResponse(
-            statusBody(operation(operationId, statusState), statusState === 'succeeded')
-          )
+          jsonResponse(statusBody(operation(operationId, statusState), statusState === 'succeeded'))
         )
       }
       return Promise.reject(new Error(`unexpected fetch: ${url}`))
@@ -1008,7 +1093,9 @@ describe('useRestoreOperation ambiguous acceptance', () => {
     const refreshAnswer = deferred<Response>()
     fetchHandler = ({ url, init }) => {
       if (url === '/api/backup/restore' && init?.method === 'POST') {
-        return Promise.resolve(jsonResponse({ ok: false, reason: { kind: 'invalid-candidate' } }, 400))
+        return Promise.resolve(
+          jsonResponse({ ok: false, reason: { kind: 'invalid-candidate' } }, 400)
+        )
       }
       if (url.startsWith('/api/backup/restore/status')) {
         return refreshAnswer.promise
@@ -1054,7 +1141,10 @@ describe('useRestoreOperation ambiguous acceptance', () => {
       }
       if (url === '/api/backup/restore/status?operationId=op-stale') {
         return Promise.resolve(
-          jsonResponse({ error: 'not-found', restoreReady: freshBootReady, bootId: 'boot-restarted' }, 404)
+          jsonResponse(
+            { error: 'not-found', restoreReady: freshBootReady, bootId: 'boot-restarted' },
+            404
+          )
         )
       }
       return Promise.reject(new Error(`unexpected fetch: ${url}`))
@@ -1133,9 +1223,10 @@ describe('useRestoreOperation ambiguous acceptance', () => {
           stopCallback = cb
           return () => {}
         },
-        invoke: async <T,>(cmd: string): Promise<T> => {
+        invoke: async <T>(cmd: string): Promise<T> => {
           if (cmd === 'get_startup_recovery_status') return null as T
-          if (cmd === 'get_restore_status') return { kind: 'unavailable', detail: 'backend exited' } as T
+          if (cmd === 'get_restore_status')
+            return { kind: 'unavailable', detail: 'backend exited' } as T
           return null as T
         }
       }
@@ -1158,7 +1249,7 @@ describe('useRestoreOperation ambiguous acceptance', () => {
 
       // Backend stops while idle (operation === null) and IPC reports unavailable.
       online = false
-      stopCallback!()
+      requireDefined(stopCallback as (() => void) | null, 'stopCallback')()
       await settle()
 
       // A2: must enter blocked state (so RestoreStatusBanner shows blocked + Retry), not ready + restoreReady:false.
@@ -1191,7 +1282,7 @@ describe('useRestoreOperation ambiguous acceptance', () => {
             unlistenCalls += 1
           })
         },
-        invoke: async <T,>(): Promise<T> => null as T
+        invoke: async <T>(): Promise<T> => null as T
       }
     })
     fetchHandler = ({ url }) => {
@@ -1238,7 +1329,7 @@ describe('useRestoreOperation ambiguous acceptance', () => {
           stopCallback = cb
           return () => {}
         },
-        invoke: async <T,>(cmd: string): Promise<T> => {
+        invoke: async <T>(cmd: string): Promise<T> => {
           if (cmd === 'get_startup_recovery_status') return null as T
           if (cmd === 'get_restore_status') return ipcStatus as T
           return null as T
@@ -1258,7 +1349,7 @@ describe('useRestoreOperation ambiguous acceptance', () => {
     const mounted = await mount()
     try {
       expect(mounted.controller().startupOutcome).toBe('checking')
-      stopCallback!()
+      requireDefined(stopCallback as (() => void) | null, 'stopCallback')()
       await settle()
       expect(mounted.controller().startupOutcome).toBe('blocked')
       expect(mounted.controller().restoreReady).toBe(false)
@@ -1282,7 +1373,7 @@ describe('useRestoreOperation ambiguous acceptance', () => {
       expect(mounted.controller().operation?.state).toBe('outcome-unknown')
       expect(mounted.controller().restoreReady).toBe(false)
 
-      stopCallback!()
+      requireDefined(stopCallback as (() => void) | null, 'stopCallback')()
       await settle()
       expect(mounted.controller().reconciling).toBe(false)
 
@@ -1331,7 +1422,9 @@ describe('useRestoreOperation ambiguous acceptance', () => {
       expect(mounted.controller().reconciling).toBe(false)
 
       // B1: stored bootId must still be null, NOT replaced with 'boot-observed-1'.
-      const persistedAfterFirst = JSON.parse(globalThis.sessionStorage.getItem(STORAGE_KEY) ?? 'null')
+      const persistedAfterFirst = JSON.parse(
+        globalThis.sessionStorage.getItem(STORAGE_KEY) ?? 'null'
+      )
       expect(persistedAfterFirst?.bootId).toBeNull()
 
       // Even if a later boot reports 'boot-observed-2', manual Retry must NOT clear the null-bootId op.
@@ -1339,7 +1432,9 @@ describe('useRestoreOperation ambiguous acceptance', () => {
       await call(() => mounted.controller().retryReadOnlyStatus())
       await adapter.advanceBy(20_000)
       expect(mounted.controller().operation?.state).toBe('outcome-unknown')
-      const persistedAfterSecond = JSON.parse(globalThis.sessionStorage.getItem(STORAGE_KEY) ?? 'null')
+      const persistedAfterSecond = JSON.parse(
+        globalThis.sessionStorage.getItem(STORAGE_KEY) ?? 'null'
+      )
       expect(persistedAfterSecond?.bootId).toBeNull()
     } finally {
       mounted.cleanup()
@@ -1478,7 +1573,7 @@ describe('useRestoreOperation ambiguous acceptance', () => {
     const mounted = await mount()
     try {
       expect(mounted.controller().startupOutcome).toBe('checking')
-      stopCallback!()
+      requireDefined(stopCallback as (() => void) | null, 'stopCallback')()
       await settle()
 
       // B4: IPC found during checking must adopt succeeded op AND preserve stored bootId.
@@ -1488,7 +1583,7 @@ describe('useRestoreOperation ambiguous acceptance', () => {
 
       // B6: subsequent backend stop on settled succeeded op must not set statusUnavailable.
       ipcStatus = { kind: 'unavailable', detail: 'backend exited' }
-      stopCallback!()
+      requireDefined(stopCallback as (() => void) | null, 'stopCallback')()
       await settle()
       expect(mounted.controller().operation?.state).toBe('succeeded')
       expect(mounted.controller().statusUnavailable).toBe(false)

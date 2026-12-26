@@ -19,6 +19,7 @@ import { pageTypeLabel } from './components/page-type-badge.js'
 import { WindowChrome } from './components/window-chrome.js'
 import { UI_TEXT } from './config/index.js'
 import { debugLog } from './diagnostics/debug-log.js'
+import { RestoreStatusBanner } from './features/backup/restore-status-banner.js'
 import { Calendar } from './features/calendar/calendar.js'
 import { ScheduleNotifierHost } from './features/calendar/schedule-notifications.js'
 import { Dashboard } from './features/dashboard/dashboard.js'
@@ -69,7 +70,6 @@ import {
 } from './features/workspace/workspace-session.js'
 import { usePagesController } from './hooks/use-pages-controller.js'
 import { useRestoreOperation } from './hooks/use-restore-operation.js'
-import { RestoreStatusBanner } from './features/backup/restore-status-banner.js'
 import { AppShellLayout } from './layout/app-shell.js'
 import { Sidebar } from './layout/sidebar.js'
 import { UtilityRail } from './layout/utility-rail.js'
@@ -1310,15 +1310,7 @@ export function App(): JSX.Element {
             </Alert>
           ) : null}
 
-          <RestoreStatusBanner
-            operation={restoreOperation.operation}
-            startupOutcome={restoreOperation.startupOutcome}
-            startupRecovery={restoreOperation.startupRecovery}
-            restoreReady={restoreOperation.restoreReady}
-            statusUnavailable={restoreOperation.statusUnavailable}
-            reconciling={restoreOperation.reconciling}
-            onRetry={() => { void restoreOperation.retryReadOnlyStatus() }}
-          />
+          <RestoreStatusBanner restore={restoreOperation} />
 
           {settingsOpen ? (
             <SettingsWorkspace
