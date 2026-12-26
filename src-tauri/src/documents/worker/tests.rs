@@ -296,6 +296,30 @@ fn spawn_exiting_child() -> std::process::Child {
   }
 }
 
+fn spawn_sleeping_child() -> std::process::Child {
+  use std::process::{Command, Stdio};
+  #[cfg(windows)]
+  {
+    Command::new("ping")
+      .args(["-n", "30", "127.0.0.1"])
+      .stdin(Stdio::null())
+      .stdout(Stdio::null())
+      .stderr(Stdio::null())
+      .spawn()
+      .expect("spawn sleeping child process")
+  }
+  #[cfg(not(windows))]
+  {
+    Command::new("sleep")
+      .arg("30")
+      .stdin(Stdio::null())
+      .stdout(Stdio::null())
+      .stderr(Stdio::null())
+      .spawn()
+      .expect("spawn sleeping child process")
+  }
+}
+
 #[tokio::test]
 async fn active_worker_drop_enqueues_child_io_and_permit_atomically_on_unwind() {
   use super::pool::{ActiveWorker, StderrDrain, Worker};
@@ -599,6 +623,216 @@ async fn is_fully_retired_stays_false_while_reaper_owns_active_reaps() {
   }
   assert_eq!(
     pool.retire(Duration::from_millis(500)).await,
+    ParserRetireResult::Retired
+  );
+  assert!(pool.is_reaper_terminated());
+  assert!(pool.is_fully_retired());
+}
+
+#[tokio::test]
+async fn exited_idle_worker_with_unfinished_stderr_retains_capacity_permit_until_settled() {
+  use super::pool::{CheckoutError, StderrDrain, Worker};
+  use super::pool_retire::ParserRetireResult;
+  use std::sync::atomic::Ordering;
+  use std::sync::mpsc;
+  use std::time::{Duration, Instant};
+
+  let pool = Arc::new(ParserWorkerPool::with_exe(PathBuf::from("unused"), 1));
+  pool.reaper_retry_interval_ms.store(5, Ordering::SeqCst);
+
+  // Create an idle worker whose child has already exited, but whose stderr
+  // drain thread is deterministically still running.
+  let mut child = spawn_exiting_child();
+  let exit_wait_deadline = Instant::now() + Duration::from_secs(5);
+  while matches!(child.try_wait(), Ok(None)) {
+    assert!(
+      Instant::now() < exit_wait_deadline,
+      "exiting child must terminate before checkout"
+    );
+    std::thread::sleep(Duration::from_millis(5));
+  }
+  let pid = child.id();
+  let (release_tx, release_rx) = mpsc::channel::<()>();
+  let stderr_handle = std::thread::spawn(move || {
+    let _ = release_rx.recv();
+  });
+
+  pool.spawned_workers.fetch_add(1, Ordering::SeqCst);
+  pool.lock_idle().push(Worker {
+    child,
+    stdin: None,
+    stdout: None,
+    stderr: StderrDrain::from_handle_for_test(stderr_handle),
+    pid,
+  });
+
+  let permit = pool.acquire_permit().await.expect("sole permit");
+  let mut in_flight = pool
+    .admission
+    .try_admit(permit, &pool.max_in_flight)
+    .expect("admitted");
+
+  let checkout_result = pool.checkout(&mut in_flight, Instant::now() + Duration::from_millis(25));
+  assert!(
+    matches!(checkout_result, Err(CheckoutError::Timeout)),
+    "checkout must fail boundedly instead of spawning over-capacity replacement: {:?}",
+    checkout_result.err()
+  );
+  drop(in_flight);
+
+  // Exited child was reaped once, no replacement spawned, and the capacity
+  // permit remains retained by the persistent reaper until stderr settles.
+  assert_eq!(pool.spawned_worker_count(), 1);
+  assert_eq!(pool.reaped_worker_count(), 1);
+  assert_eq!(pool.retiring_worker_count(), 1);
+  assert!(
+    tokio::time::timeout(Duration::from_millis(25), pool.acquire_permit())
+      .await
+      .is_err(),
+    "capacity permit must remain retained while exited idle worker's stderr thread is unfinished"
+  );
+
+  // Release the stderr thread: persistent reaper finishes settlement and
+  // releases the capacity permit.
+  release_tx.send(()).expect("release stderr drain thread");
+  let settle_deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+  while pool.retiring_worker_count() > 0 {
+    let notified = pool.retire_notify.notified();
+    tokio::pin!(notified);
+    notified.as_mut().enable();
+    if pool.retiring_worker_count() == 0 {
+      break;
+    }
+    tokio::time::timeout_at(settle_deadline, notified)
+      .await
+      .expect("persistent reaper settles exited idle worker stderr thread");
+  }
+
+  let reclaimed = tokio::time::timeout(Duration::from_secs(1), pool.acquire_permit())
+    .await
+    .expect("permit reclaimed after stderr drain settled");
+  assert!(reclaimed.is_some());
+  drop(reclaimed);
+
+  assert_eq!(
+    pool.retire(Duration::from_millis(500)).await,
+    ParserRetireResult::Retired
+  );
+  assert!(pool.is_reaper_terminated());
+  assert!(pool.is_fully_retired());
+}
+
+#[tokio::test]
+async fn expired_deadline_skips_checkout_spawn_and_retry_without_spawning_worker() {
+  use super::pool::{CheckoutError, StderrDrain, Worker};
+  use super::pool_retire::ParserRetireResult;
+  use crate::documents::trait_api::{
+    DocumentFormat, DocumentParseError, ExtractionWants, ParseLimits,
+  };
+  use std::sync::atomic::Ordering;
+  use std::sync::mpsc;
+  use std::time::{Duration, Instant};
+
+  let pool = Arc::new(ParserWorkerPool::with_exe(PathBuf::from("unused"), 1));
+  pool.reaper_retry_interval_ms.store(5, Ordering::SeqCst);
+
+  // 1. Blocking-task queue delay expires deadline before `run_blocking` starts:
+  //    must return WorkerTimeout immediately without checking out or spawning.
+  {
+    let permit = pool.acquire_permit().await.expect("permit");
+    let in_flight = pool
+      .admission
+      .try_admit(permit, &pool.max_in_flight)
+      .expect("admitted");
+    let started = Instant::now() - Duration::from_secs(1);
+    let expired = Instant::now() - Duration::from_millis(1);
+    let report = pool.run_blocking(
+      in_flight,
+      started,
+      expired,
+      "anydoc",
+      DocumentFormat::Docx,
+      Arc::from(&b"x"[..]),
+      &ParseLimits::default(),
+      ExtractionWants::ALL,
+    );
+    assert!(report.timed_out);
+    assert!(matches!(
+      report.result,
+      Err(DocumentParseError::WorkerTimeout)
+    ));
+    assert_eq!(pool.spawned_worker_count(), 0);
+  }
+
+  // 2. Expired deadline at `checkout` before process spawning:
+  //    must return CheckoutError::Timeout without spawning.
+  {
+    let permit = pool.acquire_permit().await.expect("permit");
+    let mut in_flight = pool
+      .admission
+      .try_admit(permit, &pool.max_in_flight)
+      .expect("admitted");
+    let res = pool.checkout(&mut in_flight, Instant::now() - Duration::from_millis(1));
+    assert!(matches!(res, Err(CheckoutError::Timeout)));
+    assert_eq!(pool.spawned_worker_count(), 0);
+  }
+
+  // 3. Broken attempt whose retirement exhausts `deadline_at`: must NOT retry
+  //    or spawn a replacement worker, and must return WorkerTimeout.
+  {
+    let child = spawn_sleeping_child();
+    let pid = child.id();
+    let (release_tx, release_rx) = mpsc::channel::<()>();
+    let stderr_handle = std::thread::spawn(move || {
+      let _ = release_rx.recv();
+    });
+    pool.spawned_workers.fetch_add(1, Ordering::SeqCst);
+    // `stdin: None` forces `serve()` to return `ServeOutcome::Broken` immediately
+    // on attempt 1 so retirement runs against the short absolute deadline.
+    pool.lock_idle().push(Worker {
+      child,
+      stdin: None,
+      stdout: None,
+      stderr: StderrDrain::from_handle_for_test(stderr_handle),
+      pid,
+    });
+
+    let permit = pool.acquire_permit().await.expect("permit");
+    let in_flight = pool
+      .admission
+      .try_admit(permit, &pool.max_in_flight)
+      .expect("admitted");
+    let started = Instant::now();
+    let deadline_at = started + Duration::from_millis(25);
+    let report = pool.run_blocking(
+      in_flight,
+      started,
+      deadline_at,
+      "anydoc",
+      DocumentFormat::Docx,
+      Arc::from(&b"x"[..]),
+      &ParseLimits::default(),
+      ExtractionWants::ALL,
+    );
+    assert!(
+      report.timed_out,
+      "expired deadline during Broken retirement must classify as timeout"
+    );
+    assert!(matches!(
+      report.result,
+      Err(DocumentParseError::WorkerTimeout)
+    ));
+    assert_eq!(
+      pool.spawned_worker_count(),
+      1,
+      "expired deadline before retry must not spawn a replacement worker"
+    );
+
+    release_tx.send(()).expect("release stderr thread");
+  }
+
+  assert_eq!(
+    pool.retire(Duration::from_secs(2)).await,
     ParserRetireResult::Retired
   );
   assert!(pool.is_reaper_terminated());

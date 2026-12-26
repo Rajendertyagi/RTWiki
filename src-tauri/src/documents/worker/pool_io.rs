@@ -464,6 +464,14 @@ impl StderrDrain {
   pub(super) fn take_handle(&mut self) -> Option<std::thread::JoinHandle<()>> {
     self.handle.take()
   }
+
+  #[cfg(test)]
+  pub(super) fn from_handle_for_test(handle: std::thread::JoinHandle<()>) -> Self {
+    StderrDrain {
+      tail: Arc::new(Mutex::new(Vec::new())),
+      handle: Some(handle),
+    }
+  }
 }
 
 impl Default for StderrDrain {

@@ -1,4 +1,4 @@
-﻿//! Parent side: the bounded worker pool and its process lifecycle.
+//! Parent side: the bounded worker pool and its process lifecycle.
 //!
 //! Workers are persistent: a parse checks one out of the idle list (spawning
 //! one on demand when none is idle), writes one framed request and reads one
@@ -45,6 +45,34 @@ pub struct WorkerReport {
   pub reaped: bool,
   pub timed_out: bool,
   pub elapsed: Duration,
+}
+
+impl WorkerReport {
+  fn failed(message: impl Into<String>, started: Instant) -> Self {
+    Self {
+      result: Err(DocumentParseError::WorkerFailed(message.into())),
+      pid: 0,
+      reaped: false,
+      timed_out: false,
+      elapsed: started.elapsed(),
+    }
+  }
+
+  fn timeout(started: Instant) -> Self {
+    Self {
+      result: Err(DocumentParseError::WorkerTimeout),
+      pid: 0,
+      reaped: false,
+      timed_out: true,
+      elapsed: started.elapsed(),
+    }
+  }
+}
+
+#[derive(Debug)]
+pub(super) enum CheckoutError {
+  Timeout,
+  Failed(String),
 }
 
 /// Parent-side pool: reuses persistent worker processes, bounded by an async
@@ -196,50 +224,19 @@ impl ParserWorkerPool {
     let started = Instant::now();
     let deadline_at = started + limits.deadline;
     if self.is_closed() {
-      return WorkerReport {
-        result: Err(DocumentParseError::WorkerFailed(
-          "parser worker pool is closed".to_string(),
-        )),
-        pid: 0,
-        reaped: false,
-        timed_out: false,
-        elapsed: started.elapsed(),
-      };
+      return WorkerReport::failed("parser worker pool is closed", started);
     }
     let permit = match tokio::time::timeout(limits.deadline, self.acquire_permit()).await {
       Ok(Some(permit)) => permit,
-      Ok(None) => {
-        return WorkerReport {
-          result: Err(DocumentParseError::WorkerFailed(
-            "parser worker pool closed".to_string(),
-          )),
-          pid: 0,
-          reaped: false,
-          timed_out: false,
-          elapsed: started.elapsed(),
-        }
-      }
-      Err(_) => {
-        return WorkerReport {
-          result: Err(DocumentParseError::WorkerTimeout),
-          pid: 0,
-          reaped: false,
-          timed_out: true,
-          elapsed: started.elapsed(),
-        };
-      }
+      Ok(None) => return WorkerReport::failed("parser worker pool closed", started),
+      Err(_) => return WorkerReport::timeout(started),
     };
     let Some(in_flight) = self.admission.try_admit(permit, &self.max_in_flight) else {
-      return WorkerReport {
-        result: Err(DocumentParseError::WorkerFailed(
-          "parser worker pool is closed".to_string(),
-        )),
-        pid: 0,
-        reaped: false,
-        timed_out: false,
-        elapsed: started.elapsed(),
-      };
+      return WorkerReport::failed("parser worker pool is closed", started);
     };
+    if Instant::now() >= deadline_at {
+      return WorkerReport::timeout(started);
+    }
     let pool = Arc::clone(self);
     let parser_id = parser_id.to_string();
     let bytes: Arc<[u8]> = Arc::from(bytes);
@@ -257,14 +254,8 @@ impl ParserWorkerPool {
       )
     })
     .await
-    .unwrap_or_else(|err| WorkerReport {
-      result: Err(DocumentParseError::WorkerFailed(format!(
-        "parser worker task failed: {err}"
-      ))),
-      pid: 0,
-      reaped: false,
-      timed_out: false,
-      elapsed: started.elapsed(),
+    .unwrap_or_else(|err| {
+      WorkerReport::failed(format!("parser worker task failed: {err}"), started)
     })
   }
 
@@ -272,7 +263,7 @@ impl ParserWorkerPool {
   /// framed response on owned helper threads within the single absolute
   /// `deadline_at`, then pool or retire it through [`RetiringState`].
   #[allow(clippy::too_many_arguments)]
-  fn run_blocking(
+  pub(super) fn run_blocking(
     &self,
     mut in_flight: InFlight,
     started: Instant,
@@ -283,6 +274,10 @@ impl ParserWorkerPool {
     limits: &ParseLimits,
     wants: ExtractionWants,
   ) -> WorkerReport {
+    // Recheck absolute deadline immediately after blocking-task queue delay (`F4`).
+    if Instant::now() >= deadline_at {
+      return WorkerReport::timeout(started);
+    }
     let request = WorkerRequest {
       parser_id: parser_id.to_string(),
       format,
@@ -293,34 +288,21 @@ impl ParserWorkerPool {
     };
     let header: Arc<[u8]> = match serde_json::to_vec(&request) {
       Ok(header) => Arc::from(header),
-      Err(err) => {
-        return WorkerReport {
-          result: Err(DocumentParseError::WorkerFailed(format!(
-            "serialise request: {err}"
-          ))),
-          pid: 0,
-          reaped: false,
-          timed_out: false,
-          elapsed: started.elapsed(),
-        }
-      }
+      Err(err) => return WorkerReport::failed(format!("serialise request: {err}"), started),
     };
 
     // Two attempts at most: the idle worker may have exited between checkout
     // and the write (its idle timeout); a fresh worker gets the same request
-    // only after the previous worker is confirmed settled and its permit reclaimed.
+    // only after the previous worker is confirmed settled, its permit reclaimed,
+    // and the absolute deadline is still unexpired (`F4`).
     for attempt in 1..=2 {
+      if Instant::now() >= deadline_at {
+        return WorkerReport::timeout(started);
+      }
       let mut active = match self.checkout(&mut in_flight, deadline_at) {
         Ok(active) => active,
-        Err(message) => {
-          return WorkerReport {
-            result: Err(DocumentParseError::WorkerFailed(message)),
-            pid: 0,
-            reaped: false,
-            timed_out: false,
-            elapsed: started.elapsed(),
-          }
-        }
+        Err(CheckoutError::Timeout) => return WorkerReport::timeout(started),
+        Err(CheckoutError::Failed(message)) => return WorkerReport::failed(message, started),
       };
       let pid = active.pid();
       active.clear_stderr();
@@ -365,18 +347,27 @@ impl ParserWorkerPool {
           };
         }
         ServeOutcome::Broken { message } => {
-          let will_retry = attempt < 2 && Instant::now() < deadline_at && !self.is_closed();
           let retiring = active.into_retiring(true);
           let retire_deadline = deadline_at.min(Instant::now() + EXIT_GRACE);
           let (reaped, reclaimed_permit) =
             self.try_retire_bounded_reclaim_permit(retiring, retire_deadline);
-          if will_retry && reaped {
+          // Recheck absolute deadline after retirement before retrying (`F4`).
+          if attempt < 2 && reaped && Instant::now() < deadline_at && !self.is_closed() {
             in_flight.restore_permit(reclaimed_permit);
             continue;
           }
           // If `!reaped`, `RetiringState` retains the worker's capacity permit
           // until settlement; never spawn an over-capacity retry replacement.
           drop(reclaimed_permit);
+          if Instant::now() >= deadline_at {
+            return WorkerReport {
+              result: Err(DocumentParseError::WorkerTimeout),
+              pid,
+              reaped,
+              timed_out: true,
+              elapsed: started.elapsed(),
+            };
+          }
           return WorkerReport {
             result: Err(DocumentParseError::WorkerFailed(message)),
             pid,
@@ -387,28 +378,28 @@ impl ParserWorkerPool {
         }
       }
     }
-    WorkerReport {
-      result: Err(DocumentParseError::WorkerFailed(
-        "parser worker gave no answer".to_string(),
-      )),
-      pid: 0,
-      reaped: false,
-      timed_out: false,
-      elapsed: started.elapsed(),
-    }
+    WorkerReport::failed("parser worker gave no answer", started)
   }
 
   /// Takes an idle worker, or spawns one on demand, transferring `in_flight`'s
   /// capacity permit into the returned [`ActiveWorker`] (`F4`).
-  fn checkout(
+  pub(super) fn checkout(
     &self,
     in_flight: &mut InFlight,
     deadline_at: Instant,
-  ) -> Result<ActiveWorker<'_>, String> {
+  ) -> Result<ActiveWorker<'_>, CheckoutError> {
     loop {
+      if Instant::now() >= deadline_at {
+        return Err(CheckoutError::Timeout);
+      }
       let candidate = self.lock_idle().pop();
       let Some(mut worker) = candidate else {
-        return self.spawn_worker(in_flight.take_permit());
+        if Instant::now() >= deadline_at {
+          return Err(CheckoutError::Timeout);
+        }
+        return self
+          .spawn_worker(in_flight.take_permit())
+          .map_err(CheckoutError::Failed);
       };
       match worker.child.try_wait() {
         Ok(None) => return Ok(ActiveWorker::new(self, worker, in_flight.take_permit())),
@@ -420,11 +411,23 @@ impl ParserWorkerPool {
             if handle.is_finished() {
               let _ = handle.join();
             } else {
-              self.enqueue_retiring(vec![RetiringWorker::new(
+              let retiring = RetiringWorker::new(
                 None,
                 vec![WorkerIoThread::StderrDrain(handle)],
-                None,
-              )]);
+                in_flight.take_permit(),
+              );
+              let retire_deadline = deadline_at.min(Instant::now() + EXIT_GRACE);
+              let (reaped, reclaimed_permit) =
+                self.try_retire_bounded_reclaim_permit(retiring, retire_deadline);
+              if reaped {
+                in_flight.restore_permit(reclaimed_permit);
+              } else if Instant::now() >= deadline_at {
+                return Err(CheckoutError::Timeout);
+              } else {
+                return Err(CheckoutError::Failed(
+                  "idle parser worker stderr drain failed to settle".to_string(),
+                ));
+              }
             }
           }
         }
@@ -435,8 +438,12 @@ impl ParserWorkerPool {
             self.try_retire_bounded_reclaim_permit(retiring, retire_deadline);
           if reaped {
             in_flight.restore_permit(reclaimed_permit);
+          } else if Instant::now() >= deadline_at {
+            return Err(CheckoutError::Timeout);
           } else {
-            return Err("idle parser worker failed to retire".to_string());
+            return Err(CheckoutError::Failed(
+              "idle parser worker failed to retire".to_string(),
+            ));
           }
         }
       }
