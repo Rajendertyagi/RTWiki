@@ -148,8 +148,6 @@ export type BackendRestoreState = 'starting' | 'running' | 'succeeded' | 'failed
 
 export type RestoreWorkerState = 'open' | 'closed' | 'reopened' | 'unknown'
 
-/** Backend state only (no frontend sentinels). */
-export type BackendOnlyRestoreState = BackendRestoreState
 /** Stored state may include frontend outcome-unknown sentinel. */
 export type RestoreState = BackendRestoreState | 'outcome-unknown'
 

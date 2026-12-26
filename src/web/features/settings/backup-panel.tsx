@@ -166,13 +166,11 @@ export function BackupPanel(): JSX.Element {
   }
 
   /**
-   * The one irreversible action in the app.
+   * Starts a restore through the shared `useRestoreOperation` store.
    *
-   * The success message is shown from the response alone and deliberately not
-   * re-fetched afterwards: the server has begun shutting down by the time it
-   * replies, so anything that waited on a second request would be racing the
-   * process it is talking to. There is no relaunch -- nothing in this codebase
-   * respawns the server -- so the user is simply told to reopen RTWiki.
+   * Status transitions and recovery banners are owned exclusively by
+   * `RestoreStatusBanner` in `App.tsx`; this handler only surfaces immediate
+   * pre-acceptance refusals that clear before polling begins.
    */
   async function handleConfirmRestore(): Promise<void> {
     if (confirming === null) return
@@ -185,11 +183,15 @@ export function BackupPanel(): JSX.Element {
     const refusal = await restore.start(confirming.filename, token)
     setConfirming(null)
     if (refusal === null) return
-    setProblem(
-      refusal === 'restore-in-progress' || refusal === 'duplicate-operation'
-        ? UI_TEXT.backupRestoreAlreadyRunning
-        : UI_TEXT.backupRestoreRefused
-    )
+    if (refusal === 'restore-in-progress' || refusal === 'duplicate-operation') {
+      setProblem(UI_TEXT.backupRestoreAlreadyRunning)
+    } else if (refusal === 'restore-not-ready') {
+      setProblem(UI_TEXT.restoreBlocked)
+    } else if (refusal === 'invalid-shutdown-token' || refusal === 'restore-history-unavailable' || refusal === 'admission-closed') {
+      setProblem(UI_TEXT.backupFailedUnavailable)
+    } else {
+      setProblem(UI_TEXT.backupRestoreRefused)
+    }
   }
 
   if (overview === null) {
