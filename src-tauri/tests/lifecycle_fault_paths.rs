@@ -439,3 +439,183 @@ async fn production_lifecycle_defers_pending_listener_and_classifies_listener_fa
     "non-Clean exit must preserve clean-exit marker for next-run reporting"
   );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn shutdown_marker_deletion_failure_classifies_exit_as_recoverable() {
+  let temp = common::TempDir::new();
+  let data_dir = temp.join("data");
+  let log_dir = temp.join("logs");
+  std::fs::create_dir_all(&data_dir).expect("data dir");
+  std::fs::create_dir_all(&log_dir).expect("log dir");
+
+  let db_path = data_dir.join("rtwiki.sqlite");
+  let logger = create_logger(log_dir.join("rtwiki.log"), LoggerOptions::default());
+  let worker = Arc::new(
+    DbWorker::start(db_path, data_dir.join("attachments"), logger.clone())
+      .await
+      .expect("start real DbWorker"),
+  );
+  let parser_pool = Arc::new(ParserWorkerPool::with_exe(PathBuf::from("unused"), 1));
+
+  let mut opts = LifecycleOptions::new(data_dir.clone(), Arc::clone(&worker), logger, HOST, 0);
+  opts.existing_instance_probe = Some(ExistingInstanceProbe::Free);
+  opts.schedule_check_interval = Some(Duration::from_secs(60));
+  opts.schedule_kickoff = Some(Duration::from_secs(60));
+  opts.parser_in_flight_rx = Some(parser_pool.subscribe_in_flight());
+  opts.retire_parser_pool = Some({
+    let pool = Arc::clone(&parser_pool);
+    Arc::new(move |timeout| {
+      let pool = Arc::clone(&pool);
+      Box::pin(async move { pool.retire(timeout).await })
+    })
+  });
+  let restore_gate = RestoreGate::new();
+  opts.backup_gate = Some(BackupGate::with_restore_gate(restore_gate.clone()));
+  opts.restore_gate = Some(restore_gate);
+
+  let lifecycle = match Lifecycle::start(opts).await.expect("lifecycle starts") {
+    StartupOutcome::Started { lifecycle, .. } => *lifecycle,
+    StartupOutcome::ExistingInstance { url } => panic!("unexpected existing instance: {url}"),
+  };
+  lifecycle.mark_listener_ready();
+
+  // Replace the clean-exit marker file with a directory so `std::fs::remove_file`
+  // fails deterministically on both Windows and Unix during shutdown.
+  let marker = data_dir.join(CLEAN_EXIT_MARKER_FILENAME);
+  assert!(marker.is_file(), "clean-exit marker written when ready");
+  std::fs::remove_file(&marker).expect("remove marker file");
+  std::fs::create_dir_all(&marker).expect("create blocking directory at marker path");
+
+  let finished = lifecycle
+    .request_shutdown(ShutdownAction::Quit, Duration::from_secs(10))
+    .await;
+  match finished {
+    ShutdownWait::Finished(outcome) => {
+      assert_eq!(outcome.action, ShutdownAction::Quit);
+      assert_eq!(
+        outcome.exit_class,
+        ShutdownExitClass::Recoverable,
+        "genuine clean-exit marker deletion failure must classify as Recoverable: {outcome:?}"
+      );
+      assert!(
+        outcome
+          .detail
+          .as_deref()
+          .is_some_and(|d| d.contains("clean-exit marker deletion failed")),
+        "expected marker deletion failure detail, got {:?}",
+        outcome.detail
+      );
+    }
+    other => panic!("expected Finished(Recoverable), got {other:?}"),
+  }
+  assert!(worker.is_shutdown());
+  assert!(parser_pool.is_reaper_terminated());
+  assert!(parser_pool.is_fully_retired());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_shutdown_requests_converge_and_upgrade_stop_server_to_quit() {
+  let temp = common::TempDir::new();
+  let data_dir = temp.join("data");
+  let log_dir = temp.join("logs");
+  std::fs::create_dir_all(&data_dir).expect("data dir");
+  std::fs::create_dir_all(&log_dir).expect("log dir");
+
+  let db_path = data_dir.join("rtwiki.sqlite");
+  let logger = create_logger(log_dir.join("rtwiki.log"), LoggerOptions::default());
+  let worker = Arc::new(
+    DbWorker::start(db_path, data_dir.join("attachments"), logger.clone())
+      .await
+      .expect("start real DbWorker"),
+  );
+  let parser_pool = Arc::new(ParserWorkerPool::with_exe(PathBuf::from("unused"), 1));
+  let (entered_tx, entered_rx) = tokio::sync::oneshot::channel::<()>();
+  let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
+  let entered_tx = Arc::new(tokio::sync::Mutex::new(Some(entered_tx)));
+  let release_rx = Arc::new(tokio::sync::Mutex::new(Some(release_rx)));
+  let stop_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+  let stop_calls_hook = Arc::clone(&stop_calls);
+  let stop_accepting: StopAccepting = Arc::new(move || {
+    let entered_tx = Arc::clone(&entered_tx);
+    let release_rx = Arc::clone(&release_rx);
+    let stop_calls_hook = Arc::clone(&stop_calls_hook);
+    Box::pin(async move {
+      stop_calls_hook.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+      if let Some(tx) = entered_tx.lock().await.take() {
+        let _ = tx.send(());
+      }
+      if let Some(rx) = release_rx.lock().await.take() {
+        let _ = rx.await;
+      }
+      ListenerStopResult::ok()
+    })
+  });
+
+  let mut opts = LifecycleOptions::new(data_dir.clone(), Arc::clone(&worker), logger, HOST, 0);
+  opts.existing_instance_probe = Some(ExistingInstanceProbe::Free);
+  opts.schedule_check_interval = Some(Duration::from_secs(60));
+  opts.schedule_kickoff = Some(Duration::from_secs(60));
+  opts.stop_accepting = Some(stop_accepting);
+  opts.parser_in_flight_rx = Some(parser_pool.subscribe_in_flight());
+  opts.retire_parser_pool = Some({
+    let pool = Arc::clone(&parser_pool);
+    Arc::new(move |timeout| {
+      let pool = Arc::clone(&pool);
+      Box::pin(async move { pool.retire(timeout).await })
+    })
+  });
+  let restore_gate = RestoreGate::new();
+  opts.backup_gate = Some(BackupGate::with_restore_gate(restore_gate.clone()));
+  opts.restore_gate = Some(restore_gate);
+
+  let lifecycle = Arc::new(
+    match Lifecycle::start(opts).await.expect("lifecycle starts") {
+      StartupOutcome::Started { lifecycle, .. } => *lifecycle,
+      StartupOutcome::ExistingInstance { url } => panic!("unexpected existing instance: {url}"),
+    },
+  );
+  lifecycle.mark_listener_ready();
+
+  // Fire concurrent StopServer + Quit + Quit requests while listener drain is held.
+  let l1 = Arc::clone(&lifecycle);
+  let t1 = tokio::spawn(async move {
+    l1.request_shutdown(ShutdownAction::StopServer, Duration::from_secs(10))
+      .await
+  });
+  tokio::time::timeout(Duration::from_secs(5), entered_rx)
+    .await
+    .expect("listener stop entered")
+    .expect("entered signal");
+
+  let l2 = Arc::clone(&lifecycle);
+  let t2 = tokio::spawn(async move {
+    l2.request_shutdown(ShutdownAction::Quit, Duration::from_secs(10))
+      .await
+  });
+  let l3 = Arc::clone(&lifecycle);
+  let t3 = tokio::spawn(async move {
+    l3.request_shutdown(ShutdownAction::Quit, Duration::from_secs(10))
+      .await
+  });
+
+  release_tx.send(()).expect("release listener stop");
+  let (r1, r2, r3) = tokio::join!(t1, t2, t3);
+  for res in [r1.expect("t1"), r2.expect("t2"), r3.expect("t3")] {
+    match res {
+      ShutdownWait::Finished(outcome) => {
+        assert_eq!(outcome.action, ShutdownAction::Quit);
+        assert_eq!(outcome.exit_class, ShutdownExitClass::Clean);
+      }
+      other => panic!("expected converged Finished(Quit, Clean), got {other:?}"),
+    }
+  }
+  assert_eq!(
+    stop_calls.load(std::sync::atomic::Ordering::SeqCst),
+    1,
+    "concurrent shutdown requests must execute listener teardown exactly once"
+  );
+  assert!(worker.is_shutdown());
+  assert!(parser_pool.is_reaper_terminated());
+  assert!(parser_pool.is_fully_retired());
+  assert!(!data_dir.join(CLEAN_EXIT_MARKER_FILENAME).exists());
+}

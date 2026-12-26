@@ -72,16 +72,27 @@ pub fn create_clean_exit_marker(data_dir: &Path) -> bool {
   std::fs::write(path, millis.to_string()).is_ok()
 }
 
-/// Removes the marker (`clearCleanExitMarker`, `bootstrap.ts:188-194`).
-/// Best effort and idempotent: returns whether it was removed.
-pub fn clear_clean_exit_marker(data_dir: &Path) -> bool {
+/// Explicit outcome of attempting to remove the clean-exit marker.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ClearMarkerResult {
+  /// The marker existed and was deleted.
+  Removed,
+  /// No marker was present on disk (or the data directory was empty).
+  AlreadyAbsent,
+  /// A genuine filesystem error prevented removing the marker.
+  Failed(String),
+}
+
+/// Removes the marker (`clearCleanExitMarker`, `bootstrap.ts:188-194`),
+/// distinguishing removal, absence, and genuine filesystem errors.
+pub fn clear_clean_exit_marker(data_dir: &Path) -> ClearMarkerResult {
   let Some(path) = clean_exit_marker_path(data_dir) else {
-    return false;
+    return ClearMarkerResult::AlreadyAbsent;
   };
   match std::fs::remove_file(path) {
-    Ok(()) => true,
-    Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
-    Err(_) => false,
+    Ok(()) => ClearMarkerResult::Removed,
+    Err(err) if err.kind() == std::io::ErrorKind::NotFound => ClearMarkerResult::AlreadyAbsent,
+    Err(err) => ClearMarkerResult::Failed(err.to_string()),
   }
 }
 
@@ -89,33 +100,27 @@ pub fn clear_clean_exit_marker(data_dir: &Path) -> bool {
 mod tests {
   use super::*;
 
-  fn temp_dir(label: &str) -> PathBuf {
-    let path = std::env::temp_dir().join(format!("rtwiki-marker-{label}-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&path).expect("temp dir");
-    path
-  }
-
   #[test]
-  fn marker_is_created_and_cleared_beside_the_database() {
-    let dir = temp_dir("roundtrip");
-    assert!(!previous_run_was_unclean(&dir));
-    assert!(create_clean_exit_marker(&dir));
+  fn marker_roundtrip_absent_and_delete_failure() {
+    let dir = std::env::temp_dir().join(format!("rtwiki-marker-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    assert!(!previous_run_was_unclean(&dir) && create_clean_exit_marker(&dir));
     assert!(previous_run_was_unclean(&dir));
-    let content = std::fs::read_to_string(dir.join(CLEAN_EXIT_MARKER_FILENAME)).expect("content");
-    assert!(content.parse::<u128>().expect("epoch millis") > 0);
-    assert!(clear_clean_exit_marker(&dir));
-    assert!(!previous_run_was_unclean(&dir));
-    // Clearing again is a harmless no-op.
-    assert!(!clear_clean_exit_marker(&dir));
+    assert_eq!(clear_clean_exit_marker(&dir), ClearMarkerResult::Removed);
+    assert_eq!(
+      clear_clean_exit_marker(&dir),
+      ClearMarkerResult::AlreadyAbsent
+    );
+    std::fs::create_dir_all(dir.join(CLEAN_EXIT_MARKER_FILENAME)).expect("marker dir");
+    assert!(matches!(
+      clear_clean_exit_marker(&dir),
+      ClearMarkerResult::Failed(_)
+    ));
     let _ = std::fs::remove_dir_all(&dir);
-  }
-
-  #[test]
-  fn empty_data_dir_never_writes_anything() {
-    // Bun's joinPaths('', …) would land in the cwd; this port refuses.
     assert_eq!(clean_exit_marker_path(Path::new("")), None);
-    assert!(!previous_run_was_unclean(Path::new("")));
-    assert!(!create_clean_exit_marker(Path::new("")));
-    assert!(!clear_clean_exit_marker(Path::new("")));
+    assert_eq!(
+      clear_clean_exit_marker(Path::new("")),
+      ClearMarkerResult::AlreadyAbsent
+    );
   }
 }

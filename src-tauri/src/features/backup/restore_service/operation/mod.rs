@@ -18,6 +18,7 @@ pub(crate) use lifecycle::{
 #[cfg(test)]
 pub(crate) use lifecycle::{finish_restore_operation_on, install_terminal_write_hook};
 pub use recovery::reconcile_interrupted_restore;
+pub(crate) use recovery::reconcile_interrupted_restore_with_shutdown;
 #[cfg(test)]
 pub(crate) use registry::is_history_unavailable;
 pub(crate) use registry::record_completed_status;

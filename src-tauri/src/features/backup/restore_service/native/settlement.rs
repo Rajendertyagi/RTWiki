@@ -3,8 +3,8 @@ use super::super::file_ops::RestoreFileOps;
 use super::super::gate::{restore_gate, RestoreAdmission};
 use super::super::operation::{
   accept_restore_operation_with_lease, finish_restore_operation_with_lease,
-  reconcile_interrupted_restore, BeginRestoreError, JournalWorkerState, RestoreOperation,
-  RestoreSettlement, RestoreStage,
+  reconcile_interrupted_restore_with_shutdown, BeginRestoreError, JournalWorkerState,
+  RestoreOperation, RestoreSettlement, RestoreStage,
 };
 use super::super::types::{
   unique_pre_restore_path, RestoreFailure, RestoreOutcome, RESTORE_FENCED_CLOSE_DEADLINE,
@@ -325,11 +325,15 @@ pub(crate) async fn native_restore_task(
       // reconciliation after dropping any remaining lease handle.
       let _ = reply_tx.send(Err(err));
       drop(lease);
-      let _ = reconcile_interrupted_restore(restore_gate(), &operation, Some(&worker)).await;
+      let _ = reconcile_interrupted_restore_with_shutdown(
+        restore_gate(),
+        &operation,
+        Some(&worker),
+        Some(&shutdown_intent),
+      )
+      .await;
       if restore_gate().is_settlement_owned_by(&operation) {
         restore_gate().mark_reconcile_pending(&operation);
-        shutdown_intent.request(ShutdownAction::StopServer);
-      } else if worker.is_shutdown() {
         shutdown_intent.request(ShutdownAction::StopServer);
       }
       return;
@@ -415,7 +419,8 @@ pub(crate) async fn native_restore_task(
     drop(lease);
     return;
   }
-  restore_gate().settle_and_release(effective.clone());
+  // Request shutdown strictly BEFORE releasing restore ownership or the backup
+  // lease so no new backup can be admitted in the gap.
   if !matches!(
     effective,
     RestoreSettlement::Finished(RestoreOutcome::Err(_))
@@ -423,6 +428,7 @@ pub(crate) async fn native_restore_task(
   {
     shutdown_intent.request(ShutdownAction::StopServer);
   }
+  restore_gate().settle_and_release(effective.clone());
   drop(lease);
   operation.complete(effective);
 }
@@ -435,7 +441,13 @@ async fn reconcile_lost_lease_settlement(
   logger: &SharedLogger,
   shutdown_intent: &Arc<ShutdownIntent>,
 ) {
-  let effective = reconcile_interrupted_restore(restore_gate(), operation, Some(worker)).await;
+  let effective = reconcile_interrupted_restore_with_shutdown(
+    restore_gate(),
+    operation,
+    Some(worker),
+    Some(shutdown_intent),
+  )
+  .await;
   if matches!(effective, RestoreSettlement::NeedsRecovery { .. }) {
     logger.error(
       "Restore needs recovery",
@@ -444,12 +456,6 @@ async fn reconcile_lost_lease_settlement(
   }
   if restore_gate().is_settlement_owned_by(operation) {
     restore_gate().mark_reconcile_pending(operation);
-    shutdown_intent.request(ShutdownAction::StopServer);
-  } else if !matches!(
-    effective,
-    RestoreSettlement::Finished(RestoreOutcome::Err(_))
-  ) || worker.is_shutdown()
-  {
     shutdown_intent.request(ShutdownAction::StopServer);
   }
 }

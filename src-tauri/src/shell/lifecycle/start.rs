@@ -113,7 +113,15 @@ impl Lifecycle {
         &[("event", json!("startup_unclean_previous_run"))],
       );
       // Report once, then clear so later clean starts do not repeat it.
-      markers::clear_clean_exit_marker(&data_dir);
+      if let markers::ClearMarkerResult::Failed(err) = markers::clear_clean_exit_marker(&data_dir) {
+        logger.warn(
+          "Failed to clear previous clean-exit marker during startup",
+          &[
+            ("event", json!("startup_marker_delete_failed")),
+            ("error", json!(err)),
+          ],
+        );
+      }
     }
 
     // 4. Leftover backup `.partial` files.

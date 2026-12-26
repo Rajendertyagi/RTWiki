@@ -341,3 +341,61 @@ async fn shutdown_before_admission_claim_writes_no_accepted_row() {
   barrier.commit();
   assert!(worker.close(Duration::from_secs(10)).await.closed);
 }
+
+/// Abnormal recovery reconciliation must request shutdown strictly BEFORE
+/// releasing restore ownership (`GatePhase::Idle`) or dropping the backup lease.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn abnormal_reconciliation_requests_shutdown_before_releasing_ownership() {
+  use crate::core::shutdown_intent::{ShutdownAction, ShutdownIntent};
+  use crate::features::backup::restore_service::operation::reconcile_interrupted_restore_with_shutdown;
+
+  let _guard = NATIVE_TEST_LOCK.lock().await;
+  let (dir, worker) = fixture("shutdown-before-release").await;
+  let gate = RestoreGate::new();
+  let operation = RestoreOperation::with_id(dir.path().to_path_buf(), operation_id());
+  let _permit = gate
+    .try_acquire(Arc::clone(&worker), Arc::clone(&operation))
+    .expect("admitted");
+  accept_restore_operation(
+    &gate,
+    &worker,
+    dir.path().to_path_buf(),
+    &operation,
+    Some("rtwiki-backup-daily".to_string()),
+  )
+  .await
+  .expect("accepted row persisted");
+
+  let shutdown_intent = Arc::new(ShutdownIntent::new());
+  let observed_shutdown_on_idle = Arc::new(std::sync::atomic::AtomicBool::new(false));
+  let mut phase_rx = gate.phase_rx();
+  let intent_watch = Arc::clone(&shutdown_intent);
+  let observed_watch = Arc::clone(&observed_shutdown_on_idle);
+  let watcher = tokio::spawn(async move {
+    while phase_rx.changed().await.is_ok() {
+      if matches!(*phase_rx.borrow(), GatePhase::Idle { .. }) {
+        observed_watch.store(
+          intent_watch.snapshot().action == Some(ShutdownAction::StopServer),
+          std::sync::atomic::Ordering::SeqCst,
+        );
+        break;
+      }
+    }
+  });
+
+  let settled = reconcile_interrupted_restore_with_shutdown(
+    &gate,
+    &operation,
+    Some(&worker),
+    Some(&shutdown_intent),
+  )
+  .await;
+  assert!(matches!(settled, RestoreSettlement::NeedsRecovery { .. }));
+  watcher.await.expect("phase watcher");
+  assert!(
+    observed_shutdown_on_idle.load(std::sync::atomic::Ordering::SeqCst),
+    "ShutdownIntent::StopServer must already be requested before GatePhase transitions to Idle"
+  );
+  assert!(worker.is_shutdown());
+  assert!(!gate.is_settlement_owned());
+}

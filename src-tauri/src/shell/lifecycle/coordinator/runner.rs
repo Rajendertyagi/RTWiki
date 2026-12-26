@@ -412,8 +412,25 @@ fn classify_and_apply_marker(
       .unwrap_or_else(|poison| poison.into_inner());
     *owned = true;
     if clean {
-      markers::clear_clean_exit_marker(&inner.data_dir);
-      ShutdownExitClass::Clean
+      match markers::clear_clean_exit_marker(&inner.data_dir) {
+        markers::ClearMarkerResult::Removed | markers::ClearMarkerResult::AlreadyAbsent => {
+          ShutdownExitClass::Clean
+        }
+        markers::ClearMarkerResult::Failed(err) => {
+          let msg = format!("clean-exit marker deletion failed: {err}");
+          inner.logger.warn(
+            "Clean-exit marker deletion failed: classifying shutdown as recoverable",
+            &[
+              ("event", json!("shutdown_marker_delete_failed")),
+              ("error", json!(err)),
+            ],
+          );
+          if detail.is_none() {
+            detail = Some(msg);
+          }
+          ShutdownExitClass::Recoverable
+        }
+      }
     } else {
       inner.logger.warn(
         "Keeping the clean-exit marker: shutdown finished as recoverable",
