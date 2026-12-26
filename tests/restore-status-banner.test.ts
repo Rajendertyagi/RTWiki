@@ -1,0 +1,421 @@
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'bun:test'
+import { createElement } from 'react'
+import { RestoreStatusBanner } from '../src/web/features/backup/restore-status-banner.js'
+import { BackupPanel } from '../src/web/features/settings/backup-panel.js'
+import { __resetRestoreOperationForTests } from '../src/web/hooks/use-restore-operation.js'
+import type { RestoreOperation, StartupRecoveryPayload } from '../src/web/services/backup-api.js'
+import { sharedDom } from './utils/dom-harness.js'
+
+let dom: ReturnType<typeof sharedDom>
+const globals = globalThis as unknown as Record<string, unknown>
+const realFetch = globalThis.fetch
+const realEvent = globalThis.Event
+const realMouseEvent = globalThis.MouseEvent
+const realNavigator = globalThis.navigator
+const realActEnvironment = globals.IS_REACT_ACT_ENVIRONMENT
+const realConsoleError = console.error
+
+const BANNER_TEST_IDS = [
+  'restore-startup-checking',
+  'restore-startup-recovery',
+  'restore-startup-blocked',
+  'restore-status-unavailable',
+  'backup-restore-running',
+  'backup-restored',
+  'backup-restore-needs-recovery',
+  'backup-restore-outcome-unknown',
+  'backup-restore-failed'
+] as const
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json' }
+  })
+}
+
+function backupOverview(): unknown {
+  return {
+    backups: [],
+    settings: {
+      slots: {
+        daily: { enabled: true, intervalHours: 24, lastRunAt: null },
+        weekly: { enabled: true, intervalHours: 168, lastRunAt: null },
+        monthly: { enabled: true, intervalHours: 720, lastRunAt: null }
+      }
+    },
+    due: [],
+    filenames: {
+      daily: 'rtwiki-backup-daily',
+      weekly: 'rtwiki-backup-weekly',
+      monthly: 'rtwiki-backup-monthly'
+    }
+  }
+}
+
+const baseOp: RestoreOperation = {
+  operationId: 'op-1',
+  stage: 'copying_candidate',
+  state: 'running',
+  candidateFilename: 'rtwiki-backup-daily',
+  preRestoreFilename: null,
+  workerState: 'open',
+  updatedAt: '2026-12-26T00:00:00.000Z',
+  detail: null
+}
+
+const startupRecoveryPayload: StartupRecoveryPayload = {
+  kind: 'interrupted_restore',
+  detail: 'Database swap was interrupted',
+  dataDir: 'D:\\Temp\\RTWiki\\data',
+  preservedFilename: 'pre-restore-backup'
+}
+
+async function actEnvironment(): Promise<{
+  act: <T>(cb: () => T | Promise<T>) => Promise<T>
+}> {
+  const React = await import('react')
+  return {
+    act: (React as unknown as { act: <T>(cb: () => T | Promise<T>) => Promise<T> }).act
+  }
+}
+
+async function flush(): Promise<void> {
+  const { act } = await actEnvironment()
+  await act(async () => {
+    for (let i = 0; i < 8; i += 1) await Promise.resolve()
+  })
+}
+
+async function mountTogether(
+  bannerProps: Parameters<typeof RestoreStatusBanner>[0]
+): Promise<{ container: HTMLElement; cleanup: () => Promise<void> }> {
+  const { act } = await actEnvironment()
+  const { MantineProvider } = await import('@mantine/core')
+  const { createRoot } = await import('react-dom/client')
+  const container = dom.window.document.createElement('div')
+  dom.window.document.body.appendChild(container)
+  const root = createRoot(container)
+  await act(async () => {
+    root.render(
+      createElement(
+        MantineProvider,
+        { env: 'test' },
+        createElement(
+          'div',
+          null,
+          createElement(RestoreStatusBanner, bannerProps),
+          createElement(BackupPanel)
+        )
+      )
+    )
+  })
+  await flush()
+  return {
+    container,
+    cleanup: async () => {
+      await act(async () => {
+        root.unmount()
+      })
+      container.remove()
+    }
+  }
+}
+
+function visibleBannerIds(container: HTMLElement): string[] {
+  return BANNER_TEST_IDS.filter(
+    (id) => container.querySelector(`[data-testid="${id}"]`) !== null
+  )
+}
+
+beforeAll(() => {
+  dom = sharedDom()
+  globals.Event = dom.window.Event
+  globals.MouseEvent = dom.window.MouseEvent
+  globals.navigator = dom.window.navigator
+  globals.IS_REACT_ACT_ENVIRONMENT = true
+  globals.requestAnimationFrame = (cb: FrameRequestCallback): number =>
+    dom.window.setTimeout(() => cb(Date.now()), 0) as unknown as number
+  globals.cancelAnimationFrame = (id: number): void => dom.window.clearTimeout(id)
+  console.error = () => {}
+})
+
+afterAll(() => {
+  globalThis.fetch = realFetch
+  globalThis.Event = realEvent
+  globalThis.MouseEvent = realMouseEvent
+  globalThis.navigator = realNavigator
+  globals.IS_REACT_ACT_ENVIRONMENT = realActEnvironment
+  delete globals.requestAnimationFrame
+  delete globals.cancelAnimationFrame
+  console.error = realConsoleError
+})
+
+beforeEach(() => {
+  __resetRestoreOperationForTests()
+  dom.window.document.body.innerHTML = ''
+  globalThis.fetch = ((input: RequestInfo | URL) => {
+    const url = String(input)
+    if (url === '/api/backup') return Promise.resolve(jsonResponse(backupOverview()))
+    if (url.startsWith('/api/backup/restore/status')) {
+      return Promise.resolve(
+        jsonResponse({ operation: null, restoreReady: true, bootId: 'test-boot' })
+      )
+    }
+    return Promise.reject(new Error(`unexpected fetch: ${url}`))
+  }) as typeof fetch
+})
+
+afterEach(() => {
+  __resetRestoreOperationForTests()
+})
+
+describe('RestoreStatusBanner + BackupPanel single-banner contract', () => {
+  const cases: {
+    name: string
+    props: Omit<Parameters<typeof RestoreStatusBanner>[0], 'onRetry'>
+    expectedBanner: string | null
+    hasRetry?: boolean
+    hasStaleBadge?: boolean
+  }[] = [
+    {
+      name: 'checking',
+      props: {
+        operation: null,
+        startupOutcome: 'checking',
+        startupRecovery: null,
+        restoreReady: false,
+        statusUnavailable: false,
+        reconciling: false
+      },
+      expectedBanner: 'restore-startup-checking',
+      hasRetry: false
+    },
+    {
+      name: 'blocked without operation',
+      props: {
+        operation: null,
+        startupOutcome: 'blocked',
+        startupRecovery: null,
+        restoreReady: false,
+        statusUnavailable: false,
+        reconciling: false
+      },
+      expectedBanner: 'restore-startup-blocked',
+      hasRetry: true
+    },
+    {
+      name: 'blocked in browser mode with retained operation shows stale badge',
+      props: {
+        operation: baseOp,
+        startupOutcome: 'blocked',
+        startupRecovery: null,
+        restoreReady: false,
+        statusUnavailable: false,
+        reconciling: false
+      },
+      expectedBanner: 'restore-startup-blocked',
+      hasRetry: true,
+      hasStaleBadge: true
+    },
+    {
+      name: 'startupRecovery',
+      props: {
+        operation: null,
+        startupOutcome: 'blocked',
+        startupRecovery: startupRecoveryPayload,
+        restoreReady: false,
+        statusUnavailable: false,
+        reconciling: false
+      },
+      expectedBanner: 'restore-startup-recovery',
+      hasRetry: false
+    },
+    {
+      name: 'starting',
+      props: {
+        operation: { ...baseOp, state: 'starting', stage: 'accepted' },
+        startupOutcome: 'ready',
+        startupRecovery: null,
+        restoreReady: false,
+        statusUnavailable: false,
+        reconciling: false
+      },
+      expectedBanner: 'backup-restore-running',
+      hasRetry: false
+    },
+    {
+      name: 'running',
+      props: {
+        operation: baseOp,
+        startupOutcome: 'ready',
+        startupRecovery: null,
+        restoreReady: false,
+        statusUnavailable: false,
+        reconciling: false
+      },
+      expectedBanner: 'backup-restore-running',
+      hasRetry: false
+    },
+    {
+      name: 'statusUnavailable on active op',
+      props: {
+        operation: baseOp,
+        startupOutcome: 'ready',
+        startupRecovery: null,
+        restoreReady: false,
+        statusUnavailable: true,
+        reconciling: false
+      },
+      expectedBanner: 'restore-status-unavailable',
+      hasRetry: true
+    },
+    {
+      name: 'succeeded',
+      props: {
+        operation: { ...baseOp, state: 'succeeded', stage: 'succeeded' },
+        startupOutcome: 'ready',
+        startupRecovery: null,
+        restoreReady: false,
+        statusUnavailable: false,
+        reconciling: false
+      },
+      expectedBanner: 'backup-restored',
+      hasRetry: false
+    },
+    {
+      name: 'needs_recovery',
+      props: {
+        operation: { ...baseOp, state: 'needs_recovery', stage: 'needs_recovery', detail: 'check disk' },
+        startupOutcome: 'ready',
+        startupRecovery: null,
+        restoreReady: false,
+        statusUnavailable: false,
+        reconciling: false
+      },
+      expectedBanner: 'backup-restore-needs-recovery',
+      hasRetry: false
+    },
+    {
+      name: 'outcome-unknown while reconciling hides Retry',
+      props: {
+        operation: {
+          operationId: 'op-unk',
+          stage: 'unknown',
+          state: 'outcome-unknown',
+          candidateFilename: null,
+          preRestoreFilename: null,
+          workerState: 'unknown',
+          updatedAt: null,
+          detail: null
+        },
+        startupOutcome: 'ready',
+        startupRecovery: null,
+        restoreReady: false,
+        statusUnavailable: false,
+        reconciling: true
+      },
+      expectedBanner: 'backup-restore-outcome-unknown',
+      hasRetry: false
+    },
+    {
+      name: 'outcome-unknown after reconcile exhaustion shows Retry',
+      props: {
+        operation: {
+          operationId: 'op-unk',
+          stage: 'unknown',
+          state: 'outcome-unknown',
+          candidateFilename: null,
+          preRestoreFilename: null,
+          workerState: 'unknown',
+          updatedAt: null,
+          detail: null
+        },
+        startupOutcome: 'ready',
+        startupRecovery: null,
+        restoreReady: false,
+        statusUnavailable: false,
+        reconciling: false
+      },
+      expectedBanner: 'backup-restore-outcome-unknown',
+      hasRetry: true
+    },
+    {
+      name: 'failed with open worker and restoreReady=false shows Retry',
+      props: {
+        operation: { ...baseOp, state: 'failed', stage: 'failed', workerState: 'open' },
+        startupOutcome: 'ready',
+        startupRecovery: null,
+        restoreReady: false,
+        statusUnavailable: false,
+        reconciling: false
+      },
+      expectedBanner: 'backup-restore-failed',
+      hasRetry: true
+    },
+    {
+      name: 'failed with reopened worker and restoreReady=true hides Retry',
+      props: {
+        operation: { ...baseOp, state: 'failed', stage: 'failed', workerState: 'reopened' },
+        startupOutcome: 'ready',
+        startupRecovery: null,
+        restoreReady: true,
+        statusUnavailable: false,
+        reconciling: false
+      },
+      expectedBanner: 'backup-restore-failed',
+      hasRetry: false
+    },
+    {
+      name: 'failed with closed worker hides Retry',
+      props: {
+        operation: { ...baseOp, state: 'failed', stage: 'failed', workerState: 'closed' },
+        startupOutcome: 'ready',
+        startupRecovery: null,
+        restoreReady: false,
+        statusUnavailable: false,
+        reconciling: false
+      },
+      expectedBanner: 'backup-restore-failed',
+      hasRetry: false
+    },
+    {
+      name: 'idle ready renders no banner',
+      props: {
+        operation: null,
+        startupOutcome: 'ready',
+        startupRecovery: null,
+        restoreReady: true,
+        statusUnavailable: false,
+        reconciling: false
+      },
+      expectedBanner: null
+    }
+  ]
+
+  for (const tc of cases) {
+    it(tc.name, async () => {
+      const m = await mountTogether({ ...tc.props, onRetry: () => {} })
+      try {
+        const shown = visibleBannerIds(m.container)
+        expect(shown.length).toBeLessThanOrEqual(1)
+        if (tc.expectedBanner) {
+          expect(shown).toEqual([tc.expectedBanner])
+        } else {
+          expect(shown).toEqual([])
+        }
+        if (typeof tc.hasRetry === 'boolean') {
+          const banner = tc.expectedBanner
+            ? m.container.querySelector(`[data-testid="${tc.expectedBanner}"]`)
+            : null
+          expect(banner?.textContent?.includes('Retry') ?? false).toBe(tc.hasRetry)
+        }
+        if (tc.hasStaleBadge) {
+          expect(m.container.querySelector('[data-testid="restore-stale-badge"]')).not.toBeNull()
+        }
+      } finally {
+        await m.cleanup()
+      }
+    })
+  }
+})

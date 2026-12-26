@@ -1,0 +1,168 @@
+import { useState } from 'react'
+import { Alert, Button, Group, Stack, Text } from '@mantine/core'
+import type { RestoreOperation, StartupRecoveryPayload } from '../../services/backup-api.js'
+import { isRecoverableOpenFailed } from '../../hooks/use-restore-operation.js'
+import { isNativeMode } from '../../services/native-bridge.js'
+import { UI_TEXT } from '../../config/index.js'
+
+interface RestoreStatusBannerProps {
+  operation: RestoreOperation | null
+  startupOutcome: 'checking' | 'ready' | 'blocked'
+  startupRecovery: StartupRecoveryPayload | null
+  restoreReady: boolean
+  statusUnavailable: boolean
+  reconciling: boolean
+  onRetry: () => Promise<void> | void
+}
+
+async function quitDesktop(): Promise<void> {
+  const { invoke } = await import('@tauri-apps/api/core')
+  await invoke('quit_application')
+}
+
+export function RestoreStatusBanner(props: RestoreStatusBannerProps): JSX.Element | null {
+  const { operation, startupOutcome, startupRecovery, restoreReady, statusUnavailable, reconciling, onRetry } = props
+  const [quitError, setQuitError] = useState<string | null>(null)
+  const native = isNativeMode()
+  const handleQuit = (): void => {
+    setQuitError(null)
+    void quitDesktop().catch((err: unknown) => {
+      setQuitError(err instanceof Error && err.message ? err.message : 'Could not quit RTWiki. Please close the window manually.')
+    })
+  }
+  const quitButton = native ? (
+    <Button size="xs" variant="light" color="red" onClick={handleQuit}>
+      {UI_TEXT.quitRtwiki ?? 'Quit RTWiki'}
+    </Button>
+  ) : null
+  const quitErrorText = quitError ? (
+    <Text size="xs" c="red" data-testid="restore-quit-error">
+      {quitError}
+    </Text>
+  ) : null
+
+  if (startupOutcome === 'checking') {
+    return (
+      <Alert color="blue" data-testid="restore-startup-checking">
+        <Group justify="space-between"><Text size="sm">{UI_TEXT.restoreChecking ?? 'Checking restore status…'}</Text></Group>
+      </Alert>
+    )
+  }
+
+  if (startupRecovery) {
+    return (
+      <Alert color="red" data-testid="restore-startup-recovery">
+        <Stack gap="xs">
+          <Text size="sm" fw={600}>{UI_TEXT.restoreRecoveryRequired ?? 'Restore recovery required'}</Text>
+          <Text size="sm">Kind: {startupRecovery.kind}</Text>
+          <Text size="sm">{startupRecovery.detail}</Text>
+          <Text size="sm">Data dir: {startupRecovery.dataDir}</Text>
+          {startupRecovery.preservedFilename ? <Text size="sm">Preserved: {startupRecovery.preservedFilename}</Text> : null}
+          <Group>{quitButton}</Group>
+          {quitErrorText}
+        </Stack>
+      </Alert>
+    )
+  }
+
+  if (startupOutcome === 'blocked') {
+    return (
+      <Alert color="red" data-testid="restore-startup-blocked">
+        <Stack gap="xs">
+          <Text size="sm">{UI_TEXT.restoreBlocked ?? 'Restore status is unavailable. RTWiki must not start a restore until status is known.'}</Text>
+          {operation && !native ? (
+            <Text size="xs" c="dimmed" data-testid="restore-stale-badge">
+              Stale / last known: {operation.operationId} ({operation.state})
+            </Text>
+          ) : operation ? (
+            <Text size="xs" c="dimmed">Last known: {operation.operationId} ({operation.state})</Text>
+          ) : null}
+          <Group>
+            <Button size="xs" variant="light" onClick={() => { void onRetry() }}>{UI_TEXT.restoreRetry ?? 'Retry'}</Button>
+          </Group>
+        </Stack>
+      </Alert>
+    )
+  }
+
+  if (!operation) return null
+
+  if (statusUnavailable && (operation.state === 'starting' || operation.state === 'running')) {
+    return (
+      <Alert color="orange" data-testid="restore-status-unavailable">
+        <Stack gap="xs">
+          <Text size="sm">{UI_TEXT.restoreStatusUnavailable ?? 'Restore status is unavailable. The last confirmed operation is still shown; restore stays disabled.'}</Text>
+          <Text size="xs">Operation: {operation.operationId} · stage: {operation.stage} · state: {operation.state}</Text>
+          <Group>
+            <Button size="xs" variant="light" onClick={() => { void onRetry() }}>{UI_TEXT.restoreRetry ?? 'Retry'}</Button>
+          </Group>
+        </Stack>
+      </Alert>
+    )
+  }
+
+  if (operation.state === 'starting' || operation.state === 'running') {
+    return (
+      <Alert color="yellow" data-testid="backup-restore-running">
+        <Text size="sm">{UI_TEXT.backupRestoreRunning.replace('{stage}', operation.stage)}</Text>
+      </Alert>
+    )
+  }
+
+  if (operation.state === 'succeeded') {
+    return (
+      <Alert color="green" data-testid="backup-restored">
+        <Stack gap="xs">
+          <Text size="sm">{UI_TEXT.backupRestoredReopen}</Text>
+          <Group>{quitButton}</Group>
+          {quitErrorText}
+        </Stack>
+      </Alert>
+    )
+  }
+
+  if (operation.state === 'needs_recovery') {
+    return (
+      <Alert color="red" data-testid="backup-restore-needs-recovery">
+        <Stack gap="xs">
+          <Text size="sm">{UI_TEXT.backupRestoreNeedsRecovery ?? 'Restore needs recovery. Do not retry restore.'}</Text>
+          {operation.detail ? <Text size="sm">{operation.detail}</Text> : null}
+          <Group>{quitButton}</Group>
+          {quitErrorText}
+        </Stack>
+      </Alert>
+    )
+  }
+
+  if (operation.state === 'outcome-unknown') {
+    return (
+      <Alert color="red" data-testid="backup-restore-outcome-unknown">
+        <Stack gap="xs">
+          <Text size="sm">{UI_TEXT.backupRestoreOutcomeUnknown}</Text>
+          {!reconciling ? <Text size="sm">{UI_TEXT.restoreRelaunchGuidance ?? 'Relaunch RTWiki or retry read-only status check.'}</Text> : null}
+          {!reconciling ? <Group><Button size="xs" variant="light" onClick={() => { void onRetry() }}>{UI_TEXT.restoreRetry ?? 'Retry'}</Button></Group> : null}
+        </Stack>
+      </Alert>
+    )
+  }
+
+  if (operation.state === 'failed') {
+    const recoverable = isRecoverableOpenFailed(operation, restoreReady)
+    const openWorker = operation.workerState === 'open' || operation.workerState === 'reopened'
+    return (
+      <Alert color="red" data-testid="backup-restore-failed">
+        <Stack gap="xs">
+          <Text size="sm">{UI_TEXT.backupRestoreFailed}</Text>
+          {operation.detail ? <Text size="sm">{operation.detail}</Text> : null}
+          <Group>
+            {openWorker && !restoreReady ? <Button size="xs" variant="light" onClick={() => { void onRetry() }}>{UI_TEXT.restoreRetry ?? 'Retry'}</Button> : null}
+            {!recoverable ? quitButton : null}
+          </Group>
+          {!recoverable ? quitErrorText : null}
+        </Stack>
+      </Alert>
+    )
+  }
+
+  return null
+}

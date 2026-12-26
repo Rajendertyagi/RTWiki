@@ -69,6 +69,7 @@ import {
 } from './features/workspace/workspace-session.js'
 import { usePagesController } from './hooks/use-pages-controller.js'
 import { useRestoreOperation } from './hooks/use-restore-operation.js'
+import { RestoreStatusBanner } from './features/backup/restore-status-banner.js'
 import { AppShellLayout } from './layout/app-shell.js'
 import { Sidebar } from './layout/sidebar.js'
 import { UtilityRail } from './layout/utility-rail.js'
@@ -1309,17 +1310,15 @@ export function App(): JSX.Element {
             </Alert>
           ) : null}
 
-          {restoreOperation.operation?.state === 'outcome-unknown' ? (
-            <Alert
-              icon={<IconAlertCircle size={16} />}
-              color="red"
-              variant="light"
-              title={UI_TEXT.errorTitle}
-              data-testid="restore-outcome-unknown"
-            >
-              {UI_TEXT.backupRestoreOutcomeUnknown}
-            </Alert>
-          ) : null}
+          <RestoreStatusBanner
+            operation={restoreOperation.operation}
+            startupOutcome={restoreOperation.startupOutcome}
+            startupRecovery={restoreOperation.startupRecovery}
+            restoreReady={restoreOperation.restoreReady}
+            statusUnavailable={restoreOperation.statusUnavailable}
+            reconciling={restoreOperation.reconciling}
+            onRetry={() => { void restoreOperation.retryReadOnlyStatus() }}
+          />
 
           {settingsOpen ? (
             <SettingsWorkspace

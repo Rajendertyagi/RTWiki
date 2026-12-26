@@ -6,7 +6,7 @@ import {
 } from '@rtwiki/shared/constants'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { UI_TEXT } from '../../config/index.js'
-import { isRestoreActive, useRestoreOperation } from '../../hooks/use-restore-operation.js'
+import { isRecoverableOpenFailed, useRestoreOperation } from '../../hooks/use-restore-operation.js'
 import {
   type BackupFailure,
   type BackupOverview,
@@ -70,8 +70,6 @@ export function BackupPanel(): JSX.Element {
   const [problem, setProblem] = useState<string | null>(null)
   const [confirming, setConfirming] = useState<BackupSlotFile | null>(null)
   const restore = useRestoreOperation()
-  /** True once this panel knows the restore ended without a normal failure. */
-  const reopened = restore.operation?.state === 'succeeded'
   /**
    * The last interval the server confirmed, per period.
    *
@@ -194,16 +192,6 @@ export function BackupPanel(): JSX.Element {
     )
   }
 
-  if (reopened) {
-    return (
-      <Stack gap="sm">
-        <Alert color="green" data-testid="backup-restored">
-          {UI_TEXT.backupRestoredReopen}
-        </Alert>
-      </Stack>
-    )
-  }
-
   if (overview === null) {
     return (
       <Text size="sm" c="dimmed" data-testid="backup-panel-loading">
@@ -212,9 +200,11 @@ export function BackupPanel(): JSX.Element {
     )
   }
 
-  // The operation a "running" banner may describe: `unresolved` alone also
-  // covers `outcome-unknown`, which has its own banner.
-  const activeRestore = isRestoreActive(restore.operation) ? restore.operation : null
+  const restoreDisabled =
+    restore.startupOutcome !== 'ready' ||
+    restore.statusUnavailable ||
+    !restore.restoreReady ||
+    (restore.operation !== null && !isRecoverableOpenFailed(restore.operation, restore.restoreReady))
 
   return (
     <Stack gap="md">
@@ -225,29 +215,6 @@ export function BackupPanel(): JSX.Element {
       {problem !== null && (
         <Alert color="red" data-testid="backup-panel-problem">
           {problem}
-        </Alert>
-      )}
-
-      {/*
-        Only an operation still starting or running is "running". `unresolved`
-        also covers `outcome-unknown`, which has its own banner below: keying
-        this one on `unresolved` alone showed both at once.
-      */}
-      {restore.unresolved && activeRestore !== null && (
-        <Alert color="yellow" data-testid="backup-restore-running">
-          {UI_TEXT.backupRestoreRunning.replace('{stage}', activeRestore.stage)}
-        </Alert>
-      )}
-
-      {restore.operation?.state === 'outcome-unknown' && (
-        <Alert color="red" data-testid="backup-restore-outcome-unknown">
-          {UI_TEXT.backupRestoreOutcomeUnknown}
-        </Alert>
-      )}
-
-      {restore.operation?.state === 'failed' && (
-        <Alert color="red" data-testid="backup-restore-failed">
-          {UI_TEXT.backupRestoreFailed}
         </Alert>
       )}
 
@@ -349,7 +316,7 @@ export function BackupPanel(): JSX.Element {
                     size="compact-xs"
                     variant="subtle"
                     color="red"
-                    disabled={!file || restore.unresolved}
+                    disabled={!file || restoreDisabled}
                     onClick={() => {
                       if (file) void handleRestore(file)
                     }}
@@ -370,7 +337,7 @@ export function BackupPanel(): JSX.Element {
         modifiedAt={confirming?.modifiedAt ?? null}
         byteSize={confirming?.byteSize ?? null}
         preRestorePath="data/rtwiki.pre-restore-<timestamp>.sqlite"
-        busy={restore.unresolved}
+        busy={restoreDisabled}
         onCancel={() => setConfirming(null)}
         onConfirm={() => {
           void handleConfirmRestore()
