@@ -641,7 +641,8 @@ function toRestoreFromStatusRead(status: RestoreStatusRead): RestoreOperation | 
 
 function resolveUnknownStatus(
   res: { restoreReady: boolean; bootId: string },
-  storedOp: StoredRestoreOperation | null
+  storedOp: StoredRestoreOperation | null,
+  noId?: { restoreReady: boolean; bootId: string }
 ): StartupResolution {
   if (storedOp === null) {
     return {
@@ -666,8 +667,11 @@ function resolveUnknownStatus(
       shouldReconcileById: false
     }
   }
+  const noIdConsistent =
+    noId === undefined || (noId.restoreReady && noId.bootId === res.bootId)
   const isFreshBoot =
     res.restoreReady &&
+    noIdConsistent &&
     storedOp.bootId !== null &&
     storedOp.bootId !== res.bootId &&
     storedOp.state !== 'needs_recovery'
@@ -778,7 +782,7 @@ export function resolveStartupState(
       }
     }
     if (byId.kind === 'unknown') {
-      return resolveUnknownStatus(byId, storedOp)
+      return resolveUnknownStatus(byId, storedOp, httpResult)
     }
     // byId unavailable/unreachable/invalid
     return {

@@ -365,9 +365,17 @@ describe('resolveStartupState', () => {
     expect(resolveStartupState({ kind: 'none', restoreReady: true, bootId: 'b1' }, stored({ state: 'starting', bootId: null }), undefined, { kind: 'unknown', restoreReady: true, bootId: 'b1' })).toMatchObject({
       startupOutcome: 'ready', bootId: 'b1', clearSessionStorage: false, shouldReconcileById: true, operation: { state: 'outcome-unknown' }
     })
-    // fresh boot by-id unknown
-    expect(resolveStartupState({ kind: 'none', restoreReady: true, bootId: 'b1' }, stored({ state: 'starting', bootId: 'old' }), undefined, { kind: 'unknown', restoreReady: true, bootId: 'b2' })).toMatchObject({
+    // fresh boot by-id unknown (consistent no-ID and by-ID ready + bootId)
+    expect(resolveStartupState({ kind: 'none', restoreReady: true, bootId: 'b2' }, stored({ state: 'starting', bootId: 'old' }), undefined, { kind: 'unknown', restoreReady: true, bootId: 'b2' })).toMatchObject({
       startupOutcome: 'ready', bootId: 'b2', clearSessionStorage: true, shouldReconcileById: false, operation: null
+    })
+    // conflicting readiness (no-ID false, by-ID true, different bootId) -> MUST NOT clear unresolved op
+    expect(resolveStartupState({ kind: 'none', restoreReady: false, bootId: 'b2' }, stored({ state: 'starting', bootId: 'old' }), undefined, { kind: 'unknown', restoreReady: true, bootId: 'b2' })).toMatchObject({
+      startupOutcome: 'ready', bootId: 'b2', clearSessionStorage: false, shouldReconcileById: true, operation: { state: 'outcome-unknown' }
+    })
+    // conflicting bootId between no-ID and by-ID -> MUST NOT clear unresolved op
+    expect(resolveStartupState({ kind: 'none', restoreReady: true, bootId: 'b1' }, stored({ state: 'starting', bootId: 'old' }), undefined, { kind: 'unknown', restoreReady: true, bootId: 'b2' })).toMatchObject({
+      startupOutcome: 'ready', bootId: 'b2', clearSessionStorage: false, shouldReconcileById: true, operation: { state: 'outcome-unknown' }
     })
     // by-id unavailable
     expect(resolveStartupState({ kind: 'none', restoreReady: true, bootId: 'b1' }, stored({ state: 'starting' }), undefined, { kind: 'unavailable', detail: 'x' })).toMatchObject({
