@@ -184,14 +184,14 @@ async fn an_interrupted_restore_refuses_to_create_an_empty_database() {
   )
   .expect("pre-restore file");
 
-  let error = start_backend(&fixture.paths, fixture.options(0))
+  let failure = start_backend(&fixture.paths, fixture.options(0))
     .await
     .expect_err("an interrupted restore must refuse startup");
   assert!(
-    matches!(error, BackendError::InterruptedRestore(_)),
-    "{error}"
+    matches!(failure.error, BackendError::InterruptedRestore(_)),
+    "{failure}"
   );
-  assert!(error.to_string().contains("did not finish"), "{error}");
+  assert!(failure.to_string().contains("did not finish"), "{failure}");
   assert!(
     !fixture.paths.database_path.exists(),
     "refusing must not create (and later migrate) an empty database"
@@ -291,14 +291,14 @@ async fn an_interrupted_staged_restore_refuses_to_create_an_empty_database() {
   )
   .expect("staged file");
 
-  let error = start_backend(&fixture.paths, fixture.options(0))
+  let failure = start_backend(&fixture.paths, fixture.options(0))
     .await
     .expect_err("an interrupted restore must refuse startup");
   assert!(
-    matches!(error, BackendError::InterruptedRestore(_)),
-    "{error}"
+    matches!(failure.error, BackendError::InterruptedRestore(_)),
+    "{failure}"
   );
-  assert!(error.to_string().contains("did not finish"), "{error}");
+  assert!(failure.to_string().contains("did not finish"), "{failure}");
   assert!(
     !fixture.paths.database_path.exists(),
     "refusing must not create (and later migrate) an empty database"
@@ -361,14 +361,28 @@ async fn the_watched_signal_runs_the_bounded_shutdown() {
 async fn occupied_port_uses_buns_message_and_leaves_no_marker() {
   let fixture = Fixture::new(true);
   let foreign = HeldPort::start(StatusCode::IM_A_TEAPOT, r#"{"app":"Something else"}"#).await;
-  let error = start_backend(&fixture.paths, fixture.options(foreign.port))
+  let failure = start_backend(&fixture.paths, fixture.options(foreign.port))
     .await
     .expect_err("an occupied port must refuse to start");
-  match &error {
+  match &failure.error {
     BackendError::PortInUse { port } => assert_eq!(*port, foreign.port),
     other => panic!("expected PortInUse, got {other}"),
   }
-  let message = error.to_string();
+  // Post-Lifecycle bind failure preserves coordinator ownership after
+  // `Finished(StopServer)` until `Quit` closes the logger (`F3`).
+  let message = failure.to_string();
+  match failure.ownership {
+    rtwiki_lib::shell::backend::StartupFailureOwnership::CoordinatorOwned(lifecycle) => {
+      let quit = lifecycle
+        .request_shutdown(ShutdownAction::Quit, Lifecycle::default_shutdown_deadline())
+        .await;
+      assert!(
+        matches!(quit, ShutdownWait::Finished(ref o) if o.action == ShutdownAction::Quit),
+        "{quit:?}"
+      );
+    }
+    _ => panic!("expected CoordinatorOwned after post-Lifecycle port-in-use failure"),
+  }
   assert!(message.contains(&format!("port {} is already in use", foreign.port)));
   assert!(message.contains("RTWiki has stopped."));
   assert!(
@@ -386,14 +400,14 @@ async fn occupied_port_uses_buns_message_and_leaves_no_marker() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn missing_web_assets_is_reported_before_the_database_opens() {
   let fixture = Fixture::new(false);
-  let error = start_backend(&fixture.paths, fixture.options(0))
+  let failure = start_backend(&fixture.paths, fixture.options(0))
     .await
     .expect_err("missing assets must refuse to start");
   assert!(
-    matches!(error, BackendError::MissingWebAssets(_)),
-    "{error}"
+    matches!(failure.error, BackendError::MissingWebAssets(_)),
+    "{failure}"
   );
-  assert!(error.to_string().contains("web assets are missing"));
+  assert!(failure.to_string().contains("web assets are missing"));
   assert!(
     !fixture.paths.database_path.exists(),
     "the web check runs before any database file is created"

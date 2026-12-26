@@ -273,11 +273,19 @@ pub(super) fn validate_operation(operation: &RestoreOperationRecord) -> Result<(
   Ok(())
 }
 
-/// Validates every retained operation, not merely that each row can be read.
-/// Cross-row order is deliberately not constrained: several operations may
-/// stay unresolved across crashes, and only the newest one decides startup.
+/// Validates every retained operation, rejecting duplicate operation IDs as
+/// well as malformed rows (`F5`). Cross-row order is deliberately not
+/// constrained: several operations may stay unresolved across crashes, and only
+/// the newest one decides startup.
 pub(super) fn validate_history(snapshot: &ControlLedgerSnapshot) -> Result<(), String> {
+  let mut seen_ids = HashSet::with_capacity(snapshot.operations.len());
   for operation in &snapshot.operations {
+    if !seen_ids.insert(operation.operation_id.as_str()) {
+      return Err(format!(
+        "duplicate operation id '{}'",
+        operation.operation_id
+      ));
+    }
     validate_operation(operation)
       .map_err(|detail| format!("operation {}: {detail}", operation.operation_id))?;
   }

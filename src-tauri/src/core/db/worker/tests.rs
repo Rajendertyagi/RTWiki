@@ -448,6 +448,34 @@ fn join_bounded_times_out_without_polling() {
   assert!(still_detached.is_none());
 }
 
+/// `F2`: a panic occurring *after* the worker thread already sent a successful
+/// `FullSaveResult` over `done_tx` must still be classified from the actual
+/// `JoinHandle::join()` result as a failed close (`full_save.ok == false`).
+#[test]
+fn join_bounded_classifies_panic_after_checkpoint_completion_as_failure() {
+  let (done_tx, done_rx) = std::sync::mpsc::channel();
+  let handle = std::thread::spawn(move || -> FullSaveResult {
+    let _ = done_tx.send(FullSaveResult::success());
+    panic!("post-checkpoint teardown boom");
+  });
+  let (close, detached) = super::thread::join_bounded(handle, done_rx, Duration::from_secs(5));
+  assert!(close.closed, "thread exited and was joined");
+  assert!(
+    !close.full_save.ok,
+    "panic after checkpoint completion must not report a clean full save"
+  );
+  assert!(
+    close
+      .full_save
+      .detail
+      .as_deref()
+      .is_some_and(|d| d.contains("post-checkpoint teardown boom")),
+    "panic detail must be preserved: {:?}",
+    close.full_save.detail
+  );
+  assert!(detached.is_none());
+}
+
 /// `GC-H1`: a detached worker thread signals `wait_for_detached_exit` via its
 /// `WorkerExitNotify` drop guard as soon as the thread unwinds and drops the
 /// SQLite connection, with zero polling delay.

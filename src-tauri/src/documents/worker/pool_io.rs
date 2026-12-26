@@ -2,33 +2,175 @@
 //! pool-owned RAII guard (`F4`).
 
 use super::pool::ParserWorkerPool;
-use super::pool_retire::{RetiringWorker, WorkerIoThread};
 use super::wire::{error_from_wire, read_response_frame, WorkerResponse};
 use crate::documents::trait_api::{DocumentParseError, ExtractedDocument};
 use std::io::Write as _;
 use std::process::{Child, ChildStderr, ChildStdin, ChildStdout};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use tokio::sync::OwnedSemaphorePermit;
+use tokio::sync::{Notify, OwnedSemaphorePermit};
 
 /// How much of a refused worker's stderr is kept for the log line. Bounded so
 /// a chatty child cannot grow the parent's memory.
 const MAX_WORKER_STDERR_BYTES: usize = 8 * 1024;
 
-/// Pool-owned RAII guard for a checked-out worker (`F4`). If the parse unwinds
-/// or fails unexpectedly, `Drop` returns the worker to the pool's shared
-/// retirement mechanism without blocking on `wait()` or `join()`.
+/// Owned, cancellable helper I/O thread associated with a worker process (`F4`).
+/// Joined strictly after `is_finished()` returns `true` (or after an explicit
+/// completion signal) so retirement never blocks indefinitely on a wedged pipe.
+pub(super) enum WorkerIoThread {
+  StdinWriter(std::thread::JoinHandle<Option<ChildStdin>>),
+  StdoutReader(std::thread::JoinHandle<Option<ChildStdout>>),
+  StderrDrain(std::thread::JoinHandle<()>),
+}
+
+impl WorkerIoThread {
+  pub(super) fn is_finished(&self) -> bool {
+    match self {
+      Self::StdinWriter(handle) => handle.is_finished(),
+      Self::StdoutReader(handle) => handle.is_finished(),
+      Self::StderrDrain(handle) => handle.is_finished(),
+    }
+  }
+
+  pub(super) fn join(self) {
+    match self {
+      Self::StdinWriter(handle) => {
+        let _ = handle.join();
+      }
+      Self::StdoutReader(handle) => {
+        let _ = handle.join();
+      }
+      Self::StderrDrain(handle) => {
+        let _ = handle.join();
+      }
+    }
+  }
+}
+
+/// An unsettled worker whose child process, helper I/O threads, and capacity
+/// permit are retained until confirmed settlement (`F4`).
+pub(super) struct RetiringWorker {
+  pub(super) child: Option<Child>,
+  pub(super) io_threads: Vec<WorkerIoThread>,
+  pub(super) _permit: Option<OwnedSemaphorePermit>,
+  #[cfg(test)]
+  pub(super) simulated_try_wait_failures: usize,
+}
+
+impl RetiringWorker {
+  pub(super) fn new(
+    child: Option<Child>,
+    io_threads: Vec<WorkerIoThread>,
+    permit: Option<OwnedSemaphorePermit>,
+  ) -> Self {
+    Self {
+      child,
+      io_threads,
+      _permit: permit,
+      #[cfg(test)]
+      simulated_try_wait_failures: 0,
+    }
+  }
+
+  pub(super) fn is_settled(&self) -> bool {
+    self.child.is_none() && self.io_threads.is_empty()
+  }
+
+  pub(super) fn kill_nonblocking(&mut self) {
+    if let Some(child) = self.child.as_mut() {
+      let _ = child.kill();
+    }
+  }
+}
+
+/// Non-blocking single poll step for one [`RetiringWorker`] (`F4`).
+/// Uses `Child::try_wait()` and `JoinHandle::is_finished()` strictly before
+/// joining, counts each reaped child process exactly once, and returns
+/// `Ok(permit)` only when both the child and all helper I/O threads are settled.
+pub(super) fn poll_retiring_step(
+  mut worker: RetiringWorker,
+  reaped_workers: &AtomicUsize,
+  retire_notify: &Notify,
+) -> Result<Option<OwnedSemaphorePermit>, RetiringWorker> {
+  if let Some(child) = worker.child.as_mut() {
+    #[cfg(test)]
+    let injected_failure = if worker.simulated_try_wait_failures > 0 {
+      worker.simulated_try_wait_failures -= 1;
+      true
+    } else {
+      false
+    };
+    #[cfg(not(test))]
+    let injected_failure = false;
+
+    if !injected_failure {
+      let reaped = match child.try_wait() {
+        Ok(Some(_)) => true,
+        Ok(None) => {
+          let _ = child.kill();
+          matches!(child.try_wait(), Ok(Some(_)))
+        }
+        Err(_) => {
+          let _ = child.kill();
+          false
+        }
+      };
+      if reaped {
+        worker.child = None;
+        reaped_workers.fetch_add(1, Ordering::SeqCst);
+        retire_notify.notify_waiters();
+      }
+    }
+  }
+
+  if !worker.io_threads.is_empty() {
+    let threads = std::mem::take(&mut worker.io_threads);
+    for thread in threads {
+      if thread.is_finished() {
+        thread.join();
+      } else {
+        worker.io_threads.push(thread);
+      }
+    }
+  }
+
+  if worker.is_settled() {
+    let permit = worker._permit.take();
+    drop(worker);
+    retire_notify.notify_waiters();
+    Ok(permit)
+  } else {
+    Err(worker)
+  }
+}
+
+/// Single authoritative pool-owned RAII owner for a checked-out worker, its
+/// active helper I/O threads, and its capacity semaphore permit (`F4`).
+///
+/// On normal completion, `disarm()` returns the worker and permit to the pool.
+/// On timeout, broken pipe, or panic unwinding, `into_retiring()` or `Drop`
+/// transfers all three atomically into one [`RetiringWorker`] in the shared
+/// retirement queue without blocking on `wait()` or `join()`.
 pub(super) struct ActiveWorker<'a> {
   pool: &'a ParserWorkerPool,
   worker: Option<Worker>,
+  io_threads: Vec<WorkerIoThread>,
+  permit: Option<OwnedSemaphorePermit>,
 }
 
 impl<'a> ActiveWorker<'a> {
-  pub(super) fn new(pool: &'a ParserWorkerPool, worker: Worker) -> Self {
+  pub(super) fn new(
+    pool: &'a ParserWorkerPool,
+    worker: Worker,
+    permit: Option<OwnedSemaphorePermit>,
+  ) -> Self {
     Self {
       pool,
       worker: Some(worker),
+      io_threads: Vec::new(),
+      permit,
     }
   }
 
@@ -58,16 +200,24 @@ impl<'a> ActiveWorker<'a> {
     self.worker.as_mut().expect("active worker present")
   }
 
-  pub(super) fn disarm(mut self) -> Worker {
-    self.worker.take().expect("active worker present")
+  pub(super) fn push_io_thread(&mut self, thread: WorkerIoThread) {
+    self.io_threads.push(thread);
   }
 
-  pub(super) fn into_retiring(
-    mut self,
-    io_threads: Vec<WorkerIoThread>,
-    permit: Option<OwnedSemaphorePermit>,
-    kill_immediately: bool,
-  ) -> RetiringWorker {
+  pub(super) fn disarm(mut self) -> (Worker, Option<OwnedSemaphorePermit>) {
+    debug_assert!(
+      self.io_threads.is_empty(),
+      "disarming ActiveWorker with active helper I/O threads"
+    );
+    (
+      self.worker.take().expect("active worker present"),
+      self.permit.take(),
+    )
+  }
+
+  pub(super) fn into_retiring(mut self, kill_immediately: bool) -> RetiringWorker {
+    let io_threads = std::mem::take(&mut self.io_threads);
+    let permit = self.permit.take();
     self
       .worker
       .take()
@@ -78,46 +228,45 @@ impl<'a> ActiveWorker<'a> {
 
 impl Drop for ActiveWorker<'_> {
   fn drop(&mut self) {
+    let io_threads = std::mem::take(&mut self.io_threads);
+    let permit = self.permit.take();
     if let Some(worker) = self.worker.take() {
-      let retiring = worker.into_retiring(Vec::new(), None, true);
+      let retiring = worker.into_retiring(io_threads, permit, true);
+      self.pool.enqueue_retiring(vec![retiring]);
+    } else if !io_threads.is_empty() {
+      let retiring = RetiringWorker::new(None, io_threads, permit);
       self.pool.enqueue_retiring(vec![retiring]);
     }
   }
 }
 
-/// What one attempt on a checked-out worker produced.
+/// What one attempt on a checked-out worker produced. Active helper I/O
+/// threads stay owned inside [`ActiveWorker`] until reclaimed or retired.
 pub(super) enum ServeOutcome {
   Response(Result<ExtractedDocument, DocumentParseError>),
-  Timeout {
-    io_threads: Vec<WorkerIoThread>,
-  },
-  Broken {
-    message: String,
-    io_threads: Vec<WorkerIoThread>,
-  },
+  Timeout,
+  Broken { message: String },
 }
 
 /// Writes the request and reads the response on owned, cancellable helper
-/// threads (`F4`). On timeout or pipe error, never blocks joining helper
-/// threads: hands them back to the caller so [`RetiringWorker`] retains them
-/// until `JoinHandle::is_finished()` confirms completion.
+/// threads stored directly inside [`ActiveWorker`] (`F4`). On timeout, pipe
+/// error, or panic unwind, never blocks joining helper threads: `ActiveWorker`
+/// retains child, helper I/O threads, and permit together for [`RetiringWorker`].
 pub(super) fn serve(
-  worker: &mut Worker,
+  active: &mut ActiveWorker<'_>,
   header: Arc<[u8]>,
   bytes: Arc<[u8]>,
   deadline_left: Duration,
 ) -> ServeOutcome {
-  let Some(mut stdin) = worker.stdin.take() else {
+  let Some(mut stdin) = active.worker_mut().stdin.take() else {
     return ServeOutcome::Broken {
       message: "worker stdin missing".to_string(),
-      io_threads: Vec::new(),
     };
   };
-  let Some(mut stdout) = worker.stdout.take() else {
-    worker.stdin = Some(stdin);
+  let Some(mut stdout) = active.worker_mut().stdout.take() else {
+    active.worker_mut().stdin = Some(stdin);
     return ServeOutcome::Broken {
       message: "worker stdout missing".to_string(),
-      io_threads: Vec::new(),
     };
   };
 
@@ -139,6 +288,7 @@ pub(super) fn serve(
       None
     }
   });
+  active.push_io_thread(WorkerIoThread::StdinWriter(writer_handle));
 
   let reader_handle = std::thread::spawn(move || -> Option<ChildStdout> {
     let res = read_response_frame(&mut stdout);
@@ -150,6 +300,7 @@ pub(super) fn serve(
       None
     }
   });
+  active.push_io_thread(WorkerIoThread::StdoutReader(reader_handle));
 
   match resp_rx.recv_timeout(deadline_left) {
     Ok(Ok(response)) => {
@@ -160,9 +311,23 @@ pub(super) fn serve(
         .min(Duration::from_millis(50));
       let writer_ready = writer_done_rx.recv_timeout(writer_wait).is_ok();
       if writer_ready {
-        let stdin_back = writer_handle.join().ok().flatten();
-        let stdout_back = reader_handle.join().ok().flatten();
+        let mut stdin_back = None;
+        let mut stdout_back = None;
+        for thread in std::mem::take(&mut active.io_threads) {
+          match thread {
+            WorkerIoThread::StdinWriter(handle) => {
+              stdin_back = handle.join().ok().flatten();
+            }
+            WorkerIoThread::StdoutReader(handle) => {
+              stdout_back = handle.join().ok().flatten();
+            }
+            WorkerIoThread::StderrDrain(handle) => {
+              active.io_threads.push(WorkerIoThread::StderrDrain(handle));
+            }
+          }
+        }
         if let (Some(stdin), Some(stdout)) = (stdin_back, stdout_back) {
+          let worker = active.worker_mut();
           worker.stdin = Some(stdin);
           worker.stdout = Some(stdout);
           let result = if response.ok {
@@ -181,45 +346,25 @@ pub(super) fn serve(
         }
         return ServeOutcome::Broken {
           message: "worker pipes closed while completing response".to_string(),
-          io_threads: Vec::new(),
         };
       }
-      let _ = worker.child.kill();
+      let _ = active.worker_mut().child.kill();
       ServeOutcome::Broken {
         message: "worker stdin writer did not finish after response".to_string(),
-        io_threads: vec![
-          WorkerIoThread::StdinWriter(writer_handle),
-          WorkerIoThread::StdoutReader(reader_handle),
-        ],
       }
     }
     Ok(Err(message)) => {
-      let _ = worker.child.kill();
-      ServeOutcome::Broken {
-        message,
-        io_threads: vec![
-          WorkerIoThread::StdinWriter(writer_handle),
-          WorkerIoThread::StdoutReader(reader_handle),
-        ],
-      }
+      let _ = active.worker_mut().child.kill();
+      ServeOutcome::Broken { message }
     }
     Err(mpsc::RecvTimeoutError::Timeout) => {
-      let _ = worker.child.kill();
-      ServeOutcome::Timeout {
-        io_threads: vec![
-          WorkerIoThread::StdinWriter(writer_handle),
-          WorkerIoThread::StdoutReader(reader_handle),
-        ],
-      }
+      let _ = active.worker_mut().child.kill();
+      ServeOutcome::Timeout
     }
     Err(mpsc::RecvTimeoutError::Disconnected) => {
-      let _ = worker.child.kill();
+      let _ = active.worker_mut().child.kill();
       ServeOutcome::Broken {
         message: "worker closed stdout without responding".to_string(),
-        io_threads: vec![
-          WorkerIoThread::StdinWriter(writer_handle),
-          WorkerIoThread::StdoutReader(reader_handle),
-        ],
       }
     }
   }

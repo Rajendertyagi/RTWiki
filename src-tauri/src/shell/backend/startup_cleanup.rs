@@ -29,13 +29,42 @@ pub enum StartupFailureOwnership {
   /// Every created startup resource settled and the logger closed cleanly.
   Settled,
   /// The persistent lifecycle coordinator still owns the remaining resources
-  /// (for example after `CoordinatorFailed`); the caller must retain
-  /// [`Lifecycle`] and never authorize exit while it owns work.
+  /// (for example after `Finished(StopServer)` or `CoordinatorFailed`); the
+  /// caller must retain [`Lifecycle`] and never authorize exit while it owns work.
   CoordinatorOwned(Lifecycle),
   /// Non-coordinator resources (listener, DB worker, parser pool, logger)
   /// could not be confirmed settled; retained explicitly so nothing is dropped.
   Unsettled(Box<StartupOwnedResources>),
 }
+
+/// Failure returned by [`super::start_backend`], pairing the user-facing
+/// [`BackendError`] with explicit [`StartupFailureOwnership`] (`F3`).
+pub struct StartupFailure {
+  pub error: BackendError,
+  pub ownership: StartupFailureOwnership,
+}
+
+impl std::fmt::Debug for StartupFailure {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    let ownership = match &self.ownership {
+      StartupFailureOwnership::Settled => "Settled",
+      StartupFailureOwnership::CoordinatorOwned(_) => "CoordinatorOwned",
+      StartupFailureOwnership::Unsettled(_) => "Unsettled",
+    };
+    f.debug_struct("StartupFailure")
+      .field("error", &self.error)
+      .field("ownership", &ownership)
+      .finish()
+  }
+}
+
+impl std::fmt::Display for StartupFailure {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    write!(f, "{}", self.error)
+  }
+}
+
+impl std::error::Error for StartupFailure {}
 
 /// Tracks every owned resource created across the startup phases (`GC-C1`, `F3`).
 pub struct StartupOwnedResources {
@@ -48,6 +77,10 @@ pub struct StartupOwnedResources {
 
 enum SettleStep {
   Settled,
+  /// `Finished(StopServer)` settled DB/listener/parser cleanly, but the logger
+  /// remains open and the coordinator remains alive until `Quit`/`Restart`
+  /// closes the logger (`F3`).
+  CompletedCoordinatorOwned(Lifecycle),
   Pending {
     detail: String,
     remaining: StartupOwnedResources,
@@ -89,6 +122,9 @@ impl StartupOwnedResources {
     loop {
       match self.settle_step(STARTUP_SETTLE_BUDGET).await {
         SettleStep::Settled => return (None, StartupFailureOwnership::Settled),
+        SettleStep::CompletedCoordinatorOwned(lifecycle) => {
+          return (None, StartupFailureOwnership::CoordinatorOwned(lifecycle));
+        }
         SettleStep::Pending { detail, remaining } => {
           log::warn!(
             "Startup failure settlement still pending after {}ms ({detail}); continuing wait",
@@ -104,20 +140,23 @@ impl StartupOwnedResources {
   }
 
   /// Drains all owned resources with an explicit per-resource `budget`
-  /// (`GC-C1`, `C-02`). Used by tests to verify bounded per-slice behavior and
-  /// resource retention without abandoning unsettled resources.
+  /// (`GC-C1`, `C-02`, `F3`). Used by tests to verify bounded per-slice
+  /// behavior and ownership preservation.
   #[cfg(test)]
   pub(super) async fn settle_on_failure_with_budget(
     self,
     budget: Duration,
-  ) -> Result<(), (String, Self)> {
+  ) -> Result<StartupFailureOwnership, (String, Self)> {
     match self.settle_step(budget).await {
-      SettleStep::Settled => Ok(()),
+      SettleStep::Settled => Ok(StartupFailureOwnership::Settled),
+      SettleStep::CompletedCoordinatorOwned(lifecycle) => {
+        Ok(StartupFailureOwnership::CoordinatorOwned(lifecycle))
+      }
       SettleStep::Pending { detail, remaining } => Err((detail, remaining)),
       SettleStep::NonRecoverable { detail, ownership } => {
         let mut remaining = Self::new();
         match ownership {
-          StartupFailureOwnership::Settled => return Ok(()),
+          StartupFailureOwnership::Settled => return Ok(StartupFailureOwnership::Settled),
           StartupFailureOwnership::CoordinatorOwned(lifecycle) => {
             remaining.lifecycle = Some(lifecycle);
           }
@@ -144,7 +183,14 @@ impl StartupOwnedResources {
         .request_shutdown(ShutdownAction::StopServer, budget)
         .await
       {
-        ShutdownWait::Finished(_) => return SettleStep::Settled,
+        ShutdownWait::Finished(outcome) if outcome.action.is_exit_action() => {
+          return SettleStep::Settled;
+        }
+        ShutdownWait::Finished(_) => {
+          // `Finished(StopServer)` leaves the logger open and the persistent
+          // coordinator alive until `Quit`/`Restart` closes the logger (`F3`).
+          return SettleStep::CompletedCoordinatorOwned(lifecycle);
+        }
         ShutdownWait::CoordinatorFailed(detail) => {
           if let Some(logger) = self.logger.as_ref() {
             logger.error(

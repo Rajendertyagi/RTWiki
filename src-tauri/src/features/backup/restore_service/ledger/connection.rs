@@ -120,43 +120,68 @@ pub fn open_control_connection(path: &Path, writable: bool) -> Result<Connection
   }
 }
 
-/// Exact column set of schema version 2, validated before in-place upgrade.
-pub(super) const V2_COLUMNS: [&str; 15] = [
-  "operation_id",
-  "stage",
-  "original_generation",
-  "restored_generation",
-  "candidate_filename",
-  "preserved_filename",
-  "preserved_sha256",
-  "preserved_size",
-  "quarantine_filename",
-  "manifest",
-  "detail",
-  "created_at",
-  "updated_at",
-  "phase",
-  "recovery_manifest",
+/// Expected SQLite column metadata from `PRAGMA table_info(restore_operations)`
+/// (`F5`): validates name, declared type, nullability (`NOT NULL`), and primary
+/// key membership (`pk`).
+#[derive(Debug, Clone, Copy)]
+pub(super) struct ExpectedColumn {
+  pub(super) name: &'static str,
+  pub(super) col_type: &'static str,
+  pub(super) not_null: bool,
+  pub(super) pk: i64,
+}
+
+const fn col(
+  name: &'static str,
+  col_type: &'static str,
+  not_null: bool,
+  pk: i64,
+) -> ExpectedColumn {
+  ExpectedColumn {
+    name,
+    col_type,
+    not_null,
+    pk,
+  }
+}
+
+/// Complete column metadata of schema version 2, validated before in-place upgrade.
+pub(super) const V2_COLUMNS: [ExpectedColumn; 15] = [
+  col("operation_id", "TEXT", false, 1),
+  col("stage", "TEXT", true, 0),
+  col("original_generation", "TEXT", true, 0),
+  col("restored_generation", "TEXT", true, 0),
+  col("candidate_filename", "TEXT", false, 0),
+  col("preserved_filename", "TEXT", false, 0),
+  col("preserved_sha256", "TEXT", false, 0),
+  col("preserved_size", "INTEGER", false, 0),
+  col("quarantine_filename", "TEXT", false, 0),
+  col("manifest", "TEXT", false, 0),
+  col("detail", "TEXT", false, 0),
+  col("created_at", "TEXT", true, 0),
+  col("updated_at", "TEXT", true, 0),
+  col("phase", "TEXT", true, 0),
+  col("recovery_manifest", "TEXT", false, 0),
 ];
 
-/// Exact column set of schema version 3.
-pub(super) const V3_COLUMNS: [&str; 16] = [
-  "operation_id",
-  "stage",
-  "original_generation",
-  "restored_generation",
-  "candidate_filename",
-  "preserved_filename",
-  "preserved_sha256",
-  "preserved_size",
-  "quarantine_filename",
-  "manifest",
-  "detail",
-  "created_at",
-  "updated_at",
-  "phase",
-  "recovery_manifest",
-  "planned_preserved_filename",
+/// Complete column metadata of schema version 3.
+pub(super) const V3_COLUMNS: [ExpectedColumn; 16] = [
+  col("operation_id", "TEXT", false, 1),
+  col("stage", "TEXT", true, 0),
+  col("original_generation", "TEXT", true, 0),
+  col("restored_generation", "TEXT", true, 0),
+  col("candidate_filename", "TEXT", false, 0),
+  col("preserved_filename", "TEXT", false, 0),
+  col("preserved_sha256", "TEXT", false, 0),
+  col("preserved_size", "INTEGER", false, 0),
+  col("quarantine_filename", "TEXT", false, 0),
+  col("manifest", "TEXT", false, 0),
+  col("detail", "TEXT", false, 0),
+  col("created_at", "TEXT", true, 0),
+  col("updated_at", "TEXT", true, 0),
+  col("phase", "TEXT", true, 0),
+  col("recovery_manifest", "TEXT", false, 0),
+  col("planned_preserved_filename", "TEXT", false, 0),
 ];
 
 /// The one table. `manifest` is JSON text of [`ManifestEntry`] values; every
@@ -181,26 +206,62 @@ pub(super) const CREATE_OPERATIONS_TABLE: &str = "\
     planned_preserved_filename TEXT\n\
   )";
 
-/// Verifies that `restore_operations` has the exact expected column set (no
-/// missing or unexpected columns).
-pub(super) fn validate_schema_columns(conn: &Connection, expected: &[&str]) -> Result<(), String> {
+/// Verifies that `restore_operations` matches the complete expected SQLite
+/// schema metadata: exact column set, declared types, `NOT NULL` constraints,
+/// and `PRIMARY KEY` definition (`F5`).
+pub(super) fn validate_schema_columns(
+  conn: &Connection,
+  expected: &[ExpectedColumn],
+) -> Result<(), String> {
   let mut stmt = conn
     .prepare("PRAGMA table_info(restore_operations)")
     .map_err(|err| format!("the restore control ledger schema cannot be inspected: {err}"))?;
-  let actual: Vec<String> = stmt
-    .query_map([], |row| row.get::<_, String>(1))
+  let actual: Vec<(String, String, bool, i64)> = stmt
+    .query_map([], |row| {
+      Ok((
+        row.get::<_, String>(1)?,
+        row.get::<_, String>(2)?,
+        row.get::<_, i64>(3)? != 0,
+        row.get::<_, i64>(5)?,
+      ))
+    })
     .map_err(|err| format!("the restore control ledger schema cannot be read: {err}"))?
     .collect::<rusqlite::Result<Vec<_>>>()
     .map_err(|err| format!("the restore control ledger schema cannot be decoded: {err}"))?;
-  if actual.len() != expected.len()
-    || !expected
-      .iter()
-      .all(|col| actual.iter().any(|name| name == col))
-  {
+  if actual.len() != expected.len() {
+    let actual_names: Vec<&str> = actual.iter().map(|(name, ..)| name.as_str()).collect();
+    let expected_names: Vec<&str> = expected.iter().map(|c| c.name).collect();
     return Err(format!(
       "the restore control ledger schema columns {:?} do not match expected {:?}",
-      actual, expected
+      actual_names, expected_names
     ));
+  }
+  for spec in expected {
+    let Some((_, col_type, not_null, pk)) = actual.iter().find(|(name, ..)| name == spec.name)
+    else {
+      return Err(format!(
+        "the restore control ledger schema is missing required column '{}'",
+        spec.name
+      ));
+    };
+    if !col_type.eq_ignore_ascii_case(spec.col_type) {
+      return Err(format!(
+        "the restore control ledger column '{}' has type '{}', expected '{}'",
+        spec.name, col_type, spec.col_type
+      ));
+    }
+    if *not_null != spec.not_null {
+      return Err(format!(
+        "the restore control ledger column '{}' has notnull={}, expected {}",
+        spec.name, not_null, spec.not_null
+      ));
+    }
+    if *pk != spec.pk {
+      return Err(format!(
+        "the restore control ledger column '{}' has pk={}, expected {}",
+        spec.name, pk, spec.pk
+      ));
+    }
   }
   Ok(())
 }

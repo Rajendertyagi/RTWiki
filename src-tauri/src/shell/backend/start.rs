@@ -1,9 +1,7 @@
 use super::embedded::{BackendStart, BindOutcome, EmbeddedBackend};
 use super::listener::ListenerControl;
 use super::options::{BackendError, BackendOptions};
-use super::startup_cleanup::{
-  combine_startup_failure, StartupFailureOwnership, StartupOwnedResources,
-};
+use super::startup_cleanup::{combine_startup_failure, StartupFailure, StartupOwnedResources};
 use super::LISTENER_DRAIN_TIMEOUT;
 use crate::core::config::{create_config, CreateConfigOverrides, RuntimePaths};
 use crate::core::db::DbWorker;
@@ -26,13 +24,6 @@ use std::path::Path;
 use std::sync::Arc;
 use tokio::sync::Mutex as AsyncMutex;
 
-/// Failure returned by [`start_backend_with_ownership`], pairing the user-facing
-/// [`BackendError`] with explicit [`StartupFailureOwnership`] (`F3`).
-pub struct StartupFailure {
-  pub error: BackendError,
-  pub ownership: StartupFailureOwnership,
-}
-
 async fn fail_startup(
   owned: StartupOwnedResources,
   logger: Option<&SharedLogger>,
@@ -53,25 +44,10 @@ async fn fail_startup(
   }
 }
 
-/// Starts the embedded backend from executable-relative paths.
-///
-/// On every failure path all created resources are drained through
-/// [`StartupOwnedResources`] before returning (`GC-C1`, `F3`). Callers that
-/// must retain unsettled ownership across non-recoverable coordinator/worker
-/// failures should use [`start_backend_with_ownership`].
+/// Starts the embedded backend from executable-relative paths and returns
+/// explicit [`StartupFailureOwnership`] on every failure path (`GC-C1`, `F3`),
+/// ensuring no created resource or live coordinator is ever dropped unsettled.
 pub async fn start_backend(
-  paths: &RuntimePaths,
-  options: BackendOptions,
-) -> Result<BackendStart, BackendError> {
-  start_backend_with_ownership(paths, options)
-    .await
-    .map_err(|failure| failure.error)
-}
-
-/// Starts the embedded backend and returns explicit [`StartupFailureOwnership`]
-/// on every failure path (`F3`), ensuring no created resource is ever dropped
-/// unsettled or bypassed via `?`.
-pub async fn start_backend_with_ownership(
   paths: &RuntimePaths,
   options: BackendOptions,
 ) -> Result<BackendStart, StartupFailure> {

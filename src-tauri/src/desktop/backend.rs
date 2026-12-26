@@ -104,9 +104,7 @@ fn start_embedded_backend(app: AppHandle) {
     startup_recovery: Some(Arc::clone(&state.startup_recovery)),
     ..BackendOptions::default()
   };
-  let result = tauri::async_runtime::block_on(shell::backend::start_backend_with_ownership(
-    &paths, options,
-  ));
+  let result = tauri::async_runtime::block_on(shell::backend::start_backend(&paths, options));
   let entry = match result {
     Ok(BackendStart::Running(backend)) => {
       log::info!("Embedded Rust backend listening on {}", backend.url());

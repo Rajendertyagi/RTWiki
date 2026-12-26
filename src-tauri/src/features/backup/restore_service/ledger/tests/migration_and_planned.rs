@@ -260,3 +260,75 @@ fn planned_preservation_filename_validation_and_mismatch_rejection() {
     "record_preservation must reject a filename that differs from planned_preserved_filename"
   );
 }
+
+#[test]
+fn schema_metadata_rejects_wrong_type_nullability_or_primary_key() {
+  let cases = [
+    (
+      "wrong-type",
+      CREATE_V2_TABLE.replace("preserved_size INTEGER", "preserved_size TEXT"),
+      "type",
+    ),
+    (
+      "wrong-notnull",
+      CREATE_V2_TABLE.replace("stage TEXT NOT NULL", "stage TEXT"),
+      "notnull=",
+    ),
+    (
+      "missing-pk",
+      CREATE_V2_TABLE.replace("operation_id TEXT PRIMARY KEY", "operation_id TEXT"),
+      "pk=",
+    ),
+  ];
+
+  for (label, ddl, expected_fragment) in cases {
+    let dir = TempDir::new(&format!("v2-meta-{label}"));
+    {
+      let conn = Connection::open(control_ledger_path(dir.path())).expect("create");
+      conn
+        .query_row("PRAGMA journal_mode = WAL", [], |row| {
+          row.get::<_, String>(0)
+        })
+        .expect("wal");
+      conn.execute_batch(&ddl).expect("malformed table");
+      conn
+        .pragma_update(None, "user_version", RESTORE_CONTROL_SCHEMA_VERSION_V2)
+        .expect("user_version");
+    }
+
+    match inspect_control_ledger(dir.path()) {
+      ControlLedgerRead::Unusable(detail) => {
+        assert!(
+          detail.contains(expected_fragment),
+          "{label}: expected '{expected_fragment}' in '{detail}'"
+        );
+      }
+      other => panic!("{label}: expected Unusable, got {other:?}"),
+    }
+    let err =
+      ControlLedger::open_existing(dir.path()).expect_err("malformed schema must refuse open");
+    assert!(
+      err.contains(expected_fragment),
+      "{label}: expected '{expected_fragment}' in '{err}'"
+    );
+  }
+}
+
+#[test]
+fn duplicate_operation_ids_in_history_are_rejected() {
+  use super::super::validation::validate_history;
+
+  let mut first = record("dup-op", LedgerStage::Failed);
+  first.planned_preserved_filename = None;
+  let mut second = record("dup-op", LedgerStage::Failed);
+  second.planned_preserved_filename = None;
+
+  let err = validate_history(&super::super::types::ControlLedgerSnapshot {
+    operations: vec![first, second],
+  })
+  .expect_err("duplicate operation_id must be rejected by validate_history");
+  assert!(
+    err.contains("duplicate operation id 'dup-op'"),
+    "unexpected error: {err}"
+  );
+}

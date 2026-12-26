@@ -384,11 +384,37 @@ async fn startup_failure_retains_unsettled_lifecycle_and_does_not_request_quit()
   );
 
   recovery.end();
-  if let Err((err, _)) = remaining
+  match remaining
     .settle_on_failure_with_budget(Duration::from_secs(5))
     .await
   {
-    panic!("retained lifecycle must settle once recovery ends: {err}");
+    Ok(super::startup_cleanup::StartupFailureOwnership::CoordinatorOwned(lifecycle)) => {
+      // `Finished(StopServer)` settled the DB worker, but keeps coordinator
+      // ownership alive until `Quit` closes the logger (`F3`).
+      assert!(worker.is_shutdown());
+      assert!(matches!(
+        lifecycle.state(),
+        crate::shell::lifecycle::ShutdownState::Finished(ref o)
+          if o.action == crate::core::shutdown_intent::ShutdownAction::StopServer
+      ));
+      let quit = lifecycle
+        .request_shutdown(
+          crate::core::shutdown_intent::ShutdownAction::Quit,
+          Duration::from_secs(5),
+        )
+        .await;
+      assert!(matches!(
+        quit,
+        crate::shell::lifecycle::ShutdownWait::Finished(ref o)
+          if o.action == crate::core::shutdown_intent::ShutdownAction::Quit
+      ));
+    }
+    Ok(_) => {
+      panic!("StopServer startup cleanup must preserve CoordinatorOwned until logger closes")
+    }
+    Err((err, _)) => {
+      panic!("retained lifecycle must settle once recovery ends: {err}");
+    }
   }
   assert!(worker.is_shutdown());
   let _ = std::fs::remove_dir_all(&base);

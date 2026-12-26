@@ -76,8 +76,11 @@ pub struct ParserWorkerPool {
   pub(super) reaped_workers: Arc<AtomicUsize>,
   /// Notified whenever a worker child or retiring resource settles (`F4`).
   pub(super) retire_notify: Arc<tokio::sync::Notify>,
-  /// Worker spawns that were successfully put into `job`.
+  /// Worker spawns that were successfully assigned to the Job Object.
   assigned_workers: AtomicUsize,
+  /// Deterministic test hook for injecting reaper thread creation failures (`F4`).
+  #[cfg(test)]
+  pub(super) fail_reaper_spawns: AtomicUsize,
 }
 
 impl ParserWorkerPool {
@@ -110,6 +113,8 @@ impl ParserWorkerPool {
       reaped_workers: Arc::new(AtomicUsize::new(0)),
       retire_notify: Arc::new(tokio::sync::Notify::new()),
       assigned_workers: AtomicUsize::new(0),
+      #[cfg(test)]
+      fail_reaper_spawns: AtomicUsize::new(0),
     }
   }
 
@@ -303,10 +308,11 @@ impl ParserWorkerPool {
     };
 
     // Two attempts at most: the idle worker may have exited between checkout
-    // and the write (its idle timeout); a fresh worker gets the same request.
+    // and the write (its idle timeout); a fresh worker gets the same request
+    // only after the previous worker is confirmed settled and its permit reclaimed.
     for attempt in 1..=2 {
-      let worker = match self.checkout() {
-        Ok(worker) => worker,
+      let mut active = match self.checkout(&mut in_flight) {
+        Ok(active) => active,
         Err(message) => {
           return WorkerReport {
             result: Err(DocumentParseError::WorkerFailed(message)),
@@ -317,13 +323,12 @@ impl ParserWorkerPool {
           }
         }
       };
-      let mut active = ActiveWorker::new(self, worker);
       let pid = active.pid();
       active.clear_stderr();
 
       let remaining = deadline_at.saturating_duration_since(Instant::now());
       match serve(
-        active.worker_mut(),
+        &mut active,
         Arc::clone(&header),
         Arc::clone(&bytes),
         remaining,
@@ -336,7 +341,8 @@ impl ParserWorkerPool {
               stderr_text.trim_end()
             );
           }
-          let worker = active.disarm();
+          let (worker, permit) = active.disarm();
+          in_flight.restore_permit(permit);
           self.checkin(worker, &mut in_flight);
           return WorkerReport {
             result,
@@ -346,11 +352,11 @@ impl ParserWorkerPool {
             elapsed: started.elapsed(),
           };
         }
-        ServeOutcome::Timeout { io_threads } => {
+        ServeOutcome::Timeout => {
           // Hard deadline: kill and poll within grace; if not yet settled,
           // retain child, helper I/O threads, and semaphore permit in the
           // background reaper (`F4`). Replacements spawn on demand only.
-          let retiring = active.into_retiring(io_threads, in_flight.take_permit(), true);
+          let retiring = active.into_retiring(true);
           let reaped = self.try_retire_bounded(retiring, EXIT_GRACE);
           return WorkerReport {
             result: Err(DocumentParseError::WorkerTimeout),
@@ -360,23 +366,18 @@ impl ParserWorkerPool {
             elapsed: started.elapsed(),
           };
         }
-        ServeOutcome::Broken {
-          message,
-          io_threads,
-        } => {
+        ServeOutcome::Broken { message } => {
           let will_retry = attempt < 2 && Instant::now() < deadline_at && !self.is_closed();
-          // On a retry we keep `in_flight`'s permit for attempt 2; on final
-          // failure we transfer the permit so capacity stays held until settled.
-          let permit = if will_retry {
-            None
-          } else {
-            in_flight.take_permit()
-          };
-          let retiring = active.into_retiring(io_threads, permit, true);
-          let reaped = self.try_retire_bounded(retiring, EXIT_GRACE);
-          if will_retry {
+          let retiring = active.into_retiring(true);
+          let (reaped, reclaimed_permit) =
+            self.try_retire_bounded_reclaim_permit(retiring, EXIT_GRACE);
+          if will_retry && reaped {
+            in_flight.restore_permit(reclaimed_permit);
             continue;
           }
+          // If `!reaped`, `RetiringState` retains the worker's capacity permit
+          // until settlement; never spawn an over-capacity retry replacement.
+          drop(reclaimed_permit);
           return WorkerReport {
             result: Err(DocumentParseError::WorkerFailed(message)),
             pid,
@@ -398,16 +399,20 @@ impl ParserWorkerPool {
     }
   }
 
-  /// Takes an idle worker, or spawns one on demand. Exited idle workers are
-  /// accounted once and any lingering stderr drain is handed to the reaper.
-  fn checkout(&self) -> Result<Worker, String> {
+  /// Takes an idle worker, or spawns one on demand, transferring `in_flight`'s
+  /// capacity permit into the returned [`ActiveWorker`] (`F4`). If an idle
+  /// worker's `try_wait()` fails, retires it under that permit and spawns a
+  /// replacement only after confirmed settlement.
+  fn checkout(&self, in_flight: &mut InFlight) -> Result<ActiveWorker<'_>, String> {
+    self.ensure_reaper_running();
     loop {
       let candidate = self.lock_idle().pop();
       let Some(mut worker) = candidate else {
-        return self.spawn_worker();
+        let worker = self.spawn_worker()?;
+        return Ok(ActiveWorker::new(self, worker, in_flight.take_permit()));
       };
       match worker.child.try_wait() {
-        Ok(None) => return Ok(worker),
+        Ok(None) => return Ok(ActiveWorker::new(self, worker, in_flight.take_permit())),
         Ok(Some(_)) => {
           self.record_reaped();
           drop(worker.stdin.take());
@@ -425,8 +430,14 @@ impl ParserWorkerPool {
           }
         }
         Err(_) => {
-          let retiring = worker.into_retiring(Vec::new(), None, true);
-          self.enqueue_retiring(vec![retiring]);
+          let retiring = worker.into_retiring(Vec::new(), in_flight.take_permit(), true);
+          let (reaped, reclaimed_permit) =
+            self.try_retire_bounded_reclaim_permit(retiring, EXIT_GRACE);
+          if reaped {
+            in_flight.restore_permit(reclaimed_permit);
+          } else {
+            return Err("idle parser worker failed to retire".to_string());
+          }
         }
       }
     }
@@ -497,27 +508,22 @@ impl ParserWorkerPool {
   }
 }
 
-/// Non-blocking `Drop` (`F4`): closes admission and issues non-blocking
-/// `child.kill()` on any remaining idle or retiring workers without ever
-/// calling `wait()` or `join()` or inspecting runtime threads.
+/// Non-blocking `Drop` (`F4`): closes admission, kills any queued retiring
+/// workers in place (preserving reaper ownership rather than detaching them),
+/// and moves remaining idle workers into `RetiringState` without blocking on
+/// `wait()` or `join()`.
 impl Drop for ParserWorkerPool {
   fn drop(&mut self) {
     self.admission.close();
-    let idle = std::mem::take(&mut *self.lock_idle());
-    for mut worker in idle {
-      drop(worker.stdin.take());
-      drop(worker.stdout.take());
-      let _ = worker.child.kill();
-    }
-    let retiring = {
+    {
       let mut state = self
         .retiring
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-      std::mem::take(&mut state.workers)
-    };
-    for mut worker in retiring {
-      worker.kill_nonblocking();
+      for worker in &mut state.workers {
+        worker.kill_nonblocking();
+      }
     }
+    self.drain_idle_to_retiring();
   }
 }

@@ -243,25 +243,45 @@ pub(super) fn join_bounded(
   deadline: Duration,
 ) -> BoundedJoin {
   match done.recv_timeout(deadline) {
-    Ok(full_save) => {
-      let _ = handle.join();
-      (
+    Ok(reported_save) => match handle.join() {
+      Ok(returned_save) => {
+        let full_save = if reported_save.ok {
+          returned_save
+        } else {
+          reported_save
+        };
+        (
+          CloseResult {
+            full_save,
+            closed: true,
+          },
+          None,
+        )
+      }
+      Err(payload) => (
         CloseResult {
-          full_save,
+          full_save: FullSaveResult::failure(format!(
+            "database worker thread panicked during shutdown: {}",
+            panic_payload_message(payload.as_ref())
+          )),
           closed: true,
         },
         None,
-      )
-    }
+      ),
+    },
     Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
       (close_timed_out(deadline), Some((handle, done)))
     }
     // The thread died before reporting (startup failure or a panic): join it
-    // to confirm termination and collect the outcome instead of waiting forever.
+    // to confirm termination and classify the actual join result (`F2`).
     Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-      let full_save = handle.join().unwrap_or_else(|_| {
-        FullSaveResult::failure("database worker thread panicked during shutdown")
-      });
+      let full_save = match handle.join() {
+        Ok(returned_save) => returned_save,
+        Err(payload) => FullSaveResult::failure(format!(
+          "database worker thread panicked during shutdown: {}",
+          panic_payload_message(payload.as_ref())
+        )),
+      };
       (
         CloseResult {
           full_save,
